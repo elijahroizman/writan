@@ -458,7 +458,7 @@ fn saving_puts_the_markers_around_the_text() {
     assert_eq!(texts(room.v(0)), before, "saving leaves the document as it was");
     let back = WordView::open(&saved).unwrap();
     let places = marked(back.blocks(StoryId::Body));
-    let place = |id: &str| (&*places[id].0.quote, places[id].1);
+    let place = |id: &str| (&*places[id].place.quote, places[id].whole);
     // Every comment is still in the text: those whose text is gone at the point where it was.
     assert_eq!(place("0"), ("", true));
     let numbers: BTreeMap<String, String> = room.v(0).comments().unwrap()["notes"]
@@ -500,6 +500,216 @@ fn a_comment_in_a_table_and_past_characters_of_other_lengths() {
     room.v(1).table_op(super::super::TableOp::InsertRow { below: false });
     room.sync();
     assert_eq!(on(&room.agree(), &id), ("cell", false, format!("[[[{table},2,1,0],5,9]]")));
+}
+
+/// [`commented`], with `body` for its paragraphs.
+fn with_body(body: &str) -> Vec<u8> {
+    let mut pkg = office_core::opc::Package::read(&commented()).unwrap();
+    let xml = part(&commented(), "word/document.xml");
+    let (start, end) = (xml.find("<w:p>").or(xml.find("<w:p ")).unwrap(), xml.rfind("</w:p>").unwrap() + 6);
+    pkg.replace("word/document.xml", format!("{}{body}{}", &xml[..start], &xml[end..]).into_bytes()).unwrap();
+    pkg.to_bytes().unwrap()
+}
+
+/// How many of each marker of comment `id` a saved document has.
+fn count(xml: &str, id: &str) -> [usize; 3] {
+    ["commentRangeStart", "commentRangeEnd", "commentReference"].map(|m| xml.matches(&format!("<w:{m} w:id=\"{id}\"")).count())
+}
+
+const RANGE: &str = r#"<w:commentRangeStart w:id="0"/><w:r><w:t>estimates</w:t></w:r><w:commentRangeEnd w:id="0"/>"#;
+
+#[test]
+fn moving_a_reference_keeps_what_else_is_in_its_run() {
+    // In a run with text, a tab or a break, and in a tracked insertion of its own.
+    for (reference, kept) in [
+        (r#"<w:r><w:commentReference w:id="0"/><w:t>precious</w:t></w:r>"#, "precious"),
+        (r#"<w:r><w:t>precious</w:t><w:commentReference w:id="0"/></w:r>"#, "precious"),
+        (r#"<w:r><w:rPr><w:b/></w:rPr><w:commentReference w:id="0"/><w:tab/></w:r>"#, "<w:tab/>"),
+        (r#"<w:r><w:br/><w:commentReference w:id="0"/></w:r>"#, "<w:br/>"),
+        (r#"<w:ins w:id="9" w:author="X"><w:r><w:commentReference w:id="0"/></w:r></w:ins>"#, "tail"),
+        (r#"<w:ins w:id="9" w:author="X"><w:r><w:commentReference w:id="0"/><w:t>precious</w:t></w:r></w:ins>"#, "precious"),
+    ] {
+        let mut room = Room::open(with_body(&format!("<w:p>{RANGE}{reference}<w:r><w:t>tail</w:t></w:r></w:p><w:p/>")), 2);
+        assert_eq!(on(&room.agree(), "0").0, "estimates");
+        // Untouched, it's as it was.
+        let xml = part(&room.v(0).save().unwrap(), "word/document.xml");
+        assert_eq!((count(&xml, "0"), xml.contains(kept)), ([1, 1, 1], true), "{xml}");
+        // The text it's on goes elsewhere, and the reference stays behind.
+        let from = 3;
+        select(room.v(1), (0, from), (0, from + 9));
+        let (text, rich) = room.v(1).cut();
+        caret(room.v(1), 1, 0);
+        room.v(1).paste(&text, Some(&rich));
+        room.sync();
+        assert_eq!(on(&room.agree(), "0"), ("estimates", false, "[[[1],0,9]]".into()));
+        let xml = part(&room.v(0).save().unwrap(), "word/document.xml");
+        assert_eq!(count(&xml, "0"), [1, 1, 1], "{xml}");
+        assert!(xml.contains(kept) && xml.contains("tail"), "{kept} is gone\n{xml}");
+    }
+}
+
+#[test]
+fn a_file_comment_with_no_marker_is_answered() {
+    let body = "<w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p>";
+    let mut room = Room::open(with_body(body), 2);
+    assert_eq!(on(&room.agree(), "0"), ("", false, "[[[0],0,0]]".into()));
+    let xml = part(&room.v(0).save().unwrap(), "word/document.xml");
+    assert_eq!(count(&xml, "0"), [0, 0, 0], "left alone until there's an answer");
+    reply(room.v(1), "0", "Bo", "Yes");
+    room.sync();
+    room.agree();
+    let xml = part(&room.v(0).save().unwrap(), "word/document.xml");
+    assert_eq!((count(&xml, "0"), count(&xml, "1")), ([1, 1, 1], [1, 1, 1]), "{xml}");
+}
+
+#[test]
+fn a_comment_in_a_text_box_or_a_content_control_keeps_its_markers_there() {
+    let text = format!(r#"<w:p>{RANGE}<w:r><w:commentReference w:id="0"/></w:r></w:p>"#);
+    let boxed = format!(
+        r#"<w:p><w:r><w:t>One</w:t></w:r><w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml"><v:textbox><w:txbxContent>{text}</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>"#
+    );
+    let control = format!("<w:p><w:r><w:t>One</w:t></w:r></w:p><w:sdt><w:sdtContent>{text}</w:sdtContent></w:sdt><w:p/>");
+    for body in [boxed, control] {
+        let mut room = Room::open(with_body(&body), 2);
+        caret(room.v(1), 0, 0);
+        room.v(1).enter();
+        reply(room.v(1), "0", "Bo", "Yes");
+        room.sync();
+        room.agree();
+        let xml = part(&room.v(0).save().unwrap(), "word/document.xml");
+        assert_eq!((count(&xml, "0"), count(&xml, "1")), ([1, 1, 1], [1, 1, 1]), "{xml}");
+        assert!(xml.contains(RANGE), "{xml}");
+    }
+}
+
+#[test]
+fn a_comment_on_a_short_word_in_a_paragraph_someone_splits() {
+    let line = "Sales were up in Q4 this year.";
+    let cut = line.find("in").unwrap() as u32;
+    for first in [0, 1] {
+        let race = |what: &str, edit: &dyn Fn(&mut WordView)| {
+            // The same words are in the next paragraph too.
+            let mut room = Room::new(&["Q4", line, "Q4 again"], 2);
+            let id = post(room.v(0), 1, what, "Ada", "Hm");
+            edit(room.v(1));
+            room.send(first);
+            room.send(1 - first);
+            room.sync();
+            let all = room.agree();
+            let (said, lost, at) = on(&all, &id);
+            (said.to_string(), lost, at)
+        };
+        // Split before it, and twice; split inside what's selected; and joined to the one above.
+        let once = |v: &mut WordView| {
+            caret(v, 1, cut);
+            v.enter();
+        };
+        assert_eq!(race("Q4", &once), ("Q4".into(), false, "[[[2],3,5]]".into()), "relay order {first}");
+        let twice = |v: &mut WordView| {
+            once(v);
+            caret(v, 1, 5);
+            v.enter();
+        };
+        assert_eq!(race("Q4", &twice), ("Q4".into(), false, "[[[3],3,5]]".into()), "relay order {first}");
+        assert_eq!(race("up in Q4", &once), ("up \nin Q4".into(), false, "[[[1],11,14],[[2],0,5]]".into()), "relay order {first}");
+        let typed = |v: &mut WordView| {
+            once(v);
+            v.insert_text("Mostly ");
+        };
+        assert_eq!(race("Q4", &typed), ("Q4".into(), false, "[[[2],10,12]]".into()), "relay order {first}");
+        let join = |v: &mut WordView| {
+            caret(v, 1, 0);
+            v.backspace(false);
+        };
+        assert_eq!(race("Q4", &join), ("Q4".into(), false, "[[[0],19,21]]".into()), "relay order {first}");
+    }
+}
+
+#[test]
+fn recovery_after_sharing_takes_a_new_copy_when_a_comments_paragraph_changes() {
+    type Edit = fn(&mut WordView);
+    let edits: [(&str, Edit, bool); 6] = [
+        (
+            "typing elsewhere",
+            |v| {
+                caret(v, 0, 0);
+                v.insert_text("x")
+            },
+            false,
+        ),
+        (
+            "a line above",
+            |v| {
+                caret(v, 0, 2);
+                v.enter()
+            },
+            false,
+        ),
+        (
+            "typing in its paragraph",
+            |v| {
+                caret(v, 1, 0);
+                v.insert_text("x")
+            },
+            true,
+        ),
+        (
+            "deleting its words",
+            |v| {
+                select(v, (1, 4), (1, 9));
+                v.backspace(false)
+            },
+            true,
+        ),
+        ("deleting its paragraph", |v| v.delete_blocks(&[], 1, 1).unwrap(), true),
+        (
+            "moving it",
+            |v| {
+                select(v, (1, 0), (1, 19));
+                let (text, rich) = v.cut();
+                caret(v, 1, 0);
+                v.paste(&text, Some(&rich));
+            },
+            true,
+        ),
+    ];
+    for (what, edit, new_copy) in edits {
+        let mut room = Room::new(&["Intro", "The quick brown fox", "End"], 2);
+        post(room.v(1), 1, "quick", "Bo", "Hm");
+        room.sync();
+        let v = room.v(0);
+        v.collab_stop();
+        let copy = v.save().unwrap();
+        v.recovery_start();
+        edit(v);
+        match v.recovery_take() {
+            office_engine::collab::JournalTake::Invalidated => assert!(new_copy, "{what} needs no copy"),
+            office_engine::collab::JournalTake::Delta(op) => {
+                assert!(!new_copy, "{what} needs a new copy");
+                let mut back = WordView::open(&copy).unwrap();
+                assert!(back.recovery_apply(&op), "{what} is lost");
+                assert!(marked(back.blocks(StoryId::Body))["0"].whole);
+            }
+            office_engine::collab::JournalTake::Empty => panic!("{what} isn't kept"),
+        }
+    }
+}
+
+#[test]
+fn a_new_comment_never_has_an_old_ones_id() {
+    let mut room = Room::new(&["The quick brown fox"], 2);
+    let old = post(room.v(0), 0, "quick", "Ada", "Hm");
+    reply(room.v(0), &old, "Ada", "Hm?");
+    room.sync();
+    // The same copy starts again, from the opening bytes and the changes since.
+    let mut again = WordView::open(&room.opening).unwrap();
+    again.collab_start("c0");
+    for op in &room.log {
+        again.collab_receive(op);
+    }
+    let new = post(&mut again, 0, "fox", "Ada", "New");
+    assert_eq!((old.as_str(), new.as_str()), ("c0-1", "c0-3"));
+    assert_eq!(said(&again.comments().unwrap()), ["Hm", "Hm?", "New"]);
 }
 
 /// Three copies typing, splitting, joining, deleting, pasting, undoing and commenting at random,
@@ -618,10 +828,10 @@ fn random_edits_and_comments_converge() {
         for (id, p) in all["places"].as_object().unwrap() {
             let number =
                 all["notes"].as_array().unwrap().iter().find(|n| n["id"] == *id).map_or(id.as_str(), |n| n["number"].as_str().unwrap());
-            let (place, whole) = there.get(number).unwrap_or_else(|| panic!("round {round}: {id} isn't in the file"));
-            assert!(*whole, "round {round}: {id}");
+            let m = there.get(number).unwrap_or_else(|| panic!("round {round}: {id} isn't in the file"));
+            assert!(m.whole, "round {round}: {id}");
             if p["lost"] == false {
-                assert_eq!(json!(&*place.quote), p["text"], "round {round}: {id}");
+                assert_eq!(json!(&*m.place.quote), p["text"], "round {round}: {id}");
             }
         }
     }
