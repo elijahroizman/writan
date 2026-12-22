@@ -105,12 +105,10 @@ fn info(doc: &Document, paint: &Paint, part: Option<&str>, content: &FrameConten
     } else {
         let plot = root.path(ns::C, &["chart", "plotArea"])?;
         let color = |c: &Color| paint.color_with_override(c, root.child(ns::C, "clrMapOvr"));
-        let mut offset = 0;
         for group in groups(plot) {
-            let colors = SeriesColors::new(group, &color, paint.theme(), radial(group)).offset(offset);
+            let colors = SeriesColors::new(group, &color, paint.theme(), radial(group));
             let mut order: Vec<_> = group.children_named(ns::C, "ser").enumerate().collect();
             order.sort_by_key(|(i, s)| series_order(s, *i));
-            offset += order.len();
             let mut display = vec![0; order.len()];
             for (i, (index, _)) in order.into_iter().enumerate() {
                 display[index] = i;
