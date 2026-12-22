@@ -290,30 +290,24 @@ async function remember(tabId: string, bytes: Uint8Array, written: boolean) {
   })
 }
 
-async function unchangedOnDisk(tabId: string, path: string): Promise<boolean> {
-  const known = disk.get(tabId)
-  if (!known) return true
-  // Compare content even when the timestamp and size match. Another tab or a sync tool may
-  // replace bytes without changing either. Failed reads abort saving rather than allow a write.
-  if (!(await platform.pathExists(path))) return false
-  const bytes = await platform.readFile(path)
-  if ('bytes' in known) return sameBytes(bytes, known.bytes)
-  return (await digest(bytes)) === known.digest
+/**
+ * Digests of saves that failed. One may have reached the file all the same, with only its answer
+ * lost (another computer, a network drive), so finding it there later isn't someone else's change.
+ */
+const unconfirmed = new Map<string, Set<string>>()
+/** At most this many a tab: with a retry a minute, a few hours. */
+const MAX_UNCONFIRMED = 300
+
+function rememberUnconfirmed(tabId: string, d: string) {
+  const seen = unconfirmed.get(tabId) ?? new Set()
+  seen.add(d)
+  if (seen.size > MAX_UNCONFIRMED) seen.delete(seen.values().next().value!)
+  unconfirmed.set(tabId, seen)
 }
 
-/** Whether two byte arrays match, four bytes at a time where they line up (a callback per byte took about a second for 60 MB). */
-function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false
-  let i = 0
-  if (a.byteOffset % 4 === 0 && b.byteOffset % 4 === 0) {
-    const words = a.length >>> 2
-    const wa = new Uint32Array(a.buffer, a.byteOffset, words)
-    const wb = new Uint32Array(b.buffer, b.byteOffset, words)
-    for (let w = 0; w < words; w++) if (wa[w] !== wb[w]) return false
-    i = words * 4
-  }
-  for (; i < a.length; i++) if (a[i] !== b[i]) return false
-  return true
+/** Digest of the file at `path` now, or null when there's none. A failed read aborts the save rather than allow a write. */
+async function currentDigest(path: string): Promise<string | null> {
+  return (await platform.pathExists(path)) ? digest(await platform.readFile(path)) : null
 }
 
 /** Keep conflict checking and writing together, including saves from different tabs. */
@@ -329,6 +323,100 @@ async function withSaveLock<T>(path: string, save: () => Promise<T>): Promise<T>
     release()
     if (saves.get(path) === pending) saves.delete(path)
   }
+}
+
+type SaveOptions = { history: boolean; label?: string; quiet?: boolean }
+/** Where a save went, and its digest when the app gave one. */
+type Saved = { path: string; digest: string | undefined }
+
+/** The tab each tab's Compare opened, so comparing again reuses it. */
+const compareTabs = new Map<string, string>()
+
+/** A file's name in its parts: the folder with its separator, the name, and the extension with its dot. */
+function splitName(path: string) {
+  const file = platform.basename(path)
+  const dot = file.lastIndexOf('.')
+  const stem = dot > 0 ? file.slice(0, dot) : file
+  return { folder: path.slice(0, path.length - file.length), stem, ext: file.slice(stem.length) }
+}
+
+/**
+ * Save a tab over its own file, unless something else changed it since the tab read it. Then ask
+ * what to do (or, when `quiet`, throw `SaveConflict`). Null when nothing was saved.
+ */
+async function saveOver(tab: DocTab, path: string, bytes: Uint8Array, opts: SaveOptions): Promise<Saved | null> {
+  const write = async (guard: platform.WriteGuard) => {
+    // The browser and the tests' bridge don't check the digest themselves.
+    if (guard.expectedSha256 && !(await platform.supportsCasWrite()) && (await currentDigest(path)) !== guard.expectedSha256) {
+      throw new platform.SaveConflict()
+    }
+    return platform.writeFile(path, bytes, { history: opts.history, label: opts.label, ...guard })
+  }
+  let guard: platform.WriteGuard = { expectedSha256: (await diskDigest(tab.id)) ?? undefined }
+  let asked = false
+  for (;;) {
+    try {
+      return { path, digest: await write(guard) }
+    } catch (err) {
+      const conflict = err instanceof platform.SaveConflict || (guard.noClobber && (await platform.pathExists(path)))
+      if (!conflict) {
+        rememberUnconfirmed(tab.id, await digest(bytes))
+        throw err
+      }
+    }
+    const now = await currentDigest(path)
+    if (now && (unconfirmed.get(tab.id)?.has(now) || now === (await digest(bytes)))) {
+      // What's there is this tab's own.
+      guard = { expectedSha256: now }
+      continue
+    }
+    if (opts.quiet) throw new platform.SaveConflict(`“${tab.title}” was changed in another app or tab. Save it yourself to choose which to keep.`)
+    if (now === null) {
+      const ok = await platform.confirmDialog('It was moved or deleted since you opened it here. Save puts this version in its place.', { title: `“${tab.title}” isn’t there anymore`, okLabel: 'Save' })
+      if (!ok) return null
+      guard = { noClobber: true }
+      continue
+    }
+    const choice = await platform.askSaveConflict(tab.title, asked)
+    asked = true
+    if (choice === 'compare') await openToCompare(tab, path)
+    if (choice === 'both') return saveBeside(path, bytes, opts)
+    if (choice !== 'replace') return null
+    guard = { expectedSha256: now, keepCurrent: true }
+  }
+}
+
+/** Save as a new file beside `path`, named like “Report (my version).docx”, never over another file. */
+async function saveBeside(path: string, bytes: Uint8Array, opts: SaveOptions): Promise<Saved> {
+  const { folder, stem, ext } = splitName(path)
+  const name = stem.replace(/ \(my version(?: \d+)?\)$/, '')
+  for (let n = 1; ; n++) {
+    const to = `${folder}${name} (my version${n > 1 ? ` ${n}` : ''})${ext}`
+    if (useWorkspace.getState().tabs.some((t) => t.path === to) || (await platform.pathExists(to))) continue
+    try {
+      return { path: to, digest: await platform.writeFile(to, bytes, { history: opts.history, label: opts.label, noClobber: true }) }
+    } catch (err) {
+      // Another file took the name in the meantime: try the next one.
+      if (!(await platform.pathExists(to))) throw err
+    }
+  }
+}
+
+/** Open the file as it is on disk now beside the tab, as a document of its own with no file, so saving it can't write over the original. */
+async function openToCompare(tab: DocTab, path: string) {
+  const bytes = await platform.readFile(path)
+  const ws = useWorkspace.getState()
+  const { stem, ext } = splitName(path)
+  // It opens next to the tab in front, which another tab's save may not be.
+  ws.activate(tab.id)
+  const id = ws.openUnsaved(bytes, `${stem} (on disk)${ext}`, { replace: compareTabs.get(tab.id), near: path })
+  if (!id) return
+  compareTabs.set(tab.id, id)
+  if (!SPLIT_KINDS.has(tab.kind)) return
+  ws.activate(tab.id)
+  await ws.splitWith(id)
+  // The pane with the person's own version keeps the focus.
+  ws.activate(tab.id)
 }
 
 /** Why a save failed, in a sentence: no "Error:" in front, never empty. */
@@ -1021,47 +1109,30 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             const editsBefore = edits.get(tab.id) ?? 0
             const revisionBefore = editor.getRevision?.()
             const bytes = await editor.getBytes()
-            const confirmConflict = async () => {
-              if (opts?.quiet) throw new Error(`“${tab.title}” was changed in another app or tab. Save it yourself to choose which to keep.`)
-              return await platform.confirmDialog('It was changed in another app or another tab since you opened it here. Saving replaces those changes with this version.', {
-                title: `“${tab.title}” changed on disk`,
-                okLabel: 'Save Anyway',
-                danger: true,
-              })
-            }
-            const history = useSettings.getState().history
-            let writtenDigest: string | undefined
-            if (platform.isTauri && savePath === tab.path && disk.has(tab.id) && (await platform.supportsCasWrite())) {
-              const known = disk.get(tab.id)!
-              const expectedSha256 = 'digest' in known ? known.digest : await digest(known.bytes)
-              try {
-                writtenDigest = await platform.writeFile(savePath, bytes, { history, label: opts?.label, expectedSha256 })
-              } catch (err) {
-                if (!String(err).includes('__WRITAN_CONFLICT__')) throw err
-                if (!(await confirmConflict())) return false
-                writtenDigest = await platform.writeFile(savePath, bytes, { history, label: opts?.label })
-              }
+            const how: SaveOptions = { history: useSettings.getState().history, label: opts?.label, quiet: opts?.quiet }
+            let saved: Saved | null
+            if (savePath === tab.path && disk.has(tab.id)) {
+              saved = await saveOver(tab, savePath, bytes, how)
+              if (!saved) return false
             } else {
-              // Another app, or another tab on this file, changed it since: ask before writing over that.
-              if (savePath === tab.path && !(await unchangedOnDisk(tab.id, savePath))) {
-                if (!(await confirmConflict())) return false
-              }
               if (normalizedPpt && savePath !== tab.path && (await platform.pathExists(savePath))) {
                 const ok = await platform.confirmDialog(`“${platform.basename(savePath)}” already exists. Saving replaces it.`, { title: 'Replace file?', okLabel: 'Replace', danger: true })
                 if (!ok) return false
               }
-              writtenDigest = await platform.writeFile(savePath, bytes, { history, label: opts?.label })
+              saved = { path: savePath, digest: await platform.writeFile(savePath, bytes, { history: how.history, label: how.label }) }
             }
+            const { path: savedPath, digest: writtenDigest } = saved
+            unconfirmed.delete(tab.id)
             if (typeof writtenDigest === 'string' && writtenDigest.length === 64) rememberDigest(tab.id, writtenDigest)
             else await remember(tab.id, bytes, true)
-            const title = stripExtension(platform.basename(savePath))
+            const title = stripExtension(platform.basename(savedPath))
             const dirty = (edits.get(tab.id) ?? 0) !== editsBefore || editor.getRevision?.() !== revisionBefore || getEditor(tab.id) !== editor
             if (!dirty) editor.markSaved?.()
-            set({ tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, path: savePath, title, dirty, recovered: dirty && t.recovered, startsDirty: dirty ? t.startsDirty : undefined } : t)) })
-            addRecent(savePath, tab.kind)
+            set({ tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, path: savedPath, title, dirty, recovered: dirty && t.recovered, startsDirty: dirty ? t.startsDirty : undefined } : t)) })
+            addRecent(savedPath, tab.kind)
             previewHooks.saved(tab.id)
             track('document_saved', { kind: usageKind(tab.kind), autosave: !!opts?.quiet })
-            recordSave(savePath)
+            recordSave(savedPath)
             return true
           })
         } catch (err) {
@@ -1163,6 +1234,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const closedPaths = path ? [...get().closedPaths, path].slice(-20) : get().closedPaths
       edits.delete(tabId)
       disk.delete(tabId)
+      unconfirmed.delete(tabId)
+      compareTabs.delete(tabId)
       pictureWriters.delete(tabId)
       useWoken.setState((s) => {
         if (!(tabId in s)) return s

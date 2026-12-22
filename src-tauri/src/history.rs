@@ -659,6 +659,23 @@ pub fn remember_original(root: &Path, file: &Path) {
     let _ = add_version_hashed(root, log, pin.hash.clone(), size, source, None, file);
 }
 
+/// The file on disk as an "outside" version, for a save that must not lose it: unlike
+/// `remember_original`, always, and with an error when it can't. Returns the kept bytes' digest.
+pub fn keep_current(root: &Path, file: &Path) -> std::io::Result<String> {
+    let key = file.to_string_lossy();
+    let _pending = PendingWrite::begin(&key, lock_log(&key));
+    let disk = stamp(file);
+    let (pin, size) = store_file_object(root, file, MIN_SAVING_ON_SAVE)?;
+    let hash = pin.hash.clone();
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut log = read_log(root, &key);
+    // With history off, the save after this isn't recorded. This stamp stops matching then, so
+    // the first save once it's on again keeps that one too.
+    log.disk = disk;
+    add_version_hashed(root, log, hash.clone(), size, "outside", None, file)?;
+    Ok(hash)
+}
+
 /// A version just saved using a precomputed SHA-256 digest; `disk` is the stamp right after save.
 /// `bytes` may be `None` when `files.rs` saw the object already stored on disk (avoiding a clone).
 pub fn record_with_hash_opt(
@@ -995,6 +1012,56 @@ mod tests {
             b"theirs, longer"
         );
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn keep_current_always_keeps_the_file_or_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = &dir.path().join("history");
+        let file = dir.path().join("notes.md");
+        let versions = || list_versions(root, &file.to_string_lossy());
+        assert!(keep_current(root, &file).is_err(), "no file to keep");
+
+        // No log yet, then one without a stamp, which `remember_original` skips.
+        fs::write(&file, b"theirs").unwrap();
+        assert_eq!(keep_current(root, &file).unwrap(), sha256_hex(b"theirs"));
+        assert_eq!(versions()[0].source, "outside");
+        record(root, &file, b"mine", None, None).unwrap();
+        fs::write(&file, b"theirs again").unwrap();
+        let kept = keep_current(root, &file).unwrap();
+        assert_eq!(versions().len(), 3);
+        assert_eq!(
+            (versions()[0].source.as_str(), &versions()[0].hash),
+            ("outside", &kept)
+        );
+        assert_eq!(read_object(root, &kept).unwrap(), b"theirs again");
+
+        // The same bytes again are already kept.
+        keep_current(root, &file).unwrap();
+        assert_eq!(versions().len(), 3);
+
+        // A save history didn't record is kept by the next one it does.
+        fs::write(&file, b"saved with history off").unwrap();
+        remember_original(root, &file);
+        assert_eq!(versions()[0].hash, sha256_hex(b"saved with history off"));
+    }
+
+    #[test]
+    fn keep_current_fails_when_history_cannot_be_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.md");
+        fs::write(&file, b"theirs").unwrap();
+        // A file where the folder of objects, then of logs, should be.
+        for part in ["objects", "logs"] {
+            let root = dir.path().join(part);
+            fs::create_dir_all(&root).unwrap();
+            fs::write(root.join(part), b"").unwrap();
+            assert!(keep_current(&root, &file).is_err(), "{part}");
+        }
+        assert!(!LOCK
+            .lock()
+            .unwrap()
+            .contains(file.to_string_lossy().as_ref()));
     }
 
     #[test]

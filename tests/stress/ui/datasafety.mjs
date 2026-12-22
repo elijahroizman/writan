@@ -158,7 +158,7 @@ try {
     try { await w.save(id, { quiet: true }); return 'saved' } catch (e) { return String(e) }
   }, b.id)
   check('quiet conflict rejects without a dialog or write', /changed/.test(quiet) && await dialog.count() === 0 && (await written(path)).equals(aBytes))
-  await expectDialog(ws((w, id) => w.save(id), b.id), /changed on disk/, 'Save Anyway')
+  await expectDialog(ws((w, id) => w.save(id), b.id), /changed on disk/, 'Replace')
   check('explicit overwrite writes the chosen copy', (await written(path)).toString().includes('from B'))
 
   // A real content change with identical size AND timestamp must still be noticed.
@@ -175,10 +175,10 @@ try {
   check('failed conflict read never writes', (await written(path)).equals(outside))
   await page.evaluate(() => (window.__fake.failRead = null))
   await page.evaluate((p) => window.__fake.infoOverride.set(p, { exists: false, isDir: false, size: 0, modifiedMs: 0 }), path)
-  await expectDialog(save(), /changed on disk/)
+  await expectDialog(save(), /isn’t there anymore/)
   check('external deletion requires confirmation before recreation', (await written(path)).equals(outside))
   await page.evaluate((p) => window.__fake.infoOverride.delete(p), path)
-  await expectDialog(save(), /changed on disk/, 'Save Anyway')
+  await expectDialog(save(), /changed on disk/, 'Replace')
 
   // An external write while a slow export is running must be checked after export finishes.
   const exportPath = path
@@ -200,7 +200,7 @@ try {
   await page.evaluate(() => window.__fake.finishExport())
   await expectDialog(slowSave, /changed on disk/)
   check('external change during export survives Cancel', (await written(exportPath)).equals(duringExport))
-  await expectDialog(save(), /changed on disk/, 'Save Anyway')
+  await expectDialog(save(), /changed on disk/, 'Replace')
 
   // Dock Quit follows the same page confirmation even immediately after an edit.
   await edit(' before Dock Quit')
