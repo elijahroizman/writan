@@ -379,8 +379,8 @@ async fn open<A: Access>(
             }
             let end = Read {
                 sha256: history::format_sha256(hasher.finalize()),
-                changed: at != meta.len()
-                    || file.metadata().map(|m| files::stamp_of(&m)).ok() != Some(now),
+                // By its path: a save by another program may have put a new file there.
+                changed: at != meta.len() || files::stamp_text(&full) != Some(now),
             };
             let _ = tx.blocking_send(Ok(Piece::End(end)));
             Ok(())

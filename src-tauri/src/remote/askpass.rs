@@ -1,0 +1,215 @@
+//! `ssh`'s questions, asked in the app: a password, a key's passphrase, a code, whether to trust a
+//! new server. `ssh` runs this same program for each (`SSH_ASKPASS`), which sends the question to
+//! the running app over a loopback socket and prints the answer.
+//!
+//! Only a program that was given the connection's token may ask, and the token stops working once
+//! the connection is up or has failed. An answer goes from the page to `ssh` and is kept nowhere.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::sync::{mpsc, LazyLock, Mutex};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+/// Tells `ssh`'s copy of this program where the app listens: `<port>:<token>`.
+pub const VAR: &str = "WRITAN_ASKPASS";
+
+/// A question or an answer is at most this long.
+const MAX: u64 = 16 << 10;
+
+struct Pending {
+    answer: mpsc::Sender<Option<String>>,
+}
+
+#[derive(Default)]
+struct State {
+    port: Option<u16>,
+    /// The host each token's connection is for.
+    tokens: HashMap<String, String>,
+    questions: HashMap<String, Pending>,
+}
+
+static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
+
+fn state() -> std::sync::MutexGuard<'static, State> {
+    STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn token() -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("random bytes");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// One connection's permission to ask. It ends when this is dropped.
+pub struct Asking {
+    token: String,
+    port: u16,
+}
+
+impl Asking {
+    pub fn start(host: &str) -> Result<Asking, String> {
+        let mut state = state();
+        let port = match state.port {
+            Some(port) => port,
+            None => {
+                let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                    .map_err(|e| format!("Couldn't get ready to sign in: {e}"))?;
+                let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+                std::thread::Builder::new()
+                    .name("writan-askpass".into())
+                    .spawn(move || {
+                        for stream in listener.incoming().flatten() {
+                            std::thread::spawn(move || {
+                                let _ = question(stream);
+                            });
+                        }
+                    })
+                    .map_err(|e| e.to_string())?;
+                state.port = Some(port);
+                port
+            }
+        };
+        let token = token();
+        state.tokens.insert(token.clone(), host.to_owned());
+        Ok(Asking { token, port })
+    }
+
+    /// The value for `VAR`.
+    pub fn var(&self) -> String {
+        format!("{}:{}", self.port, self.token)
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        state().tokens.remove(&self.token);
+    }
+}
+
+fn kind(text: &str, hint: &str) -> &'static str {
+    match hint {
+        // "Touch your security key": `ssh` ends this program when that's done.
+        "none" => "notice",
+        "confirm" => "yesNo",
+        _ if text.contains("(yes/no") => "yesNo",
+        _ => "secret",
+    }
+}
+
+/// Passes one question to the page, and its answer back.
+fn question(stream: TcpStream) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut line = String::new();
+    BufReader::new((&stream).take(MAX)).read_line(&mut line)?;
+    let ask: Value = serde_json::from_str(&line)?;
+    let given = ask["token"].as_str().unwrap_or_default();
+    // A map lookup by a 256-bit random token: timing tells nothing useful.
+    let Some(host) = state().tokens.get(given).cloned() else {
+        return Ok(());
+    };
+    let text: String = ask["text"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .take(4000)
+        .collect();
+    let kind = kind(&text, ask["hint"].as_str().unwrap_or_default());
+    let id = token();
+    let (tx, rx) = mpsc::channel();
+    state()
+        .questions
+        .insert(id.clone(), Pending { answer: tx.clone() });
+    let told = super::client::tell(json!({
+        "type": "question", "question": id, "host": host, "text": text, "kind": kind,
+    }));
+    if !told {
+        state().questions.remove(&id);
+        return Ok(());
+    }
+    // `ssh` gave up, or no longer needs an answer: its copy of this program is gone.
+    let watched = stream.try_clone()?;
+    watched.set_read_timeout(None)?;
+    let gone = tx;
+    std::thread::spawn(move || {
+        let _ = (&watched).read(&mut [0u8; 1]);
+        let _ = gone.send(None);
+    });
+    let answer = rx.recv().ok().flatten();
+    state().questions.remove(&id);
+    super::client::tell(json!({ "type": "questionGone", "question": id }));
+    if let Some(answer) = answer {
+        let mut line = json!({ "answer": answer }).to_string();
+        line.push('\n');
+        (&stream).write_all(line.as_bytes())?;
+    }
+    stream.shutdown(std::net::Shutdown::Both)
+}
+
+/// The page's answer. `None` cancels.
+pub fn answer(question: &str, answer: Option<String>) {
+    // Without line breaks, which would end it early.
+    let answer = answer.map(|a| a.replace(['\r', '\n'], ""));
+    if let Some(pending) = state().questions.get(question) {
+        let _ = pending.answer.send(answer);
+    }
+}
+
+/// When `ssh` started this process with a question: asks the app and prints the answer. Returns
+/// the code to exit with, or `None` when this is an ordinary start.
+pub fn run() -> Option<i32> {
+    let var = std::env::var(VAR).ok()?;
+    let text = std::env::args().nth(1).unwrap_or_default();
+    let hint = std::env::var("SSH_ASKPASS_PROMPT").unwrap_or_default();
+    let ask = || -> Option<String> {
+        let (port, token) = var.split_once(':')?;
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port.parse().ok()?)).ok()?;
+        let mut line = json!({ "token": token, "text": text, "hint": hint }).to_string();
+        line.push('\n');
+        stream.write_all(line.as_bytes()).ok()?;
+        let mut answer = String::new();
+        BufReader::new(stream.take(MAX))
+            .read_line(&mut answer)
+            .ok()?;
+        let answer: Value = serde_json::from_str(&answer).ok()?;
+        answer["answer"].as_str().map(str::to_owned)
+    };
+    let Some(answer) = ask() else { return Some(1) };
+    // For "confirm" ssh looks only at the exit code.
+    if hint == "confirm" && answer != "yes" {
+        return Some(1);
+    }
+    let mut out = std::io::stdout();
+    let sent = writeln!(out, "{answer}").and_then(|()| out.flush());
+    Some(i32::from(sent.is_err()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_what_ssh_asks_for() {
+        let new = "The authenticity of host 'bbb' can't be established.\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ";
+        assert_eq!(kind(new, ""), "yesNo");
+        assert_eq!(kind("eli@bbb's password: ", ""), "secret");
+        assert_eq!(kind("Confirm user presence for key", "none"), "notice");
+    }
+
+    #[test]
+    fn a_stranger_or_a_late_question_gets_nothing() {
+        let asking = Asking::start("bbb").unwrap();
+        let port = asking.port;
+        let token = asking.token.clone();
+        drop(asking);
+        for t in ["", &token] {
+            let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+            writeln!(s, "{}", json!({ "token": t, "text": "password" })).unwrap();
+            let mut got = String::new();
+            s.read_to_string(&mut got).unwrap();
+            assert_eq!(got, "");
+        }
+    }
+}

@@ -85,18 +85,21 @@ pub fn write_file<R: tauri::Runtime>(
     let no_clobber = header("x-no-clobber").is_some();
     let expected = header("x-expected-sha256");
     let keep_current = header("x-keep-current").is_some();
-    // Another computer's file is saved there, without this computer's version history.
+    // Another computer's file is saved there, and its versions are kept there.
     if let Some((id, there)) = crate::remote::split(&path.to_string_lossy()) {
-        if keep_current {
-            // Its Writan would save without keeping the file, so don't send it.
-            return Err("Writan can’t keep the other version on that computer yet, so nothing was replaced. Choose Keep both instead.".into());
-        }
+        let save = writan_server::proto::Save {
+            path: there.into(),
+            expected: expected.map(str::to_owned),
+            create: no_clobber,
+            history: header("x-history").is_some(),
+            label: header("x-history-label").map(percent_decode).transpose()?,
+            keep_current,
+            ..Default::default()
+        };
         return crate::remote::client::block(crate::remote::client::write(
             id.into(),
-            there.into(),
+            save,
             bytes.clone(),
-            expected.map(str::to_owned),
-            no_clobber,
         ));
     }
     let seen = check_unchanged(&path, expected.filter(|_| !no_clobber))?;
@@ -201,13 +204,12 @@ fn agent(global: Option<Duration>, body: Option<Duration>) -> ureq::Agent {
 }
 
 #[tauri::command(async)]
-pub fn path_info(path: String) -> PathInfo {
+pub fn path_info(path: String) -> Result<PathInfo, String> {
     if let Some((id, there)) = crate::remote::split(&path) {
-        // One that can't be reached reads as missing, like a file on a drive that's gone.
-        return crate::remote::client::block(crate::remote::client::info(id.into(), there.into()))
-            .unwrap_or_default();
+        let (id, there) = (id.to_owned(), there.to_owned());
+        return crate::remote::client::block(crate::remote::client::info(id, there));
     }
-    info_of(&path)
+    Ok(info_of(&path))
 }
 
 /// A folder's contents for the folder sidebar: subfolders first, then files, each by name
