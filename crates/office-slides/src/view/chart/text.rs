@@ -65,6 +65,19 @@ impl<'a> Texts<'a> {
         self.add(ctx, &self.of(part))
     }
 
+    /// The fill and outline a part of the chart sits on.
+    pub fn frame(&self, part: Option<&Element>, w: f64, h: f64, out: &mut Vec<Item>) {
+        let props = part.and_then(|p| p.child(ns::C, "spPr"));
+        let css = |c: Color| self.paint.color_with_override(&c, self.map).css();
+        let line = props.and_then(|p| p.child(ns::A, "ln"));
+        let (fill, stroke) = (area(props).map(css), solid(line).map(css));
+        if fill.is_some() || stroke.is_some() {
+            let sw = if stroke.is_some() { line.and_then(|l| l.attr("w")?.parse::<f64>().ok()).map_or(1., |w| w / 9525.) } else { 0. };
+            let d = format!("M0 0H{0}V{1}H0Z", r(w), r(h));
+            out.push(Item::Path { x: 0., y: 0., d, fill, stroke, sw: r(sw), dash: dash(line), ink: false });
+        }
+    }
+
     /// The chart's title or an axis's, whose runs can each look different. PowerPoint makes both
     /// bold, and the chart's title a fifth larger than the rest, unless the title says otherwise.
     pub fn title(&self, ctx: &mut Ctx, title: Option<&Element>, text: &str, main: bool, width: f64) -> Option<Block> {
