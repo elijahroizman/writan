@@ -45,7 +45,7 @@ use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use p2p::{Build, DirectoryEntry, HostEvents, Listing, P2pClient, P2pHost};
-use paused::{Choice, Found, Old};
+use paused::{AtLaunch, Choice, Found, Resumed};
 pub(crate) use random::random_text;
 use server::RelayBridge;
 use server::Server;
@@ -727,17 +727,18 @@ fn files_root<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     Some(app.path().app_data_dir().ok()?.join("collab"))
 }
 
-/// Goes on sharing the document at `path`, whose file holds `sha`, if that was paused. The page
-/// then connects to `localUrl` and says hello with `hostKey`, as someone new, and gets the document
-/// from the relay, with what isn't in the file. Then `collab_publish` lets the others back in.
+/// Goes on sharing the document at `path`, if that was paused. The page then connects to `localUrl`
+/// and says hello with `hostKey`, as someone new, and gets the document from the relay, with what
+/// isn't in the file. Then `collab_publish` lets the others back in.
 ///
 /// `null` when nothing was paused. `changed` when something else changed the file meanwhile: then
-/// the page asks, and either calls this again with `shared`, or `collab_forget`.
+/// the page asks, and either calls this again with `shared`, or `collab_forget`. `sha` is what the
+/// file holds, for one that only the page can read (on a server).
 #[tauri::command]
 pub async fn collab_resume<R: Runtime>(
     app: AppHandle<R>,
     path: String,
-    sha: String,
+    sha: Option<String>,
     shared: bool,
 ) -> Result<Option<Resumed>, String> {
     let Some(root) = files_root(&app) else {
@@ -746,7 +747,7 @@ pub async fn collab_resume<R: Runtime>(
     let choice = if shared { Choice::Shared } else { Choice::Ask };
     let found = tauri::async_runtime::spawn_blocking(move || {
         // Not one that can't be read, is a later Writan's, or is open in another.
-        paused::open(&root, &path, &sha, choice).unwrap_or(Found::Nothing)
+        paused::open(&root, &path, sha.as_deref(), choice).unwrap_or(Found::Nothing)
     });
     let opened = match found.await.map_err(|e| e.to_string())? {
         Found::Nothing => return Ok(None),
@@ -756,36 +757,7 @@ pub async fn collab_resume<R: Runtime>(
     let mut slot = SERVER.lock().unwrap();
     let server =
         running(&mut slot, files_root(&app)).map_err(|e| format!("Couldn't start sharing: {e}"))?;
-    let (head, port) = (&opened.contents.head, server.port());
-    let info = ShareInfo {
-        local_url: format!("ws://127.0.0.1:{port}/v1/{}", head.session),
-        session: head.session.clone(),
-        token: head.token.clone(),
-        host_key: head.host_key.clone().unwrap_or_default(),
-        port,
-        published: None,
-    };
-    if !server.resume(opened.store, &opened.contents) {
-        return Ok(None);
-    }
-    Ok(Some(Resumed::Open {
-        info,
-        saved: opened.saved,
-    }))
-}
-
-#[derive(Serialize)]
-#[serde(tag = "t", rename_all = "lowercase")]
-pub enum Resumed {
-    Changed {
-        session: String,
-    },
-    Open {
-        #[serde(flatten)]
-        info: ShareInfo,
-        /// Whether the file has everything the document has.
-        saved: bool,
-    },
+    Ok(paused::go_on(server, opened))
 }
 
 /// Deletes a paused session: the person goes on with the document's file instead.
@@ -807,19 +779,18 @@ async fn forget_folder<R: Runtime>(app: &AppHandle<R>, folder: String) -> Result
         .map_err(|e| format!("Couldn't delete it: {e:?}"))
 }
 
-/// Clears away paused sessions nobody needs, and returns those the person has to decide about
-/// (`paused::old`). The page asks once, after it has started.
+/// What was paused before Writan started (`paused::at_launch`). The page asks once.
 #[tauri::command]
-pub async fn collab_old<R: Runtime>(app: AppHandle<R>) -> Vec<Old> {
+pub async fn collab_at_launch<R: Runtime>(app: AppHandle<R>) -> AtLaunch {
     let Some(root) = files_root(&app) else {
-        return Vec::new();
+        return AtLaunch::default();
     };
-    let old = move || paused::old(&root, std::time::SystemTime::now()).unwrap_or_default();
-    let old = tauri::async_runtime::spawn_blocking(old).await;
-    old.unwrap_or_default()
+    let look = move || paused::at_launch(&root, std::time::SystemTime::now()).unwrap_or_default();
+    let found = tauri::async_runtime::spawn_blocking(look).await;
+    found.unwrap_or_default()
 }
 
-/// What the person decided about one of `collab_old`: to delete it, or keep it as long again.
+/// What the person decided about one of `AtLaunch::old`: to delete it, or keep it as long again.
 #[tauri::command]
 pub async fn collab_old_done<R: Runtime>(
     app: AppHandle<R>,
@@ -827,7 +798,12 @@ pub async fn collab_old_done<R: Runtime>(
     delete: bool,
 ) -> Result<(), String> {
     if delete {
-        return forget_folder(&app, folder).await;
+        let session = folder.strip_prefix("host-").unwrap_or_default().to_owned();
+        forget_folder(&app, folder).await?;
+        if let Some(server) = SERVER.lock().unwrap().as_ref() {
+            server.forget(&session);
+        }
+        return Ok(());
     }
     let root = files_root(&app).ok_or("Writan's data folder can't be found.")?;
     tauri::async_runtime::spawn_blocking(move || store::keep_longer(&root, &folder))
@@ -852,12 +828,23 @@ fn running(slot: &mut Option<Server>, root: Option<PathBuf>) -> std::io::Result<
 /// directory. When nothing else is shared, the relay stops listening, and when nothing is shared
 /// over the internet or the network, so does that endpoint.
 #[tauri::command]
-pub async fn collab_unshare(session: String) {
+pub async fn collab_unshare<R: Runtime>(app: AppHandle<R>, session: String) {
     // The relay first, so guests over the internet get its `end` before the endpoint closes.
-    if let Some(server) = SERVER.lock().unwrap().as_ref() {
-        server.end_session(&session);
-    }
+    let paused = {
+        let server = SERVER.lock().unwrap();
+        server.as_ref().is_some_and(|server| {
+            server.end_session(&session);
+            // The connection of the page that shared it went first.
+            let paused = server.is_paused(&session);
+            server.forget(&session);
+            paused
+        })
+    };
     close_session(&session, false).await;
+    if paused {
+        // Its document is still open, with everything in it.
+        let _ = forget_folder(&app, format!("host-{session}")).await;
+    }
 }
 
 /// The document is closed here: everyone is told and disconnected, and sharing goes on when it's

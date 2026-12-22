@@ -11,7 +11,7 @@
 //! fresh snapshot is a later step.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -335,6 +335,8 @@ pub struct Relay {
     sessions: HashMap<String, Session>,
     /// Who had a seat in the sessions that paused, to tell them that when they try to come back.
     paused: HashMap<String, HashMap<String, Seat>>,
+    /// Sessions paused before this relay started, which it only knows by name.
+    earlier: HashSet<String>,
     conns: HashMap<ConnId, Conn>,
 }
 
@@ -674,6 +676,7 @@ impl Relay {
             policy,
             sessions: HashMap::new(),
             paused: HashMap::new(),
+            earlier: HashSet::new(),
             conns: HashMap::new(),
         }
     }
@@ -819,7 +822,7 @@ impl Relay {
                 });
             }
         }
-        self.paused.remove(&head.session);
+        self.forget(&head.session);
         self.sessions.insert(head.session.clone(), s);
         true
     }
@@ -1172,16 +1175,23 @@ impl Relay {
         }
     }
 
-    /// Whether a session paused here and hasn't gone on.
+    /// Whether a session is paused, and hasn't gone on.
     pub fn is_paused(&self, session: &str) -> bool {
-        self.paused.contains_key(session)
+        self.paused.contains_key(session) || self.earlier.contains(session)
     }
 
-    /// A paused session won't go on after all.
+    /// A session was paused before this relay started.
+    pub fn expect(&mut self, session: String) {
+        self.earlier.insert(session);
+    }
+
+    /// A paused session goes on, or won't after all.
     pub fn forget(&mut self, session: &str) {
         self.paused.remove(session);
+        self.earlier.remove(session);
     }
 
+    /// Whether nothing is shared, nor paused since this relay started.
     pub fn is_idle(&self) -> bool {
         self.sessions.is_empty() && self.paused.is_empty()
     }
@@ -1257,6 +1267,14 @@ impl Relay {
         let session_id = self.conns[&conn].session.clone();
         if !self.sessions.contains_key(&session_id) {
             match (self.policy, &hello.snapshot) {
+                (Policy::Registered, _) if self.is_paused(&session_id) => {
+                    return refuse(
+                        &mut self.conns,
+                        conn,
+                        "paused",
+                        "The person sharing doesn't have this document open right now.",
+                    )
+                }
                 (Policy::Registered, _) => {
                     return refuse(
                         &mut self.conns,

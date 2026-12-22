@@ -43,7 +43,7 @@ use super::keep::{self, Done, Keeper};
 use super::mcp::{self, Mcp, SharedMcp};
 use super::relay::{Bytes, ConnId, Outgoing, Policy, Relay, Seat, Utf8Bytes, MAX_FRAME};
 use super::socket::{pump, runtime, Cmd, Incoming};
-use super::store::{Contents, Head, Note, OpenError, Record, Store, StoreError};
+use super::store::{self, Contents, Head, Note, OpenError, Record, Store, StoreError};
 
 /// A connection must finish its handshake and send its hello within this long.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -489,7 +489,12 @@ impl Server {
     }
 
     /// Keeps every session shared from now on in a file in `root` (`keep.rs`).
+    /// Whoever comes back to one that's there already hears that it's paused.
     pub fn keep_files(&self, root: PathBuf) {
+        let paused = store::sessions(&root);
+        let mut state = self.state.lock().unwrap();
+        paused.for_each(|session| state.relay.expect(session));
+        drop(state);
         self.keep_with(
             keep::LIMIT,
             keep::MOST,
@@ -590,12 +595,17 @@ impl Server {
         sessions
     }
 
+    /// See `Relay::is_paused`.
+    pub fn is_paused(&self, session: &str) -> bool {
+        self.state.lock().unwrap().relay.is_paused(session)
+    }
+
     /// See `Relay::forget`.
     pub fn forget(&self, session: &str) {
         self.state.lock().unwrap().relay.forget(session);
     }
 
-    /// Whether nothing is shared, nor paused since this server started.
+    /// See `Relay::is_idle`.
     pub fn is_idle(&self) -> bool {
         self.state.lock().unwrap().relay.is_idle()
     }
