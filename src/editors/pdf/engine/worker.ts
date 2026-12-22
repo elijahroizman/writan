@@ -15,7 +15,7 @@ import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
 import { ALIAS, joinFields, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
-import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageTextStats, Request, Response } from './protocol'
+import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageTextStats, Request, Response, TextBox, TextDrawing, UndrawnText } from './protocol'
 
 type Module = Awaited<ReturnType<typeof init>>
 
@@ -34,6 +34,8 @@ interface NativeInternals {
   cache: { getContext(id: string): DocCtx | undefined; updateConfig(config: { maxPagesPerDocument: number; pageTtl: number }): void }
   readPageBoxes(docPtr: number, index: number, boxPtr: number): PdfPageObject['boxes']
   convertPagePointToDevicePoint(doc: PdfDocumentObject, page: PdfPageObject, p: { x: number; y: number }): { x: number; y: number }
+  getAnnotationByName(pagePtr: number, id: string): number
+  setAppearanceFromPdf(docPtr: number, annot: number, pdf: ArrayBuffer): boolean
   exportAnnotationAppearanceAsPdf(doc: PdfDocumentObject, page: PdfPageObject, annot: PdfAnnotationObject): { toPromise(): Promise<ArrayBuffer> }
 }
 
@@ -1855,7 +1857,214 @@ async function createAnnotation(key: number, annot: PdfAnnotationObject, image: 
   if (annot.type === PdfAnnotationSubtype.FREETEXT && ((p.rotation % 4) + 4) % 4 !== 0) {
     rotateFreeTextAppearance(p, annot, id as string)
   }
+  noteFreeText(key, annot, id as string)
   return id
+}
+
+// ── Text PDFium has no font for
+
+/** Letters outside Windows-1252, which PDFium's own fonts and the standard ones in other readers don't have. */
+const NEEDS_FONT = /[^\t\n\r\x20-\x7e\xa0-\xff€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]/u
+
+/** Annotations waiting for `drawText`, by id: their last edit, and how the drawing is turned. */
+const awaitingText = new Map<string, { token: number; matrix: number[] | null }>()
+/** What the request being answered left undrawn; goes out with its response. */
+let undrawnNow: UndrawnText[] = []
+
+const TURNS: Record<number, number[]> = { 1: [0, 1, -1, 0, 0, 0], 2: [-1, 0, 0, -1, 0, 0], 3: [0, -1, 1, 0, 0, 0] }
+
+/** The part of a text box its font (PdfStandardFont) says. */
+function fontOf(font: number | undefined): Pick<TextBox, 'family' | 'bold' | 'italic'> {
+  const f = font !== undefined && font >= 0 && font < 12 ? font : 4 /* Helvetica */
+  const style = f % 4
+  return { family: f < 4 ? 'Courier New' : f < 8 ? 'Arial' : 'Times New Roman', bold: style === 1 || style === 2, italic: style >= 2 }
+}
+
+function leaveUndrawn(key: number, id: string, box: TextBox, matrix: number[] | null) {
+  const token = nextToken++
+  awaitingText.set(id, { token, matrix })
+  undrawnNow.push({ key, id, token, box })
+}
+
+function noteFreeText(key: number, annot: PdfAnnotationObject, id: string) {
+  if (annot.type !== PdfAnnotationSubtype.FREETEXT) return
+  awaitingText.delete(id)
+  if (!NEEDS_FONT.test(annot.contents)) return
+  const opacity = Math.round(255 * Math.min(1, Math.max(0, annot.opacity ?? 1)))
+  const { strokeColor, strokeWidth } = annot as { strokeColor?: string; strokeWidth?: number }
+  const box: TextBox = {
+    ...fontOf(annot.fontFamily),
+    text: annot.contents,
+    // As the reader sees it, whichever way the page is turned.
+    width: annot.rect.size.width,
+    height: annot.rect.size.height,
+    size: annot.fontSize || 12,
+    color: `${annot.fontColor || '#000000'}${opacity.toString(16).padStart(2, '0')}`,
+    align: annot.textAlign ?? 0,
+    middle: annot.verticalAlign === 1,
+    wrap: true,
+    pad: 0,
+    background: annot.color ?? annot.backgroundColor,
+    border: strokeColor,
+    borderWidth: strokeWidth,
+  }
+  leaveUndrawn(key, id, box, TURNS[((page(key).rotation % 4) + 4) % 4] ?? null)
+}
+
+/**
+ * The keys of the pages a field shows on, the edited one first. PDFium draws a new answer only where
+ * it was typed, so this also has it draw the field's other places again.
+ */
+function fieldPages(key: number, id: string): number[] {
+  const pages = [key]
+  const pc = ctx().acquirePage(indexOf(key))
+  const form = openForm(pc.pagePtr)
+  const edited = internals.getAnnotationByName(pc.pagePtr, id)
+  try {
+    if (!edited || mod.FPDFAnnot_GetFormControlCount(form.handle, edited) < 2) return pages
+    const field = mod.EPDFAnnot_GetFormFieldObjectNumber(form.handle, edited)
+    const button = [PDF_FORM_FIELD_TYPE.CHECKBOX, PDF_FORM_FIELD_TYPE.RADIOBUTTON].includes(mod.FPDFAnnot_GetFormFieldType(form.handle, edited))
+    const { docPtr } = ctx()
+    for (const p of doc!.pages) {
+      const at = info(p).key
+      for (let i = mod.EPDFPage_GetAnnotCountRaw(docPtr, p.index) - 1; i >= 0; i--) {
+        const annot = mod.EPDFPage_GetAnnotRaw(docPtr, p.index, i)
+        if (!annot) continue
+        if (mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.WIDGET && mod.EPDFAnnot_GetFormFieldObjectNumber(form.handle, annot) === field) {
+          if (!pages.includes(at)) pages.push(at)
+          // A button only switches between the drawings it has.
+          if (!button) mod.EPDFAnnot_GenerateFormFieldAP(annot)
+        }
+        mod.FPDFPage_CloseAnnot(annot)
+      }
+    }
+    return pages
+  } finally {
+    if (edited) mod.FPDFPage_CloseAnnot(edited)
+    form.close()
+    pc.release()
+  }
+}
+
+/** PDFium's fields hold 16 bits a character, so an emoji typed into one comes out as another character. */
+function setFieldValue(key: number, id: string, text: string) {
+  const pc = ctx().acquirePage(page(key).index)
+  const form = openForm(pc.pagePtr)
+  const bytes = 2 * (text.length + 1)
+  const buf = scratch(bytes)
+  try {
+    const a = internals.getAnnotationByName(pc.pagePtr, id)
+    if (!a) return
+    mod.pdfium.stringToUTF16(text, buf, bytes)
+    mod.EPDFAnnot_SetFormFieldValue(form.handle, a, buf)
+    mod.FPDFPage_CloseAnnot(a)
+  } finally {
+    free(buf)
+    form.close()
+    pc.release()
+  }
+}
+
+/** What a text field holds. */
+function fieldValue(key: number, id: string): string {
+  const pc = ctx().acquirePage(indexOf(key))
+  const form = openForm(pc.pagePtr)
+  const a = internals.getAnnotationByName(pc.pagePtr, id)
+  try {
+    return a ? wide((buf, len) => mod.FPDFAnnot_GetFormFieldValue(form.handle, a, buf, len)) : ''
+  } finally {
+    if (a) mod.FPDFPage_CloseAnnot(a)
+    form.close()
+    pc.release()
+  }
+}
+
+/**
+ * After setField: draw a field's new answer everywhere it shows. Returns the keys of those pages.
+ * It's apart from setField so that an answer counts as soon as it's in, whatever happens to its drawing.
+ */
+async function drawField(key: number, annot: PdfAnnotationObject): Promise<number[]> {
+  const { id, field } = annot as PdfWidgetAnnoObject
+  const pages = fieldPages(key, id)
+  pages.forEach(forgetPage)
+  const list = field.type === PDF_FORM_FIELD_TYPE.LISTBOX
+  const typed = field.type === PDF_FORM_FIELD_TYPE.TEXTFIELD
+  const choices = field.type === PDF_FORM_FIELD_TYPE.COMBOBOX || list ? field.options : []
+  if (!typed && !NEEDS_FONT.test(choices.map((o) => o.label).join(''))) return pages
+  // PDFium draws dots for a password.
+  if (typed && (field.flag & PDF_FORM_FIELD_FLAG.TEXT_PASSWORD || !NEEDS_FONT.test(fieldValue(key, id)))) return pages
+  const widgets: { key: number; widget: PdfWidgetAnnoObject }[] = []
+  for (const at of pages) {
+    for (const widget of await task(engine.getPageAnnotations(doc!, page(at)))) {
+      if (widget.type === PdfAnnotationSubtype.WIDGET && (widget.id === id || (field.name && widget.field.name === field.name))) widgets.push({ key: at, widget })
+    }
+  }
+  for (const { key: at, widget } of widgets) {
+    const f = widget.field
+    const options = f.type === PDF_FORM_FIELD_TYPE.COMBOBOX || f.type === PDF_FORM_FIELD_TYPE.LISTBOX ? f.options : []
+    const text = list ? options.map((o) => o.label).join('\n') : typed ? f.value : (options.find((o) => o.isSelected)?.label ?? '')
+    awaitingText.delete(widget.id)
+    if (!NEEDS_FONT.test(text)) continue
+    const pc = ctx().acquirePage(page(at).index)
+    const a = internals.getAnnotationByName(pc.pagePtr, widget.id)
+    const buf = scratch(24)
+    try {
+      if (!a || !mod.EPDFAnnot_GetRect(a, buf)) continue
+      const [w, h] = [Math.abs(getF(buf + 8) - getF(buf)), Math.abs(getF(buf + 12) - getF(buf + 4))]
+      const align = mod.FPDFAnnot_GetNumberValue(a, 'Q', buf) ? getF(buf) : 0
+      // PDFium turned its own drawing as the field asks (/MK /R): turn this one the same way.
+      const m = mod.EPDFAnnot_GetAPMatrix(a, AppearanceMode.Normal, buf) ? [0, 4, 8, 12].map((o) => Math.round(getF(buf + o))) : [1, 0, 0, 1]
+      const quarter = m[0] === 0
+      const multiline = !!(typed && f.flag & PDF_FORM_FIELD_FLAG.TEXT_MULTIPLINE)
+      const box: TextBox = {
+        ...fontOf(widget.fontFamily),
+        text,
+        width: quarter ? h : w,
+        height: quarter ? w : h,
+        size: widget.fontSize,
+        color: widget.fontColor || '#000000',
+        align,
+        middle: !multiline && !list,
+        wrap: multiline,
+        pad: 2,
+        comb: f.type === PDF_FORM_FIELD_TYPE.TEXTFIELD && f.flag & PDF_FORM_FIELD_FLAG.TEXT_COMB && f.maxLen ? f.maxLen : undefined,
+        selected: list ? options.flatMap((o, i) => (o.isSelected ? [i] : [])) : undefined,
+        background: widget.color,
+        border: widget.strokeColor,
+        borderWidth: mod.FPDFAnnot_HasKey(a, 'BS') ? widget.strokeWidth : mod.FPDFAnnot_GetBorder(a, buf, buf + 4, buf + 8) ? getF(buf + 8) : 1,
+      }
+      leaveUndrawn(at, widget.id, box, m[0] === 1 ? null : [...m, 0, 0])
+    } finally {
+      free(buf)
+      if (a) mod.FPDFPage_CloseAnnot(a)
+      pc.release()
+    }
+  }
+  return pages
+}
+
+function drawText(drawings: TextDrawing[]) {
+  for (const { key, id, token, pdf } of drawings) {
+    const waiting = awaitingText.get(id)
+    if (waiting?.token !== token || !byKey.has(key)) continue
+    awaitingText.delete(id)
+    const pc = ctx().acquirePage(indexOf(key))
+    const annot = internals.getAnnotationByName(pc.pagePtr, id)
+    try {
+      if (!annot) continue
+      if (!internals.setAppearanceFromPdf(ctx().docPtr, annot, pdf)) throw new Error('Couldn’t draw the text')
+      if (waiting.matrix) {
+        const m = scratch(24)
+        waiting.matrix.forEach((v, i) => mod.pdfium.setValue(m + i * 4, v, 'float'))
+        mod.EPDFAnnot_SetAPMatrix(annot, AppearanceMode.Normal, m)
+        free(m)
+      }
+    } finally {
+      if (annot) mod.FPDFPage_CloseAnnot(annot)
+      pc.release()
+    }
+    forgetPage(key)
+  }
 }
 
 /**
@@ -1926,6 +2135,7 @@ async function updateAnnotation(key: number, annot: PdfAnnotationObject) {
   const p = page(key)
   forgetPage(key)
   await task(engine.updatePageAnnotation(doc!, p, clean(annot, p.index)))
+  noteFreeText(key, annot, annot.id)
 }
 
 async function removeAnnotation(key: number, annot: PdfAnnotationObject) {
@@ -1952,13 +2162,21 @@ async function restoreAnnotation(token: number) {
   forgetPage(saved.page)
   const p = page(saved.page)
   if (saved.appearance) picturesAdded = true
-  return task(engine.createPageAnnotation(doc!, p, printable(clean(saved.annot, p.index)), (saved.appearance ? { appearance: saved.appearance } : undefined) as never))
+  const id = await task(engine.createPageAnnotation(doc!, p, printable(clean(saved.annot, p.index)), (saved.appearance ? { appearance: saved.appearance } : undefined) as never))
+  noteFreeText(saved.page, saved.annot, id as string)
+  return id
 }
 
 async function setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number }) {
   forgetPage(key)
   const v = 'text' in value ? { kind: 'text' as const, text: value.text } : 'checked' in value ? { kind: 'checked' as const, checked: value.checked } : { kind: 'selection' as const, index: value.option, isSelected: true }
   await task(engine.setFormFieldValue(doc!, page(key), annot as PdfWidgetAnnoObject, v))
+  awaitingText.delete(annot.id)
+  if ('text' in value && /[\u{10000}-\u{10ffff}]/u.test(value.text)) {
+    const { field } = annot as PdfWidgetAnnoObject
+    const most = field.type === PDF_FORM_FIELD_TYPE.TEXTFIELD ? field.maxLen : 0
+    setFieldValue(key, annot.id, most ? [...value.text].slice(0, most).join('') : value.text)
+  }
 }
 
 // ── Search and outline
@@ -2445,6 +2663,7 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   forgetPhotos()
   forgetPages()
   seeThroughs.clear()
+  awaitingText.clear()
   notPhotos.clear()
   plainStreams.clear()
   fileJpegs = null
@@ -2565,6 +2784,8 @@ const api: { [M in Method]: (...args: never[]) => unknown } = {
   removeAnnotation,
   restoreAnnotation,
   setField,
+  drawField,
+  drawText,
   search: searchPage,
   searchBatch,
   outline,
@@ -2654,6 +2875,10 @@ async function runNext() {
     if (err instanceof WebAssembly.RuntimeError) console.error(`PDFium ${req.method}`, err)
     const message = err instanceof WebAssembly.RuntimeError ? 'Writan’s PDF engine failed on this document.' : e.message || String(err)
     response.error = { message, code: e.code }
+  }
+  if (undrawnNow.length) {
+    response.undrawn = undrawnNow
+    undrawnNow = []
   }
   self.postMessage(response, transfer)
   running = false

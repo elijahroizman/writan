@@ -227,6 +227,45 @@ export interface PageLayout {
   boxes: LayoutBox[]
 }
 
+/** A form field's or text box's text and how it's set (office-pdf's `TextBoxInput` says what each means). */
+export interface TextBox {
+  text: string
+  width: number
+  height: number
+  family: 'Arial' | 'Times New Roman' | 'Courier New'
+  bold: boolean
+  italic: boolean
+  size: number
+  color: string
+  align: number
+  middle: boolean
+  wrap: boolean
+  pad: number
+  comb?: number
+  selected?: number[]
+  background?: string
+  border?: string
+  borderWidth?: number
+}
+
+/** Text an edit wrote that PDFium has no font for. `PdfEngine` draws it and answers with `drawText`. */
+export interface UndrawnText {
+  /** The page's key and the annotation's id. */
+  key: number
+  id: string
+  /** Which edit it was: a drawing that comes after a newer edit is dropped. */
+  token: number
+  box: TextBox
+}
+
+export interface TextDrawing {
+  key: number
+  id: string
+  token: number
+  /** One page, the size of the box. */
+  pdf: ArrayBuffer
+}
+
 /** Methods take a page's `key` (see PageInfo), except where they take a position in the document. */
 export interface Api {
   open(bytes: ArrayBuffer, password: string): OpenResult
@@ -263,6 +302,10 @@ export interface Api {
   removeAnnotation(key: number, annot: PdfAnnotationObject): number
   restoreAnnotation(token: number): string
   setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number }): void
+  /** Draw a filled-in field everywhere it shows, and get the keys of those pages. Goes after setField. */
+  drawField(key: number, annot: PdfAnnotationObject): number[]
+  /** Put drawings on the annotations whose text PDFium couldn't draw. */
+  drawText(drawings: TextDrawing[]): void
   search(key: number, query: string, matchCase: boolean): Match[]
   /**
    * Matches on the first of `keys` and on as many after it as fit in a short time. `searched` is
@@ -292,7 +335,7 @@ export type Method = keyof Api
 
 export type Request = { id: number; method: Method; args: unknown[]; priority: number } | { cancel: number }
 
-export type Response = { id: number; result?: unknown; error?: { message: string; code?: number } }
+export type Response = { id: number; result?: unknown; error?: { message: string; code?: number }; undrawn?: UndrawnText[] }
 
 export interface Boot {
   boot: true

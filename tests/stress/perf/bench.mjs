@@ -1871,6 +1871,77 @@ try {
     const mainThread = summarizeMainThread({ open: openMT, actions: actionsMT })
     console.log(JSON.stringify({ type, file, appMs, firstPaintMs, searchMs, repeatSearchMs, editMs, saveMs, exportMs, ...output, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'pdf-fill') {
+    // Fills a form's fields in ordinary letters, one after another, and saves. Then one in letters
+    // PDFium has no font for, which loads the exporter: `otherLettersMs` is for reading only.
+    const count = 40
+    const file = '/tmp/perf-form.pdf'
+    await page.evaluate(
+      ({ file, count }) => {
+        const da = '/DA (/Helv 11 Tf 0 g)'
+        const ids = Array.from({ length: count }, (_, i) => i + 5)
+        const objects = [
+          `<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [${ids.map((n) => `${n} 0 R`).join(' ')}] ${da} /DR << /Font << /Helv 4 0 R >> >> >> >>`,
+          '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+          `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [${ids.map((n) => `${n} 0 R`).join(' ')}] >>`,
+          '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+          ...ids.map((_, i) => {
+            const [x, y] = [40 + (i % 2) * 270, 750 - (i >> 1) * 36]
+            return `<< /Type /Annot /Subtype /Widget /FT /Tx /T (Field ${i + 1}) ${da} /F 4 /P 3 0 R /Rect [${x} ${y} ${x + 250} ${y + 18}] >>`
+          }),
+        ]
+        let out = '%PDF-1.7\n'
+        const offsets = objects.map((o, i) => {
+          const at = out.length
+          out += `${i + 1} 0 obj\n${o}\nendobj\n`
+          return at
+        })
+        const xref = out.length
+        out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`
+        out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+        window.__fake.files.set(file, Object.assign(new TextEncoder().encode(out), { mtime: 1 }))
+      },
+      { file, count },
+    )
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] .form-field.text', { timeout: 60000 })
+    const firstPaintMs = performance.now() - tOpen
+    await page.waitForTimeout(500)
+    await resetProbe(page)
+    // Until the field's page has been drawn again with what was typed.
+    const fill = (from, to, text) =>
+      page.evaluate(
+        async ({ from, to, text }) => {
+          const start = performance.now()
+          for (let i = from; i < to; i++) {
+            const drawn = new Promise((resolve, reject) => {
+              const timer = setTimeout(() => reject(new Error(`Field ${i + 1} was not drawn`)), 15000)
+              document.addEventListener('pagerendered', () => (clearTimeout(timer), resolve()), { once: true })
+            })
+            const el = document.querySelector(`.form-field.text[aria-label="Field ${i + 1}"]`)
+            el.focus()
+            el.value = text
+            el.blur()
+            await drawn
+          }
+          return performance.now() - start
+        },
+        { from, to, text },
+      )
+    const fillMs = await fill(0, count - 1, 'Anna Zoë Smith')
+    const saveMs = await page.evaluate(async () => {
+      const start = performance.now()
+      if (!(await window.__workspace.useWorkspace.getState().save()) || !window.__fake.writes.length) throw Error('PDF save failed')
+      return performance.now() - start
+    })
+    const actionsMT = await finishProbe(page)
+    const outputBytes = await page.evaluate(() => window.__fake.files.get(window.__fake.writes[0].path).length)
+    const memory = await page.evaluate(() => [...window.__pdfEngines].at(-1).call('memory', []))
+    const otherLettersMs = await fill(count - 1, count, 'Łukasz Čapek')
+    const mainThread = summarizeMainThread({ actions: actionsMT })
+    console.log(JSON.stringify({ type, file, appMs, firstPaintMs, fillMs, saveMs, otherLettersMs, outputBytes, memory, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
   } else if (type === 'pdf-sign') {
     // Initials every page of a normal PDF by hand, signs the last one, and saves. The saved size
     // shows whether a repeated picture is stored once.
