@@ -4,10 +4,10 @@
 // turned on and there's none, and to remove it again when the plugin is turned off. What's showing
 // is in src/state/tex.ts, which the app needs at startup; this loads when TeX is needed.
 
-import type { TexResult, TexService, TexStatus } from '../plugins/api'
+import type { TexProject, TexResult, TexService, TexStatus } from '../plugins/api'
 import { track } from '../state/analytics'
 import { texTestHook, useTex, type InstallProgress, type InstallVariant } from '../state/tex'
-import { confirmDialog, isLinux, isMac, isTauri, isWindows, listen } from './platform'
+import { confirmDialog, dirname, isLinux, isMac, isTauri, isWindows, listen } from './platform'
 
 const invoke = async <T>(cmd: string, args?: Record<string, unknown>) => (await import('@tauri-apps/api/core')).invoke<T>(cmd, args)
 
@@ -140,11 +140,14 @@ export function texService(tabId: string, folder: () => string | null, job: () =
     id: number
     source: string
     engine: string
+    project?: TexProject
     resolve: (result: TexResult) => void
     reject: (err: unknown) => void
   }
   let activeReqId = 0
   let pending: QueuedCompile | null = null
+  /** The folder the last compile ran in. */
+  let compiledIn: string | null = null
   // Compiles run after each pause in typing: count the first one per document.
   let counted = false
 
@@ -154,6 +157,7 @@ export function texService(tabId: string, folder: () => string | null, job: () =
 
   const runOne = async (req: QueuedCompile) => {
     activeReqId = req.id
+    compiledIn = req.project ? dirname(req.project.path) : folder()
     try {
       const hook = texTestHook()
       if (hook) {
@@ -163,9 +167,9 @@ export function texService(tabId: string, folder: () => string | null, job: () =
       const reply = await invoke<ArrayBuffer>('tex_compile', {
         key: tabId,
         source: req.source,
-        dir: folder(),
+        dir: req.project?.path ?? folder(),
         engine: req.engine,
-        job: job(),
+        job: req.project?.title ?? job(),
         requestId: req.id,
       })
       const bytes = new Uint8Array(reply)
@@ -194,7 +198,7 @@ export function texService(tabId: string, folder: () => string | null, job: () =
       const status = await refreshTex()
       return status.installed ? status : offerTexInstall()
     },
-    missingFiles: (files) => invoke('tex_missing_files', { files, dir: folder() }),
+    missingFiles: (files) => invoke('tex_missing_files', { files, dir: compiledIn ?? folder() }),
     installFiles: async (files) => {
       const names = new Intl.ListFormat('en').format(files.map((f) => f.replace(/\.sty$/, '')))
       const ok = await confirmDialog(`Writan gets ${files.length > 1 ? 'them' : 'it'} from CTAN with tlmgr, the package manager that came with your TeX. This may ask for your password.`, {
@@ -213,13 +217,13 @@ export function texService(tabId: string, folder: () => string | null, job: () =
       }
       if (activeReqId > 0) cancelNative(activeReqId)
     },
-    compile: (source, { engine }) => {
+    compile: (source, { engine, project }) => {
       if (!counted) {
         counted = true
         track('feature_used', { feature: 'latex_compile', kind: 'latex' })
       }
       return new Promise<TexResult>((resolve, reject) => {
-        const req: QueuedCompile = { id: ++nextGlobalReqId, source, engine, resolve, reject }
+        const req: QueuedCompile = { id: ++nextGlobalReqId, source, engine, project, resolve, reject }
         if (activeReqId === 0) {
           void runOne(req)
           return

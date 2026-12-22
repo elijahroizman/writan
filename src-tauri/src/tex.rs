@@ -14,6 +14,7 @@
 
 mod bib;
 pub mod packages;
+pub mod project;
 pub mod sync;
 
 use std::collections::HashMap;
@@ -1130,6 +1131,7 @@ async fn run_compile_passes(
     Ok((last_ok, said))
 }
 
+/// `dir` is the folder to compile in, or the path of the document `source` was read from.
 async fn compile(
     build_root: PathBuf,
     key: &str,
@@ -1158,9 +1160,12 @@ async fn compile(
     let log_path = build.join(format!("{job}.log"));
     let hash_path = build.join(".writan-hash");
 
-    let cwd = dir
-        .map(PathBuf::from)
-        .filter(|d| d.is_dir())
+    let at = dir.map(PathBuf::from);
+    let root = at.as_deref().filter(|p| p.is_file());
+    let cwd = root
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .or(at.clone().filter(|d| d.is_dir()))
         .unwrap_or_else(|| build.clone());
     let external_deps = has_external_deps(source);
     let preamble_split = if engine == "pdflatex" {
@@ -1205,6 +1210,10 @@ async fn compile(
         tex: &tex,
         log_path: &log_path,
     };
+
+    project::make_include_folders(source, &cwd, &build);
+    // Before TeX reads them: a file saved during the compile then counts as changed.
+    project::record(source, &ctx, root);
 
     // Precompile the preamble into a cached `.fmt` for pdflatex, with transparent fallback to full compile.
     let mut used_fmt_name: Option<String> = None;
@@ -2266,6 +2275,19 @@ mod tests {
         assert!(pdf2.is_some());
         assert!(log2.contains(":6: Undefined control sequence"), "{log2}");
         assert!(has_ext("fmt"), "the second compile builds a cached .fmt");
+        // Without the error, the `.fmt` compiles the document: no full compile follows, which
+        // would write the preamble into the build copy.
+        rt.block_on(compile(
+            root.join("build"),
+            "tab-fmt",
+            fmt_doc,
+            None,
+            "pdflatex",
+            "FmtDoc",
+            &mut cancel_rx,
+        ))
+        .unwrap();
+        assert!(!read_lossy(&root.join("build/tab-fmt/FmtDoc.tex")).contains("usepackage"));
         let _ = fs::remove_dir_all(&root);
     }
 

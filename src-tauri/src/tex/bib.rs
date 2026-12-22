@@ -82,7 +82,7 @@ fn inputs(ctx: &CompileCtx<'_>) -> OsString {
 }
 
 /// A bibliography file beside the document, or in the user's own TeX folder.
-fn resolve(ctx: &CompileCtx<'_>, name: &str) -> PathBuf {
+pub(super) fn resolve(ctx: &CompileCtx<'_>, name: &str) -> PathBuf {
     let file = ctx.cwd.join(name);
     if file.is_file() || !name.ends_with(".bib") {
         return file;
