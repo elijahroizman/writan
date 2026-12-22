@@ -37,6 +37,7 @@ use crate::sections::Section;
 use crate::{word, StoryKind, Words};
 pub(crate) use commands::same_block;
 pub use commands::{image_size, BorderScope, LinkedCell, Move, TableOp, Toggle, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
+pub(crate) use comments::unmark;
 pub use comments::CommentCmd;
 use extras::Extras;
 pub use fields::FieldsUpdated;

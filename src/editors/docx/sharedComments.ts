@@ -43,7 +43,8 @@ export function sharedThreads(file: readonly Thread[], shared: SharedComments): 
       ...note,
       replies: [...replies, ...shared.notes.filter((n) => n.thread === note.id).map(noteOf)],
       resolved: shared.resolved[note.id] ?? resolved,
-      anchor: place || !was ? { paraId: '', index: 0, start: 0, text: place?.text ?? '' } : was.anchor,
+      // One in a text box or a footnote is at a point: what it's on is only in the file.
+      anchor: { paraId: '', index: 0, start: 0, text: place?.text || (was?.anchor.text ?? '') },
       at: (place?.at ?? []).map(([path, start, end]) => ({ blockId: path.join('.'), start, end })),
     }
   }

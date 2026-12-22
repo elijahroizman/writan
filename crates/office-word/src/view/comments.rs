@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use office_core::model::{Block, Body, Inline, Paragraph};
-use office_core::xml::{ns, Element};
+use office_core::xml::{ns, Element, Node};
 use office_engine::collab;
 use office_engine::edit::Splice;
 use office_engine::pos::{self, Path, Pos};
@@ -76,7 +76,10 @@ struct Place {
 pub(crate) struct Comments {
     settled: Arc<Table>,
     now: Arc<Table>,
+    /// The file's comments that had no marker in the text when sharing started.
+    unmarked: BTreeSet<String>,
     tag: String,
+    /// The number of the last comment this copy made.
     count: u64,
     /// Goes up when a comment changes, and when one only moves, for the page.
     version: (u64, u64),
@@ -442,8 +445,12 @@ fn text_between(blocks: &[Block], from: &Pos, to: &Pos) -> String {
     parts.join("\n")
 }
 
-/// Moves every comment past a change's steps, which are in `blocks` already.
-fn follow_steps(table: &mut Arc<Table>, steps: &[WStep], blocks: &[Block]) {
+/// Moves every comment past a change's steps, which are in `blocks` already. Returns whether they
+/// changed a paragraph with a comment's marker, or that saving would put one in.
+fn follow_steps(table: &mut Arc<Table>, steps: &[WStep], blocks: &[Block]) -> bool {
+    if table.places.is_empty() {
+        return false;
+    }
     let cuts: Vec<Cut> = steps
         .iter()
         .filter_map(|s| match s {
@@ -451,9 +458,10 @@ fn follow_steps(table: &mut Arc<Table>, steps: &[WStep], blocks: &[Block]) {
             _ => None,
         })
         .collect();
-    if cuts.is_empty() || table.places.is_empty() {
-        return;
+    if cuts.is_empty() {
+        return false;
     }
+    let mut any = cuts.iter().flat_map(|c| c.s.removed.iter().chain(&c.s.inserted)).any(|b| has_marker(b, &|_| true));
     for place in Arc::make_mut(table).places.values_mut() {
         let was_lost = place.lost;
         let mut touched = false;
@@ -477,7 +485,9 @@ fn follow_steps(table: &mut Arc<Table>, steps: &[WStep], blocks: &[Block]) {
             }
         }
         place.settle(blocks, touched);
+        any |= touched;
     }
+    any
 }
 
 impl Table {
@@ -544,74 +554,123 @@ impl Table {
     }
 }
 
-/// Where a new comment's text is here: its paragraph may have changed, moved or gone since the
-/// copy that made it sent it.
+/// The id of the first paragraph in a block.
+fn first_id(b: &Block) -> Option<&str> {
+    match b {
+        Block::Paragraph(p) => para_id(p),
+        Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.blocks).find_map(first_id),
+        Block::Raw { .. } => None,
+    }
+}
+
+/// Where a comment made in a paragraph is, as sent: the paragraph with what it says, and which one
+/// comes after it, so what's between them elsewhere was split off it.
+fn sent_place(blocks: &[Block], path: &Path, (from, to): (usize, usize)) -> Option<Value> {
+    let p = pos::para(blocks, path)?;
+    let next = pos::blocks_at(blocks, path.container())?.get(path.block() as usize + 1).and_then(first_id);
+    Some(json!({ "para": para_id(p), "next": next, "path": path.0, "from": from, "to": to, "text": text::flat(p).text }))
+}
+
+/// Where a new comment's text is here ([`sent_place`]): its paragraph may have changed, moved or
+/// gone since the copy that made it sent it.
 fn place_of(at: &Value, blocks: &[Block]) -> Place {
+    /// Past this many paragraphs, the rest that a paragraph was split into aren't looked at.
+    const PARTS: usize = 32;
     let said = at["text"].as_str().unwrap_or("");
     let offset = |k: &str| (at[k].as_u64().unwrap_or(0) as usize).min(said.len());
     let (a, b) = (offset("from"), offset("to"));
     let quote: Arc<str> = without_objects(said.get(a..b).unwrap_or("")).into();
     let path = Path(serde_json::from_value(at["path"].clone()).unwrap_or_default());
-    let paras = Stream::of(blocks).paras;
-    let by_id = |id: &str| paras.iter().find(|(p, ..)| pos::para(blocks, &Path(p.clone())).and_then(para_id) == Some(id));
-    let there = at["para"].as_str().and_then(by_id).map(|(p, ..)| Path(p.clone()));
-    let mut place = Place { from: Pos::new(path.clone(), a as u32), to: Pos::new(path, b as u32), quote, before: None, lost: false };
-    let known = there.as_ref().and_then(|p| Some((p, pos::para(blocks, p)?)));
-    if let Some((path, para)) = known {
+    let paras: Vec<Path> = Stream::of(blocks).paras.into_iter().map(|(p, ..)| Path(p)).collect();
+    let para = |p: &Path| pos::para(blocks, p);
+    let there = at["para"].as_str().and_then(|id| paras.iter().find(|p| para(p).and_then(para_id) == Some(id)));
+    let mut place =
+        Place { from: Pos::new(path.clone(), a as u32), to: Pos::new(path, b as u32), quote, before: None, lost: there.is_none() };
+    if let Some((path, list)) = there.and_then(|p| Some((p, pos::blocks_at(blocks, p.container())?))) {
         place.from.path = path.clone();
         place.to.path = path.clone();
-        let s = Splice {
-            container: path.container().to_vec(),
-            index: path.block(),
-            removed: vec![Block::Paragraph(Paragraph::text(said))],
-            inserted: vec![Block::Paragraph(para.clone())],
+        // Someone may have split it since: then it's the paragraphs up to the one that came next.
+        let i = path.block() as usize;
+        let end = match at["next"].as_str() {
+            Some(next) => (i + 1..list.len()).find(|&j| first_id(&list[j]) == Some(next)).unwrap_or(i + 1),
+            None => list.len(),
         };
-        place.follow(&Cut::new(&s));
-    }
-    if known.is_none() || place.lost {
-        // Split off, or joined to another: the nearest paragraph that says it.
-        let near = place.from.path.0.first().copied().unwrap_or(0);
-        let mut found: Option<(u32, Pos)> = None;
-        for (p, ..) in paras.iter().filter(|_| place.quote.chars().count() >= 3) {
-            let path = Path(p.clone());
-            let Some(para) = pos::para(blocks, &path) else { continue };
-            let far = p[0].abs_diff(near);
-            if found.as_ref().is_some_and(|(d, _)| *d <= far) {
-                continue;
-            }
-            if let Some(i) = text::flat(para).text.find(&*place.quote) {
-                found = Some((far, Pos::new(path, i as u32)));
-            }
+        let splices: Vec<Splice> = (i + 1..=end.min(i + PARTS))
+            .map(|end| Splice {
+                container: path.container().to_vec(),
+                index: path.block(),
+                removed: vec![Block::Paragraph(Paragraph::text(said))],
+                inserted: list[i..end].to_vec(),
+            })
+            .collect();
+        // As many of them as have the most of what it said; the fewest, of those.
+        let kept = |c: &Cut| c.head + said.len() - c.was_end;
+        let best = splices.iter().map(Cut::new).reduce(|best, c| if kept(&c) > kept(&best) { c } else { best });
+        if let Some(cut) = best {
+            place.follow(&cut);
         }
-        place.lost = found.is_none();
-        if let Some((_, from)) = found {
-            place.to = Pos::new(from.path.clone(), from.offset + place.quote.len() as u32);
+    }
+    if place.lost {
+        // Joined to another, or moved: the nearest paragraph that has all of it, or what it's on.
+        let near = place.from.path.0.first().copied().unwrap_or(0);
+        let find = |what: &str, a: usize| {
+            let (what, a) = (Some(what).filter(|w| w.chars().count() >= 3)?, a as u32);
+            let found = paras.iter().filter_map(|p| Some((p, text::flat(para(p)?).text.find(what)? as u32)));
+            let (p, at) = found.min_by_key(|(p, _)| p.0.first().map(|b| b.abs_diff(near)))?;
+            Some(Pos::new(p.clone(), at + a))
+        };
+        let len = if place.quote.is_empty() { 0 } else { b.saturating_sub(a) as u32 };
+        let whole = find(said, a).map(|from| (from, len));
+        if let Some((from, len)) = whole.or_else(|| Some((find(&place.quote, 0)?, place.quote.len() as u32))) {
+            place.to = Pos::new(from.path.clone(), from.offset + len);
             place.from = from;
             place.before = None;
+            place.lost = false;
         }
     }
     place.settle(blocks, true);
     place
 }
 
-/// Which marker of which comment `xml` is: `commentRangeStart`, `commentRangeEnd`, or the run
-/// that refers to it.
+/// Which marker of which comment `xml` is: `commentRangeStart`, `commentRangeEnd` or
+/// `commentReference`.
 fn marker(xml: &Element) -> Option<(&str, &str)> {
-    let el = if xml.is(ns::W, "r") { xml.child(ns::W, "commentReference")? } else { xml };
-    let known = el.in_ns(ns::W) && matches!(el.local.as_str(), "commentRangeStart" | "commentRangeEnd" | "commentReference");
+    let known = xml.in_ns(ns::W) && matches!(xml.local.as_str(), "commentRangeStart" | "commentRangeEnd" | "commentReference");
     known.then_some(())?;
-    Some((el.local.as_str(), el.attr_ns(ns::W, "id")?))
+    Some((xml.local.as_str(), xml.attr_ns(ns::W, "id")?))
 }
 
-fn is_marker_of(i: &Inline, ids: &[String]) -> bool {
-    matches!(i, Inline::Raw { xml } if marker(xml).is_some_and(|(_, id)| ids.iter().any(|s| s == id)))
+/// The markers in `xml`, and whether each is in a paragraph of its own there, such as a text
+/// box's. A reference is in a run, which can have text too, or be in a tracked change.
+fn markers<'a>(xml: &'a Element, inside: bool, out: &mut Vec<(&'a str, &'a str, bool)>) {
+    if let Some((local, id)) = marker(xml) {
+        out.push((local, id, inside));
+    }
+    xml.elements().for_each(|e| markers(e, inside || xml.is(ns::W, "p"), out));
 }
 
-fn has_marker(b: &Block, ids: &[String]) -> bool {
+/// Takes the markers of the comments `gone` out of `xml`, and what held nothing else. Returns
+/// whether `xml` itself is left with nothing.
+pub(crate) fn unmark(xml: &mut Element, gone: &dyn Fn(&str) -> bool) -> bool {
+    if marker(xml).is_some_and(|(_, id)| gone(id)) {
+        return true;
+    }
+    let before = xml.children.len();
+    xml.children.retain_mut(|n| if let Node::Element(e) = n { !unmark(e, gone) } else { true });
+    let holder = xml.in_ns(ns::W) && matches!(xml.local.as_str(), "r" | "ins" | "del");
+    holder && xml.children.len() < before && xml.elements().all(|e| e.is(ns::W, "rPr"))
+}
+
+fn has_marker(b: &Block, of: &dyn Fn(&str) -> bool) -> bool {
+    let has = |xml: &Element| {
+        let mut found = Vec::new();
+        markers(xml, false, &mut found);
+        found.iter().any(|(_, id, _)| of(id))
+    };
     match b {
-        Block::Paragraph(p) => p.content.iter().any(|i| is_marker_of(i, ids)),
-        Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.blocks).any(|b| has_marker(b, ids)),
-        Block::Raw { .. } => false,
+        Block::Paragraph(p) => p.content.iter().any(|i| matches!(i, Inline::Raw { xml } if has(xml))),
+        Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.blocks).any(|b| has_marker(b, of)),
+        Block::Raw { xml, .. } => has(xml),
     }
 }
 
@@ -620,32 +679,68 @@ fn marker_xml(local: &str, id: &str) -> Inline {
     Inline::Raw { xml: if local == "commentReference" { Element::new(ns::W, "r").with_child(el) } else { el } }
 }
 
-/// The places of the comments that have markers in the document, and whether each still has the
-/// reference that Word goes by.
-fn marked(blocks: &[Block]) -> BTreeMap<String, (Place, bool)> {
-    // The first of each marker counts.
-    let mut ends: BTreeMap<String, [Option<Pos>; 3]> = BTreeMap::new();
-    for (path, ..) in Stream::of(blocks).paras {
-        let path = Path(path);
-        let Some(p) = pos::para(blocks, &path) else { continue };
-        let mut at = 0;
-        for i in &p.content {
-            let len = text::inline_len(i);
-            if let Inline::Raw { xml } = i {
-                if let Some((local, id)) = marker(xml) {
-                    let (slot, offset) = match local {
-                        "commentRangeStart" => (0, at + len),
-                        "commentRangeEnd" => (1, at),
-                        _ => (2, at),
-                    };
-                    ends.entry(id.to_string()).or_default()[slot].get_or_insert(Pos::new(path.clone(), offset));
+/// A comment as the document's markers have it.
+struct Marked {
+    place: Place,
+    /// It has the reference that Word goes by.
+    whole: bool,
+    /// Its markers are in something kept as it is, such as a text box: its place is that.
+    inside: bool,
+}
+
+/// Each piece of markup in `blocks` that's kept as it is: where it is, and its length.
+fn each_raw<'a>(blocks: &'a [Block], at: &mut Vec<u32>, f: &mut dyn FnMut(Pos, u32, &'a Element)) {
+    for (i, b) in blocks.iter().enumerate() {
+        at.push(i as u32);
+        match b {
+            Block::Paragraph(p) => {
+                let mut offset = 0;
+                for i in &p.content {
+                    let len = text::inline_len(i);
+                    if let Inline::Raw { xml } = i {
+                        f(Pos::new(Path(at.clone()), offset), len, xml);
+                    }
+                    offset += len;
                 }
             }
-            at += len;
+            Block::Table(t) => {
+                for (r, row) in t.rows.iter().enumerate() {
+                    for (c, cell) in row.cells.iter().enumerate() {
+                        at.extend([r as u32, c as u32]);
+                        each_raw(&cell.blocks, at, f);
+                        at.truncate(at.len() - 2);
+                    }
+                }
+            }
+            Block::Raw { xml, .. } => f(Pos::new(Path(at.clone()), 0), 0, xml),
         }
+        at.pop();
     }
-    let place = |[start, end, mark]: [Option<Pos>; 3]| {
-        let has_mark = mark.is_some();
+}
+
+/// The comments that have markers in `blocks`.
+fn marked(blocks: &[Block]) -> BTreeMap<String, Marked> {
+    // The first of each marker counts.
+    let mut ends: BTreeMap<String, ([Option<Pos>; 3], bool)> = BTreeMap::new();
+    each_raw(blocks, &mut Vec::new(), &mut |at, len, xml| {
+        let mut found = Vec::new();
+        markers(xml, false, &mut found);
+        for (local, id, inside) in found {
+            let after = Pos::new(at.path.clone(), at.offset + len);
+            let (slot, pos) = match local {
+                "commentRangeStart" if !inside && marker(xml).is_some() => (0, after),
+                "commentRangeStart" => (0, at.clone()),
+                "commentRangeEnd" if !inside && marker(xml).is_none() => (1, after),
+                "commentRangeEnd" => (1, at.clone()),
+                _ => (2, at.clone()),
+            };
+            let (slots, all_inside) = ends.entry(id.to_string()).or_insert_with(|| (Default::default(), true));
+            slots[slot].get_or_insert(pos);
+            *all_inside &= inside;
+        }
+    });
+    let place = |([start, end, mark], inside): ([Option<Pos>; 3], bool)| {
+        let whole = mark.is_some();
         let from = start.clone().or(mark).or(end.clone())?;
         let to = match (start, end) {
             (Some(_), Some(end)) => end,
@@ -654,16 +749,31 @@ fn marked(blocks: &[Block]) -> BTreeMap<String, (Place, bool)> {
         };
         let to = to.max(from.clone());
         let quote = without_objects(&text_between(blocks, &from, &to)).into();
-        Some((Place { from, to, quote, before: None, lost: false }, has_mark))
+        let mut place = Place { from, to, quote, before: None, lost: false };
+        place.settle(blocks, false);
+        Some(Marked { place, whole, inside })
     };
     ends.into_iter().filter_map(|(id, e)| Some((id, place(e)?))).collect()
 }
 
 impl Comments {
-    fn new(tag: String, blocks: &[Block]) -> Comments {
-        let places = marked(blocks).into_iter().map(|(id, (p, _))| (id, p)).collect();
+    fn new(tag: String, blocks: &[Block], ids: &[String]) -> Comments {
+        let mut places: BTreeMap<String, Place> = marked(blocks).into_iter().map(|(id, m)| (id, m.place)).collect();
+        // One whose text went before sharing started, or that's in a footnote: at the start.
+        let start = pos::story_start(blocks).unwrap_or_else(Pos::start);
+        let unmarked: BTreeSet<String> = ids.iter().filter(|id| !places.contains_key(*id)).cloned().collect();
+        for id in &unmarked {
+            places.insert(id.clone(), Place { from: start.clone(), to: start.clone(), quote: "".into(), before: None, lost: false });
+        }
         let settled = Arc::new(Table { places, ..Default::default() });
-        Comments { now: settled.clone(), settled, tag, count: 0, version: (1, 1) }
+        Comments { now: settled.clone(), settled, unmarked, tag, count: 0, version: (1, 1) }
+    }
+
+    /// Goes past the number of a comment this copy made, whenever it was: a new one with the id of
+    /// an old one would be taken for it.
+    fn counted(&mut self, id: &str) {
+        let n = id.strip_prefix(&self.tag).and_then(|n| n.strip_prefix('-')).and_then(|n| n.parse().ok());
+        self.count = self.count.max(n.unwrap_or(0));
     }
 }
 
@@ -671,12 +781,14 @@ impl WordView {
     /// Starts keeping the comments, from where the document's markers are.
     pub(super) fn comments_start(&mut self) {
         let tag = self.replica.as_ref().map(|r| r.tag()).unwrap_or_default();
-        self.comments = Some(Box::new(Comments::new(tag, self.blocks(StoryId::Body))));
+        let ids: Vec<String> = word(&self.doc).map(|w| w.comments.iter().map(|c| c.id.clone()).collect()).unwrap_or_default();
+        self.comments = Some(Box::new(Comments::new(tag, self.blocks(StoryId::Body), &ids)));
     }
 
     /// Follows a change of the relay's (`settled`), or one of this copy's put on again after it.
-    pub(super) fn comments_follow(&mut self, extra: &Value, steps: &[WStep], settled: bool) {
-        let Some(mut c) = self.comments.take() else { return };
+    /// Returns whether it changed a paragraph that a comment has a marker in once it's saved.
+    pub(super) fn comments_follow(&mut self, extra: &Value, steps: &[WStep], settled: bool) -> bool {
+        let Some(mut c) = self.comments.take() else { return false };
         if settled {
             c.now = c.settled.clone();
         }
@@ -685,21 +797,28 @@ impl WordView {
             // Let go of the other, so it's changed where it is.
             c.settled = Default::default();
         }
-        follow_steps(&mut c.now, steps, blocks);
+        let touched = follow_steps(&mut c.now, steps, blocks);
         for op in extra.as_array().into_iter().flatten().map(|e| &e["comment"]).filter(|op| op.is_object()) {
             Arc::make_mut(&mut c.now).apply(op, blocks);
+            c.counted(op["id"].as_str().unwrap_or(""));
         }
         if settled {
             c.settled = c.now.clone();
         }
         self.comments = Some(c);
+        touched
     }
 
     /// Follows an edit made here.
     pub(super) fn comments_made(&mut self, steps: &[WStep]) {
         let was = self.comments_now();
-        self.comments_follow(&Value::Null, steps, false);
+        let touched = self.comments_follow(&Value::Null, steps, false);
         self.comments_changed(was);
+        // The copy crash recovery starts from is a saved one, with the comments' markers in it.
+        // An edit to a paragraph that has one there doesn't fit it, so it takes a new copy.
+        if touched {
+            self.journal_invalidate();
+        }
     }
 
     pub(super) fn comments_now(&self) -> Option<Arc<Table>> {
@@ -729,8 +848,8 @@ impl WordView {
         let op = match cmd {
             CommentCmd::Post { path, start, end, author, date, text } => {
                 let path = Path(path);
-                let p = pos::para(self.blocks(StoryId::Body), &path)?;
-                let said = text::flat(p).text;
+                let blocks = self.blocks(StoryId::Body);
+                let said = text::flat(pos::para(blocks, &path)?).text;
                 let byte = |units: u32| {
                     let mut n = 0;
                     said.char_indices().find(|(_, c)| {
@@ -740,7 +859,7 @@ impl WordView {
                     })
                 };
                 let at = |units: u32| byte(units).map_or(said.len(), |(i, _)| i);
-                let at = json!({ "para": para_id(p), "path": path.0, "from": at(start), "to": at(end), "text": said });
+                let at = sent_place(blocks, &path, (at(start), at(end)))?;
                 json!({ "do": "add", "para": self.new_comment_para(&id), "id": id, "author": author, "date": date, "text": text, "at": at })
             }
             CommentCmd::Reply { thread, author, date, text } => {
@@ -769,9 +888,6 @@ impl WordView {
         let was = self.comments_now();
         self.comments_follow(&extra, &[], false);
         self.comments_changed(was);
-        if let Some(c) = self.comments.as_mut().filter(|_| op["do"] == "add") {
-            c.count += 1;
-        }
         if self.replica.is_some() {
             self.collab_extra.push(json!({ "comment": op }));
             collab::stage(self);
@@ -841,6 +957,11 @@ impl WordView {
         let here = |p: &Place| {
             (pieces(blocks, &p.from, &p.to).into_iter().map(|(path, text, a, b)| (path, without_objects(&text[a..b])))).collect::<Vec<_>>()
         };
+        // In a footnote, say.
+        let elsewhere = |id: &str| {
+            let has = |blocks: &[Block]| blocks.iter().any(|b| has_marker(b, &|x| x == id));
+            word(&self.doc).is_some_and(|w| w.notes.iter().any(|n| has(&n.blocks)) || w.headers.iter().any(|h| has(&h.blocks)))
+        };
         // Each comment to mark: its ids in the file (its replies' too), and where.
         let mut add: Vec<(Vec<String>, Place)> = Vec::new();
         for (id, place) in &c.now.places {
@@ -851,7 +972,13 @@ impl WordView {
                 .filter(|(_, n)| n.root.as_deref() == Some(id) && !c.now.is_deleted(&n.id))
                 .map(|(i, _)| number(i));
             let own = c.now.notes.iter().position(|n| n.id == *id).map(&number);
-            let fits = own.is_none() && there.get(id).is_some_and(|(p, whole)| *whole && here(p) == here(place));
+            let replies: Vec<String> = replies.collect();
+            let fits = own.is_none()
+                && match there.get(id) {
+                    Some(m) => m.whole && (m.inside || here(&m.place) == here(place)),
+                    // One the file has no marker for stays that way until it's answered.
+                    None => elsewhere(id) || c.unmarked.contains(id) && replies.is_empty(),
+                };
             let ids: Vec<String> = (!fits).then(|| own.unwrap_or_else(|| id.clone())).into_iter().chain(replies).collect();
             if !ids.is_empty() {
                 add.push((ids, place.clone()));
@@ -878,9 +1005,10 @@ impl WordView {
             stray.extend(ids);
         }
         let Body::Flow { blocks } = &mut self.doc.body else { return Vec::new() };
+        let is_stray = |id: &str| stray.iter().any(|s| s == id);
         let gets: BTreeSet<usize> = puts.keys().filter_map(|(p, _)| p.0.first().map(|b| *b as usize)).collect();
         let kept: Vec<(usize, Block)> =
-            blocks.iter().enumerate().filter(|(i, b)| gets.contains(i) || has_marker(b, &stray)).map(|(i, b)| (i, b.clone())).collect();
+            blocks.iter().enumerate().filter(|(i, b)| gets.contains(i) || has_marker(b, &is_stray)).map(|(i, b)| (i, b.clone())).collect();
         for ((path, offset), put) in puts.into_iter().rev() {
             let Some(p) = pos::para_mut(blocks, &path) else { continue };
             for inline in put.into_iter().flatten().rev() {
@@ -888,27 +1016,29 @@ impl WordView {
             }
         }
         // The new markers have a "+" until the old ones, which have the same id, are gone.
-        fn tidy(blocks: &mut [Block], stray: &[String]) {
+        fn tidy(blocks: &mut [Block], stray: &dyn Fn(&str) -> bool) {
             for b in blocks {
                 match b {
                     Block::Paragraph(p) => {
-                        p.content.retain(|i| !is_marker_of(i, stray));
+                        p.content.retain_mut(|i| if let Inline::Raw { xml } = i { !unmark(xml, stray) } else { true });
                         for i in &mut p.content {
                             let Inline::Raw { xml } = i else { continue };
-                            let Some(id) = marker(xml).and_then(|(_, id)| id.strip_prefix('+')).map(str::to_string) else { continue };
-                            let run = xml.is(ns::W, "r");
-                            if let Some(el) = if run { xml.child_mut(ns::W, "commentReference") } else { Some(xml) } {
+                            let el = if xml.is(ns::W, "r") { xml.child_mut(ns::W, "commentReference") } else { Some(xml) };
+                            let Some(el) = el else { continue };
+                            if let Some(id) = marker(el).and_then(|(_, id)| id.strip_prefix('+')).map(str::to_string) {
                                 el.set_attr(ns::W, "id", &id);
                             }
                         }
                     }
                     Block::Table(t) => t.rows.iter_mut().flat_map(|r| &mut r.cells).for_each(|c| tidy(&mut c.blocks, stray)),
-                    Block::Raw { .. } => {}
+                    Block::Raw { xml, .. } => {
+                        unmark(xml, stray);
+                    }
                 }
             }
         }
         for (i, _) in &kept {
-            tidy(&mut blocks[*i..=*i], &stray);
+            tidy(&mut blocks[*i..=*i], &is_stray);
         }
         kept
     }
