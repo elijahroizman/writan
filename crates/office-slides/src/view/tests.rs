@@ -2897,6 +2897,35 @@ fn text_past_its_box_can_be_clicked() {
 }
 
 #[test]
+fn dragging_on_from_a_double_click_keeps_its_word() {
+    let mut host = FixedMeasurer::default();
+    let mut v = SlidesView::open(&deck(&[&[]])).unwrap();
+    let id = v.insert_shape("rect");
+    assert!(v.begin_edit(&mut host, id, None));
+    v.insert_text("one two three");
+    for _ in 0..7 {
+        v.move_caret(&mut host, "left", false);
+    }
+    // Just before the last letter of "two".
+    let t = v.text_overlay(&mut host).unwrap();
+    let caret = t.caret.unwrap();
+    let (x, y) = (t.x + caret.0 + 0.5, t.y + caret.1 + caret.2 / 2.0);
+    let selected = |v: &SlidesView| {
+        let (a, b) = v.selection().editing.as_ref().unwrap().sel.ordered();
+        (a.offset, b.offset)
+    };
+    v.text_click(&mut host, x, y, false, 2);
+    v.text_drag(&mut host, x + 1.0, y);
+    assert_eq!(selected(&v), (4, 7));
+    v.text_drag(&mut host, x + 60.0, y);
+    assert_eq!(selected(&v), (4, 13));
+    // From a single click, by letters.
+    v.text_click(&mut host, x, y, false, 1);
+    v.text_drag(&mut host, x - 200.0, y);
+    assert_eq!(selected(&v), (0, 6));
+}
+
+#[test]
 fn new_shapes_have_readable_centered_text() {
     let mut host = FixedMeasurer::default();
     let mut v = SlidesView::open(&deck(&[&[]])).unwrap();

@@ -228,6 +228,8 @@ pub struct WordView {
     /// Where the caret was clicked (page, x), for drawing it on that side of a change of text
     /// direction, where one offset shows in two places.
     pub(crate) caret_near: Option<(usize, f64)>,
+    /// The click a drag carries on from.
+    pub(crate) pressed: Option<pos::Press>,
     pub(crate) saved: u64,
     pub(crate) stale: bool,
     /// Styles the host has been sent.
@@ -778,6 +780,7 @@ impl WordView {
             pending: None,
             goal_x: None,
             caret_near: None,
+            pressed: None,
             saved: 0,
             stale: true,
             styles_sent: 0,
