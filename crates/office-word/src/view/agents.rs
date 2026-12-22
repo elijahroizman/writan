@@ -349,6 +349,7 @@ impl WordView {
         collab::Shared::restore(self, before.clone(), &steps);
         let restored = steps.iter().any(|s| self.restores_note(s, false));
         self.shared_made(&steps);
+        self.undid();
         if restored {
             self.journal_invalidate();
         }
