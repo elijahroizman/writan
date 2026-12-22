@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use office_core::drawing::{Color, Rgb, Rgba, Theme};
 use office_core::formats::docx::val;
-use office_core::model::{Align, Block, Document, Inline, LineSpacing, Paragraph, RunProps, Table};
+use office_core::model::{Align, Block, Document, Inline, LineSpacing, ParaProps, Paragraph, RunProps, Table};
 use office_core::symbols;
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
@@ -227,6 +227,38 @@ impl<'a> WordResolver<'a> {
     fn para_style_id(&self, p: &Paragraph) -> Option<String> {
         p.props.style.clone().or_else(|| word(self.doc)?.styles.default_of(StyleKind::Paragraph).map(|s| s.id.clone()))
     }
+}
+
+/// A paragraph's formatting with its style and the document defaults filled in. In a table, the
+/// spacing the table's style sets counts over the document defaults, and the paragraph's own style
+/// over that.
+pub(super) fn resolve_para(doc: &Document, extras: &Extras, story: &[Block], path: &Path, props: &ParaProps) -> ParaProps {
+    let Some(w) = word(doc) else { return props.clone() };
+    let mut out = w.styles.resolve_para(props);
+    let Some(table) = table_para(extras, story, path) else { return out };
+    let mut own = ParaProps::default();
+    for style in out.style.as_deref().map(|id| w.styles.chain(id)).unwrap_or_default() {
+        own.overlay(&style.para);
+    }
+    own.overlay(props);
+    out.space_before = own.space_before.or(table.space_before).or(out.space_before);
+    out.space_after = own.space_after.or(table.space_after).or(out.space_after);
+    out.line_spacing = own.line_spacing.or(table.line_spacing).or(out.line_spacing);
+    out
+}
+
+/// What the style of the table around `path` sets for its paragraphs, if anything.
+fn table_para(extras: &Extras, story: &[Block], path: &Path) -> Option<ParaProps> {
+    let (table_path, row, col) = path.cell()?;
+    let Block::Table(t) = blocks_at(story, table_path.container())?.get(table_path.block() as usize)? else { return None };
+    let look = extras.table_styles.get(t.style.as_deref().or(extras.default_table.as_deref())?)?;
+    let mut para = look.para.clone();
+    if look.parts.values().any(|p| !p.para.is_empty()) {
+        for part in cell_parts(t, row as usize, col as usize).iter().rev().filter_map(|name| look.parts.get(*name)) {
+            para.overlay(&part.para);
+        }
+    }
+    (!para.is_empty()).then_some(para)
 }
 
 /// Which conditional parts of a table style apply to a cell, from most to least specific, as
@@ -624,10 +656,7 @@ impl WordResolver<'_> {
     }
 
     fn build_spec(&mut self, ctx: &mut Ctx, path: &Path, p: &Paragraph) -> (ParaSpec, Keep) {
-        let resolved = match word(self.doc) {
-            Some(w) => w.styles.resolve_para(&p.props),
-            None => p.props.clone(),
-        };
+        let resolved = resolve_para(self.doc, self.extras, self.story, path, &p.props);
         let own_ppr = p.origin.get().and_then(|o| o.child(ns::W, "pPr"));
         let style_id = self.para_style_id(p);
         let mut extras = self.extras.para(style_id.as_deref(), own_ppr);
