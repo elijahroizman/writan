@@ -54,10 +54,10 @@ function find(b: Uint8Array, needle: string, from = 0, to = b.length): number {
 
 /** The dictionary entries read: what leads from the pages to their fonts, and what says how a stream or the file is stored. */
 const KEEP = new Set(
-  'Type Subtype BaseFont Encoding BaseEncoding Differences DescendantFonts FontDescriptor FontFile FontFile2 FontFile3 CIDSystemInfo Ordering ToUnicode Resources Font XObject Kids Pages Root AcroForm DR Length Filter DecodeParms Predictor Columns N First W Index Size Prev XRefStm Encrypt'.split(' '),
+  'Type Subtype BaseFont Encoding BaseEncoding Differences DescendantFonts FontDescriptor FontFile FontFile2 FontFile3 CIDSystemInfo Ordering ToUnicode Resources Font XObject Kids Pages Root AcroForm DR Length Filter DecodeParms Predictor Columns N First W Index Size Prev XRefStm Encrypt Annots AP'.split(' '),
 )
 /** Dictionaries whose every entry is read: their keys are the file's own names. */
-const ALL = new Set(['Font', 'XObject'])
+const ALL = new Set(['Font', 'XObject', 'N'])
 
 /** Reads PDF objects out of `b` from `at`. Bad input ends a value early rather than throwing. */
 class Reader {
@@ -271,6 +271,8 @@ const MAX_OBJECTS = 100_000
 /** And this many places of objects are kept. */
 const MAX_ENTRIES = 1_000_000
 const MAX_PAGES = 20_000
+/** Annotations whose own drawings are looked at. A big form has thousands, all drawn in the form's fonts. */
+const MAX_ANNOTS = 1000
 const MAX_LETTERS = 400
 /** How deep forms drawn in forms are looked into. */
 const MAX_DEPTH = 4
@@ -299,8 +301,7 @@ class Pdf {
   unread = false
   /** Where the newest trailer's dictionary starts, as text for streamCipher. */
   private trailerAt = -1
-  private decipher: StreamCipher | null = null
-  cipher: StreamCipher | null | undefined
+  private crypt: ReturnType<typeof streamCipher> | undefined
 
   constructor(b: Uint8Array, inflate: Inflate, password: string) {
     this.b = b
@@ -341,7 +342,7 @@ class Pdf {
       const prev = trailer.get('Prev')
       next = typeof prev === 'number' ? prev : undefined
     }
-    await this.unlock()
+    this.encrypted = this.trailer.has('Encrypt')
     return this.trailer.has('Root')
   }
 
@@ -351,7 +352,7 @@ class Pdf {
   }
 
   /** For a file whose cross-reference table can't be read: its last trailer, and every object found by looking for it. */
-  async repair(): Promise<boolean> {
+  repair(): boolean {
     let at = -1
     for (let i = find(this.b, 'trailer'); i >= 0; i = find(this.b, 'trailer', i + 7)) at = i
     this.trailerAt = at < 0 ? -1 : find(this.b, '<<', at)
@@ -359,23 +360,35 @@ class Pdf {
     if (!isDict(trailer) || !trailer.has('Root')) return false
     this.trailer = trailer
     this.scan()
-    await this.unlock()
+    this.encrypted = trailer.has('Encrypt')
     return true
   }
 
-  /** Finds out how to decrypt an encrypted file (crypt.ts). */
-  private async unlock() {
-    const encrypt = this.trailer.get('Encrypt')
-    this.encrypted = encrypt !== undefined
-    if (!this.encrypted) return
-    const { b } = this
-    const trailer = scanDict(b, this.trailerAt, b.length)
-    // It's never in an object stream, since those are encrypted by it.
-    const entry = isRef(encrypt) ? await this.entry(encrypt.r) : undefined
-    const dict = entry && 'at' in entry ? readDict(b, entry.at, b.length) : trailer && !refOf(get(trailer, 'Encrypt')) ? get(trailer, 'Encrypt') : null
-    const found = trailer && dict ? await streamCipher(trailer, dict, this.password).catch(() => null) : null
-    this.decipher = found?.decipher ?? null
-    this.cipher = found?.cipher ?? null
+  /** How an encrypted file's streams are encrypted and decrypted (crypt.ts). Finding its key takes a while, so only when it's needed. */
+  private unlock() {
+    return (this.crypt ??= (async () => {
+      const { b } = this
+      const encrypt = this.trailer.get('Encrypt')
+      const trailer = scanDict(b, this.trailerAt, b.length)
+      // It's never in an object stream, since those are encrypted by it.
+      const entry = isRef(encrypt) ? await this.entry(encrypt.r) : undefined
+      const dict = entry && 'at' in entry ? readDict(b, entry.at, b.length) : trailer && !refOf(get(trailer, 'Encrypt')) ? get(trailer, 'Encrypt') : null
+      return trailer && dict ? streamCipher(trailer, dict, this.password).catch(() => null) : null
+    })())
+  }
+
+  /** For `FontScan.cipher`. */
+  async cipher() {
+    return this.encrypted ? ((await this.unlock())?.cipher ?? null) : undefined
+  }
+
+  /** What a string of object `num` says. Those in an object stream are only encrypted with it. */
+  async string(v: Value | undefined, num: number): Promise<string> {
+    if (!isStr(v)) return ''
+    const entry = this.encrypted ? await this.entry(num) : undefined
+    if (!entry || !('at' in entry)) return v.s
+    const plain = await (await this.unlock())?.decipher(num, 0, Uint8Array.from(v.s, (c) => c.charCodeAt(0))).catch(() => null)
+    return plain ? latin1(plain, 0, plain.length) : ''
   }
 
   private table(r: Reader) {
@@ -449,7 +462,7 @@ class Pdf {
     const unread = () => ((this.unread = true), null)
     let packed = b.subarray(start, end)
     if (encrypted) {
-      const plain = await this.decipher?.(num, gen, packed.slice()).catch(() => null)
+      const plain = await (await this.unlock())?.decipher(num, gen, packed.slice()).catch(() => null)
       if (!plain) return unread()
       packed = plain
     }
@@ -531,24 +544,14 @@ class Pdf {
     if ('at' in entry) {
       const r = new Reader(this.b, entry.at)
       r.int()
-      const gen = r.int()
+      r.int()
       r.skip()
       r.at += 3
-      const value = r.value(0, all)
-      if (this.decipher) await this.decrypt(value, num, gen)
-      return value
+      return r.value(0, all)
     }
     const packed = await this.objectStream(entry.stream)
     const at = packed?.offsets[entry.index]
     return packed && at !== undefined ? new Reader(packed.data, at).value(0, all) : undefined
-  }
-
-  /** Decrypts a value's strings in place. Those in an object stream are only encrypted with it. */
-  private async decrypt(v: Value | undefined, num: number, gen: number) {
-    if (isStr(v)) {
-      const plain = await this.decipher!(num, gen, Uint8Array.from(v.s, (c) => c.charCodeAt(0))).catch(() => null)
-      if (plain) v.s = latin1(plain, 0, plain.length)
-    } else if (isDict(v) || Array.isArray(v)) for (const x of v.values()) await this.decrypt(x, num, gen)
   }
 
   private async objectStream(num: number) {
@@ -613,12 +616,12 @@ export interface FontScan {
   unknown: boolean
   /** Whether some of the file couldn't be read, so there may be more. */
   unread: boolean
-  /** How to encrypt what's added to an encrypted file, or null when this doesn't know. */
-  cipher?: StreamCipher | null
+  /** How to encrypt what's added to the file: undefined when it isn't encrypted, null when this doesn't know. */
+  cipher(): Promise<StreamCipher | null | undefined>
 }
 
 /** What a file is taken for when it can't be read at all. */
-export const UNREAD: FontScan = { wants: [], others: false, unknown: false, unread: true }
+export const unreadable = (b: Uint8Array): FontScan => ({ wants: [], others: false, unknown: false, unread: true, cipher: async () => (find(b, '/Encrypt') >= 0 ? null : undefined) })
 
 /**
  * Reads the fonts a PDF's pages and form use, and returns what those that aren't in the file need, for
@@ -626,10 +629,10 @@ export const UNREAD: FontScan = { wants: [], others: false, unknown: false, unre
  */
 export async function scanFonts(b: Uint8Array, inflate: Inflate, password = ''): Promise<FontScan> {
   const pdf = new Pdf(b, inflate, password)
-  if (!(await pdf.load()) && !(await pdf.repair())) return UNREAD
+  if (!(await pdf.load()) && !pdf.repair()) return unreadable(b)
   pdf.unread = false
   const root = await pdf.get(pdf.trailer.get('Root'))
-  if (!isDict(root)) return UNREAD
+  if (!isDict(root)) return unreadable(b)
   let others = false
   let unknown = false
   const wants = new Map<string, FontWant>()
@@ -642,18 +645,20 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = ''):
   /** True the first time a reference is seen; a direct value is never seen before. */
   const first = (v: Value | undefined) => !isRef(v) || (!seen.has(v.r) && !!seen.add(v.r))
 
-  const font = async (dict: Dict) => {
+  const font = async (dict: Dict, num: number) => {
     const subtype = dict.get('Subtype')
     const base = await pdf.get(dict.get('BaseFont'))
     const name = typeof base === 'string' ? base.slice(1).replace(/^[A-Z]{6}\+/, '') : ''
     if (subtype === '/Type0') {
       const kids = await pdf.get(dict.get('DescendantFonts'))
-      const cid = await pdf.get(Array.isArray(kids) ? kids[0] : undefined)
+      const kid = Array.isArray(kids) ? kids[0] : undefined
+      const cid = await pdf.get(kid)
       if (!isDict(cid) || (await embedded(pdf, cid))) return
       const encoding = await pdf.get(dict.get('Encoding'))
-      const info = await pdf.get(cid.get('CIDSystemInfo'))
-      const ordering = isDict(info) ? await pdf.get(info.get('Ordering')) : undefined
-      const charset = cmapCharset(typeof encoding === 'string' ? encoding : '') ?? orderingCharset(isStr(ordering) ? ordering.s : '')
+      const about = cid.get('CIDSystemInfo')
+      const info = await pdf.get(about)
+      const ordering = isDict(info) ? await pdf.string(await pdf.get(info.get('Ordering')), isRef(about) ? about.r : isRef(kid) ? kid.r : num) : ''
+      const charset = cmapCharset(typeof encoding === 'string' ? encoding : '') ?? orderingCharset(ordering)
       if (charset !== undefined) return want(charset)
       // An identity encoding: what its text is, its ToUnicode says.
       const cmap = await pdf.stream(dict.get('ToUnicode'))
@@ -684,7 +689,7 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = ''):
       for (const f of fonts.values()) {
         if (!first(f)) continue
         const dict = await pdf.get(f)
-        if (isDict(dict)) await font(dict)
+        if (isDict(dict)) await font(dict, isRef(f) ? f.r : 0)
       }
     }
     // Forms drawn on the page have resources of their own.
@@ -697,12 +702,26 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = ''):
     }
   }
 
+  /** The normal drawing of an annotation: a form, or one for each state of a button. */
+  const drawing = async (v: Value) => {
+    const annot = await pdf.get(v)
+    const ap = isDict(annot) ? await pdf.get(annot.get('AP')) : undefined
+    const normal = isDict(ap) ? ap.get('N') : undefined
+    if (!first(normal)) return
+    const form = await pdf.get(normal)
+    if (isDict(form)) for (const f of form.has('Resources') || form.has('Length') ? [form] : form.values()) {
+      const one = await pdf.get(f)
+      if (isDict(one)) await resources(one.get('Resources'), 1)
+    }
+  }
+
   // The fonts a form's answers are drawn in.
   const form = await pdf.get(root.get('AcroForm'))
   if (isDict(form)) await resources(form.get('DR'), 0)
   // Each page, with the resources it inherits.
   const stack: [Value | undefined, Value | undefined][] = [[root.get('Pages'), undefined]]
   let read = false
+  let left = MAX_ANNOTS
   for (let pages = 0; stack.length && pages < MAX_PAGES; pages++) {
     const [ref, inherited] = stack.pop()!
     if (!first(ref)) continue
@@ -714,10 +733,14 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = ''):
     else {
       read = true
       await resources(res, 0)
+      // Notes and form fields have drawings of their own.
+      const annots = await pdf.get(node.get('Annots'))
+      if (Array.isArray(annots)) for (const annot of annots.slice(0, Math.max(0, left))) await drawing(annot)
+      left -= Array.isArray(annots) ? annots.length : 0
     }
   }
   // Without a page, what PDFium makes of the file is something else.
-  return { wants: [...wants.values()], others, unknown, unread: pdf.unread || !read, cipher: pdf.cipher }
+  return { wants: [...wants.values()], others, unknown, unread: pdf.unread || !read, cipher: () => pdf.cipher() }
 }
 
 async function embedded(pdf: Pdf, font: Dict): Promise<boolean> {

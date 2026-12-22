@@ -63,8 +63,7 @@ class Lru<V> {
 /** A form field's new answer: the field's name, and whether it's filled in now. */
 type Answer = { group: string; filled: boolean }
 
-/** Pages that changed together (touchAll) draw again this long after the last such change, and this far apart. */
-const REDRAW_AFTER_MS = 1000
+/** Between the drawings of pages in view that changed together (touchAll). */
 const REDRAW_GAP_MS = 50
 /** Pages' form fields kept (see DocStore.formFields): about 120 bytes and the name for each field. */
 const FORM_MAX_PAGES = 4000
@@ -296,12 +295,13 @@ export class DocStore {
    */
   touchAll(keys: number[], answer?: Answer) {
     for (const { key } of this.pages.filter((p) => keys.includes(p.key))) {
-      // Those in view change after a pause, one at a time, so they don't hold up filling in the next field.
+      // Those in view change one at a time, the pages before their thumbnails: all at once, they'd
+      // hold up what the person does next.
       if (this.keyListeners.has(key) || this.thumbListeners.has(key)) this.toRedraw.set(key, answer)
       else this.answered(key, answer)
     }
     clearTimeout(this.redrawTimer)
-    this.redrawTimer = setTimeout(() => this.redrawNext(), REDRAW_AFTER_MS)
+    this.redrawTimer = setTimeout(() => this.redrawNext(), REDRAW_GAP_MS)
   }
 
   private answered(key: number, answer?: Answer) {
@@ -314,16 +314,17 @@ export class DocStore {
   }
 
   private redrawNext() {
-    const [next] = this.toRedraw
     if (this.destroyed) return
-    if (!next) return this.emitRev()
-    const [key, answer] = next
+    const key = [...this.toRedraw.keys()].find((k) => this.keyListeners.has(k)) ?? [...this.toRedraw.keys()][0]
+    if (key === undefined) return this.emitRev()
+    const answer = this.toRedraw.get(key)
     this.toRedraw.delete(key)
     this.answered(key, answer)
     this.emitKey(key)
     this.emitThumb(key)
     this.redrawTimer = setTimeout(() => this.redrawNext(), REDRAW_GAP_MS)
   }
+
 
   /** Text recognized on a scanned page, as it's now turned. */
   ocrText(page: PageInfo): PageOcrText | undefined {
