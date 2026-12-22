@@ -1,11 +1,12 @@
-import { mediaOf } from '../../engine/media'
+import { gradientInk } from '../../engine/gradient'
+import { mediaOf, pictureOf } from '../../engine/media'
 import type { PaintItem, PaintStyle, StyleSheet } from '../../engine/paint'
 import type { ChartView, PictureView, SheetsEngine } from '../../engine/sheets/engine'
 import type { SlidesEngine } from '../../engine/slides/engine'
 import type { SlidesPdfSnapshot } from '../../engine/slides/pdf'
 import type { WordEngine } from '../../engine/word/engine'
 import type { WordPdfSnapshot } from '../../engine/word/pdf'
-import { decodePicture, drawPicture, encodeCanvas, isOpaqueRgba } from '../images/decode'
+import { decodePicture, drawPicture, encodeCanvas, isOpaqueRgba, recolorPicture } from '../images/decode'
 import { isVector, PICTURE_MIME, pictureFormat, rasterDimensions } from '../images/formats'
 import { callMediaWorker, yieldToMain } from '../images/mediaClient'
 import { toTransferCopy } from '../workerRpc'
@@ -533,9 +534,15 @@ async function resolveMediaPack(
     async (id): Promise<{ entry: [string, Uint8Array] | null; hasSvg: boolean }> => {
       const extra = extraEntries.get(id)
       if (extra) return { entry: [id, extra], hasSvg: false }
-      const found = lookup(id)
+      const { id: from, recolor } = pictureOf(id)
+      const found = lookup(from)
       if (!found?.bytes?.length) return { entry: null, hasSvg: false }
       let raw = { bytes: found.bytes, type: found.type }
+      if (recolor) {
+        // One that can't be read shows as it is, if it does at all.
+        raw = await recolorPicture(raw.bytes, raw.type, recolor, signal).catch(() => raw)
+        signal?.throwIfAborted()
+      }
       // A Windows metafile goes in as the SVG it's drawn as.
       const format = pictureFormat(raw.bytes, raw.type)
       if (format === 'emf' || format === 'wmf') {
@@ -645,6 +652,7 @@ async function renderTextOverlay(
   descent: number,
   rtl: boolean,
   letterSpacing: number,
+  ink?: TextInk,
 ): Promise<{ bytes: Uint8Array; boxW: number; offsetX: number; offsetY: number; width: number; height: number }> {
   const scale = 4
   const probe = (textProbeCtx ??= (typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas')).getContext('2d')!)
@@ -681,7 +689,7 @@ async function renderTextOverlay(
     ctx.translate(padLeft + drawX, topPx)
     if (sx !== 1) ctx.scale(sx, 1)
     ctx.font = font
-    ctx.fillStyle = color || '#000000'
+    ctx.fillStyle = (ink && gradientInk(ctx, ...ink)) || color || '#000000'
     ctx.textBaseline = 'alphabetic'
     if (letters.length) {
       let before = ''
@@ -700,6 +708,13 @@ async function renderTextOverlay(
   return { bytes: await encoded, boxW, offsetX: -padLeft, offsetY: -topPx, width, height }
 }
 
+/** The gradient that fills text, and the box it goes over from where the text starts, on its baseline. */
+type TextInk = [css: string, x: number, y: number, w: number, h: number]
+type InkedGroup = Extract<PaintItem, { t: 'group' }>
+
+const inkOf = (group: InkedGroup | undefined, item: { x: number }, baseline: number): TextInk | undefined =>
+  group?.ink && [group.ink[0], -item.x, -baseline, group.w, group.h]
+
 interface PendingTextOverlay {
   cacheKey: string
   mediaKey: string
@@ -711,6 +726,7 @@ interface PendingTextOverlay {
   descent: number
   rtl: boolean
   letterSpacing: number
+  ink?: TextInk
 }
 
 function collectPendingTextOverlays(
@@ -720,10 +736,11 @@ function collectPendingTextOverlays(
   seen: Set<string>,
   pending: PendingTextOverlay[],
   nextIndex: { value: number },
+  inked?: InkedGroup,
 ) {
   for (const item of items) {
     if (item.t === 'group') {
-      collectPendingTextOverlays(item.items, styleSheet, overlayCache, seen, pending, nextIndex)
+      collectPendingTextOverlays(item.items, styleSheet, overlayCache, seen, pending, nextIndex, item.ink ? item : inked)
       continue
     }
     if (item.t !== 'text' || !RASTER_TEXT_RE.test(item.text)) continue
@@ -731,7 +748,8 @@ function collectPendingTextOverlays(
     const color = resolved?.style.color ?? '#000000'
     if (color === 'transparent') continue
     const font = resolved?.style.font ?? '16px sans-serif'
-    const cacheKey = `${item.text}\0${font}\0${color}\0${item.w}\0${item.rtl ? 1 : 0}\0${resolved?.style.letterSpacing ?? 0}`
+    const ink = inkOf(inked, item, item.y - (resolved?.style.shift ?? 0))
+    const cacheKey = `${item.text}\0${font}\0${color}\0${item.w}\0${item.rtl ? 1 : 0}\0${resolved?.style.letterSpacing ?? 0}\0${ink ?? ''}`
     if (overlayCache.has(cacheKey) || seen.has(cacheKey)) continue
     seen.add(cacheKey)
     const fontSize = parseFloat(/(\d+(?:\.\d+)?)px/.exec(font)?.[1] ?? '16') || 16
@@ -748,6 +766,7 @@ function collectPendingTextOverlays(
       descent,
       rtl: !!item.rtl,
       letterSpacing: resolved?.style.letterSpacing ?? 0,
+      ink,
     })
   }
 }
@@ -757,11 +776,12 @@ function applyTextOverlays(
   styleSheet: PaintStyles,
   ctx: CollectContext,
   overlayCache: Map<string, TextOverlayMeta>,
+  inked?: InkedGroup,
 ): PdfPaintItem[] {
   const out: PdfPaintItem[] = []
   for (const item of items) {
     if (item.t === 'group') {
-      out.push({ ...item, items: applyTextOverlays(item.items, styleSheet, ctx, overlayCache) })
+      out.push({ ...item, items: applyTextOverlays(item.items, styleSheet, ctx, overlayCache, item.ink ? item : inked) })
       continue
     }
     if (item.t !== 'text' || !RASTER_TEXT_RE.test(item.text)) {
@@ -779,7 +799,8 @@ function applyTextOverlays(
     const ascent = resolved?.ascent ?? fontSize * 0.85
     const descent = resolved?.descent ?? fontSize * 0.25
     const baseline = item.y - (resolved?.style.shift ?? 0)
-    const cacheKey = `${item.text}\0${font}\0${color}\0${item.w}\0${item.rtl ? 1 : 0}\0${resolved?.style.letterSpacing ?? 0}`
+    const ink = inkOf(inked, item, item.y - (resolved?.style.shift ?? 0))
+    const cacheKey = `${item.text}\0${font}\0${color}\0${item.w}\0${item.rtl ? 1 : 0}\0${resolved?.style.letterSpacing ?? 0}\0${ink ?? ''}`
     const meta = overlayCache.get(cacheKey)!
     ctx.mediaKeys.add(meta.key)
     const yTop = baseline - ascent
@@ -819,7 +840,7 @@ async function prepareTextOverlays(
           await yieldToMain()
           lastYield = performance.now()
         }
-        return renderTextOverlay(job.text, job.font, job.color, job.widthPx, job.ascent, job.descent, job.rtl, job.letterSpacing)
+        return renderTextOverlay(job.text, job.font, job.color, job.widthPx, job.ascent, job.descent, job.rtl, job.letterSpacing, job.ink)
       },
       signal,
     )

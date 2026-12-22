@@ -209,6 +209,28 @@ fn radial_gradients_outlines_and_gradient_lines() {
 }
 
 #[test]
+fn text_in_a_gradient_stays_text() {
+    let word = |ink: &str, y: i32| json!({"t":"group","x":10,"y":y,"w":180,"h":40,"ink":[ink, 8],"items":[{"t":"text","x":8,"y":28,"w":0,"s":0,"text":"Words"}]});
+    let p = page(json!([
+        word("linear-gradient(90deg,#ff0000 0%,#0000ff 100%)", 10),
+        word("linear-gradient(180deg,#ff0000 0%,rgba(0, 0, 255, 0) 100%)", 60),
+        {"t":"text","x":10,"y":130,"w":0,"s":0,"text":"plain"}
+    ]));
+    let styles = json!([{"font":"24px Arial","color":"#010203","decoration":"underline","smallCaps":false}]);
+    let bytes = render_document_to_pdf(&doc(vec![p], styles), &HashMap::new(), &fonts()).unwrap();
+    let pdf = loaded(&bytes);
+    let text = pdf.extract_text(&[1]).unwrap();
+    assert!(text.matches("Words").count() == 2 && text.contains("plain"), "{text}");
+    let operations = ops(&pdf, pdf.get_pages()[&1]);
+    // Its letters and its line are in the gradient, and only while it's drawn.
+    assert_eq!(operations.iter().filter(|o| o.operator == "scn").count(), 2);
+    assert_eq!(operations.iter().filter(|o| o.operator == "SCN").count(), 2);
+    let masks = pdf.objects.values().filter(|o| o.as_dict().is_ok_and(|d| d.has(b"SMask"))).count();
+    assert_eq!(masks, 1, "one of them fades out");
+    maybe_save("text-gradient.pdf", &bytes);
+}
+
+#[test]
 fn tiles_and_see_through_groups() {
     let tile = |x: i32| json!({"t":"tile","x":x,"y":10,"w":100,"h":50,"media":"m","tx":-4,"tw":20,"th":10});
     let p = page(json!([

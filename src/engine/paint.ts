@@ -4,7 +4,7 @@
 // a few thousand elements.
 
 import { host } from './host'
-import { mediaOf } from './media'
+import { mediaOf, pictureOf } from './media'
 import { darkPage, pageColor, subscribePageColors } from './pageColors'
 import { needsWebPicture, pictureFormat, rasterDimensions } from '../lib/images/formats'
 import { isShadow, shadowPicture } from './shadows'
@@ -49,6 +49,8 @@ export interface LayerLook {
   blur?: number
   /** Together they fill a box this far in from the group's edges, with corners rounded this much across and down. */
   round?: [inset: number, rx: number, ry: number]
+  /** Text in them is filled with this CSS gradient, which covers the group. Its line is this far in from the group's edges. */
+  ink?: [css: string, past: number]
   /** The edges of `path` fade out over this far inside it. */
   soft?: number
   /** They fade in one direction (a CSS gradient's angle): how far across and how solid that starts, and ends. */
@@ -304,19 +306,22 @@ function layerCss(it: Extract<PaintItem, { t: 'group' }>): string {
 
 /**
  * The items as HTML. `line` says they're what a line is filled with, for dark pages (pageColors.ts),
- * and `tint` is the one color a shadow or glow is all drawn in.
+ * `tint` is the one color a shadow or glow is all drawn in, and `inked` the group whose gradient fills text.
  */
-export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUrl, line = false, tint?: string): string {
+export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUrl, line = false, tint?: string, inked?: Extract<PaintItem, { t: 'group' }>): string {
   let out = ''
   for (const it of items) {
     switch (it.t) {
       case 'text': {
-        const top = styles.top(it.s, it.y)
-        let style = `left:${n(it.x)}px;top:${n(top)}px`
+        const ink = tint ? undefined : inked?.ink
+        // The gradient shows in the text's own box, so that has room for what reaches past it.
+        const [left, top] = [it.x, styles.top(it.s, it.y)].map((v) => v - (ink?.[1] ?? 0))
+        let style = `left:${n(left)}px;top:${n(top)}px`
         if (it.ws) style += `;word-spacing:${n(it.ws)}px`
         // The engine orders mixed-direction text into pieces that each run one way.
         if (it.rtl) style += ';direction:rtl'
         if (tint) style += `;color:${esc(tint)};background:none`
+        if (ink) style += `;box-sizing:content-box;padding:${n(ink[1])}px;color:transparent;background:${esc(ink[0])} ${n(-left)}px ${n(-top)}px/${n(inked!.w)}px ${n(inked!.h)}px no-repeat;-webkit-background-clip:text`
         const link = it.link ? ` data-link="${esc(it.link)}"` : ''
         out += `<span class="${styles.prefix}${it.s}${it.link ? ' ln' : ''}" style="${style}"${link}>${esc(it.text)}</span>`
         break
@@ -383,7 +388,7 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
         if (it.fh || it.fv) tf.push(`scale(${it.fh ? -1 : 1},${it.fv ? -1 : 1})`)
         const cls = `gr${it.clip ? ' clip' : ''}${it.id === 'hf-dim' ? ' dim' : ''}`
         const id = it.id ? ` data-id="${esc(it.id)}"` : ''
-        out += `<div class="${cls}" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px${tf.length ? `;transform:${tf.join(' ')}` : ''}${layerCss(it)}"${id}>${itemsHtml(it.items, styles, media, line || !!it.line, it.tint ?? tint)}</div>`
+        out += `<div class="${cls}" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px${tf.length ? `;transform:${tf.join(' ')}` : ''}${layerCss(it)}"${id}>${itemsHtml(it.items, styles, media, line || !!it.line, it.tint ?? tint, it.ink ? it : inked)}</div>`
         break
       }
     }
@@ -393,8 +398,8 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
 
 /**
  * Blob URLs for a document's pictures, made on first use and freed with the document. A picture
- * the web view can't show itself (a Windows metafile, a TIFF or HEIC outside Safari's engine) is
- * converted first: until it is, it has no URL, and `late` runs when it arrives so the document
+ * the web view can't show itself (a Windows metafile, a TIFF or HEIC outside Safari's engine) or that's
+ * recolored is converted first: until it is, it has no URL, and `late` runs when it arrives so the document
  * draws it.
  */
 const DEFAULT_MEDIA_MAX_BYTES = 64 * 1024 * 1024
@@ -481,7 +486,8 @@ export class MediaCache {
     }
     const done = this.converted.get(id)
     if (done instanceof Promise) return undefined
-    const m = done ?? (isShadow(id) ? shadowPicture(id) : this.read(id))
+    const { id: from, recolor } = pictureOf(id)
+    const m = done ?? (isShadow(id) ? shadowPicture(id) : this.read(from))
     if (!m) {
       if (this.pinDepth === 0) {
         this.lastActive.clear()
@@ -489,8 +495,8 @@ export class MediaCache {
       }
       return undefined
     }
-    if (done === undefined && needsWebPicture(pictureFormat(m.bytes, m.type))) {
-      this.convert(id, m)
+    if (done === undefined && (recolor || needsWebPicture(pictureFormat(m.bytes, m.type)))) {
+      this.convert(id, m, recolor)
       return undefined
     }
     const size = m.bytes.byteLength
@@ -568,6 +574,13 @@ export class MediaCache {
     }
   }
 
+  /** The URL of a picture to show beside what the last pass drew, whose own stay as they are. */
+  beside = (id: string): string | undefined =>
+    this.withPinned(() => {
+      for (const shown of this.lastActive) this.pinned.add(shown)
+      return this.url(id)
+    })
+
   /** The picture a URL from here shows, and its size when it's known: for making a smaller copy. */
   source(url: string): { id: string; blob: Blob; width?: number; height?: number } | undefined {
     for (const [id, entry] of this.urls) if (entry.url === url) return { id, ...entry }
@@ -624,9 +637,9 @@ export class MediaCache {
     return ids
   }
 
-  private convert(id: string, m: { bytes: Uint8Array; type: string }) {
+  private convert(id: string, m: { bytes: Uint8Array; type: string }, recolor?: string) {
     const job = import('../lib/images/decode')
-      .then(({ webPicture }) => webPicture(m.bytes, m.type))
+      .then(({ recolorPicture, webPicture }) => (recolor ? recolorPicture(m.bytes, m.type, recolor) : webPicture(m.bytes, m.type)))
       .catch(() => null)
       .then((shown) => {
         if (this.disposed || this.converted.get(id) !== job) return

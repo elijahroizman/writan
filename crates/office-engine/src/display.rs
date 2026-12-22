@@ -6,7 +6,7 @@
 use office_core::model::{Block, Image, Inline};
 use serde::Serialize;
 
-use crate::flow::{BlockBox, BorderLine, FlowLayout, ParaBox, TableBox};
+use crate::flow::{BlockBox, BorderLine, CellBox, FlowLayout, ParaBox, TableBox};
 use crate::para::{self, Ctx, FragKind, LineEnd};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -153,6 +153,10 @@ pub struct Layer {
     /// across and down. Chromium draws a box's own shadow with much less memory than one of an outline.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub round: Option<[f64; 3]>,
+    /// Text in them is filled with this CSS gradient, which covers the layer. The line it's worked out for
+    /// is this far in from the layer's edges, as letters can reach past their line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ink: Option<(String, f64)>,
     /// The edges of `path` fade out over this far inside it.
     #[serde(skip_serializing_if = "is_zero")]
     pub soft: f64,
@@ -188,6 +192,9 @@ pub trait Objects {
     /// Draws the object at inline `inline` of the paragraph at `para` into `out`, in the box
     /// `rect` (x, y, width, height).
     fn object(&mut self, ctx: &mut Ctx, para: &crate::pos::Path, inline: u32, rect: Rect, out: &mut Vec<Item>);
+
+    /// Draws a table cell's fill over `rect`, when it isn't one CSS value.
+    fn cell(&mut self, _cell: &CellBox, _rect: Rect, _out: &mut Vec<Item>) {}
 
     /// Draws an image in preserved markup, without an editable object id.
     fn preview_image(&mut self, _image: &Image, _rect: Rect, _out: &mut Vec<Item>) {}
@@ -497,6 +504,8 @@ pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64)
                 h: r(vis_bottom - vis_top),
                 fill: Some(fill.clone()),
             });
+        } else {
+            sink.objects.cell(cell, (cx, ty + vis_top, cell.width, vis_bottom - vis_top), sink.out);
         }
         let inner_x = cx + cell.look.margins[3];
         let inner_y = cy + cell.content_y;

@@ -38,6 +38,9 @@ pub struct TextStyle {
     pub letter_spacing: f64,
     /// A shadow behind the text, which the layer that lays the text out draws.
     pub shadow: Option<Shadow>,
+    /// What else its letters are drawn with, as the layer that lays the text out numbers it. 0 is
+    /// nothing: the color alone.
+    pub look: u32,
 }
 
 /// A shadow behind text: how far it falls, its blur's standard deviation, and its color.
@@ -81,6 +84,7 @@ impl TextStyle {
             rtl: props.rtl == Some(true),
             letter_spacing: 0.0,
             shadow: None,
+            look: 0,
         }
     }
 

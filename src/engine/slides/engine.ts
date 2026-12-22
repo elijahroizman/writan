@@ -459,7 +459,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     const hit = this.slides[index] && this.drawn.get(this.slides[index].id)
     if (hit?.screen && hit.screen.key === dark.key && hit.screen.from === html) return hit.screen
     const paper = slidePaper(html)
-    const screen = { key: dark.key, from: html, html: paper ? darkHtml(html, dark, 'ink', (id) => (hit?.mediaIds.add(id), this.media.url(id))) : html, paper }
+    const screen = { key: dark.key, from: html, html: paper ? darkHtml(html, dark, 'ink', (id) => (hit?.mediaIds.add(id), this.media.beside(id))) : html, paper }
     if (hit) hit.screen = screen
     return screen
   }

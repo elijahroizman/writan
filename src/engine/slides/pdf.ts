@@ -1,4 +1,4 @@
-import { mediaOf } from '../media'
+import { mediaOf, pictureOf } from '../media'
 import type { PaintItem, StyleSheet } from '../paint'
 import type { SlidesEngine } from './engine'
 
@@ -30,7 +30,8 @@ export function slidesPdfSnapshot(engine: SlidesEngine): SlidesPdfSnapshot | und
         }
         item.s = id
       }
-      const id = mediaOf(item)
+      const shown = mediaOf(item)
+      const id = shown && pictureOf(shown).id
       if (id && !media.has(id)) {
         const bytes = engine.doc.media(id)
         if (bytes) media.set(id, { bytes, type: engine.doc.mediaType(id) ?? '' })

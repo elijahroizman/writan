@@ -974,6 +974,13 @@ test('MediaCache enforces byte and entry budgets with LRU eviction and Blob URL 
     cache.dispose()
     assert.equal(cache.urlCount, 0)
     assert.equal(cache.urlBytes, 0)
+    // A dark page's shadow doesn't take a big picture of the slide it's on away, which would draw it again for ever.
+    const slide = new MediaCache((id) => blobs.get(id) ?? null, undefined, 900, 10)
+    const shown = slide.renderPinned((url) => ['a', 'b', 'c'].map(url))
+    assert.ok(slide.beside('shadow:000000,1,9,9,2,0,0,1'))
+    assert.ok(shown.every((u) => !revoked.includes(u)), revoked.join())
+    assert.deepEqual(slide.takeLateIds(), [])
+    slide.dispose()
   } finally {
     URL.createObjectURL = origCreate
     URL.revokeObjectURL = origRevoke
@@ -1115,6 +1122,32 @@ test('an equation’s paths are text on a dark page, a shape’s are a fill', ()
   assert.ok(out.includes(`<path d="M0 0" fill="${mapCss('#000000', 'fill', DARK)}"`), out)
 })
 
+const { recolorPixels, recoloredSize } = await load('lib/images/recolor.ts')
+const { mediaOf, pictureOf } = await load('engine/media.ts')
+
+test('recolors pictures as PowerPoint does', () => {
+  const shown = (how, ...px) => {
+    const data = Uint8ClampedArray.from(px.flatMap((c) => [...c, 200]))
+    recolorPixels(data, how)
+    assert.ok(px.every((_, i) => data[i * 4 + 3] === 200), 'as clear as they were')
+    return px.map((_, i) => [...data.subarray(i * 4, i * 4 + 3)])
+  }
+  // A photo's colors, and what PowerPoint's PDF of the sweep's psi-ocular has for them.
+  assert.deepEqual(shown('lum,18,0', [125, 118, 102], [4, 4, 4], [250, 9, 9]), [[171, 164, 148], [50, 50, 50], [255, 55, 55]])
+  // Half of the brightness goes before the contrast: a washed-out black is gray and white stays white.
+  assert.deepEqual(shown('lum,70,-70', [0, 0, 0], [255, 255, 255]), [[205, 205, 205], [255, 255, 255]])
+  assert.deepEqual(shown('lum,0,50', [128, 64, 192]), [[128, 0, 255]])
+  // The blues that tell its weights from others, and that it rounds gray down.
+  assert.deepEqual(shown('gray;bi,50', [2, 167, 223], [0, 147, 190], [0, 126, 229], [9, 74, 178]), [[255, 255, 255], [0, 0, 0], [0, 0, 0], [0, 0, 0]])
+  assert.deepEqual(shown('gray', [255, 255, 255], [0, 0, 0], [2, 167, 223]), [[255, 255, 255], [0, 0, 0], [135, 135, 135]])
+  assert.deepEqual(shown('bi,100', [255, 255, 255], [254, 255, 255]), [[255, 255, 255], [0, 0, 0]])
+  assert.deepEqual(shown('duo,102030,FFFFFF', [0, 0, 0], [255, 255, 255], [128, 128, 128]), [[16, 32, 48], [255, 255, 255], [136, 144, 152]])
+  assert.deepEqual(shown('newer,1', [1, 2, 3]), [[1, 2, 3]])
+  assert.deepEqual([recoloredSize(300, 200), recoloredSize(8192, 4096)], [{ width: 300, height: 200 }, { width: 2896, height: 1448 }])
+  const id = mediaOf({ t: 'image', media: 'recolor:gray;lum,18,0|ppt/media/a|b.png' })
+  assert.deepEqual([pictureOf(id), pictureOf('a|b')], [{ id: 'ppt/media/a|b.png', recolor: 'gray;lum,18,0' }, { id: 'a|b' }])
+})
+
 const { itemsHtml } = await load('engine/paint.ts')
 const { host } = await load('engine/host.ts')
 const { parseGradient, gradientAt } = await load('engine/gradient.ts')
@@ -1143,11 +1176,12 @@ test('a gradient that fills a line is ink on a dark page, a shape’s is a fill'
         { t: 'path', x: 1, y: 2, d: 'M0 0', stroke: '#111', sw: 1.5, dash: 'dash' },
       ] },
       { ...at, x: 2, w: 90, h: 40.5, tint: '#abcdef', blur: 1.78, alpha: 0.4, round: [0.67, 8.67, 6.67], m: [1.02, 0, 0, 1, 3, 4], items: [] },
+      { ...at, w: 90, h: 40, ink: ['linear-gradient(90deg,#fff 10%,#000 90%)', 9], items: [{ t: 'text', x: 9, y: 29.1, w: 10, s: 1, text: 'ink' }] },
       { ...at, path: 'M0 0H1V1H0Z', tile: 8, items: [] },
       { ...at, fade: [0, 0, 0.5, 0.35, 0], items: [] },
       { ...at, path: 'M0 0L9 9Z', soft: 8, items: [] },
     ],
-    { prefix: 'w0_', top: () => 229.86 },
+    { prefix: 'w0_', top: (_, y) => (y > 99 ? 229.86 : 19.87) },
     () => 'blob:ok',
   )
   const rust = readText(new URL('../../crates/office-engine/src/html.rs', import.meta.url), 'utf8')
@@ -1168,6 +1202,10 @@ test('a gradient that fills a line is ink on a dark page, a shape’s is a fill'
   assert.ok(darkHtml('<div class="rc" style="left:0px;box-shadow:9px 0 4px;color:#dddddd"></div>', DARK).includes(`;color:${mapCss('#dddddd', 'fill', DARK)}"`))
   const picture = (color) => `<div class="rc" style="left:0px;background:url('data:image/svg+xml,%3Csvg%3E%3Cg color=%22%23${color}%22%3E') 0 0/9px 9px no-repeat"></div>`
   assert.equal(darkHtml(picture('dddddd'), DARK), picture(mapCss('#dddddd', 'fill', DARK).slice(1)))
+  // Text filled with a gradient is ink, whatever it says.
+  const inked = (css, text) => `<span class="w0_1" style="left:0px;color:transparent;background:${css} 0px -9px/90px 40px no-repeat;-webkit-background-clip:text">${text}</span>`
+  const gray = 'linear-gradient(90deg,#000000 10%,rgba(0,0,0,0.5) 90%)'
+  assert.equal(darkHtml(inked(gray, gray), DARK), inked(mapCss(gray, 'ink', DARK), gray))
   const lineShadow = darkHtml('<path class="sh" fill="none" d="M0 0" stroke="#000000"/>', DARK)
   assert.ok(lineShadow.includes(`fill="none" d="M0 0" stroke="${mapCss('#000000', 'fill', DARK)}"`), lineShadow)
   const [white, black] = [(role) => mapCss('#ffffff', role, DARK), (role) => mapCss('#000000', role, DARK)]

@@ -38,6 +38,8 @@ enum Role<'a> {
     Line,
     /// A shadow or a glow, all of it in this color.
     Tint(&'a str),
+    /// Text filled with a gradient over a layer this wide and high, and the room around its line.
+    Ink(&'a str, [f64; 3]),
 }
 
 impl<'a> Role<'a> {
@@ -73,7 +75,11 @@ fn write_items<F>(
                 } else {
                     (0.0, 0.0)
                 };
-                let top = *y - ascent - shift;
+                let mut at = [*x, *y - ascent - shift];
+                if let Role::Ink(_, [_, _, past]) = role {
+                    // The gradient shows in the text's own box, so that has room for what reaches past it.
+                    at = at.map(|v| v - past);
+                }
                 let href = link.as_deref().filter(|l| !l.is_empty());
                 out.push_str("<span class=\"");
                 out.push_str(prefix);
@@ -82,9 +88,9 @@ fn write_items<F>(
                     out.push_str(" ln");
                 }
                 out.push_str("\" style=\"left:");
-                push_num(out, *x);
+                push_num(out, at[0]);
                 out.push_str("px;top:");
-                push_num(out, top);
+                push_num(out, at[1]);
                 out.push_str("px");
                 if *ws != 0.0 {
                     out.push_str(";word-spacing:");
@@ -98,6 +104,14 @@ fn write_items<F>(
                     out.push_str(";color:");
                     push_esc(out, tint);
                     out.push_str(";background:none");
+                }
+                if let Role::Ink(css, [w, h, past]) = role {
+                    put(
+                        out,
+                        ";box-sizing:content-box;padding:~px;color:transparent;background:^ ~px ~px/~px ~px no-repeat;-webkit-background-clip:text",
+                        &[past, -at[0], -at[1], w, h],
+                        &[css],
+                    );
                 }
                 out.push('"');
                 if let Some(href) = href {
@@ -246,6 +260,8 @@ fn write_items<F>(
                 out.push_str("\">");
                 let role = match &l.tint {
                     Some(tint) => Role::Tint(tint),
+                    None if role.tint().is_some() => role,
+                    None if l.ink.is_some() => l.ink.as_ref().map_or(role, |(css, past)| Role::Ink(css, [l.w, l.h, *past])),
                     None if l.line && role == Role::Own => Role::Line,
                     None => role,
                 };
@@ -641,6 +657,13 @@ mod tests {
                 m: Some([1.02, 0.0, 0.0, 1.0, 3.0, 4.0]),
                 ..Default::default()
             })),
+            Item::Layer(Box::new(Layer {
+                w: 90.0,
+                h: 40.0,
+                ink: Some(("linear-gradient(90deg,#fff 10%,#000 90%)".into(), 9.0)),
+                items: vec![Item::Text { x: 9.0, y: 29.1, w: 10.0, s: 1, text: "ink".into(), ws: 0.0, link: None, rtl: false }],
+                ..Default::default()
+            })),
             Item::Layer(Box::new(Layer { w: 9.0, h: 9.0, path: Some("M0 0H1V1H0Z".into()), tile: 8.0, ..Default::default() })),
             Item::Layer(Box::new(Layer { w: 9.0, h: 9.0, fade: Some([0.0, 0.0, 0.5, 0.35, 0.0]), ..Default::default() })),
             Item::Layer(Box::new(Layer { w: 9.0, h: 9.0, path: Some("M0 0L9 9Z".into()), soft: 8.0, ..Default::default() })),
@@ -698,6 +721,7 @@ mod tests {
             rtl: false,
             letter_spacing: 0.0,
             shadow: None,
+            look: 0,
         };
         styles.add(&mut measure, base_style(1000, None, 10.0));
         // baseline_shift = full_px * 0.33 = 2.86 -> full_px = 2.86 / 0.33
@@ -767,6 +791,8 @@ mod tests {
         "%3C/g%3E%3C/svg%3E') 0 0/27px 27px no-repeat\"></div>",
         "<div class=\"gr\" style=\"left:-5px;top:-7px;width:104px;height:54.5px;transform-origin:7px 7px;transform:matrix(1.02,0,0,1,3,4);overflow:hidden\">",
         "<div class=\"rc\" style=\"left:-96.33px;top:7.67px;width:88.66px;height:39.16px;border-radius:8.67px/6.67px;box-shadow:104px 0 3.56px;color:#abcdef66\"></div></div>",
+        "<div class=\"gr\" style=\"left:0px;top:0px;width:90px;height:40px\"><span class=\"w0_1\" style=\"left:0px;top:10.87px;box-sizing:content-box;padding:9px;color:transparent;",
+        "background:linear-gradient(90deg,#fff 10%,#000 90%) 0px -10.87px/90px 40px no-repeat;-webkit-background-clip:text\">ink</span></div>",
         "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%228%22 height=%228%22%3E%3Cpath d=%22M0 0H1V1H0Z%22/%3E%3C/svg%3E') 0 0/8px 8px\"></div>",
         "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;-webkit-mask:linear-gradient(0deg,rgba(0,0,0,0.5) 0%,rgba(0,0,0,0) 35%)\"></div>",
         "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%229%22 height=%229%22%3E",

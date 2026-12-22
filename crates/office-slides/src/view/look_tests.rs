@@ -268,10 +268,12 @@ fn a_background_can_be_the_themes_picture() {
     };
     set_theme(&mut pkg, "bgFillStyleLst", &fill(""));
     assert!(matches!(&drawn(&pkg)[1], Item::Image { w: 1280.0, h: 720.0, media, .. } if media == PNG));
-    // One to color with two colors is only a texture: the color it's used with is closer.
-    set_theme(&mut pkg, "bgFillStyleLst", &fill(r#"<a:duotone><a:schemeClr val="phClr"/><a:schemeClr val="phClr"/></a:duotone>"#));
+    // One in two colors is colored with the one it's used with.
+    let two = r#"<a:duotone><a:schemeClr val="phClr"/><a:schemeClr val="phClr"><a:lumMod val="50000"/></a:schemeClr></a:duotone>"#;
+    set_theme(&mut pkg, "bgFillStyleLst", &fill(two));
     let items = drawn(&pkg);
-    assert_eq!((items.len(), css(&items[0])), (1, "#808080"));
+    assert_eq!(css(&items[0]), "#808080");
+    assert!(matches!(&items[1], Item::Image { media, .. } if *media == format!("recolor:duo,808080,404040|{PNG}")), "{items:?}");
 }
 
 const SHADOW: &str = r#"<a:effectLst><a:outerShdw blurRad="114300" dist="95250" dir="5400000"><a:srgbClr val="FF0000"><a:alpha val="40000"/></a:srgbClr></a:outerShdw></a:effectLst>"#;
@@ -387,6 +389,22 @@ fn a_smartart_shapes_picture_is_one_of_the_diagrams() {
     pkg.replace(&drawing, xml.into_bytes()).unwrap();
     let json = serde_json::to_string(&frame(&pkg)).unwrap();
     assert!(json.contains(PNG), "{json}");
+    // It can repeat, as on a slide.
+    let xml = String::from_utf8(pkg.part(&drawing).unwrap().to_vec()).unwrap();
+    pkg.replace(&drawing, xml.replacen("<a:stretch/>", "<a:tile/>", 1).into_bytes()).unwrap();
+    let json = serde_json::to_string(&frame(&pkg)).unwrap();
+    assert!(json.contains(r#""t":"tile""#) && json.contains(r#""tw":40.0"#), "{json}");
+}
+
+#[test]
+fn some_of_the_words_in_smartart_can_have_a_shadow() {
+    let (mut pkg, drawing) = smartart();
+    let xml = String::from_utf8(pkg.part(&drawing).unwrap().to_vec()).unwrap();
+    let words = xml.replacen(r#"sz="2000"/>"#, &format!(r#"sz="2000">{SHADOW}</a:rPr>"#), 1);
+    assert_ne!(words, xml, "{xml}");
+    pkg.replace(&drawing, words.into_bytes()).unwrap();
+    let json = serde_json::to_string(&frame(&pkg)).unwrap();
+    assert!(json.contains(r##""tint":"#ff0000""##), "{json}");
 }
 
 #[test]
@@ -415,9 +433,14 @@ fn a_pattern_is_its_dots_over_its_other_color() {
     let items = frame(&pkg);
     assert_eq!((items.len(), css(&items[0])), (2, "#ffffff"));
     let dots = layer(&items[1]);
-    assert_eq!((dots.tile, css(&dots.items[0])), (8.0, "#ff0000"));
+    assert_eq!((dots.tile, css(&dots.items[0])), (10.67, "#ff0000"));
     // A background says how light it is altogether first.
     assert_eq!(css(&drawn(&pkg)[0]), "#ff8080");
+    // It stays level when its shape turns.
+    let turned = shape("rect", pattern, "").replace("<a:xfrm>", r#"<a:xfrm rot="2700000">"#);
+    let items = frame(&deck("", &turned));
+    let l = layer(&items[0]);
+    assert!(l.path.is_some() && matches!(&l.items[..], [Item::Group { rot: -45.0, .. }]), "{items:?}");
     // One this doesn't know is still its color.
     let items = frame(&deck("", &shape("rect", &pattern.replace("pct50", "newer"), "")));
     assert!(matches!(&items[..], [Item::Path { fill: Some(f), .. }] if f == "#ff0000"), "{items:?}");
@@ -450,6 +473,11 @@ fn sizes_no_slide_has_stay_drawable() {
         r#"<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:path path="circle"><a:fillToRect l="{HUGE}" r="1"/></a:path><a:tileRect l="-{HUGE}"/></a:gradFill>"#
     );
     check(&frame(&deck("", &shape("ellipse", &path, ""))));
+    // In a table, in text, and in bent letters.
+    check(&frame(&deck("", &table(&[&format!("<a:tcPr>{path}</a:tcPr>")]))));
+    let props = format!("{path}{}", effects.split_once("</a:solidFill>").unwrap().1);
+    check(&frame(&deck("", &words("<a:bodyPr/>", &props))));
+    check(&bent(&format!(r#"<a:ln w="{HUGE}">{path}</a:ln>{props}"#)));
 }
 
 #[test]
@@ -462,4 +490,132 @@ fn the_shadow_of_upright_text_stands_with_it() {
     let [Item::Group { items, .. }] = &items[..] else { panic!("{items:?}") };
     let [Item::Layer(shadow), Item::Group { rot: turned, .. }] = &items[..] else { panic!("{items:?}") };
     assert!(matches!(&shadow.items[..], [Item::Group { rot, .. }] if rot == turned), "{shadow:?}");
+}
+
+/// A table of one row with these cells' properties (`a:tcPr`), each 100 by 50 pixels.
+fn table(cells: &[&str]) -> String {
+    let columns = r#"<a:gridCol w="952500"/>"#.repeat(cells.len());
+    let cells: String =
+        cells.iter().map(|c| format!("<a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>x</a:t></a:r></a:p></a:txBody>{c}</a:tc>")).collect();
+    format!(
+        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="20" name="t"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="952500" y="952500"/><a:ext cx="1905000" cy="476250"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid>{columns}</a:tblGrid><a:tr h="476250">{cells}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#
+    )
+}
+
+#[test]
+fn a_cell_is_filled_with_a_picture_or_a_pattern() {
+    let cells = table(&[
+        r#"<a:tcPr><a:blipFill><a:blip r:embed="ID"><a:grayscl/></a:blip><a:stretch><a:fillRect l="-10000"/></a:stretch></a:blipFill></a:tcPr>"#,
+        r#"<a:tcPr><a:pattFill prst="horz"><a:fgClr><a:srgbClr val="FF0000"/></a:fgClr><a:bgClr><a:srgbClr val="FFFFFF"/></a:bgClr></a:pattFill></a:tcPr>"#,
+        &format!("<a:tcPr>{RED_TO_BLUE}</a:tcPr>"),
+    ]);
+    let items = frame(&with_picture("", &cells));
+    let [Item::Layer(cut), Item::Text { .. }, Item::Rect { fill: Some(back), .. }, Item::Layer(dots), Item::Text { .. }, down, Item::Text { .. }] =
+        &items[..]
+    else {
+        panic!("{items:?}")
+    };
+    assert_eq!(cut.path.as_deref(), Some("M0 0H100V50H0Z"));
+    assert!(matches!(&cut.items[..], [Item::Image { x: -10.0, w: 110.0, h: 50.0, media, .. }] if *media == format!("recolor:gray|{PNG}")));
+    assert_eq!((back.as_str(), dots.x, dots.w, css(&dots.items[0])), ("#ffffff", 100.0, 100.0, "#ff0000"));
+    assert_eq!(css(down), DOWN);
+}
+
+/// A shape with this text in it, its runs' properties the same.
+fn words(body: &str, props: &str) -> String {
+    let text = format!(
+        "<p:txBody>{body}<a:p><a:r><a:rPr sz=\"1800\">{props}</a:rPr><a:t>One </a:t></a:r><a:r><a:t>two</a:t></a:r><a:r><a:rPr sz=\"1800\">{props}</a:rPr><a:t> three </a:t></a:r></a:p></p:txBody>"
+    );
+    shape("rect", "<a:noFill/>", &text)
+}
+
+#[test]
+fn a_gradient_in_text_goes_over_its_line() {
+    let across = RED_TO_BLUE.replace("5400000", "0");
+    let items = frame(&deck("", &words("<a:bodyPr/>", &across)));
+    let [Item::Layer(one), Item::Text { text: two, .. }, Item::Layer(three)] = &items[..] else { panic!("{items:?}") };
+    assert_eq!(two, "two");
+    // Both runs show their part of one gradient, over the line without the space at its end.
+    assert_eq!((one.x, one.w, &one.ink), (three.x, three.w, &three.ink));
+    let (css, past) = one.ink.as_ref().unwrap();
+    assert!(css.starts_with("linear-gradient(90deg,#ff0000 ") && *past > 0.0, "{css}");
+    let Item::Text { x, w, text, .. } = &three.items[0] else { panic!("{three:?}") };
+    assert_eq!(text, " three ");
+    assert!(x + w > three.w - past, "the space is past it: {three:?}");
+    // It's plain text again in a color picked here, and where every stop is one color.
+    let same = RED_TO_BLUE.replace("0000FF", "FF0000");
+    let items = frame(&deck("", &words("<a:bodyPr/>", &same)));
+    assert!(items.iter().all(|i| matches!(i, Item::Text { .. })), "{items:?}");
+    // Its shadow is the letters', not the gradient's box.
+    let items = frame(&deck("", &words("<a:bodyPr/>", RED_TO_BLUE).replace("<a:noFill/>", &format!("<a:noFill/>{SHADOW}"))));
+    let Item::Layer(shadow) = &items[0] else { panic!("{items:?}") };
+    assert!(shadow.tint.is_some() && matches!(&shadow.items[0], Item::Layer(l) if l.ink.is_none() && !l.items.is_empty()), "{shadow:?}");
+}
+
+/// What WordArt between two straight lines draws, its letters squares with these properties.
+fn bent(props: &str) -> Vec<Item> {
+    let body = r#"<a:bodyPr wrap="none"><a:prstTxWarp prst="textPlain"><a:avLst/></a:prstTxWarp></a:bodyPr>"#;
+    let mut v = open(&with_picture("", &words(body, props).replace("<a:r><a:t>two</a:t></a:r>", "")));
+    v.want_outlines(&mut FixedMeasurer::default());
+    super::tests::give_square_letters(&mut v);
+    let items = v.paint(&mut FixedMeasurer::default(), 0).items;
+    items.into_iter().find_map(|i| if let Item::Group { items, .. } = i { Some(items) } else { None }).unwrap()
+}
+
+#[test]
+fn bent_letters_have_their_own_fill_outline_and_shadow() {
+    let line = r#"<a:ln w="19050"><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:ln>"#;
+    let items = bent(&format!("{line}{RED_TO_BLUE}{SHADOW}"));
+    let [Item::Layer(shadow), Item::Layer(fill), Item::Path { stroke, sw, .. }] = &items[..] else { panic!("{items:?}") };
+    assert_eq!((shadow.tint.as_deref(), stroke.as_deref(), *sw), (Some("#ff0000"), Some("#00ff00"), 2.0));
+    // Over the whole box, as the letters are.
+    assert!(matches!(&fill.items[..], [Item::Rect { w: 200.0, h: 100.0, .. }]) && fill.line, "{fill:?}");
+    // Only an outline, and a picture.
+    let items = bent(&format!("{line}<a:noFill/>"));
+    assert!(matches!(&items[..], [Item::Path { fill: None, stroke: Some(_), .. }]), "{items:?}");
+    let items = bent(r#"<a:blipFill><a:blip r:embed="ID"/><a:stretch/></a:blipFill>"#);
+    assert!(matches!(&layer(&items[0]).items[..], [Item::Image { media, .. }] if media == PNG), "{items:?}");
+    let items = bent("");
+    assert!(matches!(&items[..], [Item::Path { fill: Some(_), stroke: None, ink: true, .. }]), "{items:?}");
+}
+
+#[test]
+fn a_pasted_shape_keeps_the_picture_it_is_filled_with() {
+    let fill = r#"<a:blipFill><a:blip r:embed="ID"><a:lum bright="20000"/></a:blip><a:srcRect t="10000"/><a:stretch/></a:blipFill>"#;
+    let style = r#"<p:style><a:lnRef idx="1"><a:srgbClr val="FF0000"/></a:lnRef><a:fillRef idx="0"/><a:effectRef idx="0"/></p:style>"#;
+    let cell = table(&[&format!("<a:tcPr>{fill}</a:tcPr>")]).replace(r#"id="20""#, r#"id="21""#);
+    let pkg = with_picture("", &(shape("ellipse", fill, style) + &cell));
+    let mut from = open(&pkg);
+    from.select_frames(vec![20, 21]);
+    let clipboard = from.copy_frames();
+    // How many of a slide's frames show the picture, by its bytes.
+    let shows = |v: &mut SlidesView| {
+        let json = serde_json::to_string(&v.paint(&mut FixedMeasurer::default(), 0).items).unwrap();
+        let ids = json.split("recolor:lum,20,0|").skip(1).map(|rest| rest.split('"').next().unwrap().to_string());
+        ids.filter(|id| v.media(id).as_deref() == Some(pkg.part(PNG).unwrap())).count()
+    };
+    assert_eq!(shows(&mut from), 2);
+    // In another deck, whose rId of the same name is something else, and in this one again.
+    for (mut to, count) in [(open(&deck("", &shape("rect", "", ""))), 2), (from, 4)] {
+        assert!(to.paste_frames(&clipboard));
+        assert_eq!(shows(&mut to), count);
+        let id = to.slide_id(0).unwrap();
+        let bytes = to.save().unwrap();
+        let mut back = SlidesView::open(&bytes).unwrap();
+        assert_eq!(shows(&mut back), count, "saved");
+        assert_eq!(to.slide_hash(&id), back.slide_hash(&id), "it's no change to the slide's history");
+        let saved = Package::read(&bytes).unwrap();
+        let xml = String::from_utf8(saved.part(SLIDE).unwrap().to_vec()).unwrap();
+        assert!(!xml.contains("media:"), "{xml}");
+        assert_eq!(xml.matches("lnRef").count() / 2, count / 2, "its style came too");
+        to.undo();
+        assert_eq!(shows(&mut to), count - 2);
+    }
+    // A relationship from an older clipboard isn't one of this slide's.
+    let mut old: serde_json::Value = serde_json::from_str(&clipboard).unwrap();
+    old["media"] = serde_json::json!({});
+    let old = old.to_string().replace("media:", "");
+    let mut to = open(&pkg);
+    assert!(to.paste_frames(&old));
+    assert_eq!(shows(&mut to), 2);
 }
