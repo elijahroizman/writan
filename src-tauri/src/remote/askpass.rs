@@ -32,8 +32,8 @@ const UNHEARD: Duration = Duration::from_secs(60);
 #[derive(Default)]
 struct State {
     port: Option<u16>,
-    /// The host each token's connection is for.
-    tokens: HashMap<String, String>,
+    /// The host each token's connection is for, and whether it has asked anything yet.
+    tokens: HashMap<String, (String, bool)>,
     questions: HashMap<String, Pending>,
 }
 
@@ -79,13 +79,18 @@ impl Asking {
             }
         };
         let token = token();
-        state.tokens.insert(token.clone(), host.to_owned());
+        state.tokens.insert(token.clone(), (host.to_owned(), false));
         Ok(Asking { token, port })
     }
 
     /// The value for `VAR`.
     pub fn var(&self) -> String {
         format!("{}:{}", self.port, self.token)
+    }
+
+    /// Whether `ssh` has asked something, so a person may be taking their time.
+    pub fn asked(&self) -> bool {
+        state().tokens.get(&self.token).is_some_and(|t| t.1)
     }
 }
 
@@ -113,8 +118,12 @@ fn question(stream: TcpStream) -> std::io::Result<()> {
     let ask: Value = serde_json::from_str(&line)?;
     let given = ask["token"].as_str().unwrap_or_default();
     // A map lookup by a 256-bit random token: timing tells nothing useful.
-    let Some(host) = state().tokens.get(given).cloned() else {
-        return Ok(());
+    let host = match state().tokens.get_mut(given) {
+        Some((host, asked)) => {
+            *asked = true;
+            host.clone()
+        }
+        None => return Ok(()),
     };
     let text: String = ask["text"]
         .as_str()
