@@ -645,7 +645,7 @@ impl SlidesView {
         if editing && within(lx, 0.0, b.w) && within(ly - oy, 0.0, flow.height()) {
             return true;
         }
-        let (tx, ty) = flow.at(lx - ox, ly - oy);
+        let Some((tx, ty)) = flow.inside(lx - ox, ly - oy) else { return false };
         flow.flow.blocks.iter().any(|block| match block {
             flow::BlockBox::Para(p) => p
                 .layout
@@ -1527,7 +1527,8 @@ impl SlidesView {
         let (w, h) = self.size();
         let (rows, cols) = (rows.clamp(1, 50) as usize, cols.clamp(1, 20) as usize);
         let bw = w * 0.8;
-        let row_h = 37.0;
+        // A line of text and the cell's margins: a row can't be drawn shorter.
+        let row_h = super::text::DEFAULT_LINE + 2.0 * 4.8;
         let col = px_emu(bw / cols as f64);
         let tbl_pr = Element::new(ns::A, "tblPr").with_attr("", "firstRow", "1").with_attr("", "bandRow", "1");
         let table = Table {

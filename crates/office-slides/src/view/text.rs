@@ -151,8 +151,8 @@ impl TextFlow {
         (c.2, -c.0.max(0.0))
     }
 
-    /// The point in the flow at (`x`, `y`) from the text's top left: in the column nearest to it.
-    pub fn at(&self, x: f64, y: f64) -> (f64, f64) {
+    /// The column nearest to `x` from the text's left.
+    fn column_at(&self, x: f64) -> (f64, f64, f64) {
         let mut near = &self.columns[0];
         for c in &self.columns[1..] {
             let (inside, near_inside) = (c.2 <= x + 0.01, near.2 <= x + 0.01);
@@ -160,8 +160,21 @@ impl TextFlow {
                 near = c;
             }
         }
-        // Not past the column's last line, into the next one.
-        (x - near.2, (y + near.0.max(0.0)).min(near.1 - 0.02))
+        *near
+    }
+
+    /// The point in the flow at (`x`, `y`) from the text's top left: in the column nearest to it, and
+    /// not past its last line, into the next one.
+    pub fn at(&self, x: f64, y: f64) -> (f64, f64) {
+        let (from, to, left) = self.column_at(x);
+        (x - left, (y + from.max(0.0)).min(to - 0.02))
+    }
+
+    /// [`TextFlow::at`], or nothing above or below the column's text.
+    pub fn inside(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let (from, to, left) = self.column_at(x);
+        let at = y + from.max(0.0);
+        (at >= from && at < to).then_some((x - left, at))
     }
 }
 
@@ -426,6 +439,9 @@ const DEFAULT_PX: f64 = 18.0 * 96.0 / 72.0;
 /// How far apart PowerPoint sets single-spaced lines, times the text's size, whatever its font.
 const LINE_EM: f64 = 1.2;
 
+/// How tall a line of text of the default size is, in pixels.
+pub const DEFAULT_LINE: f64 = DEFAULT_PX * LINE_EM;
+
 /// Text body specs, laid out down `width` pixels, ready to draw and edit. `paragraphs` and
 /// `resolved` pair up (see [`crate::resolve`]); `text_color` is the shape style's font color, the
 /// default for text that doesn't set one.
@@ -664,7 +680,8 @@ fn para_spec(
         space_before,
         space_after,
         spacing,
-        line_em: Some(LINE_EM),
+        // Word spaces a diagram's text by its fonts, as it does the document's.
+        line_em: matches!(paint.doc.body, office_core::model::Body::Slides { .. }).then_some(LINE_EM),
         tabs: Vec::new(),
         default_tab: 96.0,
         label,
