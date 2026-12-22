@@ -350,6 +350,9 @@ pub(super) struct DropCap {
     pub gap: f64,
 }
 
+/// The widest a drop cap in the text can be: three inches.
+const MOST_CAP: f64 = 288.0;
+
 pub(super) fn drop_cap(p: &Paragraph) -> Option<DropCap> {
     let frame = p.origin.get()?.path(ns::W, &["pPr", "framePr"])?;
     let margin = match frame.attr_ns(ns::W, "dropCap")? {
@@ -807,6 +810,9 @@ impl WordResolver<'_> {
         let indents = |q: &Paragraph| [q.props.indent_start, q.props.indent_end, q.props.indent_first_line].map(|e| e.map(|e| e.0));
         for delta in [-1, 1] {
             self.sibling(path, delta).map(|q| (&q.props.style, q.origin.id(), indents(q))).hash(&mut h);
+        }
+        if drop_cap(p).is_some() {
+            self.page.map(|p| p.key()).hash(&mut h);
         }
         // The drop cap before it, whose width its first lines leave room for.
         if let Some(q) = self.sibling(path, -1).filter(|q| drop_cap(q).is_some()) {
@@ -1363,17 +1369,20 @@ impl WordResolver<'_> {
         };
         if let Some(cap) = drop_cap(p) {
             // A drop cap sits at the start of the next paragraph's first lines, or in the margin
-            // beside them, and stays on the page with them.
-            spec.floats = true;
-            (spec.space_before, spec.space_after, spec.first_line, spec.indent_start, spec.indent_end) = (0.0, 0.0, 0.0, 0.0, 0.0);
-            spec.label = None;
-            if cap.margin {
-                spec.indent_start = -(content_width(ctx, &spec) + cap.gap);
+            // beside them, and stays on the page with them. One with more text than there's room
+            // for is a paragraph like any other.
+            let alone = ParaSpec { first_line: 0.0, indent_start: 0.0, indent_end: 0.0, label: None, ..spec.clone() };
+            let width = content_width(ctx, &alone) + cap.gap;
+            if width <= if cap.margin { self.page.map_or(MOST_CAP, |p| p.left) } else { MOST_CAP } {
+                let indent_start = if cap.margin { -width } else { 0.0 };
+                spec = ParaSpec { floats: true, space_before: 0.0, space_after: 0.0, indent_start, ..alone };
+                keep = Keep { with_next: true, together: true, ..keep };
             }
-            keep = Keep { with_next: true, together: true, ..keep };
-        } else if let Some((cap, q)) = self.sibling(path, -1).and_then(|q| Some((drop_cap(q)?, q))).filter(|(cap, _)| !cap.margin) {
-            let (beside, _) = self.para(ctx, &path.sibling(path.block() - 1), q, 0.0);
-            spec.beside = Some((cap.lines, content_width(ctx, &beside) + cap.gap));
+        } else if let Some((cap, q)) = self.sibling(path, -1).and_then(|q| Some((drop_cap(q)?, q))) {
+            let (letter, _) = self.para(ctx, &path.sibling(path.block() - 1), q, 0.0);
+            if letter.floats && !cap.margin && !keep.page_break_before {
+                spec.beside = Some((cap.lines, content_width(ctx, &letter) + cap.gap));
+            }
         }
         (spec, keep)
     }

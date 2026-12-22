@@ -273,7 +273,14 @@ fn push_block_units(
                     block: block_idx,
                     sub: *sub,
                     notes,
-                    top: y + p.y + l.top,
+                    // (One moved down past a table that floats starts where it would have without.)
+                    top: y
+                        + p.y
+                        + if p.wrapped {
+                            i.checked_sub(1).map_or(0.0, |i| p.layout.lines[i].top + p.layout.lines[i].height)
+                        } else {
+                            l.top
+                        },
                     bottom: y + p.y + l.top + l.height,
                     line: i,
                     lines: n,
@@ -284,13 +291,14 @@ fn push_block_units(
                 *sub += 1;
             }
         }
-        BlockBox::Table(TableBox { float: Some((float, at)), y: top, height, path, .. }) => {
+        BlockBox::Table(t) if t.floating().is_some() => {
+            let Some((float, at)) = t.floating() else { return };
             // One that floats is all on the page with the block it's anchored to.
             let mut notes = Vec::new();
-            if let Some(t) = office_engine::pos::blocks_at(body, path.container()).and_then(|b| b.get(path.block() as usize)) {
-                block_notes(std::slice::from_ref(t), FOOTNOTE, ids, &mut notes);
+            if let Some(own) = office_engine::pos::blocks_at(body, t.path.container()).and_then(|b| b.get(t.path.block() as usize)) {
+                block_notes(std::slice::from_ref(own), FOOTNOTE, ids, &mut notes);
             }
-            let bottom = if float.on_page { *at } else { top + height };
+            let bottom = if float.on_page { at } else { t.y + t.height };
             let keep = Keep { with_next: true, ..Keep::default() };
             out.push(Unit {
                 block: block_idx,
@@ -356,13 +364,11 @@ struct UnitStream {
     units: Vec<Unit>,
     next_block: usize,
     total_blocks: usize,
-    /// How far down the last table that floats goes.
-    reach: f64,
 }
 
 impl UnitStream {
     fn new(start_block: usize, total_blocks: usize) -> Self {
-        Self { units: Vec::new(), next_block: start_block.min(total_blocks), total_blocks, reach: f64::MIN }
+        Self { units: Vec::new(), next_block: start_block.min(total_blocks), total_blocks }
     }
 
     fn ensure(&mut self, idx: usize, view: &WordView, si: usize, footnotes: &HashMap<String, usize>) -> bool {
@@ -379,12 +385,13 @@ impl UnitStream {
             let mut sub = 0;
             let from = self.units.len();
             push_block_units(&blocks[bi], bi, &mut sub, 0.0, body, footnotes, &mut self.units);
-            // Lines beside a table that floats end no higher than it does, for what's under them.
-            for u in &mut self.units[from..] {
-                u.bottom = u.bottom.max(self.reach);
-            }
-            if let (BlockBox::Table(TableBox { float: Some(_), .. }), Some(u)) = (&blocks[bi], self.units.last()) {
-                self.reach = u.bottom;
+            // A table or a content control moved down past a table that floats, too.
+            if !view.sections[si].flow.floats.is_empty() && !matches!(blocks[bi], BlockBox::Para(_)) {
+                let floats = |b: &BlockBox| matches!(b, BlockBox::Table(TableBox { anchor: Some(_), .. }));
+                let above = blocks[..bi].iter().rev().find(|b| !floats(b)).map_or(0.0, BlockBox::hit_bottom);
+                if let Some(u) = self.units.get_mut(from).filter(|_| !floats(&blocks[bi])) {
+                    u.top = u.top.min(above.max(0.0));
+                }
             }
             self.next_block += 1;
         }
@@ -439,6 +446,11 @@ fn place_notes(
     out
 }
 
+/// How far down these go.
+fn lowest(units: &[Unit]) -> f64 {
+    units.iter().map(|u| u.bottom).fold(f64::MIN, f64::max)
+}
+
 fn slices_height(slices: &[NoteSlice]) -> f64 {
     slices.iter().map(|s| s.bottom - s.top).sum()
 }
@@ -491,7 +503,7 @@ fn keep_back(units: &[Unit], i: usize, first: usize) -> usize {
 fn repeated_rows(view: &mut WordView, host: &mut dyn Measurer, si: usize, first: &Unit, avail: f64, width: f64) -> Option<(f64, f64)> {
     let BlockBox::Table(t) = view.sections[si].flow.blocks.get(first.block)? else { return None };
     let headers = t.rows.iter().take_while(|r| r.header).count();
-    if headers == 0 || t.float.is_some() || first.sub < headers {
+    if headers == 0 || t.anchor.is_some() || first.sub < headers {
         return None;
     }
     let (y, height) = (t.y, t.rows[..headers].iter().map(|r| r.height).sum::<f64>());
@@ -587,7 +599,7 @@ fn balance_last_page(
         let starts = cut_at(h)?;
         let fit = |c: usize| {
             let (a, b) = (starts[c], starts.get(c + 1).copied().unwrap_or(units.len()));
-            units[b - 1].bottom - units[a].top + notes_of(a, b).1 <= room + 0.01
+            lowest(&units[a..b]) - units[a].top + notes_of(a, b).1 <= room + 0.01
         };
         (0..starts.len()).all(fit).then_some(starts)
     };
@@ -1038,7 +1050,7 @@ fn paginate_sections(
                 footer,
                 footnotes: footnotes_out,
                 notes_bottom: joined.map_or(h - bottom_margin, |j| j.bottom),
-                content_bottom: on_page.last().map_or(top, |u| u.bottom),
+                content_bottom: if on_page.is_empty() { top } else { lowest(on_page) },
                 endnotes: Vec::new(),
                 endnotes_y: 0.0,
                 notes_w: note_w,
@@ -1255,7 +1267,9 @@ fn paginate_sections(
             }
 
             let u_top = stream.units[i].top;
-            let u_bottom = stream.units[i].bottom;
+            // Beside a table that floats, what's on the page goes down as far as the table.
+            let u_bottom =
+                if view.sections[si].flow.floats.is_empty() { stream.units[i].bottom } else { lowest(&stream.units[first_unit..=i]) };
             let u_line = stream.units[i].line;
             let u_page_break_before = stream.units[i].keep.page_break_before;
             let u_break_after = stream.units[i].break_after;
@@ -1500,7 +1514,14 @@ fn paginate_sections(
                 } else {
                     non_body_checkpoint(total_blocks, carry.clone(), carry.clone(), slot, next_slot(slot, ncols, false))
                 };
-                make_page(view, host, page_top, flow_height.max(page_top), slot, on_page, std::mem::take(&mut slices), &mut pages);
+                // (Of a flow with tables that float, as far down as this page's: one on the page
+                // before can reach further.)
+                let flow = &view.sections[si].flow;
+                let end = match flow.blocks.last().filter(|_| !flow.floats.is_empty() && !on_page.is_empty()) {
+                    Some(b) => b.hit_bottom().max(lowest(on_page)),
+                    None => flow_height,
+                };
+                make_page(view, host, page_top, end.max(page_top), slot, on_page, std::mem::take(&mut slices), &mut pages);
                 slot = cp.next;
                 checkpoints.push(cp);
             }

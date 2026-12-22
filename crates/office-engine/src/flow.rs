@@ -281,8 +281,10 @@ pub struct TableBox {
     /// Laid out whole after a change: it has turned text, whose layout depends on its rows'
     /// heights, or floats, which depends on its own.
     pub(crate) whole: bool,
-    /// How it floats, if it does, and where in the flow it's anchored: the top of the block after it.
-    pub float: Option<(TableFloat, f64)>,
+    /// How it floats when there's room for that, as its layer says. (Boxed: few tables do.)
+    pub(crate) floats: Option<Box<TableFloat>>,
+    /// Where in the flow it's anchored while it floats: the top of the block after it.
+    pub anchor: Option<f64>,
     pub width: f64,
     pub height: f64,
 }
@@ -414,6 +416,11 @@ fn cell_content_y(cell_height: f64, need: f64, look: &CellLook) -> f64 {
 }
 
 impl TableBox {
+    /// How it floats and where in the flow it's anchored, if it does.
+    pub fn floating(&self) -> Option<(&TableFloat, f64)> {
+        Some((self.floats.as_deref()?, self.anchor?))
+    }
+
     /// Cells whose top row is `row` (in ascending `col` order).
     pub fn row_cells(&self, row: usize) -> &[CellBox] {
         let Some(&start) = self.row_cell_starts.get(row) else { return &[] };
@@ -507,6 +514,8 @@ pub struct FlowLayout {
     pub height: f64,
     /// The blocks that float, by index. Each is drawn whole, on the page it's anchored on.
     pub floats: Vec<usize>,
+    /// Some of them could, whether or not any does now: where they go is worked out on each layout.
+    pub may_float: bool,
 }
 
 /// Lays out `blocks` (at `container` in the story) across `width`.
@@ -570,17 +579,23 @@ pub fn layout_block(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolve
     }
 }
 
+/// Whether block `i` is a drop cap that sits beside the next one: a paragraph on the same page.
+pub(crate) fn cap_beside(blocks: &[BlockBox], i: usize) -> bool {
+    matches!(&blocks[i], BlockBox::Para(p) if p.spec.floats)
+        && matches!(blocks.get(i + 1), Some(BlockBox::Para(p)) if !p.spec.floats && !p.keep.page_break_before)
+}
+
 /// Places laid-out blocks one under another, with the space between two paragraphs as
 /// [`Resolver::larger_spacing`] says, and answers the flow's height.
 pub fn restack(blocks: &mut [BlockBox], larger_spacing: bool) -> f64 {
     let mut y = 0.0;
     let mut prev_after: f64 = 0.0;
-    // A paragraph that floats beside the next block, waiting for that block's top.
+    // A drop cap, waiting for the top of the paragraph it's beside.
     let mut floating: Option<usize> = None;
-    let n = blocks.len();
-    for i in 0..n {
+    for i in 0..blocks.len() {
+        let beside = cap_beside(blocks, i);
         let top = match &mut blocks[i] {
-            BlockBox::Para(p) if p.spec.floats && i + 1 < n => {
+            BlockBox::Para(p) if beside => {
                 p.y = y + prev_after;
                 floating = Some(i);
                 continue;
@@ -636,7 +651,7 @@ impl BlockBox {
     pub fn top_y(&self) -> f64 {
         match self {
             BlockBox::Para(p) => p.y,
-            BlockBox::Table(t) => t.float.map_or(t.y, |(_, at)| at),
+            BlockBox::Table(t) => t.anchor.unwrap_or(t.y),
             BlockBox::Preview { y, .. } | BlockBox::Empty { y, .. } => *y,
         }
     }
@@ -645,7 +660,7 @@ impl BlockBox {
     pub fn bottom_y(&self) -> f64 {
         match self {
             BlockBox::Para(p) => p.y + p.layout.height,
-            BlockBox::Table(t) => t.float.map_or(t.y + t.height, |(_, at)| at),
+            BlockBox::Table(t) => t.anchor.unwrap_or(t.y + t.height),
             BlockBox::Preview { y, flow, .. } => *y + flow.height,
             BlockBox::Empty { y, .. } => *y,
         }
@@ -655,7 +670,7 @@ impl BlockBox {
     pub fn hit_bottom(&self) -> f64 {
         match self {
             BlockBox::Para(p) => p.y + p.layout.height + p.spec.space_after,
-            BlockBox::Table(t) => t.float.map_or(t.y + t.height, |(_, at)| at),
+            BlockBox::Table(t) => t.anchor.unwrap_or(t.y + t.height),
             BlockBox::Preview { y, flow, .. } => *y + flow.height,
             BlockBox::Empty { y, .. } => *y,
         }
@@ -836,7 +851,8 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
         spanning_cells,
         spanning_max_end,
         whole: turned || look.float.is_some(),
-        float: look.float.filter(|f| ry <= f.most).map(|f| (f, y)),
+        floats: look.float.filter(|f| ry <= f.most).map(Box::new),
+        anchor: None,
         height: ry,
     }
 }
@@ -1083,7 +1099,7 @@ impl FlowLayout {
     /// The position at (`x`, `y`) in a table that floats, of those anchored between `rows`.
     pub fn hit_float(&self, ctx: &mut Ctx, x: f64, y: f64, rows: (f64, f64)) -> Option<crate::pos::Pos> {
         let on = |t: &&TableBox| {
-            t.float.is_some_and(|(_, at)| at >= rows.0 - 0.01 && at < rows.1 - 0.01)
+            t.anchor.is_some_and(|at| at >= rows.0 - 0.01 && at < rows.1 - 0.01)
                 && (t.x..t.x + t.width).contains(&x)
                 && (t.y..t.y + t.height).contains(&y)
         };
@@ -1096,7 +1112,7 @@ impl FlowLayout {
     pub fn page_y(&self, path: &Path, y: f64) -> f64 {
         let block = || self.blocks.get((*path.0.get(self.depth())? as usize).checked_sub(self.first_index())?);
         match if self.floats.is_empty() { None } else { block() } {
-            Some(BlockBox::Table(TableBox { float: Some((_, at)), .. })) => *at,
+            Some(BlockBox::Table(TableBox { anchor: Some(at), .. })) => *at,
             _ => y,
         }
     }
@@ -1124,15 +1140,15 @@ pub fn hit(ctx: &mut Ctx, flow: &FlowLayout, x: f64, y: f64) -> Option<crate::po
         idx = flow.blocks.len().checked_sub(1)?;
     }
     // Beside a drop cap is the paragraph it floats beside.
-    if let Some(BlockBox::Para(p)) = flow.blocks.get(idx).filter(|_| idx + 1 < flow.blocks.len()) {
+    if let Some(BlockBox::Para(p)) = flow.blocks.get(idx).filter(|_| cap_beside(&flow.blocks, idx)) {
         let right = p.layout.lines.iter().flat_map(|l| &l.frags).map(|f| f.x + f.width).fold(f64::MIN, f64::max);
         let left = p.layout.lines.iter().flat_map(|l| &l.frags).map(|f| f.x).fold(f64::MAX, f64::min);
-        if p.spec.floats && (x > right || x < left) {
+        if x > right || x < left {
             idx += 1;
         }
     }
     // Skip any Empty blocks forward, or fall back backward to the nearest non-Empty block.
-    let in_text = |b: &BlockBox| !matches!(b, BlockBox::Empty { .. }) && !matches!(b, BlockBox::Table(t) if t.float.is_some());
+    let in_text = |b: &BlockBox| !matches!(b, BlockBox::Empty { .. }) && !matches!(b, BlockBox::Table(t) if t.anchor.is_some());
     let best = flow.blocks[idx..].iter().find(|b| in_text(b)).or_else(|| flow.blocks[..idx].iter().rev().find(|b| in_text(b)))?;
     match best {
         BlockBox::Para(p) => {
