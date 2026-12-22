@@ -2028,7 +2028,7 @@ fn inline_latex_math_insert_update_undo_and_round_trip() {
 }
 
 /// The math font the app sends, so equations lay out as built-up math.
-fn math_font() {
+pub(super) fn math_font() {
     office_math::set_font(include_bytes!("../../../../src/engine/fonts/math/latinmodern-math.otf").to_vec());
 }
 

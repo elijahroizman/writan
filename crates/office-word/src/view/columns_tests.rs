@@ -5,6 +5,7 @@ use office_engine::display::Item;
 use office_engine::measure::FixedMeasurer;
 use office_engine::pos::{Path, Pos, Selection};
 
+use super::commands::LATEX_MATH_PREFIX;
 use super::*;
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -457,4 +458,165 @@ fn a_table_in_uneven_columns_is_as_wide_as_the_column_it_is_in() {
         laid(&format!("{}{table}<w:p><w:r><w:br w:type=\"column\"/></w:r></w:p>{table}{}{}", para("Top"), para("End"), sect(cols)));
     let widths = block_widths(&v, 0);
     assert_eq!((widths[1], widths[3]), (384, 192), "{widths:?}");
+}
+
+/// [`open`] with `kind` notes (`footnote` or `endnote`), numbered from 1.
+fn open_noted(body: &str, kind: &str, notes: &[&str]) -> WordView {
+    let ids: Vec<String> = (1..=notes.len()).map(|i| i.to_string()).collect();
+    let notes: Vec<(&str, &str)> = ids.iter().map(String::as_str).zip(notes.iter().copied()).collect();
+    let mut pkg = office_core::opc::Package::read(&super::tests::noted_doc("", kind, &notes)).unwrap();
+    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let (start, end) = (xml.find("<w:body>").unwrap(), xml.find("</w:body>").unwrap());
+    pkg.replace("word/document.xml", format!("{}<w:body>{body}{}", &xml[..start], &xml[end..]).into_bytes()).unwrap();
+    WordView::open(&pkg.to_bytes().unwrap()).unwrap()
+}
+
+fn noted_para(text: &str, kind: &str, id: usize) -> String {
+    format!(r#"<w:p><w:pPr><w:spacing w:after="0"/></w:pPr><w:r><w:t>{text}</w:t></w:r><w:r><w:{kind}Reference w:id="{id}"/></w:r></w:p>"#)
+}
+
+/// Lays `v` out and checks that its pages are the ones made from scratch, that every line and note
+/// is above the bottom margin, and that no note is drawn over another.
+fn check_pages(v: &mut WordView, host: &mut FixedMeasurer, label: &str) {
+    v.layout(host);
+    let kept = v.pages.clone();
+    let (full, _) = super::paginate::paginate_full(v, host);
+    let r = |x: f64| (x * 100.0).round() as i64;
+    let shape = |pages: &[Page]| -> Vec<Vec<Vec<i64>>> {
+        let part = |p: &Page, q: PagePart| {
+            let mut out = vec![q.section as i64, q.column as i64, r(q.top), r(q.bottom), r(q.body_x), r(q.body_y)];
+            let notes = p.footnotes[q.footnotes.0 as usize..q.footnotes.1 as usize].iter();
+            let notes = notes.chain(&p.endnotes[q.endnotes.0 as usize..q.endnotes.1 as usize]);
+            out.extend(notes.flat_map(|n| [n.note as i64, r(n.top), r(n.bottom)]));
+            out
+        };
+        pages.iter().map(|p| p.parts().map(|q| part(p, q)).collect()).collect()
+    };
+    assert_eq!(shape(&kept), shape(&full), "{label}");
+    for (i, p) in kept.iter().enumerate() {
+        let bottom = p.height - 96.0 + 0.01;
+        assert!(p.parts().all(|q| q.body_y + q.content_bottom - q.top <= bottom), "{label}: text past page {i}");
+        let places = note_places(p);
+        for (k, a) in places.iter().enumerate() {
+            let (top, end) = (a.y + a.slice.top, a.y + a.slice.bottom);
+            // The space after a note's last paragraph can go past the page; its lines can't.
+            assert!(end <= bottom + 11.0, "{label}: note past page {i}: {a:?}");
+            for b in &places[..k] {
+                let beside = a.x >= b.x + b.width - 0.01 || b.x >= a.x + a.width - 0.01;
+                assert!(beside || top >= b.y + b.slice.bottom - 0.01 || end <= b.y + b.slice.top + 0.01, "{label}: {a:?} over {b:?}");
+            }
+        }
+    }
+}
+
+const TWO: &str = r#"<w:type w:val="continuous"/><w:cols w:num="2" w:space="720"/>"#;
+const THREE: &str = r#"<w:type w:val="continuous"/><w:cols w:num="3" w:space="720"/>"#;
+const ONE: &str = r#"<w:type w:val="continuous"/>"#;
+const COLUMN_BREAK: &str = r#"<w:p><w:pPr><w:spacing w:after="0"/></w:pPr><w:r><w:t>Before</w:t><w:br w:type="column"/></w:r></w:p>"#;
+
+fn type_at(v: &mut WordView, block: u32, text: &str) {
+    v.set_selection(Selection::caret(Pos::new(Path::top(block), 0)));
+    v.insert_text(text);
+}
+
+#[test]
+fn an_edit_above_columns_moves_every_one_of_them() {
+    let mut host = FixedMeasurer::default();
+    let above = format!("{}{}", lines("Above", 3), ends("Last above", &sect("")));
+    let mut v = open(&format!("{above}{COLUMN_BREAK}{}{}", lines("Right", 3), sect(TWO)));
+    check_pages(&mut v, &mut host, "opened");
+    type_at(&mut v, 0, &"a longer heading that wraps ".repeat(12));
+    check_pages(&mut v, &mut host, "heading wrapped");
+}
+
+#[test]
+fn a_section_that_found_no_room_above_keeps_a_page_of_its_own() {
+    // The columns' first paragraph doesn't fit under the lines above, so all of them move.
+    let tall = r#"<w:p><w:pPr><w:keepLines/></w:pPr><w:r><w:t>one</w:t><w:br/><w:t>two</w:t><w:br/><w:t>three</w:t><w:br/><w:t>four</w:t></w:r></w:p>"#;
+    let mut host = FixedMeasurer::default();
+    let above = format!("{}{}", lines("Above", 51), ends("Last above", &sect("")));
+    let mut v = open(&format!("{above}{tall}{COLUMN_BREAK}{}{}", lines("Right", 30), sect(TWO)));
+    check_pages(&mut v, &mut host, "opened");
+    assert!(!v.pages[1].joins && v.pages[1].section == 1, "{:?}", columns(&v));
+    type_at(&mut v, 70, &"typing that wraps ".repeat(12));
+    check_pages(&mut v, &mut host, "typed in the second column");
+}
+
+#[test]
+fn level_columns_are_levelled_again_after_an_edit_before_a_column_break() {
+    let mut host = FixedMeasurer::default();
+    let body =
+        format!("{}{COLUMN_BREAK}{}{}{}{}", lines("Left", 2), lines("Rest", 10), ends("Last", &sect(THREE)), para("After"), sect(ONE));
+    let mut v = open(&body);
+    check_pages(&mut v, &mut host, "opened");
+    type_at(&mut v, 0, &"typing that wraps ".repeat(14));
+    check_pages(&mut v, &mut host, "typed in the first column");
+}
+
+#[test]
+fn notes_and_rows_that_dont_fit_a_short_column_go_on_to_a_full_one() {
+    let mut host = FixedMeasurer::default();
+    let above = |n: usize| format!("{}{}", lines("Above", n), ends("Last above", &sect("")));
+    let long = "note words ".repeat(400);
+    for kind in ["footnote", "endnote"] {
+        for n in [20, 40, 46, 48, 49, 50] {
+            let body = format!("{}{}{}{}", above(n), noted_para("Noted", kind, 1), para("End"), sect(TWO));
+            let mut v = open_noted(&body, kind, &[&long]);
+            check_pages(&mut v, &mut host, &format!("{kind} under {n} lines"));
+            type_at(&mut v, 0, &"a longer line that wraps ".repeat(12));
+            check_pages(&mut v, &mut host, &format!("{kind} under {n} lines, typed above"));
+        }
+    }
+    // A row too tall for what's left of the second column.
+    let tall = r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="6000" w:hRule="exact"/></w:trPr><w:tc><w:p/></w:tc></w:tr></w:tbl>"#;
+    let mut v = open(&format!("{}{COLUMN_BREAK}{tall}{}{}", above(40), para("End"), sect(TWO)));
+    check_pages(&mut v, &mut host, "tall row");
+}
+
+#[test]
+fn notes_of_three_sections_on_a_page_dont_cover_each_other() {
+    let mut host = FixedMeasurer::default();
+    let part =
+        |id: usize, s: &str| format!("{}{}", noted_para("Noted", "footnote", id), if id < 3 { ends("Last", &sect(s)) } else { sect(s) });
+    let body = format!("{}{}{}", part(1, ""), part(2, TWO), part(3, ONE));
+    let mut v = open_noted(&body, "footnote", &["first note", "second note", "third note"]);
+    check_pages(&mut v, &mut host, "opened");
+    assert_eq!((v.page_count(), note_places(&v.pages[0]).len()), (1, 3));
+}
+
+#[test]
+fn a_note_that_goes_on_in_the_next_column_is_clicked_where_it_is() {
+    let mut host = FixedMeasurer::default();
+    let long = "note words ".repeat(300);
+    let body = format!(
+        "{}{}{}{}",
+        lines("Line", 45),
+        noted_para("Noted", "footnote", 1),
+        lines("Right", 5),
+        sect(r#"<w:cols w:num="2" w:space="720"/>"#)
+    );
+    let mut v = open_noted(&body, "footnote", &[&long]);
+    check_pages(&mut v, &mut host, "opened");
+    let places = note_places(&v.pages[0]);
+    assert_eq!(places.len(), 2, "{places:?}");
+    let (x, y) = (places[1].x + 5.0, places[1].y + places[1].slice.top + 4.0);
+    assert!(v.edit_note(&mut host, 0, x, y));
+    let caret = v.overlay(&mut host).caret.unwrap();
+    assert!(caret.1 >= places[1].x - 0.01 && (caret.2 - y).abs() < 20.0, "{caret:?} for a click at {x}, {y}");
+}
+
+#[test]
+fn a_picture_after_a_column_break_in_its_paragraph_can_be_clicked() {
+    super::tests::math_font();
+    let mut host = FixedMeasurer::default();
+    let paragraph = r#"<w:p><w:r><w:t>Before</w:t><w:br w:type="column"/><w:t>()</w:t></w:r></w:p>"#;
+    let mut v = open(&format!("{}{paragraph}{}", lines("Line", 20), sect(r#"<w:cols w:num="2" w:space="720"/>"#)));
+    v.set_selection(Selection::caret(Pos::new(Path::top(20), 8)));
+    let tag = format!("{}{{\"v\":1,\"latex\":\"x\",\"w\":64,\"h\":20}}", LATEX_MATH_PREFIX);
+    let omml = r#"<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>"#;
+    assert!(v.insert_math(&tag, omml));
+    v.layout(&mut host);
+    let right = v.pages[0].more[0];
+    assert!(v.click(&mut host, 0, right.body_x + 12.0, right.body_y + 10.0, false, 2));
+    assert_eq!(v.state().math_tag.as_deref(), Some(tag.as_str()));
 }

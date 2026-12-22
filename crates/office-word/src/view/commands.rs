@@ -210,10 +210,14 @@ impl WordView {
         let p = pos::para(self.blocks(self.story), &at.path)?.clone();
         let p = &p;
         let (pb, dx, dy) = self.find_box(host, &at.path)?;
-        let (_, px0, py0) = self.box_page_origin(&at.path, dy + pb.y);
-        let fx = x - px0 - dx;
-        let fy = y - py0 - pb.y;
         for line in &pb.layout.lines {
+            // The paragraph can go on in another column or on another page.
+            let (at_page, px0, py0) = self.box_page_origin(&at.path, dy + pb.y + line.top + line.height / 2.0);
+            if at_page != page {
+                continue;
+            }
+            let fx = x - px0 - dx;
+            let fy = y - py0 - pb.y;
             for f in &line.frags {
                 if let para::FragKind::Object { inline, height, depth } = f.kind {
                     let top = line.top + line.baseline - height;
