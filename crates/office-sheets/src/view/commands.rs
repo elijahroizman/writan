@@ -810,7 +810,8 @@ impl SheetsView {
         let before_origin = s.origin.clone();
         let size = s.size;
         let before_sel = self.sel;
-        crate::set_column_width(&mut self.doc, sheet, col, px.map(|p| ((p - 5.0) / 7.0).max(0.0)));
+        let unit = crate::widths::CharWidth::of(&self.doc);
+        crate::set_column_width(&mut self.doc, sheet, col, px.map(|p| unit.chars(p)));
         let Some(s) = self.sheets().get(sheet) else { return };
         let after_origin = s.origin.clone();
         if before_origin.id() == after_origin.id() || before_origin.get() == after_origin.get() {

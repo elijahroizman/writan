@@ -783,6 +783,11 @@ impl StyleSheet {
         )
     }
 
+    /// The workbook's default font, which column widths are measured in: Excel lists it first.
+    pub(crate) fn default_font(&self) -> Option<&Font> {
+        self.fonts.first()
+    }
+
     /// How many differential formats there are.
     pub fn dxf_count(&self) -> usize {
         self.dxfs.len()
