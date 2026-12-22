@@ -243,6 +243,8 @@ async function writeFullSnapshot(
   const revAtSnapshot = editor?.getRevision?.()
   // Reset journal right before snapshotting so edits during an async getBytes() are captured in the next delta.
   if (supportsWal) editor.resetRecoveryJournal?.()
+  // Until this copy is stored, no delta can go on the one before it: the edits just let go of are in neither.
+  if (supportsWal) forceFullSnapshot.add(tabId)
   let bytes: Uint8Array | null
   try {
     bytes = editor ? await editor.getBytes() : tabBytes

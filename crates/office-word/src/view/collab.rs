@@ -217,16 +217,19 @@ impl WordView {
 
     fn changes_marked(&self, steps: &[WStep]) -> bool {
         fn marked(b: &Block, ids: &[String]) -> bool {
-            let comment = |x: &Element| x.in_ns(ns::W) && x.local.starts_with("comment");
+            // One can be in a link or a tracked change.
+            let comment = |x: &Element| {
+                ["commentRangeStart", "commentRangeEnd", "commentReference"]
+                    .iter()
+                    .any(|m| x.is(ns::W, m) || x.descendant(ns::W, m).is_some())
+            };
             match b {
                 Block::Paragraph(p) => {
                     para_id(p).is_some_and(|id| ids.iter().any(|x| x == id))
-                        || p.content.iter().any(
-                            |i| matches!(i, Inline::Raw { xml } if comment(xml) || xml.descendant(ns::W, "commentReference").is_some()),
-                        )
+                        || p.content.iter().any(|i| matches!(i, Inline::Raw { xml } if comment(xml)))
                 }
                 Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.blocks).any(|b| marked(b, ids)),
-                Block::Raw { .. } => false,
+                Block::Raw { xml, .. } => comment(xml),
             }
         }
         let Some(ids) = &self.recovery_marked else { return false };
@@ -2123,6 +2126,21 @@ mod tests {
         for undo in [false, true] {
             assert_eq!([0, 1, 2].map(|i| taken(i, true, undo)), [true, false, false], "undo: {undo}");
             assert_eq!([0, 1, 2].map(|i| taken(i, false, undo)), [true; 3], "undo: {undo}");
+        }
+    }
+
+    #[test]
+    fn recovery_starts_over_when_a_comment_starts_in_a_link() {
+        // It ends in the next paragraph, where its reference is.
+        let body = r#"<w:p><w:hyperlink w:anchor="x"><w:commentRangeStart w:id="0"/><w:r><w:t>One</w:t></w:r></w:hyperlink></w:p><w:p><w:r><w:t>Two</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p><w:p><w:r><w:t>Three</w:t></w:r></w:p>"#;
+        for (block, delta) in [(0, false), (1, false), (2, true)] {
+            let v = &mut marked_room(body).0.views.remove(0);
+            v.collab_stop();
+            v.recovery_start();
+            v.recovery_marked(Vec::new());
+            caret(v, block, 0);
+            v.insert_text("x");
+            assert_eq!(matches!(v.recovery_take(), collab::JournalTake::Delta(_)), delta, "paragraph {block}");
         }
     }
 
