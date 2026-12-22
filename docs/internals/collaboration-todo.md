@@ -141,13 +141,12 @@ If Writan was updated in between, the log's engine isn't this one. The host appl
 
 ### In what order
 
-1. Collect guests' changes before stopping, closing or quitting, then save.
-2. The session file on its own, with tests that cut it at every byte (`store.rs`).
-3. Write it while sharing. Measure the sync on a Mac first: past 50 ms at the 95th percentile, use plain `fsync` there.
-4. `epoch`, `h` and `reset`.
-5. Resume on the host. Check first that a restarted host can be dialed by its endpoint's id alone. Fix the two gaps where copies with one engine can disagree (new lists, new headers) before this, since longer sessions give them more time to happen.
-6. The guest's file.
-7. Removing a guest.
+1. The session file on its own, with tests that cut it at every byte (`store.rs`).
+2. Write it while sharing. Measure the sync on a Mac first: past 50 ms at the 95th percentile, use plain `fsync` there.
+3. `epoch`, `h` and `reset`.
+4. Resume on the host. Check first that a restarted host can be dialed by its endpoint's id alone. Fix the two gaps where copies with one engine can disagree (new lists, new headers) before this, since longer sessions give them more time to happen.
+5. The guest's file.
+6. Removing a guest.
 
 ## Shared with me, and inviting by name
 
