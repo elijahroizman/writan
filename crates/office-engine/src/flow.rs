@@ -460,12 +460,12 @@ pub fn settle(ctx: &mut Ctx, cache: &mut Cache, blocks: &mut [BlockBox], width: 
             Placing::Para(p) => {
                 if !floats.is_empty() {
                     let mut spec = (*p.spec).clone();
-                    spec.floats.extend(floats.iter().map(|f| para::Float { top: f.top - y, bottom: f.bottom - y, ..*f }));
+                    spec.floats.extend(floats.iter().map(|f| f.down(-y)));
                     p.layout = cache.layout_by_key(ctx, &spec, width);
                 } else if p.layout.avoids_floats {
                     p.layout = cache.layout(ctx, &p.spec, width);
                 }
-                floats.extend(p.spec.floats.iter().map(|f| para::Float { top: f.top + y, bottom: f.bottom + y, ..*f }));
+                floats.extend(p.spec.placed_floats(&p.layout.anchor_lines).map(|f| f.down(y)));
                 y
             }
             Placing::Table(t) => {

@@ -362,3 +362,94 @@ fn charts_are_drawn_and_other_objects_leave_a_box() {
     let boxes = items.iter().filter(|i| matches!(i, Item::Group { items, .. } if matches!(&items[..], [Item::Path { dash: "dash", .. }])));
     assert_eq!(boxes.count(), 1);
 }
+
+#[test]
+fn text_keeps_clear_of_a_box_placed_from_its_line() {
+    let mut host = FixedMeasurer::default();
+    let graphic = shape(BOX, &boxed("<w:p/>"), "");
+    let position = r#"<wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="line"><wp:posOffset>0</wp:posOffset></wp:positionV>"#;
+    let float = anchored(OVER, position, (400, 60), &graphic).replace("<wp:wrapNone/>", r#"<wp:wrapTopAndBottom/>"#);
+    // The anchor a few lines into a long paragraph.
+    let run = &float[float.find("<w:r>").unwrap()..float.rfind("</w:p>").unwrap()];
+    let words = "word ".repeat(40);
+    let body = format!("<w:p><w:r><w:t xml:space=\"preserve\">{words}</w:t></w:r>{run}<w:r><w:t>{words}</w:t></w:r></w:p>");
+    let mut v = WordView::open(&doc(&body, "<w:p/>")).unwrap();
+    let items = v.paint(&mut host, 0).items;
+    let Some(Item::Group { y, h, .. }) = items.iter().find(|i| matches!(i, Item::Group { x, w, .. } if *x == 100.0 && *w == 400.0)) else {
+        panic!("no box: {items:?}")
+    };
+    let (top, bottom) = (*y, y + h);
+    assert!(top > 130.0, "on the anchor's line, not the paragraph's first: {top}");
+    let text = drawn_text(&items, (0.0, 0.0));
+    let covered: Vec<_> = text.iter().filter(|t| t.1 > top && t.1 - 12.0 < bottom).collect();
+    assert!(covered.is_empty(), "the box at {top}..{bottom} covers {covered:?}");
+    assert!(text.iter().any(|t| t.1 > bottom), "the text goes on below it");
+}
+
+#[test]
+fn deleting_or_typing_over_an_anchor_keeps_the_drawing() {
+    let drawing = anchored(OVER, &at(("column", 0), ("paragraph", 90)), (100, 50), &shape(BOX, &boxed(&para("Boxed")), ""));
+    let body = drawing.replacen("<w:p>", "<w:p><w:r><w:t>ab</w:t></w:r>", 1);
+    let end = body.rfind("</w:p>").unwrap();
+    let body = format!("{}<w:r><w:t>cd</w:t></w:r>{}", &body[..end], &body[end..]) + &para("ef");
+    let bytes = doc(&body, "<w:p/>");
+    let mut v = WordView::open(&bytes).unwrap();
+    let anchors = |v: &mut WordView| {
+        let saved = Package::read(&v.save().unwrap()).unwrap();
+        let xml = saved.xml("word/document.xml").unwrap();
+        let mut found = Vec::new();
+        fn walk<'a>(e: &'a office_core::xml::Element, out: &mut Vec<&'a office_core::xml::Element>) {
+            if e.is(ns::WP, "anchor") {
+                out.push(e);
+            }
+            e.elements().for_each(|c| walk(c, out));
+        }
+        walk(&xml.root, &mut found);
+        found.into_iter().cloned().collect::<Vec<_>>()
+    };
+    let original = anchors(&mut v);
+    assert_eq!(original.len(), 1);
+    let text_of = |v: &WordView| match &v.doc.body {
+        Body::Flow { blocks } => {
+            blocks.iter().filter_map(|b| if let Block::Paragraph(p) = b { Some(text::flat(p).text) } else { None }).collect::<Vec<_>>()
+        }
+        _ => Vec::new(),
+    };
+    let before = text_of(&v);
+    let object = text::OBJECT.len_utf8() as u32;
+    let ranges = [
+        // Within its paragraph, over the anchor.
+        (Pos::new(Path::top(0), 1), Pos::new(Path::top(0), 3 + object)),
+        // From it into the next paragraph.
+        (Pos::new(Path::top(0), 1), Pos::new(Path::top(1), 1)),
+        // All of it.
+        (Pos::new(Path::top(0), 0), Pos::new(Path::top(1), 2)),
+    ];
+    for (from, to) in ranges {
+        for how in ["delete", "type", "cut"] {
+            v.set_selection(Selection { anchor: from.clone(), focus: to.clone() });
+            match how {
+                "delete" => v.delete_forward(false),
+                "type" => v.insert_text("X"),
+                _ => drop(v.cut()),
+            }
+            assert_eq!(anchors(&mut v), original, "{how} {from:?}..{to:?}");
+            let now = text_of(&v);
+            assert!(now.iter().all(|t| !t.contains('b') || from.offset == 0), "{how}: the text went: {now:?}");
+            v.undo();
+            assert_eq!(text_of(&v), before, "undo after {how}");
+        }
+    }
+
+    // A copy leaves it out, so pasting what was cut doesn't have it twice.
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 4 + object) });
+    let (text, json) = v.cut();
+    v.set_selection(Selection::caret(Pos::new(Path::top(1), 1)));
+    v.paste(&text, Some(&json));
+    assert_eq!(anchors(&mut v), original);
+
+    // Reopened, it's drawn.
+    let mut host = FixedMeasurer::default();
+    let mut fresh = WordView::open(&v.save().unwrap()).unwrap();
+    assert!(drawn_text(&fresh.paint(&mut host, 0).items, (0.0, 0.0)).iter().any(|t| t.2 == "Boxed"));
+}
