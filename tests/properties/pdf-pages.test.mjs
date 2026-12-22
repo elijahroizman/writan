@@ -40,7 +40,8 @@ function save(doc) {
 /**
  * Five pages labelled i, ii, A-1, A-2, A-3. Bookmarks: "One" to page 1, "Two" to page 2 (with
  * "Two nested" to page 3 under it), "Named" to page 2 by a name in /Dests, "Action" to page 2 by
- * an action, "Five" to page 5, and "By string" to page 2 by a string in the /Names tree. "Gone" is
+ * an action, "Five" to page 5, "By string" to page 2 by a string in the /Names tree, and "Own
+ * action" to page 2 by an action that's an object of its own, as Acrobat writes them. "Gone" is
  * on page 2 only, "Both" on pages 2 and 3, "Stays" on page 1. With `security`, the file is
  * encrypted (see pdf-encrypt.mjs), and the labels are in a kid of the label tree: in another
  * object than the tree, so a moved prefix has to be encrypted again.
@@ -59,7 +60,7 @@ function pdf(security) {
     page(''),
     page(''),
     '<< >>',
-    '<< /Type /Outlines /First 10 0 R /Last 21 0 R /Count 7 >>',
+    '<< /Type /Outlines /First 10 0 R /Last 24 0 R /Count 8 >>',
     item('One', '/Dest [3 0 R /Fit] /Next 11 0 R'),
     item('Two', '/Dest [4 0 R /Fit] /Prev 10 0 R /Next 12 0 R /First 15 0 R /Last 15 0 R /Count 1'),
     item('Named', '/Dest /There /Prev 11 0 R /Next 13 0 R'),
@@ -71,9 +72,13 @@ function pdf(security) {
     widget(4, '/Parent 17 0 R'),
     widget(5, '/Parent 17 0 R'),
     widget(3, '/FT /Tx /T (Stays) /V (Kept)'),
-    item('By string', '/Dest (page two) /Prev 14 0 R'),
+    item('By string', '/Dest (page two) /Prev 14 0 R /Next 24 0 R'),
     '<< /Kids [23 0 R] >>',
-    '<< /Limits [0 2] /Nums [0 << /S /r >> 2 << /S /D /P (A-) >>] >>',
+    // The labels' array is an object of its own, with the prefix in it.
+    '<< /Limits [0 2] /Nums 26 0 R >>',
+    item('Own action', '/A 25 0 R /Prev 21 0 R'),
+    '<< /S /GoTo /D [4 0 R /Fit] >>',
+    '[0 << /S /r >> 2 << /S /D /P (A-) >>]',
   ]
   if (security) return encryptedPdf(objects, security).bytes
   let out = '%PDF-1.7\n'
@@ -138,7 +143,7 @@ test('a deleted page’s bookmarks, fields and label go, and the rest stays', as
   const file = pdf()
   assert.deepEqual(read(file), {
     labels: ['i', 'ii', 'A-1', 'A-2', 'A-3'],
-    marks: ['One → i', 'Two → ii', '  Two nested → A-1', 'Named → ii', 'Action → ii', 'Five → A-3', 'By string → ii'],
+    marks: ['One → i', 'Two → ii', '  Two nested → A-1', 'Named → ii', 'Action → ii', 'Five → A-3', 'By string → ii', 'Own action → ii'],
   })
   const { raw, out } = await deleted(file, [1])
   // As PDFium saves it, the bookmarks lead nowhere and the labels are off by one.
@@ -156,7 +161,7 @@ test('a deleted page’s bookmarks, fields and label go, and the rest stays', as
 
 test('deleting the first page and the last keeps the others’ labels', async () => {
   const { out } = await deleted(pdf(), [0, 4])
-  assert.deepEqual(read(out), { labels: ['ii', 'A-1', 'A-2'], marks: ['Two → ii', '  Two nested → A-1', 'Named → ii', 'Action → ii', 'By string → ii'] })
+  assert.deepEqual(read(out), { labels: ['ii', 'A-1', 'A-2'], marks: ['Two → ii', '  Two nested → A-1', 'Named → ii', 'Action → ii', 'By string → ii', 'Own action → ii'] })
 })
 
 test('a page undo brought back keeps its bookmarks and label', async () => {
@@ -178,7 +183,7 @@ test('a page undo brought back keeps its bookmarks and label', async () => {
   // Each bookmark leads to it again, by an array, a name, an action or a string in the tree.
   assert.deepEqual(read(out), {
     labels: ['i', 'ii', 'A-1', 'A-2', 'A-3'],
-    marks: ['One → i', 'Two → ii', '  Two nested → A-1', 'Named → ii', 'Action → ii', 'Five → A-3', 'By string → ii'],
+    marks: ['One → i', 'Two → ii', '  Two nested → A-1', 'Named → ii', 'Action → ii', 'Five → A-3', 'By string → ii', 'Own action → ii'],
   })
 })
 
@@ -226,7 +231,7 @@ function undo(doc) {
 for (const security of [{ r: 3 }, { r: 4, aes: true }]) {
   test(`in an encrypted file too, with labels kept in another object than their tree (${security.aes ? 'AES-128' : 'RC4'})`, async () => {
     const file = pdf(security)
-    const all = ['One → i', 'Two → ii', '  Two nested → A-1', 'Named → ii', 'Action → ii', 'Five → A-3', 'By string → ii']
+    const all = ['One → i', 'Two → ii', '  Two nested → A-1', 'Named → ii', 'Action → ii', 'Five → A-3', 'By string → ii', 'Own action → ii']
     assert.deepEqual(read(file), { labels: ['i', 'ii', 'A-1', 'A-2', 'A-3'], marks: all })
     // The prefix "A-" moves into the tree's own object, encrypted again for it.
     const { raw, out } = await deleted(file, [1])
