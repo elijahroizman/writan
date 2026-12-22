@@ -2704,7 +2704,7 @@ impl WordView {
                     return Some((from.path, i, tag.to_string()));
                 }
                 let eq = super::math::equation(xml)?;
-                let math = office_math::omml::read(eq)?;
+                let (latex, display) = super::on_demand::equation_tex(eq)?;
                 let size = eq
                     .descendant(ns::W, "sz")
                     .and_then(|s| s.attr_ns(ns::W, "val"))
@@ -2713,8 +2713,8 @@ impl WordView {
                     .unwrap_or(11.0);
                 let spec = serde_json::json!({
                     "v": 1,
-                    "latex": office_math::omml::to_tex(&math),
-                    "display": math.display,
+                    "latex": latex,
+                    "display": display,
                     "fontSizePt": size,
                     "color": super::math::color(xml),
                 });

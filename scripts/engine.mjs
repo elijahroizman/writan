@@ -281,7 +281,7 @@ const wordSplit = {
   source: join(crates, 'office-word/src/view/on_demand.rs'),
   entries: 'office_word::view::on_demand::split::',
   // Code no other part of Word may call, so that it can't end up in both or only the first.
-  moved: ['office_slides::view::draw::'],
+  moved: ['office_slides::view::draw::', 'office_slides::view::chart::', 'office_word::view::drawings::Shapes>::shape', 'office_math::tex::', 'office_math::layout::', 'office_math::mhchem::'],
 }
 const officeJobs = [
   makeJob('office-word-wasm', 'src/engine/wasm', [...sharedCrates, ...word], reset, { split: wordSplit }),
