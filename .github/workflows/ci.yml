@@ -75,6 +75,7 @@ jobs:
             app:
               - '.cargo/**'
               - 'src-tauri/**'
+              - 'scripts/engine-id.mjs'
               - 'tests/fixtures/ocr/**'
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
@@ -555,6 +556,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # Git may give Windows' files other line endings. The app built from them still needs the
+      # engine id of the web build and of the other systems' (scripts/engine-id.mjs).
+      - name: The engine id is the same as everywhere
+        working-directory: .
+        run: |
+          node scripts/engine-id.mjs
+          node --test tests/repo/engine-id.test.mjs
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
