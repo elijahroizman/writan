@@ -1033,7 +1033,7 @@ impl<'a, 'b> Floating<'a, 'b> {
                 page,
                 margin: self.margin,
                 column,
-                para_y: y + pb.y.max(rows.0),
+                para_y: y + (pb.y + pb.layout.placed_from(on)).max(rows.0),
                 line_y: y + pb.y + line.top + line.bar().0,
                 char_x: x + x_in_line(ctx, &pb.spec, line, at),
             };
