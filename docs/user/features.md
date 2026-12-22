@@ -267,7 +267,7 @@ The box offers the agents you connected in **Settings › AI agents** and starts
 
 ## Layout check
 
-The **Check** block in the sidebar of a presentation, Word document or workbook lists what's wrong with the layout. Click **Check layout** to start. Writan measures the text with the fonts this computer has and its own layout engine, the same ones that draw the document, so what it finds is what shows. After the first check, the list follows your changes. Click a problem to go to it. Its button fixes it, and undo takes the fix back.
+The **Check** block in the sidebar of a presentation, Word document or workbook lists what's wrong with the layout. Click **Check layout** to start. Writan measures the text with the fonts this computer has and its own layout engine, the same ones that draw the document, so what it finds is what shows. After the first check, the list follows your changes. Click a problem to go to it. Its button fixes it, and undo takes the fix back. Hard-to-read text has no button when no single color would read on everything behind it, and the problem says so.
 
 - **Presentations:** text that runs past its box, titles that sit somewhere else or look different than on the other slides with the same layout, shapes a few pixels off lining up with another, a few shapes in another font than the rest of the deck, titles in another size, text that's hard to read on what's behind it, and fonts this computer doesn't have.
 - **Word documents:** a paragraph's first line alone at the bottom of a page or its last line alone at the top, empty headings, a few paragraphs in another font or size than the rest of their style, and fonts this computer doesn't have.

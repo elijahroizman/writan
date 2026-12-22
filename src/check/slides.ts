@@ -61,12 +61,19 @@ function inside(outer: ToLocal, g: Extract<PaintItem, { t: 'group' }>): ToLocal 
   }
 }
 
-let pathTester: CanvasRenderingContext2D | null = null
+let canvas: CanvasRenderingContext2D | null = null
+const context = () => (canvas ??= document.createElement('canvas').getContext('2d'))
 
 /** Whether an outline, filled as SVG fills it, covers a point. */
-function inPath(path: Path2D, x: number, y: number) {
-  pathTester ??= document.createElement('canvas').getContext('2d')
-  return !!pathTester?.isPointInPath(path, x, y)
+const inPath = (path: Path2D, x: number, y: number) => !!context()?.isPointInPath(path, x, y)
+
+/** How far a run's letters reach above and below its baseline: less than its line, which has room to spare. */
+function inkOf(run: Run): { up: number; down: number } {
+  const ctx = context()
+  if (!ctx) return { up: run.ascent, down: run.descent }
+  ctx.font = run.font
+  const m = ctx.measureText(run.text)
+  return { up: m.actualBoundingBoxAscent, down: m.actualBoundingBoxDescent }
 }
 
 /** A shape as drawn: its box on the slide (before turning) and the text drawn in it. */
@@ -214,11 +221,12 @@ function background(run: Run, fills: Fill[], px = run.x + run.w / 2, py = run.y 
   return color
 }
 
-/** The different colors under a run, a point every 2 pixels, so a thin line behind it counts too; null when some of it is over a picture. */
+/** The different colors under a run's letters, a point every 2 pixels, so a thin line behind them counts too; null when some of them are over a picture. */
 function backgrounds(run: Run, fills: Fill[]): Rgba[] | null {
   const found = new Map<string, Rgba>()
   const before = fills.filter((f) => f.order < run.order)
-  for (let y = run.y - run.ascent; y <= run.y + run.descent; y += 2) {
+  const { up, down } = inkOf(run)
+  for (let y = run.y - up; y <= run.y + down; y += 2) {
     for (let x = run.x; x <= run.x + run.w; x += 2) {
       const c = background(run, before, x, y)
       if (!c) return null
@@ -294,11 +302,12 @@ export function checkSlides(e: SlidesEngine): Problem[] {
           })
           const reads = (c: Rgba) => inks.every((spots) => spots !== null && spots.every((s) => contrast(c, s.under) >= s.needed))
           const to = reads(BLACK) ? '#000000' : reads(WHITE) ? '#FFFFFF' : null
+          const why = to ? '' : inks.includes(null) ? ' Part of it is over a picture or a gradient, so Writan can’t pick a color for it.' : ' Neither black nor white is easy to read on everything behind it, so move the text or change what’s behind it.'
           problems.push({
             id: `contrast:${i + 1}:${id}`,
             kind: 'contrast',
             where: slide,
-            text: `The text in ${named(el, id)} is hard to read on its background: its contrast is ${worst.ratio.toFixed(1)} to 1, and ${worst.needed} to 1 is easy to read.`,
+            text: `The text in ${named(el, id)} is hard to read on its background: its contrast is ${worst.ratio.toFixed(1)} to 1, and ${worst.needed} to 1 is easy to read.${why}`,
             fix: to ? (to === '#000000' ? 'Make the text black' : 'Make the text white') : undefined,
             place: { slide: i, shape: id },
             apply: to
@@ -394,9 +403,7 @@ function shrinkToFit(e: SlidesEngine, i: number, id: string) {
   const fits = () => {
     const f = drawn(e, i).frames.get(id)
     const s = f && spill(f)
-    if (!f || !s) return true
-    const line = Math.max(...f.runs.map((run) => run.ascent + run.descent))
-    return Math.max(s.top, s.bottom, s.left, s.right) <= Math.max(2, line * 0.25)
+    return !s || Math.max(s.top, s.bottom, s.left, s.right) <= 0.5
   }
   const sizeOf = () => flatElements(elementsOf(e, i)).find((x) => x.id === id)?.textStyle?.fontSize ?? 18
   grouped(e, () => {
