@@ -18,6 +18,40 @@ const MAX_DEPTH = 64
 /** Outlines and field trees longer than this are left alone rather than walked on every save. */
 const MAX_NODES = 100_000
 
+/** Text with each string's content blanked out and its brackets written ( ), and comments blanked, as relink.ts masks a dictionary. */
+function maskOf(s: string): string {
+  let m = ''
+  for (let i = 0; i < s.length; ) {
+    const c = s[i]
+    if (c === '(') {
+      const start = i
+      for (let depth = 0; i < s.length; i++) {
+        if (s[i] === '\\') i++
+        else if (s[i] === '(') depth++
+        else if (s[i] === ')' && --depth === 0) break
+      }
+      i = Math.min(i + 1, s.length)
+      m += '(' + ' '.repeat(Math.max(0, i - start - 2)) + (i - start > 1 ? ')' : '')
+    } else if (c === '<' && s[i + 1] !== '<') {
+      const start = i
+      while (i < s.length && s[i] !== '>') i++
+      i = Math.min(i + 1, s.length)
+      m += '(' + ' '.repeat(Math.max(0, i - start - 2)) + (i - start > 1 ? ')' : '')
+    } else if (c === '<' || c === '>') {
+      m += s.slice(i, i + 2)
+      i += 2
+    } else if (c === '%') {
+      const start = i
+      while (i < s.length && s[i] !== '\n' && s[i] !== '\r') i++
+      m += ' '.repeat(i - start)
+    } else {
+      m += c
+      i++
+    }
+  }
+  return m
+}
+
 /** A value's items, when it's an array in place or in an object of its own: each one's text and mask. */
 function items(p: Parsed, v: Text | undefined): Text[] {
   const num = refOf(v)
@@ -28,10 +62,7 @@ function items(p: Parsed, v: Text | undefined): Text[] {
     let s = ''
     for (let i = o.start; i < o.end; i++) s += String.fromCharCode(p.bytes[i])
     s = s.replace(/^\s*\d+\s+\d+\s+obj\s*/, '').replace(/\s*endobj[\s\S]*$/, '')
-    // An array of its own holds only numbers, names and references here (/Kids, /Fields, /Nums of
-    // labels that are references); one with strings is left as it is.
-    if (/[(<]/.test(s.replace(/<</g, '').replace(/>>/g, ''))) return []
-    t = text(s)
+    t = { text: s, mask: maskOf(s) }
   }
   if (!t?.mask.trimStart().startsWith('[')) return []
   const m = t.mask.trim()
@@ -265,18 +296,27 @@ function pruneOutline(p: Parsed, dead: Set<number>, moved: Map<number, number>, 
       out.push(item)
       const to = moved.get(page)
       if (to) {
-        // In the bookmark's own /Dest, or in its action when that's written in the bookmark too.
+        // In the bookmark's own /Dest, or in its action: written in the bookmark too, or as an
+        // object of its own, as Acrobat writes it. A name was pointed at the copy where it's defined.
         const changed = copy(d)
         const dest = get(d, 'Dest')
-        const own = dest && retarget(dest, ref(p, to))
-        const inAction = !dest && goTo && !refOf(get(d, 'A')) ? retarget(get(action!, 'D') ?? EMPTY, ref(p, to)) : undefined
-        if (own) put(changed, 'Dest', own)
-        else if (inAction) {
+        const actionNum = refOf(get(d, 'A'))
+        const array = (v: Text | undefined) => (v && refOf(v) ? arrayText(p, refOf(v)) : v)
+        const own = dest && retarget(array(dest) ?? EMPTY, ref(p, to))
+        const inAction = !dest && goTo ? retarget(array(get(action!, 'D')) ?? EMPTY, ref(p, to)) : undefined
+        if (own) {
+          put(changed, 'Dest', own)
+          retargeted.set(num, changed)
+        } else if (inAction && actionNum) {
+          const a = copy(updates.get(actionNum) ?? action!)
+          put(a, 'D', inAction)
+          updates.set(actionNum, a)
+        } else if (inAction) {
           const a = copy(action!)
           put(a, 'D', inAction)
           put(changed, 'A', a)
+          retargeted.set(num, changed)
         }
-        if (own || inAction) retargeted.set(num, changed)
       }
       num = refOf(get(d, 'Next'))
     }
@@ -412,6 +452,8 @@ function relabel(p: Parsed, opened: readonly number[], restored: ReadonlyMap<num
   const walk = (node: Text, home: number, depth: number): boolean => {
     if (depth > MAX_DEPTH) return false
     const nums = items(p, get(node, 'Nums'))
+    // An array of its own that couldn't be read leaves its labels unknown: better to leave the tree as it is.
+    if (get(node, 'Nums') && !nums.length) return false
     const at = refOf(get(node, 'Nums')) || home
     for (let i = 0; i + 1 < nums.length; i += 2) {
       const start = Number(nums[i].mask)
