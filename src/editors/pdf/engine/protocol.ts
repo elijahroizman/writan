@@ -51,6 +51,8 @@ export interface OpenResult {
   encrypted: boolean
   /** The PDF has fillable form fields (AcroForm or XFA). */
   hasForm: boolean
+  /** The PDF has a certificate signature that fits its bytes, so any change to them makes it invalid. */
+  signed: boolean
 }
 
 export interface GrayBitmap {

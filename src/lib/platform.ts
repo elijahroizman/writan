@@ -586,6 +586,22 @@ export async function askSaveChanges(name: string): Promise<'save' | 'discard' |
   return answer as 'save' | 'discard' | 'cancel'
 }
 
+/** Asks before a save over a signed PDF that makes its certificate signature invalid. */
+export async function askBreakSignature(name: string): Promise<'copy' | 'save' | 'cancel'> {
+  const answer = await showDialog({
+    kind: 'warning',
+    title: `Saving makes the signature on “${name}” invalid`,
+    message: 'This PDF has a certificate signature, which only fits the file as it was signed. Save your changes as a copy to keep the signed file as it is.',
+    buttons: [
+      { label: 'Save anyway', value: 'save', danger: true },
+      { label: 'Cancel', value: 'cancel' },
+      { label: 'Save a copy…', value: 'copy', primary: true },
+    ],
+    cancelValue: 'cancel',
+  })
+  return answer as 'copy' | 'save' | 'cancel'
+}
+
 /** Asks what to do with a save when the file changed since it was opened. `again`: it changed once more while they chose. */
 export async function askSaveConflict(name: string, again: boolean): Promise<'compare' | 'both' | 'replace' | 'cancel'> {
   const answer = await showDialog({

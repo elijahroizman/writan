@@ -155,6 +155,12 @@ export interface EditorHandle {
   slidesPdfSnapshot?(): SlidesPdfSnapshot | undefined
   /** Commit pending input before taking the save snapshot. */
   prepareSave?(): void
+  /** Commit pending input and wait until it counts as a change. */
+  commitPending?(): Promise<void>
+  /** Whether saving would make the file's certificate signature invalid. Save asks first, and autosave waits for that. */
+  breaksSignature?(): boolean
+  /** The user agreed to that, or the changes went to a copy: don't ask again. */
+  allowBrokenSignature?(): void
   /** Content revision, excluding caret and selection changes. */
   getRevision?(): number | string
   /** Whether comments were added or changed here since the document opened. They don't reach others while sharing. */
@@ -1195,6 +1201,19 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             path = path.replace(/\.ppt$/i, '.pptx')
             normalizedPpt = true
           }
+          if (path === tab.path && editor.breaksSignature) {
+            await editor.commitPending?.()
+            if (editor.breaksSignature()) {
+              if (opts?.quiet) return false
+              const choice = await platform.askBreakSignature(tab.title)
+              if (choice === 'cancel') return false
+              if (choice === 'save') editor.allowBrokenSignature?.()
+              else {
+                path = await platform.pickSavePath(`${tab.title} (edited)`, tab.kind, saveNear(tab))
+                if (!path) return false
+              }
+            }
+          }
           const savePath = path
           return await withSaveLock(savePath, async () => {
             editor.prepareSave?.()
@@ -1214,6 +1233,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
               saved = { path: savePath, digest: await platform.writeFile(savePath, bytes, { hold: true, history: how.history, label: how.label }) }
             }
             const { path: savedPath, digest: writtenDigest } = saved
+            if (editor.breaksSignature?.()) editor.allowBrokenSignature?.()
             unconfirmed.delete(tab.id)
             if (typeof writtenDigest === 'string' && writtenDigest.length === 64) rememberDigest(tab.id, writtenDigest)
             else await remember(tab.id, bytes, true)
