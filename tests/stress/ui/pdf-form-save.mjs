@@ -1,0 +1,110 @@
+// What a saved PDF form says about fields nobody filled in: PDFium draws a field that has no
+// drawing of its own to show its page, and those drawings must not reach the saved file. A field
+// that was filled in keeps its new drawing, on every page it's on.
+import assert from 'node:assert/strict'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { inflateSync } from 'node:zlib'
+import { launch, start, open, done, TMP } from './harness.mjs'
+
+/**
+ * Two pages. "Note" is on page 1, "Name" on both, "Size" is a combo box on page 2 and "Kept" has
+ * an answer. None has a drawing. "Shape" is a combo box with an answer and an empty /AP, "Code" is
+ * on both pages with drawings of its old answer, and "Tick" is a check box with only its ticked drawing.
+ */
+function buildPdf() {
+  const da = '/DA (/F1 10 Tf 0 g)'
+  const widget = (page, y, body) => `<< /Type /Annot /Subtype /Widget /F 4 ${da} /Rect [72 ${y} 272 ${y + 20}] /P ${page} 0 R ${body} >>`
+  const pageOf = (annots) => `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> /Annots [${annots}] >>`
+  const objects = [
+    `<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R 9 0 R 10 0 R 12 0 R 13 0 R 16 0 R] ${da} /DR << /Font << /F1 11 0 R >> >> >> >>`,
+    '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+    pageOf('5 0 R 7 0 R 14 0 R'),
+    pageOf('8 0 R 9 0 R 10 0 R 12 0 R 15 0 R 16 0 R'),
+    widget(3, 700, '/FT /Tx /T (Note)'),
+    '<< /FT /Tx /T (Name) /Kids [7 0 R 8 0 R] >>',
+    widget(3, 600, '/Parent 6 0 R'),
+    widget(4, 600, '/Parent 6 0 R'),
+    widget(4, 500, '/FT /Ch /Ff 131072 /T (Size) /Opt [(Small) (Large)]'),
+    widget(4, 400, '/FT /Tx /T (Kept) /V (Answer)'),
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    widget(4, 300, '/FT /Ch /Ff 131072 /T (Shape) /Opt [(Round) (Square)] /V (Square) /AP << >>'),
+    '<< /FT /Tx /T (Code) /V (Old1) /Kids [14 0 R 15 0 R] >>',
+    widget(3, 500, '/Parent 13 0 R /AP << /N 17 0 R >>'),
+    widget(4, 200, '/Parent 13 0 R /AP << /N 18 0 R >>'),
+    widget(4, 100, '/FT /Btn /T (Tick) /V /Off /AS /Off /AP << /N << /Yes 19 0 R >> >>'),
+    ...['(Old1) Tj', '(Old1) Tj', '(Mark) Tj'].map((t) => {
+      const s = `/Tx BMC BT /F1 10 Tf 2 6 Td ${t} ET EMC`
+      return `<< /Type /XObject /Subtype /Form /BBox [0 0 200 20] /Resources << /Font << /F1 11 0 R >> >> /Length ${s.length} >>\nstream\n${s}\nendstream`
+    }),
+  ]
+  let out = '%PDF-1.7\n'
+  const offsets = objects.map((body, i) => {
+    const at = out.length
+    out += `${i + 1} 0 obj\n${body}\nendobj\n`
+    return at
+  })
+  const xref = out.length
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`
+  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  return Buffer.from(out, 'latin1')
+}
+
+mkdirSync(TMP, { recursive: true })
+const FILE = join(TMP, 'form-save.pdf')
+writeFileSync(FILE, buildPdf())
+const { browser, page, logs } = await launch({ tauri: true, viewport: { width: 1200, height: 900 } })
+
+/** Show both pages, fill in the first page's `fill` field if asked, and at once have the engine save or flatten. */
+const save = async (method, fill) =>
+  Buffer.from(
+    await page.evaluate(
+      async ([method, fill]) => {
+        const engine = [...window.__pdfEngines].at(-1)
+        const keys = (await engine.call('rotate', [[], 0])).map((p) => p.key)
+        const annots = []
+        for (const key of keys) {
+          await engine.call('render', [key, 1, null])
+          annots.push(await engine.call('annotations', [key]))
+        }
+        if (fill) await engine.call('setField', [keys[0], annots[0].find((a) => a.field?.name === fill).raw, { text: 'Zq7' }])
+        return [...new Uint8Array(await engine.call(method, []))]
+      },
+      [method, fill],
+    ),
+  ).toString('latin1')
+/** The file's objects by number: each one's dictionary, and what's in its stream. */
+const objects = (pdf) =>
+  new Map(
+    [...pdf.matchAll(/(?:^|\n)(\d+) 0 obj\r?\n([^]*?)endobj/g)].map(([, num, body]) => {
+      const [, dict, data] = /^([^]*?)(?:stream\r?\n([^]*?)\r?\nendstream\s*)?$/.exec(body)
+      return [Number(num), { dict, data: data && (/FlateDecode/.test(dict) ? inflateSync(Buffer.from(data, 'latin1')).toString('latin1') : data) }]
+    }),
+  )
+/** The widgets that have a normal drawing, and what's in it. */
+const drawn = (pdf) => {
+  const all = objects(pdf)
+  return Object.fromEntries([...all].filter(([, o]) => /\/Subtype\/Widget/.test(o.dict)).flatMap(([num, o]) => {
+    const n = /\/AP<<[^>]*?\/N(?: (\d+) 0 R|<<\/Yes (\d+) 0 R)/.exec(o.dict)
+    return n ? [[num, /\(([^)]*)\) ?Tj/.exec(all.get(Number(n[1] ?? n[2])).data)?.[1] ?? '']] : []
+  }))
+}
+
+try {
+  await start(page)
+  await open(page, FILE)
+  await page.waitForSelector('.view[data-active="true"] .page[data-page-number="1"] .form-field', { timeout: 20_000 })
+  const untouched = { 14: 'Old1', 15: 'Old1', 16: 'Mark' }
+  assert.deepEqual(drawn(await save('save')), untouched, 'fields that were only looked at must stay without a drawing, or keep their own')
+  assert.deepEqual(drawn(await save('save')), untouched, 'also in a second save')
+  console.log('PASS: looking at a form doesn’t change it')
+  assert.deepEqual(drawn(await save('save', 'Name')), { ...untouched, 7: 'Zq7', 8: 'Zq7' }, 'a filled-in field shows its answer on both its pages, and only that field changes')
+  assert.deepEqual(drawn(await save('save', 'Code')), { 7: 'Zq7', 8: 'Zq7', 14: 'Zq7', 15: 'Zq7', 16: 'Mark' }, 'also when it had drawings of its old answer')
+  console.log('PASS: a filled-in field shows its answer on every page')
+  // Each answer is part of the flattened page, also those the file has no drawing for.
+  const flat = [...objects(await save('flatten')).values()].map((o) => o.data ?? '').join('\n')
+  for (const [answer, times] of [['Zq7', 4], ['Answer', 1], ['Square', 1]]) assert.equal(flat.split(`(${answer})`).length - 1, times, `“${answer}” in the flattened copy`)
+  console.log('PASS: a flattened copy has every answer')
+} finally {
+  await done(browser, logs)
+}

@@ -152,56 +152,14 @@ If Writan was updated in between, the log's engine isn't this one. The host appl
 
 ## Shared with me
 
-Not built yet. This is the design to build from. A guest who was let in comes back to a document from a list on Home, without a code. No accounts, and no server of ours. The host does nothing for it and stores nothing new.
+The list on Home is built ([how it works](collaboration.md#shared-with-me)). An entry is good for as long as the host's app runs and shares the document. Inviting people by name was designed as well, and isn't planned: it needs a list of people on every computer and a connection that's open the whole time Writan is.
 
-Inviting people by name was designed as well, and isn't planned: it needs a list of people on every computer and a connection that's open the whole time Writan is.
+What's left:
 
-### What the guest keeps
-
-`<app data>/collab/shared-with-me.json`, which only its owner can read, as `remote.json` is today:
-
-```jsonc
-{"v":1,"documents":[{"invite":"writan-p2p://…","seat":"…","title":"Budget","kind":"xlsx","name":"Sam",
-                     "opened":1766400000}]}
-```
-
-`invite` holds the host's endpoint id with its relay and last addresses, and the session, but not the code's key. `seat` is what the host gave this person when they were let in. The document's text isn't there: it opens only while its host can be reached.
-
-### Coming back to a document
-
-The guest's app dials the host's endpoint with the seat and `resume`, as a dropped guest does today. iroh checks the id, so there are no words to compare again. When the addresses are out of date, iroh finds new ones by the id: the host's app publishes its id and relay with n0's address lookup every five minutes (`presets::N0` does this already). In a test on one computer, a host that closed and started again with the same key was reached by its id alone in 1.4 s. Dialing one that's closed takes 30 s to fail, so Writan gives up sooner. On a network without internet there's no lookup, and only the last address is tried.
-
-| The host | The guest sees |
-|---|---|
-| Shares it, with Writan open | The document opens. |
-| Can't be reached | "Couldn't reach Sam's computer. It may be offline, or Writan may be closed there." |
-| Has Writan open, but not this document (`paused`) | "Sam doesn't have this document open right now." |
-| Stopped sharing (`no-session`) | "Sam stopped sharing this document." |
-| Removed the guest (`removed`) | "Sam removed you from this document." |
-
-Every entry has **Remove from list**. When sharing ends while the guest is in the document, its entry goes by itself. Closing a shared document's tab pauses sharing, and only **Stop sharing** ends it. Opening the document again resumes it, and the title bar says so.
-
-Writan checks only when someone opens an entry. The list doesn't show who's online, because finding out means dialing every host each time Home opens.
-
-### Removing a guest
-
-The host removes someone from a document in the Share panel. Their seat stops working, also while they're away, and their open connections close, with their agents'. They're told `removed` then, and again when they next open the document from their list. They need a new code to come back.
-
-### If the file is stolen or copied
-
-Whoever has `shared-with-me.json` can open those documents as this person, while they're shared, without the host being asked. The host sees the name join. It ends when the host removes that person or stops sharing. It also names the documents and who shares them.
-
-Whoever has the host's `endpoint.key` can pose as the host to returning guests, and get their seats and changes. That ends with a new key, after which every guest needs a code again.
-
-Anyone who can read these files can already read the documents and the crash-recovery copies next to them. So they're ordinary files for their owner only, not in the system's keychain, which would ask for permission on some systems and is missing on others.
-
-### In what order
-
-1. Remove a guest: their seat, their open connections and their agents', with seats kept as hashes.
-2. The list on Home, for as long as the host's app runs.
-3. Across restarts of the host's app, once it can resume its sessions: `endpoint.key`, `paused` and dialing by id. The list needs no change for it.
-
-Browser guests don't get the list. The link already brings them back.
+- **Across restarts of the host's app**, once it can resume its sessions. The guest dials the host's endpoint with its seat as it does now, so the list needs no change. It relies on the host keeping its endpoint's id (`endpoint.key`), the session's id and the seats. When the addresses are out of date, iroh finds new ones by the id: the host's app publishes its id and relay with n0's address lookup every five minutes (`presets::N0` does this already). In a test on one computer, a host that closed and started again with the same key was reached by its id alone in 1.4 s. On a network without internet there's no lookup, and only the last address is tried.
+- **`paused`**, for a host that has Writan open but not this document. The guest says so already ("Sam doesn't have this document open right now."). Closing a shared document's tab will pause sharing, and only **Stop sharing** will end it, so `end` keeps meaning that it's over for good and takes the entry off the list.
+- **Removing a guest.** The host removes someone from a document in the Share panel. Their seat stops working, also while they're away, and their open connections close, with their agents'. They hear `removed` then, and again when they next open the document from their list, which says so already.
+- **If the host's `endpoint.key` is stolen**, whoever has it can pose as the host to returning guests, and get their seats and changes. That ends with a new key, after which every guest needs a code again.
 
 ## For a cloud server
 
