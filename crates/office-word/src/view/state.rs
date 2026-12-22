@@ -70,10 +70,10 @@ pub struct WordState {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ParaIndents<T> {
-    /// From the margin the text starts at (the right one in a right-to-left paragraph) to the
-    /// edge of the text: with a hanging indent, that's where the first line starts.
-    pub start: T,
-    pub end: T,
+    /// From the page's margins to the edges of the text. On the side the text starts at (the
+    /// right in a right-to-left paragraph), that's the first line's edge with a hanging indent.
+    pub left: T,
+    pub right: T,
     /// The first line's extra indent; negative for a hanging indent.
     pub first_line: T,
     pub before: T,
@@ -286,13 +286,9 @@ impl WordView {
         let start = p.props.indent_start.or(level.and_then(|l| l.indent_start)).or(r.indent_start);
         let first_line = p.props.indent_first_line.or(level.and_then(|l| l.first_line)).or(r.indent_first_line);
         let tw = |e: Option<Emu>| e.map_or(0, |e| e.twips());
-        ParaIndents {
-            start: tw(start) + tw(first_line).min(0),
-            end: tw(r.indent_end),
-            first_line: tw(first_line),
-            before: tw(r.space_before),
-            after: tw(r.space_after),
-        }
+        let (start, end) = (tw(start) + tw(first_line).min(0), tw(r.indent_end));
+        let (left, right) = if r.rtl == Some(true) { (end, start) } else { (start, end) };
+        ParaIndents { left, right, first_line: tw(first_line), before: tw(r.space_before), after: tw(r.space_after) }
     }
 
     fn indents_between(&self, from: &pos::Path, to: &pos::Path) -> ParaIndents<Option<i64>> {
@@ -301,8 +297,8 @@ impl WordView {
         let Some(first) = paths.next() else { return Default::default() };
         let one = self.indents_of(first);
         let mut all = ParaIndents {
-            start: Some(one.start),
-            end: Some(one.end),
+            left: Some(one.left),
+            right: Some(one.right),
             first_line: Some(one.first_line),
             before: Some(one.before),
             after: Some(one.after),
@@ -311,8 +307,8 @@ impl WordView {
         for p in paths.take(2000) {
             let q = self.indents_of(p);
             let keep = |a: &mut Option<i64>, b: i64| *a = a.filter(|a| *a == b);
-            keep(&mut all.start, q.start);
-            keep(&mut all.end, q.end);
+            keep(&mut all.left, q.left);
+            keep(&mut all.right, q.right);
             keep(&mut all.first_line, q.first_line);
             keep(&mut all.before, q.before);
             keep(&mut all.after, q.after);

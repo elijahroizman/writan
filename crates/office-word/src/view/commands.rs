@@ -1410,13 +1410,14 @@ impl WordView {
         // Word's own limit, 22 inches.
         const MOST: i64 = 31_680;
         let within = |v: Option<i64>, least: i64| v.map(|v| v.clamp(least, MOST));
-        let (start, end, first_line) = (within(set.start, -MOST), within(set.end, -MOST), within(set.first_line, -MOST));
+        let (left, right, first_line) = (within(set.left, -MOST), within(set.right, -MOST), within(set.first_line, -MOST));
         self.change_props(&|view, p| {
             let now = view.indents_of(p);
+            let (start, end, now_start) = if view.is_rtl(&p.props) { (right, left, now.right) } else { (left, right, now.left) };
             let mut props = p.props.clone();
             if start.is_some() || first_line.is_some() {
                 let first = first_line.unwrap_or(now.first_line);
-                props.indent_start = Some(Emu::from_twips(start.unwrap_or(now.start) - first.min(0)));
+                props.indent_start = Some(Emu::from_twips(start.unwrap_or(now_start) - first.min(0)));
                 if first_line.is_some() {
                     props.indent_first_line = Some(Emu::from_twips(first));
                 }
@@ -1527,9 +1528,18 @@ impl WordView {
         let in_list = pos::para(blocks, &self.sel.focus.path).is_some_and(|p| crate::list_of(doc, p).is_some_and(|(n, _)| n != "0"));
         if in_list {
             self.begin_group();
-            self.para_change(&move |p| {
-                let l = p.props.level.unwrap_or(0) as i32 + delta;
-                p.props.level = Some(l.clamp(0, 8) as u8);
+            self.change_props(&|view, p| {
+                let mut props = p.props.clone();
+                let from = props.level.unwrap_or(0);
+                let to = (from as i32 + delta).clamp(0, 8) as u8;
+                props.level = Some(to);
+                // An indent of its own moves as far as the list's levels are apart.
+                if let Some(own) = props.indent_start {
+                    let levels = crate::list_of(&view.doc, p).and_then(|(n, _)| view.extras.levels.get(&n));
+                    let at = |l: u8| levels.and_then(|v| v.get(l as usize)?.indent_start).map_or(0, |e| e.0);
+                    props.indent_start = Some(Emu(own.0 + at(to) - at(from)));
+                }
+                props
             });
             // The level lives in numPr too.
             let (from, to) = self.sel.ordered();
@@ -1546,7 +1556,9 @@ impl WordView {
             let step = Emu::from_inches(0.5).0;
             self.change_props(&|view, p| {
                 let now = view.indents_of(p);
-                let edge = (Emu::from_twips(now.start).0 + step * delta as i64).max(0);
+                let start = Emu::from_twips(if view.is_rtl(&p.props) { now.right } else { now.left }).0;
+                // Not into the margin, unless it's there already.
+                let edge = (start + step * delta as i64).max(start.min(0));
                 office_core::model::ParaProps {
                     indent_start: Some(Emu(edge - Emu::from_twips(now.first_line).0.min(0))),
                     ..p.props.clone()

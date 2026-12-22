@@ -58,9 +58,9 @@ export interface WordState {
 }
 
 export interface ParaIndents {
-  /** From the margin the text starts at to the edge of the text (the first line's, with a hanging indent). */
-  start: number | null
-  end: number | null
+  /** From the page's margins to the edges of the text (the first line's, with a hanging indent). */
+  left: number | null
+  right: number | null
   /** Negative for a hanging indent. */
   firstLine: number | null
   before: number | null
@@ -130,7 +130,7 @@ const EMPTY_STATE: WordState = {
   rtl: false,
   list: null,
   lineSpacing: null,
-  indents: { start: null, end: null, firstLine: null, before: null, after: null },
+  indents: { left: null, right: null, firstLine: null, before: null, after: null },
   canUndo: false,
   canRedo: false,
   dirty: false,

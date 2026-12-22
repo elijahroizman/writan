@@ -632,9 +632,8 @@ export function useParagraphStyle() {
 export function useParaIndents() {
   const engine = useDocxEditor()
   const packed = useWordSelector((e) => JSON.stringify(e.state.indents), '')
-  const rtl = useWordSelector((e) => e.state.rtl, false)
   const value = useMemo(() => (packed ? (JSON.parse(packed) as ParaIndents) : null), [packed])
-  return { value, rtl, set: (set: Partial<ParaIndents>) => void engine?.run({ cmd: 'indents', set }) }
+  return { value, set: (set: Partial<ParaIndents>) => void engine?.run({ cmd: 'indents', set }) }
 }
 
 /** Fonts every Mac and Windows computer has, or the app brings an equivalent of. */
