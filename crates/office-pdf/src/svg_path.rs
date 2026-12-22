@@ -34,6 +34,14 @@ impl Matrix {
         Self([a * g + c * h, b * g + d * h, a * i + c * j, b * i + d * j, a * k + c * l + e, b * k + d * l + f])
     }
 
+    /// The transform that undoes this one.
+    pub fn undone(self) -> Option<Self> {
+        let [a, b, c, d, e, f] = self.0;
+        let area = a * d - b * c;
+        let out = [d / area, -b / area, -c / area, a / area, (c * f - d * e) / area, (b * e - a * f) / area];
+        out.iter().all(|v| v.is_finite()).then_some(Self(out))
+    }
+
     pub fn point(self, x: f64, y: f64) -> [f64; 2] {
         let [a, b, c, d, e, f] = self.0;
         [a * x + c * y + e, b * x + d * y + f]

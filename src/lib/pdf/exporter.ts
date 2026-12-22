@@ -1,3 +1,4 @@
+import { mediaOf } from '../../engine/media'
 import type { PaintItem, PaintStyle, StyleSheet } from '../../engine/paint'
 import type { ChartView, PictureView, SheetsEngine } from '../../engine/sheets/engine'
 import type { SlidesEngine } from '../../engine/slides/engine'
@@ -457,10 +458,11 @@ function walkItems(items: PaintItem[], ctx: CollectContext) {
     if (it.t === 'text') {
       ctx.usedStyleIds.add(it.s)
       if (it.text) ctx.texts.push(it.text)
-    } else if (it.t === 'image') {
-      ctx.mediaKeys.add(it.media)
     } else if (it.t === 'group') {
       walkItems(it.items, ctx)
+    } else {
+      const media = mediaOf(it)
+      if (media) ctx.mediaKeys.add(media)
     }
   }
 }
@@ -809,6 +811,7 @@ function itemYBounds(item: Exclude<PdfPaintItem, { t: 'text' | 'group' }>): [num
   switch (item.t) {
     case 'rect':
     case 'image':
+    case 'tile':
       return [item.y, item.y + item.h]
     case 'line':
       return [Math.min(item.y1, item.y2) - item.w, Math.max(item.y1, item.y2) + item.w]

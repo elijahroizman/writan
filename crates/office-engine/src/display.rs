@@ -99,6 +99,20 @@ pub enum Item {
         id: Option<String>,
         items: Vec<Item>,
     },
+    /// A picture `tw` by `th` big, repeated over a box, with one at (`tx`, `ty`) from its corner.
+    Tile {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        media: String,
+        #[serde(skip_serializing_if = "is_zero")]
+        tx: f64,
+        #[serde(skip_serializing_if = "is_zero")]
+        ty: f64,
+        tw: f64,
+        th: f64,
+    },
     /// Items drawn through something. The app gets it as a group with more to it, so whatever only
     /// looks for what's in groups finds what's in it too.
     #[serde(rename = "group")]
@@ -123,6 +137,9 @@ pub struct Layer {
     /// It's (part of) a line, not a shape's fill: a dark page turns it light as it does other lines.
     #[serde(skip_serializing_if = "is_false")]
     pub line: bool,
+    /// How solid they are together, from 0 to 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alpha: Option<f64>,
     pub items: Vec<Item>,
 }
 

@@ -186,6 +186,8 @@ pub struct Cascade<'a> {
     pub bodies: Vec<&'a Element>,
     /// Shape properties to fall back on for fill and line: master's, then layout's placeholder.
     pub sp_prs: Vec<&'a Element>,
+    /// The part each of those is in.
+    pub sp_parts: Vec<&'a str>,
     pub styles: Vec<&'a Element>,
 }
 
@@ -195,7 +197,7 @@ pub fn cascade<'a>(doc: &'a Document, art: &'a ArtSet, slide: &Slide, frame: &'a
 }
 
 pub fn cascade_with<'a>(doc: &'a Document, layout: Option<&'a Art>, master: Option<&'a Art>, frame: &'a Frame) -> Cascade<'a> {
-    let mut c = Cascade { lists: Vec::new(), bodies: Vec::new(), sp_prs: Vec::new(), styles: Vec::new() };
+    let mut c = Cascade { lists: Vec::new(), bodies: Vec::new(), sp_prs: Vec::new(), sp_parts: Vec::new(), styles: Vec::new() };
     let ph = frame.placeholder.as_ref().map(|p| (p.kind.as_deref().unwrap_or("obj"), p.index));
     match ph {
         Some((kind, index)) => {
@@ -211,10 +213,11 @@ pub fn cascade_with<'a>(doc: &'a Document, layout: Option<&'a Art>, master: Opti
             if let Some(s) = master.and_then(|m| m.tx_styles.as_ref()).and_then(|t| t.child(ns::P, style_name)) {
                 c.lists.push(s);
             }
-            for p in [from_master, from_layout].into_iter().flatten() {
+            for (p, art) in [(from_master, master), (from_layout, layout)].into_iter().filter_map(|(p, art)| p.zip(art)) {
                 c.lists.extend(p.lst_style.as_ref());
                 c.bodies.extend(p.body_pr.as_ref());
                 c.sp_prs.extend(p.sp_pr.as_ref());
+                c.sp_parts.extend(p.sp_pr.as_ref().map(|_| art.part.as_str()));
                 c.styles.extend(p.style.as_ref());
             }
         }

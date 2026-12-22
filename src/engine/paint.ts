@@ -4,6 +4,7 @@
 // a few thousand elements.
 
 import { host } from './host'
+import { mediaOf } from './media'
 import { darkPage, pageColor, subscribePageColors } from './pageColors'
 import { needsWebPicture, pictureFormat } from '../lib/images/formats'
 
@@ -24,6 +25,7 @@ export type PaintItem =
   | { t: 'rect'; x: number; y: number; w: number; h: number; fill?: string }
   | { t: 'line'; x1: number; y1: number; x2: number; y2: number; color: string; w: number; dash?: string }
   | { t: 'image'; x: number; y: number; w: number; h: number; media: string; crop?: [number, number, number, number]; id?: string }
+  | { t: 'tile'; x: number; y: number; w: number; h: number; media: string; tx?: number; ty?: number; tw: number; th: number }
   | { t: 'path'; x: number; y: number; d: string; fill?: string; stroke?: string; sw?: number; dash?: string; ink?: boolean }
   | ({ t: 'group'; x: number; y: number; w: number; h: number; rot?: number; fh?: boolean; fv?: boolean; clip?: boolean; id?: string; items: PaintItem[] } & LayerLook)
 
@@ -36,6 +38,8 @@ export interface LayerLook {
   dash?: string
   /** It's (part of) a line, not a shape's fill. */
   line?: boolean
+  /** How solid they are together. */
+  alpha?: number
 }
 
 export interface Painted {
@@ -213,9 +217,10 @@ const mask = (it: { w: number; h: number }, svg: string) =>
 
 /** What a layer does to its items, in CSS. Nothing refers to an element by id: the page has a slide's HTML several times. */
 function layerCss(it: Extract<PaintItem, { t: 'group' }>): string {
-  if (!it.path) return ''
-  if (!it.sw) return `;clip-path:path('${esc(it.path)}')`
-  return mask(it, `%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%22${n(it.sw)}%22${dashAttr(it.dash, '%22')} d=%22${esc(it.path)}%22/%3E`)
+  const css = it.alpha === undefined ? '' : `;opacity:${n(it.alpha)}`
+  if (!it.path) return css
+  if (!it.sw) return `${css};clip-path:path('${esc(it.path)}')`
+  return css + mask(it, `%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%22${n(it.sw)}%22${dashAttr(it.dash, '%22')} d=%22${esc(it.path)}%22/%3E`)
 }
 
 /** The items as HTML. `line` says they're what a line is filled with, for dark pages (pageColors.ts). */
@@ -260,6 +265,12 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
         const iw = it.w / Math.max(0.01, 1 - l - r)
         const ih = it.h / Math.max(0.01, 1 - t - b)
         out += `<div class="im" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px"${id}><img src="${esc(src)}" draggable="false" style="left:${n(-l * iw)}px;top:${n(-t * ih)}px;width:${n(iw)}px;height:${n(ih)}px" alt=""></div>`
+        break
+      }
+      case 'tile': {
+        const src = media(it.media)
+        const at = src ? `;background:url('${esc(src)}') ${n(it.tx ?? 0)}px ${n(it.ty ?? 0)}px/${n(it.tw)}px ${n(it.th)}px` : ''
+        out += `<div class="im${src ? '' : ' missing'}" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px${at}"></div>`
         break
       }
       case 'path': {
@@ -480,7 +491,8 @@ export class MediaCache {
     const ids: string[] = []
     const walk = (list: readonly PaintItem[]) => {
       for (const it of list) {
-        if (it.t === 'image') ids.push(it.media)
+        const media = mediaOf(it)
+        if (media) ids.push(media)
         else if (it.t === 'group') walk(it.items)
       }
     }

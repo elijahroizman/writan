@@ -11,6 +11,7 @@ use office_core::units::parse_bool;
 use office_core::xml::{ns, Element};
 use office_engine::flow::{BorderLine, CellLook, TableLook};
 
+use super::blip::Owner;
 use super::fills::{self, Rich};
 use super::text::{emu_px, Paint};
 
@@ -464,7 +465,7 @@ fn theme_look<'a>(paint: &Paint<'a>, list: &str, reference: &Element) -> Option<
 /// A cell's fill in CSS, which can be a gradient.
 fn cell_fill(paint: &Paint, fill: &Fill) -> Option<String> {
     if let Fill::Other { xml } = fill {
-        if let Some(Rich::Gradient(g)) = Rich::parse(paint, xml, None) {
+        if let Some(Rich::Gradient(g)) = Rich::parse(paint, xml, None, Owner::Shape) {
             return Some(g.css());
         }
     }
