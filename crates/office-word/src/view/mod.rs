@@ -144,13 +144,19 @@ pub struct Page {
     /// on the page the first one starts.
     pub endnotes: Vec<NoteSlice>,
     pub endnotes_y: f64,
-    /// The sections that go on under this one on the same page (Word's continuous breaks).
+    /// The width of its column of text, which its notes are laid out across.
+    pub notes_w: f64,
+    /// Which of its section's columns of text it shows (0 for the first).
+    pub column: u32,
+    /// The other stretches of sections on the same page, from the top down and left to right: the
+    /// section's other columns, and the sections that go on under this one (Word's continuous
+    /// breaks).
     pub more: Vec<PagePart>,
-    /// While paginating: this one goes on under the page before it.
+    /// While paginating: this one goes on the page before it, in its next column or under it.
     pub(crate) joins: bool,
 }
 
-/// A stretch of a section on a page.
+/// A stretch of a section on a page: one column of it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PagePart {
     pub section: usize,
@@ -159,16 +165,48 @@ pub struct PagePart {
     pub body_x: f64,
     pub body_y: f64,
     pub content_bottom: f64,
+    pub repeat: Option<(f64, f64)>,
+    pub notes_bottom: f64,
+    pub notes_w: f64,
+    pub column: u32,
+    /// Its footnotes and endnotes: where they are in the page's lists, from and to.
+    pub footnotes: (u32, u32),
+    pub endnotes: (u32, u32),
+    pub endnotes_y: f64,
+}
+
+impl PagePart {
+    /// Where it starts on the page, with the header rows it repeats.
+    fn band(&self) -> f64 {
+        self.body_y - self.repeat.map_or(0.0, |(_, height)| height)
+    }
 }
 
 impl Page {
-    /// The page's own section.
+    /// The page's own stretch: the first column of its section at the top.
     fn part(&self) -> PagePart {
-        let Page { section, top, bottom, body_x, body_y, content_bottom, .. } = *self;
-        PagePart { section, top, bottom, body_x, body_y, content_bottom }
+        let Page { section, top, bottom, body_x, body_y, content_bottom, repeat, notes_bottom, notes_w, column, endnotes_y, .. } = *self;
+        let first = self.more.first();
+        let footnotes = (0, first.map_or(self.footnotes.len() as u32, |m| m.footnotes.0));
+        let endnotes = (0, first.map_or(self.endnotes.len() as u32, |m| m.endnotes.0));
+        PagePart {
+            section,
+            top,
+            bottom,
+            body_x,
+            body_y,
+            content_bottom,
+            repeat,
+            notes_bottom,
+            notes_w,
+            column,
+            footnotes,
+            endnotes,
+            endnotes_y,
+        }
     }
 
-    /// Every section on the page, from the top down.
+    /// Every stretch of a section on the page, from the top down and left to right.
     pub fn parts(&self) -> impl Iterator<Item = PagePart> + '_ {
         std::iter::once(self.part()).chain(self.more.iter().copied())
     }
@@ -177,9 +215,19 @@ impl Page {
         self.more.last().copied().unwrap_or_else(|| self.part())
     }
 
-    /// The part at `y` on the page: the last that starts above it.
-    fn part_at(&self, y: f64) -> PagePart {
-        self.more.iter().rev().find(|p| y >= p.body_y).copied().unwrap_or_else(|| self.part())
+    /// The part at a point on the page: of the parts starting last above it, the column it's in,
+    /// or the nearest.
+    fn part_at(&self, x: f64, y: f64) -> PagePart {
+        let band = self.parts().map(|p| p.band()).filter(|&b| y >= b - 0.01).fold(f64::NEG_INFINITY, f64::max);
+        let band = if band.is_finite() { band } else { self.part().band() };
+        let mut row = self.parts().filter(|p| (p.band() - band).abs() < 0.01);
+        let first = row.next().unwrap_or_else(|| self.part());
+        row.filter(|p| x >= p.body_x - 0.01).last().unwrap_or(first)
+    }
+
+    /// The bottom of the body's lowest line on the page.
+    fn body_bottom(&self) -> f64 {
+        self.parts().map(|p| p.body_y + (p.bottom - p.top).max(0.0)).fold(self.body_y, f64::max)
     }
 }
 
@@ -1102,7 +1150,7 @@ impl WordView {
                 Some(max) if i == 0 => (first + max.saturating_sub(1)).min(last),
                 _ => last,
             };
-            let width = emu_px(section.text_width()).max(24.0);
+            let width = flow_width(&section);
             let slice = body.get(first as usize..=(last as usize).min(body.len().saturating_sub(1))).unwrap_or(&[]);
             let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
             let mut r = WordResolver {
@@ -1204,8 +1252,84 @@ impl WordView {
             self.pagination_cache = cache;
             self.pagination_version += 1;
         }
+        self.fit_columns(host);
         let t_pages = timing::now();
         timing::report(&[("labels", t_labels - t0), ("flow", t_flow - t_labels), ("pages", t_pages - t_flow)]);
+    }
+
+    /// In sections whose columns have different widths, lays each paragraph out across the
+    /// narrowest column it's in (it's laid out across the narrowest of all at first), and
+    /// paginates again, until that holds. After eight rounds paragraphs only get narrower, so it
+    /// settles with no paragraph running past its column.
+    fn fit_columns(&mut self, host: &mut dyn Measurer) {
+        let uneven = |s: &crate::Section| !s.column_widths.is_empty() && s.column_boxes().len() > 1;
+        if !self.sections.iter().any(|s| uneven(&s.section)) {
+            return;
+        }
+        for round in 0..12 {
+            let mut changed = false;
+            for si in 0..self.sections.len() {
+                let section = self.sections[si].section.clone();
+                if !uneven(&section) {
+                    continue;
+                }
+                let widths: Vec<f64> = section.column_boxes().iter().map(|c| emu_px(c.1).max(24.0)).collect();
+                let blocks = &self.sections[si].flow.blocks;
+                let mut want = vec![f64::INFINITY; blocks.len()];
+                for part in self.pages.iter().flat_map(Page::parts).filter(|q| q.section == si && q.bottom > q.top + 0.01) {
+                    let w = widths.get(part.column as usize).copied().unwrap_or(f64::INFINITY);
+                    let start = blocks.partition_point(|b| b.bottom_y() <= part.top + 0.01);
+                    let end = blocks.partition_point(|b| b.top_y() < part.bottom - 0.01).max(start);
+                    for k in &mut want[start..end] {
+                        *k = k.min(w);
+                    }
+                }
+                let redo: Vec<(usize, f64)> = blocks
+                    .iter()
+                    .zip(&want)
+                    .enumerate()
+                    .filter_map(|(k, (b, &w))| {
+                        let BlockBox::Para(pb) = b else { return None };
+                        let w = if round >= 8 { w.min(pb.layout.width) } else { w };
+                        (w.is_finite() && (pb.layout.width - w).abs() > 0.01).then_some((k, w))
+                    })
+                    .collect();
+                if redo.is_empty() {
+                    continue;
+                }
+                changed = true;
+                let body = match &self.doc.body {
+                    Body::Flow { blocks } => blocks.as_slice(),
+                    _ => &[],
+                };
+                let first = self.sections[si].first;
+                let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
+                let mut r = WordResolver {
+                    doc: &self.doc,
+                    extras: &self.extras,
+                    story: body,
+                    labels: &self.labels,
+                    label_prefix: &[],
+                    fields: None,
+                    note: None,
+                    grid: section.line_pitch.map(emu_px),
+                    specs: &mut self.specs,
+                };
+                let flow = &mut self.sections[si].flow;
+                for (k, w) in redo {
+                    let Some(block) = body.get(first as usize + k) else { continue };
+                    flow.blocks[k] = flow::layout_block(&mut ctx, &mut self.cache, &mut r, block, Path::top(first + k as u32), w);
+                }
+                flow.height = flow::restack(&mut flow.blocks, r.larger_spacing());
+            }
+            if !changed {
+                break;
+            }
+            let (pages, cache) = paginate::paginate_incremental(self, host, None, None);
+            self.pages = pages;
+            self.pagination_cache = cache;
+            self.pagination_version += 1;
+        }
     }
 
     /// See [`WordView::revision`]'s field.
@@ -1391,6 +1515,10 @@ impl WordView {
                     continue;
                 }
                 match met.last_mut() {
+                    // Columns of one page are one part.
+                    Some((split, _)) if split.path == para.path && split.pages.last().is_some_and(|l| l.0 == index) => {
+                        split.pages.last_mut().unwrap().1 += lines;
+                    }
                     Some((split, _)) if split.path == para.path => split.pages.push((index, lines)),
                     _ => {
                         let height = para.layout.lines.last().map_or(0.0, |l| l.top + l.height);
@@ -1559,34 +1687,24 @@ impl WordView {
         Some(cached)
     }
 
-    /// Draws a page's footnotes at the bottom of its body area, under a short separator line.
-    fn paint_footnotes(&mut self, host: &mut dyn Measurer, p: &Page, out: &mut Vec<Item>) {
-        if p.footnotes.is_empty() {
-            return;
-        }
-        self.paint_notes(host, p, &p.footnotes, footnotes_y(p), out);
+    /// The width a note shown on a page is laid out across: its column's.
+    pub(crate) fn note_width(&self, page: usize, note: usize) -> Option<f64> {
+        note_places(self.pages.get(page)?).into_iter().find(|n| n.slice.note == note).map(|n| n.width)
     }
 
-    /// The width a page's notes are laid out to.
-    pub(crate) fn note_width(&self, p: &Page) -> f64 {
-        emu_px(self.sections[p.section].section.text_width()).max(24.0)
-    }
-
-    /// Draws `notes` one after another from `y` down, under a separator line: a short one, or
-    /// one across the text when the first continues a note from the page before.
-    fn paint_notes(&mut self, host: &mut dyn Measurer, p: &Page, notes: &[NoteSlice], mut y: f64, out: &mut Vec<Item>) {
-        if notes.is_empty() {
-            return;
-        }
-        let width = self.note_width(p);
+    /// Draws a stack of notes one after another from its top down, under a separator line: a
+    /// short one, or one across the column when the first continues a note from the page before.
+    fn paint_notes(&mut self, host: &mut dyn Measurer, stack: &NoteStack, out: &mut Vec<Item>) {
+        let Some(first) = stack.notes.first() else { return };
+        let (x, width, mut y) = (stack.x, stack.width, stack.y);
         let flows: Vec<(NoteSlice, std::sync::Arc<CachedNote>)> =
-            notes.iter().filter_map(|&s| Some((s, self.note_cached(host, s.note, width)?))).collect();
+            stack.notes.iter().filter_map(|&s| Some((s, self.note_cached(host, s.note, width)?))).collect();
         let line_y = display::r(y - NOTE_SEPARATOR / 2.0);
-        let line_w = if notes[0].top > 0.01 { width } else { (width / 3.0).min(192.0) };
+        let line_w = if first.top > 0.01 { width } else { (width / 3.0).min(192.0) };
         out.push(Item::Line {
-            x1: display::r(p.body_x),
+            x1: display::r(x),
             y1: line_y,
-            x2: display::r(p.body_x + line_w),
+            x2: display::r(x + line_w),
             y2: line_y,
             color: "#000000".into(),
             w: 0.75,
@@ -1601,13 +1719,13 @@ impl WordView {
             display::paint_flow(
                 &mut ctx,
                 &cached.flow,
-                p.body_x,
+                x,
                 y - slice.top,
                 (slice.top, slice.bottom),
                 &mut display::Sink { objects: &mut objects, links: &links, out },
             );
             if !specs.hide_markup {
-                change_bars(blocks, &cached.flow, p.body_x - 12.0, y - slice.top, (slice.top, slice.bottom), out);
+                change_bars(blocks, &cached.flow, x - 12.0, y - slice.top, (slice.top, slice.bottom), out);
             }
             y += slice.bottom - slice.top;
         }
@@ -1678,8 +1796,7 @@ impl WordView {
             // The part's section at the top of the page, for drawings placed from the margins.
             let own = Page { top: part.top - (part.body_y - p.body_y), bottom: part.bottom, body_x: part.body_x, ..p.clone() };
             paint_floating(&mut ctx, &self.doc, &own, blocks, &sf.flow, &mut items, &mut foreground);
-            // Only a page's own section can start inside a table.
-            if let Some((y, height)) = p.repeat.filter(|_| part.section == p.section) {
+            if let Some((y, height)) = part.repeat {
                 display::paint_flow(
                     &mut ctx,
                     &sf.flow,
@@ -1702,10 +1819,38 @@ impl WordView {
                 change_bars(blocks, &sf.flow, part.body_x - 12.0, part.body_y - part.top, (part.top, part.bottom), &mut items);
             }
         }
+        self.paint_column_lines(&p, &mut items);
         items.extend(foreground);
-        self.paint_footnotes(host, &p, &mut items);
-        self.paint_notes(host, &p, &p.endnotes, p.endnotes_y, &mut items);
+        for stack in note_stacks(&p) {
+            self.paint_notes(host, &stack, &mut items);
+        }
         PagePaint { width: display::r(p.width), height: display::r(p.height), items }
+    }
+
+    /// Draws the lines between columns of text (`w:sep`): in the middle of the space between two
+    /// columns, as tall as the longest column of that section on the page.
+    fn paint_column_lines(&self, p: &Page, out: &mut Vec<Item>) {
+        let parts: Vec<PagePart> = p.parts().collect();
+        for (i, part) in parts.iter().enumerate() {
+            let section = &self.sections[part.section].section;
+            if part.column == 0 || !section.column_line {
+                continue;
+            }
+            let boxes = section.column_boxes();
+            let (Some(left), Some(right)) = (boxes.get(part.column as usize - 1), boxes.get(part.column as usize)) else { continue };
+            let x = emu_px(section.margin_left) + (emu_px(left.0) + emu_px(left.1) + emu_px(right.0)) / 2.0;
+            // The columns beside it: those of its section starting where it does.
+            let row = parts[..=i].iter().rev().take_while(|q| q.section == part.section && (q.band() - part.band()).abs() < 0.01);
+            let height = row
+                .chain(parts[i + 1..].iter().take_while(|q| q.section == part.section && q.column > part.column))
+                .map(|q| q.content_bottom - q.top + q.repeat.map_or(0.0, |(_, h)| h))
+                .fold(0.0, f64::max);
+            if height <= 0.0 {
+                continue;
+            }
+            let (x, y) = (display::r(x), display::r(part.band()));
+            out.push(Item::Line { x1: x, y1: y, x2: x, y2: display::r(y + height), color: "#000000".into(), w: 0.75, dash: "solid" });
+        }
     }
 
     /// Bumps whenever pagination (`self.pages`) is recomputed.
@@ -1969,9 +2114,15 @@ impl WordView {
 
     /// The caret and selection in the header or footer being edited.
     /// The note at a point on a page, if one is painted there.
-    pub fn note_at(&self, page: usize, y: f64) -> Option<usize> {
+    pub fn note_at(&self, page: usize, x: f64, y: f64) -> Option<usize> {
         let p = self.pages.get(page)?;
-        note_places(p).into_iter().find(|(s, oy)| y >= oy + s.top && y < oy + s.bottom).map(|(s, _)| s.note)
+        // Of the notes level with the point, the one in its column, or the nearest.
+        let off = |n: &NotePlace| (n.x - x).max(x - n.x - n.width).max(0.0);
+        note_places(p)
+            .into_iter()
+            .filter(|n| y >= n.y + n.slice.top && y < n.y + n.slice.bottom)
+            .min_by(|a, b| off(a).total_cmp(&off(b)))
+            .map(|n| n.slice.note)
     }
 
     /// The caret and selection in the note being edited, on every page showing part of it.
@@ -1981,9 +2132,9 @@ impl WordView {
             .pages
             .iter()
             .enumerate()
-            .flat_map(|(i, p)| note_places(p).into_iter().filter(|(s, _)| s.note == note).map(move |(s, oy)| (i, s, p.body_x, oy)))
+            .flat_map(|(i, p)| note_places(p).into_iter().filter(|n| n.slice.note == note).map(move |n| (i, n.slice, n.x, n.y)))
             .collect();
-        let Some(width) = self.pages.get(places.first().map_or(0, |p| p.0)).map(|p| self.note_width(p)) else { return out };
+        let Some(width) = places.first().and_then(|p| self.note_width(p.0, note)) else { return out };
         let Some(cached) = self.note_cached(host, note, width) else { return out };
         let flow = &cached.flow;
         let WordView { doc, measure, styles, sel, .. } = self;
@@ -2079,6 +2230,7 @@ impl WordView {
         let p = self.pages.get(page)?.clone();
         match self.story {
             StoryId::Body => {
+                let p = p.part_at(x, y);
                 // A click on a header row repeated at the top of the page is a click on the real one.
                 let repeated =
                     p.repeat.map(|(flow_y, height)| (flow_y, y - (p.body_y - height))).filter(|(_, dy)| *dy >= 0.0 && y < p.body_y);
@@ -2087,7 +2239,6 @@ impl WordView {
                     let mut ctx = Ctx { host, measure, styles };
                     return hit_flow(&mut ctx, &sections[p.section].flow, x - p.body_x, flow_y + dy);
                 }
-                let p = p.part_at(y);
                 let fy = (y - p.body_y + p.top).clamp(p.top, (p.bottom - 0.01).max(p.top));
                 let fx = x - p.body_x;
                 let WordView { sections, measure, styles, .. } = self;
@@ -2095,10 +2246,10 @@ impl WordView {
                 hit_flow(&mut ctx, &sections[p.section].flow, fx, fy)
             }
             StoryId::Note(note) => {
-                let (slice, oy) = note_places(&p).into_iter().find(|(s, _)| s.note == note)?;
-                let cached = self.note_cached(host, note, self.note_width(&p))?;
+                let n = note_places(&p).into_iter().find(|n| n.slice.note == note)?;
+                let cached = self.note_cached(host, note, n.width)?;
                 let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
-                hit_flow(&mut ctx, &cached.flow, x - p.body_x, (y - oy).clamp(slice.top, (slice.bottom - 0.01).max(slice.top)))
+                hit_flow(&mut ctx, &cached.flow, x - n.x, (y - n.y).clamp(n.slice.top, (n.slice.bottom - 0.01).max(n.slice.top)))
             }
             StoryId::Story(story) => {
                 let flow = self.story_flow(host, story, page)?;
@@ -2122,12 +2273,9 @@ impl WordView {
     /// Whether a point on a page is in its header or footer area (above the body or below it).
     pub fn in_header_footer(&self, page: usize, y: f64) -> Option<StoryKind> {
         let p = self.pages.get(page)?;
-        let last = p.last_part();
         if y < p.body_y - p.repeat.map_or(0.0, |(_, height)| height) {
             Some(StoryKind::Header)
-        } else if y > last.body_y + (last.bottom - last.top).max(0.0)
-            && y > p.height - emu_px(self.sections[p.section].section.margin_bottom)
-        {
+        } else if y > p.body_bottom() && y > p.height - emu_px(self.sections[p.section].section.margin_bottom) {
             Some(StoryKind::Footer)
         } else {
             None
@@ -2425,15 +2573,18 @@ fn same_labels(b: &BlockBox, labels: &HashMap<Path, String>, prefix: &[u32]) -> 
 
 /// The page of section `si` showing flow position `y`, and what it shows of the section.
 fn part_at(pages: &[Page], si: usize, y: f64) -> (usize, PagePart) {
-    let part = |p: &Page| p.parts().find(|part| part.section == si);
+    // The section's last column on a page.
+    let last = |p: &Page| p.parts().filter(|part| part.section == si).last();
     let start = pages.partition_point(|p| p.last_part().section < si);
     let end = start + pages[start..].partition_point(|p| p.section <= si);
-    if start == end || part(&pages[start]).is_none() {
+    if start == end || last(&pages[start]).is_none() {
         return (0, pages[0].part());
     }
-    let idx = start + pages[start..end].partition_point(|p| part(p).is_some_and(|part| y >= part.bottom - 0.01));
+    let idx = start + pages[start..end].partition_point(|p| last(p).is_some_and(|part| y >= part.bottom - 0.01));
     let idx = idx.min(end - 1);
-    (idx, part(&pages[idx]).unwrap_or_else(|| pages[idx].part()))
+    let page = &pages[idx];
+    let part = page.parts().find(|part| part.section == si && y < part.bottom - 0.01).or_else(|| last(page));
+    (idx, part.unwrap_or_else(|| page.part()))
 }
 
 /// Where on which page a flow position of section `si` is drawn.
@@ -2647,6 +2798,12 @@ fn paint_floating(
     }
 }
 
+/// The width a section's text is laid out across: its column's. With columns of different
+/// widths, the narrowest, which [`WordView::fit_columns`] widens where a paragraph has more room.
+pub(crate) fn flow_width(section: &crate::Section) -> f64 {
+    section.column_boxes().iter().map(|c| emu_px(c.1)).fold(f64::INFINITY, f64::min).max(24.0)
+}
+
 /// Where each section ends: the body block holding its `w:sectPr`; `None` for the last.
 fn section_ends(doc: &Document) -> Vec<Option<usize>> {
     let blocks = match &doc.body {
@@ -2832,26 +2989,81 @@ mod timing {
 }
 
 #[cfg(test)]
+mod columns_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod toc_tests;
 #[cfg(test)]
 mod track_tests;
 
-/// Where a page's footnotes start: under the body, at the bottom of the text area.
-fn footnotes_y(p: &Page) -> f64 {
-    let total: f64 = p.footnotes.iter().map(|s| s.bottom - s.top).sum();
-    // Below the body even when a page's first line and its notes don't fit together.
-    let last = p.last_part();
-    (p.notes_bottom - total).max(last.body_y + last.content_bottom - last.top + NOTE_SEPARATOR)
+/// Notes drawn one under another on a page, under a separator line.
+pub(crate) struct NoteStack {
+    pub x: f64,
+    /// Where the first one starts.
+    pub y: f64,
+    /// The width they're laid out across.
+    pub width: f64,
+    pub notes: Vec<NoteSlice>,
 }
 
-/// The notes painted on a page, each with the page y of its flow's top.
-pub(crate) fn note_places(p: &Page) -> Vec<(NoteSlice, f64)> {
+/// The notes on a page. The footnotes of each column of text go at its bottom, those of
+/// sections sharing a column one under another, above the bottom of the text area; endnotes
+/// follow the text they end.
+pub(crate) fn note_stacks(p: &Page) -> Vec<NoteStack> {
+    let parts: Vec<PagePart> = p.parts().collect();
+    let range = |r: (u32, u32), list: &[NoteSlice]| list.get(r.0 as usize..r.1 as usize).unwrap_or(&[]).to_vec();
     let mut out = Vec::new();
-    for (notes, mut y) in [(&p.footnotes, footnotes_y(p)), (&p.endnotes, p.endnotes_y)] {
-        for s in notes {
-            out.push((*s, y - s.top));
+    let mut done = vec![false; parts.len()];
+    for i in 0..parts.len() {
+        if done[i] {
+            continue;
+        }
+        let same = |q: &PagePart| (q.body_x - parts[i].body_x).abs() < 0.01 && (q.notes_w - parts[i].notes_w).abs() < 0.01;
+        let mut notes = Vec::new();
+        let (mut bottom, mut last) = (f64::NEG_INFINITY, parts[i]);
+        for (j, q) in parts.iter().enumerate().skip(i) {
+            if !done[j] && same(q) {
+                done[j] = true;
+                notes.extend(range(q.footnotes, &p.footnotes));
+                bottom = bottom.max(q.notes_bottom);
+                last = *q;
+            }
+        }
+        if notes.is_empty() {
+            continue;
+        }
+        let total: f64 = notes.iter().map(|s| s.bottom - s.top).sum();
+        // Below the body even when a page's first line and its notes don't fit together.
+        let y = (bottom - total).max(last.body_y + last.content_bottom - last.top + NOTE_SEPARATOR);
+        out.push(NoteStack { x: parts[i].body_x, y, width: parts[i].notes_w, notes });
+    }
+    for q in &parts {
+        let notes = range(q.endnotes, &p.endnotes);
+        if !notes.is_empty() {
+            out.push(NoteStack { x: q.body_x, y: q.endnotes_y, width: q.notes_w, notes });
+        }
+    }
+    out
+}
+
+/// A note's stretch on a page: the page x and y of its flow's top left, and the width it's laid
+/// out across.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NotePlace {
+    pub slice: NoteSlice,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+}
+
+/// The notes painted on a page, each with where its flow's top left is.
+pub(crate) fn note_places(p: &Page) -> Vec<NotePlace> {
+    let mut out = Vec::new();
+    for stack in note_stacks(p) {
+        let mut y = stack.y;
+        for s in stack.notes {
+            out.push(NotePlace { slice: s, x: stack.x, y: y - s.top, width: stack.width });
             y += s.bottom - s.top;
         }
     }
