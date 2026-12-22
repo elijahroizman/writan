@@ -162,6 +162,13 @@ export async function rotateCode(session: string): Promise<{ code: string }> {
   return invoke<{ code: string }>('collab_rotate_code', { session })
 }
 
+/** Removes whoever `client` is, and their agents. Resolves with the new code, or why there's none:
+ * they know the old one, so that stops working either way. */
+export async function removeClient(session: string, client: string): Promise<{ code: string | null; codeError: string | null }> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  return invoke('collab_remove', { session, client })
+}
+
 /** Lets someone waiting in, or doesn't. Fails when they've stopped waiting. */
 export async function approveJoin(request: string, allow: boolean): Promise<void> {
   const { invoke } = await import('@tauri-apps/api/core')

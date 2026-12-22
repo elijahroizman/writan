@@ -114,6 +114,8 @@ export interface Share {
   addresses: string[]
   /** The others in the document. */
   peers: Peer[]
+  /** For the host: people who were let in and aren't here now. They can still come back. */
+  away?: Peer[]
   /** Why it ended or what went wrong. */
   message: string | null
   /** For the host: whether the code works over the internet (else on the network only). */
