@@ -96,9 +96,7 @@ function deleted(bytes, indices, then = () => {}) {
     removed.set(opened[i], annots)
     pdfium.FPDFPage_Delete(doc, i)
   }
-  const restored = then(doc, opened) ?? new Map()
-  // As the worker sees it, a page undo brought back isn't deleted any more.
-  for (const was of restored.keys()) removed.delete(was)
+  const restored = then(doc, opened, removed) ?? new Map()
   const raw = save(doc)
   close()
   const out = pagesRemoved(raw.slice(), { removed, restored, opened })
@@ -170,6 +168,33 @@ test('a page undo brought back keeps its bookmarks and label', () => {
   const seen = read(out)
   assert.deepEqual(seen.labels, ['i', 'ii', 'A-1', 'A-2', 'A-3'])
   assert.deepEqual(seen.marks.slice(0, 3), ['One → i', 'Two → ii', '  Two nested → A-1'])
+})
+
+test('a page deleted again after undo goes with its bookmarks and fields', () => {
+  const { out } = deleted(pdf(), [1], (doc, opened, removed) => {
+    const copy = pdfium.FPDF_CreateNewDocument()
+    const index = malloc(4)
+    // Left open: the copied fields still point into it, as into the open document in the app.
+    const { doc: source } = load(pdf())
+    pdfium.pdfium.setValue(index, 1, 'i32')
+    assert.ok(pdfium.FPDF_ImportPagesByIndex(copy, source, index, 1, 0))
+    pdfium.pdfium.setValue(index, 0, 'i32')
+    assert.ok(pdfium.FPDF_ImportPagesByIndex(doc, copy, index, 1, 1))
+    free(index)
+    const back = pdfium.EPDFDoc_GetPageObjectNumberByIndex(doc, 1)
+    // Redo deletes the copy, as the worker does, noting it too.
+    const annots = []
+    for (let k = pdfium.EPDFPage_GetAnnotCountRaw(doc, 1) - 1; k >= 0; k--) {
+      const a = pdfium.EPDFPage_GetAnnotRaw(doc, 1, k)
+      annots.push(pdfium.EPDFAnnot_GetObjectNumber(a))
+      pdfium.FPDFPage_CloseAnnot(a)
+    }
+    removed.set(back, annots)
+    pdfium.FPDFPage_Delete(doc, 1)
+    return new Map([[4, back]])
+  })
+  assert.deepEqual(read(out), { labels: ['i', 'A-1', 'A-2', 'A-3'], marks: ['One → i', 'Two nested → A-1', 'Five → A-3'] })
+  assert.doesNotMatch(latin1(out), /Secret answer|\(Gone\)/)
 })
 
 test('nothing changes without deleted or moved pages', () => {
