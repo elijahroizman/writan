@@ -866,7 +866,8 @@ impl WordView {
         let root = self.blocks_mut(self.story);
         if let Some(s) = edit::change_para(root, &at.path, |p| {
             let mut offset = at.offset;
-            for inline in lost {
+            for xml in lost {
+                let inline = Inline::Raw { xml };
                 let n = text::inline_len(&inline);
                 text::insert_inline(p, offset, inline);
                 offset += n;
@@ -973,8 +974,7 @@ impl WordView {
             return;
         }
         let mut at = sel.focus.clone();
-        // A floating drawing's anchor doesn't show in the text: like Word, delete past it. It goes
-        // when it's in a selection, or with its paragraph.
+        // A floating drawing's anchor doesn't show in the text: like Word, delete past it.
         if let Some(p) = pos::para(self.blocks(self.story), &at.path) {
             at.offset = super::drawings::past_anchors(p, at.offset, forward);
         }
@@ -1662,8 +1662,10 @@ impl WordView {
     pub fn copy(&self) -> (String, String) {
         let mut blocks = edit::copy(self.blocks(self.story), &self.sel);
         Self::without_changes(&mut blocks);
-        // Cutting leaves them where they are: a paste would have them twice.
-        super::drawings::drop_floating(&mut blocks);
+        self.clip(blocks)
+    }
+
+    fn clip(&self, mut blocks: Vec<Block>) -> (String, String) {
         self.copy_notes(&mut blocks);
         let text = office_core::model::blocks_text(&blocks);
         let json = serde_json::to_string(&blocks).unwrap_or_default();
@@ -1671,7 +1673,11 @@ impl WordView {
     }
 
     pub fn cut(&mut self) -> (String, String) {
-        let out = self.copy();
+        let mut blocks = edit::copy(self.blocks(self.story), &self.sel);
+        Self::without_changes(&mut blocks);
+        // Cutting leaves floating drawings where they are: a paste would have them twice.
+        super::drawings::drop_floating(&mut blocks);
+        let out = self.clip(blocks);
         if !self.sel.is_collapsed() {
             let sel = self.sel.clone();
             let e = self.delete_sel_to(&sel, false);

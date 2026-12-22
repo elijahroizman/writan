@@ -453,3 +453,32 @@ fn deleting_or_typing_over_an_anchor_keeps_the_drawing() {
     let mut fresh = WordView::open(&v.save().unwrap()).unwrap();
     assert!(drawn_text(&fresh.paint(&mut host, 0).items, (0.0, 0.0)).iter().any(|t| t.2 == "Boxed"));
 }
+
+#[test]
+fn boxes_stay_when_tracked_or_mixed_with_what_is_deleted() {
+    let drawing = anchored(OVER, &at(("column", 0), ("paragraph", 90)), (100, 50), &shape(BOX, &boxed(&para("Boxed")), ""));
+    let run = &drawing[drawing.find("<w:r>").unwrap()..drawing.rfind("</w:p>").unwrap()];
+    let mixed = run.replacen("<w:r>", "<w:r><w:t>beside</w:t>", 1);
+    let mine = format!(r#"<w:ins w:id="7" w:author="Me">{run}<w:r><w:t>new</w:t></w:r></w:ins>"#);
+    let control = format!("<w:sdt><w:sdtContent><w:p>{run}</w:p></w:sdtContent></w:sdt>");
+    let body = |inner: &str| format!("<w:p><w:r><w:t>ab</w:t></w:r>{inner}<w:r><w:t>cd</w:t></w:r></w:p>");
+    let cases = [body(run), body(&mixed), body(&mine), para("ab") + &control + &para("cd")];
+    for (case, body) in cases.iter().enumerate() {
+        for track in [false, true] {
+            let mut v = WordView::open(&doc(body, "<w:p/>")).unwrap();
+            v.set_author("Me");
+            v.set_tracking(track);
+            v.select_all();
+            v.delete_forward(false);
+            let saved = Package::read(&v.save().unwrap()).unwrap();
+            let xml = String::from_utf8(saved.part("word/document.xml").unwrap().to_vec()).unwrap();
+            assert_eq!(xml.matches("<wp:anchor").count(), 1, "case {case}, tracking {track}: {xml}");
+            assert!(track || !xml.contains("beside"), "the text beside it goes: {xml}");
+            v.undo();
+            // Copying takes the box along; cutting leaves it where it is.
+            v.select_all();
+            let has = |json: String| json.contains("anchor");
+            assert!(case != 0 || (has(v.copy().1) && !has(v.cut().1)));
+        }
+    }
+}
