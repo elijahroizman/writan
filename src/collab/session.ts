@@ -780,8 +780,9 @@ function setAway(link: Link, f: (away: Peer[]) => Peer[]) {
   if (link.role === 'host') update(link.tabId, { away: f(useCollab.getState()[link.tabId]?.away ?? []) })
 }
 
-/** Whether the host can remove a peer: anyone but the agents on this computer. */
-export const canRemove = (peer: Peer) => !ownAgents.has(peer.client)
+/** Whether the host can remove a peer: anyone but the agents on this computer. Not in a browser, whose
+ * relay is for development and has no codes to change; browser tests turn it on. */
+export const canRemove = (peer: Peer) => (isTauri || (!!import.meta.env.VITE_TEST_HOOKS && localStorage.getItem('workspace.collabRemove') === '1')) && !ownAgents.has(peer.client)
 
 /**
  * The host removes someone, here or not, and their agents with them. An agent's place goes with its

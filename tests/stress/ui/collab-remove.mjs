@@ -11,7 +11,7 @@ import { launch, start, check, done, giveName, settled, startRelay, AGENTS } fro
 
 const relay = await startRelay(AGENTS)
 const shots = process.env.SHOTS
-const a = await launch({ tauri: false })
+const a = await launch({ tauri: false, init: () => localStorage.setItem('workspace.collabRemove', '1') })
 // This Lee's page answers the agent.
 const b = await launch({
   tauri: false,
