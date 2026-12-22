@@ -10,7 +10,6 @@ use office_core::model::{CellRef, SheetCell};
 use serde::{Deserialize, Serialize};
 
 use super::{CStep, Grid, SheetsView};
-use crate::Sheets;
 use office_core::formats::xlsx::numfmt;
 
 /// EMUs in a pixel at 96 dpi.
