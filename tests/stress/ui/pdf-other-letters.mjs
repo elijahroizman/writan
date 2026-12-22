@@ -21,7 +21,7 @@ function buildPdf() {
   const font = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
   const one = [
     widget('/FT /Tx /T (Plain)', [72, 700, 200, 20]),
-    widget('/FT /Tx /T (Name)', [72, 660, 200, 20]),
+    widget('/FT /Tx /T (Name) /MK << /BC [0 0 0] >>', [72, 660, 200, 20]),
     widget('/FT /Tx /T (Notes) /Ff 4096', [72, 580, 120, 60]),
     widget('/FT /Tx /T (Comb) /Ff 16777216 /MaxLen 10', [72, 540, 200, 20]),
     widget('/FT /Tx /T (Turned) /MK << /R 90 >>', [400, 540, 20, 160]),
@@ -168,6 +168,8 @@ try {
   assert.ok(dots > 0 && masked === dots, `a password shows as dots (${masked} dark pixels, ${dots} for three)`)
 
   const measure = async () => Object.fromEntries(await Promise.all(Object.entries(PLACES).map(async ([name, [i, box]]) => [name, await ink(i, box)])))
+  // A border without a width is a point wide.
+  assert.ok((await ink(0, at(262, 658, 14, 24))) > 40, 'the field keeps its border')
   const before = await measure()
   for (const [name, dark] of Object.entries(before)) assert.ok(dark > 60, `${name} shows its text (${dark} dark pixels)`)
 
