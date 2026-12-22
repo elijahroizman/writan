@@ -20,6 +20,8 @@ use crate::{format_of, numfmt, CellFormat};
 const MAX_CROSSINGS: usize = 200_000;
 /// How many of a column's longest texts of each style are measured to fit it.
 const FIT_SAMPLE: usize = 100;
+/// How many texts with formatting inside them are remembered as measured while fitting columns.
+const MAX_SEEN: usize = 10_000;
 
 /// What the status bar says about several selected cells.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -299,19 +301,25 @@ impl SheetsView {
                 *widest = widest.max(w + 9.0 + f64::from(f.alignment.indent) * 9.0);
             }
         }
-        rich.sort_by_cached_key(|(col, _, runs)| (*col, std::cmp::Reverse(runs.iter().map(|r| r.text.len()).sum::<usize>())));
-        for of_col in rich.chunk_by(|a, b| a.0 == b.0) {
-            for (col, style, runs) in of_col.iter().take(FIT_SAMPLE) {
-                let f = formats[style].clone();
-                let cell = self.style_of(&f);
-                let shown = numfmt::format(&Value::Rich(runs.clone()), &f.number_format, system).text;
-                let of_runs = super::rich::styles(&self.doc, &mut self.styles, &mut self.measure, &f, None, runs);
-                let spec = super::rich::para(&shown, runs, &of_runs, cell);
-                let w = super::rich::width(&mut Ctx { host, measure: &mut self.measure, styles: &mut self.styles }, &spec);
-                let w = turned_width(&f, w);
-                let widest = widths.entry(*col).or_insert(0.0);
-                *widest = widest.max(w + 9.0 + f64::from(f.alignment.indent) * 9.0);
+        // Each is measured, as a short heading can be wider than longer small text. Cells with the
+        // same shared string share it here too, so repeats are passed over.
+        let mut seen: HashSet<(u32, u32, usize)> = HashSet::new();
+        for (col, style, runs) in &rich {
+            if seen.len() >= MAX_SEEN {
+                seen.clear();
             }
+            if !seen.insert((*col, *style, runs.as_ptr() as usize)) {
+                continue;
+            }
+            let f = formats[style].clone();
+            let cell = self.style_of(&f);
+            let shown = numfmt::format(&Value::Rich(runs.clone()), &f.number_format, system).text;
+            let of_runs = super::rich::styles(&self.doc, &mut self.styles, &mut self.measure, &f, None, runs);
+            let spec = super::rich::para(&shown, runs, &of_runs, cell);
+            let w = super::rich::width(&mut Ctx { host, measure: &mut self.measure, styles: &mut self.styles }, &spec);
+            let w = turned_width(&f, w);
+            let widest = widths.entry(*col).or_insert(0.0);
+            *widest = widest.max(w + 9.0 + f64::from(f.alignment.indent) * 9.0);
         }
         let before = self.sel;
         let (before_origin, size) = (self.sheets()[sheet].origin.clone(), self.sheets()[sheet].size);

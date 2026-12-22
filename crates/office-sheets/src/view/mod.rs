@@ -1679,7 +1679,41 @@ impl SheetsView {
                 None => ParaSpec::plain(&shown, style),
             };
             if let Some(angle) = angle {
-                texts.push(turned::paint(&mut ctx, cache, spec, angle, &f.alignment, align, (cx, cy, cw, ch)));
+                // Slanted text leans out over the cells beside it that are empty or slant the same way,
+                // as a row of headings does, and stops at any other.
+                let alike = |at: CellRef| {
+                    excel_opt.is_some_and(|x| x.styles.format(lines::style_at(s, at)).alignment.rotation == f.alignment.rotation)
+                };
+                let last = merge.map_or(at, |m| m.end);
+                let free = |col: u32| {
+                    let filled = |row: &office_core::model::SheetRow| {
+                        row.cells.binary_search_by_key(&col, |c| c.col).is_ok_and(|i| !row.cells[i].value.is_empty())
+                            && !alike(CellRef::new(row.index, col))
+                    };
+                    let from = s.rows.partition_point(|row| row.index < at.row);
+                    !s.rows[from..].iter().take_while(|row| row.index <= last.row).any(filled)
+                        && !s.merges.iter().any(|m| {
+                            m.start.row <= last.row && m.end.row >= at.row && (m.start.col..=m.end.col).contains(&col) && !alike(m.start)
+                        })
+                };
+                let reach = |need: f64, to_left: bool| {
+                    let (mut room, mut col) = (0.0, if to_left { at.col } else { last.col + 1 });
+                    while room < need && if to_left { col > 0 } else { col < grid.cols } {
+                        let next = if to_left { col - 1 } else { col };
+                        if !free(next) {
+                            break;
+                        }
+                        room += grid.width(next);
+                        col = if to_left { next } else { next + 1 };
+                    }
+                    room
+                };
+                let mut turn = |spec| turned::paint(&mut ctx, cache, spec, angle, &f.alignment, align, (cx, cy, cw, ch), &reach);
+                let (mut item, whole) = turn(spec);
+                if is_number && !whole {
+                    item = turn(ParaSpec::plain("###", style)).0;
+                }
+                texts.push(item);
                 continue;
             }
             spec.align = match align {
