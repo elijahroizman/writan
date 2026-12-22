@@ -104,7 +104,7 @@ pub(crate) struct PaginationCache {
     pub(crate) pages: Vec<PageCheckpoint>,
     pub(crate) section_page_counts: Vec<usize>,
     /// Where each section could go on under the one before, whether or not it did.
-    joins: Vec<Option<Join>>,
+    pub(super) joins: Vec<Option<Join>>,
     /// The pages as paginated, each showing one section, when some page shows several.
     split_pages: Option<Vec<Page>>,
     pub(crate) endnotes: Option<CachedEndnotes>,
@@ -120,13 +120,13 @@ pub(crate) struct PaginationCache {
 /// The room left under a section's last line for a continuous section to start in: where it starts
 /// on the page, and where the room ends.
 #[derive(Copy, Clone, Debug, PartialEq)]
-struct Join {
+pub(super) struct Join {
     y: f64,
     bottom: f64,
 }
 
 impl Join {
-    fn same(a: Option<Join>, b: Option<Join>) -> bool {
+    pub(super) fn same(a: Option<Join>, b: Option<Join>) -> bool {
         match (a, b) {
             (Some(a), Some(b)) => (a.y - b.y).abs() < 1e-4 && (a.bottom - b.bottom).abs() < 1e-4,
             (None, None) => true,

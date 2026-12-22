@@ -402,7 +402,7 @@ try {
     const typed = await page.evaluate(() => {
       const e = window.__docxEditor
       let y = 0
-      while (y < 2000 && e.doc.noteAt(0, y) === undefined) y += 4
+      while (y < 2000 && e.doc.noteAt(0, 300, y) === undefined) y += 4
       const there = e.run({ cmd: 'editNote', page: 0, x: 300, y: y + 4 })
       e.run({ cmd: 'insertText', text: 'IN_NOTE' })
       return there

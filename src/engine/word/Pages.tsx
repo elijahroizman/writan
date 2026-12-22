@@ -776,7 +776,7 @@ function paragraphAtPoint(engine: WordEngine, x: number, y: number) {
 /** "History" for the paragraph at a point, for the right-click menu. */
 /** What can be done with the table of contents under the pointer. */
 function contentsItems(engine: WordEngine, at: { page: number; y: number }): MenuEntry[] {
-  const block = !engine.state.headerFooter && engine.state.note === null ? engine.doc.contentsAt(at.page, at.y) : undefined
+  const block = !engine.state.headerFooter && engine.state.note === null ? engine.doc.contentsAt(at.page, at.x, at.y) : undefined
   if (block === undefined) return []
   return [
     { label: 'Update table', onSelect: () => updateContents(engine, block, false) },
