@@ -4,11 +4,8 @@ import react from '@vitejs/plugin-react'
 import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { extname, join, normalize, resolve } from 'node:path'
-import { engineId } from './scripts/engine-id.mjs'
 
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }
-/** Which engine this build has, to edit together only with copies that have the same (scripts/engine-id.mjs). */
-const engine = engineId(import.meta.dirname)
 /** The commit being built, so agents can fetch the source that matches the app (`frontendKit`). */
 const commit = (() => {
   try {
@@ -148,6 +145,7 @@ function webBuild(): Plugin {
     name: 'writan:web-build',
     apply: 'build',
     generateBundle() {
+      const { engine } = JSON.parse(readFileSync(join(import.meta.dirname, 'src/engine/wasm/engine-id.json'), 'utf8')) as { engine: string }
       this.emitFile({ type: 'asset', fileName: 'engine.json', source: `${JSON.stringify({ engine, version })}\n` })
     },
   }
@@ -181,7 +179,7 @@ export default defineConfig({
     servePlugins(),
     ...(web ? [webBuild()] : changedFrontend ? [frontendManifest()] : [frontendKit()]),
   ],
-  define: { __APP_VERSION__: JSON.stringify(version), __ENGINE_ID__: JSON.stringify(engine), __SYSTEM_OCR__: JSON.stringify(systemOcr) },
+  define: { __APP_VERSION__: JSON.stringify(version), __SYSTEM_OCR__: JSON.stringify(systemOcr) },
   clearScreen: false,
   resolve: {
     alias: {
