@@ -150,12 +150,12 @@ function openForm(pagePtr: number) {
  * page. At most one for each of the five charsets; they go with the worker.
  */
 const pageFonts = new Map<number, PageFont>()
-/** The charsets asked of the main thread already, found or not. */
-const askedCharsets = new Set<number>()
+/** The charsets asked of the main thread already, found or not. Each settles once it has answered. */
+const askedCharsets = new Map<number, Promise<void>>()
 /** The file's fonts that need one of those, by `faceKey`, for the open file. Two of one name can need different ones. */
 const fontFaces = new Map<string, number[]>()
 const MAX_FACES = 64
-/** What `scanFonts` makes of a file, started as soon as it arrives. */
+/** What `scanFonts` makes of a file, once the fonts it needs are here. Started as soon as the file arrives. */
 const fontScans = new WeakMap<ArrayBuffer, Promise<FontWant[]>>()
 const fontAnswers = new Map<number, (fonts: PageFont[]) => void>()
 let fontAsks = 0
@@ -209,10 +209,17 @@ async function readAll(stream: ReadableStream<Uint8Array>, limit: number): Promi
 function scanFor(bytes: ArrayBuffer): Promise<FontWant[]> {
   let scan = fontScans.get(bytes)
   if (!scan) {
-    scan = scanFonts(new Uint8Array(bytes), inflate).catch((err) => {
-      console.warn('Reading the fonts of this PDF failed', err)
-      return []
-    })
+    scan = scanFonts(new Uint8Array(bytes), inflate).then(
+      async (wants) => {
+        askForFonts(wants)
+        await Promise.all(wants.map((w) => askedCharsets.get(w.charset)))
+        return wants
+      },
+      (err) => {
+        console.warn('Reading the fonts of this PDF failed', err)
+        return []
+      },
+    )
     fontScans.set(bytes, scan)
   }
   return scan
@@ -229,13 +236,18 @@ async function getPageFonts(bytes: ArrayBuffer) {
     const charsets = fontFaces.get(faceKey(face)) ?? []
     if (!charsets.includes(charset)) fontFaces.set(faceKey(face), isEastAsian(charset) ? [charset, ...charsets] : [...charsets, charset])
   }
+}
+
+/** Asks the main thread for the fonts it wasn't asked for yet. */
+function askForFonts(wants: FontWant[]) {
   const asking = wants.filter((w, i) => !askedCharsets.has(w.charset) && wants.findIndex((x) => x.charset === w.charset) === i)
   if (!asking.length) return
-  for (const { charset } of asking) askedCharsets.add(charset)
   const ask = ++fontAsks
-  const found = new Promise<PageFont[]>((resolve) => fontAnswers.set(ask, resolve))
+  const answered = new Promise<PageFont[]>((resolve) => fontAnswers.set(ask, resolve)).then((found) => {
+    for (const font of found) if (asking.some((w) => w.charset === font.charset)) pageFonts.set(font.charset, font)
+  })
+  for (const { charset } of asking) askedCharsets.set(charset, answered)
   self.postMessage({ ask, wants: asking } satisfies FontAsk)
-  for (const font of await found) if (asking.some((w) => w.charset === font.charset)) pageFonts.set(font.charset, font)
 }
 
 /** Has PDFium ask `pageFonts` for a font a file doesn't have, as the system's fonts. */
@@ -3263,7 +3275,7 @@ self.onmessage = (e: MessageEvent<Request | Boot | FontAnswer>) => {
     return
   }
   queue.push(msg)
-  // Reading its fonts can go on while PDFium starts and other requests run.
+  // Reading and finding its fonts can go on while PDFium starts and other requests run.
   if (msg.method === 'open' && msg.args[0] instanceof ArrayBuffer) void scanFor(msg.args[0])
   if (msg.method === 'render' && msg.priority < Priority.thumbnails) lastDrawing = performance.now()
   tick.port2.postMessage(0)
