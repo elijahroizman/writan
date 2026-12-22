@@ -1,6 +1,10 @@
 //! `writan-server`: the helper Writan's app runs on a server over SSH. It answers requests on
-//! standard input and output until they close, and does nothing else: no port, no service, no
-//! settings.
+//! standard input and output until they close: no port, no service, no settings.
+//!
+//! `writan-server mcp` is for AI agents on that server (`agents.rs`).
+
+#[cfg(target_os = "linux")]
+mod agents;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -11,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use tokio::sync::Semaphore;
 use writan_server::mux;
-use writan_server::proto::{self, MAX_REQUEST};
+use writan_server::proto::{self, Request, MAX_REQUEST};
 use writan_server::save::State;
 use writan_server::serve::{self, Account};
 
@@ -25,11 +29,20 @@ const IDLE: Duration = Duration::from_secs(5 * 60);
 const KEEP_HELPERS: Duration = Duration::from_secs(60 * 24 * 3600);
 
 fn main() -> ExitCode {
-    if !std::env::args().skip(1).eq(["serve"]) {
-        eprintln!("Writan runs this over SSH to open files on this computer. There's nothing to start by hand.");
-        return ExitCode::from(2);
-    }
-    match run() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let done = match args.as_slice() {
+        [serve] if serve == "serve" => run(),
+        #[cfg(target_os = "linux")]
+        [mcp] if mcp == "mcp" => data_folder().and_then(|(_, data)| run_mcp(data)),
+        // As the command for agents starts it (`agents::install_command`).
+        #[cfg(target_os = "linux")]
+        [mcp, data] if mcp == "mcp" => run_mcp(data.into()),
+        _ => {
+            eprintln!("Writan runs this over SSH to open files on this computer. There's nothing to start by hand.");
+            return ExitCode::from(2);
+        }
+    };
+    match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("writan-server: {e}");
@@ -61,7 +74,8 @@ fn clear_old_helpers(bin: &Path) {
     }
 }
 
-fn run() -> Result<(), String> {
+/// The account's home folder, and Writan's folder in it.
+fn data_folder() -> Result<(PathBuf, PathBuf), String> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|h| h.is_absolute())
@@ -71,14 +85,34 @@ fn run() -> Result<(), String> {
         .filter(|d| d.is_absolute())
         .unwrap_or_else(|| home.join(".local/share"))
         .join("writan-server");
+    Ok((home, data))
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn run_mcp(data: PathBuf) -> Result<(), String> {
+    let runtime = runtime()?;
+    runtime.block_on(agents::serve(data));
+    runtime.shutdown_background();
+    Ok(())
+}
+
+fn run() -> Result<(), String> {
+    let (home, data) = data_folder()?;
     let state =
         State::open(data.clone()).map_err(|e| format!("couldn't use {}: {e}", data.display()))?;
     clear_old_helpers(&data.join("bin"));
+    // Without it, files still open and save.
+    #[cfg(target_os = "linux")]
+    let _ = agents::install_command(&data);
     let access = Arc::new(Account::signed_in(home, state));
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .map_err(|e| e.to_string())?;
+    let runtime = runtime()?;
     // Everything before this line is the login shell's own output, which the app skips.
     let mut out = std::io::stdout();
     out.write_all(b"\nWRITAN-SERVER ready\n")
@@ -91,15 +125,24 @@ fn run() -> Result<(), String> {
         let io = tokio::io::join(tokio::io::stdin(), tokio::io::stdout());
         let serving = mux::server(io, |stream| {
             last.store(start.elapsed().as_secs(), Ordering::Relaxed);
-            let (access, busy) = (access.clone(), busy.clone());
+            let (access, busy, data) = (access.clone(), busy.clone(), data.clone());
             tokio::spawn(async move {
-                let Ok(_one) = busy.acquire_owned().await else {
+                let Ok(one) = busy.acquire_owned().await else {
                     return;
                 };
                 let (mut recv, mut send) = tokio::io::split(stream);
-                if let Ok(req) = proto::read_json(&mut recv, MAX_REQUEST).await {
-                    serve::request(req, &mut recv, &mut send, &access).await;
+                let Ok(req) = proto::read_json(&mut recv, MAX_REQUEST).await else {
+                    return;
+                };
+                // These two stay open and finish nothing, so they don't keep a helper whose app is
+                // gone.
+                let _one = (!matches!(req, Request::Watch { .. } | Request::Bridge)).then_some(one);
+                #[cfg(target_os = "linux")]
+                if let Request::Bridge = req {
+                    return agents::bridge(&data, &mut recv, &mut send).await;
                 }
+                let _ = &data;
+                serve::request(req, &mut recv, &mut send, &access).await;
             });
         });
         let idle = async {

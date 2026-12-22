@@ -285,3 +285,85 @@ fn over_ssh_questions_reach_the_person() {
     assert!(retrying.join().unwrap().is_err());
     drop(sshd);
 }
+
+#[test]
+#[ignore = "runs sshd"]
+fn over_ssh_agents_reach_the_page() {
+    use std::io::{BufRead, BufReader, Write};
+
+    let mut sshd = Sshd::new();
+    let events = events();
+    let file = sshd.home().join("plan.docx");
+    std::fs::write(&file, b"one").unwrap();
+    let id = block(client::server_add("plain".into())).unwrap().id;
+    let path = join(&id, &file.to_string_lossy());
+
+    // The page has the file open.
+    let (tx, calls) = channel();
+    client::remote_bridge(Channel::new(move |body| {
+        if let InvokeResponseBody::Json(text) = body {
+            let _ = tx.send(serde_json::from_str::<Value>(&text).unwrap());
+        }
+        Ok(())
+    }));
+    client::remote_watch(vec![path]);
+    client::remote_bridge_machines(vec![id.clone()]);
+
+    let mut agent = Command::new(sshd.home().join("data/writan-server/mcp"))
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = agent.stdin.take().unwrap();
+    let mut out = BufReader::new(agent.stdout.take().unwrap()).lines();
+    // Plays the page: answers the helper's question for the tools, then the agent's call.
+    let page = |method: &str, result: Value| {
+        let call = calls.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(call["machine"], id);
+        let data: Value = serde_json::from_str(call["data"].as_str().unwrap()).unwrap();
+        assert_eq!(data["machine"], id);
+        assert_eq!(data["method"], method);
+        let answer = serde_json::json!({ "t": "result", "id": data["id"], "result": result });
+        client::remote_bridge_send(id.clone(), answer.to_string()).unwrap();
+    };
+    let mut ask = |n: u32| {
+        // An agent can say it's somewhere else, but not to the page.
+        writeln!(input, r#"{{"jsonrpc":"2.0","id":{n},"method":"tools/call","machine":"other","params":{{"name":"list_documents","machine":"other"}}}}"#).unwrap();
+        page("tools/call", format!("answer {n}").into());
+        let answer: Value = serde_json::from_str(&out.next().unwrap().unwrap()).unwrap();
+        assert_eq!(
+            (&answer["id"], &answer["result"]),
+            (&n.into(), &format!("answer {n}").into())
+        );
+    };
+    page("tools/list", serde_json::json!({ "tools": [] }));
+    ask(1);
+
+    // The server goes away and comes back, and so does the bridge, by itself.
+    sshd.stop();
+    wait_for(&events, |e| e["state"] == "offline");
+    sshd.start();
+    client::remote_wake();
+    wait_for(&events, |e| e["state"] == "online");
+    page("tools/list", serde_json::json!({ "tools": [] }));
+    ask(2);
+
+    // The page closes its last tab from the server.
+    client::remote_bridge_machines(vec![]);
+    let agents = sshd.home().join("data/writan-server/agents");
+    let open = || {
+        let all = std::fs::read_dir(&agents).unwrap().flatten();
+        all.filter(|e| e.path().extension().is_some_and(|e| e == "sock"))
+            .count()
+    };
+    let until = Instant::now() + Duration::from_secs(10);
+    while open() > 0 {
+        assert!(Instant::now() < until, "the socket stayed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = agent.kill();
+    let _ = agent.wait();
+    client::remote_watch(vec![]);
+    client::forget(&id);
+}
