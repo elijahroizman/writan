@@ -70,10 +70,10 @@ macro_rules! on_demand {
 on_demand! {
     /// The shapes of the SmartArt diagram `data`, which sits in `part`.
     fn diagram(
-        doc: &Document, ctx: &mut Ctx, drawn: &mut Graphics, part: &str, data: &Element, size: (Emu, Emu), w: f64, h: f64
-    ) -> Vec<Item>, else placeholder(w, h);
+        doc: &Document, ctx: &mut Ctx, drawn: &mut Graphics, part: &str, data: &Element, size: (Emu, Emu), box_size: (f64, f64)
+    ) -> Vec<Item>, else placeholder(box_size.0, box_size.1);
     {
-        office_slides::view::paint_diagram(doc, ctx, drawn, part, data, size, w, h)
+        office_slides::view::paint_diagram(doc, ctx, drawn, part, data, size, box_size)
     }
 
     /// The chart in `data`, which sits in `part`; `None` for one that can't be read.

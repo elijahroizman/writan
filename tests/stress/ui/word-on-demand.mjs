@@ -108,6 +108,8 @@ const watch = (page) => page.evaluate(() => {
       const ws = window.__workspace.useWorkspace.getState()
       for (const tab of [...ws.tabs]) ws.closeTab(tab.id)
     })
+    // Jumping ahead before the editors are gone would run what they cancel on closing.
+    await page.waitForFunction(() => !window.__docxEditor && !document.querySelector('.docx-page-content'))
     await page.clock.runFor(35_000)
     const stopped = await page.evaluate(() => !window.__oldDoc.hasOnDemand())
     await page.clock.resume()

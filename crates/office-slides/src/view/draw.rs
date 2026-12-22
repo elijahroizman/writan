@@ -633,8 +633,7 @@ pub fn paint_diagram(
     part: &str,
     graphic_data: &Element,
     size: (office_core::units::Emu, office_core::units::Emu),
-    w: f64,
-    h: f64,
+    (w, h): (f64, f64),
 ) -> Vec<Item> {
     let Some(pkg) = doc.package.as_ref() else { return Vec::new() };
     let frames = graphics.diagram(pkg, part, graphic_data, size);
