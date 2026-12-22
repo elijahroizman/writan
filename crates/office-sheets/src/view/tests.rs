@@ -2796,6 +2796,36 @@ fn column_widths_are_in_digits_of_the_default_font_and_numbers_that_fit_in_excel
     package.replace("xl/worksheets/sheet1.xml", sheet.replace("<sheetData>", cols).into_bytes()).unwrap();
     let mut view = SheetsView::open(&package.to_bytes().unwrap(), "arial.xlsx").unwrap();
     assert_eq!((view.grid(0).width(0), view.grid(0).width(1)), (63.0, 80.0));
+    // The font is the Normal style's, wherever it is in the list, and the theme's if it goes by that.
+    let mut package = Package::read(&view.save().unwrap()).unwrap();
+    let xml = String::from_utf8(package.part("xl/styles.xml").unwrap().to_vec()).unwrap();
+    let from = |tag: &str| xml.find(&format!("<{tag} ")).or(xml.find(&format!("<{tag}>"))).unwrap();
+    let to = |tag: &str| xml.find(&format!("</{tag}>")).unwrap() + tag.len() + 3;
+    let styled = |normal: &str| {
+        let fonts = format!(r#"<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font>{normal}</fonts>"#);
+        let base = r#"<cellStyleXfs count="2"><xf fontId="0"/><xf fontId="1"/></cellStyleXfs>"#;
+        let named = r#"<cellStyles count="1"><cellStyle name="Normal" xfId="1" builtinId="0"/></cellStyles>"#;
+        let xml = xml.replace(&xml[from("fonts")..to("fonts")], &fonts);
+        let xml = xml.replace(&xml[xml.find("<cellStyleXfs").unwrap()..xml.find("</cellStyleXfs>").unwrap() + 15], base);
+        xml.replace(&xml[xml.find("<cellStyles").unwrap()..xml.find("</cellStyles>").unwrap() + 13], named)
+    };
+    for (normal, theme, wide) in [
+        (r#"<font><sz val="12"/><name val="Arial"/></font>"#, None, 63.0),
+        (r#"<font><sz val="12"/><name val="Calibri"/><scheme val="minor"/></font>"#, Some("Arial"), 63.0),
+        (r#"<font><sz val="12"/><name val="Calibri"/><scheme val="minor"/></font>"#, None, 56.0),
+    ] {
+        package.replace("xl/styles.xml", styled(normal).into_bytes()).unwrap();
+        let mut view = SheetsView::open(&package.to_bytes().unwrap(), "normal.xlsx").unwrap();
+        if let Some(name) = theme {
+            let mut fonts = office_core::drawing::Theme::office();
+            fonts.fonts.minor.latin = name.into();
+            view.doc_mut().theme = Some(fonts);
+        }
+        assert_eq!(view.grid(0).width(0), wide, "{normal} {theme:?}");
+        view.set_column_width(0, 0, Some(90.0));
+        assert_eq!(crate::column_width(&view.doc, 0, 0), Some(if wide == 63.0 { 10.0 } else { 11.25 }));
+        assert_eq!(view.grid(0).width(0), 90.0);
+    }
     view.set_column_width(0, 1, Some(200.0));
     let mut back = SheetsView::open(&view.save().unwrap(), "arial.xlsx").unwrap();
     assert_eq!((back.grid(0).width(0), back.grid(0).width(1), back.grid(0).width(2)), (63.0, 200.0, 80.0));
@@ -2821,7 +2851,16 @@ fn column_widths_are_in_digits_of_the_default_font_and_numbers_that_fit_in_excel
         text.clone()
     };
     assert_eq!(shown(&mut view, 75.0), "1234567890");
-    assert_ne!(shown(&mut view, 70.0), "1234567890");
+    // Nor does a number that needs more than its cell run out of it, however it's aligned.
+    for align in ["right", "left", "center"] {
+        view.format(
+            0,
+            Range::parse("A1").unwrap(),
+            &FormatPatch { align: Some(align.into()), number_format: Some("0".into()), ..Default::default() },
+        );
+        assert_eq!(shown(&mut view, 75.0), "1234567890");
+        assert!(shown(&mut view, 72.0).starts_with("##"), "{align}");
+    }
 }
 
 /// A style sheet with its first font replaced.

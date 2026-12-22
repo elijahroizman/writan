@@ -1531,10 +1531,10 @@ impl SheetsView {
             let mut ctx = Ctx { host, measure, styles };
             // A number too wide for its cell shows as ###, as in Excel. In General it first
             // loses decimal places until it fits.
-            // Excel's digits are whole pixels wide (7 for 7.4 in Calibri 11) and it sized the
-            // column for those, so what fits is measured the same way.
+            // A number shows if it fits in the cell at all: it takes the padding if it has to.
             let ratio = cached.ratio;
-            let fits = |w: f64| w * ratio <= cw - 1.0;
+            let taken = f64::from(f.alignment.indent) * 9.0 + icon_room;
+            let fits = |w: f64| w <= cw - taken;
             let mut measured_w: Option<f64> = None;
             if is_number && !f.alignment.wrap {
                 let mut w = ctx.text_width(style, &shown);
@@ -1573,15 +1573,14 @@ impl SheetsView {
                 }
                 if !fits(w) {
                     let hash = ctx.text_width(style, "#").max(1.0);
-                    shown = "#".repeat(((cw - 4.0) / hash).floor().max(1.0) as usize);
+                    shown = "#".repeat(((cw - taken - 4.0) / hash).floor().max(1.0) as usize);
                     w = ctx.text_width(style, &shown);
                 }
                 measured_w = Some(w);
             }
-            let indent_start = if f.alignment.wrap { 2.0 } else { 3.0 } + f.alignment.indent as f64 * 9.0 + icon_room;
             // A number that needs the padding takes it, from both sides.
-            let tight = measured_w.filter(|_| align == "right").map_or(0.0, |w| (w + 6.0 - cw) / 2.0).clamp(0.0, 3.0);
-            let spill = measured_w.filter(|_| align == "right").map_or(0.0, |w| w - cw).max(0.0);
+            let tight = measured_w.map_or(0.0, |w| (w + taken + 6.0 - cw) / 2.0).clamp(0.0, 3.0);
+            let indent_start = if f.alignment.wrap { 2.0 } else { 3.0 - tight } + taken;
             // Text wraps where Excel's narrower letters let it.
             let indent_end = if f.alignment.wrap { (3.0 - (cw - 5.0) * (1.0 / ratio - 1.0)).clamp(0.0, 3.0) } else { 3.0 - tight };
             // Fast path for unwrapped single-line ASCII cells (the vast majority of visible cells):
@@ -1626,7 +1625,7 @@ impl SheetsView {
                     _ => (0.0, indent_start, true),
                 };
                 let (clip_x, clip_w) = if is_number {
-                    (-spill, cw + spill)
+                    (0.0, cw)
                 } else if is_left {
                     (0.0, room)
                 } else {
@@ -1701,7 +1700,7 @@ impl SheetsView {
                 &mut Sink { objects: &mut NoObjects, links: &links, out: &mut out },
             );
             let (clip_x, clip_w) = if f.alignment.wrap || is_number {
-                (-spill, cw + spill)
+                (0.0, cw)
             } else if spec_align_left(&flow) {
                 (0.0, room)
             } else {

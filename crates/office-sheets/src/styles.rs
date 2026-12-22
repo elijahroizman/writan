@@ -783,9 +783,15 @@ impl StyleSheet {
         )
     }
 
-    /// The workbook's default font, which column widths are measured in: Excel lists it first.
-    pub(crate) fn default_font(&self) -> Option<&Font> {
-        self.fonts.first()
+    /// The font of the Normal style, which column widths are measured in. A style sheet that names
+    /// no such style has it first.
+    pub(crate) fn normal_font(&self) -> Option<&Font> {
+        let root = &self.doc.root;
+        let n = |e: &Element, name: &str| e.attr(name).and_then(|v| v.parse::<usize>().ok());
+        let named = root.child(ns::X, "cellStyles").into_iter().flat_map(|l| l.children_named(ns::X, "cellStyle"));
+        let id = named.filter(|s| n(s, "builtinId") == Some(0)).find_map(|s| n(s, "xfId")).unwrap_or(0);
+        let xf = root.child(ns::X, "cellStyleXfs").and_then(|l| l.children_named(ns::X, "xf").nth(id));
+        self.fonts.get(xf.and_then(|xf| n(xf, "fontId")).unwrap_or(0))
     }
 
     /// How many differential formats there are.
