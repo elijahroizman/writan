@@ -100,6 +100,8 @@ struct State {
     watched: Vec<String>,
     /// Open bridges, by computer, to send the page's answers on.
     bridges: HashMap<String, UnboundedSender<Vec<u8>>>,
+    /// Computers one is being opened to (`Opening`).
+    opening: HashSet<String>,
     /// The page's channel for agents' calls, once it asked for them.
     page: Option<Channel<Value>>,
     retrying: bool,
@@ -131,6 +133,7 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| {
         events: None,
         watched: Vec::new(),
         bridges: HashMap::new(),
+        opening: HashSet::new(),
         page: None,
         retrying: false,
         used: HashSet::new(),
@@ -201,7 +204,7 @@ async fn connection(id: &str) -> Result<Connection, String> {
         state.used.contains(id)
     };
     if used {
-        tokio::spawn(open_bridge(id.to_owned()));
+        tokio::spawn(open_bridge(id.to_owned(), Opening::start(id)));
     }
     Ok(conn)
 }
@@ -292,7 +295,7 @@ async fn sign_in(id: &str, server: &Server, ask: bool) -> Result<Arc<Link>, Stri
                 tokio::spawn(look_after(id.to_owned(), Arc::downgrade(&link)));
             }
             if used {
-                tokio::spawn(open_bridge(id.to_owned()));
+                tokio::spawn(open_bridge(id.to_owned(), Opening::start(id)));
             }
             Ok(link)
         }
@@ -1073,9 +1076,35 @@ async fn open_stream(id: &str) -> Option<(Writing, Reading)> {
     Some((Box::new(send), Box::new(recv)))
 }
 
+/// Marks a bridge as being opened, until it's in `State::bridges` or couldn't be. Without it two
+/// reasons to open one, close together, would open two, and the second closes the first with any
+/// call that had come on it.
+struct Opening(String);
+
+impl Opening {
+    /// For a new connection, whatever bridge there was.
+    fn start(id: &str) -> Opening {
+        self::state().opening.insert(id.to_owned());
+        Opening(id.to_owned())
+    }
+
+    /// Only when there's none and nobody is opening one.
+    fn missing(id: &str) -> Option<Opening> {
+        let mut state = self::state();
+        (!state.bridges.contains_key(id) && state.opening.insert(id.to_owned()))
+            .then(|| Opening(id.to_owned()))
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        self::state().opening.remove(&self.0);
+    }
+}
+
 /// Opens the bridge to computer `id` on the connection there is, if the page wants agents' calls.
 /// It takes the place of an older one, whose connection may be gone without anyone having noticed.
-async fn open_bridge(id: String) {
+async fn open_bridge(id: String, opening: Opening) {
     if state().page.is_none() {
         return;
     }
@@ -1108,6 +1137,7 @@ async fn open_bridge(id: String) {
             let _ = old.send(Vec::new());
         }
     }
+    drop(opening);
     let writer = async {
         while let Some(data) = rx.recv().await {
             // Empty: the page has no tab from that computer any more, or there's a newer bridge.
@@ -1155,7 +1185,9 @@ async fn connect_all() {
     };
     for id in used {
         if is_server(&id) || cached(&id).is_some() {
-            tokio::spawn(open_bridge(id));
+            if let Some(opening) = Opening::missing(&id) {
+                tokio::spawn(open_bridge(id, opening));
+            }
         } else if machine(&id).is_ok() {
             tokio::spawn(async move {
                 let _ = connection(&id).await;
