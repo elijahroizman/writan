@@ -31,18 +31,39 @@ export function shadowPicture(id: string): { bytes: Uint8Array<ArrayBuffer>; typ
 export function boxCoverage(w: number, h: number, [inset, rx, ry]: [number, number, number], blur: number, scale: number): { alpha: Uint8Array<ArrayBuffer>; width: number; height: number } {
   const [width, height] = [Math.max(1, Math.ceil(w * scale)), Math.max(1, Math.ceil(h * scale))]
   const [sx, sy] = [width / w, height / h]
-  const [left, top, right, bottom] = [inset * sx, inset * sy, width - inset * sx, height - inset * sy]
+  const deviation = blur * scale
+  // Between the corners each pixel is like the one before, so only a box with none of that is worked
+  // out, and it's pulled apart. Browsers copy many times faster than they run a page's code at first.
+  const [cx, cy] = [(inset + rx) * sx, (inset + ry) * sy].map((v) => Math.ceil(v + 3 * deviation) + 4)
+  const [cw, ch] = [Math.min(width, 2 * cx + 1), Math.min(height, 2 * cy + 1)]
+  const small = blurredBox(cw, ch, [inset * sx, inset * sy, rx * sx, ry * sy], deviation)
+  if (cw === width && ch === height) return { alpha: small, width, height }
+  const alpha = new Uint8Array(width * height)
+  const stretch = (from: number, to: number) => {
+    if (cw === width) return alpha.set(small.subarray(from * cw, (from + 1) * cw), to * width)
+    alpha.set(small.subarray(from * cw, from * cw + cx), to * width)
+    alpha.fill(small[from * cw + cx], to * width + cx, (to + 1) * width - cx)
+    alpha.set(small.subarray((from + 1) * cw - cx, (from + 1) * cw), (to + 1) * width - cx)
+  }
+  const more = height - ch
+  for (let y = 0; y < ch; y++) stretch(y, more && y > cy ? y + more : y)
+  for (let y = cy + 1; y <= cy + more; y++) alpha.copyWithin(y * width, cy * width, (cy + 1) * width)
+  return { alpha, width, height }
+}
+
+function blurredBox(width: number, height: number, [ix, iy, rx, ry]: number[], deviation: number): Uint8Array<ArrayBuffer> {
+  const [left, top, right, bottom] = [ix, iy, width - ix, height - iy]
   const px = new Uint8ClampedArray(width * 4)
   const row = (y: number) => {
     // How far a corner cuts into this row, and how much of the row the box covers.
     const from = Math.min(y + 0.5 - top, bottom - y - 0.5)
-    const up = ry > 0 ? Math.max(0, 1 - from / (ry * sy)) : 0
-    const cut = up < 1 ? rx * sx * (1 - Math.sqrt(1 - up * up)) : rx * sx
+    const up = ry > 0 ? Math.max(0, 1 - from / ry) : 0
+    const cut = up < 1 ? rx * (1 - Math.sqrt(1 - up * up)) : rx
     const covered = Math.min(1, Math.max(0, Math.min(y + 1, bottom) - Math.max(y, top)))
     for (let x = 0; x < width; x++) px[x * 4 + 3] = 255 * covered * Math.min(1, Math.max(0, Math.min(x + 1, right - cut) - Math.max(x, left + cut)))
     return px
   }
-  return { alpha: blurAlpha(row, width, height, blur * scale, 1), width, height }
+  return blurAlpha(row, width, height, deviation, 1)
 }
 
 /** A PNG in one color, `alpha` as solid as `coverage` says. It's made here because a canvas makes them only later. */
