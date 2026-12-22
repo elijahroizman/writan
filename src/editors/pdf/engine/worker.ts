@@ -2106,6 +2106,8 @@ async function setField(key: number, annot: PdfAnnotationObject, value: { text: 
   forgetPage(key)
   const v = 'text' in value ? { kind: 'text' as const, text: value.text } : 'checked' in value ? { kind: 'checked' as const, checked: value.checked } : { kind: 'selection' as const, index: value.option, isSelected: value.selected ?? true }
   const before = fieldState(key, annot.id)
+  // PDFium draws the button again even when it's already so, over the form's own drawing.
+  if ('checked' in value && before.startsWith(value.checked ? '1' : '0')) return false
   await task(engine.setFormFieldValue(doc!, page(key), annot as PdfWidgetAnnoObject, v))
   const changed = fieldState(key, annot.id) !== before
   if (changed) {
