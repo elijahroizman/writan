@@ -40,7 +40,7 @@ function useEntries(path: string) {
   const [read, setRead] = useState<{ path: string; entries: DirEntry[] | null } | null>(null)
   useEffect(() => {
     let live = true
-    void entriesOf(path, rev).then((entries) => live && setRead((was) => (!entries && was?.path === path ? was : { path, entries })))
+    void entriesOf(path, rev).then((entries) => live && setRead((was) => (!entries && was?.path === path && was.entries?.length ? was : { path, entries })))
     return () => {
       live = false
     }
@@ -174,7 +174,8 @@ const DirChildren = memo(function DirChildren({
 }) {
   const read = useEntries(path)
   if (!read) return null
-  if (!read.entries) return depth === 0 ? <p className="explorer-empty faint">Can’t reach {machineName(parseRemotePath(path)!.id)}.</p> : null
+  const machine = parseRemotePath(path)?.id
+  if (!read.entries) return machine && depth === 0 ? <p className="explorer-empty faint">Can’t reach {machineName(machine)}.</p> : null
   const { entries } = read
   const shown = entries.filter((e) => e.isDir || showAll || kindFromPath(e.name))
   if (!shown.length && depth === 0) return <p className="explorer-empty faint">{showAll ? 'This folder is empty.' : 'No documents in this folder.'}</p>
