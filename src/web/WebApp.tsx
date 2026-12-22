@@ -305,7 +305,7 @@ export default function WebApp() {
       finishTyping(tabId)
       const status = useCollab.getState()[tabId]?.status
       engineOf(tabId)?.doc.collabStage()
-      if (status !== 'live' || engineOf(tabId)?.doc.collabPending()) e.preventDefault()
+      if (status !== 'live' || engineOf(tabId)?.doc.collabPending() || getEditor(tabId)?.refuses?.()) e.preventDefault()
     }
     window.addEventListener('beforeunload', onLeave)
     return () => window.removeEventListener('beforeunload', onLeave)

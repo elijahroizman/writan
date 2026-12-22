@@ -604,8 +604,10 @@ function handleMessage(
       const keep = isWeb ? 'download' : 'save'
       finishTyping(link.tabId)
       link.engine?.doc.collabStage()
-      if (link.engine?.doc.collabPending()) finish(link, 'ended', `Sharing has stopped, and your last changes didn’t reach ${keeperOf(link.tabId) ?? 'the person sharing'}. This copy is yours now; ${keep} a copy to keep them.`)
-      else finish(link, 'ended', `Sharing has stopped. This copy is yours now; ${keep} a copy to keep it.`)
+      const host = keeperOf(link.tabId) ?? 'the person sharing'
+      const pending = link.engine?.doc.collabPending()
+      const refused = getEditor(link.tabId)?.refuses?.() ? ` What you’re typing in a cell didn’t reach ${host}, because the cell doesn’t allow it.` : ''
+      finish(link, 'ended', `Sharing has stopped${pending ? `, and your last changes didn’t reach ${host}` : ''}.${refused} This copy is yours now; ${keep} a copy to keep ${pending ? 'them' : 'it'}.`)
       return
     }
     case 'error': {
@@ -1198,7 +1200,8 @@ collabRuntime.attach = attach
  * Puts what a person is still typing in the document, so that it counts as theirs to send. An open
  * cell and speaker notes have `prepareSave`. Everything else that isn't there with each key (a
  * sheet's name, a size, a word being put together in Japanese) goes in when its field loses the
- * keyboard, which gets it right back.
+ * keyboard, which gets it right back. What a cell doesn't allow stays as it's being typed, and
+ * `refuses` says so.
  */
 export function finishTyping(tabId: string) {
   const { activeId, split } = useWorkspace.getState()
@@ -1207,22 +1210,32 @@ export function finishTyping(tabId: string) {
     field.blur()
     if (field.isConnected) field.focus({ preventScroll: true })
   }
-  getEditor(tabId)?.prepareSave?.()
+  putIn(tabId)
+}
+
+/** Puts an open cell and speaker notes in the document. False when the cell doesn't allow what's
+ * typed in it: that stays in the cell. */
+function putIn(tabId: string): boolean {
+  const editor = getEditor(tabId)
+  if (editor?.refuses?.()) return false
+  editor?.prepareSave?.()
+  return true
 }
 
 /** For a tab following someone else's shared document: waits up to a few seconds for every
- * change made here to reach the relay, which sends it on to them. True once none is left. */
+ * change made here to reach the relay, which sends it on to them. True once none is left, and
+ * nothing is typed that can't go. */
 async function settled(tabId: string): Promise<boolean> {
   const link = links.get(tabId)
   if (!link || link.role !== 'guest' || keeperOf(tabId) === null) return false
   const until = Date.now() + 3000
   finishTyping(tabId)
   for (;;) {
-    getEditor(tabId)?.prepareSave?.()
+    const all = putIn(tabId)
     if (link.closed || !link.engine) return false
     // A change with no steps (an `extra` alone) only counts as waiting once it's queued.
     flush(link)
-    if (!link.engine.doc.collabPending()) return true
+    if (!link.engine.doc.collabPending()) return all
     if (Date.now() > until) return false
     await new Promise((r) => setTimeout(r, 50))
   }
@@ -1231,8 +1244,9 @@ collabHooks.settled = settled
 
 /** The person sharing is about to stop: says so once everything made here has reached them. */
 async function sayWhenSettled(link: Link) {
-  for (let tries = 0; tries < 5 && link.live && link.engine; tries++) {
+  for (const until = Date.now() + LONGEST; link.live && link.engine && Date.now() < until; ) {
     if (await settled(link.tabId)) return link.transport?.send(JSON.stringify({ t: 'settled' }))
+    await new Promise((r) => setTimeout(r, 100))
   }
 }
 
@@ -1335,7 +1349,11 @@ async function readyToStop(tabId: string): Promise<boolean> {
     flush(link)
   } else await settled(tabId)
   const host = keeperOf(tabId)
-  if (!host || !link.engine?.doc.collabPending()) return true
+  if (!host) return true
+  if (!link.engine?.doc.collabPending()) {
+    if (!getEditor(tabId)?.refuses?.()) return true
+    return confirmDialog(`The cell you’re typing in doesn’t allow that value, so it hasn’t reached ${host}. To send it, stay and change it first.`, { title: 'Leave without what you’re typing?', okLabel: 'Leave Anyway', danger: true })
+  }
   return confirmDialog(`Your last changes haven’t reached ${host} yet. If you leave now, they stay only in this copy. ${isWeb ? 'Download' : 'Save'} a copy to keep them.`, { title: 'Leave before your changes are sent?', okLabel: 'Leave Anyway', danger: true })
 }
 
