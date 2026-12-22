@@ -22,7 +22,7 @@ import {
   Ungroup,
   History,
 } from 'lucide-react'
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
@@ -234,6 +234,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     [engine],
   )
   const linksChangedRef = useRef(false)
+  const finishNotes = useRef(() => {})
   const excelLinks = useExcelLinks(
     excelTarget,
     tab.bytes,
@@ -625,6 +626,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   useEffect(
     () =>
       registerEditor(tab.id, {
+        // Notes typed a moment ago, which aren't in the deck yet.
+        prepareSave: () => finishNotes.current(),
         getRevision: () => engine.slidesVersion,
         slidesPdfSnapshot: () => slidesPdfSnapshot(engine),
         getBytes: async () => excelLinksRef.current.writeToBytes(engine.save()),
@@ -832,7 +835,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           frameOverlay={frameOverlay}
         />
       </div>
-      {notesOpen && <DeckNotesPane engine={engine} />}
+      {notesOpen && <DeckNotesPane engine={engine} finish={finishNotes} />}
       <FindBar
         open={!!findOpen}
         replacing={findOpen === 'replace'}
@@ -910,7 +913,7 @@ const DeckFooterCount = memo(function DeckFooterCount({ engine }: { engine: Slid
   return <span>{count === 1 ? '1 slide' : `${count} slides`}</span>
 })
 
-const DeckNotesPane = memo(function DeckNotesPane({ engine }: { engine: SlidesEngine }) {
+const DeckNotesPane = memo(function DeckNotesPane({ engine, finish }: { engine: SlidesEngine; finish: MutableRefObject<() => void> }) {
   const snap = useEngineSelector(
     engine,
     (e) => {
@@ -920,7 +923,7 @@ const DeckNotesPane = memo(function DeckNotesPane({ engine }: { engine: SlidesEn
     null,
   )
   if (!snap) return null
-  return <NotesPane key={snap.id} slide={snap} onChange={(text) => engine.run({ cmd: 'notes', index: snap.activeIndex, text })} />
+  return <NotesPane key={snap.id} slide={snap} onChange={(text) => engine.run({ cmd: 'notes', index: snap.activeIndex, text })} finish={finish} />
 })
 
 interface DeckCanvasBarCallbacks {
