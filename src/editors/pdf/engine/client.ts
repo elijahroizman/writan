@@ -85,6 +85,10 @@ export class PdfEngine {
   drawing: Promise<void> | null = null
   /** The pages that text is on, by key. */
   private undrawnOn = new Set<number>()
+  /** How many edits, saves and other things the person asked for the worker still has to do. */
+  acting = 0
+  /** When the last of those began or ended. */
+  lastAction = 0
 
   private constructor(worker: Worker) {
     this.worker = worker
@@ -100,6 +104,7 @@ export class PdfEngine {
       const err = new Error(e.message || 'The PDF engine stopped unexpectedly.')
       for (const p of this.pending.values()) p.reject(err)
       this.pending.clear()
+      this.acting = 0
     }
   }
 
@@ -120,6 +125,7 @@ export class PdfEngine {
     workerStopped()
     for (const p of this.pending.values()) p.reject(new Cancelled())
     this.pending.clear()
+    this.acting = 0
     this.suspended = { bytes, password, onResume }
   }
 
@@ -160,9 +166,16 @@ export class PdfEngine {
     const { priority = Priority.action, signal } = opts
     if (signal?.aborted) return Promise.reject(new Cancelled())
     const id = ++this.seq
+    const act = (n: number) => {
+      if (priority !== Priority.action) return
+      this.acting += n
+      this.lastAction = performance.now()
+    }
+    act(1)
     return new Promise((resolve, reject) => {
       const onAbort = () => {
         if (!this.pending.delete(id)) return
+        act(-1)
         // Drop it from the worker's queue. If it's already running, its result is thrown away.
         worker.postMessage({ cancel: id } satisfies Request)
         reject(new Cancelled())
@@ -171,7 +184,10 @@ export class PdfEngine {
       this.pending.set(id, {
         resolve: resolve as (v: unknown) => void,
         reject,
-        done: () => signal?.removeEventListener('abort', onAbort),
+        done: () => {
+          act(-1)
+          signal?.removeEventListener('abort', onAbort)
+        },
       })
       const transfer = args.filter((a): a is ArrayBuffer => a instanceof ArrayBuffer)
       worker.postMessage({ id, method, args, priority } satisfies Request, transfer)

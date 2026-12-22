@@ -235,8 +235,11 @@ const blankChecked = new Set<number>()
 /** Names of the open file's fonts that aren't in it and don't say what their codes stand for. */
 let unknownFonts = new Set<string>()
 const MAX_CHECKED = 4096
-/** Letters found on a page that aren't drawn, for the response being made. */
-let blankNow = ''
+/** Pages drawn since, which are looked at once nothing more urgent waits (lookForBlanks). */
+const blankTodo = new Set<number>()
+
+/** Settles once the open file's fonts from outside it are here. Pages wait for that, but opening the file doesn't. */
+let fontsReady: Promise<void> | null = null
 
 /** Before PDFium opens `bytes`: get the fonts its text needs from outside it. Returns what to open: the file, or a copy with a font added. */
 async function getPageFonts(bytes: ArrayBuffer, password: string): Promise<ArrayBuffer> {
@@ -249,7 +252,11 @@ async function getPageFonts(bytes: ArrayBuffer, password: string): Promise<Array
   if (scan.unread && file) scan = { ...(await scanFonts(file, inflate).catch(() => unreadable(file))), security: scan.security }
   const { wants } = scan
   askForFonts(wants)
-  await Promise.all(wants.map((w) => askedCharsets.get(w.charset)))
+  fontsReady = wants.length
+    ? Promise.all(wants.map((w) => askedCharsets.get(w.charset))).then(() => {
+        if (pageFonts.size) watchFonts()
+      })
+    : null
   fontFaces.clear()
   for (const { charset, face } of wants) {
     if (!face || fontFaces.size >= MAX_FACES) continue
@@ -260,7 +267,9 @@ async function getPageFonts(bytes: ArrayBuffer, password: string): Promise<Array
   watchBlanks = wants.length > 0 || scan.others || scan.unknown.size > 0
   unknownFonts = scan.unknown
   blankChecked.clear()
+  blankTodo.clear()
   if (!scan.others || !file) return bytes
+  await fontsReady
   try {
     return await withOtherFonts(bytes, file, await scan.security())
   } catch (err) {
@@ -359,11 +368,29 @@ function hasCharacter(code: number): boolean {
 /** Text rendering modes that draw nothing: invisible, and only a clipping path. */
 const INVISIBLE = new Set([3, 7])
 
-/** Notes the letters on a page that aren't drawn, since their font isn't in the file and nobody here has one with them. */
-function findBlanks(key: number, pc: PageCtx) {
-  if (!watchBlanks || blankChecked.has(key)) return
+/** Looks at the next page of `blankTodo`, and tells the reader if some of it can't be shown. Once is enough. */
+function lookForBlanks() {
+  const [key] = blankTodo
+  blankTodo.delete(key)
+  if (!doc || !byKey.has(key)) return
   if (blankChecked.size >= MAX_CHECKED) blankChecked.clear()
   blankChecked.add(key)
+  const pc = ctx().acquirePage(indexOf(key))
+  try {
+    const blank = findBlanks(key, pc)
+    if (!blank) return
+    watchBlanks = false
+    blankTodo.clear()
+    self.postMessage({ id: 0, blank } satisfies Response)
+  } catch (err) {
+    console.warn('Looking for text without a font failed', err)
+  } finally {
+    pc.release()
+  }
+}
+
+/** The letters on a page that aren't drawn, since their font isn't in the file and nobody here has one with them. */
+function findBlanks(key: number, pc: PageCtx): string {
   const text = pc.getTextPage()
   /** Whether each font is one PDFium has to find a font for, and one that doesn't say what its codes are. */
   const outside = new Map<number, { outside: boolean; unknown: boolean }>()
@@ -390,7 +417,7 @@ function findBlanks(key: number, pc: PageCtx) {
     if (about.outside && (unmapped ? about.unknown : !hasCharacter(code))) found.add(unmapped ? '\ufffd' : char)
   }
   for (const char of blankAnnotations(page(key), pc)) found.add(char)
-  blankNow += [...found].join('')
+  return [...found].join('')
 }
 
 /** Letters no font here has, in a form field's answer or a text box whose drawing shows nothing. */
@@ -482,8 +509,11 @@ async function getWesternFont() {
   }
 }
 
-/** Has PDFium ask `pageFonts` for a font a file doesn't have, as the system's fonts. */
+let watching = false
+/** Has PDFium ask `pageFonts` for a font a file doesn't have, as the system's fonts. Most files need none, so this waits for one that does. */
 function watchFonts() {
+  if (watching) return
+  watching = true
   const { addFunction, setValue, stringToUTF8, UTF8ToString } = mod.pdfium
   const map = (_: number, _weight: number, _italic: number, charset: number, _pitch: number, facePtr: number, exact: number) => {
     if (exact) setValue(exact, 0, 'i32')
@@ -504,17 +534,9 @@ function watchFonts() {
     return text.length + 1
   }
   // FPDF_SYSFONTINFO: a version, then Release, EnumFonts, MapFont, GetFont, GetFontData, GetFaceName, GetFontCharset, DeleteFont.
+  // PDFium does without those that are 0, and each of the others has to be compiled.
   const info = mod.pdfium.wasmExports.malloc(36)
-  const calls = [
-    addFunction(() => {}, 'vi'),
-    addFunction(() => {}, 'vii'),
-    addFunction(map, 'iiiiiiii'),
-    addFunction(() => 0, 'iii'),
-    addFunction(data, 'iiiiii'),
-    addFunction(name, 'iiiii'),
-    addFunction((_: number, handle: number) => handle - 1, 'iii'),
-    addFunction(() => {}, 'vii'),
-  ]
+  const calls = [0, 0, addFunction(map, 'iiiiiiii'), 0, addFunction(data, 'iiiiii'), addFunction(name, 'iiiii'), addFunction((_: number, handle: number) => handle - 1, 'iii'), 0]
   ;[1, ...calls].forEach((value, i) => setValue(info + 4 * i, value, 'i32'))
   mod.FPDF_SetSystemFontInfo(info)
 }
@@ -1023,7 +1045,7 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
       if (canMakeBitmaps) image = await createImageBitmap(new ImageData(view, width, rows)).catch(() => undefined)
       bands.push(image ? { y, height: rows, image } : { y, height: rows, data: view.slice().buffer })
     }
-    findBlanks(key, pc)
+    if (watchBlanks && !blankChecked.has(key)) blankTodo.add(key)
     return { width, height, bands }
   } finally {
     form?.close()
@@ -3605,11 +3627,12 @@ ready.catch((err) => console.error('PDFium failed to start', err))
 const queue: { id: number; method: Method; args: unknown[]; priority: number }[] = []
 let running = false
 /**
- * Recognizing text waits until no page has been asked to be drawn for this long. Drawing a page
- * for it can take a second, and once started it can't be stopped, so starting one between two
- * pages of a scroll would leave the next page blank until it's done.
+ * Recognizing text, and looking for text without a font, wait until no page has been asked to be
+ * drawn for this long. Drawing a page to recognize it can take a second, and once started it can't
+ * be stopped, so starting one between two pages of a scroll would leave the next page blank until
+ * it's done.
  */
-const OCR_WAITS_FOR_QUIET_MS = 600
+const QUIET_MS = 600
 /** But it doesn't wait longer than this, so reading on and on doesn't hold it back for good. */
 const OCR_WAITS_AT_MOST_MS = 5000
 let lastDrawing = -Infinity
@@ -3621,20 +3644,32 @@ const tick = new MessageChannel()
 tick.port1.onmessage = () => void runNext()
 
 async function runNext() {
-  if (running || !queue.length) return
+  if (running || !(queue.length || blankTodo.size)) return
   running = true
   await ready.catch(() => {})
-  if (!queue.length) {
+  if (!queue.length && !blankTodo.size) {
     // Everything waiting was cancelled meanwhile.
     running = false
     return
   }
   let best = 0
   for (let i = 1; i < queue.length; i++) if (queue[i].priority < queue[best].priority) best = i
+  if (blankTodo.size && !(queue[best]?.priority < Priority.ocr)) {
+    // Not while pages are still being shown, which it would slow down.
+    const wait = lastDrawing + QUIET_MS - performance.now()
+    if (wait <= 0) lookForBlanks()
+    running = false
+    if (wait <= 0) tick.port2.postMessage(0)
+    else {
+      clearTimeout(quietTimer)
+      quietTimer = setTimeout(() => tick.port2.postMessage(0), wait)
+    }
+    return
+  }
   if (queue[best].priority >= Priority.ocr) {
     const now = performance.now()
     ocrWaitingSince ??= now
-    const wait = Math.min(lastDrawing + OCR_WAITS_FOR_QUIET_MS, ocrWaitingSince + OCR_WAITS_AT_MOST_MS) - now
+    const wait = Math.min(lastDrawing + QUIET_MS, ocrWaitingSince + OCR_WAITS_AT_MOST_MS) - now
     if (wait > 0) {
       running = false
       clearTimeout(quietTimer)
@@ -3649,6 +3684,10 @@ async function runNext() {
   const transfer: Transferable[] = []
   try {
     await ready
+    if (fontsReady && req.method !== 'open') {
+      await fontsReady
+      fontsReady = null
+    }
     const result = await (api[req.method] as (...a: unknown[]) => unknown)(...req.args)
     response.result = result
     if (result instanceof ArrayBuffer) transfer.push(result)
@@ -3669,17 +3708,13 @@ async function runNext() {
     const message = err instanceof WebAssembly.RuntimeError ? 'Writan’s PDF engine failed on this document.' : e.message || String(err)
     response.error = { message, code: e.code }
   }
-  if (blankNow) {
-    response.blank = blankNow
-    blankNow = ''
-  }
   if (undrawnNow.length) {
     response.undrawn = undrawnNow
     undrawnNow = []
   }
   self.postMessage(response, transfer)
   running = false
-  if (queue.length) tick.port2.postMessage(0)
+  if (queue.length || blankTodo.size) tick.port2.postMessage(0)
 }
 
 self.onmessage = (e: MessageEvent<Request | Boot | FontAnswer>) => {
@@ -3702,8 +3737,11 @@ self.onmessage = (e: MessageEvent<Request | Boot | FontAnswer>) => {
     return
   }
   queue.push(msg)
-  // Reading and finding its fonts can go on while PDFium starts and other requests run.
-  if (msg.method === 'open' && msg.args[0] instanceof ArrayBuffer) void scanFor(msg.args[0], String(msg.args[1] ?? ''))
+  // Reading and finding its fonts goes on while PDFium starts, which goes first if it can start now.
+  if (msg.method === 'open' && msg.args[0] instanceof ArrayBuffer) {
+    const [bytes, password] = msg.args
+    setTimeout(() => void scanFor(bytes, String(password ?? '')))
+  }
   if (msg.method === 'render' && msg.priority < Priority.thumbnails) lastDrawing = performance.now()
   tick.port2.postMessage(0)
 }
@@ -3720,7 +3758,6 @@ async function boot({ module, wasmUrl }: Boot) {
   }
   mod = await init(overrides)
   engine = new PdfiumNative(mod, { fontFallback: null })
-  watchFonts()
   internals = engine as unknown as NativeInternals
   // Open pages keep their decoded images; let them go soon after use. Six cover the pages on screen
   // and one either side at the usual zooms.
