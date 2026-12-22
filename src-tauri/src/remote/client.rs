@@ -50,6 +50,10 @@ const RETRY_SERVER: [u64; 5] = [1, 2, 5, 10, 30];
 /// Requests that come together with a failed connection share the failure instead of each trying.
 const JUST_FAILED: Duration = Duration::from_secs(2);
 
+/// How long a file on its way may stand still. A server that stops answering while `ssh` stays
+/// connected isn't noticed any other way.
+const STALLED: Duration = Duration::from_secs(60);
+
 /// How often the helper hears that the app is still there. It ends after five minutes without.
 const PING: Duration = Duration::from_secs(60);
 
@@ -303,7 +307,9 @@ async fn look_after(id: String, link: std::sync::Weak<Link>) {
     let ping = async {
         loop {
             tokio::time::sleep(PING).await;
-            let _ = ping(&open).await;
+            if !answers(&open).await {
+                break;
+            }
         }
     };
     tokio::select! {
@@ -330,6 +336,14 @@ async fn look_after(id: String, link: std::sync::Weak<Link>) {
     if mine {
         retry(&id);
     }
+}
+
+/// Whether the helper at the other end still answers.
+async fn answers(open: &writan_server::mux::Opener) -> bool {
+    matches!(
+        tokio::time::timeout(Duration::from_secs(10), ping(open)).await,
+        Ok(Ok(()))
+    )
 }
 
 async fn ping(open: &writan_server::mux::Opener) -> Result<(), String> {
@@ -448,8 +462,8 @@ enum Failure {
     Code(String, Response),
 }
 
-/// Runs `exchange`, once more on a new connection when the first one dropped. Every request can be
-/// sent twice: a save the other side already has counts as saved.
+/// Runs `exchange`, once more on a new connection when the first one dropped. A save that says what
+/// it replaces can be sent twice too: one the other side already has counts as saved.
 async fn twice<T, F: Future<Output = Result<T, Failure>>>(
     id: &str,
     mut exchange: impl FnMut() -> F,
@@ -462,18 +476,52 @@ async fn twice<T, F: Future<Output = Result<T, Failure>>>(
     match exchange().await {
         Err(Failure::Connection(e)) => {
             dropped(id).await;
-            let e = format!("The connection dropped: {e}");
-            Err(Failure::Answer(if is_server(id) { offline(&e) } else { e }))
+            Err(gone(id, &e))
         }
         done => done,
     }
 }
 
-/// Lets go of a connection that stopped working.
+/// Runs `exchange` once, for what can't be sent twice. A connection left from before a sleep is
+/// noticed first.
+async fn once<T, F: Future<Output = Result<T, Failure>>>(
+    id: &str,
+    exchange: impl FnOnce() -> F,
+) -> Result<T, Failure> {
+    dropped(id).await;
+    match exchange().await {
+        Err(Failure::Connection(e)) => {
+            dropped(id).await;
+            Err(gone(id, &e))
+        }
+        done => done,
+    }
+}
+
+fn gone(id: &str, e: &str) -> Failure {
+    let e = format!("The connection dropped: {e}");
+    Failure::Answer(if is_server(id) { offline(&e) } else { e })
+}
+
+/// Lets go of a connection that stopped working. A server's that still answers stays: another
+/// request may have made it since this one failed.
 async fn dropped(id: &str) {
     state().conns.remove(id);
-    let link = state().servers.get_mut(id).and_then(|s| s.link.take());
-    if link.is_some() {
+    let link = state().servers.get(id).and_then(|s| s.link.clone());
+    let Some(link) = link else {
+        return;
+    };
+    if answers(&link.open).await {
+        return;
+    }
+    let mine = state().servers.get_mut(id).is_some_and(|s| {
+        let mine = s.link.as_ref().is_some_and(|l| Arc::ptr_eq(l, &link));
+        if mine {
+            s.link = None;
+        }
+        mine
+    });
+    if mine {
         set_server(id, |s| s.state = "offline");
         retry(id);
     }
@@ -529,8 +577,9 @@ async fn pieces(
     mut got: impl FnMut(usize),
 ) -> Result<(), Failure> {
     loop {
-        let piece = proto::read_frame(recv, CHUNK)
+        let piece = tokio::time::timeout(STALLED, proto::read_frame(recv, CHUNK))
             .await
+            .map_err(|_| Failure::Connection("nothing came for a minute".into()))?
             .map_err(Failure::Connection)?
             .ok_or_else(|| Failure::Connection("the file didn't all arrive".into()))?;
         if piece.is_empty() {
@@ -726,9 +775,12 @@ pub async fn write(id: String, mut save: Save, bytes: Vec<u8>) -> Result<String,
         .and_then(parse);
     }
     let path = save.path.clone();
+    // Over a file whatever is in it (Save As): sent again after a lost answer, it could replace
+    // what someone saved in between.
+    let blind = save.expected.is_none() && !save.create;
     let req = Request::Save(save);
     let (at, req, path, all) = (&id, &req, &path, &bytes);
-    twice(&id, || async move {
+    let exchange = || async move {
         let (mut send, mut recv) = stream(at).await?;
         send_request(&mut send, req).await?;
         let mut have = 0;
@@ -750,9 +802,13 @@ pub async fn write(id: String, mut save: Save, bytes: Vec<u8>) -> Result<String,
         .map_err(Failure::Connection)?;
         let _ = send.shutdown().await;
         receive(&mut recv, SAVED).await
-    })
-    .await
-    .map_err(words)?;
+    };
+    let done = if blind {
+        once(&id, exchange).await
+    } else {
+        twice(&id, exchange).await
+    };
+    done.map_err(words)?;
     Ok(sha256)
 }
 
@@ -873,9 +929,9 @@ pub fn remote_wake() {
     };
     for (id, link) in links {
         RT.spawn(async move {
-            let alive = tokio::time::timeout(Duration::from_secs(5), ping(&link.open)).await;
+            let alive = answers(&link.open).await;
             let current = live(&id).is_some_and(|l| Arc::ptr_eq(&l, &link));
-            if !matches!(alive, Ok(Ok(()))) && current {
+            if !alive && current {
                 dropped(&id).await;
             }
         });
