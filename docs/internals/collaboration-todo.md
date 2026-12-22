@@ -65,7 +65,7 @@ In `<app data>/collab/host-<session>/` (folder 0700, files 0600), never beside t
 ```jsonc
 {"r":"head","v":1,"role":"host","session":"…","epoch":"<16 hex>","seq":0,"engine":"…","version":"…",
  "kind":"docx","name":"…","path":"…","sha":"<the file on disk>","token":"…","hostKey":"…",
- "client":"…","clientKey":"…"}                                      // a guest's has "invite" and "seat", not path, sha, hostKey
+ "client":"…","clientKey":"…"}
 {"r":"op","h":"<16 hex>","seq":41,"client":"…","id":"…:7","base":40,"steps":{…}}
 {"r":"guest","seat":"<sha256 of the seat>","name":"…"}              // let in; later with "removed":true
 {"r":"claim","client":"…","key":"<sha256 of clientKey>","seat":"<sha256>"}
@@ -85,27 +85,16 @@ In `<app data>/collab/host-<session>/` (folder 0700, files 0600), never beside t
 
 ### What a guest keeps
 
-In `<app data>/collab/guest-<session>/`, or IndexedDB in a browser. `log` is the same format with the invite and the guest's own seat, so the document opens while the host is away. `pending.json` is replaced whole (temporary file, then rename), once the changes it builds on are synced in `log`, at most every 250 ms and always before a change is sent:
-
-```jsonc
-{"v":1,"epoch":"…","seq":40,"h":"…","count":7,
- "out":{"id":"…:7","base":38,"steps":{…}},   // sent and not heard back, or null
- "wait":[{…}]}                               // each on top of the one before
-```
-
-It's deleted when the session ends or the guest leaves with nothing pending. Otherwise it's kept until they save a copy or discard it. After 30 days Writan asks, and never deletes unsent changes by itself.
-
-`pending.json` doesn't say yet which waiting changes undo an agent's edits, or only bring back what such an undo took (`undoes` and `back` in the engine's `Pending`). They have to come back as what they were, so it needs both before anything writes it.
+Nothing of the session on disk. Their copy goes on for as long as their Writan is open: it reconnects, also after the host's Writan was closed or updated. A guest who quits or crashes while something is unsent gets it back as [a copy of their own](collaboration.md#when-a-guest-quits-or-crashes). Nothing merges that into the shared document.
 
 ### Coming back
 
 A returning guest dials the endpoint's id with its seat and `resume`. Its hello adds `epoch`, `since` and `h`.
 
-- When they match, the relay sends the changes after `since`. The guest applies them, sends `out` again, then `wait` one at a time.
+- When they match, the relay sends the changes after `since`. The guest applies them, sends the change that was out again, then those waiting, one at a time.
 - When they don't, the welcome has `"reset": true`, the opening bytes and every change. The guest opens that in the same tab, and what it hadn't sent shows as lost changes, with **Put back** where the paragraph can still be found and **Copy text** elsewhere. This replaces `resync-required`.
-- After the guest's own restart, the page applies its `log` up to `seq`, then a new engine call (`collabResume`) puts `out` and `wait` back.
 
-**Nothing applies twice.** An id is `client:count`, and `count` only goes up. The relay keeps each client's highest `count`, rebuilt from the log. It answers a change at or below it with the entry it already has. If the log holds a higher `count` of the guest's than `pending.json` knows of, what waits there may be in the document already, so it's shown as lost and not sent.
+**Nothing applies twice.** An id is `client:count`, and `count` only goes up. The relay keeps each client's highest `count`, rebuilt from the log. It answers a change at or below it with the entry it already has.
 
 ### When the host starts again
 
@@ -131,24 +120,21 @@ If Writan was updated in between, the log's engine isn't this one. The host appl
 | Sleeps, or has no network (nothing for 30 s) | "Sam's computer is offline or asleep. Keep editing. 3 changes will go when it's back." |
 | Quits, or closes the document's tab (`{"t":"pause"}`) | "Sam closed the document. Keep editing; your changes will go when Sam opens it again." |
 | Stops sharing | Today's bar, and how many changes didn't arrive. |
-| Removed the guest (`removed`) | "Sam removed you from this document. This copy is yours now." |
 
 ### When things go wrong
 
 - **Disk full:** sharing goes on in memory, as today, and the host is told it won't survive quitting. Writan tries again every 30 s. Quitting then ends the session.
 - **A bad record in the log:** cut there. Guests who had more come back through `reset`. A bad `head` can't be resumed: the document opens from disk, and the folder is kept as `host-<session>.<number>.bad`. After 14 days Writan asks before deleting it, since it may hold the only copy of some changes.
 - **Two hosts with one session:** on one computer, `lock` stops the second. On two (app data copied), `epoch` and `h` keep the histories apart.
-- **A guest removed while offline:** the log says so, and `resume` always checks it.
+- **A guest removed while offline:** the log says so. A host that starts again has to give the relay the seats and claims back, removed ones too.
 - **A log over 200 MB:** no more is kept, with the same message as a full disk.
 
 ### In what order
 
 1. The session file on its own, with tests that cut it at every byte (`store.rs`). Done.
-2. Write it while sharing (`keep.rs`). Done. In a macOS virtual machine a sync took 5 to 8 ms (median) and 9 to 13 ms (95th percentile). It still has to be measured on a real Mac's drive: past 50 ms at the 95th percentile, use plain `fsync` there. It has the changes and saves so far. `guest`, `claim`, `code` and `local` come with what reads them. A disk that failed isn't tried again, and the file goes.
+2. Write it while sharing (`keep.rs`). Done. In a macOS virtual machine a sync took 5 to 8 ms (median) and 9 to 13 ms (95th percentile). It still has to be measured on a real Mac's drive: past 50 ms at the 95th percentile, use plain `fsync` there. It has the changes, the saves, and who was let in and [removed](collaboration.md#removing-someone) so far. `code` and `local` come with what reads them. A disk that failed isn't tried again, and the file goes.
 3. `epoch`, `h` and `reset`.
 4. Resume on the host. Raise `VERSION` in `store.rs` with it: a Writan from before deletes every session of its own version at launch, and leaves a later one's alone. From then on no launch deletes a log with edits that aren't known to be in the document or in crash recovery, whose last second can be missing (`DELAY` in `src/lib/recovery.ts`). Save As while sharing gives the document another file, which the session has to name; until then such saves aren't noted. Check first that a restarted host can be dialed by its endpoint's id alone. Fix the two gaps where copies with one engine can disagree (new lists, new headers) before this, since longer sessions give them more time to happen.
-5. The guest's file.
-6. Removing a guest.
 
 ## Shared with me
 

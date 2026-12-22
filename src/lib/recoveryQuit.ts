@@ -1,7 +1,7 @@
 // What crash recovery (lib/recovery.ts) does when Writan quits or restarts. Apart, since starting up doesn't need it.
 
 import { getEditor, useWorkspace } from '../state/workspace'
-import { cancel, cancelCompact, compactTimers, dropHolds, dropKeys, enqueue, flushRecovery, forceFullSnapshot, inFlightTabs, keep, onServer, opLogStart, quitting, rescheduleAfterFlight, revisions, schedule, stopped, stored, storedMeta, timers, unadoptedOldIds, walRangeFor, walState, withStore, withWal } from './recovery'
+import { cancel, cancelCompact, compactTimers, dropHolds, dropKeys, enqueue, flushRecovery, forceFullSnapshot, forget, inFlightTabs, keep, leftOut, onServer, opLogStart, quitting, rescheduleAfterFlight, revisions, schedule, stopped, stored, storedMeta, timers, unadoptedOldIds, walRangeFor, walState, withStore, withWal } from './recovery'
 import { isServerPath } from './remote'
 
 /**
@@ -18,8 +18,27 @@ export async function keepUnsaved(): Promise<string[]> {
   await flushRecovery()
   return useWorkspace
     .getState()
-    .tabs.filter((t) => t.dirty && !(stored.has(t.id) && !timers.has(t.id) && !inFlightTabs.has(t.id) && !forceFullSnapshot.has(t.id) && t.recovered !== 'part'))
+    .tabs.filter((t) => t.dirty && !((!getEditor(t.id)?.busy?.() || getEditor(t.id)?.openEntry) && stored.has(t.id) && !timers.has(t.id) && !inFlightTabs.has(t.id) && !forceFullSnapshot.has(t.id) && t.recovered !== 'part'))
     .map((t) => t.id)
+}
+
+/** Before a restart, after `keepUnsaved`: drops the copies of tabs that have nothing worth coming back
+ * for. Returns how to keep them again, when it doesn't restart after all. */
+export async function leaveOut(tabIds: string[]): Promise<() => void> {
+  for (const id of tabIds) {
+    leftOut.add(id)
+    forget(id)
+  }
+  // The deletions queued so far.
+  await enqueue(async () => {})
+  return () => {
+    for (const id of tabIds) {
+      leftOut.delete(id)
+      if (!useWorkspace.getState().tabs.some((t) => t.id === id && t.dirty)) continue
+      forceFullSnapshot.add(id)
+      schedule(id, 0)
+    }
+  }
 }
 
 /**

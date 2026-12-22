@@ -559,14 +559,14 @@ export async function onFileDrop(handler: (paths: string[]) => void, onHover?: (
   })
 }
 
-/** Intercept the window close button so unsaved tabs can prompt. */
-export async function onCloseRequested(shouldClose: () => Promise<boolean>): Promise<Unlisten> {
+/** Intercept the window close button so unsaved tabs can prompt. `ask` closes the window with what it's given. */
+export async function onCloseRequested(ask: (close: () => Promise<void>) => Promise<void>): Promise<Unlisten> {
   if (!isTauri) return () => {}
   const { getCurrentWindow } = await import('@tauri-apps/api/window')
   const win = getCurrentWindow()
   return win.onCloseRequested(async (event) => {
     event.preventDefault()
-    if (await shouldClose()) await win.destroy()
+    await ask(() => win.destroy())
   })
 }
 
