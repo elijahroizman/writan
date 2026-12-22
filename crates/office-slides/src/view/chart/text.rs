@@ -1,0 +1,143 @@
+//! A chart's text. The axes, legend, titles and data labels each have a `txPr` of their own, over
+//! the whole chart's.
+use super::*;
+use office_core::formats::dml::read_run_props;
+use office_core::units::FontSize;
+use office_engine::display::{paint_line, NoObjects, Sink};
+use office_engine::flow::{Keep, ParaBox};
+use office_engine::para::{self, Align, ItemKind, ParaSpec};
+use office_engine::pos::Path;
+
+/// The size of chart text when the file sets none, whatever the chart's own size.
+const DEFAULT_PT: f64 = 10.0;
+
+pub(super) struct Texts<'a> {
+    paint: &'a Paint<'a>,
+    map: Option<&'a Element>,
+    base: RunProps,
+}
+
+/// Laid out text, ready to place.
+pub(super) struct Block {
+    para: ParaBox,
+    pub h: f64,
+}
+
+impl<'a> Texts<'a> {
+    pub fn new(paint: &'a Paint<'a>, root: &Element, map: Option<&'a Element>) -> Self {
+        let base = RunProps {
+            font: Some(paint.body_font()),
+            color: Some(Color::scheme("tx1")),
+            size: Some(FontSize::from_points(DEFAULT_PT)),
+            ..Default::default()
+        };
+        let mut texts = Self { paint, map, base };
+        texts.base = texts.of(Some(root));
+        texts
+    }
+
+    /// The properties of a part's text: its own `txPr` over the chart's.
+    fn of(&self, part: Option<&Element>) -> RunProps {
+        let own = part.and_then(|p| p.elements().find(|e| e.local == "txPr" && (e.in_ns(ns::C) || e.in_ns(ns::CX))));
+        self.over(&self.base, own.and_then(|t| t.descendant(ns::A, "defRPr")))
+    }
+
+    fn over(&self, base: &RunProps, own: Option<&Element>) -> RunProps {
+        let mut props = base.clone();
+        let Some(own) = own else { return props };
+        let mut own = read_run_props(own);
+        if let Some(name) = own.font.as_deref().filter(|f| f.starts_with('+')) {
+            own.font = self.paint.theme().and_then(|t| t.font(name)).filter(|f| !f.is_empty()).map(str::to_string);
+        }
+        props.overlay(&own);
+        props
+    }
+
+    fn add(&self, ctx: &mut Ctx, props: &RunProps) -> StyleId {
+        let style = TextStyle::from_props(props, 0., &|c| self.paint.color_with_override(c, self.map));
+        ctx.styles.add(ctx.measure, style)
+    }
+
+    pub fn style(&self, ctx: &mut Ctx, part: Option<&Element>) -> StyleId {
+        self.add(ctx, &self.of(part))
+    }
+
+    /// The chart's title or an axis's, whose runs can each look different. PowerPoint makes both
+    /// bold, and the chart's title a fifth larger than the rest, unless the title says otherwise.
+    pub fn title(&self, ctx: &mut Ctx, title: Option<&Element>, text: &str, main: bool, width: f64) -> Option<Block> {
+        let mut base = RunProps { bold: Some(true), ..self.base.clone() };
+        if let Some(size) = base.size.as_mut().filter(|_| main) {
+            let chart_sets_it = size.points() != DEFAULT_PT;
+            *size = FontSize::from_points(if chart_sets_it { size.points() * 1.2 } else { 18. });
+        }
+        let own = title.and_then(|t| t.elements().find(|e| e.local == "txPr"));
+        let base = self.over(&base, own.and_then(|t| t.descendant(ns::A, "defRPr")));
+        let rich = title.and_then(|t| t.elements().find(|e| e.local == "tx")?.elements().find(|e| e.local == "rich"));
+        let mut runs: Vec<(String, StyleId)> = Vec::new();
+        let mut last = None;
+        for p in rich.into_iter().flat_map(|r| r.children_named(ns::A, "p")) {
+            let props = self.over(&base, p.child(ns::A, "pPr").and_then(|p| p.child(ns::A, "defRPr")));
+            if let Some(style) = last {
+                runs.push(("\n".into(), style));
+            }
+            for run in p.elements() {
+                let text = match run.local.as_str() {
+                    "r" | "fld" => run.child(ns::A, "t").map(Element::text).unwrap_or_default(),
+                    "br" => "\n".into(),
+                    _ => continue,
+                };
+                let style = self.add(ctx, &self.over(&props, run.child(ns::A, "rPr")));
+                runs.push((text, style));
+            }
+            last = runs.last().map(|(_, s)| *s).or_else(|| Some(self.add(ctx, &props)));
+        }
+        if runs.iter().all(|(t, _)| t.trim().is_empty()) {
+            runs = vec![(text.to_string(), self.add(ctx, &base))];
+        }
+        block(ctx, &runs, Align::Center, width)
+    }
+}
+
+/// Lays out `runs` in at most `width` pixels, on as many lines as that takes.
+pub(super) fn block(ctx: &mut Ctx, runs: &[(String, StyleId)], align: Align, width: f64) -> Option<Block> {
+    let text: String = runs.iter().map(|(t, _)| t.as_str()).collect();
+    if text.trim().is_empty() || text.len() > 2048 || width <= 0. {
+        return None;
+    }
+    let mut spec = ParaSpec::plain(&text, runs[0].1);
+    if runs.len() > 1 {
+        spec.items.clear();
+        let mut at = 0;
+        for (text, style) in runs {
+            for mut item in ParaSpec::plain(text, *style).items {
+                item.start += at;
+                item.end += at;
+                spec.items.push(item);
+            }
+            at += text.len() as u32;
+        }
+    }
+    // Tabs align to nothing here: they read as spaces.
+    for item in &mut spec.items {
+        if let ItemKind::Tab(style) = item.kind {
+            item.kind = ItemKind::Text(style);
+        }
+    }
+    spec.text = spec.text.replace('\t', " ");
+    spec.align = align;
+    spec.rtl = para::first_strong_rtl(&spec.text) == Some(true);
+    spec.line_gap = false;
+    let layout = para::layout(ctx, &spec, width);
+    let h = layout.height;
+    let para = ParaBox { path: Path::top(0), spec: spec.into(), layout: layout.into(), keep: Keep::default(), y: 0. };
+    Some(Block { para, h })
+}
+
+impl Block {
+    /// Draws the text with the layout's own left edge at `x` and its top at `y`.
+    pub fn draw(&self, ctx: &mut Ctx, x: f64, y: f64, out: &mut Vec<Item>) {
+        for line in &self.para.layout.lines {
+            paint_line(ctx, &self.para, line, x, y + line.top, &mut Sink { objects: &mut NoObjects, links: &|_, _| None, out });
+        }
+    }
+}
