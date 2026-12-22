@@ -54,6 +54,8 @@ async function saved(page, text) {
   await ask(page).waitFor()
   check('posting the first comment asks for a name, ready to type', await ask(page).getByLabel('Your name').evaluate((el) => el === document.activeElement))
   if (shots) await shot(page, `${shots}/name-dialog.png`, ask(page))
+  await page.keyboard.press('Shift+Tab')
+  check('Shift+Tab stays in the question', await ask(page).evaluate((el) => el.contains(document.activeElement)))
   await page.keyboard.press('Escape')
   check('Escape closes the question and keeps the comment being written', (await ask(page).count()) === 0 && (await page.getByPlaceholder('Add a comment').inputValue()) === 'Which supplier?')
   await page.getByRole('button', { name: 'Comment', exact: true }).click()
@@ -100,6 +102,21 @@ async function saved(page, text) {
   await comment(page, 'Fine by me')
   await page.locator('.comment-text', { hasText: 'Fine by me' }).waitFor()
   check('the comment takes the same name, unasked', (await saved(page, 'Zed')).comment === 'Cy')
+  await browser.close()
+}
+
+// ── Answered while Settings is open under it: closing Settings keeps the answer.
+{
+  const { browser, page } = await run()
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+,' : 'Control+,')
+  const field = page.locator('.settings-row').getByRole('textbox', { name: 'Your name' })
+  await field.waitFor()
+  await page.evaluate(() => window.__docxEditor.setTracking(true, ''))
+  await ask(page).waitFor()
+  await giveName(page, 'Bea')
+  await page.keyboard.press('Escape')
+  await field.waitFor({ state: 'detached' })
+  check('closing Settings keeps a name given meanwhile', (await page.evaluate(() => localStorage.getItem('workspace.name'))) === 'Bea')
   await browser.close()
 }
 
