@@ -7,7 +7,7 @@ import type { DirEntry } from '../lib/platform'
 import { ServerTrouble, showAddServer } from './Servers'
 import { retryServer, useServers } from '../lib/servers'
 import { basename, isTauri, listDir, revealInFinder, revealLabel } from '../lib/platform'
-import { copyablePath, displayPath, isRemotePath, type Machine, machineFolders, machineName, parseRemotePath, type RemoteFolder, useRemote } from '../lib/remote'
+import { copyablePath, displayPath, isOffline, isRemotePath, isServerPath, type Machine, machineFolders, machineName, parseRemotePath, type RemoteFolder, useRemote } from '../lib/remote'
 import { folderName, useFolder } from '../state/folder'
 import { keysFor } from '../state/shortcuts'
 import { useWorkspace } from '../state/workspace'
@@ -18,33 +18,40 @@ import { IconButton, PopoverMenu } from './ui'
 
 export { folderFiles, startFolderPalette }
 
-/** A folder's entries, read when it's first shown and again after a refresh. */
-const cache = new Map<string, Promise<DirEntry[]>>()
+/** A folder's entries, read when it's first shown and again after a refresh. `null`: its server can't be reached. */
+const cache = new Map<string, Promise<DirEntry[] | null>>()
 let cacheRev = -1
 function entriesOf(path: string, rev: number) {
   if (rev !== cacheRev) {
     cache.clear()
     cacheRev = rev
   }
-  let hit = cache.get(path)
-  if (!hit) {
-    hit = listDir(path).catch(() => [])
-    cache.set(path, hit)
-  }
-  return hit
+  const hit = cache.get(path)
+  if (hit) return hit
+  const asked: Promise<DirEntry[] | null> = listDir(path).catch((err) => {
+    if (!isServerPath(path) || !isOffline(err)) return []
+    // Not an empty folder: ask again once the server is back.
+    if (cache.get(path) === asked) cache.delete(path)
+    return null
+  })
+  cache.set(path, asked)
+  return asked
 }
 
 function useEntries(path: string) {
   const rev = useFolder((s) => s.rev)
-  const [entries, setEntries] = useState<DirEntry[] | null>(null)
+  const server = isServerPath(path) ? parseRemotePath(path)!.id : null
+  const online = useServers((s) => !server || s.states[server]?.state === 'online')
+  const [read, setRead] = useState<{ path: string; entries: DirEntry[] | null } | null>(null)
   useEffect(() => {
     let live = true
-    void entriesOf(path, rev).then((e) => live && setEntries(e))
+    // What was there before the server went away stays.
+    void entriesOf(path, rev).then((entries) => live && setRead((was) => (!entries && was?.path === path && was.entries ? was : { path, entries })))
     return () => {
       live = false
     }
-  }, [path, rev])
-  return entries
+  }, [path, rev, online])
+  return read
 }
 
 type Menu = { x: number; y: number; entry: DirEntry }
@@ -171,8 +178,10 @@ const DirChildren = memo(function DirChildren({
   openPaths: ReadonlySet<string>
   onMenu(m: Menu): void
 }) {
-  const entries = useEntries(path)
-  if (!entries) return null
+  const read = useEntries(path)
+  if (!read) return null
+  if (!read.entries) return depth === 0 ? <p className="explorer-empty faint">Can’t reach {machineName(parseRemotePath(path)!.id)}.</p> : null
+  const { entries } = read
   const shown = entries.filter((e) => e.isDir || showAll || kindFromPath(e.name))
   if (!shown.length && depth === 0) return <p className="explorer-empty faint">{showAll ? 'This folder is empty.' : 'No documents in this folder.'}</p>
   return (
