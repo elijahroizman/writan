@@ -264,26 +264,42 @@ test('renamed fonts don’t rename each other in a /DA', () => {
 })
 
 test('a filled-in form loses its XFA copy of the answers, and nothing else', () => {
-  const xfa = '<< /Length 20 >>\nstream\n<xfa>old answer</xfa>\nendstream'
+  const xfa = '<< /OldAnswers true /Length 20 >>\nstream\n<xfa>old answer</xfa>\nendstream'
   // The /AcroForm in the catalog, and as an object of its own; names in the array with brackets in them.
   for (const own of [false, true]) {
     const acro = '<< /Fields [4 0 R] /XFA [(da\\)ta >>) 5 0 R (end) 5 0 R] /DA (/Helv 0 Tf 0 g /XFA) >>'
     const doc = load(pdf([
-      `<< /Type /Catalog /Pages 2 0 R /AcroForm ${own ? '6 0 R' : acro} /Lang (en) >>`,
+      `<< /Type /Catalog /Pages 2 0 R /AcroForm ${own ? '6 0 R' : acro}${own ? ' /NeedsRendering true' : ''} /Lang (en) >>`,
       '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
       '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>',
       '<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /V (New) /Rect [72 600 300 630] /P 3 0 R /F 4 >>',
       xfa,
       acro,
     ]))
-    assert.equal(pdfium.FPDF_GetFormType(doc), 3)
+    assert.equal(pdfium.FPDF_GetFormType(doc), own ? 2 : 3)
     const bytes = save(doc)
+    // PDFium compresses the stream, so its dictionary marks it.
+    assert.ok(latin1(bytes).includes('/OldAnswers'))
     dropXfa(bytes)
     const out = bytes.subarray(0, compact(bytes))
-    assert.ok(!latin1(out).includes('old answer'), 'the old answers are still in the file')
+    assert.ok(!latin1(out).includes('/OldAnswers'), 'the old answers are still in the file')
     assert.ok(latin1(out).includes('/Helv 0 Tf 0 g /XFA)'))
+    assert.ok(!latin1(out).includes('NeedsRendering'))
     const saved = load(out)
     assert.equal(pdfium.FPDF_GetFormType(saved), 1)
     assert.deepEqual(fields(saved, true).map((f) => `${f.name}=${f.value}`), ['Name=New'])
   }
+})
+
+test('a form that’s only XFA keeps it', () => {
+  const doc = load(pdf([
+    '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] /XFA 4 0 R >> /NeedsRendering true >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>',
+    '<< /Length 11 >>\nstream\n<xfa></xfa>\nendstream',
+  ]))
+  const bytes = save(doc)
+  const before = bytes.slice()
+  dropXfa(bytes)
+  assert.deepEqual(bytes, before)
 })
