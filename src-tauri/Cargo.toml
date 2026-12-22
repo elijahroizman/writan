@@ -61,6 +61,12 @@ notify = "9"
 # collection (system_fonts.rs).
 ttf-parser = "0.25"
 
+[target.'cfg(unix)'.dependencies]
+# Opening a shared session's files without following links (collab/store.rs). On macOS, also the
+# folder the Dock keeps its icon cache in (icon.rs), and the peak memory that reading the scans
+# takes (system_ocr/accuracy.rs).
+libc = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSUserDefaults", "NSString", "NSObject", "NSArray", "NSURL", "NSEnumerator", "NSData", "NSRange", "NSDictionary", "NSError", "NSBundle", "NSLocale"] }
 # ⌘O's panel, which picks files or a folder.
@@ -79,9 +85,6 @@ objc2-core-text = { version = "0.3", default-features = false, features = ["std"
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage", "CGColorSpace", "CGContext", "CGBitmapContext", "CGDataProvider"] }
 objc2-image-io = { version = "0.3", default-features = false, features = ["std", "CGImageSource", "objc2-core-graphics"] }
 objc2-vision = { version = "0.3", default-features = false, features = ["std", "objc2-core-graphics", "objc2-core-foundation", "VNRequest", "VNRequestHandler", "VNRecognizeTextRequest", "VNObservation", "VNTypes", "VNDefines"] }
-# The folder the Dock keeps its icon cache in (icon.rs), and the peak memory that reading the
-# scans takes (system_ocr/accuracy.rs).
-libc = "0.2"
 
 # A second launch (`writan notes.md`, a double-click) hands its files to the running copy.
 # png encodes resized app icons for Linux hicolor directories and Windows .ico files (icon.rs).

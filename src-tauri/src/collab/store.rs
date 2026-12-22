@@ -8,6 +8,7 @@
 //! edits").
 //!
 //! ```text
+//! <app data>/collab/lock                held while a session's folder is made, taken, moved or removed
 //! <app data>/collab/host-<session>/     a document shared from here (guest-<session>: from elsewhere)
 //!   log                                 the session: how it opened, then what happened, in order
 //!   lock                                held while a Writan has the session open
@@ -27,17 +28,26 @@
 //! **A failure is final.** Once a write or sync fails, nothing more is written, every record
 //! waiting hears so, and so does every one after. A sync isn't tried again: after one fails, the
 //! system may count the data as written and let the next succeed without it. To go on, close this
-//! [`Store`], [`Store::open`] it again, and append what's missing after [`Contents::last_seq`].
+//! [`Store`], wait for that, [`Store::open`] it again, and append what's missing after
+//! [`Contents::last_seq`].
 //! A record that failed isn't known to be kept, but it can still turn up after a crash, so whoever
 //! sends it again has to expect that.
+//!
+//! **Locks.** What runs on the writer's thread may want a lock its caller holds, such as the
+//! relay's. So nothing here waits for that thread except [`Closing`], which is for after the
+//! caller has let go of its locks. Dropping a [`Store`] only asks the thread to finish.
 //!
 //! **Who can read it.** The log holds the document and the session's secrets. On macOS and Linux
 //! the folder is 0700 and its files 0600. On Windows they take the permissions of the person's
 //! app data folder, which other people's accounts can't open.
 //!
 //! **What syncing means.** On Linux it's `fdatasync`, on macOS `F_FULLFSYNC`, which waits for the
-//! drive's own cache too, and on Windows `FlushFileBuffers`. On macOS and Linux a new file's
-//! folder is synced as well. Windows has no such call; NTFS keeps names in its journal.
+//! drive's own cache too, and on Windows `FlushFileBuffers`. On macOS and Linux the folder of
+//! every new name is synced as well. Windows has no documented way to sync a folder. There, files
+//! get their names from `MoveFileExW` with `MOVEFILE_WRITE_THROUGH`, which is documented to return
+//! only once the file has moved on the disk, though it only promises a flush for moves between
+//! drives. Nothing documented covers the new folders themselves: that they survive a power cut
+//! rests on NTFS writing its journal in order.
 
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
@@ -71,9 +81,10 @@ const MAX_PENDING: usize = MAX_FRAME;
 const PREFIX: usize = 8;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
-/// How long a session its host doesn't resume is kept, and one that can't be read.
+/// How long a session its host doesn't resume is kept, and one that can't be read, before it goes
+/// or the person is asked.
 const KEEP_HOST: Duration = Duration::from_secs(14 * DAY.as_secs());
-/// How long a guest's copy is kept when its host doesn't come back.
+/// The same for a guest's copy when its host doesn't come back.
 const KEEP_GUEST: Duration = Duration::from_secs(30 * DAY.as_secs());
 
 // ── What's in the log ──
@@ -118,15 +129,13 @@ pub struct Head {
     pub seat: Option<String>,
 }
 
-/// A change, as the relay ordered it.
+/// A change, as the relay ordered it. Only [`Op::after`] and the reader make one, so it can always
+/// be written and read back.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Op {
-    pub seq: u64,
-    /// Names the session's changes up to this one, so that two histories with the same number
-    /// can be told apart: see [`chain`].
-    pub h: String,
-    /// The relay's log entry, `{"seq":…,"client":…,"id":…,"base":…,"steps":…}`, as it was sent.
-    pub entry: String,
+    seq: u64,
+    h: String,
+    entry: String,
 }
 
 /// What an [`Op`]'s entry has to hold.
@@ -154,6 +163,21 @@ impl Op {
             h: chain(before, entry),
             entry: entry.to_owned(),
         })
+    }
+
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+
+    /// Names the session's changes up to this one, so that two histories with the same number
+    /// can be told apart: see [`chain`].
+    pub fn h(&self) -> &str {
+        &self.h
+    }
+
+    /// The relay's log entry, `{"seq":…,"client":…,"id":…,"base":…,"steps":…}`, as it was sent.
+    pub fn entry(&self) -> &str {
+        &self.entry
     }
 }
 
@@ -293,20 +317,31 @@ impl Contents {
         self.records.contains(&Record::Note(Note::End))
     }
 
-    /// Whether the document's file has everything in here, going by the saves that were noted.
+    /// Whether the document's file has everything that was in the log, going by the saves that
+    /// were noted. Not when some of the log was cut off, since that could have been anything.
     pub fn all_saved(&self) -> bool {
+        // How often comments were kept so far, and how many of those the file has.
+        let (mut kept, mut has) = (0, 0);
         let mut saved = self.head.seq;
-        // Comments kept since the file was last written, and since it began to be.
-        let (mut local, mut since) = (false, false);
+        // The saves begun since the last that was noted, with the comments each had.
+        let mut begun: Vec<(u64, &str, u32)> = Vec::new();
         for r in &self.records {
             match r {
-                Record::Note(Note::Local { .. }) => (local, since) = (true, true),
-                Record::Note(Note::Save { .. }) => since = false,
-                Record::Note(Note::Saved { seq, .. }) => (saved, local) = (*seq, since),
+                Record::Note(Note::Local { .. }) => kept += 1,
+                Record::Note(Note::Save { seq, sha, .. }) => begun.push((*seq, sha, kept)),
+                Record::Note(Note::Saved { seq, sha }) => {
+                    // Not always the last one begun ([`Contents::on_disk`]). Of two alike, the
+                    // first, which can only have had fewer comments.
+                    let own = begun.iter().find(|(s, h, _)| (s, *h) == (seq, sha));
+                    if let Some(&(seq, _, comments)) = own {
+                        (saved, has) = (seq, comments);
+                    }
+                    begun.clear();
+                }
                 _ => {}
             }
         }
-        saved >= self.last_seq() && !local
+        self.cut == 0 && saved >= self.last_seq() && has == kept
     }
 
     /// Compares the document's file, whose SHA-256 is `now` (`None`: there's none), with the saves
@@ -439,10 +474,13 @@ pub enum StoreError {
     TooBig,
     /// The disk is too slow for what's waiting.
     Slow,
-    /// The change doesn't go on from the last one appended.
+    /// The change doesn't go on from the last one appended, or the unsent ones build on a change
+    /// that wasn't.
     OutOfOrder,
     /// The store was closed first.
     Closed,
+    /// The unsent changes may have been replaced or not, and a power cut could still undo it.
+    Uncertain(String),
     Io(ErrorKind, String),
 }
 
@@ -478,6 +516,8 @@ type Done = Box<dyn FnOnce(Result<(), StoreError>) + Send>;
 
 struct Waiting {
     payload: Vec<u8>,
+    /// Not a record but the unsent changes, for `pending.json` in this folder.
+    pending: Option<PathBuf>,
     /// Who hears once it's on disk. `None`: nobody needs to, and it doesn't make the writer sync.
     done: Option<Done>,
 }
@@ -550,6 +590,10 @@ impl Writer {
 
     fn put(&self, record: &Record, done: Option<Done>) -> Result<(), StoreError> {
         let payload = record.encode();
+        // JSON can be nested deeper than it can be read, and the log would be cut off there.
+        if matches!(record, Record::Note(_)) && Record::decode(&payload).is_none() {
+            return Err(StoreError::from(&invalid("a note that can't be read back")));
+        }
         let limit = MAX_LOG + if record.is_small() { RESERVE } else { 0 };
         let mut q = self.shared.queue();
         if let Some(e) = &q.failed {
@@ -570,30 +614,78 @@ impl Writer {
             (q.seq, q.h) = (op.seq, op.h.clone());
         }
         q.size = size;
-        q.bytes += payload.len();
-        q.waiting.push_back(Waiting { payload, done });
-        drop(q);
-        self.shared.changed.notify_one();
+        self.push(q, payload, None, done);
         Ok(())
     }
 
-    /// Writes and syncs what's waiting, then stops.
-    fn close(&mut self) -> Result<(), StoreError> {
+    /// Replaces the unsent changes in `dir` once every record before this is synced. They build
+    /// on change `seq`, named `h`.
+    fn put_pending(
+        &self,
+        dir: &Path,
+        payload: Vec<u8>,
+        (seq, h): (u64, &str),
+        done: Done,
+    ) -> Result<(), StoreError> {
+        let q = self.shared.queue();
+        if let Some(e) = &q.failed {
+            return Err(e.clone());
+        }
+        if seq > q.seq || (seq == q.seq && h != q.h) {
+            return Err(StoreError::OutOfOrder);
+        }
+        if q.bytes + payload.len() > MAX_QUEUED {
+            return Err(StoreError::Slow);
+        }
+        self.push(q, payload, Some(dir.to_owned()), Some(done));
+        Ok(())
+    }
+
+    fn push(
+        &self,
+        mut q: MutexGuard<'_, Queue>,
+        payload: Vec<u8>,
+        pending: Option<PathBuf>,
+        done: Option<Done>,
+    ) {
+        q.bytes += payload.len();
+        q.waiting.push_back(Waiting {
+            payload,
+            pending,
+            done,
+        });
+        drop(q);
+        self.shared.changed.notify_one();
+    }
+
+    /// Asks the thread to write and sync what's waiting, and then stop. Doesn't wait for it.
+    fn stop(&self) {
         self.shared.queue().closing = true;
         self.shared.changed.notify_one();
+    }
+
+    /// Waits until the thread has stopped. Fails on that thread itself, inside a `done`.
+    fn join(&mut self) -> io::Result<()> {
+        self.stop();
         if let Some(thread) = self.thread.take() {
-            // From inside a `done`, the thread can't wait for itself; it stops once that returns.
-            if thread.thread().id() != std::thread::current().id() {
-                let _ = thread.join();
+            if thread.thread().id() == std::thread::current().id() {
+                return Err(ErrorKind::Deadlock.into());
             }
+            let _ = thread.join();
         }
+        Ok(())
+    }
+
+    /// Why nothing more is written: [`StoreError::Closed`] when all of it was.
+    fn close(&mut self) -> Result<(), StoreError> {
+        self.join().map_err(|e| StoreError::from(&e))?;
         self.shared.queue().failed.clone().map_or(Ok(()), Err)
     }
 }
 
 impl Drop for Writer {
     fn drop(&mut self) {
-        let _ = self.close();
+        self.stop();
     }
 }
 
@@ -628,7 +720,7 @@ fn run(disk: impl Disk, size: u64, shared: &Shared) {
             (std::mem::take(&mut q.waiting), q.closing)
         };
         let result = (|| {
-            for w in &batch {
+            for w in batch.iter().filter(|w| w.pending.is_none()) {
                 let len = (w.payload.len() as u32).to_be_bytes();
                 disk.write_all(&len)?;
                 disk.write_all(&checksum(&len, &w.payload).to_be_bytes())?;
@@ -655,8 +747,14 @@ fn run(disk: impl Disk, size: u64, shared: &Shared) {
             return;
         }
         shared.queue().bytes -= batch.iter().map(|w| w.payload.len()).sum::<usize>();
-        for done in batch.into_iter().filter_map(|w| w.done) {
-            done(Ok(()));
+        for w in batch {
+            // Only now, so that what they build on is on disk before they are.
+            let result = w
+                .pending
+                .map_or(Ok(()), |dir| replace_pending(&dir, &w.payload));
+            if let Some(done) = w.done {
+                done(result);
+            }
         }
         let mut q = shared.queue();
         if q.closing && q.waiting.is_empty() {
@@ -693,8 +791,13 @@ pub struct Store {
     writer: Writer,
     dir: PathBuf,
     /// The session's lock, which the writer's thread holds too.
-    _lock: Arc<File>,
+    lock: Arc<File>,
 }
+
+/// A session that's closing: what was waiting is still being written. Wait for it before opening
+/// the session again or quitting, and only without holding a lock that a `done` may want.
+/// Dropping this doesn't stop it.
+pub struct Closing(Store);
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(ErrorKind::InvalidInput, message)
@@ -736,11 +839,32 @@ fn create_private(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-/// Whether there's a folder (or file) of Writan's own at `path`, not a link to somewhere else.
-/// Makes it private again if it isn't, as after a restored backup.
-fn check_private(path: &Path, is_dir: bool) -> io::Result<()> {
-    let meta = fs::symlink_metadata(path)?;
-    if meta.is_dir() != is_dir || meta.is_symlink() {
+/// Opens a folder or file of Writan's own at `path`: not a link to somewhere else, and nothing
+/// that would keep this waiting, like a pipe. Checks what was opened, so that nothing can take its
+/// place in between. Makes it private again if it isn't, as after a restored backup.
+fn open_private(path: &Path, is_dir: bool) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(!is_dir);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    );
+    #[cfg(windows)]
+    {
+        use windows::Win32::Storage::FileSystem as fs;
+        // The first opens a link itself. A folder can't be opened without the second.
+        let flags = fs::FILE_FLAG_OPEN_REPARSE_POINT | fs::FILE_FLAG_BACKUP_SEMANTICS;
+        std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, flags.0);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    let expected = if is_dir {
+        meta.is_dir()
+    } else {
+        meta.is_file()
+    };
+    if !expected {
         return Err(invalid("not a folder or file Writan made"));
     }
     #[cfg(unix)]
@@ -748,13 +872,13 @@ fn check_private(path: &Path, is_dir: bool) -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let mode = if is_dir { 0o700 } else { 0o600 };
         if meta.permissions().mode() & 0o777 != mode {
-            fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+            file.set_permissions(fs::Permissions::from_mode(mode))?;
         }
     }
-    Ok(())
+    Ok(file)
 }
 
-/// So that a new name in `dir` survives a power cut.
+/// So that a new name in `dir` survives a power cut. Windows has no such call.
 fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     File::open(dir)?.sync_all()?;
@@ -763,16 +887,84 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Takes the session's lock, unless another Writan has it.
-fn lock(dir: &Path) -> Result<File, OpenError> {
-    let path = dir.join("lock");
-    let file = match create_private(&path) {
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-            check_private(&path, false)?;
-            OpenOptions::new().read(true).write(true).open(&path)?
-        }
+/// Makes `root` and whatever is missing above it, so that a power cut doesn't take them away.
+fn create_root(root: &Path) -> io::Result<()> {
+    let above = root.parent().ok_or_else(|| invalid("not a folder"))?;
+    let mut made = create_private_dir(root);
+    if matches!(&made, Err(e) if e.kind() == ErrorKind::NotFound) {
+        create_root(above)?;
+        made = create_private_dir(root);
+    }
+    match made {
+        // Synced all the same: whoever made it may have stopped before that.
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
         made => made?,
+    }
+    sync_dir(above)
+}
+
+/// Gives the synced file `from` its name for good, in place of a file already there. When this
+/// fails, it may have happened or not.
+fn publish(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use windows::core::HSTRING;
+        use windows::Win32::Storage::FileSystem as fs;
+        let flags = fs::MOVEFILE_WRITE_THROUGH | fs::MOVEFILE_REPLACE_EXISTING;
+        let (from, to) = (
+            HSTRING::from(from.as_os_str()),
+            HSTRING::from(to.as_os_str()),
+        );
+        // SAFETY: both are NUL-terminated strings that outlive the call.
+        unsafe { fs::MoveFileExW(&from, &to, flags) }?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(from, to)?;
+        sync_dir(to.parent().ok_or_else(|| invalid("not a file"))?)
+    }
+}
+
+/// Only on the writer's thread, so there's never more than one `pending.new`.
+fn replace_pending(dir: &Path, json: &[u8]) -> Result<(), StoreError> {
+    let new = dir.join("pending.new");
+    // One left by a crash.
+    let _ = fs::remove_file(&new);
+    let write = || {
+        // Closed before it's renamed.
+        let mut file = create_private(&new)?;
+        file.write_all(json)?;
+        file.sync_all()
     };
+    if let Err(e) = write() {
+        let _ = fs::remove_file(&new);
+        return Err(StoreError::from(&e));
+    }
+    publish(&new, &dir.join("pending.json")).map_err(|e| StoreError::Uncertain(e.to_string()))
+}
+
+fn lock_file(dir: &Path) -> io::Result<File> {
+    let path = dir.join("lock");
+    match create_private(&path) {
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => open_private(&path, false),
+        made => made,
+    }
+}
+
+/// Held while a session's folder is made, taken, moved or removed. The session's own lock can't
+/// cover that, since it's inside. This one is never removed.
+fn lock_root(root: &Path) -> io::Result<File> {
+    open_private(root, true)?;
+    let file = lock_file(root)?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Takes the session's lock, unless another Writan has it. Only with [`lock_root`] held.
+fn lock(dir: &Path) -> Result<File, OpenError> {
+    open_private(dir, true)?;
+    let file = lock_file(dir)?;
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(fs::TryLockError::WouldBlock) => Err(OpenError::Busy),
@@ -794,13 +986,8 @@ impl Store {
             return Err(io::Error::from(ErrorKind::FileTooLarge).into());
         }
         let payload = encode_binary_envelope(&json, opening);
-        if let Some(above) = root.parent() {
-            fs::create_dir_all(above)?;
-        }
-        match create_private_dir(root) {
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => check_private(root, true)?,
-            made => made?,
-        }
+        create_root(root)?;
+        let _root = lock_root(root)?;
         create_private_dir(&dir)?;
         let made = (|| {
             let lock = lock(&dir)?;
@@ -814,11 +1001,11 @@ impl Store {
             file.write_all(&payload)?;
             file.sync_all()?;
             drop(file);
-            fs::rename(&new, dir.join("log"))?;
-            sync_dir(&dir)?;
+            publish(&new, &dir.join("log"))?;
             sync_dir(root)?;
+            let file = open_private(&dir.join("log"), false)?;
             let size = (PREFIX + payload.len()) as u64;
-            Self::writing(dir.clone(), lock, size, head.seq, &head.epoch)
+            Self::writing(&dir, lock, file, size, head.seq, &head.epoch)
         })();
         if made.is_err() {
             let _ = fs::remove_dir_all(&dir);
@@ -834,11 +1021,17 @@ impl Store {
             ErrorKind::NotFound => OpenError::None,
             _ => OpenError::Io(e),
         };
-        check_private(&dir, true).map_err(none)?;
+        let root_lock = lock_root(root).map_err(none)?;
+        open_private(&dir, true).map_err(none)?;
         let lock = lock(&dir)?;
-        let path = dir.join("log");
-        check_private(&path, false).map_err(none)?;
-        let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
+        drop(root_lock);
+        let mut file = match open_private(&dir.join("log"), false) {
+            // It never started, unless there are unsent changes, which may be nowhere else.
+            Err(e) if e.kind() == ErrorKind::NotFound && dir.join("pending.json").exists() => {
+                return Err(OpenError::Unreadable);
+            }
+            opened => opened.map_err(none)?,
+        };
         let size = file.metadata()?.len();
         let contents = read_log(&mut BufReader::with_capacity(64 << 10, &mut file), size)?;
         // It could be the folder of another session, copied.
@@ -849,21 +1042,31 @@ impl Store {
         if contents.cut > 0 {
             file.set_len(good)?;
         }
-        // What was read may only be in memory yet, if Writan stopped before it was synced.
+        // What was read may only be in memory yet, if Writan stopped before it was synced. So may
+        // the names that lead to it.
         file.sync_all()?;
-        drop(file);
-        let store = Self::writing(dir, lock, good, contents.last_seq(), contents.last_h())?;
+        sync_dir(&dir)?;
+        sync_dir(root)?;
+        root.parent().map_or(Ok(()), sync_dir)?;
+        let (seq, h) = (contents.last_seq(), contents.last_h());
+        let store = Self::writing(&dir, lock, file, good, seq, h)?;
         Ok((store, contents))
     }
 
-    fn writing(dir: PathBuf, lock: File, size: u64, seq: u64, h: &str) -> Result<Store, OpenError> {
+    fn writing(
+        dir: &Path,
+        lock: File,
+        mut log: File,
+        size: u64,
+        seq: u64,
+        h: &str,
+    ) -> Result<Store, OpenError> {
         let lock = Arc::new(lock);
-        let mut file = OpenOptions::new().write(true).open(dir.join("log"))?;
-        file.seek(SeekFrom::Start(size))?;
+        log.seek(SeekFrom::Start(size))?;
         Ok(Store {
-            writer: Writer::start(file, Some(lock.clone()), size, seq, h)?,
-            dir,
-            _lock: lock,
+            writer: Writer::start(log, Some(lock.clone()), size, seq, h)?,
+            dir: dir.to_owned(),
+            lock,
         })
     }
 
@@ -888,35 +1091,38 @@ impl Store {
         self.writer.put(record, None)
     }
 
-    /// Replaces a guest's unsent changes. On disk once this returns; if it fails, or the power
-    /// goes, the ones from before are still there.
-    pub fn set_pending(&self, pending: &Pending) -> Result<(), StoreError> {
+    /// Replaces a guest's unsent changes, once every record appended or written before this is on
+    /// disk. The change they build on (`seq` and `h`) has to be one of those.
+    ///
+    /// Like [`Store::append`], this doesn't wait, and `done` runs only if this is `Ok`. With `Ok`
+    /// they're on disk, and may be sent. With [`StoreError::Uncertain`] it's not known whether
+    /// these or the ones from before are there. With any other error it's still the ones from
+    /// before.
+    pub fn set_pending(
+        &self,
+        pending: &Pending,
+        done: impl FnOnce(Result<(), StoreError>) + Send + 'static,
+    ) -> Result<(), StoreError> {
+        if pending.v != VERSION {
+            return Err(StoreError::from(&invalid("another version's changes")));
+        }
         let json = serde_json::to_vec(pending)
             .map_err(|e| StoreError::Io(ErrorKind::InvalidData, e.to_string()))?;
         if json.len() > MAX_PENDING {
             return Err(StoreError::TooBig);
         }
-        let write = || {
-            // Made new and for this person only (0600), and closed before it's renamed.
-            let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
-            tmp.write_all(&json)?;
-            tmp.as_file().sync_all()?;
-            tmp.into_temp_path()
-                .persist(self.dir.join("pending.json"))?;
-            sync_dir(&self.dir)
-        };
-        write().map_err(|e| StoreError::from(&e))
+        let base = (pending.seq, pending.h.as_str());
+        self.writer
+            .put_pending(&self.dir, json, base, Box::new(done))
     }
 
     /// A guest's unsent changes, if there are any. `Err` when they're there and can't be read.
     pub fn pending(&self) -> io::Result<Option<Pending>> {
-        let path = self.dir.join("pending.json");
-        match check_private(&path, false) {
+        let file = match open_private(&self.dir.join("pending.json"), false) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            checked => checked?,
-        }
+            opened => opened?,
+        };
         let mut json = Vec::new();
-        let file = File::open(&path)?;
         file.take(MAX_PENDING as u64 + 1).read_to_end(&mut json)?;
         if json.len() > MAX_PENDING {
             return Err(io::Error::from(ErrorKind::FileTooLarge));
@@ -928,45 +1134,74 @@ impl Store {
         Ok(Some(pending))
     }
 
-    /// Writes and syncs what's waiting, and lets go of the session. `Err` when any of it isn't
-    /// known to be on disk.
-    pub fn close(mut self) -> Result<(), StoreError> {
-        match self.writer.close() {
+    /// Has what's waiting written and synced, and then lets go of the session. Doesn't wait for
+    /// that: [`Closing::wait`] does.
+    pub fn close(self) -> Closing {
+        self.writer.stop();
+        Closing(self)
+    }
+
+    /// Notes that sharing ended, and closes. For [`Closing::delete`]: if that's cut short, the
+    /// next launch takes away the rest ([`fate`]).
+    pub fn end(self) -> Closing {
+        // The folder goes either way, so it doesn't matter if this can't be written.
+        let _ = self.write(&Record::Note(Note::End));
+        self.close()
+    }
+}
+
+impl Closing {
+    /// Waits until everything is written and the session can be opened again. `Err` when any of it
+    /// isn't known to be on disk. Inside a `done` it can't wait, and fails.
+    pub fn wait(mut self) -> Result<(), StoreError> {
+        match self.0.writer.close() {
             Err(StoreError::Closed) => Ok(()),
             result => result,
         }
     }
 
-    /// Ends the session, and takes its folder away. If that's cut short, the log says it ended,
-    /// so the next launch takes away the rest ([`fate`]).
+    /// Waits as well, and then takes the session's folder away.
     pub fn delete(self) -> io::Result<()> {
-        // The folder goes either way, so it doesn't matter if this can't be written.
-        let _ = self.write(&Record::Note(Note::End));
-        let dir = self.dir.clone();
-        let _ = self.close();
+        let Store {
+            mut writer,
+            dir,
+            lock,
+        } = self.0;
+        writer.join()?;
+        let _root = lock_root(dir.parent().ok_or_else(|| invalid("not a folder"))?)?;
+        // Windows doesn't remove a folder with an open file in it. Nobody else can take the
+        // session while the root is locked.
+        drop(lock);
         remove(&dir)
     }
 }
 
-/// Removes a session's folder, the log and its secrets first. Not while it's open here: Windows
-/// doesn't remove a folder with an open file in it.
+/// Removes a session's folder. The unsent changes go first, since without a log they'd look like
+/// all that's left of a damaged session, and then the log and its secrets.
 fn remove(dir: &Path) -> io::Result<()> {
-    match fs::remove_file(dir.join("log")) {
-        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
-        _ => {}
+    for name in ["pending.json", "log"] {
+        match fs::remove_file(dir.join(name)) {
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
     }
     fs::remove_dir_all(dir)
 }
 
-/// Puts a session that can't be read out of the way, as `<folder>.bad`, in place of one put
-/// there before.
-pub fn set_aside(root: &Path, role: Role, session: &str) -> io::Result<()> {
+/// Puts a session that can't be read out of the way, and says where: `<folder>.<number>.bad`. Not
+/// while a Writan has it open.
+pub fn set_aside(root: &Path, role: Role, session: &str) -> Result<PathBuf, OpenError> {
     let dir = folder(root, role, session)?;
-    let bad = dir.with_extension("bad");
-    if fs::symlink_metadata(&bad).is_ok() {
-        fs::remove_dir_all(&bad)?;
-    }
-    fs::rename(dir, bad)
+    let _root = lock_root(root)?;
+    // Let go of again at once: Windows doesn't move a folder with an open file in it.
+    drop(lock(&dir)?);
+    // One put there before stays: it may hold the only copy of someone's changes.
+    let mut bad = (1..).map(|n| dir.with_extension(format!("{n}.bad")));
+    let bad = bad
+        .find(|bad| fs::symlink_metadata(bad).is_err())
+        .expect("numbers don't run out");
+    fs::rename(dir, &bad)?;
+    Ok(bad)
 }
 
 // ── How long it's kept ──
@@ -974,23 +1209,28 @@ pub fn set_aside(root: &Path, role: Role, session: &str) -> io::Result<()> {
 /// What decides whether a session is kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
-    /// Sharing ended, for a guest with nothing left unsent, or it never started.
+    /// Sharing ended, for a guest with nothing left unsent, or it never started
+    /// ([`OpenError::None`]).
     Over,
-    /// It can't be read.
+    /// It can't be read, so it may hold anything.
     Bad,
     Host {
-        /// The document's file has everything that's in the session.
+        /// The document's file has everything that's in the session ([`Contents::all_saved`]).
         saved: bool,
     },
     /// It goes on, or it's over with changes that never reached the host.
-    Guest,
+    Guest {
+        /// Every change reached the host: [`Store::pending`] is `Ok`, with nothing in `out` or
+        /// `wait`. Not when it's `Err`.
+        sent: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fate {
     Keep,
     Delete,
-    /// It's old enough to go, but holds changes that are nowhere else: ask first.
+    /// It's old enough to go, but holds or may hold changes that are nowhere else: ask first.
     Ask,
 }
 
@@ -1001,11 +1241,11 @@ pub fn fate(state: State, used: SystemTime, now: SystemTime) -> Fate {
     let after = |limit, then| if age < limit { Fate::Keep } else { then };
     match state {
         State::Over => Fate::Delete,
-        State::Bad | State::Host { saved: true } => after(KEEP_HOST, Fate::Delete),
-        State::Host { saved: false } => after(KEEP_HOST, Fate::Ask),
-        // Someone else's document: with nothing unsent there's nothing to lose, and what's unsent
-        // the person has been shown for a month.
-        State::Guest => after(KEEP_GUEST, Fate::Delete),
+        State::Host { saved: true } => after(KEEP_HOST, Fate::Delete),
+        State::Bad | State::Host { saved: false } => after(KEEP_HOST, Fate::Ask),
+        // Someone else's document: with nothing unsent there's nothing to lose.
+        State::Guest { sent: true } => after(KEEP_GUEST, Fate::Delete),
+        State::Guest { sent: false } => after(KEEP_GUEST, Fate::Ask),
     }
 }
 
@@ -1488,6 +1728,29 @@ mod tests {
     }
 
     #[test]
+    fn only_what_can_be_read_back_is_taken() {
+        let entry = entry(1, "x");
+        for bad in [
+            "",
+            "é",
+            "[]",
+            "{}",
+            "null",
+            &entry[1..],
+            &format!(" {entry}"),
+        ] {
+            assert_eq!(Op::after("h", bad), None, "{bad}");
+        }
+        // As deep as serde_json reads, which is too deep once it's inside a record.
+        let deep = format!("{}{}", "[".repeat(127), "]".repeat(127));
+        let data = serde_json::from_str(&deep).unwrap();
+        let w = writer(&Fake::default());
+        let told = w.put(&Record::Note(Note::Local { data }), None);
+        assert!(matches!(told, Err(StoreError::Io(..))), "{told:?}");
+        w.put(&local(), None).unwrap();
+    }
+
+    #[test]
     fn a_full_log_still_takes_that_it_ended() {
         let disk = Fake::default();
         let h = head(Role::Host).epoch;
@@ -1513,6 +1776,174 @@ mod tests {
         rx.recv().unwrap().unwrap();
     }
 
+    fn set_pending_wait(store: &Store, pending: &Pending) -> Result<(), StoreError> {
+        let (tx, rx) = channel();
+        store.set_pending(pending, move |r| tx.send(r).unwrap())?;
+        rx.recv().unwrap()
+    }
+
+    /// A folder whose names can be changed but that can't be opened, so syncing it fails. `false`
+    /// for root, who can open anything.
+    #[cfg(unix)]
+    fn make_unsyncable(dir: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o300)).unwrap();
+        File::open(dir).is_err()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_folders_name_is_synced_too() {
+        // `collab` in a folder that was there, and with one between them made as well.
+        for path in ["collab", "data/collab"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let above = tmp.path().join("above");
+            fs::create_dir(&above).unwrap();
+            if make_unsyncable(&above) {
+                let made = Store::create(&above.join(path), &head(Role::Host), b"");
+                assert!(matches!(made, Err(OpenError::Io(_))), "{path}");
+            }
+        }
+    }
+
+    #[test]
+    fn closing_doesnt_wait_for_what_waits_for_the_one_who_closes() {
+        let (_tmp, root) = root();
+        let relay = Arc::new(Mutex::new(()));
+        let mut store = Store::create(&root, &head(Role::Host), b"").unwrap();
+        for (op, wait) in ops(2, "x").into_iter().zip([false, true]) {
+            let (tx, rx) = channel();
+            let theirs = relay.clone();
+            let held = relay.lock().unwrap();
+            let done = move |r| {
+                drop(theirs.lock().unwrap());
+                tx.send(r).unwrap();
+            };
+            store.append(&Record::Op(op), done).unwrap();
+            let closing = store.close();
+            if wait {
+                drop(held);
+                closing.wait().unwrap();
+                // By now it has been told, and the session is free.
+                assert_eq!(rx.try_recv(), Ok(Ok(())));
+            } else {
+                drop(closing);
+                drop(held);
+                assert_eq!(rx.recv().unwrap(), Ok(()));
+            }
+            store = loop {
+                match Store::open(&root, Role::Host, "abc-_123") {
+                    // Nobody waited for the thread to let go of it.
+                    Err(OpenError::Busy) if !wait => std::thread::yield_now(),
+                    opened => break opened.unwrap().0,
+                }
+            };
+        }
+        assert_eq!(store.writer.shared.queue().seq, 2);
+    }
+
+    #[test]
+    fn waiting_on_the_writers_thread_says_it_cant() {
+        let (_tmp, root) = root();
+        let store = Store::create(&root, &head(Role::Host), b"").unwrap();
+        let slot = Arc::new(Mutex::new(None::<Closing>));
+        let (tx, rx) = channel();
+        let theirs = slot.clone();
+        let mut held = slot.lock().unwrap();
+        store
+            .append(&Record::Op(ops(1, "x").remove(0)), move |_| {
+                let closing = theirs.lock().unwrap().take().unwrap();
+                tx.send(closing.wait()).unwrap();
+            })
+            .unwrap();
+        *held = Some(store.close());
+        drop(held);
+        let told = rx.recv().unwrap();
+        assert!(matches!(told, Err(StoreError::Io(ErrorKind::Deadlock, _))));
+    }
+
+    #[test]
+    fn nobody_gets_a_session_that_is_being_deleted_or_moved() {
+        let (_tmp, root) = root();
+        for _ in 0..100 {
+            let store = Store::create(&root, &head(Role::Host), b"").unwrap();
+            let aside = set_aside(&root, Role::Host, "abc-_123");
+            assert!(matches!(aside, Err(OpenError::Busy)));
+            std::thread::scope(|s| {
+                let deleted = s.spawn(|| store.end().delete());
+                loop {
+                    match Store::open(&root, Role::Host, "abc-_123") {
+                        Err(OpenError::Busy) => {}
+                        Err(OpenError::None) => break,
+                        other => panic!("{:?}", other.map(|(_, c)| c)),
+                    }
+                }
+                deleted.join().unwrap().unwrap();
+            });
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_but_a_plain_file_or_folder_is_opened() {
+        use std::os::unix::{ffi::OsStrExt, fs::symlink};
+        // With nobody at its other end, opening a pipe to read it would wait for good.
+        let pipe = |path: &Path| {
+            let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        };
+        let (tmp, root) = root();
+        let dir = root.join("guest-abc-_123");
+        let store = Store::create(&root, &head(Role::Guest), b"").unwrap();
+        set_pending_wait(&store, &pending()).unwrap();
+        let name = dir.join("pending.json");
+        fs::remove_file(&name).unwrap();
+        pipe(&name);
+        assert!(store.pending().is_err());
+        store.close().wait().unwrap();
+        let open = || Store::open(&root, Role::Guest, "abc-_123").map(|_| ());
+        let kept = tmp.path().join("kept");
+        let files = [dir.join("log"), dir.join("lock"), root.join("lock")];
+        for name in files.iter().chain([&dir, &root]) {
+            fs::rename(name, &kept).unwrap();
+            pipe(name);
+            assert!(matches!(open(), Err(OpenError::Io(_))), "{name:?}");
+            fs::remove_file(name).unwrap();
+            fs::rename(&kept, name).unwrap();
+        }
+        // A link in place of the `collab` folder isn't followed either.
+        fs::rename(&root, &kept).unwrap();
+        symlink(&kept, &root).unwrap();
+        assert!(matches!(open(), Err(OpenError::Io(_))));
+        assert!(Store::create(&root, &head(Role::Host), b"").is_err());
+        fs::remove_file(&root).unwrap();
+        fs::rename(&kept, &root).unwrap();
+        open().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_link_in_place_of_a_folder_isnt_followed() {
+        let (tmp, root) = root();
+        let store = Store::create(&root, &head(Role::Host), b"").unwrap();
+        store.close().wait().unwrap();
+        // A junction, which anyone may make, unlike a symbolic link.
+        let kept = tmp.path().join("kept");
+        for name in [root.clone(), root.join("host-abc-_123")] {
+            fs::rename(&name, &kept).unwrap();
+            let made = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([&name, &kept])
+                .status();
+            assert!(made.unwrap().success());
+            let opened = Store::open(&root, Role::Host, "abc-_123");
+            assert!(matches!(opened, Err(OpenError::Io(_))), "{name:?}");
+            fs::remove_dir(&name).unwrap();
+            fs::rename(&kept, &name).unwrap();
+        }
+        Store::open(&root, Role::Host, "abc-_123").unwrap();
+    }
+
     #[test]
     fn a_session_goes_on_where_it_was() {
         let (_tmp, root) = root();
@@ -1520,7 +1951,7 @@ mod tests {
         let all = ops(4, "x");
         append_wait(&store, &Record::Op(all[0].clone()));
         store.write(&Record::Op(all[1].clone())).unwrap();
-        store.close().unwrap();
+        store.close().wait().unwrap();
 
         // Cut short in the middle of the last record.
         let path = root.join("host-abc-_123").join("log");
@@ -1533,7 +1964,7 @@ mod tests {
         assert!(got.cut > 0);
         append_wait(&store, &Record::Op(all[1].clone()));
         append_wait(&store, &Record::Op(all[2].clone()));
-        store.close().unwrap();
+        store.close().wait().unwrap();
 
         let (_store, got) = Store::open(&root, Role::Host, "abc-_123").unwrap();
         let want = all[..3].iter().cloned().map(Record::Op).collect();
@@ -1547,7 +1978,7 @@ mod tests {
         let open = || Store::open(&root, Role::Host, "abc-_123").map(|_| ());
         assert!(matches!(open(), Err(OpenError::Busy)));
         assert!(Store::create(&root, &head(Role::Host), b"").is_err());
-        store.close().unwrap();
+        store.close().wait().unwrap();
         open().unwrap();
         assert!(matches!(
             Store::open(&root, Role::Guest, "abc-_123"),
@@ -1560,8 +1991,11 @@ mod tests {
         let (_tmp, root) = root();
         let store = Store::create(&root, &head(Role::Host), b"").unwrap();
         store.write(&Record::Op(ops(1, "x").remove(0))).unwrap();
-        store.delete().unwrap();
-        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        store.end().delete().unwrap();
+        // But the lock all sessions share.
+        let left = fs::read_dir(&root).unwrap();
+        let left: Vec<_> = left.map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["lock"]);
         let opened = Store::open(&root, Role::Host, "abc-_123");
         assert!(matches!(opened, Err(OpenError::None)));
     }
@@ -1583,18 +2017,32 @@ mod tests {
     fn an_unreadable_session_is_left_as_it_is_until_set_aside() {
         let (_tmp, root) = root();
         let dir = root.join("host-abc-_123");
-        for _ in 0..2 {
+        for n in 1..=2 {
             Store::create(&root, &head(Role::Host), b"")
                 .unwrap()
                 .close()
+                .wait()
                 .unwrap();
             fs::write(dir.join("log"), b"not a log").unwrap();
             let opened = Store::open(&root, Role::Host, "abc-_123");
             assert!(matches!(opened, Err(OpenError::Unreadable)));
             assert_eq!(fs::read(dir.join("log")).unwrap(), b"not a log");
-            set_aside(&root, Role::Host, "abc-_123").unwrap();
-            assert!(!dir.exists() && root.join("host-abc-_123.bad").join("log").exists());
+            let bad = set_aside(&root, Role::Host, "abc-_123").unwrap();
+            assert_eq!(bad, root.join(format!("host-abc-_123.{n}.bad")));
+            assert!(!dir.exists());
         }
+        // The one from before is still there too.
+        for n in 1..=2 {
+            let bad = root.join(format!("host-abc-_123.{n}.bad"));
+            assert_eq!(fs::read(bad.join("log")).unwrap(), b"not a log");
+        }
+        // Nor is a session taken for one that never started when it only lost its log.
+        let store = Store::create(&root, &head(Role::Guest), b"").unwrap();
+        set_pending_wait(&store, &pending()).unwrap();
+        store.close().wait().unwrap();
+        fs::remove_file(root.join("guest-abc-_123").join("log")).unwrap();
+        let opened = Store::open(&root, Role::Guest, "abc-_123");
+        assert!(matches!(opened, Err(OpenError::Unreadable)));
     }
 
     #[cfg(unix)]
@@ -1605,8 +2053,8 @@ mod tests {
         let (tmp, root) = root();
         let dir = root.join("host-abc-_123");
         let store = Store::create(&root, &head(Role::Host), b"").unwrap();
-        store.set_pending(&pending()).unwrap();
-        store.close().unwrap();
+        set_pending_wait(&store, &pending()).unwrap();
+        store.close().wait().unwrap();
         let check = || {
             assert_eq!((mode(&root), mode(&dir)), (0o700, 0o700));
             for name in ["log", "lock", "pending.json"] {
@@ -1620,7 +2068,7 @@ mod tests {
         }
         let (store, _) = Store::open(&root, Role::Host, "abc-_123").unwrap();
         check();
-        store.close().unwrap();
+        store.close().wait().unwrap();
         // A link in place of the log, or of the folder, isn't followed.
         let elsewhere = tmp.path().join("elsewhere");
         fs::rename(dir.join("log"), &elsewhere).unwrap();
@@ -1636,9 +2084,9 @@ mod tests {
         let raw = |s: &str| RawValue::from_string(s.into()).unwrap();
         Pending {
             v: VERSION,
-            epoch: "e".into(),
-            seq: 4,
-            h: "h".into(),
+            epoch: head(Role::Guest).epoch,
+            seq: 0,
+            h: head(Role::Guest).epoch,
             count: 7,
             out: Some(raw(r#"{"id":"c:7","base":3,"steps":{"undo":true}}"#)),
             wait: vec![raw("{}")],
@@ -1653,15 +2101,14 @@ mod tests {
         (head.invite, head.seat) = (Some("writan-p2p://x".into()), Some("seat".into()));
         let store = Store::create(&root, &head, b"").unwrap();
         assert!(store.pending().unwrap().is_none());
-        store.set_pending(&pending()).unwrap();
-        store
-            .set_pending(&Pending {
-                count: 8,
-                out: None,
-                ..pending()
-            })
-            .unwrap();
-        store.close().unwrap();
+        set_pending_wait(&store, &pending()).unwrap();
+        let newer = Pending {
+            count: 8,
+            out: None,
+            ..pending()
+        };
+        set_pending_wait(&store, &newer).unwrap();
+        store.close().wait().unwrap();
         let (store, got) = Store::open(&root, Role::Guest, "abc-_123").unwrap();
         assert_eq!(got.head, head);
         let back = store.pending().unwrap().unwrap();
@@ -1675,6 +2122,62 @@ mod tests {
         // Damaged, it's an error and not "nothing unsent".
         fs::write(dir.join("pending.json"), b"{").unwrap();
         assert!(store.pending().is_err());
+    }
+
+    #[test]
+    fn unsent_changes_wait_for_what_they_build_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pending.json");
+        let all = ops(2, "x");
+        let disk = Fake::default();
+        {
+            let mut p = disk.0.lock().unwrap();
+            (p.stuck, p.bad_sync) = (true, Some(2));
+        }
+        let w = writer(&disk);
+        let (tx, rx) = channel();
+        let put = |json: &[u8], base: (u64, &str)| {
+            let tx = tx.clone();
+            let done = Box::new(move |r| tx.send(r).unwrap());
+            w.put_pending(tmp.path(), json.to_vec(), base, done)
+        };
+        // Not on a change the log doesn't have, or has another history of.
+        for base in [(1, all[0].h()), (0, "other")] {
+            assert_eq!(put(b"no", base), Err(StoreError::OutOfOrder));
+        }
+        w.put(&Record::Op(all[0].clone()), None).unwrap();
+        put(b"one", (1, all[0].h())).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!path.exists(), "before its change was synced");
+        disk.0.lock().unwrap().stuck = false;
+        assert_eq!(rx.recv().unwrap(), Ok(()));
+        assert_eq!(fs::read(&path).unwrap(), b"one");
+        // The next sync fails, so the ones from before stay.
+        w.put(&Record::Op(all[1].clone()), None).unwrap();
+        put(b"two", (2, all[1].h())).unwrap();
+        assert!(matches!(rx.recv().unwrap(), Err(StoreError::Io(..))));
+        assert_eq!(fs::read(&path).unwrap(), b"one");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unsent_changes_that_may_have_been_replaced_arent_called_unsaved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("session");
+        fs::create_dir(&dir).unwrap();
+        replace_pending(&dir, b"one").unwrap();
+        // Nothing was replaced: there's no room for the new file's name.
+        fs::create_dir(dir.join("pending.new")).unwrap();
+        let told = replace_pending(&dir, b"two");
+        assert!(matches!(told, Err(StoreError::Io(..))), "{told:?}");
+        assert_eq!(fs::read(dir.join("pending.json")).unwrap(), b"one");
+        fs::remove_dir(dir.join("pending.new")).unwrap();
+        // It was, but the folder can't be synced.
+        if make_unsyncable(&dir) {
+            let told = replace_pending(&dir, b"three");
+            assert!(matches!(told, Err(StoreError::Uncertain(_))), "{told:?}");
+            assert_eq!(fs::read(dir.join("pending.json")).unwrap(), b"three");
+        }
     }
 
     // ── What the log says ──
@@ -1722,6 +2225,15 @@ mod tests {
         assert!(all_saved(&[&one, &local(), &begin, &end]));
         assert!(!all_saved(&[&one, &begin, &local(), &end]));
         assert!(!all_saved(&[&one, &begin, &end, &local()]));
+        // Found to be the first of two saves, it doesn't have the second's comments.
+        let again = save(1, "b", "s0");
+        assert!(!all_saved(&[&one, &begin, &local(), &again, &end]));
+        assert!(all_saved(&[&one, &begin, &local(), &again, &saved(1, "b")]));
+        // Something was cut off.
+        let mut c = contents(vec![one, begin, end]);
+        assert!(c.all_saved());
+        c.cut = 1;
+        assert!(!c.all_saved());
     }
 
     #[test]
@@ -1730,7 +2242,8 @@ mod tests {
         let after = |days: u32, state| fate(state, used, used + DAY * days);
         let (saved, unsaved) = (State::Host { saved: true }, State::Host { saved: false });
         assert_eq!(after(0, State::Over), Fate::Delete);
-        for state in [saved, unsaved, State::Bad, State::Guest] {
+        let (sent, unsent) = (State::Guest { sent: true }, State::Guest { sent: false });
+        for state in [saved, unsaved, State::Bad, sent, unsent] {
             assert_eq!(after(13, state), Fate::Keep);
             assert_eq!(
                 fate(state, used, used - DAY),
@@ -1739,10 +2252,11 @@ mod tests {
             );
         }
         assert_eq!(after(14, saved), Fate::Delete);
-        assert_eq!(after(14, State::Bad), Fate::Delete);
-        assert_eq!(after(1000, unsaved), Fate::Ask, "never without asking");
-        assert_eq!(after(29, State::Guest), Fate::Keep);
-        assert_eq!(after(30, State::Guest), Fate::Delete);
+        assert_eq!(after(29, sent), Fate::Keep);
+        assert_eq!(after(30, sent), Fate::Delete);
+        for state in [unsaved, State::Bad, unsent] {
+            assert_eq!(after(1000, state), Fate::Ask, "never without asking");
+        }
     }
 
     /// `cargo test --release --lib store_latency -- --ignored --nocapture`: how long a change
@@ -1777,7 +2291,7 @@ mod tests {
             drop(tx);
             let mut took: Vec<Duration> = rx.iter().collect();
             let total = began.elapsed();
-            store.close().unwrap();
+            store.close().wait().unwrap();
             took.sort();
             let at = |p: usize| took[(took.len() - 1) * p / 100].as_secs_f64() * 1000.0;
             println!(
