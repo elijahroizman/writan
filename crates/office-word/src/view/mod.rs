@@ -281,6 +281,8 @@ pub struct WordView {
     pub(crate) external_steps: Vec<String>,
     /// Whose edits these are, for the tracked changes they make (see `track`).
     pub(crate) author: String,
+    /// Tracked changes have been made with nobody's name to sign them.
+    pub(crate) unsigned: std::cell::Cell<bool>,
     /// The time now, for the tracked changes edits make; the host sets it.
     pub(crate) now: Option<String>,
     /// A document setting outside the undo history (tracking changes) changed since saving.
@@ -807,6 +809,7 @@ impl WordView {
             comments: None,
             external_steps: Vec::new(),
             author: String::new(),
+            unsigned: Default::default(),
             now: None,
             settings_changed: false,
             next_change_id: Default::default(),

@@ -525,17 +525,16 @@ impl WordView {
     /// Turns recording tracked changes on or off. It's the document's setting: saved with it,
     /// and shared with the other copies.
     pub fn set_tracking(&mut self, on: bool) {
-        if self.tracking() == on {
-            return;
+        if self.take_tracking(on) {
+            self.shared_extra(json!({ "track": on }));
         }
-        crate::word_mut(&mut self.doc).set_track_revisions(on);
-        self.settings_changed = true;
-        self.shared_extra(json!({ "track": on }));
     }
 
     /// Whose edits these are, for the tracked changes they make.
     pub fn set_author(&mut self, name: &str) {
         self.author = name.trim().to_string();
+        self.unsigned.set(false);
+        self.history.seal();
     }
 
     /// The time now (a W3C date-time), for the tracked changes edits make.
@@ -642,6 +641,7 @@ impl WordView {
     /// Keeps where `ids` got to, for the next edit.
     pub(crate) fn ids_used(&self, ids: ChangeIds) {
         self.next_change_id.set(ids.next);
+        self.unsigned.set(self.unsigned.get() || self.author.is_empty());
     }
 
     /// Word keeps the first set of paragraph properties until review. The paragraph
@@ -871,6 +871,8 @@ impl WordView {
         }
         crate::word_mut(&mut self.doc).set_track_revisions(on);
         self.settings_changed = true;
+        // What's typed before and after undoes separately.
+        self.history.seal();
         true
     }
 }

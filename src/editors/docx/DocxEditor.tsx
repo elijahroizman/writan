@@ -161,10 +161,10 @@ export default function DocxTab({ tab, active }: EditorProps) {
 /** Whether they'd rather not give a name for tracked changes: then opening another tracked document doesn't ask again until Writan restarts. */
 let declinedName = false
 
-/** Signs tracked changes with the person's name, following it as it changes, and asks for it once if changes are being tracked and there's none. */
+/** Signs tracked changes with the person's name, following it as it changes, and asks for it once if there's none: when they make their first tracked change, not when they open a document that tracks them. */
 function useTrackedName(editor: WordEngine | null, active: boolean) {
   const name = useName((s) => s.name)
-  const tracking = useWordSelector((e) => e.state.tracking, false)
+  const unsigned = useWordSelector((e) => e.state.unsigned, false)
   // What onReady signed with; setting it again would lay a large document out in full early.
   const signed = useRef<{ editor: WordEngine; name: string }>(null)
   useEffect(() => {
@@ -173,11 +173,11 @@ function useTrackedName(editor: WordEngine | null, active: boolean) {
     signed.current = { editor, name }
   }, [editor, name])
   useEffect(() => {
-    if (!active || !tracking || name || declinedName) return
+    if (!active || !unsigned || name || declinedName) return
     void askName(TRACKING_NEEDS_NAME).then((given) => {
       if (!given) declinedName = true
     })
-  }, [active, tracking, name])
+  }, [active, unsigned, name])
 }
 
 function DocxWorkbench({

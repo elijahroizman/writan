@@ -53,6 +53,8 @@ export interface WordState {
   mathTag?: string
   /** Edits are recorded as tracked changes (the document's setting). */
   tracking: boolean
+  /** Tracked changes have been made here with no name to sign them. */
+  unsigned: boolean
   /** Tracked changes show with their marks, not as the text would be with them accepted. */
   markup: boolean
   page: { current: number; total: number }
@@ -142,6 +144,7 @@ const EMPTY_STATE: WordState = {
   note: null,
   link: null,
   tracking: false,
+  unsigned: false,
   markup: true,
   page: { current: 1, total: 1 },
 }
@@ -253,8 +256,18 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   /** Handles host-owned undo payloads (comments). Set by the document editor. */
   externalSteps?: (payloads: string[], direction: 'undo' | 'redo') => void
 
+  /** The edit that made the first unsigned tracked change, and the revision it left. */
+  private unsignedEdit: { cmd: Record<string, unknown> & { cmd: string }; revision: number } | null = null
+
   /** Runs a command; returns its result. */
   run<T = unknown>(cmd: Record<string, unknown> & { cmd: string }): T {
+    const signed = !this.state.unsigned
+    const out = this.runCommand<T>(cmd)
+    if (signed && this.state.unsigned) this.unsignedEdit = { cmd, revision: this.revision }
+    return out
+  }
+
+  private runCommand<T>(cmd: Record<string, unknown> & { cmd: string }): T {
     const overlayOnly = cmd.cmd === 'setMarks' || cmd.cmd === 'patchMarks'
     if (!overlayOnly) this.finishProgressive()
     if (cmd.cmd === 'insertText' && typeof cmd.text === 'string' && !/[\uD800-\uDFFF]/.test(cmd.text)) {
@@ -370,9 +383,16 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     this.run({ cmd: 'setTracking', on })
   }
 
-  /** Says whose edits these are, for the tracked changes they make. */
+  /**
+   * Says whose edits these are, for the tracked changes they make. The first one, which is what
+   * asks for a name, is made again with it if nothing has changed since.
+   */
   setAuthor(name: string) {
+    const first = this.unsignedEdit
+    this.unsignedEdit = null
+    const again = !!name && first?.revision === this.revision && this.run<boolean>({ cmd: 'undo' })
     this.run({ cmd: 'setAuthor', name })
+    if (again) this.run(first!.cmd)
   }
 
   /** Shows tracked changes with their marks, or the text as it would be with them all accepted. */
