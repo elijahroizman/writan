@@ -608,7 +608,17 @@ fn a_box_in_a_header_or_a_group_is_edited_where_it_shows() {
 fn turned_text_in_a_box_is_edited_where_it_shows() {
     let turned = shape(&format!(r#"<a:xfrm rot="5400000"/>{BOX}"#), &boxed(&para("Turned")), "");
     let up = shape(BOX, &boxed(&para("Turned")), r#"vert="vert270""#);
-    for (graphic, degrees) in [(turned, 90.0), (up, -90.0)] {
+    // A box in the lower half of a group, which is turned.
+    let all = r#"<a:off x="0" y="0"/><a:ext cx="1905000" cy="952500"/>"#;
+    let half = format!(r#"<a:xfrm><a:off x="0" y="476250"/><a:ext cx="1905000" cy="476250"/></a:xfrm>{BOX}"#);
+    let child = shape(&half, &boxed(&para("Turned")), "");
+    let (from, to) = (child.find("<wps:wsp").unwrap(), child.rfind("</a:graphicData>").unwrap());
+    let all = all.to_string() + &all.replace("a:off", "a:chOff").replace("a:ext", "a:chExt");
+    let group = format!(
+        r#"<a:graphicData><wpg:wgp xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><wpg:grpSpPr><a:xfrm rot="5400000">{all}</a:xfrm></wpg:grpSpPr>{}</wpg:wgp></a:graphicData>"#,
+        &child[from..to]
+    );
+    for (graphic, degrees) in [(turned, 90.0), (up, -90.0), (group, 90.0)] {
         let (mut v, mut host) = open(&(anchored(OVER, &at(("page", 100), ("page", 300)), (200, 100), &graphic) + &para("Body")), "<w:p/>");
         // The point where a click goes after the third letter.
         let points = (100..300).step_by(3).flat_map(|x| (240..460).step_by(3).map(move |y| (f64::from(x), f64::from(y))));
