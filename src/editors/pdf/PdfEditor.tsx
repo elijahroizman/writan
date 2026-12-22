@@ -1345,6 +1345,19 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     }
     return new Uint8Array(await call((s) => s.engine.call('save', [])))
   }
+  /**
+   * The document for crash recovery, which has just emptied the journal. An edit made while this waits
+   * for a drawing is in these bytes too, so the journal is emptied again as they're taken.
+   */
+  const snapshotBytes = async () => {
+    const engine = storeRef.current?.engine
+    while (engine?.drawing || inFlightOpsRef.current > 0) {
+      await queue.current
+      await engine?.drawing
+      if (!engine?.drawing && !inFlightOpsRef.current) walRef.current.reset()
+    }
+    return saveBytes()
+  }
   useEffect(
     () =>
       registerEditor(tab.id, {
@@ -1374,7 +1387,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         // Without the field or drawing that's still open. An operation on its way would be both in these
         // bytes and in the journal after them, so until it's through there are none.
         get committedBytes() {
-          return inFlightOpsRef.current > 0 ? undefined : saveBytes
+          return inFlightOpsRef.current > 0 ? undefined : snapshotBytes
         },
         markSaved: () => {
           const written = lastWritten.current

@@ -222,6 +222,9 @@ try {
       return call.call(this, method, ...rest)
     }
   })
+  // Replaced before its drawing is in, an answer shown on two pages leaves nothing behind on either.
+  await type('Shared', 'Žofie Čapková')
+  await type('Shared', 'I')
   await type('Plain', 'Dvořáček')
   // Another answer doesn't wait for that font either.
   await type('Name', 'Šimůnek')
@@ -255,6 +258,10 @@ try {
   await page.waitForSelector('.pdf-pages canvas')
   assert.ok((await ink(...LATE)) > 60, 'and has it')
   assert.ok((await ink(...PLACES.Name)) > 60, 'and the one after it')
+  for (const name of ['Shared', 'Shared, page 2']) {
+    const dark = await ink(...PLACES[name])
+    assert.ok(dark > 0 && dark < 60, `${name} shows only its last answer (${dark} dark pixels)`)
+  }
 
   // Nor does an answer get lost when its drawing fails.
   await page.evaluate(() => {
