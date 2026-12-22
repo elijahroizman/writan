@@ -28,3 +28,15 @@ export const unsavedApply = (path: string, sha256: string, delta: Uint8Array) =>
 export function forgetUnsaved(path: string) {
   if (isTauri) void core().then(({ invoke }) => invoke('unsaved_forget', { path })).catch(() => {})
 }
+
+// ── The keys what's stored of those edits is encrypted with (src-tauri/src/remote/keys.rs)
+
+/** A new key, written to a file of its own. */
+export async function newKey(): Promise<{ id: string; bytes: Uint8Array }> {
+  const all = asBytes(await (await core()).invoke('unsaved_key_new'))
+  return { id: new TextDecoder().decode(all.subarray(0, 32)), bytes: all.subarray(32) }
+}
+export const readKey = async (id: string) => asBytes(await (await core()).invoke('unsaved_key', { id }))
+export const deleteKey = async (id: string) => (await core()).invoke<void>('unsaved_key_delete', { id })
+/** Deletes every key but these. */
+export const keepKeys = async (ids: string[]) => (await core()).invoke<void>('unsaved_keys_keep', { ids })

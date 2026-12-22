@@ -167,7 +167,7 @@ The server's home folder then opens in the sidebar. There's nothing to install o
 
 LaTeX is the exception: TeX runs on your computer and needs the file there, so a `.tex` file on a server can be edited but not made into a PDF. Save a copy on your computer for that.
 
-**If the connection drops**, keep typing. Only your unsaved edits are kept on this computer, so a crash can't lose them, and they're deleted once the server has them. Writan connects again by itself, saves what's waiting, and goes on with a big file where it stopped. If the server wants a password again, it waits until you click **Retry**. A tab you close or quit with before the server has your changes doesn't lose them without asking, and after a restart they come back once the server can be reached.
+**If the connection drops**, keep typing. Only your unsaved edits are kept on this computer, encrypted, so a crash can't lose them. Once the server has them, what was kept here can't be read any more. Writan connects again by itself, saves what's waiting, and goes on with a big file where it stopped. If the server wants a password again, it waits until you click **Retry**. A tab you close or quit with before the server has your changes doesn't lose them without asking, and after a restart they come back once the server can be reached.
 
 **AI agents on the server**, such as Claude Code or Codex in an `ssh` session, can work in the documents you have open from it, as you watch. Once you've connected to the server from Writan, run one of these there, and start a new session in the agent:
 

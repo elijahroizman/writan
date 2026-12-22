@@ -6,6 +6,7 @@ import { showDialog } from '../lib/dialogs'
 import * as platform from '../lib/platform'
 import { isOffline, isServerPath, machineName, onMachine, parseRemotePath } from '../lib/remote'
 import { useServers } from '../lib/servers'
+import { decrypt } from '../lib/serverKeys'
 import { isGone, unsavedApply, unsavedBase } from '../lib/unsaved'
 import { autosaveHooks, ensureTabLoaded, forgetDisk, getEditor, keptEdits, newId, onEdited, recoveryHooks, saveError, serverHooks, setWaiting, useWorkspace, wakeTab } from './workspace'
 
@@ -29,14 +30,19 @@ export function loadKeptEdits(tabId: string): Promise<void> {
   if (!kept) return Promise.resolve()
   const job = (async () => {
     try {
-      const { path, base, delta, ops } = kept
-      const bytes = delta ? await unsavedApply(path, base, delta) : await unsavedBase(path, base)
+      const { key, delta, ops = [] } = kept
+      const [path, base] = [kept.path!, kept.base!]
+      const edits = delta && (await decrypt(key, delta))
+      const log = await Promise.all(ops.map(async (op) => new TextDecoder().decode(await decrypt(key, op as Uint8Array))))
+      const bytes = edits ? await unsavedApply(path, base, edits) : await unsavedBase(path, base)
       // Closed or discarded meanwhile.
       if (keptEdits.get(tabId) !== kept) return
       keptEdits.delete(tabId)
       useWorkspace.setState((s) => ({
-        tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, bytes, recoveryOps: ops?.length ? ops : undefined, deferred: false, waiting: undefined, loadId: t.loadId + 1 } : t)),
+        tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, bytes, recoveryOps: log.length ? log : undefined, deferred: false, waiting: undefined, loadId: t.loadId + 1 } : t)),
       }))
+      // Only its editor can save them (lib/recovery.ts), also if nobody looks at the tab.
+      wakeTab(tabId)
     } catch (err) {
       if (keptEdits.get(tabId) !== kept) return
       serverHooks.failed(kept.path, err)

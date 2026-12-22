@@ -223,7 +223,7 @@ export function wakeTab(tabId: string) {
 const pendingDeferredLoads = new Map<string, Promise<void>>()
 
 /** Edits kept of a server's file, for a tab that waits to have them put back. */
-export const keptEdits = new Map<string, { path: string; base: string; delta?: Uint8Array; ops?: string[] }>()
+export const keptEdits = new Map<string, RecoveredDoc>()
 
 export function setWaiting(tabId: string, waiting: WaitingFor) {
   useWorkspace.setState((s) => ({ tabs: s.tabs.map((t) => (t.id === tabId && t.deferred ? { ...t, waiting } : t)) }))
@@ -558,6 +558,8 @@ export interface RecoveredDoc {
   server?: boolean
   /** Edits as a delta on version `base`. Missing when `ops` are all of them. */
   delta?: Uint8Array
+  /** What `delta` and `ops` are encrypted with, for a file on a server (lib/serverKeys.ts). */
+  key?: string
   /** Digest of the file as that tab last read or wrote it, to tell whether it changed since. */
   base: string | null
   /** Where the tab was in the tab bar. */
@@ -566,7 +568,7 @@ export interface RecoveredDoc {
   /** Generation token matching this base snapshot to its WAL entries in `writan-recovery-wal`. */
   walGen?: string
   /** Sequential WAL delta ops recorded after `bytes` (not stored on the base `docs` row). */
-  ops?: string[]
+  ops?: (string | Uint8Array)[]
 }
 
 /** Crash recovery plugs in here (see lib/recovery.ts); until it does, nothing is kept. */
@@ -1676,9 +1678,9 @@ async function recover(session: Session): Promise<Map<string, string>> {
       tab = open ? { ...open, ...shell } : { ...shell, id: newId(), loadId: 0 }
       if (open) tabs[tabs.indexOf(open)] = tab
       else tabs.splice(Math.max(0, Math.min(doc.index, tabs.length)), 0, tab)
-      keptEdits.set(tab.id, { path: doc.path!, base: doc.base!, delta: doc.delta, ops: doc.ops })
+      keptEdits.set(tab.id, doc)
     } else if (open) {
-      tab = { ...open, bytes: doc.bytes, recoveryOps: doc.ops?.length ? doc.ops : undefined, deferred: false, loadId: open.loadId + 1, dirty: true, recovered: true }
+      tab = { ...open, bytes: doc.bytes, recoveryOps: doc.ops?.length ? (doc.ops as string[]) : undefined, deferred: false, loadId: open.loadId + 1, dirty: true, recovered: true }
       tabs[tabs.indexOf(open)] = tab
     } else {
       const onDisk = !!doc.path && !doc.path.startsWith('browser:') && kindFromPath(doc.path) === doc.kind && (await platform.pathExists(doc.path).catch(() => false))
@@ -1688,7 +1690,7 @@ async function recover(session: Session): Promise<Map<string, string>> {
         title: doc.title,
         path: onDisk ? doc.path : null,
         bytes: doc.bytes,
-        recoveryOps: doc.ops?.length ? doc.ops : undefined,
+        recoveryOps: doc.ops?.length ? (doc.ops as string[]) : undefined,
         loadId: 0,
         dirty: true,
         recovered: true,
