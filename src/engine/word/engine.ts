@@ -502,6 +502,8 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     if (!this.waitsForCode) return true
     try {
       await loadOnDemand(this.module)
+      // What was drawn without its code can have equations, which were waiting to ask for their font.
+      if (!this.disposed && this.doc.hasMath()) await giveMathFont(this.module)
     } catch (err) {
       throw new Error('Something in this document couldn’t be drawn. Check your connection and try again.', { cause: err })
     }
