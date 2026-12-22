@@ -143,6 +143,18 @@ The relay takes a change once. When a copy's change has the id of its last one, 
 
 Someone who sleeps or loses the network says nothing. iroh asks the other side for a sign of life every 5 seconds, and both sides give the other up after 12 seconds of nothing (`SILENCE` in `p2p.rs`). QUIC has a limit of its own, set to the same, but it starts again when iroh tries another way to the other side.
 
+## The session on disk
+
+While a document is shared from the app, its session is also kept in a file on the host's computer: the opening bytes, every change, and each save of the document (`store.rs`, [the format](collaboration-todo.md#what-the-host-keeps)). Nothing reads it yet. It's for resuming after Writan quits or crashes.
+
+**Nobody hears of a change before it's on disk**, its sender included. `keep.rs` numbers what goes in the file, and whatever the relay answers waits for the last number there is by then, in order: a change for itself, and a caret or a newcomer's welcome for the changes before it. The file's own thread writes what's waiting, syncs once and says so, and `server.rs` then sends what waited. Nothing waits with the relay's lock held, so one document's disk doesn't hold up another's.
+
+**Sharing never depends on it.** When the disk is full or fails, when a change has waited 2 seconds, when more than 128 MB waits, or when the file reaches 200 MB, everything waiting goes out, the file is deleted, and sharing goes on without one, as it did before there were any. It isn't tried again in that session. The host's page hears `unkept` with why, and keeps it in `Share.unkept`. Nothing shows it, since no session can be resumed yet.
+
+**Saves.** Before the page writes the document's file, it waits up to a second for its own changes to come back (`beforeSaving`). At the moment it takes the document's bytes it reads the number of the last change in them. Right before each write over the document's file, once the file is known to be what the save expects, it sends `save` with that number and the SHA-256 of the new file and of the one it replaces. The relay answers `noted` once that's on disk. Then the page writes the file, and sends `saved`. It waits at most a second for `noted` too, for each save on its own. A save isn't noted when the bytes have a change the relay hasn't taken, or when it goes to another file (Save As, or Keep Both after a conflict): `head` names one file.
+
+**It goes when sharing ends**, however that happens. What was still waiting then isn't sent any more, only the ending. The host never got those changes, so whoever made one is told it didn't arrive, and nobody who was just joining is given a copy that has it. After a crash the file is left, and the next launch deletes it (`clear_left`), since nothing can resume it. What the host hadn't saved is in crash recovery, as for any document. Files that another Writan has open or a later one wrote are left alone.
+
 ## When sharing stops
 
 The others' last changes are usually still on their way: a copy sends one at a time. So before the host stops sharing, closes the tab, quits or installs an update, its page gets them first (`collect` in `session.ts`):
@@ -203,5 +215,7 @@ Only the relay's address would change. `relay.rs` uses no sockets and no Tauri, 
 Everything sharing doesn't do yet, including the rare cases where copies can disagree, is in [limits and what's left](collaboration-todo.md).
 
 ## Tests
+
+`file_tests` in `server.rs` shares documents over disks that are slow, stuck, full or failing. `tests/stress/ui/collab-file.mjs` reads the session's file while two browsers share (`collab-relay --files <folder>`), and `tests/stress/perf/collab-latency.mjs` measures how long what one person types takes to reach the other. The comparison in CI has one page and no relay, so run that by hand when you change the relay: with a `VITE_TEST_HOOKS=1` build in `vite preview` and a release build of the relay from each side, `WRITAN_URL=<preview> RELAY_BIN=<relay> FILES=<folder on the disk> node tests/stress/perf/collab-latency.mjs 12`, in turns. Leave `FILES` out for a relay without files.
 
 Each layer's `view/collab.rs` has a `Room`: copies of a document and a relay in memory, driven through concurrent edits. `tests/stress/ui/collab.mjs` shares documents between two browsers through the standalone relay (`src-tauri/relay`, a package that builds without Tauri from the app's own files). The tests that share documents each start a relay of their own; `cargo build -p collab-relay` in `src-tauri`, then `npm run test:browser -- --sharing`, runs them all, as CI does. `tests/stress/ui/collab-conflicts.mjs` holds one browser's changes back on their way to the relay, so both people change the same paragraph, slide or cell at once, and checks what merges and the note for what doesn't. `tests/stress/ui/agents-undo.mjs` undoes an agent's edits in each kind of document. `TestNet` puts copies on connections that take time, with a clock of its own: Word and PowerPoint each have a `random_edits_on_slow_connections_converge` on it. Each layer also has a test that makes random changes as a person and an agent and checks that undoing the agent's keeps what the person typed; `ROUNDS` sets how many rounds it goes through.

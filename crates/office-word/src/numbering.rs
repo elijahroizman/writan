@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 
 use office_core::formats::docx::val;
+use office_core::symbols;
 use office_core::xml::{ns, Element, XmlDoc};
 use serde::{Deserialize, Serialize};
 
@@ -232,9 +233,16 @@ fn read_level(l: &Element, i: u8) -> Level {
         Some(n) if n <= i => Some(n - 1),
         _ => i.checked_sub(1),
     };
+    let format = child("numFmt").unwrap_or("decimal").to_string();
+    let mut text = child("lvlText").unwrap_or("").to_string();
+    if format == "bullet" {
+        if let Some(font) = l.path(ns::W, &["rPr", "rFonts"]).and_then(|f| f.attr_ns(ns::W, "ascii")) {
+            text = symbols::to_unicode(font, &text).into_owned();
+        }
+    }
     Level {
-        format: child("numFmt").unwrap_or("decimal").to_string(),
-        text: child("lvlText").unwrap_or("").to_string(),
+        format,
+        text,
         start: child("start").and_then(|s| s.parse().ok()).unwrap_or(1),
         restart,
         paragraph_style: child("pStyle").map(str::to_string),
@@ -242,8 +250,8 @@ fn read_level(l: &Element, i: u8) -> Level {
     }
 }
 
-/// A bullet as text: Word's bullets are often characters in the Symbol or Wingdings fonts,
-/// which mean nothing outside them; those become the bullets they look like.
+/// A bullet as text. A symbol font's is already what it draws; one from a font not known here gets
+/// the likeliest bullet.
 fn bullet(text: &str) -> String {
     match text.chars().next() {
         Some('\u{F0B7}') | Some('\u{F06C}') | None => "•".into(),
@@ -493,5 +501,21 @@ mod tests {
         let n = Numbering::parse(&office_core::xml::parse(xml.as_bytes()).unwrap());
         let labels = n.labels(["1", "1", "2"].map(|num| Some((num.to_string(), 0))));
         assert_eq!(labels, ["(a)", "(b)", "(a)"].map(|l| Some(l.to_string())));
+    }
+
+    #[test]
+    fn bullets_in_symbol_fonts_show_what_the_font_draws() {
+        let level = |font: &str, text: &str| {
+            let xml = format!(
+                r#"<w:lvl xmlns:w="{}"><w:numFmt w:val="bullet"/><w:lvlText w:val="{text}"/><w:rPr><w:rFonts w:ascii="{font}"/></w:rPr></w:lvl>"#,
+                ns::W
+            );
+            label(&[read_level(&office_core::xml::parse_element(&xml).unwrap(), 0)], 0, &[1; 9])
+        };
+        assert_eq!(level("Wingdings", "\u{A8}"), "□");
+        assert_eq!(level("Wingdings", "\u{F0D8}"), "➢");
+        assert_eq!(level("Symbol", "\u{F0B7}"), "•");
+        assert_eq!(level("Some Symbols", "\u{F0B7}"), "•");
+        assert_eq!(level("Courier New", "o"), "◦");
     }
 }
