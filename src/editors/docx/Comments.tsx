@@ -938,7 +938,7 @@ export function CommentPeek({ store, id, at }: { store: CommentStore; id: string
 }
 
 /** The inspector's Comments section: add one on the selected text, and every thread in the document. */
-export function CommentsSection({ store, editor, canAdd, children }: { store: CommentStore; editor: Editor | null; canAdd: boolean; children?: ReactNode }) {
+export function CommentsSection({ store, editor, canAdd, note, children }: { store: CommentStore; editor: Editor | null; canAdd: boolean; note?: string | null; children?: ReactNode }) {
   useComments(store)
   const open = store.threads.filter((t) => !t.resolved).length
   return (
@@ -959,6 +959,7 @@ export function CommentsSection({ store, editor, canAdd, children }: { store: Co
         </span>
       }
     >
+      {note && <p className="comments-note">{note}</p>}
       {store.draft && (
         <div className="comment active">
           <div className="comment-quote">{store.draft.text}</div>

@@ -139,6 +139,18 @@ function frontendManifest(): Plugin {
   }
 }
 
+/** Says which engine a web build has, for `webBuildFor` in src/collab/version.ts to find out before offering it. */
+function webBuild(): Plugin {
+  return {
+    name: 'writan:web-build',
+    apply: 'build',
+    generateBundle() {
+      const { engine } = JSON.parse(readFileSync(join(import.meta.dirname, 'src/engine/wasm/engine-id.json'), 'utf8')) as { engine: string }
+      this.emitFile({ type: 'asset', fileName: 'engine.json', source: `${JSON.stringify({ engine, version })}\n` })
+    },
+  }
+}
+
 export default defineConfig({
   plugins: [
     react(),
@@ -165,7 +177,7 @@ export default defineConfig({
       },
     },
     servePlugins(),
-    ...(web ? [] : changedFrontend ? [frontendManifest()] : [frontendKit()]),
+    ...(web ? [webBuild()] : changedFrontend ? [frontendManifest()] : [frontendKit()]),
   ],
   define: { __APP_VERSION__: JSON.stringify(version), __SYSTEM_OCR__: JSON.stringify(systemOcr) },
   clearScreen: false,

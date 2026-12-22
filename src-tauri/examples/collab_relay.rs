@@ -15,7 +15,8 @@
 //! `--p2p` also shares every session over the internet, as the app does: it puts each new one in
 //! the code directory (`WRITAN_JOIN_URL`, or Writan's) and prints `code <session> <code>`. Guests,
 //! such as the web build (docs/internals/web.md), join with the code and are let in after a
-//! second, without asking anyone.
+//! second, without asking anyone. They need the engine `--engine` names, as printed by
+//! `node scripts/engine-id.mjs`; `--version` goes along for what they're told when it isn't theirs.
 
 use std::collections::HashSet;
 use std::io::Write;
@@ -23,7 +24,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use writan_lib::collab::directory;
-use writan_lib::collab::p2p::{HostEvents, P2pHost};
+use writan_lib::collab::p2p::{Build, HostEvents, P2pHost};
 use writan_lib::collab::relay::Policy;
 use writan_lib::collab::server::Server;
 
@@ -32,6 +33,7 @@ fn main() {
     let mut mcp: Option<String> = None;
     let mut bridge: Option<String> = None;
     let mut p2p = false;
+    let mut build = Build::default();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -44,8 +46,10 @@ fn main() {
             "--mcp" => mcp = args.next(),
             "--bridge" => bridge = args.next(),
             "--p2p" => p2p = true,
+            "--engine" => build.engine = args.next().unwrap_or_default(),
+            "--version" => build.version = args.next().unwrap_or_default(),
             _ => exit(&format!(
-                "unknown argument {arg}; usage: collab_relay [--port N] [--mcp TOKEN --bridge KEY] [--p2p]"
+                "unknown argument {arg}; usage: collab_relay [--port N] [--mcp TOKEN --bridge KEY] [--p2p --engine ID --version V]"
             )),
         }
     }
@@ -67,7 +71,7 @@ fn main() {
             .enable_all()
             .build()
             .unwrap()
-            .block_on(share_over_internet(server));
+            .block_on(share_over_internet(server, build));
     }
     loop {
         std::thread::park();
@@ -93,9 +97,9 @@ impl HostEvents for LetIn {
     }
 }
 
-async fn share_over_internet(server: Server) -> ! {
+async fn share_over_internet(server: Server, build: Build) -> ! {
     let cell = Arc::new(OnceLock::new());
-    let host = P2pHost::start(server.bridge(), Arc::new(LetIn(cell.clone())))
+    let host = P2pHost::start(server.bridge(), Arc::new(LetIn(cell.clone())), build)
         .await
         .unwrap_or_else(|e| exit(&e));
     let host = cell.get_or_init(|| host);

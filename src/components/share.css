@@ -306,3 +306,9 @@ body:has(.share-panel) .join-request {
 .agent-undo-note:empty {
   display: none;
 }
+
+/* What else to do when the person sharing has another version. */
+.share-other {
+  display: flex;
+  gap: 8px;
+}

@@ -17,6 +17,7 @@ import { AgentUndoButton } from '../components/AgentUndoButton'
 import { ShareButton, ShareFaces } from '../components/ShareButton'
 import { Button, CenterState, KindIcon, LinkButton, Logo, Spinner, Switch, TextField } from '../components/ui'
 import { LostChanges } from '../collab/LostChanges'
+import { OtherVersion } from '../collab/version'
 import { engineOf, join, SHAREABLE, useCollab } from '../collab/session'
 import { parseCode, parseInvite } from '../collab/transport'
 import { onWebWaiting } from '../collab/webJoin'
@@ -60,6 +61,8 @@ function remembered(): { name: string } | null {
 }
 
 function reasonOf(message: string): WebJoinFailure {
+  if (/version of Writan|build of Writan|different versions/i.test(message)) return 'version'
+  if (/look for your name/i.test(message)) return 'no-answer'
   if (/didn.t let you in|denied/i.test(message)) return 'denied'
   if (/expired|new code|isn.t valid/i.test(message)) return 'expired'
   if (/isn.t (being )?shared|no one|nobody|not found|no-session/i.test(message)) return 'no-session'
@@ -180,7 +183,7 @@ function Landing() {
   )
 }
 
-type Phase = { at: 'joining'; asked: boolean } | { at: 'failed'; message: string } | { at: 'open'; tabId: string }
+type Phase = { at: 'joining'; asked: boolean } | { at: 'failed'; message: string; web: string | null } | { at: 'open'; tabId: string }
 
 /** The document, once it's here: a slim bar above its editor. */
 function Joined({ tabId }: { tabId: string }) {
@@ -334,7 +337,7 @@ export default function WebApp() {
       if (attempts.current !== attempt) return
       const message = String((err as Error)?.message ?? err)
       track('web_join_failed', { reason: reasonOf(message) })
-      setPhase({ at: 'failed', message })
+      setPhase({ at: 'failed', message, web: err instanceof OtherVersion ? err.web : null })
     } finally {
       asked()
     }
@@ -368,9 +371,15 @@ export default function WebApp() {
           <h1>Couldn’t join</h1>
           <p className="muted">{phase.message}</p>
           <div className="web-actions">
-            <Button variant="primary" onClick={() => void start()}>
-              Try again
-            </Button>
+            {phase.web ? (
+              <Button variant="primary" onClick={() => location.assign(phase.web!)}>
+                Open in their version
+              </Button>
+            ) : (
+              <Button variant="primary" onClick={() => void start()}>
+                Try again
+              </Button>
+            )}
             <DownloadWritan place="landing" />
           </div>
         </div>

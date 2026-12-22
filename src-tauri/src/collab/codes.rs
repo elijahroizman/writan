@@ -2,8 +2,9 @@
 //!
 //! The host's relay keeps a code for each shared session and answers lookups for it: over HTTP
 //! at `GET /join/<code>` on the relay's port, and over UDP on `DISCOVERY_PORT`, where a guest
-//! broadcasts `writan-join 2 <code>`. Either answer is `{"session", "key", "id", "port"}`: the
-//! host's iroh endpoint and its UDP port, and a key to ask to join with (`p2p.rs`). The guest
+//! broadcasts `writan-join 2 <code>`. Either answer is `{"session", "key", "id", "port",
+//! "engine", "version"}`: the host's iroh endpoint and its UDP port, a key to ask to join with
+//! (`p2p.rs`), and which engine it has, since only copies with the same edit together. The guest
 //! dials that endpoint at the address the answer came from, over QUIC, and waits there for the
 //! host to let them in, as over the internet. The answer holds no token, so finding a code doesn't
 //! let anyone in, and nothing of the document crosses the network unencrypted.
@@ -26,7 +27,7 @@ use std::time::{Duration, Instant};
 use iroh::{EndpointAddr, EndpointId};
 use serde::{Deserialize, Serialize};
 
-use super::p2p::{self, DirectoryEntry};
+use super::p2p::{self, Build, DirectoryEntry};
 
 /// Where relays listen for broadcast lookups, and where a guest looks over TCP first.
 pub const DISCOVERY_PORT: u16 = 47811;
@@ -55,6 +56,9 @@ pub struct Found {
     pub id: EndpointId,
     /// The endpoint's UDP port.
     pub port: u16,
+    /// The host's, as in `DirectoryEntry`.
+    #[serde(flatten)]
+    pub build: Build,
 }
 
 impl Found {
@@ -64,6 +68,7 @@ impl Found {
             addr: EndpointAddr::new(self.id).with_ip_addr(SocketAddr::from((ip, self.port))),
             session: self.session,
             key: self.key,
+            build: self.build,
         })
     }
 }
@@ -229,6 +234,7 @@ pub(crate) fn test_found(session: &str) -> Found {
         key: "key".into(),
         id: iroh::SecretKey::from_bytes(&[7; 32]).public(),
         port: 47812,
+        build: Build::default(),
     }
 }
 

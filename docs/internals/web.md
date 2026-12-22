@@ -18,6 +18,8 @@ The host's app does nothing new for the first join: a browser guest asks to be l
 
 Each copy applies the others' changes with its own engine, so a guest's engine has to be the sharer's. Each release's web build stays at its own address on Cloudflare Pages, in the project `writan`, a branch per version (`webAlias` in `src/collab/webLink.ts`). The app's link names its own version, so it opens the build that matches. `https://writan.pages.dev` is the latest stable release's build. Opened without a code, it offers to type one.
 
+A code typed there can be from any version, so the page checks the sharer's engine first ([one engine for everyone](collaboration.md#one-engine-for-everyone)). When it isn't this build's, the page offers the sharer's version's build instead, if that's published. Each build has an `engine.json` that says which engine it has, and `scripts/deploy-web.mjs` lets the app and the other builds read it. Pages answers a file that isn't there with the page itself and a 200, so only an `engine.json` with the right id counts.
+
 `.github/workflows/web.yml` builds and publishes it; its header lists the secrets it needs. A link from a copy you built yourself names a version that may not have a build.
 
 ## Building and testing
