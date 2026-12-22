@@ -45,16 +45,18 @@ const GLUE_IMPORTS: { [K in EngineKind]: () => Promise<Engines[K]> } = {
 
 interface EngineState<K extends EngineKind> {
   ready: Promise<Engines[K]> | null
+  /** The compiled code, which Word's second file is checked against (onDemand.ts). */
+  wasm: Promise<WebAssembly.Module> | null
   /** The module once it has started: what an idle reset resets. */
   loaded: Engines[K] | null
   holders: number
   idleTimer: ReturnType<typeof setTimeout> | undefined
 }
 
-const newState = <K extends EngineKind>(): EngineState<K> => ({ ready: null, loaded: null, holders: 0, idleTimer: undefined })
+const newState = <K extends EngineKind>(): EngineState<K> => ({ ready: null, wasm: null, loaded: null, holders: 0, idleTimer: undefined })
 const states: { [K in EngineKind]: EngineState<K> } = { word: newState(), slides: newState(), sheets: newState() }
 
-async function compileWasm(url: string): Promise<WebAssembly.Module> {
+export async function compileWasm(url: string): Promise<WebAssembly.Module> {
   if (typeof WebAssembly.compileStreaming === 'function') {
     try {
       return await WebAssembly.compileStreaming(fetch(url))
@@ -80,6 +82,7 @@ export function loadEngine<K extends EngineKind>(kind: K): Promise<Engines[K]> {
     // Prevent an unhandled rejection if fetch/compile fails before GLUE_IMPORTS settles;
     // engine.default() still observes the rejection and clears state.ready below.
     wasmModule.catch(() => {})
+    state.wasm = wasmModule
     state.ready = GLUE_IMPORTS[kind]()
       .then(async (engine) => {
         await engine.default({ module_or_path: wasmModule })
@@ -92,6 +95,11 @@ export function loadEngine<K extends EngineKind>(kind: K): Promise<Engines[K]> {
       })
   }
   return state.ready
+}
+
+/** The compiled code of a format's module that has loaded. */
+export function engineCode(kind: EngineKind): Promise<WebAssembly.Module> {
+  return states[kind].wasm ?? Promise.reject(new Error('The engine has not started.'))
 }
 
 /**
