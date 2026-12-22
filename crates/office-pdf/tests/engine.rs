@@ -196,6 +196,10 @@ fn radial_gradients_outlines_and_gradient_lines() {
     let shades: Vec<_> = pdf.objects.values().filter_map(|o| o.as_dict().ok()?.get(b"ShadingType").ok()?.as_i64().ok()).collect();
     // The clear ones have a second for how clear they are.
     assert_eq!((shades.iter().filter(|t| **t == 3).count(), shades.iter().filter(|t| **t == 2).count()), (3, 2), "{shades:?}");
+    // All three have the same colors, and the clear ones are as clear as each other.
+    let ramps =
+        pdf.objects.values().filter(|o| o.as_dict().is_ok_and(|d| d.get(b"FunctionType").is_ok_and(|t| t.as_i64().is_ok_and(|t| t == 3))));
+    assert_eq!(ramps.count(), 2);
     let operations = ops(&pdf, first);
     assert!(operations.iter().any(|o| o.operator == "W") && operations.iter().any(|o| o.operator == "Do"));
     // One mask for each clear gradient (the line's is in its own drawing), and one for the line.
