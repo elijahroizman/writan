@@ -359,15 +359,18 @@ export function JoinDialog() {
   if (words) {
     return (
       <Modal placement="top" dim="light" layer="picker" closeOnEscape onClose={close}>
-        <div className="dialog share-join" role="dialog" aria-modal="true" aria-labelledby="join-title">
+        <div className="dialog share-join" role="dialog" aria-modal="true" aria-labelledby="join-title" aria-describedby="join-words">
           <div className="dialog-text">
             <h2 id="join-title">Waiting to be let in…</h2>
           </div>
-          <div className="share-body" role="status">
-            <JoinWords words={words} name="the person sharing" />
+          <div className="share-body">
+            <JoinWords id="join-words" words={words} name="the person sharing" />
           </div>
           <div className="dialog-actions">
-            <Button onClick={close}>Cancel</Button>
+            {/* The form this replaces had the focus. Moving it into the dialog also has a screen reader say the words. */}
+            <Button autoFocus onClick={close}>
+              Cancel
+            </Button>
           </div>
         </div>
       </Modal>

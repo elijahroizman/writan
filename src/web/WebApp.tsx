@@ -66,7 +66,7 @@ function reasonOf(message: string): WebJoinFailure {
   if (/didn.t let you in|denied/i.test(message)) return 'denied'
   if (/expired|new code|isn.t valid/i.test(message)) return 'expired'
   if (/isn.t (being )?shared|no one|nobody|not found|no-session/i.test(message)) return 'no-session'
-  if (/too many/i.test(message)) return 'busy'
+  if (/too many|paused for a few/i.test(message)) return 'busy'
   if (/can.t open this kind/i.test(message)) return 'unsupported'
   if (/reach|took too long|didn.t answer|closed the connection|connect/i.test(message)) return 'unreachable'
   return 'other'

@@ -244,7 +244,7 @@ fn is_false(v: &bool) -> bool {
 /// The host's answers to it: for a person without a seat, `commit`, which they answer with a
 /// `Reveal`; `waiting` while the host decides, with that person's `value`; then `ok` with the token
 /// (and for a person, their seat). Or `error` (`no-session`, `expired`, `no-seat`, `version`,
-/// `busy`, `denied`, `timeout`, `bad-message`), which guests have their own words for (`refusal`),
+/// `busy`, `tries`, `denied`, `timeout`, `bad-message`), which guests have their own words for (`refusal`),
 /// and `message`, which guests from before the two words show as it is.
 #[derive(Serialize, Deserialize, Default)]
 struct Answer {
@@ -845,7 +845,7 @@ async fn admit(
                     Ok(())
                 } else {
                     s.waiting = s.waiting.saturating_sub(1);
-                    Err("busy")
+                    Err("tries")
                 }
             }
         };
@@ -2493,7 +2493,7 @@ mod tests {
                 if n <= MAX_TRIES {
                     assert!(a.value.is_some());
                 } else {
-                    assert!(a.value.is_none() && a.error == "busy");
+                    assert!(a.value.is_none() && a.error == "tries");
                 }
                 raw.conn.close(0u32.into(), b"");
                 while host.inner.lock().unwrap().sessions["doc"].waiting > 0 {
