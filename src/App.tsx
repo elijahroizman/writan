@@ -51,7 +51,7 @@ import { useTex } from './state/tex'
 import { syncMenu } from './state/shortcuts'
 import { listenForShortcuts } from './state/keyboard'
 import type { DocTab } from './state/workspace'
-import { collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, SPLIT_KINDS, stripEntries, useWorkspace } from './state/workspace'
+import { collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, savedOrDiscarded, SPLIT_KINDS, stripEntries, useWorkspace } from './state/workspace'
 import { preloadable } from './lib/preloadable'
 
 const CommandPalette = preloadable(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })))
@@ -608,7 +608,7 @@ export async function runCommand(id: string) {
         }
       } finally {
         // Still here: it was called off.
-        releaseShared()
+        quitCalledOff()
         quitting = false
       }
       break
@@ -622,22 +622,25 @@ export async function runCommand(id: string) {
       try {
         const kept = await keepForRestart()
         // Installing can take a while, and the others go on until it asks again.
-        releaseShared()
+        restartCalledOff()
         if (kept) await installUpdate({ restart: true, keep: keepForRestart })
       } finally {
-        releaseShared()
+        restartCalledOff()
         restarting = false
       }
       break
   }
 }
 
-/** The tabs that share their document with others. */
-const sharedTabs = () => useWorkspace.getState().tabs.filter((t) => collabHooks.hosting(t.id))
-
-/** Before the app goes: what the others haven't sent yet, so it's saved with the rest. */
-const collectShared = () => Promise.all(sharedTabs().map((t) => collabHooks.collect(t.id)))
-const releaseShared = () => sharedTabs().forEach((t) => collabHooks.release(t.id))
+/** Before the app goes: gets what the others in shared documents haven't sent yet, so it's saved
+ * with the rest. Returns how to call it off. */
+async function collectShared(): Promise<() => void> {
+  const all = await Promise.all(useWorkspace.getState().tabs.map((t) => collabHooks.collect(t.id)))
+  return () => all.forEach((goOnSharing) => goOnSharing())
+}
+/** What quitting, and installing an update, collected last. */
+let quitCalledOff = () => {}
+let restartCalledOff = () => {}
 
 /**
  * Install and restart: the new version opens where this one was, the way it does after a crash.
@@ -647,7 +650,8 @@ const releaseShared = () => sharedTabs().forEach((t) => collabHooks.release(t.id
  */
 async function keepForRestart(): Promise<boolean> {
   const ws = useWorkspace.getState
-  await collectShared()
+  restartCalledOff()
+  restartCalledOff = await collectShared()
   // Someone else's shared document is theirs to save, once what was done here reaches them.
   const guests = ws().tabs.filter((t) => collabHooks.keeper(t.id) !== null)
   const settled = await Promise.all(guests.map((t) => collabHooks.settled(t.id)))
@@ -687,8 +691,9 @@ async function confirmDiscardAll(): Promise<boolean> {
   sessionFrozen = true
   const resume: (() => void)[] = []
   let leaving = false
+  let goOnSharing = () => {}
   try {
-    await collectShared()
+    goOnSharing = await collectShared()
     const review = async (tabs: DocTab[]) => {
       for (const tab of tabs) {
         // Someone else's shared document: theirs to save, once they have what was done here, even
@@ -699,8 +704,7 @@ async function confirmDiscardAll(): Promise<boolean> {
         useWorkspace.getState().activate(tab.id)
         // Until every question is answered: a tab whose changes were discarded mustn't save them after all.
         resume.push(holdAutosave(tab.id))
-        const choice = await platform.askSaveChanges(tab.title)
-        if (choice === 'cancel' || (choice === 'save' && (!(await useWorkspace.getState().save(tab.id)) || useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.dirty))) return false
+        if (!(await savedOrDiscarded(tab.id))) return false
       }
       return true
     }
@@ -723,6 +727,7 @@ async function confirmDiscardAll(): Promise<boolean> {
       .then((m) => m.discardRecovery(kept))
       .catch((err) => console.error('Failed to discard crash recovery:', err))
     leaving = true
+    quitCalledOff = goOnSharing
     return true
   } catch (err) {
     sessionFrozen = false
@@ -730,7 +735,7 @@ async function confirmDiscardAll(): Promise<boolean> {
   } finally {
     if (!leaving) {
       for (const go of resume) go()
-      releaseShared()
+      goOnSharing()
     }
   }
 }

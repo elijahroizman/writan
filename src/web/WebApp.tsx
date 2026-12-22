@@ -19,7 +19,7 @@ import { ShareButton, ShareFaces } from '../components/ShareButton'
 import { Button, CenterState, KindIcon, LinkButton, Logo, Spinner, Switch, TextField } from '../components/ui'
 import { LostChanges } from '../collab/LostChanges'
 import { OtherVersion } from '../collab/version'
-import { engineOf, join, SHAREABLE, useCollab } from '../collab/session'
+import { engineOf, finishTyping, join, SHAREABLE, useCollab } from '../collab/session'
 import { parseCode, parseInvite } from '../collab/transport'
 import { kindOf, roundMs, type WebDownloadPlace, type WebJoinFailure } from '../lib/analytics/events'
 import { startAnalytics } from '../lib/analytics/usage'
@@ -301,8 +301,8 @@ export default function WebApp() {
     if (phase.at !== 'open') return
     const tabId = phase.tabId
     const onLeave = (e: BeforeUnloadEvent) => {
-      // What's being typed in a cell counts too.
-      getEditor(tabId)?.prepareSave?.()
+      // What's still being typed counts too.
+      finishTyping(tabId)
       const status = useCollab.getState()[tabId]?.status
       engineOf(tabId)?.doc.collabStage()
       if (status !== 'live' || engineOf(tabId)?.doc.collabPending()) e.preventDefault()

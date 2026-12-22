@@ -520,10 +520,9 @@ export const collabHooks = {
   /** For such a tab, waits a moment for what was done here to reach them; true once it has. */
   settled: async (_tabId: string): Promise<boolean> => false,
   /** For a tab that shares its document: gets what the others haven't sent yet, for a few seconds
-   * at most, and takes no more of their changes, so that what's saved next has all that count. */
-  collect: async (_tabId: string): Promise<void> => {},
-  /** The tab goes on sharing after all: the others' changes count again. */
-  release: (_tabId: string): void => {},
+   * at most, and takes no more of their changes, so that what's saved next has all that count.
+   * Returns how to call it off: the tab goes on sharing, and their changes count again. */
+  collect: async (_tabId: string): Promise<() => void> => () => {},
   /** Whether this tab shares its document with others, who'd lose it if the tab loaded other bytes. */
   hosting: (_tabId: string): boolean => false,
 }
@@ -735,6 +734,21 @@ function loadThemeMode(): ThemeMode {
 const initialThemeMode = loadThemeMode()
 
 export const newId = () => Math.random().toString(36).slice(2, 10)
+
+/**
+ * Asks about a tab's unsaved changes, before it closes or Writan quits, and saves them if that's
+ * the answer. False when the tab has to stay. Someone else's shared document can only be saved as a
+ * copy, which leaves the tab as it was.
+ */
+export async function savedOrDiscarded(tabId: string): Promise<boolean> {
+  const { tabs, save } = useWorkspace.getState()
+  const title = tabs.find((t) => t.id === tabId)?.title ?? ''
+  const host = collabHooks.keeper(tabId)
+  const choice = await (host === null ? platform.askSaveChanges(title) : platform.askSaveCopy(title, host))
+  if (choice !== 'save') return choice === 'discard'
+  if (host !== null) return save(tabId, { saveAs: true })
+  return (await save(tabId)) && !useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty
+}
 
 export const useWorkspace = create<WorkspaceState>((set, get) => {
   const activeDoc = (id?: string) => {
@@ -1317,7 +1331,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       // Autosaved tabs close without asking once their last changes are written. A tab following
       // someone else's shared document has nothing of its own to save once they have its changes.
       // (It waits even when nothing looks unsaved: an undo back to the start can still be on its way.)
-      if (collabHooks.hosting(tab.id)) await collabHooks.collect(tab.id)
+      const goOnSharing = await collabHooks.collect(tab.id)
       const guest = collabHooks.keeper(tab.id) !== null
       const guestDone = guest && (await collabHooks.settled(tab.id))
       // A guest whose changes haven't gone is asked, whatever autosave would say.
@@ -1327,10 +1341,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       } else if (ask) {
         get().activate(tab.id)
         const resume = autosaveHooks.hold(tab.id)
-        const choice = await platform.askSaveChanges(tab.title)
-        if (choice === 'cancel' || (choice === 'save' && (!(await get().save(tab.id)) || get().tabs.find((t) => t.id === tab.id)?.dirty))) {
+        if (!(await savedOrDiscarded(tab.id))) {
           resume()
-          collabHooks.release(tab.id)
+          goOnSharing()
           return false
         }
       }

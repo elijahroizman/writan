@@ -600,6 +600,7 @@ function handleMessage(
     case 'end': {
       // The tab stays, with a bar that says so and offers to save it (App.tsx, web/WebApp.tsx).
       const keep = isWeb ? 'download' : 'save'
+      finishTyping(link.tabId)
       link.engine?.doc.collabStage()
       if (link.engine?.doc.collabPending()) finish(link, 'ended', `Sharing has stopped, and your last changes didn’t reach ${keeperOf(link.tabId) ?? 'the person sharing'}. This copy is yours now; ${keep} a copy to keep them.`)
       else finish(link, 'ended', `Sharing has stopped. This copy is yours now; ${keep} a copy to keep it.`)
@@ -1191,14 +1192,30 @@ export function attach(tabId: string, engine: CollabEngine): () => void {
 }
 collabRuntime.attach = attach
 
+/**
+ * Puts what a person is still typing in the document, so that it counts as theirs to send. An open
+ * cell and speaker notes have `prepareSave`. Everything else that isn't there with each key (a
+ * sheet's name, a size, a word being put together in Japanese) goes in when its field loses the
+ * keyboard, which gets it right back.
+ */
+export function finishTyping(tabId: string) {
+  const { activeId, split } = useWorkspace.getState()
+  const field = document.activeElement
+  if ((activeId === tabId || split?.includes(tabId)) && field instanceof HTMLElement && field.matches('input, textarea') && !field.closest('[role=dialog], [role=alertdialog]')) {
+    field.blur()
+    if (field.isConnected) field.focus({ preventScroll: true })
+  }
+  getEditor(tabId)?.prepareSave?.()
+}
+
 /** For a tab following someone else's shared document: waits up to a few seconds for every
  * change made here to reach the relay, which sends it on to them. True once none is left. */
 async function settled(tabId: string): Promise<boolean> {
   const link = links.get(tabId)
   if (!link || link.role !== 'guest' || keeperOf(tabId) === null) return false
   const until = Date.now() + 3000
+  finishTyping(tabId)
   for (;;) {
-    // What's being typed in a cell counts too: commit it, so it goes.
     getEditor(tabId)?.prepareSave?.()
     if (link.closed || !link.engine) return false
     // A change with no steps (an `extra` alone) only counts as waiting once it's queued.
@@ -1219,7 +1236,17 @@ async function sayWhenSettled(link: Link) {
 
 /** Hosts that are stopping, by tab: who hasn't said they're done, when anyone was last heard, and
  * whether the relay has stopped taking the others' changes. */
-const stopping = new Map<string, { left: Set<string>; heard: number; skip: boolean; held: boolean }>()
+interface Stopping {
+  left: Set<string>
+  heard: number
+  skip: boolean
+  held: boolean
+  /** Done collecting. Whoever else stops this tab meanwhile waits for the same. */
+  done: Promise<void>
+  /** How many are stopping it (quitting while it closes, say). It goes on once all called it off. */
+  by: number
+}
+const stopping = new Map<string, Stopping>()
 
 /** Waiting for the others' last changes ends when nobody has sent anything for this long, so
  * someone asleep holds up nothing. */
@@ -1232,20 +1259,43 @@ const SHOW_AFTER = 400
 /**
  * Before this tab stops sharing: gets what the others have made and not sent yet. Then the relay
  * takes no more from them, so that what's saved next holds everything that counts, and whoever's
- * change came too late still has it as unsent when the end comes, and is told.
+ * change came too late still has it as unsent when the end comes, and is told. Returns how to call
+ * it off: then the changes that came meanwhile count.
  */
-export async function collect(tabId: string): Promise<void> {
+export async function collect(tabId: string): Promise<() => void> {
   const link = links.get(tabId)
-  if (!link?.live || link.role !== 'host' || stopping.has(tabId)) return
-  const peers = () => useCollab.getState()[tabId]?.peers ?? []
+  if (!link || link.role !== 'host' || (!link.live && !stopping.has(tabId))) return () => {}
+  let c = stopping.get(tabId)
+  if (!c) {
+    const others = useCollab.getState()[tabId]?.peers ?? []
+    c = { left: new Set(others.map((p) => p.client)), heard: Date.now(), skip: false, held: false, done: Promise.resolve(), by: 0 }
+    stopping.set(tabId, c)
+    c.done = collecting(link, c)
+  }
+  const mine = c
+  mine.by++
+  await mine.done
+  let over = false
+  return () => {
+    if (over) return
+    over = true
+    if (--mine.by > 0 || stopping.get(tabId) !== mine) return
+    stopping.delete(tabId)
+    link.transport?.send(JSON.stringify({ t: 'hold', on: false }))
+  }
+}
+collabHooks.collect = collect
+collabRuntime.skipCollecting = () => stopping.forEach((c) => (c.skip = true))
+
+async function collecting(link: Link, c: Stopping) {
+  const { tabId } = link
   const began = Date.now()
-  const c = { left: new Set(peers().map((p) => p.client)), heard: began, skip: false, held: false }
-  stopping.set(tabId, c)
+  finishTyping(tabId)
   if (c.left.size) link.transport?.send(JSON.stringify({ t: 'closing' }))
   const title = useWorkspace.getState().tabs.find((t) => t.id === tabId)?.title ?? ''
   for (;;) {
     const now = Date.now()
-    const waiting = peers().filter((p) => c.left.has(p.client))
+    const waiting = (useCollab.getState()[tabId]?.peers ?? []).filter((p) => c.left.has(p.client))
     if (!waiting.length || c.skip || link.closed || now - c.heard > QUIET || now - began > LONGEST) break
     if (now - began > SHOW_AFTER) useCollecting.setState({ [tabId]: { title: stripExtension(title), names: waiting.map((p) => p.name) } })
     await new Promise((r) => setTimeout(r, 25))
@@ -1257,30 +1307,34 @@ export async function collect(tabId: string): Promise<void> {
   for (const until = Date.now() + QUIET; (!c.held || link.engine?.doc.collabPending()) && !link.closed && Date.now() < until; ) await new Promise((r) => setTimeout(r, 5))
   useCollecting.setState(({ [tabId]: _done, ...rest }) => rest, true)
 }
-collabHooks.collect = collect
-collabRuntime.skipCollecting = () => stopping.forEach((c) => (c.skip = true))
 
-/** The tab goes on sharing: the changes that came meanwhile count now. */
-function release(tabId: string) {
-  if (stopping.delete(tabId)) links.get(tabId)?.transport?.send(JSON.stringify({ t: 'hold', on: false }))
-}
-collabHooks.release = release
+/** Tabs that are being stopped or left, so that clicking twice does it once. */
+const leaving = new Set<string>()
 
 /** Stops sharing, or leaves, once the changes on their way have arrived. */
 export async function stopOnceDone(tabId: string): Promise<void> {
+  if (leaving.has(tabId)) return
+  leaving.add(tabId)
+  try {
+    if (await readyToStop(tabId)) stop(tabId)
+  } finally {
+    leaving.delete(tabId)
+  }
+}
+
+/** False when a guest would rather stay than leave without their last changes. */
+async function readyToStop(tabId: string): Promise<boolean> {
   const link = links.get(tabId)
   if (link?.role === 'host') await collect(tabId)
-  else if (link?.engine) {
-    // Without a connection there's nothing to wait for.
-    if (collabHooks.offline(tabId)) flush(link)
-    else await settled(tabId)
-    const host = keeperOf(tabId)
-    if (host && link.engine?.doc.collabPending()) {
-      const anyway = await confirmDialog(`Your last changes haven’t reached ${host} yet. If you leave now, they stay only in this copy. ${isWeb ? 'Download' : 'Save'} a copy to keep them.`, { title: 'Leave before your changes are sent?', okLabel: 'Leave Anyway', danger: true })
-      if (!anyway) return
-    }
-  }
-  stop(tabId)
+  if (link?.role !== 'guest' || !link.engine) return true
+  // Without a connection there's nothing to wait for.
+  if (collabHooks.offline(tabId)) {
+    finishTyping(tabId)
+    flush(link)
+  } else await settled(tabId)
+  const host = keeperOf(tabId)
+  if (!host || !link.engine?.doc.collabPending()) return true
+  return confirmDialog(`Your last changes haven’t reached ${host} yet. If you leave now, they stay only in this copy. ${isWeb ? 'Download' : 'Save'} a copy to keep them.`, { title: 'Leave before your changes are sent?', okLabel: 'Leave Anyway', danger: true })
 }
 
 // Browser tests can't make QUIC or a WebSocket drop on cue. This does what the drop does in the
