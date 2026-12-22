@@ -2304,7 +2304,11 @@ function restoreParents(docPtr: number, from: number, count: number) {
 /** The open document as PDFium saves it, without its encryption, so its strings can be read. */
 function plainCopy(docPtr: number): Uint8Array {
   const bytes = saveDocument(docPtr)
-  if (!mod.EPDF_IsEncrypted(docPtr)) return bytes
+  return mod.EPDF_IsEncrypted(docPtr) ? decrypted(bytes) : bytes
+}
+
+/** A saved copy of the open document without its encryption. Its objects keep their numbers. */
+function decrypted(bytes: Uint8Array): Uint8Array {
   const copy = openSource(bytes, openPassword)
   try {
     mod.EPDF_RemoveEncryption(copy.docPtr)
@@ -2464,14 +2468,13 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
 }
 
 function save(): ArrayBuffer {
-  const docPtr = ctx().docPtr
-  const bytes = saveDocument(docPtr)
-  return trimmed(joinOnSave ? joinFields(bytes) : bytes, () => plainCopy(docPtr))
+  const bytes = saveDocument(ctx().docPtr)
+  return trimmed(joinOnSave ? joinFields(bytes) : bytes)
 }
 
 /** The bytes of a file PDFium saved, without what nothing in it uses. They're changed in place. */
-function trimmed(bytes: Uint8Array, plain?: () => Uint8Array): ArrayBuffer {
-  const length = compact(bytes, plain)
+function trimmed(bytes: Uint8Array): ArrayBuffer {
+  const length = compact(bytes, decrypted)
   const buffer = bytes.buffer as ArrayBuffer & { transfer?: (length: number) => ArrayBuffer }
   if (length === buffer.byteLength) return buffer
   // Shrinks the buffer without a second copy, where the browser can.
@@ -2529,7 +2532,7 @@ async function flatten(saved?: ArrayBuffer): Promise<ArrayBuffer> {
       }
     }
     c.pageCache.forceReleaseAll()
-    return trimmed(saveDocument(c.docPtr), () => plainCopy(c.docPtr))
+    return trimmed(saveDocument(c.docPtr))
   } finally {
     await task(engine.closeDocument(copy)).catch(() => {})
   }

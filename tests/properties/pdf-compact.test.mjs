@@ -112,6 +112,23 @@ test('a repeated picture and its mask are stored once', () => {
   assert.equal(count(again, /\/Subtype\/Image/g), 4)
 })
 
+test('pictures that share a mask with one copy and not another all lead to the copy that stays', () => {
+  // Page 1 has a mask of its own; pages 2 and 3 share one. Pages 2 and 3 are matched first, then
+  // the masks, then page 1 with page 2.
+  const shared = Buffer.from(pictures()).toString('latin1').replace('/SMask 11 0 R', '/SMask 10 0 R')
+  const before = save(load(Uint8Array.from(shared, (c) => c.charCodeAt(0))))
+  const after = trim(before)
+  assert.equal(count(after, /\/Subtype\/Image/g), 2)
+  assert.deepEqual(pageImages(after), pageImages(before))
+})
+
+test('drawings that aren’t pictures are left alone', () => {
+  // Each names a resource /Image.
+  const form = stream('/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << /XObject << /Image 9 0 R >> >>', '/Image Do')
+  const before = save(load(pictures('/Forms [15 0 R 16 0 R]', [form, form])))
+  assert.equal(count(trim(before), /\/Subtype\/Form/g), 2)
+})
+
 test('an added page that was deleted again leaves the file', () => {
   const doc = load(pictures())
   const index = malloc(4)
@@ -133,8 +150,8 @@ test('an encrypted file keeps its password and stores a repeated picture once', 
   const doc = load(pictures())
   assert.ok(pdfium.EPDF_SetEncryption(doc, 'pw', 'owner', -1))
   const before = save(doc)
-  const plain = () => {
-    const copy = load(before, 'pw')
+  const plain = (bytes) => {
+    const copy = load(bytes, 'pw')
     pdfium.EPDF_RemoveEncryption(copy)
     return save(copy)
   }
