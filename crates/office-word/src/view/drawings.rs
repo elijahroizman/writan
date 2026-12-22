@@ -26,8 +26,9 @@ use office_slides::view::{ShapeArt, ShapeText};
 
 use super::extras::Extras;
 use super::floats::PageRoom;
+use super::on_demand::placeholder;
 use super::resolve::{emu_px, PageFields, SpecCache, WordResolver};
-use super::{diagram_item, vml, Page, PagePart, StoryId};
+use super::{diagram_item, on_demand, vml, Page, PagePart, StoryId};
 use crate::sections::Section;
 use crate::{list_of, word};
 
@@ -407,23 +408,6 @@ fn group(items: Vec<Item>, w: f64, h: f64, rot: f64, (fh, fv): (bool, bool)) -> 
     Item::Group { x: 0.0, y: 0.0, w: display::r(w), h: display::r(h), rot: display::r(rot), fh, fv, clip: false, id: None, items }
 }
 
-/// A quiet box where something is that isn't drawn.
-fn placeholder(w: f64, h: f64) -> Vec<Item> {
-    if w <= 4.0 || h <= 4.0 {
-        return Vec::new();
-    }
-    vec![Item::Path {
-        x: 0.0,
-        y: 0.0,
-        d: format!("M0 0H{0}V{1}H0Z", display::r(w), display::r(h)),
-        fill: Some("rgba(127,127,127,0.06)".into()),
-        stroke: Some("rgba(127,127,127,0.35)".into()),
-        sw: 1.0,
-        dash: "dash",
-        ink: false,
-    }]
-}
-
 impl Shapes<'_> {
     /// Draws the drawing a run in `part` has in its text into `rect`. `kept` is as for `drawing`.
     pub fn inline(&mut self, ctx: &mut Ctx, part: &str, run: &Element, kept: bool, rect: display::Rect, out: &mut Vec<Item>) {
@@ -440,7 +424,7 @@ impl Shapes<'_> {
         let (w, h) = (emu_px(size.0), emu_px(size.1));
         let Some(data) = drawing.path(ns::A, &["graphic", "graphicData"]) else { return Vec::new() };
         if diagram::is_diagram(data) {
-            return office_slides::view::paint_diagram(self.doc, ctx, part, data, size, w, h);
+            return on_demand::diagram(self.doc, ctx, part, data, size, w, h);
         }
         let shown = data.elements().find_map(|e| match e.local.as_str() {
             "pic" => self.picture(ctx, part, e, w, h),

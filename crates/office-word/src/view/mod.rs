@@ -15,6 +15,7 @@ pub(crate) mod floats;
 pub mod history;
 pub mod math;
 pub(crate) mod notes;
+pub mod on_demand;
 mod paginate;
 pub mod parts;
 mod resolve;
