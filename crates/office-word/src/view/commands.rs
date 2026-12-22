@@ -1417,7 +1417,7 @@ impl WordView {
         let within = |v: Option<i64>, least: i64| v.map(|v| v.clamp(least, MOST));
         let (left, right, first_line) = (within(set.left, -MOST), within(set.right, -MOST), within(set.first_line, -MOST));
         self.change_props(&|view, p| {
-            let now = view.indents_of(p);
+            let now = view.indents_of(None, p);
             let (start, end, now_start) = if view.is_rtl(&p.props) { (right, left, now.right) } else { (left, right, now.left) };
             let mut props = p.props.clone();
             if start.is_some() || first_line.is_some() {
@@ -1564,7 +1564,7 @@ impl WordView {
         } else {
             let step = Emu::from_inches(0.5).0;
             self.change_props(&|view, p| {
-                let now = view.indents_of(p);
+                let now = view.indents_of(None, p);
                 let start = Emu::from_twips(if view.is_rtl(&p.props) { now.right } else { now.left }).0;
                 // Not into the margin, unless it's there already.
                 let edge = (start + step * delta as i64).max(start.min(0));
