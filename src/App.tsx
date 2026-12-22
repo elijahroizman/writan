@@ -601,11 +601,7 @@ export async function runCommand(id: string) {
       if (quitting) break
       quitting = true
       try {
-        if (await confirmDiscardAll()) {
-          await installUpdate({ restart: false })
-          await flushAnalytics({ final: true })
-          await platform.quitApp()
-        }
+        if (await confirmDiscardAll()) await leave(platform.quitApp)
       } finally {
         // Still here: it was called off.
         quitCalledOff()
@@ -686,6 +682,21 @@ async function keepForRestart(): Promise<boolean> {
 /** Install and restart is checking or installing: a second click waits for it. */
 let restarting = false
 
+/** Goes, once confirmDiscardAll has its answers. When that fails Writan is still here, with
+ * everything unsaved, so that's looked after again. Not after `go` worked: the page lives on for a
+ * moment, and what the person discarded mustn't be kept after all. */
+async function leave(go: () => Promise<void>): Promise<void> {
+  try {
+    await installUpdate({ restart: false })
+    await flushAnalytics({ final: true })
+    await go()
+  } catch (err) {
+    stayed()
+    await platform.showError(String((err as Error)?.message ?? err), 'Writan couldn’t quit')
+  }
+}
+let stayed = () => {}
+
 /** Walk through unsaved tabs (like macOS “Review Changes”). Returns false if the user cancels. */
 async function confirmDiscardAll(): Promise<boolean> {
   persistSession()
@@ -729,6 +740,11 @@ async function confirmDiscardAll(): Promise<boolean> {
       .catch((err) => console.error('Failed to discard crash recovery:', err))
     leaving = true
     quitCalledOff = goOnSharing
+    stayed = () => {
+      sessionFrozen = false
+      for (const go of resume) go()
+      void import('./lib/recoveryQuit').then((m) => m.resumeRecovery())
+    }
     return true
   } catch (err) {
     sessionFrozen = false
@@ -912,11 +928,12 @@ export default function App() {
       ),
     )
     unlisteners.push(
-      platform.onCloseRequested(async () => {
-        if (!(await confirmDiscardAll())) return false
-        await installUpdate({ restart: false })
-        await flushAnalytics({ final: true })
-        return true
+      platform.onCloseRequested(async (close) => {
+        try {
+          if (await confirmDiscardAll()) await leave(close)
+        } finally {
+          quitCalledOff()
+        }
       }),
     )
     // Shortcuts changed in Settings: the menu is built with the defaults.
