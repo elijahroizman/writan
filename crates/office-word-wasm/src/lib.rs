@@ -166,6 +166,7 @@ enum Cmd {
         right: Option<i64>,
     },
     InsertFootnote,
+    UpdateFields,
     EditNote {
         page: usize,
         x: f64,
@@ -906,6 +907,7 @@ impl WordDoc {
                     }
                 });
             }
+            Cmd::UpdateFields => out = serde_json::json!(v.update_fields(&mut m)),
             Cmd::InsertFootnote => out = serde_json::json!(v.insert_footnote(&mut m)),
             Cmd::EditNote { page, x, y } => out = serde_json::json!(v.edit_note(&mut m, page, x, y)),
             Cmd::EditHeaderFooter { page, which } => {

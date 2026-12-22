@@ -1,8 +1,11 @@
 // Everyday writing in Word documents, driven through the real controls: typing after choosing a
 // style, page breaks, going to a heading from the Outline, printed headers, the font that new
-// tables and headers start in, indents and spacing, and footnotes.
+// tables and headers start in, indents and spacing, footnotes, and updating
+// cross-references.
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import JSZip from 'jszip'
-import { BASE, check as report, done, launch } from './harness.mjs'
+import { BASE, TMP, check as report, dialogText, done, launch, open } from './harness.mjs'
 
 // Details (often the saved XML) are only worth reading when a check fails.
 const check = (name, ok, detail) => report(name, ok, ok ? '' : detail)
@@ -24,12 +27,16 @@ async function newDocument() {
   await page.locator('.docx-page').first().click({ position: { x: 300, y: 200 } })
 }
 
-async function savedXml(part = 'word/document.xml') {
+async function savedZip() {
   const bytes = await page.evaluate(async () => {
     const s = window.__workspace.useWorkspace.getState()
     return [...(await window.__workspace.getEditor(s.activeId).getBytes())]
   })
-  const file = (await JSZip.loadAsync(Uint8Array.from(bytes))).file(part)
+  return JSZip.loadAsync(Uint8Array.from(bytes))
+}
+
+async function savedXml(part = 'word/document.xml') {
+  const file = (await savedZip()).file(part)
   return file ? file.async('string') : ''
 }
 
@@ -147,6 +154,44 @@ try {
   check('the page numbers them in the order of the text', /1\s*An earlier one\.\s*2\s*Eisenstein/.test(drawn), drawn)
   await act('Header').click()
   check('a header can’t have a footnote', await act('Footnote').isDisabled())
+
+  // A contract whose first clause goes: Update fields brings the reference to the last one along.
+  await newDocument()
+  await run({ cmd: 'list', kind: 'numbered' })
+  for (const clause of ['Fees', 'Term', 'Exclusions']) {
+    await page.keyboard.type(clause)
+    await page.keyboard.press('Enter')
+  }
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('See clause REFERS.')
+  const zip = await savedZip()
+  const mark = (kind) => `<w:r><w:fldChar w:fldCharType="${kind}"/></w:r>`
+  const marked = (await zip.file('word/document.xml').async('string'))
+    .replace(/(<w:r>(?:(?!<w:r>).)*Exclusions<\/w:t><\/w:r>)/, '<w:bookmarkStart w:id="1" w:name="_Ref1"/>$1<w:bookmarkEnd w:id="1"/>')
+    .replace('REFERS.</w:t></w:r>', `</w:t></w:r>${mark('begin')}<w:r><w:instrText xml:space="preserve"> REF _Ref1 \\r \\h </w:instrText></w:r>${mark('separate')}<w:r><w:t>3</w:t></w:r>${mark('end')}`)
+    .replace('<w:t>See clause </w:t>', '<w:t xml:space="preserve">See clause </w:t>')
+  const contract = join(TMP, 'cross-references.docx')
+  writeFileSync(contract, await zip.file('word/document.xml', marked).generateAsync({ type: 'nodebuffer' }))
+  await open(page, [contract])
+  await page.waitForFunction(() => window.__docxEditor?.doc.paragraphs().includes('See clause'))
+  await run({ cmd: 'deleteBlocks', container: [], from: 0, to: 0 })
+  const pageText = () => page.locator('.view[data-active="true"] .docx-page-content').first().textContent()
+  check('the reference is out of date once a clause goes', /See clause\s*3/.test(await pageText()), await pageText())
+  const updateFields = async () => {
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+K' : 'Control+K')
+    await page.locator('.palette input').fill('update fields')
+    await page.keyboard.press('Enter')
+    const ok = page.getByRole('button', { name: 'OK', exact: true })
+    await ok.waitFor()
+    const said = await dialogText(page)
+    await ok.click()
+    return said
+  }
+  let said = await updateFields()
+  check('Update fields renumbers it', /See clause\s*2/.test(await pageText()) && said.includes('Updated 1 cross-reference.'), `${said} | ${await pageText()}`)
+  await run({ cmd: 'deleteBlocks', container: [], from: 1, to: 1 })
+  said = await updateFields()
+  check('a reference to a clause that’s gone is pointed out and keeps its text', /See clause\s*2/.test(await pageText()) && said.includes('1 cross-reference points to something that isn’t in the document any more') && (await state()).hasSelection, `${said} | ${await pageText()}`)
 } finally {
   await done(browser, logs)
 }

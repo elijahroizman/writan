@@ -322,6 +322,45 @@ with open(os.path.join(out, "comments-document.docx"), "wb") as f:
     f.write(build_comments_document())
 
 
+def build_numbered_contract():
+    """A 40-clause contract, numbered 1. / 1.1 / (a) through its paragraph styles, with a
+    cross-reference in every tenth paragraph."""
+    levels = [("1", "decimal", "%1."), ("2", "decimal", "%1.%2"), ("3", "lowerLetter", "(%3)")]
+    styles = "".join(
+        f'<w:style w:type="paragraph" w:styleId="Level{n}"><w:name w:val="Level {n}"/><w:pPr><w:numPr><w:ilvl w:val="{int(n) - 1}"/><w:numId w:val="1"/></w:numPr></w:pPr></w:style>'
+        for n, _, _ in levels
+    )
+    numbering = "".join(
+        f'<w:lvl w:ilvl="{int(n) - 1}"><w:start w:val="1"/><w:numFmt w:val="{fmt}"/><w:pStyle w:val="Level{n}"/><w:lvlText w:val="{text}"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="{int(n) * 709}" w:hanging="709"/></w:pPr></w:lvl>'
+        for n, fmt, text in levels
+    )
+    body = []
+    for clause in range(40):
+        for k, level in enumerate([1, 2, 2, 3, 3, 3, 2, 2, 3, 3]):
+            i = clause * 10 + k
+            text = f"Clause text {i + 1:03d} sets out what each party must do and by when, in one sentence."
+            ref = ""
+            if k == 6:
+                char = lambda kind: f'<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>'
+                ref = f'{char("begin")}<w:r><w:instrText xml:space="preserve"> REF _Ref{(i * 7) % 400} \\r \\h </w:instrText></w:r>{char("separate")}<w:r><w:t>?</w:t></w:r>{char("end")}'
+            body.append(
+                f'<w:p><w:pPr><w:pStyle w:val="Level{level}"/></w:pPr><w:bookmarkStart w:id="{i}" w:name="_Ref{i}"/><w:r><w:t xml:space="preserve">{text} </w:t></w:r><w:bookmarkEnd w:id="{i}"/>{ref}</w:p>'
+            )
+    part = "application/vnd.openxmlformats-officedocument.wordprocessingml"
+    return zipped([
+        ("[Content_Types].xml", types([("/word/document.xml", f"{part}.document.main+xml"), ("/word/styles.xml", f"{part}.styles+xml"), ("/word/numbering.xml", f"{part}.numbering+xml")])),
+        ("_rels/.rels", rels([("rId1", OD, "word/document.xml")])),
+        ("word/_rels/document.xml.rels", rels([("rId1", f"{R}/styles", "styles.xml"), ("rId2", f"{R}/numbering", "numbering.xml")])),
+        ("word/styles.xml", f'{DECL}<w:styles xmlns:w="{W}">{styles}</w:styles>'),
+        ("word/numbering.xml", f'{DECL}<w:numbering xmlns:w="{W}"><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="multilevel"/>{numbering}</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>'),
+        ("word/document.xml", f'{DECL}<w:document xmlns:w="{W}"><w:body>{"".join(body)}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>'),
+    ])
+
+
+with open(os.path.join(out, "numbered-contract.docx"), "wb") as f:
+    f.write(build_numbered_contract())
+
+
 def build_annotated_report():
     """A ~60-page Word report with headers (PAGE/NUMPAGES), footers, 25 footnotes, 25 endnotes,
     80 comment threads, and repeated searchable terms for exercising windowed marks, cached

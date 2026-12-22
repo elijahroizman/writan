@@ -86,7 +86,7 @@ import {
 } from '../../engine/word/react'
 import { usePinchZoom } from '../../lib/pinch'
 import { editPicture } from '../../lib/editPicture'
-import { isMac, openExternal } from '../../lib/platform'
+import { isMac, openExternal, showMessage } from '../../lib/platform'
 import { keyLabel } from '../../lib/keys'
 import { withKeys } from '../../state/shortcuts'
 import { registerEditor, useWorkspace } from '../../state/workspace'
@@ -375,6 +375,7 @@ function DocxWorkbench({
           'docx.header': () => openHeaderFooter(editorRef.current, 'header'),
           'docx.footer': () => openHeaderFooter(editorRef.current, 'footer'),
           'docx.footnote': () => insertFootnote(editorRef.current),
+          'docx.update-fields': () => updateFields(editorRef.current),
           'docx.math': () => openMathModalRef.current(),
           'docx.track-changes': () => {
             const ed = editorRef.current
@@ -643,6 +644,19 @@ function insertFootnote(editor: WordEngine | null) {
   const ok = editor.runAndReveal<boolean>({ cmd: 'insertFootnote' })
   editor.focus()
   return ok
+}
+
+/** Bring cross-references up to date with the clauses, text and pages they point to, and say how that went. */
+function updateFields(editor: WordEngine | null) {
+  if (!editor) return false
+  const { found, updated, missing, skipped } = editor.runAndReveal<{ found: number; updated: number; missing: number; skipped: number }>({ cmd: 'updateFields' })
+  const some = (n: number) => (n === 1 ? '1 cross-reference' : `${n} cross-references`)
+  const said = [
+    !found ? 'This document has no cross-references.' : updated ? `Updated ${some(updated)}.` : !missing && !skipped ? 'Every cross-reference is up to date.' : '',
+    missing ? `${some(missing)} ${missing === 1 ? 'points' : 'point'} to something that isn’t in the document any more, and ${missing === 1 ? 'keeps its' : 'keep their'} old text. ${missing === 1 ? 'It’s' : 'The first is'} selected.` : '',
+    skipped ? `${some(skipped)} couldn’t be updated here. Update ${skipped === 1 ? 'it' : 'them'} in Word.` : '',
+  ]
+  void showMessage(said.filter(Boolean).join(' '), 'Update fields').then(() => editor.focus())
 }
 
 /** Words in the document body, recounted shortly after each edit. */
