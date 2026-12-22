@@ -55,6 +55,27 @@ try {
   check('view_document takes a screenshot of the slide on screen', /A screenshot of Writan’s window/.test(seen.text ?? '') && seen.data.length > 1000 && seen.snapshots >= 1, JSON.stringify({ text: seen.text, snapshots: seen.snapshots }))
   check('a slide that isn’t on screen is left to the drawing', seen.off === null)
 
+  // The shapes' id tags leave the text readable, and stay on the picture.
+  const tags = await page.evaluate(async () => {
+    const { placeTags, textBoxes } = await window.__loadAgentScreenTestApi()
+    const e = window.__slides
+    const ctx = document.createElement('canvas').getContext('2d')
+    const over = (a, b) => Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > 0.5 && Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) > 0.5
+    return e.slides.map((_, i) => {
+      const marks = JSON.parse(e.doc.elements(i)).map((el) => ({ label: el.id, x: el.x, y: el.y, w: el.width, h: el.height }))
+      const text = textBoxes(ctx, e.paintItems(i), e.styles)
+      const placed = placeTags(marks, marks.map(() => ({ w: 20, h: 19 })), text, { x: 0, y: 0, w: e.width, h: e.height })
+      return {
+        text: text.length,
+        tags: placed.length,
+        covered: placed.filter((t) => text.some((b) => over(t, b))).length,
+        off: placed.filter((t) => t.x < 0 || t.y < 0 || t.x + t.w > e.width || t.y + t.h > e.height).length,
+        stacked: placed.filter((t, k) => placed.some((o, j) => j < k && over(t, o))).length,
+      }
+    })
+  })
+  check('no id tag covers text, another tag, or leaves the slide', tags.every((t) => t.text && t.tags && !t.covered && !t.off && !t.stacked), JSON.stringify(tags))
+
   // Clicking a problem shows it: its slide, with its shape picked.
   await items().filter({ hasText: /title is 14 px lower/ }).locator('.check-text').click()
   const picked = await page.evaluate(() => ({ active: window.__slides.state.active, frames: window.__slides.state.frames }))
@@ -142,6 +163,22 @@ try {
   await items().filter({ hasText: /is in Courier New/ }).getByRole('button', { name: 'Match the rest' }).click()
   await page.waitForFunction(() => ![...document.querySelectorAll('.view[data-active=true] .check-item')].some((el) => /Courier New/.test(el.textContent)))
   check('Word: matching the rest gives the paragraph its style’s font, and the problem goes', true)
+
+  // view_document gives the whole page: a screenshot only when all of it is on screen.
+  const pageShot = () => page.evaluate(async () => {
+    const { viewOnScreen } = await window.__loadAgentScreenTestApi()
+    const shot = await viewOnScreen(window.__workspace.useWorkspace.getState().activeId, 'docx', window.__docxEditor, { page: 1 }, window.__docxEditor)
+    return shot?.text ?? null
+  })
+  const pageBox = await page.locator('.view[data-active=true] .docx-page').first().boundingBox()
+  const tall = await pageShot()
+  check('Word: a page taller than the window is left to the drawing', pageBox.height > 1000 && tall === null, `${pageBox.height} ${tall}`)
+  await page.setViewportSize({ width: 1400, height: 1400 })
+  await page.locator('.view[data-active=true] .docx-viewport').evaluate((el) => (el.scrollTop = 0))
+  await page.waitForTimeout(300)
+  const whole = await pageShot()
+  check('Word: a page all on screen is a screenshot', /Page 1 of \d+, .*A screenshot/.test(whole ?? ''), String(whole))
+  await page.setViewportSize({ width: 1400, height: 1000 })
 
   // A workbook.
   await open(page, `${samples}/L1-layout-check.xlsx`)

@@ -9,7 +9,7 @@ import { canScreenshot, capture, type Area } from '../../lib/capture'
 import { useWorkspace } from '../../state/workspace'
 import { engineOf } from '../session'
 import { type Answer, type Args, canvasPicture, int, num, str } from './common'
-import { mark } from './picture'
+import { type Mark, markAll, textBoxes } from './picture'
 import { chartAt, rangeOf, refName, sheetIndex } from './sheets'
 import { findShape, slideIndex } from './slides'
 
@@ -22,13 +22,6 @@ function viewOf(tab: string): HTMLElement | null {
   const ws = useWorkspace.getState()
   if (ws.activeId !== tab) return null
   return document.querySelector<HTMLElement>(`.views [data-report-tab="${CSS.escape(tab)}"][data-active="true"]`)
-}
-
-/** How much of `a` is inside `within`, from 0 to 1. */
-function share(a: Area, within: Area): number {
-  const w = Math.min(a.x + a.width, within.x + within.width) - Math.max(a.x, within.x)
-  const h = Math.min(a.y + a.height, within.y + within.height) - Math.max(a.y, within.y)
-  return w > 0 && h > 0 ? (w * h) / (a.width * a.height) : 0
 }
 
 const windowArea = (): Area => ({ x: 0, y: 0, width: window.innerWidth, height: window.innerHeight })
@@ -137,13 +130,15 @@ async function slideShot(tab: string, shown: SlidesEngine, e: SlidesEngine, args
     ctx.save()
     ctx.scale(s, s)
     ctx.translate(-from.x, -from.y)
+    const marks: Mark[] = []
     const walk = (list: Shape[]) => {
       for (const el of list) {
-        mark(ctx, { label: el.id, x: el.x, y: el.y, w: el.width, h: el.height, rot: el.rotation }, 1 / s)
+        marks.push({ label: el.id, x: el.x, y: el.y, w: el.width, h: el.height, rot: el.rotation })
         if (el.children) walk(el.children)
       }
     }
     walk(JSON.parse(e.doc.elements(i)) as Shape[])
+    markAll(ctx, marks, textBoxes(ctx, e.paintItems(i), e.styles), 1 / s, { x: from.x, y: from.y, w: to.x - from.x, h: to.y - from.y })
     ctx.restore()
   }
   return {
@@ -157,7 +152,6 @@ async function pageShot(tab: string, e: WordEngine, args: Args): Promise<Answer 
   const n = int(args, 'page') ?? 1
   if (n < 1 || n > total) return null
   let page: Area | null = null
-  let part = 0
   const locate = (): Found | null => {
     const view = viewOf(tab)
     const pageEl = view?.querySelector(`.docx-page[data-page-index="${n - 1}"]`)
@@ -165,9 +159,8 @@ async function pageShot(tab: string, e: WordEngine, args: Args): Promise<Answer 
     page = areaOf(pageEl)
     // Only where the pages scroll: not the sidebars or the footer beside them.
     const shownArea = within(clientArea(scrollerOf(pageEl, view)), windowArea())
-    part = share(page, shownArea)
-    // A page taller than the window: the part on screen, when it's a good part of it.
-    if (part < 0.3) return null
+    // A page only partly on screen is drawn, so the agent sees all of it.
+    if (!inside(page, shownArea)) return null
     return { area: within(page, shownArea), shows: tab }
   }
   const first = locate()
@@ -175,11 +168,7 @@ async function pageShot(tab: string, e: WordEngine, args: Args): Promise<Answer 
   const want = Math.min(2000, Math.max(200, num(args, 'width') ?? 1000))
   const canvas = await steady(tab, locate, want * (first.area.width / (page as Area).width))
   if (!canvas) return null
-  const p = page as Area
-  const top = Math.round(((first.area.y - p.y) / p.height) * 100)
-  const bottom = Math.round(((first.area.y + first.area.height - p.y) / p.height) * 100)
-  const which = part > 0.98 ? '' : ` Only part of it is on screen: from ${top}% to ${bottom}% of the way down. view_document with a page that isn’t on screen draws the whole page.`
-  return { text: `Page ${n} of ${total}, ${canvas.width} × ${canvas.height}. ${SCREENSHOT}${which}`, pictures: [await canvasPicture(canvas)] }
+  return { text: `Page ${n} of ${total}, ${canvas.width} × ${canvas.height}. ${SCREENSHOT}`, pictures: [await canvasPicture(canvas)] }
 }
 
 async function cellsShot(tab: string, shown: SheetsEngine, e: SheetsEngine, args: Args): Promise<Answer | null> {
