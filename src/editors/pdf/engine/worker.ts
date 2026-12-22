@@ -10,7 +10,7 @@ import { init } from '@embedpdf/pdfium'
 import { mergeBoxes, mergeFigureRows, overlaps, unionBox } from './boxes'
 import { compact } from './compact'
 import { canDrawPhotos, compose, drawPhoto, forgetPhotos, jpegFacts, jpegStreams, plainImageStream, type JpegStream, type Matrix, type Photo } from './photo'
-import { hideMetadata, restoreFilter, showMetadata } from './metadata'
+import { restoreFilter } from './metadata'
 import { Priority } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
 import { ALIAS, joinFields, prepareImport } from './relink'
@@ -2324,8 +2324,6 @@ function decrypted(bytes: Uint8Array): Uint8Array {
 
 /** Whether pages inserted into the open document brought form fields: each save adds the ones still on its pages to its form (joinFields). */
 let joinOnSave = false
-/** Whether the open file's metadata was hidden from PDFium (metadata.ts), so what it saves needs it shown again. */
-let metadataHidden = false
 /** Whether pictures or pages were added to the open document, so a picture may be in it twice. */
 let picturesAdded = false
 
@@ -2452,7 +2450,6 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   plainStreams.clear()
   fileJpegs = null
   fileLength = bytes.byteLength
-  metadataHidden = await hideMetadata(new Uint8Array(bytes))
   const opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content: bytes }, { password }))
   doc = opened
   openPassword = password
@@ -2484,15 +2481,13 @@ function save(): Promise<ArrayBuffer> {
   return trimmed(joinOnSave ? joinFields(bytes) : bytes)
 }
 
-/** The bytes of a file PDFium saved, ready to hand out: its metadata shown again, and without what nothing in it uses. They're changed in place. */
+/** The bytes of a file PDFium saved, ready to hand out: without what nothing in it uses, and with readable metadata. They're changed in place. */
 async function trimmed(bytes: Uint8Array): Promise<ArrayBuffer> {
   // Comparing an encrypted file's pictures takes a decrypted copy, so only when there may be repeats.
   const length = compact(bytes, picturesAdded ? decrypted : undefined)
   const buffer = bytes.buffer as ArrayBuffer & { transfer?: (length: number) => ArrayBuffer }
   // Shrinks the buffer without a second copy, where the browser can.
-  const out = length === buffer.byteLength ? buffer : (buffer.transfer?.(length) ?? buffer.slice(0, length))
-  if (metadataHidden) await showMetadata(new Uint8Array(out))
-  return restoreFilter(out)
+  return restoreFilter(length === buffer.byteLength ? buffer : (buffer.transfer?.(length) ?? buffer.slice(0, length)))
 }
 
 /**
@@ -2529,7 +2524,6 @@ function printShownMarks(pagePtr: number) {
  */
 async function flatten(saved?: ArrayBuffer): Promise<ArrayBuffer> {
   const bytes = saved ?? (await save())
-  if (await hideMetadata(new Uint8Array(bytes))) metadataHidden = true
   const copy = await task(engine.openDocumentBuffer({ id: FLAT_ID, content: bytes }, { password: openPassword }))
   try {
     const c = internals.cache.getContext(FLAT_ID)

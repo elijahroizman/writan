@@ -22,12 +22,7 @@ PDFium writes a picture again for each stamp that shows it, and keeps objects no
 
 ## XMP metadata
 
-PDFium drops the `/Filter` of a compressed XMP stream without decompressing it, and writes the metadata of an encrypted file unencrypted, so readers can't use either. `src/editors/pdf/engine/metadata.ts` repairs both, for saved, extracted and flattened files:
-
-- **Without encryption:** after a save, `restoreFilter` follows the trailer to the catalog and its metadata stream, and puts `/Filter /FlateDecode` back when the bytes decompress and their checksum fits. Metadata of single pages or pictures isn't repaired.
-- **Encrypted:** before PDFium opens the file, `hideMetadata` gives each metadata stream another `/Type` of the same length, so PDFium encrypts it like any other stream, and `showMetadata` puts the type back after a save. It only does so when the encryption dictionary shows the metadata is encrypted.
-
-Objects are found only through the cross-reference table or streams, never by searching the bytes. A file whose table can't be read is saved as PDFium writes it. `tests/properties/pdf-metadata.test.mjs` checks this.
+PDFium drops the `/Filter` of a compressed XMP stream without decompressing it, so readers can't use it. After each save, extraction and flattening, `restoreFilter` (`src/editors/pdf/engine/metadata.ts`) finds the document's metadata from the catalog and puts `/Filter /FlateDecode` back when its bytes decompress and their checksum fits. It reads only what PDFium just wrote, never the file that was opened. The metadata of single pages and pictures isn't repaired, and neither is an encrypted file's, which PDFium writes without encrypting it. `tests/properties/pdf-metadata.test.mjs` checks this.
 
 ## PDF crash recovery
 
