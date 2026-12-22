@@ -968,6 +968,7 @@ try {
         await scenario.export()
       } else {
         await openFixture(page, scenario.file, await scenario.source)
+        await page.evaluate((path) => (window.__fake.savePath = path), `/exports/${scenario.file}.pdf`)
         await palette(page, 'Export as PDF')
       }
       const result = await inspectExport(page, scenario)

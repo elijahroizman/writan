@@ -37,7 +37,7 @@ import { useOcrPacks } from '../../lib/ocr/packs'
 import * as platform from '../../lib/platform'
 import { keyLabel } from '../../lib/keys'
 import { usePdfToWord } from '../../state/pdfToWord'
-import { registerEditor, useWorkspace } from '../../state/workspace'
+import { registerEditor, saveNear, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady, documentWaiting } from '../../lib/analytics/documents'
 import { isCancelled, PdfEngine, Priority } from './engine/client'
 import { fieldFilled, fillable, matchIds, type Annot, type Box, type DocMeta, type Match, type OutlineItem, type PageInfo } from './engine/protocol'
@@ -579,7 +579,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       const keys = indices.map(keyAt)
       const bytes = new Uint8Array(await call((s) => s.engine.call('extract', [keys])))
       const name = `${tab.title} (page${indices.length > 1 ? 's' : ''} ${indices.map((i) => i + 1).join(', ')})`
-      const path = await platform.pickSavePath(name, 'pdf')
+      const path = await platform.pickSavePath(name, 'pdf', saveNear(tab))
       if (path) await platform.writeFile(path, bytes)
     } catch (err) {
       await platform.showError(String(err))
@@ -1045,7 +1045,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       // Transferring the saved buffer itself would detach the editor's clean copy.
       const saved = !isDocDirty() ? cleanBytes.current : null
       const bytes = new Uint8Array(await call((s) => s.engine.call('flatten', [saved?.slice().buffer], { priority: Priority.action })))
-      const path = await platform.pickSavePath(`${tab.title} (flattened)`, 'pdf')
+      const path = await platform.pickSavePath(`${tab.title} (flattened)`, 'pdf', saveNear(tab))
       if (path) await platform.writeFile(path, bytes)
     } catch (err) {
       await platform.showError(`Couldn’t make a flattened copy. ${err instanceof Error ? err.message : String(err)}`)

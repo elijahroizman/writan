@@ -354,16 +354,22 @@ export async function fileToOpened(file: File): Promise<OpenedFile> {
   return { path, name: file.name, bytes }
 }
 
-/** Ask where to save. Returns null when cancelled. `from` is the file it's a copy of, if any. */
-export async function pickSavePath(suggestedName: string, kind: DocKind, from?: string | null): Promise<string | null> {
-  const own = from?.split('.').pop()?.toLowerCase()
+/** What a save dialog suggests: `name` in the folder of the file at `near`, if that's on this computer. */
+function suggestedPath(name: string, near?: string | null): string {
+  if (!near || near.startsWith('browser:') || near.startsWith('remote:')) return name
+  return near.slice(0, Math.max(near.lastIndexOf('/'), near.lastIndexOf('\\')) + 1) + name
+}
+
+/** Ask where to save, starting in the folder of the file at `near`, which it's a copy of. Returns null when cancelled. */
+export async function pickSavePath(suggestedName: string, kind: DocKind, near?: string | null): Promise<string | null> {
+  const own = near?.split('.').pop()?.toLowerCase()
   // A .bib file saved as another stays one, rather than becoming .txt.
   const ext = kind === 'txt' && own && KINDS[kind].extensions.includes(own) ? own : KINDS[kind].extensions[0]
   const name = suggestedName.toLowerCase().endsWith('.' + ext) ? suggestedName : `${suggestedName}.${ext}`
   if (!isTauri) return `browser:/${crypto.randomUUID()}/${name}`
   const { save } = await dialog()
   const path = await save({
-    defaultPath: name,
+    defaultPath: suggestedPath(name, near),
     filters: [{ name: KINDS[kind].label, extensions: kind === 'txt' ? [ext] : (KINDS[kind].saveExtensions ?? KINDS[kind].extensions) }],
   })
   if (!path) return null
@@ -559,15 +565,15 @@ export async function toggleMaximize(): Promise<void> {
   await getCurrentWindow().toggleMaximize()
 }
 
-/** Save bytes somewhere the user picks (an exported picture). Resolves false when cancelled. */
-export async function saveBytesAs(name: string, bytes: Uint8Array): Promise<boolean> {
+/** Save bytes somewhere the user picks, starting in the folder of the file at `near`. Resolves false when cancelled. */
+export async function saveBytesAs(name: string, bytes: Uint8Array, near?: string | null): Promise<boolean> {
   if (!isTauri) {
     download(name, bytes)
     return true
   }
   const ext = name.includes('.') ? name.split('.').pop()! : ''
   const { save } = await dialog()
-  const path = await save({ defaultPath: name, filters: ext ? [{ name: ext.toUpperCase(), extensions: [ext] }] : [] })
+  const path = await save({ defaultPath: suggestedPath(name, near), filters: ext ? [{ name: ext.toUpperCase(), extensions: [ext] }] : [] })
   if (!path) return false
   await writeFile(path, bytes)
   return true
