@@ -38,7 +38,7 @@ import { useOcrPacks } from '../../lib/ocr/packs'
 import * as platform from '../../lib/platform'
 import { keyLabel } from '../../lib/keys'
 import { usePdfToWord } from '../../state/pdfToWord'
-import { registerEditor, saveNear, useWorkspace } from '../../state/workspace'
+import { isOwnFile, registerEditor, saveNear, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady, documentWaiting } from '../../lib/analytics/documents'
 import { isCancelled, PdfEngine, Priority } from './engine/client'
 import { fieldFilled, fillable, matchIds, type Annot, type Box, type DocMeta, type Match, type OutlineItem, type PageInfo } from './engine/protocol'
@@ -231,6 +231,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const history = useRef(new History())
   const fieldsDirty = useRef(false)
   const recoveredDirtyRef = useRef(false)
+  /** The file has a certificate signature, and the user hasn't agreed to a save that makes it invalid. */
+  const signedRef = useRef(false)
   const walRef = useRef(new PdfRecoveryJournal())
   const pdfRevisionRef = useRef(0)
   const inFlightOpsRef = useRef(0)
@@ -336,6 +338,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         history.current = new History()
         fieldsDirty.current = false
         recoveredDirtyRef.current = false
+        signedRef.current = result.signed
         cleanBytes.current = null
         lastWritten.current = null
         walRef.current.reset()
@@ -584,10 +587,16 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       const bytes = new Uint8Array(await call((s) => s.engine.call('extract', [keys])))
       const name = `${tab.title} (page${indices.length > 1 ? 's' : ''} ${indices.map((i) => i + 1).join(', ')})`
       const path = await platform.pickSavePath(name, 'pdf', saveNear(tab))
-      if (path) await platform.writeFile(path, bytes)
+      if (path) await writeCopy(path, bytes)
     } catch (err) {
       await platform.showError(String(err))
     }
+  }
+
+  /** Write a copy of the document, or part of it, but never over the file it's from. */
+  const writeCopy = async (path: string, bytes: Uint8Array) => {
+    if (await isOwnFile(tab, path)) await platform.showMessage('A copy can’t replace the PDF you have open. Choose another name for it.', 'Nothing was saved')
+    else await platform.writeFile(path, bytes)
   }
 
   const pageMenu = (index: number): MenuEntry[] => [
@@ -745,7 +754,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         void run(async () => {
           const pageIdx = indexOfKey(key)
           const target = await recoveryTarget(key, pageIdx, annot)
-          await call((s) => s.engine.call('setField', [key, annot.raw, value]))
+          if (!(await call((s) => s.engine.call('setField', [key, annot.raw, value])))) return
           if (target) walRef.current.record({ t: 'setField', page: pageIdx, target, value })
           else walRef.current.invalidate()
           pdfRevisionRef.current++
@@ -1050,7 +1059,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       const saved = !isDocDirty() ? cleanBytes.current : null
       const bytes = new Uint8Array(await call((s) => s.engine.call('flatten', [saved?.slice().buffer], { priority: Priority.action })))
       const path = await platform.pickSavePath(`${tab.title} (flattened)`, 'pdf', saveNear(tab))
-      if (path) await platform.writeFile(path, bytes)
+      if (path) await writeCopy(path, bytes)
     } catch (err) {
       await platform.showError(`Couldn’t make a flattened copy. ${err instanceof Error ? err.message : String(err)}`)
     }
@@ -1321,6 +1330,10 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           return bytes
         },
         commitPending,
+        breaksSignature: (bytes) => signedRef.current && (bytes ? bytes !== (cleanBytes.current ?? tab.bytes) : isDocDirty()),
+        allowBrokenSignature: () => {
+          signedRef.current = false
+        },
         getPassword: () => passwordRef.current,
         // Autosave waits while you're drawing or typing into a form field or text box, since
         // saving commits them (getBytes above) and would take the focus away mid-word.

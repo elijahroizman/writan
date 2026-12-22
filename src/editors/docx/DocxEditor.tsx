@@ -31,6 +31,7 @@ import {
   PilcrowRight,
   RemoveFormatting,
   SeparatorHorizontal,
+  TableOfContents,
   Sigma,
   Square,
   SquareDashed,
@@ -381,6 +382,7 @@ function DocxWorkbench({
           'docx.footer': () => openHeaderFooter(editorRef.current, 'footer'),
           'docx.footnote': () => insertNote(editorRef.current, 'footnote'),
           'docx.endnote': () => insertNote(editorRef.current, 'endnote'),
+          'docx.contents': () => insertContents(editorRef.current),
           'docx.update-fields': () => updateFields(editorRef.current),
           'docx.math': () => openMathModalRef.current(),
           'docx.track-changes': () => {
@@ -654,13 +656,30 @@ function insertNote(editor: WordEngine | null, kind: 'footnote' | 'endnote') {
   return ok
 }
 
-/** Bring cross-references up to date with the clauses, text and pages they point to, and say how that went. */
+/** Put a table of contents in at the caret. Only the document's body has them. */
+function insertContents(editor: WordEngine | null) {
+  if (!editor) return false
+  const ok = editor.runAndReveal<boolean>({ cmd: 'insertContents' })
+  editor.focus()
+  return ok
+}
+
+/** Bring caption numbers, tables of contents and cross-references up to date, and say how that went. */
 function updateFields(editor: WordEngine | null) {
   if (!editor) return false
-  const { found, updated, missing, skipped } = editor.runAndReveal<{ found: number; updated: number; missing: number; skipped: number }>({ cmd: 'updateFields' })
-  const some = (n: number) => (n === 1 ? '1 cross-reference' : `${n} cross-references`)
+  type Done = Record<'found' | 'updated' | 'missing' | 'skipped' | 'captions' | 'tables' | 'tablesSkipped', number>
+  const { found, updated, missing, skipped, captions, tables, tablesSkipped } = editor.runAndReveal<Done>({ cmd: 'updateFields' })
+  const count = (n: number, one: string, many: string) => (n === 1 ? `1 ${one}` : `${n} ${many}`)
+  const some = (n: number) => count(n, 'cross-reference', 'cross-references')
+  const did = [
+    tables ? count(tables, 'table of contents or figures', 'tables of contents or figures') : '',
+    captions ? count(captions, 'caption number', 'caption numbers') : '',
+    updated ? some(updated) : '',
+  ].filter(Boolean)
+  const nothing = !found && !tablesSkipped ? 'This document has no fields to update.' : !missing && !skipped && !tablesSkipped ? 'Every field is up to date.' : ''
   const said = [
-    !found ? 'This document has no cross-references.' : updated ? `Updated ${some(updated)}.` : !missing && !skipped ? 'Every cross-reference is up to date.' : '',
+    did.length ? `Updated ${new Intl.ListFormat('en', { type: 'conjunction' }).format(did)}.` : nothing,
+    tablesSkipped ? `${count(tablesSkipped, 'table of contents uses', 'tables of contents use')} options Writan can’t follow, and ${tablesSkipped === 1 ? 'was' : 'were'} left as ${tablesSkipped === 1 ? 'it is' : 'they are'}. Update ${tablesSkipped === 1 ? 'it' : 'them'} in Word.` : '',
     missing ? `${some(missing)} ${missing === 1 ? 'points' : 'point'} to something that isn’t in the document any more, and ${missing === 1 ? 'keeps its' : 'keep their'} old text. ${missing === 1 ? 'It’s' : 'The first is'} selected.` : '',
     skipped ? `${some(skipped)} couldn’t be updated here. Update ${skipped === 1 ? 'it' : 'them'} in Word.` : '',
   ]
@@ -974,6 +993,14 @@ function Inspector({
                 disabled={!pageBreak.isEnabled}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => insertNote(editor, 'endnote')}
+              />
+              <Act
+                icon={<TableOfContents size={15} />}
+                label="Contents"
+                title={withKeys('Table of contents at the caret, from the document’s headings', 'docx.contents')}
+                disabled={!pageBreak.isEnabled}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => insertContents(editor)}
               />
               <Act icon={<SeparatorHorizontal size={15} />} label="Page break" disabled={!pageBreak.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => pageBreak.execute()} />
               <Act

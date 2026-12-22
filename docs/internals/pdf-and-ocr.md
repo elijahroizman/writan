@@ -16,9 +16,19 @@ Vector PDF export lives in `crates/office-pdf`, `crates/office-pdf-wasm`, and `s
 
 The Form section counts fillable fields: text, check box, radio button, combo and list fields that aren't read-only. A field with widgets on several pages counts once, and so does a radio group. The worker's `formFields` (`src/editors/pdf/engine/worker.ts`) reads only the widgets of a batch of pages and returns each widget's field name, box and whether it's filled. It stops after 10 ms, so a page coming into view waits at most that long to draw. `DocStore.formFields` keeps each page's answer until the page changes, for up to 4,000 pages, and drops them when the document closes or reopens. When the page view is already reading a just-edited page's annotations, it counts from those instead of asking the worker. Next empty scrolls to the first empty field's box from those answers, then reads only that page's annotations to put the cursor in it. `tests/stress/ui/pdf-form-summary.mjs` checks that `formFields` gives each page the same fields as its annotations.
 
+PDFium fills in only the ordinary fields. A form that also has `/XFA` keeps its answers there a second time, and a reader that uses XFA would show the old ones. So once an answer changes, each save drops `/XFA` and the catalog's `/NeedsRendering` (`dropXfa` in `relink.ts`), and `compact` takes the data out of the file. A form that's only XFA, with no fields of its own, keeps it. `tests/stress/ui/pdf-xfa.mjs` checks this in the app.
+
 ## What a saved PDF leaves out
 
 PDFium writes a picture again for each stamp that shows it, and keeps objects nothing uses any more, such as drawings an edit replaced and what a deleted page drew. `compact` (`src/editors/pdf/engine/compact.ts`) takes both out of each saved, extracted and flattened file, in the same buffer. Pictures count as the same only when their bytes, settings and masks all match. In an encrypted file they're compared in a decrypted copy, made only when pictures or pages were added since it was opened and two pictures have the same size and settings. A file PDFium didn't lay out as expected is saved as PDFium wrote it, and so is one with a certificate signature whose byte range still fits. An unchanged document never gets this far: the editor saves its original bytes. `tests/properties/pdf-compact.test.mjs` checks this.
+
+## Drawings PDFium makes
+
+To show a page, PDFium draws each form field and mark that has no drawing (`/AP`) of its own, into the open document. The worker notes which annotations have none before a page is first used (`watchPages` in `src/editors/pdf/engine/worker.ts`), and `settleDrawings` takes the made ones out again before a save, an extraction, or a page is copied or deleted. A field that was filled in, and a mark that was changed, keep theirs, and a filled-in field is drawn again on every page it's on, since PDFium only does that where it was filled in. Flattening draws the answers that have no drawing. `tests/stress/ui/pdf-form-save.mjs` checks this.
+
+## XMP metadata
+
+PDFium drops the `/Filter` of a compressed XMP stream without decompressing it, so readers can't use it. After each save, extraction and flattening, `restoreFilter` (`src/editors/pdf/engine/metadata.ts`) finds the document's metadata from the catalog and puts `/Filter /FlateDecode` back when its bytes decompress and their checksum fits. It reads only what PDFium just wrote, never the file that was opened. The metadata of single pages and pictures isn't repaired, and neither is an encrypted file's, which PDFium writes without encrypting it. `tests/properties/pdf-metadata.test.mjs` checks this.
 
 ## PDF crash recovery
 

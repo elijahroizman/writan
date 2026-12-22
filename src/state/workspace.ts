@@ -157,6 +157,13 @@ export interface EditorHandle {
   prepareSave?(): void
   /** Commit pending input and wait until it counts as a change. */
   commitPending?(): Promise<void>
+  /**
+   * Whether saving `bytes` (what getBytes last gave) over the file would make its certificate
+   * signature invalid, or without them, saving it as it is now. Save asks first, and autosave waits for that.
+   */
+  breaksSignature?(bytes?: Uint8Array): boolean
+  /** The user agreed to that, or the changes went to a copy: don't ask again. */
+  allowBrokenSignature?(): void
   /** Content revision, excluding caret and selection changes. */
   getRevision?(): number | string
   /** Called after a successful save so the editor can reset its own dirty state. */
@@ -350,6 +357,13 @@ function rememberUnconfirmed(tabId: string, d: string) {
 /** Digest of the file at `path` now, or null when there's none. A failed read aborts the save rather than allow a write. */
 async function currentDigest(path: string): Promise<string | null> {
   return (await platform.pathExists(path)) ? digest(await platform.readFile(path)) : null
+}
+
+/** Whether `path` is the file a tab has open, also when it's written another way (a link, or other capitals). */
+export async function isOwnFile(tab: DocTab, path: string): Promise<boolean> {
+  if (path === tab.path) return true
+  const own = await diskDigest(tab.id)
+  return !!own && (await currentDigest(path)) === own
 }
 
 /** Keep conflict checking and writing together, including saves from different tabs. */
@@ -1239,8 +1253,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             path = path.replace(/\.ppt$/i, '.pptx')
             normalizedPpt = true
           }
-          const savePath = path
-          return await withSaveLock(savePath, async () => {
+          let copyTo: string | null = null
+          const write = (savePath: string) => withSaveLock(savePath, async () => {
             editor.prepareSave?.()
             await collabHooks.beforeSaving(tab.id)
             const editsBefore = edits.get(tab.id) ?? 0
@@ -1249,6 +1263,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             const taking = editor.getBytes()
             const note = collabHooks.saving(tab.id, savePath)
             const bytes = await taking
+            // Asked about the very bytes this writes: an edit can come at any moment before or after.
+            const breaks = !!editor.breaksSignature?.(bytes)
+            if (breaks && (await isOwnFile(tab, savePath))) {
+              if (opts?.quiet) throw new platform.SaveConflict(`Saving makes the signature on “${tab.title}” invalid. Save it yourself to choose what to do.`)
+              const choice = await platform.askBreakSignature(tab.title)
+              if (choice === 'copy') copyTo = await platform.pickSavePath(`${tab.title} (edited)`, tab.kind, saveNear(tab))
+              if (choice !== 'save') return false
+            }
             const how: SaveOptions = { history: useSettings.getState().history, label: opts?.label, quiet: opts?.quiet }
             let saved: Saved | null
             if (savePath === tab.path && disk.has(tab.id)) {
@@ -1265,6 +1287,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
               written?.()
             }
             const { path: savedPath, digest: writtenDigest } = saved
+            if (breaks) editor.allowBrokenSignature?.()
             unconfirmed.delete(tab.id)
             if (typeof writtenDigest === 'string' && writtenDigest.length === 64) rememberDigest(tab.id, writtenDigest)
             else await remember(tab.id, bytes, true)
@@ -1278,6 +1301,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             recordSave(savedPath)
             return true
           })
+          let saved = await write(path)
+          // Asked again if the copy would go over the signed file itself.
+          for (let to: string | null; (to = copyTo); ) {
+            copyTo = null
+            saved = await write(to)
+          }
+          return saved
         } catch (err) {
           serverHooks.failed(first.path, err)
           if (opts?.quiet) throw err
