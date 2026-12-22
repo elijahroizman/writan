@@ -343,6 +343,8 @@ pub struct Met {
     pub guest: EndpointId,
     pub host: EndpointId,
     pub session: String,
+    /// The guest's (`Entry::seats`), which it comes back with. Both sides know it, and nobody else.
+    pub seat: String,
     /// This app's side.
     pub side: Side,
     /// Who the host let in. A guest isn't told the host's name here.
@@ -815,11 +817,12 @@ async fn peer(
     };
     match admit(&conn, me, &mut send, &mut recv, &text, &inner, &*events).await {
         Some((session, person)) => {
-            if let Some(name) = person {
+            if let Some((name, seat)) = person {
                 let met = Met {
                     guest: conn.remote_id(),
                     host: me,
                     session: session.clone(),
+                    seat,
                     side: Side::Host,
                     name: Some(name),
                 };
@@ -857,7 +860,7 @@ async fn compare(
 }
 
 /// Answers a guest's `Join`. The session they're let into, if they are, and for a person, not an
-/// agent, their name.
+/// agent, their name and seat.
 async fn admit(
     conn: &Connection,
     me: EndpointId,
@@ -866,7 +869,7 @@ async fn admit(
     text: &str,
     inner: &Shared,
     events: &dyn HostEvents,
-) -> Option<(String, Option<String>)> {
+) -> Option<(String, Option<(String, String)>)> {
     let Ok(join) = serde_json::from_str::<Join>(text) else {
         let _ = answer(send, &refuse("bad-message")).await;
         return None;
@@ -997,11 +1000,6 @@ async fn admit(
             return None;
         }
     };
-    let person = if resuming {
-        owner.clone()
-    } else {
-        owner.is_none().then(|| name.clone())
-    };
     // A person gets a seat for their agents; an agent doesn't pass one on.
     let seat = if resuming {
         join.seat.clone()
@@ -1009,11 +1007,17 @@ async fn admit(
         let seat = super::random_text(16).ok()?;
         let mut inner = inner.lock().unwrap();
         let s = inner.sessions.get_mut(&join.session)?;
-        s.seats.insert(seat.clone(), name);
+        s.seats.insert(seat.clone(), name.clone());
         seat
     } else {
         String::new()
     };
+    let person = match (&owner, resuming) {
+        (Some(owner), true) => Some(owner.clone()),
+        (Some(_), false) => None,
+        (None, _) => Some(name),
+    }
+    .map(|name| (name, seat.clone()));
     let ok = Answer {
         ok: true,
         token,
@@ -1187,6 +1191,7 @@ async fn connect_with(
             guest: endpoint.id(),
             host: conn.remote_id(),
             session,
+            seat: seat.clone(),
             side: Side::Guest,
             name: None,
         };

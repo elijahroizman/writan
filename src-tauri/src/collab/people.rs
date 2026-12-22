@@ -12,9 +12,10 @@
 //! one side    { people, name, sig }
 //! ```
 //!
-//! Each keeps the other in `people.json`. Nothing turns invitations on yet, so for now no key is
-//! made and nothing is sent.
+//! Each keeps the other in `people.json`. Nothing in the page turns invitations on yet, so for now
+//! no key is made and nothing is sent.
 
+use std::collections::HashMap;
 use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -23,6 +24,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{EndpointId, SecretKey, Signature};
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 use super::p2p::{clean_name, read_frame, write_frame, Met, Side};
 use super::store::{create_private, create_root, publish};
@@ -31,6 +33,11 @@ use super::store::{create_private, create_root, publish};
 const MAX_FRAME: usize = 1024;
 /// How long one swap may take, from its first word. The connection's document goes on either way.
 const SWAP: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+/// How many people are kept. Nobody is dropped to make room: whoever comes next isn't added, and the
+/// person is told.
+const MAX_PEOPLE: usize = if cfg!(test) { 3 } else { 500 };
+/// How many others are remembered with the id they gave (`People::said`), until Writan quits.
+const MAX_SAID: usize = 10_000;
 /// The version of `people.json`. Another one is left alone.
 const VERSION: u32 = 1;
 
@@ -90,6 +97,15 @@ impl Met {
         out
     }
 
+    /// Who the other side is for as long as the document is shared, by what it can't change itself: the
+    /// seat its host gave a guest, and the endpoint and session its guest dialed for a host.
+    fn known_as(&self) -> String {
+        match self.side {
+            Side::Host => format!("guest {}", self.seat),
+            Side::Guest => format!("host {} {}", self.host, self.session),
+        }
+    }
+
     fn other(&self) -> Side {
         match self.side {
             Side::Host => Side::Guest,
@@ -112,18 +128,64 @@ struct Introduction {
     sig: Signature,
 }
 
+impl Introduction {
+    /// Whether the other side of `met` holds the key of the id it gave.
+    fn proves(&self, met: &Met) -> bool {
+        let said = met.statement(met.other(), &self.people);
+        self.people.verify(&said, &self.sig).is_ok()
+    }
+}
+
+/// What the page shows about people.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Overview {
+    pub on: bool,
+    pub people: Vec<Person>,
+    /// No room for anyone new until someone is removed.
+    pub full: bool,
+}
+
+/// What came of a swap.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kept {
+    Yes,
+    /// There's no room for them (`MAX_PEOPLE`), by the name they'd have had.
+    Full(String),
+    /// Blocked, or invitations were turned off meanwhile.
+    No,
+}
+
+/// Hears that the files changed, or that someone doesn't fit.
+type Changed = dyn Fn(&Kept) + Send + Sync;
+
 /// The files, in a folder of their own.
 pub struct People {
     dir: PathBuf,
     /// Held from reading a file to writing it.
     files: Mutex<()>,
+    /// The first id each other side proved, by `Met::known_as`. The two can lose and make a
+    /// connection any number of times without anyone being asked, so an id for each would let one
+    /// person add as many made-up ones as they like.
+    said: Mutex<HashMap<String, EndpointId>>,
+    /// Changes when invitations are turned on, for the connections there are already.
+    turned_on: watch::Sender<()>,
+    changed: Box<Changed>,
 }
 
 impl People {
     pub fn new(dir: PathBuf) -> Self {
+        Self::telling(dir, |_| {})
+    }
+
+    /// `new`, with who hears about changes.
+    pub fn telling(dir: PathBuf, changed: impl Fn(&Kept) + Send + Sync + 'static) -> Self {
         Self {
             dir,
             files: Mutex::new(()),
+            said: Mutex::default(),
+            turned_on: watch::channel(()).0,
+            changed: Box::new(changed),
         }
     }
 
@@ -176,39 +238,157 @@ impl People {
         }))
     }
 
+    /// Holds the other side of `met` to the first id it proved.
+    fn hold_to(&self, met: &Met, id: EndpointId) -> Result<(), String> {
+        let mut said = self.said.lock().unwrap();
+        let known_as = met.known_as();
+        match said.get(&known_as) {
+            Some(first) if *first == id => Ok(()),
+            Some(_) => Err("They said before that they were someone else.".into()),
+            None if said.len() >= MAX_SAID => Err("Too many people since Writan started.".into()),
+            None => {
+                said.insert(known_as, id);
+                Ok(())
+            }
+        }
+    }
+
     /// Keeps who the other side of `met` said they are, if they proved it and aren't blocked, and
     /// invitations are still on.
-    fn remember(&self, met: &Met, them: &Introduction) -> Result<(), String> {
-        them.people
-            .verify(&met.statement(met.other(), &them.people), &them.sig)
-            .map_err(|_| "That isn't their id.".to_owned())?;
+    fn remember(&self, met: &Met, them: &Introduction) -> Result<Kept, String> {
+        if !them.proves(met) {
+            return Err("That isn't their id.".to_owned());
+        }
+        self.hold_to(met, them.people)?;
         let name = clean_name(met.name.as_deref().unwrap_or(&them.name));
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        let _files = self.files.lock().unwrap();
-        let mut book = self.book()?;
-        // Their id is this person's own when both apps share one copied data folder.
-        if !book.on || self.key()?.public() == them.people {
-            return Ok(());
-        }
-        match book.people.iter_mut().find(|p| p.id == them.people) {
-            Some(p) if p.blocked => return Ok(()),
-            Some(p) => {
-                p.last = now;
-                p.new_name = (p.name != name).then_some(name);
+        self.edit(|book, me| {
+            // Off, or their id is this person's own, as when both apps have one copied data folder.
+            if me.is_none_or(|me| me == them.people) {
+                return Kept::No;
             }
-            None => book.people.push(Person {
-                id: them.people,
-                name,
-                new_name: None,
-                met: now,
-                last: now,
-                blocked: false,
-            }),
-        }
+            let full = book.people.len() >= MAX_PEOPLE;
+            match book.people.iter_mut().find(|p| p.id == them.people) {
+                Some(p) if p.blocked => return Kept::No,
+                Some(p) => {
+                    p.last = now;
+                    p.new_name = (p.name != name).then_some(name);
+                }
+                None if full => return Kept::Full(name),
+                None => book.people.push(Person {
+                    id: them.people,
+                    name,
+                    new_name: None,
+                    met: now,
+                    last: now,
+                    blocked: false,
+                }),
+            }
+            Kept::Yes
+        })
+    }
+
+    /// Changes `people.json`, if `f` changes anything, and says so. `f` gets this person's own id
+    /// while invitations are on.
+    fn edit(&self, f: impl FnOnce(&mut Book, Option<EndpointId>) -> Kept) -> Result<Kept, String> {
+        let files = self.files.lock().unwrap();
+        let mut book = self.book()?;
+        let before = serde_json::to_vec_pretty(&book).map_err(|e| e.to_string())?;
+        let me = match book.on {
+            true => Some(self.key()?.public()),
+            false => None,
+        };
+        let kept = f(&mut book, me);
         let text = serde_json::to_vec_pretty(&book).map_err(|e| e.to_string())?;
-        self.write("people.json", &text)
+        if text != before {
+            self.write("people.json", &text)?;
+        }
+        drop(files);
+        if text != before || matches!(kept, Kept::Full(_)) {
+            (self.changed)(&kept);
+        }
+        Ok(kept)
+    }
+
+    pub fn overview(&self) -> Result<Overview, String> {
+        let _files = self.files.lock().unwrap();
+        let book = self.book()?;
+        Ok(Overview {
+            on: book.on,
+            full: book.people.len() >= MAX_PEOPLE,
+            people: book.people,
+        })
+    }
+
+    /// Turns invitations on or off, under the name others are told. On, this asks everyone there's
+    /// a connection with already.
+    pub fn turn(&self, on: bool, name: &str) -> Result<(), String> {
+        if on {
+            let _files = self.files.lock().unwrap();
+            self.book()?;
+            // Made before anything says they're on.
+            self.key()?;
+        }
+        let mut was = false;
+        self.edit(|book, _| {
+            was = book.on;
+            book.on = on;
+            book.name = clean_name(name);
+            Kept::Yes
+        })?;
+        if on && !was {
+            self.turned_on.send_replace(());
+        }
+        Ok(())
+    }
+
+    /// Takes someone out. They keep the seats they have.
+    pub fn remove(&self, id: &EndpointId) -> Result<(), String> {
+        self.edit(|book, _| {
+            book.people.retain(|p| p.id != *id);
+            Kept::Yes
+        })
+        .map(drop)
+    }
+
+    /// Changes one person, if they're there.
+    fn change(&self, id: &EndpointId, f: impl FnOnce(&mut Person)) -> Result<(), String> {
+        self.edit(|book, _| {
+            if let Some(p) = book.people.iter_mut().find(|p| p.id == *id) {
+                f(p);
+            }
+            Kept::Yes
+        })
+        .map(drop)
+    }
+
+    pub fn block(&self, id: &EndpointId, blocked: bool) -> Result<(), String> {
+        self.change(id, |p| p.blocked = blocked)
+    }
+
+    /// The person calls them by their new name from now on.
+    pub fn accept_name(&self, id: &EndpointId) -> Result<(), String> {
+        self.change(id, |p| {
+            if let Some(name) = p.new_name.take() {
+                p.name = name;
+            }
+        })
+    }
+
+    /// Becomes someone new: another key, which nobody knows yet. Those who are blocked stay.
+    pub fn start_over(&self) -> Result<(), String> {
+        {
+            let _files = self.files.lock().unwrap();
+            self.book()?;
+            self.write("people.key", &SecretKey::generate().to_bytes())?;
+        }
+        self.edit(|book, _| {
+            book.people.retain(|p| p.blocked);
+            Kept::Yes
+        })
+        .map(drop)
     }
 
     fn on(&self) -> Result<bool, String> {
@@ -266,7 +446,7 @@ async fn swap(
     met: &Arc<Met>,
     (mut send, mut recv): (SendStream, RecvStream),
     started_here: bool,
-) -> Option<()> {
+) -> Option<Kept> {
     let (store, about) = (people.clone(), met.clone());
     let introduce = on_disk(move || store.introduce(&about));
     let them = if started_here {
@@ -285,15 +465,24 @@ async fn swap(
     on_disk(move || store.remember(&about, &them)).await
 }
 
-/// Swaps ids with the other side of `conn`: the guest asks once it's in, and either may ask later,
-/// for when someone turns invitations on. Ends with the connection, and never ends it.
+/// Swaps ids with the other side of `conn`: the guest asks once it's in, and either does when its
+/// person turns invitations on later. Ends with the connection, and never ends it.
 pub async fn meet(people: Arc<People>, conn: Connection, met: Met) {
     let met = Arc::new(met);
+    let mut turned_on = people.turned_on.subscribe();
     let ask = async {
-        let store = people.clone();
-        if met.side == Side::Guest && on_disk(move || store.on()).await == Some(true) {
-            let swapping = async { swap(&people, &met, conn.open_bi().await.ok()?, true).await };
-            let _ = tokio::time::timeout(SWAP, swapping).await;
+        let mut now = met.side == Side::Guest;
+        loop {
+            let store = people.clone();
+            if now && on_disk(move || store.on()).await == Some(true) {
+                let swapping =
+                    async { swap(&people, &met, conn.open_bi().await.ok()?, true).await };
+                let _ = tokio::time::timeout(SWAP, swapping).await;
+            }
+            if turned_on.changed().await.is_err() {
+                return;
+            }
+            now = true;
         }
     };
     let answer = async {
@@ -301,7 +490,10 @@ pub async fn meet(people: Arc<People>, conn: Connection, met: Met) {
             let _ = tokio::time::timeout(SWAP, swap(&people, &met, streams, false)).await;
         }
     };
-    tokio::join!(ask, answer);
+    tokio::select! {
+        () = ask => {}
+        () = answer => {}
+    }
 }
 
 #[cfg(test)]
@@ -351,6 +543,7 @@ pub(crate) mod tests {
             guest: endpoint(1),
             host: endpoint(2),
             session: "doc".into(),
+            seat: "seat".into(),
             side: Side::Host,
             name: Some(name.into()),
         };
@@ -530,6 +723,7 @@ pub(crate) mod tests {
                 here.id()
             },
             session: "doc".into(),
+            seat: "seat".into(),
             side,
             name: (side == Side::Host).then(|| "Lee".into()),
         };
@@ -588,6 +782,7 @@ pub(crate) mod tests {
                 guest: _keep[1].id(),
                 host: _keep[0].id(),
                 session: "doc".into(),
+                seat: "seat".into(),
                 side: Side::Guest,
                 name: None,
             };
@@ -602,5 +797,167 @@ pub(crate) mod tests {
             assert_eq!(known(&lee), [(id(&sam), "Sam".to_owned())]);
             meeting.abort();
         });
+    }
+
+    fn met_again(
+        sam: &People,
+        at_host: &Met,
+        them: &People,
+        at_guest: &Met,
+    ) -> Result<Kept, String> {
+        let them = them.introduce(at_guest).unwrap().unwrap();
+        sam.remember(at_host, &them)
+    }
+
+    /// The same person coming back over another connection is one person, whatever new id they
+    /// bring, whichever side they are.
+    #[test]
+    fn people_are_held_to_the_first_id_they_prove() {
+        let (_sam, sam) = person("Sam", true);
+        let (_lee, lee) = person("Lee", true);
+        let (_made_up, made_up) = person("Made up", true);
+        let (at_host, at_guest) = both("Lee");
+        assert_eq!(met_again(&sam, &at_host, &lee, &at_guest), Ok(Kept::Yes));
+        // A guest that comes back with its seat, from another endpoint.
+        let again = |met: Met| Met {
+            guest: endpoint(3),
+            ..met
+        };
+        let (at_host, at_guest) = (again(at_host), again(at_guest));
+        assert!(met_again(&sam, &at_host, &made_up, &at_guest).is_err());
+        assert_eq!(met_again(&sam, &at_host, &lee, &at_guest), Ok(Kept::Yes));
+        assert_eq!(known(&sam).len(), 1);
+        // A host that gives out another seat each time.
+        let (_dee, dee) = person("Dee", true);
+        assert_eq!(met_again(&dee, &at_guest, &sam, &at_host), Ok(Kept::Yes));
+        let at_guest = Met {
+            seat: "another".into(),
+            ..at_guest
+        };
+        assert!(met_again(&dee, &at_guest, &made_up, &at_host).is_err());
+        assert_eq!(known(&dee).len(), 1);
+        // Another guest is someone else.
+        let at_host = Met {
+            seat: "Dee's".into(),
+            ..at_host
+        };
+        assert_eq!(
+            met_again(&sam, &at_host, &made_up, &at_guest),
+            Ok(Kept::Yes)
+        );
+    }
+
+    /// Nobody goes to make room. Who doesn't fit is said, and those who are there can still change.
+    #[test]
+    fn people_past_the_limit_are_turned_away_by_name() {
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let (dir, _) = person("Sam", true);
+        let hears = heard.clone();
+        let sam = People::telling(dir.path().join("collab"), move |kept| {
+            hears.lock().unwrap().push(kept.clone());
+        });
+        let arrive = |n: usize| {
+            let (dir, them) = person("x", true);
+            let (at_host, at_guest) = both(&format!("Guest {n}"));
+            let at_host = Met {
+                seat: n.to_string(),
+                ..at_host
+            };
+            let kept = met_again(&sam, &at_host, &them, &at_guest).unwrap();
+            (kept, at_host, at_guest, them, dir)
+        };
+        let (_, at_host, at_guest, first, _dir) = arrive(1);
+        for n in 2..=MAX_PEOPLE {
+            assert_eq!(arrive(n).0, Kept::Yes);
+        }
+        let before = known(&sam);
+        heard.lock().unwrap().clear();
+        let turned_away = Kept::Full("Guest 9".into());
+        assert_eq!(arrive(9).0, turned_away);
+        assert_eq!(*heard.lock().unwrap(), [turned_away]);
+        assert_eq!(known(&sam), before);
+        assert!(sam.overview().unwrap().full);
+        assert_eq!(met_again(&sam, &at_host, &first, &at_guest), Ok(Kept::Yes));
+        sam.remove(&id(&first)).unwrap();
+        assert!(!sam.overview().unwrap().full);
+        assert_eq!(arrive(10).0, Kept::Yes);
+        assert_eq!(known(&sam).len(), MAX_PEOPLE);
+    }
+
+    /// Someone who turns invitations on while they're in a document together is asked then, by
+    /// whichever side was last.
+    #[test]
+    fn people_can_turn_invitations_on_later() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            for last in [Side::Host, Side::Guest] {
+                let (_sam, sam) = person("Sam", false);
+                let (_lee, lee) = person("Lee", false);
+                let (conn, ends) = facing(&sam, Side::Host).await;
+                let met = Met {
+                    guest: ends[1].id(),
+                    host: ends[0].id(),
+                    session: "doc".into(),
+                    seat: "seat".into(),
+                    side: Side::Guest,
+                    name: None,
+                };
+                let meeting = tokio::spawn(meet(lee.clone(), conn, met));
+                let mut order = [(&sam, "Sam"), (&lee, "Lee")];
+                if last == Side::Host {
+                    order.reverse();
+                }
+                for (people, name) in order {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    assert!(known(&sam).is_empty() && known(&lee).is_empty());
+                    people.turn(true, name).unwrap();
+                }
+                for _ in 0..200 {
+                    if !known(&sam).is_empty() && !known(&lee).is_empty() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                assert_eq!(known(&sam), [(id(&lee), "Lee".to_owned())], "{last:?}");
+                assert_eq!(known(&lee), [(id(&sam), "Sam".to_owned())], "{last:?}");
+                meeting.abort();
+            }
+        });
+    }
+
+    #[test]
+    fn people_can_be_renamed_blocked_and_left_behind() {
+        let (_sam, sam) = person("Sam", true);
+        let (_lee, lee) = person("Lee", true);
+        let (_eve, eve) = person("Eve", true);
+        let arrive = |them: &People, name: &str| {
+            let (at_host, at_guest) = both(name);
+            let at_host = Met {
+                seat: id(them).to_string(),
+                ..at_host
+            };
+            met_again(&sam, &at_host, them, &at_guest).unwrap()
+        };
+        arrive(&lee, "Lee");
+        arrive(&lee, "Leah");
+        sam.accept_name(&id(&lee)).unwrap();
+        arrive(&eve, "Eve");
+        sam.block(&id(&eve), true).unwrap();
+        assert_eq!(arrive(&eve, "Eve"), Kept::No);
+        assert_eq!(
+            known(&sam),
+            [(id(&lee), "Leah".into()), (id(&eve), "Eve".into())]
+        );
+        assert_eq!(sam.overview().unwrap().people[0].new_name, None);
+
+        let was = id(&sam);
+        sam.start_over().unwrap();
+        assert_ne!(id(&sam), was);
+        assert_eq!(known(&sam), [(id(&eve), "Eve".to_owned())]);
+        sam.block(&id(&eve), false).unwrap();
+        assert_eq!(arrive(&eve, "Eve"), Kept::Yes);
+        sam.turn(false, "Sam").unwrap();
+        let (at_host, _) = both("Lee");
+        assert!(sam.introduce(&at_host).unwrap().is_none());
+        assert_eq!(known(&sam).len(), 1, "turning it off forgets nobody");
     }
 }
