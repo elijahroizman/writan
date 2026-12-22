@@ -152,6 +152,10 @@ try {
   check('the file has both footnotes', notes.includes('Eisenstein 1979, 12.') && notes.includes('An earlier one.'), notes)
   const drawn = await page.locator('.docx-page-content').first().textContent()
   check('the page numbers them in the order of the text', /1\s*An earlier one\.\s*2\s*Eisenstein/.test(drawn), drawn)
+  await act('Endnote').click()
+  await page.keyboard.type('At the end.')
+  await page.keyboard.press('Escape')
+  check('an endnote goes in the same way', (await savedXml('word/endnotes.xml')).includes('At the end.') && (await state()).note === null)
   await act('Header').click()
   check('a header can’t have a footnote', await act('Footnote').isDisabled())
 

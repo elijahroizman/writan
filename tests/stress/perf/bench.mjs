@@ -481,6 +481,56 @@ try {
     })
     const mainThread = summarizeMainThread({ total: await finishProbe(page) })
     console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread, errors: logs, failures }, null, 2))
+  } else if (type === 'docx-guest') {
+    // A guest typing in a shared document, with the relay some way off: how fast what's typed
+    // gets to it, and what each key costs here. RTT_MS is the round trip.
+    const file = target ?? `${root}generated/normal-document.docx`
+    await open(page, file)
+    await page.waitForFunction(() => window.__docxEditor && !window.__docxEditor.progressive)
+    const stats = await page.evaluate(async (rtt) => {
+      const editor = window.__docxEditor
+      const { doc } = editor
+      const line = 'Most learners live within a ten minute walk.'
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+      doc.collabStart('guest')
+      let seq = 0
+      let relayMs = 0
+      const times = []
+      // The page sends what the engine has after each edit and each arrival (session.ts).
+      const flush = () => {
+        for (let op = doc.collabTake(); op; op = doc.collabTake()) {
+          const change = JSON.parse(op)
+          setTimeout(() => {
+            relayMs = performance.now()
+            const sent = JSON.stringify({ ...change, seq: ++seq, client: 'guest' })
+            setTimeout(() => {
+              doc.collabReceive(sent)
+              editor.refresh()
+              flush()
+            }, rtt / 2)
+          }, rtt / 2)
+        }
+      }
+      editor.run({ cmd: 'move', to: 'docStart', extend: false })
+      let start = 0
+      const phase = await window.__perfProbe.measure(async () => {
+        start = performance.now()
+        for (const [i, c] of [...line].entries()) {
+          await sleep(start + (i * 1000) / 15 - performance.now())
+          const at = performance.now()
+          editor.run({ cmd: 'insertText', text: c })
+          flush()
+          times.push(performance.now() - at)
+        }
+        while (doc.collabPending()) await sleep(5)
+      })
+      if (!JSON.parse(doc.paragraphs()).some((p) => JSON.stringify(p).includes(line))) throw Error('The typing is not in the document')
+      const arriveMs = relayMs - start
+      times.sort((a, b) => a - b)
+      return { rtt, arriveMs, charsPerSecond: (line.length * 1000) / arriveMs, changes: seq, keyMedianMs: times[times.length >> 1], keyMaxMs: times.at(-1), mainThread: phase.mainThread }
+    }, Number(process.env.RTT_MS) || 200)
+    const { mainThread, ...rest } = stats
+    console.log(JSON.stringify({ type, file, appMs, ...rest, mainThread: summarizeMainThread({ typing: mainThread }), errors: logs, failures }, null, 2))
   } else if (type === 'docx-typing') {
     await open(page, target ?? `${root}generated/table-document.docx`)
     const content = page.locator('.docx-page-content').first()

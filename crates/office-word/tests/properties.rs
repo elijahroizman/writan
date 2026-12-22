@@ -13,7 +13,7 @@ use office_engine::pos::{self, Path, Pos, Selection};
 use office_engine::text;
 use office_word::numbering::Numbering;
 use office_word::view::{StoryId, TableOp, Toggle, WordView};
-use office_word::{ListKind, StoryKind, Words};
+use office_word::{ListKind, NoteKind, StoryKind, Words};
 use proptest::prelude::*;
 use serde_json::{json, Value};
 
@@ -293,7 +293,7 @@ enum Act {
     EmptyPath,
     Header,
     Note,
-    AddNote,
+    AddNote(bool),
     /// Copies the selection and pastes it at its end.
     Double,
     Exit,
@@ -323,7 +323,7 @@ fn act() -> impl Strategy<Value = Act> {
         1 => Just(Act::EmptyPath),
         1 => Just(Act::Header),
         1 => Just(Act::Note),
-        2 => Just(Act::AddNote),
+        2 => any::<bool>().prop_map(Act::AddNote),
         1 => Just(Act::Double),
         1 => Just(Act::Exit),
         1 => Just(Act::Marks),
@@ -368,8 +368,8 @@ fn apply(v: &mut WordView, a: &Act) {
         Act::Resolve(accept) => {
             v.resolve_revisions(*accept);
         }
-        Act::AddNote => {
-            v.insert_footnote(&mut host);
+        Act::AddNote(end) => {
+            v.insert_note(&mut host, if *end { NoteKind::Endnote } else { NoteKind::Footnote });
         }
         Act::Double => {
             let (text, json) = v.copy();

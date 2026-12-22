@@ -3,7 +3,7 @@
 
 use office_engine::pos::{Path, Pos, Selection};
 use office_word::view::{BorderScope, Move, ParaIndents, SpellDelta, TableOp, Toggle, WordView};
-use office_word::{ListKind, StoryKind};
+use office_word::{ListKind, NoteKind, StoryKind};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 
@@ -165,7 +165,9 @@ enum Cmd {
         left: Option<i64>,
         right: Option<i64>,
     },
-    InsertFootnote,
+    InsertNote {
+        kind: NoteKind,
+    },
     UpdateFields,
     EditNote {
         page: usize,
@@ -916,7 +918,7 @@ impl WordDoc {
                 });
             }
             Cmd::UpdateFields => out = serde_json::json!(v.update_fields(&mut m)),
-            Cmd::InsertFootnote => out = serde_json::json!(v.insert_footnote(&mut m)),
+            Cmd::InsertNote { kind } => out = serde_json::json!(v.insert_note(&mut m, kind)),
             Cmd::EditNote { page, x, y } => out = serde_json::json!(v.edit_note(&mut m, page, x, y)),
             Cmd::EditHeaderFooter { page, which } => {
                 let kind = if which == "footer" { StoryKind::Footer } else { StoryKind::Header };

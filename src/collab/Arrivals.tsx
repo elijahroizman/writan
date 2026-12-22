@@ -47,7 +47,7 @@ export function Arrivals() {
               </span>
               {title && <span className="arrival-doc">{title}</span>}
             </span>
-            {r.words && <JoinWords id={`words-${r.request}`} words={r.words} name={r.name} />}
+            {r.words && <JoinWords id={`words-${r.request}`} words={r.words} note={`Check that ${r.name} sees the same words.`} />}
             <span className="join-request-actions">
               <Button onClick={() => void letIn(r.tabId, r.request, false)}>Deny</Button>
               <Button variant="primary" onClick={() => void letIn(r.tabId, r.request, true)}>
