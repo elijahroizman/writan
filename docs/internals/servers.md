@@ -74,6 +74,10 @@ After `ready`, standard input and output carry [yamux](https://github.com/hashic
 
 `remote:<id>:<path there>`, as for paired computers. A server's id is `s` and the first nine hex characters of the SHA-256 of the host as typed, so removing a server and adding it again finds its recent files.
 
+## In the page
+
+`components/Servers.tsx`, `lib/servers.ts` and `state/serverTabs.ts` are loaded once someone has a server or adds one (`state/servers.ts`), so they cost nobody else anything at startup.
+
 ## Connection state
 
 `client.rs` keeps one state per server and tells the page on each change:

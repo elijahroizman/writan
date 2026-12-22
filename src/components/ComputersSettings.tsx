@@ -21,7 +21,7 @@ import {
   tailnetOffers,
   useRemote,
 } from '../lib/remote'
-import { showAddServer } from './Servers'
+import { showAddServer } from '../state/servers'
 import { Button, IconButton, Modal, Segmented, SettingsRow, SettingsSection, Spinner, TextField } from './ui'
 
 const message = (err: unknown) => String((err as Error)?.message ?? err)

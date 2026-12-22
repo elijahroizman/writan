@@ -34,9 +34,7 @@ import { blurNonModalOverlay } from './lib/editorFocus'
 import * as platform from './lib/platform'
 import { flushAutosave, holdAutosave, startAutosave } from './lib/autosave'
 import { isRemotePath, isServerPath, machineName, parseRemotePath, startRemote, useRemote } from './lib/remote'
-import { startServers } from './lib/servers'
-import { ServerDialogs } from './components/Servers'
-import { serverAway, startServerTabs } from './state/serverTabs'
+import { useServersOn, watchForServers } from './state/servers'
 import { useAi } from './state/ai'
 import { installUpdateIfReady as installUpdate, openUpdatePanel, scheduleUpdateChecks as startUpdateChecks } from './state/update'
 import { startPlugins } from './state/plugins'
@@ -53,10 +51,11 @@ import { useTex } from './state/tex'
 import { syncMenu } from './state/shortcuts'
 import { listenForShortcuts } from './state/keyboard'
 import type { DocTab } from './state/workspace'
-import { collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, SPLIT_KINDS, stripEntries, useWorkspace } from './state/workspace'
+import { collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, serverHooks, SPLIT_KINDS, stripEntries, useWorkspace } from './state/workspace'
 import { preloadable } from './lib/preloadable'
 
 const CommandPalette = preloadable(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })))
+const Servers = lazy(() => import('./components/Servers').then((m) => ({ default: m.Servers })))
 const Explorer = preloadable(() => import('./components/Explorer').then((m) => ({ default: m.Explorer })))
 const ThemeEditorHost = lazy(() => import('./components/ThemeEditor').then((m) => ({ default: m.ThemeEditorHost })))
 const VersionHistory = preloadable(() => import('./components/VersionHistory').then((m) => ({ default: m.VersionHistory })))
@@ -704,7 +703,7 @@ async function confirmDiscardAll(): Promise<boolean> {
  * this computer for the next launch.
  */
 async function keepForServers(): Promise<string[]> {
-  const tabs = useWorkspace.getState().tabs.filter((t) => !t.embeddedIn && t.dirty && isServerPath(t.path) && (t.waiting || serverAway(t.path)))
+  const tabs = useWorkspace.getState().tabs.filter((t) => !t.embeddedIn && t.dirty && isServerPath(t.path) && (t.waiting || serverHooks.away(t.path)))
   if (!tabs.length) return []
   const missing = new Set(await (await loadRecovery()).keepUnsaved())
   return tabs.map((t) => t.id).filter((id) => !missing.has(id))
@@ -796,6 +795,7 @@ export function editorHandles(command: string) {
 export default function App() {
   const dropHover = useWorkspace((s) => s.dropHover)
   const settingsOpen = useSettings((s) => s.open)
+  const serversOn = useServersOn((s) => s.on)
   const setupOpen = useSetup((s) => s.open)
   const newFileOpen = useNewFile((s) => s.open)
   const convertOpen = useConvertDialog((s) => s.open)
@@ -937,8 +937,7 @@ export default function App() {
     const stopFolderPalette = startFolderPalette()
     // The person's other computers, and their agents' way into documents opened from them.
     const stopRemote = startRemote()
-    const stopServers = startServers()
-    const stopServerTabs = startServerTabs()
+    const stopServers = watchForServers()
     // Recent files and folders expire after the days Settings › General allows.
     pruneRecents()
     const pruneTimer = window.setInterval(pruneRecents, 3_600_000)
@@ -961,7 +960,6 @@ export default function App() {
       stopFolderPalette()
       stopRemote()
       stopServers()
-      stopServerTabs()
       unlisteners.forEach((u) => void u.then((fn) => fn()))
     }
   }, [])
@@ -1106,7 +1104,11 @@ export default function App() {
       <AskHost />
       <FloatingMenuHost />
       <NameDialog />
-      <ServerDialogs />
+      {serversOn && (
+        <Suspense fallback={null}>
+          <Servers />
+        </Suspense>
+      )}
       <Dialogs />
       {dropHover && (
         <div className="drop-overlay">

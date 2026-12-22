@@ -618,8 +618,6 @@ export const serverHooks = {
   away: (_path: string | null): boolean => false,
   /** A command for a file on a server failed, maybe because it can't be reached. */
   failed: (_path: string | null, _err: unknown) => {},
-  /** Close a tab once its server has its edits. */
-  closeOnceSaved: (_tabId: string) => {},
 }
 
 /** Digest of the file as a tab last read or wrote it; null if it has none. */
@@ -1542,8 +1540,10 @@ async function closeWithoutServer(tabId: string): Promise<boolean> {
   const resume = autosaveHooks.hold(tabId)
   let close = false
   try {
+    // Right after a launch it may not be loaded yet.
+    const { closeOnceSaved } = await import('./serverTabs')
     const choice = await platform.askServerLacksEdits(tab.title, machineName(parseRemotePath(tab.path!)!.id), !!editor)
-    if (choice === 'wait') serverHooks.closeOnceSaved(tabId)
+    if (choice === 'wait') closeOnceSaved(tabId)
     if (choice === 'copy') {
       editor!.prepareSave?.()
       close = await platform.saveBytesAs(platform.basename(tab.path!), await editor!.getBytes(), tab.path)
