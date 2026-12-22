@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 
 use super::chart_look::read_look;
+use crate::drawing::Xfrm;
 use crate::formats::common::{rel_attr, PartRels};
 use crate::model::{
     format_number, ref_numbers, ref_texts, AnchorPoint, Chart, ChartAnchor, ChartGrouping, ChartKind, ChartSeries, ChartSource,
@@ -35,18 +36,20 @@ pub(super) fn read_charts(pkg: &Package, sheet_part: &str) -> Result<Vec<Chart>>
         let rels = PartRels::new(pkg, &drawing)?;
         for anchor in doc.root.elements() {
             let Some(at) = read_anchor(anchor) else { continue };
-            let Some(part) = chart_part_of(anchor, &rels) else { continue };
-            let Ok(xml) = pkg.xml(&part) else { continue };
-            let Some(mut chart) = read_chart(&xml.root) else { continue };
-            chart.anchor = at;
-            chart.source = Some(ChartSource {
-                drawing: drawing.clone(),
-                part,
-                read_as: Box::new(chart.clone()),
-                look: read_look(&xml.root).map(Box::new),
-                refs: part_refs(&xml.root),
-            });
-            out.push(chart);
+            for (part, within) in charts_in(anchor, &rels) {
+                let Ok(xml) = pkg.xml(&part) else { continue };
+                let Some(mut chart) = read_chart(&xml.root) else { continue };
+                chart.anchor = at;
+                chart.source = Some(ChartSource {
+                    drawing: drawing.clone(),
+                    part,
+                    read_as: Box::new(chart.clone()),
+                    look: read_look(&xml.root).map(Box::new),
+                    refs: part_refs(&xml.root),
+                    within,
+                });
+                out.push(chart);
+            }
         }
     }
     Ok(out)
@@ -82,11 +85,69 @@ pub(super) fn read_pictures(pkg: &Package, sheet_part: &str) -> Result<Vec<Sheet
     Ok(out)
 }
 
-/// The chart part an anchor shows, if it shows one.
-fn chart_part_of(anchor: &Element, rels: &PartRels) -> Option<String> {
-    let c = anchor.descendant(ns::C, "chart")?;
-    let part = rels.part(rel_attr(c, "id")?)?;
-    rels.pkg.has(&part).then_some(part)
+/// The chart parts an anchor shows, and where in its box each is when they're in a group.
+fn charts_in(anchor: &Element, rels: &PartRels) -> Vec<(String, Option<[f64; 4]>)> {
+    fn visit(
+        el: &Element,
+        rels: &PartRels,
+        group: Option<&dyn Fn(Xfrm) -> [f64; 4]>,
+        depth: usize,
+        out: &mut Vec<(String, Option<[f64; 4]>)>,
+    ) {
+        if depth > 32 {
+            return;
+        }
+        for e in el.elements() {
+            let place = |x: Option<&Element>| group.and_then(|g| Some(g(Xfrm::parse(x?))).filter(|b| b.iter().all(|v| v.is_finite())));
+            if e.is(ns::XDR, "graphicFrame") {
+                let part = frame_chart(e).and_then(|id| rels.part(id)).filter(|p| rels.pkg.has(p));
+                out.extend(part.map(|p| (p, place(e.child(ns::XDR, "xfrm")).filter(|b| b[2] > 0.0 && b[3] > 0.0))));
+            } else if e.is(ns::XDR, "grpSp") {
+                let xfrm = e.path(ns::XDR, &["grpSpPr"]).and_then(|p| p.child(ns::A, "xfrm"));
+                let [left, top, width, height] = place(xfrm).unwrap_or([0.0, 0.0, 1.0, 1.0]);
+                let (cx, cy, cw, ch) = xfrm
+                    .and_then(|x| Xfrm::parse(x).child)
+                    .map_or((0.0, 0.0, 1.0, 1.0), |(x, y, w, h)| (x.0 as f64, y.0 as f64, w.0 as f64, h.0 as f64));
+                let inner = |x: Xfrm| {
+                    let (sx, sy) = (width / cw, height / ch);
+                    [left + (x.x.0 as f64 - cx) * sx, top + (x.y.0 as f64 - cy) * sy, x.width.0 as f64 * sx, x.height.0 as f64 * sy]
+                };
+                visit(e, rels, Some(&inner), depth + 1, out);
+            } else {
+                visit(e, rels, group, depth + 1, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    visit(anchor, rels, None, 0, &mut out);
+    out
+}
+
+/// The relationship of the chart a frame shows.
+fn frame_chart(frame: &Element) -> Option<&str> {
+    rel_attr(frame.descendant(ns::C, "chart")?, "id")
+}
+
+/// Takes the frames of the charts with these relationships out of an anchor, wherever they're
+/// grouped. Says whether it still shows anything.
+fn remove_frames(el: &mut Element, gone: &[String]) -> bool {
+    let mut any = false;
+    el.children.retain_mut(|n| {
+        let Node::Element(e) = n else { return true };
+        if e.is(ns::XDR, "graphicFrame") {
+            let stays = !frame_chart(e).is_some_and(|id| gone.iter().any(|g| g == id));
+            any |= stays;
+            return stays;
+        }
+        if e.is(ns::XDR, "grpSp") || !e.in_ns(ns::XDR) {
+            let shows = remove_frames(e, gone);
+            any |= shows;
+            return shows || !e.is(ns::XDR, "grpSp");
+        }
+        any |= matches!(e.local.as_str(), "sp" | "cxnSp" | "pic" | "contentPart");
+        true
+    });
+    any
 }
 
 fn read_point(el: &Element) -> AnchorPoint {
@@ -349,7 +410,7 @@ pub(super) fn write_charts(sheet: &Sheet, sheet_part: &str, sheets: &[Sheet], sa
     let mut doc = pkg.xml(&drawing)?;
     let rels = PartRels::new(pkg, &drawing)?;
     // The chart parts the drawing shows now, in order.
-    let shown: Vec<Option<String>> = doc.root.elements().map(|a| chart_part_of(a, &rels)).collect();
+    let shown: Vec<Vec<String>> = doc.root.elements().map(|a| charts_in(a, &rels).into_iter().map(|(p, _)| p).collect()).collect();
     drop(rels);
     let kept: HashSet<&str> =
         charts.iter().filter_map(|c| c.source.as_ref().filter(|s| s.drawing == drawing).map(|s| s.part.as_str())).collect();
@@ -364,15 +425,15 @@ pub(super) fn write_charts(sheet: &Sheet, sheet_part: &str, sheets: &[Sheet], sa
 
     // Anchors that aren't charts stay where they are; charts follow the model's order after them.
     let mut ids = doc.root.descendants_max_id();
-    let mut old_anchors: Vec<(String, Element)> = Vec::new();
+    let mut old_anchors: Vec<(Vec<String>, Option<Element>)> = Vec::new();
     let mut children = Vec::new();
     let mut index = 0;
     let mut placed = vec![false; sheet.pictures.len()];
     for n in std::mem::take(&mut doc.root.children) {
         match n {
             Node::Element(e) if e.in_ns(ns::XDR) && e.local.ends_with("Anchor") => {
-                if let Some(Some(part)) = shown.get(index) {
-                    old_anchors.push((part.clone(), e));
+                if let Some(parts) = shown.get(index).filter(|p| !p.is_empty()) {
+                    old_anchors.push((parts.clone(), Some(e)));
                 } else {
                     // A picture that moved with its cells gets its new anchor.
                     let was = e.child(ns::XDR, "pic").and_then(|_| read_anchor(&e));
@@ -393,33 +454,49 @@ pub(super) fn write_charts(sheet: &Sheet, sheet_part: &str, sheets: &[Sheet], sa
     }
     doc.root.children = children;
     let mut drawing_rels = pkg.rels(&drawing)?;
-    // Charts that are gone take their parts with them.
-    for (part, anchor) in &old_anchors {
-        if !kept.contains(part.as_str()) {
-            if let Some(id) = anchor.descendant(ns::C, "chart").and_then(|c| rel_attr(c, "id")) {
-                drawing_rels.remove(id);
-            }
+    // Charts that are gone take their parts with them. What else is in their group stays.
+    for (parts, anchor) in &mut old_anchors {
+        let gone: Vec<&String> = parts.iter().filter(|p| !kept.contains(p.as_str())).collect();
+        if gone.is_empty() {
+            continue;
+        }
+        let rels = PartRels::new(pkg, &drawing)?;
+        let ids: Vec<String> =
+            drawing_rels.0.iter().filter(|r| rels.part(&r.id).is_some_and(|p| gone.contains(&&p))).map(|r| r.id.clone()).collect();
+        drop(rels);
+        if anchor.as_mut().is_some_and(|a| !remove_frames(a, &ids)) {
+            *anchor = None;
+        }
+        for id in &ids {
+            drawing_rels.remove(id);
+        }
+        for part in gone {
             pkg.remove(part);
         }
     }
     pkg.put_rels(&drawing, &drawing_rels);
     for chart in &charts {
-        let old = chart.source.as_ref().filter(|s| s.drawing == drawing).and_then(|s| old_anchors.iter().find(|(p, _)| *p == s.part));
+        let old = chart
+            .source
+            .as_ref()
+            .filter(|s| s.drawing == drawing)
+            .and_then(|s| Some((s, old_anchors.iter_mut().find(|(p, _)| p.contains(&s.part))?)));
         match old {
-            Some((part, anchor)) => {
+            Some((source, (_, anchor))) => {
                 if chart.only_refs_moved() {
-                    let mut xml = pkg.xml(part)?;
-                    let refs = chart.source.iter().flat_map(|s| &s.refs).map(|(_, now)| now.as_str());
-                    set_part_refs(&mut xml.root, &mut refs.into_iter());
-                    pkg.put_xml(part, &xml, CHART_TYPE);
+                    let mut xml = pkg.xml(&source.part)?;
+                    set_part_refs(&mut xml.root, &mut source.refs.iter().map(|(_, now)| now.as_str()));
+                    pkg.put_xml(&source.part, &xml, CHART_TYPE);
                 } else if !chart.content_untouched() {
-                    put_chart(pkg, part, chart, sheets)?;
+                    put_chart(pkg, &source.part, chart, sheets)?;
                 }
-                let mut anchor = anchor.clone();
-                if chart.source.as_ref().is_some_and(|s| s.read_as.anchor != chart.anchor) {
-                    anchor = moved_anchor(anchor, &chart.anchor);
+                // The first chart of a group places it for them all.
+                if let Some(mut anchor) = anchor.take() {
+                    if source.read_as.anchor != chart.anchor {
+                        anchor = moved_anchor(anchor, &chart.anchor);
+                    }
+                    doc.root.push(anchor);
                 }
-                doc.root.push(anchor);
             }
             None => {
                 let part = new_chart_part(pkg);
@@ -429,6 +506,9 @@ pub(super) fn write_charts(sheet: &Sheet, sheet_part: &str, sheets: &[Sheet], sa
                 doc.root.push(new_anchor(chart, &rid, ids));
             }
         }
+    }
+    for (_, anchor) in old_anchors {
+        doc.root.children.extend(anchor.map(Node::Element));
     }
     let empty = !doc.root.elements().any(|e| e.local.ends_with("Anchor"));
     if empty {

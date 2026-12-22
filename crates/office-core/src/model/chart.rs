@@ -162,6 +162,10 @@ pub struct ChartSource {
     /// sheet was renamed. They include ones the model doesn't hold, such as the title's cell.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<(String, String)>,
+    /// Its place in the group of shapes it's in: left, top, width and height, as fractions of the
+    /// group's box, which is what its anchor gives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<[f64; 4]>,
 }
 
 /// How a chart's part says to draw it, beyond what [`Chart`] holds. It's only drawn: a chart that
@@ -230,15 +234,6 @@ pub enum Ink {
     Color(Color),
 }
 
-impl Ink {
-    pub fn color(&self) -> Option<&Color> {
-        match self {
-            Ink::Color(c) => Some(c),
-            Ink::None => None,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SeriesLook {
@@ -265,6 +260,16 @@ pub struct SeriesLook {
 }
 
 impl Chart {
+    /// Whether it and `other` are in one group of shapes, so they move together.
+    pub fn grouped_with(&self, other: &Chart) -> bool {
+        match (&self.source, &other.source) {
+            (Some(a), Some(b)) => {
+                a.within.is_some() && b.within.is_some() && a.drawing == b.drawing && a.read_as.anchor == b.read_as.anchor
+            }
+            _ => false,
+        }
+    }
+
     /// How the file it came from draws it, while it's as it was read.
     pub fn look(&self) -> Option<&ChartLook> {
         self.source
