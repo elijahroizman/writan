@@ -326,7 +326,7 @@ impl<'a> WordResolver<'a> {
 
 /// A paragraph's or text's border as it's drawn, unless it's set to none. Word gives each line of
 /// a double border the width the file names.
-fn border_line(b: &Border) -> Option<BorderLine> {
+pub(super) fn border_line(b: &Border) -> Option<BorderLine> {
     let style = b.style?;
     let width = if style == "double" { b.width * 3.0 } else { b.width };
     let color = b.color.as_ref().map_or_else(|| "#000000".into(), |c| format!("#{}", c.to_ascii_lowercase()));

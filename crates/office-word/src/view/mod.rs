@@ -1859,6 +1859,13 @@ impl WordView {
         for stack in note_stacks(&p) {
             self.paint_notes(host, &stack, &mut items);
         }
+        if let Some((lines, front)) = self.page_borders(page) {
+            if front {
+                items.extend(lines);
+            } else {
+                items.splice(0..0, lines);
+            }
+        }
         PagePaint { width: display::r(p.width), height: display::r(p.height), items }
     }
 
@@ -1889,6 +1896,59 @@ impl WordView {
             let (x, y) = (display::r(x), display::r(part.band()));
             out.push(Item::Line { x1: x, y1: y, x2: x, y2: display::r(y + height), color: "#000000".into(), w: 0.75, dash: "solid" });
         }
+    }
+
+    /// The lines around a page (`w:pgBorders`), and whether they go over the text.
+    fn page_borders(&self, page: usize) -> Option<(Vec<Item>, bool)> {
+        let p = self.pages.get(page)?;
+        let section = &self.sections.get(p.section)?.section;
+        let el = section.page_borders.as_deref()?;
+        let first = page == 0 || self.pages[page - 1].section != p.section;
+        match el.attr_ns(ns::W, "display") {
+            Some("firstPage") if !first => return None,
+            Some("notFirstPage") if first => return None,
+            _ => {}
+        }
+        let from_page = el.attr_ns(ns::W, "offsetFrom") == Some("page");
+        // Each side's line and its distance from the page's edge or the text, in pixels.
+        let side = |local: &str| {
+            let b = el.child(ns::W, local)?;
+            let line = resolve::border_line(&extras::Border::read(b))?;
+            let space = b.attr_ns(ns::W, "space").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0).clamp(0.0, 31.0) * 96.0 / 72.0;
+            Some((line, space))
+        };
+        let [top, right, bottom, left] = ["top", "right", "bottom", "left"].map(side);
+        if [&top, &right, &bottom, &left].iter().all(|s| s.is_none()) {
+            return None;
+        }
+        // Where each line's middle is.
+        let at = |s: &Option<(flow::BorderLine, f64)>, edge: f64, margin: f64, inward: f64| {
+            let (w, space) = s.as_ref().map_or((0.0, 0.0), |(l, space)| (l.width, *space));
+            if from_page {
+                edge + inward * (space + w / 2.0)
+            } else {
+                edge + inward * (margin - space - w / 2.0)
+            }
+        };
+        let (w, h) = (p.width, p.height);
+        let y0 = at(&top, 0.0, emu_px(section.margin_top), 1.0);
+        let y1 = at(&bottom, h, emu_px(section.margin_bottom), -1.0);
+        let x0 = at(&left, 0.0, emu_px(section.margin_left), 1.0);
+        let x1 = at(&right, w, emu_px(section.margin_right), -1.0);
+        // Lines across reach the outer edges of the lines down, so the corners meet.
+        let half = |s: &Option<(flow::BorderLine, f64)>| s.as_ref().map_or(0.0, |(l, _)| l.width / 2.0);
+        let mut out = Vec::new();
+        let mut line = |s: &Option<(flow::BorderLine, f64)>, (ax, ay): (f64, f64), (bx, by): (f64, f64)| {
+            if let Some((l, _)) = s {
+                let r = display::r;
+                out.push(Item::Line { x1: r(ax), y1: r(ay), x2: r(bx), y2: r(by), color: l.color.clone(), w: r(l.width), dash: l.style });
+            }
+        };
+        line(&top, (x0 - half(&left), y0), (x1 + half(&right), y0));
+        line(&bottom, (x0 - half(&left), y1), (x1 + half(&right), y1));
+        line(&left, (x0, y0 - half(&top)), (x0, y1 + half(&bottom)));
+        line(&right, (x1, y0 - half(&top)), (x1, y1 + half(&bottom)));
+        Some((out, el.attr_ns(ns::W, "zOrder") != Some("back")))
     }
 
     /// Bumps whenever pagination (`self.pages`) is recomputed.
