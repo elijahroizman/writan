@@ -64,6 +64,10 @@ enum ClipboardCell {
     Text(String),
     Formula {
         formula: String,
+        /// The row it was in, when rows left out by a filter came between: its references count
+        /// from there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        row: Option<u32>,
     },
     Value {
         value: Value,
@@ -582,6 +586,12 @@ impl SheetsView {
         self.change_cells(sheet, &cells, |v, at| v.clear_cell(sheet, at));
     }
 
+    /// [`Self::clear`] for the selection: the rows a filter hides stay as they are.
+    pub fn clear_visible(&mut self, sheet: usize, range: Range) {
+        let cells = self.visible(sheet, range, existing_cells(self.sheets().get(sheet), range));
+        self.change_cells(sheet, &cells, |v, at| v.clear_cell(sheet, at));
+    }
+
     fn clear_cell(&mut self, sheet: usize, at: CellRef) {
         if let Some(s) = self.sheets_mut().get_mut(sheet) {
             let c = s.cell_mut(at);
@@ -595,7 +605,16 @@ impl SheetsView {
 
     /// Formats every cell in a range (empty ones too, as Excel does).
     pub fn format(&mut self, sheet: usize, range: Range, patch: &FormatPatch) {
-        let cells = all_cells(range, 20_000);
+        self.format_cells(sheet, range, all_cells(range, 20_000), patch);
+    }
+
+    /// [`Self::format`] for the selection: the rows a filter hides stay as they are.
+    pub fn format_visible(&mut self, sheet: usize, range: Range, patch: &FormatPatch) {
+        let cells = self.visible(sheet, range, all_cells(range, 20_000));
+        self.format_cells(sheet, range, cells, patch);
+    }
+
+    fn format_cells(&mut self, sheet: usize, range: Range, cells: Vec<CellRef>, patch: &FormatPatch) {
         let p = patch.clone();
         let (r0, r1, c0, c1) = (range.start.row, range.end.row, range.start.col, range.end.col);
         let mut style_map: HashMap<Option<u32>, Option<u32>> = HashMap::new();
@@ -734,6 +753,26 @@ impl SheetsView {
         self.record(vec![CStep::RowOrigin { sheet, row, before, after }], before_sel);
     }
 
+    /// Deletes the rows of `rows` a filter shows, as one change.
+    pub fn delete_visible_rows(&mut self, sheet: usize, rows: std::ops::RangeInclusive<u32>) {
+        let out = self.filtered_out(sheet, rows.clone());
+        let range = Range { start: CellRef::new(*rows.start(), 0), end: CellRef::new(*rows.end(), 0) };
+        self.history.begin_group(self.sel);
+        for (a, b) in super::filter::visible_runs(range, &out).into_iter().rev() {
+            self.shift_rows(sheet, a, -(i64::from(b - a) + 1));
+        }
+        self.history.end_group();
+    }
+
+    /// The cells of a range in rows a filter doesn't leave out.
+    fn visible(&self, sheet: usize, range: Range, mut cells: Vec<CellRef>) -> Vec<CellRef> {
+        let out = self.filtered_out(sheet, range.start.row..=range.end.row);
+        if !out.is_empty() {
+            cells.retain(|c| !out.contains(&c.row));
+        }
+        cells
+    }
+
     /// Inserts `n` rows above row `at` (or deletes `n` rows from it, for a negative `n`).
     pub fn shift_rows(&mut self, sheet: usize, at: u32, n: i64) {
         if n > 0 {
@@ -786,6 +825,7 @@ impl SheetsView {
             if let Some((r, c)) = s.size {
                 s.size = Some(((r as i64 + n).clamp(1, crate::MAX_ROWS as i64) as u32, c));
             }
+            v.shift_filter(sheet, true, at, n);
         });
     }
 
@@ -837,6 +877,7 @@ impl SheetsView {
             if let Some((r, c)) = s.size {
                 s.size = Some((r, (c as i64 + n).clamp(1, crate::MAX_COLS as i64) as u32));
             }
+            v.shift_filter(sheet, false, at, n);
         });
     }
 
@@ -997,19 +1038,25 @@ impl SheetsView {
         }
     }
 
-    /// A range as displayed TSV, plus spreadsheet data for formulas and cuts.
+    /// A range as displayed TSV, plus spreadsheet data for formulas and cuts. A copy leaves out
+    /// the rows a filter hides, as in Excel. A cut takes every row, since it moves the range whole.
     pub fn copy(&self, sheet: usize, range: Range, move_id: Option<&str>) -> (String, Option<ClipboardRange>) {
         let range = clipboard_bounds(range);
+        let out = if move_id.is_none() { self.filtered_out(sheet, range.start.row..=range.end.row) } else { HashSet::new() };
+        // Where each row goes once the rows left out are closed up.
+        let mut left_out: Vec<u32> = out.iter().copied().collect();
+        left_out.sort_unstable();
+        let closed = |row: u32| row - left_out.partition_point(|&r| r < row) as u32;
         let mut cells = Vec::new();
         let mut has_formula = false;
         if let Some(s) = self.sheets().get(sheet) {
             let mut reader = crate::SheetFormulas::new(s);
-            for row in s.rows.iter().filter(|r| (range.start.row..=range.end.row).contains(&r.index)) {
+            for row in s.rows.iter().filter(|r| (range.start.row..=range.end.row).contains(&r.index) && !out.contains(&r.index)) {
                 for cell in row.cells.iter().filter(|c| (range.start.col..=range.end.col).contains(&c.col)) {
                     let at = CellRef::new(row.index, cell.col);
                     if let Some(formula) = reader.read(at, cell) {
                         has_formula = true;
-                        cells.push((at, ClipboardCell::Formula { formula }));
+                        cells.push((at, ClipboardCell::Formula { formula, row: (closed(at.row) != at.row).then_some(at.row) }));
                     } else if move_id.is_some() && !cell.value.is_empty() {
                         let code = format_of(&self.doc, sheet, at).number_format;
                         let number_format = (code != "General").then_some(code);
@@ -1019,7 +1066,7 @@ impl SheetsView {
             }
         }
         let mut clipboard = (has_formula || move_id.is_some()).then(|| ClipboardRange {
-            source: range,
+            source: Range { end: CellRef::new(closed(range.end.row).max(range.start.row), range.end.col), ..range },
             cut: move_id.is_some(),
             move_id: move_id.map(str::to_string),
             date_1904: move_id.is_some() && crate::excel(&self.doc).is_some_and(|x| x.date_system == DateSystem::From1904),
@@ -1030,7 +1077,7 @@ impl SheetsView {
         let mut text = String::new();
         let sheet_ref = self.sheets().get(sheet);
         let date_system = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
-        for r in range.start.row..=range.end.row {
+        for r in (range.start.row..=range.end.row).filter(|r| !out.contains(r)) {
             let row_ref = sheet_ref.and_then(|s| s.rows.binary_search_by_key(&r, |row| row.index).ok().map(|i| &s.rows[i]));
             for c in range.start.col..=range.end.col {
                 if c > range.start.col {
@@ -1047,8 +1094,9 @@ impl SheetsView {
                 let display = crate::numfmt::format(&cell.value, &code, date_system).text;
                 text.push_str(&display);
                 if let (Some(clipboard), Some(formulas)) = (&mut clipboard, &mut formulas) {
-                    let at = CellRef::new(r, c);
-                    if let Some(cell) = formulas.remove(&at) {
+                    let formula = formulas.remove(&CellRef::new(r, c));
+                    let at = CellRef::new(closed(r), c);
+                    if let Some(cell) = formula {
                         clipboard.cells.push((at, cell));
                     } else if !display.is_empty() {
                         clipboard.cells.push((at, ClipboardCell::Text(display)));
@@ -1090,7 +1138,7 @@ impl SheetsView {
             text.trim_end_matches(['\n', '\r']).split('\n').map(|l| l.trim_end_matches('\r').split('\t').collect()).collect();
         let single = rows.len() == 1 && rows[0].len() == 1;
         let cells = if single {
-            all_cells(at, 20_000)
+            self.visible(sheet, at, all_cells(at, 20_000))
         } else {
             rows.iter()
                 .enumerate()
@@ -1128,8 +1176,8 @@ impl SheetsView {
                 let row = at.start.row.checked_add(src.row - source.start.row)?;
                 let col = at.start.col.checked_add(src.col - source.start.col)?;
                 let cell = match (&moved, cell) {
-                    (Some(m), ClipboardCell::Formula { formula }) => {
-                        ClipboardCell::Formula { formula: m.rewrite(&formula, m.from_sheet, m.to_sheet).unwrap_or(formula) }
+                    (Some(m), ClipboardCell::Formula { formula, row }) => {
+                        ClipboardCell::Formula { formula: m.rewrite(&formula, m.from_sheet, m.to_sheet).unwrap_or(formula), row }
                     }
                     (_, cell) => cell,
                 };
@@ -1137,7 +1185,7 @@ impl SheetsView {
             })
             .collect();
         let cells = if single {
-            all_cells(at, 20_000)
+            self.visible(sheet, at, all_cells(at, 20_000))
         } else {
             let mut cells = existing_cells(self.sheets().get(sheet), destination);
             cells.extend(inputs.keys().copied());
@@ -1175,15 +1223,19 @@ impl SheetsView {
                 cell.origin = Default::default();
                 v.set_general_format(sheet, dest, number_format.as_deref());
             }
-            Some((src, ClipboardCell::Formula { formula })) => {
+            Some((src, ClipboardCell::Formula { formula, row })) => {
                 let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
                 let cell = s.cell_mut(dest);
                 cell.value = Value::Empty;
                 cell.formula = Some(Box::new(if keep_cut_formula_text {
                     formula.clone()
                 } else {
-                    crate::formula::shift(formula, i64::from(dest.row) - i64::from(src.row), i64::from(dest.col) - i64::from(src.col))
-                        .unwrap_or_else(|_| formula.clone())
+                    crate::formula::shift(
+                        formula,
+                        i64::from(dest.row) - i64::from(row.unwrap_or(src.row)),
+                        i64::from(dest.col) - i64::from(src.col),
+                    )
+                    .unwrap_or_else(|_| formula.clone())
                 }));
                 cell.origin = Default::default();
             }
@@ -1946,7 +1998,11 @@ fn rebase_calculated_columns(table: &mut Element, old: Range, at: u32, end: i64)
     }
 }
 
-fn shift_table_filters(el: &mut Element, shifted: &impl Fn(Range) -> Option<Range>, col_shift: Option<(Range, Range, u32, i64)>) {
+pub(super) fn shift_table_filters(
+    el: &mut Element,
+    shifted: &impl Fn(Range) -> Option<Range>,
+    col_shift: Option<(Range, Range, u32, i64)>,
+) {
     el.children.retain_mut(|child| {
         let Node::Element(child) = child else { return true };
         if !child.in_ns(ns::X) || !matches!(child.local.as_str(), "autoFilter" | "sortState" | "sortCondition") {

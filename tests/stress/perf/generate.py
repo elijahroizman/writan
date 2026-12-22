@@ -880,7 +880,7 @@ with open(os.path.join(out, "formula-workbook.xlsx"), "wb") as f:
     f.write(build_formula_workbook())
 
 
-def build_excel_workbook(pane='', num_rows=5000):
+def build_excel_workbook(pane='', product=None, num_rows=5000):
     """A sales list the way Excel saves one: every row has spans and x14ac:dyDescent, some a
     height or a style, the text (about 9,000 strings) is in a shared string table with rich and
     phonetic entries, and a shared formula fills a column."""
@@ -935,6 +935,8 @@ def build_excel_workbook(pane='', num_rows=5000):
             uses += 1
         cells.append(f'<c r="I{r}" t="s"><v>{s(f"SO-{r:06d}")}</v></c>')
         attrs = ' ht="18" customHeight="1"' if r % 10 == 0 else ""
+        if product is not None and r % 40 != product:
+            attrs += ' hidden="1"'
         rows.append(f'<row r="{r}" spans="1:9"{attrs} x14ac:dyDescent="0.25">{"".join(cells)}</row>')
 
     sheet = (
@@ -942,7 +944,8 @@ def build_excel_workbook(pane='', num_rows=5000):
         f'<dimension ref="A1:I{num_rows + 1}"/><sheetViews><sheetView tabSelected="1" workbookViewId="0">{pane}</sheetView></sheetViews>'
         '<sheetFormatPr defaultRowHeight="15" x14ac:dyDescent="0.25"/><cols><col min="1" max="1" width="18" customWidth="1"/></cols>'
         f'<sheetData>{"".join(rows)}</sheetData>'
-        '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>'
+        + ("" if product is None else f'<autoFilter ref="A1:I{num_rows + 1}"><filterColumn colId="2"><filters><filter val="Product {product:02d}"/></filters></filterColumn></autoFilter>')
+        + '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>'
     )
     sst = f'{DECL}<sst xmlns="{X}" count="{uses}" uniqueCount="{len(strings)}">{"".join(strings)}</sst>'
     styles = (
@@ -985,6 +988,9 @@ with open(os.path.join(out, "frozen-sheet.xlsx"), "wb") as f:
         '<pane xSplit="1" ySplit="1" topLeftCell="B2" activePane="bottomRight" state="frozen"/>'
         '<selection pane="topRight"/><selection pane="bottomLeft"/><selection pane="bottomRight"/>'
     ))
+# The same filtered to one product, so 39 of every 40 rows are hidden.
+with open(os.path.join(out, "filtered-sheet.xlsx"), "wb") as f:
+    f.write(build_excel_workbook(product=7))
 
 
 # ---------------------------------------------------------------------------
