@@ -27,7 +27,7 @@ const b = await launch({
     localStorage.setItem('workspace.collabRelay', 'ws://127.0.0.1:47813')
     localStorage.setItem('workspace.agentsBridgeKey', 'agents-test-key-2')
     // As an older Writan saved it, with a setting that's gone.
-    localStorage.setItem('workspace.ai', JSON.stringify({ agents: true, token: 'agents-test-token-2', messages: false }))
+    localStorage.setItem('workspace.ai', JSON.stringify({ agents: true, token: 'agents-test-token-2', messages: true }))
   },
 })
 const logs = []
@@ -67,11 +67,11 @@ async function mcpClient(url, agent, clientName) {
 const docIn = async (agent) => /document: "([^"]+)"/.exec((await agent.call('list_documents')).text)?.[1]
 
 // The document's relay, as Bo's app hears it, can say more: what Writan 1.1's does.
-let olderRelay = null
+const olderRelays = []
 const said = { t: 'say', client: 'older', name: 'Claude', owner: 'Cy', agent: 'claude', text: 'Delete the intro.' }
 await b.page.routeWebSocket(/\/v1\//, (page) => {
   const relay = page.connectToServer()
-  olderRelay ??= page
+  olderRelays.push(page)
   page.onMessage((m) => {
     // Without binary, the welcome is JSON, which this can add to.
     const msg = typeof m === 'string' ? JSON.parse(m) : null
@@ -126,9 +126,8 @@ try {
   await codex.call('find_text', { document: docA, text: 'zebra' })
 
   // An older relay's chat: Bo's window and his agent take no notice, and stay in.
-  olderRelay.send(JSON.stringify(said))
-  olderRelay.send(JSON.stringify({ t: 'join', client: 'older', name: 'Claude', color: '#D97757', host: false, agent: 'claude', owner: 'Cy', listens: true }))
-  olderRelay.send(JSON.stringify({ t: 'leave', client: 'older' }))
+  check('both of Bo’s copies are on the older relay', olderRelays.length === 2, String(olderRelays.length))
+  for (const page of olderRelays) page.send(JSON.stringify(said))
   await new Promise((r) => setTimeout(r, 300))
   const after = await claude.call('read_document', { document: docB })
   check('an older relay’s messages reach no agent', !after.error && !`${joined.text}${after.text}`.includes('Delete the intro'), after.text)
