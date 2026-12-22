@@ -1015,6 +1015,8 @@ impl Builder<'_, '_, '_> {
     }
 
     fn place_tab(&mut self, p: &Piece, style: StyleId) {
+        // The text after a tab before this one takes its place first: the next stop is past it.
+        self.resolve_tabs();
         let Tab { pos: stop, kind, leader } = self.next_stop(self.x);
         // A stop that's set can be past the right indent, up to the margin: a contents entry's page
         // number, with the text kept clear of the numbers.
@@ -1026,7 +1028,6 @@ impl Builder<'_, '_, '_> {
             self.start_line(false);
             return self.place_tab(p, style);
         }
-        self.resolve_tabs();
         let width = if kind == TabKind::Left { (stop - self.x).max(0.0) } else { 0.0 };
         if kind != TabKind::Left {
             self.pending_tabs.push((self.frags.len(), stop, kind));
@@ -1757,6 +1758,18 @@ mod tests {
         spec.tabs = vec![right];
         let l = layout(&mut ctx, &spec, 200.0);
         assert!(l.lines.len() > 1 && l.lines[0].frags.iter().all(|f| f.x + f.width <= 165.0 + 0.01));
+    }
+
+    #[test]
+    fn each_tab_goes_to_a_stop_of_its_own() {
+        let (mut host, mut measure, mut styles, s) = setup();
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        // A header: left, centered at 100 and right-aligned at 200. Letters are 5 px wide.
+        let mut spec = ParaSpec::plain("ab\tcd\tef", s);
+        spec.tabs = vec![Tab { pos: 100.0, kind: TabKind::Center, leader: None }, Tab { pos: 200.0, kind: TabKind::Right, leader: None }];
+        let l = layout(&mut ctx, &spec, 200.0);
+        let x: Vec<f64> = l.lines[0].frags.iter().filter(|f| matches!(f.kind, FragKind::Text(_))).map(|f| f.x).collect();
+        assert_eq!((l.lines.len(), x), (1, vec![0.0, 95.0, 190.0]));
     }
 
     #[test]
