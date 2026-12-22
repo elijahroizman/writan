@@ -2693,17 +2693,26 @@ mod tests {
                 server.remove("doc", &gone);
                 host.turn_away("doc", &gone);
             }
-            let mut heard = Vec::new();
-            while heard.last().map(String::as_str) != Some("<closed>") {
-                heard.push(next(&mut rx).await);
-            }
+            // At once, not when the host would have taken too long to answer (`APPROVAL`).
+            let soon = Duration::from_secs(2);
+            let asked = tokio::time::timeout(soon, asking).await.unwrap();
+            assert_eq!(asked.unwrap().err().unwrap(), REMOVED);
+            let ending = async {
+                let mut heard = Vec::new();
+                while heard.last().map(String::as_str) != Some("<closed>") {
+                    heard.push(next(&mut rx).await);
+                }
+                heard
+            };
+            let heard = tokio::time::timeout(Duration::from_secs(5), ending)
+                .await
+                .unwrap();
             let end = r#"{"reason":"removed","t":"end"}"#;
             assert_eq!(heard[heard.len() - 2], end);
             tokio::time::timeout(Duration::from_secs(5), typing)
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(asking.await.unwrap().err().unwrap(), REMOVED);
             // The request leaves the host's screen too.
             assert!(!events.requests.lock().unwrap().last().unwrap().2);
 
