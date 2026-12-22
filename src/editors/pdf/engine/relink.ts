@@ -98,7 +98,7 @@ export function scanDict(bytes: Uint8Array, start: number, to: number): (Text & 
 }
 
 /** The dictionary that opens the object at `from` (before `to`), or null when it isn't one. */
-function readDict(bytes: Uint8Array, from: number, to: number): Dict | null {
+export function readDict(bytes: Uint8Array, from: number, to: number): Dict | null {
   let i = from
   while (i < to && !startsWith(bytes, i, 'obj')) i++
   i += 3
@@ -180,7 +180,7 @@ function drop(d: Text, key: string) {
 }
 
 /** The object number a value refers to, or 0. */
-const refOf = (v: Text | undefined) => Number(/^\s*(\d+)\s+\d+\s+R\s*$/.exec(v?.mask ?? '')?.[1] ?? 0)
+export const refOf = (v: Text | undefined) => Number(/^\s*(\d+)\s+\d+\s+R\s*$/.exec(v?.mask ?? '')?.[1] ?? 0)
 
 /** Replace what `re` (global) finds in the dictionary, outside its strings. */
 function edit(d: Text, re: RegExp, fn: (m: RegExpMatchArray) => string) {
@@ -252,7 +252,7 @@ export function encodeString(s: string): Text {
 }
 
 /** A file PDFium saved (whole objects and one classic cross-reference table), read for editing. */
-function parse(bytes: Uint8Array) {
+export function parse(bytes: Uint8Array) {
   const unreadable = () => new Error('Couldn’t copy the form fields of that PDF.')
   const tail = latin1(bytes.subarray(Math.max(0, bytes.length - 64)))
   const xrefAt = Number(/startxref\s+(\d+)\s+%%EOF\s*$/.exec(tail)?.[1])

@@ -26,6 +26,10 @@ PDFium writes a picture again for each stamp that shows it, and keeps objects no
 
 To show a page, PDFium draws each form field and mark that has no drawing (`/AP`) of its own, into the open document. The worker notes which annotations have none before a page is first used (`watchPages` in `src/editors/pdf/engine/worker.ts`), and `settleDrawings` takes the made ones out again before a save, an extraction, or a page is copied or deleted. A field that was filled in, and a mark that was changed, keep theirs, and a filled-in field is drawn again on every page it's on, since PDFium only does that where it was filled in. Flattening draws the answers that have no drawing. `tests/stress/ui/pdf-form-save.mjs` checks this.
 
+## XMP metadata
+
+PDFium drops the `/Filter` of a compressed XMP stream without decompressing it, so readers can't use it. After each save, extraction and flattening, `restoreFilter` (`src/editors/pdf/engine/metadata.ts`) finds the document's metadata from the catalog and puts `/Filter /FlateDecode` back when its bytes decompress and their checksum fits. It reads only what PDFium just wrote, never the file that was opened. The metadata of single pages and pictures isn't repaired, and neither is an encrypted file's, which PDFium writes without encrypting it. `tests/properties/pdf-metadata.test.mjs` checks this.
+
 ## PDF crash recovery
 
 The editor stores annotation, form and page edits in a write-ahead log. When a PDF opens, the editor replays the log in order after any password prompt. If an edit fails, the editor keeps the changes it already applied and warns the user before it clears the pending edits from the tab.
