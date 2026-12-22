@@ -154,26 +154,59 @@ pub struct TextFlow {
     pub columns: Vec<(f64, f64, f64)>,
 }
 
+/// Where in `flow` the columns after the first start, of `n` that are `room` high: at the first line
+/// that doesn't fit in the one before, without the space before it.
+fn column_tops(flow: &FlowLayout, n: usize, room: f64) -> Vec<f64> {
+    let (mut tops, mut top) = (Vec::new(), 0.0);
+    for p in flow.blocks.iter().filter_map(|b| if let BlockBox::Para(p) = b { Some(p) } else { None }) {
+        for l in &p.layout.lines {
+            if tops.len() + 1 >= n {
+                return tops;
+            }
+            let y = p.y + l.top;
+            if y > top && y + l.height > top + room + 0.5 {
+                tops.push(y);
+                top = y;
+            }
+        }
+    }
+    tops
+}
+
+/// How high `n` columns have to be at least for `flow`, which is `height` high, to fit in them.
+pub fn least_room(flow: &FlowLayout, n: usize, height: f64) -> f64 {
+    if n < 2 {
+        return height;
+    }
+    let last = |room: f64| height - column_tops(flow, n, room).last().copied().unwrap_or(0.0);
+    let (mut low, mut high) = (0.0, height);
+    while high - low > 0.01 {
+        let room = (low + high) / 2.0;
+        if last(room) > room + 0.5 {
+            low = room;
+        } else {
+            high = room;
+        }
+    }
+    // A line can be a hair higher than its column, so the tallest one says.
+    let tops = column_tops(flow, n, high);
+    let bottom = |end: Option<&f64>| {
+        let lines = flow.blocks.iter().filter_map(|b| if let BlockBox::Para(p) = b { Some(p) } else { None });
+        let ends = lines.flat_map(|p| p.layout.lines.iter().map(|l| (p.y + l.top, p.y + l.top + l.height)));
+        end.map_or(height, |end| ends.filter(|l| l.0 < *end).fold(0.0, |a, l| l.1.max(a)))
+    };
+    (0..=tops.len()).map(|i| bottom(tops.get(i)) - if i > 0 { tops[i - 1] } else { 0.0 }).fold(0.0, f64::max)
+}
+
 impl TextFlow {
     /// Cuts `flow` into `body`'s columns, each `room` high; the last one takes what's left.
     pub fn new(flow: FlowLayout, body: &Body, width: f64, room: f64) -> TextFlow {
         let (n, column) = body.column_size(width);
         let left = |i: usize| (column + body.column_gap) * if body.columns_rtl { n - 1 - i } else { i } as f64;
         let mut columns = vec![(f64::MIN, f64::MAX, left(0))];
-        let mut top = 0.0;
-        for p in flow.blocks.iter().filter_map(|b| if let BlockBox::Para(p) = b { Some(p) } else { None }) {
-            if columns.len() == n {
-                break;
-            }
-            for l in &p.layout.lines {
-                let y = p.y + l.top;
-                if y > top && y + l.height > top + room + 0.5 && columns.len() < n {
-                    // From this line on, without the space before it.
-                    columns.last_mut().unwrap().1 = y;
-                    columns.push((y, f64::MAX, left(columns.len())));
-                    top = y;
-                }
-            }
+        for y in column_tops(&flow, n, room) {
+            columns.last_mut().unwrap().1 = y;
+            columns.push((y, f64::MAX, left(columns.len())));
         }
         TextFlow { flow, columns }
     }

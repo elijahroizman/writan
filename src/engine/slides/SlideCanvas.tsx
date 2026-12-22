@@ -14,6 +14,7 @@ import { isMac } from '../../lib/platform'
 import { spellingMenu } from '../../lib/spelling'
 import { useEngineSelector } from '../selector'
 import { useDarkPage } from '../pageColors'
+import { usePhotos } from './photos'
 import type { Box, SlidesEngine } from './engine'
 import type { SlideSpelling } from './spelling'
 import { slideWordAt, watchSlideSpelling } from './spelling'
@@ -140,7 +141,23 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
   const st = engine.state
   // With a dark page, a light slide is drawn in its colors (engine/pageColors.ts).
   useDarkPage()
-  const { html, paper } = engine.screenHtml(canvasState.active)
+  const { html: drawn, paper } = engine.screenHtml(canvasState.active)
+  const html = engine.photos.html(drawn)
+  usePhotos(engine.photos, slideRef, html, px)
+  // Going from slide to slide, the next one that way is likely to be next.
+  const cameFrom = useRef(canvasState.active)
+  useEffect(() => {
+    engine.photos.editorPixels = px * window.devicePixelRatio
+    const step = Math.sign(canvasState.active - cameFrom.current)
+    cameFrom.current = canvasState.active
+    if (!step) return
+    const id = window.setTimeout(() => engine.preparePhotos(canvasState.active + step), 0)
+    return () => window.clearTimeout(id)
+  }, [engine, canvasState.active, px])
+  // In a tab that's not showing, only the slide's own photos stay.
+  useEffect(() => {
+    if (!active) engine.photos.trim(0)
+  }, [engine, active])
 
   /** A client point in slide pixels. */
   const toSlide = (cx: number, cy: number) => {

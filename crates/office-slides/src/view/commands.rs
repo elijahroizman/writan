@@ -822,7 +822,7 @@ impl SlidesView {
             fr.shape.xfrm = Some(xf);
         });
         if was.is_some_and(|(_, b)| (b.w - w).abs() > 0.01 || (b.h - h).abs() > 0.01) {
-            self.to_fit.push((self.sel.active, id));
+            self.note_resized(id);
         }
     }
 
@@ -2151,7 +2151,7 @@ impl SlidesView {
     /// A frame's laid-out text, where it sits in its own space, and that space on the slide
     /// ([`Boxed::for_text`]). A frame in a group (the editing frame never is) is placed through the
     /// groups it sits in.
-    fn edit_flow(&mut self, host: &mut dyn Measurer, id: u32) -> Option<(TextFlow, f64, f64, Boxed)> {
+    pub(super) fn edit_flow(&mut self, host: &mut dyn Measurer, id: u32) -> Option<(TextFlow, f64, f64, Boxed)> {
         let active = self.sel.active;
         let caret = self.caret_para(active);
         let SlidesView { doc, art, tables, measure, styles, cache, graphics, .. } = self;
@@ -3088,7 +3088,7 @@ fn locate<'a>(d: &Drawer, slide: &Slide, frames: &'a [Frame], id: u32, map: Map,
 /// A box in groups as the slide shows it. A group turns its children about its own centre, so
 /// each group, innermost first, moves the box's centre and adds its rotation. A flipped group
 /// mirrors the centre, reverses the rotation and flips the box.
-fn in_groups(mut b: Boxed, groups: &[Boxed]) -> Boxed {
+pub(super) fn in_groups(mut b: Boxed, groups: &[Boxed]) -> Boxed {
     for g in groups.iter().rev() {
         let (gx, gy) = (g.x + g.w / 2.0, g.y + g.h / 2.0);
         let (mut dx, mut dy) = (b.x + b.w / 2.0 - gx, b.y + b.h / 2.0 - gy);

@@ -28,9 +28,23 @@ export interface Drawing {
 
 type Styles = Pick<StyleSheet, 'style'>
 type Layer = Extract<PaintItem, { t: 'group' }>
+type Pictures = Map<string, HTMLImageElement | ImageBitmap>
 
-/** Loads the pictures the items show. */
-async function pictures(items: PaintItem[], media: MediaCache): Promise<Map<string, HTMLImageElement>> {
+/** A picture with more pixels than this is a bitmap here: Chromium keeps an `<img>` decoded long after. */
+const MANY_PIXELS = 512 * 1024
+
+/** What `draw` gives with the pictures the items show, which last only while it runs. */
+async function withPictures<T>(items: PaintItem[], media: MediaCache, draw: (images: Pictures) => T): Promise<T> {
+  const images = await pictures(items, media)
+  try {
+    return draw(images)
+  } finally {
+    for (const img of images.values()) if (img instanceof ImageBitmap) img.close()
+  }
+}
+
+/** Loads the pictures the items show, for `withPictures`. */
+async function pictures(items: PaintItem[], media: MediaCache): Promise<Pictures> {
   const ids = new Set<string>()
   const walk = (list: PaintItem[]) => {
     for (const it of list) {
@@ -40,12 +54,20 @@ async function pictures(items: PaintItem[], media: MediaCache): Promise<Map<stri
     }
   }
   walk(items)
-  const out = new Map<string, HTMLImageElement>()
+  const out: Pictures = new Map()
   await Promise.all(
     [...ids].map(async (id) => {
       // A metafile, TIFF or HEIC is converted first, as the editor does.
       const url = await media.load(id)
       if (!url) return
+      const from = media.source(url)
+      if (from?.width && from.height && from.width * from.height > MANY_PIXELS) {
+        const bitmap = await createImageBitmap(from.blob).catch(() => null)
+        if (bitmap) {
+          out.set(id, bitmap)
+          return
+        }
+      }
       const img = new Image()
       img.src = url
       try {
@@ -66,21 +88,22 @@ const DASHES: Record<string, number[]> = { dashed: [6, 4], dash: [6, 4], dotted:
  * given, with `marks` outlined and labelled on top.
  */
 export async function draw(d: Drawing, scale: number, marks: Mark[] = [], view?: { x: number; y: number; w: number; h: number }): Promise<HTMLCanvasElement> {
-  const images = await pictures(d.items, d.media)
   const area = view ?? { x: 0, y: 0, w: d.width, h: d.height }
-  const canvas = document.createElement('canvas')
-  canvas.width = Math.max(1, Math.round(area.w * scale))
-  canvas.height = Math.max(1, Math.round(area.h * scale))
-  const ctx = canvas.getContext('2d')!
-  ctx.fillStyle = '#ffffff'
-  ctx.fillRect(0, 0, canvas.width, canvas.height)
-  ctx.scale(scale, scale)
-  ctx.translate(-area.x, -area.y)
-  ctx.textBaseline = 'alphabetic'
-  ctx.textAlign = 'left'
-  paint(ctx, d.items, d.styles, images)
-  if (marks.length) markAll(ctx, marks, textBoxes(ctx, d.items, d.styles), 1 / scale, area)
-  return canvas
+  return withPictures(d.items, d.media, (images) => {
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(area.w * scale))
+    canvas.height = Math.max(1, Math.round(area.h * scale))
+    const ctx = canvas.getContext('2d')!
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.scale(scale, scale)
+    ctx.translate(-area.x, -area.y)
+    ctx.textBaseline = 'alphabetic'
+    ctx.textAlign = 'left'
+    paint(ctx, d.items, d.styles, images)
+    if (marks.length) markAll(ctx, marks, textBoxes(ctx, d.items, d.styles), 1 / scale, area)
+    return canvas
+  })
 }
 
 /** A box in the drawing's pixels. */
@@ -160,7 +183,7 @@ export function markAll(ctx: CanvasRenderingContext2D, marks: Mark[], text: Box[
 }
 
 /** Draws items. `ink` fills text in place of its color. */
-function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: Styles, images: Map<string, HTMLImageElement>, ink?: CanvasGradient) {
+function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: Styles, images: Pictures, ink?: CanvasGradient) {
   for (const it of items) {
     switch (it.t) {
       case 'text': {
@@ -408,16 +431,17 @@ export function layerBox(it: Layer): Box | null {
 
 /** What a layer looks like alone, in its `layerBox`, for a PDF. */
 export async function layerPicture(it: Layer, box: Box, styles: Styles, media: MediaCache): Promise<HTMLCanvasElement> {
-  const images = await pictures(it.items, media)
-  // Its edges are as sharp as a good print.
-  const scale = Math.min(2, MAX_LAYER / box.w, MAX_LAYER / box.h)
-  const canvas = like({ width: Math.max(1, Math.ceil(box.w * scale)), height: Math.max(1, Math.ceil(box.h * scale)) }, true)
-  const ctx = canvas.getContext('2d')!
-  ctx.scale(canvas.width / box.w, canvas.height / box.h)
-  ctx.translate(-box.x, -box.y)
-  ctx.textBaseline = 'alphabetic'
-  paint(ctx, [it], styles, images)
-  return canvas
+  return withPictures(it.items, media, (images) => {
+    // Its edges are as sharp as a good print.
+    const scale = Math.min(2, MAX_LAYER / box.w, MAX_LAYER / box.h)
+    const canvas = like({ width: Math.max(1, Math.ceil(box.w * scale)), height: Math.max(1, Math.ceil(box.h * scale)) }, true)
+    const ctx = canvas.getContext('2d')!
+    ctx.scale(canvas.width / box.w, canvas.height / box.h)
+    ctx.translate(-box.x, -box.y)
+    ctx.textBaseline = 'alphabetic'
+    paint(ctx, [it], styles, images)
+    return canvas
+  })
 }
 
 /**
@@ -434,19 +458,20 @@ export async function layerCoverage(it: Layer, box: Box, styles: Styles, media: 
   if (it.alpha !== undefined) for (let i = 0; i < made.alpha.length; i++) made.alpha[i] = made.alpha[i] * it.alpha + 0.5
   return made
 
-  async function drawn() {
-    const images = await pictures(it.items, media)
-    const [width, height] = [Math.max(1, Math.ceil(box.w * scale)), Math.max(1, Math.ceil(box.h * scale))]
-    const canvas = like({ width, height }, true)
-    const ctx = canvas.getContext('2d')!
-    ctx.scale(width / box.w, height / box.h)
-    ctx.translate(-box.x, -box.y)
-    ctx.transform(a, b, c, d, e, f)
-    ctx.textBaseline = 'alphabetic'
-    paint(ctx, it.items, styles, images)
-    const alpha = blurAlpha((y, rows) => ctx.getImageData(0, y, width, rows).data, width, height, blur * scale)
-    canvas.width = canvas.height = 0
-    return { alpha, width, height }
+  function drawn() {
+    return withPictures(it.items, media, (images) => {
+      const [width, height] = [Math.max(1, Math.ceil(box.w * scale)), Math.max(1, Math.ceil(box.h * scale))]
+      const canvas = like({ width, height }, true)
+      const ctx = canvas.getContext('2d')!
+      ctx.scale(width / box.w, height / box.h)
+      ctx.translate(-box.x, -box.y)
+      ctx.transform(a, b, c, d, e, f)
+      ctx.textBaseline = 'alphabetic'
+      paint(ctx, it.items, styles, images)
+      const alpha = blurAlpha((y, rows) => ctx.getImageData(0, y, width, rows).data, width, height, blur * scale)
+      canvas.width = canvas.height = 0
+      return { alpha, width, height }
+    })
   }
 }
 
