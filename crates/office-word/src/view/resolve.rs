@@ -82,11 +82,13 @@ pub struct SpecCache {
     table_styles: HashMap<(usize, Option<String>), TableLookStyle>,
     /// Per-pass cache of the default run style (no direct props, outside table cells) for each
     /// paragraph style id, avoiding repeated style-chain resolution and CSS family formatting.
-    base_styles: HashMap<Option<String>, (StyleId, Option<StyleId>, bool)>,
+    base_styles: HashMap<(Option<String>, bool), (StyleId, Option<StyleId>, bool)>,
     pass: u32,
     /// Tracked changes show as the text would be with them all accepted, without their marks
     /// (Word's "No Markup"), instead of inserted text underlined and deleted text struck through.
     pub hide_markup: bool,
+    /// The paragraph being built sits on a dark color, so its automatic text is white.
+    on_dark: bool,
     /// Authors of tracked changes in the order they were first drawn: each one's color.
     pub authors: Vec<String>,
 }
@@ -152,6 +154,9 @@ impl<'a> WordResolver<'a> {
             TextStyle::from_props(props, DEFAULT_PX, &|c| paint_color(theme, c))
         };
         s.link = link;
+        if props.color.is_none() && self.specs.on_dark {
+            s.color.rgb = Rgb::WHITE;
+        }
         ctx.styles.add(ctx.measure, s)
     }
 
@@ -165,7 +170,11 @@ impl<'a> WordResolver<'a> {
         }
         let mut s = ctx.styles.get(id).clone();
         if let Some(c) = shading {
-            s.highlight = Some(paint_color(self.theme(), c));
+            let behind = paint_color(self.theme(), c);
+            s.highlight = Some(behind);
+            if props.color.is_none() {
+                s.color.rgb = if is_dark(behind.rgb) { Rgb::WHITE } else { Rgb::BLACK };
+            }
         }
         s.frame = frame.map(Box::new);
         ctx.styles.add(ctx.measure, s)
@@ -255,6 +264,31 @@ impl<'a> WordResolver<'a> {
         (bold.is_some() || color.is_some()).then_some((bold, color))
     }
 
+    /// The color of the innermost shaded table cell around the paragraph at `path`.
+    fn cell_fill(&mut self, path: &Path) -> Option<Rgb> {
+        let mut path = path.clone();
+        while let Some((table_path, row, col)) = path.cell() {
+            let Block::Table(t) = blocks_at(self.story, table_path.container())?.get(table_path.block() as usize)? else { return None };
+            let fill = t.rows.get(row as usize)?.cells.get(col as usize)?.fill.as_ref().map(|c| paint_color(self.theme(), c).rgb);
+            let from_style = || {
+                let key = (t.origin.id(), t.style.clone());
+                if !self.specs.table_styles.contains_key(&key) {
+                    let look = self.table_style(t);
+                    self.specs.table_styles.insert(key.clone(), look);
+                }
+                let look = &self.specs.table_styles[&key];
+                let parts = cell_parts(t, row as usize, col as usize);
+                let part = parts.iter().find_map(|name| look.parts.get(*name)?.shading.as_ref());
+                part.or(look.shading.as_ref()).and_then(|c| Rgb::parse(c))
+            };
+            if let Some(fill) = fill.or_else(from_style) {
+                return Some(fill);
+            }
+            path = table_path;
+        }
+        None
+    }
+
     fn table_style(&self, t: &Table) -> TableLookStyle {
         let id = t.style.as_deref().or(self.extras.default_table.as_deref());
         let mut look = id.and_then(|id| self.extras.table_styles.get(id)).cloned().unwrap_or_default();
@@ -287,6 +321,11 @@ fn border_line(b: &Border) -> Option<BorderLine> {
     let width = if style == "double" { b.width * 3.0 } else { b.width };
     let color = b.color.as_ref().map_or_else(|| "#000000".into(), |c| format!("#{}", c.to_ascii_lowercase()));
     Some(BorderLine { width, color, style })
+}
+
+/// Whether Word turns automatic text white on this color: from 80% black (#333333) on.
+fn is_dark(c: Rgb) -> bool {
+    (c.0 as u32 * 299 + c.1 as u32 * 587 + c.2 as u32 * 114) / 1000 < 62
 }
 
 /// Which conditional parts of a table style apply to a cell, from most to least specific, as
@@ -604,6 +643,16 @@ impl WordResolver<'_> {
             if let Some(Block::Table(t)) = blocks_at(self.story, table_path.container()).and_then(|b| b.get(table_path.block() as usize)) {
                 (t.rows.len(), t.columns.len(), &t.style, t.origin.id()).hash(&mut h);
             }
+            // The colors behind it, which decide the color of its automatic text.
+            let mut around = path.clone();
+            while let Some((table_path, row, col)) = around.cell() {
+                if let Some(Block::Table(t)) =
+                    blocks_at(self.story, table_path.container()).and_then(|b| b.get(table_path.block() as usize))
+                {
+                    t.rows.get(row as usize).and_then(|r| r.cells.get(col as usize)).map(|c| &c.fill).hash(&mut h);
+                }
+                around = table_path;
+            }
         }
         std::hash::Hasher::finish(&h)
     }
@@ -695,10 +744,16 @@ impl WordResolver<'_> {
         }
 
         let cell_override = self.cell_run_override(path);
+        let behind = match extras.shading.as_ref().and_then(Option::as_ref) {
+            Some(c) => Some(paint_color(self.theme(), c).rgb),
+            None => self.cell_fill(path),
+        };
+        self.specs.on_dark = behind.is_some_and(is_dark);
         // Fast path for the default run style of a paragraph without conditional table-style run
         // overrides (body paragraphs and most table cells): cached once per style id per pass.
         let base_default = if cell_override.is_none() {
-            if let Some(&cached) = self.specs.base_styles.get(&p.props.style) {
+            let key = (p.props.style.clone(), self.specs.on_dark);
+            if let Some(&cached) = self.specs.base_styles.get(&key) {
                 Some(cached)
             } else {
                 let empty = RunProps::default();
@@ -716,7 +771,7 @@ impl WordResolver<'_> {
                     })
                     .flatten();
                 let entry = (style, cs, props.rtl == Some(true));
-                self.specs.base_styles.insert(p.props.style.clone(), entry);
+                self.specs.base_styles.insert(key, entry);
                 Some(entry)
             }
         } else {
