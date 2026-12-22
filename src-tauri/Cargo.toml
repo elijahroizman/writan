@@ -47,6 +47,8 @@ futures-util = { version = "0.3", default-features = false, features = ["sink"] 
 iroh = "1.7"
 # iroh's runtime, which Tauri's async commands and collab sockets run on.
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "sync", "time"] }
+# Checksums in the file a shared document's session is kept in (collab/store.rs). zip uses it too.
+crc32fast = "1"
 # Session ids, invite tokens and host keys for shared documents (collab/).
 getrandom = "0.4"
 # Reads the HTTP requests of the MCP server for agents (collab/mcp.rs). tungstenite uses it too.

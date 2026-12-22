@@ -27,6 +27,7 @@ pub mod p2p;
 pub mod relay;
 pub mod server;
 pub(crate) mod socket;
+pub mod store;
 pub mod tailnet;
 
 use std::collections::HashMap;
