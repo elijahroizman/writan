@@ -7,10 +7,11 @@ import * as platform from './platform'
 import type { PdfOcrProgress } from './ocr/pdfOcr'
 import type { NotePicture } from './markdownPictures'
 import type { DocTab } from '../state/workspace'
-import { getEditor, useWorkspace } from '../state/workspace'
+import { getEditor, saveNear, useWorkspace } from '../state/workspace'
 import type { ConvertFormat, ConvertTarget, PictureFormat } from './convertMeta'
 import { canExportMarkdown, canIncludeInPdfBundle, TARGET_INFO, targetsForKind, usesOcr } from './convertMeta'
 import { convertDocumentOffThread, markdownOffThread, notesToDocxOffThread } from './convertClient'
+import { pickPdfPath, writeAndOpenPdf } from './savePdf'
 import { track } from '../state/analytics'
 import { kindOf } from './analytics/events'
 
@@ -93,10 +94,10 @@ export async function recognizeImage(bytes: Uint8Array, name: string, signal?: A
 }
 
 /** An OCR export picks a fresh destination, so it cannot replace its source. */
-export async function saveOcrCopy(name: string, bytes: Uint8Array, signal?: AbortSignal): Promise<boolean> {
+export async function saveOcrCopy(name: string, bytes: Uint8Array, near: string | null, signal?: AbortSignal): Promise<boolean> {
   signal?.throwIfAborted()
   if (!platform.isTauri) return platform.saveBytesAs(name, bytes)
-  const path = await platform.pickSavePath(name, name.split('.').pop()!)
+  const path = await platform.pickSavePath(name, name.split('.').pop()!, near)
   if (!path) return false
   if (await platform.pathExists(path)) throw new Error('Choose a new file name for the OCR copy.')
   signal?.throwIfAborted()
@@ -216,21 +217,39 @@ export async function convertAndDeliver(tabId: string | undefined, target: Conve
   try {
     const { bytes, name } = await convertTab(tab, target, options)
     options?.signal?.throwIfAborted()
-    const save = usesOcr(tab.kind, target) ? saveOcrCopy : platform.saveBytesAs
     const exported = (delivery: 'open' | 'save') => track('document_exported', { from_kind: kindOf(tab.kind), to_format: target, delivery })
-    const opened = mode === 'open' && ws.openUnsaved(bytes, name)
+    const near = saveNear(tab)
+    const opened = mode === 'open' && ws.openUnsaved(bytes, name, { near })
     if (opened) {
       options?.onOpened?.()
       exported('open')
       return true
     }
-    const saved = await save(name, bytes, options?.signal)
+    const saved = usesOcr(tab.kind, target) ? await saveOcrCopy(name, bytes, near, options?.signal) : await platform.saveBytesAs(name, bytes, near)
     if (saved) exported('save')
     return saved
   } catch (err) {
     if (options?.signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) return false
     if (options) throw err
     await platform.showError(err instanceof Error ? err.message : String(err), 'Couldn’t convert file')
+    return false
+  }
+}
+
+/** File › Export as PDF: asks where to save the PDF, then opens it. */
+export async function exportPdf(tabId?: string): Promise<boolean> {
+  const ws = useWorkspace.getState()
+  const tab = ws.tabs.find((t) => t.id === (tabId ?? ws.activeId))
+  if (!tab) return false
+  try {
+    const { bytes, name } = await convertTab(tab, 'pdf')
+    const path = await pickPdfPath(name, saveNear(tab))
+    if (!path) return false
+    await writeAndOpenPdf(path, bytes)
+    track('document_exported', { from_kind: kindOf(tab.kind), to_format: 'pdf', delivery: 'save' })
+    return true
+  } catch (err) {
+    await platform.showError(err instanceof Error ? err.message : String(err), 'Couldn’t export as PDF')
     return false
   }
 }

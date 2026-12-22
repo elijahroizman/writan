@@ -73,7 +73,7 @@ The **Excel** button in a Word document's or presentation's inspector puts in a 
 | PDF | Word (**Edit as Word document**, which reads scanned pages with OCR) |
 | A picture | PDF, or JPG (PNG when it has see-through parts) |
 
-**Export as PDF** does the same for the document in front of you, and for a set of pictures opened together. **Copy as Markdown (for LLMs)** copies a document's headings, lists and tables as Markdown to paste into an AI chat. **Bundle open files into one PDF…** joins the open Word, PowerPoint, Excel, CSV, Markdown, text, image and PDF files into one PDF, in the order you pick. LaTeX files become PDFs with the LaTeX plugin.
+**File › Export as PDF** makes a PDF of the document in front of you, or of a set of pictures opened together. Writan asks where to save it, starting in the document's folder, then opens it. **Copy as Markdown (for LLMs)** copies a document's headings, lists and tables as Markdown to paste into an AI chat. **Bundle open files into one PDF…** joins the open Word, PowerPoint, Excel, CSV, Markdown, text, image and PDF files into one PDF, in the order you pick. LaTeX files become PDFs with the LaTeX plugin.
 
 ## Images
 
@@ -117,7 +117,7 @@ English is built in. If your scans are in other languages, choose them in **Sett
 
 Open as many files as you like and switch with ⌘1–⌘9 or ⇧⌘[ / ⇧⌘]. Drag tabs to reorder them. Right-click a tab to duplicate it (⇧⌘D), for example to keep a textbook's questions and answers side by side. Open tabs come back the next time you launch. A restored tab loads its document the first time you look at it.
 
-The Home tab's **Recent** list has the files and folders you've opened, and its filters show only Office files, notes (Markdown and text), PDFs, images or LaTeX. Each drops off a few days after you last opened it: 3 days unless you pick 1, 7 or 30 in **Settings › General**. A card shows a small picture of the file's first page, slide or cells, drawn while you had it open and kept on this computer until the file leaves the list. Pictures and LaTeX files keep a plain outline.
+The Home tab's **Recent** list has the files and folders you've opened, and its filters show only Office files, notes (Markdown and text), PDFs, images or LaTeX. Each drops off 30 days after you last opened it, unless you pick 1, 3 or 7 in **Settings › General**. A card shows a small picture of the file's first page, slide or cells, drawn while you had it open and kept on this computer until the file leaves the list. Pictures and LaTeX files keep a plain outline.
 
 ## Small windows
 

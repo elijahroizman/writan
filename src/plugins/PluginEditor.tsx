@@ -191,11 +191,11 @@ export default function PluginEditor({ tab, active }: EditorProps) {
           path: currentPath(tab.id),
           previewDelay: () => useSettings.getState().previewDelay,
           openDocument: ({ bytes, name }) => {
-            opened = useWorkspace.getState().openUnsaved(bytes, name, opened)
+            opened = useWorkspace.getState().openUnsaved(bytes, name, { replace: opened, near: currentPath(tab.id) })
           },
           updateDocument: ({ bytes }) => !!opened && useWorkspace.getState().refreshUnsaved(opened, bytes),
           saveFile: ({ bytes, name }) =>
-            saveBytesAs(name, bytes).catch(async (err) => {
+            saveBytesAs(name, bytes, currentPath(tab.id)).catch(async (err) => {
               await showError(err instanceof Error ? err.message : String(err))
               return false
             }),

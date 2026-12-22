@@ -340,7 +340,11 @@ function ColorRow({
   onFocus?: () => void
 }) {
   const [text, setText] = useState(value)
-  useEffect(() => setText(value), [value])
+  const input = useRef<HTMLInputElement>(null)
+  // Not while typing: #e07 is a color already, and becoming #ee0077 would garble the rest of #e07a1f.
+  useEffect(() => {
+    if (document.activeElement !== input.current) setText(value)
+  }, [value])
   return (
     <div className={`theme-color-row ${selected ? 'on' : ''}`} data-role={role} onFocus={onFocus}>
       <input type="color" aria-label={label} value={swatchHex(value || '#000000')} onChange={(e) => onChange(e.currentTarget.value)} />
@@ -349,6 +353,7 @@ function ColorRow({
         <span className="faint">{hint}</span>
       </span>
       <input
+        ref={input}
         className="theme-color-value"
         aria-label={`${label} value`}
         spellCheck={false}
