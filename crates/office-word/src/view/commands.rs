@@ -338,7 +338,7 @@ impl WordView {
                     if line.ends == LineEnd::Wrap {
                         pb.layout.offset_at(&mut ctx, &pb.spec, li, f64::MAX)
                     } else {
-                        line.end.saturating_sub(if line.ends == LineEnd::Para { 0 } else { 1 })
+                        line.text_end
                     }
                 };
                 Pos::new(focus.path.clone(), off)

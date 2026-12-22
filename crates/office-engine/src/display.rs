@@ -391,6 +391,11 @@ fn bidi_line_rects(
 ) -> Vec<Rect> {
     let mut spans: Vec<(f64, f64)> = Vec::new();
     for f in &line.frags {
+        // Part of an object that wraps: it takes up no text on this line.
+        if matches!(f.kind, FragKind::Atomic { .. }) && f.start == f.end && from <= f.start && f.start < to {
+            spans.push((f.x, f.x + f.width));
+            continue;
+        }
         if matches!(f.kind, FragKind::Label { .. }) || f.end <= a || f.start >= b {
             continue;
         }
