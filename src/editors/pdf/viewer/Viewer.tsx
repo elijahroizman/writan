@@ -58,6 +58,9 @@ interface Props {
 
 type Anchor = { index: number; u: number; v: number; px: number; py: number }
 
+/** A page with less of its width than this in the window (CSS pixels) is as good as out of it. */
+const MIN_SEEN = 24
+
 /** The page at the top of the view, how far down it, and the zoom, by `positionKey`. */
 const positions = new Map<string, { index: number; v: number; zoom: number }>()
 
@@ -96,6 +99,17 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
   useEffect(() => onZoomChange(zoom), [zoom, onZoomChange])
 
   // ── Track what's on screen.
+
+  /** How many CSS pixels of a page's width are in the window. */
+  const seenAcross = (l: Layout, el: HTMLElement, index: number) => {
+    const left = pageLeft(l, index)
+    return Math.min(left + l.widths[index], el.scrollLeft + el.clientWidth) - Math.max(left, el.scrollLeft)
+  }
+  /** Brings a page to the middle of the window, sideways: beside a much wider page, another can be out of it. */
+  const centerAcross = (l: Layout, el: HTMLElement, index: number) => {
+    el.scrollLeft = pageLeft(l, index) + (l.widths[index] - el.clientWidth) / 2
+  }
+
   const update = useCallback(() => {
     const el = scrollRef.current
     const l = layoutRef.current
@@ -116,6 +130,11 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
       setCurrent(now)
       onPageChange(now)
     }
+    // Past the end of a wide page, there'd be nothing in the window but the space beside the others.
+    const [from, to] = pagesIn(l, top, bottom)
+    let seen = false
+    for (let i = from; i <= to && !seen; i++) seen = l.tops[i] + l.heights[i] > top && seenAcross(l, el, i) >= Math.min(MIN_SEEN, l.widths[i])
+    if (!seen && el.clientWidth) centerAcross(l, el, now)
     const i = pageAt(l, top + 1)
     topAnchor.current = { index: i, u: 0.5, v: (top - l.tops[i]) / l.heights[i], px: el.clientWidth / 2, py: 0 }
     // Until the old position is back, scrolling hasn't started from it, so don't overwrite it.
@@ -324,6 +343,7 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
         // already at the top), may stop short (near the end), or a held page would win.
         select(index)
         el.scrollTop = l.tops[index] + (y !== undefined ? y * l.unit - 8 : -8)
+        if (seenAcross(l, el, index) < Math.min(l.widths[index], el.clientWidth) / 2) centerAcross(l, el, index)
       },
       reveal(index, box) {
         const el = scrollRef.current

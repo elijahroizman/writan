@@ -45,7 +45,7 @@ Misspelled words get a red wavy underline wherever you type: Word documents, Pow
 
 ## PDF text without its font
 
-A PDF's text shows even when the PDF doesn't include its font: Writan uses one of its own for Cyrillic, Greek and letters such as Č, and in the app, one from your computer for Chinese, Japanese and Korean.
+A PDF's text shows even when the PDF doesn't include its font: Writan uses its own fonts for Arabic, Cyrillic, Greek, Hebrew and letters such as Č, and one from your computer for Chinese, Japanese, Korean and other scripts. If no font has the letters, Writan tells you which ones are missing, once for each PDF.
 
 ## Editing a PDF as a Word document
 
@@ -69,7 +69,7 @@ The pencil changes what a comment says, and **Reply** answers it, signed with yo
 
 A PDF with files attached gets an **Attached files** section. That includes invoices with their data as XML, portfolios, and files pinned to a page. Click a file to open it in a new tab, or save it if Writan can't open that kind. The button beside it always saves. Clicking a pinned file's mark on the page offers both.
 
-A PDF with layers, such as a map or a plan, gets a **Layers** section. Open it and use the switches to show and hide each one. That changes what you see and print, not the file, and lasts until you close the PDF.
+A PDF with layers, such as a map or a plan, gets a **Layers** section. Open it and use the switches to show and hide each one. Where the PDF groups layers that belong one at a time, such as languages, turning one on turns the others off, and a layer it locks can't be switched. That changes what you see and print, not the file, and lasts until you close the PDF. **Save flattened copy…** and **Edit as Word document** go by what you see too: the flattened copy opens with the same layers showing, though the hidden ones are still in it, switched off, and the Word copy leaves hidden layers out.
 
 Placing a signature puts a picture of it on the page. It isn't a cryptographic (certificate) signature.
 

@@ -169,6 +169,8 @@ export interface EditorHandle {
   exportSheetPdf?(name: string, signal?: AbortSignal): Promise<Uint8Array | undefined>
   /** Password used to unlock an encrypted PDF, if any. */
   getPassword?: () => string
+  /** Which of a PDF's layers are switched, by object number: true for shown. */
+  getLayers?: () => Record<number, boolean>
   /** What a picture converts to: JPG, or PNG when it has see-through parts. Null when it's that already. */
   pictureTarget?(): 'jpg' | 'png' | null
   /** The picture, with its edits, as `format`. */

@@ -4,6 +4,7 @@
 import type { PdfAnnotationObject } from '@embedpdf/models'
 import type { DarkPage } from '../../../engine/pageColorMap'
 import type { PageGlyphs } from '../text/model'
+import type { GlyphFontInput } from '../../../lib/pdf/client'
 
 /** Lower runs first. */
 export const Priority = {
@@ -57,8 +58,10 @@ export interface OpenResult {
   attachments: number
   /** The file lets the person who opened it add and change comments. */
   comments: boolean
-  /** The file has layers. `maybe`: it has packed objects they could be in (see Api.packedLayers). */
+  /** The file has layers. `maybe`: it has packed objects they could be in (see Api.hasLayers). */
   layered: 'yes' | 'maybe' | 'no'
+  /** The file was damaged, as by being cut off: it opened with the pages that were whole, and this many others were lost. */
+  recovered?: { pages: number; lost: number }
 }
 
 export interface GrayBitmap {
@@ -115,14 +118,13 @@ export interface Field {
 
 /**
  * A file attached to the PDF: to the document itself (`index`, its place in the document's
- * list), or to a mark on a page (`key`, the page's key, `nth`, its place among the page's marks that
- * hold files, and `num`, the mark's object number, 0 when it has none).
+ * list), or to a mark on a page (`key`, the page's key, and `nth`, its place among the page's marks
+ * that hold files).
  */
 export interface AttachedFile {
   index?: number
   key?: number
   nth?: number
-  num?: number
   name: string
   /** In bytes, when the PDF says. */
   size?: number
@@ -132,6 +134,10 @@ export interface AttachedFile {
 /** A layer (optional content group): its object number, its name (several can share one), and whether it shows when the file opens. */
 export interface Layer {
   id: number
+  /** The layers that turn off when this one is turned on. */
+  others?: number[]
+  /** The file says it can't be switched. */
+  locked?: boolean
   name: string
   shown: boolean
 }
@@ -345,7 +351,8 @@ export interface TextDrawing {
 
 /** Methods take a page's `key` (see PageInfo), except where they take a position in the document. */
 export interface Api {
-  open(bytes: ArrayBuffer, password: string): OpenResult
+  /** With `shown`, to read what the pages show with those layers switched: content in hidden layers is left out. */
+  open(bytes: ArrayBuffer, password: string, shown?: Layers): OpenResult
   /**
    * Render `rect` (display points; whole page when omitted) at `scale` device pixels per point.
    * With `dark`, for a dark page: every color but the pictures' turned over (engine/pageColors.ts).
@@ -414,15 +421,15 @@ export interface Api {
   attachments(): AttachedFile[]
   /** An attached file's bytes. */
   attachment(file: AttachedFile): ArrayBuffer
-  /** Look for layers in the file's packed objects, from `from` (0 to start), for a short time: whether there are any, or where to go on from. */
-  packedLayers(from: number): boolean | number
-  /** The document's layers, read from a copy of it. */
+  /** Whether the file has layers, for one whose objects are packed. */
+  hasLayers(): boolean
+  /** The document's layers, read from the file. */
   layers(): Layer[]
   /** Get drawings with these layers switched ready (see render), or say why that can't be done. With none switched, let go of what they needed. */
   switchLayers(changes: Layers): void
   save(): ArrayBuffer
-  /** A copy with form fields and annotations made part of the page, so they can't be changed. */
-  flatten(saved?: ArrayBuffer): ArrayBuffer
+  /** A copy with form fields and annotations made part of the page, so they can't be changed, and the layers in `shown` switched. */
+  flatten(saved?: ArrayBuffer, shown?: Layers): ArrayBuffer
   /** Bytes of WebAssembly memory in use, for diagnostics. */
   memory(): number
 }
@@ -431,7 +438,7 @@ export type Method = keyof Api
 
 export type Request = { id: number; method: Method; args: unknown[]; priority: number } | { cancel: number }
 
-export type Response = { id: number; result?: unknown; error?: { message: string; code?: number }; undrawn?: UndrawnText[] }
+export type Response = { id: number; result?: unknown; error?: { message: string; code?: number }; undrawn?: UndrawnText[]; blank?: string }
 
 /** A `PageFont` charset: Latin beyond Western Europe, Greek, Cyrillic and Hebrew, all in one font. */
 export const WESTERN = 0
@@ -453,16 +460,23 @@ export interface PageFont {
   data: Uint8Array
 }
 
+/** A font to have made, and the bundled font its letters are drawn in when that has them. */
+export type GlyphsWanted = Omit<GlyphFontInput, 'font'> & { family: TextBox['family'] }
+
 /** The worker asks for the computer's fonts while it opens a file; `FontAnswer` gives them. */
 export interface FontAsk {
   ask: number
   /** As in `FontWant`, without WESTERN: the worker has that font's address. */
   charsets: number[]
+  /** Fonts to have made, for text in other scripts (otherScripts.ts). */
+  make: GlyphsWanted[]
 }
 
 export interface FontAnswer {
   answer: number
   fonts: PageFont[]
+  /** Each font of `make`, and the letters it lacks because no font has them. Empty when they couldn't be made. */
+  made: { font: Uint8Array; missing: string }[]
 }
 
 export interface Boot {
