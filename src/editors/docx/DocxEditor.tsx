@@ -7,6 +7,7 @@ import {
   ArrowLeftToLine,
   ArrowRightToLine,
   ArrowUpToLine,
+  Asterisk,
   Bold,
   Crop,
   FileSpreadsheet,
@@ -371,6 +372,7 @@ function DocxWorkbench({
           },
           'docx.header': () => openHeaderFooter(editorRef.current, 'header'),
           'docx.footer': () => openHeaderFooter(editorRef.current, 'footer'),
+          'docx.footnote': () => insertFootnote(editorRef.current),
           'docx.math': () => openMathModalRef.current(),
           'docx.track-changes': () => {
             const ed = editorRef.current
@@ -629,6 +631,14 @@ function openHeaderFooter(editor: WordEngine | null, position: 'header' | 'foote
   if (!editor) return false
   const page = Math.max(0, editor.state.page.current - 1)
   const ok = editor.run<boolean>({ cmd: 'editHeaderFooter', page, which: position })
+  editor.focus()
+  return ok
+}
+
+/** Put a footnote in at the caret, ready to type its text. Only the document's body has footnotes. */
+function insertFootnote(editor: WordEngine | null) {
+  if (!editor) return false
+  const ok = editor.runAndReveal<boolean>({ cmd: 'insertFootnote' })
   editor.focus()
   return ok
 }
@@ -924,6 +934,14 @@ function Inspector({
                 disabled={!editor}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => onHeaderFooter('footer')}
+              />
+              <Act
+                icon={<Asterisk size={15} />}
+                label="Footnote"
+                title={withKeys('Footnote at the caret (Esc goes back to the text)', 'docx.footnote')}
+                disabled={!pageBreak.isEnabled}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => insertFootnote(editor)}
               />
               <Act icon={<SeparatorHorizontal size={15} />} label="Page break" disabled={!pageBreak.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => pageBreak.execute()} />
               <Act

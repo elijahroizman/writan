@@ -2741,3 +2741,201 @@ fn a_headers_text_names_its_page_fields_however_they_are_written() {
     p.content.extend(field("PAGEREF intro", "3"));
     assert_eq!(super::resolve::text_with_page_fields(&p), "Page {page} of {pages}, see 3");
 }
+
+/// The marks drawn for notes on every page: references in the text and the notes' own.
+fn drawn_marks(v: &mut WordView, host: &mut FixedMeasurer) -> Vec<String> {
+    v.layout(host);
+    (0..v.page_count())
+        .flat_map(|page| v.paint(host, page).items)
+        .filter_map(|i| match i {
+            Item::Text { text, .. } if !text.trim().is_empty() && text.trim().chars().all(|c| c.is_ascii_digit()) => {
+                Some(text.trim().to_string())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn note_texts(v: &WordView) -> Vec<String> {
+    let numbers = &v.extras.note_numbers[crate::NoteKind::Footnote as usize];
+    let mut notes: Vec<(u32, String)> = word(&v.doc)
+        .unwrap()
+        .notes
+        .iter()
+        .filter_map(|n| Some((*numbers.get(&n.id)?, office_core::model::blocks_text(&n.blocks).replace('\u{fffc}', "").trim().to_string())))
+        .collect();
+    notes.sort();
+    notes.into_iter().map(|(_, t)| t).collect()
+}
+
+fn footnote(v: &mut WordView, host: &mut FixedMeasurer, block: u32, offset: u32, text: &str) {
+    v.set_selection(Selection::caret(Pos::new(Path::top(block), offset)));
+    assert!(v.insert_footnote(host));
+    v.insert_text(text);
+    v.exit_header_footer();
+}
+
+#[test]
+fn footnotes_are_numbered_in_the_order_of_the_text_and_saved() {
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&doc_bytes(&["First", "Second", "Third"])).unwrap();
+    v.layout(&mut host);
+    footnote(&mut v, &mut host, 1, 6, "about the second");
+    // Back in the text, just after the mark.
+    assert_eq!(v.sel.focus, Pos::new(Path::top(1), 9));
+    assert_eq!(drawn_marks(&mut v, &mut host), ["1", "1"]);
+    // One put in before it takes its number.
+    footnote(&mut v, &mut host, 0, 5, "about the first");
+    footnote(&mut v, &mut host, 2, 5, "about the third");
+    v.layout(&mut host);
+    assert_eq!(note_texts(&v), ["about the first", "about the second", "about the third"]);
+    assert_eq!(drawn_marks(&mut v, &mut host), ["1", "2", "3", "1", "2", "3"]);
+    let (pages, _) = paginate::paginate_full(&mut v, &mut host);
+    assert_eq!(pages[0].footnotes, v.pages[0].footnotes);
+
+    // Deleting a mark takes its note away and renumbers the rest; undo brings it back.
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 8)));
+    v.backspace(false);
+    v.layout(&mut host);
+    assert_eq!(note_texts(&v), ["about the second", "about the third"]);
+    assert_eq!(drawn_marks(&mut v, &mut host), ["1", "2", "1", "2"]);
+    v.undo();
+    v.layout(&mut host);
+    assert_eq!(note_texts(&v), ["about the first", "about the second", "about the third"]);
+
+    // Undoing the insertion leaves no note in the file.
+    v.undo();
+    v.undo();
+    let bytes = v.save().unwrap();
+    let pkg = office_core::opc::Package::read(&bytes).unwrap();
+    let part = |name: &str| String::from_utf8(pkg.part(name).unwrap().to_vec()).unwrap();
+    let notes = part("word/footnotes.xml");
+    assert_eq!(notes.matches("<w:footnote ").count(), 4, "two separators and two notes: {notes}");
+    assert!(!notes.contains("third"), "{notes}");
+    assert!(part("word/settings.xml").contains(r#"<w:footnotePr><w:footnote w:id="-1"/><w:footnote w:id="0"/></w:footnotePr>"#));
+    assert!(part("word/styles.xml").contains(r#"w:styleId="FootnoteText""#));
+    assert!(part("word/_rels/document.xml.rels").contains("footnotes.xml"));
+    assert!(pkg.content_type("word/footnotes.xml").is_some_and(|t| t.contains("footnotes+xml")));
+
+    let mut again = WordView::open(&bytes).unwrap();
+    again.layout(&mut host);
+    assert_eq!(note_texts(&again), ["about the first", "about the second"]);
+    // Adding to a file that has notes keeps them.
+    footnote(&mut again, &mut host, 2, 5, "a new third");
+    // LibreOffice pairs the references, in order, with the notes in the order of their ids.
+    let in_id_order = |bytes: &[u8]| {
+        let pkg = office_core::opc::Package::read(bytes).unwrap();
+        let xml = String::from_utf8(pkg.part("word/footnotes.xml").unwrap().to_vec()).unwrap();
+        let ids: Vec<i32> = xml
+            .split("<w:footnote ")
+            .skip(3)
+            .map(|n| n.split("w:id=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap())
+            .collect();
+        assert!(ids.is_sorted(), "{xml}");
+        let body = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+        let refs: Vec<i32> =
+            body.split("<w:footnoteReference w:id=\"").skip(1).map(|r| r.split('"').next().unwrap().parse().unwrap()).collect();
+        assert_eq!(refs, ids[..refs.len()], "{body}");
+        ["first", "second", "third"].map(|t| xml.find(t).unwrap())
+    };
+    let bytes = again.save().unwrap();
+    assert!(in_id_order(&bytes).is_sorted());
+    let mut again = WordView::open(&bytes).unwrap();
+    again.layout(&mut host);
+    assert_eq!(note_texts(&again), ["about the first", "about the second", "a new third"]);
+    // A note whose reference is deleted goes last, and undo after saving still finds it.
+    again.set_selection(Selection { anchor: Pos::new(Path::top(0), 5), focus: Pos::new(Path::top(0), 8) });
+    again.backspace(false);
+    let [first, second, third] = in_id_order(&again.save().unwrap());
+    assert!(second < third && third < first);
+    again.undo();
+    again.layout(&mut host);
+    assert_eq!(note_texts(&again), ["about the first", "about the second", "a new third"]);
+    assert_eq!(drawn_marks(&mut again, &mut host), ["1", "2", "3", "1", "2", "3"]);
+    assert!(in_id_order(&again.save().unwrap()).is_sorted());
+}
+
+#[test]
+fn a_copied_footnote_reference_gets_a_note_of_its_own() {
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&doc_bytes(&["First", "Second"])).unwrap();
+    v.layout(&mut host);
+    footnote(&mut v, &mut host, 0, 5, "note");
+    let all = Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 8) };
+    let end = |v: &WordView| Selection::caret(Pos::new(Path::top(1), office_engine::text::len(para_at(v, 1))));
+    v.set_selection(all.clone());
+    let (_, json) = v.copy();
+    v.set_selection(end(&v));
+    v.paste("", Some(&json));
+    v.layout(&mut host);
+    assert_eq!(note_texts(&v), ["note", "note"]);
+    let saved = String::from_utf8(office_core::opc::Package::read(&v.save().unwrap()).unwrap().part("word/document.xml").unwrap().to_vec())
+        .unwrap();
+    assert!(!saved.contains("writanNote"), "{saved}");
+    v.undo();
+
+    // Cut and pasted, it keeps its note.
+    v.set_selection(all);
+    let (_, json) = v.cut();
+    v.set_selection(end(&v));
+    v.paste("", Some(&json));
+    v.layout(&mut host);
+    assert_eq!(note_texts(&v), ["note"]);
+    assert_eq!(word(&v.doc).unwrap().notes.len(), 2);
+
+    // Into another document, whose own note has the same id.
+    let mut other = WordView::open(&doc_bytes(&["Text"])).unwrap();
+    other.layout(&mut host);
+    footnote(&mut other, &mut host, 0, 0, "its own");
+    other.set_selection(Selection::caret(Pos::new(Path::top(0), 7)));
+    other.paste("", Some(&json));
+    other.layout(&mut host);
+    assert_eq!(note_texts(&other), ["its own", "note"]);
+    // A header can't have footnotes.
+    assert!(other.edit_header_footer(0, StoryKind::Header));
+    other.paste("", Some(&json));
+    assert_eq!(office_core::model::blocks_text(other.blocks(other.story)), "First");
+    assert!(!other.insert_footnote(&mut host));
+}
+
+#[test]
+fn saving_renumbers_references_inside_content_controls_too() {
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&doc_bytes(&["First", "Second"])).unwrap();
+    v.layout(&mut host);
+    footnote(&mut v, &mut host, 0, 5, "note one");
+    footnote(&mut v, &mut host, 1, 6, "note two");
+    let bytes = v.save().unwrap();
+    // The second paragraph in a block control, whose content is kept whole.
+    let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
+    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let (a, b) = (xml.rfind("<w:p ").unwrap(), xml.rfind("</w:p>").unwrap() + 6);
+    let control = format!("{}<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt><w:p/>{}", &xml[..a], &xml[a..b], &xml[b..]);
+    pkg.replace("word/document.xml", control.into_bytes()).unwrap();
+    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    v.layout(&mut host);
+    footnote(&mut v, &mut host, 0, 0, "note zero");
+    let bytes = v.save().unwrap();
+    // What's drawn for the control changes along with its markup.
+    assert_eq!(drawn_marks(&mut v, &mut host), ["1", "2", "3", "1", "2", "3"]);
+    let mut again = WordView::open(&bytes).unwrap();
+    again.layout(&mut host);
+    assert_eq!(note_texts(&again), ["note zero", "note one", "note two"]);
+}
+
+#[test]
+fn a_footnote_in_one_cell_renumbers_the_mark_in_the_next() {
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&doc_bytes(&["Text"])).unwrap();
+    v.layout(&mut host);
+    v.insert_table(1, 2);
+    let first = v.sel.clone();
+    v.tab(false);
+    for sel in [v.sel.clone(), first] {
+        v.set_selection(sel);
+        v.layout(&mut host);
+        assert!(v.insert_footnote(&mut host));
+        v.exit_header_footer();
+    }
+    assert_eq!(drawn_marks(&mut v, &mut host), ["1", "2", "1", "2"]);
+}

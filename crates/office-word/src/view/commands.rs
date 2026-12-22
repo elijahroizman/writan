@@ -485,7 +485,7 @@ impl WordView {
             }
         }
         if styled {
-            self.extras = super::read_extras(&self.doc);
+            self.reread_extras();
             self.specs.clear();
             self.story_cache.clear();
             self.dirty = super::Dirty::Full;
@@ -571,7 +571,7 @@ impl WordView {
             }
             let undone: Vec<WStep> = steps.iter().map(WStep::inverse).collect();
             collab::undoing(self, e.undoes, |v| v.replayed_alone(&undone));
-            if !external.is_empty() {
+            if !external.is_empty() || steps.iter().any(|s| self.restores_note(s, true)) {
                 self.journal_invalidate();
             }
         }
@@ -605,7 +605,7 @@ impl WordView {
                 self.note_step(step, false);
             }
             collab::undoing(self, e.undoes, |v| v.replayed_alone(&steps));
-            if !external.is_empty() {
+            if !external.is_empty() || steps.iter().any(|s| self.restores_note(s, false)) {
                 self.journal_invalidate();
             }
         }
@@ -864,7 +864,7 @@ impl WordView {
     }
 
     /// With tracking on, marks what `e` put in from `at` to its caret inserted.
-    fn mark_new(&mut self, e: &mut Edit, at: &Pos) {
+    pub(super) fn mark_new(&mut self, e: &mut Edit, at: &Pos) {
         if !self.tracking() {
             return;
         }
@@ -1221,7 +1221,7 @@ impl WordView {
 
     /// The font and size most of the document's body text has, which a new header or footer
     /// starts in.
-    fn document_look(&self) -> Option<Box<RunProps>> {
+    pub(super) fn document_look(&self) -> Option<Box<RunProps>> {
         let blocks = self.blocks(StoryId::Body);
         let mut looks: Vec<(RunProps, usize)> = Vec::new();
         let mut at = pos::story_start(blocks).map(|p| p.path);
@@ -1387,15 +1387,20 @@ impl WordView {
     }
 
     pub fn set_style(&mut self, id: &str) {
+        self.add_style(id);
+        let id = id.to_string();
+        self.para_change(&move |p| p.props.style = Some(id.clone()));
+    }
+
+    /// Adds one of Word's built-in styles, unless the document has it.
+    pub(super) fn add_style(&mut self, id: &str) {
         if crate::ensure_style(&mut self.doc, id) {
             self.shared_extra(serde_json::json!({ "style": id }));
-            self.extras = super::read_extras(&self.doc);
+            self.reread_extras();
             self.specs.clear();
             self.story_cache.clear();
             self.dirty = super::Dirty::Full;
         }
-        let id = id.to_string();
-        self.para_change(&move |p| p.props.style = Some(id.clone()));
     }
 
     /// Line spacing as a multiple of single spacing.
@@ -1477,7 +1482,7 @@ impl WordView {
                     let kind = if k == ListKind::Numbers { "numbers" } else { "bullets" };
                     self.shared_extra(serde_json::json!({ "list": id, "kind": kind }));
                     // The new list's indents are in the numbering part.
-                    self.extras = super::read_extras(&self.doc);
+                    self.reread_extras();
                     self.story_cache.clear();
                     id
                 }
@@ -1577,6 +1582,7 @@ impl WordView {
     pub fn copy(&self) -> (String, String) {
         let mut blocks = edit::copy(self.blocks(self.story), &self.sel);
         Self::without_changes(&mut blocks);
+        self.copy_notes(&mut blocks);
         let text = office_core::model::blocks_text(&blocks);
         let json = serde_json::to_string(&blocks).unwrap_or_default();
         (text, json)
@@ -1613,6 +1619,7 @@ impl WordView {
             Some(mut blocks) if !blocks.is_empty() => {
                 blocks = blocks.into_iter().map(edit::strip_origins).collect();
                 Self::without_changes(&mut blocks);
+                self.paste_notes(&mut blocks);
                 // One paragraph pastes into the text; more become paragraphs of their own.
                 if let [Block::Paragraph(p)] = blocks.as_slice() {
                     self.paste_inline(p.clone());
@@ -2693,9 +2700,11 @@ impl WordView {
         if self.story == StoryId::Body {
             return;
         }
+        // From a note, back to where the text references it.
+        let from_note = if let StoryId::Note(i) = self.story { self.after_note_ref(i) } else { None };
         self.story = StoryId::Body;
-        let start = pos::story_start(self.blocks(StoryId::Body)).unwrap_or(Pos::start());
-        self.sel = Selection::caret(start);
+        let at = from_note.or_else(|| pos::story_start(self.blocks(StoryId::Body))).unwrap_or(Pos::start());
+        self.sel = Selection::caret(at);
         self.history.seal();
         self.stale = true;
     }
@@ -2872,7 +2881,7 @@ pub enum BorderScope {
 }
 
 /// The font and size of `r`, and nothing else.
-fn only_look(r: &RunProps) -> RunProps {
+pub(super) fn only_look(r: &RunProps) -> RunProps {
     RunProps {
         font: r.font.clone(),
         font_complex: r.font_complex.clone(),

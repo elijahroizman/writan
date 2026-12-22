@@ -205,6 +205,11 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         self.sealed = true;
     }
 
+    /// Every step kept, for a change that has to reach what undo and redo put back too.
+    pub fn steps_mut(&mut self) -> impl Iterator<Item = &mut S> {
+        self.undo.iter_mut().chain(self.redo.iter_mut()).chain(self.group.as_mut()).flat_map(|e| e.steps.iter_mut())
+    }
+
     /// Ends the current run of typing, so the next change is undone on its own.
     pub fn seal(&mut self) {
         self.sealed = true;

@@ -1070,3 +1070,24 @@ fn rejecting_changes_keeps_the_style_of_a_heading_a_page_break_was_put_before() 
     let Some(Block::Paragraph(p)) = v.body().last() else { panic!() };
     assert_eq!((p.plain_text().as_str(), p.props.style.as_deref()), ("Chapter", Some("Heading1")));
 }
+
+#[test]
+fn a_footnote_put_in_with_tracking_on_can_be_rejected() {
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&doc_bytes(&["Text"])).unwrap();
+    v.set_author("Ada");
+    v.set_tracking(true);
+    v.layout(&mut host);
+    caret(&mut v, 0, 4);
+    assert!(v.insert_footnote(&mut host));
+    v.insert_text("Source");
+    let xml = part(&v.save().unwrap(), "word/document.xml");
+    assert!(xml.contains("<w:ins ") && xml.contains("w:footnoteReference"), "{xml}");
+    let mut v = WordView::open(&v.save().unwrap()).unwrap();
+    v.layout(&mut host);
+    assert_eq!(v.pages[0].footnotes.len(), 1);
+    v.resolve_revisions(false);
+    v.layout(&mut host);
+    assert!(v.pages[0].footnotes.is_empty());
+    assert!(!part(&v.save().unwrap(), "word/document.xml").contains("footnoteReference"));
+}

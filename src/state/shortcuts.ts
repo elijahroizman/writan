@@ -119,6 +119,7 @@ const DEFAULTS: ShortcutDef[] = [
   { id: 'docx.comment', label: 'Add comment', group: 'Document', scope: 'docx', keys: isMac ? 'Mod+Alt+A' : 'Mod+Alt+M' },
   { id: 'docx.header', label: 'Edit header', group: 'Document', scope: 'docx', keys: '' },
   { id: 'docx.footer', label: 'Edit footer', group: 'Document', scope: 'docx', keys: '' },
+  { id: 'docx.footnote', label: 'Insert footnote', group: 'Document', scope: 'docx', keys: '' },
   { id: 'docx.math', label: 'Insert LaTeX math', group: 'Document', scope: 'docx', keys: 'Alt+=' },
   // Word's ⇧⌘E is Show or hide the folder here.
   { id: 'docx.track-changes', label: 'Track changes', group: 'Document', scope: 'docx', keys: '' },

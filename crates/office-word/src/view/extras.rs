@@ -266,6 +266,8 @@ pub struct Extras {
     pub levels: HashMap<String, Vec<LevelLook>>,
     /// The default tab stop interval, in pixels.
     pub default_tab: f64,
+    /// The notes' numbers, in the order the text references them (notes.rs).
+    pub note_numbers: super::notes::NoteNumbers,
     /// The document's number formats for footnote and endnote marks (`w:numFmt`), when set.
     pub footnote_format: Option<String>,
     pub endnote_format: Option<String>,
@@ -279,8 +281,9 @@ impl Extras {
             crate::NoteKind::Footnote => self.footnote_format.as_deref().unwrap_or("decimal"),
             crate::NoteKind::Endnote => self.endnote_format.as_deref().unwrap_or("lowerRoman"),
         };
+        // A note nothing in the text references goes by its id.
         // Letter formats repeat a letter once per 26, so a huge id would make a huge mark.
-        match id.parse::<u32>() {
+        match self.note_numbers[kind as usize].get(id).copied().map_or_else(|| id.parse::<u32>(), Ok) {
             Ok(n) if n <= 32_767 => crate::numbering::format_number(n, format),
             _ => id.to_string(),
         }
