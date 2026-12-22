@@ -9,7 +9,7 @@ use office_engine::measure::FixedMeasurer;
 use super::*;
 use crate::Decks;
 
-fn deck(texts: &[&[&str]]) -> Vec<u8> {
+pub(super) fn deck(texts: &[&[&str]]) -> Vec<u8> {
     let mut doc = Document::new(Kind::Slides);
     let slides = texts
         .iter()

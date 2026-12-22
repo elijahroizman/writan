@@ -112,5 +112,8 @@ fn item_bytes(item: &Item) -> usize {
             Item::Rect { fill, .. } => fill.as_ref().map_or(0, String::len),
             Item::Line { color, .. } => color.len(),
             Item::Image { media, .. } => media.len(),
+            Item::Layer(l) => {
+                std::mem::size_of_val(&**l) + l.path.as_ref().map_or(0, String::len) + l.items.iter().map(item_bytes).sum::<usize>()
+            }
         }
 }

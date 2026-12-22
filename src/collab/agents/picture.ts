@@ -2,6 +2,7 @@
 // an agent can see it. The editor shows the same items as DOM; a canvas turns into a picture
 // for MCP without the DOM, and draws with the fonts the page has loaded, like the editor.
 
+import { fillRect } from '../../engine/gradient'
 import type { MediaCache, PaintItem, StyleSheet } from '../../engine/paint'
 
 /** A box to mark on the picture with a label, in the drawing's pixels. */
@@ -187,10 +188,7 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: StyleS
         break
       }
       case 'rect':
-        if (it.fill) {
-          ctx.fillStyle = it.fill
-          ctx.fillRect(it.x, it.y, it.w, it.h)
-        }
+        if (it.fill) fillRect(ctx, it.fill, it.x, it.y, it.w, it.h)
         break
       case 'line': {
         ctx.save()
@@ -257,12 +255,37 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: StyleS
           ctx.rect(0, 0, it.w, it.h)
           ctx.clip()
         }
-        paint(ctx, it.items, styles, images)
+        if (it.path && it.sw) along(ctx, it, (on) => paint(on, it.items, styles, images))
+        else {
+          if (it.path) ctx.clip(new Path2D(it.path))
+          paint(ctx, it.items, styles, images)
+        }
         ctx.restore()
         break
       }
     }
   }
+}
+
+/** Draws what a line is filled with, then shows it only along the line. */
+function along(ctx: CanvasRenderingContext2D, it: Extract<PaintItem, { t: 'group' }>, draw: (ctx: CanvasRenderingContext2D) => void) {
+  const canvas = document.createElement('canvas')
+  canvas.width = ctx.canvas.width
+  canvas.height = ctx.canvas.height
+  const on = canvas.getContext('2d')!
+  const at = ctx.getTransform()
+  on.setTransform(at)
+  draw(on)
+  on.setTransform(at)
+  on.globalCompositeOperation = 'destination-in'
+  on.lineWidth = it.sw!
+  on.setLineDash(DASHES[it.dash ?? ''] ?? [])
+  on.stroke(new Path2D(it.path))
+  ctx.save()
+  ctx.resetTransform()
+  ctx.drawImage(canvas, 0, 0)
+  ctx.restore()
+  canvas.width = canvas.height = 0
 }
 
 /** A box outlined, with its label in a tag at its top left. `px` is one picture pixel. */

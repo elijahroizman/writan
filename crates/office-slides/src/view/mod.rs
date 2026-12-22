@@ -11,8 +11,10 @@ mod commands;
 mod design;
 mod draw;
 mod elements;
+mod fills;
 mod graphics;
 pub mod history;
+mod outline;
 mod placeholder;
 mod table_style;
 mod templates;
@@ -673,5 +675,7 @@ pub(crate) fn free_id(frames: &[Frame]) -> u32 {
     (2..=u32::MAX).find(|id| !used.contains(id)).unwrap_or(u32::MAX)
 }
 
+#[cfg(test)]
+mod look_tests;
 #[cfg(test)]
 mod tests;

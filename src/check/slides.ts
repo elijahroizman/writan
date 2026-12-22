@@ -1,6 +1,7 @@
 // The layout check for a presentation. It reads what the engine drew (each slide's display
 // list, laid out with the real fonts) and the shapes' boxes, so what it finds is what shows.
 
+import { gradientAt, parseGradient } from '../engine/gradient'
 import type { PaintItem } from '../engine/paint'
 import type { Element, SlidesEngine } from '../engine/slides/engine'
 import { grouped } from '../collab/agents/common'
@@ -40,7 +41,7 @@ interface Run {
 interface Fill {
   /** Whether it's drawn at a point on the slide. */
   covers: (x: number, y: number) => boolean
-  color: Rgba | null
+  color: Rgba | null | ((x: number, y: number) => Rgba)
   order: number
 }
 
@@ -96,11 +97,12 @@ function drawn(e: SlidesEngine, index: number): Drawn {
   const items = e.paintItems(index)
   const out: Drawn = { runs: [], fills: [], frames: new Map() }
   let order = 0
-  const walk = (list: PaintItem[], ox: number, oy: number, local: ToLocal, frame: string | null, turned: boolean) => {
-    const boxFill = (b: Box, color: Rgba | null) => {
+  /** `shows` is where on the slide what's in a group shows, when an outline cuts some of it off. */
+  const walk = (list: PaintItem[], ox: number, oy: number, local: ToLocal, frame: string | null, turned: boolean, shows?: (x: number, y: number) => boolean) => {
+    const boxFill = (b: Box, color: Fill['color']) => {
       const covers = (px: number, py: number) => {
         const [x, y] = local(px, py)
-        return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h
+        return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h && (!shows || shows(px, py))
       }
       out.fills.push({ covers, color, order })
     }
@@ -132,7 +134,19 @@ function drawn(e: SlidesEngine, index: number): Drawn {
           break
         }
         case 'rect':
-          if (it.fill) boxFill(it, parseColor(it.fill))
+          if (it.fill) {
+            const g = parseGradient(it.fill, it.w, it.h)
+            boxFill(
+              it,
+              g
+                ? (px, py) => {
+                    const [x, y] = local(px, py)
+                    const [r, green, b, a] = gradientAt(g, x - it.x, y - it.y)
+                    return { r, g: green, b, a }
+                  }
+                : parseColor(it.fill),
+            )
+          }
           break
         case 'path': {
           // An equation's glyphs are ink, not something under it.
@@ -140,7 +154,7 @@ function drawn(e: SlidesEngine, index: number): Drawn {
           const path = new Path2D(it.d)
           const covers = (px: number, py: number) => {
             const [x, y] = local(px, py)
-            return inPath(path, x - it.x, y - it.y)
+            return inPath(path, x - it.x, y - it.y) && (!shows || shows(px, py))
           }
           out.fills.push({ covers, color: parseColor(it.fill), order })
           break
@@ -154,7 +168,15 @@ function drawn(e: SlidesEngine, index: number): Drawn {
           const box = { x, y, w: it.w, h: it.h }
           const own = isFrameId(it.id) ? it.id : null
           if (own) out.frames.set(own, { box, turned: turned || !!it.rot, runs: [] })
-          walk(it.items, x, y, inside(local, it), own ?? frame, turned || !!it.rot || !!it.fh || !!it.fv)
+          // A line filled with a gradient is a line, which isn't counted as under text.
+          if (it.line) break
+          const within = inside(local, it)
+          let cut = shows
+          if (it.path) {
+            const path = new Path2D(it.path)
+            cut = (px, py) => inPath(path, ...within(px, py)) && (!shows || shows(px, py))
+          }
+          walk(it.items, x, y, within, own ?? frame, turned || !!it.rot || !!it.fh || !!it.fv, cut)
           break
         }
       }
@@ -214,9 +236,10 @@ function background(run: Run, fills: Fill[], px = run.x + run.w / 2, py = run.y 
   for (const f of fills) {
     if (f.order > run.order) break
     if (!f.covers(px, py)) continue
-    if (!f.color) color = null
-    else if (f.color.a >= 0.999) color = f.color
-    else if (color) color = over(f.color, color)
+    const c = typeof f.color === 'function' ? f.color(px, py) : f.color
+    if (!c) color = null
+    else if (c.a >= 0.999) color = c
+    else if (color) color = over(c, color)
   }
   return color
 }

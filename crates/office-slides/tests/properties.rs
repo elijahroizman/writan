@@ -71,6 +71,13 @@ fn assert_item_finite(item: &office_engine::display::Item) {
                 assert_item_finite(child);
             }
         }
+        Item::Layer(l) => {
+            assert!([l.x, l.y, l.w, l.h, l.sw].iter().all(|v| v.is_finite()), "non-finite layer: {item:?}");
+            assert!(l.path.as_ref().is_none_or(|d| !d.contains("NaN") && !d.contains("inf")), "non-finite path: {item:?}");
+            for child in &l.items {
+                assert_item_finite(child);
+            }
+        }
     }
 }
 

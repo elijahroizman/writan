@@ -99,6 +99,31 @@ pub enum Item {
         id: Option<String>,
         items: Vec<Item>,
     },
+    /// Items drawn through something. The app gets it as a group with more to it, so whatever only
+    /// looks for what's in groups finds what's in it too.
+    #[serde(rename = "group")]
+    Layer(Box<Layer>),
+}
+
+/// Items at (`x`, `y`) that show only in part.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Layer {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    /// They show only inside this outline, in the layer's own coordinates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// They show only on a line this wide along `path` instead, which has to stay within the layer.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub sw: f64,
+    #[serde(skip_serializing_if = "is_solid")]
+    pub dash: &'static str,
+    /// It's (part of) a line, not a shape's fill: a dark page turns it light as it does other lines.
+    #[serde(skip_serializing_if = "is_false")]
+    pub line: bool,
+    pub items: Vec<Item>,
 }
 
 fn is_false(v: &bool) -> bool {

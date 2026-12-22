@@ -11,6 +11,7 @@ use office_core::units::parse_bool;
 use office_core::xml::{ns, Element};
 use office_engine::flow::{BorderLine, CellLook, TableLook};
 
+use super::fills::{self, Rich};
 use super::text::{emu_px, Paint};
 
 /// Table styles by id.
@@ -457,8 +458,17 @@ pub fn text_for(t: &Table, style: &TableStyle, row: usize, col: usize) -> PartTe
 
 /// An entry of one of the theme's lists of looks (`lnStyleLst`, `fillStyleLst`), which count from 1.
 fn theme_look<'a>(paint: &Paint<'a>, list: &str, reference: &Element) -> Option<&'a Element> {
-    let idx = reference.attr("idx")?.parse::<usize>().ok()?.checked_sub(1)?;
-    paint.theme()?.format_scheme.as_ref()?.child(ns::A, list)?.elements().nth(idx)
+    fills::theme_look(paint, list, reference.attr("idx")?.parse().ok()?)
+}
+
+/// A cell's fill in CSS, which can be a gradient.
+fn cell_fill(paint: &Paint, fill: &Fill) -> Option<String> {
+    if let Fill::Other { xml } = fill {
+        if let Some(Rich::Gradient(g)) = Rich::parse(paint, xml, None) {
+            return Some(g.css());
+        }
+    }
+    super::draw::fill_css(paint, fill)
 }
 
 /// The color behind a table (`a:tblBg`): a fill, or one of the theme's in a color given here. A
@@ -537,7 +547,7 @@ pub fn look(paint: &Paint, t: &Table, style: &TableStyle, width: f64) -> TableLo
                     for name in parts_for(t, r, c) {
                         let Some(tc) = style.parts.get(name).and_then(|p| p.child(ns::A, "tcStyle")) else { continue };
                         if let Some(f) = tc.child(ns::A, "fill").and_then(Fill::in_children) {
-                            look.fill = super::draw::fill_css(paint, &f);
+                            look.fill = cell_fill(paint, &f);
                         }
                         if let Some(bdr) = tc.child(ns::A, "tcBdr") {
                             let side = |outer: &str, inner: &str, edge: bool| bdr.child(ns::A, if edge { outer } else { inner });
@@ -559,8 +569,10 @@ pub fn look(paint: &Paint, t: &Table, style: &TableStyle, width: f64) -> TableLo
                         look.fill = Some(paint.color(f).css());
                     }
                     if let Some(pr) = cell.origin.get().and_then(|o| o.child(ns::A, "tcPr")) {
-                        if pr.child(ns::A, "noFill").is_some() {
-                            look.fill = None;
+                        match Fill::in_children(pr) {
+                            Some(Fill::None) => look.fill = None,
+                            Some(f @ Fill::Other { .. }) if cell.fill.is_none() => look.fill = cell_fill(paint, &f),
+                            _ => {}
                         }
                         for (i, k) in ["lnT", "lnR", "lnB", "lnL"].iter().enumerate() {
                             if let Some(ln) = pr.child(ns::A, k) {

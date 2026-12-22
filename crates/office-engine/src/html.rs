@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 
-use crate::display::Item;
+use crate::display::{Item, Layer};
 use crate::measure::{Measure, Measurer};
 use crate::para::{StyleId, Styles};
 
@@ -24,12 +24,24 @@ where
     F: FnMut(&str) -> Option<String>,
 {
     let mut out = String::with_capacity(items.len().saturating_mul(96));
-    write_items(items, prefix, styles, measure, host, media, &mut out);
+    write_items(items, Role::Own, prefix, styles, measure, host, media, &mut out);
     out
 }
 
+/// What items are part of, which decides how their colors are written.
+#[derive(Copy, Clone, PartialEq)]
+enum Role {
+    /// Themselves: in their own colors.
+    Own,
+    /// A line: a rectangle's color says it's one, so a dark page turns it light as it does other
+    /// lines (pageColors.ts).
+    Line,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn write_items<F>(
     items: &[Item],
+    role: Role,
     prefix: &str,
     styles: &Styles,
     measure: &mut Measure,
@@ -82,7 +94,7 @@ fn write_items<F>(
                 out.push_str("</span>");
             }
             Item::Rect { x, y, w, h, fill } => {
-                out.push_str("<div class=\"rc\" style=\"left:");
+                out.push_str(if role == Role::Line { "<div class=\"rc ik\" style=\"left:" } else { "<div class=\"rc\" style=\"left:" });
                 push_num(out, *x);
                 out.push_str("px;top:");
                 push_num(out, *y);
@@ -258,11 +270,73 @@ fn write_items<F>(
                     out.push('"');
                 }
                 out.push('>');
-                write_items(children, prefix, styles, measure, host, media, out);
+                write_items(children, role, prefix, styles, measure, host, media, out);
+                out.push_str("</div>");
+            }
+            Item::Layer(l) => {
+                out.push_str("<div class=\"gr\" style=\"left:");
+                push_num(out, l.x);
+                out.push_str("px;top:");
+                push_num(out, l.y);
+                out.push_str("px;width:");
+                push_num(out, l.w);
+                out.push_str("px;height:");
+                push_num(out, l.h);
+                out.push_str("px");
+                push_layer(out, l);
+                out.push_str("\">");
+                let role = if l.line { Role::Line } else { role };
+                write_items(&l.items, role, prefix, styles, measure, host, media, out);
                 out.push_str("</div>");
             }
         }
     }
+}
+
+/// A path's dashes, as an attribute in quotes `q`.
+fn dash_attr(dash: &str, q: &str) -> String {
+    match dash {
+        "dash" | "dashed" => format!(" stroke-dasharray={q}6 4{q}"),
+        "dot" | "sysDot" | "dotted" => format!(" stroke-dasharray={q}1.5 3{q}"),
+        _ => String::new(),
+    }
+}
+
+/// What a layer does to its items, in CSS. Nothing here refers to an element by id: a slide's HTML
+/// is in the page several times (the slide, its thumbnail, a hidden tab's), and a hidden copy's
+/// gradient or clip path would be the one found.
+fn push_layer(out: &mut String, l: &Layer) {
+    let Some(d) = l.path.as_deref() else { return };
+    if l.sw > 0.0 {
+        push_mask(out, l, |out| {
+            out.push_str("%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%22");
+            push_num(out, l.sw);
+            out.push_str("%22");
+            out.push_str(&dash_attr(l.dash, "%22"));
+            out.push_str(" d=%22");
+            push_esc(out, d);
+            out.push_str("%22/%3E");
+        });
+    } else {
+        out.push_str(";clip-path:path('");
+        push_esc(out, d);
+        out.push_str("')");
+    }
+}
+
+/// A mask over a layer, drawn as SVG.
+fn push_mask(out: &mut String, l: &Layer, draw: impl FnOnce(&mut String)) {
+    out.push_str(";-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22");
+    push_num(out, l.w);
+    out.push_str("%22 height=%22");
+    push_num(out, l.h);
+    out.push_str("%22%3E");
+    draw(out);
+    out.push_str("%3C/svg%3E') 0 0/");
+    push_num(out, l.w);
+    out.push_str("px ");
+    push_num(out, l.h);
+    out.push_str("px no-repeat");
 }
 
 /// Escapes `&`, `<`, `>`, and `"` for HTML text and double-quoted attribute values.
@@ -392,6 +466,25 @@ mod tests {
                 id: Some("hf-dim".into()),
                 items: vec![Item::Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0, fill: None }],
             },
+            Item::Layer(Box::new(Layer {
+                x: 1.0,
+                y: 2.0,
+                w: 3.0,
+                h: 4.0,
+                path: Some("M0 0L3 4Z".into()),
+                items: vec![Item::Rect { x: 0.0, y: 0.0, w: 3.0, h: 4.0, fill: Some("linear-gradient(90deg,#fff,#000)".into()) }],
+                ..Default::default()
+            })),
+            Item::Layer(Box::new(Layer {
+                w: 3.0,
+                h: 4.0,
+                path: Some("M0 0L3 4".into()),
+                sw: 1.5,
+                dash: "dash",
+                line: true,
+                items: vec![Item::Rect { x: 0.0, y: 0.0, w: 3.0, h: 4.0, fill: Some("#123456".into()) }],
+                ..Default::default()
+            })),
         ];
         struct StubMeasurer;
         impl Measurer for StubMeasurer {
@@ -442,5 +535,7 @@ mod tests {
         assert!(html.contains("<div class=\"im missing\" style=\"left:5px;top:6px;width:20px;height:20px\"></div>"));
         assert!(html.contains("stroke-dasharray=\"1.5 3\""));
         assert!(html.contains("<div class=\"gr clip dim\" style=\"left:1px;top:2px;width:3px;height:4px;transform:rotate(45deg) scale(-1,1)\" data-id=\"hf-dim\"><div class=\"rc\" style=\"left:0px;top:0px;width:1px;height:1px\"></div></div>"));
+        assert!(html.contains("<div class=\"gr\" style=\"left:1px;top:2px;width:3px;height:4px;clip-path:path('M0 0L3 4Z')\"><div class=\"rc\" style=\"left:0px;top:0px;width:3px;height:4px;background:linear-gradient(90deg,#fff,#000)\"></div></div>"));
+        assert!(html.contains("<div class=\"gr\" style=\"left:0px;top:0px;width:3px;height:4px;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%223%22 height=%224%22%3E%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%221.5%22 stroke-dasharray=%226 4%22 d=%22M0 0L3 4%22/%3E%3C/svg%3E') 0 0/3px 4px no-repeat\"><div class=\"rc ik\" style=\"left:0px;top:0px;width:3px;height:4px;background:#123456\"></div></div>"));
     }
 }

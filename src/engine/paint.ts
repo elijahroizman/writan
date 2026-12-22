@@ -25,7 +25,18 @@ export type PaintItem =
   | { t: 'line'; x1: number; y1: number; x2: number; y2: number; color: string; w: number; dash?: string }
   | { t: 'image'; x: number; y: number; w: number; h: number; media: string; crop?: [number, number, number, number]; id?: string }
   | { t: 'path'; x: number; y: number; d: string; fill?: string; stroke?: string; sw?: number; dash?: string; ink?: boolean }
-  | { t: 'group'; x: number; y: number; w: number; h: number; rot?: number; fh?: boolean; fv?: boolean; clip?: boolean; id?: string; items: PaintItem[] }
+  | ({ t: 'group'; x: number; y: number; w: number; h: number; rot?: number; fh?: boolean; fv?: boolean; clip?: boolean; id?: string; items: PaintItem[] } & LayerLook)
+
+/** What a group that's one of the engine's layers (`Layer` in crates/office-engine/src/display.rs) does to its items. */
+export interface LayerLook {
+  /** They show only inside this path. */
+  path?: string
+  /** They show only on a line this wide along `path` instead. */
+  sw?: number
+  dash?: string
+  /** It's (part of) a line, not a shape's fill. */
+  line?: boolean
+}
 
 export interface Painted {
   width: number
@@ -193,7 +204,22 @@ const n = (v: number) => (Math.round(v * 100) / 100).toString()
 /** Pictures' URLs by media id. */
 export type MediaUrl = (id: string) => string | undefined
 
-export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUrl): string {
+const dashAttr = (dash: string | undefined, q: string) =>
+  dash === 'dash' || dash === 'dashed' ? ` stroke-dasharray=${q}6 4${q}` : dash === 'dot' || dash === 'sysDot' || dash === 'dotted' ? ` stroke-dasharray=${q}1.5 3${q}` : ''
+
+/** A mask over a layer, drawn as SVG. */
+const mask = (it: { w: number; h: number }, svg: string) =>
+  `;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22${n(it.w)}%22 height=%22${n(it.h)}%22%3E${svg}%3C/svg%3E') 0 0/${n(it.w)}px ${n(it.h)}px no-repeat`
+
+/** What a layer does to its items, in CSS. Nothing refers to an element by id: the page has a slide's HTML several times. */
+function layerCss(it: Extract<PaintItem, { t: 'group' }>): string {
+  if (!it.path) return ''
+  if (!it.sw) return `;clip-path:path('${esc(it.path)}')`
+  return mask(it, `%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%22${n(it.sw)}%22${dashAttr(it.dash, '%22')} d=%22${esc(it.path)}%22/%3E`)
+}
+
+/** The items as HTML. `line` says they're what a line is filled with, for dark pages (pageColors.ts). */
+export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUrl, line = false): string {
   let out = ''
   for (const it of items) {
     switch (it.t) {
@@ -208,7 +234,7 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
         break
       }
       case 'rect':
-        out += `<div class="rc" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px${it.fill ? `;background:${esc(it.fill)}` : ''}"></div>`
+        out += `<div class="rc${line ? ' ik' : ''}" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px${it.fill ? `;background:${esc(it.fill)}` : ''}"></div>`
         break
       case 'line': {
         const dash = it.dash && /^(solid|dashed|dotted|double|groove|ridge|inset|outset|none|hidden)$/.test(it.dash) ? it.dash : 'solid'
@@ -237,7 +263,7 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
         break
       }
       case 'path': {
-        const dash = it.dash === 'dash' || it.dash === 'dashed' ? ' stroke-dasharray="6 4"' : it.dash === 'dot' || it.dash === 'sysDot' || it.dash === 'dotted' ? ' stroke-dasharray="1.5 3"' : ''
+        const dash = dashAttr(it.dash, '"')
         // A path drawn as text (an equation) says so before its fill, for dark pages (pageColors.ts).
         out += `<svg class="pa" style="left:${n(it.x)}px;top:${n(it.y)}px">${it.ink ? `<path class="ik" fill="${esc(it.fill ?? 'none')}" d="${esc(it.d)}"` : `<path d="${esc(it.d)}" fill="${esc(it.fill ?? 'none')}"`} stroke="${esc(it.stroke ?? 'none')}"${it.sw ? ` stroke-width="${n(it.sw)}"` : ''}${dash}/></svg>`
         break
@@ -248,7 +274,7 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
         if (it.fh || it.fv) tf.push(`scale(${it.fh ? -1 : 1},${it.fv ? -1 : 1})`)
         const cls = `gr${it.clip ? ' clip' : ''}${it.id === 'hf-dim' ? ' dim' : ''}`
         const id = it.id ? ` data-id="${esc(it.id)}"` : ''
-        out += `<div class="${cls}" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px${tf.length ? `;transform:${tf.join(' ')}` : ''}"${id}>${itemsHtml(it.items, styles, media)}</div>`
+        out += `<div class="${cls}" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px${tf.length ? `;transform:${tf.join(' ')}` : ''}${layerCss(it)}"${id}>${itemsHtml(it.items, styles, media, line || !!it.line)}</div>`
         break
       }
     }
