@@ -141,6 +141,7 @@ function newLink(name: string): Link {
     presenceMode: null,
     invite: null,
     sent: new Map(),
+    media: new Map(),
     lost: '[]',
     recovering: false,
     reconnectTimer: null,
@@ -178,6 +179,9 @@ interface Link {
   invite: Invite | null
   /** Changes sent but not yet heard back from the relay, in the order they went. Replayed on reconnect. */
   sent: Map<string, string>
+  /** Pictures taken out of a change that was too big, until a change that has them goes (`fitted`);
+   * null for one that's too big by itself. */
+  media: Map<string, Media | null>
   /** The engine's lost changes as last read (`collabLost`), to tell when they change. */
   lost: string
   /** Reconnecting after a drop: the document is still here, but nothing goes out until the relay welcomes this copy again. */
@@ -229,19 +233,42 @@ function hello(link: Link, token: string, extra: Record<string, unknown> = {}) {
 /** The biggest change the relay takes (`MAX_FRAME` in relay.rs), less what it adds to it. */
 const MAX_CHANGE = (64 << 20) - (64 << 10)
 
+/** A string's units are at most three bytes each, so most changes needn't be measured. */
+const tooBig = (text: string) => text.length * 3 > MAX_CHANGE && toUtf8.encode(text).byteLength > MAX_CHANGE
+
+/** A picture as a change carries it. */
+interface Media {
+  id: string
+  type: string
+  bytes: string
+}
+
 /**
- * A change too big for the relay, usually a big picture, which would end the connection instead
- * of being answered. Nobody would have it but this copy, so it's taken out here too: this goes in
- * its place, a change that does nothing, and the engine puts it where the big one was. An
- * agent's doesn't apply, so that it hears its change was lost.
+ * A change that's too big for the relay, which would end the connection instead of answering, or
+ * one made after such a change. The engine sends every new picture with the first change that goes
+ * out, whichever change it's for, and only once. So here each waits (`link.media`) and goes with
+ * the first change that has it in it, which may be small enough then.
+ *
+ * If it isn't, nobody would have the change but this copy, so it's taken out here too: one that
+ * does nothing goes in its place, and the engine puts that where the big one was. An agent's
+ * doesn't apply, so that it hears its change was lost.
  */
-function inPlaceOf(link: Link, op: string): string {
-  const { id, base, steps } = JSON.parse(op) as { id: string; base: number; steps: { extra?: unknown } }
-  const extra = JSON.stringify(steps.extra ?? null).length < 1 << 20 ? steps.extra : undefined
-  if (!link.agent) {
-    const mb = Math.ceil(op.length / 1e6)
-    void showMessage(`It’s about ${mb} MB, and a change to a shared document can be at most ${Math.floor(MAX_CHANGE / 1e6)} MB. It was taken out again, so everyone still has the same document. If it’s a picture, make it smaller first.`, 'That’s too big to share')
+function fitted(link: Link, op: string): string {
+  const { id, base, steps } = JSON.parse(op) as { id: string; base: number; steps: { steps: unknown; media: Media[]; extra?: unknown } }
+  for (const m of steps.media) link.media.set(m.id, tooBig(m.bytes) ? null : m)
+  const had = `"media":${JSON.stringify(steps.media)}`
+  const [before, after] = [op.slice(0, op.indexOf(had)), op.slice(op.indexOf(had) + had.length)]
+  const used = [...link.media].filter(([m]) => new RegExp(`${m.replace(/[^\w]/g, '\\$&')}(?!\\d)`).test(before + after))
+  if (used.every(([, m]) => m)) {
+    // Put together from the engine's own text: its numbers can be bigger than JavaScript's.
+    const text = `${before}"media":${JSON.stringify(used.map(([, m]) => m))}${after}`
+    if (!tooBig(text)) {
+      for (const [m] of used) link.media.delete(m)
+      return text
+    }
   }
+  if (!link.agent) void showMessage(`A change to a shared document can be at most ${Math.floor(MAX_CHANGE / 1e6)} MB. This one was taken out again, so everyone still has the same document. If it’s a picture, make it smaller first.`, 'That’s too big to share')
+  const extra = JSON.stringify(steps.extra ?? null).length < 1 << 20 ? steps.extra : undefined
   return JSON.stringify({ id, base, steps: { steps: link.agent ? [{ k: 'too-big' }] : [], media: [], extra } })
 }
 
@@ -256,8 +283,7 @@ function flush(link: Link) {
   }
   let sent = false
   for (let op = link.engine.doc.collabTake(); op; op = link.engine.doc.collabTake()) {
-    // At most three bytes for each of a string's units, so most changes needn't be measured.
-    if (op.length * 3 > MAX_CHANGE && toUtf8.encode(op).byteLength > MAX_CHANGE) op = inPlaceOf(link, op)
+    if (link.media.size || tooBig(op)) op = fitted(link, op)
     const frame = `{"t":"op",${op.slice(1)}`
     // serde_json orders the keys (`base` before `id`), and both are at the start.
     const id = /"id":"([^"]+)"/.exec(op.slice(0, 200))?.[1]
