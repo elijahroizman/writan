@@ -82,6 +82,9 @@ pub struct Element {
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<String>,
+    /// A placeholder still where its layout puts it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub from_layout: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<Element>,
     /// The picture's media, for cropping.
@@ -297,6 +300,7 @@ fn element(d: &mut Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Optio
         table,
         text: f.paragraphs().iter().map(|p| p.plain_text()).collect::<Vec<_>>().join("\n"),
         placeholder: f.placeholder.as_ref().map(|p| p.kind.clone().unwrap_or_else(|| "body".into())),
+        from_layout: f.placeholder.is_some() && f.shape.xfrm.is_none(),
         children,
         media,
         crop,

@@ -37,9 +37,35 @@ interface Run {
 
 /** Something drawn under text: a color, or a picture (`null`), whose colors aren't known. */
 interface Fill {
-  box: Box
+  /** Whether it's drawn at a point on the slide. */
+  covers: (x: number, y: number) => boolean
   color: Rgba | null
   order: number
+}
+
+/** Turns a point on the slide into the coordinates a group's items are drawn in. */
+type ToLocal = (x: number, y: number) => [number, number]
+
+/** The coordinates inside group `g`, which is drawn in `outer`'s: moved, then turned and flipped about its middle. */
+function inside(outer: ToLocal, g: Extract<PaintItem, { t: 'group' }>): ToLocal {
+  const a = (-(g.rot ?? 0) * Math.PI) / 180
+  const [cos, sin] = [Math.cos(a), Math.sin(a)]
+  return (x, y) => {
+    const [ox, oy] = outer(x, y)
+    const dx = ox - g.x - g.w / 2
+    const dy = oy - g.y - g.h / 2
+    const lx = dx * cos - dy * sin
+    const ly = dx * sin + dy * cos
+    return [(g.fh ? -lx : lx) + g.w / 2, (g.fv ? -ly : ly) + g.h / 2]
+  }
+}
+
+let pathTester: CanvasRenderingContext2D | null = null
+
+/** Whether an outline, filled as SVG fills it, covers a point. */
+function inPath(path: Path2D, x: number, y: number) {
+  pathTester ??= document.createElement('canvas').getContext('2d')
+  return !!pathTester?.isPointInPath(path, x, y)
 }
 
 /** A shape as drawn: its box on the slide (before turning) and the text drawn in it. */
@@ -62,7 +88,14 @@ function drawn(e: SlidesEngine, index: number): Drawn {
   const items = e.paintItems(index)
   const out: Drawn = { runs: [], fills: [], frames: new Map() }
   let order = 0
-  const walk = (list: PaintItem[], ox: number, oy: number, frame: string | null, area: Box, turned: boolean) => {
+  const walk = (list: PaintItem[], ox: number, oy: number, local: ToLocal, frame: string | null, turned: boolean) => {
+    const boxFill = (b: Box, color: Rgba | null) => {
+      const covers = (px: number, py: number) => {
+        const [x, y] = local(px, py)
+        return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h
+      }
+      out.fills.push({ covers, color, order })
+    }
     for (const it of list) {
       order++
       switch (it.t) {
@@ -91,14 +124,21 @@ function drawn(e: SlidesEngine, index: number): Drawn {
           break
         }
         case 'rect':
-          if (it.fill) out.fills.push({ box: { x: ox + it.x, y: oy + it.y, w: it.w, h: it.h }, color: parseColor(it.fill), order })
+          if (it.fill) boxFill(it, parseColor(it.fill))
           break
-        case 'path':
-          // A shape's outline fills its box, near enough for what's under text in it.
-          if (it.fill && it.fill !== 'none') out.fills.push({ box: area, color: parseColor(it.fill), order })
+        case 'path': {
+          // An equation's glyphs are ink, not something under it.
+          if (!it.fill || it.fill === 'none' || it.ink) break
+          const path = new Path2D(it.d)
+          const covers = (px: number, py: number) => {
+            const [x, y] = local(px, py)
+            return inPath(path, x - it.x, y - it.y)
+          }
+          out.fills.push({ covers, color: parseColor(it.fill), order })
           break
+        }
         case 'image':
-          out.fills.push({ box: { x: ox + it.x, y: oy + it.y, w: it.w, h: it.h }, color: null, order })
+          boxFill(it, null)
           break
         case 'group': {
           const x = ox + it.x
@@ -106,13 +146,13 @@ function drawn(e: SlidesEngine, index: number): Drawn {
           const box = { x, y, w: it.w, h: it.h }
           const own = isFrameId(it.id) ? it.id : null
           if (own) out.frames.set(own, { box, turned: turned || !!it.rot, runs: [] })
-          walk(it.items, x, y, own ?? frame, own ? box : area, turned || !!it.rot || !!it.fh || !!it.fv)
+          walk(it.items, x, y, inside(local, it), own ?? frame, turned || !!it.rot || !!it.fh || !!it.fv)
           break
         }
       }
     }
   }
-  walk(items, 0, 0, null, { x: 0, y: 0, w: e.width, h: e.height }, false)
+  walk(items, 0, 0, (x, y) => [x, y], null, false)
   return out
 }
 
@@ -160,20 +200,31 @@ function spill(f: Frame): { top: number; bottom: number; left: number; right: nu
   return { top: y - top, bottom: bottom - (y + h), left: x - left, right: right - (x + w) }
 }
 
-/** The color under the middle of `run`, from what was drawn before it; null over a picture. */
-function background(run: Run, fills: Fill[]): Rgba | null {
-  const px = run.x + run.w / 2
-  const py = run.y - run.ascent / 2
+/** The color under a point of `run` (its middle unless given), from what was drawn before it; null over a picture. */
+function background(run: Run, fills: Fill[], px = run.x + run.w / 2, py = run.y - run.ascent / 2): Rgba | null {
   let color: Rgba | null = WHITE
   for (const f of fills) {
     if (f.order > run.order) break
-    const b = f.box
-    if (px < b.x || px > b.x + b.w || py < b.y || py > b.y + b.h) continue
+    if (!f.covers(px, py)) continue
     if (!f.color) color = null
     else if (f.color.a >= 0.999) color = f.color
     else if (color) color = over(f.color, color)
   }
   return color
+}
+
+/** The different colors under a run, a point every 2 pixels, so a thin line behind it counts too; null when some of it is over a picture. */
+function backgrounds(run: Run, fills: Fill[]): Rgba[] | null {
+  const found = new Map<string, Rgba>()
+  const before = fills.filter((f) => f.order < run.order)
+  for (let y = run.y - run.ascent; y <= run.y + run.descent; y += 2) {
+    for (let x = run.x; x <= run.x + run.w; x += 2) {
+      const c = background(run, before, x, y)
+      if (!c) return null
+      found.set(`${c.r},${c.g},${c.b}`, c)
+    }
+  }
+  return [...found.values()]
 }
 
 export function checkSlides(e: SlidesEngine): Problem[] {
@@ -233,15 +284,15 @@ export function checkSlides(e: SlidesEngine): Problem[] {
         }
         if (worst) {
           // Black or white, whichever reads well on everything behind the shape's text: the fix
-          // colors all of it. Text over both light and dark gets no fix, and nor does text where
-          // what's behind some of it isn't known.
-          const unders = frame.runs.map((run) => {
-            const under = run.turned ? null : background(run, fills)
-            return under ? { under, needed: neededContrast(run.px, run.bold) } : null
+          // colors all of it, so none of it may read worse than it does now. Text over both light
+          // and dark gets no fix, and nor does text where what's behind some of it isn't known.
+          const inks = frame.runs.map((run) => {
+            const ink = parseColor(run.color)
+            const unders = run.turned || !ink ? null : backgrounds(run, fills)
+            return unders && ink ? unders.map((under) => ({ under, needed: Math.max(neededContrast(run.px, run.bold), contrast(over(ink, under), under)) })) : null
           })
-          const known = unders.every((u) => u !== null)
-          const reads = (c: Rgba) => unders.every((u) => u !== null && contrast(c, u.under) >= u.needed)
-          const to = !known ? null : reads(BLACK) ? '#000000' : reads(WHITE) ? '#FFFFFF' : null
+          const reads = (c: Rgba) => inks.every((spots) => spots !== null && spots.every((s) => contrast(c, s.under) >= s.needed))
+          const to = reads(BLACK) ? '#000000' : reads(WHITE) ? '#FFFFFF' : null
           problems.push({
             id: `contrast:${i + 1}:${id}`,
             kind: 'contrast',
@@ -274,8 +325,13 @@ export function checkSlides(e: SlidesEngine): Problem[] {
     problems.push(...nearlyAligned(e, i, els))
   })
 
-  problems.push(...movingTitles(e, titles))
-  problems.push(...titleSizes(e, titles))
+  // A layout puts its title where its design wants it: only titles on the same one should match.
+  const onLayout = new Map<string | null, typeof titles>()
+  for (const t of titles) {
+    const layout = e.slides[t.slide].layout
+    onLayout.set(layout, [...(onLayout.get(layout) ?? []), t])
+  }
+  for (const same of onLayout.values()) problems.push(...movingTitles(e, same), ...titleSizes(e, same))
 
   // Fonts the theme doesn't name, used for a little of the text.
   const total = [...families.values()].reduce((n, u) => n + u.chars, 0)
@@ -372,7 +428,8 @@ function nearlyAligned(e: SlidesEngine, i: number, els: Element[]): Problem[] {
       let best: { by: number; edge: string; other: Element } | null = null
       let lined = false
       for (const [m, b] of shapes.entries()) {
-        if (m === n) continue
+        // Two shapes where their layout puts them are placed as its design wants.
+        if (m === n || (a.fromLayout && b.fromLayout)) continue
         const ea = edges(a)[axis]
         const eb = edges(b)[axis]
         for (let k = 0; k < 3; k++) {
@@ -420,7 +477,7 @@ function commonBox(titles: { el: Element }[]): Box | null {
   return best && best.n >= 2 && best.n * 2 > titles.length ? best.box : null
 }
 
-/** Titles that sit somewhere else than on the other slides, so they jump when the slide changes. */
+/** Titles that sit somewhere else than on the layout's other slides, so they jump when the slide changes. */
 function movingTitles(e: SlidesEngine, all: { slide: number; el: Element }[]): Problem[] {
   const titles = all.filter((t) => t.el.placeholder === 'title')
   const box = commonBox(titles)
@@ -449,7 +506,7 @@ function movingTitles(e: SlidesEngine, all: { slide: number; el: Element }[]): P
   return out
 }
 
-/** Titles in another size than most slides' titles. */
+/** Titles in another size than most of the layout's titles. */
 function titleSizes(e: SlidesEngine, all: { slide: number; el: Element }[]): Problem[] {
   const titles = all.filter((t) => t.el.placeholder === 'title' && t.el.textStyle?.fontSize && t.el.text.trim())
   if (titles.length < 3) return []

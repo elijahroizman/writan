@@ -112,6 +112,8 @@ export interface Element {
   table?: { rows: number; columns: number; header: boolean; banded: boolean; style: string | null; textStyle?: TextLook }
   text: string
   placeholder?: string
+  /** A placeholder still where its layout puts it. */
+  fromLayout?: boolean
   children?: Element[]
   media?: string
   crop?: [number, number, number, number]

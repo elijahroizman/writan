@@ -171,6 +171,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     return ids.length === 1 ? (engine.elements.find((e) => e.id === ids[0]) ?? null) : null
   }
   const go = (index: number) => engine.run({ cmd: 'setActive', index })
+  const presentingRef = useRef(false)
+  presentingRef.current = presenting !== null
   const present = (index: number) => {
     endTextEditing(engine)
     setPresenting(index)
@@ -631,14 +633,23 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         find: () => setFindOpen('find'),
         replace: () => setFindOpen('replace'),
         zoom: (dir) => zoomStep(dir),
+        objectKeysOff: () => !!engine.state.editing || presentingRef.current,
         actions: {
           'text.bold': () => textKey('b'),
           'text.italic': () => textKey('i'),
           'text.underline': () => textKey('u'),
           'pptx.new-slide': () => engine.run({ cmd: 'addSlide', after: engine.state.active, layout: null }),
-          'pptx.duplicate': () => (engine.state.frames.length ? engine.run({ cmd: 'duplicate' }) : engine.run({ cmd: 'duplicateSlides', indexes: currentSelectedSlides() })),
-          'pptx.group': () => engine.state.frames.length > 1 && (engine.run({ cmd: 'group' }), true),
-          'pptx.ungroup': () => currentSelectedElement()?.type === 'group' && (engine.run({ cmd: 'ungroup' }), true),
+          // With the keyboard in the slide list, it's the slides that are picked.
+          'pptx.duplicate': () =>
+            engine.state.frames.length && !document.activeElement?.closest('.slide-list')
+              ? engine.run({ cmd: 'duplicate' })
+              : engine.run({ cmd: 'duplicateSlides', indexes: currentSelectedSlides() }),
+          'pptx.group': () => {
+            if (engine.state.frames.length > 1) engine.run({ cmd: 'group' })
+          },
+          'pptx.ungroup': () => {
+            if (currentSelectedElement()?.type === 'group') engine.run({ cmd: 'ungroup' })
+          },
           'pptx.front': () => arrangeKey('front'),
           'pptx.forward': () => arrangeKey('forward'),
           'pptx.backward': () => arrangeKey('backward'),

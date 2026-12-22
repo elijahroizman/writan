@@ -1,0 +1,30 @@
+// The web view's own right-click menu has Back, Refresh and Print, and Refresh reloads the whole
+// app. It's kept where it's the only way to cut, copy and paste, look a word up or fix its spelling:
+// in text fields, and on selected text. Writan's own menus answer their clicks before this runs.
+
+/** Inputs that hold text; the web view's menu on the others (a checkbox, a slider) has nothing for them. */
+const TEXT_INPUTS = new Set(['text', 'search', 'url', 'tel', 'email', 'password', 'number'])
+
+function editsText(target: Element): boolean {
+  const field = target.closest('input, textarea')
+  // The engines' hidden input isn't a field anyone sees.
+  if (field?.hasAttribute('data-engine-input')) return false
+  if (field instanceof HTMLInputElement) return TEXT_INPUTS.has(field.type)
+  return !!field || (target instanceof HTMLElement && target.isContentEditable)
+}
+
+/** On the selection itself: an empty part of a panel that holds selected text isn't. */
+function onSelectedText(x: number, y: number): boolean {
+  const selection = window.getSelection()
+  if (!selection || selection.isCollapsed || !selection.rangeCount || !selection.toString().trim()) return false
+  return [...selection.getRangeAt(0).getClientRects()].some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)
+}
+
+/** Turns the web view's menu off everywhere else. */
+export function stopWebMenu() {
+  window.addEventListener('contextmenu', (e) => {
+    const target = e.target instanceof Element ? e.target : null
+    if (e.defaultPrevented || (target && editsText(target)) || onSelectedText(e.clientX, e.clientY)) return
+    e.preventDefault()
+  })
+}

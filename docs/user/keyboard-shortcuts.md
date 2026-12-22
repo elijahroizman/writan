@@ -34,14 +34,17 @@ Shortcuts follow the characters your keyboard layout types. On a layout without 
 | Word: add comment | ⌥⌘A (Ctrl+Alt+M on Windows and Linux) |
 | Word: open a link in the browser | ⌘-click (Ctrl+click on Windows and Linux) |
 | Word, PowerPoint: insert LaTeX math | ⌥= |
-| PowerPoint: duplicate | ⌘D |
+| PowerPoint: new slide | ⌘M |
+| PowerPoint: duplicate the selected objects, or the slides picked in the slide list | ⌘D |
 | PowerPoint: bring to front / send to back | ⇧⌘F / ⇧⌘B |
 | PowerPoint: bring forward / send backward | ⌥⇧⌘F / ⌥⇧⌘B |
 | PowerPoint: group / ungroup | ⌘G / ⇧⌘G |
-| PowerPoint: play from this slide / from the start | ⌘↩ / ⇧⌘↩ |
+| PowerPoint: play from this slide / from the start | ⌘↩ or ⇧F5 / ⇧⌘↩ or F5 |
 | PDF: select a word / line / paragraph | Double-click / triple-click / click four times |
 | PDF: extend the selection, onto the next page too | ⇧-click, or ⇧ with an arrow key, Home or End (⌥ moves a word, ⌘ to the line's end) |
 | PDF: select every page's text | ⌘A |
+
+In PowerPoint, the keys for slides, for duplicating and grouping, and for playing the slideshow do nothing while you type in a text box or the speaker notes. Press Esc first. F5 and ⇧F5 stop working for the slideshow when you give **Play from start** or **Play from this slide** other keys.
 
 In a question Writan asks (Save changes?, Reload?), Enter picks the highlighted button and Esc cancels. When the other choice throws something away (Reload, Delete), Cancel is the highlighted one.
 

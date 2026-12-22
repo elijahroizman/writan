@@ -24,12 +24,14 @@ export interface ShortcutDef {
   keys: string
   /** Go to tab 1–9: the keys run from `keys` (Mod+1) through this digit. */
   through?: number
-  /** More keys for the same shortcut while it has its default keys: the numpad's + zooms in. */
+  /** More keys for the same shortcut while it has its default keys: the numpad's + zooms in, F5 plays the slideshow. */
   alternates?: string[]
   /** The editor engine already answers the default keys; Writan steps in only once they change. */
   builtIn?: boolean
   /** A built-in shortcut whose engine keys aren't its default: Writan answers `keys`, and the engine must not see these. */
   engineKeys?: string
+  /** Works on objects and slides: its keys do nothing while text on the slide is being typed, or during the slideshow. */
+  objectKeys?: boolean
   /** Shown for reference but can't be changed (the system or the engine owns it). */
   fixed?: boolean
   platform?: 'mac' | 'windows'
@@ -123,17 +125,18 @@ const DEFAULTS: ShortcutDef[] = [
   { id: 'docx.markup', label: 'Show tracked changes markup', group: 'Document', scope: 'docx', keys: '' },
 
   // ── Presentations (.pptx)
-  { id: 'pptx.new-slide', label: 'New slide', group: 'Presentation', scope: 'pptx', keys: 'Mod+M', builtIn: true },
-  { id: 'pptx.duplicate', label: 'Duplicate', group: 'Presentation', scope: 'pptx', keys: 'Mod+D', builtIn: true },
-  { id: 'pptx.group', label: 'Group', group: 'Presentation', scope: 'pptx', keys: 'Mod+G', builtIn: true },
-  { id: 'pptx.ungroup', label: 'Ungroup', group: 'Presentation', scope: 'pptx', keys: 'Mod+Shift+G', builtIn: true },
+  { id: 'pptx.new-slide', label: 'New slide', group: 'Presentation', scope: 'pptx', keys: 'Mod+M', objectKeys: true },
+  { id: 'pptx.duplicate', label: 'Duplicate', group: 'Presentation', scope: 'pptx', keys: 'Mod+D', objectKeys: true },
+  { id: 'pptx.group', label: 'Group', group: 'Presentation', scope: 'pptx', keys: 'Mod+G', objectKeys: true },
+  { id: 'pptx.ungroup', label: 'Ungroup', group: 'Presentation', scope: 'pptx', keys: 'Mod+Shift+G', objectKeys: true },
   { id: 'pptx.front', label: 'Bring to front', group: 'Presentation', scope: 'pptx', keys: 'Mod+Shift+F' },
   { id: 'pptx.forward', label: 'Bring forward', group: 'Presentation', scope: 'pptx', keys: 'Mod+Alt+Shift+F' },
   { id: 'pptx.backward', label: 'Send backward', group: 'Presentation', scope: 'pptx', keys: 'Mod+Alt+Shift+B' },
   { id: 'pptx.back', label: 'Send to back', group: 'Presentation', scope: 'pptx', keys: 'Mod+Shift+B' },
   { id: 'pptx.notes', label: 'Show or hide speaker notes', group: 'Presentation', scope: 'pptx', keys: '' },
-  { id: 'pptx.present', label: 'Play from this slide', group: 'Presentation', scope: 'pptx', keys: 'Mod+Enter' },
-  { id: 'pptx.present-start', label: 'Play from start', group: 'Presentation', scope: 'pptx', keys: 'Mod+Shift+Enter' },
+  // F5 and Shift+F5 are PowerPoint's.
+  { id: 'pptx.present', label: 'Play from this slide', group: 'Presentation', scope: 'pptx', keys: 'Mod+Enter', alternates: ['Shift+F5'], objectKeys: true },
+  { id: 'pptx.present-start', label: 'Play from start', group: 'Presentation', scope: 'pptx', keys: 'Mod+Shift+Enter', alternates: ['F5'], objectKeys: true },
   { id: 'pptx.math', label: 'Insert LaTeX math', group: 'Presentation', scope: 'pptx', keys: 'Alt+=' },
 ].filter((s) => !s.platform || (s.platform === 'mac') === isMac) as ShortcutDef[]
 
@@ -346,9 +349,19 @@ export function pressedShortcut(e: KeyboardEvent, id: string): boolean {
   return !!def && bindingsOf(def, keysFor(id)).some((k) => pressed(e, k))
 }
 
-/** The shortcut a key press runs where the user is (app shortcuts first). */
+/**
+ * The shortcut a key press runs where the user is (app shortcuts first). Keys the user picked win
+ * over a default that came to use them later.
+ */
 export function shortcutFor(e: KeyboardEvent, scope: Scope | null): ShortcutDef | undefined {
-  return SHORTCUTS.find((s) => !s.fixed && (s.scope === 'app' || (!!scope && scopesOverlap(s.scope, scope))) && pressedShortcut(e, s.id))
+  const { custom } = useShortcuts.getState()
+  let found: ShortcutDef | undefined
+  for (const s of SHORTCUTS) {
+    if (s.fixed || !(s.scope === 'app' || (!!scope && scopesOverlap(s.scope, scope))) || !pressedShortcut(e, s.id)) continue
+    if (s.id in custom) return s
+    found ??= s
+  }
+  return found
 }
 
 /** The keys the editor engine itself answers for a built-in shortcut. */

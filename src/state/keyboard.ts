@@ -61,7 +61,9 @@ export function listenForShortcuts(o: ShortcutListener): () => void {
     if (e.target instanceof HTMLElement && e.target.closest('input, textarea, select') && !e.target.closest('[data-engine-input]')) return
     // A built-in shortcut still on its engine's keys: the engine does it.
     if (def && !engineRuns(def)) {
-      const action = tabId ? getEditor(tabId)?.actions?.[def.id] : undefined
+      const editor = tabId ? getEditor(tabId) : undefined
+      if (def.objectKeys && editor?.objectKeysOff?.()) return stop()
+      const action = editor?.actions?.[def.id]
       if (action && action() !== false) stop()
       return
     }
