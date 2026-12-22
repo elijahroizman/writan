@@ -322,30 +322,42 @@ pub(super) async fn peek_path(stream: &AsyncTcpStream, by: Instant) -> Option<St
     }
 }
 
-/// Takes a request's head off the socket, before answering it without reading any further. Closing
-/// with some of it unread resets the connection, which can cut the answer off, on Windows most of
-/// all. `None` when it doesn't end by `by`, or within 16 KB.
+/// The longest head a request may have.
+const MAX_HEAD: usize = 16 << 10;
+
+/// Takes a request's head off the socket, without what came after it. `None` when it doesn't end
+/// by `by`, or within 16 KB.
 pub(super) async fn read_head(stream: &mut AsyncTcpStream, by: Instant) -> Option<Vec<u8>> {
     let mut head = Vec::new();
     let mut buf = [0u8; 1024];
-    while !head.ends_with(b"\r\n\r\n") {
-        if head.len() >= 16 << 10 {
-            return None;
-        }
+    loop {
         match tokio::time::timeout_at(by, stream.read(&mut buf)).await {
             Ok(Ok(n)) if n > 0 => head.extend_from_slice(&buf[..n]),
             _ => return None,
         }
+        if let Some(at) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+            head.truncate(at + 4);
+            return (head.len() <= MAX_HEAD).then_some(head);
+        }
+        if head.len() >= MAX_HEAD {
+            return None;
+        }
     }
-    Some(head)
 }
 
-/// Answers a request with a status and nothing else, and closes.
+/// Answers a request with a status and nothing else, and closes. Closing with some of the request
+/// unread resets the connection, which can cut the answer off, on Windows most of all. So this
+/// reads the head first, and then what else comes until the other side closes, or `by`.
 async fn turn_away(mut stream: AsyncTcpStream, status: &str, by: Instant) {
-    if read_head(&mut stream, by).await.is_some() {
-        let answer = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-        let _ = stream.write_all(answer.as_bytes()).await;
+    if read_head(&mut stream, by).await.is_none() {
+        return;
     }
+    let answer = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    if stream.write_all(answer.as_bytes()).await.is_err() || stream.shutdown().await.is_err() {
+        return;
+    }
+    let mut rest = [0u8; 4096];
+    while let Ok(Ok(1..)) = tokio::time::timeout_at(by, stream.read(&mut rest)).await {}
 }
 
 pub(super) fn into_blocking_std(stream: AsyncTcpStream) -> Option<TcpStream> {
@@ -616,9 +628,12 @@ mod tests {
         let server = Server::start_app(&[0]).unwrap();
         let network = super::super::lan_addresses().into_iter().next();
         let here = std::net::Ipv4Addr::LOCALHOST;
-        for (ip, path, status) in [
-            (Some(here), "/bridge/wrong", "404"),
-            (network, "/v1/doc", "403"),
+        // One with a body has it arrive along with the head.
+        for (ip, path, status, body) in [
+            (Some(here), "/bridge/wrong", "404", 0),
+            (network, "/v1/doc", "403", 0),
+            (Some(here), "/bridge/wrong", "404", 5),
+            (network, "/v1/doc", "403", 5),
         ] {
             let Some(ip) = ip else { continue };
             let mut s = TcpStream::connect((ip, server.port())).unwrap();
@@ -626,12 +641,41 @@ mod tests {
             let long = "x".repeat(6000);
             write!(
                 s,
-                "GET {path} HTTP/1.1\r\nHost: a\r\nX-Long: {long}\r\n\r\n"
+                "GET {path} HTTP/1.1\r\nHost: a\r\nX-Long: {long}\r\nContent-Length: {body}\r\n\r\n{}",
+                "b".repeat(body)
             )
             .unwrap();
             let mut answer = String::new();
             s.read_to_string(&mut answer).expect("the end, not a reset");
             assert!(answer.contains(status), "{answer}");
+        }
+        // The rest of a body can still come after the answer.
+        let mut s = TcpStream::connect((here, server.port())).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(
+            s,
+            "GET /bridge/wrong HTTP/1.1\r\nContent-Length: 15\r\n\r\n"
+        )
+        .unwrap();
+        for _ in 0..3 {
+            std::thread::sleep(Duration::from_millis(100));
+            s.write_all(b"later").expect("still open, not a reset");
+        }
+        let mut answer = String::new();
+        s.read_to_string(&mut answer).expect("the end, not a reset");
+        assert!(answer.contains("404"), "{answer}");
+        // The limit is on the head alone, however much comes in one read.
+        for (long, answered) in [((16 << 10) - 60, true), (16 << 10, false)] {
+            let mut s = TcpStream::connect((here, server.port())).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let long = "x".repeat(long);
+            let _ = write!(
+                s,
+                "GET /bridge/wrong HTTP/1.1\r\nX-Long: {long}\r\n\r\nbody"
+            );
+            let mut answer = String::new();
+            let _ = s.read_to_string(&mut answer);
+            assert_eq!(answer.contains("404"), answered, "{answer}");
         }
     }
 
