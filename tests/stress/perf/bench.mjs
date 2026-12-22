@@ -830,6 +830,54 @@ try {
     })
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
+  } else if (type === 'xlsx-list') {
+    // What people do to a list: sort it, filter it, select a column, copy it and paste it.
+    await open(page, target ?? `${root}generated/excel-sheet.xlsx`)
+    await page.waitForFunction(() => window.__sheets)
+    const stats = await page.evaluate(async () => {
+      const e = window.__sheets
+      const probe = window.__perfProbe
+      const at = { r0: 1, c0: 5, r1: 1, c1: 5 }
+      const ok = (out) => {
+        if (out?.error) throw Error(out.error)
+      }
+      const sort = await probe.measure(() => ok(e.run({ cmd: 'sort', sheet: 0, range: at, keys: [{ col: 5, desc: true }] })))
+      const filter = await probe.measure(() => {
+        ok(e.run({ cmd: 'toggleFilter', sheet: 0, range: at }))
+        ok(e.run({ cmd: 'setFilter', sheet: 0, row: 0, col: 1, off: ['North'] }))
+        ok(e.run({ cmd: 'toggleFilter', sheet: 0, range: at }))
+      })
+      const select = await probe.measure(() => {
+        for (let c = 0; c < 9; c++) e.run({ cmd: 'select', sheet: 0, anchor: [0, c], focus: [e.geometryOf(0).info.rows - 1, c] })
+      })
+      const to = { r0: 0, c0: 11, r1: 0, c1: 11 }
+      // Builds before `copy` and `paste` passed the clipboard through JSON, as the grid did then.
+      const copy = await probe.measure(() => {
+        if (e.copy) return e.copy(0, { r0: 0, c0: 0, r1: 5000, c1: 8 })
+        const { text, clipboard } = JSON.parse(e.doc.copy(0, 0, 0, 5000, 8, undefined))
+        return { text, spreadsheet: clipboard && JSON.stringify(clipboard) }
+      })
+      e.run({ cmd: 'select', sheet: 0, anchor: [0, 11], focus: [0, 11] })
+      const paste = await probe.measure(() => {
+        if (e.paste) e.paste(copy.result)
+        else e.run({ cmd: 'paste', sheet: 0, range: to, text: copy.result.text, clipboard: copy.result.spreadsheet })
+      })
+      const pasted = JSON.parse(e.doc.cell(0, 4999, 11)).input
+      if (!pasted.startsWith('Customer')) throw Error(`The paste left ${pasted}`)
+      const rows = e.geometryOf(0).info.rows
+      const format = await probe.measure(() => e.run({ cmd: 'format', sheet: 0, range: { r0: 0, c0: 4, r1: rows - 1, c1: 4 }, patch: { bold: true } }))
+      return {
+        sortMs: sort.ms,
+        filterMs: filter.ms,
+        selectMs: select.ms,
+        copyMs: copy.ms,
+        pasteMs: paste.ms,
+        columnFormatMs: format.ms,
+        phases: { sort: sort.mainThread, filter: filter.mainThread, copy: copy.mainThread, paste: paste.mainThread },
+      }
+    })
+    const { phases, ...rest } = stats
+    console.log(JSON.stringify({ type, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }, null, 2))
   } else if (type === 'xlsx-groups') {
     await open(page, `${root}generated/groups.xlsx`)
     await page.waitForSelector('.sg-cells > *', { timeout: 60000 })

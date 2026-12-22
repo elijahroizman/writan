@@ -13,6 +13,7 @@ import { ChartSvg } from './Chart'
 import type { ChartView, Geometry, GridCell, GridNode, PictureView, SheetsEngine } from './engine'
 import { columnName, HEAD_H, HEAD_W } from './engine'
 import { EXCEL_LINK_CLIPBOARD, selectionToA1 } from '../../links/excelLinks'
+import { copiedWith, rememberCopy, type SheetClipboard } from './clipboard'
 import './grid.css'
 
 // A short vertical buffer limits layout work on jumps. Small scrolls can
@@ -61,7 +62,6 @@ export interface EditorHooks {
 
 type Box = { x: number; y: number; w: number; h: number }
 type CellRange = { r0: number; c0: number; r1: number; c1: number }
-type ClipboardData = { text: string; spreadsheet: string | null }
 
 /** A part of the grid: the cells that scroll, or the ones frozen above, left or both. */
 type Part = '' | 'top' | 'left' | 'topleft'
@@ -238,7 +238,9 @@ export const Grid = memo(function Grid({
 }: Props) {
   const scroller = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  const keyboardCut = useRef<{ data?: ClipboardData } | null>(null)
+  const keyboardCut = useRef<{ data?: SheetClipboard } | null>(null)
+  /** Set by the shortcut for pasting values, for the paste event that follows it. */
+  const pasteValues = useRef(false)
   const cellsRef = useRef<HTMLDivElement>(null)
   const [view, setView] = useState({ left: 0, top: 0, w: 800, h: 600 })
   const drag = useRef<
@@ -363,28 +365,28 @@ export const Grid = memo(function Grid({
   const curW = (g.x(fc + 1) - g.x(fc)) * z
   const curH = (g.y(fr + 1) - g.y(fr)) * z
 
-  /** Keeps the focused cell in view. */
-  const reveal = (r: number, c: number) => {
+  /** Brings a cell into view, or with `only` just its row or its column. */
+  const reveal = (r: number, c: number, only?: 'row' | 'col') => {
     const el = scroller.current!
     const x = g.x(c) * z
     const y = g.y(r) * z
     const w = (g.x(c + 1) - g.x(c)) * z
     const h = (g.y(r + 1) - g.y(r)) * z
-    if (c < pinC) {
+    if (c < pinC || only === 'row') {
       // A frozen column is always in view.
     } else if (x < el.scrollLeft + pinW) el.scrollLeft = x - pinW
     else if (x + w > el.scrollLeft + el.clientWidth - HEAD_W) el.scrollLeft = x + w - el.clientWidth + HEAD_W
-    if (r < pinR) {
+    if (r < pinR || only === 'col') {
       // So is a frozen row.
     } else if (y < el.scrollTop + pinH) el.scrollTop = y - pinH
     else if (y + h > el.scrollTop + el.clientHeight - HEAD_H) el.scrollTop = y + h - el.clientHeight + HEAD_H
   }
 
-  const select = (anchor: [number, number], focus: [number, number], scroll = true) => {
+  const select = (anchor: [number, number], focus: [number, number], scroll: boolean | 'row' | 'col' = true) => {
     if (editing !== null) onCommit(editing, 'none')
     const clamp = (p: [number, number]): [number, number] => [Math.max(0, Math.min(g.info.rows - 1, p[0])), Math.max(0, Math.min(g.info.cols - 1, p[1]))]
     engine.run({ cmd: 'select', sheet, anchor: clamp(anchor), focus: clamp(focus) })
-    if (scroll) reveal(...clamp(focus))
+    if (scroll) reveal(...clamp(focus), scroll === true ? undefined : scroll)
   }
 
   // ── Pointer
@@ -438,12 +440,19 @@ export const Grid = memo(function Grid({
     const edge = (e.target as HTMLElement).dataset.edge
     if (edge) {
       const col = Number(edge)
+      if (e.detail >= 2) {
+        // The whole columns selected go together, if this is one of them.
+        const all = range.r0 === 0 && range.r1 === g.info.rows - 1 && inSel(col, range.c0, range.c1)
+        if (e.detail === 2) engine.run({ cmd: 'fitColumns', sheet, from: all ? range.c0 : col, to: all ? range.c1 : col })
+        return
+      }
       drag.current = { kind: 'resizeCol', index: col, start: e.clientX, size: g.x(col + 1) - g.x(col) }
       setResize({ kind: 'col', index: col, size: g.x(col + 1) - g.x(col) })
       return
     }
-    select([0, e.shiftKey ? st.anchor[1] : c], [g.info.rows - 1, c])
-    drag.current = { kind: 'cols', from: [0, c] }
+    // The active cell is the column's first, as in Excel, and the view stays where it is.
+    select([g.info.rows - 1, e.shiftKey ? st.anchor[1] : c], [0, c], false)
+    drag.current = { kind: 'cols', from: [0, e.shiftKey ? st.anchor[1] : c] }
   }
   const onRowHeadDown = (e: React.MouseEvent, r: number) => {
     if (e.button !== 0) return
@@ -456,8 +465,8 @@ export const Grid = memo(function Grid({
       setResize({ kind: 'row', index: row, size: g.y(row + 1) - g.y(row) })
       return
     }
-    select([e.shiftKey ? st.anchor[0] : r, 0], [r, g.info.cols - 1])
-    drag.current = { kind: 'rows', from: [r, 0] }
+    select([e.shiftKey ? st.anchor[0] : r, g.info.cols - 1], [r, 0], false)
+    drag.current = { kind: 'rows', from: [e.shiftKey ? st.anchor[0] : r, 0] }
   }
   const onFillHandleDown = (e: React.MouseEvent) => {
     if (e.button !== 0 || engine.readOnly) return
@@ -588,8 +597,8 @@ export const Grid = memo(function Grid({
       if (lastCell && lastCell[0] === at[0] && lastCell[1] === at[1]) return
       lastCell = at
       if (d.kind === 'cells') curSelect(d.from, at)
-      else if (d.kind === 'cols') curSelect([0, d.from[1]], [curG.info.rows - 1, at[1]])
-      else curSelect([d.from[0], 0], [at[0], curG.info.cols - 1])
+      else if (d.kind === 'cols') curSelect([curG.info.rows - 1, d.from[1]], [0, at[1]], 'col')
+      else curSelect([d.from[0], curG.info.cols - 1], [at[0], 0], 'row')
     }
     const move = (e: MouseEvent) => {
       if (!drag.current) return
@@ -683,13 +692,12 @@ export const Grid = memo(function Grid({
     if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'x') {
       if (!e.repeat || !keyboardCut.current) keyboardCut.current = {}
     } else endCutGesture()
+    pasteValues.current = mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'v'
     const [r, c] = st.focus
     const step = (dr: number, dc: number) => {
-      // ⌘-arrow goes to the edge of the sheet's used cells, roughly as Excel does.
       if (mod) {
-        const nr = dr ? (dr > 0 ? g.info.content[0] - 1 : 0) : r
-        const nc = dc ? (dc > 0 ? g.info.content[1] - 1 : 0) : c
-        return e.shiftKey ? select(st.anchor, [Math.max(nr, 0), Math.max(nc, 0)]) : select([Math.max(nr, 0), Math.max(nc, 0)], [Math.max(nr, 0), Math.max(nc, 0)])
+        const to = engine.edge(sheet, r, c, Math.sign(dr), Math.sign(dc))
+        return e.shiftKey ? select(st.anchor, to) : select(to, to)
       }
       // Past hidden rows and columns.
       const next: [number, number] = [dr ? (g.shownRow(Math.max(0, Math.min(g.info.rows - 1, r + dr)), dr > 0 ? 1 : -1) ?? r) : r, dc ? (g.shownCol(Math.max(0, Math.min(g.info.cols - 1, c + dc)), dc > 0 ? 1 : -1) ?? c) : c]
@@ -741,7 +749,7 @@ export const Grid = memo(function Grid({
         const k = e.key.toLowerCase()
         if (k === 'z') engine.run({ cmd: e.shiftKey ? 'redo' : 'undo' })
         else if (k === 'y' && !isMac) engine.run({ cmd: 'redo' })
-        else if (k === 'a') select([0, 0], [g.info.rows - 1, g.info.cols - 1])
+        else if (k === 'a') select([g.info.rows - 1, g.info.cols - 1], [0, 0], false)
         else if (k === 'b') engine.run({ cmd: 'format', sheet, range: engine.range, visible: true, patch: { bold: !engine.cell?.bold } })
         else if (k === 'i') engine.run({ cmd: 'format', sheet, range: engine.range, visible: true, patch: { italic: !engine.cell?.italic } })
         else if (k === 'u') engine.run({ cmd: 'format', sheet, range: engine.range, visible: true, patch: { underline: !engine.cell?.underline } })
@@ -783,12 +791,9 @@ export const Grid = memo(function Grid({
     const gesture = cut ? keyboardCut.current : null
     const previous = gesture?.data
     const moveId = cut && !previous ? Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-') : undefined
-    let data = previous
-    if (!data) {
-      const { text, clipboard } = JSON.parse(engine.doc.copy(sheet, rr.r0, rr.c0, rr.r1, rr.c1, moveId)) as { text: string; clipboard: unknown }
-      data = { text, spreadsheet: clipboard ? JSON.stringify(clipboard) : null }
-    }
+    const data = previous ?? engine.copy(sheet, rr, moveId)
     e.preventDefault()
+    rememberCopy(engine, data)
     e.clipboardData.setData('text/plain', data.text)
     if (data.spreadsheet) e.clipboardData.setData(SHEETS_CLIPBOARD, data.spreadsheet)
     if (workbookSource && !cut) {
@@ -814,10 +819,13 @@ export const Grid = memo(function Grid({
   }
   const onPaste = (e: React.ClipboardEvent) => {
     const text = e.clipboardData.getData('text/plain')
-    const clipboard = e.clipboardData.getData(SHEETS_CLIPBOARD)
+    // Pasting without formatting gives the page only the text.
+    const clipboard = e.clipboardData.getData(SHEETS_CLIPBOARD) || copiedWith(text)
+    const values = pasteValues.current
+    pasteValues.current = false
     if (!text && !clipboard) return
     e.preventDefault()
-    engine.run({ cmd: 'paste', sheet, range: engine.range, text, clipboard: clipboard || null })
+    engine.paste({ text, spreadsheet: clipboard || null }, values)
   }
 
   // ── Charts
@@ -867,19 +875,19 @@ export const Grid = memo(function Grid({
   const onCornerMenu = (e: React.MouseEvent) => {
     e.preventDefault()
     e.stopPropagation()
-    if (!(range.r0 === 0 && range.r1 === g.info.rows - 1 && range.c0 === 0 && range.c1 === g.info.cols - 1)) select([0, 0], [g.info.rows - 1, g.info.cols - 1], false)
+    if (!(range.r0 === 0 && range.r1 === g.info.rows - 1 && range.c0 === 0 && range.c1 === g.info.cols - 1)) select([g.info.rows - 1, g.info.cols - 1], [0, 0], false)
     onContextMenu?.(e.clientX, e.clientY)
   }
   const onColHeadMenu = (e: React.MouseEvent, c: number) => {
     e.preventDefault()
     e.stopPropagation()
-    if (!(range.r0 === 0 && range.r1 === g.info.rows - 1 && inSel(c, range.c0, range.c1))) select([0, c], [g.info.rows - 1, c], false)
+    if (!(range.r0 === 0 && range.r1 === g.info.rows - 1 && inSel(c, range.c0, range.c1))) select([g.info.rows - 1, c], [0, c], false)
     onContextMenu?.(e.clientX, e.clientY)
   }
   const onRowHeadMenu = (e: React.MouseEvent, r: number) => {
     e.preventDefault()
     e.stopPropagation()
-    if (!(range.c0 === 0 && range.c1 === g.info.cols - 1 && inSel(r, range.r0, range.r1))) select([r, 0], [r, g.info.cols - 1], false)
+    if (!(range.c0 === 0 && range.c1 === g.info.cols - 1 && inSel(r, range.r0, range.r1))) select([r, g.info.cols - 1], [r, 0], false)
     onContextMenu?.(e.clientX, e.clientY)
   }
 
@@ -1096,7 +1104,7 @@ export const Grid = memo(function Grid({
         <div className="sg-corner" onMouseDown={(e) => {
           if (e.button !== 0) return
           e.preventDefault()
-          select([0, 0], [g.info.rows - 1, g.info.cols - 1])
+          select([g.info.rows - 1, g.info.cols - 1], [0, 0], false)
         }} onContextMenu={onCornerMenu} />
         <div className="sg-colheads" style={{ width: g.width * z }}>{cols.map(colHead)}</div>
         <div className="sg-rowheads" style={{ height: g.height * z }}>{rows.map(rowHead)}</div>

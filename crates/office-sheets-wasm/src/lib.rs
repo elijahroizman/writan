@@ -6,7 +6,7 @@ use office_core::model::ChartKind;
 use office_core::model::{CellRef, Kind, Range};
 use office_sheets::eval::DateOrder;
 use office_sheets::rules::{RuleSpec, ValidationSpec};
-use office_sheets::view::{ChartPatch, Condition, FormatPatch, SheetsView, SortKey};
+use office_sheets::view::{ChartPatch, Condition, FormatPatch, PasteKind, SheetsView, SortKey};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 
@@ -58,7 +58,9 @@ enum Cmd {
     RenameSheet { sheet: usize, name: String },
     DeleteSheet { sheet: usize },
     MoveSheet { from: usize, to: usize },
-    Paste { sheet: usize, range: R, text: String, clipboard: Option<String> },
+    HideSheet { sheet: usize, hide: bool },
+    FitColumns { sheet: usize, from: u32, to: u32 },
+    Paste { sheet: usize, range: R, text: String },
     Autofill { sheet: usize, source: R, target: R },
     AutofillDoubleClick { sheet: usize, source: R },
     Undo,
@@ -150,14 +152,20 @@ impl SheetsDoc {
         Some(out)
     }
 
-    /// The sheets: `[{ name, hidden }]`.
+    /// The sheets: `[{ name, hidden, veryHidden }]`.
     pub fn sheets(&self) -> String {
         #[derive(serde::Serialize)]
         struct SheetMeta<'a> {
             name: &'a str,
             hidden: bool,
+            #[serde(skip_serializing_if = "std::ops::Not::not", rename = "veryHidden")]
+            very_hidden: bool,
         }
-        let out: Vec<_> = self.view.sheets().iter().map(|s| SheetMeta { name: &s.name, hidden: s.hidden }).collect();
+        let very: Vec<&str> = self.view.very_hidden();
+        let sheets = self.view.sheets().iter();
+        let out: Vec<_> = sheets
+            .map(|s| SheetMeta { name: &s.name, hidden: s.hidden, very_hidden: s.hidden && very.contains(&s.name.as_str()) })
+            .collect();
         json(&out)
     }
 
@@ -249,6 +257,17 @@ impl SheetsDoc {
         json(&self.view.check_cells(sheet, limit))
     }
 
+    /// The count, sum and average of a range's cells (see `Stats`).
+    pub fn stats(&self, sheet: usize, r0: u32, c0: u32, r1: u32, c1: u32) -> String {
+        json(&self.view.stats(sheet, cells(r0, c0, r1, c1)))
+    }
+
+    /// Where Ctrl and an arrow key go from a cell, as `[row, col]`.
+    pub fn edge(&mut self, sheet: usize, row: u32, col: u32, down: i32, right: i32) -> Vec<u32> {
+        let to = self.view.edge(sheet, CellRef::new(row, col), down, right);
+        vec![to.row, to.col]
+    }
+
     /// What the filter menu shows for a header cell (see `FilterColumn`), or `null` if it has none.
     #[wasm_bindgen(js_name = filterColumn)]
     pub fn filter_column(&self, sheet: usize, row: u32, col: u32) -> String {
@@ -302,10 +321,25 @@ impl SheetsDoc {
         self.view.grid_revision() as f64
     }
 
-    /// A range as clipboard data: `{ text, clipboard }`.
-    pub fn copy(&self, sheet: usize, r0: u32, c0: u32, r1: u32, c1: u32, move_id: Option<String>) -> String {
-        let (text, clipboard) = self.view.copy(sheet, R { r0, c0, r1, c1 }.range(), move_id.as_deref());
-        json(&serde_json::json!({ "text": text, "clipboard": clipboard }))
+    /// A range as clipboard data: its text, and the spreadsheet data as JSON if it has any. Both
+    /// go to the page as they are, since a big copy is slow to quote and read again.
+    #[wasm_bindgen(js_name = copyCells)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn copy_cells(&self, sheet: usize, r0: u32, c0: u32, r1: u32, c1: u32, move_id: Option<String>) -> js_sys::Array {
+        let (text, clipboard) = self.view.copy(sheet, cells(r0, c0, r1, c1), move_id.as_deref());
+        let clipboard = clipboard.map_or(JsValue::NULL, |c| json(&c).into());
+        js_sys::Array::of2(&text.into(), &clipboard)
+    }
+
+    /// Pastes what [`Self::copy_cells`] gave, or text from elsewhere.
+    #[wasm_bindgen(js_name = pasteCells)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn paste_cells(&mut self, sheet: usize, r0: u32, c0: u32, r1: u32, c1: u32, text: &str, clipboard: Option<String>, values: bool) {
+        let clipboard = clipboard.as_deref().and_then(|data| serde_json::from_str(data).ok());
+        if clipboard.is_some() || !text.is_empty() {
+            let kind = if values { PasteKind::Values } else { PasteKind::All };
+            self.view.paste_as(sheet, cells(r0, c0, r1, c1), text, clipboard, kind);
+        }
     }
 
     /// Evaluated display text and styling for a range (e.g. `A1:C5`) on `sheet`, for linked tables.
@@ -344,12 +378,10 @@ impl SheetsDoc {
             Cmd::RenameSheet { sheet, name } => v.rename_sheet(sheet, &name),
             Cmd::DeleteSheet { sheet } => v.delete_sheet(sheet),
             Cmd::MoveSheet { from, to } => v.move_sheet(from, to),
-            Cmd::Paste { sheet, range, text, clipboard } => {
-                let clipboard = clipboard.as_deref().and_then(|data| serde_json::from_str(data).ok());
-                if clipboard.is_some() || !text.is_empty() {
-                    v.paste(sheet, range.range(), &text, clipboard);
-                }
-            }
+            Cmd::HideSheet { sheet, hide } => v.hide_sheet(sheet, hide),
+            Cmd::FitColumns { sheet, from, to } => v.fit_width(&mut JsMeasurer(&self.host), sheet, from, to),
+            Cmd::Paste { sheet, range, text } if !text.is_empty() => v.paste(sheet, range.range(), &text, None),
+            Cmd::Paste { .. } => {}
             Cmd::Autofill { sheet, source, target } => out = serde_json::json!(v.autofill(sheet, source.range(), target.range())),
             Cmd::AutofillDoubleClick { sheet, source } => out = serde_json::json!(v.autofill_double_click(sheet, source.range())),
             Cmd::Undo => out = serde_json::json!(v.undo()),

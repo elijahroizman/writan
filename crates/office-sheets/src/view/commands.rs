@@ -49,7 +49,26 @@ pub struct ClipboardRange {
     move_id: Option<String>,
     #[serde(default)]
     date_1904: bool,
-    cells: Vec<(CellRef, ClipboardCell)>,
+    /// The cells that hold something or have a format, by row and then column. A big copy goes
+    /// through the system's clipboard as JSON, so each one is as short as it can be.
+    rows: Vec<(u32, Vec<ClipboardEntry>)>,
+    formats: Vec<crate::CellFormat>,
+    /// Whether the formats go with the cells. A CSV file's don't.
+    styled: bool,
+}
+
+/// A copied cell: its column, its format's place in the list, and what it holds.
+#[derive(Deserialize, Serialize)]
+struct ClipboardEntry(u32, usize, ClipboardCell);
+
+/// What a paste puts in the cells.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PasteKind {
+    #[default]
+    All,
+    /// What the cells show: formulas' results, in the formats the cells have already.
+    Values,
 }
 
 pub(super) struct PendingCut {
@@ -58,22 +77,81 @@ pub(super) struct PendingCut {
     source: Range,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(untagged)]
+/// What a copied cell holds. As JSON a number, text, TRUE, FALSE and a blank are themselves, a
+/// formula is `[formula, result, row]`, and anything else is a tagged [`Value`].
 enum ClipboardCell {
-    Text(String),
+    Value(Value),
     Formula {
         formula: String,
+        /// Its result, for pasting values.
+        value: Value,
         /// The row it was in, when rows left out by a filter came between: its references count
         /// from there.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         row: Option<u32>,
     },
-    Value {
-        value: Value,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        number_format: Option<String>,
-    },
+}
+
+struct ShortValue<'a>(&'a Value);
+
+impl Serialize for ShortValue<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self.0 {
+            Value::Empty => s.serialize_unit(),
+            Value::Number(n) => s.serialize_f64(*n),
+            Value::Text(t) => s.serialize_str(t),
+            Value::Bool(b) => s.serialize_bool(*b),
+            v => v.serialize(s),
+        }
+    }
+}
+
+impl Serialize for ClipboardCell {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            ClipboardCell::Value(v) => ShortValue(v).serialize(s),
+            ClipboardCell::Formula { formula, value, row } => (formula, ShortValue(value), row).serialize(s),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ClipboardCell {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = ClipboardCell;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a copied cell")
+            }
+            fn visit_unit<E>(self) -> Result<ClipboardCell, E> {
+                Ok(ClipboardCell::Value(Value::Empty))
+            }
+            fn visit_f64<E>(self, n: f64) -> Result<ClipboardCell, E> {
+                Ok(ClipboardCell::Value(Value::Number(n)))
+            }
+            fn visit_i64<E: serde::de::Error>(self, n: i64) -> Result<ClipboardCell, E> {
+                self.visit_f64(n as f64)
+            }
+            fn visit_u64<E: serde::de::Error>(self, n: u64) -> Result<ClipboardCell, E> {
+                self.visit_f64(n as f64)
+            }
+            fn visit_bool<E>(self, b: bool) -> Result<ClipboardCell, E> {
+                Ok(ClipboardCell::Value(Value::Bool(b)))
+            }
+            fn visit_str<E>(self, t: &str) -> Result<ClipboardCell, E> {
+                Ok(ClipboardCell::Value(Value::Text(t.into())))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<ClipboardCell, A::Error> {
+                let short = || serde::de::Error::custom("a formula without its result");
+                let formula = seq.next_element()?.ok_or_else(short)?;
+                let ClipboardCell::Value(value) = seq.next_element()?.ok_or_else(short)? else { return Err(short()) };
+                Ok(ClipboardCell::Formula { formula, value, row: seq.next_element()?.flatten() })
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<ClipboardCell, A::Error> {
+                Value::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(ClipboardCell::Value)
+            }
+        }
+        d.deserialize_any(Visitor)
+    }
 }
 
 impl SheetsView {
@@ -124,7 +202,7 @@ impl SheetsView {
                     }
                 }
             }
-            CStep::SheetMeta { .. } | CStep::RowOrigin { .. } | CStep::Merges { .. } | CStep::Charts { .. } => {}
+            CStep::SheetMeta { .. } | CStep::RowOrigin { .. } | CStep::Merges { .. } | CStep::HideSheet { .. } | CStep::Charts { .. } => {}
             CStep::InsertSheet { index, sheet } if !undo => self.calc_after_insert_sheet(*index, sheet, plan),
             CStep::RemoveSheet { index, sheet } if undo => self.calc_after_insert_sheet(*index, sheet, plan),
             CStep::InsertSheet { index, sheet } => self.calc_after_remove_sheet(*index, sheet, plan),
@@ -431,6 +509,11 @@ impl SheetsView {
                     sheets.insert(t, s);
                 }
             }
+            CStep::HideSheet { sheet, before, after } => {
+                if let Some(s) = self.sheets_mut().get_mut(*sheet) {
+                    s.hidden = if undo { *before } else { *after };
+                }
+            }
             CStep::RenameSheet { sheet, before, after } => {
                 if let Some(s) = self.sheets_mut().get_mut(*sheet) {
                     s.name = if undo { before.clone() } else { after.clone() };
@@ -533,7 +616,7 @@ impl SheetsView {
             _ => Default::default(),
         };
         let Some(s) = self.sheets_mut().get_mut(sheet) else { return };
-        let cell = s.cell_mut(at);
+        let cell = new_cell(s, at);
         cell.value = value;
         cell.formula = formula.map(Box::new);
         cell.origin = origin;
@@ -605,22 +688,37 @@ impl SheetsView {
 
     /// Formats every cell in a range (empty ones too, as Excel does).
     pub fn format(&mut self, sheet: usize, range: Range, patch: &FormatPatch) {
+        if self.format_lines(sheet, range, patch) {
+            return;
+        }
+        let range = self.in_use(sheet, range);
         self.format_cells(sheet, range, all_cells(range, 20_000), patch);
     }
 
     /// [`Self::format`] for the selection: the rows a filter hides stay as they are.
     pub fn format_visible(&mut self, sheet: usize, range: Range, patch: &FormatPatch) {
+        if self.filtered_out(sheet, range.start.row..=range.end.row).is_empty() {
+            return self.format(sheet, range, patch);
+        }
+        let range = self.in_use(sheet, range);
         let cells = self.visible(sheet, range, all_cells(range, 20_000));
         self.format_cells(sheet, range, cells, patch);
     }
 
     fn format_cells(&mut self, sheet: usize, range: Range, cells: Vec<CellRef>, patch: &FormatPatch) {
-        let p = patch.clone();
-        let (r0, r1, c0, c1) = (range.start.row, range.end.row, range.start.col, range.end.col);
-        let mut style_map: HashMap<Option<u32>, Option<u32>> = HashMap::new();
+        let before = self.sel;
+        if let Some(step) = self.format_steps(sheet, range, &cells, patch) {
+            self.cells_changed(sheet, &cells);
+            self.record(vec![step], before);
+        }
+    }
+
+    /// Formats `cells` of `range` as a step already done.
+    pub(super) fn format_steps(&mut self, sheet: usize, range: Range, cells: &[CellRef], p: &FormatPatch) -> Option<CStep> {
+        let mut style_map: HashMap<u32, Option<u32>> = HashMap::new();
         let no_borders = p.borders.is_none();
-        self.change_cells(sheet, &cells, |v, at| {
-            let old_style = crate::sheet(&v.doc, sheet).and_then(|s| s.cell(at)).and_then(|c| c.style);
+        self.cell_changes(sheet, cells, |v, at| {
+            let old_style = crate::sheet(&v.doc, sheet).map_or(0, |s| super::lines::style_at(s, at));
             if no_borders {
                 if let Some(&new_style) = style_map.get(&old_style) {
                     if let Some(s) = crate::sheet_mut(&mut v.doc, sheet) {
@@ -629,95 +727,14 @@ impl SheetsView {
                     return;
                 }
             }
-            let mut f = format_of(&v.doc, sheet, at);
-            if let Some(b) = p.bold {
-                f.font.bold = b;
-            }
-            if let Some(i) = p.italic {
-                f.font.italic = i;
-            }
-            if let Some(u) = p.underline {
-                f.font.underline = u.then(|| "single".into());
-            }
-            if let Some(s) = p.strike {
-                f.font.strike = s;
-            }
-            if let Some(n) = &p.font {
-                f.font.name = Some(n.clone());
-            }
-            if let Some(s) = p.size {
-                f.font.size = Some(s.clamp(1.0, 409.0));
-            }
-            if let Some(c) = &p.color {
-                f.font.color = Rgb::parse(c).map(Color::rgb);
-            }
-            if let Some(c) = &p.fill {
-                match Rgb::parse(c) {
-                    Some(rgb) => {
-                        f.fill.pattern = "solid".into();
-                        f.fill.fg = Some(Color::rgb(rgb));
-                    }
-                    None => {
-                        f.fill.pattern = "none".into();
-                        f.fill.fg = None;
-                    }
-                }
-            }
-            if let Some(a) = &p.align {
-                f.alignment.horizontal = (!a.is_empty()).then(|| a.clone());
-            }
-            if let Some(a) = &p.valign {
-                f.alignment.vertical = (!a.is_empty() && a != "bottom").then(|| a.clone());
-            }
-            if let Some(w) = p.wrap {
-                f.alignment.wrap = w;
-            }
-            if let Some(code) = &p.number_format {
-                f.number_format = code.clone();
-            }
-            if let Some(b) = &p.borders {
-                let thin = || crate::BorderSide { style: Some("thin".into()), color: None };
-                let none = crate::BorderSide::default;
-                match b.as_str() {
-                    "all" => {
-                        f.border.top = thin();
-                        f.border.bottom = thin();
-                        f.border.left = thin();
-                        f.border.right = thin();
-                    }
-                    "outside" => {
-                        if at.row == r0 {
-                            f.border.top = thin();
-                        }
-                        if at.row == r1 {
-                            f.border.bottom = thin();
-                        }
-                        if at.col == c0 {
-                            f.border.left = thin();
-                        }
-                        if at.col == c1 {
-                            f.border.right = thin();
-                        }
-                    }
-                    "bottom" => {
-                        if at.row == r1 {
-                            f.border.bottom = thin();
-                        }
-                    }
-                    _ => {
-                        f.border.top = none();
-                        f.border.bottom = none();
-                        f.border.left = none();
-                        f.border.right = none();
-                    }
-                }
-            }
+            let mut f = crate::excel(&v.doc).map(|x| x.styles.format(old_style)).unwrap_or_default();
+            apply_patch(&mut f, p, at, range);
             set_format(&mut v.doc, sheet, at, &f);
             if no_borders {
                 let new_style = crate::sheet(&v.doc, sheet).and_then(|s| s.cell(at)).and_then(|c| c.style);
                 style_map.insert(old_style, new_style);
             }
-        });
+        })
     }
 
     // ---- columns and rows ----
@@ -1013,6 +1030,27 @@ impl SheetsView {
         self.record(vec![CStep::RemoveSheet { index: sheet, sheet: Arc::new(removed) }], before);
     }
 
+    /// Hides a sheet, or shows a hidden one and opens it. One sheet always shows.
+    pub fn hide_sheet(&mut self, sheet: usize, hide: bool) {
+        let shown = self.sheets().iter().filter(|s| !s.hidden).count();
+        let Some(s) = self.sheets_mut().get_mut(sheet) else { return };
+        if s.hidden == hide || hide && shown <= 1 {
+            return;
+        }
+        s.hidden = hide;
+        let before = self.sel;
+        if !hide {
+            self.sel = SheetSel { sheet, ..Default::default() };
+        } else if self.sel.sheet == sheet {
+            // On to the next sheet that shows, or the one before.
+            let showing = |i: &usize| !self.sheets()[*i].hidden;
+            let next = (sheet..self.sheets().len()).find(showing).or_else(|| (0..sheet).rev().find(showing)).unwrap_or(0);
+            self.sel = SheetSel { sheet: next, ..Default::default() };
+        }
+        self.changed(None);
+        self.record(vec![CStep::HideSheet { sheet, before: !hide, after: hide }], before);
+    }
+
     pub fn move_sheet(&mut self, from: usize, to: usize) {
         let n = self.sheets().len();
         if from >= n || to >= n || from == to {
@@ -1047,64 +1085,62 @@ impl SheetsView {
         let mut left_out: Vec<u32> = out.iter().copied().collect();
         left_out.sort_unstable();
         let closed = |row: u32| row - left_out.partition_point(|&r| r < row) as u32;
-        let mut cells = Vec::new();
+        // A CSV file's fields go as they're written, so pasting one keeps `4,250.00`.
+        let csv = self.kind == office_core::model::Kind::Csv;
+        let excel = crate::excel(&self.doc);
+        let date_system = excel.map(|x| x.date_system).unwrap_or_default();
         let mut has_formula = false;
-        if let Some(s) = self.sheets().get(sheet) {
-            let mut reader = crate::SheetFormulas::new(s);
-            for row in s.rows.iter().filter(|r| (range.start.row..=range.end.row).contains(&r.index) && !out.contains(&r.index)) {
-                for cell in row.cells.iter().filter(|c| (range.start.col..=range.end.col).contains(&c.col)) {
-                    let at = CellRef::new(row.index, cell.col);
-                    if let Some(formula) = reader.read(at, cell) {
-                        has_formula = true;
-                        cells.push((at, ClipboardCell::Formula { formula, row: (closed(at.row) != at.row).then_some(at.row) }));
-                    } else if move_id.is_some() && !cell.value.is_empty() {
-                        let code = format_of(&self.doc, sheet, at).number_format;
-                        let number_format = (code != "General").then_some(code);
-                        cells.push((at, ClipboardCell::Value { value: cell.value.clone(), number_format }));
-                    }
+        let mut formats: Vec<crate::CellFormat> = Vec::new();
+        let mut known: HashMap<u32, usize> = HashMap::new();
+        let mut copied: Vec<(u32, Vec<ClipboardEntry>)> = Vec::new();
+        let mut text = String::new();
+        let rows = self.sheets().get(sheet).map_or(&[][..], |s| &s.rows);
+        let mut reader = self.sheets().get(sheet).map(crate::SheetFormulas::new);
+        let mut next = rows[rows.partition_point(|r| r.index < range.start.row)..].iter().peekable();
+        for r in range.start.row..=range.end.row {
+            let row = next.next_if(|row| row.index == r);
+            if out.contains(&r) {
+                continue;
+            }
+            let mut entries = Vec::new();
+            let mut col = range.start.col;
+            let cells = row.map_or(&[][..], |row| &row.cells);
+            for cell in cells[cells.partition_point(|c| c.col < col)..].iter().take_while(|c| c.col <= range.end.col) {
+                let style = cell.style.unwrap_or(0);
+                let format = *known.entry(style).or_insert_with(|| {
+                    formats.push(excel.map(|x| x.styles.format(style)).unwrap_or_default());
+                    formats.len() - 1
+                });
+                if !cell.value.is_empty() {
+                    text.extend(std::iter::repeat_n('\t', (cell.col - col) as usize));
+                    col = cell.col;
+                    text.push_str(&crate::numfmt::format(&cell.value, &formats[format].number_format, date_system).text);
                 }
+                let held = match reader.as_mut().and_then(|f| f.read(CellRef::new(r, cell.col), cell)) {
+                    Some(formula) => {
+                        has_formula = true;
+                        ClipboardCell::Formula { formula, value: cell.value.clone(), row: (closed(r) != r).then_some(r) }
+                    }
+                    None if cell.value.is_empty() && style == 0 => continue,
+                    None => ClipboardCell::Value(cell.value.clone()),
+                };
+                entries.push(ClipboardEntry(cell.col, format, held));
+            }
+            text.extend(std::iter::repeat_n('\t', (range.end.col - col) as usize));
+            text.push('\n');
+            if !entries.is_empty() {
+                copied.push((closed(r), entries));
             }
         }
-        let mut clipboard = (has_formula || move_id.is_some()).then(|| ClipboardRange {
+        let clipboard = (!csv || has_formula || move_id.is_some()).then(|| ClipboardRange {
             source: Range { end: CellRef::new(closed(range.end.row).max(range.start.row), range.end.col), ..range },
             cut: move_id.is_some(),
             move_id: move_id.map(str::to_string),
-            date_1904: move_id.is_some() && crate::excel(&self.doc).is_some_and(|x| x.date_system == DateSystem::From1904),
-            cells,
+            date_1904: date_system == DateSystem::From1904,
+            rows: copied,
+            formats,
+            styled: !csv,
         });
-        let mut formulas =
-            clipboard.as_mut().filter(|c| !c.cut).map(|c| std::mem::take(&mut c.cells).into_iter().collect::<HashMap<_, _>>());
-        let mut text = String::new();
-        let sheet_ref = self.sheets().get(sheet);
-        let date_system = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
-        for r in (range.start.row..=range.end.row).filter(|r| !out.contains(r)) {
-            let row_ref = sheet_ref.and_then(|s| s.rows.binary_search_by_key(&r, |row| row.index).ok().map(|i| &s.rows[i]));
-            for c in range.start.col..=range.end.col {
-                if c > range.start.col {
-                    text.push('\t');
-                }
-                let cell = row_ref.and_then(|row| row.cells.binary_search_by_key(&c, |cell| cell.col).ok().map(|i| &row.cells[i]));
-                let Some(cell) = cell else { continue };
-                if cell.value.is_empty() {
-                    continue;
-                }
-                let code = crate::excel(&self.doc)
-                    .map(|x| x.styles.format(cell.style.unwrap_or(0)).number_format)
-                    .unwrap_or_else(|| "General".into());
-                let display = crate::numfmt::format(&cell.value, &code, date_system).text;
-                text.push_str(&display);
-                if let (Some(clipboard), Some(formulas)) = (&mut clipboard, &mut formulas) {
-                    let formula = formulas.remove(&CellRef::new(r, c));
-                    let at = CellRef::new(closed(r), c);
-                    if let Some(cell) = formula {
-                        clipboard.cells.push((at, cell));
-                    } else if !display.is_empty() {
-                        clipboard.cells.push((at, ClipboardCell::Text(display)));
-                    }
-                }
-            }
-            text.push('\n');
-        }
         (text, clipboard)
     }
 
@@ -1128,10 +1164,16 @@ impl SheetsView {
         self.pending_cut = Some(PendingCut { id: move_id, sheet: sheet_name, source });
     }
 
-    /// Pastes a range at `at`; a single cell fills the selection.
+    /// Pastes a range at `at`. A single cell fills the selection, and a block repeats over one
+    /// that's a whole number of blocks.
     pub fn paste(&mut self, sheet: usize, at: Range, text: &str, clipboard: Option<ClipboardRange>) {
+        self.paste_as(sheet, at, text, clipboard, PasteKind::All);
+    }
+
+    pub fn paste_as(&mut self, sheet: usize, at: Range, text: &str, clipboard: Option<ClipboardRange>, kind: PasteKind) {
+        let at = self.in_use(sheet, at);
         if let Some(clipboard) = clipboard {
-            self.paste_clipboard(sheet, at, clipboard);
+            self.paste_clipboard(sheet, at, clipboard, kind);
             return;
         }
         let rows: Vec<Vec<&str>> =
@@ -1151,44 +1193,81 @@ impl SheetsView {
         });
     }
 
-    fn paste_clipboard(&mut self, sheet: usize, at: Range, clipboard: ClipboardRange) {
+    fn paste_clipboard(&mut self, sheet: usize, at: Range, mut clipboard: ClipboardRange, kind: PasteKind) {
         let source = clipboard.source;
+        let values = kind == PasteKind::Values;
         let end = CellRef::new(
             at.start.row.saturating_add(source.end.row - source.start.row),
             at.start.col.saturating_add(source.end.col - source.start.col),
         );
+        // The formats go too: every cell the block covers takes the copied one's, plain ones as well.
+        let styled = clipboard.styled && !values && self.kind != office_core::model::Kind::Csv;
+        let new_styles: Vec<u32> = if styled {
+            let styles = &mut crate::excel_mut(&mut self.doc).styles;
+            clipboard.formats.iter().map(|f| styles.add(f)).collect()
+        } else {
+            Vec::new()
+        };
+        let held = clipboard.rows.iter().map(|r| r.1.len()).sum::<usize>().max(1);
+        // How many times the block goes down and across: once, unless the selection is a whole
+        // number of blocks.
+        let times = |cells: u32, block: u32| if cells.is_multiple_of(block) { Some(cells / block) } else { (cells == 1).then_some(1) };
+        let (down, across) = match (times(at.rows(), source.rows()), times(at.cols(), source.cols())) {
+            (Some(d), Some(a)) if !clipboard.cut && u64::from(d) * u64::from(a) * held as u64 <= MAX_TILED => (d, a),
+            _ => (1, 1),
+        };
+        let tiled = Range {
+            start: at.start,
+            end: CellRef::new(
+                end.row.saturating_add((down - 1).saturating_mul(source.rows())).min(crate::MAX_ROWS - 1),
+                end.col.saturating_add((across - 1).saturating_mul(source.cols())).min(crate::MAX_COLS - 1),
+            ),
+        };
         let destination = Range { start: at.start, end };
         let local_cut = self
             .pending_cut
             .as_ref()
-            .filter(|cut| clipboard.cut && clipboard.move_id.as_deref() == Some(cut.id.as_str()) && source == cut.source);
+            .filter(|cut| !values && clipboard.cut && clipboard.move_id.as_deref() == Some(cut.id.as_str()) && source == cut.source);
         if local_cut.is_some() && (end.row > 1_048_575 || end.col > 16_383 || sheet >= self.sheets().len()) {
             return;
         }
         let moved = local_cut
             .and_then(|cut| Some(MovedRange { source, from_sheet: &cut.sheet, to: at.start, to_sheet: &self.sheets().get(sheet)?.name }));
         let single = source.start == source.end && moved.is_none();
-        let inputs: HashMap<_, _> = clipboard
-            .cells
-            .into_iter()
-            .filter(|(src, _)| source.contains(*src))
-            .filter_map(|(src, cell)| {
-                let row = at.start.row.checked_add(src.row - source.start.row)?;
-                let col = at.start.col.checked_add(src.col - source.start.col)?;
-                let cell = match (&moved, cell) {
-                    (Some(m), ClipboardCell::Formula { formula, row }) => {
-                        ClipboardCell::Formula { formula: m.rewrite(&formula, m.from_sheet, m.to_sheet).unwrap_or(formula), row }
+        clipboard.rows.retain(|(row, _)| (source.start.row..=source.end.row).contains(row));
+        for (_, entries) in &mut clipboard.rows {
+            entries.retain(|e| (source.start.col..=source.end.col).contains(&e.0));
+            let Some(m) = &moved else { continue };
+            for ClipboardEntry(_, _, cell) in entries {
+                if let ClipboardCell::Formula { formula, .. } = cell {
+                    if let Some(next) = m.rewrite(formula, m.from_sheet, m.to_sheet) {
+                        *formula = next;
                     }
-                    (_, cell) => cell,
-                };
-                Some((CellRef::new(row, col), (src, cell)))
-            })
-            .collect();
+                }
+            }
+        }
+        let clipboard = clipboard;
+        // The copied cell that goes to `dest`, and where it was.
+        let copied = |dest: CellRef| {
+            let src = CellRef::new(
+                source.start.row + (dest.row - at.start.row) % source.rows(),
+                source.start.col + (dest.col - at.start.col) % source.cols(),
+            );
+            let row = clipboard.rows.binary_search_by_key(&src.row, |r| r.0).ok()?;
+            let entries = &clipboard.rows[row].1;
+            let i = entries.binary_search_by_key(&src.col, |e| e.0).ok()?;
+            Some((src, &entries[i]))
+        };
         let cells = if single {
             self.visible(sheet, at, all_cells(at, 20_000))
         } else {
-            let mut cells = existing_cells(self.sheets().get(sheet), destination);
-            cells.extend(inputs.keys().copied());
+            let mut cells = existing_cells(self.sheets().get(sheet), tiled);
+            for (r, c) in (0..down).flat_map(|r| (0..across).map(move |c| (r, c))) {
+                let (row, col) = (at.start.row + r * source.rows(), at.start.col + c * source.cols());
+                let copies = clipboard.rows.iter().flat_map(|(r, entries)| entries.iter().map(move |e| (*r, e.0)));
+                let to = copies.map(|(r, c)| CellRef::new(row + (r - source.start.row), col + (c - source.start.col)));
+                cells.extend(to.filter(|&c| tiled.contains(c)));
+            }
             cells.sort_unstable();
             cells.dedup();
             cells
@@ -1203,43 +1282,47 @@ impl SheetsView {
         let keep_cut_formula_text = moved.is_some() || (clipboard.cut && clipboard.move_id.is_none());
         let from_dates = if clipboard.date_1904 { DateSystem::From1904 } else { DateSystem::From1900 };
         let to_dates = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
-        let paste = |v: &mut SheetsView, dest| match inputs.get(&if single { at.start } else { dest }) {
-            Some((_, ClipboardCell::Text(input))) => v.put_input(sheet, dest, input),
-            Some((_, ClipboardCell::Value { value, number_format })) => {
-                let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
-                let cell = s.cell_mut(dest);
-                cell.value = match value {
-                    Value::Number(n)
-                        if from_dates != to_dates && number_format.as_deref().is_some_and(|f| crate::numfmt::has_calendar_date(f, *n)) =>
-                    {
-                        let n = crate::dates::from_serial(n.trunc(), from_dates)
-                            .map(|day| crate::dates::to_serial(day, to_dates) + n.fract())
-                            .unwrap_or(*n);
-                        Value::Number(n)
+        let csv = self.kind == office_core::model::Kind::Csv;
+        let paste = |v: &mut SheetsView, dest| {
+            let Some((src, ClipboardEntry(_, format, held))) = copied(dest) else {
+                v.put_input(sheet, dest, "");
+                if styled {
+                    v.sheets_mut()[sheet].cell_mut(dest).style = None;
+                }
+                return;
+            };
+            let code = clipboard.formats.get(*format).map_or("General", |f| f.number_format.as_str());
+            let (value, formula) = match held {
+                ClipboardCell::Formula { formula, row, .. } if !values => {
+                    let from = CellRef::new(row.unwrap_or(src.row), src.col);
+                    let (rows, cols) = (i64::from(dest.row) - i64::from(from.row), i64::from(dest.col) - i64::from(from.col));
+                    let text = if keep_cut_formula_text { None } else { crate::formula::shift(formula, rows, cols).ok() };
+                    (Value::Empty, Some(text.unwrap_or_else(|| formula.clone())))
+                }
+                // A CSV file holds what the cell showed.
+                ClipboardCell::Value(value) if csv && !clipboard.cut => {
+                    return v.put_input(sheet, dest, &crate::numfmt::format(value, code, from_dates).text);
+                }
+                ClipboardCell::Formula { value, .. } | ClipboardCell::Value(value) => match value {
+                    Value::Number(n) if from_dates != to_dates && crate::numfmt::has_calendar_date(code, *n) => {
+                        let day = crate::dates::from_serial(n.trunc(), from_dates);
+                        (Value::Number(day.map_or(*n, |day| crate::dates::to_serial(day, to_dates) + n.fract())), None)
                     }
-                    _ => value.clone(),
-                };
-                cell.formula = None;
-                cell.origin = Default::default();
-                v.set_general_format(sheet, dest, number_format.as_deref());
+                    _ => (value.clone(), None),
+                },
+            };
+            let is_value = formula.is_none();
+            let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
+            let cell = if styled { s.cell_mut(dest) } else { new_cell(s, dest) };
+            cell.value = value;
+            cell.formula = formula.map(Box::new);
+            cell.origin = Default::default();
+            if styled {
+                cell.style = new_styles.get(*format).copied().filter(|&style| style != 0);
+            } else if is_value && code != "General" {
+                // A value brings its number format to a General cell, so a date reads as one.
+                v.set_general_format(sheet, dest, Some(code));
             }
-            Some((src, ClipboardCell::Formula { formula, row })) => {
-                let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
-                let cell = s.cell_mut(dest);
-                cell.value = Value::Empty;
-                cell.formula = Some(Box::new(if keep_cut_formula_text {
-                    formula.clone()
-                } else {
-                    crate::formula::shift(
-                        formula,
-                        i64::from(dest.row) - i64::from(row.unwrap_or(src.row)),
-                        i64::from(dest.col) - i64::from(src.col),
-                    )
-                    .unwrap_or_else(|_| formula.clone())
-                }));
-                cell.origin = Default::default();
-            }
-            None => v.put_input(sheet, dest, ""),
         };
         let Some(dependents) = dependents else {
             self.change_cells(sheet, &cells, paste);
@@ -1339,7 +1422,12 @@ fn step_changes_values(step: &CStep) -> bool {
         | CStep::Book { .. }
         | CStep::Names { .. }
         | CStep::Part { .. } => true,
-        CStep::SheetMeta { .. } | CStep::RowOrigin { .. } | CStep::Merges { .. } | CStep::MoveSheet { .. } | CStep::Charts { .. } => false,
+        CStep::SheetMeta { .. }
+        | CStep::RowOrigin { .. }
+        | CStep::Merges { .. }
+        | CStep::MoveSheet { .. }
+        | CStep::HideSheet { .. }
+        | CStep::Charts { .. } => false,
     }
 }
 
@@ -1491,6 +1579,18 @@ pub(crate) fn apply_row_origin(s: &mut Sheet, row: u32, target: Option<&Origin>)
         }
     }
 }
+
+/// The cell at `at`, made with its row's or column's format if it isn't there, as typing in
+/// Excel makes it.
+fn new_cell(s: &mut Sheet, at: CellRef) -> &mut SheetCell {
+    let style = if s.cell(at).is_some() { None } else { Some(super::lines::style_at(s, at)).filter(|&i| i != 0) };
+    let cell = s.cell_mut(at);
+    cell.style = style.or(cell.style);
+    cell
+}
+
+/// The most cells a repeated paste fills.
+const MAX_TILED: u64 = 200_000;
 
 fn clipboard_bounds(mut range: Range) -> Range {
     range.end.row = range.end.row.min(range.start.row.saturating_add(100_000));
@@ -2720,6 +2820,92 @@ fn parse_ref(src: &str, at: usize, sheet: Option<String>) -> Option<(Reference, 
         return None;
     }
     Some((Reference { sheet, start: first, end }, len))
+}
+
+/// Applies `patch` to the format of the cell at `at`. Outside borders go around `range`.
+pub(super) fn apply_patch(f: &mut crate::CellFormat, patch: &FormatPatch, at: CellRef, range: Range) {
+    if let Some(b) = patch.bold {
+        f.font.bold = b;
+    }
+    if let Some(i) = patch.italic {
+        f.font.italic = i;
+    }
+    if let Some(u) = patch.underline {
+        f.font.underline = u.then(|| "single".into());
+    }
+    if let Some(s) = patch.strike {
+        f.font.strike = s;
+    }
+    if let Some(n) = &patch.font {
+        f.font.name = Some(n.clone());
+    }
+    if let Some(s) = patch.size {
+        f.font.size = Some(s.clamp(1.0, 409.0));
+    }
+    if let Some(c) = &patch.color {
+        f.font.color = Rgb::parse(c).map(Color::rgb);
+    }
+    if let Some(c) = &patch.fill {
+        match Rgb::parse(c) {
+            Some(rgb) => {
+                f.fill.pattern = "solid".into();
+                f.fill.fg = Some(Color::rgb(rgb));
+            }
+            None => {
+                f.fill.pattern = "none".into();
+                f.fill.fg = None;
+            }
+        }
+    }
+    if let Some(a) = &patch.align {
+        f.alignment.horizontal = (!a.is_empty()).then(|| a.clone());
+    }
+    if let Some(a) = &patch.valign {
+        f.alignment.vertical = (!a.is_empty() && a != "bottom").then(|| a.clone());
+    }
+    if let Some(w) = patch.wrap {
+        f.alignment.wrap = w;
+    }
+    if let Some(code) = &patch.number_format {
+        f.number_format = code.clone();
+    }
+    if let Some(b) = &patch.borders {
+        let thin = || crate::BorderSide { style: Some("thin".into()), color: None };
+        let none = crate::BorderSide::default;
+        match b.as_str() {
+            "all" => {
+                f.border.top = thin();
+                f.border.bottom = thin();
+                f.border.left = thin();
+                f.border.right = thin();
+            }
+            "outside" => {
+                if at.row == range.start.row {
+                    f.border.top = thin();
+                }
+                if at.row == range.end.row {
+                    f.border.bottom = thin();
+                }
+                if at.col == range.start.col {
+                    f.border.left = thin();
+                }
+                if at.col == range.end.col {
+                    f.border.right = thin();
+                }
+            }
+            "bottom" => {
+                if at.row == range.end.row {
+                    f.border.bottom = thin();
+                }
+            }
+            _ => {
+                f.border.top = none();
+                f.border.bottom = none();
+                f.border.left = none();
+                f.border.right = none();
+            }
+        }
+    }
 }
 
 #[cfg(test)]
