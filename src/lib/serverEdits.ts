@@ -195,6 +195,7 @@ export function tabsChanged(now: DocTab[], before: DocTab[]) {
     if (tab?.dirty && tab !== old && !tab.waiting && onServer.has(tab.id)) {
       void diskDigest(tab.id).then((d) => onServer.get(tab.id)?.base !== d && !timers.has(tab.id) && schedule(tab.id, 0))
     }
-    if (tab?.path !== old.path && !now.some((t) => t.path === old.path)) forgetUnsaved(old.path)
+    // As it is by now: it may have been opened again while this code loaded.
+    if (tab?.path !== old.path && !useWorkspace.getState().tabs.some((t) => t.path === old.path)) forgetUnsaved(old.path)
   }
 }

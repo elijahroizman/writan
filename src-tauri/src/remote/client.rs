@@ -928,7 +928,7 @@ pub async fn base(id: String, path: String, sha256: String) -> Result<Vec<u8>, S
 
 // ── The page's commands for servers
 
-/// The page listens for what `tell` says, starting with every server's state.
+/// The page listens for what `tell` says, starting with every server's state and what `ssh` is waiting to hear.
 #[tauri::command]
 pub fn remote_events(events: Channel<Value>) {
     let now: Vec<Value> = {
@@ -940,7 +940,7 @@ pub fn remote_events(events: Channel<Value>) {
             .map(|(id, s)| server_event(id, s))
             .collect()
     };
-    for event in now {
+    for event in now.into_iter().chain(super::askpass::unanswered()) {
         tell(event);
     }
 }

@@ -80,7 +80,7 @@ function onEvent(e: RemoteEvent) {
     useServers.setState((s) => ({ states: { ...s.states, [e.id]: { state: e.state, error: e.error } } }))
     if (e.state === 'online') retryAutosave((tab) => onMachine(tab.path, e.id))
   } else if (e.type === 'question') {
-    useServers.setState((s) => ({ questions: [...s.questions, { question: e.question, host: e.host, text: e.text, kind: e.kind }] }))
+    useServers.setState((s) => ({ questions: [...s.questions.filter((q) => q.question !== e.question), { question: e.question, host: e.host, text: e.text, kind: e.kind }] }))
   } else if (e.type === 'questionGone') {
     useServers.setState((s) => ({ questions: s.questions.filter((q) => q.question !== e.question) }))
   } else if (e.type === 'progress') progress(e.path, e.done, e.total)
