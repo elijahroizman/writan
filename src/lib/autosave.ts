@@ -31,7 +31,7 @@ const setStatus = (tabId: string, status: AutosaveStatus | null) =>
     return next
   })
 
-export type AutosaveBlockReason = 'disabled' | 'kind-disabled' | 'unsaved' | 'browser' | 'legacy-ppt' | 'signed' | 'duplicate-tab'
+export type AutosaveBlockReason = 'disabled' | 'kind-disabled' | 'unsaved' | 'browser' | 'legacy-ppt' | 'signed' | 'duplicate-tab' | 'part'
 
 export interface AutosaveBlock {
   reason: AutosaveBlockReason
@@ -47,6 +47,8 @@ export function autosaveBlock(tab: DocTab, s: AutosaveSettings = useSettings.get
   if (!tab.path) return { reason: 'unsaved', message: 'Save this file once. After that, changes autosave.', canSaveToEnable: isTauri }
   if (tab.path.startsWith('browser:')) return { reason: 'browser', message: 'Only files saved on this computer can autosave.', canSaveToEnable: false }
   if (tab.kind === 'pptx' && tab.path.toLowerCase().endsWith('.ppt')) return { reason: 'legacy-ppt', message: 'Save this PowerPoint file as .pptx first.', canSaveToEnable: true }
+  // The person has to look at it first (lib/replay.ts).
+  if (tab.recovered === 'part') return { reason: 'part', message: 'Some recovered edits are missing.', canSaveToEnable: false }
   if (getEditor(tab.id)?.breaksSignature?.()) return { reason: 'signed', message: 'Saving makes this PDF’s signature invalid, so Writan asks first.', canSaveToEnable: true }
   // Two tabs writing the same file would overwrite each other's changes.
   if (useWorkspace.getState().tabs.some((t) => t.id !== tab.id && t.path === tab.path)) {

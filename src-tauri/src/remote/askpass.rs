@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::{mpsc, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -18,6 +18,15 @@ pub const VAR: &str = "WRITAN_ASKPASS";
 
 /// A question or an answer is at most this long.
 const MAX: u64 = 16 << 10;
+
+/// A connection that may ask.
+struct Connecting {
+    host: String,
+    /// Questions someone hasn't answered yet.
+    open: usize,
+    /// When it started, or when the last question ended.
+    since: Instant,
+}
 
 struct Pending {
     answer: mpsc::Sender<Option<String>>,
@@ -32,8 +41,7 @@ const UNHEARD: Duration = Duration::from_secs(60);
 #[derive(Default)]
 struct State {
     port: Option<u16>,
-    /// The host each token's connection is for.
-    tokens: HashMap<String, String>,
+    tokens: HashMap<String, Connecting>,
     questions: HashMap<String, Pending>,
 }
 
@@ -79,13 +87,25 @@ impl Asking {
             }
         };
         let token = token();
-        state.tokens.insert(token.clone(), host.to_owned());
+        let connecting = Connecting {
+            host: host.to_owned(),
+            open: 0,
+            since: Instant::now(),
+        };
+        state.tokens.insert(token.clone(), connecting);
         Ok(Asking { token, port })
     }
 
     /// The value for `VAR`.
     pub fn var(&self) -> String {
         format!("{}:{}", self.port, self.token)
+    }
+
+    /// How long `ssh` has been on its own. `None` while it waits for an answer.
+    pub fn alone(&self) -> Option<Duration> {
+        let state = state();
+        let c = state.tokens.get(&self.token)?;
+        (c.open == 0).then(|| c.since.elapsed())
     }
 }
 
@@ -105,6 +125,18 @@ fn kind(text: &str, hint: &str) -> &'static str {
     }
 }
 
+/// A question on its way to an answer. Its connection's time starts over when this is dropped.
+struct Open(String);
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        if let Some(c) = state().tokens.get_mut(&self.0) {
+            c.open -= 1;
+            c.since = Instant::now();
+        }
+    }
+}
+
 /// Passes one question to the page, and its answer back.
 fn question(stream: TcpStream) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -113,9 +145,14 @@ fn question(stream: TcpStream) -> std::io::Result<()> {
     let ask: Value = serde_json::from_str(&line)?;
     let given = ask["token"].as_str().unwrap_or_default();
     // A map lookup by a 256-bit random token: timing tells nothing useful.
-    let Some(host) = state().tokens.get(given).cloned() else {
-        return Ok(());
+    let host = match state().tokens.get_mut(given) {
+        Some(c) => {
+            c.open += 1;
+            c.host.clone()
+        }
+        None => return Ok(()),
     };
+    let _open = Open(given.to_owned());
     let text: String = ask["text"]
         .as_str()
         .unwrap_or_default()
@@ -269,5 +306,37 @@ mod tests {
             s.read_to_string(&mut got).unwrap();
             assert_eq!(got, "");
         }
+    }
+
+    #[test]
+    fn the_time_alone_stops_for_a_question_and_starts_over_after_it() {
+        let asking = Asking::start("bbb").unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(asking.alone().unwrap() >= Duration::from_millis(300));
+        let mut ssh = TcpStream::connect((Ipv4Addr::LOCALHOST, asking.port)).unwrap();
+        writeln!(
+            ssh,
+            "{}",
+            json!({ "token": asking.token, "text": "the time test" })
+        )
+        .unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        let id = loop {
+            assert!(Instant::now() < until, "the question didn't come");
+            let state = state();
+            let mut all = state.questions.iter();
+            if let Some((id, _)) = all.find(|(_, q)| q.event["text"] == "the time test") {
+                break id.clone();
+            }
+            drop(state);
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(asking.alone(), None);
+        answer(&id, Some("yes".into()));
+        while asking.alone().is_none() {
+            assert!(Instant::now() < until, "the time didn't start over");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(asking.alone().unwrap() < Duration::from_millis(250));
     }
 }

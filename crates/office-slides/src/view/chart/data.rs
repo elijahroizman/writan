@@ -1,11 +1,13 @@
 //! The inspector addresses series in part order. The plot uses c:order instead.
 use super::*;
 use crate::view::{find_frame, find_frame_mut, SlidesView};
+use office_core::drawing::Theme;
 use office_core::formats::{
     pptx,
     xlsx::chart::{read_data, read_series},
 };
 use office_core::model::{FrameContent, SeriesCache};
+use office_core::opc::Package;
 use serde::Serialize;
 
 #[derive(Clone, Debug, Serialize)]
@@ -70,6 +72,9 @@ fn info(doc: &Document, paint: &Paint, part: Option<&str>, content: &FrameConten
     let target = chart_part.clone().or_else(|| pptx::chart_target(pkg, part?, xml))?;
     let xml = pptx::chart::edited(pkg, &target, edits)?;
     let root = &xml.root;
+    let theme = theme(pkg, &target, paint);
+    let own = theme.as_ref().map(|t| paint.on_theme(t));
+    let paint = own.as_ref().unwrap_or(paint);
     if !bounded_cache(root) {
         return None;
     }
@@ -100,12 +105,10 @@ fn info(doc: &Document, paint: &Paint, part: Option<&str>, content: &FrameConten
     } else {
         let plot = root.path(ns::C, &["chart", "plotArea"])?;
         let color = |c: &Color| paint.color_with_override(c, root.child(ns::C, "clrMapOvr"));
-        let mut offset = 0;
         for group in groups(plot) {
-            let colors = SeriesColors::new(group, &color, paint.theme(), radial(group)).offset(offset);
+            let colors = SeriesColors::new(group, &color, paint.theme(), radial(group));
             let mut order: Vec<_> = group.children_named(ns::C, "ser").enumerate().collect();
             order.sort_by_key(|(i, s)| series_order(s, *i));
-            offset += order.len();
             let mut display = vec![0; order.len()];
             for (i, (index, _)) in order.into_iter().enumerate() {
                 display[index] = i;
@@ -125,11 +128,22 @@ fn info(doc: &Document, paint: &Paint, part: Option<&str>, content: &FrameConten
     (!series.is_empty()).then_some(ChartInfo { title: title.unwrap_or_default(), series })
 }
 
+/// The slide's theme as the chart's own `themeOverride` part changes it, if it has one.
+pub(super) fn theme(pkg: &Package, target: &str, paint: &Paint) -> Option<Theme> {
+    let (_, part) = pkg.related(target, "themeOverride").ok()?.into_iter().next()?;
+    let xml = pkg.xml_shared(&part).ok()?;
+    paint.theme().unwrap_or(&Theme::office()).overridden(&xml)
+}
+
 pub(super) fn groups(plot: &Element) -> impl Iterator<Item = &Element> {
     plot.elements().filter(|e| e.in_ns(ns::C) && e.local.ends_with("Chart"))
 }
 pub(super) fn radial(group: &Element) -> bool {
     matches!(group.local.as_str(), "pieChart" | "pie3DChart" | "doughnutChart" | "ofPieChart")
+}
+/// The points of a series that have a look of their own.
+pub(super) fn styled(series: &Element) -> std::collections::HashMap<usize, &Element> {
+    series.children_named(ns::C, "dPt").filter_map(|p| Some((val(p, "idx")?.parse().ok()?, p))).collect()
 }
 pub(super) fn series_order(s: &Element, i: usize) -> usize {
     val(s, "order").and_then(|v| v.parse().ok()).unwrap_or(i)

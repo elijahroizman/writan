@@ -80,8 +80,13 @@ export function documentWaiting(tabId: string) {
   if (p) p.waited = true
 }
 
+let ready = (_tabId: string) => {}
+/** Hears when a tab's editor has its whole document, with what could be put back of what a crash left unsaved. */
+export const whenReady = (f: typeof ready) => void (ready = f)
+
 /** The editor has drawn the document. Only the first time after it was opened counts. */
 export function documentReady(tabId: string) {
+  ready(tabId)
   const p = pending.get(tabId)
   if (!p || p.background) return
   pending.delete(tabId)
