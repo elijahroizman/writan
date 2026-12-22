@@ -66,7 +66,18 @@ import { showPartHistory } from '../../state/partHistory'
 import { useShared } from '../../collab/useShared'
 import { PeerDots } from '../../collab/cursors'
 import { keyLabel } from '../../lib/keys'
-import { usePlaces } from '../../collab/state'
+import { keepTyped, usePlaces } from '../../collab/state'
+
+/** A cell being typed in: what's typed so far, and what the cell said before. */
+interface Draft {
+  text: string
+  original: string
+  sheet: number
+  row: number
+  col: number
+  /** Someone deleted the cell. */
+  gone?: boolean
+}
 
 const NUMBER_FORMATS = [
   { value: 'General', label: 'General' },
@@ -165,7 +176,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   )
   const markDirty = useWorkspace((s) => s.markDirty)
   const [editing, setEditing] = useState<string | null>(null)
-  const draft = useRef<{ text: string; original: string; sheet: number; row: number; col: number } | null>(null)
+  const draft = useRef<Draft | null>(null)
   const [zoom, setZoom] = useState(1)
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null)
   const [filterMenu, setFilterMenu] = useState<{ row: number; col: number; anchor: { x: number; y: number } } | null>(null)
@@ -182,6 +193,21 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     let revision = engine.revision
     let dirty = engine.state.dirty
     return engine.subscribe(() => {
+      // Someone else's rows, columns or sheets moved the cell being typed in, or what it refers to.
+      const d = draft.current
+      const moved = d && engine.doc.typingMoved(d.text)
+      if (d && moved) {
+        const { at, text } = JSON.parse(moved) as { at: [number, number, number] | null; text: string }
+        if (at) [d.sheet, d.row, d.col] = at
+        else d.gone = true
+        if (text !== d.text) {
+          const caret = editorEl.current?.selectionStart ?? d.text.length
+          pointer.current = null
+          pendingCaret.current = Math.max(0, caret + text.length - d.text.length)
+          d.text = text
+          setEditing(text)
+        }
+      }
       if (engine.revision !== revision || engine.state.dirty !== dirty) {
         revision = engine.revision
         dirty = engine.state.dirty
@@ -237,15 +263,29 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     setDraft(text)
   }
 
+  /** Stops following the cell being typed in, whose text goes in or is dropped now. */
+  const endDraft = () => {
+    draft.current = null
+    engine.doc.typingEnded()
+  }
+
+  /** What's typed goes in the workbook now. When someone deleted its cell it can't, so it's kept to copy. */
+  const keepIfGone = (d: Draft): boolean => {
+    if (!d.gone) return false
+    if (d.text !== d.original && d.text) keepTyped(tab.id, d.text)
+    return true
+  }
+
   const setDraft = (text: string | null) => {
     // Stopping on another sheet (clicked to while pointing) goes back to the cell being edited.
     const d0 = draft.current
-    if (text === null && d0 && d0.sheet !== engine.state.sheet) engine.run({ cmd: 'select', sheet: d0.sheet, anchor: [d0.row, d0.col], focus: [d0.row, d0.col] })
-    if (text === null) draft.current = null
+    if (text === null && d0 && !d0.gone && d0.sheet !== engine.state.sheet) engine.run({ cmd: 'select', sheet: d0.sheet, anchor: [d0.row, d0.col], focus: [d0.row, d0.col] })
+    if (text === null) endDraft()
     else if (draft.current) draft.current.text = text
     else {
       const { sheet, focus: [row, col] } = engine.state
       draft.current = { text, original: engine.cell?.input ?? '', sheet, row, col }
+      engine.doc.typingStarted(sheet, row, col)
     }
     setEditing(text)
     markDirty(tab.id, engine.state.dirty || !!(draft.current && draft.current.text !== draft.current.original))
@@ -254,9 +294,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const flushDraft = () => {
     const d = draft.current
     if (!d) return
-    draft.current = null
+    endDraft()
     setEditing(null)
-    if (d.text === d.original) return
+    if (keepIfGone(d) || d.text === d.original) return
     // With no chance to ask, a value the cell's validation stops is dropped rather than saved.
     if (engine.validate(d.sheet, d.row, d.col, d.text)?.style === 'stop') return
     engine.run({ cmd: 'input', sheet: d.sheet, row: d.row, col: d.col, text: d.text })
@@ -280,9 +320,10 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     const d = draft.current
     const [r, c] = d ? [d.row, d.col] : engine.state.focus
     const targetSheet = d?.sheet ?? engine.state.sheet
-    draft.current = null
+    endDraft()
     setEditing(null)
     pointer.current = null
+    if (d && keepIfGone({ ...d, text })) return
     // On to the next cell that shows, past hidden rows and columns.
     const g = engine.geometryOf(targetSheet)
     const next: [number, number] =
