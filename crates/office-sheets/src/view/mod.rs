@@ -97,6 +97,9 @@ pub enum CStep {
         before: Box<(Vec<crate::DefinedName>, office_core::model::Origin)>,
         after: Box<(Vec<crate::DefinedName>, office_core::model::Origin)>,
     },
+    /// Formulas' results as they were and became, as working them out again doesn't bring back one
+    /// Writan can't work out. Only in the undo history: other copies work out their own.
+    Results(Vec<crate::calc::Result>),
     /// An imported Excel part whose references changed, outside the editable sheet model.
     Part { name: String, before: Vec<u8>, after: Vec<u8> },
 }
@@ -190,6 +193,7 @@ impl Step for CStep {
                 }
                 CStep::Charts { before, after, .. } => (before.len() + after.len()) * 1024,
                 CStep::Names { before, after } => (before.0.len() + after.0.len()) * 128 + 256,
+                CStep::Results(results) => std::mem::size_of_val(results.as_slice()),
                 CStep::Part { name, before, after } => name.capacity() + before.capacity() + after.capacity(),
             }
     }
@@ -507,6 +511,8 @@ pub struct SheetsView {
     /// (`undone_key`), to find where what was typed on one goes if it's dropped.
     undone: Vec<(String, Vec<Shift>)>,
     pub(crate) journal: Option<office_engine::collab::Journal<CStep>>,
+    /// While a change's formulas are worked out: the results that change with it, for undo.
+    results: Option<crate::calc::Changes>,
 }
 
 /// A block of the grid drawn: items in grid pixels.
@@ -656,6 +662,7 @@ impl SheetsView {
             trail: None,
             undone: Vec::new(),
             journal: None,
+            results: None,
         }
     }
 
@@ -801,11 +808,8 @@ impl SheetsView {
             }
             self.calc = Some(engine);
         }
-        let calc = self.calc.as_ref().unwrap();
-        self.circular = match calc.cycle_keys() {
-            Some(keys) => crate::evaluate_parsed(&self.doc, self.now, &calc.parsed, keys, &self.circular, Some(&calc.tables)),
-            None => Vec::new(),
-        };
+        let calc = self.calc.as_mut().unwrap();
+        self.circular = calc.find_circular(&self.doc, self.now, &self.circular);
         let mut zeroed = false;
         if let Body::Workbook { sheets } = &mut self.doc.body {
             for &(s, c) in &self.circular {
@@ -906,6 +910,7 @@ impl SheetsView {
             | CStep::MoveSheet { .. }
             | CStep::HideSheet { .. }
             | CStep::RenameSheet { .. }
+            | CStep::Results(_)
             | CStep::Charts { .. } => {}
         }
     }
@@ -925,7 +930,7 @@ impl SheetsView {
             self.calc = Some(engine);
         }
         let mut calc = self.calc.take().unwrap();
-        let circular = calc.evaluate_all(&mut self.doc, self.now, &self.circular);
+        let circular = calc.evaluate_all(&mut self.doc, self.now, &self.circular, self.results.as_mut());
         self.has_formulas = calc.formula_count() > 0;
         self.circular = circular;
         self.calc = if self.has_formulas { Some(calc) } else { None };
@@ -948,7 +953,7 @@ impl SheetsView {
             self.circular.clear();
             return;
         }
-        let (circular, dirty) = calc.evaluate_incremental(&mut self.doc, self.now, changed_cells, &self.circular);
+        let (circular, dirty) = calc.evaluate_incremental(&mut self.doc, self.now, changed_cells, &self.circular, self.results.as_mut());
         self.has_formulas = calc.formula_count() > 0;
         self.circular = circular;
         self.calc = if self.has_formulas { Some(calc) } else { None };
@@ -1242,7 +1247,7 @@ impl SheetsView {
         self.grid(sheet);
         self.ensure_cf_rules(sheet);
         let SheetsView { doc, measure, styles, cache, grids, cf_cache, calc, .. } = self;
-        let kept = calc.as_ref().map(|c| &c.kept).filter(|k| !k.is_empty());
+        let kept = calc.as_ref().filter(|c| c.any_not_worked_out());
         let doc: &Document = doc;
         let rules = &cf_cache[&sheet];
         let grid = &grids[&sheet];
@@ -1429,7 +1434,7 @@ impl SheetsView {
             }
             borders_of(doc, f, cx, cy, cw, ch, &mut borders);
             // A formula that kept the file's result: a small mark in the top-left corner.
-            if kept.is_some_and(|k| k.contains(&(sheet, at.row, at.col))) {
+            if kept.is_some_and(|k| k.not_worked_out(&(sheet, at.row, at.col))) {
                 let size = 6.0f64.min(cw / 2.0).min(ch / 2.0);
                 items.push(Item::Path {
                     x: r(cx),
@@ -1844,13 +1849,13 @@ impl SheetsView {
     /// Whether the formula at `at` was due to be worked out again but kept the result stored in
     /// the file, because it uses something Writan can't work out or reads a formula that does.
     pub fn kept(&self, sheet: usize, at: CellRef) -> bool {
-        self.calc.as_ref().is_some_and(|c| c.kept.contains(&(sheet, at.row, at.col)))
+        self.calc.as_ref().is_some_and(|c| c.not_worked_out(&(sheet, at.row, at.col)))
     }
 
     /// After a pass: a workbook with kept results asks Excel to work everything out on open. It
     /// stays asked, as the results that were kept are in the file's history of this session.
     fn note_kept(&mut self) {
-        if self.calc.as_ref().is_some_and(|c| !c.kept.is_empty()) && self.kind == Kind::Sheets {
+        if self.calc.as_ref().is_some_and(|c| c.any_not_worked_out()) && self.kind == Kind::Sheets {
             crate::excel_mut(&mut self.doc).recalc_on_open = true;
         }
     }

@@ -68,6 +68,9 @@ impl CStep {
             CStep::Charts { sheet, before, after } => CStep::Charts { sheet: *sheet, before: after.clone(), after: before.clone() },
             CStep::Names { before, after } => CStep::Names { before: after.clone(), after: before.clone() },
             CStep::Part { name, before, after } => CStep::Part { name: name.clone(), before: after.clone(), after: before.clone() },
+            CStep::Results(results) => {
+                CStep::Results(results.iter().map(|(key, before, after)| (*key, after.clone(), before.clone())).collect())
+            }
         }
     }
 }
@@ -194,6 +197,7 @@ fn step_references_sheet(step: &CStep, sheet_name: &str) -> bool {
         | CStep::RemoveSheet { .. }
         | CStep::MoveSheet { .. }
         | CStep::HideSheet { .. }
+        | CStep::Results(_)
         | CStep::RenameSheet { .. } => false,
     }
 }
@@ -1115,6 +1119,8 @@ impl Shared for SheetsView {
                 "before": fingerprint(&collab::base64(before)),
                 "after": collab::base64(after),
             }),
+            // Never sent: see its description.
+            CStep::Results(_) => Value::Null,
         }
     }
 
