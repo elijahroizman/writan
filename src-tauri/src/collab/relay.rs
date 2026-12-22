@@ -199,6 +199,13 @@ impl Session {
             held: None,
         }
     }
+
+    /// Forgets what a connection that's gone still had held back.
+    fn let_go(&mut self, conn: ConnId) {
+        if let Some(held) = &mut self.held {
+            held.retain(|(c, _)| *c != conn);
+        }
+    }
 }
 
 /// A connection's place: the session its URL named, and once its hello is accepted, who it is.
@@ -640,8 +647,10 @@ impl Relay {
         }
         match &*tag.t {
             "op" => match serde_json::from_str::<OpIn>(text) {
-                Ok(_) if self.holds(conn, text) => Vec::new(),
-                Ok(op) => self.op(conn, op),
+                Ok(op) => match self.hold_back(conn, text) {
+                    Some(out) => out,
+                    None => self.op(conn, op),
+                },
                 Err(e) => vec![error(conn, "bad-message", &format!("Bad op: {e}"))],
             },
             "presence" => match serde_json::from_str::<PresenceIn>(text) {
@@ -700,6 +709,8 @@ impl Relay {
         let (Some(joined), Some(session)) = (c.joined, self.sessions.get_mut(&c.session)) else {
             return out;
         };
+        // If that copy comes back, it sends its change again.
+        session.let_go(conn);
         if let Some(i) = session.members.iter().position(|m| m.conn == conn) {
             let m = session.members.remove(i);
             session.gone.retain(|g| g.client != m.client);
@@ -921,6 +932,7 @@ impl Relay {
             .position(|m| m.client == hello.client)
         {
             let old = session.members.remove(i);
+            session.let_go(old.conn);
             self.conns.remove(&old.conn);
             out.push(Outgoing::Close(old.conn));
             broadcast(session, None, &leave(&old.client), &mut out);
@@ -1072,15 +1084,20 @@ impl Relay {
         out
     }
 
-    /// Keeps a change for later while the host is stopping, unless it's the host's own.
-    fn holds(&mut self, conn: ConnId, text: &str) -> bool {
+    /// Keeps a change for later while the host is stopping, unless it's the host's own: `None`
+    /// when it counts now. A copy has one change out at a time, so one that sends another isn't
+    /// Writan's, and is let go before it can fill the memory.
+    fn hold_back(&mut self, conn: ConnId, text: &str) -> Option<Vec<Outgoing>> {
         let (id, host) = self.place(conn);
-        let held = self.sessions.get_mut(&id).and_then(|s| s.held.as_mut());
-        let Some(held) = held.filter(|_| !host) else {
-            return false;
-        };
+        let session = self.sessions.get_mut(&id).filter(|_| !host)?;
+        let held = session.held.as_mut()?;
+        if held.iter().any(|(c, _)| *c == conn) {
+            let mut out = self.disconnect(conn);
+            out.push(Outgoing::Close(conn));
+            return Some(out);
+        }
         held.push((conn, text.to_owned()));
-        true
+        Some(Vec::new())
     }
 
     /// Tells the host that a copy has nothing left to send.
@@ -1113,7 +1130,6 @@ impl Relay {
             )];
         }
         let held = session.held.take().unwrap_or_default();
-        // From a connection that's gone, it's answered nothing: that copy sends it again.
         held.iter()
             .flat_map(|(conn, text)| self.handle(*conn, text))
             .collect()
@@ -1740,6 +1756,36 @@ mod tests {
             (&json!("a:1"), &json!(2))
         );
         assert_eq!(to(&r.handle(2, &op("a:2")), 1)[0]["seq"], 3);
+    }
+
+    #[test]
+    fn a_change_held_back_goes_with_its_connection() {
+        let mut r = registered();
+        join(&mut r, 1, &host_hello("h"));
+        let hello = |client: &str| {
+            let mut m: Value = serde_json::from_str(&guest_hello(client)).unwrap();
+            m["clientKey"] = json!("k");
+            m.to_string()
+        };
+        let op = |id: &str| format!(r#"{{"t":"op","id":"{id}","base":0,"steps":[]}}"#);
+        let held = |r: &Relay| r.sessions[S].held.as_ref().unwrap().len();
+        join(&mut r, 2, &hello("g"));
+        r.handle(1, r#"{"t":"hold","on":true}"#);
+        r.handle(2, &op("g:1"));
+        // A bad connection: it comes back again and again, and sends the same change each time.
+        for conn in 3..20 {
+            if conn % 2 == 0 {
+                r.disconnect(conn - 1);
+            }
+            join(&mut r, conn, &hello("g"));
+            r.handle(conn, &op("g:1"));
+            assert_eq!(held(&r), 1);
+        }
+        // Nor can one connection pile them up.
+        let out = r.handle(19, &op("g:2"));
+        assert!(closed(&out, 19));
+        assert_eq!(held(&r), 0);
+        assert!(r.handle(1, r#"{"t":"hold","on":false}"#).is_empty());
     }
 
     #[test]
