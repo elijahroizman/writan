@@ -138,9 +138,12 @@ function attrLocal(el: Element, localName: string) {
 /** The package path of the part a relationship of `type` from the main document points at. */
 function partPath(rels: Document | null, type: string, fallback: string) {
   const rel = rels && els(rels, 'Relationship', REL).find((r) => r.getAttribute('Type') === type)
-  const target = rel?.getAttribute('Target')
-  if (!target) return fallback
-  return target.startsWith('/') ? target.slice(1) : `word/${target}`
+  return rel ? targetPath(rel) || fallback : fallback
+}
+
+function targetPath(rel: Element) {
+  const target = rel.getAttribute('Target')
+  return !target || target.startsWith('/') ? (target?.slice(1) ?? '') : `word/${target}`
 }
 
 type Zip = import('jszip')
@@ -414,6 +417,9 @@ function placeReply(doc: Document, markers: MarkerIndex, threadId: string, reply
   }
 }
 
+/** The parts besides document.xml that a comment can be in: notes, headers and footers. */
+const storyPaths = (rels: Document) => els(rels, 'Relationship', REL).filter((r) => /\/(footnotes|endnotes|header|footer)$/.test(r.getAttribute('Type') ?? '')).map(targetPath)
+
 function removeMarkers(doc: Document, ids: ReadonlySet<string>) {
   for (const name of ['commentRangeStart', 'commentRangeEnd']) for (const m of els(doc, name)) if (ids.has(attr(m, 'id'))) m.remove()
   for (const ref of els(doc, 'commentReference')) {
@@ -517,6 +523,17 @@ export async function writeComments(bytes: Uint8Array, threads: readonly Thread[
       for (const t of threads) for (const r of t.replies) if (!r.inFile) placeReply(doc, markers, t.id, r)
     }
     zip.file('word/document.xml', serialize(doc))
+  }
+
+  // Nor in a note, a header or a footer, whose markers would point at a comment that's gone.
+  if (deleted.size > 0) {
+    for (const path of new Set(storyPaths(rels))) {
+      const xml = await zip.file(path)?.async('string')
+      if (!xml || !/comment(Range|Reference)/.test(xml)) continue
+      const story = parse(xml)
+      removeMarkers(story, deleted)
+      zip.file(path, serialize(story))
+    }
   }
 
   // comments.xml: drop deleted comments, add new ones. Comments from the file stay as they were.
