@@ -12,13 +12,14 @@ pub(super) fn depth(out: &mut Vec<Item>, a: Point, z: Point, fill: String, bar: 
     }
 }
 
-pub(super) fn radar(ctx: &mut Ctx, style: StyleId, l: &Layer, plot: &Element, b: Boxed, out: &mut Vec<Item>) {
+pub(super) fn radar(ctx: &mut Ctx, texts: &Texts, l: &Layer, plot: &Element, b: Boxed, out: &mut Vec<Item>) {
     let n = l.count();
     if n == 0 {
         return;
     }
     let scale = scaling(axis(plot, l.group, false));
     let Some((lo, hi)) = scale.range(l.chart.series.iter().flat_map(|s| s.cache.values.iter().flatten().copied()), true) else { return };
+    let style = texts.style(ctx, axis(plot, l.group, true));
     let px = ctx.styles.get(style).full_px;
     let radius = (b.w * 0.39).min(b.h * 0.5 - px * 1.6).max(1.);
     let xy = |i: usize, t: f64| {
