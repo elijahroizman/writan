@@ -532,9 +532,9 @@ try {
     const { mainThread, ...rest } = stats
     console.log(JSON.stringify({ type, file, appMs, ...rest, mainThread: summarizeMainThread({ typing: mainThread }), errors: logs, failures }, null, 2))
   } else if (type === 'docx-columns') {
-    // A normal-sized document in two columns of text, of one width or two: opening it, typing at
-    // the top of the first column and of a second one, and moving the caret up and down across
-    // where one column ends. `caretX` is where the click went: right of 420 is the
+    // A document in two columns of text, of one width or two: opening it, typing at the top of the
+    // first column and of a second one, and moving the caret up and down across where one column
+    // ends. `caretX` is where the click went: right of 420 is the
     // second column.
     const file = target ?? `${root}generated/columns-document.docx`
     await resetProbe(page)
