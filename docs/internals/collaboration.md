@@ -143,6 +143,19 @@ The relay takes a change once. When a copy's change has the id of its last one, 
 
 Someone who sleeps or loses the network says nothing. iroh asks the other side for a sign of life every 5 seconds, and both sides give the other up after 12 seconds of nothing (`SILENCE` in `p2p.rs`). QUIC has a limit of its own, set to the same, but it starts again when iroh tries another way to the other side.
 
+## When sharing stops
+
+The others' last changes are usually still on their way: a copy sends one at a time. So before the host stops sharing, closes the tab, quits or installs an update, its page gets them first (`collect` in `session.ts`):
+
+1. The host sends `closing`, which the relay passes to everyone else. A guest's copy commits what's being typed in a cell, and once everything it made has come back from the relay it sends `settled`, which the relay passes to the host.
+2. The host waits for all of them. It stops waiting for whoever leaves, when nobody has sent anything for 3 seconds (someone asleep, or on a version that doesn't answer), after 15 seconds, or when the person clicks **Don't Wait** in the dialog that says whose changes it waits for (`Collecting.tsx`).
+3. The host sends `hold`. From then on the relay keeps everyone else's changes to itself, and answers `held` after every change it took before. What the host saves next has all the changes that count, and no guest is shown a change as taken that isn't in the file.
+4. The document is saved, and `end` goes out. A copy that still has something unsent says that it didn't arrive, and to save a copy.
+
+The host's own changes go out before `end` too, so the others' copies end with them. A guest who leaves waits up to 3 seconds for theirs to arrive, and is asked before leaving with something unsent. A change with no steps, only an `extra`, counts like any other, once it's queued (`flush` or `collabStage`).
+
+When the host calls it off (Cancel in the question about unsaved changes, or an update that wasn't installed), it sends `hold` with `on: false`, and the relay takes the changes it kept in the order they came.
+
 ## On the local network
 
 Without the internet, the session's code is for the local network, and starts with 0. The host's app runs a second iroh endpoint for it (`P2pHost::local` in `p2p.rs`): no relays and nothing asked of any server, on UDP port 47812 when it's free, so a firewall can allow it. Everything after the lookup is the same as over the internet: QUIC, encrypted, with iroh checking the endpoint's key; the `{ session, key, name, engine }` frame; the two words; **Let in** or **Deny** for every person and every agent; and a seat for the guest's agents.
