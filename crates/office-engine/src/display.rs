@@ -196,7 +196,7 @@ pub fn paint_flow(ctx: &mut Ctx, flow: &FlowLayout, x: f64, y: f64, rows: (f64, 
             BlockBox::Para(p) => paint_lines(ctx, p, x, y, rows, sink),
             BlockBox::Table(t) if t.anchor.is_none() => paint_table(ctx, t, x, y, rows, sink),
             BlockBox::Table(_) => {}
-            BlockBox::Preview { path, y: top, flow, blocks } if *top < rows.1 && *top + flow.height > rows.0 => {
+            BlockBox::Preview { path, y: top, flow, blocks, .. } if *top < rows.1 && *top + flow.height > rows.0 => {
                 let mut objects = PreviewObjects { blocks, objects: sink.objects };
                 // Paths in it start from its own blocks.
                 let outer = sink.links;

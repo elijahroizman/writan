@@ -211,7 +211,7 @@ fn placed(block: &BlockBox, story: &[Block], styles: &[String], dy: f64, prefix:
                 }
             }
         }
-        BlockBox::Preview { path, y, flow, blocks } => {
+        BlockBox::Preview { path, y, flow, blocks, .. } => {
             let prefix = [prefix, &path.0].concat();
             flow.blocks.iter().for_each(|b| placed(b, blocks, styles, dy + y, &prefix, out));
         }

@@ -241,6 +241,8 @@ pub enum BlockBox {
         y: f64,
         flow: FlowLayout,
         blocks: Arc<[Block]>,
+        /// The width it was given to lay out in.
+        across: f64,
     },
     /// Markup with nothing to lay out.
     Empty {
@@ -580,14 +582,14 @@ pub fn layout_block(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolve
         }
         Block::Raw { preview, .. } if !preview.is_empty() => {
             let flow = resolver.preview(ctx, cache, &path, preview, width);
-            BlockBox::Preview { path, y: 0.0, flow, blocks: preview.clone() }
+            BlockBox::Preview { path, y: 0.0, flow, blocks: preview.clone(), across: width }
         }
         Block::Raw { .. } => BlockBox::Empty { path, y: 0.0 },
     }
 }
 
 /// Whether block `i` is a drop cap that sits beside the next one: a paragraph on the same page.
-pub(crate) fn cap_beside(blocks: &[BlockBox], i: usize) -> bool {
+pub fn cap_beside(blocks: &[BlockBox], i: usize) -> bool {
     matches!(&blocks[i], BlockBox::Para(p) if p.spec.floats)
         && matches!(blocks.get(i + 1), Some(BlockBox::Para(p)) if !p.spec.floats && !p.keep.page_break_before)
 }
@@ -595,53 +597,82 @@ pub(crate) fn cap_beside(blocks: &[BlockBox], i: usize) -> bool {
 /// Places laid-out blocks one under another, with the space between two paragraphs as
 /// [`Resolver::larger_spacing`] says, and answers the flow's height.
 pub fn restack(blocks: &mut [BlockBox], larger_spacing: bool) -> f64 {
-    let mut y = 0.0;
-    let mut prev_after: f64 = 0.0;
-    // A drop cap, waiting for the top of the paragraph it's beside.
-    let mut floating: Option<usize> = None;
+    let mut stack = Stack::default();
     for i in 0..blocks.len() {
+        stack.place(blocks, i, larger_spacing);
+    }
+    stack.y + stack.after
+}
+
+/// Places block `i` under the ones before it, where [`restack`] does.
+pub fn stack_block(blocks: &mut [BlockBox], i: usize, larger_spacing: bool) {
+    Stack::under(blocks, i).place(blocks, i, larger_spacing);
+}
+
+/// How far down blocks placed one under another go.
+#[derive(Default)]
+struct Stack {
+    y: f64,
+    /// The space after the last paragraph.
+    after: f64,
+    /// A drop cap, waiting for the top of the paragraph it's beside.
+    cap: Option<usize>,
+}
+
+impl Stack {
+    /// The blocks before `i`, which are placed.
+    fn under(blocks: &[BlockBox], i: usize) -> Stack {
+        let cap = i.checked_sub(1).filter(|&k| cap_beside(blocks, k));
+        let last = blocks[..cap.unwrap_or(i)].iter().rposition(|b| !matches!(b, BlockBox::Empty { .. }));
+        let Some(last) = last else { return Stack { cap, ..Stack::default() } };
+        let mut y = blocks[last].bottom_y();
+        if let Some(BlockBox::Para(f)) = last.checked_sub(1).filter(|&k| cap_beside(blocks, k)).map(|k| &blocks[k]) {
+            y = y.max(f.y + f.layout.height);
+        }
+        let after = if let BlockBox::Para(p) = &blocks[last] { p.spec.space_after } else { 0.0 };
+        Stack { y, after, cap }
+    }
+
+    fn place(&mut self, blocks: &mut [BlockBox], i: usize, larger_spacing: bool) {
         let beside = cap_beside(blocks, i);
         let top = match &mut blocks[i] {
             BlockBox::Para(p) if beside => {
-                p.y = y + prev_after;
-                floating = Some(i);
-                continue;
+                p.y = self.y + self.after;
+                self.cap = Some(i);
+                return;
             }
             BlockBox::Para(p) => {
                 let before = p.spec.space_before;
-                y += if larger_spacing { prev_after.max(before) } else { prev_after + before };
-                prev_after = p.spec.space_after;
-                p.y = y;
-                y += p.layout.height;
+                self.y += if larger_spacing { self.after.max(before) } else { self.after + before };
+                self.after = p.spec.space_after;
+                p.y = self.y;
+                self.y += p.layout.height;
                 p.y
             }
             BlockBox::Table(t) => {
-                y += prev_after;
-                prev_after = 0.0;
-                t.y = y;
-                y += t.height;
+                self.y += std::mem::take(&mut self.after);
+                t.y = self.y;
+                self.y += t.height;
                 t.y
             }
             BlockBox::Preview { y: top, flow, .. } => {
-                y += prev_after;
-                prev_after = 0.0;
-                *top = y;
-                y += flow.height;
+                self.y += std::mem::take(&mut self.after);
+                *top = self.y;
+                self.y += flow.height;
                 *top
             }
             BlockBox::Empty { y: top, .. } => {
-                *top = y;
-                continue;
+                *top = self.y;
+                return;
             }
         };
-        if let Some(BlockBox::Para(f)) = floating.take().map(|f| &mut blocks[f]) {
+        if let Some(BlockBox::Para(f)) = self.cap.take().map(|f| &mut blocks[f]) {
             // It sits at the top of the block it floats beside, and what comes after starts
             // below it even when that block is shorter.
             f.y = top;
-            y = y.max(top + f.layout.height);
+            self.y = self.y.max(top + f.layout.height);
         }
     }
-    y + prev_after
 }
 
 impl BlockBox {
@@ -653,12 +684,13 @@ impl BlockBox {
         }
     }
 
-    /// The width it was given to lay out in, where that's known.
+    /// The width it was given to lay out in: none without anything to lay out.
     pub fn across(&self) -> Option<f64> {
         match self {
             BlockBox::Para(p) => Some(p.layout.width),
             BlockBox::Table(t) => Some(t.across),
-            _ => None,
+            BlockBox::Preview { across, .. } => Some(*across),
+            BlockBox::Empty { .. } => None,
         }
     }
 
