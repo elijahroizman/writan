@@ -417,6 +417,13 @@ export async function pickSavePath(suggestedName: string, kind: DocKind, near?: 
   return confirmReplace(`${path}.${ext}`)
 }
 
+/** Like pickSavePath, for a file of any kind, whose `name` has its extension already. */
+export async function pickAnyPath(name: string, near?: string | null): Promise<string | null> {
+  if (!isTauri) return `browser:/${crypto.randomUUID()}/${name}`
+  const { save } = await dialog()
+  return await save({ defaultPath: suggestedPath(name, near) })
+}
+
 /** `path`, or null when a file is there and the user keeps it. */
 export async function confirmReplace(path: string): Promise<string | null> {
   if (!(await pathExists(path))) return path

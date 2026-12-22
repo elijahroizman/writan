@@ -5,7 +5,7 @@ import { Priority } from '../engine/client'
 import type { Box, PageInfo } from '../engine/protocol'
 import type { DocStore } from '../engine/store'
 import type { Layout, ZoomMode } from './layout'
-import { clampZoom, computeLayout, fitZoom, mostVisible, pageAt, pageLeft, pagesIn, stepZoom } from './layout'
+import { clampZoom, computeLayout, fitWidth, fitZoom, mostVisible, pageAt, pageLeft, pagesIn, stepZoom } from './layout'
 import { PageRenderer } from './PageRenderer'
 import { usePdfDarkPage } from '../../../engine/pageColors'
 
@@ -71,7 +71,7 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
   const [range, setRange] = useState<[number, number]>([0, -1])
   const [current, setCurrent] = useState(0)
   const fitPage = pages[Math.min(zoomState.fitIndex, pages.length - 1)]
-  const widest = useMemo(() => pages.reduce((w, p) => Math.max(w, p.width), 0), [pages])
+  const widest = useMemo(() => fitWidth(pages), [pages])
   const zoom = zoomState.mode && viewport.width ? fitZoom(zoomState.mode, fitPage, viewport, widest) : zoomState.zoom
   const layout = useMemo(() => computeLayout(pages, zoom, viewport.width), [pages, zoom, viewport.width])
   const layoutRef = useRef(layout)

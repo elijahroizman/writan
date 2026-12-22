@@ -166,12 +166,25 @@ property('fitZoom is always a finite zoom', tuple(elements(['auto', 'page-width'
 
 const pages = array(record({ width: float(1, 3000, false), height: float(1, 3000, false) }), 40, 1)
 
-// A turned page in a document of upright ones used to run off both sides at the fit zoom.
-property('at a fit zoom every page fits the width', tuple(elements(['auto', 'page-width', 'page-fit']), pages, int(0, 39), float(200, 3000, false), float(200, 3000, false)), ([mode, ps, at, vw, vh]) => {
-  const widest = Math.max(...ps.map((p) => p.width))
-  const zoom = layout.fitZoom(mode, ps[at % ps.length], { width: vw, height: vh }, widest)
-  const l = layout.computeLayout(ps, zoom, vw)
+// A turned page in a document of upright ones used to run off both sides at the fit zoom. A page
+// much wider than the rest (a banner) is scrolled across instead of shrinking them all.
+property('at a fit zoom every page but a much wider one fits the width', tuple(elements(['auto', 'page-width', 'page-fit']), pages, int(0, 39), float(200, 3000, false), float(200, 3000, false)), ([mode, ps, at, vw, vh]) => {
+  const fit = ps[at % ps.length]
+  const zoom = layout.fitZoom(mode, fit, { width: vw, height: vh }, layout.fitWidth(ps))
+  const median = ps.map((p) => p.width).sort((a, b) => a - b)[(ps.length - 1) >> 1]
+  const usual = ps.filter((p) => p.width <= median * 2.5 || p === fit)
+  const l = layout.computeLayout(usual, zoom, vw)
   if (zoom > layout.MIN_ZOOM) assert.ok(l.width <= vw + 1e-6, 'a page is wider than the window')
+  assert.ok(layout.fitWidth(ps) >= median, 'the usual pages count')
+})
+
+const similar = array(record({ width: float(300, 700, false), height: float(1, 3000, false) }), 40, 1)
+
+property('one very wide page leaves the others at their fit zoom', tuple(similar, float(10, 100, false), float(400, 3000, false), float(400, 3000, false)), ([ps, times, vw, vh]) => {
+  const wide = [...ps, { width: Math.max(...ps.map((p) => p.width)) * times, height: 100 }]
+  for (const mode of ['auto', 'page-width', 'page-fit']) {
+    assert.equal(layout.fitZoom(mode, ps[0], { width: vw, height: vh }, layout.fitWidth(wide)), layout.fitZoom(mode, ps[0], { width: vw, height: vh }, layout.fitWidth(ps)))
+  }
 })
 
 property('pages are laid out top to bottom, and found again by position', tuple(pages, anyNumber, float(0, 4000, false), float(-500, 100000, false), float(0, 3000, false)), ([ps, z, vw, top, span]) => {

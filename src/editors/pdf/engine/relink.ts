@@ -34,12 +34,12 @@ const latin1 = (bytes: Uint8Array) => {
 }
 const ascii = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0))
 const startsWith = (bytes: Uint8Array, at: number, word: string) => [...word].every((c, i) => bytes[at + i] === c.charCodeAt(0))
-const refs = (text: string) => [...text.matchAll(REF)].map((m) => Number(m[1]))
+export const refs = (text: string) => [...text.matchAll(REF)].map((m) => Number(m[1]))
 
 /** Some PDF text, and the same with each string's content and each comment blanked out, so keys
  *  are found by pattern without matching what a field's value says. Strings keep their brackets
  *  in the mask as ( ), hex strings too. */
-interface Text {
+export interface Text {
   text: string
   mask: string
 }
@@ -168,7 +168,7 @@ function splice(d: Text, start: number, end: number, v: Text) {
 }
 
 /** Set `key` to `v`, in place of its value or at the end. */
-function put(d: Text, key: string, v: Text) {
+export function put(d: Text, key: string, v: Text) {
   const e = entries(d).get(key)
   if (e) splice(d, e[1], e[2], v)
   else splice(d, d.mask.length - 2, d.mask.length - 2, { text: `/${key} ${v.text}`, mask: `/${key} ${v.mask}` })
@@ -327,11 +327,50 @@ export function parse(bytes: Uint8Array) {
     const o = refOf(v) ? byNum.get(refOf(v)) : undefined
     return o ? latin1(bytes.subarray(o.start, o.end)).replace(/^\s*\d+\s+\d+\s+obj\s*/, '').replace(/\s*endobj[\s\S]*$/, '') : v?.text
   }
+  /** An object that isn't a stream, as text without its strings' contents. */
+  const objectMask = (num: number) => {
+    const o = byNum.get(num)
+    if (!o) return ''
+    return dictOf(num)?.mask ?? latin1(bytes.subarray(o.start, o.end)).replace(/^\s*\d+\s+\d+\s+obj/, '')
+  }
   /** A field's partial name, or null when it has none. */
   const nameOf = (num: number) => decodeString(direct(get(dictOf(num) ?? EMPTY, 'T')) ?? '')
   /** The /BaseFont of a font in a /DR, or '' when it has none. */
   const baseFont = (v: Text) => (get(resolve(v) ?? EMPTY, 'BaseFont')?.mask ?? '').trim()
-  return { objects, byNum, xrefAt, table, trailerAt, trailer, dictOf, resolve, listOf, catalog, pages, topFields, nameOf, baseFont, encrypted: !!get(trailer, 'Encrypt') }
+  return { objects, byNum, xrefAt, table, trailerAt, trailer, dictOf, resolve, listOf, catalog, pages, topFields, nameOf, direct, objectMask, baseFont, encrypted: !!get(trailer, 'Encrypt') }
+}
+
+/**
+ * The file a file-attachment mark (object `num`) holds, from a file PDFium saved: the data of the
+ * first stream its file specification's /EF has, and the stream's filters, or null.
+ */
+export function markFile(bytes: Uint8Array, num: number): { data: Uint8Array; filters: string[] } | null {
+  const p = parse(bytes)
+  const annot = p.dictOf(num)
+  const spec = annot && p.resolve(get(annot, 'FS'))
+  const files = spec && p.resolve(get(spec, 'EF'))
+  if (!files) return null
+  for (const [, at, end] of entries(files).values()) {
+    const o = p.byNum.get(refOf({ text: files.text.slice(at, end), mask: files.mask.slice(at, end) }))
+    const d = o && readDict(bytes, o.start, o.end)
+    if (!o || !d?.stream) continue
+    let from = d.end
+    while (from < o.end && SPACE.has(bytes[from])) from++
+    from += 'stream'.length
+    if (bytes[from] === 0x0d) from++
+    if (bytes[from] === 0x0a) from++
+    const length = Number(get(d, 'Length')?.mask.trim())
+    let to = Number.isInteger(length) && length >= 0 && from + length <= o.end ? from + length : -1
+    if (to < 0) {
+      to = latin1(bytes.subarray(from, o.end)).lastIndexOf('endstream')
+      if (to < 0) continue
+      to += from
+      if (bytes[to - 1] === 0x0a) to--
+      if (bytes[to - 1] === 0x0d) to--
+    }
+    return { data: bytes.subarray(from, to), filters: [...(get(d, 'Filter')?.mask ?? '').matchAll(/\/([^\s/<>[\](){}%]+)/g)].map((m) => m[1]) }
+  }
+  return null
 }
 
 /**
@@ -504,7 +543,7 @@ export function prepareImport(
 }
 
 /** The file again, each object in its place with `textOf` its new dictionary, and a new cross-reference table. */
-function rewrite(bytes: Uint8Array, p: ReturnType<typeof parse>, textOf: (o: ReturnType<typeof parse>['objects'][number]) => string | undefined) {
+export function rewrite(bytes: Uint8Array, p: ReturnType<typeof parse>, textOf: (o: ReturnType<typeof parse>['objects'][number]) => string | undefined) {
   const { objects } = p
   const parts: Uint8Array[] = [bytes.subarray(0, objects[0].start)]
   let length = parts[0].length

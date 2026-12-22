@@ -82,9 +82,26 @@ export function mostVisible(layout: Layout, top: number, bottom: number) {
   return best
 }
 
+/** A page more than this many times as wide as the usual page doesn't count for the fit zooms. */
+const MUCH_WIDER = 2.5
+
 /**
- * The zoom for a fit mode, measured against `page`. `widest` is the widest page's width in points:
- * the width fits it too, so a turned or wider page doesn't run off the sides at a fit zoom.
+ * The width the fit zooms fit, in points: the widest page's, so a turned page doesn't run off
+ * the sides. Pages over MUCH_WIDER times the median width (the narrower middle one) are left out: a banner or a poster in
+ * a document of letters would shrink every other page to a sliver. Those are scrolled across.
+ */
+export function fitWidth(pages: readonly { width: number }[]): number {
+  const widths = Float64Array.from(pages, (p) => p.width).filter((w) => Number.isFinite(w) && w > 0)
+  if (!widths.length) return 0
+  const usual = widths.slice().sort()[(widths.length - 1) >> 1] * MUCH_WIDER
+  let widest = 0
+  for (const w of widths) if (w <= usual && w > widest) widest = w
+  return widest
+}
+
+/**
+ * The zoom for a fit mode, measured against `page`. `widest` is the width in points the width
+ * fits too, from fitWidth: a turned or wider page doesn't run off the sides at a fit zoom.
  */
 export function fitZoom(mode: ZoomMode, page: PageInfo | undefined, viewport: { width: number; height: number }, widest = 0) {
   if (!page) return 1

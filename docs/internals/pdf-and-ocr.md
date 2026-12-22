@@ -18,6 +18,16 @@ The Form section counts fillable fields: text, check box, radio button, combo an
 
 PDFium fills in only the ordinary fields. A form that also has `/XFA` keeps its answers there a second time, and a reader that uses XFA would show the old ones. So once an answer changes, each save drops `/XFA` and the catalog's `/NeedsRendering` (`dropXfa` in `relink.ts`), and `compact` takes the data out of the file. A form that's only XFA, with no fields of its own, keeps it. `tests/stress/ui/pdf-xfa.mjs` checks this in the app.
 
+## Attached files and layers
+
+The page check that looks for scans after opening (`statsForIndex` in `src/editors/pdf/engine/worker.ts`) also counts marks that hold files and looks for layers, so opening doesn't wait for either. Attached files are listed from PDFium, and one is read only when it's opened or saved. PDFium doesn't find a file named under `/UF` but kept under `/F`. For a mark, that file is read from a copy PDFium saves (`markFile` in `relink.ts`).
+
+PDFium draws the layers the file shows but can't list or switch them. The **Layers** section reads them from a saved copy when it's opened (`readLayers` in `src/editors/pdf/engine/layers.ts`). While any layer is switched, pages are drawn from a second document in the worker (`switchedView`): a copy where the switched layers have a state of their own, so PDFium applies its own rules to layers inside drawings and to combinations of layers. An edit makes the copy again, and switching every layer back frees it. The open document never changes, so neither does the saved file. `tests/properties/pdf-layers.test.mjs` and `tests/stress/ui/pdf-notes-files-layers.mjs` check this.
+
+## Pictures too big to decode
+
+PDFium's memory stops at 2 GB, and decoding a JPEG 2000 picture takes about 13 bytes a pixel. PDFium decodes one at half size, a quarter and so on when it's drawn that much smaller. So a page with a JPEG 2000 picture that needs more than 60 million pixels is drawn at a scale where it doesn't (`maxScale`), and stretched. It looks softer when zoomed far in.
+
 ## What a saved PDF leaves out
 
 PDFium writes a picture again for each stamp that shows it, and keeps objects nothing uses any more, such as drawings an edit replaced and what a deleted page drew. `compact` (`src/editors/pdf/engine/compact.ts`) takes both out of each saved, extracted and flattened file, in the same buffer. Pictures count as the same only when their bytes, settings and masks all match. In an encrypted file they're compared in a decrypted copy, made only when pictures or pages were added since it was opened and two pictures have the same size and settings. A file PDFium didn't lay out as expected is saved as PDFium wrote it, and so is one with a certificate signature whose byte range still fits. An unchanged document never gets this far: the editor saves its original bytes. `tests/properties/pdf-compact.test.mjs` checks this.
