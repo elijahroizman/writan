@@ -24,6 +24,9 @@ export class OtherVersion extends Error {
   }
 }
 
+/** A release's version, or a nightly's. */
+const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}(-nightly\.\d{12})?$/
+
 /** How long to look for a web build before saying there's none. */
 const LOOK = 5000
 
@@ -39,8 +42,11 @@ async function hasWebBuild(version: string, engine: string): Promise<boolean> {
 /** Throws `OtherVersion` unless the person who shared `code` has this copy's engine. `payload` is their invite's. */
 export async function checkVersion(payload: string, code: string): Promise<void> {
   const text = atob(payload.replace(/-/g, '+').replace(/_/g, '/'))
-  const { engine, version } = JSON.parse(text) as { engine?: string; version?: string }
-  if (engine === BUILD.engine) return
+  const invite = JSON.parse(text) as { engine?: unknown; version?: unknown }
+  if (invite.engine === BUILD.engine) return
+  // Whoever made the invite wrote these, and the version goes in a message and a link.
+  const engine = typeof invite.engine === 'string' && /^[0-9a-f]{16}$/.test(invite.engine) ? invite.engine : null
+  const version = typeof invite.version === 'string' && VERSION.test(invite.version) ? invite.version : null
   // Only codes from the directory work in a browser; the network's start with 0.
   const internet = !code.startsWith('0')
   if (!engine || !version) {
