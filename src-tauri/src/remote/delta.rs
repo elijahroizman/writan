@@ -1098,6 +1098,7 @@ pub fn unsaved_apply(request: Request<'_>) -> Result<Response, String> {
 /// The file's last tab closed.
 #[tauri::command]
 pub fn unsaved_forget(path: String) {
+    super::client::drop_handoffs(&path);
     store().forget(&path);
     HASHED.notify_all();
 }

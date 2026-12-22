@@ -238,6 +238,29 @@ fn over_ssh_files_open_save_and_survive_a_drop() {
     assert!(block(client::hello(id.clone())).is_ok());
     assert!(!sshd.home().join("pwned").exists());
 
+    // Saved again and again unchanged, and closed: no hold is left behind.
+    let small = sshd.home().join("small.md").to_string_lossy().into_owned();
+    for _ in 0..3 {
+        let save = Save {
+            path: small.clone(),
+            ..Save::default()
+        };
+        block(client::write(id.clone(), save, b"same".to_vec(), true)).unwrap();
+    }
+    client::drop_handoffs(&join(&id, &small));
+    let holds = sshd.home().join("data/writan-server/history/holds");
+    let mark = sha256_hex(b"same");
+    let left = || {
+        let all = std::fs::read_dir(&holds).unwrap().flatten();
+        all.filter(|e| e.file_name().to_string_lossy().ends_with(&mark))
+            .count()
+    };
+    let until = Instant::now() + Duration::from_secs(10);
+    while left() > 0 {
+        assert!(Instant::now() < until, "a hold stayed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
     // Nothing of the files is on this side: only the list of servers, and this computer's keys,
     // which name it to a server that holds a version for it.
     let laptop = sshd.dir.path().join("laptop");
