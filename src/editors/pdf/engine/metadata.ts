@@ -5,8 +5,10 @@
 // protected file shows its metadata to anyone. repairMetadata says again that the bytes are
 // compressed, and encrypts them as the rest of the file is.
 
-import { streamCipher } from './crypt.ts'
+import { security } from './crypt.ts'
 import { get, parse, readDict, refOf } from './relink.ts'
+
+type Parsed = ReturnType<typeof parse>
 
 type Bytes = Uint8Array<ArrayBuffer>
 
@@ -115,14 +117,16 @@ function apply(buffer: ArrayBuffer, p: ReturnType<typeof parse>, edits: Edit[]):
  * own, when the file says that stays readable). Returns the buffer itself when there's nothing to
  * repair or the file can't be read.
  */
-export async function repairMetadata(buffer: ArrayBuffer, password = ''): Promise<ArrayBuffer> {
+export async function repairMetadata(buffer: ArrayBuffer, password = '', read?: { parsed?: Parsed }): Promise<ArrayBuffer> {
   const b = new Uint8Array(buffer)
-  let p: ReturnType<typeof parse>
+  let p: Parsed
   try {
     p = parse(b)
   } catch {
     return buffer
   }
+  // Packing reads the same file next, when nothing here changed it.
+  if (read) read.parsed = p
   // The objects the name appears in, found by its bytes: reading every object would take long.
   const starts = p.objects.map((o) => o.start)
   const holders = new Set<(typeof p.objects)[number]>()
@@ -139,7 +143,7 @@ export async function repairMetadata(buffer: ArrayBuffer, password = ''): Promis
   const root = p.catalog ? refOf(get(p.catalog, 'Metadata')) : 0
   const encrypt = p.encrypted ? p.resolve(get(p.trailer, 'Encrypt')) : undefined
   if (p.encrypted && !encrypt) return buffer
-  let cipher: Promise<Awaited<ReturnType<typeof streamCipher>>> | undefined
+  let cipher: Promise<Awaited<ReturnType<typeof security>>> | undefined
 
   const edits: Edit[] = []
   for (const o of holders) {
@@ -154,12 +158,12 @@ export async function repairMetadata(buffer: ArrayBuffer, password = ''): Promis
     const compressed = await isCompressed(data)
     let encrypted: Bytes | undefined
     if (encrypt) {
-      cipher ??= streamCipher(p.trailer, encrypt, password).catch(() => null)
+      cipher ??= security(p.trailer, encrypt, password).catch(() => null)
       const how = await cipher
       if (!how) return buffer
       // A stream the file already holds encrypted isn't encrypted again: PDFium wrote it plain
       // when it's compressed or reads as XML.
-      if ((o.num !== root || how.metadata) && (compressed || isXml(data))) encrypted = await how.cipher(o.num, o.gen, data)
+      if ((o.num !== root || how.metadata) && (compressed || isXml(data))) encrypted = how.encryptStream(o.num, o.gen, data)
     }
     if (!compressed && !encrypted) continue
     const filter = compressed ? FILTER : ''
@@ -172,5 +176,7 @@ export async function repairMetadata(buffer: ArrayBuffer, password = ''): Promis
     edits.push({ at: d.start, remove: d.end - d.start, insert: Uint8Array.from(text, (c) => c.charCodeAt(0)) })
     edits.push({ at, remove: length, insert: encrypted })
   }
-  return edits.length ? apply(buffer, p, edits) : buffer
+  if (!edits.length) return buffer
+  if (read) read.parsed = undefined
+  return apply(buffer, p, edits)
 }

@@ -9,11 +9,12 @@ import { AppearanceMode, PDF_FORM_FIELD_FLAG, PDF_FORM_FIELD_TYPE, PdfActionType
 import { init } from '@embedpdf/pdfium'
 import { mergeBoxes, mergeFigureRows, overlaps, unionBox } from './boxes'
 import { compact } from './compact'
+import { forgetSecurity } from './crypt'
 import { canDrawPhotos, compose, drawPhoto, forgetPhotos, jpegFacts, jpegStreams, plainImageStream, type JpegStream, type Matrix, type Photo } from './photo'
 import { repairMetadata } from './metadata'
 import { packObjects, usesObjectStreams } from './pack'
 import { pagesRemoved } from './pages'
-import { withTrailer } from './recover'
+import { recoverFile } from './recover'
 import { Priority } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
 import { ALIAS, dropXfa, joinFields, prepareImport } from './relink'
@@ -2703,8 +2704,11 @@ async function extract(keys: number[]) {
 
 // ── Open and save
 
-/** PDFium's error for a file it can't read as a PDF (FPDF_ERR_FORMAT). */
+/** PDFium's errors for a file it can't read as a PDF (FPDF_ERR_FORMAT) and for a wrong password (FPDF_ERR_PASSWORD). */
 const FORMAT_ERROR = 3
+const PASSWORD_ERROR = 4
+/** A damaged file with nothing in it that can be shown. */
+const INCOMPLETE = 1001
 
 async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   // A preview opens each new version in the same worker; the old one goes first.
@@ -2715,21 +2719,28 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   }
   forgetPhotos()
   forgetPages()
+  forgetSecurity()
   seeThroughs.clear()
   notPhotos.clear()
   plainStreams.clear()
   fileJpegs = null
   fileLength = bytes.byteLength
   packOnSave = usesObjectStreams(new Uint8Array(bytes))
+  let recovered: OpenResult['recovered']
   let opened: PdfDocumentObject
   try {
     opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content: bytes }, { password }))
   } catch (err) {
-    // A file cut off before its end may only lack its trailer (recover.ts).
-    const fixed = (err as { code?: number }).code === FORMAT_ERROR ? withTrailer(new Uint8Array(bytes)) : null
+    // A file cut off before its end, or that lost its table: open what's whole in it (recover.ts).
+    if ((err as { code?: number }).code !== FORMAT_ERROR) throw err
+    const fixed = await recoverFile(new Uint8Array(bytes), password).catch(() => null)
+    if (fixed === 'password') throw Object.assign(new Error('This PDF is password protected.'), { code: PASSWORD_ERROR })
+    if (fixed === 'no-pages') throw Object.assign(new Error('This PDF is cut off before its first whole page, so there’s nothing in it to show.'), { code: INCOMPLETE })
+    if (fixed === 'locked') throw Object.assign(new Error('This PDF is password protected and cut off before its end, without the part that unlocks it.'), { code: INCOMPLETE })
     if (!fixed) throw err
-    fileLength = fixed.byteLength
-    opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content: fixed.buffer }, { password })).catch(() => {
+    fileLength = fixed.bytes.byteLength
+    recovered = { pages: fixed.pages, lost: fixed.lost }
+    opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content: fixed.bytes.buffer }, { password })).catch(() => {
       throw err
     })
   }
@@ -2760,7 +2771,7 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
     meta.version = `${Math.floor(v / 10)}.${v % 10}`
   }
   free(version)
-  return { pages, meta, encrypted: opened.isEncrypted, hasForm: hasForms, signed: isSigned() }
+  return { pages, meta, encrypted: opened.isEncrypted, hasForm: hasForms, signed: isSigned(), recovered }
 }
 
 /**
@@ -2784,13 +2795,13 @@ function isSigned(): boolean {
   }
 }
 
-function save(): Promise<ArrayBuffer> {
+async function save(): Promise<ArrayBuffer> {
   settleDrawings()
   let bytes = saveDocument(ctx().docPtr)
   if (xfaStale) dropXfa(bytes)
   if (joinOnSave) bytes = joinFields(bytes)
   const pages = doc!.pages
-  if (removedPages.size || pages.length !== openedPages.length || pages.some((p, i) => p.objectNumber !== openedPages[i])) bytes = pagesRemoved(bytes, { removed: removedPages, restored: restoredPages, opened: openedPages, current: pages.map((p) => p.objectNumber) })
+  if (removedPages.size || pages.length !== openedPages.length || pages.some((p, i) => p.objectNumber !== openedPages[i])) bytes = await pagesRemoved(bytes, { removed: removedPages, restored: restoredPages, opened: openedPages, current: pages.map((p) => p.objectNumber) }, openPassword)
   return trimmed(bytes)
 }
 
@@ -2800,8 +2811,9 @@ async function trimmed(bytes: Uint8Array): Promise<ArrayBuffer> {
   const length = compact(bytes, picturesAdded ? decrypted : undefined)
   const buffer = bytes.buffer as ArrayBuffer & { transfer?: (length: number) => ArrayBuffer }
   // Shrinks the buffer without a second copy, where the browser can.
-  const repaired = await repairMetadata(length === buffer.byteLength ? buffer : (buffer.transfer?.(length) ?? buffer.slice(0, length)), openPassword)
-  return packOnSave ? packObjects(repaired) : repaired
+  const read: { parsed?: Parameters<typeof packObjects>[2] } = {}
+  const repaired = await repairMetadata(length === buffer.byteLength ? buffer : (buffer.transfer?.(length) ?? buffer.slice(0, length)), openPassword, read)
+  return packOnSave ? packObjects(repaired, openPassword, read.parsed) : repaired
 }
 
 /** Whether a field's widget has a value, its own or one of the fields above it. */

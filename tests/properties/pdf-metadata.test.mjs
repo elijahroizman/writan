@@ -137,7 +137,7 @@ function tagged({ flate = true, security } = {}) {
   let crypt
   let encrypt = ''
   if (security) {
-    const { r, aes = false, encryptMetadata = true } = security
+    const { r, aes = false, encryptMetadata = true, length = true } = security
     const n = r === 2 ? 5 : 16
     const pad = Buffer.from('28bf4e5e4e758a4164004e56fffa01082e2e00b6d0683e802f0ca9fe6453697a', 'hex')
     const md5 = (...parts) => createHash('md5').update(Buffer.concat(parts)).digest()
@@ -164,8 +164,9 @@ function tagged({ flate = true, security } = {}) {
       const c = createCipheriv('aes-128-cbc', k, iv)
       return Buffer.concat([iv, c.update(data), c.final()])
     }
-    const filters = r === 4 ? `/CF << /StdCF << /CFM /${aes ? 'AESV2' : 'V2'} /Length 16 /AuthEvent /DocOpen >> >> /StmF /StdCF /StrF /StdCF${encryptMetadata ? '' : ' /EncryptMetadata false'}` : ''
-    encrypt = `<< /Filter /Standard /V ${r === 2 ? 1 : r === 3 ? 2 : 4} /R ${r} /Length ${n * 8} /P -4 /O <${o.toString('hex')}> /U <${u.toString('hex')}> ${filters} >>`
+    // Some writers leave /Length out of an AES-128 file, which still has a 128-bit key.
+    const filters = r === 4 ? `/CF << /StdCF << /CFM /${aes ? 'AESV2' : 'V2'}${length ? ' /Length 16' : ''} /AuthEvent /DocOpen >> >> /StmF /StdCF /StrF /StdCF${encryptMetadata ? '' : ' /EncryptMetadata false'}` : ''
+    encrypt = `<< /Filter /Standard /V ${r === 2 ? 1 : r === 3 ? 2 : 4} /R ${r}${length ? ` /Length ${n * 8}` : ''} /P -4 /O <${o.toString('hex')}> /U <${u.toString('hex')}> ${filters} >>`
   }
   let out = '%PDF-1.7\n'
   const offsets = objects.map(([dict, data], i) => {
@@ -238,6 +239,7 @@ test('an encrypted file’s metadata is encrypted again, in every kind of encryp
     { r: 4, aes: true },
     { r: 4, aes: true, encryptMetadata: false },
     { r: 4, encryptMetadata: false },
+    { r: 4, aes: true, length: false },
   ]
   for (const security of kinds) {
     for (const flate of [true, false]) {
