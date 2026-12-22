@@ -246,6 +246,8 @@ export interface TextBox {
   align: number
   middle: boolean
   wrap: boolean
+  /** Draw text that doesn't fit smaller, rather than cut it off. */
+  shrink?: boolean
   pad: number
   comb?: number
   selected?: number[]

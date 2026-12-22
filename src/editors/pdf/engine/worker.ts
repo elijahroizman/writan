@@ -2173,6 +2173,8 @@ function noteFreeText(key: number, annot: PdfAnnotationObject, id: string) {
     align: annot.textAlign ?? 0,
     middle: annot.verticalAlign === 1,
     wrap: true,
+    // The box was measured on the page in another font, which can be a good deal narrower.
+    shrink: true,
     pad: 0,
     background: annot.color ?? annot.backgroundColor,
     border: strokeColor,
