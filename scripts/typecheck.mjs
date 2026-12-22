@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const entry = join(root, 'node_modules', 'tsc-rs', 'bin', 'tsc-rs')
+const entry = join(root, 'node_modules', 'tsc-rs', 'bin', 'tsc-rs.js')
 const projects = process.argv.slice(2)
 const targets = projects.length ? projects : ['.', 'plugins']
 
