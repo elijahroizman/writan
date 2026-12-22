@@ -236,7 +236,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const [selected, setSelected] = useState<{ key: number; id: string } | null>(null)
   const selectedRef = useRef(selected)
   selectedRef.current = selected
-  const [ink, setInk] = useState<{ key: number; strokes: Stroke[]; committing?: boolean } | null>(null)
+  const [ink, setInk] = useState<{ key: number; strokes: Stroke[]; /** Those before, until the page shows them. */ drying?: Stroke[]; committing?: boolean } | null>(null)
   const [draft, setDraft] = useState<{ key: number; x: number; y: number } | null>(null)
   // For autosave's busy(): what's on screen, so updated once React commits it.
   const draftRef = useRef(draft)
@@ -386,7 +386,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         setPassword(null)
         history.current = new History()
         fieldsDirty.current = false
-        recoveredDirtyRef.current = false
+        // A copy of a tab with changes has them in its bytes, but not in a file.
+        recoveredDirtyRef.current = !!tab.startsDirty && !!tab.dirty
         signedRef.current = result.signed
         mayComment.current = result.comments
         cleanBytes.current = null
@@ -436,7 +437,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           const pages = `${r.pages} page${r.pages === 1 ? '' : 's'}`
           if (r.lost) {
             const lost = r.lost === 1 ? 'One page' : `${r.lost} pages`
-            void platform.showMessage(`Part of “${tab.title}” is missing, as when a download stops before it’s done. Writan opened the ${pages} that were whole. ${lost} couldn’t be read. Save a copy to keep what’s here.`, 'This PDF is incomplete')
+            void platform.showMessage(`Part of “${tab.title}” is missing, as when a download stops before it’s done. Writan opened ${r.pages === 1 ? 'the page that was whole' : `the ${pages} that were whole`}. ${lost} couldn’t be read. Save a copy to keep what’s here.`, 'This PDF is incomplete')
           } else if (r.cut) {
             void platform.showMessage(`“${tab.title}” ends before it should, as when a download stops before it’s done. ${r.pages === 1 ? 'Its page was whole, and Writan opened it. Save a copy to keep it.' : `Its ${pages} were whole, and Writan opened them. Save a copy to keep them.`}`, 'This PDF was cut off')
           } else void platform.showMessage(`“${tab.title}” was damaged, and Writan repaired it to open it. ${r.pages === 1 ? 'Its page is all there.' : `Its ${pages} are all there.`}`, 'This PDF was repaired')
@@ -461,7 +462,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       engine.onMissingLetters = (letters) => {
         const some = [...letters]
         void platform.showMessage(
-          `What you typed is saved, but ${some.length > 1 ? 'these letters don’t' : 'this letter doesn’t'} show in the PDF. ${platform.isTauri ? 'Install a font that has them, then type the text again.' : 'The Writan app can use the fonts on your computer.'}`,
+          `What you typed is saved, but ${some.length > 1 ? 'these letters don’t' : 'this letter doesn’t'} show in the PDF. ${platform.isTauri ? 'Install a font that has them, then delete the text and type it again.' : 'The Writan app can use the fonts on your computer.'}`,
           `Writan has no font for “${some.slice(0, 12).join('')}${some.length > 12 ? '…' : ''}”`,
         )
       }
@@ -528,14 +529,18 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
 
   const call = useCallback(<T,>(fn: (s: DocStore) => Promise<T>) => fn(storeRef.current!), [])
   const indexOfKey = (key: number) => storeRef.current?.pages.findIndex((p) => p.key === key) ?? -1
-  /** Call `fn` once the text of the edits so far is drawn. */
-  const onceDrawn = (fn: () => void) => {
-    const drawing = storeRef.current?.engine.drawing
-    if (drawing) void drawing.then(fn)
-    else fn()
+  /**
+   * Call `fn`, which draws these pages again, once their text is ready to be. That can take a font
+   * from the computer, and the edit is in by then, so what's on the pages is read again at once.
+   */
+  const onceDrawn = (keys: number[], fn: () => void) => {
+    const drawing = storeRef.current?.engine.drawingOn(keys)
+    if (!drawing) return fn()
+    storeRef.current?.reread(keys)
+    void drawing.then(fn)
   }
   /** Draw a page again, once its text is ready to be. */
-  const touch = (key: number, highlight?: Box) => onceDrawn(() => storeRef.current?.touch(indexOfKey(key), highlight))
+  const touch = (key: number, highlight?: Box) => onceDrawn([key], () => storeRef.current?.touch(indexOfKey(key), highlight))
   const setDocPages = (p: PageInfo[]) => storeRef.current!.setPages(p)
 
   const undo = useCallback(
@@ -710,14 +715,20 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   /** Resolves once a page has been redrawn, so a preview can stay up until the real thing shows. */
   const afterRender = (key: number) =>
     new Promise<void>((resolve) => {
-      const timer = window.setTimeout(done, 1500)
+      let timer = window.setTimeout(late, 1500)
+      function late() {
+        // Its text can still be waiting for a font.
+        const drawing = storeRef.current?.engine.drawingOn([key])
+        if (drawing) void drawing.then(() => (timer = window.setTimeout(late, 1500)))
+        else done()
+      }
       function done() {
         window.clearTimeout(timer)
         document.removeEventListener('pagerendered', onRendered)
         resolve()
       }
       function onRendered(e: Event) {
-        if ((e as CustomEvent<{ key: number }>).detail.key === key) done()
+        if ((e as CustomEvent<{ key: number }>).detail.key === key && !storeRef.current?.engine.drawingOn([key])) done()
       }
       document.addEventListener('pagerendered', onRendered)
     })
@@ -949,9 +960,10 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
             return []
           })
           // This page has its answer already, unless its letters needed a font.
-          const { drawing } = storeRef.current!.engine
+          const undrawn = !!storeRef.current?.engine.drawingOn([key])
           const answer = 'text' in value && annot.field ? { group: annot.field.name, filled: !!value.text.trim() } : undefined
-          onceDrawn(() => storeRef.current?.touchAll(drawing ? shown : shown.filter((k) => k !== key), answer))
+          const again = undrawn ? shown : shown.filter((k) => k !== key)
+          onceDrawn(again, () => storeRef.current?.touchAll(again, answer))
         })
       },
       signField: (index, annot) => {
@@ -1033,15 +1045,16 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       opacity: 1,
     } as PdfAnnotationObject).then(async () => {
       await afterRender(session.key)
-      setInk((cur) => (cur === null || cur.committing ? null : cur))
+      setInk((cur) => (cur === null || cur.committing ? null : { ...cur, drying: undefined }))
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inkColor, inkThickness])
 
   const addStroke = (key: number, stroke: Stroke) => {
     if (inkRef.current && inkRef.current.key !== key) commitInk()
-    const session = inkRef.current && inkRef.current.key === key && !inkRef.current.committing ? inkRef.current : { key, strokes: [] }
-    const next = { key, strokes: [...session.strokes, stroke] }
+    const last = inkRef.current?.key === key ? inkRef.current : { key, strokes: [] }
+    const session = last.committing ? { key, strokes: [], drying: [...(last.drying ?? []), ...last.strokes] } : last
+    const next = { ...session, strokes: [...session.strokes, stroke] }
     inkRef.current = next
     setInk(next)
     window.clearTimeout(inkTimer.current)
@@ -1705,7 +1718,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           hits={hits}
           currentHit={hits && currentMatch && currentMatch[0] === index ? currentMatch[1] : -1}
           selection={selection}
-          pendingInk={ink?.key === p.key ? ink.strokes : EMPTY_STROKES}
+          pendingInk={ink?.key !== p.key ? EMPTY_STROKES : ink.drying ? [...ink.drying, ...ink.strokes] : ink.strokes}
           tool={tool}
           selectedId={selected?.key === p.key ? selected.id : null}
           inkColor={inkColor}

@@ -107,9 +107,10 @@ try {
   const second = { Together_2: ['before', true], Apart_2: ['', false], Answered_2: ['was here', true], Pick_2: [[false, false], [false, false]] }
   await until(2, second, 'the copy starts with the answers there were')
   await type(2, 0, 'copy')
-  await type(2, 1, 'also')
+  // Letters that need a font are drawn on the copy, whose fields the first page has by other names.
+  await type(2, 1, 'Привет')
   await on1(2).locator('.form-field.toggle').nth(1).click()
-  Object.assign(second, { Together_2: ['copy', true], Apart_2: ['also', true], Pick_2: [[false, false], [true, true]] })
+  Object.assign(second, { Together_2: ['copy', true], Apart_2: ['Привет', true], Pick_2: [[false, false], [true, true]] })
   await until(2, second, 'the copy shows what’s typed in it')
   await until(1, first, 'and the first page doesn’t')
   await type(1, 1, 'mine')
@@ -125,7 +126,7 @@ try {
   const answers = Object.fromEntries(listed.map((n) => [p.nameOf(n), get(p.dictOf(n), 'V')?.text.trim()]))
   const said = (name) => decodeString(answers[name] ?? '')
   assert.deepEqual(Object.keys(answers).sort(), ['Answered', 'Answered_2', 'Apart', 'Apart_2', 'Pick', 'Pick_2', 'Together', 'Together_2'])
-  assert.deepEqual([said('Together'), said('Together_2'), said('Apart'), said('Apart_2'), said('Answered_2')], ['before', 'copy', 'mine', 'also', 'was here'])
+  assert.deepEqual([said('Together'), said('Together_2'), said('Apart'), said('Apart_2'), said('Answered_2')], ['before', 'copy', 'mine', 'Привет', 'was here'])
   assert.equal(answers.Pick_2, '/B')
   const pages = p.pages()
   for (const [i, of] of [[0, listed.slice(0, 4)], [1, listed.slice(4)]]) {
