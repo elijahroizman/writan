@@ -306,8 +306,9 @@ impl SheetsView {
     /// Puts a lost change's cells back over what's in them now, as a new change of this copy's
     /// (which undo takes back). Returns whether the document changed.
     pub fn collab_restore(&mut self, id: u64) -> bool {
-        let Some(lost) = self.replica.as_mut().and_then(|r| r.take_lost(id)) else { return false };
-        let Some(steps) = self.put_back(&lost) else { return false };
+        let lost = self.replica.as_ref().and_then(|r| r.lost().find(|l| l.id == id));
+        let Some(steps) = lost.and_then(|l| self.put_back(l)) else { return false };
+        self.collab_dismiss(id);
         let before = self.sel;
         for step in &steps {
             if let CStep::Cells { sheet, cells } = step {
@@ -2095,15 +2096,16 @@ mod tests {
         room.sync();
         room.agree();
         assert_eq!(inputs(&room.views[0], 0), "B1==Sheet2!A1 A2=First A3=Second");
-        // Rows someone else puts in since move it too.
+        // Rows put in since move it too: someone else's, and one of this copy's not sent yet.
         room.views[2].shift_rows(0, 1, 1);
         room.sync();
+        room.views[0].shift_rows(0, 0, 1);
         let lost = room.views[0].collab_lost();
         let entry = lost.as_array().unwrap().iter().find(|l| l["restore"] == true).unwrap();
         assert!(room.views[0].collab_restore(entry["id"].as_u64().unwrap()));
         room.sync();
         room.agree();
-        assert_eq!(inputs(&room.views[0], 0), "B1==Sheet2!A1 A3=First A4=my second row C4=blank before");
+        assert_eq!(inputs(&room.views[0], 0), "B2==Sheet2!A1 A4=First A5=my second row C5=blank before");
     }
 
     #[test]

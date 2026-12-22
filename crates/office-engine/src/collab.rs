@@ -258,7 +258,9 @@ impl<S: Step> Replica<S> {
             return None;
         }
         let since = self.recent.iter().filter(|a| a.seq > lost.seq && !a.serial.is_some_and(|n| lost.ahead.contains(&n)));
-        Some(lost.under.iter().chain(since.flat_map(|a| a.steps.iter())).collect())
+        // Then what was made here since, on its way or still to be sent.
+        let made = self.pending.iter().filter(|p| !lost.ahead.contains(&p.serial)).flat_map(|p| p.applied.iter().flatten());
+        Some(lost.under.iter().chain(since.flat_map(|a| a.steps.iter())).chain(made).chain(&self.outbox).collect())
     }
 
     fn note_lost(&mut self, steps: Vec<S>, seq: u64, ahead: Vec<u64>, under: Vec<S>, undo: bool) {
