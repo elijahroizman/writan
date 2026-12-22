@@ -894,6 +894,8 @@ async function switchedView(changes: Layers) {
   closeView()
   const bytes = fileBytesNow()
   const pdf = bytes && (await reader(bytes, openPassword).catch(() => null))
+  // The open document's pages, with their pictures, aren't drawn from meanwhile: their memory is for the other's.
+  ctx().pageCache.forceReleaseAll()
   // PDFium leaves out what's before the header.
   const make = (added: Uint8Array) => {
     pdf!.use(fileBytesNow()!)
