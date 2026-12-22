@@ -32,14 +32,14 @@ const ENGINES: { id: string; label: string }[] = [
 ]
 
 const highlight = HighlightStyle.define([
-  { tag: tags.tagName, color: '#61afef' },
-  { tag: tags.keyword, color: '#c678dd' },
+  { tag: tags.tagName, color: 'var(--tex-command)' },
+  { tag: tags.keyword, color: 'var(--tex-keyword)' },
   { tag: [tags.bracket, tags.brace], color: 'var(--fg-muted)' },
   { tag: tags.comment, color: 'var(--fg-faint)', fontStyle: 'italic' },
-  { tag: [tags.string, tags.special(tags.string)], color: '#98c379' },
-  { tag: [tags.atom, tags.number], color: '#d19a66' },
-  { tag: [tags.variableName, tags.special(tags.variableName)], color: '#e5c07b' },
-  { tag: tags.invalid, color: '#e5484d' },
+  { tag: [tags.string, tags.special(tags.string)], color: 'var(--tex-string)' },
+  { tag: [tags.atom, tags.number], color: 'var(--tex-number)' },
+  { tag: [tags.variableName, tags.special(tags.variableName)], color: 'var(--tex-variable)' },
+  { tag: tags.invalid, color: 'var(--tex-invalid)' },
 ])
 
 let styled = false
