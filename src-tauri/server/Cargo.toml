@@ -1,0 +1,31 @@
+[package]
+name = "writan-server"
+version = "0.0.0"
+description = "Writan's helper on a server: opens, saves and keeps versions of files for the app, over SSH"
+edition = "2021"
+publish = false
+
+[lib]
+name = "writan_server"
+
+# Everything here has to be pure Rust: the helper is a static musl binary that CI cross-compiles for
+# x86_64 and ARM64 without a C compiler (scripts/helper.mjs).
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tempfile = "3"
+tokio = { version = "1", default-features = false, features = ["io-std", "io-util", "macros", "rt", "sync", "time"] }
+# Many requests at once over ssh's one pipe, each its own stream, as iroh has them.
+yamux = "0.13"
+futures-util = { version = "0.3", default-features = false }
+tokio-util = { version = "0.7", default-features = false, features = ["compat"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# The app's version history. It's C, so the helper compresses with flate2 instead.
+zstd = { version = "0.14", default-features = false, optional = true }
+
+[features]
+zstd = ["dep:zstd"]
+
+[dev-dependencies]
+tokio = { version = "1", features = ["process", "rt-multi-thread"] }

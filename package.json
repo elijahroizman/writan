@@ -10,6 +10,7 @@
     "build:web": "node scripts/engine.mjs --web && node scripts/licenses.mjs && tsc-rs --noEmit -p . && VITE_WEB=1 vite build --outDir dist-web",
     "preview": "vite preview",
     "engine": "node scripts/engine.mjs --force",
+    "helper": "node scripts/helper.mjs",
     "engine:fast": "node scripts/engine.mjs --fast",
     "check:collab-wasm": "node scripts/check-collab-wasm.mjs",
     "typecheck": "node scripts/typecheck.mjs",
