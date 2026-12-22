@@ -1671,6 +1671,15 @@ fn text_follows_a_wide_bullet() {
     assert_eq!((drawn[0].0.as_str(), (drawn[0].1 + drawn[0].2 - drawn[1].1).abs() < 0.02), ("➢", true), "{drawn:?}");
 }
 
+#[test]
+fn tabs_go_to_the_paragraphs_stops() {
+    let stops = r#"<a:pPr defTabSz="476250"><a:tabLst><a:tab pos="1905000" algn="r"/></a:tabLst></a:pPr>"#;
+    let body = format!("<a:p>{stops}<a:r><a:t>a\tb\tc</a:t></a:r></a:p>");
+    let drawn = text_items(&mut SlidesView::open(&text_box(&body)).unwrap());
+    // The stop is at 200 px from the text's left edge (9.6), and there's one every 50 px after it.
+    assert!((drawn[1].1 + drawn[1].2 - 209.6).abs() < 0.02 && (drawn[2].1 - 259.6).abs() < 0.02, "{drawn:?}");
+}
+
 fn slide_xml(bytes: &[u8], index: usize) -> String {
     let v = SlidesView::open(bytes).unwrap();
     let part = v.slides()[index].part.clone().unwrap();
