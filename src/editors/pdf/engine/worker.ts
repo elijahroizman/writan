@@ -2511,6 +2511,8 @@ function fieldPages(key: number, id: string): number[] {
         mod.FPDFPage_CloseAnnot(annot)
       }
     }
+    // A save needn't draw them once more.
+    if (!button) toRedraw.delete(field)
     return pages
   } finally {
     if (edited) mod.FPDFPage_CloseAnnot(edited)

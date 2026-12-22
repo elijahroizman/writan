@@ -114,6 +114,32 @@ try {
   await onPage2.evaluate((el) => el.scrollIntoView({ block: 'start' }))
   await settled(() => document.querySelector('.page[data-page-number="2"] .form-field')?.value === 'Žofie', 'a field on two pages shows its answer on both')
   await page.locator('.page[data-page-number="1"]').evaluate((el) => el.scrollIntoView({ block: 'start' }))
+  // Answered on page 2, then on page 1: page 2 shows the new answer a moment later, and clicking its
+  // field before or after that, without typing, doesn't bring the old one back.
+  await onPage2.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+  const bothPages = await page.evaluate(async () => {
+    const [one, two] = [1, 2].map((n) => document.querySelector(`.page[data-page-number="${n}"] .form-field[aria-label="Shared"]`))
+    if (!one || !two) return 'not both in view'
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+    const answer = (el, text) => (el.focus(), (el.value = text), el.blur())
+    const seen = []
+    for (const pause of [0, 2000]) {
+      answer(two, 'Růžena')
+      await wait(2000)
+      answer(one, 'Żaneta')
+      await wait(pause)
+      two.focus()
+      await wait(2000)
+      two.blur()
+      await wait(2000)
+      seen.push(one.value, two.value)
+    }
+    return seen
+  })
+  assert.deepEqual(bothPages, ['Żaneta', 'Żaneta', 'Żaneta', 'Żaneta'], 'looking at a field on another page doesn’t undo its answer')
+  await type('Shared', 'Žofie')
+  await page.locator('.page[data-page-number="1"]').evaluate((el) => el.scrollIntoView({ block: 'start' }))
+  await page.waitForTimeout(1500)
   // Latin letters again: neither page may keep the drawing made for the ones before.
   const drawnAs = () => Promise.all([ink(...PLACES.Shared), ink(...PLACES['Shared, page 2'])])
   const both = await drawnAs()
