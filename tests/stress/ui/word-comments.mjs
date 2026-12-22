@@ -187,6 +187,9 @@ async function buildLargeCommentDoc() {
   }
 }
 
+/** Parts can be anywhere: relationships say where, some with `../`. */
+const storyPath = (name) => (name === 'endnotes' || name === 'comments' ? `notes/${name}.xml` : `word/${name}.xml`)
+
 /** A comment with a reply in each of a footnote, an endnote, a header, a footer and a text box. */
 async function buildStoriesDoc() {
   const names = ['footnote', 'endnote', 'header', 'footer', 'box']
@@ -207,10 +210,10 @@ async function buildStoriesDoc() {
   ]
   const ct = 'application/vnd.openxmlformats-officedocument.wordprocessingml'
   const zip = new JSZip()
-  zip.file('[Content_Types].xml', `${DECL}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${ct}.document.main+xml"/>${parts.map(([name, kind]) => `<Override PartName="/word/${name}.xml" ContentType="${ct}.${kind ?? name}+xml"/>`).join('')}</Types>`)
+  zip.file('[Content_Types].xml', `${DECL}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${ct}.document.main+xml"/>${parts.map(([name, kind]) => `<Override PartName="/${storyPath(name)}" ContentType="${ct}.${kind ?? name}+xml"/>`).join('')}</Types>`)
   zip.file('_rels/.rels', `${DECL}<Relationships xmlns="${REL}"><Relationship Id="rId1" Type="${OD}" Target="word/document.xml"/></Relationships>`)
-  zip.file('word/_rels/document.xml.rels', `${DECL}<Relationships xmlns="${REL}">${parts.map(([name, kind], i) => `<Relationship Id="r${i}" Type="${kind ? `${type}/${kind}` : COMMENTS_EX_REL}" Target="${name}.xml"/>`).join('')}</Relationships>`)
-  for (const [name, , xml] of parts) zip.file(`word/${name}.xml`, xml)
+  zip.file('word/_rels/document.xml.rels', `${DECL}<Relationships xmlns="${REL}">${parts.map(([name, kind], i) => `<Relationship Id="r${i}" Type="${kind ? `${type}/${kind}` : COMMENTS_EX_REL}" Target="${storyPath(name).startsWith('word/') ? `${name}.xml` : `../${storyPath(name)}`}"/>`).join('')}</Relationships>`)
+  for (const [name, , xml] of parts) zip.file(storyPath(name), xml)
   const box = `<w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:90pt;height:40pt"><v:textbox><w:txbxContent>${para(marks(8))}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`
   zip.file(
     'word/document.xml',
@@ -473,7 +476,7 @@ try {
   }
   const storyParts = async () => {
     const zip = await JSZip.loadAsync(Uint8Array.from(await page.evaluate(async () => [...(await window.__workspace.getEditor(window.__workspace.useWorkspace.getState().activeId).getBytes())])))
-    return Promise.all(['footnotes', 'endnotes', 'header1', 'footer1', 'document'].map((p) => zip.file(`word/${p}.xml`).async('string')))
+    return Promise.all(['footnotes', 'endnotes', 'header1', 'footer1', 'document'].map((p) => zip.file(storyPath(p)).async('string')))
   }
   const countOf = (xml, id) => ['commentRangeStart', 'commentRangeEnd', 'commentReference'].map((m) => xml.split(`<w:${m} w:id="${id}"`).length - 1).join()
   const replyless = await storyParts()

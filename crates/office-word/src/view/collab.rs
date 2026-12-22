@@ -11,7 +11,7 @@
 //! that way too, and are kept beside the document (see `comments`).
 
 use office_core::model::{Block, Body, Inline, Origin, Paragraph};
-use office_core::xml::{ns, parse_element, Element};
+use office_core::xml::parse_element;
 use office_engine::collab::{self, fingerprint, send_content, take_content, Did, Lost, Replica, Shared, Told};
 use office_engine::display;
 use office_engine::edit::Splice;
@@ -224,24 +224,17 @@ impl WordView {
     }
 
     fn changes_marked(&self, steps: &[WStep]) -> bool {
-        fn marked(b: &Block, ids: &[String]) -> bool {
-            // One can be in a link or a tracked change.
-            let comment = |x: &Element| {
-                ["commentRangeStart", "commentRangeEnd", "commentReference"]
-                    .iter()
-                    .any(|m| x.is(ns::W, m) || x.descendant(ns::W, m).is_some())
-            };
+        fn has_id(b: &Block, ids: &[String]) -> bool {
             match b {
-                Block::Paragraph(p) => {
-                    para_id(p).is_some_and(|id| ids.iter().any(|x| x == id))
-                        || p.content.iter().any(|i| matches!(i, Inline::Raw { xml } if comment(xml)))
-                }
-                Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.blocks).any(|b| marked(b, ids)),
-                Block::Raw { xml, .. } => comment(xml),
+                Block::Paragraph(p) => para_id(p).is_some_and(|id| ids.iter().any(|x| x == id)),
+                Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.blocks).any(|b| has_id(b, ids)),
+                Block::Raw { .. } => false,
             }
         }
         let Some(ids) = &self.recovery_marked else { return false };
-        steps.iter().any(|s| matches!(s, WStep::Text(StoryId::Body, s) if s.removed.iter().any(|b| marked(b, ids))))
+        let marked = |b: &Block| has_id(b, ids) || super::comments::has_marker(b, &|_| true);
+        // In a note, a header or a footer too: deleting a comment there takes its markers out.
+        steps.iter().any(|s| matches!(s, WStep::Text(_, s) if s.removed.iter().any(marked)))
     }
 
     pub fn recovery_take(&mut self) -> collab::JournalTake {

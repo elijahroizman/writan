@@ -141,9 +141,15 @@ function partPath(rels: Document | null, type: string, fallback: string) {
   return rel ? targetPath(rel) || fallback : fallback
 }
 
+/** A relationship's target as a path in the package: it's from `word/`, unless it starts with a slash. */
 function targetPath(rel: Element) {
-  const target = rel.getAttribute('Target')
-  return !target || target.startsWith('/') ? (target?.slice(1) ?? '') : `word/${target}`
+  const target = rel.getAttribute('Target') ?? ''
+  const path: string[] = target.startsWith('/') ? [] : ['word']
+  for (const part of target.split('/')) {
+    if (part === '..') path.pop()
+    else if (part && part !== '.') path.push(part)
+  }
+  return target && path.join('/')
 }
 
 type Zip = import('jszip')
@@ -461,7 +467,7 @@ const EMPTY_COMMENTS = `<w:comments xmlns:w="${W}" xmlns:w14="${W14}" xmlns:mc="
 const EMPTY_COMMENTS_EX = `<w15:commentsEx xmlns:w15="${W15}" xmlns:mc="${MC}" mc:Ignorable="w15"/>`
 
 /** Add a relationship and content type for a part, unless the package already has them. */
-function ensurePart(rels: Document, types: Document, type: string, target: string, contentType: string) {
+function ensurePart(rels: Document, types: Document, type: string, path: string, contentType: string) {
   if (!els(rels, 'Relationship', REL).some((r) => r.getAttribute('Type') === type)) {
     const taken = new Set(els(rels, 'Relationship', REL).map((r) => r.getAttribute('Id')))
     let n = 1
@@ -469,10 +475,10 @@ function ensurePart(rels: Document, types: Document, type: string, target: strin
     const rel = rels.createElementNS(REL, 'Relationship')
     rel.setAttribute('Id', `rIdWs${n}`)
     rel.setAttribute('Type', type)
-    rel.setAttribute('Target', target)
+    rel.setAttribute('Target', path.replace(/^word\//, ''))
     rels.documentElement.appendChild(rel)
   }
-  const partName = `/word/${target}`
+  const partName = `/${path}`
   if (!els(types, 'Override', CT).some((o) => o.getAttribute('PartName') === partName)) {
     const o = types.createElementNS(CT, 'Override')
     o.setAttribute('PartName', partName)
@@ -600,8 +606,8 @@ export async function writeComments(bytes: Uint8Array, threads: readonly Thread[
     }
   }
 
-  ensurePart(rels, types, COMMENTS_TYPE, commentsPath.replace(/^word\//, ''), COMMENTS_CT)
-  ensurePart(rels, types, COMMENTS_EX_TYPE, exPath.replace(/^word\//, ''), COMMENTS_EX_CT)
+  ensurePart(rels, types, COMMENTS_TYPE, commentsPath, COMMENTS_CT)
+  ensurePart(rels, types, COMMENTS_EX_TYPE, exPath, COMMENTS_EX_CT)
   zip.file(commentsPath, serialize(comments))
   zip.file(exPath, serialize(ex))
   zip.file('word/_rels/document.xml.rels', serialize(rels))
