@@ -2571,7 +2571,7 @@ impl WordView {
                 let fx = x - p.body_x;
                 let WordView { sections, measure, styles, .. } = self;
                 let mut ctx = Ctx { host, measure, styles };
-                hit_flow(&mut ctx, &sections[p.section].flow, fx, fy)
+                flow::hit_above(&mut ctx, &sections[p.section].flow, fx, fy, p.bottom)
             }
             StoryId::Note(note) => {
                 // Going on from one column to the next, it's on the page twice.
@@ -2827,6 +2827,8 @@ fn relayout_in_place(
                 continue;
             }
             let prev = &mut old.flow.blocks[k];
+            // One cut across pages is cut anew.
+            let was_cut = prev.is_cut();
             if let Some(cd) = cell_dirty.filter(|cd| cd.table == i) {
                 if let (BlockBox::Table(ot), Block::Table(t)) = (&mut *prev, block) {
                     if let Some(geom_unchanged) = flow::update_table_cell(ctx, cache, r, ot, t, cd.row, cd.col, cd.inner) {
@@ -2838,7 +2840,7 @@ fn relayout_in_place(
                 }
             }
             let mut new_box = flow::layout_block(ctx, cache, r, block, Path::top(i), width);
-            if same_breaks && !block_matches_geometry(prev, &new_box, block, doc_has_notes) {
+            if was_cut || !block_matches_geometry(prev, &new_box, block, doc_has_notes) {
                 same_breaks = false;
             }
             match (&*prev, &mut new_box) {
@@ -2912,7 +2914,7 @@ fn relayout(
                     let prev_ref = oi
                         .and_then(|oi| old_blocks.get(oi).and_then(|o| o.as_ref()))
                         .or_else(|| old_blocks.get(k).and_then(|o| o.as_ref()));
-                    same_breaks &= prev_ref.is_some_and(|prev| block_matches_geometry(prev, &b, block, doc_has_notes));
+                    same_breaks &= prev_ref.is_some_and(|prev| !prev.is_cut() && block_matches_geometry(prev, &b, block, doc_has_notes));
                 }
                 b
             }
@@ -3274,6 +3276,8 @@ mod drawing_look_tests;
 mod drawing_tests;
 #[cfg(test)]
 mod layout_tests;
+#[cfg(test)]
+mod rows_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

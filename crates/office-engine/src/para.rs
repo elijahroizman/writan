@@ -681,6 +681,23 @@ impl ParaLayout {
         self.part_start(line)
     }
 
+    /// Moves line `i` and those after it down, with the drawings that go with them.
+    pub(crate) fn move_lines(&mut self, spec: &ParaSpec, i: usize, by: f64) {
+        for n in 0..self.anchor_lines.len() {
+            let k = self.anchor_lines[n].0;
+            if self.float_line(k, &spec.drawings[k]) >= i {
+                self.anchor_lines[n].1 += by;
+                self.page_tops[n] += by;
+            }
+        }
+        for l in &mut self.lines[i..] {
+            l.top += by;
+            l.page_from += by;
+            l.from += by;
+        }
+        self.height += by;
+    }
+
     /// The first line after the last page or column break before `line`.
     fn part_start(&self, line: usize) -> usize {
         self.lines[..line].iter().rposition(Line::breaks).map_or(0, |k| k + 1)
