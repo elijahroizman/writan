@@ -1,5 +1,6 @@
 //! A chart's text. The axes, legend, titles and data labels each have a `txPr` of their own, over
 //! the whole chart's.
+use super::labels::Fields;
 use super::*;
 use office_core::formats::dml::read_run_props;
 use office_core::units::FontSize;
@@ -78,19 +79,13 @@ impl<'a> Texts<'a> {
         })
     }
 
-    /// The runs of a part's own text (`rich`), over the look of the `parts` it's in. `field` gives
-    /// what a field shows, or `None` for the text saved in it.
-    pub fn runs(
-        &self,
-        ctx: &mut Ctx,
-        rich: &Element,
-        parts: &[Option<&Element>],
-        field: &dyn Fn(&str) -> Option<String>,
-    ) -> Vec<(String, StyleId)> {
-        self.rich(ctx, rich, &self.within(parts), field)
+    /// The runs of a part's own text (`rich`), over the look of the `parts` it's in. A field shows
+    /// what `fields` says, or the text saved in it.
+    pub fn runs(&self, ctx: &mut Ctx, rich: &Element, parts: &[Option<&Element>], fields: &Fields) -> Vec<(String, StyleId)> {
+        self.rich(ctx, rich, &self.within(parts), Some(fields))
     }
 
-    fn rich(&self, ctx: &mut Ctx, rich: &Element, base: &RunProps, field: &dyn Fn(&str) -> Option<String>) -> Vec<(String, StyleId)> {
+    fn rich(&self, ctx: &mut Ctx, rich: &Element, base: &RunProps, fields: Option<&Fields>) -> Vec<(String, StyleId)> {
         let mut runs: Vec<(String, StyleId)> = Vec::new();
         let mut last = None;
         for p in rich.children_named(ns::A, "p") {
@@ -102,7 +97,7 @@ impl<'a> Texts<'a> {
                 let saved = || run.child(ns::A, "t").map(Element::text).unwrap_or_default();
                 let text = match run.local.as_str() {
                     "r" => saved(),
-                    "fld" => run.attr("type").and_then(field).unwrap_or_else(saved),
+                    "fld" => run.attr("type").and_then(|kind| fields?.shown(kind)).unwrap_or_else(saved),
                     "br" => "\n".into(),
                     _ => continue,
                 };
@@ -162,7 +157,7 @@ impl<'a> Texts<'a> {
         let own = title.and_then(|t| t.elements().find(|e| e.local == "txPr"));
         let base = self.over(&base, own.and_then(|t| t.descendant(ns::A, "defRPr")));
         let rich = title.and_then(|t| t.elements().find(|e| e.local == "tx")?.elements().find(|e| e.local == "rich"));
-        let mut runs = rich.map(|r| self.rich(ctx, r, &base, &|_| None)).unwrap_or_default();
+        let mut runs = rich.map(|r| self.rich(ctx, r, &base, None)).unwrap_or_default();
         if runs.iter().all(|(t, _)| t.trim().is_empty()) {
             runs = vec![(text.to_string(), self.add(ctx, &base))];
         }

@@ -4,6 +4,7 @@
 //! zoom), and the engine never touches the DOM.
 
 use office_core::model::{Block, Image, Inline};
+use office_core::sort::sort_by;
 use serde::Serialize;
 
 use crate::flow::{BlockBox, BorderLine, FlowLayout, ParaBox, TableBox};
@@ -313,7 +314,7 @@ fn paint_text_frames(ctx: &mut Ctx, line: &crate::para::Line, x: f64, baseline: 
         return;
     }
     let mut frags: Vec<(&para::Frag, para::StyleId)> = line.frags.iter().filter_map(|f| Some((f, framed(f)?))).collect();
-    frags.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+    sort_by(&mut frags, |a, b| a.0.x.total_cmp(&b.0.x));
     let mut i = 0;
     while i < frags.len() {
         let Some(border) = ctx.styles.get(frags[i].1).frame.clone() else {
@@ -682,7 +683,7 @@ fn bidi_line_rects(
         let at = crate::para::x_in_line(ctx, &p.spec, line, a);
         spans.push(if p.spec.rtl { (at - 2.0, at) } else { (at, at + 2.0) });
     }
-    spans.sort_by(|l, r| l.0.total_cmp(&r.0));
+    sort_by(&mut spans, |l, r| l.0.total_cmp(&r.0));
     let mut merged: Vec<(f64, f64)> = Vec::new();
     for s in spans {
         match merged.last_mut() {

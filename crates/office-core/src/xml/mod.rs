@@ -532,7 +532,7 @@ impl Element {
         }
         fn sorted(attrs: &[Attr]) -> Vec<(bool, Option<&str>, &str, &str)> {
             let mut attrs: Vec<_> = attrs.iter().map(key).collect();
-            attrs.sort_unstable();
+            crate::sort::sort_by(&mut attrs, Ord::cmp);
             attrs
         }
         if self.attrs.len() != other.attrs.len() || self.local != other.local || !same_ns(&self.ns, &other.ns) {

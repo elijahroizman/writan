@@ -10,6 +10,7 @@
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use office_core::sort::sort_by;
 use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Level};
 use unicode_linebreak::{linebreaks, BreakOpportunity};
 
@@ -1307,7 +1308,7 @@ impl Builder<'_, '_, '_> {
             let in_way = |g: &&Gap| g.after <= self.line_start && g.y.0 < y + height - 0.01 && g.y.1 > y + 0.01;
             let gaps = self.gaps.iter().filter(in_way);
             let mut beside: Vec<((f64, f64), &Gap)> = gaps.map(|g| (self.across(g), g)).filter(|(x, _)| x.0 < end && x.1 > start).collect();
-            beside.sort_by(|a, b| a.0 .0.total_cmp(&b.0 .0));
+            sort_by(&mut beside, |a, b| a.0 .0.total_cmp(&b.0 .0));
             let Some(&(_, next)) = beside.iter().min_by(|a, b| a.1.y.1.total_cmp(&b.1.y.1)) else { return };
             // (An indent and a drop cap take their room from the first.)
             let most = end - start - more;
