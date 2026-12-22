@@ -197,119 +197,128 @@ fn make_builtin(kind: usize, accent: usize) -> TableStyle {
     let faint = |by: &str, amount| Some(Color::scheme(main).with(by, amount));
     let [mut whole, mut band_h, mut band_v, mut last_col, mut first_col, mut last_row, mut first_row] =
         ALL_PARTS.map(|name| style_part(name, None, !matches!(name, "wholeTbl" | "band1H" | "band1V"), None));
-    let border = |part: &mut Element, sides: &[&str], slot: &str, width: i64| {
+    let border = |part: &mut Element, sides: &[&str], color: Option<Color>, pen: Pen| {
         for side in sides {
-            style_border(part, side, Some(slot), width);
+            style_border(part, side, color.clone(), pen);
         }
     };
     let bands = |h: &mut Element, v: &mut Element, fill: Option<Color>| {
         set_fill(h, fill.clone());
         set_fill(v, fill);
     };
+    let pt = |points: i64| Pen::Width(points * 12700);
+    let mut background = None;
+    // From Microsoft's definitions (MS-OE376, 2.1.1343).
     match kind {
         // Themed: nothing at all, or the accent's grid under a filled header.
         0 if !accented => return TableStyle::default(),
         0 => {
+            background = Some(theme_fill(2, main));
             set_text(&mut whole, "dk1");
-            border(&mut whole, &EVERY_SIDE, main, 12700);
+            border(&mut whole, &EVERY_SIDE, color(main), Pen::Theme(1));
             bands(&mut band_h, &mut band_v, faint("alpha", 40000));
+            border(&mut last_col, &["left"], color(main), Pen::Theme(2));
+            border(&mut first_col, &["right"], color(main), Pen::Theme(2));
+            border(&mut last_row, &["top", "bottom"], color(main), Pen::Theme(2));
             set_fill(&mut first_row, color(main));
             set_text(&mut first_row, "lt1");
-            border(&mut first_row, &["bottom"], "lt1", 12700);
+            border(&mut first_row, &["bottom"], color("lt1"), Pen::Theme(2));
         }
         1 if !accented => {
-            let mut grid = style_part("wholeTbl", None, false, Some("tx1"));
-            border(&mut grid, &EVERY_SIDE, "tx1", 12700);
-            return TableStyle::from_parts([grid]);
+            set_text(&mut whole, "tx1");
+            border(&mut whole, &EVERY_SIDE, color("tx1"), pt(1));
+            return TableStyle::from_parts([whole]);
         }
         1 => {
-            set_fill(&mut whole, color(main));
+            background = Some(theme_fill(3, main));
             set_text(&mut whole, "lt1");
-            border(&mut whole, &OUTSIDE, main, 12700);
+            border(&mut whole, &OUTSIDE, faint("tint", 50000), Pen::Theme(1));
             bands(&mut band_h, &mut band_v, Some(Color::scheme("lt1").with("alpha", 20000)));
-            for (part, side) in [(&mut first_row, "bottom"), (&mut last_row, "top"), (&mut first_col, "right"), (&mut last_col, "left")] {
-                border(part, &[side], "lt1", 12700);
+            for (part, side) in [(&mut last_row, "top"), (&mut first_col, "right"), (&mut last_col, "left")] {
+                border(part, &[side], color("lt1"), Pen::Theme(2));
             }
+            border(&mut first_row, &["bottom"], color("lt1"), Pen::Theme(3));
         }
         // Light: lines, and at most a filled header.
         2 | 4 => {
             set_text(&mut whole, "tx1");
-            border(&mut whole, if kind == 2 { &["top", "bottom"] } else { &EVERY_SIDE }, main, 12700);
+            border(&mut whole, if kind == 2 { &["top", "bottom"] } else { &EVERY_SIDE }, color(main), pt(1));
             bands(&mut band_h, &mut band_v, faint("alpha", 20000));
-            border(&mut first_row, &["bottom"], main, if kind == 2 { 12700 } else { 25400 });
-            border(&mut last_row, &["top"], main, if kind == 2 { 12700 } else { 50800 });
-            if kind == 4 {
-                set_text(&mut first_row, main);
-            }
+            border(&mut first_row, &["bottom"], color(main), pt(if kind == 2 { 1 } else { 2 }));
+            border(&mut last_row, &["top"], color(main), pt(if kind == 2 { 1 } else { 4 }));
         }
         3 => {
             set_text(&mut whole, "tx1");
-            border(&mut whole, &OUTSIDE, main, 12700);
-            border(&mut band_h, &["top", "bottom"], main, 12700);
-            border(&mut band_v, &["left", "right"], main, 12700);
+            border(&mut whole, &OUTSIDE, color(main), Pen::Theme(1));
+            border(&mut band_h, &["top", "bottom"], color(main), Pen::Theme(1));
+            border(&mut band_v, &["left", "right"], color(main), Pen::Theme(1));
             set_fill(&mut first_row, color(main));
             set_text(&mut first_row, "bg1");
-            border(&mut last_row, &["top"], main, 50800);
+            border(&mut last_row, &["top"], color(main), pt(4));
         }
         // Medium.
         5 => {
             set_fill(&mut whole, color("lt1"));
             set_text(&mut whole, "dk1");
-            border(&mut whole, &["left", "right", "top", "bottom", "insideH"], main, 12700);
+            border(&mut whole, &["left", "right", "top", "bottom", "insideH"], color(main), pt(1));
             bands(&mut band_h, &mut band_v, faint("tint", 20000));
             set_fill(&mut first_row, color(main));
             set_text(&mut first_row, "lt1");
             set_fill(&mut last_row, color("lt1"));
-            border(&mut last_row, &["top"], main, 50800);
+            border(&mut last_row, &["top"], color(main), pt(4));
         }
         6 => {
             set_fill(&mut whole, faint("tint", 20000));
             set_text(&mut whole, "dk1");
-            border(&mut whole, &EVERY_SIDE, "lt1", 12700);
+            border(&mut whole, &EVERY_SIDE, color("lt1"), pt(1));
             bands(&mut band_h, &mut band_v, faint("tint", 40000));
             for part in [&mut last_col, &mut first_col, &mut last_row, &mut first_row] {
                 set_fill(part, color(main));
                 set_text(part, "lt1");
             }
-            border(&mut last_row, &["top"], "lt1", 38100);
-            border(&mut first_row, &["bottom"], "lt1", 38100);
+            border(&mut last_row, &["top"], color("lt1"), pt(3));
+            border(&mut first_row, &["bottom"], color("lt1"), pt(3));
         }
         7 => {
             set_fill(&mut whole, color("lt1"));
             set_text(&mut whole, "dk1");
-            border(&mut whole, &["top", "bottom"], "dk1", 25400);
+            border(&mut whole, &["top", "bottom"], color("dk1"), pt(2));
             bands(&mut band_h, &mut band_v, Some(Color::scheme("dk1").with("tint", 20000)));
             for part in [&mut last_col, &mut first_col, &mut first_row] {
                 set_fill(part, color(main));
                 set_text(part, "lt1");
             }
-            border(&mut first_row, &["bottom"], "dk1", 25400);
+            border(&mut first_row, &["bottom"], color("dk1"), pt(2));
             set_fill(&mut last_row, color("lt1"));
-            border(&mut last_row, &["top"], "dk1", 50800);
+            border(&mut last_row, &["top"], color("dk1"), pt(4));
         }
         8 => {
-            set_fill(&mut whole, faint("tint", 20000));
+            // The header's text is the table's: only its fill and weight set it apart.
             set_text(&mut whole, "dk1");
-            border(&mut whole, &EVERY_SIDE, main, 12700);
+            border(&mut whole, &EVERY_SIDE, color(main), pt(1));
             bands(&mut band_h, &mut band_v, faint("tint", 40000));
-            set_fill(&mut first_row, faint("tint", 20000));
-            set_text(&mut first_row, main);
-            set_fill(&mut last_row, faint("tint", 20000));
-            border(&mut last_row, &["top"], main, 25400);
-        }
-        // Dark.
-        9 => {
-            // An accent gets darker, black gets lighter.
-            let by = if accented { "shade" } else { "tint" };
-            set_fill(&mut whole, faint(by, if accented { 100_000 } else { 20000 }));
-            set_text(&mut whole, "lt1");
-            bands(&mut band_h, &mut band_v, faint(by, if accented { 60000 } else { 40000 }));
-            for (part, side) in [(&mut first_col, "right"), (&mut last_col, "left"), (&mut last_row, "top")] {
-                set_fill(part, faint(by, if accented { 40000 } else { 60000 }));
-                border(part, &[side], "lt1", 38100);
+            for part in [&mut whole, &mut first_row, &mut last_row] {
+                set_fill(part, faint("tint", 20000));
             }
+            border(&mut last_row, &["top"], color(main), pt(2));
+        }
+        // Dark: an accent gets darker, black gets lighter.
+        9 => {
+            let (rows, columns, total) = if accented {
+                (faint("shade", 60000), faint("shade", 60000), faint("shade", 40000))
+            } else {
+                (faint("tint", 40000), faint("tint", 60000), faint("tint", 60000))
+            };
+            set_fill(&mut whole, if accented { color(main) } else { faint("tint", 20000) });
+            set_text(&mut whole, "lt1");
+            bands(&mut band_h, &mut band_v, rows);
+            set_fill(&mut first_col, columns.clone());
+            set_fill(&mut last_col, columns);
+            set_fill(&mut last_row, total);
             set_fill(&mut first_row, color("dk1"));
-            border(&mut first_row, &["bottom"], "lt1", 38100);
+            for (part, side) in [(&mut first_col, "right"), (&mut last_col, "left"), (&mut last_row, "top"), (&mut first_row, "bottom")] {
+                border(part, &[side], color("lt1"), pt(2));
+            }
         }
         _ => {
             set_fill(&mut whole, faint("tint", 20000));
@@ -319,10 +328,12 @@ fn make_builtin(kind: usize, accent: usize) -> TableStyle {
             set_fill(&mut first_row, color(if accented { ACCENTS[accent] } else { "dk1" }));
             set_text(&mut first_row, "lt1");
             set_fill(&mut last_row, faint("tint", 20000));
-            border(&mut last_row, &["top"], "dk1", 50800);
+            border(&mut last_row, &["top"], color("dk1"), pt(4));
         }
     }
-    TableStyle::from_parts([whole, band_h, band_v, last_col, first_col, last_row, first_row])
+    let mut style = TableStyle::from_parts([whole, band_h, band_v, last_col, first_col, last_row, first_row]);
+    style.parts.extend(background.map(|b| (b.local.to_string(), b)));
+    style
 }
 
 fn fill_xml(fill: Option<Color>) -> Element {
@@ -356,9 +367,29 @@ fn set_fill(part: &mut Element, fill: Option<Color>) {
     part.child_or_insert(ns::A, "tcStyle").push(fill);
 }
 
-fn style_border(part: &mut Element, side: &str, slot: Option<&str>, width: i64) {
-    let ln = Element::new(ns::A, "ln").with_attr("", "w", width.to_string()).with_child(fill_xml(slot.map(Color::scheme)));
-    part.child_or_insert(ns::A, "tcStyle").child_or_insert(ns::A, "tcBdr").push(Element::new(ns::A, side).with_child(ln));
+/// How wide a style's line is: EMUs, or one of the theme's three.
+#[derive(Copy, Clone)]
+enum Pen {
+    Width(i64),
+    Theme(u8),
+}
+
+fn style_border(part: &mut Element, side: &str, color: Option<Color>, pen: Pen) {
+    let line = match pen {
+        Pen::Width(w) => Element::new(ns::A, "ln").with_attr("", "w", w.to_string()).with_child(fill_xml(color)),
+        Pen::Theme(idx) => {
+            let mut line = Element::new(ns::A, "lnRef").with_attr("", "idx", idx.to_string());
+            line.children.extend(color.map(|c| office_core::xml::Node::Element(c.to_drawingml())));
+            line
+        }
+    };
+    part.child_or_insert(ns::A, "tcStyle").child_or_insert(ns::A, "tcBdr").push(Element::new(ns::A, side).with_child(line));
+}
+
+/// A table's background: the theme's fill number `idx`, in `slot`'s color.
+fn theme_fill(idx: u8, slot: &str) -> Element {
+    let fill = Element::new(ns::A, "fillRef").with_attr("", "idx", idx.to_string()).with_child(Color::scheme(slot).to_drawingml());
+    Element::new(ns::A, "tblBg").with_child(fill)
 }
 
 /// The style a table uses: the deck's, or one built into PowerPoint. A table that names none has none.
@@ -424,6 +455,47 @@ pub fn text_for(t: &Table, style: &TableStyle, row: usize, col: usize) -> PartTe
     out
 }
 
+/// An entry of one of the theme's lists of looks (`lnStyleLst`, `fillStyleLst`), which count from 1.
+fn theme_look<'a>(paint: &Paint<'a>, list: &str, reference: &Element) -> Option<&'a Element> {
+    let idx = reference.attr("idx")?.parse::<usize>().ok()?.checked_sub(1)?;
+    paint.theme()?.format_scheme.as_ref()?.child(ns::A, list)?.elements().nth(idx)
+}
+
+/// The color behind a table (`a:tblBg`): a fill, or one of the theme's in a color given here. A
+/// gradient is its middle color, as everywhere on a slide.
+fn background(paint: &Paint, style: &TableStyle) -> Option<String> {
+    let bg = style.parts.get("tblBg")?;
+    if let Some(fill) = bg.child(ns::A, "fill").and_then(Fill::in_children) {
+        return super::draw::fill_css(paint, &fill);
+    }
+    let reference = bg.child(ns::A, "fillRef")?;
+    let mut color = Color::in_drawingml(reference)?;
+    if let Some(look) = theme_look(paint, "fillStyleLst", reference) {
+        if look.is(ns::A, "noFill") {
+            return None;
+        }
+        let stops: Vec<&Element> = look.child(ns::A, "gsLst").map(|l| l.children_named(ns::A, "gs").collect()).unwrap_or_default();
+        let themed = Color::in_drawingml(stops.get(stops.len() / 2).copied().unwrap_or(look));
+        match themed {
+            Some(t) if t.base == Color::scheme("phClr").base => color.transforms.extend(t.transforms),
+            Some(t) => color = t,
+            None => {}
+        }
+    }
+    Some(paint.color(&color).css())
+}
+
+/// A style's border on one side: its own line, or one of the theme's in a color given here.
+fn side_line(paint: &Paint, side: &Element) -> Option<BorderLine> {
+    if let Some(ln) = side.child(ns::A, "ln") {
+        return line(paint, ln);
+    }
+    let reference = side.child(ns::A, "lnRef")?;
+    let color = Color::in_drawingml(reference).filter(|_| reference.attr("idx") != Some("0"))?;
+    let width = theme_look(paint, "lnStyleLst", reference).and_then(|l| l.attr("w")).and_then(|w| w.parse::<f64>().ok());
+    Some(BorderLine { width: width.map_or(1.0, |w| w / 9525.0).max(0.5), color: paint.color(&color).css(), style: "solid" })
+}
+
 fn line(paint: &Paint, ln: &Element) -> Option<BorderLine> {
     let fill = Fill::in_children(ln);
     let color = match fill {
@@ -443,6 +515,7 @@ pub fn look(paint: &Paint, t: &Table, style: &TableStyle, width: f64) -> TableLo
         columns = vec![width / ncols as f64; ncols];
     }
     let rows = t.rows.len();
+    let behind = background(paint, style);
     let cells = t
         .rows
         .iter()
@@ -452,7 +525,8 @@ pub fn look(paint: &Paint, t: &Table, style: &TableStyle, width: f64) -> TableLo
                 .iter()
                 .enumerate()
                 .map(|(c, cell)| {
-                    let mut look = CellLook { fill: None, borders: [None, None, None, None], margins: [4.8, 9.6, 4.8, 9.6], valign: 0 };
+                    let mut look =
+                        CellLook { fill: behind.clone(), borders: [None, None, None, None], margins: [4.8, 9.6, 4.8, 9.6], valign: 0 };
                     let last_row = r + cell.row_span.max(1) as usize >= rows;
                     let last_col = c + cell.col_span.max(1) as usize >= ncols;
                     for name in parts_for(t, r, c) {
@@ -461,9 +535,7 @@ pub fn look(paint: &Paint, t: &Table, style: &TableStyle, width: f64) -> TableLo
                             look.fill = super::draw::fill_css(paint, &f);
                         }
                         if let Some(bdr) = tc.child(ns::A, "tcBdr") {
-                            let side = |outer: &str, inner: &str, edge: bool| {
-                                bdr.child(ns::A, if edge { outer } else { inner }).and_then(|s| s.child(ns::A, "ln"))
-                            };
+                            let side = |outer: &str, inner: &str, edge: bool| bdr.child(ns::A, if edge { outer } else { inner });
                             let sides = [
                                 side("top", "insideH", r == 0 || name == "firstRow" || name == "lastRow"),
                                 side("right", "insideV", last_col || name == "firstCol" || name == "lastCol"),
@@ -471,8 +543,8 @@ pub fn look(paint: &Paint, t: &Table, style: &TableStyle, width: f64) -> TableLo
                                 side("left", "insideV", c == 0 || name == "firstCol" || name == "lastCol"),
                             ];
                             for (i, s) in sides.into_iter().enumerate() {
-                                if let Some(ln) = s {
-                                    look.borders[i] = line(paint, ln);
+                                if let Some(side) = s {
+                                    look.borders[i] = side_line(paint, side);
                                 }
                             }
                         }
@@ -566,9 +638,23 @@ mod tests {
             let cell = &look(&paint, &t, style_for(&styles, &t), 600.0).cells[0][0];
             assert!(cell.fill.is_none() && cell.borders.iter().all(Option::is_none), "{cell:?}");
         }
-        for id in BUILT_IN.iter().flatten().filter(|id| !id.is_empty() && !id.starts_with("2D5ABB26")) {
-            assert!(!builtin(&format!("{{{id}}}")).unwrap().parts.is_empty(), "{id}");
+        // From Microsoft's definitions: (style, cell) and what it's filled with.
+        let accent = |by: &str, v| Some(paint.color(&Color::scheme("accent1").with(by, v)).css());
+        for (id, flags, (row, col), fill) in [
+            ("{125E5076-3810-47DD-B79F-674D7AD40C01}", "firstCol", (1, 0), accent("shade", 60000)),
+            ("{125E5076-3810-47DD-B79F-674D7AD40C01}", "lastRow", (2, 1), accent("shade", 40000)),
+            ("{69CF1AB2-1976-4502-BF36-3FF5EA218861}", "firstRow", (0, 0), accent("tint", 20000)),
+        ] {
+            let pr = Element::new(ns::A, "tblPr").with_attr("", flags, "1");
+            let origin = office_core::model::Origin::new(Element::new(ns::A, "tbl").with_child(pr));
+            let t = Table { style: Some(id.into()), origin, ..table.clone() };
+            let style = style_for(&styles, &t);
+            assert_eq!(look(&paint, &t, style, 600.0).cells[row][col].fill, fill, "{id} {flags}");
+            let text = if id.starts_with("{69") { "dk1" } else { "lt1" };
+            assert_eq!(text_for(&t, style, row, col).color, Some(Color::scheme(text)), "{id} {flags}");
         }
+        let themed = Table { style: Some("{D113A9D2-9D6B-4929-AA2D-F23B5EE8CBE7}".into()), ..table.clone() };
+        assert!(look(&paint, &themed, style_for(&styles, &themed), 600.0).cells[1][0].fill.is_some());
     }
     use office_core::model::FrameContent;
 }
