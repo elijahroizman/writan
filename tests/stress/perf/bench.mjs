@@ -1919,8 +1919,8 @@ try {
     console.log(JSON.stringify({ type, file, appMs, firstPaintMs, searchMs, repeatSearchMs, editMs, saveMs, exportMs, ...output, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
   } else if (type === 'pdf-fill') {
-    // Fills a form's fields in ordinary letters, one after another, and saves. Then one in letters
-    // PDFium has no font for, which loads the exporter: `otherLettersMs` is for reading only.
+    // Fills a form's fields in ordinary letters, one after another, and saves. Not in others: those
+    // load the exporter and a font, which would count here as memory that filling in a form takes.
     const count = 40
     const file = '/tmp/perf-form.pdf'
     await page.evaluate(
@@ -1985,9 +1985,8 @@ try {
     const actionsMT = await finishProbe(page)
     const outputBytes = await page.evaluate(() => window.__fake.files.get(window.__fake.writes[0].path).length)
     const memory = await page.evaluate(() => [...window.__pdfEngines].at(-1).call('memory', []))
-    const otherLettersMs = await fill(count - 1, count, 'Łukasz Čapek')
     const mainThread = summarizeMainThread({ actions: actionsMT })
-    console.log(JSON.stringify({ type, file, appMs, firstPaintMs, fillMs, saveMs, otherLettersMs, outputBytes, memory, mainThread, errors: logs, failures }, null, 2))
+    console.log(JSON.stringify({ type, file, appMs, firstPaintMs, fillMs, saveMs, outputBytes, memory, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
   } else if (type === 'pdf-sign') {
     // Initials every page of a normal PDF by hand, signs the last one, and saves. The saved size
