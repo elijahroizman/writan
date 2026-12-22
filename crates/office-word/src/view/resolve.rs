@@ -329,6 +329,16 @@ pub(crate) fn inline_diagram(run: &Element) -> Option<(&Element, Emu, Emu)> {
     Some((data, n("cx")?, n("cy")?))
 }
 
+/// The character a `w:sym` draws: a letter of a symbol font, as Unicode.
+pub(super) fn symbol(sym: &Element) -> Option<char> {
+    let ch = sym.attr_ns(ns::W, "char").and_then(|h| u32::from_str_radix(h, 16).ok()).and_then(char::from_u32)?;
+    Some(symbols::unicode(sym.attr_ns(ns::W, "font").unwrap_or(""), ch).unwrap_or(match ch {
+        '\u{F0B7}' => '•',
+        c if ('\u{F000}'..='\u{F0FF}').contains(&c) => char::from_u32(c as u32 - 0xF000).unwrap_or(c),
+        c => c,
+    }))
+}
+
 /// What a raw inline shows, if anything.
 pub(super) enum RawShow {
     Hidden,
@@ -383,15 +393,7 @@ pub(super) fn raw_show(el: &Element) -> RawShow {
                 "br" | "cr" => s.push('\n'),
                 "noBreakHyphen" => s.push('\u{2011}'),
                 "softHyphen" => {}
-                "sym" => {
-                    if let Some(ch) = c.attr_ns(ns::W, "char").and_then(|h| u32::from_str_radix(h, 16).ok()).and_then(char::from_u32) {
-                        s.push(symbols::unicode(c.attr_ns(ns::W, "font").unwrap_or(""), ch).unwrap_or(match ch {
-                            '\u{F0B7}' => '•',
-                            c if ('\u{F000}'..='\u{F0FF}').contains(&c) => char::from_u32(c as u32 - 0xF000).unwrap_or(c),
-                            c => c,
-                        }));
-                    }
-                }
+                "sym" => s.extend(symbol(c)),
                 _ => {}
             }
         }
@@ -455,6 +457,7 @@ fn collect_text(el: &Element, out: &mut String) {
             "t" => out.push_str(&c.text()),
             "tab" => out.push('\t'),
             "br" => out.push('\n'),
+            "sym" => out.extend(symbol(c)),
             "delText" | "instrText" | "sdtPr" | "rPr" | "del" => {}
             _ => collect_text(c, out),
         }

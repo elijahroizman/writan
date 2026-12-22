@@ -4,6 +4,7 @@
 
 use office_core::formats::docx::read_run_props;
 use office_core::model::{Change, RunProps, Tracked};
+use office_core::symbols;
 use office_core::xml::{ns, Element};
 
 /// A stretch of text that a line doesn't break inside, or a tab or line break on its own.
@@ -87,6 +88,15 @@ impl Walk {
                 "t" | "delText" => c.text(),
                 "tab" | "ptab" => "\t".into(),
                 "br" | "cr" => "\n".into(),
+                // The text under a phonetic guide. The guide isn't drawn.
+                "ruby" => {
+                    c.children_named(ns::W, "rubyBase").for_each(|base| self.element(base, tracked));
+                    continue;
+                }
+                "sym" => {
+                    self.symbol(c, &props, tracked);
+                    continue;
+                }
                 "noBreakHyphen" => "\u{2011}".into(),
                 "drawing" | "pict" | "object" => {
                     self.element(c, tracked);
@@ -96,6 +106,13 @@ impl Walk {
             };
             self.push(text, &props, tracked);
         }
+    }
+
+    /// A letter of a symbol font, Unicode by now, in a font that has it.
+    fn symbol(&mut self, sym: &Element, props: &RunProps, tracked: &Tracked) {
+        let font = props.font.as_deref().and_then(symbols::text_font).map(str::to_string);
+        let props = RunProps { font: font.or(props.font.clone()), ..props.clone() };
+        self.push(super::resolve::symbol(sym).map(String::from).unwrap_or_default(), &props, tracked);
     }
 
     fn push(&mut self, text: String, props: &RunProps, tracked: &Tracked) {
@@ -165,5 +182,9 @@ mod tests {
         );
         let del = r#"<w:r><w:t>kept </w:t></w:r><w:del w:id="1" w:author="A"><w:r><w:delText>gone</w:delText></w:r></w:del>"#;
         assert_eq!((shown(del, false).len(), shown(del, true).len()), (2, 1));
+        assert_eq!(shown(r#"<w:r><w:sym w:font="Symbol" w:char="F067"/></w:r>"#, false), ["γ"]);
+        let ruby =
+            "<w:r><w:ruby><w:rt><w:r><w:t>guide</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>base</w:t></w:r></w:rubyBase></w:ruby></w:r>";
+        assert_eq!(shown(ruby, false), ["base"]);
     }
 }
