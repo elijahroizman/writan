@@ -42,13 +42,13 @@ fn write_items<F>(
     for it in items {
         match it {
             Item::Text { x, y, s, text, ws, link, rtl, .. } => {
-                let (ascent, shift) = if (*s as usize) < styles.len() {
+                let (ascent, shift, scale) = if (*s as usize) < styles.len() {
                     let id = StyleId(*s);
                     let ascent = measure.metrics(host, styles.font(id)).ascent;
                     let shift = (styles.get(id).baseline_shift() * 100.0).round() / 100.0;
-                    (ascent, shift)
+                    (ascent, shift, styles.get(id).scale)
                 } else {
-                    (0.0, 0.0)
+                    (0.0, 0.0, 1.0)
                 };
                 let top = *y - ascent - shift;
                 let href = link.as_deref().filter(|l| !l.is_empty());
@@ -65,7 +65,8 @@ fn write_items<F>(
                 out.push_str("px");
                 if *ws != 0.0 {
                     out.push_str(";word-spacing:");
-                    push_num(out, *ws);
+                    // The spaces aren't stretched with the letters.
+                    push_num(out, *ws / scale);
                     out.push_str("px");
                 }
                 if *rtl {

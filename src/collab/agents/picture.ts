@@ -161,10 +161,11 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: StyleS
         ctx.font = style.font
         ctx.fontKerning = 'normal'
         ;(ctx as CanvasRenderingContext2D & { fontVariantCaps?: string }).fontVariantCaps = style.smallCaps ? 'small-caps' : 'normal'
-        ;(ctx as CanvasRenderingContext2D & { wordSpacing?: string }).wordSpacing = it.ws ? `${it.ws}px` : '0px'
-        ;(ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = `${style.letterSpacing ?? 0}px`
-        ctx.direction = it.rtl ? 'rtl' : 'ltr'
+        // The space between letters and words isn't stretched with them.
         const scale = style.scale ?? 1
+        ;(ctx as CanvasRenderingContext2D & { wordSpacing?: string }).wordSpacing = it.ws ? `${it.ws / scale}px` : '0px'
+        ;(ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = `${(style.letterSpacing ?? 0) / scale}px`
+        ctx.direction = it.rtl ? 'rtl' : 'ltr'
         const width = ctx.measureText(it.text).width * scale
         // With rtl, canvas measures from the right; the editor places the run's left edge at x.
         const left = it.x

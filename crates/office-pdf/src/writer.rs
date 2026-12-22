@@ -406,9 +406,9 @@ impl<'a> Engine<'a> {
         ])?;
         let spec = &parsed.font;
         let color = parsed.color;
-        let shaped = self.fonts.shape(text, spec, Some(rtl), style.small_caps, spacing)?;
-        let letter = style.letter_spacing.unwrap_or(0.);
         let scale = style.scale.filter(|s| *s > 0.).unwrap_or(1.);
+        let shaped = self.fonts.shape(text, spec, Some(rtl), style.small_caps, spacing / scale)?;
+        let letter = style.letter_spacing.unwrap_or(0.);
         let outline = style.outline.filter(|w| *w > 0.);
         let natural = shaped.width * scale + shaped.spacing_width(letter);
         let baseline = y - style.shift.unwrap_or(0.);
