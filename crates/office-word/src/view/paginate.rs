@@ -397,18 +397,11 @@ struct Fitting {
 }
 
 impl Fitting {
-    /// Puts the blocks from `from` on back as they were.
+    /// Puts the blocks from `from` on back as they were. (`before` is in their order.)
     fn put_back(&mut self, blocks: &mut [BlockBox], from: usize) {
-        let mut kept = Vec::new();
-        for (k, before) in self.before.drain(..).rev() {
-            if k >= from {
-                blocks[k] = before;
-            } else {
-                kept.push((k, before));
-            }
+        while let Some((k, before)) = self.before.pop_if(|b| b.0 >= from) {
+            blocks[k] = before;
         }
-        kept.reverse();
-        self.before = kept;
     }
 }
 
