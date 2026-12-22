@@ -121,7 +121,10 @@ pub struct SplitParagraph {
 #[derive(Clone, Debug)]
 pub struct Page {
     pub section: usize,
+    /// Its place in the document, from 1.
     pub number: u32,
+    /// The number it shows, which sections can start afresh.
+    pub shown: u32,
     pub width: f64,
     pub height: f64,
     /// The stretch of the section's flow on this page.
@@ -1477,14 +1480,9 @@ impl WordView {
     /// The number a page shows and how it's written: counted through the document, except where a
     /// section starts its own.
     pub(crate) fn page_shown(&self, page: usize) -> (u32, &'static str) {
-        let (mut number, mut section) = (0, usize::MAX);
-        for p in &self.pages[..=page.min(self.pages.len() - 1)] {
-            let start = if p.section == section { None } else { self.sections[p.section].section.page_start };
-            number = start.unwrap_or(number + 1);
-            section = p.section;
-        }
-        let format = self.sections[section].section.page_format.as_deref().unwrap_or("decimal");
-        (number, crate::numbering::FORMATS.into_iter().find(|f| *f == format).unwrap_or("decimal"))
+        let p = &self.pages[page.min(self.pages.len() - 1)];
+        let format = self.sections[p.section].section.page_format.as_deref().unwrap_or("decimal");
+        (p.shown, crate::numbering::FORMATS.into_iter().find(|f| *f == format).unwrap_or("decimal"))
     }
 
     /// A header or footer laid out for a page (its fields show that page's number).
