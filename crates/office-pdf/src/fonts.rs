@@ -866,7 +866,9 @@ impl<'a> Fonts<'a> {
     pub fn uncovered(&mut self, text: &str) -> Vec<char> {
         let mut out = Vec::new();
         for ch in text.chars().filter(|&ch| is_drawn(ch)) {
-            if !out.contains(&ch) && !(0..self.slots.len()).any(|idx| self.ensure_loaded(idx).is_some_and(|f| f.face.glyph_index(ch).is_some())) {
+            if !out.contains(&ch)
+                && !(0..self.slots.len()).any(|idx| self.ensure_loaded(idx).is_some_and(|f| f.face.glyph_index(ch).is_some()))
+            {
                 out.push(ch);
             }
         }

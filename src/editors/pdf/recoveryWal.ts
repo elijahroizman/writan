@@ -335,6 +335,7 @@ export async function replayPdfWal(
             const match = resolveAnnotLocator(list, op.target, idMap)
             if (!match) throw new Error(`form field ${op.target.fieldName ?? op.target.id} not found on page ${op.page}`)
             await engine.call('setField', [key, match.raw, op.value], { priority: Priority.action })
+            await engine.call('drawField', [key, match.raw], { priority: Priority.action }).catch((err) => console.warn('Drawing a recovered answer failed', err))
             applied++
             break
           }
