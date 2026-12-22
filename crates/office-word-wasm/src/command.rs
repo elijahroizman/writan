@@ -1,8 +1,11 @@
 //! Reads a command from the page: `{ "cmd": "find", "query": … }`, its fields beside its name.
 //!
 //! serde reads that with `#[serde(tag = "cmd")]`, but then it compiles every command's fields a
-//! second time, against a buffer of its own: 110 KB of the engine. So the enum
-//! derives serde's plain way, a name with its fields, and this gives it the two.
+//! second time, against a buffer of its own: 110 KB of the engine. So the enum derives serde's plain
+//! way, a name with its fields, and this gives it the two.
+//!
+//! One thing differs: of a field given twice, the last counts, where serde refused the command. The
+//! page writes commands with `JSON.stringify`, which can't give one twice.
 
 use serde::de::{DeserializeOwned, DeserializeSeed, Deserializer, EnumAccess, Error as _, VariantAccess, Visitor};
 use serde_json::{Error, Value};
@@ -286,6 +289,10 @@ mod tests {
         }
         assert!(!both(&json!({ "text": "a" })));
         assert!(!both(&json!({})));
+        // A field given twice: the last counts now (see the top).
+        let twice = r#"{"cmd":"insertText","text":"a","text":"b"}"#;
+        assert_eq!(format!("{:?}", super::read::<Cmd>(twice).unwrap()), r#"InsertText { text: "b" }"#);
+        assert!(serde_json::from_str::<tagged::Cmd>(twice).is_err());
         // Not a command at all: both refuse, each in its own words.
         for json in ["", "{", "null", "1", "\"undo\"", "{} {}"] {
             assert!(super::read::<Cmd>(json).is_err() && serde_json::from_str::<tagged::Cmd>(json).is_err(), "{json}");
