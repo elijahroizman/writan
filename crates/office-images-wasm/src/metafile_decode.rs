@@ -5,7 +5,8 @@
 //! reuse when deleting selected objects).
 
 use flate2::read::GzDecoder;
-use metafile_core::{Rect, RenderOptions, ResourceLimits};
+use metafile_core::{MetafileError, Rect, RenderOptions, ResourceLimits};
+use metafile_emf::EmfPlaybackResult;
 use metafile_svg::SvgRenderer;
 use std::borrow::Cow;
 use std::io::Read;
@@ -19,6 +20,9 @@ const MAX_NATURAL: f64 = 1600.0;
 const MAX_DISPLAY_DIM: f64 = 16_384.0;
 /// Maximum SVG output size from WMF conversion.
 const MAX_SVG_BYTES: usize = 64 * 1024 * 1024;
+
+/// How many times an EMF is mended and played again before it's given up on.
+const MAX_MENDS: usize = 16;
 
 /// Rendered SVG markup and CSS pixel display dimensions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,12 +54,17 @@ fn convert_emf(data: &[u8]) -> Result<MetafileSvg, String> {
         max_dimension: MAX_DISPLAY_DIM as u32,
         max_pixels: (MAX_DISPLAY_DIM as u64) * (MAX_DISPLAY_DIM as u64),
         max_svg_bytes: MAX_SVG_BYTES,
+        // Enough to hear about what was left out (`leaves_out`) after hundreds of notes on smoothing.
+        max_diagnostics: 10_000,
         ..ResourceLimits::default()
     };
-    let options = RenderOptions { strict: false, limits: limits.clone() };
+    // Every pass below goes over the records and may copy them, so the library's limit holds first.
+    if emf_records(data).take(limits.max_records + 1).count() > limits.max_records {
+        return Err("This drawing has too many records.".into());
+    }
+    let options = RenderOptions { strict: false, limits };
 
-    let mut renderer = SvgRenderer::new(limits);
-    let res = metafile_emf::playback(data, &options, &mut renderer).map_err(|e| format!("couldn't convert EMF metafile: {e}"))?;
+    let (res, renderer) = play_emf(&draw_fills(data), &options)?;
 
     let (width, height) = display_size(res.physical_size, res.output_bounds.or_else(|| renderer.drawing_bounds()));
     let svg = renderer
@@ -63,7 +72,290 @@ fn convert_emf(data: &[u8]) -> Result<MetafileSvg, String> {
         .map_err(|e| format!("couldn't build SVG from EMF metafile: {e}"))?;
     let svg = svg.replace(" stroke=\"none\" stroke-width=\"0\" stroke-linecap=\"butt\" stroke-linejoin=\"miter\"", " stroke=\"none\"");
 
+    let svg = clip_images(&nest_clips(&svg)).into_owned();
+
     Ok(MetafileSvg { svg: svg.into_bytes(), width, height })
+}
+
+/// `metafile-svg` writes a clip inside a clip as a clipped group in the `<clipPath>`. SVG allows no
+/// groups there, so browsers clip everything away. A clip on the `<clipPath>` itself means the same.
+fn nest_clips(svg: &str) -> Cow<'_, str> {
+    const GROUP: &str = "\"><g clip-path=\"url(#clip";
+    if !svg.contains(GROUP) {
+        return Cow::Borrowed(svg);
+    }
+    let mut out = String::with_capacity(svg.len());
+    let mut rest = svg;
+    while let Some(at) = rest.find("<clipPath ") {
+        let Some(end) = rest[at..].find("</clipPath>").map(|e| at + e) else { break };
+        out.push_str(&rest[..at]);
+        let clip = &rest[at..end];
+        match (clip.split_once(GROUP), clip.strip_suffix("</g>")) {
+            (Some((open, inner)), Some(_)) => {
+                out.push_str(open);
+                out.push_str("\" clip-path=\"url(#clip");
+                out.push_str(&inner[..inner.len() - "</g>".len()]);
+            }
+            _ => out.push_str(clip),
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+/// `metafile-svg` clips a bitmap on the `<image>` that also has the bitmap's `transform`, which then
+/// moves and scales the clip too. A clip on a group around it is measured in the drawing.
+fn clip_images(svg: &str) -> Cow<'_, str> {
+    let mut out = String::new();
+    let mut rest = svg;
+    while let Some(at) = rest.find("<image ") {
+        let Some(end) = rest[at..].find("/>").map(|e| at + e) else { break };
+        let image = &rest[at..end];
+        let after_transform = image.find(" transform=\"").and_then(|t| Some(t + image[t + 12..].find('"')? + 13));
+        match after_transform.map(|t| image.split_at(t)).filter(|(_, clip)| !clip.is_empty()) {
+            Some((image, clip)) => {
+                out.push_str(&rest[..at]);
+                out.push_str("<g");
+                out.push_str(clip);
+                out.push('>');
+                out.push_str(image);
+                out.push_str("/></g>");
+            }
+            None => out.push_str(&rest[..end + 2]),
+        }
+        rest = &rest[end + 2..];
+    }
+    if out.is_empty() {
+        return Cow::Borrowed(svg);
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+const EMR_COMMENT: u32 = 70;
+const EMR_BITBLT: u32 = 76;
+const EMR_STRETCHDIBITS: u32 = 81;
+const EMR_EXTTEXTOUT: std::ops::RangeInclusive<u32> = 83..=84;
+/// A record type that doesn't exist, which playback passes over.
+const EMR_NOTHING: u32 = 0x7fff;
+const EMF_PLUS_HEADER: u16 = 0x4001;
+/// What follows, up to the next EMF+ record, is drawn with ordinary records only.
+const EMF_PLUS_GET_DC: u16 = 0x4004;
+
+/// Excel fills a table's cells and draws its grid with `BitBlt`s that copy the brush and have no
+/// bitmap, which `metafile-emf` passes over. Each becomes the rectangle it is, in the room its
+/// record has: save the state, take the pen that draws nothing, draw it, and put the state back.
+fn draw_fills(data: &[u8]) -> Cow<'_, [u8]> {
+    const PATCOPY: u32 = 0x00f0_0021;
+    let mut out = Cow::Borrowed(data);
+    for range in emf_records(data) {
+        let record = &data[range.clone()];
+        // The operation is at 40, and the size of the bitmap's header at 88.
+        if u32_at(record, 0) != Some(EMR_BITBLT) || u32_at(record, 40) != Some(PATCOPY) || u32_at(record, 88) != Some(0) {
+            continue;
+        }
+        let [x, y, width, height] = [24, 28, 32, 36].map(|at| u32_at(record, at).unwrap_or(0));
+        let null_pen = 0x8000_0008;
+        let drawn = [33, 8, 37, 12, null_pen, 43, 24, x, y, x.wrapping_add(width), y.wrapping_add(height), 34, 12, u32::MAX];
+        let rest = record.len() - drawn.len() * 4;
+        let place = &mut out.to_mut()[range];
+        for (at, value) in drawn.into_iter().chain([EMR_NOTHING, rest as u32]).enumerate() {
+            place[at * 4..at * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    out
+}
+
+type Played = (EmfPlaybackResult, SvgRenderer);
+
+fn play(data: &[u8], options: &RenderOptions) -> Result<Played, MetafileError> {
+    let mut renderer = SvgRenderer::new(options.limits.clone());
+    let res = metafile_emf::playback(data, options, &mut renderer)?;
+    Ok((res, renderer))
+}
+
+/// Plays an EMF. Most EMF+ files are "dual": they hold the whole drawing as ordinary records too.
+/// EMF+ draws gradients and see-through colors, so it goes first, but `metafile-emf` can't play all
+/// of it. The ordinary records are played where that side fails, draws nothing, or leaves something
+/// out that they have.
+fn play_emf(data: &[u8], options: &RenderOptions) -> Result<Played, String> {
+    let played = play(data, options);
+    let drawn = |(_, renderer): &Played| renderer.drawing_bounds().is_some();
+    if emf_records(data).any(|r| is_dual_emf_plus(&data[r]))
+        && played.as_ref().map_or(true, |p| !drawn(p) || leaves_out(p) || has_text_apart(data))
+    {
+        if let Ok((plain, left_out)) = play_mended(without_emf_plus(data), options) {
+            let whole = !left_out && !leaves_out(&plain) && !has_unplayed(data);
+            if drawn(&plain) && (whole || !played.as_ref().is_ok_and(drawn)) {
+                return Ok(plain);
+            }
+        }
+    }
+    match played {
+        Ok(played) => Ok(played),
+        Err(_) => play_mended(data.to_vec(), options).map(|(played, _)| played),
+    }
+}
+
+/// Whether playback says it passed over something it should have drawn.
+fn leaves_out((res, _): &Played) -> bool {
+    res.diagnostics.iter().any(|d| matches!(d.code.as_str(), "emfplus_unsupported_semantics" | "unsupported_bitmap" | "bitmap_rop"))
+}
+
+/// Whether the ordinary records draw something `metafile-emf` passes over: filled and inverted
+/// regions, copied, masked and blended bitmaps, gradients, small text, and bitmap brushes.
+fn has_unplayed(data: &[u8]) -> bool {
+    const LEAVE_AS_IS: u32 = 0x00aa_0029;
+    emf_records(data).any(|r| {
+        let record = &data[r];
+        match u32_at(record, 0) {
+            // Office ends a drawing with a BitBlt that changes nothing.
+            Some(EMR_BITBLT) => u32_at(record, 40) != Some(LEAVE_AS_IS),
+            Some(kind) => matches!(kind, 53 | 71..=74 | 77..=80 | 93 | 94 | 108 | 114 | 116 | 118),
+            None => false,
+        }
+    })
+}
+
+/// Whether an EMF+ file has text only in its ordinary records, as in the charts Office saves.
+fn has_text_apart(data: &[u8]) -> bool {
+    let mut apart = false;
+    emf_records(data).any(|r| {
+        let record = &data[r];
+        if is_emf_plus(record) {
+            apart = last_emf_plus(record) == Some(EMF_PLUS_GET_DC);
+        }
+        apart && u32_at(record, 0).is_some_and(|kind| EMR_EXTTEXTOUT.contains(&kind))
+    })
+}
+
+/// The type of the last EMF+ record in a comment.
+fn last_emf_plus(comment: &[u8]) -> Option<u16> {
+    let end = comment.len().min(12 + u32_at(comment, 8)? as usize);
+    let (mut at, mut last) = (16, None);
+    while at + 12 <= end {
+        last = Some(u16::from_le_bytes([comment[at], comment[at + 1]]));
+        at = at.checked_add((u32_at(comment, at + 4)? as usize).max(12))?;
+    }
+    last
+}
+
+fn without_emf_plus(data: &[u8]) -> Vec<u8> {
+    let mut plain = data.to_vec();
+    for r in emf_records(data).filter(|r| is_emf_plus(&data[r.clone()])) {
+        plain[r.start..r.start + 4].copy_from_slice(&EMR_NOTHING.to_le_bytes());
+    }
+    plain
+}
+
+/// Plays an EMF, mending the record playback stops at and starting over. Also says whether any
+/// record was left out.
+fn play_mended(mut data: Vec<u8>, options: &RenderOptions) -> Result<(Played, bool), String> {
+    let mut left_out = false;
+    for mends in 0..MAX_MENDS {
+        match play(&data, options) {
+            // Mended down to nothing isn't a picture.
+            Ok((_, renderer)) if mends > 0 && renderer.drawing_bounds().is_none() => break,
+            Ok(played) => return Ok((played, left_out)),
+            Err(e) => match mend(&mut data, &e) {
+                Some(Mend::Clamped) => {}
+                Some(Mend::LeftOut) => left_out = true,
+                None => return Err(format!("couldn't convert EMF metafile: {e}")),
+            },
+        }
+    }
+    Err("couldn't convert EMF metafile: its records can't be drawn".into())
+}
+
+enum Mend {
+    Clamped,
+    LeftOut,
+}
+
+/// Changes the record playback stopped at so that it gets further, since one it can't play stops
+/// the whole picture. A bitmap whose source rectangle is larger than the bitmap loses the part that
+/// isn't there, as in Windows. Any other record is left out. None when there's nothing to change, or
+/// it isn't certain which record it was.
+fn mend(data: &mut [u8], error: &MetafileError) -> Option<Mend> {
+    let at_fault = match *error {
+        MetafileError::InvalidObjectHandle { record_index, .. }
+        | MetafileError::ObjectInUse { record_index, .. }
+        | MetafileError::InvalidRestoreDc { record_index, .. }
+        | MetafileError::InvalidBitmap { record_index, .. }
+        | MetafileError::UnsupportedBitmap { record_index, .. } => emf_records(data).nth(record_index),
+        MetafileError::InvalidEmfPlus { outer_record_index, .. } => emf_records(data).nth(outer_record_index),
+        // A record that's too short gives only an offset, which can be in the next record.
+        _ => None,
+    };
+    // The header says what the file is.
+    let record = &mut data[at_fault.filter(|r| r.start > 0)?];
+    if u32_at(record, 0) == Some(EMR_NOTHING) {
+        return None;
+    }
+    if clamp_source(record) {
+        return Some(Mend::Clamped);
+    }
+    record[..4].copy_from_slice(&EMR_NOTHING.to_le_bytes());
+    Some(Mend::LeftOut)
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+}
+
+/// Where each record is.
+fn emf_records(data: &[u8]) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let len = u32_at(data, at + 4)? as usize;
+        let start = at;
+        at = at.checked_add(len).filter(|&end| len >= 8 && end <= data.len())?;
+        Some(start..at)
+    })
+}
+
+fn is_emf_plus(record: &[u8]) -> bool {
+    u32_at(record, 0) == Some(EMR_COMMENT) && record.get(12..16) == Some(b"EMF+")
+}
+
+/// The comment that starts an EMF+ file with its header (record type 0x4001), whose first flag is "dual".
+fn is_dual_emf_plus(record: &[u8]) -> bool {
+    is_emf_plus(record) && record.get(16..18) == Some(&EMF_PLUS_HEADER.to_le_bytes()) && record.get(18).is_some_and(|flags| flags & 1 == 1)
+}
+
+/// Cuts a bitmap record's source rectangle to the bitmap, and where it's drawn by as much. False
+/// when it isn't such a record or there's nothing to cut.
+fn clamp_source(record: &mut [u8]) -> bool {
+    if u32_at(record, 0) != Some(EMR_STRETCHDIBITS) {
+        return false;
+    }
+    let int = |at: usize| u32_at(record, at).map(|v| v as i32);
+    let Some(header) = u32_at(record, 48).map(|v| v as usize) else { return false };
+    let (Some(columns), Some(rows)) = (header.checked_add(4).and_then(int), header.checked_add(8).and_then(int)) else { return false };
+    let mut cut = Vec::new();
+    // The offsets of an axis's destination, its source start, source size and destination size.
+    for (to, from, size, drawn, most) in [(24, 32, 40, 72, columns), (28, 36, 44, 76, rows.saturating_abs())] {
+        let (Some(to_at), Some(start), Some(len), Some(drawn_len)) = (int(to), int(from), int(size), int(drawn)) else { return false };
+        let kept = most.saturating_sub(start);
+        if start < 0 || len <= 0 || kept <= 0 {
+            return false;
+        }
+        if len <= kept {
+            continue;
+        }
+        let drawn_kept = (f64::from(drawn_len) * f64::from(kept) / f64::from(len)).round() as i32;
+        cut.push((size, kept));
+        cut.push((drawn, drawn_kept));
+        // Rows usually count from the bottom, so the missing ones are at the top.
+        if from == 36 && rows > 0 {
+            cut.push((to, to_at.saturating_add(drawn_len.saturating_sub(drawn_kept))));
+        }
+    }
+    for &(at, value) in &cut {
+        record[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    !cut.is_empty()
 }
 
 fn convert_wmf(data: &[u8]) -> Result<MetafileSvg, String> {
@@ -224,8 +516,12 @@ mod tests {
 
     /// Mirrors the red/blue EMF fixture from tests/stress/ui/image-formats.mjs.
     fn sample_emf(w: i32, h: i32) -> Vec<u8> {
+        emf(w, h, &red_and_blue(w, h))
+    }
+
+    fn red_and_blue(w: i32, h: i32) -> Vec<Vec<u8>> {
         let null_pen = 0x8000_0008_u32 as i32;
-        let body = [
+        vec![
             emf_record(37, &[null_pen]),
             emf_record(39, &[1, 0, colorref(220, 40, 40), 0]),
             emf_record(37, &[1]),
@@ -233,9 +529,14 @@ mod tests {
             emf_record(39, &[2, 0, colorref(40, 120, 220), 0]),
             emf_record(37, &[2]),
             emf_record(43, &[w / 2, 0, w, h]),
-            emf_record(14, &[0, 16, 20]),
-        ];
-        let body_len: usize = body.iter().map(Vec::len).sum();
+        ]
+    }
+
+    /// An EMF of `records` and the one that ends it.
+    fn emf(w: i32, h: i32, records: &[Vec<u8>]) -> Vec<u8> {
+        let end = emf_record(14, &[0, 16, 20]);
+        let body = records.iter().chain([&end]);
+        let body_len: usize = body.clone().map(Vec::len).sum();
         let mut header = vec![0u8; 88];
         header[0..4].copy_from_slice(&1u32.to_le_bytes());
         header[4..8].copy_from_slice(&88u32.to_le_bytes());
@@ -250,7 +551,7 @@ mod tests {
         header[40..44].copy_from_slice(&0x464d_4520u32.to_le_bytes());
         header[44..48].copy_from_slice(&0x10000u32.to_le_bytes());
         header[48..52].copy_from_slice(&((88 + body_len) as u32).to_le_bytes());
-        header[52..56].copy_from_slice(&((body.len() + 1) as u32).to_le_bytes());
+        header[52..56].copy_from_slice(&((records.len() + 2) as u32).to_le_bytes());
         header[56..58].copy_from_slice(&3u16.to_le_bytes());
         header[72..76].copy_from_slice(&1024i32.to_le_bytes());
         header[76..80].copy_from_slice(&768i32.to_le_bytes());
@@ -258,7 +559,7 @@ mod tests {
         header[84..88].copy_from_slice(&203i32.to_le_bytes());
         let mut out = header;
         for r in body {
-            out.extend_from_slice(&r);
+            out.extend_from_slice(r);
         }
         out
     }
@@ -370,5 +671,154 @@ mod tests {
         assert!(convert_metafile_bytes(b"not a metafile at all").is_err());
         assert!(convert_metafile_bytes(&[]).is_err());
         assert!(convert_metafile_bytes(&[0xd7, 0xcd, 0xc6, 0x9a, 0, 0]).is_err());
+    }
+
+    fn svg_of(records: &[Vec<u8>]) -> String {
+        String::from_utf8(convert_metafile_bytes(&emf(60, 40, records)).unwrap().svg).unwrap()
+    }
+
+    /// A 2×2 red bitmap whose source rectangle claims `columns` × `rows`, drawn 30 × 20 from (0, 0).
+    fn bitmap(columns: i32, rows: i32) -> Vec<u8> {
+        let mut ints = vec![0, 0, 59, 39, 0, 0, 0, 0, columns, rows, 80, 40, 120, 16, 0, 0x00cc_0020, 30, 20];
+        ints.extend([40, 2, 2, 1 | 32 << 16, 0, 16, 0, 0, 0, 0]);
+        ints.extend([0xdc_2828; 4]);
+        emf_record(EMR_STRETCHDIBITS, &ints)
+    }
+
+    /// Clips to a path of one ellipse, inside the clip there is.
+    fn clip_to_ellipse(right: i32) -> Vec<Vec<u8>> {
+        vec![emf_record(59, &[]), emf_record(42, &[0, 0, right, 40]), emf_record(60, &[]), emf_record(67, &[1])]
+    }
+
+    #[test]
+    fn a_clip_in_a_clip_is_written_as_svg_allows() {
+        let svg = svg_of(&[clip_to_ellipse(50), clip_to_ellipse(30), red_and_blue(60, 40)].concat());
+        assert!(!svg.contains("<g clip-path"), "{svg}");
+        assert!(svg.contains("<clipPath id=\"clip1\" clip-path=\"url(#clip0)\"><path"), "{svg}");
+        assert_eq!(svg.matches("<clipPath").count(), svg.matches("</clipPath>").count());
+    }
+
+    #[test]
+    fn a_clipped_bitmap_is_clipped_in_the_drawing() {
+        let svg = svg_of(&[clip_to_ellipse(50), vec![bitmap(2, 2)]].concat());
+        let image = &svg[svg.find("<g clip-path=\"url(#clip0)\"><image ").expect("a clipped group")..];
+        let image = &image["<g clip-path=\"url(#clip0)\">".len()..image.find("</g>").unwrap()];
+        assert!(image.contains("transform=") && !image.contains("clip-path"), "{image}");
+    }
+
+    #[test]
+    fn a_bitmap_smaller_than_its_source_rectangle_is_drawn() {
+        assert!(svg_of(&[bitmap(2, 2)]).contains("matrix(30 0 0 20 0 0)"));
+        // A third of the columns isn't there, and then a third of the rows, which are the top ones.
+        assert!(svg_of(&[bitmap(3, 2)]).contains("matrix(20 0 0 20 0 0)"));
+        assert!(svg_of(&[bitmap(2, 3)]).contains("matrix(30 0 0 13 0 7)"));
+    }
+
+    #[test]
+    fn a_bad_record_leaves_the_rest_of_the_picture() {
+        let mut records = red_and_blue(60, 40);
+        records.insert(4, emf_record(37, &[99]));
+        let svg = svg_of(&records);
+        assert!(svg.contains("#dc2828") && svg.contains("#2878dc"), "{svg}");
+        // Nothing left to draw is still an error.
+        assert!(convert_metafile_bytes(&emf(60, 40, &[emf_record(37, &[99])])).is_err());
+    }
+
+    #[test]
+    fn a_brush_copied_by_bitblt_fills_its_rectangle() {
+        let mut fill = vec![0; 23];
+        fill[4..9].copy_from_slice(&[10, 5, 20, 15, 0x00f0_0021]);
+        let brush = [emf_record(39, &[1, 0, colorref(220, 40, 40), 0]), emf_record(37, &[1])];
+        let svg = svg_of(&[brush.to_vec(), vec![emf_record(EMR_BITBLT, &fill)], vec![emf_record(43, &[40, 0, 50, 10])]].concat());
+        let paths: Vec<_> = svg.split("<path ").skip(1).collect();
+        assert!(
+            paths[0].contains("M 10 5 L 30 5 L 30 20 L 10 20") && paths[0].contains("#dc2828") && paths[0].contains("stroke=\"none\""),
+            "{svg}"
+        );
+        // The pen is back for the rectangle after it.
+        assert!(!paths[1].contains("stroke=\"none\""), "{svg}");
+    }
+
+    /// An EMF+ comment holding records of a type, flags and data.
+    fn emf_plus(records: &[(u16, u16, &[u8])]) -> Vec<u8> {
+        let mut data = b"EMF+".to_vec();
+        for (kind, flags, body) in records {
+            data.extend(kind.to_le_bytes());
+            data.extend(flags.to_le_bytes());
+            data.extend((12 + body.len() as u32).to_le_bytes());
+            data.extend((body.len() as u32).to_le_bytes());
+            data.extend(*body);
+        }
+        let mut ints = vec![data.len() as i32];
+        ints.extend(data.as_chunks::<4>().0.iter().map(|c| i32::from_le_bytes(*c)));
+        emf_record(EMR_COMMENT, &ints)
+    }
+
+    #[test]
+    fn a_dual_file_is_drawn_from_its_ordinary_records_when_emf_plus_falls_short() {
+        let header: Vec<u8> = [0xdbc0_1002u32, 1, 96, 96].iter().flat_map(|v| v.to_le_bytes()).collect();
+        // FillRects in green: a solid color, one rectangle.
+        let mut green = 0xff28_a028u32.to_le_bytes().to_vec();
+        green.extend([1u32.to_le_bytes(), 0f32.to_le_bytes(), 0f32.to_le_bytes(), 60f32.to_le_bytes(), 40f32.to_le_bytes()].concat());
+        let fill = (0x400a, 0x8000, &green[..]);
+        let dual = |records: &[(u16, u16, &[u8])]| {
+            let start = [&[(EMF_PLUS_HEADER, 1, &header[..])], records].concat();
+            [vec![emf_plus(&start)], red_and_blue(60, 40), vec![emf_plus(&[(0x4002, 0, &[])])]].concat()
+        };
+        let good = svg_of(&dual(&[fill]));
+        assert!(good.contains("#28a028") && !good.contains("#dc2828"), "{good}");
+        // A bad EMF+ record, and an EMF+ side that draws nothing.
+        for records in [&[fill, (0x400a, 0x8000, &[0u8; 4][..])][..], &[(0x401e, 0, &[])]] {
+            let svg = svg_of(&dual(records));
+            assert!(svg.contains("#dc2828") && !svg.contains("#28a028"), "{svg}");
+        }
+    }
+
+    #[test]
+    fn ordinary_records_that_cannot_all_be_played_do_not_replace_a_good_picture() {
+        let header: Vec<u8> = [0xdbc0_1002u32, 1, 96, 96].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut green = 0xff28_a028u32.to_le_bytes().to_vec();
+        green.extend([1u32.to_le_bytes(), 0f32.to_le_bytes(), 0f32.to_le_bytes(), 60f32.to_le_bytes(), 40f32.to_le_bytes()].concat());
+        // It draws, and then says its text is in the ordinary records.
+        let plus = emf_plus(&[(EMF_PLUS_HEADER, 1, &header), (0x400a, 0x8000, &green), (EMF_PLUS_GET_DC, 0, &[])]);
+        let mut text = vec![0; 17];
+        text[..4].copy_from_slice(&[0, 0, 59, 39]);
+        text[4] = 1;
+        text[5..7].copy_from_slice(&[1f32.to_bits() as i32; 2]);
+        text[9..12].copy_from_slice(&[1, 76, 0]);
+        text.push('A' as i32);
+        let drawn = |extra: Vec<Vec<u8>>| svg_of(&[vec![plus.clone(), emf_record(84, &text)], red_and_blue(60, 40), extra].concat());
+        assert!(drawn(vec![]).contains("#dc2828"), "{}", drawn(vec![]));
+        // One it passes over, and one that has to be left out.
+        for bad in [emf_record(118, &[0; 9]), emf_record(37, &[99])] {
+            let svg = drawn(vec![bad]);
+            assert!(svg.contains("#28a028") && !svg.contains("#dc2828"), "{svg}");
+        }
+    }
+
+    #[test]
+    fn a_short_record_never_costs_the_one_after_it() {
+        // A Rectangle without its corners. What's wrong is where the next record starts.
+        let mut records = red_and_blue(60, 40);
+        records.insert(3, emf_record(43, &[]));
+        assert!(convert_metafile_bytes(&emf(60, 40, &records)).is_err());
+    }
+
+    #[test]
+    fn too_many_records_are_refused_before_they_are_gone_through() {
+        let many = vec![emf_record(33, &[]); ResourceLimits::default().max_records + 1];
+        assert!(convert_metafile_bytes(&emf(60, 40, &many)).unwrap_err().contains("too many records"));
+    }
+
+    #[test]
+    fn damaged_metafiles_do_not_panic() {
+        let whole =
+            emf(60, 40, &[vec![emf_record(EMR_BITBLT, &[0; 23])], clip_to_ellipse(50), vec![bitmap(3, 2)], red_and_blue(60, 40)].concat());
+        for i in 0..whole.len() {
+            let mut damaged = whole.clone();
+            damaged[i] ^= 0xff;
+            let _ = convert_metafile_bytes(&damaged);
+            let _ = convert_metafile_bytes(&whole[..i]);
+        }
     }
 }
