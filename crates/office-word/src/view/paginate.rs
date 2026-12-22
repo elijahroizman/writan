@@ -116,6 +116,17 @@ fn next_number(pages: &[Page], joins: bool) -> u32 {
     pages.last().map_or(0, |p| p.number) + u32::from(!joins || pages.is_empty())
 }
 
+/// The number the page after `pages` shows in section `si`, or the last one's for a section going
+/// on under it: one more, unless it's the section's first page of its own and the section starts
+/// its numbers afresh. Odd and even pages go by it, as in Word.
+fn next_shown(pages: &[Page], si: usize, start: Option<u32>, joins: bool) -> u32 {
+    match pages.last() {
+        Some(p) if joins => p.shown,
+        Some(p) if p.section == si && !p.joins => p.shown + 1,
+        last => start.unwrap_or(last.map_or(0, |p| p.shown) + 1),
+    }
+}
+
 /// Where section `si` can start on the last of `pages`, when it's continuous and has the same
 /// paper as the section before it.
 fn join_of(view: &WordView, si: usize, pages: &[Page]) -> Option<Join> {
@@ -712,8 +723,8 @@ fn paginate_sections(
         joins.push(join);
         // The room it starts in, unless it turns out not to fit there.
         let under = std::cell::Cell::new(join);
-        let start_parity_ok =
-            old_sec_pages.first().is_some_and(|p| !has_even_hf || (next_number(&pages, p.joins) ^ p.number).is_multiple_of(2));
+        let shown = |pages: &[Page], joins: bool| next_shown(pages, si, section.page_start, joins);
+        let start_parity_ok = old_sec_pages.first().is_some_and(|p| !has_even_hf || (shown(&pages, p.joins) ^ p.shown).is_multiple_of(2));
 
         let sec_start_page = pages.len();
         let sec_dirty = dirty_hint.and_then(|h| h.get(si));
@@ -724,6 +735,7 @@ fn paginate_sections(
             for (old_p, old_cp) in old_sec_pages.iter().zip(old_sec_cps) {
                 let mut p = old_p.clone();
                 p.number = next_number(&pages, p.joins);
+                p.shown = shown(&pages, p.joins);
                 pages.push(p);
                 checkpoints.push(old_cp.clone());
             }
@@ -778,8 +790,9 @@ fn paginate_sections(
                          pages: &mut Vec<Page>| {
             let joined = under.get().filter(|_| n == 0);
             let number = next_number(pages, joined.is_some());
-            let header = pick(&stories[0], n == 0, number.is_multiple_of(2));
-            let footer = pick(&stories[1], n == 0, number.is_multiple_of(2));
+            let shown = shown(pages, joined.is_some());
+            let header = pick(&stories[0], n == 0, shown.is_multiple_of(2));
+            let footer = pick(&stories[1], n == 0, shown.is_multiple_of(2));
             let hh = view.story_height_cached(host, header, text_w);
             let repeat = on_page.first().and_then(|first| repeated_rows(&view.sections[si].flow, first, avail));
             let own_y = emu_px(section.margin_top).max(if hh > 0.0 { emu_px(section.header) + hh } else { 0.0 })
@@ -788,6 +801,7 @@ fn paginate_sections(
             pages.push(Page {
                 section: si,
                 number,
+                shown,
                 width: w,
                 height: h,
                 top,
@@ -820,6 +834,7 @@ fn paginate_sections(
                 }
                 let mut p = old_p.clone();
                 p.number = next_number(&pages, p.joins);
+                p.shown = shown(&pages, p.joins);
                 p.endnotes.clear();
                 p.endnotes_y = 0.0;
                 pages.push(p);
@@ -864,6 +879,7 @@ fn paginate_sections(
                     for (old_p, old_cp) in old_sec_pages[..keep].iter().zip(&old_sec_cps[..keep]) {
                         let mut p = old_p.clone();
                         p.number = next_number(&pages, p.joins);
+                        p.shown = shown(&pages, p.joins);
                         p.endnotes_y = 0.0;
                         pages.push(p);
                         checkpoints.push(old_cp.clone());
@@ -914,8 +930,7 @@ fn paginate_sections(
                                 if old_k > 0 {
                                     let old_cp = &old_sec_cps[old_k];
                                     let old_p = &old_sec_pages[old_k];
-                                    let next_num = next_number(&pages, false);
-                                    let parity_ok = !has_even_hf || next_num.is_multiple_of(2) == old_p.number.is_multiple_of(2);
+                                    let parity_ok = !has_even_hf || (shown(&pages, false) ^ old_p.shown).is_multiple_of(2);
                                     let new_y = view.sections[si].flow.blocks[u0.block].top_y();
                                     let dy = new_y - old_cp.start_block_y;
                                     if parity_ok
@@ -929,6 +944,7 @@ fn paginate_sections(
                                             }
                                             let mut p = sp.clone();
                                             p.number = next_number(&pages, false);
+                                            p.shown = shown(&pages, false);
                                             p.top += dy;
                                             p.bottom += dy;
                                             p.content_bottom += dy;
@@ -1263,7 +1279,7 @@ fn paginate_sections(
                     p.notes_bottom - below - y0
                 })
                 .max(0.0);
-            let next_extra_even = next_number(&pages, false).is_multiple_of(2);
+            let next_extra_even = shown(&pages, false).is_multiple_of(2);
             let can_reuse_slices = old_cache.endnotes.as_ref().is_some_and(|ce| {
                 ce.order == endnotes
                     && ce.text_w_bits == text_w.to_bits()
@@ -1350,6 +1366,7 @@ fn paginate_sections(
         pages.push(Page {
             section: 0,
             number: 1,
+            shown: 1,
             width: emu_px(s.page_width),
             height: emu_px(s.page_height),
             top: 0.0,
@@ -1427,7 +1444,7 @@ mod tests {
         assert_eq!(inc.len(), full.len(), "{ctx}: page count mismatch");
         for (idx, (a, b)) in inc.iter().zip(full).enumerate() {
             assert_eq!(a.section, b.section, "{ctx}: page {idx} section");
-            assert_eq!(a.number, b.number, "{ctx}: page {idx} number");
+            assert_eq!((a.number, a.shown), (b.number, b.shown), "{ctx}: page {idx} number");
             assert!((a.width - b.width).abs() < 1e-4, "{ctx}: page {idx} width {} vs {}", a.width, b.width);
             assert!((a.height - b.height).abs() < 1e-4, "{ctx}: page {idx} height {} vs {}", a.height, b.height);
             assert!((a.top - b.top).abs() < 1e-4, "{ctx}: page {idx} top {} vs {}", a.top, b.top);
@@ -1799,6 +1816,20 @@ mod tests {
         view.set_selection(Selection::caret(Pos::new(Path::top(10), 0)));
         view.page_break();
         verify_incremental_matches_full(&mut view, &mut host, "multi-sec-parity-flip");
+
+        // Odd and even go by the number shown, not by the page's place in the document.
+        for start in [1, 2, 1] {
+            let mut origin = view.doc.origin.get().unwrap().clone();
+            let sect = origin.child_mut(ns::W, "body").and_then(|b| b.child_mut(ns::W, "sectPr")).unwrap();
+            sect.clear(ns::W, &["pgNumType"]);
+            sect.push(Element::new(ns::W, "pgNumType").with_attr(ns::W, "start", start.to_string()));
+            view.doc.origin = Origin::new(origin);
+            view.dirty = super::super::Dirty::Full;
+            view.stale = true;
+            verify_incremental_matches_full(&mut view, &mut host, &format!("numbered from {start}"));
+            let first = view.pages.iter().find(|p| p.section == 1).unwrap();
+            assert_eq!((first.shown, first.header), (start, Some(start as usize - 1)));
+        }
 
         // Edit inside section 1 after parity flip
         view.set_selection(Selection::caret(Pos::new(Path::top(55), 0)));
