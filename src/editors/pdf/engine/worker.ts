@@ -8,6 +8,7 @@ import type { PdfAnnotationObject, PdfDocumentObject, PdfPageObject, PdfBookmark
 import { AppearanceMode, PDF_FORM_FIELD_FLAG, PDF_FORM_FIELD_TYPE, PdfActionType, PdfAnnotationFlags, PdfAnnotationSubtype, PdfPageFlattenFlag, PdfPageFlattenResult, PdfZoomMode } from '@embedpdf/models'
 import { init } from '@embedpdf/pdfium'
 import { mergeBoxes, mergeFigureRows, overlaps, unionBox } from './boxes'
+import { compact } from './compact'
 import { canDrawPhotos, compose, drawPhoto, forgetPhotos, jpegFacts, jpegStreams, plainImageStream, type JpegStream, type Matrix, type Photo } from './photo'
 import { Priority } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
@@ -2410,12 +2411,12 @@ function restorePages(token: number) {
 async function extract(keys: number[]) {
   const indices = keys.map(indexOf)
   const docPtr = ctx().docPtr
-  if (!indices.some((i) => mod.EPDFPage_GetAnnotCountRaw(docPtr, i) > 0)) return task(engine.extractPages(doc!, indices))
+  if (!indices.some((i) => mod.EPDFPage_GetAnnotCountRaw(docPtr, i) > 0)) return trimmed(new Uint8Array(await task(engine.extractPages(doc!, indices))))
   // Pages with form fields or popups go through importPages, so their links come along.
   const out = mod.FPDF_CreateNewDocument()
   try {
     importPages(out, saveDocument(docPtr), openPassword, 0, { indices, saved: true })
-    return saveDocument(out).buffer
+    return trimmed(saveDocument(out))
   } finally {
     mod.FPDF_CloseDocument(out)
   }
@@ -2462,12 +2463,19 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   return { pages, meta, encrypted: opened.isEncrypted, hasForm: hasForms }
 }
 
-async function save(): Promise<ArrayBuffer> {
-  const saved = await task(engine.saveAsCopy(doc!))
-  if (!joinOnSave) return saved
-  const bytes = new Uint8Array(saved)
-  const joined = joinFields(bytes)
-  return joined === bytes ? saved : (joined.buffer as ArrayBuffer)
+function save(): ArrayBuffer {
+  const docPtr = ctx().docPtr
+  const bytes = saveDocument(docPtr)
+  return trimmed(joinOnSave ? joinFields(bytes) : bytes, () => plainCopy(docPtr))
+}
+
+/** The bytes of a file PDFium saved, without what nothing in it uses. They're changed in place. */
+function trimmed(bytes: Uint8Array, plain?: () => Uint8Array): ArrayBuffer {
+  const length = compact(bytes, plain)
+  const buffer = bytes.buffer as ArrayBuffer & { transfer?: (length: number) => ArrayBuffer }
+  if (length === buffer.byteLength) return buffer
+  // Shrinks the buffer without a second copy, where the browser can.
+  return buffer.transfer?.(length) ?? buffer.slice(0, length)
 }
 
 /**
@@ -2503,7 +2511,7 @@ function printShownMarks(pagePtr: number) {
  * The open document is untouched.
  */
 async function flatten(saved?: ArrayBuffer): Promise<ArrayBuffer> {
-  const bytes = saved ?? await save()
+  const bytes = saved ?? save()
   const copy = await task(engine.openDocumentBuffer({ id: FLAT_ID, content: bytes }, { password: openPassword }))
   try {
     const c = internals.cache.getContext(FLAT_ID)
@@ -2521,7 +2529,7 @@ async function flatten(saved?: ArrayBuffer): Promise<ArrayBuffer> {
       }
     }
     c.pageCache.forceReleaseAll()
-    return await task(engine.saveAsCopy(copy))
+    return trimmed(saveDocument(c.docPtr), () => plainCopy(c.docPtr))
   } finally {
     await task(engine.closeDocument(copy)).catch(() => {})
   }
