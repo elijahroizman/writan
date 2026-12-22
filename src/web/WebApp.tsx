@@ -19,7 +19,7 @@ import { ShareButton, ShareFaces } from '../components/ShareButton'
 import { Button, CenterState, KindIcon, LinkButton, Logo, Spinner, Switch, TextField } from '../components/ui'
 import { LostChanges } from '../collab/LostChanges'
 import { OtherVersion } from '../collab/version'
-import { engineOf, join, SHAREABLE, useCollab } from '../collab/session'
+import { engineOf, finishTyping, join, SHAREABLE, useCollab } from '../collab/session'
 import { parseCode, parseInvite } from '../collab/transport'
 import { kindOf, roundMs, type WebDownloadPlace, type WebJoinFailure } from '../lib/analytics/events'
 import { startAnalytics } from '../lib/analytics/usage'
@@ -29,7 +29,7 @@ import { analyticsShownOn, flushAnalytics, setAnalytics, track, useAnalytics } f
 import { listenForShortcuts } from '../state/keyboard'
 import { useRenderReport } from '../state/renderReport'
 import { MAX_NAME, personName, setPersonName } from '../state/name'
-import { getEditor, useWorkspace } from '../state/workspace'
+import { getEditor, sayLeftOut, useWorkspace } from '../state/workspace'
 import { ANALYTICS_COOKIE, getCookie } from './cookies'
 import './web.css'
 
@@ -85,6 +85,7 @@ async function downloadCopy(tabId: string) {
   editor.prepareSave?.()
   download(`${tab.title}.${KINDS[tab.kind].extensions[0]}`, await editor.getBytes())
   track('web_copy_downloaded', { kind: kindOf(tab.kind) })
+  await sayLeftOut(tabId)
 }
 
 function DownloadWritan({ place, primary }: { place: WebDownloadPlace; primary?: boolean }) {
@@ -199,7 +200,7 @@ function Joined({ tabId }: { tabId: string }) {
     : share?.status === 'disconnected'
       ? 'Lost the connection to the person sharing. Download a copy to keep your changes.'
       : share
-        ? 'Sharing has stopped. This copy is yours now: download a copy to keep it.'
+        ? (share.message ?? 'Sharing has stopped. This copy is yours now: download a copy to keep it.')
         : 'You left the document. Download a copy to keep it.'
   useEffect(() => {
     if (tab) document.title = `${tab.title} · Writan`
@@ -301,10 +302,11 @@ export default function WebApp() {
     if (phase.at !== 'open') return
     const tabId = phase.tabId
     const onLeave = (e: BeforeUnloadEvent) => {
-      // What's being typed in a cell counts too.
-      getEditor(tabId)?.prepareSave?.()
+      // What's still being typed counts too.
+      finishTyping(tabId)
       const status = useCollab.getState()[tabId]?.status
-      if (status !== 'live' || engineOf(tabId)?.doc.collabPending()) e.preventDefault()
+      engineOf(tabId)?.doc.collabStage()
+      if (status !== 'live' || engineOf(tabId)?.doc.collabPending() || getEditor(tabId)?.refuses?.()) e.preventDefault()
     }
     window.addEventListener('beforeunload', onLeave)
     return () => window.removeEventListener('beforeunload', onLeave)
@@ -360,7 +362,7 @@ export default function WebApp() {
         <div className="web-card" role="status">
           <Spinner size={22} />
           <h1>{phase.words ? 'Waiting to be let in…' : 'Joining…'}</h1>
-          {phase.words ? <JoinWords words={phase.words} name="the person sharing" /> : <p className="muted">Finding the document.</p>}
+          {phase.words ? <JoinWords words={phase.words} note="Check that the person sharing sees the same words." /> : <p className="muted">Finding the document.</p>}
         </div>
       </div>
     )
