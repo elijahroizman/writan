@@ -700,7 +700,8 @@ fn notes_master(pkg: &mut Package) -> Result<String> {
     pres.root.remove_children(ns::P, "notesMasterIdLst");
     let list = Element::new(ns::P, "notesMasterIdLst").with_child(Element::new(ns::P, "notesMasterId").with_attr(ns::R, "id", rid));
     pres.root.place(list, &[&["sldMasterIdLst"], &["notesMasterIdLst"], &["handoutMasterIdLst"], &["sldIdLst"], &["sldSz"]]);
-    pkg.put_xml(&main, &pres, office_core::opc::content_types::types::PPTX_MAIN);
+    let main_type = office_core::formats::common::main_type(pkg, &main, office_core::opc::content_types::types::PPTX_MAIN);
+    pkg.put_xml(&main, &pres, &main_type);
     Ok(part)
 }
 

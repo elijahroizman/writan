@@ -15,6 +15,12 @@ export interface DefaultExtensionStatus {
 }
 
 /**
+ * Types Writan takes along when it's made the default, but doesn't judge by: few people have such
+ * files, and someone who made it the default before it opened them still has it as theirs.
+ */
+const ALONG = new Set(['docm', 'dotx', 'dotm', 'pptm', 'ppsx', 'ppsm', 'potx', 'potm', 'xltx', 'xltm'])
+
+/**
  * Combine per-extension checks into a per-kind status. Unregistered secondary extensions
  * (e.g. `.xlsm` or `.tsv` when only `.xlsx` / `.csv` are registered) don't mark the whole
  * kind unknown when its registered extensions are known.
@@ -23,7 +29,7 @@ export function resolveKindDefaults(kinds: DocKind[], list: DefaultExtensionStat
   const byExt = new Map(list.map((s) => [s.ext.toLowerCase(), s.isDefault]))
   return Object.fromEntries(
     kinds.map((k) => {
-      const exts = KINDS[k]?.extensions ?? []
+      const exts = (KINDS[k]?.extensions ?? []).filter((e) => !ALONG.has(e.toLowerCase()))
       const each = exts.map((e) => byExt.get(e.toLowerCase()) ?? null)
       const known = each.filter((v): v is boolean => v !== null)
       return [k, known.length === 0 ? null : known.every(Boolean)]

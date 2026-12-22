@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { DocKind } from '../lib/kinds'
 import { KINDS, isKnownKind, kindFromPath, stripExtension } from '../lib/kinds'
+import { asFileType, isTemplate, ownCopy, saveExtensions } from '../lib/officeTypes'
 import * as platform from '../lib/platform'
 import { isOffline, isRemotePath, isServerPath } from '../lib/remote'
 import type { PluginInfo } from '../plugins/catalog'
@@ -64,6 +65,11 @@ export interface DocTab {
   embeddedIn?: string
   /** The file this tab without one was made from (a converted copy): its save dialog starts there. */
   near?: string | null
+  /**
+   * A new document made from the template at `near`. While its server is away (`waiting`), the tab
+   * has the template's path to read it from, and gives that up once it has: it's never saved there.
+   */
+  fromTemplate?: boolean
 }
 
 export interface WaitingFor {
@@ -82,6 +88,21 @@ export interface WaitingFor {
 export function saveNear(tab: DocTab): string | null {
   const owner = tab.embeddedIn && useWorkspace.getState().tabs.find((t) => t.id === tab.embeddedIn)
   return tab.path ?? tab.near ?? (owner ? owner.path : null)
+}
+
+/**
+ * A new document made from a template, as Office opens one: named after it, with no file until it's
+ * saved, so the template can't be written over by accident. A session that had the template itself
+ * open (saved with Save As) reopens that file instead.
+ */
+function fromTemplate(path: string, kind: DocKind, bytes: Uint8Array): DocTab {
+  return { id: newId(), kind, title: stripExtension(platform.basename(path)), path: null, near: path, fromTemplate: true, bytes, loadId: 0, dirty: false }
+}
+
+/** The tab `openPaths` just showed for a file: the file's own, or the document made from a template. */
+export function tabOpenedFrom(path: string): DocTab | undefined {
+  const { tabs, activeId } = useWorkspace.getState()
+  return tabs.find((t) => t.path === path) ?? tabs.find((t) => t.id === activeId && t.near === path)
 }
 
 /** One tab in the tab bar: a document, or the pictures of a group. */
@@ -265,14 +286,15 @@ export function ensureTabLoaded(tabId: string): Promise<void> {
   const started = openClock()
   const job = (async () => {
     try {
-      const bytes = await platform.readFile(path, { hold: true })
+      const { fromTemplate } = initial
+      const bytes = await platform.readFile(path, { hold: !fromTemplate })
       const now = useWorkspace.getState().tabs.find((t) => t.id === tabId)
       // Recovery may have supplied newer unsaved bytes while this read was in flight.
       if (!now?.deferred || now.path !== path || now.dirty || now.recovered) return
-      await remember(tabId, bytes, false)
+      if (!fromTemplate) await remember(tabId, bytes, false)
       openRead(tabId, path, initial.kind, bytes.length, started, { source: 'restore', background: false, engineCold: cold })
       useWorkspace.setState((state) => ({
-        tabs: state.tabs.map((t) => (t.id === tabId && t.deferred && !t.dirty && !t.recovered ? { ...t, bytes, deferred: false, waiting: undefined } : t)),
+        tabs: state.tabs.map((t) => (t.id === tabId && t.deferred && !t.dirty && !t.recovered ? { ...t, ...(fromTemplate ? { path: null, near: path } : {}), bytes, deferred: false, waiting: undefined } : t)),
       }))
     } catch (err) {
       // This read can lose a race with crash recovery, which already replaced the shell with the
@@ -999,6 +1021,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             return { id: newId(), kind, title, path, bytes: null, deferred: true, loadId: 0, dirty: false }
           }
           try {
+            if (!deferInactive && isTemplate(path)) return fromTemplate(path, kind, await platform.readFile(path))
             const bytes = await platform.readFile(path, { hold: true })
             const id = newId()
             await remember(id, bytes, false)
@@ -1006,7 +1029,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           } catch (err) {
             if (isOffline(err)) {
               serverHooks.failed(path, err)
-              return { id: newId(), kind, title, path, bytes: null, deferred: true, waiting: { state: 'offline', edits: false, message: saveError(err) }, loadId: 0, dirty: false }
+              return { id: newId(), kind, title, path, fromTemplate: (!deferInactive && isTemplate(path)) || undefined, bytes: null, deferred: true, waiting: { state: 'offline', edits: false, message: saveError(err) }, loadId: 0, dirty: false }
             }
             openFailed(path, kind, 'read')
             failures.push(saveError(err))
@@ -1024,14 +1047,19 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       let existingToActivate: string | null = null
       const seenPaths = new Set(get().tabs.map((t) => t.path).filter((p): p is string => !!p))
       for (const tab of opened) {
-        if (seenPaths.has(tab.path!)) {
+        if (!tab.path) {
+          toAdd.push(tab)
+          recentsToAdd.push({ path: tab.near!, kind: tab.kind })
+          continue
+        }
+        if (seenPaths.has(tab.path)) {
           disk.delete(tab.id)
           existingToActivate = get().tabs.find((t) => t.path === tab.path)?.id ?? existingToActivate
           continue
         }
-        seenPaths.add(tab.path!)
+        seenPaths.add(tab.path)
         toAdd.push(tab)
-        recentsToAdd.push({ path: tab.path!, kind: tab.kind })
+        recentsToAdd.push({ path: tab.path, kind: tab.kind })
       }
       if (toAdd.length) {
         addTabs(toAdd, false)
@@ -1042,7 +1070,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         for (const tab of toAdd) {
           if (!tab.bytes) continue
           const background = deferInactive ? tab.path !== opts.lazyExcept : tab.id !== activeId
-          openRead(tab.id, tab.path!, tab.kind, tab.bytes.length, started, {
+          openRead(tab.id, (tab.path ?? tab.near)!, tab.kind, tab.bytes.length, started, {
             source: deferInactive ? 'restore' : 'open',
             background,
             ...(activeToRead && tab.path === activeToRead.path ? { engineCold: activeCold } : {}),
@@ -1078,7 +1106,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           continue
         }
         seenPaths.add(file.path)
-        toAdd.push({ id: newId(), kind, title: stripExtension(file.name), path: file.path, bytes: file.bytes, loadId: 0, dirty: false })
+        if (isTemplate(file.name)) toAdd.push(fromTemplate(file.path, kind, file.bytes))
+        else toAdd.push({ id: newId(), kind, title: stripExtension(file.name), path: file.path, bytes: file.bytes, loadId: 0, dirty: false })
         recentsToAdd.push({ path: file.path, kind })
       }
       if (toAdd.length) {
@@ -1239,7 +1268,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         const editor = getEditor(first.id)!
         editor.prepareSave?.()
         try {
-          const saved = await platform.saveBytesAs(`${first.title}.${KINDS[first.kind].extensions[0]}`, await editor.getBytes(), saveNear(first))
+          const copy = await ownCopy(await editor.getBytes(), KINDS[first.kind].extensions[0])
+          const saved = await platform.saveBytesAs(`${first.title}.${copy.ext}`, copy.bytes, saveNear(first))
           if (saved) await sayLeftOut(first.id)
           return saved
         } catch (err) {
@@ -1258,7 +1288,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           const saveAsPpt = tab.kind === 'pptx' && !opts?.to && !!path && path.toLowerCase().endsWith('.ppt')
           let normalizedPpt = false
           if (!path || opts?.saveAs || saveAsPpt) {
-            path = await platform.pickSavePath(tab.title, tab.kind, saveNear(tab))
+            path = await platform.pickSavePath(tab.title, tab.kind, saveNear(tab), await saveExtensions(tab.path, tab.bytes))
             if (!path) return false
           }
           if (tab.kind === 'pptx' && path.toLowerCase().endsWith('.ppt')) {
@@ -1274,7 +1304,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             // An editor takes the bytes before its first await, so nothing comes between.
             const taking = editor.getBytes()
             const note = collabHooks.saving(tab.id, savePath)
-            const bytes = await taking
+            const bytes = await asFileType(await taking, savePath, savePath === tab.path)
             // Asked about the very bytes this writes: an edit can come at any moment before or after.
             const breaks = !!editor.breaksSignature?.(bytes)
             if (breaks && (await isOwnFile(tab, savePath))) {
@@ -1349,6 +1379,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         const now = get().tabs.find((t) => t.id === id)
         if (now?.path !== path || now.dirty) return false
         const editsBefore = edits.get(id)
+        // The file can have had another type then, under another name.
+        bytes = await asFileType(bytes, path)
         const saved = await saveOver(now, path, bytes, { history: true, label })
         if (!saved) return false
         // More was typed while the version was written: that stays, unsaved, and saves over it later.
@@ -1637,8 +1669,10 @@ export function persistSession() {
   if (!sessionRestored) return
   const { tabs, activeId, split, splitRatio } = useWorkspace.getState()
   const saved = (path: string | null | undefined) => (path && !path.startsWith('browser:') ? path : null)
-  const paths = tabs.flatMap((t) => saved(t.path) ?? [])
-  const active = tabs.find((t) => t.id === activeId)?.path ?? null
+  // One still waiting to be made from its template would reopen as the template itself.
+  const paths = tabs.flatMap((t) => (t.fromTemplate && t.waiting ? [] : (saved(t.path) ?? [])))
+  const front = tabs.find((t) => t.id === activeId)
+  const active = front?.fromTemplate && front.waiting ? null : (front?.path ?? null)
   const groups = [...new Set(tabs.map((t) => t.group).filter((g): g is string => !!g))]
     .map((g) => groupMembers(tabs, g).flatMap((t) => saved(t.path) ?? []))
     .filter((paths) => paths.length)
