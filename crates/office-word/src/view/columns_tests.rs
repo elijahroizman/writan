@@ -691,3 +691,31 @@ fn random_documents_with_columns_keep_their_pages_right() {
         }
     }
 }
+
+#[test]
+fn a_floating_picture_is_drawn_once_and_placed_from_its_own_column() {
+    let mut host = FixedMeasurer::default();
+    let picture = |align: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:spacing w:after="0"/></w:pPr><w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" behindDoc="0"><wp:positionH relativeFrom="column"><wp:align>{align}</wp:align></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="190500" cy="95250"/><a:graphic><a:graphicData><a:blip r:embed="rPic"/></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>"#
+        )
+    };
+    // Under four lines, one at the bottom of the first column and one in the second.
+    let above = format!("{}{}", lines("Above", 3), ends("Last above", &sect("")));
+    let columns = format!("{}{}{COLUMN_BREAK}{}{}", lines("Left", 8), picture("left"), picture("right"), sect(TWO));
+    let bytes = super::tests::noted_doc("", "footnote", &[]);
+    let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
+    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let (start, end) = (xml.find("<w:body>").unwrap(), xml.find("</w:body>").unwrap());
+    pkg.put("word/media/dot.png", vec![0; 8], "image/png");
+    let id = pkg.relate("word/document.xml", "image", "word/media/dot.png").unwrap();
+    let xml = format!("{}<w:body>{above}{columns}{}", &xml[..start], &xml[end..]).replace("rPic", &id);
+    pkg.replace("word/document.xml", xml.into_bytes()).unwrap();
+    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    v.layout(&mut host);
+    let parts: Vec<PagePart> = v.pages[0].parts().collect();
+    let items = v.paint(&mut host, 0).items;
+    let drawn: Vec<f64> = items.iter().filter_map(|it| if let Item::Image { x, .. } = it { Some(*x) } else { None }).collect();
+    // The second at the right edge of a column 288 px wide.
+    assert_eq!(drawn, [parts[1].body_x, parts[2].body_x + 288.0 - 20.0]);
+}

@@ -1830,9 +1830,7 @@ impl WordView {
         let mut foreground = Vec::new();
         for part in p.parts() {
             let sf = &self.sections[part.section];
-            // The part's section at the top of the page, for drawings placed from the margins.
-            let own = Page { top: part.top - (part.body_y - p.body_y), bottom: part.bottom, body_x: part.body_x, ..p.clone() };
-            paint_floating(&mut ctx, &self.doc, &own, blocks, &sf.flow, &mut items, &mut foreground);
+            paint_floating(&mut ctx, &self.doc, (&p, &part), blocks, sf, &mut items, &mut foreground);
             if let Some((y, height)) = part.repeat {
                 display::paint_flow(
                     &mut ctx,
@@ -2287,7 +2285,7 @@ impl WordView {
             }
             StoryId::Note(note) => {
                 // Going on from one column to the next, it's on the page twice.
-                let off = |n: &NotePlace| (n.x - p.column_at(x)).abs();
+                let off = |n: &NotePlace| if (n.x..n.x + n.width).contains(&x) { -1.0 } else { (n.x - p.column_at(x)).abs() };
                 let n = note_places(&p).into_iter().filter(|n| n.slice.note == note).min_by(|a, b| off(a).total_cmp(&off(b)))?;
                 let cached = self.note_cached(host, note, n.width)?;
                 let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
@@ -2765,24 +2763,29 @@ pub fn image_crop(img: &office_core::model::Image) -> Option<[f64; 4]> {
 fn paint_floating(
     ctx: &mut Ctx,
     doc: &Document,
-    page: &Page,
+    (page, part): (&Page, &PagePart),
     blocks: &[Block],
-    flow: &FlowLayout,
+    SectionFlow { section, flow, .. }: &SectionFlow,
     background: &mut Vec<Item>,
     foreground: &mut Vec<Item>,
 ) {
     let Some(pkg) = &doc.package else { return };
     let Ok(main) = pkg.main_part() else { return };
     let Ok(rels) = pkg.rels(&main) else { return };
-    let start = flow.blocks.partition_point(|b| b.bottom_y() <= page.top - 0.01);
+    // From the left, and how wide: the section's text, and its column of it.
+    let columns = section.column_boxes();
+    let (across, column) = columns.get(part.column as usize).map_or((0.0, 0.0), |c| (emu_px(c.0), emu_px(c.1)));
+    let text = (part.body_x - across, page.width - 2.0 * (part.body_x - across));
+    let column = if columns.len() > 1 { (part.body_x, column) } else { text };
+    let start = flow.blocks.partition_point(|b| b.bottom_y() <= part.top - 0.01);
     for b in &flow.blocks[start..] {
-        if b.top_y() >= page.bottom - 0.01 {
+        if b.top_y() >= part.bottom - 0.01 {
             break;
         }
         let BlockBox::Para(pb) = b else { continue };
         let top = pb.y;
         // Drawn on the page where its paragraph starts, not on every page the paragraph reaches.
-        if top < page.top - 0.01 {
+        if top < part.top - 0.01 {
             continue;
         }
         let Some(p) = pos::para(blocks, &pb.path) else { continue };
@@ -2810,10 +2813,10 @@ fn paint_floating(
                 let (origin, extent) = match (from, horizontal) {
                     ("page", true) => (0.0, page.width),
                     ("page", false) => (0.0, page.height),
-                    ("margin" | "column", true) => (page.body_x, page.width - 2.0 * page.body_x),
+                    ("margin", true) => text,
                     ("margin", false) => (page.body_y, page.height - page.body_y * 2.0),
-                    (_, false) => (page.body_y + top - page.top, 0.0),
-                    _ => (page.body_x, page.width - 2.0 * page.body_x),
+                    (_, false) => (part.body_y + top - part.top, 0.0),
+                    _ => column,
                 };
                 let size = if horizontal { w } else { h };
                 match align.as_deref() {
