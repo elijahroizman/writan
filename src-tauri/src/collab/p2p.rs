@@ -48,7 +48,7 @@ use words::{dial_error, refusal, GuestSide, HostSide, HUNG_UP, NO_WORDS, UNEXPEC
 /// The browser's guest compiles this file too, and formats it.
 #[rustfmt::skip]
 #[path = "../../../crates/collab-wasm/src/words.rs"]
-mod words;
+pub(crate) mod words;
 
 /// Borrowed incoming relay frame on a P2P stream.
 pub enum Frame<'a> {

@@ -36,7 +36,10 @@ export interface RemoteFolder {
 }
 
 export type PairEvent =
-  | { type: 'request'; request: string; name: string }
+  /** `words`: what the other computer shows too, to compare before allowing it. */
+  | { type: 'request'; request: string; name: string; words: string }
+  /** That computer stopped waiting. */
+  | { type: 'gone'; request: string }
   | { type: 'paired'; machine: Machine }
   | { type: 'error'; message: string }
 
@@ -127,9 +130,14 @@ export const machineFolders = (id: string) => call<RemoteFolder[]>('remote_folde
 export const answerPairing = (request: string, allow: boolean) => call<void>('remote_pair_answer', { request, allow })
 export const stopPairing = () => call<void>('remote_pair_stop')
 
-/** Adds the computer showing `code`. Waits for it to allow. */
-export async function joinPairing(code: string): Promise<Machine> {
-  const machine = await call<Machine>('remote_pair_join', { code })
+/** Stops entering a code, unless the other computer has allowed it by now. */
+export const cancelPairing = () => call<void>('remote_pair_cancel')
+
+/** Adds the computer showing `code`. Waits for it to allow. `onWords` gets the two words it shows too. */
+export async function joinPairing(code: string, onWords: (words: string) => void): Promise<Machine> {
+  const { Channel } = await import('@tauri-apps/api/core')
+  const events = new Channel<{ type: 'words'; words: string }>((e) => onWords(e.words))
+  const machine = await call<Machine>('remote_pair_join', { code, events })
   await useRemote.getState().load()
   return machine
 }

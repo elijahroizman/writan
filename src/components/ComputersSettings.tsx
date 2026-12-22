@@ -5,8 +5,9 @@ import './share.css'
 import { Monitor, Plus, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { pickFolder, showError, tildify } from '../lib/platform'
-import { answerPairing, forgetMachine, joinPairing, type Machine, type PairEvent, setComputerName, setSharedFolders, shareAllFolders, showPairing, stopPairing, useRemote } from '../lib/remote'
+import { answerPairing, cancelPairing, forgetMachine, joinPairing, type Machine, type PairEvent, setComputerName, setSharedFolders, shareAllFolders, showPairing, stopPairing, useRemote } from '../lib/remote'
 import { showAddServer } from '../state/servers'
+import { JoinWords } from './JoinWords'
 import { Button, IconButton, Modal, Segmented, SettingsRow, SettingsSection, Spinner, TextField } from './ui'
 
 const message = (err: unknown) => String((err as Error)?.message ?? err)
@@ -115,11 +116,14 @@ function EnterCode({ onClose }: { onClose: () => void }) {
   const [typed, setTyped] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** What both computers show, while the other one decides. */
+  const [words, setWords] = useState<string | null>(null)
   const closed = useRef(false)
   useEffect(() => {
     closed.current = false
     return () => {
       closed.current = true
+      void cancelPairing().catch(() => {})
     }
   }, [])
   const digits = typed.replace(/\D/g, '')
@@ -127,13 +131,36 @@ function EnterCode({ onClose }: { onClose: () => void }) {
     setBusy(true)
     setError(null)
     try {
-      await joinPairing(digits)
+      await joinPairing(digits, (w) => !closed.current && setWords(w))
       if (!closed.current) onClose()
     } catch (err) {
       if (!closed.current) setError(message(err))
     } finally {
-      if (!closed.current) setBusy(false)
+      if (!closed.current) {
+        setBusy(false)
+        setWords(null)
+      }
     }
+  }
+  if (words) {
+    return (
+      <Modal placement="top" dim="light" layer="dialog" closeOnEscape onClose={onClose}>
+        <div className="dialog share-join pair-dialog" role="dialog" aria-modal="true" aria-labelledby="pair-title" aria-describedby="pair-words">
+          <div className="dialog-text">
+            <h2 id="pair-title">Waiting to be allowed…</h2>
+          </div>
+          <div className="share-body">
+            <JoinWords id="pair-words" words={words} name="the other computer" computer />
+          </div>
+          <div className="dialog-actions">
+            {/* The form this replaces had the focus. */}
+            <Button autoFocus onClick={onClose}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    )
   }
   return (
     <Modal placement="top" dim="light" layer="dialog" closeOnEscape onClose={onClose}>
@@ -153,7 +180,7 @@ function EnterCode({ onClose }: { onClose: () => void }) {
         </div>
         <div className="share-body">
           <TextField label="Code" value={typed} placeholder="123 456" autoFocus autoComplete="off" inputMode="numeric" className="share-code-field" onChange={(e) => setTyped(e.currentTarget.value)} />
-          {busy && <p className="share-note">Waiting for the other computer to allow it…</p>}
+          {busy && <p className="share-note">Looking for the other computer…</p>}
           {error && <p className="share-error">{error}</p>}
         </div>
         <div className="dialog-actions">
@@ -170,14 +197,15 @@ function EnterCode({ onClose }: { onClose: () => void }) {
 /** Shows a code that lets one computer open this one's files. */
 function ShowCode({ onClose }: { onClose: () => void }) {
   const [code, setCode] = useState<string | null>(null)
-  const [asks, setAsks] = useState<{ request: string; name: string }[]>([])
+  const [asks, setAsks] = useState<{ request: string; name: string; words: string }[]>([])
   const [added, setAdded] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
     let closed = false
     const onEvent = (e: PairEvent) => {
       if (closed) return
-      if (e.type === 'request') setAsks((a) => [...a.filter((x) => x.request !== e.request), { request: e.request, name: e.name }])
+      if (e.type === 'request') setAsks((a) => [...a.filter((x) => x.request !== e.request), { request: e.request, name: e.name, words: e.words }])
+      else if (e.type === 'gone') setAsks((a) => a.filter((x) => x.request !== e.request))
       else if (e.type === 'paired') setAdded(e.machine.name)
       else setError(e.message)
     }
@@ -215,11 +243,12 @@ function ShowCode({ onClose }: { onClose: () => void }) {
               )}
             </div>
             {asks.map((a) => (
-              <div key={a.request} className="share-ask">
+              <div key={a.request} className="share-ask" role="alertdialog" aria-label={`${a.name} wants to open your files`} aria-describedby={`words-${a.request}`}>
                 <Monitor size={14} />
                 <span className="share-ask-name">
                   {a.name} <span className="faint">wants to open your files</span>
                 </span>
+                <JoinWords id={`words-${a.request}`} words={a.words} name={a.name} computer />
                 <Button variant="quiet" onClick={() => answer(a.request, false)}>
                   Deny
                 </Button>
