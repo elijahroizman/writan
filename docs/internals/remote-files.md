@@ -39,7 +39,7 @@ A pairing lasts, so a person confirms the words at each computer, and nothing is
 The people have 2 minutes. Either one saying no, closing the dialog or going away ends it on both.
 
 - **One code, one computer.** **Allow** takes the code for that request (`Showing.taken`). Another can't be allowed until that one is done, and gets its chance if it didn't work.
-- **One showing at a time.** Each has an id from the page, checked under one lock wherever something is published, counted or stopped (`Shows`, `Show::with`). So a dialog closed while its code is being made doesn't leave the code up, and computers that dialed an earlier code can't use up or stop the next one.
+- **One showing at a time.** Each has an id from the page, checked under one lock wherever something is published, counted or stopped (`Shows`, `Show::with`). So a dialog closed while its code is being made doesn't leave the code up, and computers that dialed an earlier code can't use up or stop the next one. An attempt to enter a code has an id too, so a late **Yes** or **No** doesn't reach the next one. A stop can get here before its start, so it's kept until then (`Stops`).
 - **Tries.** The person is asked about at most 5 computers for one code (`MAX_ASKS`), so someone in between has 5 chances in 65,536, about 1 in 13,000, until a new code is shown.
 - **Refusals.** The computer entering a code shows its own message for one, never what the other wrote.
 

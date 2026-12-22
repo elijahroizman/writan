@@ -24,7 +24,8 @@
 //! This has its own name in iroh. A nightly from before the words used `OLD_ALPN`: one that enters
 //! a code is told to update, and one that shows a code is never sent anything.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::pin::pin;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -172,6 +173,29 @@ impl Book for Disk {
     }
 }
 
+/// Showings and attempts the page ended before their start got here, as the two can pass each other
+/// on the way. Kept until that start comes. Ending one that's over leaves its id here for good, so
+/// the oldest go.
+#[derive(Default)]
+struct Stops(VecDeque<String>);
+
+const MAX_STOPS: usize = 32;
+
+impl Stops {
+    fn add(&mut self, id: &str) {
+        if self.0.len() >= MAX_STOPS {
+            self.0.pop_front();
+        }
+        self.0.push_back(id.to_owned());
+    }
+
+    /// Whether `id`, which starts now, was ended already.
+    fn has(&mut self, id: &str) -> bool {
+        let at = self.0.iter().position(|s| s == id);
+        at.map(|at| self.0.remove(at)).is_some()
+    }
+}
+
 // ── Showing a code
 
 /// The code on screen.
@@ -208,8 +232,7 @@ struct Shows {
     current: Option<String>,
     /// The current one, once it has a code.
     showing: Option<Showing>,
-    /// One that was stopped before it started.
-    stopped: Option<String>,
+    stops: Stops,
 }
 
 static SHOWS: LazyLock<Mutex<Shows>> = LazyLock::new(Default::default);
@@ -217,7 +240,7 @@ static SHOWS: LazyLock<Mutex<Shows>> = LazyLock::new(Default::default);
 /// Makes `id` the current showing and ends the one before.
 fn begin(id: &str) -> Result<(), String> {
     let mut shows = SHOWS.lock().unwrap();
-    if shows.stopped.take().is_some_and(|s| s == id) {
+    if shows.stops.has(id) {
         return Err(CANCELLED.into());
     }
     shows.current = Some(id.to_owned());
@@ -247,7 +270,7 @@ fn stop(id: &str) {
             showing.end();
         }
     } else {
-        shows.stopped = Some(id.to_owned());
+        shows.stops.add(id);
     }
 }
 
@@ -614,16 +637,61 @@ struct Person {
     cancel: oneshot::Receiver<()>,
 }
 
-/// The other ends of `Person`, for the page.
-struct Joining {
+/// The attempt to enter a code that's going on: the other ends of `Person`, for the page. The page
+/// gives each an id, so a late click never reaches the next one.
+struct Attempt {
+    id: String,
     agree: Option<oneshot::Sender<()>>,
-    /// The words on screen, which is what the person agrees to.
-    words: Option<String>,
+    /// The words are on screen. Before that there's nothing to agree to.
+    shown: bool,
     /// Dropped to stop, as when another code is entered.
     _cancel: oneshot::Sender<()>,
 }
 
-static JOINING: LazyLock<Mutex<Option<Joining>>> = LazyLock::new(Default::default);
+#[derive(Default)]
+struct Joining {
+    current: Option<Attempt>,
+    stops: Stops,
+}
+
+impl Joining {
+    /// Starts `id`, which ends the one before.
+    fn begin(&mut self, id: &str) -> Result<Person, String> {
+        if self.stops.has(id) {
+            return Err(CANCELLED.into());
+        }
+        let (agreed, agree) = oneshot::channel();
+        let (cancelled, cancel) = oneshot::channel();
+        self.current = Some(Attempt {
+            id: id.to_owned(),
+            agree: Some(agreed),
+            shown: false,
+            _cancel: cancelled,
+        });
+        Ok(Person { agree, cancel })
+    }
+
+    fn attempt(&mut self, id: &str) -> Option<&mut Attempt> {
+        self.current.as_mut().filter(|a| a.id == id)
+    }
+
+    fn agree(&mut self, id: &str) {
+        let shown = self.attempt(id).filter(|a| a.shown);
+        if let Some(agree) = shown.and_then(|a| a.agree.take()) {
+            let _ = agree.send(());
+        }
+    }
+
+    fn stop(&mut self, id: &str) {
+        if self.attempt(id).is_some() {
+            self.current = None;
+        } else {
+            self.stops.add(id);
+        }
+    }
+}
+
+static JOINING: LazyLock<Mutex<Joining>> = LazyLock::new(Default::default);
 
 /// Adds the computer showing `code`. Returns it once it's kept. `on_words` gets the two words the
 /// other computer shows too, for the person to compare.
@@ -715,18 +783,22 @@ async fn ask(
         write_json(&mut send, &reveal).await.map_err(hung_up)?;
         let value = next_answer(&mut recv, HANDSHAKE).await?.value;
         on_words(value.and_then(|v| side.open(&v)).ok_or(UNEXPECTED)?);
-        // The other one may say no first, but not yes: it waits for this one's.
-        tokio::select! {
-            agreed = agree => agreed.map_err(|_| CANCELLED)?,
-            early = next_answer(&mut recv, APPROVAL + HANDSHAKE) => {
-                early?;
-                return Err(UNEXPECTED.to_owned());
+        let answer = {
+            // One read for both, since dropping it would lose what it has of an answer.
+            let mut answer = pin!(next_answer(&mut recv, APPROVAL + HANDSHAKE));
+            // The other one may say no first, but not yes: it waits for this one's.
+            tokio::select! {
+                agreed = agree => agreed.map_err(|_| CANCELLED)?,
+                early = &mut answer => {
+                    early?;
+                    return Err(UNEXPECTED.to_owned());
+                }
             }
-        }
-        write_json(&mut send, &Agreed { agree: true })
-            .await
-            .map_err(hung_up)?;
-        let answer = next_answer(&mut recv, APPROVAL + HANDSHAKE).await?;
+            write_json(&mut send, &Agreed { agree: true })
+                .await
+                .map_err(hung_up)?;
+            answer.await?
+        };
         if !answer.ok {
             return Err(UNEXPECTED.into());
         }
@@ -783,48 +855,37 @@ async fn exchange(
     saved.map(|()| machine)
 }
 
-/// The app's side of joining. `events` hears `{ type: 'words', words }` once the other computer's
-/// person is asked. Then this waits for `remote_pair_agree`, and for the other person.
+/// The app's side of joining, as `attempt`. `events` hears `{ type: 'words', words }` once the other
+/// computer's person is asked. Then this waits for `remote_pair_agree`, and for the other person.
 #[tauri::command]
-pub async fn remote_pair_join(code: String, events: Channel<Value>) -> Result<MachineInfo, String> {
-    let (agree_tx, agree) = oneshot::channel();
-    let (cancel_tx, cancel) = oneshot::channel();
-    *JOINING.lock().unwrap() = Some(Joining {
-        agree: Some(agree_tx),
-        words: None,
-        _cancel: cancel_tx,
-    });
-    // An earlier attempt never gets here: the line above ended it.
+pub async fn remote_pair_join(
+    attempt: String,
+    code: String,
+    events: Channel<Value>,
+) -> Result<MachineInfo, String> {
+    let person = JOINING.lock().unwrap().begin(&attempt)?;
     let on_words = move |words: String| {
-        if let Some(j) = JOINING.lock().unwrap().as_mut() {
-            j.words = Some(words.clone());
+        if let Some(a) = JOINING.lock().unwrap().attempt(&attempt) {
+            a.shown = true;
+            let _ = events.send(json!({ "type": "words", "words": words }));
         }
-        let _ = events.send(json!({ "type": "words", "words": words }));
     };
-    run(join(code, on_words, Person { agree, cancel }))
+    run(join(code, on_words, person))
         .await
         .map(|m| MachineInfo::from(&m))
 }
 
-/// The person says that `words`, the ones on their screen, are on the other computer too.
+/// The person says that the words `attempt` shows are on the other computer too.
 #[tauri::command]
-pub fn remote_pair_agree(words: String) {
-    let mut joining = JOINING.lock().unwrap();
-    if let Some(j) = joining
-        .as_mut()
-        .filter(|j| j.words.as_ref() == Some(&words))
-    {
-        if let Some(agree) = j.agree.take() {
-            let _ = agree.send(());
-        }
-    }
+pub fn remote_pair_agree(attempt: String) {
+    JOINING.lock().unwrap().agree(&attempt);
 }
 
 /// Stops entering a code: the words don't match, or the person closed it. Does nothing once the
 /// other computer has allowed it.
 #[tauri::command]
-pub fn remote_pair_cancel() {
-    JOINING.lock().unwrap().take();
+pub fn remote_pair_cancel(attempt: String) {
+    JOINING.lock().unwrap().stop(&attempt);
 }
 
 #[cfg(test)]
@@ -1267,8 +1328,12 @@ mod tests {
             stop("a");
             assert_eq!(publish("a", showing), Err(CANCELLED.into()));
             assert!(SHOWS.lock().unwrap().showing.is_none());
+            // Two such stops, and a start in between that neither is meant for.
             stop("b");
+            stop("e");
+            begin("f").unwrap();
             assert_eq!(begin("b"), Err(CANCELLED.into()));
+            assert_eq!(begin("e"), Err(CANCELLED.into()));
 
             // One that another took the place of doesn't go up either, or take that one down.
             begin("c").unwrap();
@@ -1306,6 +1371,75 @@ mod tests {
             remote_pair_answer(id_of(&shower.next("request").await), true).unwrap();
             assert_eq!(there.end().await.as_deref(), Ok("nas"));
             kept_open.end();
+        }
+    }
+
+    /// A click meant for one attempt doesn't reach the next, and one that comes before its words
+    /// or its start does nothing or ends it.
+    #[test]
+    fn a_late_click_doesnt_reach_the_next_attempt() {
+        let mut joining = Joining::default();
+        let mut one = joining.begin("one").unwrap();
+        joining.attempt("one").unwrap().shown = true;
+        let mut two = joining.begin("two").unwrap();
+        assert!(one.cancel.try_recv() == Err(oneshot::error::TryRecvError::Closed));
+        joining.agree("two");
+        joining.attempt("two").unwrap().shown = true;
+        joining.agree("one");
+        joining.stop("one");
+        assert!(one.agree.try_recv().is_err());
+        let still = Err(oneshot::error::TryRecvError::Empty);
+        assert_eq!(
+            (two.agree.try_recv(), two.cancel.try_recv()),
+            (still.clone(), still)
+        );
+        joining.agree("two");
+        assert_eq!(two.agree.try_recv(), Ok(()));
+        joining.stop("three");
+        assert!(joining.begin("three").is_err());
+        assert!(joining.attempt("two").is_some());
+    }
+
+    #[test]
+    fn stops_are_kept_only_so_many() {
+        let mut stops = Stops::default();
+        for n in 0..MAX_STOPS * 2 {
+            stops.add(&n.to_string());
+        }
+        assert_eq!(stops.0.len(), MAX_STOPS);
+        let last = (MAX_STOPS * 2 - 1).to_string();
+        assert!(!stops.has("0") && stops.has(&last) && !stops.has(&last));
+    }
+
+    test! {
+        /// A refusal that's only half here when this person says yes is still read whole.
+        a_refusal_isnt_cut_short_by_a_yes, {
+            let endpoint = listening(&[ALPN]).await;
+            let invite = Invite { addr: endpoint.addr(), key: "key".into(), pair: true };
+            tokio::spawn(async move {
+                let conn = endpoint.accept().await.unwrap().await.unwrap();
+                let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+                let _: Hello = read_json(&mut recv, 16 << 10).await.unwrap();
+                let (them, me) = (conn.remote_id(), endpoint.id());
+                let side = HostSide::new(them.as_bytes(), me.as_bytes(), PURPOSE).unwrap();
+                let commit = Some(side.commitment());
+                write_json(&mut send, &Answer { commit, ..Answer::default() }).await.unwrap();
+                let theirs: Reveal = read_json(&mut recv, 1024).await.unwrap();
+                let value = Some(side.open(&theirs.value).1);
+                write_json(&mut send, &Answer { value, ..Answer::default() }).await.unwrap();
+                let no = json!({ "error": NOT_ALLOWED }).to_string();
+                let frame = [&(no.len() as u32).to_be_bytes()[..], no.as_bytes()].concat();
+                let (first, rest) = frame.split_at(10);
+                send.write_all(first).await.unwrap();
+                let _: Agreed = read_json(&mut recv, 1024).await.unwrap();
+                send.write_all(rest).await.unwrap();
+                conn.closed().await;
+            });
+            let mut there = enter(invite, Memory::new("macbook"));
+            there.words().await;
+            a_moment().await;
+            there.agree();
+            assert_eq!(there.end().await, Err(NOT_ALLOWED.into()));
         }
     }
 }

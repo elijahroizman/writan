@@ -5,7 +5,7 @@ import './share.css'
 import { Monitor, Plus, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { pickFolder, showError, tildify } from '../lib/platform'
-import { agreePairing, answerPairing, cancelPairing, forgetMachine, joinPairing, type Machine, type PairEvent, setComputerName, setSharedFolders, shareAllFolders, showPairing, useRemote } from '../lib/remote'
+import { answerPairing, type EnteredCode, forgetMachine, joinPairing, type Machine, type PairEvent, setComputerName, setSharedFolders, shareAllFolders, showPairing, useRemote } from '../lib/remote'
 import { showAddServer } from '../state/servers'
 import { JoinWords } from './JoinWords'
 import { Button, IconButton, Modal, Segmented, SettingsRow, SettingsSection, Spinner, TextField } from './ui'
@@ -121,12 +121,13 @@ function EnterCode({ onClose }: { onClose: () => void }) {
   /** What both computers show, for the person to compare. */
   const [words, setWords] = useState<string | null>(null)
   const [agreed, setAgreed] = useState(false)
+  const entered = useRef<EnteredCode | null>(null)
   const closed = useRef(false)
   useEffect(() => {
     closed.current = false
     return () => {
       closed.current = true
-      void cancelPairing().catch(() => {})
+      entered.current?.cancel()
     }
   }, [])
   const digits = typed.replace(/\D/g, '')
@@ -134,7 +135,8 @@ function EnterCode({ onClose }: { onClose: () => void }) {
     setBusy(true)
     setError(null)
     try {
-      await joinPairing(digits, (w) => !closed.current && setWords(w))
+      entered.current = joinPairing(digits, (w) => !closed.current && setWords(w))
+      await entered.current.machine
       if (!closed.current) onClose()
     } catch (err) {
       if (!closed.current) setError(message(err))
@@ -149,7 +151,7 @@ function EnterCode({ onClose }: { onClose: () => void }) {
   if (words) {
     const agree = () => {
       setAgreed(true)
-      void agreePairing(words).catch((err) => setError(message(err)))
+      entered.current?.agree()
     }
     return (
       <Modal placement="top" dim="light" layer="dialog" closeOnEscape onClose={onClose}>
@@ -238,13 +240,16 @@ function ShowCode({ onClose }: { onClose: () => void }) {
   }, [])
   const answer = async (request: string, allow: boolean) => {
     setError(null)
-    try {
-      await answerPairing(request, allow)
-      if (!allow) return
+    if (allow) {
+      // Before the answer, which can come after the news that the request is over.
       setAllowed(request)
       // The button that had it goes away.
       focus(dialog.current)
+    }
+    try {
+      await answerPairing(request, allow)
     } catch (err) {
+      setAllowed((a) => (a === request ? null : a))
       setError(message(err))
     }
   }

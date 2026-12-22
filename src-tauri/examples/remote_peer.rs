@@ -42,11 +42,11 @@ fn main() {
         ["share", folder] => share(folder),
         ["open", code] => {
             let (tx, rx) = mpsc::channel();
-            let joining = pair::remote_pair_join(code.into(), channel(tx));
+            let joining = pair::remote_pair_join("1".into(), code.into(), channel(tx));
             std::thread::spawn(move || {
                 let words = rx.recv().expect("the words")["words"].clone();
                 println!("words {words}: they match");
-                pair::remote_pair_agree(words.as_str().unwrap().into());
+                pair::remote_pair_agree("1".into());
             });
             let machine = tauri::async_runtime::block_on(joining).expect("enter the code");
             run(json!(machine));

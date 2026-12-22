@@ -130,30 +130,41 @@ export const machineFolders = (id: string) => call<RemoteFolder[]>('remote_folde
 /** Fails when that computer stopped waiting, or when another one is being added with the code. */
 export const answerPairing = (request: string, allow: boolean) => call<void>('remote_pair_answer', { request, allow })
 
-/** The person says that `words` are on the other computer too. */
-export const agreePairing = (words: string) => call<void>('remote_pair_agree', { words })
+let pairings = 0
+/** An id for a code shown or entered. Not only a count, which would start again when the page reloads. */
+const pairingId = () => `${Date.now()}-${++pairings}`
 
-/** Stops entering a code, unless the other computer has allowed it by now. */
-export const cancelPairing = () => call<void>('remote_pair_cancel')
+/** One attempt at entering a code. */
+export interface EnteredCode {
+  /** The computer, once it's added. */
+  machine: Promise<Machine>
+  /** The person says that the words are on the other computer too. */
+  agree: () => void
+  /** Ends it, unless the other computer has allowed it by now. */
+  cancel: () => void
+}
 
-/** Adds the computer showing `code`. `onWords` gets the two words it shows too. Then it waits for `agreePairing` here and for the person there. */
-export async function joinPairing(code: string, onWords: (words: string) => void): Promise<Machine> {
+/** Adds the computer showing `code`. `onWords` gets the two words it shows too. Then it waits for `agree` here and for the person there. */
+export function joinPairing(code: string, onWords: (words: string) => void): EnteredCode {
+  const attempt = pairingId()
+  const tell = (cmd: string) => () => void call<void>(cmd, { attempt }).catch(() => {})
+  return { machine: enterCode(attempt, code, onWords), agree: tell('remote_pair_agree'), cancel: tell('remote_pair_cancel') }
+}
+
+async function enterCode(attempt: string, code: string, onWords: (words: string) => void): Promise<Machine> {
   const { Channel } = await import('@tauri-apps/api/core')
   const events = new Channel<{ type: 'words'; words: string }>((e) => onWords(e.words))
-  const machine = await call<Machine>('remote_pair_join', { code, events })
+  const machine = await call<Machine>('remote_pair_join', { attempt, code, events })
   await useRemote.getState().load()
   return machine
 }
-
-let showings = 0
 
 /**
  * Shows a code that lets another computer open this one's files. `onEvent` hears who asks and who paired.
  * `stop` ends it, also while the code is still being made.
  */
 export function showPairing(onEvent: (e: PairEvent) => void): { code: Promise<string>; stop: () => void } {
-  // Not only a count, which would start again when the page reloads.
-  const showing = `${Date.now()}-${++showings}`
+  const showing = pairingId()
   return { code: showCode(showing, onEvent), stop: () => void call<void>('remote_pair_stop', { showing }).catch(() => {}) }
 }
 
