@@ -23,7 +23,7 @@
 
 import * as platform from './platform'
 import type { DocTab, RecoveredDoc } from '../state/workspace'
-import { diskDigest, getEditor, recoveryHooks, saveNear, useWorkspace } from '../state/workspace'
+import { collabHooks, diskDigest, getEditor, recoveryHooks, saveNear, useWorkspace } from '../state/workspace'
 import { useServersOn } from '../state/servers'
 import { isServerPath, onMachine } from './remote'
 
@@ -327,6 +327,7 @@ async function writeFullSnapshot(
     base,
     index,
     savedAt: Date.now(),
+    ...(collabHooks.keeper(tabId) !== null ? { guest: true } : {}),
     ...(gen ? { walGen: gen } : {}),
   }
   const staleOldId = unadoptedOldIds.get(tabId)
@@ -618,7 +619,8 @@ function adopt(pairs: [string, string][]) {
     if (!doc) return []
     const tab = tabs.find((t) => t.id === tabId)
     const index = tab ? tabs.indexOf(tab) : doc.index
-    const { ops, ...baseDoc } = doc
+    // Its title says it's a copy by now.
+    const { ops, guest: _guest, ...baseDoc } = doc
     const gen = baseDoc.walGen ?? (WAL_KINDS.has(doc.kind) ? newWalGen() : undefined)
     const nextDoc: RecoveredDoc = {
       ...baseDoc,
