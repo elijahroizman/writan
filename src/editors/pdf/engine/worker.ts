@@ -2228,7 +2228,7 @@ async function drawField(key: number, annot: PdfAnnotationObject): Promise<numbe
         selected: list ? options.flatMap((o, i) => (o.isSelected ? [i] : [])) : undefined,
         background: widget.color,
         border: widget.strokeColor,
-        borderWidth: widget.strokeWidth,
+        borderWidth: mod.FPDFAnnot_HasKey(a, 'BS') ? widget.strokeWidth : mod.FPDFAnnot_GetBorder(a, buf, buf + 4, buf + 8) ? getF(buf + 8) : 1,
       }
       leaveUndrawn(at, widget.id, box, m[0] === 1 ? null : [...m, 0, 0])
     } finally {
