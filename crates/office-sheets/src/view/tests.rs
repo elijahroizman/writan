@@ -116,7 +116,7 @@ fn grid_measures_only_text_that_needs_an_advance() {
     let measured = |text: &str| host.0.iter().any(|t| t == text);
     assert!(!measured("left") && !measured("a long label that spills") && !measured("wrap these words"), "{:?}", host.0);
     assert!(measured("123456789") && measured("center") && measured("right"));
-    assert!(json.contains("###"));
+    assert!(json.contains("1E+08"));
     let display = view.paint(&mut host, 0, 0, 6, 0, 4);
     assert!(host.0.iter().any(|s| s == "left"));
     assert!(display.items.iter().any(|item| matches!(item, Item::Group { items, .. }
@@ -300,7 +300,7 @@ fn workbook_formats_columns_and_sheets() {
     v.paste(1, Range { start: CellRef::new(0, 0), end: CellRef::new(0, 0) }, "a\tb\n1\t2\n", None);
     let (text, clipboard) = v.copy(1, Range { start: CellRef::new(0, 0), end: CellRef::new(1, 1) }, None);
     assert_eq!(text, "a\tb\n1\t2\n");
-    assert!(clipboard.is_none());
+    assert!(clipboard.is_some());
     let found = v.find("b");
     assert_eq!(found, vec![(1, CellRef::new(0, 1))]);
     let bytes = v.save().unwrap();

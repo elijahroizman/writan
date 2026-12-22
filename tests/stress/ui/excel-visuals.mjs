@@ -45,6 +45,7 @@ try {
   const width = (text) => cell(text).evaluate((span) => parseFloat(span.parentElement.style.width))
   await run({ cmd: 'columnWidth', col: 0, px: 44 })
   await input(0, 0, '123456789')
+  await run({ cmd: 'format', range: { r0: 0, c0: 0, r1: 0, c1: 0 }, patch: { numberFormat: '0' } })
   await input(1, 0, 'label <b> & text')
   await input(2, 0, 'merged')
   await run({ cmd: 'merge', range: { r0: 2, c0: 0, r1: 2, c1: 1 } })
