@@ -11,7 +11,7 @@ const objects = [
   '<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(data) 13 0 R] >> >> /OCProperties << /OCGs [6 0 R 7 0 R] /D << /OFF [7 0 R] /Order [6 0 R 7 0 R] >> >> >>',
   '<< /Type /Pages /Kids [3 0 R 4 0 R 18 0 R] /Count 3 >>',
   '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Annots [9 0 R 10 0 R 11 0 R 12 0 R 17 0 R] /Resources << /Properties << /A 6 0 R /B 7 0 R /M 8 0 R >> >> >>',
-  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 14400 300] >>',
+  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 14400 150] >>',
   // A square for each layer, and one for both together.
   stream('', ['A', 'B', 'M'].map((name, i) => `/OC /${name} BDC 1 0 0 rg ${100 + i * 150} 400 100 100 re f EMC`).join('\n')),
   '<< /Type /OCG /Name (Walls) >>',
@@ -93,7 +93,16 @@ try {
   await readBanner()
   const pageBox = await scroller.boundingBox()
   await page.mouse.move(pageBox.x + 300, pageBox.y + 300)
-  await page.mouse.wheel(0, 900)
+  // While some of the wide page shows, the view stays where it was put.
+  const across = () => scroller.evaluate((el) => [el.scrollLeft, document.querySelector('.view[data-active="true"] .page[data-page-number="2"]').getBoundingClientRect().bottom - el.getBoundingClientRect().top])
+  const [end] = await across()
+  for (let steps = 0; steps < 60; steps++) {
+    await page.mouse.wheel(0, 20)
+    await page.waitForTimeout(40)
+    const [left, below] = await across()
+    if (below > 4) assert.equal(left, end, `the view moved sideways with ${below}px of the wide page showing`)
+    else if (below < -4) break
+  }
   await inView()
   await view.locator('.thumb[data-page="1"]').click()
 

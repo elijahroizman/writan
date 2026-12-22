@@ -51,7 +51,7 @@ function find(b: Uint8Array, needle: string, from = 0, to = b.length): number {
 
 /** The dictionary entries read: what leads from the pages to their fonts, and what says how a stream or the file is stored. */
 const KEEP = new Set(
-  'Type Subtype BaseFont Encoding BaseEncoding Differences DescendantFonts FontDescriptor FontFile FontFile2 FontFile3 CIDSystemInfo Ordering ToUnicode Resources Font XObject Kids Pages Root AcroForm DR Length Filter DecodeParms Predictor Columns N First W Index Size Prev XRefStm Encrypt'.split(' '),
+  'Type Subtype BaseFont Encoding BaseEncoding Differences DescendantFonts FontDescriptor FontFile FontFile2 FontFile3 CIDSystemInfo Ordering ToUnicode Resources Font XObject Kids Pages Root AcroForm DR Length Filter DecodeParms Predictor Columns Colors BitsPerComponent N First W Index Size Prev XRefStm Encrypt'.split(' '),
 )
 /** Dictionaries whose every entry is read: their keys are the file's own names. */
 const ALL = new Set(['Font', 'XObject'])
@@ -445,9 +445,14 @@ export class Pdf {
     const parms = await this.get(dict.get('DecodeParms'))
     if (!isDict(parms)) return { dict, data: out }
     const predictor = parms.get('Predictor')
-    const columns = parms.get('Columns')
-    if (typeof predictor !== 'number' || predictor < 10) return predictor === undefined || predictor === 1 ? { dict, data: out } : null
-    return { dict, data: unpredict(out, typeof columns === 'number' ? columns : 1) }
+    if (predictor === undefined || predictor === 1) return { dict, data: out }
+    const number = (key: string, other: number) => {
+      const v = parms.get(key)
+      return typeof v === 'number' && v > 0 ? v : other
+    }
+    const pixel = number('Colors', 1) * number('BitsPerComponent', 8)
+    if (typeof predictor !== 'number' || (predictor < 10 && pixel % 8)) return null
+    return { dict, data: unpredict(out, Math.ceil((pixel * number('Columns', 1)) / 8), Math.max(1, pixel >> 3), predictor >= 10) }
   }
 
   /** The dictionary of the stream object at `at`, and where its data is. */
@@ -601,18 +606,25 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   return true
 }
 
-/** Undoes a PNG predictor, as cross-reference streams use. */
-function unpredict(data: Uint8Array, columns: number): Uint8Array {
-  const rows = Math.floor(data.length / (columns + 1))
-  const out = new Uint8Array(rows * columns)
+/**
+ * Undoes a PNG predictor, as cross-reference streams use, or the TIFF one: `width` bytes a row, each
+ * less the one `pixel` before it. A PNG row starts with a byte that says how it was made. The last
+ * row can be short.
+ */
+function unpredict(data: Uint8Array, width: number, pixel: number, png: boolean): Uint8Array {
+  const step = width + (png ? 1 : 0)
+  const rows = Math.ceil(data.length / step)
+  const out = new Uint8Array(png ? data.length - rows : data.length)
   for (let y = 0; y < rows; y++) {
-    const kind = data[y * (columns + 1)]
-    const row = y * columns
-    for (let x = 0; x < columns; x++) {
-      const v = data[y * (columns + 1) + 1 + x]
-      const left = x ? out[row + x - 1] : 0
-      const up = y ? out[row - columns + x] : 0
-      const corner = x && y ? out[row - columns + x - 1] : 0
+    const kind = png ? data[y * step] : 1
+    const from = y * step + (png ? 1 : 0)
+    const row = y * width
+    const n = Math.min(width, data.length - from)
+    for (let x = 0; x < n; x++) {
+      const v = data[from + x]
+      const left = x >= pixel ? out[row + x - pixel] : 0
+      const up = y ? out[row - width + x] : 0
+      const corner = x >= pixel && y ? out[row - width + x - pixel] : 0
       let p = v
       if (kind === 1) p = v + left
       else if (kind === 2) p = v + up
