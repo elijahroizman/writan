@@ -3014,9 +3014,20 @@ fn name_frame_pictures(f: &mut Frame, name: &mut dyn FnMut(&str) -> Option<Strin
         if let Some(el) = o.get().filter(|el| names_parts(el)) {
             let mut el = el.clone();
             name_pictures(&mut el, name);
+            drop_layers(&mut el);
             *o = Origin::new(el);
         }
     });
+}
+
+/// Takes away what else a picture's extensions name: the one an artistic effect was made from, which
+/// only making another needs.
+fn drop_layers(el: &mut Element) {
+    let picture = el.is(ns::A, "blip");
+    if let Some(list) = el.child_mut(ns::A, "extLst").filter(|_| picture) {
+        list.children.retain(|n| !matches!(n, office_core::xml::Node::Element(e) if names_parts_besides_media(e)));
+    }
+    el.elements_mut().for_each(drop_layers);
 }
 
 /// Whether markup names other parts, not counting pictures that it names by their media.

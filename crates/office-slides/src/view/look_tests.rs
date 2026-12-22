@@ -584,9 +584,15 @@ fn a_pasted_shape_keeps_the_picture_it_is_filled_with() {
     let fill = r#"<a:blipFill><a:blip r:embed="ID"><a:lum bright="20000"/></a:blip><a:srcRect t="10000"/><a:stretch/></a:blipFill>"#;
     let style = r#"<p:style><a:lnRef idx="1"><a:srgbClr val="FF0000"/></a:lnRef><a:fillRef idx="0"/><a:effectRef idx="0"/></p:style>"#;
     let cell = table(&[&format!("<a:tcPr>{fill}</a:tcPr>")]).replace(r#"id="20""#, r#"id="21""#);
-    let pkg = with_picture("", &(shape("ellipse", fill, style) + &cell));
+    // A picture's own look comes too, but not the one an artistic effect was made from.
+    let layers = r#"<a:lum bright="20000"/><a:extLst><a:ext uri="x"><a14:imgLayer xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" r:embed="ID"/></a:ext></a:extLst>"#;
+    let pic = format!(
+        r#"<p:pic><p:nvPicPr><p:cNvPr id="22" name="p"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>{}<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom></p:spPr></p:pic>"#,
+        fill.replace(r#"<a:lum bright="20000"/>"#, layers).replace("a:blipFill", "p:blipFill")
+    );
+    let pkg = with_picture("", &(shape("ellipse", fill, style) + &cell + &pic));
     let mut from = open(&pkg);
-    from.select_frames(vec![20, 21]);
+    from.select_frames(vec![20, 21, 22]);
     let clipboard = from.copy_frames();
     // How many of a slide's frames show the picture, by its bytes.
     let shows = |v: &mut SlidesView| {
@@ -594,9 +600,9 @@ fn a_pasted_shape_keeps_the_picture_it_is_filled_with() {
         let ids = json.split("recolor:lum,20,0|").skip(1).map(|rest| rest.split('"').next().unwrap().to_string());
         ids.filter(|id| v.media(id).as_deref() == Some(pkg.part(PNG).unwrap())).count()
     };
-    assert_eq!(shows(&mut from), 2);
+    assert_eq!(shows(&mut from), 3);
     // In another deck, whose rId of the same name is something else, and in this one again.
-    for (mut to, count) in [(open(&deck("", &shape("rect", "", ""))), 2), (from, 4)] {
+    for (mut to, count) in [(open(&deck("", &shape("rect", "", ""))), 3), (from, 6)] {
         assert!(to.paste_frames(&clipboard));
         assert_eq!(shows(&mut to), count);
         let id = to.slide_id(0).unwrap();
@@ -607,15 +613,17 @@ fn a_pasted_shape_keeps_the_picture_it_is_filled_with() {
         let saved = Package::read(&bytes).unwrap();
         let xml = String::from_utf8(saved.part(SLIDE).unwrap().to_vec()).unwrap();
         assert!(!xml.contains("media:"), "{xml}");
-        assert_eq!(xml.matches("lnRef").count() / 2, count / 2, "its style came too");
+        assert_eq!(xml.matches("lnRef").count() / 2, count / 3, "its style came too");
         to.undo();
-        assert_eq!(shows(&mut to), count - 2);
+        assert_eq!(shows(&mut to), count - 3);
     }
     // A relationship from an older clipboard isn't one of this slide's.
-    let mut old: serde_json::Value = serde_json::from_str(&clipboard).unwrap();
+    let mut from = open(&pkg);
+    from.select_frames(vec![20, 21]);
+    let mut old: serde_json::Value = serde_json::from_str(&from.copy_frames()).unwrap();
     old["media"] = serde_json::json!({});
     let old = old.to_string().replace("media:", "");
     let mut to = open(&pkg);
     assert!(to.paste_frames(&old));
-    assert_eq!(shows(&mut to), 2);
+    assert_eq!(shows(&mut to), 3);
 }
