@@ -1,0 +1,154 @@
+// A duplicated page's form fields work like the ones they were copied from: each shows the answer
+// typed in it, on screen and in the saved file, belongs to the form, and leaves the other alone. Its
+// comments keep their own popups.
+import assert from 'node:assert/strict'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { makePdf, mark, marksIn } from '../gen/comments-pdf.mjs'
+import { launch, start, open, done, TMP } from './harness.mjs'
+
+const { decodeString, get, parse, refOf } = await import('../../../src/editors/pdf/engine/relink.ts')
+
+const widget = (y, body) => `<< /Type /Annot /Subtype /Widget /F 4 /P 3 0 R /Rect [72 ${y} 300 ${y + 20}] ${body} >>`
+const on = '<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Length 14 >>\nstream\n0 0 20 20 re f\nendstream'
+const off = '<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Length 0 >>\nstream\n\nendstream'
+const button = (x, name) => `<< /Type /Annot /Subtype /Widget /F 4 /P 3 0 R /Parent 9 0 R /AS /Off /Rect [${x} 400 ${x + 20} 420] /AP << /N << /${name} 12 0 R /Off 13 0 R >> >> >>`
+const pdf = makePdf([
+  '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R 8 0 R 9 0 R] /DR << /Font << /H 4 0 R >> >> /DA (/H 12 Tf 0 g) >> >>',
+  '<< /Type /Pages /Kids [3 0 R 14 0 R] /Count 2 >>',
+  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [5 0 R 7 0 R 8 0 R 10 0 R 11 0 R 15 0 R 16 0 R] >>',
+  '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  // A field and where it shows in one object, as most files have it, and in two.
+  widget(700, '/FT /Tx /T (Together) /DA (/H 12 Tf 0 g)'),
+  '<< /FT /Tx /T (Apart) /DA (/H 12 Tf 0 g) /Kids [7 0 R] >>',
+  widget(600, '/Parent 6 0 R'),
+  widget(500, '/FT /Tx /T (Answered) /V (was here) /DA (/H 12 Tf 0 g)'),
+  '<< /FT /Btn /Ff 49152 /T (Pick) /V /Off /Kids [10 0 R 11 0 R] >>',
+  button(72, 'A'),
+  button(172, 'B'),
+  on,
+  off,
+  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [17 0 R 18 0 R] >>',
+  mark('Text', [500, 700, 520, 720], '/F 28 /T (Ada) /Contents (With a form) /Popup 16 0 R'),
+  mark('Popup', [612, 600, 792, 720], '/Parent 15 0 R'),
+  mark('Text', [500, 700, 520, 720], '/F 28 /T (Ada) /Contents (Without one) /Popup 18 0 R'),
+  mark('Popup', [612, 600, 792, 720], '/Parent 17 0 R'),
+])
+mkdirSync(TMP, { recursive: true })
+const file = join(TMP, 'duplicate-form.pdf')
+writeFileSync(file, pdf, 'latin1')
+
+const { browser, page, logs } = await launch({
+  scale: 1,
+  init: () => localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: false, delay: 60, kinds: {} } })),
+})
+const view = page.locator('.view[data-active="true"]')
+const on1 = (n) => view.locator(`.page[data-page-number="${n}"]`)
+const duplicate = async (n, pages) => {
+  await view.getByLabel('Page number').fill(String(n))
+  await page.keyboard.press('Enter')
+  await view.locator('.block, section', { hasText: `Page ${n}` }).first().waitFor()
+  await view.getByRole('button', { name: 'Duplicate', exact: true }).click()
+  await view.locator('.canvas-bar').getByText(`/ ${pages}`, { exact: true }).waitFor()
+}
+const type = async (n, nth, words) => {
+  const field = on1(n).locator('input.form-field.text').nth(nth)
+  await field.focus()
+  await page.keyboard.press('Control+a')
+  await page.keyboard.type(words)
+  await page.keyboard.press('Tab')
+}
+/** What the fields on a page hold, and how much each text field has drawn in it. */
+const fields = (n) =>
+  page.evaluate(async (n) => {
+    const engine = [...window.__pdfEngines].at(-1)
+    while (engine.drawing) await engine.drawing
+    const key = Number(document.querySelector(`.view[data-active="true"] .page[data-page-number="${n}"] .text-layer`).dataset.key)
+    const out = {}
+    for (const a of (await engine.call('annotations', [key])).filter((a) => a.field)) {
+      const drawn = await engine.call('render', [key, 2, a.box])
+      const canvas = new OffscreenCanvas(drawn.width, drawn.height)
+      const g = canvas.getContext('2d')
+      for (const band of drawn.bands) band.image ? g.drawImage(band.image, 0, band.y) : g.putImageData(new ImageData(new Uint8ClampedArray(band.data), drawn.width, band.height), 0, band.y)
+      const px = g.getImageData(0, 0, drawn.width, drawn.height).data
+      let ink = 0
+      for (let i = 0; i < px.length; i += 4) if (px[i] < 100 && px[i + 3] > 100) ink++
+      const { name, value, kind, checked } = a.field
+      if (kind === 'radio') (out[name] ??= []).push([checked, ink > 0])
+      else out[name] = [value, ink > 0]
+    }
+    return out
+  }, n)
+const until = async (n, want, why) => {
+  let now
+  for (let tries = 0; tries < 60; tries++) {
+    now = await fields(n)
+    if (JSON.stringify(now) === JSON.stringify(want)) return
+    await page.waitForTimeout(100)
+  }
+  assert.deepEqual(now, want, why)
+}
+
+try {
+  await start(page)
+  await open(page, file)
+  await on1(1).locator('.form-field').first().waitFor()
+  await type(1, 0, 'before')
+  await duplicate(1, 3)
+  await on1(2).locator('.form-field').first().waitFor()
+
+  const first = { Together: ['before', true], Apart: ['', false], Answered: ['was here', true], Pick: [[false, false], [false, false]] }
+  const second = { Together_2: ['before', true], Apart_2: ['', false], Answered_2: ['was here', true], Pick_2: [[false, false], [false, false]] }
+  await until(2, second, 'the copy starts with the answers there were')
+  await type(2, 0, 'copy')
+  await type(2, 1, 'also')
+  await on1(2).locator('.form-field.toggle').nth(1).click()
+  Object.assign(second, { Together_2: ['copy', true], Apart_2: ['also', true], Pick_2: [[false, false], [true, true]] })
+  await until(2, second, 'the copy shows what’s typed in it')
+  await until(1, first, 'and the first page doesn’t')
+  await type(1, 1, 'mine')
+  first.Apart = ['mine', true]
+  await until(1, first, 'nor the other way round')
+  await until(2, second)
+
+  // In the file, every field is in the form, with its answer and drawing.
+  const bytes = Uint8Array.from(await page.evaluate(async () => [...new Uint8Array(await [...window.__pdfEngines].at(-1).call('save', []))]))
+  const p = parse(bytes)
+  const form = p.resolve(get(p.catalog, 'AcroForm'))
+  const listed = p.listOf(get(form, 'Fields'))
+  const answers = Object.fromEntries(listed.map((n) => [p.nameOf(n), get(p.dictOf(n), 'V')?.text.trim()]))
+  const said = (name) => decodeString(answers[name] ?? '')
+  assert.deepEqual(Object.keys(answers).sort(), ['Answered', 'Answered_2', 'Apart', 'Apart_2', 'Pick', 'Pick_2', 'Together', 'Together_2'])
+  assert.deepEqual([said('Together'), said('Together_2'), said('Apart'), said('Apart_2'), said('Answered_2')], ['before', 'copy', 'mine', 'also', 'was here'])
+  assert.equal(answers.Pick_2, '/B')
+  const pages = p.pages()
+  for (const [i, of] of [[0, listed.slice(0, 4)], [1, listed.slice(4)]]) {
+    for (const n of p.listOf(get(p.dictOf(pages[i]), 'Annots'))) {
+      const d = p.dictOf(n)
+      if (!/\/Widget/.test(d.mask)) continue
+      const parent = refOf(get(d, 'Parent'))
+      assert.ok(of.includes(parent || n), `widget ${n} on page ${i + 1} is in the form`)
+      if (parent) assert.ok(p.listOf(get(p.dictOf(parent), 'Kids')).includes(n), 'and its field knows it')
+      assert.ok(get(d, 'AP') || parent === 0 || i === 0, 'and it’s drawn')
+    }
+  }
+
+  // Undo takes the copy away with its fields; duplicating again works as before.
+  for (let i = 0; i < 1; i++) await view.getByRole('button', { name: /^Undo/ }).click()
+  await view.locator('.canvas-bar').getByText('/ 2', { exact: true }).waitFor()
+  await until(1, first, 'the first page is as it was')
+  await view.getByRole('button', { name: /^Redo/ }).click()
+  await view.locator('.canvas-bar').getByText('/ 3', { exact: true }).waitFor()
+
+  // Comments' popups are their own, on a page with a form and one without.
+  await duplicate(3, 4)
+  const now = Uint8Array.from(await page.evaluate(async () => [...new Uint8Array(await [...window.__pdfEngines].at(-1).call('save', []))]))
+  for (const i of [0, 1, 2, 3]) {
+    const marks = marksIn(now, i)
+    const [note, mine] = [...marks].find(([, m]) => m.Subtype === '/Text')
+    assert.equal(parseInt(marks.get(parseInt(mine.Popup)).Parent), note, `page ${i + 1}: the popup is this note’s`)
+  }
+  console.log('Fields on a duplicated page show and keep their own answers.')
+} finally {
+  await done(browser, logs)
+}
