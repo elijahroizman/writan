@@ -121,11 +121,19 @@ Crash recovery (`src/lib/recovery.ts`) normally keeps a copy of the file as a ba
 - the editor's own list of edits, for Word, Excel, PowerPoint and PDF
 - otherwise a delta (`delta.rs`): which stretches of the base to copy, and the new bytes between them. For an Office file it's made over the unpacked parts, since a small edit changes a whole compressed part.
 
-The app needs the base only to make a delta, and keeps block hashes of it in memory for that, not the base. They're freed when the tab closes.
+The app needs the base only to make a delta. It keeps hashes of the base's blocks in memory for that, not the base, made on another thread when the file is read and after each save. A file's table takes at most about 1 MB and all of them together 24 MB, and they're freed when the file's last tab closes. A file over 64 MB is hashed only when a delta needs it. Without hashes, the app gets the base from the server again. If it can't, no delta is made, what was stored before stays, and it tries again later. Nothing falls back to storing the whole document.
 
-After a crash the app asks the server for the base by its digest, puts the edits back on it and opens the tab unsaved. A save then compares against that base, so a file that changed meanwhile is a conflict like any other. While the server can't be reached the tab says so and the edits stay where they are. They're deleted when a save is confirmed or the person discards them, and then the hold is released. A hold nobody releases lasts 180 days.
+**What a delta can have of the file.** An unmatched stretch includes up to one block of unchanged text at each end: 16 bytes for up to 512 KB of text, and more for bigger files. An editor that writes a part differently than the program that made the file (its attributes in another order, a CSV's quotes) adds the stretches that differ. A picture or another compressed part that changed is in it whole. A delta has a checksum, and the digest of the document it has to make, so a damaged one is an error.
 
-Closing a tab with edits the server doesn't have asks: wait for the server, save a copy somewhere else, or discard.
+**When a save lands while newer edits exist**, the stored edits have to move to the new version. The order, which leaves edits next to the version they were made on wherever the app crashes, is at the top of `recovery.ts`. `serverHolds.ts` keeps a row for each hold, from before it's asked for until it's released, so one that couldn't be placed or released is once the server is back. Nothing is released before the last run's edits have been read.
+
+After a crash the app asks the server for the base by its digest, puts the edits back on it and opens the tab unsaved. A save then compares against that base, so a file that changed meanwhile is a conflict like any other. That includes the app's own save, if the app crashed right after it landed. Meanwhile the tab is `waiting` (`WaitingTab.tsx`). If the server can't be reached it says so, and opens by itself when the server is back (`state/serverTabs.ts`). If the server no longer has the version, the person chooses to keep the edits, which offers them again at the next launch, or to discard them. Either way the file opens as it is now. Stored edits are deleted when a save is confirmed or the person discards them, and then the hold is released. A hold nobody releases lasts 180 days.
+
+Restored tabs from a server never hold up the launch, and stay when it can't be reached.
+
+Closing a tab with edits a server that can't be reached doesn't have asks: wait for the server, save a copy somewhere else, or discard. Quitting with some says that they're kept on this computer. When the server can be reached, both ask what they ask for any unsaved file.
+
+**Not kept at all**, so a crash loses their edits: a picture opened out of a server's document, and a document made from a server's file that has no file yet (converted, or opened to compare). All of their content would be the file's.
 
 ## Not done
 
@@ -133,7 +141,9 @@ Closing a tab with edits the server doesn't have asks: wait for the server, save
 - Access control lists and extended attributes aren't copied to the new file. The owner, group and mode are, as far as the account may.
 - Two programs saving within the same instant: the helper looks at the file again right before the rename, which leaves a gap of microseconds.
 - A server's files can't be searched by their content, as local ones can't.
+- **LaTeX.** TeX runs on this computer, so compiling a `.tex` file from a server puts its source, the PDF and TeX's own files in the app's cache folder (`tex/<tab>/`) until the tab closes.
+- A question to an agent (**Ask**) can go to its command line in a temporary file, deleted when the agent is done. It has the text the question is about.
 
 ## Testing
 
-`cargo test -p writan-server` runs the helper over a pipe. `cargo test --lib over_ssh -- --ignored --test-threads=1`, after `npm run helper` and `cargo build`, runs the real `ssh` against an `sshd` of the test's own with a temporary home folder: it pulls the plug during a save, damages the helper, and answers a host key and a passphrase question. `tests/stress/ui/servers.mjs` covers the page.
+`cargo test -p writan-server` runs the helper over a pipe. `cargo test --lib over_ssh -- --ignored --test-threads=1`, after `npm run helper` and `cargo build`, runs the real `ssh` against an `sshd` of the test's own with a temporary home folder: it pulls the plug during a save, damages the helper, and answers a host key and a passphrase question. `tests/stress/ui/servers.mjs` covers the page. `tests/stress/ui/server-unsaved.mjs` covers unsaved edits: what's stored on this computer, crashes at each step of a save, a server that's away or no longer has the version, closing and quitting.

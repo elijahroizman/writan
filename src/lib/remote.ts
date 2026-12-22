@@ -87,6 +87,11 @@ export const useRemote = create<RemoteState>((set) => ({
 /** Whether `path` is on a server reached with ssh, whose ids start with `s` (servers.rs). */
 export const isServerPath = (path: string | null | undefined): path is string => !!parseRemotePath(path ?? '')?.id.startsWith('s')
 
+const OFFLINE = '__WRITAN_OFFLINE__'
+
+/** Whether a file command failed because its server can't be reached, not because of the file. */
+export const isOffline = (err: unknown) => String((err as Error)?.message ?? err).includes(OFFLINE)
+
 export function machineName(id: string): string {
   return useRemote.getState().status?.machines.find((m) => m.id === id)?.name ?? id
 }
