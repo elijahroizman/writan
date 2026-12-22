@@ -166,7 +166,8 @@
 /* A light slide on a dark page (src/engine/pageColors.ts): its colors are mapped where it's
    drawn. A chart keeps its own, on the slide's real background (--slide-paper). */
 [data-page-colors] .sc-slide,
-.slide-preview[data-page-colors] {
+.slide-preview[data-page-colors]:empty,
+.slide-preview[data-page-colors] > .slide-surface {
   background: var(--page);
 }
 
