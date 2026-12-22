@@ -19,6 +19,8 @@ import {
   colorFor,
   collabRuntime,
   engineTabs,
+  numbered,
+  shownName,
   keeperOf,
   SHAREABLE,
   useArrivals,
@@ -45,6 +47,7 @@ import { BUILD } from './version'
 
 export {
   colorFor,
+  shownName,
   keeperOf,
   SHAREABLE,
   useArrivals,
@@ -235,7 +238,9 @@ const links = new Map<string, Link>()
 
 function update(tabId: string, patch: Partial<Share>) {
   const now = useCollab.getState()[tabId]
-  if (now) useCollab.setState({ [tabId]: { ...now, ...patch } })
+  if (!now) return
+  const next = { ...now, ...patch }
+  useCollab.setState({ [tabId]: patch.peers || patch.away || patch.you ? { ...next, numbers: numbered(next) } : next })
 }
 
 function hello(link: Link, token: string, extra: Record<string, unknown> = {}) {
@@ -534,6 +539,7 @@ function handleMessage(
         link.tabId = tabId
         links.set(tabId, link)
         useCollab.setState({ [tabId]: { role: 'guest', status: 'connecting', you, invite: null, code: null, addresses: [], peers, message: null } })
+        update(tabId, { peers })
       } else {
         update(link.tabId, { peers, you })
       }
@@ -595,12 +601,13 @@ function handleMessage(
     case 'leave': {
       const peers = useCollab.getState()[link.tabId]?.peers ?? []
       const gone = peers.find((p) => p.client === msg.client)
+      // Listed as away first, so that they keep their number (`numbered`). An agent joins again with
+      // its person's seat, so they're who to remove.
+      if (gone && !gone.agent) setAway(link, (away) => [...away, gone].slice(-MAX_AWAY))
       update(link.tabId, { peers: peers.filter((p) => p.client !== msg.client) })
       if (gone) {
         arrive(link.tabId, gone, false)
         link.gone.set(gone.client, gone)
-        // An agent joins again with its person's seat, so they're who to remove.
-        if (!gone.agent) setAway(link, (away) => [...away, gone].slice(-MAX_AWAY))
         came(link, gone, false)
       }
       setPlaces(link.tabId, (now) => {

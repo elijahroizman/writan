@@ -5,7 +5,7 @@ import './share.css'
 import { Check, CircleStop, Copy, Link2, LogIn, LogOut, RefreshCw, UserMinus } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { canRemove, colorFor, join, letIn, newCode, removeGuest, share, stop, stopOnceDone, useCollab, type Peer } from '../collab/session'
+import { canRemove, colorFor, join, letIn, newCode, removeGuest, share, shownName, stop, stopOnceDone, useCollab, type Peer } from '../collab/session'
 import { cancelJoins, parseCode, parseInvite } from '../collab/transport'
 import { PeerAvatar } from '../collab/cursors'
 import { AGENTS, type AgentId } from '../collab/agents/identity'
@@ -128,9 +128,13 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
   }
 
   const remove = async (peer: Peer) => {
-    // An agent joined through its person's place in the document, so that's what goes.
-    const who = (peer.agent && peer.owner) || peer.name || 'Someone'
-    const sure = await confirmDialog(`${who} stops seeing changes at once, and so do AI agents that joined through them. They keep a copy as it is now. The code changes too, so give the new one to anyone who’s still to join.`, { title: `Remove ${who} from this document?`, okLabel: 'Remove', danger: true })
+    if (!state) return
+    // An agent joined through its person's place in the document, so that's what goes. With two of
+    // that name, there's no telling here whose it is.
+    const owners = [...state.peers, ...(state.away ?? [])].filter((p) => !p.agent && p.name === peer.owner)
+    const person = !peer.agent ? peer : owners.length === 1 ? owners[0] : null
+    const who = person ? shownName(state, person) : `the person behind ${shownName(state, peer)}`
+    const sure = await confirmDialog(`${person ? `${who} stops` : 'They stop'} seeing changes at once, and so do AI agents that joined through them. They keep a copy as it is now. The code changes too, so give the new one to anyone who’s still to join.`, { title: `Remove ${who} from this document?`, okLabel: 'Remove', danger: true })
     if (!sure) return
     setError(null)
     try {
@@ -199,7 +203,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
     const removeButton = (p: Peer) =>
       host &&
       canRemove(p) && (
-        <IconButton label={`Remove ${p.name || 'Someone'}`} onClick={() => void remove(p)}>
+        <IconButton label={`Remove ${shownName(state, p)}`} onClick={() => void remove(p)}>
           <UserMinus size={14} />
         </IconButton>
       )
@@ -280,7 +284,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
               {state.peers.map((p) => (
                 <li key={p.client}>
                   <Avatar peer={p} />
-                  <span>{p.name || 'Someone'}</span>
+                  <span>{shownName(state, p)}</span>
                   {(p.agent || p.host) && <span className="share-role">{p.agent ? 'AI agent' : 'Sharing'}</span>}
                   {removeButton(p)}
                 </li>
@@ -288,7 +292,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
               {away.map((p) => (
                 <li key={p.client} className="share-away">
                   <Avatar peer={p} />
-                  <span>{p.name || 'Someone'}</span>
+                  <span>{shownName(state, p)}</span>
                   <span className="share-role">Not here now</span>
                   {removeButton(p)}
                 </li>
