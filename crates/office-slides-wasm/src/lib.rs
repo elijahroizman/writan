@@ -575,6 +575,13 @@ mod tests {
         let saved = view.save().unwrap();
         assert!(saved.starts_with(b"PK"));
         assert_eq!(SlidesView::open(&saved).unwrap().slide_infos().len(), 1);
+
+        // One with masters, shapes, a table and notes opens, takes an edit and opens again.
+        let ppt = include_bytes!("../../../tests/stress/samples/legacy-design.ppt").to_vec();
+        let mut view = open_view(std::sync::Arc::from(office_ppt_wasm::convert_ppt_bytes(ppt).unwrap())).unwrap();
+        assert!(view.slides()[2].frames.iter().any(|f| matches!(f.content, office_core::model::FrameContent::Table { .. })));
+        view.duplicate_slides(&[1]);
+        assert_eq!(SlidesView::open(&view.save().unwrap()).unwrap().slide_infos().len(), 5);
     }
 }
 
