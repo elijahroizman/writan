@@ -21,7 +21,13 @@ const MAX: u64 = 16 << 10;
 
 struct Pending {
     answer: mpsc::Sender<Option<String>>,
+    /// What the page is told, and whether it was: one that isn't listening yet hears it once it is.
+    event: Value,
+    told: bool,
 }
+
+/// How long a question waits for a page to listen.
+const UNHEARD: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 struct State {
@@ -119,15 +125,18 @@ fn question(stream: TcpStream) -> std::io::Result<()> {
     let kind = kind(&text, ask["hint"].as_str().unwrap_or_default());
     let id = token();
     let (tx, rx) = mpsc::channel();
-    state()
-        .questions
-        .insert(id.clone(), Pending { answer: tx.clone() });
-    let told = super::client::tell(json!({
-        "type": "question", "question": id, "host": host, "text": text, "kind": kind,
-    }));
-    if !told {
-        state().questions.remove(&id);
-        return Ok(());
+    let event =
+        json!({ "type": "question", "question": id, "host": host, "text": text, "kind": kind });
+    let pending = Pending {
+        answer: tx.clone(),
+        event: event.clone(),
+        told: false,
+    };
+    state().questions.insert(id.clone(), pending);
+    if super::client::tell(event) {
+        if let Some(q) = state().questions.get_mut(&id) {
+            q.told = true;
+        }
     }
     // `ssh` gave up, or no longer needs an answer: its copy of this program is gone.
     let watched = stream.try_clone()?;
@@ -137,7 +146,16 @@ fn question(stream: TcpStream) -> std::io::Result<()> {
         let _ = (&watched).read(&mut [0u8; 1]);
         let _ = gone.send(None);
     });
-    let answer = rx.recv().ok().flatten();
+    let answer = loop {
+        match rx.recv_timeout(UNHEARD) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if !state().questions.get(&id).is_some_and(|q| q.told) {
+                    break None;
+                }
+            }
+            answer => break answer.ok().flatten(),
+        }
+    };
     state().questions.remove(&id);
     super::client::tell(json!({ "type": "questionGone", "question": id }));
     if let Some(answer) = answer {
@@ -146,6 +164,18 @@ fn question(stream: TcpStream) -> std::io::Result<()> {
         (&stream).write_all(line.as_bytes())?;
     }
     stream.shutdown(std::net::Shutdown::Both)
+}
+
+/// The questions without an answer, for a page that starts to listen.
+pub fn unanswered() -> Vec<Value> {
+    let mut state = state();
+    let questions = state.questions.values_mut();
+    questions
+        .map(|q| {
+            q.told = true;
+            q.event.clone()
+        })
+        .collect()
 }
 
 /// The page's answer. `None` cancels.
@@ -196,6 +226,30 @@ mod tests {
         assert_eq!(kind(new, ""), "yesNo");
         assert_eq!(kind("eli@bbb's password: ", ""), "secret");
         assert_eq!(kind("Confirm user presence for key", "none"), "notice");
+    }
+
+    /// The page's code for servers may still be loading when `ssh` asks.
+    #[test]
+    fn a_question_nobody_hears_yet_waits_for_the_page() {
+        let asking = Asking::start("early").unwrap();
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, asking.port)).unwrap();
+        writeln!(
+            stream,
+            "{}",
+            json!({ "token": asking.token, "text": "password: ", "hint": "" })
+        )
+        .unwrap();
+        let question = loop {
+            let mine = unanswered().into_iter().find(|q| q["host"] == "early");
+            if let Some(q) = mine {
+                break q["question"].as_str().unwrap().to_owned();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        answer(&question, Some("sesame".into()));
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        assert!(line.contains("sesame"), "{line}");
     }
 
     #[test]

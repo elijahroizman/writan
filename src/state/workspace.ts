@@ -1646,7 +1646,7 @@ async function recover(session: Session): Promise<Map<string, string>> {
   if (!pairs.length) return new Map()
   useWorkspace.setState({ tabs, activeId })
   recoveryHooks.adopt(pairs)
-  for (const [, id] of pairs) void loadKeptEdits(id)
+  for (const [, id] of pairs) if (keptEdits.has(id)) void loadKeptEdits(id)
   return new Map(pairs)
 }
 
