@@ -63,6 +63,20 @@ export function autosaveBlocker(tab: DocTab, s: AutosaveSettings = useSettings.g
 const timers = new Map<string, { timer: number; since: number; retry?: boolean }>()
 /** How many autosaves in a row have failed, for tabs whose last one did. */
 const failures = new Map<string, number>()
+/** Tabs a question about unsaved changes is open for: how many, and whether an autosave came due meanwhile. */
+const held = new Map<string, { questions: number; due: boolean }>()
+
+/** Keep a tab's timed autosaves from saving behind a question about its changes. The returned function lets them go on. */
+export function holdAutosave(tabId: string): () => void {
+  const hold = held.get(tabId) ?? { questions: 0, due: false }
+  hold.questions++
+  held.set(tabId, hold)
+  return () => {
+    if (--hold.questions > 0) return
+    held.delete(tabId)
+    if (hold.due) void run(tabId, true)
+  }
+}
 const running = new Map<string, Promise<boolean>>()
 
 function schedule(tabId: string) {
@@ -117,6 +131,15 @@ function retryWhenIdle(tabId: string): boolean {
  * (the timer, not quitting or closing): if the editor is mid-entry, wait and try again.
  */
 async function run(tabId: string, timed = false): Promise<boolean> {
+  const hold = () => {
+    const question = timed && held.get(tabId)
+    if (question) question.due = true
+    return !!question
+  }
+  if (hold()) {
+    cancel(tabId)
+    return false
+  }
   if (timed && retryWhenIdle(tabId)) return false
   cancel(tabId)
   // One save per tab at a time; a change made meanwhile is picked up after it.
@@ -131,13 +154,22 @@ async function run(tabId: string, timed = false): Promise<boolean> {
     if (failures.has(tabId)) retryLater(tabId)
     return false
   }
-  const path = tab.path
+  // Asked again once a save by hand that's in progress, or its question, is over: that can have
+  // saved the changes or moved the tab to another file.
+  let applies = true
+  const onlyIf = (now: DocTab) => {
+    applies = now.dirty && !autosaveBlocker(now) && !hold()
+    if (applies) setStatus(tabId, { state: 'saving' })
+    return applies
+  }
   const job = (async () => {
     // Let running.set below happen before anything else.
     await Promise.resolve()
     try {
-      setStatus(tabId, { state: 'saving' })
-      if (!(await useWorkspace.getState().save(tabId, { to: path, quiet: true }))) throw new Error('The document is still loading.')
+      if (!(await useWorkspace.getState().save(tabId, { quiet: true, onlyIf }))) {
+        if (!applies) return false
+        throw new Error('The document is still loading.')
+      }
       failures.delete(tabId)
       setStatus(tabId, { state: 'saved' })
       return true
@@ -154,8 +186,13 @@ async function run(tabId: string, timed = false): Promise<boolean> {
     }
   })()
   running.set(tabId, job)
-  if (!(await job)) return false
+  const saved = await job
   const after = useWorkspace.getState().tabs.find((t) => t.id === tabId)
+  if (!saved) {
+    // Something came to block it while it waited its turn.
+    if (!applies && failures.has(tabId) && !timers.has(tabId) && !held.has(tabId)) retryLater(tabId)
+    return !applies && !after?.dirty
+  }
   if (after?.dirty) schedule(tabId)
   return !after?.dirty
 }
@@ -164,6 +201,7 @@ async function run(tabId: string, timed = false): Promise<boolean> {
 export function startAutosave(): () => void {
   autosaveHooks.edited = schedule
   autosaveHooks.flush = run
+  autosaveHooks.hold = holdAutosave
   // Turning autosave on (or widening it) picks up changes that are already waiting.
   const stopSettings = useSettings.subscribe((now, before) => {
     if (now.autosave === before.autosave) return
@@ -176,6 +214,7 @@ export function startAutosave(): () => void {
     if (now.tabs === before.tabs) return
     const open = new Map(now.tabs.map((t) => [t.id, t]))
     for (const id of timers.keys()) if (!open.has(id)) cancel(id)
+    for (const id of held.keys()) if (!open.has(id)) held.delete(id)
     // Saved by hand (or undone): the failure is over.
     for (const id of failures.keys()) {
       if (open.get(id)?.dirty) continue
@@ -196,6 +235,7 @@ export function startAutosave(): () => void {
     failures.clear()
     autosaveHooks.edited = () => {}
     autosaveHooks.flush = async () => false
+    autosaveHooks.hold = () => () => {}
   }
 }
 
