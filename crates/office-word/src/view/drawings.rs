@@ -663,7 +663,7 @@ impl Shapes<'_> {
         self.specs.leave_box(outside);
         let height = inner.height;
         let flow = Arc::new(FlowLayout {
-            blocks: vec![BlockBox::Preview { path: Path::top(0), y: 0.0, flow: inner, blocks, across: width }],
+            blocks: vec![BlockBox::Preview { path: Path::top(0), y: 0.0, flow: inner, blocks, across: width, from: 0.0 }],
             height,
             ..Default::default()
         });
@@ -894,7 +894,7 @@ impl<'a, 'b> Floating<'a, 'b> {
                 let from_line = anchor.child(ns::WP, "positionV").and_then(|v| v.attr("relativeFrom")) == Some("line");
                 let own =
                     pb.spec.drawings.iter().position(|f| f.at == at && f.from_line == from_line).filter(|_| wrapping(anchor).is_some());
-                let i = own.map_or(on, |k| pb.layout.float_line(&pb.spec.drawings[k]));
+                let i = own.map_or(on, |k| pb.layout.float_line(k, &pb.spec.drawings[k]));
                 let top = pb.y + pb.layout.anchor_top(&pb.spec, i);
                 if top < rows.0 - 0.01 || top >= rows.1 - 0.01 {
                     continue;

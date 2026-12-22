@@ -237,11 +237,13 @@ pub struct Gap {
     pub table: bool,
     /// Where in this paragraph a float is anchored, for one that's anchored here.
     pub at: Option<u32>,
+    /// Where the text it can be in the way of starts: after the last page or column break before it.
+    pub after: u32,
 }
 
 impl Gap {
     fn of(f: &Float) -> Gap {
-        Gap { x: (f.left, f.right), y: (f.top, f.bottom), table: false, at: Some(f.at) }
+        Gap { x: (f.left, f.right), y: (f.top, f.bottom), table: false, at: Some(f.at), after: 0 }
     }
 
     pub fn down(self, dy: f64) -> Gap {
@@ -480,6 +482,8 @@ pub struct Line {
     pub top: f64,
     /// Its top, or above it where it moved down past a table: the two go on the same page.
     pub page_from: f64,
+    /// Where it could start if its own page or column had nothing in its way.
+    pub from: f64,
     pub height: f64,
     /// From the line's top.
     pub baseline: f64,
@@ -502,6 +506,11 @@ pub struct Line {
 }
 
 impl Line {
+    /// What comes after it goes on another page or in another column.
+    fn breaks(&self) -> bool {
+        matches!(self.ends, LineEnd::PageBreak | LineEnd::ColumnBreak)
+    }
+
     /// The caret's and selection's extent on this line: (top from the line's top, height).
     pub fn bar(&self) -> (f64, f64) {
         match self.filled {
@@ -522,6 +531,8 @@ pub struct ParaLayout {
     /// The tops of the lines floats are placed from, by the float's index, for those that aren't
     /// placed from the paragraph's top: the lines as they were before text moved out of their way.
     pub anchor_lines: Vec<(usize, f64)>,
+    /// And where each of those counts from for the page it goes on.
+    page_tops: Vec<f64>,
 }
 
 /// What laying out needs: the host's measurer, the engine's cache in front of it, and the styles.
@@ -613,35 +624,55 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
     // Where the lines the floats are anchored on are, before text moves out of their way. Text
     // above them doesn't, unless one reaches up over it, which then moves them down.
     let before = lay_out(ctx, spec, width, &gaps);
-    let mut anchor_lines = Vec::new();
+    let (mut anchor_lines, mut page_tops) = (Vec::new(), Vec::new());
     for (i, f) in spec.drawings.iter().enumerate().filter(|(i, _)| waits[*i]) {
-        let line = &before.lines[before.float_line(f)];
-        let top = line.top + if f.from_line { line.bar().0 } else { 0.0 };
+        let on = before.float_line(i, f);
+        let line = &before.lines[on];
+        // (One placed from the paragraph, from where that starts on the page.)
+        let top = if f.from_line { line.top + line.bar().0 } else { before.start_of(on) };
         anchor_lines.push((i, top));
-        gaps.push(Gap::of(f).down(top));
+        page_tops.push(if f.from_line { line.page_from } else { top });
+        let after = before.part_start(on).checked_sub(1).map_or(0, |k| before.lines[k].end);
+        gaps.push(Gap { after, ..Gap::of(f).down(top) });
     }
-    ParaLayout { anchor_lines, ..lay_out(ctx, spec, width, &gaps) }
+    ParaLayout { anchor_lines, page_tops, ..lay_out(ctx, spec, width, &gaps) }
 }
 
 impl ParaLayout {
-    /// The line float `f` goes on a page with: the one it's placed from.
-    pub fn float_line(&self, f: &Float) -> usize {
+    /// The line float `i` of the paragraph goes on a page with: the one it's placed from, or the first
+    /// that moved down below where that one was, for a float that reaches up over the lines before.
+    pub fn float_line(&self, i: usize, f: &Float) -> usize {
         let line = self.line_of(f.at, false);
         if f.from_line {
-            return line;
+            let from = self.part_start(line);
+            let placed = self.anchor_lines.iter().find(|l| l.0 == i);
+            let moved = placed.and_then(|&(_, top)| self.lines[from..line].iter().position(|l| l.top > top - 0.01));
+            return moved.map_or(line, |k| from + k);
         }
         // (Not one on another page or in another column.)
-        let breaks = |l: &Line| matches!(l.ends, LineEnd::PageBreak | LineEnd::ColumnBreak);
-        self.lines[..line].iter().rposition(breaks).map_or(0, |k| k + 1)
+        self.part_start(line)
+    }
+
+    /// The first line after the last page or column break before `line`.
+    fn part_start(&self, line: usize) -> usize {
+        self.lines[..line].iter().rposition(Line::breaks).map_or(0, |k| k + 1)
     }
 
     /// Where line `i` counts from for the page it goes on: above its floats, when it has any, so
     /// they go on the page they were placed on, whichever one the text goes on.
     pub fn anchor_top(&self, spec: &ParaSpec, i: usize) -> f64 {
-        if !spec.drawings.iter().any(|f| self.float_line(f) == i) {
-            return self.lines[i].page_from;
+        let here = spec.drawings.iter().enumerate().filter(|(k, f)| self.float_line(*k, f) == i);
+        let tops = here.map(|(k, _)| self.anchor_lines.iter().position(|l| l.0 == k).map_or(0.0, |n| self.page_tops[n]));
+        tops.min_by(f64::total_cmp).unwrap_or(self.lines[i].page_from)
+    }
+
+    /// Where line `i` could start with nothing in its way on its page: a paragraph's first at its top.
+    fn start_of(&self, i: usize) -> f64 {
+        if i == 0 {
+            0.0
+        } else {
+            self.lines[i].from
         }
-        i.checked_sub(1).map_or(0.0, |k| self.lines[k].top + self.lines[k].height)
     }
 }
 
@@ -700,6 +731,7 @@ fn lay_out_lines(ctx: &mut Ctx, spec: &ParaSpec, width: f64, gaps: &[Gap], talle
         levels,
         skipped: 0.0,
         page_from: 0.0,
+        from: 0.0,
         room: (f64::NEG_INFINITY, f64::INFINITY),
         gaps,
         taller,
@@ -775,6 +807,7 @@ fn lay_out_lines(ctx: &mut Ctx, spec: &ParaSpec, width: f64, gaps: &[Gap], talle
         space_after: spec.space_after,
         height,
         anchor_lines: Vec::new(),
+        page_tops: Vec::new(),
     };
     (out, reaches)
 }
@@ -792,6 +825,7 @@ fn make_room(lines: &mut [Line], above: f64, below: f64) {
         } else {
             l.top += above;
             l.page_from += above;
+            l.from += above;
         }
         if i == last {
             l.filled = l.filled.or(Some((top, bottom)));
@@ -1046,6 +1080,8 @@ struct Builder<'a, 'b, 'c> {
     room: (f64, f64),
     /// See [`Line::page_from`].
     page_from: f64,
+    /// See [`Line::from`].
+    from: f64,
     /// All that's in the paragraph's way.
     gaps: &'a [Gap],
     /// See [`lay_out_lines`].
@@ -1172,6 +1208,7 @@ impl Builder<'_, '_, '_> {
     /// it, or below it.
     fn clear_gaps(&mut self, first: bool) {
         (self.skipped, self.room, self.page_from) = (0.0, (f64::NEG_INFINITY, f64::INFINITY), self.top);
+        self.from = self.top;
         if self.gaps.is_empty() {
             return;
         }
@@ -1185,15 +1222,16 @@ impl Builder<'_, '_, '_> {
         let end = self.width - self.spec.indent_end;
         let more = self.left(first) - start;
         let mut y = self.top;
-        if self.lines.last().is_some_and(|l| matches!(l.ends, LineEnd::PageBreak | LineEnd::ColumnBreak)) {
+        if self.lines.last().is_some_and(Line::breaks) {
             // What's anchored before the break isn't on the page or in the column after it.
             let before = |g: &&Gap| !g.table && g.at.is_none_or(|at| at < self.line_start);
             y = self.gaps.iter().filter(before).map(|g| g.y.1).fold(y, f64::max);
-            self.page_from = y;
+            (self.page_from, self.from) = (y, y);
         }
         loop {
             self.skipped = y - self.top;
-            let gaps = self.gaps.iter().filter(|g| g.y.0 < y + height - 0.01 && g.y.1 > y + 0.01);
+            let in_way = |g: &&Gap| g.after <= self.line_start && g.y.0 < y + height - 0.01 && g.y.1 > y + 0.01;
+            let gaps = self.gaps.iter().filter(in_way);
             let mut beside: Vec<((f64, f64), &Gap)> = gaps.map(|g| (self.across(g), g)).filter(|(x, _)| x.0 < end && x.1 > start).collect();
             beside.sort_by(|a, b| a.0 .0.total_cmp(&b.0 .0));
             let Some(&(_, next)) = beside.iter().min_by(|a, b| a.1.y.1.total_cmp(&b.1.y.1)) else { return };
@@ -1774,7 +1812,7 @@ impl Builder<'_, '_, '_> {
             let (from, to) = (self.left(first), self.edge());
             let hit = |g: &Gap| {
                 let (left, right) = self.across(g);
-                g.y.0 < top + height - 0.01 && g.y.1 > top + 0.01 && left < to && right > from
+                g.after <= self.line_start && g.y.0 < top + height - 0.01 && g.y.1 > top + 0.01 && left < to && right > from
             };
             let width = self.picture;
             let narrow = self.room.0 > f64::NEG_INFINITY && width > (to - from).max(self.cleared.1) + 0.01;
@@ -1785,6 +1823,7 @@ impl Builder<'_, '_, '_> {
         self.lines.push(Line {
             top,
             page_from: self.page_from,
+            from: self.from,
             height,
             baseline,
             start,
@@ -2191,7 +2230,7 @@ mod tests {
     fn an_indent_and_a_drop_cap_count_once_beside_a_gap() {
         let (mut host, mut measure, mut styles, s) = setup();
         let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
-        let gap = |x| vec![Gap { x, y: (0.0, 15.0), table: false, at: None }];
+        let gap = |x| vec![Gap { x, y: (0.0, 15.0), table: false, at: None, after: 0 }];
         for (around, from) in [(Vec::new(), 0.0), (gap((250.0, 300.0)), 0.0), (gap((0.0, 50.0)), 50.0)] {
             let words = "aaaa ".repeat(40);
             let first = ParaSpec { first_line: 20.0, around: around.clone(), ..ParaSpec::plain(&words, s) };
@@ -2871,7 +2910,7 @@ mod tests {
         let (mut host, mut measure, mut styles, s) = setup();
         let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
         // 60 px of room above the gap at the right, 300 px beside it.
-        let gap = Gap { x: (300.0, 500.0), y: (60.0, 160.0), table: true, at: None };
+        let gap = Gap { x: (300.0, 500.0), y: (60.0, 160.0), table: true, at: None, after: 0 };
         for (before, (w, h)) in [
             ("", (400.0, 120.0)),
             ("", (200.0, 120.0)),
@@ -2906,7 +2945,7 @@ mod tests {
             spec.items = vec![Item { start: 0, end: 3, kind: ItemKind::Object { width: 280.0, height: 40.0, depth: 0.0, inline: 0 } }];
             (spec.label, spec.indent_start, spec.first_line) = (Some(Label { text: "1.".into(), style: s }), 40.0, -40.0);
             let x = if rtl { (0.0, 200.0) } else { (300.0, 500.0) };
-            (spec.rtl, spec.around) = (rtl, vec![Gap { x, y: (0.0, 100.0), table: false, at: None }]);
+            (spec.rtl, spec.around) = (rtl, vec![Gap { x, y: (0.0, 100.0), table: false, at: None, after: 0 }]);
             assert_eq!(layout(&mut ctx, &spec, 500.0).lines[0].top, 100.0, "rtl {rtl}");
         }
     }

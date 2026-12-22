@@ -59,18 +59,26 @@ pub fn place(
     larger_spacing: bool,
     fixed: &[(usize, Fixed)],
 ) -> (f64, Vec<usize>) {
-    let mut p = Placer { fixed, larger_spacing, width, ..Placer::default() };
-    for (i, b) in blocks.iter().enumerate() {
-        if let (BlockBox::Table(t), Some(y)) = (b, p.fixed(i).and_then(|f| f.y)) {
-            if t.floats.is_some() {
-                p.gaps.push(p.around(i, t, y));
+    let mut sits: Vec<usize> = Vec::new();
+    'again: loop {
+        let mut p = Placer { fixed, larger_spacing, width, sits: std::mem::take(&mut sits), ..Placer::default() };
+        for (i, b) in blocks.iter().enumerate() {
+            if let (BlockBox::Table(t), Some(y)) = (b, p.fixed(i).and_then(|f| f.y)) {
+                if t.floats.is_some() {
+                    p.gaps.push(p.around(i, t, y));
+                }
             }
         }
+        for i in 0..blocks.len() {
+            p.step(ctx, cache, blocks, i);
+            if p.anchors_moved(blocks, i) {
+                p.sits.push(i);
+                sits = p.sits;
+                continue 'again;
+            }
+        }
+        return ((p.y + p.after).max(p.lowest), p.floats);
     }
-    for i in 0..blocks.len() {
-        p.step(ctx, cache, blocks, i);
-    }
-    ((p.y + p.after).max(p.lowest), p.floats)
 }
 
 /// Places block `i` under the ones before it, as [`place`] does in text without tables that float.
@@ -105,11 +113,13 @@ struct Placer<'a> {
     drawn: f64,
     /// A drop cap, waiting for the top of the paragraph it's beside.
     cap: Option<usize>,
+    /// Tables known to sit in the text for want of room to float.
+    sits: Vec<usize>,
 }
 
 /// The first place at or below `y` for something this wide and tall that's clear of the gaps.
-fn below(gaps: &[Gap], x: (f64, f64), mut y: f64, height: f64) -> f64 {
-    while let Some(g) = gaps.iter().find(|g| g.meets(x, (y, y + height))) {
+fn below<'a>(gaps: impl IntoIterator<Item = &'a Gap> + Clone, x: (f64, f64), mut y: f64, height: f64) -> f64 {
+    while let Some(g) = gaps.clone().into_iter().find(|g| g.meets(x, (y, y + height))) {
         y = g.y.1;
     }
     y
@@ -128,6 +138,24 @@ impl Placer<'_> {
         }
     }
 
+    /// Whether table `i` turned out to sit in the text, below a drawing, with a floating one before
+    /// it that's anchored to it and was placed as if it floated too.
+    fn anchors_moved(&self, blocks: &[BlockBox], i: usize) -> bool {
+        let floated = |b: &BlockBox| matches!(b, BlockBox::Table(TableBox { anchor: Some(_), .. }));
+        let BlockBox::Table(t) = &blocks[i] else { return false };
+        let new = t.floats.is_some() && t.anchor.is_none() && !self.in_text(i);
+        new && i > 0 && floated(&blocks[i - 1]) && self.gaps.iter().any(|g| !g.table)
+    }
+
+    fn in_text(&self, i: usize) -> bool {
+        self.sits.contains(&i) || self.fixed(i).is_some_and(|f| f.in_text)
+    }
+
+    /// Where a block that isn't text goes if no table floats.
+    fn under_drawings(&self, x: (f64, f64), height: f64) -> f64 {
+        below(self.gaps.iter().filter(|g| !g.table), x, self.y + self.after, height)
+    }
+
     /// What a table that floats at `y` puts in the way.
     fn around(&self, i: usize, t: &TableBox, y: f64) -> Gap {
         let page = self.fixed(i).map_or((f64::MIN, f64::MAX), |f| f.page);
@@ -137,6 +165,7 @@ impl Placer<'_> {
             y: ((y - above).max(page.0), (y + t.height + below).min(page.1)),
             table: true,
             at: None,
+            after: 0,
         }
     }
 
@@ -144,14 +173,16 @@ impl Placer<'_> {
         let beside = cap_beside(blocks, i);
         // What it's anchored to, and the space above that. A table can't float beside what starts
         // the next page.
-        let anchor = blocks[i + 1..].iter().find_map(|b| match b {
-            BlockBox::Table(t) if t.floats.is_some() => None,
+        let anchor = blocks.iter().enumerate().skip(i + 1).find_map(|(k, b)| match b {
+            BlockBox::Table(t) if t.floats.is_some() && !self.in_text(k) => None,
             BlockBox::Para(p) => Some((!p.keep.page_break_before).then(|| self.space(p.spec.space_before))),
-            _ => Some(Some(self.after)),
+            BlockBox::Table(t) => Some(Some(self.under_drawings((t.x, t.x + t.width), t.height) - self.y)),
+            BlockBox::Preview { flow, .. } => Some(Some(self.under_drawings((0.0, self.width), flow.height) - self.y)),
+            BlockBox::Empty { .. } => Some(Some(self.after)),
         });
         if let BlockBox::Table(t) = &mut blocks[i] {
             let place = |f: TableFloat, space: f64| {
-                if self.fixed(i).is_some_and(|f| f.in_text) {
+                if self.in_text(i) {
                     return None;
                 }
                 let at = self.y + space;
@@ -198,11 +229,13 @@ impl Placer<'_> {
                 p.y
             }
             BlockBox::Table(t) => {
+                t.from = self.under_drawings((t.x, t.x + t.width), t.height);
                 t.y = below(&self.gaps, (t.x, t.x + t.width), self.y + self.after, t.height);
                 (self.y, self.after) = (t.y + t.height, 0.0);
                 t.y
             }
-            BlockBox::Preview { y: top, flow, .. } => {
+            BlockBox::Preview { y: top, flow, from, .. } => {
+                *from = self.under_drawings((0.0, self.width), flow.height);
                 *top = below(&self.gaps, (0.0, self.width), self.y + self.after, flow.height);
                 (self.y, self.after) = (*top + flow.height, 0.0);
                 *top
@@ -228,7 +261,7 @@ fn push_drawings(p: &ParaBox, gaps: &mut Vec<Gap>) -> f64 {
     gaps.extend(
         p.spec
             .placed_floats(&p.layout.anchor_lines)
-            .map(|f| Gap { x: (f.left, f.right), y: (f.top, f.bottom), table: false, at: None }.down(p.y)),
+            .map(|f| Gap { x: (f.left, f.right), y: (f.top, f.bottom), table: false, at: None, after: 0 }.down(p.y)),
     );
     gaps[from..].iter().map(|g| g.y.1).fold(0.0, f64::max)
 }
