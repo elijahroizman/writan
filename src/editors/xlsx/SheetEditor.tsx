@@ -195,9 +195,11 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     return engine.subscribe(() => {
       // Someone else's rows, columns or sheets moved the cell being typed in, or what it refers to.
       const d = draft.current
-      const moved = d && engine.doc.typingMoved(d.text)
+      const moved = d && engine.doc.typingMoved(d.text, d.original)
       if (d && moved) {
-        const { at, text } = JSON.parse(moved) as { at: [number, number, number] | null; text: string }
+        const { at, text, original } = JSON.parse(moved) as { at: [number, number, number] | null; text: string; original: string }
+        // Both, so one that's only looked at still counts as that.
+        d.original = original
         if (at) [d.sheet, d.row, d.col] = at
         else d.gone = true
         if (text !== d.text) {

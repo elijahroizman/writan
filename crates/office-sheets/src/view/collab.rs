@@ -1552,21 +1552,21 @@ impl SheetsView {
     }
 
     /// When the cell being typed in, or what a formula typed in it refers to, has moved since this
-    /// was last asked: where it is now (`None` when it was deleted) and `text` with its references
-    /// moved.
-    pub fn typing_moved(&mut self, text: &str) -> Option<(Option<(usize, CellRef)>, String)> {
+    /// was last asked: where it is now (`None` when it was deleted), and `texts` (what's typed, and what
+    /// the cell said before) with their references moved.
+    pub fn typing_moved<const N: usize>(&mut self, texts: [&str; N]) -> Option<(Option<SheetCellRef>, [String; N])> {
         let e = self.typing.as_mut().filter(|e| e.moved)?;
         e.moved = false;
-        let mut text = text.to_string();
-        if let Some(formula) = text.strip_prefix('=') {
-            let mut f = formula.to_string();
-            for (s, name, local) in e.moves.drain(..) {
-                f = adjust_formula_on(&f, &name, local, s.axis(), s.at, s.n);
+        let moves = std::mem::take(&mut e.moves);
+        let texts = texts.map(|text| match text.strip_prefix('=') {
+            Some(f) => {
+                let moved =
+                    moves.iter().fold(f.to_string(), |f, (s, name, local)| adjust_formula_on(&f, name, *local, s.axis(), s.at, s.n));
+                format!("={moved}")
             }
-            text = format!("={f}");
-        }
-        e.moves.clear();
-        Some((e.at.map(|at| (e.sheet, at)), text))
+            None => text.to_string(),
+        });
+        Some((e.at.map(|at| (e.sheet, at)), texts))
     }
 }
 
@@ -2000,6 +2000,9 @@ impl Moved {
 
 /// Rows or columns moved on the sheet with that name, and whether it's the sheet in question.
 pub(super) type Move = (Shift, String, bool);
+
+/// A cell, and the sheet it's on.
+type SheetCellRef = (usize, CellRef);
 
 /// Cells and what each holds, in a lost change.
 type CellValues = Vec<(CellRef, Option<SheetCell>)>;
@@ -4538,27 +4541,27 @@ mod tests {
         let v = &mut room.views[1];
         v.select(0, (3, 1), (3, 1));
         v.typing_started(0, at("B4"));
-        assert_eq!(v.typing_moved("=A4"), None);
+        assert_eq!(v.typing_moved(["=A4"]), None);
         room.views[0].shift_rows(0, 1, 1);
         room.views[0].shift_cols(0, 0, 1);
         room.sync();
         let v = &mut room.views[1];
         assert_eq!(v.sel.focus, (4, 2));
-        assert_eq!(v.typing_moved("=A4"), Some((Some((0, at("C5"))), "=B5".into())));
-        assert_eq!(v.typing_moved("=B5"), None);
+        assert_eq!(v.typing_moved(["=A4"]), Some((Some((0, at("C5"))), ["=B5".into()])));
+        assert_eq!(v.typing_moved(["=B5"]), None);
         // A change that moves nothing asks for nothing.
         room.views[0].set_input(0, at("A1"), "x");
         room.sync();
-        assert_eq!(room.views[1].typing_moved("=B5"), None);
+        assert_eq!(room.views[1].typing_moved(["=B5"]), None);
         // Past this copy's own rows that are still on their way.
         room.views[1].shift_rows(0, 9, 1);
         room.views[0].shift_rows(0, 0, 1);
         room.send(0);
         room.sync();
-        assert_eq!(room.views[1].typing_moved("typed"), Some((Some((0, at("C6"))), "typed".into())));
+        assert_eq!(room.views[1].typing_moved(["typed"]), Some((Some((0, at("C6"))), ["typed".into()])));
         room.views[0].shift_rows(0, 5, -1);
         room.sync();
-        assert_eq!(room.views[1].typing_moved("typed"), Some((None, "typed".into())));
+        assert_eq!(room.views[1].typing_moved(["typed"]), Some((None, ["typed".into()])));
         room.views[1].typing_ended();
     }
 
@@ -4730,7 +4733,7 @@ mod tests {
         room.agree();
         assert_eq!(says(&room.views[1], "A4"), "item4");
         assert_eq!(room.views[1].sel.focus, (3, 1));
-        assert_eq!(room.views[1].typing_moved("x"), Some((Some((0, at("B4"))), "x".into())));
+        assert_eq!(room.views[1].typing_moved(["x"]), Some((Some((0, at("B4"))), ["x".into()])));
         assert!(room.views[1].redo());
         room.sync();
         room.agree();

@@ -223,13 +223,13 @@ impl SheetsDoc {
     }
 
     /// Where the cell being typed in is, when someone moved it since the last call, and what
-    /// `text` typed in it says now: `{ at: [sheet, row, col] | null, text }`, `at` null when the
-    /// cell was deleted.
+    /// `text` typed in it, and what the cell said before (`original`), say now:
+    /// `{ at: [sheet, row, col] | null, text, original }`, `at` null when the cell was deleted.
     #[wasm_bindgen(js_name = typingMoved)]
-    pub fn typing_moved(&mut self, text: &str) -> Option<String> {
-        let (at, text) = self.view.typing_moved(text)?;
+    pub fn typing_moved(&mut self, text: &str, original: &str) -> Option<String> {
+        let (at, [text, original]) = self.view.typing_moved([text, original])?;
         let at = at.map(|(sheet, at)| (sheet, at.row, at.col));
-        Some(serde_json::json!({ "at": at, "text": text }).to_string())
+        Some(serde_json::json!({ "at": at, "text": text, "original": original }).to_string())
     }
 
     /// Updates the selection directly without JSON command round-tripping.

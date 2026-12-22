@@ -398,7 +398,8 @@ impl SlidesView {
 
     /// The slide that `was`, which undoing or redoing makes `to`, is now: by its part, or the one at
     /// `index` when nobody else has changed anything since. Otherwise one without a part is told by
-    /// what it takes back being on it, if only one slide has that: a copy can't be told apart.
+    /// what it takes back being on it, if only one slide has that: a copy can't be told apart. It may
+    /// have got a part since, so any slide counts, but for one with a part that's as `to` has it.
     fn slide_with(&self, was: &Slide, to: &Slide, index: usize) -> Option<usize> {
         if was.part.is_some() || !self.mixed {
             return self.slide_of(was, index);
@@ -410,7 +411,10 @@ impl SlidesView {
             [] => merge::same(s, was) || was.frames.iter().any(|f| on(s, &f)),
             mine => mine.iter().all(|f| on(s, f)),
         };
-        let mut found = self.slides().iter().enumerate().filter(|(_, s)| s.part.is_none() && could(s)).map(|(i, _)| i);
+        let back: Vec<&Frame> = to.frames.iter().filter(|f| !was.frames.iter().any(|w| merge::same(w, *f))).collect();
+        let undone = |s: &Slide| !back.is_empty() && back.iter().all(|f| s.frames.iter().any(|l| merge::same(l, *f)));
+        let could = |s: &Slide| could(s) && (s.part.is_none() || !undone(s));
+        let mut found = self.slides().iter().enumerate().filter(|(_, s)| could(s)).map(|(i, _)| i);
         found.next().filter(|_| found.next().is_none())
     }
 
@@ -841,8 +845,9 @@ fn undo_deck(base: &[Slide], ours: &[Slide], theirs: &[Slide]) -> Option<Vec<Sli
         out
     }
     // One without a part that it takes out or changes has to be the only one it could be, or one of as
-    // many as there were: any other can be someone's copy.
-    let like = |list: &[Slide], b: &Slide| list.iter().filter(|s| s.part.is_none() && (0..3).any(|how| test(how, b, s))).count();
+    // many as there were: any other can be someone's copy. It may have got a part since.
+    let new = |s: &Slide| s.part.is_none() || !base.iter().any(|b| b.part == s.part);
+    let like = |list: &[Slide], b: &Slide| list.iter().filter(|s| new(s) && (0..3).any(|how| test(how, b, s))).count();
     let kept = |b: &Slide| theirs.iter().any(|t| merge::same(t, b));
     if base.iter().filter(|b| b.part.is_none() && !kept(b)).any(|b| ![0, like(base, b)].contains(&like(ours, b))) {
         return None;
@@ -1929,6 +1934,39 @@ mod tests {
         assert_eq!(room.views[1].undo_stays(), Stays::All);
         room.sync();
         assert_eq!(room.agree(), ["One", "One theirs", "One", "Two"]);
+    }
+
+    /// Notes give a new slide a part. When that's the original, the copy isn't the only one left.
+    #[test]
+    fn undo_leaves_a_copy_alone_when_the_original_got_a_part() {
+        for added in [false, true] {
+            let mut room = Room::new(&[&["One"], &["Two"]], 2);
+            room.views[1].duplicate_slides(&[0]);
+            if !added {
+                room.views[1].set_active(1);
+                text_box(&mut room.views[1], "Mine");
+            }
+            room.sync();
+            room.views[0].duplicate_slides(&[1]);
+            room.views[0].set_notes(1, "Theirs");
+            room.sync();
+            assert!(room.views[1].slides()[1].part.is_some() && room.views[1].slides()[2].part.is_none());
+            let before = room.agree();
+            assert!(!room.views[1].undo(), "added {added}");
+            assert_eq!(room.views[1].undo_stays(), Stays::All);
+            room.sync();
+            assert_eq!(room.agree(), before);
+        }
+        // A slide the new one was made from, just as undo would have it, is no doubt.
+        let mut room = Room::new(&[&["One"], &["Two"]], 2);
+        room.views[1].duplicate_slides(&[0]);
+        type_in(&mut room.views[1], 1, 2, 3, " mine");
+        room.sync();
+        type_in(&mut room.views[0], 2, 2, 3, " theirs");
+        room.sync();
+        assert!(room.views[1].undo());
+        room.sync();
+        assert_eq!(room.agree(), ["One", "One", "Two theirs"]);
     }
 
     /// With nobody else changing anything, slides that look alike are no doubt.
