@@ -239,7 +239,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
                   <span className="share-ask-name">
                     {r.name} <span className="faint">wants in</span>
                   </span>
-                  {r.words && <JoinWords words={r.words} name={r.name} />}
+                  {r.words && <JoinWords words={r.words} note={`Check that ${r.name} sees the same words.`} />}
                   <Button variant="quiet" onClick={() => void letIn(tabId, r.request, false)}>
                     Deny
                   </Button>
@@ -364,7 +364,7 @@ export function JoinDialog() {
             <h2 id="join-title">Waiting to be let in…</h2>
           </div>
           <div className="share-body">
-            <JoinWords id="join-words" words={words} name="the person sharing" />
+            <JoinWords id="join-words" words={words} note="Check that the person sharing sees the same words." />
           </div>
           <div className="dialog-actions">
             {/* The form this replaces had the focus. Moving it into the dialog also has a screen reader say the words. */}
