@@ -412,10 +412,11 @@ export interface PageFont {
   data: Uint8Array
 }
 
-/** The worker asks for fonts while it opens a file; `FontAnswer` gives them. */
+/** The worker asks for the computer's fonts while it opens a file; `FontAnswer` gives them. */
 export interface FontAsk {
   ask: number
-  wants: FontWant[]
+  /** As in `FontWant`, without WESTERN: the worker has that font's address. */
+  charsets: number[]
 }
 
 export interface FontAnswer {
