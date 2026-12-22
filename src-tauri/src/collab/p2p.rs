@@ -64,7 +64,7 @@ const MAX_JOIN_FRAME: usize = 4096;
 /// Dialing, opening the stream and sending the code take at most this long.
 const HANDSHAKE: Duration = Duration::from_secs(15);
 /// How long a guest waits for the host to let them in.
-const APPROVAL: Duration = Duration::from_secs(60);
+const APPROVAL: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 60 });
 /// After being let in, a guest says hello to the relay within this long.
 const HELLO: Duration = Duration::from_secs(10);
 /// Sharing waits this long for the endpoint to reach n0's relays, so its address has one.
@@ -85,6 +85,17 @@ pub const LOCAL_PORT: u16 = 47812;
 /// The last join request's number, across both endpoints, so the page's answer finds the one.
 static REQUESTS: AtomicU64 = AtomicU64::new(0);
 
+/// Which engine a copy applies edits with (scripts/engine-id.mjs), and its version, for messages
+/// and links. Only copies with the same engine edit together: others could end up with different
+/// documents without anyone noticing. Empty from Writan before it had this.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Build {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub engine: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
+}
+
 /// What the directory keeps for a code, as `endpointAddr`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DirectoryEntry {
@@ -92,6 +103,9 @@ pub struct DirectoryEntry {
     pub session: String,
     /// New with each code, so an invite from an earlier one doesn't work.
     pub key: String,
+    /// The host's, which the guest's page checks before it dials (src/collab/version.ts).
+    #[serde(flatten)]
+    pub build: Build,
 }
 
 /// `writan-p2p://<base64url(entry)>`.
@@ -204,6 +218,9 @@ struct Join {
     /// let in once, so the host isn't asked again.
     #[serde(default, skip_serializing_if = "is_false")]
     resume: bool,
+    /// The guest's engine (`Build`). Writan before it had this sends none.
+    #[serde(default)]
+    engine: String,
 }
 
 fn is_false(v: &bool) -> bool {
@@ -211,8 +228,8 @@ fn is_false(v: &bool) -> bool {
 }
 
 /// The host's answers to it: `waiting` while the host decides, then `ok` with the token (and for a
-/// person, their seat), or `error` (`no-session`, `expired`, `no-seat`, `busy`, `denied`,
-/// `bad-message`) and why.
+/// person, their seat), or `error` (`no-session`, `expired`, `no-seat`, `version`, `busy`,
+/// `denied`, `timeout`, `bad-message`) and why, which guests show as it is.
 #[derive(Serialize, Deserialize, Default)]
 struct Answer {
     #[serde(default)]
@@ -269,6 +286,8 @@ struct Entry {
 
 #[derive(Default)]
 struct Inner {
+    /// This app's.
+    build: Build,
     sessions: HashMap<String, Entry>,
     /// Sessions being put in the directory, which keep the endpoint open too.
     registering: usize,
@@ -291,7 +310,11 @@ pub struct P2pHost {
 }
 
 impl P2pHost {
-    pub async fn start(bridge: RelayBridge, events: Arc<dyn HostEvents>) -> Result<Self, String> {
+    pub async fn start(
+        bridge: RelayBridge,
+        events: Arc<dyn HostEvents>,
+        build: Build,
+    ) -> Result<Self, String> {
         let endpoint = Endpoint::builder(presets::N0)
             .alpns(vec![ALPN.to_vec()])
             .bind()
@@ -305,12 +328,16 @@ impl P2pHost {
             endpoint.close().await;
             return Err("Couldn't reach the internet relays.".into());
         }
-        Ok(Self::with(endpoint, bridge, events))
+        Ok(Self::with(endpoint, bridge, events, build))
     }
 
     /// The local network's endpoint: no relays, nothing asked of servers or the router, on
     /// `LOCAL_PORT` when it's free. Guests find it through the relay's code lookup (`codes.rs`).
-    pub async fn local(bridge: RelayBridge, events: Arc<dyn HostEvents>) -> Result<Self, String> {
+    pub async fn local(
+        bridge: RelayBridge,
+        events: Arc<dyn HostEvents>,
+        build: Build,
+    ) -> Result<Self, String> {
         let bind = |port: u16| async move {
             local_builder()
                 .alpns(vec![ALPN.to_vec()])
@@ -327,7 +354,7 @@ impl P2pHost {
                 .await
                 .map_err(|e| format!("Couldn't start sharing: {e}"))?,
         };
-        Ok(Self::with(endpoint, bridge, events))
+        Ok(Self::with(endpoint, bridge, events, build))
     }
 
     /// The endpoint's id and its IPv4 port, for the code lookup's answer.
@@ -359,8 +386,13 @@ impl P2pHost {
         Ok(key)
     }
 
-    fn with(endpoint: Endpoint, bridge: RelayBridge, events: Arc<dyn HostEvents>) -> Self {
-        Self::renewing(endpoint, bridge, events, RENEW)
+    fn with(
+        endpoint: Endpoint,
+        bridge: RelayBridge,
+        events: Arc<dyn HostEvents>,
+        build: Build,
+    ) -> Self {
+        Self::renewing(endpoint, bridge, events, build, RENEW)
     }
 
     /// `with`, renewing codes every `every`.
@@ -368,9 +400,13 @@ impl P2pHost {
         endpoint: Endpoint,
         bridge: RelayBridge,
         events: Arc<dyn HostEvents>,
+        build: Build,
         every: Duration,
     ) -> Self {
-        let inner: Shared = Arc::default();
+        let inner: Shared = Arc::new(Mutex::new(Inner {
+            build,
+            ..Inner::default()
+        }));
         let (ep, shared) = (endpoint.clone(), inner.clone());
         let accept = tokio::spawn(async move {
             let handshakes = Arc::new(Semaphore::new(MAX_HANDSHAKES));
@@ -400,6 +436,7 @@ impl P2pHost {
             addr: self.endpoint.addr(),
             session: session.to_owned(),
             key: key.clone(),
+            build: self.inner.lock().unwrap().build.clone(),
         })
         .map_err(|e| e.to_string())?;
         Ok((key, entry))
@@ -590,8 +627,8 @@ async fn renew_codes(inner: Shared, every: Duration) {
     }
 }
 
-/// Checks a guest's key, or an agent's seat. Both last as long as the session, though a new code
-/// replaces the key.
+/// Checks a guest's key, or an agent's seat, and that their engine is this app's. The key and the
+/// seat last as long as the session, though a new code replaces the key.
 /// For an agent joining with a guest's seat, that guest's name.
 fn check(inner: &mut Inner, join: &Join) -> Result<Option<String>, (&'static str, &'static str)> {
     let Some(s) = inner.sessions.get_mut(&join.session) else {
@@ -619,6 +656,18 @@ fn check(inner: &mut Inner, join: &Join) -> Result<Option<String>, (&'static str
         }
         found
     };
+    // Before the host is asked. A guest's page checks first (src/collab/version.ts), so this is for
+    // Writan from before it did, which shows the message as it is.
+    if join.engine != inner.build.engine {
+        return Err((
+            "version",
+            if s.room.is_some() {
+                "You and the person sharing have different versions of Writan, which can't edit together. Update Writan, or ask them for the browser link in their Share panel."
+            } else {
+                "You and the person sharing have different versions of Writan, which can't edit together. Update Writan on both computers."
+            },
+        ));
+    }
     if s.waiting >= MAX_WAITING {
         return Err((
             "busy",
@@ -716,16 +765,17 @@ async fn admit(
         waiting: true,
         ..Answer::default()
     };
-    let allowed = if resuming {
-        true
+    // `None` when the host said neither yes nor no.
+    let decision = if resuming {
+        Some(true)
+    } else if answer(send, &waiting).await.is_err() {
+        None
     } else {
-        answer(send, &waiting).await.is_ok() && {
-            events.join_request(&request, &join.session, &shown, agent, true);
-            tokio::select! {
-                r = rx => r.unwrap_or(false),
-                () = tokio::time::sleep(APPROVAL) => false,
-                _ = conn.closed() => false,
-            }
+        events.join_request(&request, &join.session, &shown, agent, true);
+        tokio::select! {
+            r = rx => Some(r.unwrap_or(false)),
+            () = tokio::time::sleep(APPROVAL) => None,
+            _ = conn.closed() => None,
         }
     };
     let token = {
@@ -740,13 +790,13 @@ async fn admit(
         events.join_request(&request, &join.session, &shown, agent, false);
     }
     let token = match token {
-        Some(t) if allowed => t,
+        Some(t) if decision == Some(true) => t,
         Some(_) => {
-            let _ = answer(
-                send,
-                &refuse("denied", "The person sharing didn't let you in."),
-            )
-            .await;
+            let (error, message) = match decision {
+                Some(_) => ("denied", "The person sharing didn't let you in."),
+                None => ("timeout", "The person sharing didn't answer. Ask them to look for your name in Writan, then try again."),
+            };
+            let _ = answer(send, &refuse(error, message)).await;
             return None;
         }
         None => {
@@ -875,6 +925,8 @@ pub struct Guest {
     pub agent: Option<String>,
     /// True on a reconnect, when the host doesn't have to let this copy in again.
     pub resume: bool,
+    /// This copy's engine (`Build`).
+    pub engine: String,
 }
 
 /// What joining gives: the connection, the session's token for the hello, and for a person the
@@ -991,6 +1043,7 @@ async fn join(
             seat: guest.seat,
             agent: guest.agent,
             resume: guest.resume,
+            engine: guest.engine,
         };
         write_frame(
             &mut send,
@@ -1059,7 +1112,7 @@ mod tests {
             .bind()
             .await
             .unwrap();
-        P2pHost::with(endpoint, server.bridge(), events)
+        P2pHost::with(endpoint, server.bridge(), events, Build::default())
     }
 
     fn add(host: &P2pHost, session: &str, token: &str, key: &str) {
@@ -1102,6 +1155,7 @@ mod tests {
             addr: host.endpoint.addr(),
             session: session.into(),
             key: key.into(),
+            build: Build::default(),
         }
     }
 
@@ -1111,6 +1165,7 @@ mod tests {
             seat: String::new(),
             agent: None,
             resume: false,
+            engine: String::new(),
         }
     }
 
@@ -1214,7 +1269,7 @@ mod tests {
             server.bridge().handle(h, HOST_HELLO);
             let events = Arc::new(Events::default());
             let host = Arc::new(
-                P2pHost::local(server.bridge(), events.clone())
+                P2pHost::local(server.bridge(), events.clone(), Build::default())
                     .await
                     .unwrap(),
             );
@@ -1226,6 +1281,7 @@ mod tests {
                     key: key.clone(),
                     id,
                     port,
+                    build: Build::default(),
                 })
                 .unwrap();
 
@@ -1444,6 +1500,7 @@ mod tests {
                 seat: seat.into(),
                 agent: Some("claude".into()),
                 resume: false,
+                engine: String::new(),
             };
             let host2 = host.clone();
             let events2 = events.clone();
@@ -1560,6 +1617,7 @@ mod tests {
                 seat,
                 agent: Some("claude".into()),
                 resume: false,
+            engine: String::new(),
             };
             let (client, token, _, mut grx) =
                 join_as(invite(&host, "doc", "key"), theirs).await.unwrap();
@@ -1599,6 +1657,7 @@ mod tests {
                 endpoint,
                 server.bridge(),
                 Arc::new(Events::default()),
+                Build::default(),
                 Duration::from_secs(1),
             );
             let url = directory::directory_url();
@@ -1641,9 +1700,13 @@ mod tests {
             let (h, _rx) = server.bridge().connect_async("doc");
             server.bridge().handle(h, HOST_HELLO);
             let host = Arc::new(
-                P2pHost::start(server.bridge(), Arc::new(Events::default()))
-                    .await
-                    .unwrap(),
+                P2pHost::start(
+                    server.bridge(),
+                    Arc::new(Events::default()),
+                    Build::default(),
+                )
+                .await
+                .unwrap(),
             );
             let _host_lets_in = let_everyone_in(&host);
             let url = directory::directory_url();
@@ -1767,5 +1830,79 @@ mod tests {
             assert_eq!(payload, doc_bytes.as_slice());
             client.close();
         });
+    }
+
+    /// A guest whose engine isn't the host's is told so without the host being asked, whether they
+    /// send another or, from Writan before it had this, none. The same engine gets in.
+    #[test]
+    fn only_the_hosts_engine_joins() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let server = Server::start(Policy::Registered, &[0]).unwrap();
+            server.register("doc", "tok", "hk");
+            let events = Arc::new(Events::default());
+            let host = Arc::new(host(&server, events.clone()).await);
+            host.inner.lock().unwrap().build = Build {
+                engine: "new".into(),
+                version: "1.2.0".into(),
+            };
+            add(&host, "doc", "tok", "key");
+            for engine in ["", "other"] {
+                let who = Guest {
+                    engine: engine.into(),
+                    ..person("Lee")
+                };
+                let err = join_as(invite(&host, "doc", "key"), who).await.err();
+                assert!(err.unwrap().contains("different versions of Writan"));
+            }
+            // A wrong key is still only that.
+            let err = join_as(invite(&host, "doc", "wrong"), person("Lee")).await;
+            assert!(err.err().unwrap().contains("expired"));
+            assert!(events.requests.lock().unwrap().is_empty());
+            assert_eq!(host.inner.lock().unwrap().sessions["doc"].waiting, 0);
+
+            let letting = let_everyone_in(&host);
+            let who = Guest {
+                engine: "new".into(),
+                ..person("Lee")
+            };
+            assert!(join_as(invite(&host, "doc", "key"), who).await.is_ok());
+            letting.abort();
+        });
+    }
+
+    /// Nobody answering isn't a refusal.
+    #[test]
+    fn no_answer_isnt_a_no() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let server = Server::start(Policy::Registered, &[0]).unwrap();
+            server.register("doc", "tok", "hk");
+            let host = host(&server, Arc::new(Events::default())).await;
+            add(&host, "doc", "tok", "key");
+            let err = join_as(invite(&host, "doc", "key"), person("Rita")).await;
+            assert!(err.err().unwrap().contains("didn't answer"));
+            assert_eq!(host.inner.lock().unwrap().sessions["doc"].waiting, 0);
+        });
+    }
+
+    /// What the directory and the network's lookup give out names the host's engine, and an entry
+    /// from Writan before it had one still reads.
+    #[test]
+    fn an_invite_names_the_hosts_engine() {
+        let mut found = crate::collab::codes::test_found("doc");
+        found.build = Build {
+            engine: "0123456789abcdef".into(),
+            version: "1.2.0".into(),
+        };
+        let uri = found.clone().invite(Ipv4Addr::LOCALHOST).unwrap();
+        assert_eq!(parse_invite(&uri).unwrap().build, found.build);
+        let json = serde_json::to_value(parse_invite(&uri).unwrap()).unwrap();
+        assert_eq!(json["engine"], "0123456789abcdef");
+        assert_eq!(json["version"], "1.2.0");
+        let mut old = json;
+        old.as_object_mut()
+            .unwrap()
+            .retain(|k, _| k != "engine" && k != "version");
+        let old: DirectoryEntry = serde_json::from_value(old).unwrap();
+        assert_eq!(old.build, Build::default());
     }
 }

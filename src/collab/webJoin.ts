@@ -4,6 +4,7 @@
 // host's iroh endpoint through n0's relays and asks to be let in, so the host needs nothing new.
 
 import type { Transport, TransportEvents } from './transport'
+import { BUILD } from './version'
 
 /** The code directory (`DEFAULT_URL` in src-tauri/src/collab/directory.rs). */
 const DIRECTORY = ((import.meta.env.VITE_WRITAN_JOIN_URL as string | undefined) ?? 'https://writan-join.floral-bird-5f7a.workers.dev').replace(/\/+$/, '')
@@ -78,6 +79,7 @@ export async function connectWeb(url: string, name: string, events: TransportEve
   const guest = await m.join(
     entry,
     name,
+    BUILD.engine,
     as?.seat ?? null,
     as?.resume ?? false,
     () => waitingListeners.forEach((f) => f()),

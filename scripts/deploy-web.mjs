@@ -35,6 +35,9 @@ writeFileSync(
   join(out, '_headers'),
   `/assets/*
   Cache-Control: public, max-age=31536000, immutable
+/engine.json
+  Access-Control-Allow-Origin: *
+  Cache-Control: no-cache
 /*
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer

@@ -12,6 +12,7 @@
 import { isTauri, isWeb } from '../lib/platform'
 import { browserRelay, connect, native, type Transport, type TransportEvents } from './connect'
 import { resetNative, type JoinRequest } from './state'
+import { BUILD, checkVersion } from './version'
 
 export { browserRelay, connect, resetNative, type JoinRequest, type Transport, type TransportEvents }
 
@@ -76,6 +77,13 @@ export function parseCode(text: string): string | null {
  * code directory, or else from the computers nearby (src-tauri/src/collab/mod.rs, `collab_find`).
  */
 export async function findInvite(code: string): Promise<{ invite: Invite; link: string | null }> {
+  const found = await lookUp(code)
+  // Before the person sharing is asked to let this copy in, which couldn't edit with them.
+  if (found.invite.p2p) await checkVersion(found.invite.url.slice(P2P.length), code)
+  return found
+}
+
+async function lookUp(code: string): Promise<{ invite: Invite; link: string | null }> {
   // The web build looks the code up itself and joins with the same invite (webJoin.ts).
   if (isWeb) return { invite: { url: await (await import('./webJoin')).findWeb(code), token: '', p2p: true }, link: null }
   if (!isTauri) throw new Error('In the browser, join with the link instead of a code.')
@@ -121,7 +129,7 @@ export async function host(name: string, kind: string, isPrivate = false): Promi
     await listenOnce()
     const { invoke } = await import('@tauri-apps/api/core')
     type Info = Partial<PublishedInfo> & { session: string; token: string; hostKey: string; localUrl: string }
-    const info = await invoke<Info>('collab_share', { name, kind, private: isPrivate })
+    const info = await invoke<Info>('collab_share', { name, kind, private: isPrivate, build: BUILD })
     return {
       session: info.session,
       local: { url: info.localUrl, token: info.token },
@@ -138,7 +146,7 @@ export async function host(name: string, kind: string, isPrivate = false): Promi
 export async function publish(session: string, local: Invite): Promise<Published> {
   if (!isTauri) return browserPublished(local)
   const { invoke } = await import('@tauri-apps/api/core')
-  return published(await invoke<PublishedInfo>('collab_publish', { session, token: local.token }))
+  return published(await invoke<PublishedInfo>('collab_publish', { session, token: local.token, build: BUILD }))
 }
 
 /** Ends hosting: the relay tells everyone and forgets the session. */
@@ -196,7 +204,7 @@ export async function connectP2p(url: string, name: string, events: TransportEve
   const { invoke } = await import('@tauri-apps/api/core')
   let joined: { token: string; seat: string } | undefined
   const { transport } = await native(async (channel) => {
-    const info = await invoke<{ conn: number; token: string; seat: string }>('collab_connect_p2p', { url, name, attempt, seat: as?.seat ?? null, agent: as?.agent ?? null, resume: as?.resume ?? false, events: channel })
+    const info = await invoke<{ conn: number; token: string; seat: string }>('collab_connect_p2p', { url, name, attempt, seat: as?.seat ?? null, agent: as?.agent ?? null, resume: as?.resume ?? false, engine: BUILD.engine, events: channel })
     joined = info
     return info.conn
   }, events)

@@ -9,6 +9,7 @@ Everything sharing doesn't do yet, in one list: what people notice, the gaps in 
 - **The sharer has to stay.** The session lives in the sharer's app. Closing the tab, stopping sharing, quitting or reloading ends it for everyone. The others are told, and their tabs close unless they keep an unsaved copy.
 - **Firewalls and macOS's local network permission.** On the network, guests look codes up on TCP and UDP port 47811 (the relay's, or any free TCP port) and dial UDP port 47812 (or any free port). macOS and Windows ask the first time, and a firewall that says no stops guests from joining. macOS 15 and later also ask whether an app may reach the local network. Sharing and joining start with an empty mDNS query (`collab_local_network`), because that's something macOS checks and a connection to the router isn't, so the question comes right then. macOS can't be asked for the answer, so a guest whose connection fails with "no route to host" is shown what to do and tries again every second for a minute (`src/collab/network.ts`). Tried on macOS 27.3: the query brought up the question, and until it was answered connections to other machines failed in 2 ms with error 65.
 - **Nothing vouches for a lookup on the network.** A guest's search carries the code in the clear, and the first answer wins. Someone on the network who answers first could dial the host as that guest and pass everything on. The host still has to let them in, under the guest's name. A six-digit code is too short to check the host's key with. Writan 1.1 and earlier shared on the network over plain `ws://` and can't join or be joined by this.
+- **The host isn't told about a guest with another version.** The guest is, and what to do ([one engine for everyone](collaboration.md#one-engine-for-everyone)). The host sees nothing.
 - **No reconnecting in the app.** A browser guest's copy reconnects and sends again the change that was out with the relay when the connection dropped, unless the relay already had it. A copy in the app still stops following and says so; joining again opens a new tab with the current document, and changes made in the old one after the drop aren't sent.
 - **Cursors only where they're cheap to place.** Word draws others' carets in the body only, not in headers, footers or notes. PowerPoint draws them on the slide shown, and only marks the others' slides in the list. A caret is placed from what the sender last said, so for a moment after someone else's change above it, it can sit a line off until the sender's next presence arrives.
 - **Word comments don't travel.** Comments are kept by the page (`src/editors/docx/commentXml.ts`), outside the engine's undo steps. Ones added, answered or resolved while sharing stay on the copy they were made on. The host's file only gets the host's.
@@ -36,6 +37,113 @@ These need two people to do the same rare thing within the time a change takes t
 - **Big welcomes.** In the desktop app, a late joiner's welcome is a JSON header that holds the change log, sent through a `tauri::ipc::Channel`. The opening bytes are base64 text in that header, unless the copy asks for `binary`. Then they follow the header as raw bytes. A long change log, or a copy without `binary`, still means a large JSON header.
 - **Finding addresses.** A guest on the network dials the address the lookup's answer came from, over IPv4 only.
 - **`wss://`** is compiled in (native TLS) but untested, since nothing serves it yet.
+
+## Sharing that survives sleep, restarts and offline edits
+
+Not built yet. This is the design to build from. The host still orders the edits and writes the file.
+
+### What was measured
+
+- **A saved file can't replace the log.** After 25 random edits to a Word document, saving and opening it again gave the same text in 60 of 60 runs, but the same fingerprints in 5 of 60 (bold comes back as `bold` and `boldComplex`, say). Copies opened from the saved file would reject the others' edits. So the log is kept whole while a session lasts.
+- **The log is small.** A change in a 480-character paragraph is about 820 bytes. 5,000 of them are 4 MB and apply in 0.3 s.
+- **Syncing is quick until the disk is busy.** Appending 2 KB with `fdatasync` on an NVMe disk took 1.2 ms (median) and 5.6 ms (95th percentile). While something else was writing it took up to 574 ms. macOS hasn't been measured.
+- **A change sent twice can apply twice.** Typing doesn't, because its fingerprint no longer matches. A new paragraph does.
+
+### What the host keeps
+
+In `<app data>/collab/<session>/` (folder 0700, files 0600), never beside the document, where a synced folder would upload the secrets:
+
+- `log`: the session, append-only.
+- `lock`: an exclusive OS lock held while this app runs the session.
+- `../endpoint.key`: the app's iroh secret key, made at the first share. The endpoint has a new identity at each start today, so a returning guest would have nobody to dial.
+
+`log` is records of `[length: u32 BE][crc32c: u32 BE][payload]`. The payload is JSON, or for the first record a binary envelope (`encode_binary_envelope` in `relay.rs`) around the opening bytes:
+
+```jsonc
+{"r":"head","v":1,"role":"host","session":"…","epoch":"<16 hex>","seq":0,"engine":"…","version":"…",
+ "kind":"docx","name":"…","path":"…","sha":"<the file on disk>","token":"…","hostKey":"…",
+ "client":"…","clientKey":"…","at":1766300000}
+{"r":"op","h":"<16 hex>","seq":41,"client":"…","id":"…:7","base":40,"steps":{…}}
+{"r":"guest","seat":"<sha256 of the seat>","name":"…"}              // let in; later with "removed":true
+{"r":"claim","client":"…","key":"<sha256 of clientKey>","seat":"<sha256>"}
+{"r":"code","code":"…","secret":"…","url":"…"}                      // secret and url null on a network
+{"r":"save","seq":41,"sha":"<the new file>","old":"<what it replaces>"}
+{"r":"saved","seq":41,"sha":"<the new file>"}
+{"r":"local","data":{"comments":[…],"deleted":[…]}}                 // the host's page only; the last counts
+{"r":"end"}
+```
+
+- `h` is the first 16 hex digits of SHA-256 over the last `h` and the entry without `r` and `h`. The relay adds it to each `op` it sends, and guests repeat the last one they saw. It tells apart two histories with the same number.
+- `epoch` is new whenever a session starts again from other opening bytes.
+- **A change is written and synced before anyone is sent it**, its sender included, so what any copy counts as accepted survives a power cut. One writer per session takes what's queued, syncs once, then lets those frames go, with presence in the same queue. Every record but `local` is synced.
+- It's deleted when sharing stops or the tab closes, after `end` is written. Quitting or crashing pauses the session. One paused for 14 days is deleted at launch if everything in it was saved, and otherwise Writan asks.
+
+### What a guest keeps
+
+In `<app data>/collab/<session>-guest/`, or IndexedDB in a browser. `log` is the same format with the invite and the guest's own seat, so the document opens while the host is away. `pending.json` is replaced whole (temporary file, then rename), at most every 250 ms and always before a change is sent:
+
+```jsonc
+{"v":1,"epoch":"…","seq":40,"h":"…","count":7,
+ "out":{"id":"…:7","base":38,"steps":{…}},   // sent and not heard back, or null
+ "wait":[{…}]}                               // each on top of the one before
+```
+
+It's deleted when the session ends or the guest leaves with nothing pending. Otherwise it's kept until they save a copy or discard it, or for 30 days.
+
+### Coming back
+
+A returning guest dials the endpoint's id with its seat and `resume`. Its hello adds `epoch`, `since` and `h`.
+
+- When they match, the relay sends the changes after `since`. The guest applies them, sends `out` again, then `wait` one at a time.
+- When they don't, the welcome has `"reset": true`, the opening bytes and every change. The guest opens that in the same tab, and what it hadn't sent shows as lost changes, with **Put back** where the paragraph can still be found and **Copy text** elsewhere. This replaces `resync-required`.
+- After the guest's own restart, the page applies its `log` up to `seq`, then a new engine call (`collabResume`) puts `out` and `wait` back.
+
+**Nothing applies twice.** An id is `client:count`, and `count` only goes up. The relay keeps each client's highest `count`, rebuilt from the log. It answers a change at or below it with the entry it already has. If the log holds a higher `count` of the guest's than `pending.json` knows of, what waits there may be in the document already, so it's shown as lost and not sent.
+
+### When the host starts again
+
+The document is the opening bytes and the whole log. The file on disk is only output. To save: wait for the host's own changes to come back, write `save`, write the file as today, write `saved`. At launch, with the file's hash as D:
+
+| What's found | What it means |
+|---|---|
+| The last record is cut short or fails its checksum | Nobody was sent it. Cut it off; its sender sends it again. |
+| D is the last `saved` | Unsaved if changes came after. |
+| D is `old` in a `save` with no `saved` | The save never happened. The same. |
+| D is `sha` in a `save` with no `saved` | It did. Write `saved`. |
+| None of these, or no file | It was changed outside Writan. |
+
+A file changed outside is never merged. Before guests can come back, the host picks **Keep the shared version** (the next save replaces the file, and version history keeps the other) or **Use the file on disk** (sharing ends).
+
+If Writan was updated in between, the log's engine isn't this one. The host applies it here, starts a new `epoch` from the result, and guests come back through `reset`.
+
+### What guests see
+
+| The host | Guest's tab |
+|---|---|
+| Drops for a moment | Reconnecting. Editing goes on. |
+| Sleeps, or has no network (nothing for 30 s) | "Sam's computer is offline or asleep. Keep editing. 3 changes will go when it's back." |
+| Quits (`{"t":"pause"}`) | "Sam closed Writan. Keep editing; your changes will go when Sam opens it again." |
+| Stops sharing | Today's bar, and how many changes didn't arrive. |
+| Removed the guest (`removed`) | "Sam removed you from this document. This copy is yours now." |
+
+### When things go wrong
+
+- **Disk full:** sharing goes on in memory, as today, and the host is told it won't survive quitting. Writan tries again every 30 s. Quitting then ends the session.
+- **A bad record in the log:** cut there. Guests who had more come back through `reset`. A bad `head` can't be resumed: the document opens from disk, and the folder is kept 14 days as `<session>.bad`.
+- **Two hosts with one session:** on one computer, `lock` stops the second. On two (app data copied), `epoch` and `h` keep the histories apart.
+- **A guest removed while offline:** the log says so, and `resume` always checks it.
+- **A log over 200 MB:** no more is kept, with the same message as a full disk.
+
+### In what order
+
+1. Drop changes the relay already has, then let app guests reconnect as browser guests do. This covers a host that sleeps with Writan open.
+2. Collect guests' changes before stopping, closing or quitting, then save.
+3. The session file on its own, with tests that cut it at every byte.
+4. Write it while sharing. Measure the sync on a Mac first: past 50 ms at the 95th percentile, use plain `fsync` there.
+5. `epoch`, `h` and `reset`.
+6. Resume on the host. Check first that a restarted host can be dialed by its endpoint's id alone. Fix the two gaps where copies with one engine can disagree (new lists, new headers) before this, since longer sessions give them more time to happen.
+7. The guest's file.
+8. Removing a guest.
 
 ## For a cloud server
 

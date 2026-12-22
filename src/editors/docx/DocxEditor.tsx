@@ -93,6 +93,7 @@ import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { useShared } from '../../collab/useShared'
 import { useCollab } from '../../collab/state'
+import { isWeb } from '../../lib/platform'
 import { followSharedEdits } from '../../lib/partHistory'
 import { CommentPeek, CommentStore, CommentsSection } from './Comments'
 import { askName, personName, useName } from '../../state/name'
@@ -315,6 +316,7 @@ function DocxWorkbench({
   useEffect(
     () =>
       registerEditor(tab.id, {
+        hasOwnComments: () => comments.isDirty(),
         getRevision: () => `${editorRef.current?.revision}:${comments.getEditVersion()}`,
         wordPdfSnapshot: () => wordPdfSnapshot(editorRef.current),
         getBytes: async () => {
@@ -736,6 +738,13 @@ function Inspector({
   onOpenMathModal: () => void
   onEditMathModal: () => void
 }) {
+  // Comments don't travel to the others (docs/internals/collaboration-todo.md).
+  const commentsNote = useCollab((s) => {
+    const share = s[tab.id]
+    if (!share || share.private || (share.status !== 'live' && share.status !== 'connecting')) return null
+    if (share.role === 'host') return 'Comments aren’t shared yet. Yours are saved in your file, but the others don’t see them.'
+    return `Comments aren’t shared yet. Yours stay on this copy: ${isWeb ? 'download' : 'save'} a copy to keep them.`
+  })
   const style = useParagraphStyle()
   const family = useFontFamily()
   const size = useEditorValueCommand('font.size')
@@ -969,7 +978,7 @@ function Inspector({
         image: <ImageSection onCrop={onCrop} onEdit={onEditImage} />,
         table: <TableSection />,
         comments: (
-          <CommentsSection store={comments} editor={host} canAdd={hasSelection}>
+          <CommentsSection store={comments} editor={host} canAdd={hasSelection} note={commentsNote}>
             <TrackedChanges />
           </CommentsSection>
         ),

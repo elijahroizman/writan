@@ -1526,7 +1526,7 @@ mod agents_props {
 
 mod misc_props {
     use super::*;
-    use crate::collab::p2p::{encode_invite, parse_invite, DirectoryEntry, SCHEME};
+    use crate::collab::p2p::{encode_invite, parse_invite, Build, DirectoryEntry, SCHEME};
     use crate::render_report::endpoint;
     use crate::tex::safe_name;
     use iroh::{EndpointAddr, SecretKey};
@@ -1606,7 +1606,7 @@ mod misc_props {
             if let Some((ip, port)) = addr {
                 endpoint = endpoint.with_ip_addr(SocketAddr::from((std::net::Ipv4Addr::from(ip), port)));
             }
-            let entry = DirectoryEntry { addr: endpoint, session, key };
+            let entry = DirectoryEntry { addr: endpoint, session, key, build: Build::default() };
             let invite = encode_invite(&entry).unwrap();
             prop_assert!(invite.starts_with(SCHEME));
             prop_assert!(invite[SCHEME.len()..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));

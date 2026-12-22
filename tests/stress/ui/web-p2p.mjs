@@ -12,12 +12,13 @@
 // The test starts the relay itself on port 47812. SHOTS=dir saves cropped screenshots.
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { engineId } from '../../../scripts/engine-id.mjs'
 import { launch, start, check, done, giveName } from './harness.mjs'
 
 const WEB = process.env.WEB_URL ?? 'http://localhost:4311/'
 const shots = process.env.SHOTS
-const relayBin = fileURLToPath(new URL('../../../src-tauri/target/debug/examples/collab_relay', import.meta.url))
-const relay = spawn(relayBin, ['--port', '47812', '--p2p'], { stdio: ['ignore', 'pipe', 'inherit'] })
+const relayBin = process.env.RELAY_BIN ?? fileURLToPath(new URL('../../../src-tauri/target/debug/examples/collab_relay', import.meta.url))
+const relay = spawn(relayBin, ['--port', '47812', '--p2p', '--engine', engineId(fileURLToPath(new URL('../../..', import.meta.url)))], { stdio: ['ignore', 'pipe', 'inherit'] })
 const codes = []
 let out = ''
 relay.stdout.on('data', (d) => {
