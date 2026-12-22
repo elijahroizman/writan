@@ -313,6 +313,20 @@ big_table = f'<w:tbl><w:tblPr><w:tblBorders>{borders}</w:tblBorders></w:tblPr><w
 with open(os.path.join(out, "large-table-document.docx"), "wb") as f:
     f.write(docx(para('Annual Ledger') + big_table + para('End of ledger')))
 
+# A contract as the World Bank writes them: about 15 pages of clauses in one table, a row a clause,
+# most of which go on on the next page, with a heading row on each and a few as long as a page.
+clause_rows = ['<w:tr><w:trPr><w:tblHeader/></w:trPr>' + ''.join(f'<w:tc>{para(t)}</w:tc>' for t in ('No.', 'Clause', 'Text')) + '</w:tr>']
+prose = [p.replace('<w:r><w:br w:type="page"/></w:r>', '') for p in pages]
+at = 0
+for r in range(48):
+    n = 1 if r < 6 else 30 if r % 20 == 13 else 3 + r % 5
+    clause_rows.append(f'<w:tr><w:tc>{para(str(r + 1))}</w:tc><w:tc>{para(f"Clause heading {r + 1}")}</w:tc><w:tc>{"".join(prose[at:at + n])}</w:tc></w:tr>')
+    at += n
+clauses = ''.join(f'<w:gridCol w:w="{w}"/>' for w in (700, 2000, 6300))
+clauses = f'<w:tbl><w:tblPr><w:tblBorders>{borders}</w:tblBorders></w:tblPr><w:tblGrid>{clauses}</w:tblGrid>{"".join(clause_rows)}</w:tbl>'
+with open(os.path.join(out, "tall-rows-document.docx"), "wb") as f:
+    f.write(docx(para('Conditions of contract') + clauses + para('End of conditions')))
+
 
 def build_comments_document(num_threads=300):
     """A 40-page Word document with 300 comment threads and 100 replies (400 comments total)."""
