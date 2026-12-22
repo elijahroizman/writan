@@ -20,7 +20,7 @@ export interface AnnotLocator {
   contents?: string
 }
 
-export type PdfFieldValue = { text: string } | { checked: boolean } | { option: number }
+export type PdfFieldValue = { text: string } | { checked: boolean } | { option: number; selected?: boolean }
 
 export type PdfWalOp =
   | { t: 'createAnnot'; page: number; annot: PdfAnnotationObject; imageB64?: string }
@@ -236,7 +236,7 @@ function validOp(op: unknown): op is PdfWalOp {
     case 'removeAnnot':
       return isIndex(op.page) && validTarget(op.target)
     case 'setField':
-      return isIndex(op.page) && validTarget(op.target) && isRecord(op.value) && Object.keys(op.value).length === 1 &&
+      return isIndex(op.page) && validTarget(op.target) && isRecord(op.value) && Object.keys(op.value).length === (typeof op.value.selected === 'boolean' ? 2 : 1) &&
         (typeof op.value.text === 'string' || typeof op.value.checked === 'boolean' || isIndex(op.value.option))
     case 'rotate':
       return indices(op.pages) && Number.isSafeInteger(op.turns)
