@@ -195,9 +195,10 @@ fn number_section(parsed: &[Vec<Token>], n: f64) -> (&[Token], f64) {
 }
 
 /// Whether a section marks its number as negative itself: a minus or an opening parenthesis before
-/// its digits. A hyphen in a word isn't one, and a date has no sign to replace.
+/// its digits. A hyphen in a word isn't one, a date has no sign to replace, and a fraction shows its
+/// own sign but not what's written before it.
 fn writes_minus(section: &[Token]) -> bool {
-    if section.iter().any(|t| matches!(t, Token::Date(_) | Token::Elapsed(..))) {
+    if section.iter().any(|t| matches!(t, Token::Date(_) | Token::Elapsed(..) | Token::Slash)) {
         return false;
     }
     let before = section.iter().take_while(|t| !matches!(t, Token::Digit(_) | Token::Point | Token::General | Token::Text));
@@ -1016,6 +1017,8 @@ mod tests {
             assert_eq!(f(-3.0, code), "-3.00", "{code}");
         }
         assert_eq!(f(-3.0, r#"[<0]"below-par "0;0"#), "-below-par 3");
+        // A fraction leaves out what the section writes before it, its minus too.
+        assert_eq!(f(-1.5, r"[<0]\-# ?/?;# ?/?"), "-1 1/2");
         // Nor is a day before 1900 one after it.
         assert_eq!(f(-3.0, "[<0]yyyy-mm-dd;yyyy-mm-dd"), "########");
         assert_eq!(f(-3.0, r"[>=0]yyyy-mm-dd;\-yyyy-mm-dd"), "########");

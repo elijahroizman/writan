@@ -53,7 +53,10 @@ function compact(v: number, percent = false) {
   return String(Number(v.toPrecision(6)))
 }
 
-/** Shows an axis's numbers by its format code, or null for one more involved than digits and signs. */
+/**
+ * Shows an axis's numbers by its format code, or null for one more involved than digits and signs, or
+ * with more digits than a browser formats.
+ */
 function formatter(code: string | undefined): ((v: number) => string) | null {
   // Quoted text and escaped characters stand for themselves, out of the way of the digits.
   const said: string[] = []
@@ -63,7 +66,7 @@ function formatter(code: string | undefined): ((v: number) => string) | null {
     .replace(/\[\$([^\]-]*)[^\]]*\]/g, (_, sign) => keep(sign))
     .replace(/_.|\*.|\[(black|blue|cyan|green|magenta|red|white|yellow)\]/gi, '')
   const sections = plain.split(';').map((s) => /^([^#0?.]*)([#0?,]*)(\.[0#?]+)?(,*)([^#0?]*)$/.exec(s))
-  if (!sections[0]?.[2] || sections.some((s) => !s) || /[a-df-z@/\[\]]|e[+-]/i.test(plain)) return null
+  if (!sections[0]?.[2] || sections.some((s) => !s) || /[a-df-z@/\[\]]|e[+-]/i.test(plain) || sections.some((s) => s![2].length > 20 || (s![3] ?? '').length > 20)) return null
   return (v) => {
     const own = v < 0 && sections.length > 1 ? 1 : v === 0 && sections.length > 2 ? 2 : 0
     const [, before, whole, decimals = '', scale, after] = sections[own]!
