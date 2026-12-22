@@ -573,9 +573,10 @@ export interface PageChanges {
  * again. `password` opened the file, for its strings when it's encrypted. Returns the file itself
  * when there's nothing to change or it can't be read.
  */
-export async function pagesRemoved(bytes: Uint8Array, { removed, restored, opened, current }: PageChanges, password = ''): Promise<Uint8Array> {
+export async function pagesRemoved(bytes: Uint8Array, { removed, restored, opened, current }: PageChanges, password = '', parsed?: Parsed): Promise<Uint8Array> {
   try {
-    const p = parse(bytes)
+    // `parsed`: the same file, already read by the step before (dropXfa).
+    const p = parsed ?? parse(bytes)
     let sec: Security | null = null
     if (p.encrypted) {
       const dict = p.resolve(get(p.trailer, 'Encrypt'))
@@ -600,10 +601,12 @@ export async function pagesRemoved(bytes: Uint8Array, { removed, restored, opene
       } else if (!liveSet.has(num)) dead.add(num)
     }
     const updates = new Map<number, Text>()
-    if (dead.size || moved.size) {
+    // Named destinations are read only when there's a bookmark to follow or a name to point again.
+    const outline = !!refOf(get(p.catalog ?? EMPTY, 'Outlines'))
+    if (moved.size || (dead.size && outline)) {
       const names = destinations(p, crypt.plain)
       if (moved.size) retargetNames(p, names, moved, crypt, updates)
-      pruneOutline(p, dead, moved, names, crypt.plain, updates)
+      if (outline) pruneOutline(p, dead, moved, names, crypt.plain, updates)
     }
     if (dead.size) pruneFields(p, new Set([...dead].flatMap((n) => removed.get(n) ?? [])), updates)
     relabel(p, opened, restored, live, crypt, updates)
