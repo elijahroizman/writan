@@ -161,6 +161,7 @@ const ALL_SCENARIOS = [
 
   // Slides: normal, large, and filmstrip jumps
   { name: 'normal deck', type: 'pptx', file: 'normal-deck.pptx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('switchMedianMs', 1), ms('switchP90Ms', 2, 1.35), ms('editMedianMs', 1), ms('reorderMedianMs', 2), ms('filmstripScrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'deck of photos, and typing in a text box that grows', type: 'pptx-photos', weight: 2, metrics: [ms('firstPaintMs', 18), ms('picturesMs', 100), ms('medianKeyMs', 1), ms('p95KeyMs', 2, 1.35), ...mt, ...mem] },
   { name: 'open normal deck to PDF', type: 'pptx-pdf', file: 'normal-deck.pptx', weight: 1, metrics: [ms('exportMs', 20), ...mt, ...mem] },
   { name: 'normal deck with gradients and shadows', type: 'pptx', file: 'styled-deck.pptx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('switchMedianMs', 1), ms('switchP90Ms', 2, 1.35), ms('editMedianMs', 1), ms('reorderMedianMs', 2), ms('filmstripScrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'open deck with gradients and shadows to PDF', type: 'pptx-pdf', file: 'styled-deck.pptx', weight: 1, metrics: [ms('exportMs', 20), ...mt, ...mem] },

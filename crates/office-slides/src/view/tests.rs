@@ -1992,6 +1992,250 @@ fn text_follows_a_wide_bullet() {
     assert_eq!((drawn[0].0.as_str(), (drawn[0].1 + drawn[0].2 - drawn[1].1).abs() < 0.02), ("➢", true), "{drawn:?}");
 }
 
+#[test]
+fn tabs_go_to_the_paragraphs_stops() {
+    let stops = r#"<a:pPr defTabSz="476250"><a:tabLst><a:tab pos="1905000" algn="r"/></a:tabLst></a:pPr>"#;
+    let body = format!("<a:p>{stops}<a:r><a:t>a\tb\tc</a:t></a:r></a:p>");
+    let drawn = text_items(&mut SlidesView::open(&text_box(&body)).unwrap());
+    // The stop is at 200 px from the text's left edge (9.6), and there's one every 50 px after it.
+    assert!((drawn[1].1 + drawn[1].2 - 209.6).abs() < 0.02 && (drawn[2].1 - 259.6).abs() < 0.02, "{drawn:?}");
+    // Numbers line up on the decimal mark of their language.
+    let price = |lang: &str| {
+        let stops = r#"<a:pPr><a:tabLst><a:tab pos="1905000" algn="dec"/></a:tabLst></a:pPr>"#;
+        let body = format!(r#"<a:p>{stops}<a:r><a:rPr lang="{lang}"/><a:t>&#9;1.234,56</a:t></a:r></a:p>"#);
+        text_items(&mut SlidesView::open(&text_box(&body)).unwrap())[0].1
+    };
+    let letter = drawn[1].2;
+    assert!((price("en-US") - (209.6 - letter)).abs() < 0.02 && (price("de-DE") - (209.6 - 5.0 * letter)).abs() < 0.02, "{letter}");
+}
+
+/// The first slide's text box, 480 by 240 px at (96, 96), with `body` as its `a:bodyPr`, and its box
+/// after typing `typed` at the end.
+fn typed_in(body: &str, xfrm: &str, para: &str, typed: &str) -> (SlidesView, Boxed) {
+    let xfrm = format!(r#"<a:xfrm{xfrm}><a:off x="914400" y="914400"/><a:ext cx="4572000" cy="2286000"/></a:xfrm>"#);
+    let bytes = text_box(&format!("<a:p>{para}<a:r><a:t>ab</a:t></a:r></a:p>"));
+    let xml = slide_xml(&bytes, 0);
+    // The first one is the slide's own.
+    let (from, to) = (xml.rfind("<a:xfrm").unwrap(), xml.rfind("</a:xfrm>").unwrap() + "</a:xfrm>".len());
+    let bytes = slide_with(&bytes, &[(&xml[from..to], &xfrm), ("<a:bodyPr/>", body)]);
+    let mut host = FixedMeasurer::default();
+    let mut v = SlidesView::open(&bytes).unwrap();
+    v.begin_edit(&mut host, 2, None);
+    v.move_caret(&mut host, "end", false);
+    for c in typed.chars() {
+        v.insert_text(&c.to_string());
+        v.fit_text(&mut host);
+    }
+    let b = Boxed::of(v.frame(2).unwrap().shape.xfrm.as_ref().unwrap());
+    (v, b)
+}
+
+#[test]
+fn a_box_that_fits_its_text_grows_as_its_typed_in() {
+    let fits = |attrs: &str| format!("<a:bodyPr {attrs}><a:spAutoFit/></a:bodyPr>");
+    // One line of 18 pt text, as high as PowerPoint makes the box: 369332 EMU.
+    let (mut v, b) = typed_in(&fits(""), "", "", "c");
+    assert!((b.y, b.w) == (96.0, 480.0) && (b.h * 9525.0 - 369_332.0).abs() < 60.0, "{b:?}");
+    // The typing and the size are undone together, and nothing is left to undo.
+    assert!(v.undo() && !v.can_undo() && !v.is_dirty());
+    assert_eq!(v.frame(2).unwrap().shape.xfrm.as_ref().unwrap().height.0, 2_286_000);
+
+    // The edge its text is anchored to stays put; without wrapping, so does the one it's aligned to.
+    let edges = |b: Boxed| (b.y.round(), (b.y + b.h / 2.0).round(), (b.y + b.h).round());
+    let two_lines = "word ".repeat(10);
+    let (_, top) = typed_in(&fits(r#"anchor="t""#), "", "", &two_lines);
+    let (_, middle) = typed_in(&fits(r#"anchor="ctr""#), "", "", &two_lines);
+    let (_, bottom) = typed_in(&fits(r#"anchor="b""#), "", "", &two_lines);
+    assert!((top.h * 9525.0 - 646_331.0).abs() < 60.0, "{top:?}");
+    assert_eq!((edges(top).0, edges(middle).1, edges(bottom).2), (96.0, 216.0, 336.0));
+    let (_, centered) = typed_in(&fits(r#"wrap="none""#), "", r#"<a:pPr algn="ctr"/>"#, &two_lines);
+    assert!((centered.x + centered.w / 2.0 - 336.0).abs() < 0.01 && centered.h == b.h && centered.w > 480.0, "{centered:?}");
+
+    // Turned a quarter, the top edge is the right one on the slide.
+    let (_, turned) = typed_in(&fits(""), r#" rot="5400000""#, "", "c");
+    let right = |b: Boxed| b.x + b.w / 2.0 + b.h / 2.0;
+    assert!((right(turned) - (336.0 + 120.0)).abs() < 0.01 && (turned.h - b.h).abs() < 0.01, "{turned:?}");
+    // Text running down stacks to the left, so the box gets narrower from its right edge.
+    let (_, down) = typed_in(&fits(r#"vert="vert""#), "", "", "c");
+    // Its insets there are the left and right ones, twice the others.
+    assert!((down.x + down.w - 576.0).abs() < 0.01 && (down.w - b.h - 9.6).abs() < 0.01 && down.h == 240.0, "{down:?}");
+}
+
+#[test]
+fn a_box_keeps_its_size_until_its_text_changes() {
+    let mut host = FixedMeasurer::default();
+    let (mut v, _) = typed_in("<a:bodyPr><a:spAutoFit/></a:bodyPr>", "", "", "");
+    v.end_edit();
+    v.move_frames(&mut host, &[2], 5.0, 0.0);
+    v.set_fill(Some("ff0000"));
+    v.fit_text(&mut host);
+    assert_eq!(v.frame(2).unwrap().shape.xfrm.as_ref().unwrap().height.0, 2_286_000);
+    // Making it narrower wraps its text again, and its height follows.
+    let b = Boxed::of(v.frame(2).unwrap().shape.xfrm.as_ref().unwrap());
+    v.set_box(&mut host, 2, Boxed { w: 200.0, ..b });
+    v.fit_text(&mut host);
+    assert!(v.frame(2).unwrap().shape.xfrm.as_ref().unwrap().height.0 < 400_000);
+    let saved = SlidesView::open(&v.save().unwrap()).unwrap();
+    assert_eq!(saved.frame(2).unwrap().shape.xfrm, v.frame(2).unwrap().shape.xfrm);
+}
+
+/// Answers for the outlines a view asks for: each letter a square an em wide and 0.7 em tall.
+fn give_square_letters(v: &mut SlidesView) -> usize {
+    let wanted = v.take_wanted_outlines();
+    let answers = wanted.iter().map(|r| {
+        let text = serde_json::to_value(r).unwrap()["text"].as_str().unwrap().to_string();
+        let square = |i: usize| {
+            let x = i * 1000;
+            format!("G {} M {x} 0L {x} -700L {1} -700L {1} 0Z", x + 500, x + 1000)
+        };
+        let d: String = (0..text.chars().count()).map(square).collect();
+        serde_json::from_value(serde_json::json!({ "width": text.chars().count() * 1000, "d": d })).unwrap()
+    });
+    let (n, answers) = (wanted.len(), answers.map(Some).collect());
+    v.give_outlines(wanted, answers);
+    n
+}
+
+/// The points of the first slide's first path drawn as text.
+fn ink_points(v: &mut SlidesView) -> Vec<(f64, f64)> {
+    fn find(items: &[Item]) -> Option<String> {
+        items.iter().find_map(|i| match i {
+            Item::Path { d, ink: true, .. } => Some(d.clone()),
+            Item::Group { items, .. } => find(items),
+            _ => None,
+        })
+    }
+    let d = find(&v.paint(&mut FixedMeasurer::default(), 0).items).unwrap_or_default();
+    let numbers: Vec<f64> = d.split(|c: char| c.is_ascii_alphabetic() || c == ' ').filter_map(|n| n.parse().ok()).collect();
+    numbers.chunks(2).map(|p| (p[0], p[1])).collect()
+}
+
+#[test]
+fn word_art_is_bent_into_its_shape() {
+    let mut host = FixedMeasurer::default();
+    let art = |name: &str, more: &str| {
+        let body = format!(r#"<a:bodyPr wrap="none"{more}><a:prstTxWarp prst="{name}"><a:avLst/></a:prstTxWarp><a:spAutoFit/></a:bodyPr>"#);
+        let (mut v, _) = typed_in(&body, "", r#"<a:pPr algn="ctr"/>"#, "");
+        v.end_edit();
+        v.want_outlines(&mut FixedMeasurer::default());
+        assert_eq!((give_square_letters(&mut v), v.take_wanted_outlines().len()), (1, 0));
+        v
+    };
+    // The box is 480 by 240. Text between curves fills it, up to them.
+    let near = |p: &[(f64, f64)], x: f64, y: f64| p.iter().any(|q| (q.0 - x).abs() < 0.1 && (q.1 - y).abs() < 0.1);
+    let mut v = art("textPlain", "");
+    let plain = ink_points(&mut v);
+    assert!([(0.0, 0.0), (480.0, 0.0), (0.0, 240.0), (480.0, 240.0)].iter().all(|c| near(&plain, c.0, c.1)), "{plain:?}");
+    let slant = ink_points(&mut art("textSlantUp", ""));
+    assert!(near(&slant, 480.0, 0.0) && near(&slant, 0.0, 240.0) && !near(&slant, 0.0, 0.0), "{slant:?}");
+    // Along an arch, letters keep their size, from its middle at the top. Older WordArt's fill it.
+    let across = |p: &[(f64, f64)]| (p.iter().map(|p| p.0).fold(f64::MAX, f64::min), p.iter().map(|p| p.0).fold(f64::MIN, f64::max));
+    let (l, r) = across(&ink_points(&mut art("textArchUp", "")));
+    assert!((l + r - 480.0).abs() < 0.1 && (20.0..60.0).contains(&(r - l)), "{l} {r}");
+    let (l, r) = across(&ink_points(&mut art("textArchUp", r#" fromWordArt="1""#)));
+    assert!(r - l > 470.0, "{l} {r}");
+
+    // It's flat while it's edited, bent again after, and its box stays as it is.
+    v.begin_edit(&mut host, 2, None);
+    v.move_caret(&mut host, "end", false);
+    v.insert_text("c");
+    v.fit_text(&mut host);
+    v.sync_caret();
+    assert!(ink_points(&mut v).is_empty() && v.text_overlay(&mut host).unwrap().caret.is_some());
+    let edited = v.revisions()[0];
+    v.end_edit();
+    v.sync_caret();
+    assert!(v.revisions()[0] != edited);
+    assert_eq!(give_square_letters(&mut v), 1, "the new text's letters were asked for");
+    assert!(near(&ink_points(&mut v), 480.0, 240.0));
+    assert_eq!(v.frame(2).unwrap().shape.xfrm.as_ref().unwrap().height.0, 2_286_000);
+}
+
+/// Where on the slide the first text item in `items` starts, through the groups it's in.
+fn drawn_at(items: &[Item]) -> Option<(f64, f64)> {
+    items.iter().find_map(|i| match i {
+        Item::Text { x, y, .. } => Some((*x, *y)),
+        Item::Group { x, y, w, h, rot, fh, fv, items, .. } => {
+            let (px, py) = drawn_at(items)?;
+            Some(Boxed { x: *x, y: *y, w: *w, h: *h, rot: *rot, flip_h: *fh, flip_v: *fv, ..Default::default() }.point(px / w, py / h))
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn clicks_and_the_caret_follow_turned_text() {
+    let mut host = FixedMeasurer::default();
+    for xfrm in ["", r#" rot="2700000""#, r#" flipH="1""#, r#" flipV="1""#, r#" rot="1200000" flipH="1" flipV="1""#] {
+        for vert in ["horz", "vert", "vert270", "eaVert"] {
+            let body = format!(r#"<a:bodyPr vert="{vert}" anchor="ctr" lIns="254000"/>"#);
+            let (mut v, _) = typed_in(&body, xfrm, "", " second third");
+            let sel = |v: &SlidesView| v.sel.editing.as_ref().unwrap().sel.focus.offset;
+            v.move_caret(&mut host, "start", false);
+            // The caret stands where the text is drawn, on its baseline.
+            let drawn = drawn_at(&v.paint(&mut host, 0).items).unwrap();
+            let caret = |v: &mut SlidesView, host: &mut FixedMeasurer| {
+                let o = v.text_overlay(host).unwrap();
+                let (x, y, h) = o.caret.unwrap();
+                let b = Boxed { x: o.x, y: o.y, w: o.w, h: o.h, rot: o.rot, ..Default::default() };
+                (b, b.point(x / o.w, (y + h * 0.8) / o.h))
+            };
+            let (_, at) = caret(&mut v, &mut host);
+            assert!((at.0 - drawn.0).hypot(at.1 - drawn.1) < 3.0, "{xfrm} {vert}: {at:?} {drawn:?}");
+            // A click there, and further along, puts it back there.
+            for _ in 0..7 {
+                v.move_caret(
+                    &mut host,
+                    if vert == "vert270" {
+                        "up"
+                    } else if vert == "horz" {
+                        "right"
+                    } else {
+                        "down"
+                    },
+                    false,
+                );
+            }
+            assert_eq!(sel(&v), 7, "{xfrm} {vert}: the arrows go along the text");
+            let (_, at) = caret(&mut v, &mut host);
+            v.move_caret(&mut host, "end", false);
+            assert_eq!(v.frame_at(&mut host, at.0, at.1), Some(2), "{xfrm} {vert}");
+            v.text_click(&mut host, at.0, at.1, false, 1);
+            assert_eq!(sel(&v), 7, "{xfrm} {vert}");
+        }
+    }
+}
+
+#[test]
+fn text_is_never_mirrored_and_east_asian_text_stands_upright() {
+    let mut host = FixedMeasurer::default();
+    let mirrored = |items: &[Item]| {
+        fn any(items: &[Item], flipped: bool) -> bool {
+            items.iter().any(|i| match i {
+                Item::Text { .. } => flipped,
+                Item::Group { fh, fv, items, .. } => any(items, flipped != (fh != fv)),
+                _ => false,
+            })
+        }
+        any(items, false)
+    };
+    for xfrm in [r#" flipH="1""#, r#" flipV="1""#] {
+        let (mut v, _) = typed_in(r#"<a:bodyPr vert="vert"/>"#, xfrm, "", "");
+        assert!(!mirrored(&v.paint(&mut host, 0).items), "{xfrm}");
+        // In a flipped group too.
+        v.end_edit();
+        v.insert_text_box();
+        v.insert_text("c");
+        v.select_frames(vec![2, 3]);
+        v.group(&mut host);
+        v.flip(&mut host, true);
+        assert!(!mirrored(&v.paint(&mut host, 0).items), "{xfrm} in a flipped group");
+    }
+    let (mut v, _) = typed_in(r#"<a:bodyPr vert="eaVert"/>"#, "", "", "\u{7E26}\u{30FC}");
+    let json = serde_json::to_string(&v.paint(&mut host, 0).items).unwrap();
+    assert!(json.contains(r#""rot":270.0,"items":[{"t":"text""#) && json.contains("\"text\":\"\u{30FC}\""), "{json}");
+}
+
 fn slide_xml(bytes: &[u8], index: usize) -> String {
     let v = SlidesView::open(bytes).unwrap();
     let part = v.slides()[index].part.clone().unwrap();
@@ -2414,7 +2658,7 @@ fn an_edited_picture_replaces_the_old_one_in_one_undoable_step() {
         (image.media.clone(), f.shape.xfrm.clone().expect("placed"))
     };
     let (media, _) = frame(&v);
-    v.crop_picture(id, [0.0, 0.0, 0.5, 0.0], Boxed { x: 10.0, y: 10.0, w: 100.0, h: 100.0, rot: 0.0, flip_h: false, flip_v: false });
+    v.crop_picture(id, [0.0, 0.0, 0.5, 0.0], Boxed { x: 10.0, y: 10.0, w: 100.0, h: 100.0, ..Default::default() });
 
     let edited = v.replace_media(&media, CLIPBOARD_PNG.to_vec(), "image/png", None).expect("the picture was found");
     let (now, xfrm) = frame(&v);

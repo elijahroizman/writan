@@ -283,7 +283,7 @@ export async function tabToPdf(tab: DocTab, title?: string, signal?: AbortSignal
     signal?.throwIfAborted()
     const editor = getEditor(tab.id)
     if (editor?.slidesPdfSnapshot) editor.prepareSave?.()
-    const source = editor?.slidesPdfSnapshot?.() ?? await readTabBytes(tab)
+    const source = await editor?.slidesPdfSnapshot?.() ?? await readTabBytes(tab)
     const { exportSlidesToPdf } = await import('./pdf/exporter')
     return exportSlidesToPdf(source, docTitle, signal)
   }

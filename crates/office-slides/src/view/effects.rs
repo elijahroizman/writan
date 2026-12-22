@@ -546,7 +546,7 @@ fn inner_shadow(s: &Shadow, d: &str, b: &Boxed) -> Option<Item> {
 mod tests {
     use super::*;
 
-    const BOX: Boxed = Boxed { x: 0.0, y: 0.0, w: 200.0, h: 100.0, rot: 0.0, flip_h: false, flip_v: false };
+    const BOX: Boxed = Boxed { x: 0.0, y: 0.0, w: 200.0, h: 100.0, rot: 0.0, flip_h: false, flip_v: false, group_mirrors: false };
 
     fn shadow() -> Shadow {
         Shadow {

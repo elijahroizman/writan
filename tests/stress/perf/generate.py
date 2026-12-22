@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import re
 import struct
 import zipfile
 import zlib
@@ -1589,6 +1590,18 @@ with open(os.path.join(out, "large-deck.pptx"), "wb") as f:
     f.write(build_large_deck(120))
 with open(os.path.join(out, "normal-deck.pptx"), "wb") as f:
     f.write(build_large_deck(12))
+with open(os.path.join(out, "photo-deck.pptx"), "wb") as f:
+    # The normal deck with photos as cameras take them, and text boxes that grow with their text.
+    with zipfile.ZipFile(io.BytesIO(build_large_deck(12))) as deck:
+        parts = {name: deck.read(name) for name in deck.namelist()}
+    for name in parts:
+        if name.startswith("ppt/media/"):
+            parts[name] = make_png(3600, 2400, int(re.search(r"\d+", name)[0]), level=1)
+        elif name.startswith("ppt/slides/slide"):
+            parts[name] = parts[name].replace(b'bIns="45720"/>', b'bIns="45720"><a:spAutoFit/></a:bodyPr>')
+    with zipfile.ZipFile(f, "w", zipfile.ZIP_STORED) as deck:
+        for name, data in parts.items():
+            deck.writestr(name, data)
 with open(os.path.join(out, "styled-deck.pptx"), "wb") as f:
     f.write(build_large_deck(12, styled=True))
 with open(os.path.join(out, "replace-deck.pptx"), "wb") as f:

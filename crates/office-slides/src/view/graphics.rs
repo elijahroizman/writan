@@ -21,6 +21,8 @@ pub(super) struct Graphics {
     kinds: VecDeque<(u64, bool)>,
     charts: VecDeque<(u64, Item)>,
     diagrams: VecDeque<(u64, Arc<Vec<Frame>>)>,
+    /// The letters of the document's WordArt.
+    pub outlines: super::wordart::Outlines,
     /// How big pictures that tile are, by media id.
     sizes: VecDeque<(u64, Option<(f64, f64)>)>,
     #[cfg(test)]
