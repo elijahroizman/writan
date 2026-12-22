@@ -353,6 +353,22 @@ fn a_row_with_turned_text_follows_the_other_cells_and_its_set_height() {
     let plain = height("", 1500, "a", &six);
     assert_eq!(height("", 4000, &long, &six), plain, "it wraps when it fits across the cell");
     assert!(height("", 700, &long, &six) > plain, "and the row grows when it doesn't");
+    // Too narrow for even one line: as long as that line, wherever its alignment puts it. (NIST
+    // SP 800-53 has 70 of these, 25 px wide.)
+    let aligned = |jc: &str| {
+        let row = turned_table("btLr", 374, "", "withdrawn", &para("a")).replacen(
+            "<w:p>",
+            &format!(r#"<w:p><w:pPr><w:jc w:val="{jc}"/></w:pPr>"#),
+            1,
+        );
+        let (v, _) = laid_out(&markup(&(row + &para("After")), Some(LETTER)));
+        body_table(&v, 0).rows[0].height
+    };
+    let left = aligned("left");
+    assert!(left > 40.0 && left < 80.0, "{left}");
+    for jc in ["center", "right", "both"] {
+        assert!((aligned(jc) - left).abs() < 1.0, "{jc}: {} not {left}", aligned(jc));
+    }
     let exact = r#"<w:trHeight w:val="600" w:hRule="exact"/>"#;
     assert!((height(exact, 1500, &long, &para("a")) - 40.0).abs() < 0.01, "an exact height stays");
 }
@@ -696,6 +712,96 @@ fn a_table_with_no_place_it_can_keep_sits_in_the_text() {
 }
 
 #[test]
+fn one_table_with_no_place_doesnt_take_the_ones_after_it_along() {
+    // (Down the page, width, rows, and how much text follows.) The third has no place it can keep.
+    let tables = [(2800, 4200, 9, 39), (7300, 4900, 7, 33), (2900, 3200, 8, 34), (2600, 4600, 4, 12), (9500, 4000, 9, 12)];
+    let one = |&(y, w, rows, text): &(u32, u32, usize, usize)| {
+        let tblp = format!(
+            r#"w:leftFromText="180" w:rightFromText="180" w:vertAnchor="page" w:horzAnchor="margin" w:tblpXSpec="right" w:tblpY="{y}""#
+        );
+        floating(&tblp, w, rows, "Inside") + &para(&PROSE.repeat(text))
+    };
+    let five = tables.iter().map(one).collect::<String>();
+    let (v, _) = laid_out(&markup(&five, Some(LETTER)));
+    assert_eq!(v.sections[0].flow.floats, [0, 2, 6, 8]);
+    // However many of those there are.
+    let page = r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#;
+    let (v, _) = laid_out(&markup(&(five + page).repeat(20), Some(LETTER)));
+    assert_eq!(v.sections[0].flow.floats.len(), 80);
+}
+
+#[test]
+fn lines_in_a_content_control_are_numbered_too() {
+    let control = format!("<w:sdt><w:sdtContent>{}{}</w:sdtContent></w:sdt>", para("Two"), para("Three"));
+    let sect = LETTER.replace("</w:sectPr>", r#"<w:lnNumType w:countBy="1"/></w:sectPr>"#);
+    let (mut v, mut host) = laid_out(&markup(&(para("One") + &control + &para("Four")), Some(&sect)));
+    let mut baseline = |word: &str| body_lines(&mut v, &mut host, word)[0].3;
+    for (number, word) in [("1", "One"), ("2", "Two"), ("3", "Three"), ("4", "Four")] {
+        assert_eq!(baseline(number), baseline(word), "{number}");
+    }
+}
+
+#[test]
+fn inserting_a_column_saves_each_cell_as_wide_as_its_columns() {
+    use office_engine::pos::{Path, Pos};
+    // Columns of different widths. The first two cells of the first row are merged, on into the
+    // second row.
+    let cell = |w: u32, span: &str, merge: &str| {
+        format!(r#"<w:tc><w:tcPr><w:tcW w:w="{w}" w:type="dxa"/>{span}{merge}</w:tcPr>{}</w:tc>"#, para("Cell"))
+    };
+    let two = r#"<w:gridSpan w:val="2"/>"#;
+    let rows = [
+        cell(5000, two, r#"<w:vMerge w:val="restart"/>"#) + &cell(4360, "", ""),
+        cell(5000, two, "<w:vMerge/>") + &cell(4360, "", ""),
+        cell(2000, "", "") + &cell(3000, "", "") + &cell(4360, "", ""),
+    ];
+    let rows: String = rows.iter().map(|r| format!("<w:tr>{r}</w:tr>")).collect();
+    let grid: String = [2000, 3000, 4360].iter().map(|w| format!(r#"<w:gridCol w:w="{w}"/>"#)).collect();
+    let body = format!("<w:tbl><w:tblPr/><w:tblGrid>{grid}</w:tblGrid>{rows}</w:tbl>") + &para("After");
+    for (col, right) in [(0, true), (0, false), (1, true), (2, true)] {
+        let (mut v, mut host) = laid_out(&markup(&body, Some(LETTER)));
+        v.set_selection(Selection::caret(Pos::new(Path(vec![0, 2, col, 0]), 0)));
+        v.table_op(TableOp::InsertColumn { right });
+        v.layout(&mut host);
+        let saved = saved_document(&mut v);
+        let number = |s: &str, of: &str| -> Option<i64> { s.split(of).nth(1)?.split('"').nth(1)?.parse().ok() };
+        let grid: Vec<i64> = saved.split("<w:gridCol").skip(1).filter_map(|s| number(s, "w:w=")).collect();
+        assert!(grid.len() == 4 && grid.iter().sum::<i64>() <= 9362, "{grid:?}");
+        for row in saved.split("<w:tr>").skip(1) {
+            let mut at = 0;
+            for tc in row.split("<w:tc>").skip(1) {
+                let pr = tc.split("</w:tcPr>").next().unwrap();
+                let span = number(pr, "<w:gridSpan").unwrap_or(1) as usize;
+                let (says, is) = (number(pr, "w:w=").unwrap(), grid[at..at + span].iter().sum::<i64>());
+                assert!((says - is).abs() <= 2, "after {col}, right {right}: {says} for {is} in {row}");
+                at += span;
+            }
+            assert_eq!(at, 4);
+        }
+    }
+}
+
+#[test]
+fn inserting_columns_keeps_a_table_as_wide_as_it_can_be() {
+    use office_engine::pos::{Path, Pos};
+    // One that fits the text goes on fitting it; one that sticks out doesn't stick out further.
+    for (widths, most) in [([4680, 4680], 624.0), ([1000, 1000], 624.0), ([6000, 6000], 800.0)] {
+        let body = table("", &widths, &para("Cell")) + &para("After");
+        let (mut v, mut host) = laid_out(&markup(&body, Some(LETTER)));
+        v.set_selection(Selection::caret(Pos::new(Path(vec![0, 0, 0, 0]), 0)));
+        let mut last = body_table(&v, 0).width;
+        for _ in 0..6 {
+            v.table_op(TableOp::InsertColumn { right: true });
+            v.layout(&mut host);
+            let now = body_table(&v, 0).width;
+            assert!(now <= most + 0.5 && now >= last - 0.5, "{widths:?}: {last} then {now}");
+            last = now;
+        }
+        assert_eq!(body_table(&v, 0).cols.len(), 9);
+    }
+}
+
+#[test]
 fn editing_a_cell_places_the_floating_tables_of_other_sections_afresh() {
     use office_engine::pos::{Path, Pos};
     // The second section goes on under the first. With little room there its table can't keep its
@@ -722,8 +828,9 @@ fn editing_a_cell_places_the_floating_tables_of_other_sections_afresh() {
 }
 
 /// A small random document with every layout here in it, and how many paragraphs it numbers. Each
-/// starts with its number, as `p7q`.
-fn random_document(next: &mut dyn FnMut(u32) -> u32) -> (Vec<u8>, u32) {
+/// starts with its number, as `p7q`. With `boxes`, some paragraphs have a text box that text goes
+/// around, which says `b7z` in paragraph 7.
+fn random_document(next: &mut dyn FnMut(u32) -> u32, boxes: bool) -> (Vec<u8>, u32) {
     let (mut id, mut notes, mut body, mut last) = (0, Vec::new(), String::new(), String::new());
     let p = |ppr: &str, id: &mut u32, n: u32, note: Option<usize>| {
         *id += 1;
@@ -775,7 +882,12 @@ fn random_document(next: &mut dyn FnMut(u32) -> u32) -> (Vec<u8>, u32) {
                 }
                 k => {
                     let ppr = ["", "<w:keepNext/>", "<w:pageBreakBefore/>", r#"<w:jc w:val="both"/>"#, "<w:keepLines/>"][k as usize - 4];
-                    body += &p(ppr, &mut id, 1 + next(25), note);
+                    let mut para = p(ppr, &mut id, 1 + next(25), note);
+                    if boxes && next(2) == 0 {
+                        let at = [para.find("<w:r>").unwrap(), para.rfind("</w:p>").unwrap()][next(2) as usize];
+                        para.insert_str(at, &random_box(next, id));
+                    }
+                    body += &para;
                 }
             }
         }
@@ -785,6 +897,96 @@ fn random_document(next: &mut dyn FnMut(u32) -> u32) -> (Vec<u8>, u32) {
     let notes: Vec<(String, String)> = notes.into_iter().enumerate().map(|(i, n)| ((i + 1).to_string(), n)).collect();
     let notes: Vec<(&str, &str)> = notes.iter().map(|(i, n)| (i.as_str(), n.as_str())).collect();
     (with_notes(&body, &notes, &last), id)
+}
+
+/// A text box anchored in paragraph `id`, sometimes after a page or column break.
+fn random_box(next: &mut dyn FnMut(u32) -> u32, id: u32) -> String {
+    let br = ["", "", "", r#"<w:r><w:br w:type="page"/></w:r>"#, r#"<w:r><w:br w:type="column"/></w:r>"#][next(5) as usize];
+    let from = ["paragraph", "paragraph", "line"][next(3) as usize];
+    let wrap = [r#"<wp:wrapSquare wrapText="bothSides"/>"#, "<wp:wrapTopAndBottom/>"][next(2) as usize];
+    let (x, y) = (i64::from(next(400)) - 20, i64::from(next(160)) - 20);
+    let (w, h) = ([40, 120, 250][next(3) as usize], 20 + next(200));
+    let gap = next(12) * 9525;
+    let (wp, a) =
+        ("http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing", "http://schemas.openxmlformats.org/drawingml/2006/main");
+    let wps = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
+    format!(
+        r#"{br}<w:r><w:drawing><wp:anchor xmlns:wp="{wp}" distT="{gap}" distB="{gap}" distL="{gap}" distR="{gap}" behindDoc="0"><wp:positionH relativeFrom="column"><wp:posOffset>{}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="{from}"><wp:posOffset>{}</wp:posOffset></wp:positionV><wp:extent cx="{}" cy="{}"/>{wrap}<a:graphic xmlns:a="{a}"><a:graphicData uri="{wps}"><wps:wsp xmlns:wps="{wps}"><wps:cNvSpPr txBox="1"/><wps:spPr><a:prstGeom prst="rect"/></wps:spPr><wps:txbx><w:txbxContent><w:p><w:r><w:t>b{id}z</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"#,
+        x * 9525,
+        y * 9525,
+        w * 9525,
+        h * 9525
+    )
+}
+
+/// What's wrong with where the boxes of a [`random_document`] went, if anything is.
+fn misplaced_boxes(v: &mut WordView, host: &mut FixedMeasurer, paras: u32) -> Option<String> {
+    let text = all_text(v, host).concat();
+    let boxes = v.sections.iter().flat_map(|s| &s.flow.blocks).filter(|b| matches!(b, BlockBox::Para(p) if !p.spec.drawings.is_empty()));
+    let (want, got) = (boxes.count(), (1..=paras).map(|i| text.matches(&format!("b{i}z")).count()).collect::<Vec<_>>());
+    if got.iter().sum::<usize>() != want || got.iter().any(|n| *n > 1) {
+        return Some(format!("{want} boxes, drawn {got:?} times"));
+    }
+    for (si, s) in v.sections.iter().enumerate() {
+        for (k, b) in s.flow.blocks.iter().enumerate() {
+            let BlockBox::Para(own) = b else { continue };
+            let (spec, layout) = (&own.spec, &own.layout);
+            for (f, placed) in spec.drawings.iter().zip(spec.placed_floats(&layout.anchor_lines)) {
+                let part = v.part_at(si, own.y + layout.anchor_top(spec, layout.float_line(f)));
+                let (top, bottom) = (own.y + placed.top, own.y + placed.bottom);
+                // (Text before the paragraph a box is anchored in doesn't go around it.)
+                for p in s.flow.blocks[k..].iter().filter_map(|b| if let BlockBox::Para(p) = b { Some(p) } else { None }) {
+                    for (i, l) in p.layout.lines.iter().enumerate() {
+                        let y = p.y + l.top;
+                        let x = l.frags.iter().fold((f64::MAX, f64::MIN), |x, f| (x.0.min(f.x), x.1.max(f.x + f.width - 8.0)));
+                        let beside = x.1 <= placed.left + 0.5 || x.0 >= placed.right - 0.5;
+                        let meets = y + l.height > top + 1.0 && y < bottom - 1.0;
+                        if x.0 < x.1 && !beside && meets && v.part_at(si, p.y + p.layout.anchor_top(&p.spec, i)) == part {
+                            return Some(format!("the box in {:?} of section {si} covers {:?}, line {i}", own.path, p.path));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn random_documents_with_boxes_lay_out_the_same_after_edits_and_cover_nothing() {
+    use office_engine::pos::{Path, Pos};
+    for seed in 1..=300u64 {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut next = move |n: u32| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            ((state >> 11) % u64::from(n)) as u32
+        };
+        let (bytes, paras) = random_document(&mut next, true);
+        let (mut v, mut host) = laid_out(&bytes);
+        assert_eq!(misplaced(&mut v, &mut host, paras), None, "seed {seed}");
+        assert_eq!(misplaced_boxes(&mut v, &mut host, paras), None, "seed {seed}");
+        for step in 0..4 {
+            let block = next(v.body_block_count() as u32);
+            let path = match v.blocks(StoryId::Body)[block as usize] {
+                Block::Table(_) => Path(vec![block, 0, 0, 0]),
+                _ => Path::top(block),
+            };
+            v.set_selection(Selection::caret(Pos::new(path, 0)));
+            match next(4) {
+                0 => drop(v.undo()),
+                1 => v.enter(),
+                2 => v.insert_text(&"more words in it ".repeat(1 + next(12) as usize)),
+                _ => v.insert_text("x"),
+            }
+            v.layout(&mut host);
+            let typed: Vec<_> = (0..v.page_count()).map(|p| v.paint(&mut host, p).items).collect();
+            v.layout_full(&mut host);
+            let opened: Vec<_> = (0..v.page_count()).map(|p| v.paint(&mut host, p).items).collect();
+            assert!(typed == opened, "seed {seed}, step {step}: an edit lays out differently from opening");
+        }
+    }
 }
 
 /// What's wrong with where a laid-out document's text went, if anything is.
@@ -835,7 +1037,7 @@ fn random_documents_lay_out_the_same_after_edits_and_cover_nothing() {
             state ^= state << 17;
             ((state >> 11) % u64::from(n)) as u32
         };
-        let (bytes, paras) = random_document(&mut next);
+        let (bytes, paras) = random_document(&mut next, false);
         let (mut v, mut host) = laid_out(&bytes);
         assert_eq!(misplaced(&mut v, &mut host, paras), None, "seed {seed}");
         for step in 0..6 {

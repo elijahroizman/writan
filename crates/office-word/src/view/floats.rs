@@ -10,7 +10,6 @@ use office_engine::flow::BlockBox;
 use office_engine::measure::Measurer;
 use office_engine::para::Ctx;
 use office_engine::pos::Pos;
-use office_engine::FxHashMap;
 
 use super::extras::twips_px;
 use super::resolve::emu_px;
@@ -19,6 +18,10 @@ use crate::sections::Section;
 
 /// The least room beside a table that text goes into, in pixels (an inch).
 const BESIDE: f64 = 96.0;
+
+/// How often the pages are cut again before every table still moving goes in the text, or the
+/// four rounds each table gets where that's more.
+const MOST_ROUNDS: usize = 60;
 
 /// What a table's place is measured from, across the page, in pixels.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -84,38 +87,41 @@ pub(super) fn of_table(t: &Table, own: f64, width: f64, page: PageRoom) -> Optio
     Some((x, (!in_text).then_some(float)))
 }
 
-type Places = FxHashMap<usize, Fixed>;
+/// What's known of each table that floats: its section, its place in that one's flow, and where it goes.
+type Places = Vec<(usize, usize, Fixed)>;
 
 impl WordView {
     /// Places the tables that float on their pages and cuts the pages again, until both agree.
     /// They can chase each other over a page's end: the table pushes its own paragraph to the
-    /// next page, which brings the text back. One still moving after a few rounds goes in the text.
+    /// next page, which brings the text back. One still moving a few rounds after those before it
+    /// settled goes in the text. The ones after it move with it, and get rounds of their own.
     pub(super) fn settle_floats(&mut self, host: &mut dyn Measurer) {
-        let mut last: Vec<Places> = vec![Places::default(); self.sections.len()];
-        let mut in_text: Vec<Places> = last.clone();
+        let sits = Fixed { y: None, page: (0.0, 0.0), in_text: true };
+        let (mut last, mut in_text) = (Places::new(), Places::new());
+        let (mut settled, mut rounds) = (None, 0);
+        let most = MOST_ROUNDS.max(4 * self.sections.iter().map(|s| s.flow.floats.len()).sum::<usize>());
         for round in 1.. {
             let mut want = self.float_places();
-            for (want, kept) in want.iter_mut().zip(&in_text) {
-                want.extend(kept);
+            want.extend(&in_text);
+            let mut moved: Vec<(usize, usize)> = Vec::new();
+            for (now, before) in [(&want, &last), (&last, &want)] {
+                moved.extend(now.iter().filter(|a| !before.iter().any(|b| near(a, b))).map(|a| (a.0, a.1)));
             }
-            let moved = |si: usize| {
-                let (now, before) = (&want[si], &last[si]);
-                let differs = move |k: &&usize| !matches!((now.get(k), before.get(k)), (Some(a), Some(b)) if near(a, b));
-                now.keys().chain(before.keys()).filter(differs).copied().collect::<Vec<_>>()
-            };
-            let moved: Vec<Vec<usize>> = (0..want.len()).map(moved).collect();
-            if moved.iter().all(Vec::is_empty) {
-                return;
+            let Some(&first) = moved.iter().min() else { return };
+            rounds = if Some(first) > settled { 1 } else { rounds + 1 };
+            settled = settled.max(Some(first));
+            if rounds == 4 || round >= most {
+                moved.retain(|&at| at == first || round >= most);
+                moved.dedup();
+                want.retain(|w| !moved.contains(&(w.0, w.1)));
+                in_text.retain(|w| !moved.contains(&(w.0, w.1)));
+                in_text.extend(moved.iter().map(|&(si, i)| (si, i, sits)));
+                want.extend(moved.iter().map(|&(si, i)| (si, i, sits)));
+                (settled, rounds) = (None, 0);
             }
-            if round % 4 == 0 {
-                for (si, i) in moved.iter().enumerate().flat_map(|(si, m)| m.iter().map(move |&i| (si, i))) {
-                    let sits = Fixed { y: None, page: (0.0, 0.0), in_text: true };
-                    in_text[si].insert(i, sits);
-                    want[si].insert(i, sits);
-                }
-            }
-            for (si, places) in want.iter().enumerate() {
-                self.place_floats(host, si, places);
+            for si in 0..self.sections.len() {
+                let places: Vec<(usize, Fixed)> = want.iter().filter(|w| w.0 == si).map(|w| (w.1, w.2)).collect();
+                self.place_floats(host, si, &places);
             }
             let (pages, cache) = paginate::paginate_incremental(self, host, None, None);
             self.pages = pages;
@@ -124,26 +130,26 @@ impl WordView {
         }
     }
 
-    fn place_floats(&mut self, host: &mut dyn Measurer, si: usize, places: &Places) {
+    fn place_floats(&mut self, host: &mut dyn Measurer, si: usize, places: &[(usize, Fixed)]) {
         let WordView { sections, cache, measure, styles, extras, .. } = self;
         let sf = &mut sections[si];
         if places.is_empty() && sf.flow.floats.is_empty() {
             return;
         }
-        let width = emu_px(sf.section.text_width()).max(24.0);
+        let width = super::flow_width(&sf.section);
         let mut ctx = Ctx { host, measure, styles };
         let (height, floats) = floats::place(&mut ctx, cache, &mut sf.flow.blocks, width, !extras.adds_spacing, places);
         (sf.flow.height, sf.flow.floats) = (height, floats);
     }
 
-    /// Where each section's tables that float go, with the pages as they are now cut.
-    fn float_places(&self) -> Vec<Places> {
+    /// Where the tables that float go, with the pages as they are now cut.
+    fn float_places(&self) -> Places {
         let blocks: &[Block] = match &self.doc.body {
             Body::Flow { blocks } => blocks,
             _ => &[],
         };
-        let places = |(si, sf): (usize, &super::SectionFlow)| {
-            let mut out = Places::default();
+        let mut out = Places::new();
+        for (si, sf) in self.sections.iter().enumerate() {
             for &i in &sf.flow.floats {
                 let (BlockBox::Table(t), Some(Block::Table(model))) = (&sf.flow.blocks[i], blocks.get(sf.first as usize + i)) else {
                     continue;
@@ -166,15 +172,14 @@ impl WordView {
                     };
                     let offset = pos.attr_ns(ns::W, "tblpY").and_then(|v| v.parse::<i64>().ok()).map_or(0.0, twips_px);
                     let y = along(down, t.height, pos.attr_ns(ns::W, "tblpYSpec"), offset);
-                    out.insert(i, Fixed { y: Some(part.top + y - part.body_y), page: stretch, in_text: false });
+                    out.push((si, i, Fixed { y: Some(part.top + y - part.body_y), page: stretch, in_text: false }));
                 } else if !last && t.y + t.height + float.gaps[2] > part.bottom + 0.01 {
                     // The page ends beside it: the text on the next one has nothing to go around.
-                    out.insert(i, Fixed { y: None, page: stretch, in_text: false });
+                    out.push((si, i, Fixed { y: None, page: stretch, in_text: false }));
                 }
             }
-            out
-        };
-        self.sections.iter().enumerate().map(places).collect()
+        }
+        out
     }
 
     /// The position at a point of a page in a table that floats there.
@@ -185,11 +190,11 @@ impl WordView {
     }
 }
 
-fn near(a: &Fixed, b: &Fixed) -> bool {
+fn near((sa, ia, a): &(usize, usize, Fixed), (sb, ib, b): &(usize, usize, Fixed)) -> bool {
     let close = |a: f64, b: f64| (a - b).abs() < 0.01;
     let y = match (a.y, b.y) {
         (Some(a), Some(b)) => close(a, b),
         (a, b) => a.is_none() && b.is_none(),
     };
-    a.in_text == b.in_text && y && close(a.page.0, b.page.0) && close(a.page.1, b.page.1)
+    sa == sb && ia == ib && a.in_text == b.in_text && y && close(a.page.0, b.page.0) && close(a.page.1, b.page.1)
 }

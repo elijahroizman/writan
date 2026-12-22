@@ -8,7 +8,6 @@
 use crate::flow::{cap_beside, BlockBox, Cache, ParaBox};
 use crate::para::{Ctx, Gap, LineEnd, ParaSpec};
 use crate::text::{COLUMN_BREAK, PAGE_BREAK};
-use crate::FxHashMap;
 
 /// How a table floats, as its layer resolves it.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
@@ -50,7 +49,7 @@ pub fn any(blocks: &[BlockBox]) -> bool {
 }
 
 /// Places the blocks as [`crate::flow::restack`] does, with the text going around the tables that
-/// float. `fixed` has the places of those placed on their page, by index. Answers the flow's
+/// float. `fixed` has what's known of the ones whose pages are cut, by index. Answers the flow's
 /// height and which blocks float.
 pub fn place(
     ctx: &mut Ctx,
@@ -58,10 +57,11 @@ pub fn place(
     blocks: &mut [BlockBox],
     width: f64,
     larger_spacing: bool,
-    fixed: &FxHashMap<usize, Fixed>,
+    fixed: &[(usize, Fixed)],
 ) -> (f64, Vec<usize>) {
+    let fixed = |i: usize| fixed.iter().find(|f| f.0 == i).map(|f| f.1);
     let around = |i: usize, t: &crate::flow::TableBox, y: f64| {
-        let page = fixed.get(&i).map_or((f64::MIN, f64::MAX), |f| f.page);
+        let page = fixed(i).map_or((f64::MIN, f64::MAX), |f| f.page);
         let [above, right, below, left] = t.floats.as_deref().map_or([0.0; 4], |f| f.gaps);
         Gap {
             x: (t.x - left, t.x + t.width + right),
@@ -72,7 +72,7 @@ pub fn place(
     };
     let mut gaps: Vec<Gap> = Vec::new();
     for (i, b) in blocks.iter().enumerate() {
-        if let (BlockBox::Table(t), Some(y)) = (b, fixed.get(&i).and_then(|f| f.y)) {
+        if let (BlockBox::Table(t), Some(y)) = (b, fixed(i).and_then(|f| f.y)) {
             if t.floats.is_some() {
                 gaps.push(around(i, t, y));
             }
@@ -104,12 +104,12 @@ pub fn place(
         });
         if let BlockBox::Table(t) = &mut blocks[i] {
             let place = |f: TableFloat, space: f64| {
-                if fixed.get(&i).is_some_and(|f| f.in_text) {
+                if fixed(i).is_some_and(|f| f.in_text) {
                     return None;
                 }
                 let at = y + space;
                 if f.on_page {
-                    return Some((f, at, fixed.get(&i).and_then(|f| f.y).unwrap_or(at)));
+                    return Some((f, at, fixed(i).and_then(|f| f.y).unwrap_or(at)));
                 }
                 let top = below(&gaps, (t.x, t.x + t.width), at + f.down.min(f.most - t.height).max(0.0), t.height);
                 // Under others that float from the same place, it can be too far down for one page.
