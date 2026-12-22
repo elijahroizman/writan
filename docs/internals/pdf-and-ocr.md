@@ -58,6 +58,20 @@ To show a page, PDFium draws each form field and mark that has no drawing (`/AP`
 
 Fields that came in with inserted pages join the form only when a save writes them into the `/AcroForm` (`joinFields`), and until then PDFium's form finds one only on a page it has been shown, and can't draw it elsewhere: its fonts are in the `/AcroForm` to be. So `restoreParents` notes each inserted widget that's part of a bigger field, with its parent and its page, and a field like that is filled in a form that's shown every page it's on (`fillEverywhere`), which draws the answer on each of them.
 
+PDFium does two more things to annotations when it shows a page. It adds an overlay (`/RO`) to marks to redact, which `settleDrawings` takes out too. Its reader (`getPageAnnotations`) gives each annotation without a name (`/NM`) one, which the editor uses as its id. The worker remembers the names given (`givenNames`) and leaves them out of every copy it writes (`ownNames`). So looking at a page changes none of its annotations in the file.
+
+## Comments
+
+A comment is a mark's `/Contents`, and each reply is a note of its own that names what it replies to (`/IRT`). `src/editors/pdf/notes.ts` has the rules: what's in a thread, what goes when something is deleted, and what the annotation's flags lock. The file's permissions (bit 6 of `/P`) come with `open`.
+
+- **Editing** (`setNote`) sets `/Contents` and `/M` and drops `/RC`, the formatted copy that Acrobat would show instead. It doesn't go through the engine's `updateAnnotation`, which rewrites the whole mark and draws it again.
+- **A reply** (`addReply`) is written as Acrobat writes one, with a popup. Its drawing is empty, so readers that draw replies don't put a second icon over the mark.
+- **Deleting** (`removeMarks`) leaves the marks in the open document, hidden and with the key `/WritanRemoved`, because PDFium can't put an annotation it took out back in as it was. Undo (`restoreMarks`) takes the key away. `dropRemoved` (`src/editors/pdf/engine/marks.ts`) takes those marks out of every file the worker writes, before `compact` drops what's left of them. Copies of a page carry the key along. The Delete key on any mark does the same.
+
+A page can hold an annotation in its list itself, without an object of its own. PDFium makes it one when it first draws the page, so the worker has that done before it uses such a page (`makeObjects`): from then on every mark has a number.
+
+`tests/properties/pdf-notes.test.mjs`, `tests/stress/ui/pdf-comments.mjs` and `tests/stress/ui/pdf-comments-kept.mjs` check this.
+
 ## XMP metadata
 
 PDFium writes every metadata stream (`/Type /Metadata`: the document's, a page's, a picture's) as the bytes it read, but drops its `/Filter`, so compressed metadata can't be read, and in an encrypted file it doesn't encrypt it, so readers decrypt plain metadata into garbage and anyone can read it without the password. After each save, extraction and flattening, `repairMetadata` (`src/editors/pdf/engine/metadata.ts`) finds those streams by the bytes of their name and checks each one's own dictionary. It puts `/Filter /FlateDecode` back when the bytes decompress and their checksum fits, and in an encrypted file it encrypts them with the key the password the file was opened with gives (`src/editors/pdf/engine/crypt.ts`: the standard security handler's revisions 2 to 6, RC4, AES-128 and AES-256), except the document's own when the file says `/EncryptMetadata false`. A stream that's neither compressed nor XML is taken to be encrypted already and stays as it is. It reads only what PDFium just wrote, never the file that was opened. `tests/properties/pdf-metadata.test.mjs` checks this, with PDFium as the reader that decrypts.
@@ -66,7 +80,7 @@ PDFium writes every metadata stream (`/Type /Metadata`: the document's, a page's
 
 The editor stores annotation, form and page edits in a write-ahead log. When a PDF opens, the editor replays the log in order after any password prompt. If an edit fails, the editor keeps the changes it already applied and warns the user before it clears the pending edits from the tab.
 
-A PDF annotation without a saved name can receive a new identifier on reload. Recovery uses the annotation type, position, contents and form field details only when they identify one annotation. Ambiguous edits and undoing deletion of a file annotation require a full snapshot. The editor also takes a snapshot for external page inserts, restored pages and stamp images larger than 256 KiB.
+A PDF annotation without a saved name can receive a new identifier on reload. Recovery uses the annotation type, position, contents and form field details only when they identify one annotation. Ambiguous edits require a full snapshot. So does undoing a deletion from before the last snapshot, which no longer has the mark. The editor also takes a snapshot for external page inserts, restored pages and stamp images larger than 256 KiB.
 
 ## Text recognition
 
