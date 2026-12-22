@@ -296,6 +296,25 @@ export async function shot(page, path, target) {
   await (el ?? page).screenshot({ path, animations: 'disabled' })
 }
 
+/** Which of these CSS color variables read at less than 4.5:1 (WCAG's ratio for text) on the variable `surface`. */
+export const lowContrast = (page, names, surface) =>
+  page.evaluate(([names, surface]) => {
+    const probe = document.body.appendChild(document.createElement('i'))
+    const luminance = (name) => {
+      probe.style.color = `var(${name})`
+      const [r, g, b] = getComputedStyle(probe).color.match(/[\d.]+/g).slice(0, 3).map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4))
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+    const back = luminance(surface)
+    const low = names.flatMap((name) => {
+      const text = luminance(name)
+      const ratio = (Math.max(text, back) + 0.05) / (Math.min(text, back) + 0.05)
+      return ratio >= 4.5 ? [] : [`${name} ${ratio.toFixed(2)}`]
+    })
+    probe.remove()
+    return low
+  }, [names, surface])
+
 export const tabs = (page) =>
   page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.map((t) => ({ id: t.id, kind: t.kind, title: t.title, path: t.path, dirty: t.dirty })))
 
