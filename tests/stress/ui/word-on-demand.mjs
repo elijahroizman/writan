@@ -17,7 +17,7 @@ async function docx(body, parts = []) {
   const zip = new JSZip()
   zip.file('[Content_Types].xml', `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${types}.wordprocessingml.document.main+xml"/>${parts.map(([path, type]) => `<Override PartName="/word/${path}" ContentType="${type}"/>`).join('')}</Types>`)
   zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/officeDocument" Target="word/document.xml"/></Relationships>`)
-  zip.file('word/_rels/document.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${parts.map(([path, , [id, type]]) => `<Relationship Id="${id}" Type="${R}/${type}" Target="${path}"/>`).join('')}</Relationships>`)
+  if (parts.length) zip.file('word/_rels/document.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${parts.map(([path, , [id, type]]) => `<Relationship Id="${id}" Type="${R}/${type}" Target="${path}"/>`).join('')}</Relationships>`)
   zip.file('word/document.xml', `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="${R}" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="${A}"><w:body>${body}<w:sectPr/></w:body></w:document>`)
   for (const [path, , , xml] of parts) zip.file(`word/${path}`, xml)
   return [...(await zip.generateAsync({ type: 'uint8array' }))]
