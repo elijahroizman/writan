@@ -425,7 +425,7 @@ impl Shapes<'_> {
         let (w, h) = (emu_px(size.0), emu_px(size.1));
         let Some(data) = drawing.path(ns::A, &["graphic", "graphicData"]) else { return Vec::new() };
         if diagram::is_diagram(data) {
-            return on_demand::diagram(self.doc, ctx, self.drawn, part, data, size, w, h);
+            return on_demand::diagram(self.doc, ctx, self.drawn, part, data, size, (w, h));
         }
         let shown = data.elements().find_map(|e| match e.local.as_str() {
             "pic" => self.picture(ctx, part, e, w, h),
