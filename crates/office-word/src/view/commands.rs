@@ -1530,13 +1530,17 @@ impl WordView {
             self.begin_group();
             self.change_props(&|view, p| {
                 let mut props = p.props.clone();
-                let from = props.level.unwrap_or(0);
+                // The level can come from the style, as a numbered heading's does.
+                let list = crate::list_of(&view.doc, p);
+                let from = list.as_ref().map_or(0, |(_, l)| *l);
                 let to = (from as i32 + delta).clamp(0, 8) as u8;
                 props.level = Some(to);
                 // An indent of its own moves as far as the list's levels are apart.
                 if let Some(own) = props.indent_start {
-                    let levels = crate::list_of(&view.doc, p).and_then(|(n, _)| view.extras.levels.get(&n));
-                    let at = |l: u8| levels.and_then(|v| v.get(l as usize)?.indent_start).map_or(0, |e| e.0);
+                    let levels = list.and_then(|(n, _)| view.extras.levels.get(&n));
+                    let plain = office_core::model::ParaProps { indent_start: None, ..props.clone() };
+                    let styled = word(&view.doc).and_then(|w| w.styles.resolve_para(&plain).indent_start);
+                    let at = |l: u8| levels.and_then(|v| v.get(l as usize)?.indent_start).or(styled).map_or(0, |e| e.0);
                     props.indent_start = Some(Emu(own.0 + at(to) - at(from)));
                 }
                 props
