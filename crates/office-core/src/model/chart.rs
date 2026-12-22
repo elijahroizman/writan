@@ -224,6 +224,34 @@ pub struct AxisLook {
     pub hidden: bool,
     /// On the right or at the top.
     pub far: bool,
+    /// Its labels' number format, when that isn't General.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+}
+
+/// What a point's label says and where it sits.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LabelLook {
+    pub series: bool,
+    pub category: bool,
+    pub value: bool,
+    pub percent: bool,
+    /// The author's own words, in place of all of those.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The number format; without one, the cells'.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    /// `ctr`, `inEnd`, `inBase`, `outEnd`, `t`, `b`, `l`, `r` or `bestFit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+}
+
+impl LabelLook {
+    pub fn says_something(&self) -> bool {
+        self.series || self.category || self.value || self.percent || self.text.is_some()
+    }
 }
 
 /// What a series, point or line is drawn with, when the file says.
@@ -257,6 +285,11 @@ pub struct SeriesLook {
     /// The points with a fill of their own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<(usize, Ink)>,
+    /// Every point's label, and the points with one of their own, or none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<LabelLook>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own_labels: Vec<(usize, Option<LabelLook>)>,
 }
 
 impl Chart {

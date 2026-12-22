@@ -10,6 +10,8 @@ use office_core::model::{CellRef, SheetCell};
 use serde::{Deserialize, Serialize};
 
 use super::{CStep, Grid, SheetsView};
+use crate::Sheets;
+use office_core::formats::xlsx::numfmt;
 
 /// EMUs in a pixel at 96 dpi.
 const EMU_PX: f64 = 9525.0;
@@ -41,6 +43,9 @@ pub struct ChartView {
     /// The kinds a chart from a file holds, with their axes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub groups: Option<Vec<GroupLook>>,
+    /// The level over the categories, when they have two: a name, and the first and last place it covers.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub above: Vec<(String, usize, usize)>,
     /// What an empty cell is in a line, when the file says: `gap`, `zero` or `span`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blanks: Option<String>,
@@ -81,6 +86,9 @@ pub struct SeriesInk {
     pub marker_fill: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<(usize, String)>,
+    /// The points with a label: what it says, and where the file puts it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<(usize, String, Option<String>)>,
 }
 
 impl SeriesInk {
@@ -99,8 +107,77 @@ impl SeriesInk {
             marker: s.marker,
             marker_fill: s.marker_fill.as_ref().map(css),
             points: s.points.iter().map(|(i, ink)| (*i, css(ink))).collect(),
+            labels: Vec::new(),
         }
     }
+
+    /// Leaves out the points that aren't `shown`, and counts the rest again without them.
+    fn keep(&mut self, shown: &[bool]) {
+        let place = |i: usize| shown.get(i).copied()?.then(|| shown[..i].iter().filter(|s| **s).count());
+        self.points = std::mem::take(&mut self.points).into_iter().filter_map(|(i, c)| Some((place(i)?, c))).collect();
+        self.labels = std::mem::take(&mut self.labels).into_iter().filter_map(|(i, t, p)| Some((place(i)?, t, p))).collect();
+    }
+}
+
+/// What each point's label says. `number` shows a value as the label's format has it, or its cell.
+fn labels(
+    look: &SeriesLook,
+    name: &str,
+    categories: &[String],
+    values: &[Option<f64>],
+    number: impl Fn(usize, f64, Option<&str>) -> String,
+) -> Vec<(usize, String, Option<String>)> {
+    if look.label.is_none() && look.own_labels.is_empty() {
+        return Vec::new();
+    }
+    let sum: f64 = values.iter().flatten().map(|v| v.abs()).sum();
+    let mut out = Vec::new();
+    for (i, v) in values.iter().enumerate() {
+        let own = look.own_labels.iter().find(|(p, _)| *p == i).map(|(_, l)| l.as_ref());
+        let (Some(label), Some(v)) = (own.unwrap_or(look.label.as_ref()), *v) else { continue };
+        let text = label.text.clone().unwrap_or_else(|| {
+            let format = label.format.as_deref();
+            let parts = [
+                label.series.then(|| name.to_string()),
+                label.category.then(|| categories.get(i).cloned().unwrap_or_default()),
+                label.value.then(|| number(i, v, format.filter(|_| !label.percent))),
+                (label.percent && sum > 0.0).then(|| number(i, v.abs() / sum, format.or(Some("0%")))),
+            ];
+            parts.into_iter().flatten().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(", ")
+        });
+        if !text.trim().is_empty() {
+            out.push((i, text, label.place.clone().or_else(|| look.label.as_ref()?.place.clone())));
+        }
+    }
+    out
+}
+
+/// Categories named on two levels, a year over its quarters: each point's own name, and what the
+/// level above calls the points from one place to the next.
+type Levels = (Vec<String>, Vec<(String, usize, usize)>);
+
+fn category_levels(sheets: &[Sheet], ser: &ChartSeries, show: impl Fn(usize, CellRef) -> String) -> Option<Levels> {
+    let (_, range) = parse_ref(ser.categories.as_deref()?)?;
+    let (_, values) = parse_ref(&ser.values)?;
+    let (rows, cols) = (range.rows(), range.cols());
+    if rows < 2 || cols < 2 {
+        return None;
+    }
+    // The levels lie across the values.
+    let down = values.cols() == 1;
+    let (sheet, cells) = ref_cells(sheets, ser.categories.as_deref()?)?;
+    let last = if down { range.end.col } else { range.end.row };
+    let level = |at: u32| cells.iter().filter(move |c| if down { c.col == at } else { c.row == at });
+    let names: Vec<String> = level(last).map(|&c| show(sheet, c)).collect();
+    let mut above: Vec<(String, usize, usize)> = Vec::new();
+    for (i, &c) in level(last - 1).enumerate() {
+        let text = show(sheet, c);
+        match above.last_mut() {
+            Some(a) if text.is_empty() => a.2 = i + 1,
+            _ => above.push((text, i, i + 1)),
+        }
+    }
+    Some((names, above))
 }
 
 /// Which of a date axis's categories are inside its limits, when some aren't.
@@ -240,6 +317,7 @@ impl SheetsView {
         let sheets = self.sheets();
         let Some(s) = sheets.get(sheet) else { return Vec::new() };
         let theme = doc.theme.clone();
+        let dates = doc.layer::<Sheets>().map(|x| x.date_system).unwrap_or_default();
         let accent = |i: usize| {
             let rgb = theme.as_ref().and_then(|t| t.scheme_color(&format!("accent{}", i % 6 + 1)));
             format!(
@@ -261,6 +339,7 @@ impl SheetsView {
                 let (x, y, w, h) = grid.chart_box(c);
                 let look = c.look();
                 let mut categories = Vec::new();
+                let mut above = Vec::new();
                 let mut shown_dates = None;
                 let series = c
                     .series
@@ -281,22 +360,39 @@ impl SheetsView {
                             .and_then(|f| ref_cells(sheets, f))
                             .map(|(si, cells)| cells.iter().map(|&at| crate::display(doc, si, at)).collect::<Vec<_>>());
                         if categories.is_empty() && (!scatter || c.kind == ChartKind::Scatter) {
-                            categories = shown.unwrap_or(cats);
+                            let format = ink.and_then(|s| look?.groups[s.group].x.format.as_deref());
+                            if let Some((names, over)) = category_levels(sheets, ser, |s, at| crate::display(doc, s, at)) {
+                                (categories, above) = (names, over);
+                            } else if let Some((format, xs)) = format.zip(xs.as_ref()) {
+                                let show =
+                                    |v: &Option<f64>| v.map_or(String::new(), |v| numfmt::format(&Value::Number(v), format, dates).text);
+                                categories = xs.iter().map(show).collect();
+                            } else {
+                                categories = shown.unwrap_or(cats);
+                            }
                             shown_dates = look.filter(|_| !scatter).and_then(|l| dates_shown(l, xs.as_deref()));
                             if let Some(shown) = &shown_dates {
                                 keep(&mut categories, shown);
                             }
                         }
+                        let name = name.unwrap_or_else(|| format!("Series {}", i + 1));
+                        let mut look = ink.map(|s| {
+                            let mut ink = SeriesInk::new(s, theme.as_ref());
+                            let cells = ref_cells(sheets, &ser.values);
+                            ink.labels = labels(s, &name, &categories, &values, |i, v, format| match (format, &cells) {
+                                (Some(f), _) => numfmt::format(&Value::Number(v), f, dates).text,
+                                (None, Some((sheet, cells))) if i < cells.len() => crate::display(doc, *sheet, cells[i]),
+                                _ => numfmt::general(v),
+                            });
+                            ink
+                        });
                         if let Some(shown) = shown_dates.as_deref().filter(|_| !scatter) {
                             keep(&mut values, shown);
+                            if let Some(ink) = &mut look {
+                                ink.keep(shown);
+                            }
                         }
-                        SeriesView {
-                            name: name.unwrap_or_else(|| format!("Series {}", i + 1)),
-                            color: ser.color.as_deref().and_then(css),
-                            values,
-                            x: if scatter { xs } else { None },
-                            look: ink.map(|s| SeriesInk::new(s, theme.as_ref())),
-                        }
+                        SeriesView { name, color: ser.color.as_deref().and_then(css), values, x: if scatter { xs } else { None }, look }
                     })
                     .collect();
                 ChartView {
@@ -316,6 +412,7 @@ impl SheetsView {
                     range: data_range(c, &s.name),
                     groups: look.map(|l| l.groups.clone()),
                     blanks: look.and_then(|l| l.blanks.clone()),
+                    above,
                     listed: look.and_then(|l| l.legend.clone()),
                 }
             })
