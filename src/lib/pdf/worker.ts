@@ -6,12 +6,14 @@ import initWasm, {
   inspectPdf,
   renderDocumentToPdf,
   renderSheetPages,
+  textOutlines,
 } from './wasm/office_pdf_wasm.js'
 
 export type PdfWorkerRequest =
   | { id: number; kind: 'renderDocument'; docJson: string; mediaPack: Uint8Array; fontPack: Uint8Array }
   | { id: number; kind: 'renderSheetPages'; docJson: string; pages: Uint8Array[]; fontPack: Uint8Array }
   | { id: number; kind: 'imagesToPdf'; pagesJson: string; mediaPack: Uint8Array; fontPack: Uint8Array }
+  | { id: number; kind: 'textOutlines'; requests: string; fontPack: Uint8Array }
   | { id: number; kind: 'inspectPdf'; pdfBytes: Uint8Array }
   | { id: number; kind: 'injectOcrTextLayer'; pdfBytes: Uint8Array; layersJson: string; fontPack: Uint8Array; allowSigned?: boolean }
 
@@ -51,6 +53,11 @@ self.onmessage = async (event: MessageEvent<PdfWorkerRequest>) => {
         const bytes = imagesToPdf(msg.pagesJson, msg.mediaPack, msg.fontPack)
         const reply: PdfWorkerResponse = { id: msg.id, kind: 'bytes', bytes }
         self.postMessage(reply, [bytes.buffer])
+        return
+      }
+      case 'textOutlines': {
+        const reply: PdfWorkerResponse = { id: msg.id, kind: 'json', json: textOutlines(msg.requests, msg.fontPack) }
+        self.postMessage(reply)
         return
       }
       case 'inspectPdf': {

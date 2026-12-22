@@ -183,6 +183,29 @@ impl SlidesDoc {
         }
     }
 
+    /// The texts of WordArt drawn without their outlines so far, `[{ font, text, rtl }]`, or `""` for
+    /// none. `all` asks for the whole deck's first.
+    #[wasm_bindgen(js_name = takeWantedOutlines)]
+    pub fn take_wanted_outlines(&mut self, all: bool) -> String {
+        if all {
+            self.view.want_outlines(&mut JsMeasurer(&self.host));
+        }
+        let wanted = self.view.take_wanted_outlines();
+        if wanted.is_empty() {
+            String::new()
+        } else {
+            json(&wanted)
+        }
+    }
+
+    /// The outlines of `requests` (from `takeWantedOutlines`), `[{ width, d } | null]`. The slides
+    /// have to be drawn again after.
+    #[wasm_bindgen(js_name = giveOutlines)]
+    pub fn give_outlines(&mut self, requests: &str, outlines: &str) -> Result<(), JsError> {
+        self.view.give_outlines(serde_json::from_str(requests).map_err(err)?, serde_json::from_str(outlines).map_err(err)?);
+        Ok(())
+    }
+
     /// The frames on a slide, as the inspector reads them.
     pub fn elements(&mut self, index: usize) -> String {
         let mut m = JsMeasurer(&self.host);
@@ -452,6 +475,7 @@ impl SlidesDoc {
                 out = serde_json::json!({ "matched": all.len(), "changed": v.replace(&all, &self.query, &text) });
             }
         }
+        v.fit_text(&mut m);
         v.sync_caret();
         Ok(json(&out))
     }

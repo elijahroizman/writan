@@ -10,9 +10,13 @@
 //! A `OnceLock` compiles it into indexed operands, so preset rendering allocates
 //! only the returned paths and their strings. Custom XML uses the same compiler.
 
+mod warp;
+
 use std::{fmt::Write, sync::OnceLock};
 
 use office_core::xml::{ns, Element};
+
+pub use warp::{warp, Curve};
 
 const EMU_PER_PX: f64 = 9525.0;
 const ANGLE_RAD: f64 = std::f64::consts::PI / 10_800_000.0;
@@ -439,7 +443,8 @@ impl Definition {
         Some(def)
     }
 
-    fn evaluate(&self, w: f64, h: f64, adjust: &[(String, String)]) -> Option<Geometry> {
+    /// Works out the guides for a size in pixels, and gives `f` them and the size in EMUs.
+    fn with_values<T>(&self, w: f64, h: f64, adjust: &[(String, String)], f: impl FnOnce(&[f64], f64, f64) -> Option<T>) -> Option<T> {
         if w < 0.0 || h < 0.0 || !(w * EMU_PER_PX).is_finite() || !(h * EMU_PER_PX).is_finite() {
             return None;
         }
@@ -463,12 +468,18 @@ impl Definition {
                 guide.formula.evaluate(values, w, h)
             };
         }
-        let [l, t, r, b] = self.rect.map_or([0.0, 0.0, w, h], |rect| rect.map(|a| a.value(values, w, h)));
-        let mut paths = Vec::with_capacity(self.paths.len());
-        for path in &self.paths {
-            paths.push(path.render(values, w, h)?);
-        }
-        Some(Geometry { paths, text_rect: (l / EMU_PER_PX, t / EMU_PER_PX, r / EMU_PER_PX, b / EMU_PER_PX) })
+        f(values, w, h)
+    }
+
+    fn evaluate(&self, w: f64, h: f64, adjust: &[(String, String)]) -> Option<Geometry> {
+        self.with_values(w, h, adjust, |values, w, h| {
+            let [l, t, r, b] = self.rect.map_or([0.0, 0.0, w, h], |rect| rect.map(|a| a.value(values, w, h)));
+            let mut paths = Vec::with_capacity(self.paths.len());
+            for path in &self.paths {
+                paths.push(path.render(values, w, h)?);
+            }
+            Some(Geometry { paths, text_rect: (l / EMU_PER_PX, t / EMU_PER_PX, r / EMU_PER_PX, b / EMU_PER_PX) })
+        })
     }
 }
 

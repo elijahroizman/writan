@@ -451,3 +451,15 @@ fn sizes_no_slide_has_stay_drawable() {
     );
     check(&frame(&deck("", &shape("ellipse", &path, ""))));
 }
+
+#[test]
+fn the_shadow_of_upright_text_stands_with_it() {
+    let shadow = r#"<a:effectLst><a:outerShdw dist="38100"><a:srgbClr val="000000"/></a:outerShdw></a:effectLst>"#;
+    let text = format!(
+        "<p:txBody><a:bodyPr vert=\"eaVert\"/><a:p><a:r><a:rPr sz=\"1800\">{shadow}</a:rPr><a:t>\u{7E26}</a:t></a:r></a:p></p:txBody>"
+    );
+    let items = frame(&deck("", &shape("rect", "<a:noFill/>", &text)));
+    let [Item::Group { items, .. }] = &items[..] else { panic!("{items:?}") };
+    let [Item::Layer(shadow), Item::Group { rot: turned, .. }] = &items[..] else { panic!("{items:?}") };
+    assert!(matches!(&shadow.items[..], [Item::Group { rot, .. }] if rot == turned), "{shadow:?}");
+}
