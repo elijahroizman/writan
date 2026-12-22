@@ -27,6 +27,9 @@ export interface CollabDoc {
   /** Takes back what `clients` (one a line) changed from the relay's number `from` on, or with
    * `dry` only says what that would do: how much changes, and how much stays (agentEdits.ts). */
   collabUndo(clients: string, from: number, dry: boolean): Uint32Array
+  /** A picture's bytes and type, also once nothing in the document shows it any more. */
+  media(id: string): Uint8Array | undefined
+  mediaType(id: string): string | undefined
 }
 
 /**
