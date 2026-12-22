@@ -1987,6 +1987,7 @@ button.section-title:hover {
 }
 
 .waiting-detail {
+  white-space: pre-line;
   font-size: 12px;
   overflow-wrap: anywhere;
   user-select: text;

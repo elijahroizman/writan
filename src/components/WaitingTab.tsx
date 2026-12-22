@@ -2,6 +2,7 @@
 // kept from the last run can't be put back.
 
 import { useState } from 'react'
+import { withNetworkHint } from '../collab/network'
 import { parseRemotePath, useRemote } from '../lib/remote'
 import { retryServer } from '../lib/servers'
 import type { DocTab } from '../state/workspace'
@@ -37,7 +38,7 @@ export function WaitingTab({ tab }: { tab: DocTab }) {
             ? `Your unsaved edits to “${tab.title}” are kept on this computer. They come back when ${server} can be reached.`
             : `“${tab.title}” opens when ${server} can be reached.`}
         </p>
-        {message && <p className="faint waiting-detail">{message}</p>}
+        {message && <p className="faint waiting-detail">{withNetworkHint(message)}</p>}
         <Button variant="primary" onClick={() => void retry()}>
           Retry
         </Button>

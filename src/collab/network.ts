@@ -50,5 +50,8 @@ export function openNetworkSettings() {
 export const NETWORK_ASK = 'Writan needs to reach your local network to join. When macOS asks, choose Allow.'
 /** After it was turned down, or nobody answered. */
 export const NETWORK_DENIED = 'Writan can’t reach your local network. Turn on Writan in System Settings › Privacy & Security › Local Network, then try again.'
-/** With what ssh said when macOS may be the reason. The server could also just be off. */
-export const NETWORK_MAYBE = 'macOS may be keeping Writan off your local network. If it asks, choose Allow. Otherwise turn on Writan in System Settings › Privacy & Security › Local Network. Then try again.'
+/** What ssh said, and what may be behind it when macOS could be the reason. The server could also just be off. */
+export const withNetworkHint = (said: string) =>
+  isNetworkRefusal(said)
+    ? `${said}\nmacOS may be keeping Writan off your local network. If it asks, choose Allow. Otherwise turn on Writan in System Settings › Privacy & Security › Local Network. Then try again.`
+    : said
