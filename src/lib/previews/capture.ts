@@ -5,6 +5,7 @@
 // Loaded lazily, the first time an editor that can draw a preview registers.
 
 import { diskDigest, getEditor, previewHooks, useWorkspace } from '../../state/workspace'
+import { isServerPath } from '../remote'
 import { previewStamp, putPreview } from './store'
 
 const FIRST_DELAY = 1500
@@ -47,7 +48,8 @@ async function draw(tabId: string, w: Watched) {
   if (!tab) return stop(tabId)
   const path = tab.path
   const editor = getEditor(tabId)
-  if (!path || tab.dirty || !editor?.preview || !recents.some((r) => r.path === path)) return
+  // A preview is stored on this computer, and a server's file has to stay there.
+  if (!path || isServerPath(path) || tab.dirty || !editor?.preview || !recents.some((r) => r.path === path)) return
 
   const key = editor.previewKey?.()
   // Editing, reloading or saving replaces the tab record. A different editor can also take its

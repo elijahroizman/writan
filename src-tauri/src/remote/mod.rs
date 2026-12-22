@@ -22,6 +22,7 @@
 
 pub mod askpass;
 pub mod client;
+pub mod delta;
 pub mod host;
 pub mod pair;
 pub mod proto;

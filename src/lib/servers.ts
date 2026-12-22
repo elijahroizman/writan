@@ -38,11 +38,6 @@ interface Servers {
 
 export const useServers = create<Servers>(() => ({ states: {}, questions: [], transfers: {} }))
 
-const OFFLINE = '__WRITAN_OFFLINE__'
-
-/** Whether a file command failed because its server can't be reached, not because of the file. */
-export const isOffline = (err: unknown) => String((err as Error)?.message ?? err).includes(OFFLINE)
-
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import('@tauri-apps/api/core')
   return invoke<T>(cmd, args)
