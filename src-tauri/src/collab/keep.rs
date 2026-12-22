@@ -17,8 +17,6 @@ use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use serde_json::value::RawValue;
-
 use super::relay::{ConnId, Outgoing, MAX_FRAME};
 use super::store::{Op, Record, Store, StoreError};
 
@@ -50,9 +48,8 @@ struct Waiting {
 /// One session's file, and what waits for it.
 pub struct Keeper {
     phase: Phase,
-    /// The name of the changes so far (`store::chain`), and how many there are.
-    h: String,
-    entries: usize,
+    /// How many of the session's changes it has.
+    changes: usize,
     /// The numbers of the last record, and of the last that's on disk. The head is 1.
     last: u64,
     kept: u64,
@@ -65,11 +62,10 @@ pub struct Keeper {
 
 impl Keeper {
     /// For a session whose file is being made, until [`Keeper::opened`].
-    pub fn new(epoch: String) -> Keeper {
+    pub fn new() -> Keeper {
         Keeper {
             phase: Phase::Opening(Vec::new()),
-            h: epoch,
-            entries: 0,
+            changes: 0,
             last: 1,
             kept: 0,
             waiting: VecDeque::new(),
@@ -79,8 +75,8 @@ impl Keeper {
     }
 
     /// How many of the session's changes it has.
-    pub fn entries(&self) -> usize {
-        self.entries
+    pub fn changes(&self) -> usize {
+        self.changes
     }
 
     pub fn is_off(&self) -> bool {
@@ -104,17 +100,8 @@ impl Keeper {
     }
 
     /// Adds the relay's next change.
-    pub fn change(
-        &mut self,
-        entry: &RawValue,
-        done: impl Fn(u64) -> Done,
-    ) -> Result<(), StoreError> {
-        self.entries += 1;
-        if self.is_off() {
-            return Ok(());
-        }
-        let op = Op::after(&self.h, entry.get()).ok_or(StoreError::OutOfOrder)?;
-        self.h = op.h().to_owned();
+    pub fn change(&mut self, op: Op, done: impl Fn(u64) -> Done) -> Result<(), StoreError> {
+        self.changes += 1;
         self.add(Record::Op(op), done)
     }
 
@@ -272,7 +259,7 @@ mod tests {
 
     #[test]
     fn what_waited_for_someone_whos_gone_doesnt_count_as_waiting() {
-        let mut keeper = Keeper::new("e".into());
+        let mut keeper = Keeper::new();
         let send = |conn| Outgoing::Send(conn, "{}".into());
         // The file is still being made, so everything waits.
         assert!(keeper.pass(vec![send(7)]).is_empty());

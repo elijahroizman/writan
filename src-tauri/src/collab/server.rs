@@ -149,9 +149,11 @@ impl State {
         let keep = self.keep.as_mut().expect("checked above");
         let keeper = keep.sessions.get_mut(session).expect("made above");
         let done = Keep::done(&keep.state, session);
+        let gone = keeper.is_off();
         let mut added = Ok(());
-        for entry in self.relay.entries(session, keeper.entries()) {
-            added = added.and_then(|()| keeper.change(entry, &done));
+        let new = self.relay.changes(session, keeper.changes());
+        for op in new.take_while(|_| !gone) {
+            added = added.and_then(|()| keeper.change(op, &done));
         }
         let mut rest = Vec::with_capacity(out.len());
         for o in out {
@@ -182,14 +184,10 @@ impl State {
         let Some(keep) = &mut self.keep else {
             return false;
         };
-        let mut epoch = [0; 8];
-        let _ = getrandom::fill(&mut epoch);
-        let epoch = format!("{:016x}", u64::from_be_bytes(epoch));
-        let Some((head, opening)) = self.relay.head(session, epoch.clone()) else {
+        let Some((head, opening)) = self.relay.head(session) else {
             return false;
         };
-        keep.sessions
-            .insert(session.to_owned(), Keeper::new(epoch.clone()));
+        keep.sessions.insert(session.to_owned(), Keeper::new());
         let (create, state) = (keep.create.clone(), keep.state.clone());
         keep::spawn(move || make_file(&*create, &state, &head, &opening));
         true
