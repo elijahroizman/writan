@@ -643,6 +643,12 @@ impl WordDoc {
         self.view.page_has_story(page, if which == "footer" { StoryKind::Footer } else { StoryKind::Header })
     }
 
+    /// What the header or footer on `page` says, with `{page}` and `{pages}` for page numbers.
+    #[wasm_bindgen(js_name = headerFooterText)]
+    pub fn header_footer_text(&self, page: usize, which: &str) -> Option<String> {
+        self.view.header_footer_text(page, if which == "footer" { StoryKind::Footer } else { StoryKind::Header })
+    }
+
     /// Puts a picture in at the selection, `width` by `height` pixels (shrunk to fit the page).
     #[wasm_bindgen(js_name = insertImage)]
     pub fn insert_image(&mut self, bytes: &js_sys::Uint8Array, content_type: &str, width: f64, height: f64) {

@@ -114,6 +114,27 @@ export const WORD_TOOLS: Tool[] = [
     },
   },
   {
+    name: 'insert_page_break',
+    description: 'Word: starts paragraph `before` on a new page.',
+    inputSchema: { type: 'object', properties: { document: doc, before: paraRef('The one to start the page with') }, required: ['document', 'before'] },
+  },
+  {
+    name: 'set_header_footer',
+    description:
+      'Word: sets the text of the header or footer at the top or bottom of every page, making it if there is none, and says what it replaced. {page} in the text is the page’s number and {pages} how many there are, like "Page {page} of {pages}".',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        which: { type: 'string', enum: ['header', 'footer'] },
+        text: { type: 'string', description: 'One paragraph per line. "" empties it.' },
+        align: { type: 'string', enum: ['left', 'center', 'right'] },
+        page: { type: 'integer', description: 'A page that has it, when the first page or a section has its own. Default 1.' },
+      },
+      required: ['document', 'which', 'text'],
+    },
+  },
+  {
     name: 'edit_picture',
     description:
       'Word: resizes or crops a picture in paragraph `paragraph`, or resets it to its own size, uncropped.',
@@ -154,7 +175,7 @@ const sameList = (a: number[], b: number[]) => a.length === b.length && a.slice(
 /** Whether paragraph `b` comes straight after `a` in the same list, with no other block between. */
 const nextTo = (a: number[], b: number[]) => sameList(a, b) && b[b.length - 1] === a[a.length - 1] + 1
 
-const shown = (t: string) => t.replace(/￼/g, '[picture]')
+const shown = (t: string) => t.replace(/￼/g, '[picture]').replace(/\f/g, '[page break]')
 
 /** `[7 #k3f9x2]`, or `[7]` for an empty paragraph. */
 const label = (n: number, id: string | null | undefined) => (id ? `[${n} ${id}]` : `[${n}]`)
@@ -190,6 +211,12 @@ export interface ReadContext {
   legend?: boolean
 }
 
+/** What a page's header or footer says, as set_header_footer takes it; null when it has none. */
+function headerFooter(e: WordEngine, page: number, which: string): string | null {
+  const text = e.doc.headerFooterText(page - 1, which)
+  return text === undefined ? null : shown(text).trim()
+}
+
 export function readWord(e: WordEngine, args: Args, ctx: ReadContext = {}): string {
   const paras = paragraphsOf(e)
   const { history, version } = ctx
@@ -216,7 +243,11 @@ export function readWord(e: WordEngine, args: Args, ctx: ReadContext = {}): stri
   const to = Math.min(paras.length, at('to') ?? paras.length)
   const whole = from === 1 && to === paras.length
   const who = whole && history ? history.summary() : ''
-  return [...notes, head, ...(who ? [who] : []), ...lines(e, from, to, history, said)].join('\n')
+  const around = whole ? ['header', 'footer'].flatMap((which) => {
+    const text = headerFooter(e, 1, which)
+    return text ? [`The first page’s ${which}: “${text}”`] : []
+  }) : []
+  return [...notes, head, ...around, ...(who ? [who] : []), ...lines(e, from, to, history, said)].join('\n')
 }
 
 /** For each paragraph, by number, the messages that name its id, latest last; at most three each. */
@@ -942,6 +973,46 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       select(e, [p.path, 0])
       e.run({ cmd: 'table', op, color: op === 'fill' ? (color!.toLowerCase() === 'none' ? null : hexColor(color!, 'The color')) : null })
       return { text: 'Done.', after: () => `\n${plural(paragraphsOf(e).length, 'paragraph')} now. Read the document again for their numbers.` }
+    }
+    case 'insert_page_break': {
+      const n = need(at('before'), 'the paragraph to start a page with')
+      const p = para(paras, n)
+      if (p.path.length !== 1) throw new ToolError(`Paragraph ${n} is in a table. A page break goes before the table: give the paragraph above it, or put one there first.`)
+      select(e, [p.path, 0])
+      e.run({ cmd: 'pageBreak' })
+      return { text: `Paragraph ${n} starts a new page, page ${e.state.page.current}.` }
+    }
+    case 'set_header_footer': {
+      const which = need(str(args, 'which'), 'which: header or footer')
+      if (which !== 'header' && which !== 'footer') throw new ToolError('which is header or footer.')
+      const text = str(args, 'text')
+      if (text === undefined) throw new ToolError(`Give the ${which}’s text, or "" to empty it.`)
+      const align = str(args, 'align')
+      if (align !== undefined && !['left', 'center', 'right'].includes(align)) throw new ToolError('align is left, center or right.')
+      const total = e.state.page.total
+      const page = int(args, 'page') ?? 1
+      if (page < 1 || page > total) throw new ToolError(`There’s no page ${page}; the document has ${plural(total, 'page')}.`)
+      const was = headerFooter(e, page, which)
+      if (!text && was === null) return { text: `There’s no ${which} to empty.` }
+      try {
+        if (e.run({ cmd: 'editHeaderFooter', page: page - 1, which }) !== true) throw new ToolError(`This document can’t have a ${which}.`)
+        grouped(e, () => {
+          e.run({ cmd: 'selectAll' })
+          e.run({ cmd: 'delete', word: false })
+          for (const [i, line] of text.replace(/\r\n?/g, '\n').split('\n').entries()) {
+            if (i) e.run({ cmd: 'enter' })
+            if (align) e.run({ cmd: 'align', to: align })
+            for (const part of line.split(/(\{pages?\})/)) {
+              if (part === '{page}' || part === '{pages}') e.run({ cmd: 'pageField', field: part === '{page}' ? 'PAGE' : 'NUMPAGES' })
+              else if (part) e.run({ cmd: 'insertText', text: part })
+            }
+          }
+        })
+      } finally {
+        // The other tools work in the body.
+        e.run({ cmd: 'exitHeaderFooter' })
+      }
+      return { text: `${text ? `Set the ${which}` : `Emptied the ${which}`}${was ? `, which said “${clip(was)}”` : ''}. view_document shows it.` }
     }
     case 'edit_picture': {
       const n = need(at('paragraph'), 'paragraph')

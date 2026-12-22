@@ -37,6 +37,8 @@ export interface Ask {
   agent: AskAgent
   tab: string
   anchor: Anchor
+  /** What the person typed, to ask again if it fails. */
+  instruction: string
   state: 'starting' | 'working' | 'done' | 'failed' | 'stopped'
   /** The agent's copy in the document once it joined, as its peer's `client`. */
   client: string | null
@@ -45,8 +47,9 @@ export interface Ask {
 }
 
 interface AskState {
-  /** The box, while it's open, and what had the focus before it. */
-  asking: { tab: string; anchor: Anchor; focus: HTMLElement | null } | null
+  /** The box, while it's open, and what had the focus before it. `text` and `agent` are a
+   * failed ask's, to change or send again. */
+  asking: { tab: string; anchor: Anchor; focus: HTMLElement | null; text?: string; agent?: AskAgent } | null
   asks: Record<string, Ask>
 }
 
@@ -77,13 +80,25 @@ export function canAsk(): boolean {
   return (isTauri || !!stand()) && !!kind && KINDS.has(kind)
 }
 
-/** Opens the box at the selection in the tab in front, or closes it. */
+/** Opens the box at the selection in the tab in front, or closes it. After an ask that failed there,
+ * it opens with what was asked. */
 export function toggleAsk() {
   if (useAsk.getState().asking) return closeAsk()
   if (!canAsk()) return
   const tab = useWorkspace.getState().activeId
+  const failed = Object.values(useAsk.getState().asks).findLast((a) => a.tab === tab && a.state === 'failed')
+  if (failed) return askAgain(failed.id)
   const focus = document.activeElement instanceof HTMLElement ? document.activeElement : null
   useAsk.setState({ asking: { tab, anchor: anchorIn(tab), focus } })
+}
+
+/** Opens the box again with what a failed ask said, to change or send again, in place of its note. */
+export function askAgain(id: string) {
+  const a = useAsk.getState().asks[id]
+  if (!a) return
+  const focus = document.activeElement instanceof HTMLElement && !document.activeElement.closest('.ask-note') ? document.activeElement : null
+  useAsk.setState({ asking: { tab: a.tab, anchor: a.anchor, focus, text: a.instruction, agent: a.agent } })
+  dismissAsk(id)
 }
 
 export function closeAsk({ refocus = true } = {}) {
@@ -164,7 +179,7 @@ export async function ask(tab: string, agent: AskAgent, instruction: string, anc
     // The agents' names and logos load with the first agent, not with Writan.
     throw new Error(`${(await import('./identity')).AGENTS[agent].name} is still starting here. Ask again once it’s in the document.`)
   }
-  useAsk.setState((s) => ({ asks: { ...s.asks, [id]: { id, agent, tab, anchor, state: 'starting', client: null, note: null } } }))
+  useAsk.setState((s) => ({ asks: { ...s.asks, [id]: { id, agent, tab, anchor, instruction, state: 'starting', client: null, note: null } } }))
   await listening()
   // Finding the command can take a few seconds (a login shell): the note shows meanwhile, with Stop.
   void native()

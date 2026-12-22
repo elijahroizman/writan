@@ -7,7 +7,7 @@
 //   cd src-tauri && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
 // SHOTS=dir saves screenshots and the agent's view of a slide and a page.
 import { writeFileSync } from 'node:fs'
-import { launch, start, check, done, giveName } from './harness.mjs'
+import { BASE, launch, start, check, done, giveName } from './harness.mjs'
 
 const MCP = process.env.MCP_URL ?? 'http://127.0.0.1:47812/mcp/agents-test-token'
 const shots = process.env.SHOTS
@@ -130,7 +130,7 @@ try {
   check('add_picture puts in a picture from data, sized and placed, keeping its proportions', !noodles.error && /picture “Noodles”: at x 40, y 200, 400 × 200/.test(noodles.text), noodles.text)
   await waitFor(([n, id]) => JSON.parse(window.__slides.doc.elements(n - 1)).some((el) => el.id === id && el.type === 'image'), [n, p1])
   check('the host gets the picture', true)
-  const logo = await codex.call('add_picture', { document: deck, slide: n, url: 'http://localhost:1420/favicon.svg', height: 120 })
+  const logo = await codex.call('add_picture', { document: deck, slide: n, url: `${BASE}favicon.svg`, height: 120 })
   const p2 = idIn(logo.text)
   check('add_picture takes an address too', !logo.error && / × 120/.test(logo.text), logo.text)
   const notPicture = await codex.call('add_picture', { document: deck, slide: n, data: btoa('just some text, not a picture') })
@@ -297,6 +297,21 @@ try {
   const tbl = await codex.call('insert_table', { document: docId, after: 4, cells: [['Dish', 'Price'], ['Pad thai', '$12']] })
   check('insert_table puts in a filled table', !tbl.error && /row 2, column 2\) \$12/.test(tbl.text), tbl.text)
   const cellPara = Number(/\[(\d+)\] \(in a table, row 2, column 1\)/.exec(tbl.text)?.[1])
+  const brk = await codex.call('insert_page_break', { document: docId, before: 2 })
+  check('insert_page_break starts a paragraph on a new page', !brk.error && /Paragraph 2 starts a new page, page 2\./.test(brk.text), brk.text)
+  const cellBreak = await codex.call('insert_page_break', { document: docId, before: cellPara })
+  check('and says why it can’t in a table', cellBreak.error && /in a table/.test(cellBreak.text), cellBreak.text)
+  const footerSet = await codex.call('set_header_footer', { document: docId, which: 'footer', text: 'Menu\nPage {page} of {pages}', align: 'center' })
+  check('set_header_footer makes a footer', !footerSet.error && /Set the footer\./.test(footerSet.text), footerSet.text)
+  const headerSet = await codex.call('set_header_footer', { document: docId, which: 'header', text: 'Draft' })
+  check('and a header', !headerSet.error, headerSet.text)
+  const headerNow = await codex.call('set_header_footer', { document: docId, which: 'header', text: 'Final' })
+  check('and says what it replaced', !headerNow.error && /which said “Draft”/.test(headerNow.text), headerNow.text)
+  const framed = (await codex.call('read_document', { document: docId })).text
+  check('read_document gives both', framed.includes('header: “Final”') && framed.includes('footer: “Menu\nPage {page} of {pages}”') && framed.includes('[page break]'), framed)
+  await a.page.waitForFunction(() => /Page 1 of 2/.test(document.querySelector('.docx-pages')?.textContent ?? ''))
+  check('the person sees the page number', true)
+  for (const undone of ['Final', 'Draft', 'footer', 'break']) await codex.call('undo', { document: docId }).then((r) => check(`undo takes back the ${undone}`, !r.error && /Undone/.test(r.text), r.text))
   const row = await codex.call('edit_table', { document: docId, paragraph: cellPara, action: 'add_row_below' })
   check('edit_table adds a row', !row.error, row.text)
   const afterRow = (await codex.call('read_document', { document: docId })).text

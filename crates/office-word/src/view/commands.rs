@@ -2747,7 +2747,40 @@ impl WordView {
         self.exit_header_footer();
     }
 
-    /// Inserts a page number field: `PAGE`, or `PAGE_X_OF_Y` for "1 of 3".
+    /// What the header or footer on `page` says, a paragraph a line, with `{page}` and `{pages}`
+    /// for page number fields. `None` if the page has none.
+    pub fn header_footer_text(&self, page: usize, kind: StoryKind) -> Option<String> {
+        fn read(blocks: &[Block], out: &mut Vec<String>) {
+            for b in blocks {
+                match b {
+                    Block::Paragraph(p) => out.push(
+                        p.content
+                            .iter()
+                            .map(|i| match i {
+                                Inline::Text(r) => r.text.clone(),
+                                Inline::Raw { xml } if xml.is(ns::W, "fldSimple") => match xml.attr_ns(ns::W, "instr").map(str::trim) {
+                                    Some(i) if i.starts_with("PAGE") => "{page}".into(),
+                                    Some(i) if i.starts_with("NUMPAGES") => "{pages}".into(),
+                                    _ => text::OBJECT.to_string(),
+                                },
+                                Inline::Break { .. } => " ".into(),
+                                _ => text::OBJECT.to_string(),
+                            })
+                            .collect(),
+                    ),
+                    Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).for_each(|c| read(&c.blocks, out)),
+                    _ => {}
+                }
+            }
+        }
+        let p = self.pages.get(page)?;
+        let story = if kind == StoryKind::Header { p.header } else { p.footer }?;
+        let mut out = Vec::new();
+        read(self.blocks(StoryId::Story(story)), &mut out);
+        Some(out.join("\n"))
+    }
+
+    /// Inserts a page number field: `PAGE`, `NUMPAGES`, or `PAGE_X_OF_Y` for "1 of 3".
     pub fn insert_page_field(&mut self, field: &str) {
         let simple = |instr: &str| Inline::Raw {
             xml: Element::new(ns::W, "fldSimple")
@@ -2756,7 +2789,7 @@ impl WordView {
         };
         self.begin_group();
         let sel = self.sel.clone();
-        let e = self.replace_sel(&sel, |root, at| edit::insert_inline(root, at, simple("PAGE")));
+        let e = self.replace_sel(&sel, |root, at| edit::insert_inline(root, at, simple(if field == "NUMPAGES" { field } else { "PAGE" })));
         self.apply_edit(e, None);
         if field == "PAGE_X_OF_Y" {
             self.insert_text(" of ");
