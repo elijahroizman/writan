@@ -361,7 +361,7 @@ impl Ctx<'_> {
     fn width(&mut self, style: StyleId, text: &str) -> f64 {
         let s = self.styles.get(style);
         let font = self.styles.font(style);
-        if s.caps || s.small_caps {
+        if s.caps || s.small_caps || s.symbols.is_some() {
             let upper = s.transform(text).into_owned();
             self.measure.width(self.host, font, &upper)
         } else {
