@@ -142,11 +142,24 @@ export function darkHtml(html: string, dark = current, lines: 'border' | 'ink' =
  * a light fill is drawn dark; a dark or picture one isn't. A chart keeps it behind it.
  */
 export function slidePaper(html: string): string | null {
-  const bg = /^<div class="rc" style="[^"]*;background:([^"<>]*)"><\/div>(<div class="im" style="left:0px;top:0px)?/.exec(html)
-  if (!bg || bg[2]) return null
-  const c = parseColor(bg[1])
+  const bg = /^<div class="rc" style="[^"]*;width:([\d.]+)px;height:([\d.]+)px;background:([^"<>]*)"><\/div>/.exec(html)
+  if (!bg || onPicture(html, Number(bg[1]) * Number(bg[2]))) return null
+  const c = parseColor(bg[3])
   // Light enough that black text was meant to read on it.
-  return c && c[3] === 1 && 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]) > 0.4 ? bg[1] : null
+  return c && c[3] === 1 && 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]) > 0.4 ? bg[3] : null
+}
+
+/**
+ * Whether a slide of this area has a picture over most of it, under its text. It can be the
+ * background, or a picture that fills the slide, its layout or its master.
+ */
+function onPicture(html: string, area: number): boolean {
+  const text = html.indexOf('<span')
+  const pictures = /<div class="im" style="[^"]*;width:([\d.]+)px;height:([\d.]+)px/g
+  for (let m = pictures.exec(html); m && (text === -1 || m.index < text); m = pictures.exec(html)) {
+    if (Number(m[1]) * Number(m[2]) >= area * 0.8) return true
+  }
+  return false
 }
 
 const lin = (v: number) => {
