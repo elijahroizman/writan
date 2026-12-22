@@ -702,6 +702,7 @@ fn para_spec(
         mark,
         line_gap: true,
         drawings: Vec::new(),
+        on_paper: Vec::new(),
         nowrap: !body.wrap,
         frame: None,
         grid: None,

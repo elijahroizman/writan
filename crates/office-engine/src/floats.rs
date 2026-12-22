@@ -257,13 +257,12 @@ impl Placer<'_> {
 /// Puts the drawings anchored in a placed paragraph in the way of the text after it. Answers the
 /// lowest any reaches.
 fn push_drawings(p: &ParaBox, gaps: &mut Vec<Gap>) -> f64 {
-    let from = gaps.len();
-    gaps.extend(
-        p.spec
-            .placed_floats(&p.layout.anchor_lines)
-            .map(|f| Gap { x: (f.left, f.right), y: (f.top, f.bottom), table: false, at: None, after: 0 }.down(p.y)),
-    );
-    gaps[from..].iter().map(|g| g.y.1).fold(0.0, f64::max)
+    let mut lowest: f64 = 0.0;
+    for f in p.spec.placed_floats(&p.layout.anchor_lines) {
+        gaps.extend(f.down(p.y).gaps());
+        lowest = lowest.max(p.y + f.bottom);
+    }
+    lowest
 }
 
 /// Lays the paragraph out around what's in its way with its first line at `top`, or as it is when
@@ -280,7 +279,12 @@ fn wrap(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, top: f64, gaps: &[Gap
     let mut met = 0;
     // Going around one makes it longer, so it can meet the next.
     for _ in 0..8 {
-        let meets = |g: &&Gap| g.meets((0.0, width), (top, top + p.layout.height)) || breaks && !g.table && g.y.1 > top;
+        // (All of an outline it reaches into, which is many gaps one under another.)
+        let mut end = top + p.layout.height;
+        while let Some(g) = gaps.iter().find(|g| !g.table && g.y.0 < end + 0.01 && g.y.1 > end + 0.02) {
+            end = g.y.1;
+        }
+        let meets = |g: &&Gap| g.meets((0.0, width), (top, end)) || breaks && !g.table && g.y.1 > top;
         let now: Vec<Gap> = gaps.iter().filter(meets).map(|g| g.down(-top)).collect();
         if now.len() <= met {
             break;
