@@ -2460,16 +2460,17 @@ async function restoreAnnotation(token: number) {
   return id
 }
 
-/** What a form field holds, to tell whether an edit changed it: its value, and which of its buttons or options is picked. */
-function fieldState(key: number, id: string): string {
+/** What a form field holds, to tell whether an edit changed it: its value, and which of its buttons or options is picked. And in how many places it shows. */
+function fieldState(key: number, id: string): { state: string; places: number } {
   const pc = ctx().acquirePage(indexOf(key))
   const annot = internals.getAnnotationByName(pc.pagePtr, id)
   try {
-    if (!annot) return ''
+    if (!annot) return { state: '', places: 0 }
     return pc.withFormHandle((form) => {
       const picked = [mod.FPDFAnnot_IsChecked(form, annot)]
       for (let i = mod.FPDFAnnot_GetOptionCount(form, annot) - 1; i >= 0; i--) picked.push(mod.FPDFAnnot_IsOptionSelected(form, annot, i))
-      return `${picked.map(Number)} ${wide((buf, len) => mod.EPDFAnnot_GetFormFieldRawValue(form, annot, buf, len))}`
+      const state = `${picked.map(Number)} ${wide((buf, len) => mod.EPDFAnnot_GetFormFieldRawValue(form, annot, buf, len))}`
+      return { state, places: mod.FPDFAnnot_GetFormControlCount(form, annot) }
     })
   } finally {
     if (annot) mod.FPDFPage_CloseAnnot(annot)
@@ -2477,13 +2478,17 @@ function fieldState(key: number, id: string): string {
   }
 }
 
-/** Fill in a form field. Returns whether that changed it: picking a radio button again doesn't. */
-async function setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number; selected?: boolean }): Promise<boolean> {
+/**
+ * Fill in a form field. Returns false if that didn't change it, as picking a radio button again doesn't,
+ * and otherwise whether it's drawn: 'undrawn' when it needs `drawField`, because it shows in more
+ * places or has letters PDFium has no font for.
+ */
+async function setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number; selected?: boolean }): Promise<false | 'drawn' | 'undrawn'> {
   forgetPage(key)
   const v = 'text' in value ? { kind: 'text' as const, text: value.text } : 'checked' in value ? { kind: 'checked' as const, checked: value.checked } : { kind: 'selection' as const, index: value.option, isSelected: value.selected ?? true }
   const before = fieldState(key, annot.id)
   // PDFium draws the button again even when it's already so, over the form's own drawing.
-  if ('checked' in value && before.startsWith(value.checked ? '1' : '0')) return false
+  if ('checked' in value && before.state.startsWith(value.checked ? '1' : '0')) return false
   fillingForm = true
   await task(engine.setFormFieldValue(doc!, page(key), annot as PdfWidgetAnnoObject, v)).finally(() => (fillingForm = false))
   // Its old answer's drawings are for nothing now, wherever the field shows.
@@ -2494,12 +2499,13 @@ async function setField(key: number, annot: PdfAnnotationObject, value: { text: 
     const most = field.type === PDF_FORM_FIELD_TYPE.TEXTFIELD ? field.maxLen : 0
     setFieldValue(key, annot.id, most ? [...value.text].slice(0, most).join('') : value.text)
   }
-  const changed = fieldState(key, annot.id) !== before
-  if (changed) {
-    xfaStale = true
-    keepDrawing(key, annot.id)
-  }
-  return changed
+  const { state, places } = fieldState(key, annot.id)
+  if (state === before.state) return false
+  xfaStale = true
+  keepDrawing(key, annot.id)
+  const { field } = annot as PdfWidgetAnnoObject
+  const text = 'text' in value ? value.text : 'options' in field ? field.options.map((o) => o.label).join('') : ''
+  return places > 1 || NEEDS_FONT.test(text) ? 'undrawn' : 'drawn'
 }
 
 // ── Search and outline

@@ -165,6 +165,7 @@ try {
   for (const [name, y] of [['Cyrillic', 92], ['Greek', 192], ['Czech', 292], ['Japanese', 392]]) assert.ok((await ink(y - 25, y + 5)) > 100, `${name} shows`)
   assert.ok((await asked()).includes('Yu Gothic'), 'the computer is asked for a Japanese font')
   assert.ok(loaded.some((u) => /Liberation/.test(u)), 'the bundled font is loaded for Cyrillic, Greek and Czech')
+  assert.ok(!loaded.some((u) => /office_pdf/.test(u)), 'without starting the PDF exporter, which would slow opening')
   await page.waitForTimeout(500)
   assert.deepEqual(await page.evaluate(() => [window.__asks, window.__methods.filter((m) => m === 'open').length]), [1, 2], 'the fonts are asked for once, and the file opened once')
   await close()

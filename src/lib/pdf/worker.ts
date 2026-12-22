@@ -1,7 +1,6 @@
 /// <reference lib="webworker" />
 
 import initWasm, {
-  decodeFont,
   imagesToPdf,
   injectOcrTextLayer,
   inspectPdf,
@@ -15,7 +14,6 @@ export type PdfWorkerRequest =
   | { id: number; kind: 'renderSheetPages'; docJson: string; pages: Uint8Array[]; fontPack: Uint8Array }
   | { id: number; kind: 'imagesToPdf'; pagesJson: string; mediaPack: Uint8Array; fontPack: Uint8Array }
   | { id: number; kind: 'textBox'; boxJson: string; fontPack: Uint8Array }
-  | { id: number; kind: 'decodeFont'; font: Uint8Array }
   | { id: number; kind: 'inspectPdf'; pdfBytes: Uint8Array }
   | { id: number; kind: 'injectOcrTextLayer'; pdfBytes: Uint8Array; layersJson: string; fontPack: Uint8Array; allowSigned?: boolean }
 
@@ -59,12 +57,6 @@ self.onmessage = async (event: MessageEvent<PdfWorkerRequest>) => {
         const [pdf, missing] = textBoxToPdf(msg.boxJson, msg.fontPack) as [Uint8Array, string]
         const reply: PdfWorkerResponse = { id: msg.id, kind: 'textBox', pdf, missing }
         self.postMessage(reply, [pdf.buffer])
-        return
-      }
-      case 'decodeFont': {
-        const bytes = decodeFont(msg.font)
-        const reply: PdfWorkerResponse = { id: msg.id, kind: 'bytes', bytes }
-        self.postMessage(reply, [bytes.buffer])
         return
       }
       case 'inspectPdf': {

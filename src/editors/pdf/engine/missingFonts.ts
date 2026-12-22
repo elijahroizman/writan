@@ -1,8 +1,8 @@
 // Fonts for text in a PDF whose own font isn't in the file, for letters PDFium's fonts don't have.
 // Loaded the first time a PDF needs them (see `getPageFonts` in worker.ts).
 
-import { pdfEngineClient } from '../../../lib/pdf/client'
-import { bundledFont, installedFont } from '../../../lib/pdf/fonts'
+import liberationSansUrl from '../../../engine/fonts/pdf/LiberationSans-Regular.ttf?url'
+import { installedFont } from '../../../lib/pdf/fonts'
 import { isTauri } from '../../../lib/platform'
 import { WESTERN, type FontWant, type PageFont } from './protocol'
 import { JAPANESE, KOREAN, SIMPLIFIED, TRADITIONAL } from './textDrawing'
@@ -20,8 +20,11 @@ export async function findPageFonts(wants: FontWant[]): Promise<PageFont[]> {
   const out: PageFont[] = []
   for (const charset of new Set(wants.map((w) => w.charset))) {
     if (charset === WESTERN) {
-      // Has Greek, Cyrillic, Hebrew and every Latin letter, with Arial's widths.
-      out.push({ charset, name: 'Liberation Sans', data: await pdfEngineClient.decodeFont(await bundledFont('liberation-sans:regular')) })
+      // Has Greek, Cyrillic, Hebrew and every Latin letter, with Arial's widths. It's bundled a second
+      // time as TrueType: unpacking the WOFF2 one would start the PDF exporter while the file opens.
+      const res = await fetch(liberationSansUrl)
+      if (!res.ok) throw new Error(`Failed to fetch a font: ${res.status}`)
+      out.push({ charset, name: 'Liberation Sans', data: new Uint8Array(await res.arrayBuffer()) })
       continue
     }
     if (!isTauri) continue

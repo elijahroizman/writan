@@ -777,12 +777,14 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         void run(async () => {
           const pageIdx = indexOfKey(key)
           const target = await recoveryTarget(key, pageIdx, annot)
-          if (!(await call((s) => s.engine.call('setField', [key, annot.raw, value])))) return
+          const filled = await call((s) => s.engine.call('setField', [key, annot.raw, value]))
+          if (!filled) return
           if (target) walRef.current.record({ t: 'setField', page: pageIdx, target, value })
           else walRef.current.invalidate()
           pdfRevisionRef.current++
           fieldsDirty.current = true
           refreshDirty()
+          if (filled === 'drawn') return touch(key)
           const shown = await call((s) => s.engine.call('drawField', [key, annot.raw])).catch((err) => {
             if (!isCancelled(err)) console.error('Drawing an answer failed', err)
             return [key]
