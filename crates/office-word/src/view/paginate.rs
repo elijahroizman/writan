@@ -353,6 +353,15 @@ fn adjust(units: &[Unit], i: usize, first: usize) -> usize {
     }
 }
 
+/// The number the page after `pages` shows, in section `si`: one more, unless the section starts
+/// there with a number of its own. Odd and even pages go by it, as in Word.
+fn next_shown(pages: &[Page], si: usize, start: Option<u32>) -> u32 {
+    match pages.last() {
+        Some(p) if p.section == si => p.shown + 1,
+        last => start.unwrap_or(last.map_or(0, |p| p.shown) + 1),
+    }
+}
+
 /// Header and footer story indexes for each kind a section has: (`default`, `first`, `even`).
 fn section_stories(doc: &Document, section: &Section, kind: StoryKind) -> Vec<(String, usize)> {
     let Some(w) = word(doc) else { return Vec::new() };
@@ -610,13 +619,14 @@ pub(super) fn paginate_incremental(
         let clean_parity_ok = can_reuse
             && matches!(sec_dirty, Some(SectionDirty::Clean))
             && !old_sec_pages.is_empty()
-            && (!has_even_hf || (pages.len() as u32 + 1).is_multiple_of(2) == old_sec_pages[0].number.is_multiple_of(2));
+            && (!has_even_hf || next_shown(&pages, si, section.page_start).is_multiple_of(2) == old_sec_pages[0].shown.is_multiple_of(2));
 
         // Fast path: completely untouched section whose starting page parity and endnotes still match.
         if clean_parity_ok && endnotes_same_as_old {
             for (old_p, old_cp) in old_sec_pages.iter().zip(old_sec_cps) {
                 let mut p = old_p.clone();
                 p.number = pages.len() as u32 + 1;
+                p.shown = next_shown(&pages, si, section.page_start);
                 pages.push(p);
                 checkpoints.push(old_cp.clone());
             }
@@ -675,13 +685,15 @@ pub(super) fn paginate_incremental(
                          footnotes_out: Vec<NoteSlice>,
                          pages: &mut Vec<Page>| {
             let number = pages.len() as u32 + 1;
-            let header = pick(&stories[0], n == 0, number.is_multiple_of(2));
-            let footer = pick(&stories[1], n == 0, number.is_multiple_of(2));
+            let shown = next_shown(pages, si, section.page_start);
+            let header = pick(&stories[0], n == 0, shown.is_multiple_of(2));
+            let footer = pick(&stories[1], n == 0, shown.is_multiple_of(2));
             let hh = view.story_height_cached(host, header, text_w);
             let body_y = emu_px(section.margin_top).max(if hh > 0.0 { emu_px(section.header) + hh } else { 0.0 });
             pages.push(Page {
                 section: si,
                 number,
+                shown,
                 width: w,
                 height: h,
                 top,
@@ -711,6 +723,7 @@ pub(super) fn paginate_incremental(
                 }
                 let mut p = old_p.clone();
                 p.number = pages.len() as u32 + 1;
+                p.shown = next_shown(&pages, si, section.page_start);
                 p.endnotes.clear();
                 p.endnotes_y = 0.0;
                 pages.push(p);
@@ -742,7 +755,7 @@ pub(super) fn paginate_incremental(
             // (or the section has no even header/footer).
             let parity_ok = old_sec_pages.is_empty()
                 || !has_even_hf
-                || (pages.len() as u32 + 1).is_multiple_of(2) == old_sec_pages[0].number.is_multiple_of(2);
+                || next_shown(&pages, si, section.page_start).is_multiple_of(2) == old_sec_pages[0].shown.is_multiple_of(2);
             if parity_ok {
                 let mut keep = 0usize;
                 while keep < old_sec_cps.len() {
@@ -756,6 +769,7 @@ pub(super) fn paginate_incremental(
                     for (old_p, old_cp) in old_sec_pages[..keep].iter().zip(&old_sec_cps[..keep]) {
                         let mut p = old_p.clone();
                         p.number = pages.len() as u32 + 1;
+                        p.shown = next_shown(&pages, si, section.page_start);
                         p.endnotes_y = 0.0;
                         pages.push(p);
                         checkpoints.push(old_cp.clone());
@@ -804,8 +818,8 @@ pub(super) fn paginate_incremental(
                                 if old_k > 0 {
                                     let old_cp = &old_sec_cps[old_k];
                                     let old_p = &old_sec_pages[old_k];
-                                    let next_num = pages.len() as u32 + 1;
-                                    let parity_ok = !has_even_hf || next_num.is_multiple_of(2) == old_p.number.is_multiple_of(2);
+                                    let next_num = next_shown(&pages, si, section.page_start);
+                                    let parity_ok = !has_even_hf || next_num.is_multiple_of(2) == old_p.shown.is_multiple_of(2);
                                     let new_y = view.sections[si].flow.blocks[u0.block].top_y();
                                     let dy = new_y - old_cp.start_block_y;
                                     if parity_ok
@@ -819,6 +833,7 @@ pub(super) fn paginate_incremental(
                                             }
                                             let mut p = sp.clone();
                                             p.number = pages.len() as u32 + 1;
+                                            p.shown = next_shown(&pages, si, section.page_start);
                                             p.top += dy;
                                             p.bottom += dy;
                                             p.content_bottom += dy;
@@ -1137,7 +1152,7 @@ pub(super) fn paginate_incremental(
                     p.notes_bottom - below - y0
                 })
                 .max(0.0);
-            let next_extra_even = (pages.len() as u32 + 1).is_multiple_of(2);
+            let next_extra_even = next_shown(&pages, si, section.page_start).is_multiple_of(2);
             let can_reuse_slices = old_cache.endnotes.as_ref().is_some_and(|ce| {
                 ce.order == endnotes
                     && ce.text_w_bits == text_w.to_bits()
@@ -1224,6 +1239,7 @@ pub(super) fn paginate_incremental(
         pages.push(Page {
             section: 0,
             number: 1,
+            shown: 1,
             width: emu_px(s.page_width),
             height: emu_px(s.page_height),
             top: 0.0,
@@ -1295,7 +1311,7 @@ mod tests {
         assert_eq!(inc.len(), full.len(), "{ctx}: page count mismatch");
         for (idx, (a, b)) in inc.iter().zip(full).enumerate() {
             assert_eq!(a.section, b.section, "{ctx}: page {idx} section");
-            assert_eq!(a.number, b.number, "{ctx}: page {idx} number");
+            assert_eq!((a.number, a.shown), (b.number, b.shown), "{ctx}: page {idx} number");
             assert!((a.width - b.width).abs() < 1e-4, "{ctx}: page {idx} width {} vs {}", a.width, b.width);
             assert!((a.height - b.height).abs() < 1e-4, "{ctx}: page {idx} height {} vs {}", a.height, b.height);
             assert!((a.top - b.top).abs() < 1e-4, "{ctx}: page {idx} top {} vs {}", a.top, b.top);
@@ -1656,6 +1672,20 @@ mod tests {
         view.set_selection(Selection::caret(Pos::new(Path::top(10), 0)));
         view.page_break();
         verify_incremental_matches_full(&mut view, &mut host, "multi-sec-parity-flip");
+
+        // Odd and even go by the number shown, not by the page's place in the document.
+        for start in [1, 2, 1] {
+            let mut origin = view.doc.origin.get().unwrap().clone();
+            let sect = origin.child_mut(ns::W, "body").and_then(|b| b.child_mut(ns::W, "sectPr")).unwrap();
+            sect.clear(ns::W, &["pgNumType"]);
+            sect.push(Element::new(ns::W, "pgNumType").with_attr(ns::W, "start", start.to_string()));
+            view.doc.origin = Origin::new(origin);
+            view.dirty = super::super::Dirty::Full;
+            view.stale = true;
+            verify_incremental_matches_full(&mut view, &mut host, &format!("numbered from {start}"));
+            let first = view.pages.iter().find(|p| p.section == 1).unwrap();
+            assert_eq!((first.shown, first.header), (start, Some(start as usize - 1)));
+        }
 
         // Edit inside section 1 after parity flip
         view.set_selection(Selection::caret(Pos::new(Path::top(55), 0)));
