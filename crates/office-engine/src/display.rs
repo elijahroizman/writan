@@ -437,6 +437,11 @@ pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64)
         line(br, x1, y0, x1, y1);
         line(bb, x0, y1, x1, y1);
         line(bl, x0, y0, x0, y1);
+        // Of a diagonal, the part between the page's cuts.
+        for (b, from, to) in [(&cell.look.diagonals[0], x0, x1), (&cell.look.diagonals[1], x1, x0)] {
+            let at = |y: f64| from + (to - from) * (y - cy) / cell.height.max(0.01);
+            line(b, at(y0), y0, at(y1), y1);
+        }
     });
 }
 

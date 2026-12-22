@@ -976,6 +976,26 @@ fn automatic_text_is_white_on_dark_colors_as_in_word() {
 }
 
 #[test]
+fn cells_show_their_pattern_shading_and_diagonal_lines() {
+    let mut host = FixedMeasurer::default();
+    let body = r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcBorders><w:tl2br w:val="single" w:sz="8" w:color="FF0000"/></w:tcBorders><w:shd w:val="pct25" w:color="FFFF00" w:fill="auto"/></w:tcPr><w:p/></w:tc></w:tr></w:tbl><w:p/>"#;
+    let mut v = WordView::open(&markup_bytes(body)).unwrap();
+    let items = v.paint(&mut host, 0).items;
+    let Some(Item::Rect { x, y, w, h, .. }) = items.iter().find(|i| matches!(i, Item::Rect { fill: Some(f), .. } if f == "#ffffbf")) else {
+        panic!("no fill: {items:?}")
+    };
+    let Some(Item::Line { x1, y1, x2, y2, .. }) = items.iter().find(|i| matches!(i, Item::Line { color, .. } if color == "#ff0000")) else {
+        panic!("no diagonal: {items:?}")
+    };
+    assert!((x1 - x).abs() + (y1 - y).abs() + (x2 - x - w).abs() + (y2 - y - h).abs() < 0.1, "{items:?}");
+    // Reading a pattern as a color doesn't rewrite it.
+    v.set_selection(Selection::caret(Pos::new(Path(vec![0, 0, 0, 0]), 0)));
+    v.insert_text("typed");
+    let saved = saved_body(&mut v);
+    assert!(saved.contains(r#"<w:shd w:val="pct25" w:color="FFFF00" w:fill="auto"/>"#) && saved.contains("typed"), "{saved}");
+}
+
+#[test]
 fn a_runs_own_complex_script_size_beats_its_styles() {
     let mut host = FixedMeasurer::default();
     // A character style with a big complex-script size; one run sets its own, equal to its
