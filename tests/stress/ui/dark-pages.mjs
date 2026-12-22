@@ -1,5 +1,5 @@
 // Dark pages in dark mode (src/engine/pageColors.ts): Word, PowerPoint, Excel and PDF pages are
-// dark with their colors mapped, pictures and charts keep theirs, printing keeps the real colors,
+// dark with their colors mapped, pictures and a slide's charts keep theirs, printing keeps the real colors,
 // the footer's button shows the real page, light mode is untouched, and a theme sets the page.
 import { join, resolve } from 'node:path'
 import { launch, start, open, check, done, TMP } from './harness.mjs'
@@ -128,7 +128,13 @@ try {
   check('the cells are the dark page', (await view.locator('.sg-body').evaluate((el) => getComputedStyle(el).backgroundColor)) === dark)
   const cells = await view.locator('.sg-cells').innerHTML()
   check('a pale cell fill is mapped, a dark header fill kept', !cells.includes('#fce4d6') && cells.includes('#1f3864'))
-  check('a sheet chart keeps its white', (await view.locator('.sg-chart-svg rect').first().getAttribute('fill')) === '#fff')
+  const sheetChart = view.locator('.sg-chart-svg').first()
+  check('a sheet chart is the dark page', lum(rgb(await sheetChart.locator('rect').first().evaluate((el) => getComputedStyle(el).fill))) < 0.06)
+  check('a sheet chart’s labels are light', lum(rgb(await sheetChart.locator('text').first().evaluate((el) => getComputedStyle(el).fill))) > 0.25)
+  const bars = await view.locator('.sg-cells .rc').evaluateAll((els) => els.map((el) => el.style.background).filter((b) => b.includes('gradient')))
+  check('data bars fade to a dark color', bars.length === 4 && bars.every((b) => (b.match(/rgba?\([^)]*\)/g) ?? []).every((c) => lum(rgb(c)) < 0.2)), bars[0])
+  const borders = await view.locator('.sg-cells [class^=ln-]').evaluateAll((els) => els.map((el) => getComputedStyle(el)[el.className === 'ln-h' ? 'borderTopColor' : 'borderLeftColor']))
+  check('white borders hide on the dark page, black ones are light', borders.some((c) => c === dark) && borders.some((c) => lum(rgb(c)) > 0.6), [...new Set(borders)].join(' '))
   await page.screenshot({ path: join(TMP, 'dark-pages-sheets.png') })
 
   const sheetText = await view.locator('.sg-cells span').first().elementHandle()

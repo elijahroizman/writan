@@ -101,6 +101,7 @@ from openpyxl import Workbook
 from openpyxl.styles import PatternFill, Font, Border, Side
 from openpyxl.chart import BarChart, Reference
 from openpyxl.drawing.image import Image as XImage
+from openpyxl.formatting.rule import DataBarRule
 wb = Workbook(); ws = wb.active; ws.title = 'Results'
 thin = Side(style='thin', color='000000')
 data = [('Region', 'Q1', 'Q2', 'Q3', 'Status'), ('North', 1.0, 1.1, 1.2, 'Up'), ('South', 1.0, 0.95, 0.9, 'Down'), ('East', 0.8, 0.85, 0.9, 'Up'), ('West', 0.7, 0.7, 0.72, 'Flat')]
@@ -116,6 +117,12 @@ for i, row in enumerate(data, 1):
             c.fill = PatternFill('solid', fgColor='E2EFDA'); c.font = Font(color='375623')
 ws['A7'] = 'Notes in automatic black, '; ws['A8'] = 'a dark-blue note'; ws['A8'].font = Font(color='1F3864', bold=True)
 ws['A9'] = 'a yellow-filled cell'; ws['A9'].fill = PatternFill('solid', fgColor='FFFF00')
+# Data bars, and cells whose white borders hide the grid.
+white = Side(style='thin', color='FFFFFF')
+for i in range(11, 15):
+    ws.cell(row=i, column=1, value=(i - 10) * 25)
+    ws.cell(row=i, column=3, value='white').border = Border(left=white, right=white, top=white, bottom=white)
+ws.conditional_formatting.add('A11:A14', DataBarRule(start_type='num', start_value=0, end_type='num', end_value=100, color='638EC6'))
 ch = BarChart(); ch.title = 'Revenue'; ch.add_data(Reference(ws, min_col=2, min_row=1, max_col=4, max_row=5), titles_from_data=True); ch.set_categories(Reference(ws, min_col=1, min_row=2, max_row=5))
 ws.add_chart(ch, 'G2')
 xi = XImage(picture()); xi.width = 320; xi.height = 180; ws.add_image(xi, 'G18')
