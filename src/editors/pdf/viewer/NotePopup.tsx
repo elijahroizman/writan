@@ -231,7 +231,8 @@ function Composer({ label, initial, submit, actions, onSubmit, onDone }: { label
         spellCheck={nativeSpelling}
         onChange={(e) => setText(e.currentTarget.value)}
         onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing) return
+          // WebKit sends the key that ends a composition after it, with this code.
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
             e.preventDefault()
             if (words) finish()

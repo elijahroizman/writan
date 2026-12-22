@@ -46,6 +46,8 @@ test('deleting a comment takes what belongs to it, whatever the thread looks lik
 test('replies that go round in a circle, popups and locks', () => {
   const circle = [mark('a', 'b'), mark('b', 'a')]
   assert.equal(threadOf(circle, rootOf(circle, circle[0])).length, 2)
+  assert.equal(rootOf(circle, circle[0]), rootOf(circle, circle[1]), 'one of them is the root of both')
+  assert.equal(noteText(mark('p', 'n', { type: POPUP, contents: 'again' })), '', 'a popup repeats its mark')
   const own = [mark('a', 'a')]
   assert.deepEqual(ids(noteRemoval(own, own[0]).marks), ['a'])
   const page = [mark('n'), mark('p', 'n', { type: POPUP }), mark('r', 'n', { flags: ['locked'] })]
@@ -54,6 +56,15 @@ test('replies that go round in a circle, popups and locks', () => {
   assert.equal(isEditable(page[2]), true, 'locking a mark leaves its words free')
   assert.equal(isEditable(mark('x', undefined, { flags: ['lockedContents'] })), false)
   assert.equal(noteText(mark('x', undefined, { contents: ' one\r\ntwo\rthree ' })), 'one\ntwo\nthree')
+})
+
+test('a page with thousands of marks', () => {
+  // A long conversation, one that goes ever deeper, and many marks without replies.
+  const annots = Array.from({ length: 30_000 }, (_, i) => mark(`m${i}`, i % 3 === 0 ? undefined : i % 3 === 1 && i > 1 ? 'm0' : i > 2 ? `m${i - 3}` : undefined))
+  const start = performance.now()
+  for (const a of annots) rootOf(annots, a)
+  for (const a of annots) if (rootOf(annots, a) === a && a.id !== 'm0' && a.id !== 'm2') threadOf(annots, a)
+  assert.ok(performance.now() - start < 2000)
 })
 
 test('PDF dates', () => {

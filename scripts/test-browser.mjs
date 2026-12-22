@@ -124,6 +124,7 @@ const all = [
   'tests/stress/ui/pdf-notes-files-layers.mjs',
   'tests/stress/ui/pdf-comments.mjs',
   'tests/stress/ui/pdf-comments-kept.mjs',
+  'tests/stress/ui/pdf-comments-odd.mjs',
   'tests/stress/ui/pdf-close-focused-field.mjs',
   'tests/stress/ui/pdf-other-letters.mjs',
   'tests/stress/ui/pdf-missing-fonts.mjs',

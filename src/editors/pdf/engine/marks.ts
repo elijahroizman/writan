@@ -15,7 +15,7 @@ const LIST_END = 0x5d // ]
 function eachRef(b: Uint8Array, from: number, to: number, fn: (num: number, start: number, end: number) => void) {
   for (let i = from + 1; i < to && b[i] !== LIST_END; ) {
     if (b[i] === 0x3c && b[i + 1] === 0x3c) {
-      // An annotation in the list itself. It isn't a removed one: the worker has those made objects when it first uses their page.
+      // An annotation in the list itself. It isn't a removed one: the worker has a page's made objects before it changes any.
       const d = scanDict(b, i, to)
       if (!d) return
       i = d.end

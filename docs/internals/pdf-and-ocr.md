@@ -58,7 +58,9 @@ To show a page, PDFium draws each form field and mark that has no drawing (`/AP`
 
 Fields that came in with inserted pages join the form only when a save writes them into the `/AcroForm` (`joinFields`), and until then PDFium's form finds one only on a page it has been shown, and can't draw it elsewhere: its fonts are in the `/AcroForm` to be. So `restoreParents` notes each inserted widget that's part of a bigger field, with its parent and its page, and a field like that is filled in a form that's shown every page it's on (`fillEverywhere`), which draws the answer on each of them.
 
-PDFium does two more things to annotations when it shows a page. It adds an overlay (`/RO`) to marks to redact, which `settleDrawings` takes out too. Its reader (`getPageAnnotations`) gives each annotation without a name (`/NM`) one, which the editor uses as its id. The worker remembers the names given (`givenNames`) and leaves them out of every copy it writes (`ownNames`). So looking at a page changes none of its annotations in the file.
+PDFium also adds an overlay (`/RO`) to marks to redact when it draws them, which `settleDrawings` takes out too. An annotation kept in the page's list itself, not as an object of its own, has no number until PDFium makes it an object, so those are noted by their place in the list.
+
+The editor knows an annotation by its name (`/NM`), which many files leave out or use twice on a page. `nameMarks` gives those a name in the open document before a page's annotations are read, and `ownNames` puts the old ones back in every copy the worker writes. So looking at a page changes none of its annotations in the file.
 
 ## Comments
 
@@ -68,9 +70,9 @@ A comment is a mark's `/Contents`, and each reply is a note of its own that name
 - **A reply** (`addReply`) is written as Acrobat writes one, with a popup. Its drawing is empty, so readers that draw replies don't put a second icon over the mark.
 - **Deleting** (`removeMarks`) leaves the marks in the open document, hidden and with the key `/WritanRemoved`, because PDFium can't put an annotation it took out back in as it was. Undo (`restoreMarks`) takes the key away. `dropRemoved` (`src/editors/pdf/engine/marks.ts`) takes those marks out of every file the worker writes, before `compact` drops what's left of them. Copies of a page carry the key along. The Delete key on any mark does the same.
 
-A page can hold an annotation in its list itself, without an object of its own. PDFium makes it one when it first draws the page, so the worker has that done before it uses such a page (`makeObjects`): from then on every mark has a number.
+Moving or resizing a mark rewrites it as the editor last read it, so the worker puts back what it says (`markWords`) in case that changed since.
 
-`tests/properties/pdf-notes.test.mjs`, `tests/stress/ui/pdf-comments.mjs` and `tests/stress/ui/pdf-comments-kept.mjs` check this.
+`tests/properties/pdf-notes.test.mjs` and `tests/stress/ui/pdf-comments*.mjs` check this.
 
 ## XMP metadata
 

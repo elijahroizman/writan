@@ -10,8 +10,8 @@ const FREETEXT = 3
 const POPUP = 16
 const GROUP = 2
 
-/** What a mark says (/Contents). A text box's is the text on the page, so it has none here. */
-export const noteText = (a: Annot) => (a.type === FREETEXT || a.field || a.link ? '' : (a.raw.contents ?? '').replace(/\r\n?/g, '\n').trim())
+/** What a mark says (/Contents). A text box's is the text on the page, and a popup's repeats its mark's, so they have none here. */
+export const noteText = (a: Annot) => (a.type === FREETEXT || a.type === POPUP || a.field || a.link ? '' : (a.raw.contents ?? '').replace(/\r\n?/g, '\n').trim())
 
 /** A review mark other apps keep as a reply ("Accepted", "Completed"), which people don't write. */
 export const isStatus = (a: Annot) => {
@@ -22,23 +22,49 @@ export const isStatus = (a: Annot) => {
 /** Part of the mark it names rather than a reply to it, as the line through replaced text is of its caret. */
 const isPart = (a: Annot) => (a.raw as { replyType?: number }).replyType === GROUP
 
-/** The mark a reply is under, however deep it is. A mark that isn't a reply is its own. */
-export function rootOf(annots: Annot[], a: Annot): Annot {
-  const byId = new Map(annots.map((x) => [x.id, x]))
-  const seen = new Set([a])
-  for (let up = byId.get(a.raw.inReplyToId ?? ''); up && !seen.has(up); up = byId.get(a.raw.inReplyToId ?? '')) seen.add((a = up))
-  return a
+interface Threads {
+  roots: Map<Annot, Annot>
+  replies: Map<string, Annot[]>
 }
+
+/** Worked out once for each list of annotations: a page can have thousands of marks. */
+const known = new WeakMap<Annot[], Threads>()
+
+function threadsOf(annots: Annot[]): Threads {
+  const have = known.get(annots)
+  if (have) return have
+  const byId = new Map(annots.map((a) => [a.id, a]))
+  const replies = new Map<string, Annot[]>()
+  const roots = new Map<Annot, Annot>()
+  for (const a of annots) {
+    const to = a.raw.inReplyToId
+    if (to && a.type !== POPUP) {
+      const list = replies.get(to)
+      if (list) list.push(a)
+      else replies.set(to, [a])
+    }
+    // Up to a mark whose root is known, one that replies to nothing here, or round in a circle,
+    // where the first mark on the way is the root of them all.
+    const way = new Set<Annot>()
+    let at = a
+    while (!way.has(at) && !roots.has(at)) {
+      way.add(at)
+      at = byId.get(at.raw.inReplyToId ?? '') ?? at
+    }
+    const root = roots.get(at) ?? at
+    for (const x of way) roots.set(x, root)
+  }
+  const threads = { roots, replies }
+  known.set(annots, threads)
+  return threads
+}
+
+/** The mark a reply is under, however deep it is. A mark that isn't a reply is its own. */
+export const rootOf = (annots: Annot[], a: Annot): Annot => threadsOf(annots).roots.get(a) ?? a
 
 /** A mark and everything under it, the mark first. */
 export function threadOf(annots: Annot[], root: Annot): Annot[] {
-  const replies = new Map<string, Annot[]>()
-  for (const a of annots) {
-    if (!a.raw.inReplyToId || a.type === POPUP) continue
-    const list = replies.get(a.raw.inReplyToId)
-    if (list) list.push(a)
-    else replies.set(a.raw.inReplyToId, [a])
-  }
+  const { replies } = threadsOf(annots)
   const thread = new Set([root])
   for (const a of thread) for (const reply of replies.get(a.id) ?? []) thread.add(reply)
   return [...thread]
