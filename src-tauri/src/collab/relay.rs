@@ -296,6 +296,9 @@ struct FileIn {
 /// The host is about to replace the document's file (`save`), or has (`saved`).
 #[derive(Deserialize)]
 struct SaveIn {
+    /// Which save it is, for `noted`.
+    #[serde(default)]
+    id: u64,
     seq: u64,
     sha: String,
     #[serde(default)]
@@ -1222,11 +1225,11 @@ impl Relay {
         if !self.place(conn).1 {
             return vec![error(conn, "not-host", "Only the host saves.")];
         }
-        let SaveIn { seq, sha, old } = s;
+        let SaveIn { id, seq, sha, old } = s;
         if done {
             return vec![Outgoing::Note(Note::Saved { seq, sha })];
         }
-        let noted = json(&serde_json::json!({ "t": "noted", "sha": sha }));
+        let noted = json(&serde_json::json!({ "t": "noted", "id": id }));
         vec![
             Outgoing::Note(Note::Save { seq, sha, old }),
             Outgoing::Send(conn, noted),
