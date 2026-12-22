@@ -427,3 +427,41 @@ fn one_cell_anchors_move_with_rows() {
     assert_eq!(back.sheets()[0].charts[0].anchor.from.row, row + 3);
     assert_eq!(back.sheets()[0].charts[0].anchor.size, Some((4572000, 2743200)));
 }
+
+#[test]
+fn a_combination_chart_from_a_file_keeps_each_kind_and_its_look() {
+    let mut v = book();
+    v.add_chart(0, range("A1:C4"), ChartKind::Column).unwrap();
+    let bytes = v.save().unwrap();
+    let name = "xl/charts/chart1.xml";
+    // Costs as a dashed line on an axis from 2 to 8, and Sales as outlined columns.
+    let xml = part(&bytes, name).unwrap();
+    let costs = xml.rfind("<c:ser>").unwrap();
+    let end = xml.rfind("</c:ser>").unwrap() + "</c:ser>".len();
+    let line = "<c:spPr><a:ln w=\"19050\"><a:solidFill><a:schemeClr val=\"accent1\"><a:lumMod val=\"50000\"/></a:schemeClr></a:solidFill><a:prstDash val=\"dash\"/></a:ln></c:spPr><c:cat>";
+    let axes = "<c:axId val=\"500000001\"/><c:axId val=\"500000002\"/>";
+    let outline = "<c:spPr><a:noFill/><a:ln><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></a:ln></c:spPr><c:cat>";
+    let columns = xml[..costs].replacen("<c:cat>", outline, 1) + &xml[end..];
+    let line = xml[costs..end].replacen("<c:cat>", line, 1);
+    let combined = columns
+        .replacen("</c:barChart>", &format!("</c:barChart><c:lineChart><c:grouping val=\"standard\"/>{line}{axes}</c:lineChart>"), 1)
+        .replace("<c:axId val=\"500000002\"/><c:scaling>", "<c:axId val=\"500000002\"/><c:scaling><c:max val=\"8\"/><c:min val=\"2\"/>");
+    let mut pkg = Package::read(&bytes).unwrap();
+    pkg.replace(name, combined.clone().into_bytes()).unwrap();
+
+    let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
+    let c = &v.charts(0)[0];
+    let groups = c.groups.as_ref().unwrap();
+    assert_eq!(groups.iter().map(|g| g.kind).collect::<Vec<_>>(), [ChartKind::Column, ChartKind::Line]);
+    assert_eq!((groups[1].y.min, groups[1].y.max), (Some(2.0), Some(8.0)));
+    let look = |i: usize| c.series[i].look.as_ref().unwrap();
+    assert_eq!((look(0).group, look(0).fill.as_deref(), look(0).line.as_deref()), (0, Some("none"), Some("#ff0000")));
+    assert_eq!((look(1).group, look(1).dash.as_deref(), look(1).width), (1, Some("dash"), Some(2.0)));
+    assert!(look(1).line.as_ref().is_some_and(|l| *l != c.palette[0]), "its shade of the accent");
+
+    // Drawing it changes nothing in the file. A chart someone changes is saved plain, so it's drawn plain.
+    let saved = v.save().unwrap();
+    assert_eq!(part(&saved, name), Some(combined));
+    v.set_chart(0, 0, &ChartPatch { title: Some("Money".into()), ..Default::default() });
+    assert!(v.charts(0)[0].groups.is_none());
+}
