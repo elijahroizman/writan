@@ -427,7 +427,7 @@ export class Pdf {
   }
 
   /** The dictionary and decoded data of the stream object at `at`. */
-  private async streamAt(at: number, encrypted = this.encrypted): Promise<{ dict: Dict; data: Uint8Array } | null> {
+  private async streamAt(at: number, encrypted = this.encrypted, limit?: number): Promise<{ dict: Dict; data: Uint8Array } | null> {
     const { b } = this
     const found = await this.rawStream(at)
     if (!found || (encrypted && !this.decrypt)) return null
@@ -435,13 +435,13 @@ export class Pdf {
     const { start, end } = found
     const filter = dict.get('Filter')
     const filters = Array.isArray(filter) ? filter : filter === undefined ? [] : [filter]
-    if (filters.length > 1 || (filters.length && filters[0] !== '/FlateDecode' && filters[0] !== '/Fl') || (filters.length && this.inflated >= MAX_INFLATED)) return null
+    if (filters.length > 1 || (filters.length && filters[0] !== '/FlateDecode' && filters[0] !== '/Fl') || (filters.length && !limit && this.inflated >= MAX_INFLATED)) return null
     const raw = encrypted ? await this.decrypt!(num, gen, b.subarray(start, end)).catch(() => null) : b.subarray(start, end)
     if (!raw) return null
     if (!filters.length) return { dict, data: raw }
-    const out = await this.inflate(raw, Math.min(MAX_STREAM, MAX_INFLATED - this.inflated)).catch(() => null)
+    const out = await this.inflate(raw, limit ?? Math.min(MAX_STREAM, MAX_INFLATED - this.inflated)).catch(() => null)
     if (!out) return null
-    this.inflated += out.length
+    if (!limit) this.inflated += out.length
     const parms = await this.get(dict.get('DecodeParms'))
     if (!isDict(parms)) return { dict, data: out }
     const predictor = parms.get('Predictor')
@@ -496,11 +496,11 @@ export class Pdf {
     return plain ? latin1(plain, 0, plain.length) : s
   }
 
-  /** A stream's data, from a reference to it. */
-  async stream(v: Value | undefined): Promise<Uint8Array | null> {
+  /** A stream's data, from a reference to it, unless it's more than `limit`. */
+  async stream(v: Value | undefined, limit?: number): Promise<Uint8Array | null> {
     if (!isRef(v)) return null
     const entry = await this.entry(v.r)
-    return entry && 'at' in entry ? ((await this.streamAt(entry.at))?.data ?? null) : null
+    return entry && 'at' in entry ? ((await this.streamAt(entry.at, this.encrypted, limit))?.data ?? null) : null
   }
 
   private async entry(num: number): Promise<Entry | undefined> {

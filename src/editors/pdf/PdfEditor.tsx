@@ -1510,7 +1510,11 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       if (!shown && s && store && !isDocDirty() && !inFlightOpsRef.current) {
         history.current = new History()
         refreshDirty()
-        s.engine.suspend(cleanBytes.current ?? tab.bytes ?? new Uint8Array(), passwordRef.current, (r) => s.reopened(r.pages))
+        s.engine.suspend(cleanBytes.current ?? tab.bytes ?? new Uint8Array(), passwordRef.current, (r) => {
+          s.reopened(r.pages)
+          // The engine starts over, also in knowing about layers.
+          if (r.layered === 'maybe') void findLayers(s)
+        })
       }
     }, SLEEP_AFTER_MS)
     return () => {

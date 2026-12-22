@@ -30,7 +30,7 @@ As soon as the scan is done, still while PDFium starts, `askForFonts` gets each 
 
 ## Attached files
 
-The page check that looks for scans after opening (`statsForIndex` in `src/editors/pdf/engine/worker.ts`) also lists the files that marks hold, so opening doesn't wait for them. The document's own files are listed from PDFium, and a file is read only when it's opened or saved. PDFium doesn't find a file named under `/UF` but kept under `/F`. For a mark, that file is read from a copy PDFium saves (`markFile` in `relink.ts`).
+The page check that looks for scans after opening (`statsForIndex` in `src/editors/pdf/engine/worker.ts`) also lists the files that marks hold, so opening doesn't wait for them. The document's own files are listed from PDFium, and a file is read only when it's opened or saved. PDFium doesn't find a file named under `/UF` but kept under `/F`. That one is read from a copy PDFium saves (`attachedFile` in `src/editors/pdf/engine/layers.ts`), up to 512 MB.
 
 ## Layers
 

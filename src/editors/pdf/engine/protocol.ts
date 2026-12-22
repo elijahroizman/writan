@@ -113,14 +113,13 @@ export interface Field {
 
 /**
  * A file attached to the PDF: to the document itself (`index`, its place in the document's
- * list), or to a mark on a page (`key`, the page's key, `nth`, its place among the page's marks that
- * hold files, and `num`, the mark's object number, 0 when it has none).
+ * list), or to a mark on a page (`key`, the page's key, and `nth`, its place among the page's marks
+ * that hold files).
  */
 export interface AttachedFile {
   index?: number
   key?: number
   nth?: number
-  num?: number
   name: string
   /** In bytes, when the PDF says. */
   size?: number
@@ -130,6 +129,10 @@ export interface AttachedFile {
 /** A layer (optional content group): its object number, its name (several can share one), and whether it shows when the file opens. */
 export interface Layer {
   id: number
+  /** The layers that turn off when this one is turned on. */
+  others?: number[]
+  /** The file says it can't be switched. */
+  locked?: boolean
   name: string
   shown: boolean
 }

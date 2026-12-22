@@ -1,8 +1,10 @@
 // Layers switched on screen are what a flattened copy and a Word copy have too: text in a layer, in a
 // form that's in one, in a combination of layers, and a mark in one. The PDF itself keeps its own.
+// Its small objects are packed, so its layers are found after it opens, and again after its tab slept.
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { deflateSync } from 'node:zlib'
 import JSZip from 'jszip'
 import { launch, start, open, done, TMP } from './harness.mjs'
 
@@ -21,13 +23,25 @@ const objects = [
   stream('/Type /XObject /Subtype /Form /BBox [0 0 100 100]', '1 0 0 rg 0 0 100 100 re f'),
 ]
 let pdf = '%PDF-1.7\n'
-const at = objects.map((o, i) => {
-  const start = pdf.length
-  pdf += `${i + 1} 0 obj\n${o}\nendobj\n`
-  return start
+const rows = [[0, 0, 0]]
+const add = (num, text) => {
+  rows[num] = [1, pdf.length, 0]
+  pdf += `${num} 0 obj\n${text}\nendobj\n`
+}
+const small = objects.flatMap((o, i) => (o.includes('stream\n') ? [] : [[i + 1, o]]))
+objects.forEach((o, i) => o.includes('stream\n') && add(i + 1, o))
+let head = ''
+let body = ''
+small.forEach(([num, text], i) => {
+  rows[num] = [2, objects.length + 1, i]
+  head += `${num} ${body.length} `
+  body += `${text} `
 })
+const packed = Buffer.from(deflateSync(Buffer.from(head + body))).toString('latin1')
+add(objects.length + 1, stream(`/Type /ObjStm /N ${small.length} /First ${head.length} /Filter /FlateDecode`, packed))
 const xref = pdf.length
-pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${at.map((n) => `${String(n).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+rows.push([1, xref, 0])
+pdf += `${rows.length - 1} 0 obj\n${stream(`/Type /XRef /Size ${rows.length} /W [1 4 1] /Root 1 0 R`, String.fromCharCode(...rows.flatMap(([k, n, i]) => [k, n >> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255, i])))}\nendobj\nstartxref\n${xref}\n%%EOF\n`
 mkdirSync(TMP, { recursive: true })
 const file = join(TMP, 'layers.pdf')
 writeFileSync(file, pdf, 'latin1')
@@ -106,6 +120,22 @@ try {
   const own = await page.evaluate(async () => (await [...window.__pdfEngines].at(-1).call('layers', [])).map((l) => l.shown))
   assert.deepEqual(own, [true, false])
   assert.equal(await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs[0].dirty), false)
+
+  // A tab in the background for a while stops its engine. Shown again, it still knows its layers.
+  await view.getByRole('switch', { name: 'Show Wiring' }).click()
+  await mark(false, 'the mark goes with its layer')
+  await view.getByRole('switch', { name: 'Show Walls' }).click()
+  await page.clock.install()
+  await page.evaluate(() => window.__workspace.useWorkspace.getState().openUnsaved(new TextEncoder().encode('hi'), 'other.txt'))
+  await page.waitForFunction(() => document.querySelector('.view[data-active="true"] .pdf-container') === null)
+  await page.clock.runFor(31_000)
+  await page.waitForFunction(() => !document.querySelector('.pdf-container canvas.page-base'))
+  await page.evaluate(() => window.__workspace.useWorkspace.setState({ activeId: window.__workspace.useWorkspace.getState().tabs[0].id }))
+  for (let i = 0; i < 20; i++) await page.clock.runFor(200)
+  await view.locator('.page[data-page-number="1"][data-loaded="true"]').waitFor()
+  await page.clock.resume()
+  await mark(false, 'the hidden mark is still hidden after the tab slept')
+  await view.getByRole('button', { name: 'Layers' }).waitFor()
   console.log('Flattened and Word copies have the layers as they are on screen.')
 } finally {
   await done(browser, logs)

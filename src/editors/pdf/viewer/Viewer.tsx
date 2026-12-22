@@ -96,6 +96,17 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
   useEffect(() => onZoomChange(zoom), [zoom, onZoomChange])
 
   // ── Track what's on screen.
+
+  /** Beside a much wider page, another can be out of the window sideways: bring one that mostly is to its middle. */
+  const showAcross = useCallback((index: number) => {
+    const el = scrollRef.current!
+    const l = layoutRef.current
+    const left = pageLeft(l, index)
+    const right = left + l.widths[index]
+    const seen = Math.min(right, el.scrollLeft + el.clientWidth) - Math.max(left, el.scrollLeft)
+    if (seen < Math.min(l.widths[index], el.clientWidth) / 2) el.scrollLeft = (left + right - el.clientWidth) / 2
+  }, [])
+
   const update = useCallback(() => {
     const el = scrollRef.current
     const l = layoutRef.current
@@ -115,13 +126,14 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
       currentRef.current = now
       setCurrent(now)
       onPageChange(now)
+      showAcross(now)
     }
     const i = pageAt(l, top + 1)
     topAnchor.current = { index: i, u: 0.5, v: (top - l.tops[i]) / l.heights[i], px: el.clientWidth / 2, py: 0 }
     // Until the old position is back, scrolling hasn't started from it, so don't overwrite it.
     if (positionKey && !restore.current) positions.set(positionKey, { index: i, v: topAnchor.current.v, zoom: l.zoom })
     for (const fn of listeners.current) fn()
-  }, [onPageChange, positionKey])
+  }, [onPageChange, positionKey, showAcross])
 
   useEffect(() => {
     const el = scrollRef.current!
@@ -324,6 +336,7 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
         // already at the top), may stop short (near the end), or a held page would win.
         select(index)
         el.scrollTop = l.tops[index] + (y !== undefined ? y * l.unit - 8 : -8)
+        showAcross(index)
       },
       reveal(index, box) {
         const el = scrollRef.current
@@ -387,7 +400,7 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
       },
       scroller: () => scrollRef.current,
     }),
-    [zoomTo, viewport, onPageChange],
+    [zoomTo, viewport, onPageChange, showAcross],
   )
 
   const slots: number[] = []
