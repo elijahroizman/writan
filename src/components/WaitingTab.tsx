@@ -4,7 +4,7 @@
 import './servers.css'
 import { useState } from 'react'
 import { parseRemotePath, useRemote } from '../lib/remote'
-import { retryServer } from '../lib/servers'
+import { retryServer, withNetworkHint } from '../lib/servers'
 import type { DocTab } from '../state/workspace'
 import { leaveKeptEdits, retryWaiting } from '../state/serverTabs'
 import { Button, CenterState } from './ui'
@@ -38,7 +38,7 @@ export function WaitingTab({ tab }: { tab: DocTab }) {
             ? `Your unsaved edits to “${tab.title}” are kept on this computer. They come back when ${server} can be reached.`
             : `“${tab.title}” opens when ${server} can be reached.`}
         </p>
-        {message && <p className="faint waiting-detail">{message}</p>}
+        {message && <p className="faint waiting-detail">{withNetworkHint(message)}</p>}
         <Button variant="primary" onClick={() => void retry()}>
           Retry
         </Button>

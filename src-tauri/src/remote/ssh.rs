@@ -103,7 +103,34 @@ fn arch_of(machine: &str) -> &str {
     }
 }
 
-fn command(host: &str, asking: Option<&Asking>) -> Command {
+/// Whether this is a Windows `ssh` older than 9, from what `ssh -V` says. Those, which Windows 10 and
+/// the first Windows 11 came with, wait out all of `ConnectTimeout` before they go on signing in.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn waits_out_timeout(version: &str) -> bool {
+    let number = version.split("OpenSSH_for_Windows_").nth(1);
+    let major = number.and_then(|n| n.split('.').next()?.parse::<u32>().ok());
+    major.is_some_and(|m| m < 9)
+}
+
+#[cfg(windows)]
+async fn old_windows_ssh() -> bool {
+    let mut c = Command::new("ssh");
+    c.arg("-V").stdin(Stdio::null()).kill_on_drop(true);
+    c.creation_flags(NO_WINDOW);
+    let said = tokio::time::timeout(Duration::from_secs(5), c.output()).await;
+    matches!(said, Ok(Ok(out)) if waits_out_timeout(&String::from_utf8_lossy(&out.stderr)))
+}
+
+#[cfg(not(windows))]
+async fn old_windows_ssh() -> bool {
+    false
+}
+
+#[cfg(windows)]
+const NO_WINDOW: u32 = 0x0800_0000; // CREATE_NO_WINDOW
+
+/// `own_timeout`: `connect` keeps the time instead of `ssh`.
+fn command(host: &str, asking: Option<&Asking>, own_timeout: bool) -> Command {
     let mut c = Command::new("ssh");
     // -T no terminal, and nothing of this computer's goes along: no agent (-a), no display (-x).
     c.args(["-T", "-a", "-x"]);
@@ -113,7 +140,6 @@ fn command(host: &str, asking: Option<&Asking>) -> Command {
         "PermitLocalCommand=no",
         "ServerAliveInterval=5",
         "ServerAliveCountMax=3",
-        "ConnectTimeout=15",
         // Without someone to ask, a question is an error.
         if asking.is_some() {
             "BatchMode=no"
@@ -123,6 +149,9 @@ fn command(host: &str, asking: Option<&Asking>) -> Command {
     ] {
         c.args(["-o", option]);
     }
+    // 0 is none, also when their own settings have one.
+    let timeout = if own_timeout { 0 } else { 15 };
+    c.arg("-o").arg(format!("ConnectTimeout={timeout}"));
     // Tests sign in to a server of their own, with settings of their own.
     #[cfg(debug_assertions)]
     if let Some(config) = std::env::var_os("WRITAN_TEST_SSH_CONFIG") {
@@ -142,12 +171,22 @@ fn command(host: &str, asking: Option<&Asking>) -> Command {
         }
     }
     #[cfg(windows)]
-    c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    c.creation_flags(NO_WINDOW);
     c.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     c
+}
+
+/// Ends once `alone` has said `limit` or more: how long `ssh` has waited for nobody but the server.
+async fn stalled(limit: Duration, alone: impl Fn() -> Option<Duration>) {
+    while let Some(left) = limit.checked_sub(alone().unwrap_or_default()) {
+        if left.is_zero() {
+            break;
+        }
+        tokio::time::sleep(left.min(limit / 60)).await;
+    }
 }
 
 /// Connects to `host`. With `ask`, `ssh` may ask the person questions.
@@ -158,13 +197,16 @@ pub async fn connect(host: &str, ask: bool) -> Result<Link, Failed> {
         ));
     }
     let asking = ask.then(|| Asking::start(host)).transpose()?;
-    let mut child = command(host, asking.as_ref()).spawn().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            "Couldn’t find ssh on this computer. Install OpenSSH, then try again.".to_owned()
-        } else {
-            format!("Couldn’t start ssh: {e}")
-        }
-    })?;
+    let own_timeout = old_windows_ssh().await;
+    let mut child = command(host, asking.as_ref(), own_timeout)
+        .spawn()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                "Couldn’t find ssh on this computer. Install OpenSSH, then try again.".to_owned()
+            } else {
+                format!("Couldn’t start ssh: {e}")
+            }
+        })?;
     let said = Arc::new(Mutex::new(Vec::new()));
     let mut errors = child.stderr.take().expect("piped");
     let keep = said.clone();
@@ -178,10 +220,21 @@ pub async fn connect(host: &str, ask: bool) -> Result<Link, Failed> {
         }
     });
     let limit = if ask { ASKING_LIMIT } else { QUIET_LIMIT };
-    let started = tokio::time::timeout(limit, start(&mut child)).await;
+    // Without `ConnectTimeout`, a server that takes the connection and then says nothing would keep
+    // someone waiting for all of `ASKING_LIMIT`. While `ssh` waits for an answer, it's their time.
+    let silent = async {
+        match asking.as_ref().filter(|_| own_timeout) {
+            Some(asking) => stalled(QUIET_LIMIT, || asking.alone()).await,
+            None => std::future::pending().await,
+        }
+    };
+    let started = tokio::select! {
+        started = tokio::time::timeout(limit, start(&mut child)) => started.ok(),
+        () = silent => None,
+    };
     let out = match started {
-        Ok(Ok(out)) => out,
-        Ok(Err(error)) => {
+        Some(Ok(out)) => out,
+        Some(Err(error)) => {
             // `ssh` says why as it ends. A connection it shares with another one of its processes
             // can keep standard error open for longer.
             let code = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
@@ -197,7 +250,7 @@ pub async fn connect(host: &str, ask: bool) -> Result<Link, Failed> {
             };
             return Err(Failed { error, sign_in });
         }
-        Err(_) => {
+        None => {
             let words = tidy(&said);
             return Err(Failed::from(if words.is_empty() {
                 "The server took too long to answer.".to_owned()
@@ -322,8 +375,45 @@ mod tests {
     }
 
     #[test]
+    fn knows_the_windows_ssh_that_waits_out_its_timeout() {
+        for old in [
+            "OpenSSH_for_Windows_8.1p1, LibreSSL 3.0.2",
+            "OpenSSH_for_Windows_7.7p1, LibreSSL 2.6.5",
+            "OpenSSH_for_Windows_8.6p1",
+        ] {
+            assert!(waits_out_timeout(old), "{old}");
+        }
+        for new in [
+            "OpenSSH_for_Windows_9.5p2, LibreSSL 3.8.2",
+            "OpenSSH_for_Windows_10.4p1 Win32-OpenSSH-GitHub",
+            "OpenSSH_8.1p1, OpenSSL 1.1.1",
+            "",
+        ] {
+            assert!(!waits_out_timeout(new), "{new}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stall_after_an_answer_ends_as_soon_as_one_before_it() {
+        let limit = Duration::from_millis(300);
+        let began = std::time::Instant::now();
+        // Alone for a while, then a question for twice the limit, then alone again.
+        let alone = || match began.elapsed().as_millis() as u64 {
+            t @ 0..200 => Some(Duration::from_millis(t)),
+            200..800 => None,
+            t => Some(Duration::from_millis(t - 800)),
+        };
+        stalled(limit, alone).await;
+        let took = began.elapsed();
+        assert!(
+            took >= Duration::from_millis(1100) && took < Duration::from_millis(2000),
+            "{took:?}"
+        );
+    }
+
+    #[test]
     fn the_host_is_never_an_option() {
-        let c = command("bbb", None);
+        let c = command("bbb", None, false);
         let args: Vec<_> = c.as_std().get_args().map(|a| a.to_string_lossy()).collect();
         let at = args.iter().position(|a| a == "--").unwrap();
         assert_eq!(args[at + 1], "bbb");
