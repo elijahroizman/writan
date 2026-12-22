@@ -941,6 +941,20 @@ fn office_math_equations_are_drawn_and_survive_saving() {
 }
 
 #[test]
+fn tracked_text_and_characters_the_math_font_lacks_show_in_equations() {
+    math_font();
+    let m = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+    let body = format!(r#"<w:p><m:oMath xmlns:m="{m}"><m:r><w:ins w:id="1" w:author="A"><m:t>v=距离</m:t></w:ins></m:r></m:oMath></w:p>"#);
+    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
+    let mut host = FixedMeasurer::default();
+    let page = v.paint(&mut host, 0);
+    let Some(Item::Group { items, w, .. }) = page.items.iter().find(|i| matches!(i, Item::Group { .. })) else { panic!("an equation") };
+    let text: Vec<&str> = items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.as_str()) } else { None }).collect();
+    assert_eq!(text, ["距", "离"]);
+    assert!(*w > 40.0, "{w}");
+}
+
+#[test]
 fn equations_show_as_text_until_the_math_font_arrives() {
     let eq = office_core::xml::parse_element(&format!(
         r#"<m:oMath xmlns:m="{}"><m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath>"#,
