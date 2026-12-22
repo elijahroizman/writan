@@ -200,6 +200,8 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   state: DeckState = { active: 0, frames: [], editing: null, canUndo: false, canRedo: false, dirty: false, boxes: [], text: null, restack: [] }
   /** The active slide's frames. */
   elements: Element[] = []
+  /** Converted from an old .ppt file, which keeps its text and pictures but not its design. */
+  fromPpt = false
   /** Bumped when the slide list's JSON changes (content, notes, transitions, order). */
   slidesVersion = 0
   /** The JSON the slides and elements were last parsed from: unchanged ones keep their objects. */
@@ -277,7 +279,8 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
       const engineReady = loadEngine('slides')
       engineReady.catch(() => {})
       const fontsReady = preloadFonts(BASE_FONTS)
-      if (bytes && isLegacyPpt(bytes)) bytes = await legacyPptToPptx(bytes)
+      const legacy = !!bytes && isLegacyPpt(bytes)
+      if (legacy) bytes = await legacyPptToPptx(bytes!)
       const [engine] = await Promise.all([engineReady, fontsReady])
       const doc = trackDoc(new engine.SlidesDoc(bytes ?? new Uint8Array(), host))
       // Read initial metadata before super() registers font listeners and a stylesheet.
@@ -288,6 +291,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
       // Equations are drawn with the math font, so a deck with any gets it before its first paint.
       if (doc.hasMath()) await giveMathFont(engine).catch(() => {})
       const e = track(new SlidesEngine(doc, release, engine, { size, themeJson, theme, themes }))
+      e.fromPpt = legacy
       e.refresh()
       return e
     })

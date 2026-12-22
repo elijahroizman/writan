@@ -155,6 +155,8 @@ export interface EditorHandle {
   slidesPdfSnapshot?(): SlidesPdfSnapshot | undefined
   /** Commit pending input before taking the save snapshot. */
   prepareSave?(): void
+  /** Commit pending input and wait until it counts as a change. */
+  commitPending?(): Promise<void>
   /** Content revision, excluding caret and selection changes. */
   getRevision?(): number | string
   /** Whether comments were added or changed here since the document opened. They don't reach others while sharing. */
@@ -173,6 +175,8 @@ export interface EditorHandle {
    * PDF form field or text box). Autosave waits for it; the Save command doesn't.
    */
   busy?(): boolean
+  /** Whether what's being typed can't go in the document: a cell's data validation stops it. It stays in the cell, and what's saved doesn't have it. */
+  refuses?(): boolean
   /** Home's preview of the document, drawn from what the editor already has (see lib/previews). */
   preview?(): Promise<HTMLCanvasElement | null>
   /**
@@ -306,7 +310,7 @@ const saves = new Map<string, Promise<void>>()
 /** Serialize each tab, including Save As dialogs and changes to its destination. */
 const saving = new Map<string, Promise<unknown>>()
 
-async function digest(bytes: Uint8Array) {
+export async function digest(bytes: Uint8Array) {
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>))
   return Array.from(hash, (b) => b.toString(16).padStart(2, '0')).join('')
 }
@@ -368,6 +372,9 @@ async function withSaveLock<T>(path: string, save: () => Promise<T>): Promise<T>
 type SaveOptions = { history: boolean; label?: string; quiet?: boolean }
 /** Where a save went, and its digest when the app gave one. */
 type Saved = { path: string; digest: string | undefined }
+/** Notes that a shared document's file is about to be replaced, and what by and what's there now
+ * (its digest, if known). Gives what to call once it has been (`collabHooks.saving`). */
+type NoteSave = (bytes: Uint8Array, old: string | null) => Promise<() => void>
 
 /** The tab each tab's Compare opened, so comparing again reuses it. */
 const compareTabs = new Map<string, string>()
@@ -384,13 +391,18 @@ function splitName(path: string) {
  * Save a tab over its own file, unless something else changed it since the tab read it. Then ask
  * what to do (or, when `quiet`, throw `SaveConflict`). Null when nothing was saved.
  */
-async function saveOver(tab: DocTab, path: string, bytes: Uint8Array, opts: SaveOptions): Promise<Saved | null> {
+async function saveOver(tab: DocTab, path: string, bytes: Uint8Array, opts: SaveOptions, note?: NoteSave | null): Promise<Saved | null> {
   const write = async (guard: platform.WriteGuard) => {
-    // The browser and the tests' bridge don't check the digest themselves.
-    if (guard.expectedSha256 && !(await platform.supportsCasWrite()) && (await currentDigest(path)) !== guard.expectedSha256) {
+    // The browser and the tests' bridge don't check the digest themselves. And a save is only
+    // noted when it's sure to be written here: what's there may first need a question.
+    const check = note || !(await platform.supportsCasWrite())
+    if ((guard.expectedSha256 && check && (await currentDigest(path)) !== guard.expectedSha256) || (guard.noClobber && note && (await platform.pathExists(path)))) {
       throw new platform.SaveConflict()
     }
-    return platform.writeFile(path, bytes, { hold: true, history: opts.history, label: opts.label, ...guard })
+    const written = await note?.(bytes, guard.expectedSha256 ?? null)
+    const digest = await platform.writeFile(path, bytes, { hold: true, history: opts.history, label: opts.label, ...guard })
+    written?.()
+    return digest
   }
   let guard: platform.WriteGuard = { expectedSha256: (await diskDigest(tab.id)) ?? undefined }
   let asked = false
@@ -407,7 +419,10 @@ async function saveOver(tab: DocTab, path: string, bytes: Uint8Array, opts: Save
     }
     const now = await currentDigest(path)
     // Already what this save would write.
-    if (now && now === (await digest(bytes))) return { path, digest: now }
+    if (now && now === (await digest(bytes))) {
+      ;(await note?.(bytes, now))?.()
+      return { path, digest: now }
+    }
     // An earlier save of this tab's own, or a file that was touched but not changed.
     if (now && (unconfirmed.get(tab.id)?.has(now) || (now === guard.expectedSha256 && touched++ < 3))) {
       guard = { ...guard, expectedSha256: now }
@@ -519,6 +534,15 @@ export const collabHooks = {
   offline: (_tabId: string): boolean => false,
   /** For such a tab, waits a moment for what was done here to reach them; true once it has. */
   settled: async (_tabId: string): Promise<boolean> => false,
+  /** For a tab that shares its document: gets what the others haven't sent yet, for a few seconds
+   * at most, and takes no more of their changes, so that what's saved next has all that count.
+   * Returns how to call it off: the tab goes on sharing, and their changes count again. */
+  collect: async (_tabId: string): Promise<() => void> => () => {},
+  /** Such a tab is about to be saved: waits a moment for what was done here to be shared. */
+  beforeSaving: async (_tabId: string): Promise<void> => {},
+  /** The bytes to save over such a tab's file were taken just now: how to note each time they're
+   * written there. Null when there's nothing to note. */
+  saving: (_tabId: string, _path: string): NoteSave | null => null,
   /** Whether this tab shares its document with others, who'd lose it if the tab loaded other bytes. */
   hosting: (_tabId: string): boolean => false,
 }
@@ -730,6 +754,26 @@ function loadThemeMode(): ThemeMode {
 const initialThemeMode = loadThemeMode()
 
 export const newId = () => Math.random().toString(36).slice(2, 10)
+
+/**
+ * Asks about a tab's unsaved changes, before it closes or Writan quits, and saves them if that's
+ * the answer. False when the tab has to stay. Someone else's shared document can only be saved as a
+ * copy, which leaves the tab as it was.
+ */
+export async function savedOrDiscarded(tabId: string): Promise<boolean> {
+  const { tabs, save } = useWorkspace.getState()
+  const title = tabs.find((t) => t.id === tabId)?.title ?? ''
+  const host = collabHooks.keeper(tabId)
+  const choice = await (host === null ? platform.askSaveChanges(title) : platform.askSaveCopy(title, host, !!getEditor(tabId)?.refuses?.()))
+  if (choice !== 'save') return choice === 'discard'
+  if (host !== null) return save(tabId, { saveAs: true })
+  return (await save(tabId)) && !useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty
+}
+
+/** After a file was written: says so when it doesn't have what's being typed (`refuses`). */
+export async function sayLeftOut(tabId: string): Promise<void> {
+  if (getEditor(tabId)?.refuses?.()) await platform.showMessage('The cell you’re typing in doesn’t allow that value, so the file doesn’t have it. It’s still in the cell: change it, then save again.', 'One value wasn’t saved')
+}
 
 export const useWorkspace = create<WorkspaceState>((set, get) => {
   const activeDoc = (id?: string) => {
@@ -1171,7 +1215,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         const editor = getEditor(first.id)!
         editor.prepareSave?.()
         try {
-          return await platform.saveBytesAs(`${first.title}.${KINDS[first.kind].extensions[0]}`, await editor.getBytes(), saveNear(first))
+          const saved = await platform.saveBytesAs(`${first.title}.${KINDS[first.kind].extensions[0]}`, await editor.getBytes(), saveNear(first))
+          if (saved) await sayLeftOut(first.id)
+          return saved
         } catch (err) {
           await platform.showError(String(err))
           return false
@@ -1198,20 +1244,27 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           const savePath = path
           return await withSaveLock(savePath, async () => {
             editor.prepareSave?.()
+            await collabHooks.beforeSaving(tab.id)
             const editsBefore = edits.get(tab.id) ?? 0
             const revisionBefore = editor.getRevision?.()
-            const bytes = await editor.getBytes()
+            // An editor takes the bytes before its first await, so nothing comes between.
+            const taking = editor.getBytes()
+            const note = collabHooks.saving(tab.id, savePath)
+            const bytes = await taking
             const how: SaveOptions = { history: useSettings.getState().history, label: opts?.label, quiet: opts?.quiet }
             let saved: Saved | null
             if (savePath === tab.path && disk.has(tab.id)) {
-              saved = await saveOver(tab, savePath, bytes, how)
+              saved = await saveOver(tab, savePath, bytes, how, note)
               if (!saved) return false
             } else {
               if (normalizedPpt && savePath !== tab.path && (await platform.pathExists(savePath))) {
                 const ok = await platform.confirmDialog(`“${platform.basename(savePath)}” already exists. Saving replaces it.`, { title: 'Replace file?', okLabel: 'Replace', danger: true })
                 if (!ok) return false
               }
+              // Back over the file a shared document had, after a Save As. What's in it isn't known.
+              const written = await note?.(bytes, null)
               saved = { path: savePath, digest: await platform.writeFile(savePath, bytes, { hold: true, history: how.history, label: how.label }) }
+              written?.()
             }
             const { path: savedPath, digest: writtenDigest } = saved
             unconfirmed.delete(tab.id)
@@ -1235,11 +1288,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         }
       })()
       saving.set(first.id, job.catch(() => {}))
+      let saved: boolean
       try {
-        return await job
+        saved = await job
       } finally {
         saving.delete(first.id)
       }
+      if (saved && !opts?.quiet) await sayLeftOut(first.id)
+      return saved
     },
 
     restoreVersion: async (id, bytes, label) => {
@@ -1305,6 +1361,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       if (tabId === HOME_TAB_ID) return true
       const tab = get().tabs.find((t) => t.id === tabId)
       if (!tab) return true
+      // What's still being typed counts as a change, so it's saved or asked about too.
+      await getEditor(tabId)?.commitPending?.()
       // Pictures opened out of this document close first: saving one puts it back in.
       for (const picture of get().tabs.filter((t) => t.embeddedIn === tabId)) {
         if (!(await get().closeTab(picture.id))) return false
@@ -1312,6 +1370,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       // Autosaved tabs close without asking once their last changes are written. A tab following
       // someone else's shared document has nothing of its own to save once they have its changes.
       // (It waits even when nothing looks unsaved: an undo back to the start can still be on its way.)
+      const goOnSharing = await collabHooks.collect(tab.id)
       const guest = collabHooks.keeper(tab.id) !== null
       const guestDone = guest && (await collabHooks.settled(tab.id))
       // A guest whose changes haven't gone is asked, whatever autosave would say.
@@ -1321,9 +1380,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       } else if (ask) {
         get().activate(tab.id)
         const resume = autosaveHooks.hold(tab.id)
-        const choice = await platform.askSaveChanges(tab.title)
-        if (choice === 'cancel' || (choice === 'save' && (!(await get().save(tab.id)) || get().tabs.find((t) => t.id === tab.id)?.dirty))) {
+        if (!(await savedOrDiscarded(tab.id))) {
           resume()
+          goOnSharing()
           return false
         }
       }
