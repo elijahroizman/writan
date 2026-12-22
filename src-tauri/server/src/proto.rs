@@ -257,13 +257,16 @@ async fn frame(
     stall: Option<Duration>,
 ) -> Result<Option<Vec<u8>>, String> {
     let mut len = [0u8; 4];
-    let first = some(recv, &mut len, stall).await?;
-    if first == 0 {
+    let mut got = some(recv, &mut len, stall).await?;
+    if got == 0 {
         return Ok(None);
     }
-    recv.read_exact(&mut len[first..])
-        .await
-        .map_err(|e| e.to_string())?;
+    while got < len.len() {
+        match some(recv, &mut len[got..], stall).await? {
+            0 => return Err("The connection ended mid-message.".into()),
+            n => got += n,
+        }
+    }
     let len = u32::from_be_bytes(len) as usize;
     if len > max {
         return Err("Too big.".into());

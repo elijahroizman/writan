@@ -451,6 +451,9 @@ mod tests {
             history::by_hash(&root, &f.file, &base).unwrap().as_deref(),
             Some(&b"base"[..])
         );
+        // Someone else can hold it from there, though the file has moved on.
+        assert!(history::hold(&root, "laptop3", &f.file, &base).unwrap());
+        history::release(&root, "laptop3", &f.file, &base);
         // Another file's path doesn't reach it.
         let other = f.dir.path().join("other.md");
         assert_eq!(history::by_hash(&root, &other, &base).unwrap(), None);

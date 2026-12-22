@@ -159,7 +159,7 @@ fn put(id: &str, path: &str, new: &[u8], expected: Option<&[u8]>) -> Result<Stri
         history: true,
         ..Save::default()
     };
-    block(client::write(id.into(), save, new.to_vec()))
+    block(client::write(id.into(), save, new.to_vec(), false))
 }
 
 #[test]
