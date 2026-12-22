@@ -2501,7 +2501,28 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
     meta.version = `${Math.floor(v / 10)}.${v % 10}`
   }
   free(version)
-  return { pages, meta, encrypted: opened.isEncrypted, hasForm: hasForms }
+  return { pages, meta, encrypted: opened.isEncrypted, hasForm: hasForms, signed: isSigned() }
+}
+
+/**
+ * Whether a certificate signature's byte range still fits around its contents in the open file.
+ * Empty signature fields don't count, and neither do signatures an earlier save already broke.
+ */
+function isSigned(): boolean {
+  const { docPtr, filePtr } = ctx() as DocCtx & { filePtr?: number }
+  if (!filePtr) return false
+  const range = scratch(16)
+  try {
+    for (let i = mod.FPDF_GetSignatureCount(docPtr) - 1; i >= 0; i--) {
+      if (mod.FPDFSignatureObj_GetByteRange(mod.FPDF_GetSignatureObject(docPtr, i), range, 4) !== 4) continue
+      const [from, before, after, length] = [0, 4, 8, 12].map((o) => mod.pdfium.getValue(range + o, 'i32'))
+      const at = (n: number) => heap().HEAPU8[filePtr + n]
+      if (from === 0 && before > 0 && after > before && length >= 0 && after + length <= fileLength && at(before) === 0x3c && at(after - 1) === 0x3e) return true
+    }
+    return false
+  } finally {
+    free(range)
+  }
 }
 
 function save(): ArrayBuffer {
