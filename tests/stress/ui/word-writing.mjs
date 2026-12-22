@@ -7,13 +7,16 @@ import { BASE, check as report, done, launch } from './harness.mjs'
 // Details (often the saved XML) are only worth reading when a check fails.
 const check = (name, ok, detail) => report(name, ok, ok ? '' : detail)
 
-const { browser, page, logs } = await launch({ timezoneId: 'America/New_York', locale: 'en-US' })
+let browser, page, logs
 const run = (cmd) => page.evaluate((c) => window.__docxEditor.run(c), cmd)
 const section = (name) => page.locator('section.section', { has: page.getByText(name, { exact: true }) }).first()
 const act = (label) => page.locator('.act', { hasText: label }).first()
 const state = () => page.evaluate(() => window.__docxEditor.state)
 
+// A new browser each time: reloading the page would bring back the last section's unsaved document.
 async function newDocument() {
+  if (browser) await done(browser, logs)
+  ;({ browser, page, logs } = await launch({ timezoneId: 'America/New_York', locale: 'en-US' }))
   await page.goto(BASE)
   await page.waitForSelector('.home', { timeout: 30000 })
   await page.getByRole('button', { name: 'New document', exact: true }).first().click()
