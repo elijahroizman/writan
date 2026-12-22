@@ -2,6 +2,7 @@ mod agent_launch;
 mod agents;
 mod analytics;
 mod cli;
+mod clipboard;
 /// Public so `examples/collab_relay.rs` can run the relay without the app.
 pub mod collab;
 /// The `writan` command's subcommands, which `main.rs` runs before the app.
@@ -400,6 +401,7 @@ pub fn run() {
             headless::headless_job,
             headless::headless_print,
             headless::headless_done,
+            clipboard::clipboard_picture,
             cli::cli_status,
             cli::cli_install,
             cli::cli_uninstall,
