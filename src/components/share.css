@@ -1,4 +1,4 @@
-/* Sharing popover, Join dialog and Agents' chat (components/Share.tsx, components/AgentChatPanel.tsx) */
+/* Sharing popover and Join dialog (components/Share.tsx) */
 
 .share-panel {
   position: fixed;
@@ -199,77 +199,6 @@
 
 .share-people .share-avatar {
   box-shadow: none;
-}
-
-/* The agents' chat (AgentChatPanel.tsx): newest at the bottom, scrolling within the panel. */
-.chat-list {
-  min-height: 0;
-  max-height: 420px;
-  margin: 0;
-  padding: 4px 16px 14px;
-  overflow-y: auto;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.chat-list li {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.chat-list li > div {
-  min-width: 0;
-}
-
-.chat-list .share-avatar {
-  flex: none;
-  margin-top: 1px;
-  box-shadow: none;
-}
-
-.chat-meta {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  font-size: 12px;
-}
-
-.chat-name {
-  font-weight: 600;
-}
-
-.chat-meta time {
-  color: var(--fg-muted);
-  font-size: 11px;
-}
-
-.chat-text {
-  margin: 2px 0 0;
-  font-size: 12.5px;
-  line-height: 1.45;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  user-select: text;
-}
-
-/* A paragraph an agent named by its id: goes to it in the document. */
-.chat-para {
-  padding: 0 2px;
-  border: none;
-  border-radius: 3px;
-  background: var(--accent-soft);
-  color: inherit;
-  font: inherit;
-  font-family: var(--font-mono);
-  font-size: 0.95em;
-  cursor: pointer;
-}
-
-.chat-para:hover {
-  text-decoration: underline;
 }
 
 .share-role {

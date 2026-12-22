@@ -4,7 +4,7 @@ Someone you share a document with can edit it in their browser, with nothing to 
 
 ## What it is
 
-The same frontend as the app, built with `npm run build:web`. Its shell is `src/web/WebApp.tsx` in place of `App` (the `virtual:app-shell` alias in `vite.config.ts`). It has the editors (`components/EditorSlot.tsx`), the engine in WebAssembly, the share button, the document's chat and the people in it. It doesn't have tabs, Home, Settings, new files, plugins, version history or AI agents. One link is one document, and each browser tab joins its own. The bar at the top has **Download a copy** and **Download Writan**, which opens the GitHub releases page.
+The same frontend as the app, built with `npm run build:web`. Its shell is `src/web/WebApp.tsx` in place of `App` (the `virtual:app-shell` alias in `vite.config.ts`). It has the editors (`components/EditorSlot.tsx`), the engine in WebAssembly, the share button and the people in the document. It doesn't have tabs, Home, Settings, new files, plugins, version history or AI agents. One link is one document, and each browser tab joins its own. The bar at the top has **Download a copy** and **Download Writan**, which opens the GitHub releases page.
 
 The onboarding keeps the name and the usage-data answer in cookies shared by every version's build (`src/web/cookies.ts`), so nobody is asked twice. The name is the same one the app keeps for comments, tracked changes and sharing (`src/state/name.ts`); only where it's stored differs. Its analytics are in [analytics](analytics.md#the-web-build).
 

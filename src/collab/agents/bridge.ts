@@ -44,8 +44,8 @@ interface Call {
 }
 
 async function answer(call: Call): Promise<unknown> {
-  const [{ AgentSession, listTools, RENAMED, runTool, ToolError, TOOLS }, { agentFrom }] = await Promise.all([loadTools(), loadIdentity()])
-  if (call.method === 'tools/list') return { tools: listTools() }
+  const [{ AgentSession, RENAMED, runTool, ToolError, TOOLS }, { agentFrom }] = await Promise.all([loadTools(), loadIdentity()])
+  if (call.method === 'tools/list') return { tools: TOOLS }
   // Another computer's agents start their own sessions, which can't share an id with this one's.
   const key = call.machine ? `${call.machine}/${call.session}` : call.session
   let session = sessions.get(key)
@@ -95,8 +95,8 @@ function onMessage(data: string, from: () => Pick<Transport, 'send'> | null, mac
 /** Tells the server which tools there are, for agents that ask while Writan is closed. */
 async function sendTools(to: Transport | null) {
   if (!to) return
-  const { listTools } = await loadTools()
-  if (bridge === to) to.send(JSON.stringify({ t: 'tools', tools: listTools() }))
+  const { TOOLS } = await loadTools()
+  if (bridge === to) to.send(JSON.stringify({ t: 'tools', tools: TOOLS }))
 }
 
 /**
@@ -185,7 +185,6 @@ interface Followed {
   agents: boolean
   token: string
   background: boolean
-  messages: boolean
 }
 
 /** Keeps agents' access as Settings › AI has it: on at launch if it was on, and following the
@@ -204,8 +203,6 @@ export function followAiSettings(settings: { getState(): Followed; subscribe(f: 
         useAgentsStatus.setState({ state: 'error', message: String(err) })
       })
     }
-    // Messages off takes their tools out of the list.
-    if (s.messages !== prev.messages) void sendTools(bridge)
   })
 }
 
@@ -237,7 +234,7 @@ export function startRemoteBridge(): { refresh(): void; stop(): void } {
       if (!heard.has(m.machine)) {
         heard.add(m.machine)
         // That computer's server lists these tools to its agents.
-        void loadTools().then(({ listTools }) => reply(m.machine).send(JSON.stringify({ t: 'tools', tools: listTools() })))
+        void loadTools().then(({ TOOLS }) => reply(m.machine).send(JSON.stringify({ t: 'tools', tools: TOOLS })))
       }
       onMessage(m.data, () => reply(m.machine), m.machine)
     })

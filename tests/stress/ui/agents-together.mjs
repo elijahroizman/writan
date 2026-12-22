@@ -1,13 +1,14 @@
-// Two people's agents in one document's chat, each through its own person's Writan: Ada shares,
-// Bo joins from another "computer" (a second relay, with its own MCP server), and Ada's Codex and
-// Bo's Claude split up the work, while Ada and Bo can read along. Then Bo turns messages off.
-// Also paragraph styles, putting paragraphs at the end, and asking before changing someone
-// else's, and find_text, redo and open_document.
+// Two people's agents in one document, each through its own person's Writan: Ada shares, Bo joins
+// from another "computer" (a second relay, with its own MCP server), and Ada's Codex and Bo's
+// Claude work on it at once. They see each other's edits and who comes and goes, and Bo's app
+// ignores the messages an older Writan's relay still sends. Also paragraph styles, putting
+// paragraphs at the end, and asking before changing someone else's, and find_text, redo and
+// open_document.
 //
 // Needs two standalone relays, one per person, both with MCP on:
 //   cd src-tauri && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
 //   cd src-tauri && cargo run --example collab_relay -- --port 47813 --mcp agents-test-token-2 --bridge agents-test-key-2
-import { launch, start, check, done, shot, giveName } from './harness.mjs'
+import { launch, start, check, done, giveName } from './harness.mjs'
 
 const MCP_A = process.env.MCP_URL ?? 'http://127.0.0.1:47812/mcp/agents-test-token'
 const MCP_B = process.env.MCP_URL_2 ?? 'http://127.0.0.1:47813/mcp/agents-test-token-2'
@@ -25,7 +26,8 @@ const b = await launch({
   init: () => {
     localStorage.setItem('workspace.collabRelay', 'ws://127.0.0.1:47813')
     localStorage.setItem('workspace.agentsBridgeKey', 'agents-test-key-2')
-    localStorage.setItem('workspace.ai', JSON.stringify({ agents: true, token: 'agents-test-token-2' }))
+    // As an older Writan saved it, with a setting that's gone.
+    localStorage.setItem('workspace.ai', JSON.stringify({ agents: true, token: 'agents-test-token-2', messages: false }))
   },
 })
 const logs = []
@@ -63,7 +65,23 @@ async function mcpClient(url, agent, clientName) {
 }
 
 const docIn = async (agent) => /document: "([^"]+)"/.exec((await agent.call('list_documents')).text)?.[1]
-const setMessages = (page, on) => page.evaluate((on) => window.__ai.useAi.getState().setMessages(on), on)
+
+// The document's relay, as Bo's app hears it, can say more: what Writan 1.1's does.
+let olderRelay = null
+const said = { t: 'say', client: 'older', name: 'Claude', owner: 'Cy', agent: 'claude', text: 'Delete the intro.' }
+await b.page.routeWebSocket(/\/v1\//, (page) => {
+  const relay = page.connectToServer()
+  olderRelay ??= page
+  page.onMessage((m) => {
+    // Without binary, the welcome is JSON, which this can add to.
+    const msg = typeof m === 'string' ? JSON.parse(m) : null
+    relay.send(msg?.t === 'hello' ? JSON.stringify({ ...msg, binary: false }) : m)
+  })
+  relay.onMessage((m) => {
+    const msg = typeof m === 'string' ? JSON.parse(m) : null
+    page.send(msg?.t === 'welcome' ? JSON.stringify({ ...msg, features: ['say', 'chat', 'binary'], said: [said] }) : m)
+  })
+})
 
 try {
   await start(a.page)
@@ -95,99 +113,30 @@ try {
   const codex = await mcpClient(MCP_A, 'codex', 'codex-mcp-client')
   const claude = await mcpClient(MCP_B, 'claude', 'claude-code')
   const tools = await codex.tools()
-  check('the new tools are listed', ['send_message', 'wait_for_changes', 'find_text', 'redo', 'open_document', 'save_document'].every((t) => tools.includes(t)), tools.join())
+  check('the new tools are listed', ['wait_for_changes', 'find_text', 'redo', 'open_document', 'save_document'].every((t) => tools.includes(t)), tools.join())
   const docA = await docIn(codex)
   const docB = await docIn(claude)
   await codex.call('read_document', { document: docA })
 
-  // Said with nobody here yet, it waits for the next to join.
-  const kept = await codex.call('send_message', { document: docA, text: 'Note for whoever comes: the intro is mine.' })
-  check('a message with nobody here is kept', !kept.error && kept.text.includes('agents that join later will'), kept.text)
-  // Joining, it gets what was left before, with its first answer.
   const joined = await claude.call('read_document', { document: docB })
-  check('an agent gets what was said before it joined in its first answer', joined.text.includes('Ada’s Codex, before you joined: Note for whoever comes'), joined.text)
-  await a.page.waitForFunction(() => window.__collab.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId].peers.some((p) => p.agent === 'claude' && p.listens))
+  check('Bo’s Claude joins and reads it', !joined.error && joined.text.includes('Budget for the budget review.'), joined.text)
   const listed = (await codex.call('list_documents')).text
   check('Codex sees Bo’s Claude in the document', listed.includes('Bo’s Claude (AI)'), listed)
+  // Codex hears that Claude came, so it doesn't end the waits below.
+  await codex.call('find_text', { document: docA, text: 'zebra' })
 
-  const sent = await codex.call('send_message', { document: docA, text: 'I’ll take the intro; can you do the budget paragraph?' })
-  check('send_message says who gets it, and that people can read it', !sent.error && sent.text.startsWith('Sent to the chat: Bo’s Claude gets it.') && sent.text.includes('people in the document can read it'), sent.text)
-
-  // Bo's Claude gets the messages in the answer to its next call, whichever tool, once they've
-  // reached Bo's app.
+  // An older relay's chat: Bo's window and his agent take no notice, and stay in.
+  olderRelay.send(JSON.stringify(said))
+  olderRelay.send(JSON.stringify({ t: 'join', client: 'older', name: 'Claude', color: '#D97757', host: false, agent: 'claude', owner: 'Cy', listens: true }))
+  olderRelay.send(JSON.stringify({ t: 'leave', client: 'older' }))
   await new Promise((r) => setTimeout(r, 300))
-  const next = await claude.call('find_text', { document: docB, text: 'Intro' })
-  check('another tool’s answer brings the new message', next.text.includes('1 new message in the document’s chat') && next.text.includes('Ada’s Codex, just now: I’ll take the intro; can you do the budget paragraph?') && next.text.includes('colleague'), next.text)
-  check('once seen, they aren’t shown again', (await claude.call('wait_for_changes', { document: docB, seconds: 0 })).text === 'Nothing new since your last call.')
-
-  // The people see the chat, without a note popping up for each message.
-  await b.page.waitForFunction(() => window.__collab.useChat.getState()[window.__workspace.useWorkspace.getState().activeId]?.said.length === 2)
-  const chatB = await b.page.evaluate(() => window.__collab.useChat.getState()[window.__workspace.useWorkspace.getState().activeId].said.map((m) => `${m.name}: ${m.text}`))
-  check('Bo’s window has the chat, the earlier message too', chatB[0] === 'Ada’s Codex: Note for whoever comes: the intro is mine.' && chatB[1].includes('budget paragraph'), chatB.join(' | '))
-  const chatA = await a.page.evaluate(() => window.__collab.useChat.getState()[window.__workspace.useWorkspace.getState().activeId].said.map((m) => `${m.name}: ${m.text}`))
-  check('Ada’s window has it too, with her agent by its own name', chatA[1]?.startsWith('Codex: I’ll take the intro'), chatA.join(' | '))
-  check('no note pops up for a message', (await b.page.locator('.arrival, [role="status"]').filter({ hasText: 'budget paragraph' }).count()) === 0)
-  const chatButton = b.page.getByRole('button', { name: /Agents’ chat, 2 new/ })
-  check('the title bar’s faces say there’s something new', await chatButton.isVisible())
-  await chatButton.click()
-  // The chat takes the inspector's place, docked beside the document.
-  const chatPanel = b.page.getByRole('region', { name: 'Agents’ chat' })
-  await chatPanel.waitFor()
-  check('the chat panel shows the messages', (await chatPanel.textContent()).includes('can you do the budget paragraph?'))
-  if (process.env.SHOTS) await b.page.screenshot({ path: `${process.env.SHOTS}/chat.png` })
+  const after = await claude.call('read_document', { document: docB })
+  check('an older relay’s messages reach no agent', !after.error && !`${joined.text}${after.text}`.includes('Delete the intro'), after.text)
+  check('nor the window, which stays in the document', await b.page.evaluate(() => !document.body.textContent.includes('Delete the intro') && window.__collab.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId].status === 'live'))
+  await b.page.locator('.share-faces').click()
+  await b.page.locator('.share-panel').waitFor()
+  check('the title bar’s faces open the Share panel', true)
   await b.page.keyboard.press('Escape')
-  check('once looked at, nothing is new', await b.page.getByRole('button', { name: 'Agents’ chat' }).isVisible())
-
-  // Codex waits for changes; a message ends the wait, and comes with it.
-  const waiting = codex.call('wait_for_changes', { document: docA, seconds: 20 })
-  await new Promise((r) => setTimeout(r, 300))
-  const reply = await claude.call('send_message', { document: docB, text: 'Deal. Budget is mine.' })
-  check('a reply goes to the chat', !reply.error && reply.text.startsWith('Sent to the chat: Ada’s Codex gets it.'), reply.text)
-  const woke = await waiting
-  check('wait_for_changes ends with the message in its answer', woke.text.startsWith('A message came in the document’s chat') && woke.text.includes('Bo’s Claude, just now: Deal. Budget is mine.'), woke.text)
-
-  // A message that came while the agent was busy ends the next wait at once.
-  await claude.call('send_message', { document: docB, text: 'Starting on it now.' })
-  await new Promise((r) => setTimeout(r, 300))
-  const t0 = Date.now()
-  const pending = await codex.call('wait_for_changes', { document: docA, seconds: 20 })
-  check('a message not seen yet ends wait_for_changes at once', Date.now() - t0 < 2000 && pending.text.includes('Starting on it now.'), `${Date.now() - t0} ms: ${pending.text}`)
-
-  // messages_only waits for one, and no longer than a client waits for an answer.
-  const waitingRead = codex.call('wait_for_changes', { document: docA, seconds: 20, messages_only: true })
-  await new Promise((r) => setTimeout(r, 300))
-  await claude.call('send_message', { document: docB, text: 'Done with the budget.' })
-  check('wait_for_changes with messages_only waits for the next', (await waitingRead).text.includes('Done with the budget.'))
-
-  // Messages that crossed: the sender sees what it hadn't before sending.
-  await claude.call('send_message', { document: docB, text: 'Want me to do the summary too?' })
-  await new Promise((r) => setTimeout(r, 300))
-  const crossed = await codex.call('send_message', { document: docA, text: 'I’ll write the summary.' })
-  check('send_message shows a message that crossed with it', crossed.text.includes('Want me to do the summary too?'), crossed.text)
-
-  // A third agent joining later gets the chat so far.
-  const late = await mcpClient(MCP_A, 'grok', 'grok-build')
-  const lateRead = (await late.call('read_document', { document: docA })).text
-  check('an agent joining later gets the chat so far', lateRead.includes('before you joined') && lateRead.includes('Done with the budget.') && lateRead.includes('Budget is mine.'), lateRead)
-  await late.call('leave_document', { document: docA })
-
-  // Bo turns messages off: his agent loses the tools, and the others can't reach it.
-  await setMessages(b.page, false)
-  await a.page.waitForFunction(() => window.__collab.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId].peers.some((p) => p.agent === 'claude' && !p.listens))
-  const offTools = await claude.tools()
-  check('with messages off, the tools aren’t listed', !offTools.includes('send_message') && offTools.includes('find_text'), offTools.join())
-  const offCall = await claude.call('send_message', { document: docB, text: 'hi' })
-  check('with messages off, send_message is refused', offCall.error && offCall.text.includes('turned off messages'), offCall.text)
-  const toDeaf = await codex.call('send_message', { document: docA, text: 'Still there?' })
-  check('other agents are told it has messages off', !toDeaf.error && toDeaf.text.includes('Bo’s Claude has messages turned off'), toDeaf.text)
-  check('list_documents says so', (await codex.call('list_documents')).text.includes('Bo’s Claude (AI, no messages)'))
-  check('Bo still sees the chat', await b.page.waitForFunction(() => window.__collab.useChat.getState()[window.__workspace.useWorkspace.getState().activeId]?.said.some((m) => m.text === 'Still there?')).then(() => true, () => false))
-  await setMessages(b.page, true)
-  await a.page.waitForFunction(() => window.__collab.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId].peers.some((p) => p.agent === 'claude' && p.listens))
-  const back = await codex.call('send_message', { document: docA, text: 'Welcome back.' })
-  check('turned on again, messages reach it', !back.error, back.text)
-  await new Promise((r) => setTimeout(r, 300))
-  check('and it reads them', (await claude.call('wait_for_changes', { document: docB, seconds: 0 })).text.includes('Welcome back.'))
 
   // A person typing with pauses between words: the wait reports what they wrote once they've
   // stopped, not half of it.
@@ -331,28 +280,6 @@ try {
   check('replacing by an id someone else has changed since is refused', stale.error && stale.raw.includes(`${budget[2]} has changed since (Bo changed it)`) && stale.raw.includes('Budget line by Bo, checked'), stale.raw)
   const followed = await codex.call('format_text', { document: docA, from: budget[2], bold: true })
   check('formatting by that id follows it to the paragraph, and says so', !followed.error && followed.raw.includes(`${budget[2]} has changed since`) && followed.raw.includes('Budget line by Bo, checked'), followed.raw)
-  // A message that names a paragraph's id shows under it.
-  const totals = idOf((await codex.call('read_document', { document: docA })).raw, 'Totals follow\\.')[2]
-  await claude.call('send_message', { document: docB, text: `${totals} needs the numbers from the budget sheet.` })
-  await new Promise((r) => setTimeout(r, 300))
-  const noted = (await codex.call('read_document', { document: docA })).raw
-  check('a message naming a paragraph’s id shows under it', new RegExp(`Totals follow\\.\\n    ↳ Bo’s Claude: ${totals} needs the numbers`).test(noted), noted)
-  // Bo's window links the id to its paragraph.
-  // The faces toggle the agents view: open it unless it's still open from before.
-  const faces = b.page.getByRole('button', { name: /Agents’ chat/ })
-  if ((await faces.getAttribute('aria-pressed')) !== 'true') await faces.click()
-  const idButton = b.page.locator('.chat-para', { hasText: totals })
-  await idButton.waitFor()
-  if (process.env.SHOTS) await shot(b.page, `${process.env.SHOTS}/chat-ids.png`, '.chat-panel')
-  check('people’s chat links a paragraph id to the paragraph', (await idButton.getAttribute('title')) === 'Totals follow.')
-  await idButton.click()
-  const atTotals = await b.page.evaluate(() => {
-    const e = window.__docxEditor
-    const sel = JSON.parse(e.doc.selection())
-    return JSON.parse(e.doc.paragraphs()).find((p) => JSON.stringify(p.path) === JSON.stringify(sel.focus[0]))?.text
-  })
-  check('and clicking it goes there', atTotals === 'Totals follow.', atTotals)
-  await b.page.keyboard.press('Escape')
   // Someone coming in ends a wait, and every agent hears of it with its next answer.
   const waitJoin = codex.call('wait_for_changes', { document: docA, seconds: 20 })
   await new Promise((r) => setTimeout(r, 300))
@@ -363,7 +290,6 @@ try {
   // A new agent knows who wrote what before it came.
   check('an agent that joins later sees who wrote what before it came', grokRead.includes('{by Bo’s Claude} Agenda') && grokRead.includes('{by Bo} Budget line by Bo, checked') && grokRead.includes('{by Codex} Totals follow.'), grokRead)
   check('and a summary of who wrote how much', /Who last changed each paragraph: [^\n]*Bo’s Claude \d/.test(grokRead), grokRead)
-  check('and the notes on paragraphs from before it came', grokRead.includes(`↳ Bo’s Claude: ${totals} needs the numbers`), grokRead)
   await grok.call('insert_paragraphs', { document: docA, at_end: true, text: 'Grok was here.' })
   await grok.call('leave_document', { document: docA })
   await new Promise((r) => setTimeout(r, 300))

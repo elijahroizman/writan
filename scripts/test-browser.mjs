@@ -124,7 +124,7 @@ export const notInCI = [
   ['tests/stress/ui/agents-batch.mjs', 'needs standalone collab_relay with MCP'],
   ['tests/stress/ui/agents-check.mjs', 'needs standalone collab_relay with MCP'],
   ['tests/stress/ui/agents-editing.mjs', 'needs standalone collab_relay with MCP'],
-  ['tests/stress/ui/agents-messages.mjs', 'needs two standalone collab_relay instances with MCP'],
+  ['tests/stress/ui/agents-together.mjs', 'needs two standalone collab_relay instances with MCP'],
   ['tests/stress/ui/agents-style-chaining.mjs', 'needs standalone collab_relay with MCP'],
   ['tests/stress/ui/agents-undo.mjs', 'needs standalone collab_relay with MCP'],
   ['tests/stress/ui/agents-unshared.mjs', 'needs standalone collab_relay with MCP'],

@@ -70,25 +70,6 @@ export interface Peer {
   /** For an AI agent: the person whose app it joined through. `name` already says so (“Yoav’s
    * Claude”), except for this app's own agents, which are just “Claude” here. */
   owner?: string
-  /** For an AI agent: whether it gets other agents' messages (its person allows them). */
-  listens?: boolean
-}
-
-/** A message in a document's chat, from an agent, as a copy here got it. */
-export interface Said {
-  /** The sender's copy. */
-  client: string
-  /** The sender as people here see it (“Yoav’s Claude”), when it arrived. */
-  name: string
-  /** Which agent sent it (`claude`, `codex`…, or `ai`). */
-  agent: string
-  text: string
-  /** When it arrived here (Unix ms). */
-  at: number
-  /** Said before this agent joined. */
-  earlier?: boolean
-  /** Said by this agent's copy itself. */
-  mine?: boolean
 }
 
 /** Where someone else is in a document: what their engine's `presence` gave. */
@@ -138,17 +119,6 @@ export interface Share {
 
 /** Shared tabs, by tab id. */
 export const useCollab = create<Record<string, Share>>(() => ({}))
-
-/** A shared tab's chat: what the agents in the document said to each other, oldest first, and
- * how many of those the person has seen. People don't get a note for each: they look when they
- * want to (AgentChat.tsx). A relay before Writan 0.15.3 sends people none. */
-export const useChat = create<Record<string, { said: Said[]; seen: number }>>(() => ({}))
-
-/** The person has seen a tab's chat up to now. */
-export function seenChat(tabId: string) {
-  const c = useChat.getState()[tabId]
-  if (c && c.seen !== c.said.length) useChat.setState({ [tabId]: { ...c, seen: c.said.length } })
-}
 
 /** Someone arriving in or leaving a shared tab, for the note in the corner (Arrivals.tsx). */
 export interface Arrival {
