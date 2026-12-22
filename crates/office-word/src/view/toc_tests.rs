@@ -508,3 +508,26 @@ fn text_in_a_run_with_a_field_mark_stays() {
     let text: Vec<String> = v.body().iter().map(|b| if let Block::Paragraph(p) = b { p.plain_text() } else { panic!() }).collect();
     assert_eq!(text, ["See: ", "One", "Two"]);
 }
+
+#[test]
+fn a_table_ending_in_a_link_is_left_alone() {
+    let mut host = FixedMeasurer::default();
+    let ends = format!(r#"<w:p><w:hyperlink w:anchor="x">{}{}</w:hyperlink></w:p>"#, code("end"), run("Linked words"));
+    let mut v = doc(&[format!("<w:p>{}</w:p>", begin(r"TOC \o \h")), ends, heading(1, "One")].concat());
+    let before = saved(&mut v);
+    assert!(!v.remove_table(&mut host, 0));
+    assert_eq!(update(&mut v).tables_skipped, 1);
+    assert_eq!(saved(&mut v), before);
+}
+
+#[test]
+fn updating_a_tables_pages_leaves_a_reference_beside_it() {
+    let mut host = FixedMeasurer::default();
+    let first = format!("<w:p>{}{}</w:p>", field("PAGEREF there", "9"), begin(r"TOC \o \h"));
+    let there = para("Normal", &(r#"<w:bookmarkStart w:id="7" w:name="there"/><w:bookmarkEnd w:id="7"/>"#.to_string() + &run("There")));
+    let mut v = doc(&[first, format!("<w:p>{}</w:p>", code("end")), on_new_page(1, "One"), there].concat());
+    v.update_table(&mut host, 0, false);
+    assert_eq!(lines(&v, 0)[0], "9One\t2");
+    v.update_table(&mut host, 0, true);
+    assert_eq!(lines(&v, 0)[0], "9One\t2");
+}
