@@ -53,6 +53,8 @@ export interface WordState {
   mathTag?: string
   /** Edits are recorded as tracked changes (the document's setting). */
   tracking: boolean
+  /** Tracked changes have been made here with no name to sign them. */
+  unsigned: boolean
   /** Tracked changes show with their marks, not as the text would be with them accepted. */
   markup: boolean
   page: { current: number; total: number }
@@ -87,6 +89,7 @@ const NO_REVISIONS: Revision[] = []
 
 class OverlayView implements Overlay {
   caret?: [number, number, number, number]
+  caretW?: number
   rects: [number, number, number, number, number][]
   image?: [number, number, number, number, number]
   paragraph?: [number, number, number, number, number][]
@@ -94,6 +97,7 @@ class OverlayView implements Overlay {
 
   constructor(raw: Omit<Overlay, 'marks'>, readMarks: () => OverlayMark[] | undefined) {
     this.caret = raw.caret
+    this.caretW = raw.caretW
     this.rects = raw.rects
     this.image = raw.image
     this.paragraph = raw.paragraph
@@ -107,6 +111,8 @@ class OverlayView implements Overlay {
 
 export interface Overlay {
   caret?: [number, number, number, number]
+  /** How wide the caret is in text turned a quarter, where it lies across with no height. */
+  caretW?: number
   rects: [number, number, number, number, number][]
   image?: [number, number, number, number, number]
   /** (page, x, y, width, height, set, id) */
@@ -142,6 +148,7 @@ const EMPTY_STATE: WordState = {
   note: null,
   link: null,
   tracking: false,
+  unsigned: false,
   markup: true,
   page: { current: 1, total: 1 },
 }
@@ -370,7 +377,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     this.run({ cmd: 'setTracking', on })
   }
 
-  /** Says whose edits these are, for the tracked changes they make. */
+  /** Says whose edits these are, for the tracked changes they make and any made before there was a name. */
   setAuthor(name: string) {
     this.run({ cmd: 'setAuthor', name })
   }
@@ -487,7 +494,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   }
 
   /** Where someone else's caret and selection show, from their `presence`. */
-  remoteOverlay(at: unknown): Pick<Overlay, 'caret' | 'rects'> {
+  remoteOverlay(at: unknown): Pick<Overlay, 'caret' | 'caretW' | 'rects'> {
     return (JSON.parse(this.doc.remoteOverlay(JSON.stringify(at))) as Overlay | null) ?? { rects: [] }
   }
 

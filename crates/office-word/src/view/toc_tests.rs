@@ -333,7 +333,7 @@ fn one_table_updates_on_its_own_or_only_its_pages() {
     // The menu for the one under the pointer.
     v.layout(&mut host);
     let y = v.pages[0].body_y + 1.0;
-    assert_eq!((v.table_at(0, y), v.table_at(1, y)), (Some(0), None));
+    assert_eq!((v.table_at(0, 200.0, y), v.table_at(1, 200.0, y)), (Some(0), None));
 }
 
 #[test]

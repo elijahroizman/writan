@@ -39,12 +39,12 @@ def rels(items):
     return f'{DECL}<Relationships xmlns="{REL}">{r}</Relationships>'
 
 
-def docx(body):
+def docx(body, sect="<w:sectPr/>"):
     main = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
     return zipped([
         ("[Content_Types].xml", types([("/word/document.xml", main)])),
         ("_rels/.rels", rels([("rId1", OD, "word/document.xml")])),
-        ("word/document.xml", f'{DECL}<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>{body}<w:sectPr/></w:body></w:document>'),
+        ("word/document.xml", f'{DECL}<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>{body}{sect}</w:body></w:document>'),
     ])
 
 
@@ -92,6 +92,43 @@ with open(os.path.join(out, "large-document.docx"), "wb") as f:
 # the long one.
 with open(os.path.join(out, "normal-document.docx"), "wb") as f:
     f.write(docx("".join(pages[: 6 * 8])))
+
+# Normal-sized documents of the same prose in two columns of text, as a newsletter has it: columns
+# of one width, and of two. Without page breaks, so the text goes on from column to column.
+flowing = "".join(pages[: 12 * 8]).replace('<w:r><w:br w:type="page"/></w:r>', "")
+for name, cols in [
+    ("columns-document", '<w:cols w:num="2" w:space="720"/>'),
+    ("uneven-columns-document", '<w:cols w:num="2" w:equalWidth="0"><w:col w:w="5760" w:space="720"/><w:col w:w="2546"/></w:cols>'),
+]:
+    with open(os.path.join(out, f"{name}.docx"), "wb") as f:
+        f.write(docx(flowing, f"<w:sectPr>{cols}</w:sectPr>"))
+# The same again as a designed report has it: each page starts with a drop cap and has a table with
+# text around it, every third one placed on the page, with turned text in its header cells. The
+# lines are numbered and the pages have borders.
+def designed():
+    cap = ('<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/>'
+           '<w:spacing w:after="0" w:line="828" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="96"/></w:rPr><w:t>T</w:t></w:r></w:p>')
+
+    def cell(w, text, turned=False):
+        turn = '<w:textDirection w:val="btLr"/>' if turned else ""
+        return f'<w:tc><w:tcPr><w:tcW w:w="{w}" w:type="dxa"/>{turn}</w:tcPr>{para(text)}</w:tc>'
+
+    def table(page):
+        place = ('w:vertAnchor="margin" w:tblpYSpec="bottom"' if page % 3 == 2 else 'w:vertAnchor="text" w:tblpY="600"')
+        rows = "<w:tr>" + "".join(cell(900, h, True) for h in ("Region", "Budget", "Actual")) + "</w:tr>"
+        rows += "".join("<w:tr>" + "".join(cell(900, str(page * r + c)) for c in range(3)) + "</w:tr>" for r in range(1, 6))
+        return ('<w:tbl><w:tblPr><w:tblpPr w:leftFromText="180" w:rightFromText="180" w:horzAnchor="margin" w:tblpXSpec="right" '
+                f'{place}/></w:tblPr><w:tblGrid>'
+                + '<w:gridCol w:w="900"/>' * 3 + f"</w:tblGrid>{rows}</w:tbl>")
+
+    body = "".join(cap + pages[p * 8] + table(p) + "".join(pages[p * 8 + 1: p * 8 + 8]) for p in range(6))
+    sides = "".join(f'<w:{s} w:val="single" w:sz="8" w:space="24" w:color="4472C4"/>' for s in ("top", "left", "bottom", "right"))
+    sect = f'<w:sectPr><w:pgBorders w:offsetFrom="page">{sides}</w:pgBorders><w:lnNumType w:countBy="5" w:restart="continuous"/></w:sectPr>'
+    return docx(body, sect)
+
+
+with open(os.path.join(out, "designed-document.docx"), "wb") as f:
+    f.write(designed())
 
 # A normal-sized document with equations: the same 6 pages, with a display equation after every
 # few paragraphs and an inline one in others. Half are Word's own Office Math, half Writan's LaTeX
@@ -422,6 +459,74 @@ def build_contents_document():
 
 with open(os.path.join(out, "contents-document.docx"), "wb") as f:
     f.write(build_contents_document())
+
+
+def build_running_heads_document():
+    """A 40-page manual whose headers name each page's chapter and section (STYLEREF), with page
+    numbers led by the chapter's ("2-7") and counted in each section (SECTIONPAGES); its front
+    matter is numbered in Roman numerals. Some text is highlighted, raised, spaced or widened."""
+    HDR_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"
+    HDR_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header"
+    char = lambda kind: f'<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>'
+    field = lambda code, shown: (
+        f'{char("begin")}<w:r><w:instrText xml:space="preserve"> {code} </w:instrText></w:r>{char("separate")}'
+        f'<w:r><w:t>{shown}</w:t></w:r>{char("end")}'
+    )
+    header = (
+        f'{DECL}<w:hdr xmlns:w="{W}"><w:p><w:pPr><w:tabs><w:tab w:val="center" w:pos="4513"/><w:tab w:val="right" w:pos="9026"/></w:tabs></w:pPr>'
+        f'{field("STYLEREF 1 \\n", "1")}<w:r><w:t xml:space="preserve"> </w:t></w:r>{field("STYLEREF \"heading 1\"", "Chapter")}'
+        f'<w:r><w:tab/></w:r>{field("STYLEREF \"heading 2\" \\l", "Section")}'
+        f'<w:r><w:tab/><w:t xml:space="preserve">Page </w:t></w:r>{field("PAGE", "1")}<w:r><w:t xml:space="preserve"> of </w:t></w:r>{field("SECTIONPAGES", "1")}</w:p></w:hdr>'
+    )
+    looks = ['<w:highlight w:val="yellow"/>', '<w:position w:val="6"/>', '<w:spacing w:val="20"/>', '<w:w w:val="90"/>']
+    words = "Each step of the procedure is checked against the manual before the next one starts, and any change is recorded. "
+    body = []
+    for chapter in range(1, 6):
+        body.append(f'<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:pageBreakBefore/></w:pPr><w:r><w:t>Chapter {chapter} of the manual</w:t></w:r></w:p>')
+        for section in range(1, 7):
+            body.append(f'<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Procedure {chapter}.{section}</w:t></w:r></w:p>')
+            for k in range(5):
+                look = looks[(chapter + section + k) % len(looks)]
+                body.append(
+                    f'<w:p><w:r><w:t xml:space="preserve">{words * 2}</w:t></w:r><w:r><w:rPr>{look}</w:rPr><w:t xml:space="preserve">Step {chapter}.{section}.{k + 1} </w:t></w:r>'
+                    f'<w:r><w:t xml:space="preserve">{words * 2}</w:t></w:r></w:p>'
+                )
+    head = '<w:headerReference w:type="default" r:id="rId2"/>'
+    page = '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708"/>'
+    front = (
+        '<w:p><w:r><w:t>Operations manual</w:t></w:r></w:p><w:p><w:r><w:t xml:space="preserve">' + words * 30 + '</w:t></w:r></w:p>'
+        f'<w:p><w:pPr><w:sectPr>{head}{page}<w:pgNumType w:fmt="lowerRoman" w:start="1"/></w:sectPr></w:pPr></w:p>'
+    )
+    styles = '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:spacing w:after="160"/></w:pPr><w:rPr><w:sz w:val="22"/></w:rPr></w:style>'
+    for n in (1, 2):
+        numbering = f'<w:numPr><w:ilvl w:val="{n - 1}"/><w:numId w:val="1"/></w:numPr>'
+        styles += f'<w:style w:type="paragraph" w:styleId="Heading{n}"><w:name w:val="heading {n}"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/>{numbering}<w:outlineLvl w:val="{n - 1}"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>'
+    numbering = (
+        f'{DECL}<w:numbering xmlns:w="{W}"><w:abstractNum w:abstractNumId="0">'
+        '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:pStyle w:val="Heading1"/><w:lvlText w:val="%1"/></w:lvl>'
+        '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:pStyle w:val="Heading2"/><w:lvlText w:val="%1.%2"/></w:lvl>'
+        '</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>'
+    )
+    part = "application/vnd.openxmlformats-officedocument.wordprocessingml"
+    sect = f'<w:sectPr>{head}{page}<w:pgNumType w:start="1" w:chapStyle="1" w:chapSep="hyphen"/></w:sectPr>'
+    return zipped([
+        ("[Content_Types].xml", types([
+            ("/word/document.xml", f"{part}.document.main+xml"),
+            ("/word/styles.xml", f"{part}.styles+xml"),
+            ("/word/numbering.xml", f"{part}.numbering+xml"),
+            ("/word/header1.xml", HDR_CT),
+        ])),
+        ("_rels/.rels", rels([("rId1", OD, "word/document.xml")])),
+        ("word/_rels/document.xml.rels", rels([("rId1", f"{R}/styles", "styles.xml"), ("rId2", HDR_REL, "header1.xml"), ("rId3", f"{R}/numbering", "numbering.xml")])),
+        ("word/styles.xml", f'{DECL}<w:styles xmlns:w="{W}">{styles}</w:styles>'),
+        ("word/numbering.xml", numbering),
+        ("word/header1.xml", header),
+        ("word/document.xml", f'{DECL}<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>{front}{"".join(body)}{sect}</w:body></w:document>'),
+    ])
+
+
+with open(os.path.join(out, "running-heads.docx"), "wb") as f:
+    f.write(build_running_heads_document())
 
 
 def build_annotated_report():

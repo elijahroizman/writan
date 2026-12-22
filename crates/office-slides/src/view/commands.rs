@@ -21,7 +21,7 @@ use office_engine::edit::{self, Edit};
 use office_engine::flow;
 use office_engine::measure::Measurer;
 use office_engine::para::{self, Ctx, LineEnd};
-use office_engine::pos::{self, Path, Pos, Selection};
+use office_engine::pos::{self, Path, Pos, Press, Selection};
 use office_engine::text;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -2180,6 +2180,16 @@ impl SlidesView {
         } else {
             Selection::caret(at)
         };
+        self.pressed = (!extend).then(|| Press::new(sel.clone(), count));
+        self.set_text_sel(sel);
+    }
+
+    /// Dragging on from a click in the editing frame.
+    pub fn text_drag(&mut self, host: &mut dyn Measurer, x: f64, y: f64) {
+        let Some(e) = self.sel.editing.clone() else { return };
+        let Some(at) = self.text_hit(host, e.frame, x, y) else { return };
+        let text = pos::para(&self.editing_blocks(), &at.path).map(|p| text::flat(p).text).unwrap_or_default();
+        let sel = Press::drag(&mut self.pressed, &e.sel, at, &text);
         self.set_text_sel(sel);
     }
 

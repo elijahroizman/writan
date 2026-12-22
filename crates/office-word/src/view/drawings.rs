@@ -25,8 +25,9 @@ use office_engine::{pos, text};
 use office_slides::view::{ShapeArt, ShapeText};
 
 use super::extras::Extras;
+use super::floats::PageRoom;
 use super::resolve::{emu_px, PageFields, SpecCache, WordResolver};
-use super::{diagram_item, vml, Page, StoryId};
+use super::{diagram_item, vml, Page, PagePart, StoryId};
 use crate::sections::Section;
 use crate::{list_of, word};
 
@@ -40,6 +41,7 @@ struct Area {
 }
 
 /// What an anchored drawing can be placed against on its page.
+#[derive(Copy, Clone)]
 struct Place {
     /// Odd-numbered pages have their inside edge at the left.
     odd: bool,
@@ -277,6 +279,11 @@ pub(super) fn inline_size(run: &Element) -> Option<(f64, f64, f64)> {
     Some((emu_px(w), emu_px(h) - depth, depth))
 }
 
+/// How text goes around a drawing, if it does.
+fn wrapping(drawing: &Element) -> Option<&Element> {
+    drawing.elements().find(|e| e.local.starts_with("wrap") && e.local != "wrapNone")
+}
+
 /// The furthest or biggest a float can be for text to go around it, in pixels: Word's biggest page
 /// is 22 inches.
 const MAX_REACH: f64 = 10_000.0;
@@ -284,7 +291,7 @@ const MAX_REACH: f64 = 10_000.0;
 /// The boxes a paragraph's text goes around: its drawings with text wrapping, where they are placed
 /// from the paragraph. One placed from the page only finds its place once pages are cut, and text
 /// goes on under it.
-pub(super) fn floats(p: &Paragraph, in_cell: bool, width: f64, (margin, page): (f64, f64)) -> Vec<Float> {
+pub(super) fn floats(p: &Paragraph, in_cell: bool, width: f64, page: Option<PageRoom>) -> Vec<Float> {
     let mut out = Vec::new();
     let mut offset = 0;
     for inline in &p.content {
@@ -294,7 +301,7 @@ pub(super) fn floats(p: &Paragraph, in_cell: bool, width: f64, (margin, page): (
         let mut found = Vec::new();
         collect(xml, &mut found);
         for d in found.iter().filter(|d| d.is(ns::WP, "anchor")) {
-            let Some(wrap) = d.elements().find(|e| e.local.starts_with("wrap") && e.local != "wrapNone") else { continue };
+            let Some(wrap) = wrapping(d) else { continue };
             let vertical = d.child(ns::WP, "positionV");
             let from = vertical.and_then(|v| v.attr("relativeFrom")).unwrap_or("paragraph");
             if !matches!(from, "paragraph" | "line") || vertical.is_some_and(|v| v.child(ns::WP, "align").is_some()) {
@@ -303,7 +310,19 @@ pub(super) fn floats(p: &Paragraph, in_cell: bool, width: f64, (margin, page): (
             let (w, h) = extent(d);
             let (w, h) = (emu_px(w), emu_px(h));
             let column = Area { x: 0.0, y: 0.0, w: width, h: 0.0 };
-            let edges = if in_cell { column } else { Area { x: -margin, y: 0.0, w: page, h: 0.0 } };
+            let across = wrap.local == "wrapTopAndBottom";
+            let edges = match page.filter(|_| !in_cell) {
+                // Which column it's in isn't known yet, nor then where the page's edges are from it.
+                Some(p) if p.columns && !across => {
+                    let from = d.child(ns::WP, "positionH").and_then(|h| h.attr("relativeFrom")).unwrap_or("column");
+                    if !matches!(from, "column" | "character") {
+                        continue;
+                    }
+                    column
+                }
+                Some(p) => Area { x: -p.left, y: 0.0, w: p.width, h: 0.0 },
+                None => column,
+            };
             let place = Place { odd: true, page: edges, margin: column, column, para_y: 0.0, line_y: 0.0, char_x: 0.0 };
             let (x, y) = (place.along(d.child(ns::WP, "positionH"), true, w), place.along(vertical, false, h));
             let gap = |k: &str| d.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 9525.0;
@@ -311,7 +330,6 @@ pub(super) fn floats(p: &Paragraph, in_cell: bool, width: f64, (margin, page): (
             if ![x, y, w, h, gap("distT"), gap("distB"), gap("distL"), gap("distR")].iter().all(|v| v.abs() < MAX_REACH) {
                 continue;
             }
-            let across = wrap.local == "wrapTopAndBottom";
             out.push(Float {
                 at,
                 top: y - gap("distT"),
@@ -330,8 +348,8 @@ pub(super) fn floats(p: &Paragraph, in_cell: bool, width: f64, (margin, page): (
 #[derive(Default)]
 pub struct BoxCache(HashMap<BoxKey, Arc<FlowLayout>>);
 
-/// A box's markup in memory, width, text color, page number as shown, and whether it wraps.
-type BoxKey = (usize, u64, u64, (u32, &'static str), bool);
+/// A box's markup in memory, width, text color, its page (which its fields show) and whether it wraps.
+type BoxKey = (usize, u64, u64, usize, bool);
 
 /// Plenty for the pages on screen; exporting a long document starts over now and then.
 const MAX_BOXES: usize = 256;
@@ -349,7 +367,9 @@ pub(super) struct Shapes<'a> {
     pub cache: &'a mut flow::Cache,
     pub specs: &'a mut SpecCache,
     pub boxes: &'a mut BoxCache,
-    pub fields: PageFields,
+    /// The page being drawn, by index, and what fields show there.
+    pub page: usize,
+    pub fields: PageFields<'a>,
 }
 
 /// Every drawing in some blocks, at any depth.
@@ -614,7 +634,7 @@ impl Shapes<'_> {
         kept: bool,
     ) -> Arc<FlowLayout> {
         let shade = color.map_or(u64::MAX, |c| u64::from(c.rgb.0) << 16 | u64::from(c.rgb.1) << 8 | u64::from(c.rgb.2));
-        let key = (content.children.as_ptr() as usize, width.to_bits(), shade, (self.fields.page, self.fields.format), wrap);
+        let key = (content.children.as_ptr() as usize, width.to_bits(), shade, self.page, wrap);
         if let Some(flow) = self.boxes.0.get(&key).filter(|_| kept) {
             return flow.clone();
         }
@@ -636,12 +656,17 @@ impl Shapes<'_> {
             note: None,
             // Text in a box doesn't keep to the page's line grid.
             grid: None,
+            page: None,
             specs: self.specs,
         };
         let inner = flow::layout(ctx, self.cache, &mut resolver, &blocks, &[], width);
         self.specs.leave_box(outside);
         let height = inner.height;
-        let flow = Arc::new(FlowLayout { blocks: vec![BlockBox::Preview { path: Path::top(0), y: 0.0, flow: inner, blocks }], height });
+        let flow = Arc::new(FlowLayout {
+            blocks: vec![BlockBox::Preview { path: Path::top(0), y: 0.0, flow: inner, blocks }],
+            height,
+            ..Default::default()
+        });
         if kept {
             if self.boxes.0.len() >= MAX_BOXES {
                 self.boxes.clear();
@@ -731,9 +756,9 @@ fn place(mut items: Vec<Item>, (x, y): (f64, f64), (w, h): (f64, f64), out: &mut
 pub(super) struct Floating<'a, 'b> {
     shapes: &'a mut Shapes<'b>,
     page: &'a Page,
-    /// The width of the page's text.
-    text_width: f64,
-    margin_bottom: f64,
+    /// Inside the page's margins, and the column of text.
+    margin: Area,
+    column: Area,
     story: StoryId,
     behind: Vec<(f64, Item)>,
     over: Vec<(f64, Item)>,
@@ -762,9 +787,18 @@ struct Source<'a> {
 }
 
 impl<'a, 'b> Floating<'a, 'b> {
-    pub fn new(shapes: &'a mut Shapes<'b>, page: &'a Page, section: &Section, story: StoryId) -> Self {
-        let (text_width, margin_bottom) = (emu_px(section.text_width()), emu_px(section.margin_bottom));
-        Floating { shapes, page, text_width, margin_bottom, story, behind: Vec::new(), over: Vec::new() }
+    /// `part` is the section's stretch of the page, for the body's.
+    pub fn new(shapes: &'a mut Shapes<'b>, page: &'a Page, section: &Section, part: Option<&PagePart>, story: StoryId) -> Self {
+        let top = page.part().band();
+        let h = page.height - top - emu_px(section.margin_bottom);
+        let mut margin = Area { x: page.body_x, y: top, w: emu_px(section.text_width()), h };
+        let mut column = margin;
+        if let Some(part) = part {
+            let (left, w) = section.column_boxes().get(part.column as usize).map_or((0.0, margin.w), |c| (emu_px(c.0), emu_px(c.1)));
+            margin.x = part.body_x - left;
+            column = Area { x: part.body_x, w, ..margin };
+        }
+        Floating { shapes, page, margin, column, story, behind: Vec::new(), over: Vec::new() }
     }
 
     /// Finds the drawings anchored in the part of `flow` within `rows`, whose top left is at (`x`, `y`) on
@@ -772,8 +806,7 @@ impl<'a, 'b> Floating<'a, 'b> {
     pub fn collect(&mut self, ctx: &mut Ctx, blocks: &[Block], flow: &FlowLayout, at: (f64, f64), rows: (f64, f64)) {
         let doc = self.shapes.doc;
         let Some(part) = story_part(doc, self.story) else { return };
-        let column = Area { x: at.0, y: self.page.body_y, w: self.text_width, h: 0.0 };
-        self.flow(ctx, &Source { part, story: blocks }, blocks, flow, at, rows, (column, false));
+        self.flow(ctx, &Source { part, story: blocks }, blocks, flow, at, rows, (self.column, false));
     }
 
     /// The drawings behind the text and over it, each from the bottom one up.
@@ -803,12 +836,16 @@ impl<'a, 'b> Floating<'a, 'b> {
             }
             match b {
                 BlockBox::Para(p) => self.para(ctx, src, blocks, p, (x, y), rows, column),
-                BlockBox::Table(t) => t.for_each_cell_in_y_range(rows.0 - t.y, rows.1 - t.y, |cell| {
-                    let (dx, dy) = (t.x + cell.x + cell.look.margins[3], t.y + cell.y + cell.content_y);
-                    let w = cell.width - cell.look.margins[1] - cell.look.margins[3];
-                    let area = Area { x: x + dx, y: y + t.y + cell.y, w, h: cell.height };
-                    self.flow(ctx, src, blocks, &cell.content, (x + dx, y + dy), (rows.0 - dy, rows.1 - dy), (area, true));
-                }),
+                BlockBox::Table(t) => {
+                    // One that floats is all on the page it's anchored on.
+                    let rows = if t.anchor.is_some() { (f64::MIN, f64::MAX) } else { rows };
+                    t.for_each_cell_in_y_range(rows.0 - t.y, rows.1 - t.y, |cell| {
+                        let (dx, dy) = (t.x + cell.x + cell.look.margins[3], t.y + cell.y + cell.content_y);
+                        let w = cell.width - cell.look.margins[1] - cell.look.margins[3];
+                        let area = Area { x: x + dx, y: y + t.y + cell.y, w, h: cell.height };
+                        self.flow(ctx, src, blocks, &cell.content, (x + dx, y + dy), (rows.0 - dy, rows.1 - dy), (area, true));
+                    })
+                }
                 BlockBox::Preview { y: top, flow, blocks, .. } => {
                     self.flow(ctx, src, blocks, flow, (x, y + top), (rows.0 - top, rows.1 - top), column)
                 }
@@ -840,41 +877,38 @@ impl<'a, 'b> Floating<'a, 'b> {
             if found.is_empty() {
                 continue;
             }
-            // Drawn on the page with the line its anchor is on, or that text went around it from.
             let on = pb.layout.line_of(at, false);
             let line = &pb.layout.lines[on];
-            let i = pb.spec.floats.iter().find(|f| f.at == at).map_or(on, |f| pb.layout.float_line(f));
-            let top = pb.y + pb.layout.anchor_top(&pb.spec, i);
-            if top < rows.0 - 0.01 || top >= rows.1 - 0.01 {
-                continue;
-            }
             let page = Area { x: 0.0, y: 0.0, w: self.page.width, h: self.page.height };
-            let margin = Area {
-                x: self.page.body_x,
-                y: self.page.body_y,
-                w: self.text_width,
-                h: self.page.height - self.page.body_y - self.margin_bottom,
-            };
-            // Where the text was placed around it from, when it was.
-            let line_y = pb.layout.anchor_lines.iter().find(|l| l.0 == at).map_or(pb.y + line.top + line.bar().0, |l| pb.y + l.1);
             let place = Place {
-                odd: self.page.number % 2 == 1,
+                odd: self.page.shown % 2 == 1,
                 page,
-                margin,
+                margin: self.margin,
                 column,
                 para_y: y + pb.y.max(rows.0),
-                line_y: y + line_y,
+                line_y: y + pb.y + line.top + line.bar().0,
                 char_x: x + x_in_line(ctx, &pb.spec, line, at),
             };
             for anchor in &found {
+                // Drawn on the page with the line its anchor is on, or that text went around it from.
+                let from_line = anchor.child(ns::WP, "positionV").and_then(|v| v.attr("relativeFrom")) == Some("line");
+                let own =
+                    pb.spec.drawings.iter().position(|f| f.at == at && f.from_line == from_line).filter(|_| wrapping(anchor).is_some());
+                let i = own.map_or(on, |k| pb.layout.float_line(&pb.spec.drawings[k]));
+                let top = pb.y + pb.layout.anchor_top(&pb.spec, i);
+                if top < rows.0 - 0.01 || top >= rows.1 - 0.01 {
+                    continue;
+                }
+                let line_y = pb.layout.anchor_lines.iter().find(|l| from_line && Some(l.0) == own).map_or(place.line_y, |l| y + pb.y + l.1);
+                let place = Place { line_y, ..place };
                 // A drawing laid out in its table cell takes the cell for the page.
                 let off = |v: &str| matches!(v, "0" | "false" | "off");
                 let place = if in_cell && !anchor.attr("layoutInCell").is_some_and(off) {
-                    &Place { page: column, margin: column, ..place }
+                    Place { page: column, margin: column, ..place }
                 } else {
-                    &place
+                    place
                 };
-                self.anchor(ctx, src, anchor, matches!(anchor, Cow::Borrowed(_)), place);
+                self.anchor(ctx, src, anchor, matches!(anchor, Cow::Borrowed(_)), &place);
             }
         }
     }

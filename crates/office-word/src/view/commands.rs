@@ -10,7 +10,7 @@ use office_engine::edit::{self, Edit, Splice};
 use office_engine::flow::ParaBox;
 use office_engine::measure::Measurer;
 use office_engine::para::{self, Ctx, LineEnd};
-use office_engine::pos::{self, Path, Pos, Selection};
+use office_engine::pos::{self, Path, Pos, Press, Selection};
 use office_engine::text;
 use serde::Deserialize;
 
@@ -131,6 +131,7 @@ impl WordView {
         self.pending = None;
         self.goal_x = None;
         self.caret_near = None;
+        self.pressed = None;
         self.history.seal();
     }
 
@@ -182,6 +183,7 @@ impl WordView {
                 // into adjacent punctuation via word selection.
                 if let Some(sel) = self.image_at(host, page, x, y) {
                     self.set_selection(sel);
+                    self.pressed = Some(Press::new(self.sel.clone(), 1));
                     return true;
                 }
                 let (a, b) = para::word_at(&flat.text, at.offset);
@@ -195,25 +197,34 @@ impl WordView {
                 // A picture under the pointer is selected whole.
                 if let Some(sel) = self.image_at(host, page, x, y) {
                     self.set_selection(sel);
+                    self.pressed = Some(Press::new(self.sel.clone(), 1));
                     return true;
                 }
                 self.set_selection(Selection::caret(at));
                 self.caret_near = Some((page, x));
             }
         }
+        self.pressed = Some(Press::new(self.sel.clone(), count));
         true
     }
 
     /// The selection for a picture under a point, if there is one.
     fn image_at(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> Option<Selection> {
         let at = self.hit(host, page, x, y)?;
+        if self.turn_of(host, &at.path) != 0 {
+            return None;
+        }
         let p = pos::para(self.blocks(self.story), &at.path)?.clone();
         let p = &p;
         let (pb, dx, dy) = self.find_box(host, &at.path)?;
-        let (_, py0) = self.box_page_origin(&at.path, dy + pb.y);
-        let fx = x - self.page_body_x(page) - dx;
-        let fy = y - py0 - pb.y;
         for line in &pb.layout.lines {
+            // The paragraph can go on in another column or on another page.
+            let (at_page, px0, py0) = self.box_page_origin(&at.path, dy + pb.y + line.top + line.height / 2.0);
+            if at_page != page {
+                continue;
+            }
+            let fx = x - px0 - dx;
+            let fy = y - py0 - pb.y;
             for f in &line.frags {
                 if let para::FragKind::Object { inline, height, depth } = f.kind {
                     let top = line.top + line.baseline - height;
@@ -228,32 +239,26 @@ impl WordView {
         None
     }
 
-    fn page_body_x(&self, page: usize) -> f64 {
-        match self.story {
-            StoryId::Body => self.pages.get(page).map(|p| p.body_x).unwrap_or(0.0),
-            StoryId::Story(_) | StoryId::Note(_) => self.pages.get(page).map(|p| p.body_x).unwrap_or(0.0),
-        }
-    }
-
-    /// The top of the flow containing `path` on the page showing flow y `y`: (page, page y of
-    /// flow y 0).
-    fn box_page_origin(&self, path: &Path, y: f64) -> (usize, f64) {
+    /// The top left of the flow containing `path` on the page showing flow y `y`: (page, page x
+    /// and y of the flow's x and y 0).
+    fn box_page_origin(&self, path: &Path, y: f64) -> (usize, f64, f64) {
         match self.story {
             StoryId::Body => {
                 let si = self.sections.iter().position(|s| path.0[0] >= s.first && path.0[0] <= s.last).unwrap_or(0);
-                let (page, p) = self.part_at(si, y);
-                (page, p.body_y - p.top)
+                let (page, p) = self.part_at(si, self.sections[si].flow.page_y(path, y));
+                (page, p.body_x, p.body_y - p.top)
             }
-            StoryId::Story(_) => (self.story_page, 0.0),
+            StoryId::Story(_) => (self.story_page, self.pages.get(self.story_page).map_or(0.0, |p| p.body_x), 0.0),
             StoryId::Note(note) => {
-                let places =
-                    self.pages.iter().enumerate().flat_map(|(i, p)| {
-                        super::note_places(p).into_iter().filter(|(s, _)| s.note == note).map(move |(s, oy)| (i, s, oy))
-                    });
-                let mut best = (self.story_page, 0.0);
-                for (i, s, oy) in places {
-                    best = (i, oy);
-                    if y < s.bottom - 0.01 {
+                let places = self
+                    .pages
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, p)| super::note_places(p).into_iter().filter(|n| n.slice.note == note).map(move |n| (i, n)));
+                let mut best = (self.story_page, 0.0, 0.0);
+                for (i, n) in places {
+                    best = (i, n.x, n.y);
+                    if y < n.slice.bottom - 0.01 {
                         break;
                     }
                 }
@@ -265,8 +270,8 @@ impl WordView {
     /// Drags the selection's focus to a point.
     pub fn drag(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) {
         if let Some(at) = self.hit(host, page, x, y) {
-            let anchor = self.sel.anchor.clone();
-            self.sel = Selection { anchor, focus: at };
+            let text = pos::para(self.blocks(self.story), &at.path).map(|p| text::flat(p).text).unwrap_or_default();
+            self.sel = Press::drag(&mut self.pressed, &self.sel, at, &text);
             self.caret_near = None;
             self.pending = None;
         }
@@ -292,16 +297,38 @@ impl WordView {
                 flow.find(path).map(|(p, x, y)| (p.clone(), x, y))
             }
             StoryId::Note(i) => {
-                let width = self.pages.get(self.story_page).or(self.pages.first()).map(|p| self.note_width(p))?;
+                let width =
+                    self.note_width(self.story_page, i).or_else(|| (0..self.pages.len()).find_map(|page| self.note_width(page, i)))?;
                 let cached = self.note_cached(host, i, width)?;
                 cached.flow.find(path).map(|(p, x, y)| (p.clone(), x, y))
             }
         }
     }
 
+    /// Which way the text at `path` in the current story is turned (see `FlowLayout::turn_of`).
+    fn turn_of(&mut self, host: &mut dyn Measurer, path: &Path) -> i8 {
+        if path.cell().is_none() {
+            return 0;
+        }
+        self.layout(host);
+        match self.story {
+            StoryId::Body => self.sections.iter().find(|s| path.0[0] >= s.first && path.0[0] <= s.last).map_or(0, |s| s.flow.turn_of(path)),
+            StoryId::Story(i) => self.story_flow(host, i, self.story_page).map_or(0, |f| f.turn_of(path)),
+            StoryId::Note(_) => 0,
+        }
+    }
+
     /// Moves the caret, or the selection's focus with `extend`.
     pub fn move_caret(&mut self, host: &mut dyn Measurer, m: Move, extend: bool) {
         let focus = self.sel.focus.clone();
+        // In turned text the arrows go the way they point: along the lines is up and down.
+        let m = match (m, self.turn_of(host, &focus.path)) {
+            (Move::Down, 1) | (Move::Up, -1) => Move::Right,
+            (Move::Up, 1) | (Move::Down, -1) => Move::Left,
+            (Move::Left, 1) | (Move::Right, -1) => Move::Down,
+            (Move::Right, 1) | (Move::Left, -1) => Move::Up,
+            (m, _) => m,
+        };
         // In a right-to-left paragraph the text goes on to the left: the arrows swap.
         let rtl = pos::para(self.blocks(self.story), &focus.path).is_some_and(|p| self.is_rtl(&p.props));
         let m = match (m, rtl) {
@@ -2820,7 +2847,7 @@ impl WordView {
     /// Starts editing the footnote or endnote at a point on a page, with the caret there.
     pub fn edit_note(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> bool {
         self.layout(host);
-        let Some(note) = self.note_at(page, y) else { return false };
+        let Some(note) = self.note_at(page, x, y) else { return false };
         self.story = StoryId::Note(note);
         self.story_page = page;
         let at = self.hit(host, page, x, y).or_else(|| pos::story_start(self.blocks(self.story))).unwrap_or(Pos::start());

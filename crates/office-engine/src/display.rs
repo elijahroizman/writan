@@ -7,7 +7,7 @@ use office_core::model::{Block, Image, Inline};
 use serde::Serialize;
 
 use crate::flow::{BlockBox, BorderLine, FlowLayout, ParaBox, TableBox};
-use crate::para::{self, Ctx, FragKind, LineEnd};
+use crate::para::{self, Ctx, FragKind, LineEnd, StyleId};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "t", rename_all = "camelCase")]
@@ -171,16 +171,31 @@ pub fn paint_flow(ctx: &mut Ctx, flow: &FlowLayout, x: f64, y: f64, rows: (f64, 
     if let Some(BlockBox::Para(p)) = start.checked_sub(1).map(|i| &flow.blocks[i]) {
         paint_frame(p, flow.blocks.get(start), x, y, rows, sink.out);
     }
+    // All the boxes and highlights first: where lines are close, one mustn't cover the text above it.
     for (i, b) in flow.blocks.iter().enumerate().skip(start) {
         if rows.1 < f64::MAX / 2.0 && b.top_y() >= rows.1 + 0.01 {
             break;
         }
+        if let BlockBox::Para(p) = b {
+            paint_frame(p, flow.blocks.get(i + 1), x, y, rows, sink.out);
+            paint_highlights(ctx, p, x, y, rows, sink.out);
+        }
+    }
+    // Over the shading of the text that goes around them.
+    for &i in &flow.floats {
+        let BlockBox::Table(t) = &flow.blocks[i] else { continue };
+        if t.anchor.is_some_and(|at| at >= rows.0 - 0.01 && at < rows.1 - 0.01) {
+            paint_table(ctx, t, x, y, (f64::MIN, f64::MAX), sink);
+        }
+    }
+    for b in &flow.blocks[start..] {
+        if rows.1 < f64::MAX / 2.0 && b.top_y() >= rows.1 + 0.01 {
+            break;
+        }
         match b {
-            BlockBox::Para(p) => {
-                paint_frame(p, flow.blocks.get(i + 1), x, y, rows, sink.out);
-                paint_para(ctx, p, x, y, rows, sink)
-            }
-            BlockBox::Table(t) => paint_table(ctx, t, x, y, rows, sink),
+            BlockBox::Para(p) => paint_lines(ctx, p, x, y, rows, sink),
+            BlockBox::Table(t) if t.anchor.is_none() => paint_table(ctx, t, x, y, rows, sink),
+            BlockBox::Table(_) => {}
             BlockBox::Preview { path, y: top, flow, blocks } if *top < rows.1 && *top + flow.height > rows.0 => {
                 let mut objects = PreviewObjects { blocks, objects: sink.objects };
                 // Paths in it start from its own blocks.
@@ -294,25 +309,65 @@ fn paint_text_frames(ctx: &mut Ctx, line: &crate::para::Line, x: f64, baseline: 
     }
 }
 
-/// Paints a paragraph's lines that fall within `rows`.
+/// Paints a paragraph's highlights and lines that fall within `rows`.
 pub fn paint_para(ctx: &mut Ctx, p: &ParaBox, x: f64, y: f64, rows: (f64, f64), sink: &mut Sink) {
-    if p.y + p.layout.height <= rows.0 + 0.01 || p.y >= rows.1 - 0.01 {
-        return;
-    }
+    paint_highlights(ctx, p, x, y, rows, sink.out);
+    paint_lines(ctx, p, x, y, rows, sink);
+}
+
+/// The lines of a paragraph that fall within `rows`.
+fn lines_in(p: &ParaBox, rows: (f64, f64)) -> impl Iterator<Item = &crate::para::Line> {
     let start = if p.layout.lines.len() > 8 && rows.0 > f64::MIN / 2.0 {
         p.layout.lines.partition_point(|line| p.y + line.top + line.height <= rows.0 + 0.01)
     } else {
         0
     };
-    for line in &p.layout.lines[start..] {
-        let top = p.y + line.top;
-        if top >= rows.1 - 0.01 {
-            break;
+    p.layout.lines[start..]
+        .iter()
+        .take_while(move |line| p.y + line.top < rows.1 - 0.01)
+        .filter(move |line| p.y + line.top + line.height > rows.0 + 0.01)
+}
+
+fn paint_lines(ctx: &mut Ctx, p: &ParaBox, x: f64, y: f64, rows: (f64, f64), sink: &mut Sink) {
+    for line in lines_in(p, rows) {
+        paint_line(ctx, p, line, x, y + p.y + line.top, sink);
+    }
+}
+
+/// Paints the color behind a paragraph's highlighted text.
+fn paint_highlights(ctx: &mut Ctx, p: &ParaBox, x: f64, y: f64, rows: (f64, f64), out: &mut Vec<Item>) {
+    let label = p.spec.label.iter().map(|l| l.style);
+    let highlighted = |s: StyleId| ctx.styles.get(s).highlight.is_some();
+    if !p.spec.items.iter().filter_map(|i| i.kind.style()).chain(label).any(highlighted) {
+        return;
+    }
+    for line in lines_in(p, rows) {
+        let baseline = y + p.y + line.top + line.baseline;
+        // Where the last one ended, to carry on with the same color.
+        let mut last: Option<(f64, usize)> = None;
+        for f in &line.frags {
+            let (FragKind::Text(s) | FragKind::Tab(s, _) | FragKind::Atomic { style: s, .. } | FragKind::Label { style: s, .. }) = &f.kind
+            else {
+                continue;
+            };
+            let style = ctx.styles.get(*s);
+            let Some(color) = style.highlight else { continue };
+            let baseline = baseline - style.baseline_shift();
+            let m = ctx.measure.metrics(ctx.host, ctx.styles.font(*s));
+            let (left, fill) = (x + f.x, Some(color.css()));
+            let (top, height) = (r(baseline - m.ascent), r(m.ascent + m.descent));
+            if let Some((end, at)) = last {
+                if let Item::Rect { y: t, h, w, x: from, fill: was } = &mut out[at] {
+                    if (end - left).abs() < 0.1 && *t == top && *h == height && *was == fill {
+                        *w = r(left + f.width - *from);
+                        last = Some((left + f.width, at));
+                        continue;
+                    }
+                }
+            }
+            last = Some((left + f.width, out.len()));
+            out.push(Item::Rect { x: r(left), y: top, w: r(f.width), h: height, fill });
         }
-        if top + line.height <= rows.0 + 0.01 {
-            continue;
-        }
-        paint_line(ctx, p, line, x, y + top, sink);
     }
 }
 
@@ -356,7 +411,7 @@ pub fn paint_line(ctx: &mut Ctx, p: &ParaBox, line: &crate::para::Line, x: f64, 
                     rtl: f.rtl,
                 });
             }
-            FragKind::Atomic { text, style, .. } => {
+            FragKind::Atomic { text, style, inline } => {
                 out.push(Item::Text {
                     x: r(x + f.x),
                     y: r(baseline),
@@ -367,6 +422,20 @@ pub fn paint_line(ctx: &mut Ctx, p: &ParaBox, line: &crate::para::Line, x: f64, 
                     link: if ctx.styles.get(*style).link { links(&p.path, f.end) } else { None },
                     rtl: f.rtl && !text.is_ascii(),
                 });
+                // Over the piece that holds the text, when it wraps.
+                if let Some(ruby) = p.spec.rubies.iter().find(|ruby| ruby.inline == *inline).filter(|_| f.end > f.start) {
+                    let w = ctx.width(ruby.style, &ruby.text);
+                    out.push(Item::Text {
+                        x: r(x + f.x + (f.width - w) / 2.0),
+                        y: r(baseline - ruby.raise),
+                        w: r(w),
+                        s: ruby.style.0,
+                        text: ruby.text.clone(),
+                        ws: 0.0,
+                        link: None,
+                        rtl: false,
+                    });
+                }
             }
             FragKind::Object { inline, height, depth } => {
                 objects.object(ctx, &p.path, *inline, (r(x + f.x), r(baseline - height), r(f.width), r(height + depth)), out)
@@ -390,9 +459,9 @@ pub fn paint_line(ctx: &mut Ctx, p: &ParaBox, line: &crate::para::Line, x: f64, 
                         });
                     }
                 }
-                // Underlined or highlighted tabs show their line or color.
+                // Underlined tabs show their line.
                 let style = ctx.styles.get(*s);
-                if style.underline.is_some() || style.highlight.is_some() {
+                if style.underline.is_some() {
                     out.push(Item::Text {
                         x: r(x + f.x),
                         y: r(baseline),
@@ -433,10 +502,49 @@ pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64)
                 fill: Some(fill.clone()),
             });
         }
-        let inner_x = cx + cell.look.margins[3];
-        let inner_y = cy + cell.content_y;
-        let inner_rows = (rows.0 - (t.y + cell.y + cell.content_y), rows.1 - (t.y + cell.y + cell.content_y));
-        paint_flow(ctx, &cell.content, inner_x, inner_y, inner_rows, sink);
+        if cell.look.turn != 0 {
+            // Drawn unturned in a frame along the cell's height, which turns a quarter about the
+            // middle of the cell's room.
+            let (along, across) = cell.turned_room();
+            let ((fx, fy), _) = cell.turned_frame();
+            let mut items = Vec::new();
+            let all = (f64::MIN, f64::MAX);
+            paint_flow(
+                ctx,
+                &cell.content,
+                0.0,
+                cell.content_y,
+                all,
+                &mut Sink { objects: sink.objects, links: sink.links, out: &mut items },
+            );
+            let group = |x: f64, y: f64, w: f64, h: f64, rot: f64, clip: bool, items: Vec<Item>| Item::Group {
+                x: r(x),
+                y: r(y),
+                w: r(w),
+                h: r(h),
+                rot,
+                fh: false,
+                fv: false,
+                clip,
+                id: None,
+                items,
+            };
+            let rot = 90.0 * f64::from(cell.look.turn);
+            let whole = top >= rows.0 - 0.01 && bottom <= rows.1 + 0.01;
+            if whole && cell.content.height <= across + 0.5 {
+                sink.out.push(group(tx + fx, ty + fy - cell.content_y, along, across, rot, false, items));
+            } else {
+                // Only what's in the part of the cell on this page.
+                let (x, y) = (cx, ty + vis_top);
+                let inner = group(tx + fx - x, ty + fy - cell.content_y - y, along, across, rot, false, items);
+                sink.out.push(group(x, y, cell.width, vis_bottom - vis_top, 0.0, true, vec![inner]));
+            }
+        } else {
+            let inner_x = cx + cell.look.margins[3];
+            let inner_y = cy + cell.content_y;
+            let inner_rows = (rows.0 - (t.y + cell.y + cell.content_y), rows.1 - (t.y + cell.y + cell.content_y));
+            paint_flow(ctx, &cell.content, inner_x, inner_y, inner_rows, sink);
+        }
         let [bt, br, bb, bl] = &cell.look.borders;
         let (x0, x1) = (cx, cx + cell.width);
         let (y0, y1) = (ty + vis_top, ty + vis_bottom);
@@ -594,6 +702,49 @@ mod tests {
         let json = serde_json_like(&item);
         assert!(json.contains("\"t\":\"text\""));
         assert!(!json.contains("ws"));
+    }
+
+    #[test]
+    fn highlights_go_under_all_the_text() {
+        use crate::flow::Keep;
+        use crate::measure::{FixedMeasurer, Measure};
+        use crate::para::{layout, ItemKind, ParaSpec, Spacing, Styles};
+        use crate::style::TextStyle;
+        use office_core::drawing::{Color, Rgb, Rgba};
+        use office_core::model::RunProps;
+        let (mut host, mut measure, mut styles) = (FixedMeasurer::default(), Measure::new(), Styles::new());
+        let mut style = |bold: bool, highlight: bool| {
+            let props = RunProps { bold: Some(bold), highlight: highlight.then(|| Color::scheme("x")), ..Default::default() };
+            styles.add(&mut measure, TextStyle::from_props(&props, 10.0, &|_| Rgba { rgb: Rgb(255, 255, 0), alpha: 1.0 }))
+        };
+        let (plain, lit, lit_bold) = (style(false, false), style(false, true), style(true, true));
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        // "one" plain, "two" in one highlighted style and "three" in another, twice, in tight lines.
+        let mut spec = ParaSpec::plain("onetwothree", plain);
+        let item = |start, end, s| crate::para::Item { start, end, kind: ItemKind::Text(s) };
+        spec.items = vec![item(0, 3, plain), item(3, 6, lit), item(6, 11, lit_bold)];
+        spec.spacing = Spacing::Multiple(0.7);
+        let layout = std::sync::Arc::new(layout(&mut ctx, &spec, 500.0));
+        let spec = std::sync::Arc::new(spec);
+        let para = |i, y| {
+            BlockBox::Para(ParaBox {
+                path: crate::pos::Path::top(i),
+                spec: spec.clone(),
+                layout: layout.clone(),
+                keep: Keep::default(),
+                y,
+                wrapped: false,
+            })
+        };
+        let flow = FlowLayout { blocks: vec![para(0, 0.0), para(1, 7.0)], height: 14.0, ..Default::default() };
+        let mut out = Vec::new();
+        let mut sink = Sink { objects: &mut NoObjects, links: &|_, _| None, out: &mut out };
+        paint_flow(&mut ctx, &flow, 0.0, 0.0, (f64::MIN, f64::MAX), &mut sink);
+        // The two highlighted pieces share a rectangle, and both lines' come before any text.
+        let kinds: String = out.iter().map(|i| if matches!(i, Item::Rect { .. }) { 'h' } else { 't' }).collect();
+        assert_eq!(kinds, "hhtttttt", "{out:?}");
+        let Item::Text { x, .. } = &out[3] else { panic!() };
+        assert!(matches!(&out[0], Item::Rect { x: from, h, fill: Some(_), .. } if from == x && *h == 10.0), "{out:?}");
     }
 
     fn serde_json_like(item: &Item) -> String {

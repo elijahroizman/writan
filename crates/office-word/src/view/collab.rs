@@ -292,8 +292,9 @@ impl WordView {
                 let len = pos::para(blocks, &path).map(text::len).unwrap_or(0);
                 let a = if path == from.path { from.offset } else { 0 };
                 let b = if path == to.path { to.offset } else { len };
-                for (x, y, w, h) in display::selection_rects(&mut ctx, pb, dx, dy, a, b, path != to.path) {
-                    let (page, px, py) = to_page(pages, si, x, y);
+                for rect in display::selection_rects(&mut ctx, pb, dx, dy, a, b, path != to.path) {
+                    let (x, y, w, h) = sections[si].flow.placed(&path, 0.0, 0.0, rect);
+                    let (page, px, py) = to_page(pages, sections, &path, si, x, y);
                     out.rects.push((page, px, py, w, h));
                 }
             }
@@ -302,8 +303,9 @@ impl WordView {
             if let Some((pb, dx, dy)) = sections[si].flow.find(&sel.focus.path) {
                 let before = sel.focus.offset > 0 && from != to && sel.focus == to;
                 let (x, y, h) = display::caret_rect(&mut ctx, pb, dx, dy, sel.focus.offset, before);
-                let (page, px, py) = to_page(pages, si, x, y);
-                out.caret = Some((page, px, py, h));
+                let (x, y, w, h) = sections[si].flow.placed(&sel.focus.path, 0.0, 0.0, (x, y, 0.0, h));
+                out.caret_w = w;
+                out.caret = Some(super::caret_place(pages, sections, &sel.focus.path, si, (x, y, h)));
             }
         }
         out
@@ -1761,6 +1763,35 @@ mod tests {
     }
 
     #[test]
+    fn a_name_given_late_signs_the_change_in_every_copy() {
+        let mut room = Room::new(&["Payment is due on delivery.", "Either party may end it."], 2);
+        room.views[1].set_author("Bob");
+        room.views[0].set_tracking(true);
+        room.sync();
+        caret(&mut room.views[0], 0, 15);
+        room.views[0].insert_text("in full ");
+        room.send(0);
+        // Bob types elsewhere while copy 0 is being asked for a name.
+        caret(&mut room.views[1], 1, 0);
+        room.views[1].insert_text("Now ");
+        room.send(1);
+        room.sync();
+        assert!(room.views[0].state().unsigned);
+        room.views[0].set_author("Ann");
+        room.send(0);
+        room.sync();
+        room.agree();
+        let ann = (crate::RevisionKind::Insertion, "Ann".to_string(), "in full ".to_string());
+        assert!(room.views.iter().all(|v| changes(v).contains(&ann)), "{:?}", changes(&room.views[1]));
+        assert!(room.views.iter().all(|v| changes(v).iter().all(|c| c.1 != "Author")));
+        // It's still one change to undo, and Bob's stays.
+        room.views[0].undo();
+        room.send(0);
+        room.sync();
+        assert_eq!(room.agree(), ["Payment is due on delivery.", "Now Either party may end it."]);
+    }
+
+    #[test]
     fn tracked_changes_and_accepting_them_reach_the_other_copies() {
         let mut room = Room::new(&["Payment is due on delivery.", "Either party may end it."], 2);
         room.views[0].set_author("Ann");
@@ -2132,6 +2163,24 @@ mod tests {
         room.views[0].insert_text("Number ");
         assert_eq!(undo_agent(&mut room), (1, 0));
         assert_eq!(room.agree(), ["One", "Number Two"]);
+    }
+
+    #[test]
+    fn an_agents_changes_can_be_undone_after_a_late_name() {
+        let mut room = with_agent(&["One", "Two"]);
+        room.views[1].set_author("Agent");
+        caret(&mut room.views[1], 1, 3);
+        room.views[1].insert_text(" by the agent");
+        room.sync();
+        room.views[0].set_tracking(true);
+        caret(&mut room.views[0], 0, 3);
+        room.views[0].insert_text(" mine");
+        room.sync();
+        room.views[0].set_author("Ann");
+        room.sync();
+        assert_eq!(undo_agent(&mut room), (1, 0));
+        assert_eq!(room.agree(), ["One mine", "Two"]);
+        assert_eq!(changes(&room.views[1]), [(crate::RevisionKind::Insertion, "Ann".to_string(), " mine".to_string())]);
     }
 
     #[test]

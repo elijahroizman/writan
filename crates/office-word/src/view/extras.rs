@@ -21,6 +21,8 @@ pub struct ParaExtras {
     pub contextual_spacing: Option<bool>,
     /// Lines sit on the section's line grid, if it has one.
     pub snap_to_grid: Option<bool>,
+    /// Its lines aren't counted or numbered when the section numbers lines.
+    pub suppress_line_numbers: Option<bool>,
     /// Its level in the document's outline, from 0. 9 is body text.
     pub outline: Option<u8>,
     /// Tab stops set (positive) and cleared (`clear`).
@@ -38,16 +40,34 @@ pub struct ParaBorder {
     pub space: f64,
 }
 
-/// Shading (`w:shd`) and a border (`w:bdr`) on text, as a style or a run sets them.
+/// What text has that the model leaves out, as a style or a run sets it: shading (`w:shd`), a
+/// border (`w:bdr`), the space between letters (`w:spacing`, in pixels), how far it's raised
+/// (`w:position`, in pixels), how wide its letters are (`w:w`, a share) and outlined letters
+/// (`w:outline`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunExtras {
     pub shading: Option<Option<Color>>,
     pub border: Option<Border>,
+    pub spacing: Option<f64>,
+    pub raise: Option<f64>,
+    pub scale: Option<f64>,
+    pub outline: Option<bool>,
 }
 
 impl RunExtras {
     pub fn read(rpr: &Element) -> RunExtras {
-        RunExtras { shading: rpr.child(ns::W, "shd").map(read_shading), border: rpr.child(ns::W, "bdr").map(Border::read) }
+        let number = |local: &str| rpr.child(ns::W, local).and_then(|e| e.attr_ns(ns::W, "val")).and_then(|v| v.parse::<f64>().ok());
+        RunExtras {
+            shading: rpr.child(ns::W, "shd").map(read_shading),
+            border: rpr.child(ns::W, "bdr").map(Border::read),
+            // Twentieths of a point.
+            spacing: number("spacing").map(|v| v / 15.0).filter(|v| v.is_finite()),
+            // Half points.
+            raise: number("position").map(|v| v * 2.0 / 3.0).filter(|v| v.is_finite()),
+            // A percentage; Word allows 1 to 600.
+            scale: number("w").map(|v| (v / 100.0).clamp(0.01, 6.0)).filter(|v| v.is_finite()),
+            outline: toggle(rpr, "outline"),
+        }
     }
 
     pub fn overlay(&mut self, over: &RunExtras) {
@@ -57,6 +77,10 @@ impl RunExtras {
         if over.border.is_some() {
             self.border = over.border.clone();
         }
+        self.spacing = over.spacing.or(self.spacing);
+        self.raise = over.raise.or(self.raise);
+        self.scale = over.scale.or(self.scale);
+        self.outline = over.outline.or(self.outline);
     }
 }
 
@@ -103,6 +127,7 @@ impl ParaExtras {
             widow_control: flag("widowControl"),
             contextual_spacing: flag("contextualSpacing"),
             snap_to_grid: flag("snapToGrid"),
+            suppress_line_numbers: flag("suppressLineNumbers"),
             outline: ppr.child(ns::W, "outlineLvl").and_then(val).and_then(|l| l.parse().ok()),
             tabs,
         }
@@ -113,7 +138,7 @@ impl ParaExtras {
         macro_rules! take {
             ($($f:ident),*) => { $( if over.$f.is_some() { self.$f = over.$f; } )* };
         }
-        take!(keep_next, keep_lines, page_break_before, widow_control, contextual_spacing, snap_to_grid, outline);
+        take!(keep_next, keep_lines, page_break_before, widow_control, contextual_spacing, snap_to_grid, suppress_line_numbers, outline);
         if over.shading.is_some() {
             self.shading = over.shading.clone();
         }

@@ -74,8 +74,12 @@ pub(super) fn paint(
     let spec = std::sync::Arc::new(spec);
     let layout = cache.layout_by_key(ctx, &spec, along);
     let height = layout.height;
-    let flow =
-        FlowLayout { height, blocks: vec![BlockBox::Para(ParaBox { path: Path::top(0), spec, layout, keep: Keep::default(), y: 0.0 })] };
+    let flow = FlowLayout {
+        height,
+        floats: Vec::new(),
+        may_float: false,
+        blocks: vec![BlockBox::Para(ParaBox { path: Path::top(0), spec, layout, keep: Keep::default(), y: 0.0, wrapped: false })],
+    };
     let mut items = Vec::new();
     let links = |_: &Path, _: u32| None;
     display::paint_flow(ctx, &flow, 0.0, 0.0, (f64::MIN, f64::MAX), &mut Sink { objects: &mut NoObjects, links: &links, out: &mut items });
