@@ -116,6 +116,33 @@ fn all_text(v: &mut WordView, host: &mut FixedMeasurer) -> Vec<String> {
     out
 }
 
+/// The text drawn past the top or bottom edge of its page, on screen, in print and in a PDF.
+fn off_paper(v: &mut WordView, host: &mut FixedMeasurer) -> Vec<String> {
+    let mut out = Vec::new();
+    for p in 0..v.page_count() {
+        let height = v.pages[p].height;
+        // (`y` is a line's baseline. A turned cell is a group turned about its middle.)
+        let past = |from: f64, to: f64| from < -0.6 || to > height + 0.6;
+        for i in &v.paint(host, p).items {
+            match i {
+                Item::Text { text, y, .. } if !text.trim().is_empty() && past(*y, *y) => out.push(format!("{text:?} on page {p}")),
+                Item::Group { y, w, h, rot, .. } => {
+                    let half = if rot.abs() == 90.0 { w / 2.0 } else { h / 2.0 };
+                    if past(y + h / 2.0 - half, y + h / 2.0 + half) {
+                        out.push(format!(
+                            "a turned cell on page {p}, from {:.1} to {:.1} of {height}",
+                            y + h / 2.0 - half,
+                            y + h / 2.0 + half
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
 /// A table row `twips` high exactly, with `cell` in its one cell, repeated on each page as a
 /// header row with `header`.
 fn row(twips: u32, header: bool, cell: &str) -> String {
@@ -454,6 +481,110 @@ fn a_table_placed_on_the_page_goes_there() {
     let (page, x, y, h) = v.overlay(&mut host).caret.unwrap();
     assert!(page == here && y < 45.0, "{page} {y}");
     assert_eq!(v.hit(&mut host, page, x, y + h / 2.0), Some(cell));
+}
+
+/// A table of lines, 208 px wide, placed on the page. Each row is 26.5 px high, the first `name`.
+fn placed(name: &str, from: &str, y: i32, rows: usize) -> String {
+    let row = |i: usize| {
+        format!(r#"<w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr>"#, para(&format!("{name}{i}.")))
+    };
+    let tblp = format!(r#"<w:tblpPr w:vertAnchor="{from}" w:horzAnchor="margin" w:tblpY="{y}"/>"#);
+    let rows: String = (1..=rows).map(row).collect();
+    format!(r#"<w:tbl><w:tblPr>{tblp}</w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>{rows}</w:tbl>"#)
+}
+
+#[test]
+fn a_table_placed_past_the_papers_edge_moves_up_onto_the_page() {
+    // Where each table is, from the top of its page and in pages, and how many of its rows are drawn on paper.
+    let tables = |body: &str, sect: &str| {
+        let (mut v, mut host) = laid_out(&markup(body, Some(sect)));
+        assert_eq!(off_paper(&mut v, &mut host), [""; 0]);
+        let mut out = Vec::new();
+        for b in &v.sections[0].flow.blocks {
+            let BlockBox::Table(t) = b else { continue };
+            let (page, part) = v.part_at(0, t.anchor.unwrap_or(t.y));
+            out.push((t.floating().is_some(), page, part.body_y + t.y - part.top, t.height));
+        }
+        let text = all_text(&mut v, &mut host).concat();
+        let rows = |name: &str| (1..=60).filter(|i| text.matches(&format!("{name}{i}.")).count() == 1).count();
+        (out, rows("a"), rows("b"))
+    };
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 0.1, "{a} isn't {b}");
+    let one = |from: &str, y: i32, rows: usize| {
+        let (t, a, _) = tables(&(placed("a", from, y, rows) + &para("After")), LETTER);
+        assert_eq!(a, rows, "{from} {y}");
+        t[0]
+    };
+    // 600 px down: it goes past the paper's edge (1056), so it ends at the bottom margin (960).
+    let (floats, page, y, height) = one("page", 9000, 24);
+    assert!(floats && page == 0 && 600.0 + height > 1056.0);
+    near(y + height, 960.0);
+    // It fits on the paper: it stays where the file says, even in the bottom margin.
+    let (_, _, y, height) = one("page", 9000, 16);
+    assert!(600.0 + height > 960.0 && 600.0 + height < 1056.0, "{height}");
+    near(y, 600.0);
+    let (_, _, y, _) = one("margin", 6000, 12);
+    near(y, 496.0);
+    // Above the paper's top: down to the top margin. In the top margin, it stays.
+    near(one("page", -600, 5).2, 96.0);
+    near(one("margin", -3000, 5).2, 96.0);
+    near(one("page", 300, 5).2, 20.0);
+    // Too tall for the page: in the text, which goes on over pages.
+    assert!(!one("page", 9000, 40).0);
+    // Two on one page don't cover each other: both move, or one goes above one that stays.
+    let (t, a, b) = tables(&(placed("a", "page", 10000, 16) + &placed("b", "page", 11500, 12) + &para("After")), LETTER);
+    assert_eq!((a, b), (16, 12));
+    near(t[0].2 + t[0].3, 960.0);
+    near(t[1].2 + t[1].3, t[0].2);
+    let (t, a, b) = tables(&(placed("a", "page", 9000, 20) + &placed("b", "page", 11000, 12) + &para("After")), LETTER);
+    assert_eq!((a, b), (20, 12));
+    near(t[1].2, 11000.0 / 15.0);
+    near(t[0].2 + t[0].3, t[1].2);
+    // Without room for both, the second is in the text, and so is the first when that leaves it no room.
+    let (t, a, b) = tables(&(placed("a", "page", 9000, 24) + &placed("b", "page", 11000, 14) + &para("After")), LETTER);
+    assert_eq!((a, b), (24, 14));
+    assert!(!t[1].0, "{t:?}");
+}
+
+#[test]
+fn a_table_that_leaves_no_room_for_the_row_after_it_sits_in_the_text() {
+    // It can't go on the next page without the row it's anchored to, nor can the row without it.
+    let row = |lines: usize| table("", &[4000], &para("in the row").repeat(lines));
+    let float = |from: &str, y: u32, lines: usize| {
+        table(&format!(r#"<w:tblpPr w:vertAnchor="{from}" w:horzAnchor="margin" w:tblpY="{y}"/>"#), &[4000], &para("floats").repeat(lines))
+    };
+    for (from, y, floats, lines) in [("text", 1500, 28, 6), ("text", 9000, 28, 3), ("page", 3000, 20, 16), ("margin", 9000, 20, 20)] {
+        let (mut v, mut host) = laid_out(&markup(&(float(from, y, floats) + &row(lines) + &para("After")), Some(LETTER)));
+        assert_eq!(misplaced(&mut v, &mut host, 0), None, "{from} {y}");
+        let texts = all_text(&mut v, &mut host).concat();
+        assert_eq!((texts.matches("floats").count(), texts.matches("in the row").count()), (floats, lines));
+        assert!(v.sections[0].flow.floats.is_empty(), "{from} {y}");
+    }
+    // With room for the row, it floats.
+    let (v, _) = laid_out(&markup(&(float("text", 1500, 10) + &row(6) + &para("After")), Some(LETTER)));
+    assert_eq!(v.sections[0].flow.floats, [0]);
+}
+
+#[test]
+fn a_table_after_a_page_break_starts_below_what_floated_before_it() {
+    // A table floating far below the paragraph with the break, then on the next page another one and
+    // a table in the text that doesn't fit under it.
+    let rows = |n: usize| table("", &[4000], &para("in the text").repeat(n));
+    let brk = r#"<w:p><w:r><w:t>Break</w:t><w:br w:type="page"/></w:r></w:p>"#;
+    let float = |down: u32, lines: usize| {
+        let tblp = format!(r#"<w:tblpPr w:vertAnchor="text" w:horzAnchor="margin" w:tblpY="{down}"/>"#);
+        table(&tblp, &[4000], &para("floats").repeat(lines))
+    };
+    let body = format!("{}{brk}{}{}{}", float(8000, 2), float(3000, 12), rows(16), para("After"));
+    let columns = LETTER.replace("</w:sectPr>", r#"<w:cols w:num="2" w:space="720"/></w:sectPr>"#);
+    for sect in [LETTER, &columns] {
+        let (mut v, mut host) = laid_out(&markup(&body, Some(sect)));
+        assert_eq!(off_paper(&mut v, &mut host), [""; 0]);
+        let parts: Vec<PagePart> = v.pages.iter().flat_map(Page::parts).collect();
+        assert!(parts.iter().all(|p| p.bottom >= p.top - 0.01), "a column ends above its top: {parts:?}");
+        let texts = all_text(&mut v, &mut host).concat();
+        assert_eq!((texts.matches("floats").count(), texts.matches("in the text").count()), (14, 16));
+    }
 }
 
 #[test]
@@ -829,7 +960,8 @@ fn editing_a_cell_places_the_floating_tables_of_other_sections_afresh() {
 
 /// A small random document with every layout here in it, and how many paragraphs it numbers. Each
 /// starts with its number, as `p7q`.
-fn random_document(next: &mut dyn FnMut(u32) -> u32) -> (Vec<u8>, u32) {
+/// `more`: with page and column breaks in paragraphs, and tables in the text with a repeated header row.
+fn random_document(next: &mut dyn FnMut(u32) -> u32, more: bool) -> (Vec<u8>, u32) {
     let (mut id, mut notes, mut body, mut last) = (0, Vec::new(), String::new(), String::new());
     let p = |ppr: &str, id: &mut u32, n: u32, note: Option<usize>| {
         *id += 1;
@@ -850,7 +982,24 @@ fn random_document(next: &mut dyn FnMut(u32) -> u32) -> (Vec<u8>, u32) {
         let sect = format!(
             r#"<w:sectPr>{ty}<w:pgSz w:w="12240" w:h="9000"/><w:pgMar w:top="1000" w:right="{m}" w:bottom="1000" w:left="{m}" w:header="500" w:footer="500" w:gutter="0"/><w:lnNumType w:countBy="1" w:restart="continuous"/>{cols}</w:sectPr>"#
         );
-        for _ in 0..2 + next(9) {
+        for _ in 0..2 + next(if more { 14 } else { 9 }) {
+            if more && next(6) == 0 {
+                let row = |pr: &str, text: String| {
+                    let cell = format!(r#"<w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p>"#);
+                    format!("<w:tr>{pr}<w:tc>{cell}</w:tc></w:tr>")
+                };
+                let head = row("<w:trPr><w:tblHeader/></w:trPr>", "heading words that wrap ".repeat(1 + next(3) as usize));
+                if next(3) == 0 {
+                    // Under one nearly as tall as the page.
+                    let y = [0, 1500, 9000][next(3) as usize];
+                    let tblp = format!(r#"<w:tblpPr w:vertAnchor="text" w:horzAnchor="margin" w:tblpY="{y}"/>"#);
+                    let rows: String = (0..6 + next(9)).map(|_| (id += 1, row("", format!("p{id}q tall"))).1).collect();
+                    body += &format!(r#"<w:tbl><w:tblPr>{tblp}</w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>{rows}</w:tbl>"#);
+                }
+                let rows: String = (0..1 + next(12)).map(|_| (id += 1, row("", format!("p{id}q row"))).1).collect();
+                body += &format!(r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>{head}{rows}</w:tbl>"#);
+                continue;
+            }
             let note = (next(7) == 0).then(|| {
                 notes.push("note words ".repeat(1 + next(30) as usize));
                 notes.len()
@@ -882,6 +1031,11 @@ fn random_document(next: &mut dyn FnMut(u32) -> u32) -> (Vec<u8>, u32) {
                 k => {
                     let ppr = ["", "<w:keepNext/>", "<w:pageBreakBefore/>", r#"<w:jc w:val="both"/>"#, "<w:keepLines/>"][k as usize - 4];
                     body += &p(ppr, &mut id, 1 + next(25), note);
+                    if more && next(5) == 0 {
+                        let kind = ["page", "page", "column"][next(3) as usize];
+                        body.truncate(body.len() - "</w:p>".len());
+                        body += &format!(r#"<w:r><w:br w:type="{kind}"/></w:r></w:p>"#);
+                    }
                 }
             }
         }
@@ -904,7 +1058,10 @@ fn misplaced(v: &mut WordView, host: &mut FixedMeasurer, paras: u32) -> Option<S
             let BlockBox::Table(t) = &s.flow.blocks[i] else { continue };
             let (float, at) = t.floating().unwrap();
             let (_, part) = v.part_at(si, at);
-            if !float.on_page && part.body_y + t.y - part.top + t.height > part.notes_bottom + 0.6 {
+            // One placed on the page can end in its bottom margin.
+            let (page, top) = (v.part_at(si, at).0, part.body_y + t.y - part.top);
+            let low = if float.on_page { v.pages[page].height } else { part.notes_bottom };
+            if top + t.height > low + 0.6 || top < -0.6 {
                 return Some(format!("table {i} of section {si} runs off its page"));
             }
             let anchor = s.flow.blocks[i + 1..].iter().find(|b| !matches!(b, BlockBox::Table(t) if t.floating().is_some())).unwrap();
@@ -925,6 +1082,17 @@ fn misplaced(v: &mut WordView, host: &mut FixedMeasurer, paras: u32) -> Option<S
             }
         }
     }
+    // (A row taller than a page isn't split.)
+    let tall = |b: &BlockBox| matches!(b, BlockBox::Table(t) if t.rows.iter().any(|r| r.height > 440.0));
+    if !v.sections.iter().flat_map(|s| &s.flow.blocks).any(tall) {
+        let over = |p: &PagePart| p.body_y + p.content_bottom - p.top > p.notes_bottom + 0.6;
+        if let Some(i) = v.pages.iter().position(|p| p.parts().any(|q| over(&q))) {
+            return Some(format!("page {i} runs past its bottom margin"));
+        }
+        if let Some(t) = off_paper(v, host).first() {
+            return Some(format!("{t} is off the paper"));
+        }
+    }
     let low = |p: &Page| super::note_places(p).iter().any(|n| n.y + n.slice.bottom > p.notes_bottom + 12.0);
     v.pages.iter().any(low).then(|| "a footnote runs off its page".to_string())
 }
@@ -935,7 +1103,8 @@ fn random_documents_lay_out_the_same_after_edits_and_cover_nothing() {
     // (The last ones are rare: an edit in the next section left tables where they were, and a block
     // looked at for one column kept that column's width in the next. In 956, a continuous section with
     // columns of two widths starts with a page break.)
-    for seed in (1..=300u64).chain([1253, 11249, 5381, 8793, 956]) {
+    let seeds = (1..=300u64).chain([1253, 11249, 5381, 8793, 956]).map(|s| (s, false));
+    for (seed, more) in seeds.chain((1..=300).map(|s| (s, true))) {
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut next = move |n: u32| {
             state ^= state << 13;
@@ -943,9 +1112,9 @@ fn random_documents_lay_out_the_same_after_edits_and_cover_nothing() {
             state ^= state << 17;
             ((state >> 11) % u64::from(n)) as u32
         };
-        let (bytes, paras) = random_document(&mut next);
+        let (bytes, paras) = random_document(&mut next, more);
         let (mut v, mut host) = laid_out(&bytes);
-        assert_eq!(misplaced(&mut v, &mut host, paras), None, "seed {seed}");
+        assert_eq!(misplaced(&mut v, &mut host, paras), None, "seed {seed}, {more}");
         for step in 0..6 {
             let block = next(v.body_block_count() as u32);
             let path = match v.blocks(StoryId::Body)[block as usize] {
@@ -964,7 +1133,8 @@ fn random_documents_lay_out_the_same_after_edits_and_cover_nothing() {
             v.layout(&mut host);
             let typed = items(&mut v, &mut host);
             v.layout_full(&mut host);
-            assert!(typed == items(&mut v, &mut host), "seed {seed}, step {step}: an edit lays out differently from opening");
+            assert!(typed == items(&mut v, &mut host), "seed {seed}, {more}, step {step}: an edit lays out differently from opening");
+            assert_eq!(misplaced(&mut v, &mut host, 0), None, "seed {seed}, {more}, step {step}");
         }
     }
 }
