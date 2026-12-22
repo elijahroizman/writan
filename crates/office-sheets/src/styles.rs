@@ -793,6 +793,11 @@ impl StyleSheet {
         self.dxfs.len()
     }
 
+    /// Whether style index `index` centers a cell's text across the empty cells after it that do too.
+    pub(crate) fn centers_across(&self, index: u32) -> bool {
+        self.xfs.get(index as usize).is_some_and(|xf| xf.alignment.horizontal.as_deref() == Some("centerContinuous"))
+    }
+
     /// What style index `index` says. An index past the end (a broken file) is the default.
     pub fn format(&self, index: u32) -> CellFormat {
         let Some(xf) = self.xfs.get(index as usize) else { return CellFormat::default() };
