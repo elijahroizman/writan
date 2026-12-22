@@ -511,6 +511,15 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     if (found[i]) goTo(found[i])
   }
   const goTo = (m: { sheet: number; row: number; col: number }) => run({ cmd: 'select', sheet: m.sheet, anchor: [m.row, m.col], focus: [m.row, m.col] })
+  // What a crash left half typed is open again as it was, for the person to enter or drop.
+  useEffect(() => {
+    if (!tab.openEntry) return
+    const [sheet, row, col, text] = JSON.parse(tab.openEntry) as [number, number, number, string]
+    useWorkspace.setState((s) => ({ tabs: s.tabs.map((t) => (t.id === tab.id ? { ...t, openEntry: undefined } : t)) }))
+    goTo({ sheet, row, col })
+    edit(text)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [engine])
   const stepFind = (d: number) => {
     if (!matches.length) return
     const i = (matchIndex + d + matches.length) % matches.length
@@ -534,6 +543,11 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         },
         preview: async () => (await import('../../lib/previews/draw')).sheetPreview(engine),
         busy: () => draft.current !== null,
+        committedBytes: async () => engine.save(),
+        openEntry: () => {
+          const d = draft.current
+          return d && d.text !== d.original ? JSON.stringify([d.sheet, d.row, d.col, d.text]) : null
+        },
         refuses,
         markSaved: () => {
           engine.run({ cmd: 'markSaved' })
