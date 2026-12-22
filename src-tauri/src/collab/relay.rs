@@ -148,6 +148,9 @@ struct Member {
 struct ClaimedOwner {
     host: bool,
     key: Option<String>,
+    /// The id of the last change it made, and that change's `seq`. A copy has one change out at a
+    /// time, so this is the only one it can send again.
+    last: Option<(String, u64)>,
 }
 
 struct Session {
@@ -903,6 +906,7 @@ impl Relay {
             .or_insert_with(|| ClaimedOwner {
                 host,
                 key: hello.client_key.filter(|k| !k.is_empty()),
+                last: None,
             });
 
         if host {
@@ -1008,7 +1012,20 @@ impl Relay {
         let Some(session) = self.sessions.get_mut(&c.session) else {
             return vec![error(conn, "no-session", "The session has ended.")];
         };
+        // A copy that lost its connection before it heard its change back sends it again. Applied
+        // twice, a new paragraph would be there twice, so it only hears where the change went.
+        let last = session.claimed_clients.get_mut(client).map(|c| &mut c.last);
+        if let Some(Some((id, seq))) = &last {
+            if *id == op.id {
+                let entry = session.log[*seq as usize - 1].get();
+                let frame = format!(r#"{{"t":"op",{}"#, &entry[1..]);
+                return vec![Outgoing::Send(conn, Utf8Bytes::from(frame))];
+            }
+        }
         session.seq += 1;
+        if let Some(last) = last {
+            *last = Some((op.id.clone(), session.seq));
+        }
         let entry = json_string(&OpEntry {
             seq: session.seq,
             client,
@@ -1607,6 +1624,45 @@ mod tests {
         assert_eq!(ptrs.len(), 3);
         assert_eq!(ptrs[0], ptrs[1]);
         assert_eq!(ptrs[1], ptrs[2]);
+    }
+
+    #[test]
+    fn a_change_sent_again_counts_once() {
+        let mut r = registered();
+        join(&mut r, 1, &host_hello("h"));
+        join(&mut r, 2, &guest_hello("g"));
+        let change = r#"{"t":"op","id":"g:1","base":0,"steps":["new paragraph"]}"#;
+        let first = r.handle(2, change);
+        // The host's own, with the same id: another client's isn't the same change.
+        r.handle(1, r#"{"t":"op","id":"g:1","base":1,"steps":[]}"#);
+        // Only its sender hears it again, exactly as before.
+        let again = r.handle(2, change);
+        assert_eq!(to(&again, 2), to(&first, 2));
+        assert!(to(&again, 1).is_empty());
+        assert_eq!(r.debug_session_state(S).unwrap().0, 2);
+        // The next is new.
+        let next = r.handle(2, r#"{"t":"op","id":"g:2","base":1,"steps":[]}"#);
+        assert_eq!(to(&next, 1)[0]["seq"], 3);
+    }
+
+    #[test]
+    fn a_change_sent_again_after_coming_back_counts_once() {
+        let mut r = registered();
+        join(&mut r, 1, &host_hello("h"));
+        let hello = |since: Option<u64>| {
+            let mut m: Value = serde_json::from_str(&guest_hello("g")).unwrap();
+            m["clientKey"] = json!("k");
+            m["since"] = json!(since);
+            m.to_string()
+        };
+        join(&mut r, 2, &hello(None));
+        let change = r#"{"t":"op","id":"g:1","base":0,"steps":["new paragraph"]}"#;
+        r.handle(2, change);
+        r.disconnect(2);
+        join(&mut r, 3, &hello(Some(0)));
+        let again = r.handle(3, change);
+        assert_eq!(to(&again, 3)[0]["seq"], 1);
+        assert_eq!(r.debug_session_state(S).unwrap().0, 1);
     }
 
     #[test]
