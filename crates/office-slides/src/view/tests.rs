@@ -1869,13 +1869,32 @@ fn links_symbols_and_letter_spacing() {
     assert_eq!((drawn[0].3.color, drawn[0].3.underline.as_deref()), (hlink, Some("single")));
     // 7.5 pt is 10 px after each of the four letters, and the caret goes with them.
     assert_eq!(drawn[1].2, 40.0 + FixedMeasurer::default().width(&drawn[1].3.font, "wide"));
-    // A color picked for the link shows, and is saved as the link's own.
+    // A color picked for the link shows, even the one the file had, and is saved as the link's own.
     v.begin_edit(&mut FixedMeasurer::default(), 2, None);
     v.select_text(2, Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 4) });
-    v.text_style(&serde_json::from_str(r##"{"color":"#008000"}"##).unwrap());
-    for mut v in [SlidesView::open(&v.save().unwrap()).unwrap(), v] {
-        assert_eq!(text_items(&mut v)[0].3.color.css(), "#008000");
+    v.text_style(&serde_json::from_str(r##"{"color":"#ff0000"}"##).unwrap());
+    let saved = v.save().unwrap();
+    assert!(slide_xml(&saved, 0).contains("hlinkClr"));
+    for mut v in [SlidesView::open(&saved).unwrap(), v] {
+        assert_eq!(text_items(&mut v)[0].3.color.css(), "#ff0000");
     }
+    // A link added since, colored, then taken off again.
+    let mut v = SlidesView::open(&deck(&[&["site"]])).unwrap();
+    v.select_text(2, Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 4) });
+    let link = |url: Option<&str>| url.map(|u| Box::new(office_core::model::Link { url: Some(u.into()), ..Default::default() }));
+    let set = |v: &mut SlidesView, url: Option<&str>| {
+        let Some(FrameContent::Shape { text: Some(t), .. }) = v.slides_mut()[0].frames.first_mut().map(|f| &mut f.content) else {
+            panic!()
+        };
+        t.paragraphs[0].runs_mut().for_each(|r| r.link = link(url));
+    };
+    set(&mut v, Some("https://example.com/"));
+    v.text_style(&serde_json::from_str(r##"{"color":"#ff0000"}"##).unwrap());
+    let xml = slide_xml(&v.save().unwrap(), 0);
+    assert!(xml.contains("hlinkClr") && xml.matches("hlinkClick ").count() == 1, "{xml}");
+    set(&mut v, None);
+    let xml = slide_xml(&v.save().unwrap(), 0);
+    assert!(!xml.contains("hlinkClick"), "{xml}");
 }
 
 #[test]
