@@ -33,7 +33,8 @@ export interface CollabDoc {
  * A change made in this copy that was dropped because someone else changed the same thing at the
  * same moment, and the two couldn't merge. What it was depends on the format (the engines'
  * `collab_lost`): a paragraph (`text` is what this copy had written), a slide, its notes or the
- * list of slides (`slide` numbers from 1), or cells (`at` is the first, `cells` how many).
+ * list of slides (`slide` numbers from 1), or cells (`at` is the first, `cells` how many; with
+ * `gone`, someone deleted them, and `text` is what this copy had typed).
  */
 export interface Lost {
   id: number
@@ -45,6 +46,7 @@ export interface Lost {
   sheet?: string | null
   at?: string | null
   cells?: number
+  gone?: boolean
 }
 
 /** An open document's engine, as sharing sees it. */
@@ -132,13 +134,18 @@ export interface Arrival {
 
 export const useArrivals = create<Arrival[]>(() => [])
 
+/** The start of a text, on one line, to quote. */
+export function short(text = ''): string {
+  const line = text.replace(/\s+/g, ' ').trim()
+  return line.length > 40 ? `${line.slice(0, 40).trimEnd()}…` : line
+}
+
 /** What the change was to, as a sentence about the other person. */
 export function lostDetail(l: Lost): string {
   switch (l.what) {
     case 'paragraph': {
-      const text = (l.text ?? '').replace(/\s+/g, ' ').trim()
-      const short = text.length > 40 ? `${text.slice(0, 40).trimEnd()}…` : text
-      return `Someone changed the same paragraph at the same moment.${short ? ` Yours said “${short}”.` : ''}`
+      const text = short(l.text)
+      return `Someone changed the same paragraph at the same moment.${text ? ` Yours said “${text}”.` : ''}`
     }
     case 'header':
       return 'Someone changed that header or footer at the same moment.'
@@ -152,6 +159,7 @@ export function lostDetail(l: Lost): string {
       return 'Someone added, moved or removed slides at the same moment.'
     case 'cells': {
       const where = l.cells && l.cells > 1 ? `${l.at} and ${l.cells - 1} more ${l.cells === 2 ? 'cell' : 'cells'}` : (l.at ?? 'those cells')
+      if (l.gone) return `Someone deleted ${where}${l.sheet ? ` on ${l.sheet}` : ''} at the same moment.${short(l.text) ? ` You typed “${short(l.text)}”.` : ''}`
       return `Someone changed ${where}${l.sheet ? ` on ${l.sheet}` : ''} at the same moment.`
     }
     case 'sheet':
@@ -161,6 +169,22 @@ export function lostDetail(l: Lost): string {
 
 /** Each shared tab's lost changes, oldest first, for the note in the corner (LostChanges.tsx). */
 export const useLost = create<Record<string, Lost[]>>(() => ({}))
+
+/** What was typed in a cell someone deleted before it went in, by tab, to copy (LostChanges.tsx). */
+export const useKept = create<Record<string, { id: number; text: string }[]>>(() => ({}))
+let keptCount = 0
+
+export function keepTyped(tabId: string, text: string) {
+  useKept.setState((s) => ({ [tabId]: [...(s[tabId] ?? []).slice(-4), { id: ++keptCount, text }] }))
+}
+
+export function forgetKept(tabId: string, id?: number) {
+  useKept.setState((s) => {
+    const { [tabId]: list = [], ...rest } = s
+    const left = id === undefined ? [] : list.filter((k) => k.id !== id)
+    return left.length ? { ...rest, [tabId]: left } : rest
+  }, true)
+}
 
 /** A note for each tab where undo or redo just left a change of this person's as it is, since someone
  * else changed the same thing after. It goes away by itself. */

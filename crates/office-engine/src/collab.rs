@@ -583,6 +583,9 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
             let prev = r.seq;
             // This copy's own change, back from the relay: what it held here if it doesn't apply.
             let mut back = None;
+            // It had stopped fitting here. If it does fit now, since what was in its way is gone, it's
+            // new to what was made here meanwhile, as another copy's change is.
+            let mut gone = false;
             let mut serial = None;
             let mut undoes = None;
             let mut aside = false;
@@ -595,7 +598,10 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 under = p.under;
                 back = Some(match before.remove(0) {
                     Some(steps) => (steps, prev, Vec::new()),
-                    None => (p.last, p.last_seq, p.ahead),
+                    None => {
+                        gone = true;
+                        (p.last, p.last_seq, p.ahead)
+                    }
                 });
             }
             let undo = op["steps"]["undo"] == true;
@@ -632,8 +638,8 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 }
                 (back, steps)
             });
-            let moved: Vec<V::Step> = match &applied {
-                Some((back, _)) if mine => back.clone(),
+            let mut moved: Vec<V::Step> = match &applied {
+                Some((back, _)) if mine && !gone => back.clone(),
                 Some((back, steps)) => back.iter().chain(steps).cloned().collect(),
                 None => Vec::new(),
             };
@@ -660,6 +666,10 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
             // As they're applied now.
             let mut now: Vec<V::Step> = Vec::new();
             let mut lost = false;
+            // The change out with the relay, when it fits again now: also new to those waiting.
+            let mut returned: Vec<V::Step> = Vec::new();
+            // What stops fitting now. It isn't in the document any more, whatever was made on it.
+            let mut taken: Vec<V::Step> = Vec::new();
             let serials: Vec<u64> = r.pending.iter().map(|p| p.serial).collect();
             for (i, old) in before.into_iter().enumerate() {
                 // Around once: each goes back in at the end.
@@ -687,7 +697,7 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                     let body = json!({ "steps": steps.iter().map(|s| v.send_step(s)).collect::<Vec<_>>(), "extra": p.extra.clone(), "undo": p.undoes.is_some() });
                     let gone = dropped.as_deref().unwrap_or_default();
                     let mut past: Vec<(bool, &V::Step)> = Vec::new();
-                    for (own, steps) in [(false, gone), (false, &moved), (true, &earlier)] {
+                    for (own, steps) in [(false, gone), (false, &moved), (false, &returned), (true, &earlier)] {
                         for s in steps {
                             past.push((own, s));
                         }
@@ -713,6 +723,7 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 // stopped before was gone when they were made.
                 if p.applied.is_none() {
                     if let Some(steps) = &old {
+                        taken.extend(steps.iter().cloned());
                         if p.undoes.is_some() || p.back {
                             let mut undo = if p.back { Vec::new() } else { inverses(v, steps) };
                             undo.extend(dropped.take().into_iter().flatten());
@@ -727,6 +738,9 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                     }
                 }
                 now.extend(p.applied.iter().flatten().cloned());
+                if old.is_none() && p.sent.is_some() {
+                    returned.extend(p.applied.iter().flatten().cloned());
+                }
                 if (p.undoes.is_none() && !p.back) || p.applied.is_some() {
                     earlier.extend(old.into_iter().flatten());
                 }
@@ -737,8 +751,16 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 }
                 r.pending.push_back(p);
             }
+            // It's the first of what's applied now.
+            let own = &now[returned.len()..];
+            let arrived = moved.len();
+            moved.append(&mut returned);
             v.restore(mark, &moved);
-            v.history_past(&moved, &now);
+            let (arrived, returned) = moved.split_at(arrived);
+            let taken = inverses(v, &taken);
+            v.history_past(&taken, &[]);
+            v.history_past(arrived, own);
+            v.history_past(returned, own);
             true
         };
     *v.replica() = Some(r);

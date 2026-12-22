@@ -114,6 +114,17 @@ pub struct Shift {
     pub with: i32,
 }
 
+/// A cell someone is typing in, followed past others' changes (see `collab`).
+pub(crate) struct Typing {
+    sheet: usize,
+    /// `None` once it's deleted.
+    at: Option<CellRef>,
+    /// Rows and columns moved since its text was last asked for, each with its sheet's name and
+    /// whether that's the sheet the cell is on.
+    moves: Vec<collab::Move>,
+    moved: bool,
+}
+
 fn approx_element_bytes(el: &office_core::xml::Element) -> usize {
     let mut bytes = std::mem::size_of::<office_core::xml::Element>() + el.local.len();
     for a in &el.attrs {
@@ -505,6 +516,8 @@ pub struct SheetsView {
     pub(crate) trail: Option<office_engine::trail::Trail<CStep>>,
     /// What the last undo or redo left as it is, since someone else changed it after.
     pub(crate) undo_stays: office_engine::collab::Stays,
+    /// The cell being typed in while its text isn't in the workbook yet.
+    pub(crate) typing: Option<Typing>,
     /// The agents' rows and columns the last few undos took back, by the change to the sheet
     /// (`undone_key`), to find where what was typed on one goes if it's dropped.
     undone: Vec<(String, Vec<Shift>)>,
@@ -657,6 +670,7 @@ impl SheetsView {
             replica: None,
             trail: None,
             undo_stays: Default::default(),
+            typing: None,
             undone: Vec::new(),
             journal: None,
         }

@@ -159,5 +159,5 @@ The relay core (`src-tauri/src/collab/relay.rs`) runs as it is; `Policy::Open` a
 
 ## Tests and tooling
 
-- The PowerPoint and Excel layers have no randomized convergence test like Word's `random_edits_converge` and `random_typing_in_one_paragraph_converges`.
+- The PowerPoint layer has no randomized convergence test like Word's `random_edits_converge` and Excel's `random_edits_on_slow_connections_converge`.
 - The last two review fixes (dropping changes made after a lost one, and still sending what a dropped change added to the layer's tables) have tests but no second review.

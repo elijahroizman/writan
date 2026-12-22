@@ -420,6 +420,15 @@ impl SheetsView {
         steps
     }
 
+    /// Moves other sheets' formulas and rules for rows or columns inserted in or deleted from one.
+    pub(super) fn shift_other_sheets(&mut self, s: super::Shift) {
+        let Some(name) = self.sheets().get(s.sheet).map(|s| s.name.clone()) else { return };
+        for (_, sheet) in self.sheets_mut().iter_mut().enumerate().filter(|(i, _)| *i != s.sheet) {
+            prepare_shift(sheet, &name, s.axis(), s.at, s.n);
+            shift_rules(sheet, &name, false, s.axis(), s.at, s.n);
+        }
+    }
+
     /// Moves defined names' references to `target` for a row or column insert or delete, in the
     /// names the formulas use and in the workbook XML they're saved in.
     fn shift_names(&mut self, target: &str, axis: Axis, at: u32, n: i64) -> Option<CStep> {
@@ -1002,6 +1011,8 @@ impl SheetsView {
             }
             r.origin = clear_attr(&r.origin, "spans");
         }
+        // A row left with nothing goes, as it does when its last cell is taken out (`put_cell`).
+        s.rows.retain(|r| !r.cells.is_empty() || r.origin.get().is_some());
         s.merges.retain_mut(|m| {
             let Some((a, b)) = shift_span(m.start.col, m.end.col, at, n, crate::MAX_COLS) else {
                 return false;
