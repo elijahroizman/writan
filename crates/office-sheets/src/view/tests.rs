@@ -2,7 +2,7 @@ use office_core::model::{CellRef, Origin, Range, Value};
 use office_core::opc::Package;
 use office_core::xml::{ns, Element};
 use office_engine::display::Item;
-use office_engine::measure::FixedMeasurer;
+use office_engine::measure::{FixedMeasurer, Font, Measurer, Metrics};
 
 use super::*;
 
@@ -2784,6 +2784,54 @@ fn sparse_axis_matches_dense_oracle_across_hidden_custom_and_boundaries() {
 }
 
 #[test]
+fn column_widths_are_in_digits_of_the_default_font_and_numbers_that_fit_in_excel_show() {
+    // Arial 12, whose digits are 9 pixels wide: 7.05 characters are 63 pixels, and a column that
+    // says nothing is 80.
+    let mut package = Package::read(&workbook_with(r#"<row r="1"><c r="A1" s="0"><v>123456</v></c></row>"#)).unwrap();
+    let styles = String::from_utf8(package.part("xl/styles.xml").unwrap().to_vec()).unwrap();
+    let arial = with_first_font(&styles, r#"<font><sz val="12"/><name val="Arial"/></font>"#);
+    package.replace("xl/styles.xml", arial.into_bytes()).unwrap();
+    let sheet = String::from_utf8(package.part("xl/worksheets/sheet1.xml").unwrap().to_vec()).unwrap();
+    let cols = r#"<cols><col min="1" max="1" width="7.0546875" customWidth="1"/></cols><sheetData>"#;
+    package.replace("xl/worksheets/sheet1.xml", sheet.replace("<sheetData>", cols).into_bytes()).unwrap();
+    let mut view = SheetsView::open(&package.to_bytes().unwrap(), "arial.xlsx").unwrap();
+    assert_eq!((view.grid(0).width(0), view.grid(0).width(1)), (63.0, 80.0));
+    view.set_column_width(0, 1, Some(200.0));
+    let mut back = SheetsView::open(&view.save().unwrap(), "arial.xlsx").unwrap();
+    assert_eq!((back.grid(0).width(0), back.grid(0).width(1), back.grid(0).width(2)), (63.0, 200.0, 80.0));
+
+    // Calibri 11: ten digits are 74 pixels here and 70 in Excel, whose column for them is 75.
+    struct Calibri;
+    impl Measurer for Calibri {
+        fn width(&mut self, font: &Font, text: &str) -> f64 {
+            text.chars().count() as f64 * font.px() * 0.507
+        }
+        fn metrics(&mut self, font: &Font) -> Metrics {
+            FixedMeasurer::default().metrics(font)
+        }
+    }
+    let mut view = SheetsView::blank(Kind::Sheets);
+    view.set_input(0, CellRef::new(0, 0), "1234567890");
+    let shown = |view: &mut SheetsView, px: f64| {
+        view.set_column_width(0, 0, Some(px));
+        let paint = view.paint(&mut Calibri, 0, 0, 1, 0, 1);
+        let Some(Item::Group { x, w, items, .. }) = paint.items.iter().find(|i| matches!(i, Item::Group { .. })) else { panic!() };
+        let [Item::Text { x: at, w: text_w, text, .. }] = items.as_slice() else { panic!() };
+        assert!(*at >= -0.5 && at + text_w <= w + 0.5 && x + w <= px + 0.5, "{px}: {text} isn't cut");
+        text.clone()
+    };
+    assert_eq!(shown(&mut view, 75.0), "1234567890");
+    assert_ne!(shown(&mut view, 70.0), "1234567890");
+}
+
+/// A style sheet with its first font replaced.
+fn with_first_font(styles: &str, font: &str) -> String {
+    let start = styles.find("<font>").unwrap();
+    let end = styles.find("</font>").unwrap() + "</font>".len();
+    format!("{}{font}{}", &styles[..start], &styles[end..])
+}
+
+#[test]
 fn sparse_grid_handles_far_rows_hidden_shift_undo_frozen_and_print() {
     let base = SheetsView::blank(Kind::Sheets).save().unwrap();
     let mut pkg = Package::read(&base).unwrap();
@@ -2796,13 +2844,13 @@ fn sparse_grid_handles_far_rows_hidden_shift_undo_frozen_and_print() {
     let g = v.grid(0);
     assert_eq!(g.rows, 100_001 + 200);
     assert_eq!(g.frozen, (2, 1));
-    // Overlapping `<col>` preserves last-wins (`col 1` = width 10 -> 75px, `col 0` & `2` = width 20 -> 145px, `col 3` hidden = 0px).
-    assert_eq!(g.width(0), 145.0);
-    assert_eq!(g.width(1), 75.0);
-    assert_eq!(g.width(2), 145.0);
+    // Overlapping `<col>` preserves last-wins (`col 1` = width 10 -> 70px, `col 0` & `2` = width 20 -> 140px, `col 3` hidden = 0px).
+    assert_eq!(g.width(0), 140.0);
+    assert_eq!(g.width(1), 70.0);
+    assert_eq!(g.width(2), 140.0);
     assert_eq!(g.width(3), 0.0);
-    assert_eq!(g.x(4), 145.0 + 75.0 + 145.0);
-    assert_eq!(g.col_at(145.0 + 75.0 + 145.0), 4, "hidden col 3 is skipped");
+    assert_eq!(g.x(4), 140.0 + 70.0 + 140.0);
+    assert_eq!(g.col_at(140.0 + 70.0 + 140.0), 4, "hidden col 3 is skipped");
     // Row 0 = 40px, row 1 = 0px (hidden), rows 2..100000 = 20px each, row 100000 = 60px.
     assert_eq!(g.height(0), 40.0);
     assert_eq!(g.height(1), 0.0);

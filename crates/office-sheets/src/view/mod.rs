@@ -33,6 +33,7 @@ use office_engine::style::TextStyle;
 use serde::Serialize;
 
 pub use crate::check::CheckedCells;
+use crate::widths::{digit_ratio, CharWidth, DEFAULT_FONT, DEFAULT_PT};
 use crate::{format_of, CellFormat, Sheets};
 pub use charts::{ChartPatch, ChartView, PictureView, SeriesView};
 pub(crate) use commands::parse_typed_date;
@@ -568,10 +569,6 @@ const KEPT_MARK: &str = "#8a8f98";
 /// workbooks stays bounded in memory.
 const MAX_GRID_CACHE_SHEETS: usize = 32;
 const MAX_CF_CACHE_SHEETS: usize = 16;
-
-/// Excel's default font and size, when the style sheet says nothing.
-const DEFAULT_FONT: &str = "Calibri";
-const DEFAULT_PT: f64 = 11.0;
 
 impl SheetsView {
     /// Opens a workbook or a CSV file (`name` tells which, with the bytes).
@@ -1144,13 +1141,9 @@ impl SheetsView {
         let content = (content.0.min(rows), content.1.min(cols));
         let origin = s.origin.get();
         let fmt = origin.and_then(|o| o.child(ns::X, "sheetFormatPr"));
-        let chars = |w: f64| (w * 7.0 + 5.0).round();
-        let default_width = fmt
-            .and_then(|f| f.attr("defaultColWidth"))
-            .and_then(|v| v.parse::<f64>().ok())
-            .filter(|w| w.is_finite() && *w > 0.0)
-            .map(|w| (w * 7.0).round().max(1.0))
-            .unwrap_or_else(|| chars(8.43));
+        let unit = CharWidth::of(&self.doc);
+        let plain_width = lines::default_chars(origin, unit);
+        let default_width = unit.px(plain_width).max(1.0);
         let default_height = fmt
             .and_then(|f| f.attr("defaultRowHeight"))
             .and_then(|v| v.parse::<f64>().ok())
@@ -1158,7 +1151,6 @@ impl SheetsView {
             .map(|pt| (pt * 96.0 / 72.0).round().max(1.0))
             .unwrap_or(20.0);
         let mut widths = Vec::new();
-        let plain_width = lines::default_chars(origin);
         if let Some(cols_el) = origin.and_then(|o| o.child(ns::X, "cols")) {
             for c in cols_el.children_named(ns::X, "col") {
                 let n = |k: &str| c.attr(k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
@@ -1168,7 +1160,7 @@ impl SheetsView {
                 } else {
                     // A column with a format of its own has to say a width, which can be the usual one.
                     let own = |w: &f64| c.attr("customWidth").is_some() || (w - plain_width).abs() > 1e-6;
-                    c.attr("width").and_then(|v| v.parse::<f64>().ok()).filter(|w| w.is_finite() && *w >= 0.0 && own(w)).map(chars)
+                    c.attr("width").and_then(|v| v.parse::<f64>().ok()).filter(|w| w.is_finite() && *w >= 0.0 && own(w)).map(|w| unit.px(w))
                 };
                 if let Some(w) = w {
                     if hidden || (w - default_width).abs() > 0.01 {
@@ -1371,6 +1363,8 @@ impl SheetsView {
             fmt: CellFormat,
             fill: Option<String>,
             style_id: para::StyleId,
+            /// [`digit_ratio`]. A conditional format doesn't change the font or its size.
+            ratio: f64,
         }
         let mut style_cache: HashMap<u32, CachedStyle> = HashMap::new();
         let date_system = excel_opt.map(|x| x.date_system).unwrap_or_default();
@@ -1413,7 +1407,8 @@ impl SheetsView {
                 let fmt = excel_opt.map(|x| x.styles.format(raw_style_idx)).unwrap_or_default();
                 let fill = fill_css(doc, &fmt);
                 let style_id = style_of(doc, styles, measure, &fmt);
-                CachedStyle { fmt, fill, style_id }
+                let ratio = digit_ratio(fmt.font.name.as_deref(), fmt.font.size);
+                CachedStyle { fmt, fill, style_id, ratio }
             });
             let look = match &mut cf_book {
                 Some(book) => rules.look_with_book(doc, book, at),
@@ -1518,11 +1513,15 @@ impl SheetsView {
             let mut ctx = Ctx { host, measure, styles };
             // A number too wide for its cell shows as ###, as in Excel. In General it first
             // loses decimal places until it fits.
+            // Excel's digits are whole pixels wide (7 for 7.4 in Calibri 11) and it sized the
+            // column for those, so what fits is measured the same way.
+            let ratio = cached.ratio;
+            let fits = |w: f64| w * ratio <= cw - 1.0;
             let mut measured_w: Option<f64> = None;
             if is_number && !f.alignment.wrap {
                 let mut w = ctx.text_width(style, &shown);
                 if let (Value::Number(n), true) =
-                    (value, w > cw - 4.0 && f.number_format.eq_ignore_ascii_case("General") && shown.contains('.') && !shown.contains('E'))
+                    (value, !fits(w) && f.number_format.eq_ignore_ascii_case("General") && shown.contains('.') && !shown.contains('E'))
                 {
                     let decimals = shown.split_once('.').map_or(0, |(_, d)| d.len());
                     for d in (0..decimals).rev() {
@@ -1530,31 +1529,43 @@ impl SheetsView {
                         let s = if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s };
                         w = ctx.text_width(style, &s);
                         shown = s;
-                        if w <= cw - 4.0 {
+                        if fits(w) {
                             break;
                         }
                     }
                 }
                 // Then it goes to an exponent, with as many digits as fit.
-                if let (Value::Number(n), true) = (value, w > cw - 4.0 && f.number_format.eq_ignore_ascii_case("General")) {
+                if let (Value::Number(n), true) = (value, !fits(w) && f.number_format.eq_ignore_ascii_case("General")) {
                     for d in (0..=5).rev() {
                         let s = crate::numfmt::exponent(*n, d);
                         let short = ctx.text_width(style, &s);
-                        if short <= cw - 4.0 {
+                        if fits(short) {
                             (shown, w) = (s, short);
                             break;
                         }
                     }
                 }
-                if w > cw - 4.0 {
+                // The room a format leaves on both sides (`_(0_)`) goes before the number does.
+                if !fits(w) && shown.trim() != shown {
+                    let bare = shown.trim();
+                    let short = ctx.text_width(style, bare);
+                    if fits(short) {
+                        (shown, w) = (bare.to_string(), short);
+                    }
+                }
+                if !fits(w) {
                     let hash = ctx.text_width(style, "#").max(1.0);
                     shown = "#".repeat(((cw - 4.0) / hash).floor().max(1.0) as usize);
                     w = ctx.text_width(style, &shown);
                 }
                 measured_w = Some(w);
             }
-            let indent_start = 3.0 + f.alignment.indent as f64 * 9.0 + icon_room;
-            let indent_end = 3.0;
+            let indent_start = if f.alignment.wrap { 2.0 } else { 3.0 } + f.alignment.indent as f64 * 9.0 + icon_room;
+            // A number that needs the padding takes it, from both sides.
+            let tight = measured_w.filter(|_| align == "right").map_or(0.0, |w| (w + 6.0 - cw) / 2.0).clamp(0.0, 3.0);
+            let spill = measured_w.filter(|_| align == "right").map_or(0.0, |w| w - cw).max(0.0);
+            // Text wraps where Excel's narrower letters let it.
+            let indent_end = if f.alignment.wrap { (3.0 - (cw - 5.0) * (1.0 / ratio - 1.0)).clamp(0.0, 3.0) } else { 3.0 - tight };
             // Fast path for unwrapped single-line ASCII cells (the vast majority of visible cells):
             // emits the exact same Item::Text directly without constructing ParaSpec/FlowLayout.
             let plain_single_line = !f.alignment.wrap
@@ -1597,7 +1608,7 @@ impl SheetsView {
                     _ => (0.0, indent_start, true),
                 };
                 let (clip_x, clip_w) = if is_number {
-                    (0.0, cw)
+                    (-spill, cw + spill)
                 } else if is_left {
                     (0.0, room)
                 } else {
@@ -1672,7 +1683,7 @@ impl SheetsView {
                 &mut Sink { objects: &mut NoObjects, links: &links, out: &mut out },
             );
             let (clip_x, clip_w) = if f.alignment.wrap || is_number {
-                (0.0, cw)
+                (-spill, cw + spill)
             } else if spec_align_left(&flow) {
                 (0.0, room)
             } else {
@@ -1798,8 +1809,9 @@ impl SheetsView {
         }
         let mut widths: Vec<_> = widths.into_iter().filter(|&(_, w)| w > default).collect();
         widths.sort_by_key(|&(c, _)| c);
+        let unit = CharWidth::of(&self.doc);
         for (col, w) in widths {
-            crate::set_column_width(&mut self.doc, sheet, col, Some(((w.min(320.0).ceil() - 5.0) / 7.0).max(0.0)));
+            crate::set_column_width(&mut self.doc, sheet, col, Some(unit.chars(w.min(320.0).ceil())));
         }
         self.changed(Some(sheet));
     }

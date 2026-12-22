@@ -38,6 +38,7 @@ pub mod styles;
 mod tables;
 pub mod validation;
 pub mod view;
+mod widths;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
