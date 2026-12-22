@@ -383,15 +383,16 @@ pub fn format_number(n: u32, format: &str) -> String {
         "ideographZodiac" => ideograph(n, BRANCHES),
         // 甲子, 乙丑, … 癸亥: a stem and a branch together, sixty years round.
         "ideographZodiacTraditional" if (1..=60).contains(&n) => {
-            let i = n as usize - 1;
-            STEMS.chars().nth(i % 10).into_iter().chain(BRANCHES.chars().nth(i % 12)).collect()
+            let mut out = ideograph((n - 1) % 10 + 1, STEMS);
+            out.push_str(&ideograph((n - 1) % 12 + 1, BRANCHES));
+            out
         }
         "hebrew2" => hebrew_alphabet(n),
         "hebrew1" => hebrew_numeral(n),
         "decimalEnclosedCircle" | "decimalEnclosedCircleChinese" => sequence(n, "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳".chars()),
         "decimalEnclosedParen" => sequence(n, '⑴'..='⒇'),
         "decimalEnclosedFullstop" => sequence(n, '⒈'..='⒛'),
-        "ideographEnclosedCircle" => sequence(n, '㈠'..='㈩'),
+        "ideographEnclosedCircle" => sequence(n, "㈠㈡㈢㈣㈤㈥㈦㈧㈨㈩".chars()),
         "decimalFullWidth" | "decimalFullWidth2" => digits(n, "０１２３４５６７８９"),
         "numberInDash" => format!("- {n} -"),
         "ideographDigital" | "taiwaneseDigital" => digits(n, "〇一二三四五六七八九"),
@@ -446,36 +447,51 @@ fn spelled(n: u32, ordinal: bool) -> String {
     if n > 999_999 {
         return n.to_string();
     }
-    let word = |words: &'static str, i: u32| words.split(' ').nth(i as usize).unwrap_or_default();
-    let under_100 = |n: u32| match n {
-        0..=19 => word(ONES, n).to_string(),
-        _ if n.is_multiple_of(10) => word(TENS, n / 10).to_string(),
-        _ => format!("{}-{}", word(TENS, n / 10), word(ONES, n % 10)),
-    };
-    let under_1000 = |n: u32| {
-        let hundreds = (n >= 100).then(|| format!("{} Hundred", word(ONES, n / 100)));
-        let rest = (!n.is_multiple_of(100) || n == 0).then(|| under_100(n % 100));
-        hundreds.into_iter().chain(rest).collect::<Vec<_>>().join(" ")
-    };
-    let mut words = match (n / 1000, n % 1000) {
-        (0, low) => under_1000(low),
-        (high, 0) => format!("{} Thousand", under_1000(high)),
-        (high, low) => format!("{} Thousand {}", under_1000(high), under_1000(low)),
-    };
+    fn push(out: &mut String, between: char, words: &str, i: u32) {
+        if !out.is_empty() {
+            out.push(between);
+        }
+        out.push_str(words.split(' ').nth(i as usize).unwrap_or_default());
+    }
+    fn under_1000(out: &mut String, n: u32) {
+        if n >= 100 {
+            push(out, ' ', ONES, n / 100);
+            push(out, ' ', "Hundred", 0);
+        }
+        let (tens, ones) = (n % 100 / 10, n % 10);
+        if tens >= 2 {
+            push(out, ' ', TENS, tens);
+            if ones > 0 {
+                push(out, '-', ONES, ones);
+            }
+        } else if !n.is_multiple_of(100) {
+            push(out, ' ', ONES, n % 100);
+        }
+    }
+    let mut words = String::new();
+    if n >= 1000 {
+        under_1000(&mut words, n / 1000);
+        push(&mut words, ' ', "Thousand", 0);
+    }
+    under_1000(&mut words, n % 1000);
+    if n == 0 {
+        words.push_str("Zero");
+    }
     if ordinal {
         let at = words.rfind([' ', '-']).map_or(0, |i| i + 1);
-        let last = match &words[at..] {
-            "One" => "First".to_string(),
-            "Two" => "Second".into(),
-            "Three" => "Third".into(),
-            "Five" => "Fifth".into(),
-            "Eight" => "Eighth".into(),
-            "Nine" => "Ninth".into(),
-            "Twelve" => "Twelfth".into(),
-            word if word.ends_with('y') => format!("{}ieth", &word[..word.len() - 1]),
-            word => format!("{word}th"),
+        // What goes off the end, and what's put there.
+        let (cut, end) = match &words[at..] {
+            "One" => (3, "First"),
+            "Two" => (3, "Second"),
+            "Three" => (3, "ird"),
+            "Five" | "Twelve" => (2, "fth"),
+            "Eight" => (0, "h"),
+            "Nine" => (1, "th"),
+            word if word.ends_with('y') => (1, "ieth"),
+            _ => (0, "th"),
         };
-        words.replace_range(at.., &last);
+        words.truncate(words.len() - cut);
+        words.push_str(end);
     }
     words
 }
@@ -488,7 +504,9 @@ fn korean_native(n: u32) -> String {
     if n == 0 || n > 99 {
         return n.to_string();
     }
-    format!("{}{}", TENS[(n / 10) as usize], ONES[(n % 10) as usize])
+    let mut out = TENS[(n / 10) as usize].to_string();
+    out.push_str(ONES[(n % 10) as usize]);
+    out
 }
 
 /// `n` in Thai words, up to 9999: หนึ่ง, สิบ, สิบเอ็ด, ยี่สิบ, ยี่สิบเอ็ด, หนึ่งร้อย.

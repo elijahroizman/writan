@@ -661,8 +661,9 @@ const MAX_TALLER: usize = 32;
 
 /// [`layout`], clear of `gaps`, measured from the paragraph's top.
 fn lay_out(ctx: &mut Ctx, spec: &ParaSpec, width: f64, gaps: &[Gap]) -> ParaLayout {
-    // A line's height isn't known until what's on it is. One that reaches down into a float it
-    // was thought to end above is laid out again as tall as it was.
+    // A line's height isn't known until what's on it is. One that reaches down into something it
+    // was thought to end above is laid out again as tall as it was, and one whose picture is wider
+    // than the room beside something, with room for that.
     let mut taller = Vec::new();
     loop {
         let (out, reaches) = lay_out_lines(ctx, spec, width, gaps, &taller);
@@ -673,9 +674,17 @@ fn lay_out(ctx: &mut Ctx, spec: &ParaSpec, width: f64, gaps: &[Gap]) -> ParaLayo
     }
 }
 
-/// Lays out the lines, taking the ones in `taller` (by index) to be that tall. Answers the first
-/// line that reaches into a float, and its height.
-fn lay_out_lines(ctx: &mut Ctx, spec: &ParaSpec, width: f64, gaps: &[Gap], taller: &[(usize, f64)]) -> (ParaLayout, Option<(usize, f64)>) {
+/// What a line needs that it wasn't given beside what's in its way.
+#[derive(Copy, Clone)]
+struct Need {
+    line: usize,
+    height: f64,
+    /// Its widest picture.
+    width: f64,
+}
+
+/// Lays out the lines, with what the ones in `taller` need. Answers the first line that needs more.
+fn lay_out_lines(ctx: &mut Ctx, spec: &ParaSpec, width: f64, gaps: &[Gap], taller: &[Need]) -> (ParaLayout, Option<Need>) {
     let pieces = pieces(ctx, spec);
     let levels = bidi_levels(&bidi_text(ctx, spec), spec.rtl);
     let mut b = Builder {
@@ -694,7 +703,7 @@ fn lay_out_lines(ctx: &mut Ctx, spec: &ParaSpec, width: f64, gaps: &[Gap], talle
         room: (f64::NEG_INFINITY, f64::INFINITY),
         gaps,
         taller,
-        cleared: 0.0,
+        cleared: (0.0, 0.0),
         reaches: None,
     };
     b.start_line(true);
@@ -1039,10 +1048,10 @@ struct Builder<'a, 'b, 'c> {
     /// All that's in the paragraph's way.
     gaps: &'a [Gap],
     /// See [`lay_out_lines`].
-    taller: &'a [(usize, f64)],
-    /// How tall a line has a clear place here.
-    cleared: f64,
-    reaches: Option<(usize, f64)>,
+    taller: &'a [Need],
+    /// How tall a line, and how wide a picture, has a clear place here.
+    cleared: (f64, f64),
+    reaches: Option<Need>,
 }
 
 /// The text as Word orders it. In a right-to-left run Word takes two numbers joined by a slash or a
@@ -1165,8 +1174,9 @@ impl Builder<'_, '_, '_> {
         }
         let (m, _) = self.ctx.metrics(self.spec.mark);
         let line = self.lines.len();
-        let height = self.taller.iter().filter(|t| t.0 == line).map(|t| t.1).fold(m.ascent + m.descent, f64::max);
-        self.cleared = height;
+        let needs = self.taller.iter().filter(|n| n.line == line);
+        let (height, wide) = needs.fold((m.ascent + m.descent, 0.0), |(h, w), n| (n.height.max(h), n.width.max(w)));
+        self.cleared = (height, wide);
         // (`left` adds a first line's indent and a drop cap's room after what's in the way.)
         let start = self.spec.indent_start + if first { self.spec.first_line.min(0.0) } else { 0.0 };
         let end = self.width - self.spec.indent_end;
@@ -1195,7 +1205,7 @@ impl Builder<'_, '_, '_> {
             if end - from > widest.1 - widest.0 {
                 widest = (from, end);
             }
-            if widest.1 - widest.0 - more >= LEAST_BESIDE.min(end - start - more) - 0.01 {
+            if widest.1 - widest.0 - more >= wide.max(LEAST_BESIDE).min(end - start - more) - 0.01 {
                 self.room = widest;
                 return;
             }
@@ -1753,14 +1763,17 @@ impl Builder<'_, '_, '_> {
         }
         let filled = picture_sets_height.then(|| ((baseline - ascent).clamp(0.0, height), (baseline + text_descent).clamp(0.0, height)));
         let top = self.top + self.skipped;
-        if self.reaches.is_none() && height > self.cleared + 0.01 {
+        if self.reaches.is_none() && !self.gaps.is_empty() {
             let (from, to) = (self.left(first), self.edge());
             let hit = |g: &Gap| {
                 let (left, right) = self.across(g);
                 g.y.0 < top + height - 0.01 && g.y.1 > top + 0.01 && left < to && right > from
             };
-            if self.gaps.iter().any(hit) {
-                self.reaches = Some((self.lines.len(), height));
+            let pictures = frags.iter().filter(|f| matches!(f.kind, FragKind::Object { .. }));
+            let width = pictures.map(|f| f.width).fold(0.0, f64::max);
+            let narrow = self.room.0 > f64::NEG_INFINITY && width > (to - from).max(self.cleared.1) + 0.01;
+            if narrow || height > self.cleared.0 + 0.01 && self.gaps.iter().any(hit) {
+                self.reaches = Some(Need { line: self.lines.len(), height, width: if narrow { width } else { self.cleared.1 } });
             }
         }
         self.lines.push(Line {
@@ -2845,5 +2858,41 @@ mod tests {
         let l_single = layout(&mut ctx, &single, 1.0);
         assert_eq!(l_single.lines.len(), 1);
         assert_eq!((l_single.lines[0].start, l_single.lines[0].end), (0, 1));
+    }
+
+    #[test]
+    fn a_picture_doesnt_go_over_what_the_text_goes_around() {
+        let (mut host, mut measure, mut styles, s) = setup();
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        // 60 px of room above the gap at the right, 300 px beside it.
+        let gap = Gap { x: (300.0, 500.0), y: (60.0, 160.0), table: true, at: None };
+        for (before, (w, h)) in [
+            ("", (400.0, 120.0)),
+            ("", (200.0, 120.0)),
+            ("", (400.0, 40.0)),
+            ("some text ", (400.0, 120.0)),
+            ("some text ", (200.0, 120.0)),
+        ] {
+            for align in [Align::Left, Align::Right] {
+                for rtl in [false, true] {
+                    let mut spec = ParaSpec::plain(&format!("{before}\u{fffc} and more text after it"), s);
+                    let (a, b) = (before.len() as u32, before.len() as u32 + 3);
+                    let end = spec.text.len() as u32;
+                    let text = |start, end| Item { start, end, kind: ItemKind::Text(s) };
+                    let picture = Item { start: a, end: b, kind: ItemKind::Object { width: w, height: h, depth: 0.0, inline: 1 } };
+                    spec.items = [text(0, a), picture, text(b, end)].into_iter().filter(|i| i.start < i.end).collect();
+                    (spec.align, spec.rtl, spec.around) = (align, rtl, vec![gap]);
+                    let l = layout(&mut ctx, &spec, 500.0);
+                    for line in &l.lines {
+                        for f in &line.frags {
+                            let top = if matches!(f.kind, FragKind::Object { .. }) { line.top + line.baseline - h } else { line.top };
+                            // (A space at a line's end hangs past it.)
+                            let clear = f.x + f.width <= 303.0 || top + 0.5 >= gap.y.1 || line.top + line.height <= gap.y.0 + 0.5;
+                            assert!(clear, "{before:?} {w}x{h} {align:?} rtl {rtl}: {f:?} on a line at {}", line.top);
+                        }
+                    }
+                }
+            }
+        }
     }
 }

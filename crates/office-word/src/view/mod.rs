@@ -373,8 +373,9 @@ pub struct WordView {
     pub(crate) external_steps: Vec<String>,
     /// Whose edits these are, for the tracked changes they make (see `track`).
     pub(crate) author: String,
-    /// The tracked changes made here with no name to sign them, by id, until there's one.
-    pub(crate) unsigned: std::cell::RefCell<std::collections::BTreeSet<String>>,
+    /// The tracked changes made here with no name to sign them, by id, lowest first, until there's
+    /// one.
+    pub(crate) unsigned: std::cell::RefCell<Vec<u64>>,
     /// The time now, for the tracked changes edits make; the host sets it.
     pub(crate) now: Option<String>,
     /// A document setting outside the undo history (tracking changes) changed since saving.
@@ -1284,8 +1285,8 @@ impl WordView {
                     let mut f = flow::layout_from(&mut ctx, &mut self.cache, &mut r, slice, &[], first, width);
                     if text_floats::any(&f.blocks) {
                         f.may_float = true;
-                        let (larger, none) = (r.larger_spacing(), Default::default());
-                        (f.height, f.floats) = text_floats::place(&mut ctx, &mut self.cache, &mut f.blocks, width, larger, &none);
+                        let larger = r.larger_spacing();
+                        (f.height, f.floats) = text_floats::place(&mut ctx, &mut self.cache, &mut f.blocks, width, larger, &[]);
                     }
                     f
                 }
@@ -1698,13 +1699,20 @@ impl WordView {
         {
             self.story_cache.header_misses += 1;
         }
+        let fields =
+            PageFields { page: 1, pages: 1, section_pages: 1, format: "decimal", chapter: "", styles: &self.style_index.longest(i) };
+        let Some((flow, dynamic)) = self.lay_story(host, i, width, fields) else { return 0.0 };
+        let height = flow.height;
+        let static_flow = (!dynamic).then(|| std::sync::Arc::new(flow));
+        self.story_cache.insert_header(key, height, static_flow);
+        height
+    }
+
+    /// Lays out a header or footer with its fields as given. Says whether it has any.
+    fn lay_story(&mut self, host: &mut dyn Measurer, story: usize, width: f64, fields: PageFields) -> Option<(FlowLayout, bool)> {
         let room = self.story_room(width);
-        let longest = &self.style_index.longest(i);
         let WordView { doc, extras, measure, styles, cache, specs, .. } = self;
-        let Some(blocks) = word(doc).and_then(|wd| wd.headers.get(i)).map(|s| s.blocks.as_slice()) else {
-            return 0.0;
-        };
-        let dynamic = blocks_have_page_fields(blocks);
+        let blocks = word(doc)?.headers.get(story)?.blocks.as_slice();
         let labels = HashMap::new();
         let mut ctx = Ctx { host, measure, styles };
         let mut r = WordResolver {
@@ -1713,17 +1721,13 @@ impl WordView {
             story: blocks,
             labels: &labels,
             label_prefix: &[],
-            fields: Some(PageFields { page: 1, pages: 1, section_pages: 1, format: "decimal", chapter: "", styles: longest }),
+            fields: Some(fields),
             note: None,
             grid: None,
             page: room,
             specs,
         };
-        let flow = flow::layout(&mut ctx, cache, &mut r, blocks, &[], width);
-        let height = flow.height;
-        let static_flow = (!dynamic).then(|| std::sync::Arc::new(flow));
-        self.story_cache.insert_header(key, height, static_flow);
-        height
+        Some((flow::layout(&mut ctx, cache, &mut r, blocks, &[], width), blocks_have_page_fields(blocks)))
     }
 
     /// The number a page shows and how it's written: counted through the document, except where a
@@ -1771,26 +1775,8 @@ impl WordView {
             }
         }
         let shown = self.shown_on(page, Some(story));
-        let fields = shown.fields();
-        let room = self.story_room(width);
-        let WordView { doc, extras, measure, styles, cache, specs, .. } = self;
-        let blocks = word(doc)?.headers.get(story)?.blocks.as_slice();
-        let dynamic = blocks_have_page_fields(blocks);
-        let labels = HashMap::new();
-        let mut ctx = Ctx { host, measure, styles };
-        let mut r = WordResolver {
-            doc,
-            extras,
-            story: blocks,
-            labels: &labels,
-            label_prefix: &[],
-            fields: Some(fields),
-            note: None,
-            grid: None,
-            page: room,
-            specs,
-        };
-        let flow = std::sync::Arc::new(flow::layout(&mut ctx, cache, &mut r, blocks, &[], width));
+        let (flow, dynamic) = self.lay_story(host, story, width, shown.fields())?;
+        let flow = std::sync::Arc::new(flow);
         if !dynamic {
             self.story_cache.insert_header(key, flow.height, Some(flow.clone()));
         }
@@ -2038,24 +2024,21 @@ impl WordView {
     /// The flow y of the baseline of each line Word numbers in a part of a page: the body's
     /// paragraphs' lines, not those in tables or of paragraphs that turn numbering off.
     fn numbered_lines(&self, part: &PagePart) -> Vec<f64> {
-        let flow = &self.sections[part.section].flow;
-        let mut out = Vec::new();
-        let start = flow.blocks.partition_point(|b| b.bottom_y() <= part.top + 0.01);
-        for b in &flow.blocks[start..] {
-            if b.top_y() >= part.bottom - 0.01 {
-                break;
-            }
-            let BlockBox::Para(pb) = b else { continue };
-            if pb.keep.uncounted || pb.spec.floats {
-                continue;
-            }
-            for line in &pb.layout.lines {
-                let top = pb.y + line.top;
-                if top >= part.top - 0.01 && top < part.bottom - 0.01 {
-                    out.push(top + line.baseline);
+        fn walk(flow: &FlowLayout, dy: f64, rows: (f64, f64), out: &mut Vec<f64>) {
+            let start = flow.blocks.partition_point(|b| dy + b.bottom_y() <= rows.0 + 0.01);
+            for b in flow.blocks[start..].iter().take_while(|b| dy + b.top_y() < rows.1 - 0.01) {
+                match b {
+                    BlockBox::Para(p) if !p.keep.uncounted && !p.spec.floats => {
+                        let tops = p.layout.lines.iter().map(|l| (dy + p.y + l.top, l.baseline));
+                        out.extend(tops.filter(|(top, _)| *top >= rows.0 - 0.01 && *top < rows.1 - 0.01).map(|(top, base)| top + base));
+                    }
+                    BlockBox::Preview { y, flow, .. } => walk(flow, dy + y, rows, out),
+                    _ => {}
                 }
             }
         }
+        let mut out = Vec::new();
+        walk(&self.sections[part.section].flow, 0.0, (part.top, part.bottom), &mut out);
         out
     }
 
@@ -2152,44 +2135,34 @@ impl WordView {
             _ => {}
         }
         let from_page = el.attr_ns(ns::W, "offsetFrom") == Some("page");
-        // Each side's line and its distance from the page's edge or the text, in pixels.
-        let side = |local: &str| {
-            let b = el.child(ns::W, local)?;
-            let line = resolve::border_line(&extras::Border::read(b))?;
-            let space = b.attr_ns(ns::W, "space").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0).clamp(0.0, 31.0) * 96.0 / 72.0;
-            Some((line, space))
-        };
-        let [top, right, bottom, left] = ["top", "right", "bottom", "left"].map(side);
-        if [&top, &right, &bottom, &left].iter().all(|s| s.is_none()) {
-            return None;
+        // Top, right, bottom and left: the page's edge, the way in from it, and the margin.
+        let sides = [
+            ("top", 0.0, 1.0, section.margin_top),
+            ("right", p.width, -1.0, section.margin_right),
+            ("bottom", p.height, -1.0, section.margin_bottom),
+            ("left", 0.0, 1.0, section.margin_left),
+        ];
+        // Each side's line, and where its middle is.
+        let mut lines: [Option<flow::BorderLine>; 4] = [None, None, None, None];
+        let mut at = [0.0; 4];
+        for (i, (name, edge, inward, margin)) in sides.into_iter().enumerate() {
+            let b = el.child(ns::W, name);
+            lines[i] = b.and_then(|b| resolve::border_line(&extras::Border::read(b)));
+            let points = b.filter(|_| lines[i].is_some()).and_then(|b| b.attr_ns(ns::W, "space")).and_then(|v| v.parse::<f64>().ok());
+            let space = points.unwrap_or(0.0).clamp(0.0, 31.0) * 96.0 / 72.0 + lines[i].as_ref().map_or(0.0, |l| l.width / 2.0);
+            at[i] = edge + inward * if from_page { space } else { emu_px(margin) - space };
         }
-        // Where each line's middle is.
-        let at = |s: &Option<(flow::BorderLine, f64)>, edge: f64, margin: f64, inward: f64| {
-            let (w, space) = s.as_ref().map_or((0.0, 0.0), |(l, space)| (l.width, *space));
-            if from_page {
-                edge + inward * (space + w / 2.0)
-            } else {
-                edge + inward * (margin - space - w / 2.0)
-            }
-        };
-        let (w, h) = (p.width, p.height);
-        let y0 = at(&top, 0.0, emu_px(section.margin_top), 1.0);
-        let y1 = at(&bottom, h, emu_px(section.margin_bottom), -1.0);
-        let x0 = at(&left, 0.0, emu_px(section.margin_left), 1.0);
-        let x1 = at(&right, w, emu_px(section.margin_right), -1.0);
-        // Lines across reach the outer edges of the lines down, so the corners meet.
-        let half = |s: &Option<(flow::BorderLine, f64)>| s.as_ref().map_or(0.0, |(l, _)| l.width / 2.0);
+        // Lines across reach the outer edges of the lines down, and those of the lines across, so
+        // the corners meet.
+        let half = |i: usize| lines[i].as_ref().map_or(0.0, |l| l.width / 2.0);
+        let (x0, x1, y0, y1) = (at[3] - half(3), at[1] + half(1), at[0] - half(0), at[2] + half(2));
         let mut out = Vec::new();
-        let mut line = |s: &Option<(flow::BorderLine, f64)>, (ax, ay): (f64, f64), (bx, by): (f64, f64)| {
-            if let Some((l, _)) = s {
-                let r = display::r;
-                out.push(Item::Line { x1: r(ax), y1: r(ay), x2: r(bx), y2: r(by), color: l.color.clone(), w: r(l.width), dash: l.style });
-            }
-        };
-        line(&top, (x0 - half(&left), y0), (x1 + half(&right), y0));
-        line(&bottom, (x0 - half(&left), y1), (x1 + half(&right), y1));
-        line(&left, (x0, y0 - half(&top)), (x0, y1 + half(&bottom)));
-        line(&right, (x1, y0 - half(&top)), (x1, y1 + half(&bottom)));
+        for (i, l) in lines.iter().enumerate() {
+            let Some(l) = l else { continue };
+            let (x1, y1, x2, y2) = if i % 2 == 0 { (x0, at[i], x1, at[i]) } else { (at[i], y0, at[i], y1) };
+            let r = display::r;
+            out.push(Item::Line { x1: r(x1), y1: r(y1), x2: r(x2), y2: r(y2), color: l.color.clone(), w: r(l.width), dash: l.style });
+        }
         Some((out, el.attr_ns(ns::W, "zOrder") != Some("back")))
     }
 
@@ -2866,7 +2839,7 @@ fn relayout_in_place(
     if !old.flow.may_float && !text_floats::any(&blocks[lo.min(blocks.len())..hi.min(blocks.len())]) {
         return (FlowLayout { blocks: old.flow.blocks, height, ..Default::default() }, same_breaks);
     }
-    let (height, floats) = text_floats::place(ctx, cache, blocks, width, r.larger_spacing(), &Default::default());
+    let (height, floats) = text_floats::place(ctx, cache, blocks, width, r.larger_spacing(), &[]);
     let may_float = text_floats::any(&old.flow.blocks);
     (FlowLayout { blocks: old.flow.blocks, height, floats, may_float }, false)
 }
@@ -2933,7 +2906,7 @@ fn relayout(
     if !text_floats::any(&out) {
         return (FlowLayout { blocks: out, height, ..Default::default() }, same_breaks);
     }
-    let (height, floats) = text_floats::place(ctx, cache, &mut out, width, r.larger_spacing(), &Default::default());
+    let (height, floats) = text_floats::place(ctx, cache, &mut out, width, r.larger_spacing(), &[]);
     (FlowLayout { blocks: out, height, floats, may_float: true }, false)
 }
 

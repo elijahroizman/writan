@@ -201,8 +201,8 @@ pub(crate) struct ChangeIds {
     high: BTreeSet<u64>,
     author: String,
     date: Option<String>,
-    /// The ids handed out here so far, while there's no name to sign them with.
-    unsigned: Option<BTreeSet<String>>,
+    /// The ids handed out here so far, lowest first, while there's no name to sign them with.
+    unsigned: Option<Vec<u64>>,
 }
 
 /// The highest id Word itself writes (a 32-bit number). Ids past it in a file don't move where
@@ -223,7 +223,7 @@ impl ChangeIds {
         }
         self.next = id.saturating_add(1);
         if let Some(unsigned) = &mut self.unsigned {
-            unsigned.insert(id.to_string());
+            unsigned.push(id);
         }
         Change { id: id.to_string(), author: self.author.clone(), date: self.date.clone() }
     }
@@ -231,7 +231,7 @@ impl ChangeIds {
     /// Whether a change is this copy's author's. With no name yet, only the ones made here are:
     /// Word signs changes "Author" too, when it leaves out who made them.
     fn own(&self, author: &str, id: &str) -> bool {
-        author == self.author && self.unsigned.as_ref().is_none_or(|made| made.contains(id))
+        author == self.author && self.unsigned.as_ref().is_none_or(|made| has(made, id))
     }
 
     /// [`Self::own`] for a change's markup.
@@ -488,10 +488,15 @@ fn format_in_para(old: &Paragraph, new: &mut Paragraph, ids: &mut ChangeIds, the
     changed
 }
 
+/// Whether a change's id is one of `ids`, which new ones always go at the end of.
+fn has(ids: &[u64], id: &str) -> bool {
+    id.parse().is_ok_and(|id| ids.binary_search(&id).is_ok())
+}
+
 /// Puts `name` on the changes with `ids` that nobody's name was there to sign, in markup.
-fn sign_markup(el: &mut Element, ids: &BTreeSet<String>, name: &str) -> bool {
+fn sign_markup(el: &mut Element, ids: &[u64], name: &str) -> bool {
     let mut signed = false;
-    if el.attr_ns(ns::W, "author") == Some(ANONYMOUS) && el.attr_ns(ns::W, "id").is_some_and(|id| ids.contains(id)) {
+    if el.attr_ns(ns::W, "author") == Some(ANONYMOUS) && el.attr_ns(ns::W, "id").is_some_and(|id| has(ids, id)) {
         el.set_attr(ns::W, "author", name);
         signed = true;
     }
@@ -504,7 +509,7 @@ fn sign_markup(el: &mut Element, ids: &BTreeSet<String>, name: &str) -> bool {
 }
 
 /// [`sign_markup`] in some blocks. An origin nothing was signed in stays the same one.
-fn sign_blocks(blocks: &mut [Block], ids: &BTreeSet<String>, name: &str) -> bool {
+fn sign_blocks(blocks: &mut [Block], ids: &[u64], name: &str) -> bool {
     let origin = |o: &mut Origin| {
         let Some(mut el) = o.get().cloned() else { return false };
         let signed = sign_markup(&mut el, ids, name);
@@ -523,7 +528,7 @@ fn sign_blocks(blocks: &mut [Block], ids: &BTreeSet<String>, name: &str) -> bool
                         Inline::Text(r) => {
                             let mut any = origin(&mut r.origin);
                             for c in [&mut r.tracked.inserted, &mut r.tracked.deleted].into_iter().flatten() {
-                                if c.author == ANONYMOUS && ids.contains(&c.id) {
+                                if c.author == ANONYMOUS && has(ids, &c.id) {
                                     c.author = name.to_string();
                                     any = true;
                                 }
@@ -553,7 +558,7 @@ fn sign_blocks(blocks: &mut [Block], ids: &BTreeSet<String>, name: &str) -> bool
 
 /// What signing the blocks in `container` replaces: a paragraph at a time, in a table's cells too,
 /// so it doesn't stand in the way of what others do beside them.
-fn signing(blocks: &[Block], container: &[u32], ids: &BTreeSet<String>, name: &str, out: &mut Vec<Splice>) {
+fn signing(blocks: &[Block], container: &[u32], ids: &[u64], name: &str, out: &mut Vec<Splice>) {
     for (i, b) in blocks.iter().enumerate() {
         if let Block::Table(t) = b {
             let mut rows = t.clone();
@@ -813,7 +818,9 @@ impl WordView {
     /// Keeps where `ids` got to, for the next edit.
     pub(crate) fn ids_used(&self, ids: ChangeIds) {
         self.next_change_id.set(ids.next);
-        self.unsigned.borrow_mut().extend(ids.unsigned.into_iter().flatten());
+        if let Some(made) = ids.unsigned {
+            self.unsigned.replace(made);
+        }
     }
 
     /// Word keeps the first set of paragraph properties until review. The paragraph

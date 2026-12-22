@@ -290,11 +290,14 @@ fn push_block_units(
                     refs.retain(|(o, _)| *o >= l.end || last);
                     found
                 };
+                // (A drop cap goes with the paragraph it's beside, however far down that paragraph's
+                // boxes move the two.)
+                let from = if p.spec.floats && i == 0 { 0.0 } else { p.layout.anchor_top(&p.spec, i) };
                 let mut unit = Unit {
                     block: block_idx,
                     sub: 0,
                     notes,
-                    top: y + p.y + p.layout.anchor_top(&p.spec, i),
+                    top: y + p.y + from,
                     bottom: reach(i).max(y + p.y + l.top + l.height),
                     line: 0,
                     lines: 0,
@@ -304,7 +307,7 @@ fn push_block_units(
                 };
                 // Text below its own floats can go on the page after them when it has to.
                 let text_top = y + p.y + l.page_from;
-                if text_top > unit.top + 0.01 && !l.frags.is_empty() {
+                if text_top > unit.top + 0.01 && !l.frags.is_empty() && !p.spec.floats {
                     out.push(Unit { bottom: reach(i), notes: Vec::new(), break_after: false, col_break: false, ..unit.clone() });
                     unit.top = text_top;
                     unit.bottom = y + p.y + l.top + l.height;
@@ -1299,8 +1302,7 @@ fn paginate_sections(
 
             let u_top = stream.units[i].top;
             // Beside a table that floats, what's on the page goes down as far as the table.
-            let u_bottom =
-                if view.sections[si].flow.floats.is_empty() { stream.units[i].bottom } else { lowest(&stream.units[first_unit..=i]) };
+            let u_bottom = if !view.sections[si].flow.may_float { stream.units[i].bottom } else { lowest(&stream.units[first_unit..=i]) };
             let u_line = stream.units[i].line;
             let u_page_break_before = stream.units[i].keep.page_break_before;
             let u_break_after = stream.units[i].break_after;
