@@ -193,7 +193,116 @@ fn placed(block: &BlockBox, story: &[Block], styles: &[String], dy: f64, prefix:
     }
 }
 
+/// Where the text the headers' and footers' `STYLEREF`s and chapter numbers look for is, kept up to
+/// date with the body so they don't look through all of it for every page drawn.
+#[derive(Default)]
+pub(crate) struct StyleRefs {
+    /// Each header and footer's instructions.
+    stories: Vec<Vec<String>>,
+    styles: Vec<Styled>,
+}
+
+/// A style a `STYLEREF` names: its ids, and the body blocks with text in it, with the longest.
+struct Styled {
+    name: String,
+    ids: Vec<String>,
+    blocks: Vec<(u32, String)>,
+}
+
+impl Styled {
+    fn longest(&self) -> Option<&String> {
+        self.blocks.iter().map(|(_, s)| s).max_by_key(|s| s.len())
+    }
+}
+
+impl StyleRefs {
+    /// The longest text each `STYLEREF` in a story can show, by its instruction.
+    pub(super) fn longest(&self, story: usize) -> Vec<(String, String)> {
+        let text = |instr: &String| {
+            let style = parse(instr)?.style;
+            Some((instr.clone(), self.styles.iter().find(|s| s.name == style)?.longest()?.clone()))
+        };
+        self.stories.get(story).map_or(Vec::new(), |fields| fields.iter().filter_map(text).collect())
+    }
+}
+
+/// The longest text in one of `styles` in some blocks.
+fn longest(blocks: &[Block], styles: &[String], best: &mut Option<String>) {
+    for b in blocks {
+        match b {
+            Block::Paragraph(p) => {
+                for (_, s) in hits(p, styles) {
+                    if best.as_ref().is_none_or(|b| s.len() > b.len()) {
+                        *best = Some(s);
+                    }
+                }
+            }
+            Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).for_each(|c| longest(&c.blocks, styles, best)),
+            Block::Raw { preview, .. } => longest(preview, styles, best),
+        }
+    }
+}
+
 impl WordView {
+    /// Brings `style_index` up to date, and says whether the longest text a header or footer can
+    /// show has changed. Their heights are measured with it, so a page naming a long heading has
+    /// room for it. The room is the same on every page. `edited` is the body blocks that changed
+    /// since the last time and by how many there are more, or `None` when anything may have.
+    pub(super) fn index_styles(&mut self, edited: Option<(std::ops::Range<u32>, i64)>) -> bool {
+        let edited = edited.filter(|_| !self.style_index.stories.is_empty());
+        let mut index = std::mem::take(&mut self.style_index);
+        let longest_now = |index: &StyleRefs| -> Vec<Option<String>> { index.styles.iter().map(|s| s.longest().cloned()).collect() };
+        let before = longest_now(&index);
+        let body = self.blocks(StoryId::Body);
+        let (range, delta) = edited.clone().unwrap_or((0..body.len() as u32, 0));
+        if edited.is_none() {
+            let headers = word(&self.doc).map_or(&[][..], |w| &w.headers);
+            index.stories = (headers.iter())
+                .map(|h| {
+                    let mut fields = Vec::new();
+                    instructions(&h.blocks, &mut fields);
+                    fields.retain(|f| parse(f).is_some());
+                    fields
+                })
+                .collect();
+            let mut names: Vec<String> = index.stories.iter().flatten().filter_map(|f| Some(parse(f)?.style)).collect();
+            names.extend(self.sections.iter().filter_map(|s| Some(s.section.page_chapter?.0.to_string())));
+            names.sort();
+            names.dedup();
+            index.styles = names.into_iter().map(|name| Styled { ids: named(&self.doc, &name), name, blocks: Vec::new() }).collect();
+        }
+        for s in &mut index.styles {
+            let from = s.blocks.partition_point(|b| b.0 < range.start);
+            let to = s.blocks.partition_point(|b| i64::from(b.0) < i64::from(range.end) - delta);
+            for b in &mut s.blocks[to..] {
+                b.0 = (i64::from(b.0) + delta) as u32;
+            }
+            let found = range.clone().filter_map(|i| {
+                let mut best = None;
+                longest(std::slice::from_ref(body.get(i as usize)?), &s.ids, &mut best);
+                Some((i, best?))
+            });
+            let found: Vec<_> = found.collect();
+            s.blocks.splice(from..to, found);
+            #[cfg(test)]
+            for (i, b) in body.iter().enumerate() {
+                let mut best = None;
+                longest(std::slice::from_ref(b), &s.ids, &mut best);
+                assert_eq!(s.blocks.iter().find(|b| b.0 == i as u32).map(|b| &b.1), best.as_ref(), "{} in block {i}", s.name);
+            }
+        }
+        let changed = before != longest_now(&index);
+        if changed {
+            for story in (0..index.stories.len()).filter(|&s| !index.stories[s].is_empty()) {
+                self.story_cache.invalidate_header(story);
+            }
+            self.pagination_cache.pages.clear();
+            self.pagination_cache.endnotes = None;
+        }
+        self.style_index = index;
+        changed
+    }
+
     /// What each `STYLEREF` in a header or footer comes to on a page, by its instruction. One whose
     /// style isn't in the text is left out, and keeps what the file has.
     pub(super) fn style_refs(&self, story: usize, page: usize) -> Vec<(String, String)> {
@@ -208,17 +317,31 @@ impl WordView {
     /// chapter's heading has one.
     pub(super) fn chapter(&self, page: usize) -> Option<String> {
         let (level, between) = self.sections.get(self.pages.get(page)?.section)?.section.page_chapter?;
-        let label = self.style_ref(&StyleRef { style: level.to_string(), last: false, number: true }, page)?;
-        // The number out of a label such as "Chapter 2".
-        let number = label.split_whitespace().last()?;
-        Some(format!("{number}{between}"))
+        let (path, _) = self.styled(&StyleRef { style: level.to_string(), last: false, number: true }, page)?;
+        let label = self.labels.get(&path)?.as_str();
+        // The number out of a label such as "Chapter 2" or "2 — Chapter": without the words its
+        // list writes before the first number and after the last.
+        let words = office_engine::pos::para(self.blocks(StoryId::Body), &path).and_then(|p| {
+            let (num, level) = crate::list_of(&self.doc, p)?;
+            let text = &word(&self.doc)?.numbering.levels(&num)?.get(level as usize)?.text;
+            Some((&text[..text.find('%')?], text.get(text.rfind('%')? + 2..)?))
+        });
+        let number = words.and_then(|(before, after)| label.strip_prefix(before)?.strip_suffix(after)).unwrap_or(label);
+        Some(format!("{}{between}", number.trim().trim_end_matches('.')))
     }
 
     fn style_ref(&self, want: &StyleRef, page: usize) -> Option<String> {
-        let styles = named(&self.doc, &want.style);
-        if styles.is_empty() {
-            return None;
+        let (path, shown) = self.styled(want, page)?;
+        if want.number {
+            return self.labels.get(&path).map(|l| l.trim().trim_end_matches('.').to_string());
         }
+        Some(shown)
+    }
+
+    /// The text a `STYLEREF` finds for a page, and its paragraph.
+    fn styled(&self, want: &StyleRef, page: usize) -> Option<(Path, String)> {
+        // Everything a page asks for is in the index.
+        let Styled { ids: styles, blocks: known, .. } = self.style_index.styles.iter().find(|s| s.name == want.style)?;
         let body = self.blocks(StoryId::Body);
         let p = self.pages.get(page)?;
         let section = self.sections.get(p.section)?;
@@ -226,20 +349,21 @@ impl WordView {
         let start = boxes.partition_point(|b| b.bottom_y() <= p.top + 0.01);
         let end = boxes.partition_point(|b| b.top_y() < p.bottom - 0.01).max(start);
         let mut near = Vec::new();
-        boxes[start..end].iter().for_each(|b| placed(b, body, &styles, 0.0, &[], &mut near));
+        boxes[start..end].iter().for_each(|b| placed(b, body, styles, 0.0, &[], &mut near));
         let mut on_page = near.iter().filter(|(y, ..)| *y >= p.top - 0.01 && *y < p.bottom - 0.01);
         let found = if want.last { on_page.next_back() } else { on_page.next() }
             // A paragraph or table that started on an earlier page.
             .or_else(|| near.iter().rev().find(|(y, ..)| *y < p.top - 0.01))
             .map(|(_, path, s)| (path.clone(), s.clone()));
         let before = section.first as usize + start;
-        let (path, shown) = found
-            .or_else(|| search(&body[..before.min(body.len())], &styles, &mut Vec::new(), true))
-            .or_else(|| search(body, &styles, &mut Vec::new(), false))?;
-        if want.number {
-            return self.labels.get(&path).map(|l| l.trim().trim_end_matches('.').to_string());
-        }
-        Some(shown)
+        found.or_else(|| {
+            // The last before the page, or else the first in the document.
+            let earlier = known.partition_point(|b| (b.0 as usize) < before);
+            let (at, _) = known.get(earlier.saturating_sub(1))?;
+            let (mut path, shown) = search(body.get(*at as usize..)?.get(..1)?, styles, &mut Vec::new(), earlier > 0)?;
+            path.0[0] += at;
+            Some((path, shown))
+        })
     }
 }
 

@@ -256,18 +256,8 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   /** Handles host-owned undo payloads (comments). Set by the document editor. */
   externalSteps?: (payloads: string[], direction: 'undo' | 'redo') => void
 
-  /** The edit that made the first unsigned tracked change, and the revision it left. */
-  private unsignedEdit: { cmd: Record<string, unknown> & { cmd: string }; revision: number } | null = null
-
   /** Runs a command; returns its result. */
   run<T = unknown>(cmd: Record<string, unknown> & { cmd: string }): T {
-    const signed = !this.state.unsigned
-    const out = this.runCommand<T>(cmd)
-    if (signed && this.state.unsigned) this.unsignedEdit = { cmd, revision: this.revision }
-    return out
-  }
-
-  private runCommand<T>(cmd: Record<string, unknown> & { cmd: string }): T {
     const overlayOnly = cmd.cmd === 'setMarks' || cmd.cmd === 'patchMarks'
     if (!overlayOnly) this.finishProgressive()
     if (cmd.cmd === 'insertText' && typeof cmd.text === 'string' && !/[\uD800-\uDFFF]/.test(cmd.text)) {
@@ -383,16 +373,9 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     this.run({ cmd: 'setTracking', on })
   }
 
-  /**
-   * Says whose edits these are, for the tracked changes they make. The first one, which is what
-   * asks for a name, is made again with it if nothing has changed since.
-   */
+  /** Says whose edits these are, for the tracked changes they make and any made before there was a name. */
   setAuthor(name: string) {
-    const first = this.unsignedEdit
-    this.unsignedEdit = null
-    const again = !!name && first?.revision === this.revision && this.run<boolean>({ cmd: 'undo' })
     this.run({ cmd: 'setAuthor', name })
-    if (again) this.run(first!.cmd)
   }
 
   /** Shows tracked changes with their marks, or the text as it would be with them all accepted. */
