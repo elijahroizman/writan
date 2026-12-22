@@ -34,6 +34,9 @@ pub struct TextBoxInput {
     /// Break lines at the box's edge.
     #[serde(default)]
     pub wrap: bool,
+    /// Draw text that doesn't fit the box smaller, down to half its size, rather than cut it off.
+    #[serde(default)]
+    pub shrink: bool,
     /// Space at the left and right.
     #[serde(default)]
     pub pad: f64,
@@ -198,7 +201,9 @@ impl Engine<'_> {
         let (ascent, line_height) = (metrics.ascent / 100., (metrics.ascent + metrics.descent) / 100.);
 
         let mut lines = Vec::new();
-        let sizes: Vec<f64> = if input.size > 0. {
+        let sizes: Vec<f64> = if input.size > 0. && input.shrink {
+            (10..=20).rev().map(|n| input.size * f64::from(n) / 20.).collect()
+        } else if input.size > 0. {
             vec![input.size]
         } else {
             SIZES.into_iter().rev().filter(|&s| !input.wrap || s <= MAX_WRAPPED_SIZE).collect()
@@ -213,7 +218,8 @@ impl Engine<'_> {
             for line in lines.iter().filter(|_| input.comb == 0) {
                 widest = widest.max(self.text_width(line, &spec)?);
             }
-            if lines.len() as f64 * line_height * size <= height && widest <= width {
+            let room = if input.shrink { width * SQUEEZE } else { width };
+            if lines.len() as f64 * line_height * size <= height && widest <= room {
                 break;
             }
         }
@@ -372,6 +378,19 @@ mod tests {
         let content = content(&doc);
         assert_eq!(baselines(&content).len(), 1);
         assert!(content.contains(" 6 Tf"), "{content}");
+    }
+
+    /// A text box is as big as its text was on the page, in a font that can be narrower.
+    #[test]
+    fn a_text_box_shrinks_its_text_rather_than_cut_it_off() {
+        let draw = |shrink| {
+            let json = format!(
+                r##"{{"text":"Žofie Čapková","width":60,"height":16.4,"font":"1px Arial","size":12,"color":"#000","wrap":true,"shrink":{shrink}}}"##
+            );
+            content(&draw(&json).0)
+        };
+        assert_eq!(baselines(&draw(false)).len(), 2, "too narrow at its own size");
+        assert_eq!(baselines(&draw(true)).len(), 1);
     }
 
     #[test]
