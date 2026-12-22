@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use office_core::model::{Block, Paragraph, Table};
 
+use crate::display::Rect;
 use crate::para::{self, Ctx, ParaLayout, ParaSpec};
 use crate::pos::Path;
 use crate::FxHashMap;
@@ -65,6 +66,39 @@ pub struct CellLook {
     pub margins: [f64; 4],
     /// 0 top, 1 middle, 2 bottom.
     pub valign: u8,
+    /// Its text turned a quarter: 1 clockwise, reading down (Word's `tbRl`), -1 the other way,
+    /// reading up (`btLr`). Its lines run along the cell's height.
+    pub turn: i8,
+}
+
+/// Where the text of a cell with turned text is drawn: turned a quarter about (`cx`, `cy`),
+/// clockwise for 1 and the other way for -1.
+#[derive(Copy, Clone)]
+struct Turn {
+    cx: f64,
+    cy: f64,
+    quarter: i8,
+}
+
+impl Turn {
+    /// Where a point of the unturned text goes.
+    fn point(&self, x: f64, y: f64) -> (f64, f64) {
+        let q = f64::from(self.quarter);
+        (self.cx - q * (y - self.cy), self.cy + q * (x - self.cx))
+    }
+
+    /// Where a point of the page is in the unturned text.
+    fn back(&self, x: f64, y: f64) -> (f64, f64) {
+        let q = f64::from(self.quarter);
+        (self.cx + q * (y - self.cy), self.cy - q * (x - self.cx))
+    }
+
+    /// Where a rectangle (x, y, width, height) of the unturned text goes.
+    fn rect(&self, (x, y, w, h): (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+        let (ax, ay) = self.point(x, y);
+        let (bx, by) = self.point(x + w, y + h);
+        (ax.min(bx), ay.min(by), (ax - bx).abs(), (ay - by).abs())
+    }
 }
 
 /// What a layer tells the flow about its blocks.
@@ -239,6 +273,8 @@ pub struct TableBox {
     /// Prefix maximum of `cells[ci].row + cells[ci].row_span` across `spanning_cells`, enabling
     /// O(log S) pruning of vertically merged cells that end before a visible row range.
     pub(crate) spanning_max_end: Vec<u32>,
+    /// A cell has turned text, whose layout depends on its rows' heights.
+    pub(crate) turned: bool,
     pub width: f64,
     pub height: f64,
 }
@@ -280,7 +316,82 @@ impl CellBox {
     fn need(&self) -> f64 {
         self.content.height + self.look.margins[0] + self.look.margins[2]
     }
+
+    /// For turned text: the room inside the margins, (along its lines, across them).
+    pub(crate) fn turned_room(&self) -> (f64, f64) {
+        let m = &self.look.margins;
+        ((self.height - m[0] - m[2]).max(1.0), (self.width - m[1] - m[3]).max(1.0))
+    }
+
+    /// For turned text: its frame's top left as if it weren't turned, from the table's top left,
+    /// and the center it turns about.
+    pub(crate) fn turned_frame(&self) -> ((f64, f64), (f64, f64)) {
+        let (along, across) = self.turned_room();
+        let m = &self.look.margins;
+        let (cx, cy) = (self.x + m[3] + across / 2.0, self.y + m[0] + along / 2.0);
+        ((cx - along / 2.0, cy - across / 2.0 + self.content_y), (cx, cy))
+    }
 }
+
+/// How far a flow's lines need to run so none of them wraps, with their indents.
+fn longest_line(flow: &FlowLayout) -> f64 {
+    let of = |b: &BlockBox| match b {
+        BlockBox::Para(p) => {
+            let ends = p.layout.lines.iter().flat_map(|l| &l.frags).map(|f| f.x + f.width).fold(0.0, f64::max);
+            ends + p.spec.indent_end.max(0.0)
+        }
+        BlockBox::Table(t) => t.x + t.width,
+        BlockBox::Preview { flow, .. } => longest_line(flow),
+        BlockBox::Empty { .. } => 0.0,
+    };
+    flow.blocks.iter().map(of).fold(0.0, f64::max)
+}
+
+/// Whether a line of the flow ends inside a word, for want of room.
+fn cuts_a_word(flow: &FlowLayout) -> bool {
+    flow.blocks.iter().any(|b| match b {
+        BlockBox::Para(p) => {
+            let wraps = || p.layout.lines.iter().filter(|l| l.ends == para::LineEnd::Wrap).map(|l| l.end as usize);
+            wraps().next().is_some() && {
+                let breaks = para::break_offsets(&p.spec.text);
+                wraps().any(|end| !breaks.contains(&end))
+            }
+        }
+        _ => false,
+    })
+}
+
+/// How long the lines of turned text are when its rows give them `have`: that, or as much more as
+/// it takes for the lines to fit `across` the cell without cutting a word.
+#[allow(clippy::too_many_arguments)]
+fn turned_length(
+    ctx: &mut Ctx,
+    cache: &mut Cache,
+    resolver: &mut dyn Resolver,
+    blocks: &[Block],
+    container: &[u32],
+    have: f64,
+    across: f64,
+) -> f64 {
+    let mut lay = |along: f64| layout(ctx, cache, resolver, blocks, container, along);
+    let fits = |flow: &FlowLayout| flow.height <= across + 0.5 && !cuts_a_word(flow);
+    if have > 1.0 && fits(&lay(have)) {
+        return have;
+    }
+    let (mut short, mut long) = (have.max(1.0), (longest_line(&lay(MOST_TURNED)).min(MOST_TURNED) + 0.5).max(have));
+    while long - short > 2.0 {
+        let middle = (short + long) / 2.0;
+        if fits(&lay(middle)) {
+            long = middle;
+        } else {
+            short = middle;
+        }
+    }
+    long
+}
+
+/// The longest a line of turned text makes its row (9 inches: about a page).
+const MOST_TURNED: f64 = 864.0;
 
 #[inline]
 fn cell_content_y(cell_height: f64, need: f64, look: &CellLook) -> f64 {
@@ -577,6 +688,7 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
     let mut spanning_cells = Vec::new();
     let mut spanning_max_end = Vec::new();
     let mut max_span_end = 0u32;
+    let mut turned = false;
     let mut min_heights = Vec::with_capacity(t.rows.len());
     let mut exacts = Vec::with_capacity(t.rows.len());
     let mut heights = Vec::with_capacity(t.rows.len());
@@ -607,8 +719,15 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
             let inner = (width - cl.margins[1] - cl.margins[3]).max(1.0);
             let mut container = path.0.clone();
             container.extend([r as u32, c as u32]);
-            let content = layout(ctx, cache, resolver, &cell.blocks, &container, inner);
-            let need = content.height + cl.margins[0] + cl.margins[2];
+            // Turned text is laid out below, when the height the other cells give its rows is known.
+            let (content, need) = if cl.turn != 0 {
+                turned = true;
+                (FlowLayout::default(), 0.0)
+            } else {
+                let content = layout(ctx, cache, resolver, &cell.blocks, &container, inner);
+                let need = content.height + cl.margins[0] + cl.margins[2];
+                (content, need)
+            };
             if rs == 1 && !exact {
                 row_h = row_h.max(need);
             }
@@ -644,6 +763,20 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
             heights[r1 - 1] += cell.height - have;
         }
     }
+    for cell in cells.iter_mut().filter(|c| c.look.turn != 0) {
+        let (r0, r1) = (cell.row as usize, (cell.row + cell.row_span) as usize);
+        let margins = cell.look.margins[0] + cell.look.margins[2];
+        let have = heights[r0..r1].iter().sum::<f64>() - margins;
+        if exacts[r1 - 1] {
+            continue;
+        }
+        let mut container = path.0.clone();
+        container.extend([cell.row, cell.col]);
+        let blocks = &t.rows[r0].cells[cell.col as usize].blocks;
+        let across = (cell.width - cell.look.margins[1] - cell.look.margins[3]).max(1.0);
+        let along = turned_length(ctx, cache, resolver, blocks, &container, have, across);
+        heights[r1 - 1] += (along - have).max(0.0);
+    }
     let mut rows = Vec::with_capacity(t.rows.len());
     let mut ry = 0.0;
     for (r, h) in heights.iter().enumerate() {
@@ -663,6 +796,21 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
         cell.y = rows[r0].y;
         let need = cell.height;
         cell.height = heights[r0..r1].iter().sum();
+        if cell.look.turn != 0 {
+            let (along, across) = cell.turned_room();
+            let mut container = path.0.clone();
+            container.extend([cell.row, cell.col]);
+            let blocks = &t.rows[r0].cells[cell.col as usize].blocks;
+            cell.content = layout(ctx, cache, resolver, blocks, &container, along);
+            let room = across - cell.content.height;
+            cell.content_y = match cell.look.valign {
+                1 => room / 2.0,
+                2 => room,
+                _ => 0.0,
+            }
+            .max(0.0);
+            continue;
+        }
         cell.content_y = cell_content_y(cell.height, need, &cell.look);
     }
     TableBox {
@@ -676,6 +824,7 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
         row_cell_starts,
         spanning_cells,
         spanning_max_end,
+        turned,
         height: ry,
     }
 }
@@ -697,7 +846,7 @@ pub fn update_table_cell(
     col: u32,
     inner_dirty: Option<(u32, u32)>,
 ) -> Option<bool> {
-    if tbox.rows.len() != t.rows.len() {
+    if tbox.rows.len() != t.rows.len() || tbox.turned {
         return None;
     }
     let r = row as usize;
@@ -883,10 +1032,40 @@ impl FlowLayout {
             BlockBox::Table(t) => {
                 let (r, c) = (*path.0.get(depth + 1)?, *path.0.get(depth + 2)?);
                 let cell = t.cell(r, c)?;
+                if cell.look.turn != 0 {
+                    let ((fx, fy), _) = cell.turned_frame();
+                    return cell.content.find_from(path, dx + t.x + fx, dy + t.y + fy);
+                }
                 cell.content.find_from(path, dx + t.x + cell.x + cell.look.margins[3], dy + t.y + cell.y + cell.content_y)
             }
             _ => None,
         }
+    }
+
+    /// Where `rect` is drawn, one that [`Self::find`]'s box for `path` gives with the flow's top
+    /// left at (`x`, `y`): the same place, unless the text is turned.
+    pub fn placed(&self, path: &Path, x: f64, y: f64, rect: Rect) -> Rect {
+        let Some((t, cell)) = self.cell_of(path) else { return rect };
+        let (cx, cy) = (x + t.x, y + t.y);
+        if cell.look.turn == 0 {
+            return cell.content.placed(path, cx + cell.x + cell.look.margins[3], cy + cell.y + cell.content_y, rect);
+        }
+        let ((fx, fy), (mx, my)) = cell.turned_frame();
+        let turn = Turn { cx: cx + mx, cy: cy + my, quarter: cell.look.turn };
+        turn.rect(cell.content.placed(path, cx + fx, cy + fy, rect))
+    }
+
+    /// Which way the text at `path` is turned ([`CellLook::turn`]), 0 when it isn't.
+    pub fn turn_of(&self, path: &Path) -> i8 {
+        self.cell_of(path).map_or(0, |(_, cell)| if cell.look.turn != 0 { cell.look.turn } else { cell.content.turn_of(path) })
+    }
+
+    /// The outermost table and cell of this flow that `path` is in.
+    fn cell_of(&self, path: &Path) -> Option<(&TableBox, &CellBox)> {
+        let depth = self.depth();
+        let index = *path.0.get(depth)? as usize;
+        let BlockBox::Table(t) = self.blocks.get(index.checked_sub(self.first_index())?)? else { return None };
+        Some((t, t.cell(*path.0.get(depth + 1)?, *path.0.get(depth + 2)?)?))
     }
 
     /// The story index of this flow's first block.
@@ -957,6 +1136,11 @@ pub fn hit(ctx: &mut Ctx, flow: &FlowLayout, x: f64, y: f64) -> Option<crate::po
                 }
             }
             let cell = exact.or_else(|| nearest.map(|(c, _)| c)).or_else(|| t.cells.last())?;
+            if cell.look.turn != 0 {
+                let ((fx, fy), (cx, cy)) = cell.turned_frame();
+                let (ux, uy) = Turn { cx, cy, quarter: cell.look.turn }.back(tx, ty);
+                return hit(ctx, &cell.content, ux - fx, uy - fy);
+            }
             hit(ctx, &cell.content, tx - cell.x - cell.look.margins[3], ty - cell.y - cell.content_y)
         }
         BlockBox::Preview { .. } | BlockBox::Empty { .. } => None,

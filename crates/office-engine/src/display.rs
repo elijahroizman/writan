@@ -433,10 +433,49 @@ pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64)
                 fill: Some(fill.clone()),
             });
         }
-        let inner_x = cx + cell.look.margins[3];
-        let inner_y = cy + cell.content_y;
-        let inner_rows = (rows.0 - (t.y + cell.y + cell.content_y), rows.1 - (t.y + cell.y + cell.content_y));
-        paint_flow(ctx, &cell.content, inner_x, inner_y, inner_rows, sink);
+        if cell.look.turn != 0 {
+            // Drawn unturned in a frame along the cell's height, which turns a quarter about the
+            // middle of the cell's room.
+            let (along, across) = cell.turned_room();
+            let ((fx, fy), _) = cell.turned_frame();
+            let mut items = Vec::new();
+            let all = (f64::MIN, f64::MAX);
+            paint_flow(
+                ctx,
+                &cell.content,
+                0.0,
+                cell.content_y,
+                all,
+                &mut Sink { objects: sink.objects, links: sink.links, out: &mut items },
+            );
+            let group = |x: f64, y: f64, w: f64, h: f64, rot: f64, clip: bool, items: Vec<Item>| Item::Group {
+                x: r(x),
+                y: r(y),
+                w: r(w),
+                h: r(h),
+                rot,
+                fh: false,
+                fv: false,
+                clip,
+                id: None,
+                items,
+            };
+            let rot = 90.0 * f64::from(cell.look.turn);
+            let whole = top >= rows.0 - 0.01 && bottom <= rows.1 + 0.01;
+            if whole && cell.content.height <= across + 0.5 {
+                sink.out.push(group(tx + fx, ty + fy - cell.content_y, along, across, rot, false, items));
+            } else {
+                // Only what's in the part of the cell on this page.
+                let (x, y) = (cx, ty + vis_top);
+                let inner = group(tx + fx - x, ty + fy - cell.content_y - y, along, across, rot, false, items);
+                sink.out.push(group(x, y, cell.width, vis_bottom - vis_top, 0.0, true, vec![inner]));
+            }
+        } else {
+            let inner_x = cx + cell.look.margins[3];
+            let inner_y = cy + cell.content_y;
+            let inner_rows = (rows.0 - (t.y + cell.y + cell.content_y), rows.1 - (t.y + cell.y + cell.content_y));
+            paint_flow(ctx, &cell.content, inner_x, inner_y, inner_rows, sink);
+        }
         let [bt, br, bb, bl] = &cell.look.borders;
         let (x0, x1) = (cx, cx + cell.width);
         let (y0, y1) = (ty + vis_top, ty + vis_bottom);

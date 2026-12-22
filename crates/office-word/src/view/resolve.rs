@@ -1494,6 +1494,12 @@ impl WordResolver<'_> {
                             diagonals: [line(&borders.down), line(&borders.up)],
                             margins,
                             valign,
+                            // (The second names are Office's strict ones.)
+                            turn: match tc_pr.and_then(|p| p.child(ns::W, "textDirection")).and_then(val) {
+                                Some("btLr" | "lr") => -1,
+                                Some("tbRl" | "rl" | "tbRlV" | "rlV" | "tbLrV" | "lrV") => 1,
+                                _ => 0,
+                            },
                         }
                     })
                     .collect()

@@ -87,6 +87,7 @@ const NO_REVISIONS: Revision[] = []
 
 class OverlayView implements Overlay {
   caret?: [number, number, number, number]
+  caretW?: number
   rects: [number, number, number, number, number][]
   image?: [number, number, number, number, number]
   paragraph?: [number, number, number, number, number][]
@@ -94,6 +95,7 @@ class OverlayView implements Overlay {
 
   constructor(raw: Omit<Overlay, 'marks'>, readMarks: () => OverlayMark[] | undefined) {
     this.caret = raw.caret
+    this.caretW = raw.caretW
     this.rects = raw.rects
     this.image = raw.image
     this.paragraph = raw.paragraph
@@ -107,6 +109,8 @@ class OverlayView implements Overlay {
 
 export interface Overlay {
   caret?: [number, number, number, number]
+  /** How wide the caret is in text turned a quarter, where it lies across with no height. */
+  caretW?: number
   rects: [number, number, number, number, number][]
   image?: [number, number, number, number, number]
   /** (page, x, y, width, height, set, id) */
@@ -487,7 +491,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   }
 
   /** Where someone else's caret and selection show, from their `presence`. */
-  remoteOverlay(at: unknown): Pick<Overlay, 'caret' | 'rects'> {
+  remoteOverlay(at: unknown): Pick<Overlay, 'caret' | 'caretW' | 'rects'> {
     return (JSON.parse(this.doc.remoteOverlay(JSON.stringify(at))) as Overlay | null) ?? { rects: [] }
   }
 

@@ -369,7 +369,8 @@ impl WordView {
         let top = mark.path.0[0];
         let si = sections.iter().position(|s| top >= s.first && top <= s.last)?;
         let (pb, dx, dy) = sections[si].flow.find(&mark.path)?;
-        let (x, y, _) = display::caret_rect(&mut Ctx { host, measure, styles }, pb, dx, dy, mark.offset, false);
+        let (x, y, h) = display::caret_rect(&mut Ctx { host, measure, styles }, pb, dx, dy, mark.offset, false);
+        let (x, y, ..) = sections[si].flow.placed(&mark.path, 0.0, 0.0, (x, y, 0.0, h));
         if !sections[si].section.pages_followed() {
             return None;
         }

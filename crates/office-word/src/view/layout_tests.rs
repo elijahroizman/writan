@@ -288,3 +288,71 @@ fn a_drop_cap_sits_beside_the_first_lines_of_its_paragraph() {
     let saved = saved_document(&mut v);
     assert!(saved.contains(r#"w:dropCap="drop""#) && saved.contains(">DWW<"), "{saved}");
 }
+
+/// A one-row table: a cell `twips` wide with turned text (`dir`) and one beside it with `beside`.
+fn turned_table(dir: &str, twips: u32, tr_pr: &str, text: &str, beside: &str) -> String {
+    format!(
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="{twips}"/><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:trPr>{tr_pr}</w:trPr><w:tc><w:tcPr><w:tcW w:w="{twips}" w:type="dxa"/><w:textDirection w:val="{dir}"/></w:tcPr>{}</w:tc><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>{beside}</w:tc></w:tr></w:tbl>"#,
+        para(text)
+    )
+}
+
+#[test]
+fn turned_text_in_a_cell_is_drawn_clicked_and_typed_in_where_it_shows() {
+    use office_engine::pos::{Path, Pos, Selection};
+    for (dir, rot) in [("btLr", -90.0), ("tbRl", 90.0)] {
+        let body = turned_table(dir, 1500, "", "Vertical words", &para("Beside")) + &para("After");
+        let (mut v, mut host) = laid_out(&markup(&body, Some(LETTER)));
+        let cell = body_table(&v, 0).cells[0].clone();
+        assert!(cell.height > 40.0 && cell.height < 120.0, "tall enough for its longest word, not for one line: {}", cell.height);
+        let groups: Vec<f64> =
+            v.paint(&mut host, 0).items.iter().filter_map(|i| if let Item::Group { rot, .. } = i { Some(*rot) } else { None }).collect();
+        assert_eq!(groups, [rot], "{dir}");
+        // The caret lies across, inside the cell, and a click on it comes back to it.
+        let at = Path(vec![0, 0, 0, 0]);
+        let (left, top) = (v.pages[0].body_x, v.pages[0].body_y);
+        let mut along = Vec::new();
+        for offset in [0, 3, 8, 10, 14] {
+            v.set_selection(Selection::caret(Pos::new(at.clone(), offset)));
+            let o = v.overlay(&mut host);
+            let (page, x, y, h) = o.caret.unwrap();
+            assert!(o.caret_w > 5.0 && h == 0.0, "{o:?}");
+            assert!(x >= left && x + o.caret_w <= left + cell.width && y >= top && y <= top + cell.height, "{dir} {offset}: {o:?}");
+            assert_eq!(v.hit(&mut host, page, x + o.caret_w / 2.0, y), Some(Pos::new(at.clone(), offset)), "{dir} {offset}");
+            along.push(y);
+        }
+        assert_eq!(along[1] > along[0], dir == "tbRl", "reads down or up: {along:?}");
+        // The arrow that points along the text goes on by a letter.
+        v.set_selection(Selection::caret(Pos::new(at.clone(), 3)));
+        v.move_caret(&mut host, if dir == "tbRl" { Move::Down } else { Move::Up }, false);
+        assert_eq!(v.sel.focus, Pos::new(at.clone(), 4));
+        v.move_caret(&mut host, if dir == "tbRl" { Move::Left } else { Move::Right }, false);
+        assert!(v.sel.focus.offset > 8, "and the one across to the next line: {:?}", v.sel.focus);
+        // Typing keeps the layout a full one would give, and the direction is still in the file.
+        for text in ["Extraordinarily ", "x"] {
+            v.insert_text(text);
+            v.layout(&mut host);
+            let typed = body_table(&v, 0).cells[0].height;
+            v.layout_full(&mut host);
+            assert_eq!(typed, body_table(&v, 0).cells[0].height);
+            assert!(typed > cell.height, "a longer word needs more room");
+        }
+        let saved = saved_document(&mut v);
+        assert!(saved.contains(&format!(r#"<w:textDirection w:val="{dir}"/>"#)) && saved.contains("Extraordinarily"), "{saved}");
+    }
+}
+
+#[test]
+fn a_row_with_turned_text_follows_the_other_cells_and_its_set_height() {
+    let long = "words that would make a very long line ".repeat(3);
+    let six: String = (0..6).map(|i| para(&format!("Line {i}"))).collect();
+    let height = |tr: &str, twips: u32, text: &str, beside: &str| {
+        let (v, _) = laid_out(&markup(&(turned_table("btLr", twips, tr, text, beside) + &para("After")), Some(LETTER)));
+        body_table(&v, 0).rows[0].height
+    };
+    let plain = height("", 1500, "a", &six);
+    assert_eq!(height("", 4000, &long, &six), plain, "it wraps when it fits across the cell");
+    assert!(height("", 700, &long, &six) > plain, "and the row grows when it doesn't");
+    let exact = r#"<w:trHeight w:val="600" w:hRule="exact"/>"#;
+    assert!((height(exact, 1500, &long, &para("a")) - 40.0).abs() < 0.01, "an exact height stays");
+}

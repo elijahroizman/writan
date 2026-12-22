@@ -767,6 +767,9 @@ pub struct Overlay {
     /// (page, x, y, height)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub caret: Option<(usize, f64, f64, f64)>,
+    /// How wide the caret is where the text is turned a quarter: it lies across, with no height.
+    #[serde(rename = "caretW", skip_serializing_if = "no_width")]
+    pub caret_w: f64,
     /// (page, x, y, width, height)
     pub rects: Vec<(usize, f64, f64, f64, f64)>,
     /// A selected picture: (page, x, y, width, height).
@@ -779,6 +782,10 @@ pub struct Overlay {
     /// For focus mode, which dims the others.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub paragraph: Vec<(usize, f64, f64, f64, f64)>,
+}
+
+fn no_width(w: &f64) -> bool {
+    *w == 0.0
 }
 
 impl WordView {
@@ -2139,7 +2146,8 @@ impl WordView {
             if from.path == to.path {
                 if let Some(si) = section_of(&from.path) {
                     if let Some((pb, dx, dy)) = sections[si].flow.find(&from.path) {
-                        for (x, y, w, h) in display::selection_rects(ctx, pb, dx, dy, from.offset, to.offset, false) {
+                        for rect in display::selection_rects(ctx, pb, dx, dy, from.offset, to.offset, false) {
+                            let (x, y, w, h) = sections[si].flow.placed(&from.path, 0.0, 0.0, rect);
                             let (page, px, py) = to_page(pages, si, x, y);
                             out.push((page, px, py, w, h));
                         }
@@ -2153,7 +2161,8 @@ impl WordView {
                 let len = pos::para(blocks, &path).map(text::len).unwrap_or(0);
                 let a = if path == from.path { from.offset } else { 0 };
                 let b = if path == to.path { to.offset } else { len };
-                for (x, y, w, h) in display::selection_rects(ctx, pb, dx, dy, a, b, !through_marks && path != to.path) {
+                for rect in display::selection_rects(ctx, pb, dx, dy, a, b, !through_marks && path != to.path) {
+                    let (x, y, w, h) = sections[si].flow.placed(&path, 0.0, 0.0, rect);
                     let (page, px, py) = to_page(pages, si, x, y);
                     out.push((page, px, py, w, h));
                 }
@@ -2181,14 +2190,17 @@ impl WordView {
                 if let Some((pb, dx, dy)) = sections[si].flow.find(&sel.focus.path) {
                     let before = sel.focus.offset > 0 && from != to && sel.focus == to;
                     let (x, y, h) = display::caret_rect(&mut ctx, pb, dx, dy, sel.focus.offset, before);
+                    let turn = sections[si].flow.turn_of(&sel.focus.path);
                     let (page, px, _) = to_page(pages, si, x, y);
-                    let near = self.caret_near.filter(|n| n.0 == page && from == to).map(|n| n.1 - (px - x));
+                    let near = self.caret_near.filter(|n| n.0 == page && from == to && turn == 0).map(|n| n.1 - (px - x));
                     let (x, y, h) = if near.is_some() {
                         display::caret_rect_near(&mut ctx, pb, dx, dy, sel.focus.offset, before, near)
                     } else {
                         (x, y, h)
                     };
+                    let (x, y, w, h) = sections[si].flow.placed(&sel.focus.path, 0.0, 0.0, (x, y, 0.0, h));
                     let (page, px, py) = to_page(pages, si, x, y);
+                    out.caret_w = w;
                     out.caret = Some((page, px, py, h));
                 }
             }
@@ -2271,7 +2283,8 @@ impl WordView {
                     }
                 }
                 let mut m_rects = Vec::new();
-                for (x, y, w, h) in display::selection_rects(&mut ctx, pb, dx, dy, mark.from.offset, mark.to.offset, false) {
+                for rect in display::selection_rects(&mut ctx, pb, dx, dy, mark.from.offset, mark.to.offset, false) {
+                    let (x, y, w, h) = sections[si].flow.placed(&mark.from.path, 0.0, 0.0, rect);
                     let (page, px, py) = to_page(pages, si, x, y);
                     m_rects.push((page, px, py, w, h));
                 }
@@ -2302,7 +2315,8 @@ impl WordView {
                     let len = pos::para(blocks, &path).map(text::len).unwrap_or(0);
                     let a = if path == mark.from.path { mark.from.offset } else { 0 };
                     let b = if path == mark.to.path { mark.to.offset } else { len };
-                    for (x, y, w, h) in display::selection_rects(&mut ctx, pb, dx, dy, a, b, false) {
+                    for rect in display::selection_rects(&mut ctx, pb, dx, dy, a, b, false) {
+                        let (x, y, w, h) = sections[si].flow.placed(&path, 0.0, 0.0, rect);
                         let (page, px, py) = to_page(pages, si, x, y);
                         if page >= lo_page && page <= hi_page {
                             rects.push((page, px, py, w, h));
@@ -2361,7 +2375,8 @@ impl WordView {
                     let len = pos::para(blocks, &path).map(text::len).unwrap_or(0);
                     let a = if path == from.path { from.offset } else { 0 };
                     let b = if path == to.path { to.offset } else { len };
-                    for (x, y, w, h) in display::selection_rects(&mut ctx, pb, ox + dx, oy + dy, a, b, path != to.path) {
+                    for rect in display::selection_rects(&mut ctx, pb, ox + dx, oy + dy, a, b, path != to.path) {
+                        let (x, y, w, h) = flow.placed(&path, ox, oy, rect);
                         if shown(y, h) {
                             out.rects.push((page, x, y, w, h));
                         }
@@ -2370,6 +2385,8 @@ impl WordView {
             }
             if let Some((pb, dx, dy)) = flow.find(&sel.focus.path) {
                 let (x, y, h) = display::caret_rect(&mut ctx, pb, ox + dx, oy + dy, sel.focus.offset, false);
+                let (x, y, w, h) = flow.placed(&sel.focus.path, ox, oy, (x, y, 0.0, h));
+                out.caret_w = w;
                 if out.caret.is_none() && shown(y, h) {
                     out.caret = Some((page, x, y, h));
                 }
@@ -2393,13 +2410,16 @@ impl WordView {
                 let len = pos::para(blocks, &path).map(text::len).unwrap_or(0);
                 let a = if path == from.path { from.offset } else { 0 };
                 let b = if path == to.path { to.offset } else { len };
-                for (x, y, w, h) in display::selection_rects(&mut ctx, pb, ox + dx, oy + dy, a, b, path != to.path) {
+                for rect in display::selection_rects(&mut ctx, pb, ox + dx, oy + dy, a, b, path != to.path) {
+                    let (x, y, w, h) = flow.placed(&path, ox, oy, rect);
                     out.rects.push((page, x, y, w, h));
                 }
             }
         }
         if let Some((pb, dx, dy)) = flow.find(&sel.focus.path) {
             let (x, y, h) = display::caret_rect(&mut ctx, pb, ox + dx, oy + dy, sel.focus.offset, false);
+            let (x, y, w, h) = flow.placed(&sel.focus.path, ox, oy, (x, y, 0.0, h));
+            out.caret_w = w;
             out.caret = Some((page, x, y, h));
         }
         out
@@ -2419,6 +2439,10 @@ impl WordView {
         }
         let si = self.sections.iter().position(|s| from.path.0[0] >= s.first && from.path.0[0] <= s.last)?;
         let (pb, dx, dy) = self.sections[si].flow.find(&from.path)?;
+        // One in turned text shows as selected text: its handles would resize the wrong side.
+        if self.sections[si].flow.turn_of(&from.path) != 0 {
+            return None;
+        }
         let pb = pb.clone();
         let _ = host;
         for line in &pb.layout.lines {
