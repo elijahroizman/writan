@@ -1973,24 +1973,21 @@ impl WordView {
     /// The flow y of the baseline of each line Word numbers in a part of a page: the body's
     /// paragraphs' lines, not those in tables or of paragraphs that turn numbering off.
     fn numbered_lines(&self, part: &PagePart) -> Vec<f64> {
-        let flow = &self.sections[part.section].flow;
-        let mut out = Vec::new();
-        let start = flow.blocks.partition_point(|b| b.bottom_y() <= part.top + 0.01);
-        for b in &flow.blocks[start..] {
-            if b.top_y() >= part.bottom - 0.01 {
-                break;
-            }
-            let BlockBox::Para(pb) = b else { continue };
-            if pb.keep.uncounted || pb.spec.floats {
-                continue;
-            }
-            for line in &pb.layout.lines {
-                let top = pb.y + line.top;
-                if top >= part.top - 0.01 && top < part.bottom - 0.01 {
-                    out.push(top + line.baseline);
+        fn walk(flow: &FlowLayout, dy: f64, rows: (f64, f64), out: &mut Vec<f64>) {
+            let start = flow.blocks.partition_point(|b| dy + b.bottom_y() <= rows.0 + 0.01);
+            for b in flow.blocks[start..].iter().take_while(|b| dy + b.top_y() < rows.1 - 0.01) {
+                match b {
+                    BlockBox::Para(p) if !p.keep.uncounted && !p.spec.floats => {
+                        let tops = p.layout.lines.iter().map(|l| (dy + p.y + l.top, l.baseline));
+                        out.extend(tops.filter(|(top, _)| *top >= rows.0 - 0.01 && *top < rows.1 - 0.01).map(|(top, base)| top + base));
+                    }
+                    BlockBox::Preview { y, flow, .. } => walk(flow, dy + y, rows, out),
+                    _ => {}
                 }
             }
         }
+        let mut out = Vec::new();
+        walk(&self.sections[part.section].flow, 0.0, (part.top, part.bottom), &mut out);
         out
     }
 

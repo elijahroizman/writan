@@ -20,6 +20,9 @@ use crate::sections::Section;
 /// The least room beside a table that text goes into, in pixels (an inch).
 const BESIDE: f64 = 96.0;
 
+/// How often the pages are cut again before every table still moving goes in the text.
+const MOST_ROUNDS: usize = 60;
+
 /// What a table's place is measured from, across the page, in pixels.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct PageRoom {
@@ -89,10 +92,12 @@ type Places = FxHashMap<usize, Fixed>;
 impl WordView {
     /// Places the tables that float on their pages and cuts the pages again, until both agree.
     /// They can chase each other over a page's end: the table pushes its own paragraph to the
-    /// next page, which brings the text back. One still moving after a few rounds goes in the text.
+    /// next page, which brings the text back. One still moving a few rounds after those before it
+    /// settled goes in the text. The ones after it move with it, and get rounds of their own.
     pub(super) fn settle_floats(&mut self, host: &mut dyn Measurer) {
         let mut last: Vec<Places> = vec![Places::default(); self.sections.len()];
         let mut in_text: Vec<Places> = last.clone();
+        let (mut settled, mut rounds) = (None, 0);
         for round in 1.. {
             let mut want = self.float_places();
             for (want, kept) in want.iter_mut().zip(&in_text) {
@@ -107,12 +112,17 @@ impl WordView {
             if moved.iter().all(Vec::is_empty) {
                 return;
             }
-            if round % 4 == 0 {
-                for (si, i) in moved.iter().enumerate().flat_map(|(si, m)| m.iter().map(move |&i| (si, i))) {
+            let first = moved.iter().enumerate().find_map(|(si, m)| Some((si, *m.iter().min()?)));
+            rounds = if first > settled { 1 } else { rounds + 1 };
+            settled = settled.max(first);
+            if rounds == 4 || round >= MOST_ROUNDS {
+                let all = moved.iter().enumerate().flat_map(|(si, m)| m.iter().map(move |&i| (si, i)));
+                for (si, i) in all.filter(|&at| Some(at) == first || round >= MOST_ROUNDS) {
                     let sits = Fixed { y: None, page: (0.0, 0.0), in_text: true };
                     in_text[si].insert(i, sits);
                     want[si].insert(i, sits);
                 }
+                (settled, rounds) = (None, 0);
             }
             for (si, places) in want.iter().enumerate() {
                 self.place_floats(host, si, places);

@@ -2108,6 +2108,16 @@ impl WordView {
         }
     }
 
+    /// How wide the table at `path` can get without sticking out of the text more than it does.
+    fn table_room(&self, path: &Path, t: &Table) -> Emu {
+        let body = (self.story == StoryId::Body).then(|| self.sections.iter().find(|s| path.0[0] >= s.first && path.0[0] <= s.last));
+        let section = body.flatten().or(self.pages.get(self.story_page).and_then(|p| self.sections.get(p.section)));
+        let text = section.map_or(Emu::from_inches(6.5), |s| s.section.column_boxes().iter().map(|c| c.1).min().unwrap_or_default());
+        let indent = t.origin.get().and_then(|o| o.path(ns::W, &["tblPr", "tblInd"])?.attr_ns(ns::W, "w")?.parse::<i64>().ok());
+        let now: i64 = t.columns.iter().map(|c| c.0).sum();
+        Emu((text.0 - Emu::from_twips(indent.unwrap_or(0)).0).max(now))
+    }
+
     /// Changes the caret's table.
     pub fn table_op(&mut self, op: TableOp) {
         let Some((path, row, col, t)) = self.table_at_caret() else { return };
@@ -2174,7 +2184,9 @@ impl WordView {
             TableOp::InsertColumn { right } => {
                 let at = if right { col + t.rows[row].cells[col].col_span.max(1) as usize } else { col };
                 let width = t.columns.get(col).copied().unwrap_or(Emu::from_inches(1.0));
+                let room = self.table_room(&path, &t);
                 t.columns.insert(at.min(t.columns.len()), width);
+                fit_columns(&mut t, room);
                 // Inside a cell spanning across, the new column is covered in every row the cell
                 // spans, and its span grows. Owners are those of the table before the insert.
                 let before = t.clone();
@@ -2966,6 +2978,14 @@ fn cell_look(cell: &Cell) -> Option<Box<RunProps>> {
     let Some(Block::Paragraph(p)) = cell.blocks.first() else { return None };
     let look = only_look(&text::props_at(p, 0));
     (!look.is_empty()).then(|| Box::new(look))
+}
+
+/// Narrows a table's columns alike to fit in `room`.
+fn fit_columns(t: &mut Table, room: Emu) {
+    let total: i64 = t.columns.iter().map(|c| c.0).sum();
+    if total > room.0 {
+        t.columns.iter_mut().for_each(|c| c.0 = (c.0 as f64 * room.0 as f64 / total as f64) as i64);
+    }
 }
 
 fn empty_cell(mark: Option<Box<RunProps>>) -> Cell {
