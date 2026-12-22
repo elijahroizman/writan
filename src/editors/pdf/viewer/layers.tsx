@@ -4,9 +4,11 @@
 
 import type { PdfAnnotationObject, PdfInkAnnoObject } from '@embedpdf/models'
 import { PdfAnnotationSubtype } from '@embedpdf/models'
+import { Download, Paperclip } from 'lucide-react'
 import type { CSSProperties } from 'react'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { matchIds, type Annot, type Box, type Match, type PageInfo } from '../engine/protocol'
+import { Button } from '../../../components/ui'
+import { matchIds, type Annot, type AttachedFile, type Box, type Match, type PageInfo } from '../engine/protocol'
 import type { DocStore } from '../engine/store'
 import { idBoxes, rangeBoxes, textOf, type PageText } from '../text/model'
 import type { TextSelection } from '../text/selection'
@@ -90,6 +92,9 @@ export interface AnnotationActions {
   /** A signature field was clicked. */
   signField(index: number, annot: Annot): void
   openLink(link: NonNullable<Annot['link']>): void
+  /** Open a file a mark holds (in a new tab, or saved when Writan can't open it), or save it. */
+  openFile(file: AttachedFile): void
+  saveFile(file: AttachedFile): void
 }
 
 export const AnnotationLayer = memo(function AnnotationLayer({
@@ -144,7 +149,7 @@ export const AnnotationLayer = memo(function AnnotationLayer({
     const onClick = (e: MouseEvent) => {
       // A second or third click selects the text under the highlight (a word, a line).
       if (!down || e.detail > 1 || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return
-      if ((e.target as HTMLElement).closest('.annot-hit, .annot-selection, a, input, select, textarea, button')) return
+      if ((e.target as HTMLElement).closest('.annot-hit, .annot-selection, .annot-note, a, input, select, textarea, button')) return
       // Shift-click extended the text selection.
       if (e.shiftKey) return
       const r = pageEl.getBoundingClientRect()
@@ -189,12 +194,13 @@ export const AnnotationLayer = memo(function AnnotationLayer({
           if (a.field.kind === 'signature' && annots.some((o) => o.type === PdfAnnotationSubtype.STAMP && covers(o.box, a.box))) return null
           return <FormField key={a.id} annot={a} unit={unit} onChange={(value) => actions.setField(indexRef.current, a, value)} onSign={() => actions.signField(indexRef.current, a)} />
         }
-        if (selectable && MOVABLE.has(a.type) && a.id !== selectedId) {
+        if (selectable && (MOVABLE.has(a.type) || a.file || (SELECTABLE.has(a.type) && !MARKUP.has(a.type) && noteText(a))) && a.id !== selectedId) {
           return (
             <div
               key={a.id}
               className="annot-hit"
               style={pos(a.box)}
+              title={a.file ? a.file.name : noteText(a) || undefined}
               onPointerDown={(e) => {
                 e.preventDefault()
                 e.stopPropagation()
@@ -216,9 +222,82 @@ export const AnnotationLayer = memo(function AnnotationLayer({
           onDelete={() => actions.remove(indexRef.current, selected)}
         />
       )}
+      {selectable && selected && annots && <NotePopup key={selected.id} annot={selected} annots={annots} page={page} unit={unit} actions={actions} />}
     </div>
   )
 })
+
+/** What a mark says (/Contents). A text box's is the text on the page, so it has none here. */
+const noteText = (a: Annot) => (a.type === PdfAnnotationSubtype.FREETEXT || a.field || a.link ? '' : (a.raw.contents ?? '').trim())
+
+const NOTE_WIDTH = 260
+
+function noteDate(d: unknown): string {
+  const date = d instanceof Date ? d : null
+  return date && Number.isFinite(date.getTime()) ? date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : ''
+}
+
+/**
+ * Beside the selected mark: what it says, who wrote it and when, with the replies to it, and the
+ * file it holds. Kept on the page (which cuts off what goes past its edges), right of the mark
+ * when there's room, else left of it.
+ */
+function NotePopup({ annot, annots, page, unit, actions }: { annot: Annot; annots: Annot[]; page: PageInfo; unit: number; actions: AnnotationActions }) {
+  // A reply shows its whole conversation, from the mark it replies to.
+  const byId = new Map(annots.map((a) => [a.id, a]))
+  let root = annot
+  for (let i = 0; i < 32 && root.raw.inReplyToId && byId.has(root.raw.inReplyToId); i++) root = byId.get(root.raw.inReplyToId)!
+  const thread = [root]
+  for (let i = 0; i < thread.length && thread.length < 200; i++) {
+    for (const a of annots) if (a.raw.inReplyToId === thread[i].id && a.type !== PdfAnnotationSubtype.POPUP && !thread.includes(a)) thread.push(a)
+  }
+  const entries = thread.filter((a) => noteText(a))
+  const file = root.file
+  if (!entries.length && !file) return null
+  const pageW = page.width * unit
+  const pageH = page.height * unit
+  const width = Math.min(NOTE_WIDTH, Math.max(120, pageW - 16))
+  const b = root.box
+  let left = (b.x + b.w) * unit + 8
+  if (left + width > pageW - 8) left = b.x * unit - 8 - width
+  left = Math.max(8, Math.min(left, pageW - 8 - width))
+  const top = Math.max(8, Math.min(b.y * unit, pageH - 48))
+  return (
+    <div
+      className="annot-note"
+      role="note"
+      aria-label={file && !entries.length ? 'Attached file' : 'Comment'}
+      style={{ left, top, width, maxHeight: Math.max(40, pageH - top - 8) }}
+      // A press here selects the note's text, not the page's.
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      {entries.map((a) => (
+        <div key={a.id} className="annot-note-entry">
+          {(a.raw.author || a.raw.modified) && (
+            <div className="annot-note-head">
+              {a.raw.author && <span className="annot-note-author">{a.raw.author}</span>}
+              <span className="annot-note-date">{noteDate(a.raw.modified)}</span>
+            </div>
+          )}
+          <p className="annot-note-text">{noteText(a)}</p>
+        </div>
+      ))}
+      {file && (
+        <div className="annot-note-file">
+          <span className="annot-note-file-name" title={file.description || file.name}>
+            <Paperclip size={13} aria-hidden /> {file.name}
+          </span>
+          <span className="annot-note-actions">
+            <Button onClick={() => actions.openFile(file)}>Open</Button>
+            <Button onClick={() => actions.saveFile(file)} title={`Save ${file.name}…`}>
+              <Download size={13} /> Save…
+            </Button>
+          </span>
+        </div>
+      )}
+    </div>
+  )
+}
 
 /** Whether picture `a` signs field `b`: mostly inside it, and not a small mark (a check). */
 function covers(a: Box, b: Box) {

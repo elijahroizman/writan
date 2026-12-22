@@ -84,7 +84,7 @@ export class PageRenderer {
       this.pageEl.dataset.loaded = 'false'
       if (!this.base) this.standIn(page)
       this.store.engine
-        .call('render', [page.key, baseScale, null, dark && { page: dark.page, ink: dark.ink }, highlight], { priority, signal: job.signal })
+        .call('render', [page.key, baseScale, null, dark && { page: dark.page, ink: dark.ink }, highlight, this.store.layers], { priority, signal: job.signal })
         .then((bitmap) => {
           if (job.signal.aborted || this.destroyed) return discardBitmap(bitmap)
           if (highlight && this.base) drawBitmap(this.base, bitmap)
@@ -285,7 +285,7 @@ export class PageRenderer {
       this.tileJobs.set(id, job)
       const distance = Math.hypot(rect.x + rect.w / 2 - cx, rect.y + rect.h / 2 - cy) / Math.max(page.width, page.height)
       this.store.engine
-        .call('render', [page.key, scale, rect, dark && { page: dark.page, ink: dark.ink }], { priority: Priority.tiles + distance, signal: job.signal })
+        .call('render', [page.key, scale, rect, dark && { page: dark.page, ink: dark.ink }, null, this.store.layers], { priority: Priority.tiles + distance, signal: job.signal })
         .then((bitmap) => {
           this.tileJobs.delete(id)
           if (job.signal.aborted || this.destroyed) return discardBitmap(bitmap)

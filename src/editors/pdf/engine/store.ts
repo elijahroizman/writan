@@ -6,7 +6,7 @@ import type { PdfEngine } from './client'
 import { Cancelled, isCancelled, Priority } from './client'
 import type { PageOcrText } from '../ocr'
 import { fold } from '../ocr'
-import { formFieldsOf, type Annot, type Bitmap, type Box, type FormFieldState, type PageInfo } from './protocol'
+import { formFieldsOf, type Annot, type Bitmap, type Box, type FormFieldState, type Layers, type PageInfo } from './protocol'
 import { buildPageText, type PageText } from '../text/model'
 import { pdfDarkPage } from '../../../engine/pageColors'
 import { yieldToMain } from '../../../lib/images/mediaClient'
@@ -269,6 +269,21 @@ export class DocStore {
     return last?.key === key && last.rev === rev ? last.box : undefined
   }
 
+  /** Layers shown or hidden unlike the file shows them when it opens, for every drawing (see Api.render), or null. */
+  layers: Layers | null = null
+
+  /** Show and hide layers in every drawing from now on, and draw every page again. */
+  setLayers(layers: Layers) {
+    this.layers = Object.keys(layers).length ? layers : null
+    this.lastHighlight = undefined
+    for (const page of this.pages) {
+      this.revs.set(page.key, this.rev(page.key) + 1)
+      this.emitKey(page.key)
+      this.emitThumb(page.key)
+    }
+    this.emitRev()
+  }
+
   /** A page's drawing changed (annotation added, moved, removed, form filled). */
   touch(index: number, highlight?: Box) {
     const page = this.pages[index]
@@ -476,7 +491,7 @@ export class DocStore {
       signal.addEventListener('abort', onCallerAbort, { once: true })
       const scale = (THUMB_WIDTH * devicePixelRatioCapped()) / page.width
       pending = this.engine
-        .call('render', [page.key, scale, null, dark && { page: dark.page, ink: dark.ink }], { priority, signal: ctrl.signal })
+        .call('render', [page.key, scale, null, dark && { page: dark.page, ink: dark.ink }, null, this.layers], { priority, signal: ctrl.signal })
         .then((bitmap) => this.storeThumb(page.key, page.rotation, rev, colors, bitmap, real))
         .catch((err) => {
           if (!isCancelled(err)) console.warn(err)

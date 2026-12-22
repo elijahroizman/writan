@@ -1914,7 +1914,7 @@ with open(os.path.join(out, "dense-layout.pdf"), "wb") as f:
 # 9. A normal-sized paper: 12 pages of two columns, Times 10pt with bold
 #    headings, the right column written first, for selecting text
 # ---------------------------------------------------------------------------
-def build_normal_paper():
+def build_normal_paper(tagged=False):
     num_pages = 12
     words = ("residual networks learn identity mappings with shortcut connections that "
              "make deeper models easier to optimize and gain accuracy from depth while "
@@ -1941,11 +1941,33 @@ def build_normal_paper():
                 y -= 11.5
             columns.append(cmds)
         cmds = columns[1] + columns[0] + [f"BT /F1 9 Tf 300 30 Td ({p}) Tj ET"]
+        annots = ""
+        if tagged:
+            # Each line its own marked paragraph, a note with a reply, two highlights with comments
+            # and an attached file.
+            cmds = [f"/P << /MCID {i} >> BDC {c} EMC" for i, c in enumerate(cmds)]
+            first = len(objs) + 3
+            box = lambda y: f"/F 4 /Rect [54 {y} 294 {y + 12}] /P {pnum} 0 R /T (Reviewer) /M (D:20260301100000Z)"
+            quad = lambda y: f"/C [1 1 0] /QuadPoints [54 {y + 12} 294 {y + 12} 54 {y} 294 {y}]"
+            notes = [
+                f"<< /Type /Annot /Subtype /Text {box(700)} /NM (a{p}) /Contents (Is this figure right?) >>",
+                f"<< /Type /Annot /Subtype /Text {box(700)} /NM (b{p}) /Contents (Yes, checked against the table.) /IRT {first} 0 R >>",
+                f"<< /Type /Annot /Subtype /Highlight {box(600)} {quad(600)} /NM (c{p}) /Contents (Shorten this.) >>",
+                f"<< /Type /Annot /Subtype /Highlight {box(500)} {quad(500)} /NM (d{p}) /Contents (Add a source.) >>",
+                f"<< /Type /Annot /Subtype /FileAttachment {box(400)} /NM (e{p}) /FS << /Type /Filespec /F (table{p}.csv) /UF (table{p}.csv) /EF << /F {first + 5} 0 R >> >> >>",
+            ]
+            annots = " /Annots [" + " ".join(f"{first + i} 0 R" for i in range(5)) + "]"
         stream_bytes = zlib.compress("\n".join(cmds).encode("latin-1"), 6)
         objs.append(
-            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {cnum} 0 R >>".encode("ascii")
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {cnum} 0 R{annots} >>".encode("ascii")
         )
         objs.append(f"<< /Length {len(stream_bytes)} /Filter /FlateDecode >>\nstream\n".encode("ascii") + stream_bytes + b"\nendstream")
+        if tagged:
+            objs.extend(n.encode("ascii") for n in notes)
+            objs.append(b"<< /Type /EmbeddedFile /Length 8 >>\nstream\na,b\n1,2\n\nendstream")
+    if tagged:
+        # Packed objects, as most new files have, so each page is checked for layers.
+        objs.append(b"<< /Type /ObjStm /N 1 /First 5 /Length 9 >>\nstream\n1000 0 null\nendstream")
     objs[0] = b"<< /Type /Catalog /Pages 2 0 R >>"
     kids = " ".join(f"{n} 0 R" for n in page_nums)
     objs[1] = f"<< /Type /Pages /Kids [{kids}] /Count {num_pages} >>".encode("ascii")
@@ -1964,6 +1986,9 @@ def build_normal_paper():
 
 with open(os.path.join(out, "normal-paper.pdf"), "wb") as f:
     f.write(build_normal_paper())
+
+with open(os.path.join(out, "reviewed-paper.pdf"), "wb") as f:
+    f.write(build_normal_paper(tagged=True))
 
 
 # ---------------------------------------------------------------------------
