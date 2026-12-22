@@ -13,6 +13,7 @@ mod freeze;
 pub mod history;
 pub(crate) mod lines;
 mod print;
+mod rich;
 mod rules;
 mod sort;
 
@@ -1528,6 +1529,13 @@ impl SheetsView {
                     }
                 }
             }
+            // Text with formatting inside the cell has a style for each of its runs.
+            let runs = match value {
+                Value::Rich(runs) => {
+                    Some((runs, rich::styles(doc, styles, measure, &cached.fmt, look.as_ref().map(|look| &look.dxf), runs)))
+                }
+                _ => None,
+            };
             let mut ctx = Ctx { host, measure, styles };
             // A number too wide for its cell shows as ###, as in Excel. In General it first
             // loses decimal places until it fits.
@@ -1585,7 +1593,8 @@ impl SheetsView {
             let indent_end = if f.alignment.wrap { (3.0 - (cw - 5.0) * (1.0 / ratio - 1.0)).clamp(0.0, 3.0) } else { 3.0 - tight };
             // Fast path for unwrapped single-line ASCII cells (the vast majority of visible cells):
             // emits the exact same Item::Text directly without constructing ParaSpec/FlowLayout.
-            let plain_single_line = !f.alignment.wrap
+            let plain_single_line = runs.is_none()
+                && !f.alignment.wrap
                 && !shown.is_empty()
                 && shown.is_ascii()
                 && !shown.bytes().any(|b| matches!(b, b'\n' | b'\t' | b'\r' | 0x0c))
@@ -1654,7 +1663,10 @@ impl SheetsView {
                 });
                 continue;
             }
-            let mut spec = ParaSpec::plain(&shown, style);
+            let mut spec = match &runs {
+                Some((runs, styles)) => rich::para(&shown, runs, styles, style),
+                None => ParaSpec::plain(&shown, style),
+            };
             spec.align = match align {
                 "center" | "centerContinuous" => para::Align::Center,
                 "right" => para::Align::Right,
@@ -1670,7 +1682,7 @@ impl SheetsView {
                 // Layout measures the pieces it wraps. The full string's advance is unused.
                 (cw, 0.0)
             } else {
-                let natural = measured_w.unwrap_or_else(|| ctx.text_width(style, &shown)) + spec.indent_start + spec.indent_end + 1.0;
+                let natural = measured_w.unwrap_or_else(|| rich::width(&mut ctx, &spec)) + spec.indent_start + spec.indent_end + 1.0;
                 if spec.align == para::Align::Left {
                     (natural.max(room), 0.0)
                 } else {
@@ -2077,6 +2089,11 @@ fn style_of(doc: &Document, styles: &mut Styles, measure: &mut Measure, f: &Cell
         italic: f.font.italic.then_some(true),
         underline: f.font.underline.clone(),
         strike: f.font.strike.then_some(office_core::model::Strike::Single),
+        baseline: match f.font.vert_align.as_deref() {
+            Some("superscript") => Some(office_core::model::Baseline::Superscript),
+            Some("subscript") => Some(office_core::model::Baseline::Subscript),
+            _ => None,
+        },
         ..Default::default()
     };
     let theme = doc.theme.as_ref();
