@@ -133,6 +133,64 @@ def designed():
 with open(os.path.join(out, "designed-document.docx"), "wb") as f:
     f.write(designed())
 
+# A normal-sized document with a SmartArt diagram on its first page, whose drawing code loads on
+# demand (crates/office-word/src/view/on_demand.rs): the same 6 pages after it.
+def smartart():
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    dgm = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+    wp = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    steps = ["Plan", "Build", "Check", "Release"]
+    points = '<dgm:pt modelId="0" type="doc"><dgm:prSet loTypeId="urn:microsoft.com/office/officeart/2005/8/layout/process1"/></dgm:pt>'
+    points += "".join(f'<dgm:pt modelId="{i}"><dgm:t><a:bodyPr/><a:p><a:r><a:t>{s}</a:t></a:r></a:p></dgm:t></dgm:pt>' for i, s in enumerate(steps, 1))
+    links = "".join(f'<dgm:cxn modelId="{10 + i}" srcId="0" destId="{i}" srcOrd="{i - 1}"/>' for i in range(1, len(steps) + 1))
+    data = f'{DECL}<dgm:dataModel xmlns:dgm="{dgm}" xmlns:a="{a}"><dgm:ptLst>{points}</dgm:ptLst><dgm:cxnLst>{links}</dgm:cxnLst></dgm:dataModel>'
+    drawing = (f'<w:p><w:r><w:drawing><wp:inline xmlns:wp="{wp}"><wp:extent cx="5486400" cy="1828800"/><wp:docPr id="1" name="Diagram 1"/>'
+               f'<a:graphic xmlns:a="{a}"><a:graphicData uri="{dgm}"><dgm:relIds xmlns:dgm="{dgm}" r:dm="rIdData" r:lo="" r:qs="" r:cs=""/>'
+               '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>')
+    main = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+    body = pages[0] + drawing + "".join(pages[1:12 * 4])
+    return zipped([
+        ("[Content_Types].xml", types([("/word/document.xml", main), ("/word/diagrams/data1.xml", "application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml")])),
+        ("_rels/.rels", rels([("rId1", OD, "word/document.xml")])),
+        ("word/_rels/document.xml.rels", rels([("rIdData", f"{R}/diagramData", "diagrams/data1.xml")])),
+        ("word/document.xml", f'{DECL}<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>{body}<w:sectPr/></w:body></w:document>'),
+        ("word/diagrams/data1.xml", data),
+    ])
+
+
+with open(os.path.join(out, "smartart-document.docx"), "wb") as f:
+    f.write(smartart())
+
+# The same with a chart, whose drawing code loads on demand too: two series of a year's figures.
+def charted():
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    c = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+    wp = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+    points = lambda values: f'<c:ptCount val="{len(values)}"/>' + "".join(f'<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>' for i, v in enumerate(values))
+    series = "".join(
+        f'<c:ser><c:idx val="{n}"/><c:order val="{n}"/><c:tx><c:v>{name}</c:v></c:tx><c:cat><c:strLit>{points(months)}</c:strLit></c:cat>'
+        f'<c:val><c:numLit><c:formatCode>#,##0</c:formatCode>{points([(m * 37 + n * 53) % 90 * 100 + 1000 for m in range(12)])}</c:numLit></c:val></c:ser>'
+        for n, name in enumerate(["Budget", "Actual"]))
+    chart = (f'{DECL}<c:chartSpace xmlns:c="{c}" xmlns:a="{a}"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>{series}'
+             '<c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx>'
+             '<c:valAx><c:axId val="2"/><c:axPos val="l"/><c:majorGridlines/><c:crossAx val="1"/></c:valAx></c:plotArea><c:legend><c:legendPos val="b"/></c:legend></c:chart></c:chartSpace>')
+    drawing = (f'<w:p><w:r><w:drawing><wp:inline xmlns:wp="{wp}"><wp:extent cx="5486400" cy="2743200"/><wp:docPr id="1" name="Chart 1"/>'
+               f'<a:graphic xmlns:a="{a}"><a:graphicData uri="{c}"><c:chart xmlns:c="{c}" r:id="rIdChart"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>')
+    main = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+    body = pages[0] + drawing + "".join(pages[1:12 * 4])
+    return zipped([
+        ("[Content_Types].xml", types([("/word/document.xml", main), ("/word/charts/chart1.xml", "application/vnd.openxmlformats-officedocument.drawingml.chart+xml")])),
+        ("_rels/.rels", rels([("rId1", OD, "word/document.xml")])),
+        ("word/_rels/document.xml.rels", rels([("rIdChart", f"{R}/chart", "charts/chart1.xml")])),
+        ("word/document.xml", f'{DECL}<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>{body}<w:sectPr/></w:body></w:document>'),
+        ("word/charts/chart1.xml", chart),
+    ])
+
+
+with open(os.path.join(out, "chart-document.docx"), "wb") as f:
+    f.write(charted())
+
 # A normal-sized document with equations: the same 6 pages, with a display equation after every
 # few paragraphs and an inline one in others. Half are Word's own Office Math, half Writan's LaTeX
 # equations (a content control tagged with the LaTeX), so both ways of drawing them are measured.

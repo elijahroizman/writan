@@ -1,7 +1,7 @@
-name: Install Binaryen wasm-opt, with caching
+name: Install Binaryen wasm-opt and wasm-split, with caching
 description: >
   Downloads and verifies Binaryen's prebuilt release archive for the runner's OS and architecture,
-  caches `wasm-opt` (and its shared library on macOS/Windows), and adds its `bin` directory to PATH.
+  caches `wasm-opt` and `wasm-split` (and their shared library on macOS/Windows), and adds its `bin` directory to PATH.
 
 inputs:
   save:
@@ -52,8 +52,8 @@ runs:
         echo "target=$target" >> "$GITHUB_OUTPUT"
         echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
         echo "dir=$dir" >> "$GITHUB_OUTPUT"
-        echo "key=binaryen-${version}-${target}-${sha256:0:12}" >> "$GITHUB_OUTPUT"
-    - name: Restore cached wasm-opt
+        echo "key=binaryen-split-${version}-${target}-${sha256:0:12}" >> "$GITHUB_OUTPUT"
+    - name: Restore cached Binaryen
       id: cache
       uses: actions/cache/restore@v4
       with:
@@ -84,17 +84,17 @@ runs:
         rm -rf "$DIR"
         mkdir -p "$DIR/bin" "$DIR/lib"
         shopt -s nullglob
-        cp "$src"/bin/wasm-opt* "$DIR/bin/"
+        cp "$src"/bin/wasm-opt* "$src"/bin/wasm-split* "$DIR/bin/"
         for dll in "$src"/bin/*.dll; do cp "$dll" "$DIR/bin/"; done
         for lib in "$src"/lib/libbinaryen*.dylib "$src"/lib/libbinaryen.so*; do cp "$lib" "$DIR/lib/"; done
-    - name: Save wasm-opt cache
+    - name: Save Binaryen cache
       if: inputs.save == 'true' && steps.cache.outputs.cache-hit != 'true'
       continue-on-error: true
       uses: actions/cache/save@v4
       with:
         path: ~/.cache/binaryen/${{ steps.target.outputs.version }}
         key: ${{ steps.target.outputs.key }}
-    - name: Add wasm-opt to PATH
+    - name: Add Binaryen to PATH
       shell: bash
       env:
         DIR: ${{ steps.target.outputs.dir }}

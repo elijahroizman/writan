@@ -153,7 +153,7 @@ impl WordView {
             dirty: self.is_dirty(),
             has_selection: !self.sel.is_collapsed()
                 && self.selected_image().is_none()
-                && self.selected_math_raw().is_none()
+                && self.selected_math().is_none()
                 && self.selected_drawing().is_none(),
             drawing: self.selected_drawing().is_some(),
             text_box: self.editing_box(),
