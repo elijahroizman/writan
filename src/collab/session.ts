@@ -12,7 +12,7 @@
 // changes the invite's address.
 
 import { stripExtension } from '../lib/kinds'
-import { isTauri, showMessage } from '../lib/platform'
+import { confirmDialog, isTauri, isWeb, showMessage } from '../lib/platform'
 import { personName, useName } from '../state/name'
 import { collabHooks, getEditor, useWorkspace, wakeTab } from '../state/workspace'
 import {
@@ -24,6 +24,7 @@ import {
   useArrivals,
   useLost,
   useCollab,
+  useCollecting,
   usePlaces,
   usePresence,
   type Arrival,
@@ -432,6 +433,7 @@ function finish(link: Link, status: Share['status'], message: string | null) {
   link.reconnectTimer = null
   link.connection += 1
   links.delete(link.tabId)
+  stopping.delete(link.tabId)
   setPlaces(link.tabId, () => null)
   // A copy that's stopped following can't put anything back.
   if (useLost.getState()[link.tabId]) useLost.setState(({ [link.tabId]: _gone, ...rest }) => rest, true)
@@ -531,6 +533,7 @@ function handleMessage(
       if (!rawData) return
       if (msg.client === link.client && typeof msg.id === 'string') link.sent.delete(msg.id)
       if (msg.client !== link.client) for (const f of changeListeners.get(link.tabId) ?? []) f(msg.client as string)
+      if (stopping.has(link.tabId)) stopping.get(link.tabId)!.heard = Date.now()
       if (!link.live || !link.engine) {
         link.queue.push({ data: rawData, client: typeof msg.client === 'string' ? msg.client : null, seq: Number(msg.seq) || 0 })
         link.queuedSeq = Number(msg.seq) || link.queuedSeq
@@ -582,9 +585,24 @@ function handleMessage(
       if (peer) place(link.tabId, peer, msg.data)
       return
     }
+    case 'closing':
+      void sayWhenSettled(link)
+      return
+    case 'settled':
+    case 'held': {
+      const c = stopping.get(link.tabId)
+      if (!c) return
+      c.heard = Date.now()
+      if (msg.t === 'held') c.held = true
+      else c.left.delete(msg.client as string)
+      return
+    }
     case 'end': {
       // The tab stays, with a bar that says so and offers to save it (App.tsx, web/WebApp.tsx).
-      finish(link, 'ended', 'Sharing has stopped. This copy is yours now; save a copy to keep it.')
+      const keep = isWeb ? 'download' : 'save'
+      link.engine?.doc.collabStage()
+      if (link.engine?.doc.collabPending()) finish(link, 'ended', `Sharing has stopped, and your last changes didn’t reach ${keeperOf(link.tabId) ?? 'the person sharing'}. This copy is yours now; ${keep} a copy to keep them.`)
+      else finish(link, 'ended', `Sharing has stopped. This copy is yours now; ${keep} a copy to keep it.`)
       return
     }
     case 'error': {
@@ -1183,12 +1201,87 @@ async function settled(tabId: string): Promise<boolean> {
     // What's being typed in a cell counts too: commit it, so it goes.
     getEditor(tabId)?.prepareSave?.()
     if (link.closed || !link.engine) return false
+    // A change with no steps (an `extra` alone) only counts as waiting once it's queued.
+    flush(link)
     if (!link.engine.doc.collabPending()) return true
     if (Date.now() > until) return false
     await new Promise((r) => setTimeout(r, 50))
   }
 }
 collabHooks.settled = settled
+
+/** The person sharing is about to stop: says so once everything made here has reached them. */
+async function sayWhenSettled(link: Link) {
+  for (let tries = 0; tries < 5 && link.live && link.engine; tries++) {
+    if (await settled(link.tabId)) return link.transport?.send(JSON.stringify({ t: 'settled' }))
+  }
+}
+
+/** Hosts that are stopping, by tab: who hasn't said they're done, when anyone was last heard, and
+ * whether the relay has stopped taking the others' changes. */
+const stopping = new Map<string, { left: Set<string>; heard: number; skip: boolean; held: boolean }>()
+
+/** Waiting for the others' last changes ends when nobody has sent anything for this long, so
+ * someone asleep holds up nothing. */
+const QUIET = 3000
+/** However much still comes, it ends after this long. */
+const LONGEST = 15_000
+/** What takes less than this isn't worth a word. */
+const SHOW_AFTER = 400
+
+/**
+ * Before this tab stops sharing: gets what the others have made and not sent yet. Then the relay
+ * takes no more from them, so that what's saved next holds everything that counts, and whoever's
+ * change came too late still has it as unsent when the end comes, and is told.
+ */
+export async function collect(tabId: string): Promise<void> {
+  const link = links.get(tabId)
+  if (!link?.live || link.role !== 'host' || stopping.has(tabId)) return
+  const peers = () => useCollab.getState()[tabId]?.peers ?? []
+  const began = Date.now()
+  const c = { left: new Set(peers().map((p) => p.client)), heard: began, skip: false, held: false }
+  stopping.set(tabId, c)
+  if (c.left.size) link.transport?.send(JSON.stringify({ t: 'closing' }))
+  const title = useWorkspace.getState().tabs.find((t) => t.id === tabId)?.title ?? ''
+  for (;;) {
+    const now = Date.now()
+    const waiting = peers().filter((p) => c.left.has(p.client))
+    if (!waiting.length || c.skip || link.closed || now - c.heard > QUIET || now - began > LONGEST) break
+    if (now - began > SHOW_AFTER) useCollecting.setState({ [tabId]: { title: stripExtension(title), names: waiting.map((p) => p.name) } })
+    await new Promise((r) => setTimeout(r, 25))
+  }
+  // It answers after every change it took before this, so then they're all here. This copy's own
+  // go out meanwhile, so the others' copies end with them; the relay is on this computer.
+  link.transport?.send(JSON.stringify({ t: 'hold', on: true }))
+  flush(link)
+  for (const until = Date.now() + QUIET; (!c.held || link.engine?.doc.collabPending()) && !link.closed && Date.now() < until; ) await new Promise((r) => setTimeout(r, 5))
+  useCollecting.setState(({ [tabId]: _done, ...rest }) => rest, true)
+}
+collabHooks.collect = collect
+collabRuntime.skipCollecting = () => stopping.forEach((c) => (c.skip = true))
+
+/** The tab goes on sharing: the changes that came meanwhile count now. */
+function release(tabId: string) {
+  if (stopping.delete(tabId)) links.get(tabId)?.transport?.send(JSON.stringify({ t: 'hold', on: false }))
+}
+collabHooks.release = release
+
+/** Stops sharing, or leaves, once the changes on their way have arrived. */
+export async function stopOnceDone(tabId: string): Promise<void> {
+  const link = links.get(tabId)
+  if (link?.role === 'host') await collect(tabId)
+  else if (link?.engine) {
+    // Without a connection there's nothing to wait for.
+    if (collabHooks.offline(tabId)) flush(link)
+    else await settled(tabId)
+    const host = keeperOf(tabId)
+    if (host && link.engine?.doc.collabPending()) {
+      const anyway = await confirmDialog(`Your last changes haven’t reached ${host} yet. If you leave now, they stay only in this copy. ${isWeb ? 'Download' : 'Save'} a copy to keep them.`, { title: 'Leave before your changes are sent?', okLabel: 'Leave Anyway', danger: true })
+      if (!anyway) return
+    }
+  }
+  stop(tabId)
+}
 
 // Browser tests can't make QUIC or a WebSocket drop on cue. This does what the drop does in the
 // sharing state machine: `hold` keeps automatic retrying off until `reconnect` runs.

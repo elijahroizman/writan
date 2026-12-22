@@ -519,6 +519,11 @@ export const collabHooks = {
   offline: (_tabId: string): boolean => false,
   /** For such a tab, waits a moment for what was done here to reach them; true once it has. */
   settled: async (_tabId: string): Promise<boolean> => false,
+  /** For a tab that shares its document: gets what the others haven't sent yet, for a few seconds
+   * at most, and takes no more of their changes, so that what's saved next has all that count. */
+  collect: async (_tabId: string): Promise<void> => {},
+  /** The tab goes on sharing after all: the others' changes count again. */
+  release: (_tabId: string): void => {},
   /** Whether this tab shares its document with others, who'd lose it if the tab loaded other bytes. */
   hosting: (_tabId: string): boolean => false,
 }
@@ -1312,6 +1317,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       // Autosaved tabs close without asking once their last changes are written. A tab following
       // someone else's shared document has nothing of its own to save once they have its changes.
       // (It waits even when nothing looks unsaved: an undo back to the start can still be on its way.)
+      if (collabHooks.hosting(tab.id)) await collabHooks.collect(tab.id)
       const guest = collabHooks.keeper(tab.id) !== null
       const guestDone = guest && (await collabHooks.settled(tab.id))
       // A guest whose changes haven't gone is asked, whatever autosave would say.
@@ -1324,6 +1330,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         const choice = await platform.askSaveChanges(tab.title)
         if (choice === 'cancel' || (choice === 'save' && (!(await get().save(tab.id)) || get().tabs.find((t) => t.id === tab.id)?.dirty))) {
           resume()
+          collabHooks.release(tab.id)
           return false
         }
       }
