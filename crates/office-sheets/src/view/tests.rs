@@ -1945,6 +1945,101 @@ fn a_model_that_iterates_keeps_its_circular_results() {
     }
 }
 
+/// A workbook with iterative calculation on, with these rows on each sheet.
+fn iterating(sheets: &[&str]) -> Vec<u8> {
+    let mut view = SheetsView::blank(Kind::Sheets);
+    for _ in 1..sheets.len() {
+        view.add_sheet();
+    }
+    let mut package = Package::read(&view.save().unwrap()).unwrap();
+    for (i, rows) in sheets.iter().enumerate() {
+        let xml = format!(r#"<worksheet xmlns="{}"><sheetData>{rows}</sheetData></worksheet>"#, ns::X);
+        package.replace(&format!("xl/worksheets/sheet{}.xml", i + 1), xml.into_bytes()).unwrap();
+    }
+    let workbook = String::from_utf8(package.part("xl/workbook.xml").unwrap().to_vec()).unwrap();
+    let workbook = workbook.replace("</workbook>", r#"<calcPr calcId="191029" iterate="1"/></workbook>"#);
+    package.replace("xl/workbook.xml", workbook.into_bytes()).unwrap();
+    package.to_bytes().unwrap()
+}
+
+#[test]
+fn a_new_circular_formulas_zero_doesnt_reach_another_cell() {
+    let rows = r#"<row r="1"><c r="A1"><f>A2+1</f><v>10</v></c></row><row r="2"><c r="A2"><f>A1*0.9</f><v>9</v></c></row>"#;
+    let open = || SheetsView::open_with_now(&iterating(&["", rows]), "loop.xlsx", Some(46000.5)).unwrap();
+    let stored = |view: &SheetsView, sheet: usize, at: &str| view.sheets()[sheet].value(CellRef::parse(at).unwrap()).clone();
+    let a1 = CellRef::new(0, 0);
+
+    let mut view = open();
+    view.set_input(0, a1, "=A1+1");
+    assert_eq!(view.circular(), &[(0, a1)]);
+    view.delete_sheet(0);
+    assert_eq!((stored(&view, 0, "A1"), stored(&view, 0, "A2")), (Value::Number(10.0), Value::Number(9.0)));
+    assert!(view.circular().is_empty());
+    view.undo();
+    assert_eq!((stored(&view, 1, "A1"), stored(&view, 1, "A2")), (Value::Number(10.0), Value::Number(9.0)));
+
+    // The same on one sheet: the warning goes with its cell, and the loop that takes its place keeps its results.
+    let mut view = open();
+    view.set_input(1, CellRef::new(0, 1), "=B1+1");
+    view.shift_rows(1, 0, 1);
+    assert_eq!(view.circular(), &[(1, CellRef::new(1, 1))]);
+    view.shift_cols(1, 1, -1);
+    assert!(view.circular().is_empty());
+    assert_eq!((stored(&view, 1, "A2"), stored(&view, 1, "A3")), (Value::Number(10.0), Value::Number(9.0)));
+}
+
+#[test]
+fn what_reads_a_result_writan_cannot_work_out_is_kept_and_marked() {
+    // C1 reads the loop A1, and F1 the macro's empty text E1. Neither B1 nor D1 is in those.
+    let rows = r#"<row r="1"><c r="A1"><f>A2+1</f><v>10</v></c><c r="B1"><v>1</v></c><c r="C1"><f>A1+B1</f><v>11</v></c><c r="D1"><v>1</v></c><c r="E1" t="str"><f>MyMacro(H1)</f><v></v></c><c r="F1"><f>IF(E1="",D1,0)</f><v>1</v></c></row><row r="2"><c r="A2"><f>A1*0.9</f><v>9</v></c></row>"#;
+    for now in [None, Some(46000.5)] {
+        let mut view = SheetsView::open_with_now(&iterating(&[rows]), "kept.xlsx", now).unwrap();
+        view.set_now(46000.5);
+        let marked = |view: &SheetsView| {
+            ["A1", "A2", "C1", "E1", "F1"].into_iter().filter(|at| view.kept(0, CellRef::parse(at).unwrap())).collect::<Vec<_>>()
+        };
+        assert!(marked(&view).is_empty());
+        for (input, reader, result) in [("B1", "C1", 11.0), ("D1", "F1", 1.0)] {
+            view.set_input(0, CellRef::parse(input).unwrap(), "5");
+            assert_eq!(number(&view, reader), Value::Number(result), "{reader} isn't worked out from what may be out of date");
+        }
+        assert_eq!(marked(&view), ["C1", "F1"], "and the results they read are still the file's");
+    }
+}
+
+#[test]
+fn undo_puts_back_results_writan_cannot_work_out() {
+    let rows = r#"<row r="1"><c r="A1"><f>A2+1</f><v>10</v></c><c r="B1"><f>A2*2</f><v>18</v></c><c r="C1" t="str"><f>MyMacro(1)</f><v></v></c><c r="D1"><f>LEN(C1)+5</f><v>5</v></c></row><row r="2"><c r="A2"><f>A1*0.9</f><v>9</v></c></row>"#;
+    let mut view = SheetsView::open_with_now(&iterating(&[rows]), "loop.xlsx", Some(46000.5)).unwrap();
+    let all = |view: &SheetsView| ["A1", "A2", "B1", "C1", "D1"].map(|at| number(view, at));
+    let opened = all(&view);
+    let edited = |view: &mut SheetsView| {
+        view.set_input(0, CellRef::new(0, 0), "100");
+        view.set_input(0, CellRef::new(0, 2), "abc");
+        assert_eq!(
+            (number(view, "A2"), number(view, "B1"), number(view, "D1")),
+            (Value::Number(90.0), Value::Number(180.0), Value::Number(8.0))
+        );
+        all(view)
+    };
+    let after = edited(&mut view);
+    view.undo();
+    view.undo();
+    assert_eq!(all(&view), opened);
+    assert!(sheet_xml(&view.save().unwrap(), "xl/worksheets/sheet1.xml").contains("<f>A1*0.9</f><v>9</v>"));
+    view.redo();
+    view.redo();
+    assert_eq!(all(&view), after);
+
+    // Nor does it take a workbook that iterates.
+    let rows = r#"<row r="1"><c r="B1"><f>NOPE(1)</f><v>42</v></c><c r="C1"><f>B1*2</f><v>84</v></c></row>"#;
+    let mut view = SheetsView::open_with_now(&workbook_with(rows), "model.xlsx", Some(46000.5)).unwrap();
+    view.set_input(0, CellRef::new(0, 1), "5");
+    assert_eq!(number(&view, "C1"), Value::Number(10.0));
+    view.undo();
+    assert_eq!(number(&view, "C1"), Value::Number(84.0));
+}
+
 #[test]
 fn a_formula_writan_cannot_read_keeps_its_result() {
     // Excel wrote it, so a formula Writan can't parse keeps Excel's result.

@@ -171,15 +171,50 @@ impl SheetsView {
         self.record(vec![step], before);
     }
 
-    pub(super) fn record(&mut self, steps: Vec<CStep>, before: SheetSel) {
+    pub(super) fn record(&mut self, mut steps: Vec<CStep>, before: SheetSel) {
         let mut plan = CalcPlan::default();
         for s in &steps {
             self.update_calc_for_step(s, false, false, &mut plan);
         }
         let after = self.sel;
         self.shared_made(&steps);
-        self.history.record(steps, before, after, None);
+        // A workbook known to have results Writan can't work out keeps every one a change replaces.
+        // For any other this is only in case, so not after a change to a great many.
+        let known = crate::excel(&self.doc).is_some_and(|x| x.iterate || x.recalc_on_open);
+        self.results = Some(crate::calc::Changes { most: if known { usize::MAX } else { 10_000 }, results: Vec::new() });
         self.finish_calc(plan);
+        if let Some(changes) = self.results.take().filter(|c| !c.results.is_empty()) {
+            steps.push(CStep::Results(changes.results));
+        }
+        self.history.record(steps, before, after, None);
+    }
+
+    /// Moves the addresses of the circular formulas that show 0 with their cells.
+    fn move_circular(&mut self, step: &CStep, undo: bool) {
+        let circular = &mut self.circular;
+        match step {
+            CStep::InsertSheet { index, .. } | CStep::RemoveSheet { index, .. } => {
+                if matches!(step, CStep::InsertSheet { .. }) != undo {
+                    circular.iter_mut().filter(|(s, _)| s >= index).for_each(|(s, _)| *s += 1);
+                } else {
+                    circular.retain(|(s, _)| s != index);
+                    circular.iter_mut().filter(|(s, _)| s > index).for_each(|(s, _)| *s -= 1);
+                }
+            }
+            CStep::Sheet { shift: Some(shift), .. } | CStep::Book { shift: Some(shift), .. } => {
+                let n = if undo { -shift.n } else { shift.n };
+                circular.retain_mut(|(s, at)| {
+                    let line = if shift.rows { &mut at.row } else { &mut at.col };
+                    if *s != shift.sheet || *line < shift.at {
+                        return true;
+                    }
+                    let moved = i64::from(*line) + n;
+                    *line = u32::try_from(moved).unwrap_or(0);
+                    moved >= i64::from(shift.at)
+                });
+            }
+            _ => {}
+        }
     }
 
     fn has_sheet_scoped_names(&self) -> bool {
@@ -188,6 +223,7 @@ impl SheetsView {
 
     fn update_calc_for_step(&mut self, step: &CStep, undo: bool, is_history_replay: bool, plan: &mut CalcPlan) {
         self.note_step_formulas(step);
+        self.move_circular(step, undo);
         match step {
             CStep::Cells { sheet, cells } => {
                 if let Some(calc) = &mut self.calc {
@@ -203,7 +239,12 @@ impl SheetsView {
                     }
                 }
             }
-            CStep::SheetMeta { .. } | CStep::RowOrigin { .. } | CStep::Merges { .. } | CStep::HideSheet { .. } | CStep::Charts { .. } => {}
+            CStep::SheetMeta { .. }
+            | CStep::RowOrigin { .. }
+            | CStep::Merges { .. }
+            | CStep::HideSheet { .. }
+            | CStep::Charts { .. }
+            | CStep::Results(_) => {}
             CStep::InsertSheet { index, sheet } if !undo => self.calc_after_insert_sheet(*index, sheet, plan),
             CStep::RemoveSheet { index, sheet } if undo => self.calc_after_insert_sheet(*index, sheet, plan),
             CStep::InsertSheet { index, sheet } => self.calc_after_remove_sheet(*index, sheet, plan),
@@ -472,7 +513,7 @@ impl SheetsView {
         self.pending_cut = None;
         let mut plan = CalcPlan::default();
         if self.replica.is_some() {
-            let steps = e.steps.iter().rev().map(CStep::inverse).collect();
+            let steps = shareable(&e.steps).rev().map(CStep::inverse).collect();
             if !collab::undoing(self, e.undoes, |v| v.shared_replay(steps)) {
                 return false;
             }
@@ -485,7 +526,7 @@ impl SheetsView {
                 self.apply(s, true);
                 self.update_calc_for_step(s, true, true, &mut plan);
             }
-            let undone: Vec<CStep> = e.steps.iter().rev().map(CStep::inverse).collect();
+            let undone: Vec<CStep> = shareable(&e.steps).rev().map(CStep::inverse).collect();
             self.journal_made(undone.iter().cloned());
             collab::undoing(self, e.undoes, |v| collab::made_alone(v, &undone));
         }
@@ -503,7 +544,7 @@ impl SheetsView {
         self.pending_cut = None;
         let mut plan = CalcPlan::default();
         if self.replica.is_some() {
-            if !collab::undoing(self, e.undoes, |v| v.shared_replay(e.steps.clone())) {
+            if !collab::undoing(self, e.undoes, |v| v.shared_replay(shareable(&e.steps).cloned().collect())) {
                 return false;
             }
             self.calc = None;
@@ -515,8 +556,9 @@ impl SheetsView {
                 self.apply(s, false);
                 self.update_calc_for_step(s, false, true, &mut plan);
             }
-            self.journal_made(e.steps.iter().cloned());
-            collab::undoing(self, e.undoes, |v| collab::made_alone(v, &e.steps));
+            let redone: Vec<CStep> = shareable(&e.steps).cloned().collect();
+            self.journal_made(redone.iter().cloned());
+            collab::undoing(self, e.undoes, |v| collab::made_alone(v, &redone));
         }
         self.sel = e.after;
         self.finish_calc(plan);
@@ -604,6 +646,13 @@ impl SheetsView {
                 let (names, origin) = if undo { &**before } else { &**after };
                 self.doc.origin = origin.clone();
                 crate::excel_mut(&mut self.doc).names = names.clone();
+            }
+            CStep::Results(results) => {
+                for ((sheet, row, col), before, after) in results {
+                    if let Some(s) = self.sheets_mut().get_mut(*sheet) {
+                        s.cell_mut(CellRef::new(*row, *col)).value = if undo { before.clone() } else { after.clone() };
+                    }
+                }
             }
             CStep::Part { name, before, after } => {
                 self.calc = None;
@@ -1512,6 +1561,11 @@ struct CalcPlan {
     changed_cells: Vec<crate::CellKey>,
 }
 
+/// A change's steps without the results that came of it, which each copy works out for itself.
+fn shareable(steps: &[CStep]) -> impl DoubleEndedIterator<Item = &CStep> {
+    steps.iter().filter(|s| !matches!(s, CStep::Results(_)))
+}
+
 /// Whether a recorded step can change what a formula comes to: a cell's value or formula (a
 /// cell's origin can carry the markup of a shared formula the `formula` field doesn't hold), a
 /// sheet's name or tables, or the sheets, defined names and imported parts the formulas read.
@@ -1533,6 +1587,7 @@ fn step_changes_values(step: &CStep) -> bool {
         | CStep::Merges { .. }
         | CStep::MoveSheet { .. }
         | CStep::HideSheet { .. }
+        | CStep::Results(_)
         | CStep::Charts { .. } => false,
     }
 }

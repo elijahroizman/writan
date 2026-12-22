@@ -767,10 +767,7 @@ pub(crate) fn open_evaluate_with_engine(doc: &mut Document, now: Option<f64>) ->
     if engine.formula_count() == 0 {
         return (false, Vec::new(), None);
     }
-    let circular = match engine.cycle_keys() {
-        Some(keys) => evaluate_parsed(doc, now, &engine.parsed, keys, &[], Some(&engine.tables)),
-        None => Vec::new(),
-    };
+    let circular = engine.find_circular(doc, now, &[]);
     if now.is_some() {
         if !circular.is_empty() {
             let circ_set: FxHashSet<CellKey> = circular.iter().map(|&(s, c)| (s, c.row, c.col)).collect();
@@ -826,6 +823,8 @@ pub(crate) struct SubsetEval {
     /// The formulas worked out that use something Writan can't work out, or read a formula
     /// that does, in key order. Their cells keep the result stored in the file.
     pub(crate) kept: Vec<CellKey>,
+    /// The kept ones in a circular reference of a workbook that iterates.
+    pub(crate) held: Vec<CellKey>,
 }
 
 /// Bound both the computed array and the cells a workbook asks it to fill.
@@ -889,7 +888,8 @@ pub(crate) struct Known<'a> {
     pub(crate) circular: &'a [(usize, CellRef)],
 }
 
-/// The formulas in a circular reference among `keys`, worked out without keeping any result.
+/// The formulas in a circular reference among `keys`, worked out without keeping any result, and
+/// those that keep their stored result in one ([`SubsetEval::held`]).
 pub(crate) fn evaluate_parsed(
     doc: &Document,
     now: Option<f64>,
@@ -897,8 +897,9 @@ pub(crate) fn evaluate_parsed(
     keys: &[CellKey],
     circular: &[(usize, CellRef)],
     tables_cached: Option<&[Table]>,
-) -> Vec<(usize, CellRef)> {
-    evaluate_subset(doc, now, formulas, keys, Known { tables: tables_cached, keep_stored: true, circular, ..Known::default() }).circular
+) -> (Vec<(usize, CellRef)>, Vec<CellKey>) {
+    let ev = evaluate_subset(doc, now, formulas, keys, Known { tables: tables_cached, keep_stored: true, circular, ..Known::default() });
+    (ev.circular, ev.held)
 }
 
 /// Evaluates `keys` using `formulas`, as `known` says.
@@ -972,7 +973,10 @@ pub(crate) fn evaluate_subset(
     // whatever reads it: where Excel would get to next depends on its order and when it stops.
     // One with no result (it was just typed) shows 0 and is reported, as without iterating.
     let iterate = keep_stored && x.is_some_and(|x| x.iterate);
-    let was_zero: FxHashSet<CellKey> = circular_before.iter().filter(|_| iterate).map(|&(s, at)| (s, at.row, at.col)).collect();
+    // Rows, sheets and sorting move cells, so an address counts only while it still shows 0.
+    let is_zero = |s: usize, at: CellRef| sheets.get(s).is_some_and(|s| *s.value(at) == Value::Number(0.0));
+    let was_zero: FxHashSet<CellKey> =
+        circular_before.iter().filter(|&&(s, at)| iterate && is_zero(s, at)).map(|&(s, at)| (s, at.row, at.col)).collect();
     let holds = |book: &Workbook, k: &CellKey| iterate && !was_zero.contains(k) && book.keeps_stored(k);
     if saw_cycle {
         book.done.clear();
@@ -1044,9 +1048,9 @@ pub(crate) fn evaluate_subset(
             }
         }
     }
-    let mut circular: Vec<CellKey> = circular.into_iter().filter(|k| !holds(&book, k)).collect();
+    let (held, mut circular): (Vec<CellKey>, Vec<CellKey>) = circular.into_iter().partition(|k| holds(&book, k));
     circular.sort_unstable();
-    SubsetEval { results, circular: circular.into_iter().map(|(s, r, c)| (s, CellRef::new(r, c))).collect(), kept }
+    SubsetEval { results, circular: circular.into_iter().map(|(s, r, c)| (s, CellRef::new(r, c))).collect(), kept, held }
 }
 
 /// The formulas that, through the formulas they read, come back to themselves: every
