@@ -11,6 +11,14 @@ Every file opens as a tab across the top. Each kind of document gets its own sid
 | Markdown | Heading outline | Hidden by default. Read / Edit with preview / Edit source switch at the bottom (⌘E). Read doesn't take typing, so switch to an Edit view to change the note. Switching keeps the part you're reading in view. Front matter, such as an Agent Skill's name and description, shows as a table |
 | Text | None | None |
 
+### Macros, templates and slide shows
+
+Besides `.docx`, `.pptx` and `.xlsx`, Writan opens macro-enabled files (`.docm`, `.pptm`, `.xlsm`), templates (`.dotx`, `.potx`, `.xltx`, and `.dotm`, `.potm`, `.xltm` with macros) and slide shows (`.ppsx`, `.ppsm`). Saving keeps the file's own type.
+
+- **Macros never run in Writan.** Saving keeps them unchanged, so they still work in Office. **Save As** offers a file with macros only the types that can hold them.
+- **A template opens as a new document**, as in Office. The first save asks where to put it, and the template stays as it was. To change a template, open it, make the changes, pick **Save As** and save over it.
+- **A slide show opens for editing**, like a presentation.
+
 ## Find and replace
 
 ⌘F finds text in the document in front of you. ⌃H (Ctrl+H on Windows and Linux) opens find with a **Replace with** field, or click the arrow at the left of the find box. **Replace** changes the highlighted match and moves to the next; **All** (⌘↩) changes every one. This works in Word documents, PowerPoint presentations, Excel workbooks, CSV files, Markdown and text files. PDFs can be searched but not replaced.

@@ -76,6 +76,33 @@
       },
       {
         "ext": [
+          "docm"
+        ],
+        "name": "Word Macro-Enabled Document",
+        "role": "Editor",
+        "rank": "Alternate",
+        "mimeType": "application/vnd.ms-word.document.macroEnabled.12"
+      },
+      {
+        "ext": [
+          "dotx"
+        ],
+        "name": "Word Template",
+        "role": "Editor",
+        "rank": "Alternate",
+        "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.template"
+      },
+      {
+        "ext": [
+          "dotm"
+        ],
+        "name": "Word Macro-Enabled Template",
+        "role": "Editor",
+        "rank": "Alternate",
+        "mimeType": "application/vnd.ms-word.template.macroEnabled.12"
+      },
+      {
+        "ext": [
           "pptx"
         ],
         "name": "PowerPoint Presentation",
@@ -94,12 +121,84 @@
       },
       {
         "ext": [
+          "pptm"
+        ],
+        "name": "PowerPoint Macro-Enabled Presentation",
+        "role": "Editor",
+        "rank": "Alternate",
+        "mimeType": "application/vnd.ms-powerpoint.presentation.macroEnabled.12"
+      },
+      {
+        "ext": [
+          "ppsx"
+        ],
+        "name": "PowerPoint Slide Show",
+        "role": "Editor",
+        "rank": "Alternate",
+        "mimeType": "application/vnd.openxmlformats-officedocument.presentationml.slideshow"
+      },
+      {
+        "ext": [
+          "ppsm"
+        ],
+        "name": "PowerPoint Macro-Enabled Slide Show",
+        "role": "Editor",
+        "rank": "Alternate",
+        "mimeType": "application/vnd.ms-powerpoint.slideshow.macroEnabled.12"
+      },
+      {
+        "ext": [
+          "potx"
+        ],
+        "name": "PowerPoint Template",
+        "role": "Editor",
+        "rank": "Alternate",
+        "mimeType": "application/vnd.openxmlformats-officedocument.presentationml.template"
+      },
+      {
+        "ext": [
+          "potm"
+        ],
+        "name": "PowerPoint Macro-Enabled Template",
+        "role": "Editor",
+        "rank": "Alternate",
+        "mimeType": "application/vnd.ms-powerpoint.template.macroEnabled.12"
+      },
+      {
+        "ext": [
           "xlsx"
         ],
         "name": "Excel Workbook",
         "role": "Editor",
         "rank": "Alternate",
         "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      },
+      {
+        "ext": [
+          "xlsm"
+        ],
+        "name": "Excel Macro-Enabled Workbook",
+        "role": "Editor",
+        "rank": "Alternate",
+        "mimeType": "application/vnd.ms-excel.sheet.macroEnabled.12"
+      },
+      {
+        "ext": [
+          "xltx"
+        ],
+        "name": "Excel Template",
+        "role": "Editor",
+        "rank": "Alternate",
+        "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.template"
+      },
+      {
+        "ext": [
+          "xltm"
+        ],
+        "name": "Excel Macro-Enabled Template",
+        "role": "Editor",
+        "rank": "Alternate",
+        "mimeType": "application/vnd.ms-excel.template.macroEnabled.12"
       },
       {
         "ext": [

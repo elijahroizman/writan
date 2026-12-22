@@ -40,7 +40,10 @@ pub fn job() -> Option<&'static Job> {
 /// A run that hasn't finished in this long has hung: it says so and exits.
 const LIMIT: Duration = Duration::from_secs(300);
 
-const KINDS: [&str; 7] = ["pptx", "ppt", "docx", "xlsx", "xlsm", "csv", "tsv"];
+const KINDS: &[&str] = &[
+    "pptx", "ppt", "pptm", "ppsx", "ppsm", "potx", "potm", "docx", "docm", "dotx", "dotm", "xlsx",
+    "xlsm", "xltx", "xltm", "csv", "tsv",
+];
 
 pub fn usage(command: &str) -> String {
     match command {

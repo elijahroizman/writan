@@ -1,8 +1,8 @@
 import './version-history.css'
 import { MoreHorizontal, Pencil, X } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { KINDS } from '../lib/kinds'
 import type { FileVersion } from '../lib/platform'
+import { losesMacros } from '../lib/officeTypes'
 import * as platform from '../lib/platform'
 import { formatVersionSize as formatSize, showVersionHistory, useVersionHistory } from '../state/modals'
 import { useWorkspace } from '../state/workspace'
@@ -125,7 +125,7 @@ export function VersionHistory() {
   }, [close, step, index])
 
   if (!tab || !path) return null
-  const ext = KINDS[tab.kind]?.extensions[0] ?? ''
+  const ext = path.split('.').pop() ?? ''
   const loading = !!version && drawn !== version.id
   // Workbooks and PDFs scroll inside their own view.
   const fills = ['xlsx', 'csv', 'pdf'].includes(tab.kind)
@@ -141,6 +141,16 @@ export function VersionHistory() {
 
   const restore = async () => {
     if (!version) return
+    const bytes = await platform.readVersion(path, version.id)
+    if (await losesMacros(bytes, path)) {
+      const copy = await platform.confirmDialog(`This version has macros, and a .${ext} file can’t hold them. You can open it as a new document and save that with its macros.`, {
+        title: 'This version can’t be restored here',
+        okLabel: 'Open a Copy',
+        kind: 'info',
+      })
+      if (copy) await openCopy(version)
+      return
+    }
     const day = dayName(version.time)
     const when = `${day === 'Today' || day === 'Yesterday' ? day.toLowerCase() : day} at ${timeOf(version.time)}`
     const ok = await platform.confirmDialog(
@@ -152,7 +162,6 @@ export function VersionHistory() {
       },
     )
     if (!ok) return
-    const bytes = await platform.readVersion(path, version.id)
     if (await useWorkspace.getState().restoreVersion(tab.id, bytes, `Restored from ${when}`)) {
       window.setTimeout(() => {
         setSelected(null)
