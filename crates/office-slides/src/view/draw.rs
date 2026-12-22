@@ -479,23 +479,29 @@ impl Drawer<'_, '_, '_> {
             // Each paragraph in a group of its own, for the slideshow to build one at a time.
             for (i, block) in flow.flow.blocks.iter().enumerate() {
                 let office_engine::flow::BlockBox::Para(p) = block else { continue };
-                let h = p.layout.lines.last().map_or(0.0, |l| l.top + l.height);
+                // Around its lines, wherever their columns put them.
+                let rows = p.layout.lines.iter().map(|l| {
+                    let y = p.y + l.top;
+                    let y = y + flow.shift(y).1;
+                    (y, y + l.height)
+                });
+                let (top, bottom) = rows.fold((f64::MAX, f64::MIN), |a, l| (a.0.min(l.0), a.1.max(l.1)));
                 let mut lines = Vec::new();
                 for &(from, to, left) in &flow.columns {
                     display::paint_para(
                         self.ctx,
                         p,
                         x + left,
-                        -p.y - from.max(0.0),
+                        -top - from.max(0.0),
                         (from, to),
                         &mut Sink { objects: &mut NoObjects, links: &links, out: &mut lines },
                     );
                 }
                 items.push(Item::Group {
                     x: 0.0,
-                    y: r(y + p.y),
+                    y: r(y + top),
                     w: r(b.w),
-                    h: r(h),
+                    h: r(bottom - top),
                     rot: 0.0,
                     fh: false,
                     fv: false,
