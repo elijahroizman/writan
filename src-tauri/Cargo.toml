@@ -4,6 +4,9 @@ version = "1.1.0"
 description = "A fast, tabbed editor for Word, PowerPoint, PDF and Markdown files"
 edition = "2021"
 
+[workspace]
+members = ["server"]
+
 [lib]
 name = "writan_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
@@ -12,6 +15,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# File access, version history and the protocol for files on other computers, which the helper on a
+# server runs too.
+writan-server = { path = "server", features = ["zstd"] }
 tauri = { version = "2", features = ["image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
@@ -33,8 +39,6 @@ sha2 = "0.11"
 time = { version = "0.3", features = ["formatting"] }
 # Exclusive temporary files, removed even when a save fails.
 tempfile = "3"
-# Fast lossless compression for text-heavy version history objects (history.rs).
-zstd = { version = "0.14", default-features = false }
 # Co-editing over the LAN (collab/): async WebSocket server and client, wss:// through native TLS.
 tungstenite = { version = "0.30", default-features = false, features = ["handshake", "native-tls"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "native-tls"] }
