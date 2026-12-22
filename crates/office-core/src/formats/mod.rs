@@ -7,6 +7,7 @@ pub mod diagram;
 pub mod dml;
 pub mod docx;
 pub mod pptx;
+mod shift_jis;
 pub mod typed;
 pub mod xlsx;
 
