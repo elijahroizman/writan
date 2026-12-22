@@ -215,6 +215,18 @@ try {
   await page.waitForTimeout(300)
   check('text with a picture pastes the text only', (await source()) === 'just text' && (await writes()).length === count, await source())
 
+  // ── Typing over the selection while a slow computer saves the picture keeps what was typed.
+  await page.keyboard.press(`${mod}+a`)
+  await page.evaluate(() => (window.__fake.writeDelay = 1500))
+  await paste()
+  await page.keyboard.type('typed')
+  await page.waitForFunction((n) => window.__fake.writes.length > n, count)
+  await page.waitForTimeout(300)
+  check('text typed while the picture saves is kept', /^!\[\]\(\S+\)typed$/.test(await source()), await source())
+  await page.evaluate(() => (window.__fake.writeDelay = 0))
+  await page.keyboard.press(`${mod}+a`)
+  await page.keyboard.type('just text')
+
   // ── A save that fails says so and changes nothing.
   await page.evaluate(() => (window.__fake.failWrite = 'The disk is full.'))
   await paste()
@@ -242,8 +254,8 @@ try {
   await page.waitForFunction((n) => window.__fake.writes.length >= n + 2, saves).catch(() => {})
   await page.waitForTimeout(300)
   const after = (await writes()).slice(saves)
-  check('saving the note saves the picture near it', after.join() === [join(dir, 'attached', 'fresh.md'), join(dir, 'attached', 'Attachments', `${NAME}-2.png`)].join(), after.join())
-  check('and links it', (await source()) === `${fresh}![](Attachments/${NAME}-2.png)`, await source())
+  check('saving the note saves the picture near it', after.join() === [join(dir, 'attached', 'fresh.md'), join(dir, 'attached', 'Attachments', `${NAME}-3.png`)].join(), after.join())
+  check('and links it', (await source()) === `${fresh}![](Attachments/${NAME}-3.png)`, await source())
   check('and typing goes on in the note', await page.evaluate(() => !!document.activeElement?.closest('.md-source')))
 } catch (err) {
   check('run finished', false, String(err?.stack ?? err))
