@@ -40,12 +40,7 @@ pub fn layout(raw: &Element) -> Option<Rc<Layout>> {
 pub fn layout_keyed(raw: &Element) -> Option<(u64, Rc<Layout>)> {
     let eq = equation(raw)?;
     let key = office_math::hash_element(raw, 0x6d61_7468);
-    let l = office_math::cached(key, || {
-        let math = super::resolve::resolved_latex_spec(raw)
-            .and_then(|(latex, display, _)| office_math::tex::parse(&latex, display).ok())
-            .or_else(|| office_math::omml::read(eq))?;
-        office_math::layout(&math, LAYOUT_PX)
-    })?;
+    let l = office_math::cached(key, || super::on_demand::equation(raw, eq, LAYOUT_PX))?;
     Some((key, l))
 }
 
@@ -79,7 +74,7 @@ pub fn paint(ctx: &mut Ctx, key: u64, l: &Layout, color: &str, (x, y, w, h): dis
     } else {
         1.0
     };
-    let mut items: Vec<Item> = office_math::cached_paths(key, k, l)
+    let mut items: Vec<Item> = super::on_demand::equation_paths(key, k, l)
         .iter()
         .map(|(c, d)| Item::Path {
             x: 0.0,

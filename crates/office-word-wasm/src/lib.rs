@@ -4,7 +4,7 @@
 mod command;
 
 use office_engine::pos::{Path, Pos, Selection};
-use office_word::view::{BorderScope, Move, ParaIndents, SpellDelta, TableOp, Toggle, WordView};
+use office_word::view::{on_demand, BorderScope, Move, ParaIndents, SpellDelta, TableOp, Toggle, WordView};
 use office_word::{ListKind, NoteKind, StoryKind};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
@@ -578,6 +578,13 @@ impl WordDoc {
     #[wasm_bindgen(js_name = pageSetup)]
     pub fn page_setup(&self) -> String {
         json(&self.view.page_setup_state())
+    }
+
+    /// Whether the document shows something whose code loads on demand: the app loads it before
+    /// laying the document out.
+    #[wasm_bindgen(js_name = needsOnDemand)]
+    pub fn needs_on_demand(&self) -> bool {
+        on_demand::needed(&self.view.doc)
     }
 
     /// Whether the document has an equation: the app sends the math font before laying it out.
@@ -1183,10 +1190,11 @@ impl Drop for WordDoc {
     }
 }
 
-/// Takes the math font's bytes (`office_math`), for drawing equations as built-up math.
+/// Takes the math font's bytes (`office_math`), for drawing equations as built-up math. False if
+/// they aren't one, or the code for equations isn't here yet (`hasOnDemand`).
 #[wasm_bindgen(js_name = setMathFont)]
 pub fn set_math_font(bytes: Vec<u8>) -> bool {
-    office_math::set_font(bytes)
+    on_demand::set_math_font(bytes)
 }
 
 /// Whether the module has the math font.
@@ -1200,4 +1208,23 @@ pub fn has_math_font() -> bool {
 #[wasm_bindgen(js_name = mathFontWanted)]
 pub fn math_font_wanted() -> bool {
     office_math::font_wanted()
+}
+
+/// Whether the module's second file is here (`office_word::view::on_demand`).
+#[wasm_bindgen(js_name = hasOnDemand)]
+pub fn has_on_demand() -> bool {
+    on_demand::is_here()
+}
+
+/// Whether something was drawn before the second file arrived: the app then loads it and lays the
+/// document out again.
+#[wasm_bindgen(js_name = onDemandWanted)]
+pub fn on_demand_wanted() -> bool {
+    on_demand::wanted()
+}
+
+/// The app has started the second file. Only true once it has: calling into it would fail.
+#[wasm_bindgen(js_name = onDemandArrived)]
+pub fn on_demand_arrived() {
+    on_demand::arrived();
 }
