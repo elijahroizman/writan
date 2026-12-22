@@ -479,7 +479,7 @@ const kinds = [
   { name: 'Word', path: DOCX, bytes: docx, type: typeDocx },
 ]
 /** About keys, and edits that are saved, moved or discarded while they're being stored. server-unsaved-races.mjs runs these, since all together would take longer than a browser test may in CI. */
-const RACES = ['keys', 'stale', 'moved', 'unread', 'rounds', 'discard', 'stuck', 'pdf', 'part', 'elsewhere', 'reload']
+const RACES = ['keys', 'stale', 'moved', 'unread', 'rounds', 'discard', 'stuck', 'pdf', 'part', 'elsewhere', 'reload', 'cell']
 /** Runs the parts named on the command line, or all but those. */
 const wanted = process.argv.includes('--races') ? RACES : process.argv.slice(2)
 async function part(name, run) {
@@ -913,6 +913,31 @@ try {
     await openFile(MD)
     check('and don’t come back', !(await tab(MD)).dirty && !(await content(MD)).includes('LOSTEDIT'))
     }
+  })
+
+  await part('cell', async () => {
+    // A workbook with a cell still open: its text is kept as well, and never in the clear.
+    const XLSX = '/home/eli/budget.xlsx'
+    server.files.set(XLSX, readFileSync(new URL('../samples/L1-layout-check.xlsx', import.meta.url)))
+    await openFile(XLSX)
+    await page.waitForFunction(() => window.__sheets)
+    await page.evaluate(() => {
+      window.__sheets.run({ cmd: 'input', sheet: 0, row: 30, col: 1, text: 'KEYEDIT' })
+      window.__sheets.run({ cmd: 'select', sheet: 0, anchor: [31, 1], focus: [31, 1] })
+    })
+    await page.locator('.view[data-active="true"] .sg-body').focus().catch(() => {})
+    await page.keyboard.type('SECONDEDIT')
+    const s = await storedUntil((s) => s.docs.length === 1 && s.edits.includes('KEYEDIT') && s.edits.includes('SECONDEDIT'), 'both are stored')
+    check('neither in the clear', !/KEYEDIT|SECONDEDIT/.test(s.all) && !s.docs.some((d) => d.bytes))
+    await crash(XLSX)
+    await ready(XLSX)
+    const cell = page.locator('.view[data-active="true"] .sg-editor')
+    check('an open cell in a server’s workbook is open again', (await cell.inputValue({ timeout: 8000 }).catch(() => '')) === 'SECONDEDIT')
+    await cell.press('Escape')
+    await storedUntil((s) => s.edits.includes('KEYEDIT') && !s.edits.includes('SECONDEDIT'), 'what was dropped is deleted')
+    await save()
+    await storedUntil((s) => !s.docs.length && !s.ops.length && !s.keys, 'the save clears it')
+    check('and saving clears it all', true)
   })
 
   await part('reload', async () => {

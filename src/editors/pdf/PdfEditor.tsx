@@ -1341,6 +1341,11 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           const focus = document.activeElement
           return inFlightOpsRef.current > 0 || !!(inkRef.current && !inkRef.current.committing) || !!draftRef.current || (isEditable(focus) && !!stageRef.current?.contains(focus))
         },
+        // Without the field or drawing that's still open. An operation on its way would be both in these
+        // bytes and in the journal after them, so until it's through there are none.
+        get committedBytes() {
+          return inFlightOpsRef.current > 0 ? undefined : saveBytes
+        },
         markSaved: () => {
           const written = lastWritten.current
           lastWritten.current = null
