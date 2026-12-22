@@ -9,6 +9,7 @@ import { decodeString, drop, entries, get, parse, put, refOf, rewrite, type Text
 type Parsed = ReturnType<typeof parse>
 
 const EMPTY: Text = { text: '<<>>', mask: '<<>>' }
+const WIDGET = /\/Subtype\s*\/Widget(?![^\s/<>[\](){}%])/
 const text = (s: string): Text => ({ text: s, mask: s })
 const copy = (t: Text): Text => ({ text: t.text, mask: t.mask })
 const ref = (p: Parsed, num: number) => `${num} ${p.byNum.get(num)?.gen ?? 0} R`
@@ -215,43 +216,47 @@ function pruneOutline(p: Parsed, dead: Set<number>, moved: Map<number, number>, 
   updates.set(rootNum, r)
 }
 
-/** Take the widgets of the pages in `dead` out of the form, and fields left without any widgets with them. */
-function pruneFields(p: Parsed, annots: Set<number>, live: number[], updates: Map<number, Text>) {
+/**
+ * Take the widgets of the pages in `dead` (`annots`, their annotations) out of the form, and the
+ * fields left without any widgets with them. Only the fields above them are read.
+ */
+function pruneFields(p: Parsed, annots: Set<number>, updates: Map<number, Text>) {
   const catalog = p.catalog
   const formValue = catalog ? get(catalog, 'AcroForm') : undefined
   const formNum = refOf(formValue)
   const form = (formNum ? p.dictOf(formNum) : formValue?.mask.startsWith('<<') ? formValue : undefined) ?? undefined
   if (!catalog || !form) return
-  // An annotation another page shows too stays.
-  const kept = new Set(live.flatMap((page) => items(p, get(p.dictOf(page) ?? EMPTY, 'Annots')).map(refOf)))
-  const gone = new Set([...annots].filter((n) => !kept.has(n)))
-  if (!gone.size) return
 
   const dropped = new Set<number>()
-  const seen = new Set<number>()
-  let count = 0
-  /** Whether a field stays, with the kids that do. */
-  const keep = (num: number, depth: number): boolean => {
-    if (gone.has(num)) return false
-    if (seen.has(num) || depth > MAX_DEPTH || ++count > MAX_NODES) return true
-    seen.add(num)
-    const d = p.dictOf(num)
-    const kids = d ? items(p, get(d, 'Kids')) : []
-    if (!d || !kids.length) return true
-    const left = kids.filter((k) => !refOf(k) || keep(refOf(k), depth + 1))
-    if (left.length === kids.length) return true
-    if (!left.length) {
-      dropped.add(num)
-      return false
-    }
-    const changed = copy(updates.get(num) ?? d)
-    put(changed, 'Kids', text(`[${left.map((k) => k.text.trim()).join(' ')}]`))
-    updates.set(num, changed)
-    return true
+  /** The kids each field loses, by its number; 0 for the form's own /Fields. */
+  const losing = new Map<number, Set<number>>()
+  /** Each parent's kids, read once: a form's page can have a hundred fields under one parent. */
+  const kidsOf = new Map<number, Text[]>()
+  const kids = (num: number) => {
+    let list = kidsOf.get(num)
+    if (!list) kidsOf.set(num, (list = items(p, get(p.dictOf(num) ?? EMPTY, 'Kids'))))
+    return list
   }
-  const fields = items(p, get(form, 'Fields'))
-  const left = fields.filter((f) => !refOf(f) || keep(refOf(f), 0))
-  for (const n of gone) dropped.add(n)
+  const lose = (num: number, depth: number) => {
+    if (dropped.has(num) || depth > MAX_DEPTH) return
+    dropped.add(num)
+    const parent = refOf(get(p.dictOf(num) ?? EMPTY, 'Parent'))
+    const lost = losing.get(parent) ?? new Set<number>()
+    losing.set(parent, lost.add(num))
+    // A field whose widgets all go goes too.
+    const left = parent ? kids(parent) : []
+    if (left.length && left.every((k) => lost.has(refOf(k)))) lose(parent, depth + 1)
+  }
+  for (const num of annots) if (WIDGET.test(p.dictOf(num)?.mask ?? '')) lose(num, 0)
+  if (!dropped.size) return
+  const without = (list: Text[], lost: Set<number>) => text(`[${list.filter((k) => !lost.has(refOf(k))).map((k) => k.text.trim()).join(' ')}]`)
+  for (const [num, lost] of losing) {
+    const d = num ? p.dictOf(num) : null
+    if (!d || dropped.has(num)) continue
+    const changed = copy(updates.get(num) ?? d)
+    put(changed, 'Kids', without(kids(num), lost))
+    updates.set(num, changed)
+  }
   // Something else, like the tags of a tagged PDF, can still refer to them, so their answers and
   // the drawings of them go too.
   for (const n of dropped) {
@@ -262,11 +267,12 @@ function pruneFields(p: Parsed, annots: Set<number>, live: number[], updates: Ma
     updates.set(n, changed)
   }
   const newForm = copy(form)
-  if (left.length !== fields.length) put(newForm, 'Fields', text(`[${left.map((f) => f.text.trim()).join(' ')}]`))
+  const fields = items(p, get(form, 'Fields'))
+  const top = losing.get(0)
+  if (top && fields.some((f) => top.has(refOf(f)))) put(newForm, 'Fields', without(fields, top))
   // The calculation order lists fields too.
   const order = items(p, get(form, 'CO'))
-  const leftOrder = order.filter((f) => !dropped.has(refOf(f)))
-  if (leftOrder.length !== order.length) put(newForm, 'CO', text(`[${leftOrder.map((f) => f.text.trim()).join(' ')}]`))
+  if (order.some((f) => dropped.has(refOf(f)))) put(newForm, 'CO', without(order, dropped))
   if (newForm.text === form.text) return
   if (formNum) updates.set(formNum, newForm)
   else {
@@ -384,8 +390,9 @@ export interface PageChanges {
   removed: ReadonlyMap<number, readonly number[]>
   /** Deleted pages that undo brought back, each with the copy it put in their place. */
   restored: ReadonlyMap<number, number>
-  /** The pages' object numbers in order when the document opened. */
+  /** The pages' object numbers in order when the document opened, and now. */
   opened: readonly number[]
+  current: readonly number[]
 }
 
 /**
@@ -393,10 +400,10 @@ export interface PageChanges {
  * fields, and the page labels' places. Returns the file itself when there's nothing to change or
  * it can't be read.
  */
-export function pagesRemoved(bytes: Uint8Array, { removed, restored, opened }: PageChanges): Uint8Array {
+export function pagesRemoved(bytes: Uint8Array, { removed, restored, opened, current }: PageChanges): Uint8Array {
   try {
     const p = parse(bytes)
-    const live = p.pages()
+    const live = [...current]
     const liveSet = new Set(live)
     // Undo brings a page back as a new copy, which can be deleted again, and so on: a deleted
     // page is in the file as the last copy, if that's still there.
@@ -414,7 +421,7 @@ export function pagesRemoved(bytes: Uint8Array, { removed, restored, opened }: P
     }
     const updates = new Map<number, Text>()
     if (dead.size || moved.size) pruneOutline(p, dead, moved, updates)
-    if (dead.size) pruneFields(p, new Set([...dead].flatMap((n) => removed.get(n) ?? [])), live, updates)
+    if (dead.size) pruneFields(p, new Set([...dead].flatMap((n) => removed.get(n) ?? [])), updates)
     relabel(p, opened, restored, live, updates)
     if (!updates.size) return bytes
     for (const num of updates.keys()) p.dictOf(num)
