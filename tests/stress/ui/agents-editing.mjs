@@ -7,7 +7,7 @@
 //   cd src-tauri && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
 // SHOTS=dir saves screenshots and the agent's view of a slide and a page.
 import { writeFileSync } from 'node:fs'
-import { launch, start, check, done } from './harness.mjs'
+import { launch, start, check, done, giveName } from './harness.mjs'
 
 const MCP = process.env.MCP_URL ?? 'http://127.0.0.1:47812/mcp/agents-test-token'
 const shots = process.env.SHOTS
@@ -55,9 +55,9 @@ async function mcpClient(agent, clientName) {
 async function shareActive(page, name) {
   await page.getByRole('button', { name: 'Share on your network' }).click()
   const panel = page.getByRole('dialog', { name: 'Share on your network' })
-  await panel.getByLabel('Your name').fill(name)
   await panel.getByRole('button', { name: /^(Save and )?Share$/ }).click()
-  await page.getByLabel('Invite link').waitFor()
+  await giveName(page, name)
+  await page.getByLabel('Invite link', { exact: true }).waitFor()
   await page.keyboard.press('Escape')
 }
 

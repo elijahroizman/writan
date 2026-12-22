@@ -13,15 +13,14 @@
 
 import { stripExtension } from '../lib/kinds'
 import { isTauri, isWeb } from '../lib/platform'
+import { personName, useName } from '../state/name'
 import { collabHooks, getEditor, useWorkspace, wakeTab } from '../state/workspace'
 import {
   colorFor,
   collabRuntime,
-  displayName,
   engineTabs,
   keeperOf,
   seenChat,
-  setDisplayName,
   SHAREABLE,
   useArrivals,
   useChat,
@@ -44,10 +43,8 @@ import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parse
 
 export {
   colorFor,
-  displayName,
   keeperOf,
   seenChat,
-  setDisplayName,
   SHAREABLE,
   useArrivals,
   useChat,
@@ -813,7 +810,7 @@ export async function share(tabId: string, name: string): Promise<void> {
   await startHosting(tabId, name, false)
 }
 
-/** The host takes the name they typed to share, and their agents become theirs by it. */
+/** This copy takes the person's name, and their agents become theirs by it. */
 function rename(link: Link, name: string) {
   link.name = name
   link.transport?.send(JSON.stringify({ t: 'rename', name }))
@@ -825,6 +822,12 @@ function rename(link: Link, name: string) {
     agent.transport?.send(JSON.stringify({ t: 'rename', name: agent.name, owner: name }))
   }
 }
+
+// A name given or changed while documents are shared shows to the others right away.
+useName.subscribe(({ name }) => {
+  if (!name) return
+  for (const link of links.values()) if (!link.agent && !link.closed && link.name !== name) rename(link, name)
+})
 
 /** How long agents wait for a document to open to them. */
 const OPENING = 15_000
@@ -838,7 +841,7 @@ export async function openToAgents(tabId: string): Promise<void> {
   // A tab nobody has looked at yet loads its editor in the background first.
   if (!getEditor(tabId)) wakeTab(tabId)
   while (!getEditor(tabId) && Date.now() < until && useWorkspace.getState().tabs.some((t) => t.id === tabId)) await new Promise((r) => setTimeout(r, 25))
-  if (!links.has(tabId)) await startHosting(tabId, displayName() || 'The person sharing', true)
+  if (!links.has(tabId)) await startHosting(tabId, personName() || 'The person sharing', true)
   const link = links.get(tabId)
   if (!link) throw new Error(getEditor(tabId) ? 'Writan can’t open this document to agents.' : 'The document didn’t open in time.')
   await opened(link, until)

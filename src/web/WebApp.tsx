@@ -26,8 +26,9 @@ import { KINDS } from '../lib/kinds'
 import { analyticsShownOn, flushAnalytics, setAnalytics, track, useAnalytics } from '../state/analytics'
 import { listenForShortcuts } from '../state/keyboard'
 import { useRenderReport } from '../state/renderReport'
+import { MAX_NAME, personName, setPersonName } from '../state/name'
 import { getEditor, useWorkspace } from '../state/workspace'
-import { ANALYTICS_COOKIE, getCookie, NAME_COOKIE, setCookie } from './cookies'
+import { ANALYTICS_COOKIE, getCookie } from './cookies'
 import './web.css'
 
 const RenderReportDialog = lazy(() => import('../components/RenderReportDialog').then((m) => ({ default: m.RenderReportDialog })))
@@ -52,7 +53,7 @@ function targetFromHash(): string | null {
 
 /** The name and the analytics choice, once both are known. */
 function remembered(): { name: string } | null {
-  const name = getCookie(NAME_COOKIE)?.trim()
+  const name = personName()
   if (!name || getCookie(ANALYTICS_COOKIE) === null) return null
   return { name }
 }
@@ -92,15 +93,14 @@ function DownloadWritan({ place, primary }: { place: WebDownloadPlace; primary?:
 
 /** The two questions, asked once per browser. */
 function Onboarding({ onDone }: { onDone: (name: string) => void }) {
-  const [name, setName] = useState(() => getCookie(NAME_COOKIE) ?? '')
+  const [name, setName] = useState(personName)
   const [analytics, setAnalyticsOn] = useState(() => analyticsShownOn(useAnalytics.getState().choice))
   const [error, setError] = useState<string | null>(null)
   const finish = () => {
-    const who = name.trim()
-    if (!who) return setError('Type the name others will see.')
-    setCookie(NAME_COOKIE, who)
+    if (!name.trim()) return setError('Type the name others will see.')
+    setPersonName(name)
     setAnalytics(analytics)
-    onDone(who)
+    onDone(personName())
   }
   return (
     <div className="web-center">
@@ -115,7 +115,7 @@ function Onboarding({ onDone }: { onDone: (name: string) => void }) {
         <Logo size={48} />
         <h1 id="web-welcome-title">Edit together in Writan</h1>
         <p className="muted">Someone shared a document with you. Two things first, and then you’re in.</p>
-        <TextField label="Your name" value={name} placeholder="How others see you" autoFocus maxLength={64} onChange={(e) => setName(e.target.value)} />
+        <TextField label="Your name" value={name} placeholder="How others see you" autoFocus maxLength={MAX_NAME} onChange={(e) => setName(e.target.value)} />
         <div className="web-usage">
           <span className="plugin-text">
             <span className="settings-label">Help make Writan better</span>

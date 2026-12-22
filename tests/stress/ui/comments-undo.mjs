@@ -3,7 +3,7 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import JSZip from 'jszip'
-import { launch, start, open, tabs, check, done, TMP } from './harness.mjs'
+import { launch, start, open, tabs, check, done, giveName, TMP } from './harness.mjs'
 
 const source = join(TMP, 'comments-undo-source.docx')
 const savedCopy = join(TMP, 'comments-undo-saved.docx')
@@ -34,9 +34,9 @@ const parts = async () => {
 await page.locator('.docx-stage').click()
 await page.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a')
 await page.getByRole('button', { name: /Add comment/ }).click()
-await page.getByPlaceholder('Your name').fill('Ada')
 await page.getByPlaceholder('Add a comment').fill('Needs a sharper verb')
 await page.getByRole('button', { name: 'Comment', exact: true }).click()
+await giveName(page, 'Ada')
 await commentText.waitFor()
 check('posting a comment shows it', await commentText.isVisible())
 check('posting a comment marks the document unsaved', (await tabs(page)).some((t) => t.dirty))
