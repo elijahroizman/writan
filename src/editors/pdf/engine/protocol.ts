@@ -409,7 +409,11 @@ export interface Api {
   outline(): OutlineItem[]
   rotate(keys: number[], quarterTurns: number): PageInfo[]
   move(key: number, to: number): PageInfo[]
-  duplicate(key: number): PageInfo[]
+  /**
+   * Copy a page after itself. Its form fields get names of their own: `names`, by the ones they're
+   * copied from, or new ones, which come back so a recovered document can be given the same.
+   */
+  duplicate(key: number, names?: Record<string, string>): { pages: PageInfo[]; names: Record<string, string> }
   insertBlank(at: number, width: number, height: number): PageInfo[]
   insertPdf(at: number, bytes: ArrayBuffer, password?: string): { pages: PageInfo[]; count: number }
   insertPdfs(at: number, files: { name: string; bytes: ArrayBuffer }[]): { pages: PageInfo[]; count: number }

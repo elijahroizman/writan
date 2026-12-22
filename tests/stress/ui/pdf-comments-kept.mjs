@@ -140,7 +140,7 @@ try {
   const copy = await page.evaluate(async (key) => {
     const engine = [...window.__pdfEngines].at(-1)
     const out = new Uint8Array(await engine.call('extract', [[key]]))
-    const pages = await engine.call('duplicate', [key])
+    const { pages } = await engine.call('duplicate', [key])
     const second = await engine.call('annotations', [pages[1].key])
     const flat = new Uint8Array(await engine.call('flatten', []))
     return { out: [...out], second: second.map((a) => a.raw.contents), saved: [...new Uint8Array(await engine.call('save', []))], flat: flat.length }

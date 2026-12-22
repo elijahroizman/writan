@@ -617,13 +617,13 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     const key = keyAt(index)
     addPages(async () => {
       const pageIdx = indexOfKey(key)
-      const p = await call((s) => s.engine.call('duplicate', [key]))
+      const { pages: p, names } = await call((s) => s.engine.call('duplicate', [key]))
       return {
         pages: p,
         at: p.findIndex((x) => x.key === key) + 1,
         count: 1,
         wal: () => {
-          if (pageIdx >= 0) walRef.current.record({ t: 'duplicatePage', page: pageIdx })
+          if (pageIdx >= 0) walRef.current.record({ t: 'duplicatePage', page: pageIdx, ...(Object.keys(names).length && { names }) })
           else walRef.current.invalidate()
         },
       }

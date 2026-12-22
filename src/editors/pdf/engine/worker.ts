@@ -19,7 +19,7 @@ import { recoverFile } from './recover'
 import { Priority, WESTERN } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
 import { attachedFile, find, hasLayers, HIDDEN_KEY, hideLayers, keepLayers, LayeredFile, openReader, readLayers, States } from './layers'
-import { ALIAS, dropXfa, joinFields, parse, prepareImport } from './relink'
+import { ALIAS, dropXfa, JOIN, joinFields, parse, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { readPdfDate } from '../notes'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
@@ -3298,12 +3298,23 @@ interface PageMark extends MarkRef {
   removed: boolean
 }
 
-function hasUnnumbered(index: number): boolean {
+/** PDFium makes the annotations kept in a page's list itself objects, with numbers, once a form is shown the page. */
+function numberMarks(index: number, docPtr = ctx().docPtr) {
   let found = false
-  eachAnnot(index, (_, num) => {
-    if (!num) found = true
-  })
-  return found
+  for (let i = mod.EPDFPage_GetAnnotCountRaw(docPtr, index) - 1; i >= 0 && !found; i--) {
+    const annot = mod.EPDFPage_GetAnnotRaw(docPtr, index, i)
+    if (!annot) continue
+    found = !mod.EPDFAnnot_GetObjectNumber(annot)
+    mod.FPDFPage_CloseAnnot(annot)
+  }
+  if (!found) return
+  // The open document's pages are looked at before PDFium draws on them (watchPages).
+  const own = docPtr === ctx().docPtr ? ctx().acquirePage(index) : null
+  const pagePtr = own?.pagePtr ?? mod.FPDF_LoadPage(docPtr, index)
+  if (!pagePtr) return
+  openForm(pagePtr, docPtr).close()
+  if (own) own.release()
+  else mod.FPDF_ClosePage(pagePtr)
 }
 
 /** Do something with a page's marks (its annotations but links and form fields), in order, while they're open. */
@@ -3311,8 +3322,7 @@ function withMarks<T>(key: number, fn: (marks: PageMark[], pagePtr: number) => T
   const pc = ctx().acquirePage(indexOf(key))
   const marks: PageMark[] = []
   try {
-    // PDFium makes the annotations kept in the page's list itself objects, with numbers, once a form is shown the page.
-    if (hasUnnumbered(indexOf(key))) openForm(pc.pagePtr).close()
+    numberMarks(indexOf(key))
     for (let i = 0, n = mod.FPDFPage_GetAnnotCount(pc.pagePtr); i < n; i++) {
       const annot = mod.FPDFPage_GetAnnot(pc.pagePtr, i)
       if (!annot) continue
@@ -3940,26 +3950,113 @@ function move(key: number, to: number) {
   return readPages()
 }
 
-function duplicate(key: number) {
+/**
+ * Copy a page after itself. Its form fields are fields of their own, with names the form doesn't use
+ * yet: `names`, or ones chosen here, which come back for the journal, so that a replay gives the same.
+ */
+function duplicate(key: number, names?: Record<string, string>): { pages: PageInfo[]; names: Record<string, string> } {
   const index = indexOf(key)
   const docPtr = ctx().docPtr
   picturesAdded = true
-  settleDrawings()
   let fields = false
+  let parents = false
   eachAnnot(index, (annot) => {
-    if (mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.WIDGET) fields = true
+    if (mod.FPDFAnnot_GetSubtype(annot) !== PdfAnnotationSubtype.WIDGET) return
+    fields = true
+    if (mod.FPDFAnnot_HasKey(annot, 'Parent')) parents = true
   })
-  if (fields) {
-    // PDFium copies a field without telling the form, which then knows two of one name as the first.
-    // The copy comes in as an inserted page does, whose fields get names of their own and join the form.
+  if (parents) numberMarks(index)
+  settleDrawings()
+  if (parents) {
+    // PDFium can't copy a field above its boxes, so the page comes in as an inserted one does.
     const bytes = ownNames(() => plainCopy(docPtr))
     if (marksRemoved) dropRemoved(bytes)
-    importPages(docPtr, bytes, '', index + 1, { indices: [index], saved: true, join: true, dest: bytes })
-  } else {
-    if (!ownNames(() => withIndices([index], (ptr) => mod.FPDF_ImportPagesByIndex(docPtr, docPtr, ptr, 1, index + 1)))) throw new Error('Couldn’t duplicate the page')
-    ownPopups(index + 1)
+    const added = importPages(docPtr, bytes, '', index + 1, { indices: [index], saved: true, join: true, dest: bytes, names })
+    return { pages: readPages(), names: added.names }
   }
-  return readPages()
+  if (!ownNames(() => withIndices([index], (ptr) => mod.FPDF_ImportPagesByIndex(docPtr, docPtr, ptr, 1, index + 1)))) throw new Error('Couldn’t duplicate the page')
+  ownPopups(index + 1)
+  const given = fields ? renameFields(index + 1, names) : {}
+  return { pages: readPages(), names: given }
+}
+
+/**
+ * Names given to fields since the file was opened that a save can have put in the file's form. They
+ * aren't given again, even once their page is gone: a document recovered from that file finds them there.
+ */
+const fieldNames = new Set<string>()
+/** The ones given since the last save. */
+const newFieldNames = new Set<string>()
+
+/**
+ * Give the fields on a page PDFium copied names of their own, and mark them to join the form when
+ * it's saved. Each is one object with its box, so that's all that ties it to the field it's a copy of.
+ */
+function renameFields(index: number, names: Record<string, string> = {}): Record<string, string> {
+  const { docPtr } = ctx()
+  /** Calls `fn` with each field on a page, while a form that knows the page is open. */
+  const eachField = (i: number, shown: boolean, fn: (annot: number, form: number) => void) => {
+    const pagePtr = shown ? mod.FPDF_LoadPage(docPtr, i) : 0
+    const info = mod.PDFiumExt_OpenFormFillInfo()
+    const form = mod.PDFiumExt_InitFormFillEnvironment(docPtr, info)
+    if (pagePtr) mod.FORM_OnAfterLoadPage(pagePtr, form)
+    try {
+      for (let k = shown ? i : mod.FPDF_GetPageCount(docPtr) - 1; k >= (shown ? i : 0); k--) {
+        if (!shown && k === i) continue
+        eachAnnot(k, (annot) => {
+          if (mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.WIDGET) fn(annot, form)
+        })
+      }
+    } finally {
+      if (pagePtr) mod.FORM_OnBeforeClosePage(pagePtr, form)
+      mod.PDFiumExt_ExitFormFillEnvironment(form)
+      mod.PDFiumExt_CloseFormFillInfo(info)
+      if (pagePtr) mod.FPDF_ClosePage(pagePtr)
+    }
+  }
+  const used = new Set(fieldNames)
+  // Every other page's.
+  eachField(index, false, (annot, form) => used.add(wide((buf, len) => mod.FPDFAnnot_GetFormFieldName(form, annot, buf, len)) || annotString(annot, 'T')))
+  // A name with a dot in it is the full name of a field under another.
+  const taken = (name: string) => used.has(name) || [...used].some((n) => n.startsWith(`${name}.`) || name.startsWith(`${n}.`))
+  /** The new names, by the old ones. */
+  const given = new Map<string, string>()
+  const olds = new Map<number, string>()
+  const rename = () =>
+    eachAnnot(index, (annot, _, place) => {
+      if (mod.FPDFAnnot_GetSubtype(annot) !== PdfAnnotationSubtype.WIDGET || !mod.FPDFAnnot_HasKey(annot, 'T')) return
+      const name = olds.get(place) ?? annotString(annot, 'T')
+      olds.set(place, name)
+      let to = given.get(name) ?? (Object.hasOwn(names, name) ? names[name] : undefined)
+      for (let k = 2; to === undefined; k++) if (!taken(`${name}_${k}`)) to = `${name}_${k}`
+      given.set(name, to)
+      used.add(to)
+      setAnnotString(annot, 'T', to)
+      // One from inserted pages is marked already, with its own form's fonts.
+      if (!mod.FPDFAnnot_HasKey(annot, JOIN)) setAnnotString(annot, JOIN, 'true')
+    })
+  rename()
+  // The form can have a field of that name that's on no page. Then PDFium takes the copy for that one.
+  for (let tries = 0; given.size && tries < 100; tries++) {
+    const own = new Set<number>()
+    const as: [name: string, field: number][] = []
+    eachField(index, true, (annot, form) => {
+      own.add(mod.EPDFAnnot_GetObjectNumber(annot))
+      as.push([annotString(annot, 'T'), mod.EPDFAnnot_GetFormFieldObjectNumber(form, annot)])
+    })
+    const strangers = new Set(as.filter(([, field]) => !own.has(field)).map(([name]) => name))
+    let again = false
+    for (const [old, name] of given) {
+      if (!strangers.has(name) || Object.hasOwn(names, old)) continue
+      given.delete(old)
+      again = true
+    }
+    if (!again) break
+    rename()
+  }
+  for (const name of given.values()) newFieldNames.add(name)
+  if (given.size) joinOnSave = true
+  return Object.fromEntries(given)
 }
 
 /** PDFium's copy of a popup still belongs to the mark on the page before, which it was copied from: give it to that mark's copy, which has the same place. */
@@ -4104,11 +4201,13 @@ const removedPages = new Map<number, number[]>()
 const restoredPages = new Map<number, number>()
 
 /**
- * Copy pages (all, or `indices`) of the PDF in `bytes` into `destPtr` at `at`; returns how many.
+ * Copy pages (all, or `indices`) of the PDF in `bytes` into `destPtr` at `at`; returns how many, and
+ * the new names fields were given.
  * `saved`: the bytes are PDFium's own output already. `join`: the fields join the form of
- * `destPtr`, which is the open document, under names it doesn't use yet.
+ * `destPtr`, which is the open document, under names it doesn't use yet, or `names`. `dest` is that
+ * document as PDFium saves it, when the caller has it.
  */
-function importPages(destPtr: number, bytes: Uint8Array, password: string, at: number, { indices, saved = false, join = false, dest }: { indices?: number[]; saved?: boolean; join?: boolean; dest?: Uint8Array } = {}) {
+function importPages(destPtr: number, bytes: Uint8Array, password: string, at: number, { indices, saved = false, join = false, dest, names }: { indices?: number[]; saved?: boolean; join?: boolean; dest?: Uint8Array; names?: Record<string, string> } = {}) {
   if (join) picturesAdded = true
   let src = openSource(bytes, password)
   try {
@@ -4116,13 +4215,18 @@ function importPages(destPtr: number, bytes: Uint8Array, password: string, at: n
     const picked = indices ?? Array.from({ length: all }, (_, i) => i)
     // Only annotations (form fields, popups) have a /Parent the import would break.
     let relinked = false
+    let given: Record<string, string> = {}
     if (picked.some((i) => mod.EPDFPage_GetAnnotCountRaw(src.docPtr, i) > 0)) {
       // Some of the pages: their numbers in `bytes`, so parent fields keep only kids on them.
       const docPtr = src.docPtr
-      const pages = saved && picked.length < all ? new Set(picked.map((i) => mod.EPDFDoc_GetPageObjectNumberByIndex(docPtr, i))) : undefined
+      const pages = saved ? new Set(picked.map((i) => mod.EPDFDoc_GetPageObjectNumberByIndex(docPtr, i))) : undefined
       // Renamed fields get new strings, which an encrypted copy would need to encrypt.
       if (join && mod.EPDF_IsEncrypted(docPtr)) mod.EPDF_RemoveEncryption(docPtr)
-      const fixed = prepareImport(saved ? bytes : saveDocument(docPtr), pages, join ? () => dest ?? plainCopy(destPtr) : undefined)
+      // A popup or field in a page's list itself would keep pointing into this document, which closes.
+      if (!saved) for (const i of picked) numberMarks(i, docPtr)
+      const fixed = prepareImport(saved ? bytes : saveDocument(docPtr), pages, join ? () => dest ?? plainCopy(destPtr) : undefined, { names, used: fieldNames })
+      given = fixed?.names ?? {}
+      if (join) for (const name of fixed?.fields ?? []) newFieldNames.add(name)
       if (fixed) {
         const relinkedSrc = openSource(fixed.bytes, password)
         src.close()
@@ -4133,14 +4237,14 @@ function importPages(destPtr: number, bytes: Uint8Array, password: string, at: n
     }
     if (!withIndices(picked, (ptr) => mod.FPDF_ImportPagesByIndex(destPtr, src.docPtr, ptr, picked.length, at))) throw new Error('Couldn’t insert the pages')
     if (relinked) restoreParents(destPtr, at, picked.length)
-    return picked.length
+    return { count: picked.length, names: given }
   } finally {
     src.close()
   }
 }
 
 function insertPdf(at: number, bytes: ArrayBuffer, password = '') {
-  const count = importPages(ctx().docPtr, new Uint8Array(bytes), password, at, { join: true })
+  const { count } = importPages(ctx().docPtr, new Uint8Array(bytes), password, at, { join: true })
   return { pages: readPages(), count }
 }
 
@@ -4212,6 +4316,7 @@ function restorePages(token: number) {
 async function extract(keys: number[]) {
   const indices = keys.map(indexOf)
   const docPtr = ctx().docPtr
+  indices.forEach((i) => numberMarks(i))
   settleDrawings()
   if (!indices.some((i) => mod.EPDFPage_GetAnnotCountRaw(docPtr, i) > 0)) return trimmed(new Uint8Array(await task(engine.extractPages(doc!, indices))))
   // Pages with form fields or popups go through importPages, so their links come along.
@@ -4317,6 +4422,8 @@ async function open(bytes: ArrayBuffer, password: string, shown?: Layers): Promi
   watchPages()
   hasForms = mod.FPDF_GetFormType(ctx().docPtr) !== 0
   joinOnSave = false
+  fieldNames.clear()
+  newFieldNames.clear()
   xfaStale = false
   marksRemoved = false
   givenNames.clear()
@@ -4367,6 +4474,8 @@ function isSigned(): boolean {
 
 async function save(): Promise<ArrayBuffer> {
   settleDrawings()
+  for (const name of newFieldNames) fieldNames.add(name)
+  newFieldNames.clear()
   let bytes = writtenDocument()
   if (fontUndo.length) bytes = withoutFonts(bytes, fontUndo)
   const pages = doc!.pages

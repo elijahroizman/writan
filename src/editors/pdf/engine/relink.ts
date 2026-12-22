@@ -11,18 +11,17 @@
 // PDFium can't edit the document's /AcroForm, so each save adds the marked fields to it
 // (joinFields).
 
-/** The key a field's /Parent travels under during an import. */
-export const ALIAS = 'WritanParent'
+/** The key a field's /Parent travels under during an import. It's as long as that, so it fits in its place. */
+export const ALIAS = 'WrtPar'
 /** The key that marks an inserted top field until a save adds it to the form. Its value is the
  *  source form's /DR, for the save to merge, or true. */
-const JOIN = 'WritanJoin'
+export const JOIN = 'WritanJoin'
 const EMPTY: Text = { text: '<<>>', mask: '<<>>' }
 
 const PAGE_NODE = /\/Type\s*\/Pages?(?![^\s/<>[\](){}%])/
 const PAGES_NODE = /\/Type\s*\/Pages(?![^\s/<>[\](){}%])/
 const WIDGET = /\/Subtype\s*\/Widget(?![^\s/<>[\](){}%])/
 const PARENT_REF = /\/Parent(\s*)(\d+)(\s+\d+\s+R)/g
-const KIDS = /\/Kids\s*\[([^\]]*)\]/g
 const REF = /(\d+)\s+(\d+)\s+R/g
 const SPACE = new Set([0x00, 0x09, 0x0a, 0x0c, 0x0d, 0x20])
 const DELIMITER = /[\s/<>[\](){}%]/
@@ -383,19 +382,47 @@ export function parse(bytes: Uint8Array) {
   }
   const root = refOf(get(trailer, 'Root'))
   const catalog = dictOf(root)
-  /** The page objects, in order, by the page tree. */
-  const pages = () => {
+  /** The page objects, in order, by the page tree. `nodes` gets the ones above them. */
+  const pages = (nodes: number[] = []) => {
     const out: number[] = []
     const seen = new Set<number>()
     const walk = (num: number) => {
       const d = dictOf(num)
       if (!d || seen.has(num)) return
       seen.add(num)
-      if (PAGES_NODE.test(d.mask)) for (const kid of listOf(get(d, 'Kids'))) walk(kid)
-      else out.push(num)
+      if (PAGES_NODE.test(d.mask)) {
+        nodes.push(num, refOf(get(d, 'Kids')))
+        for (const kid of listOf(get(d, 'Kids'))) walk(kid)
+      } else out.push(num)
     }
     if (catalog) walk(refOf(get(catalog, 'Pages')))
     return out
+  }
+  const tree = () => {
+    const nodes: number[] = []
+    return [...pages(nodes), ...nodes]
+  }
+  /** The objects some pages use, but not what's on other pages. A field comes with the ones above it, but not everything under those. */
+  const used = (pageNums: Iterable<number>) => {
+    const seen = new Set(pageNums)
+    // What isn't a dictionary is an array or a plain value.
+    const maskOf = (o: (typeof objects)[number]) => {
+      if (o.dict === undefined) o.dict = readDict(bytes, o.start, o.end)
+      return o.dict?.mask ?? latin1(bytes.subarray(o.start, o.end)).replace(/^\s*\d+\s+\d+\s+obj/, '')
+    }
+    // A Set visits what's added while it's iterated.
+    for (const num of seen) {
+      const o = byNum.get(num)
+      if (!o) continue
+      let mask = maskOf(o)
+      const kids = o.dict ? entries(o.dict).get('Kids') : undefined
+      if (kids) mask = mask.slice(0, kids[0]) + mask.slice(kids[2])
+      for (const ref of refs(mask)) {
+        const to = byNum.get(ref)
+        if (to && !seen.has(ref) && !PAGE_NODE.test(maskOf(to))) seen.add(ref)
+      }
+    }
+    return [...seen].flatMap((num) => byNum.get(num) ?? [])
   }
   /** The top fields of the widgets on `pageNums`, in order. */
   const topFields = (pageNums: number[]) => {
@@ -446,6 +473,8 @@ export function parse(bytes: Uint8Array) {
     topFields,
     nameOf,
     baseFont,
+    used,
+    tree,
     encrypted: !!get(trailer, 'Encrypt'),
   }
 }
@@ -458,7 +487,8 @@ export function parse(bytes: Uint8Array) {
  * of the form along. With `join`, the pages' fields join the form of the document they go into:
  * a top field whose name the document uses gets a new one, and it carries the source form's /DA
  * and /DR, with a font that has another font's name in the document renamed. `join` gives the
- * document as PDFium saves it, without its encryption. Returns null
+ * document as PDFium saves it, without its encryption. `names` are new names to give, by the old
+ * ones, and `used` ones not to; the names given come back, and `fields` has all of them. Returns null
  * when there is nothing to change, and throws when the file isn't laid out that way, since
  * copying its pages would break their fields. `joined` says whether any fields came along to
  * join the form.
@@ -467,7 +497,8 @@ export function prepareImport(
   bytes: Uint8Array,
   pages?: ReadonlySet<number>,
   join?: () => Uint8Array,
-): { bytes: Uint8Array; joined: boolean } | null {
+  { names = {}, used = new Set() }: { names?: Readonly<Record<string, string>>; used?: ReadonlySet<string> } = {},
+): { bytes: Uint8Array; joined: boolean; names: Record<string, string>; fields: string[] } | null {
   const p = parse(bytes)
   const { objects, dictOf, listOf } = p
 
@@ -479,25 +510,32 @@ export function prepareImport(
     for (const num of wanted) for (const m of (dictOf(num)?.mask ?? '').matchAll(PARENT_REF)) wanted.add(Number(m[2]))
   }
 
+  /** The objects that come along: with `pages`, only what those use, which in a big form is a small part. */
+  const near = pages ? p.used(pages) : objects
   let changed = false
   let joined = false
-  // A field that came in with earlier inserted pages may still be marked.
-  for (const o of objects) {
+  // A field that came in with earlier inserted pages may still be marked, with its form's fonts.
+  const marks = new Map<number, Text>()
+  const newNames = new Map<string, string>()
+  const fields = new Set<string>()
+  for (const o of near) {
     const d = dictOf(o.num)
     if (d?.mask.includes(`/${JOIN}`)) {
+      const mark = get(d, JOIN)
+      if (mark && (refOf(mark) || mark.mask.startsWith('<<'))) marks.set(o.num, mark)
       drop(d, JOIN)
       changed = true
     }
   }
   if (join) {
-    const tops = p.topFields(p.pages())
+    const tops = p.topFields(pages ? p.pages().filter((n) => pages.has(n)) : p.pages())
     joined = tops.length > 0
     // A string can't be moved into another object of an encrypted file; the worker decrypts first.
     if (joined && !p.encrypted) {
       // The document's top field names, on its pages and in its /AcroForm (a deleted page's field
       // stays there), and the fonts its form has or will have once a save merges what earlier
       // inserts carry.
-      const listed = new Set<string>()
+      const listed = new Set(used)
       const fonts = new Map<string, string>()
       let known = true
       try {
@@ -525,18 +563,22 @@ export function prepareImport(
       const taken = (name: string) => !known || listed.has(name) || [...listed].some((n) => n.startsWith(name + '.') || name.startsWith(n + '.'))
       // Top fields of one name in the source are one field there, so they get one new name.
       const own = new Set(tops.map(p.nameOf))
-      const newNames = new Map<string, string>()
       for (const num of tops) {
         const name = p.nameOf(num)
-        if (name === null || !taken(name)) continue
-        let to = newNames.get(name)
+        if (name === null) continue
+        if (!taken(name)) {
+          fields.add(name)
+          continue
+        }
+        let to = newNames.get(name) ?? (Object.hasOwn(names, name) ? names[name] : undefined)
         if (to === undefined) {
           let k = 2
           while (taken(`${name}_${k}`) || own.has(`${name}_${k}`)) k++
           to = `${name}_${k}`
           own.add(to)
-          newNames.set(name, to)
         }
+        newNames.set(name, to)
+        fields.add(to)
         put(dictOf(num)!, 'T', encodeString(to))
       }
 
@@ -583,7 +625,7 @@ export function prepareImport(
       // Before the form's own /DA changes below.
       const da = form && get(form, 'DA')
       if (renamed.size) {
-        for (const o of objects) {
+        for (const o of near) {
           const d = dictOf(o.num)
           const v = d?.mask.includes('/DA') ? get(d, 'DA') : undefined
           if (d && v) put(d, 'DA', fixDa(v))
@@ -593,14 +635,38 @@ export function prepareImport(
         const d = dictOf(num)!
         // Both are inherited, so on the top field they reach every field below it.
         if (da && !get(d, 'DA')) put(d, 'DA', fixDa(da))
-        put(d, JOIN, carried ?? { text: 'true', mask: 'true' })
+        put(d, JOIN, marks.get(num) ?? carried ?? { text: 'true', mask: 'true' })
       }
       changed = true
     }
   }
 
   const parents = new Set<number>()
-  for (const o of objects) {
+  // Popups and fields a page keeps in its list itself, which PDFium doesn't always make objects.
+  for (const num of pages ?? p.pages()) {
+    const page = dictOf(num)
+    const list = page ? get(page, 'Annots') : undefined
+    const own = p.byNum.get(refOf(list))
+    if (own) {
+      for (let i = own.start; i < own.end; i++) {
+        if (bytes[i] !== 0x3c || bytes[i + 1] !== 0x3c) continue
+        const d = scanDict(bytes, i, own.end)
+        if (!d) break
+        for (const m of d.mask.matchAll(PARENT_REF)) {
+          bytes.set(ascii(ALIAS), i + m.index + 1)
+          parents.add(Number(m[2]))
+        }
+        i = d.end - 1
+      }
+    } else if (list?.mask.includes('/Parent')) {
+      edit(list, PARENT_REF, (m) => {
+        parents.add(Number(m[2]))
+        return `/${ALIAS}${m[1]}${m[2]}${m[3]}`
+      })
+      put(page!, 'Annots', list)
+    }
+  }
+  for (const o of near) {
     const d = dictOf(o.num)
     if (!d || PAGE_NODE.test(d.mask) || !d.mask.includes('/Parent')) continue
     edit(d, PARENT_REF, (m) => {
@@ -613,16 +679,22 @@ export function prepareImport(
     const d = dictOf(num)
     if (!d) continue
     if (!/\/Type[\s/]/.test(d.mask)) edit(d, /^<</g, () => '<</Type/Annot')
-    if (wanted) edit(d, KIDS, (m) => `/Kids[${[...m[1].matchAll(REF)].filter((r) => wanted.has(Number(r[1]))).map((r) => `${r[1]} ${r[2]} R`).join(' ')}]`)
+    // The list can be an object of its own.
+    if (wanted && get(d, 'Kids')) {
+      const kids = `[${listOf(get(d, 'Kids')).filter((n) => wanted.has(n)).map((n) => `${n} ${p.byNum.get(n)?.gen ?? 0} R`).join(' ')}]`
+      put(d, 'Kids', { text: kids, mask: kids })
+    }
   }
 
-  return { bytes: rewrite(bytes, p, (o) => (o.dict && !o.dict.stream ? o.dict.text : undefined)), joined }
+  // Only the page tree and what comes along, so PDFium has little to open.
+  const kept = pages && new Set([...near.map((o) => o.num), refOf(get(p.trailer, 'Root')), ...p.tree()])
+  return { bytes: rewrite(bytes, p, (o) => (o.dict && !o.dict.stream ? o.dict.text : undefined), kept), joined, names: Object.fromEntries(newNames), fields: [...fields] }
 }
 
-/** The file again, each object in its place with `textOf` its new dictionary, and a new cross-reference table. */
-export function rewrite(bytes: Uint8Array, p: ReturnType<typeof parse>, textOf: (o: ReturnType<typeof parse>['objects'][number]) => string | undefined) {
-  const { objects } = p
-  const parts: Uint8Array[] = [bytes.subarray(0, objects[0].start)]
+/** The file again, each object (or `only` some) in its place with `textOf` its new dictionary, and a new cross-reference table. */
+export function rewrite(bytes: Uint8Array, p: ReturnType<typeof parse>, textOf: (o: ReturnType<typeof parse>['objects'][number]) => string | undefined, only?: ReadonlySet<number>) {
+  const parts: Uint8Array[] = [bytes.subarray(0, p.objects[0].start)]
+  const objects = only ? p.objects.filter((o) => only.has(o.num)) : p.objects
   let length = parts[0].length
   const offsets = new Map<number, [number, number]>()
   for (const o of objects) {
