@@ -307,14 +307,15 @@ fn cell_needs_origin(c: &Element) -> bool {
     let plain_children = c.elements().all(|e| match e.local.as_str() {
         // An empty `v`: a formula nobody has calculated, which the writer keeps.
         "v" => !e.text().is_empty() && e.attrs.is_empty(),
-        "f" => e.attrs.is_empty() || (is_default_aca(e) && !e.text().is_empty()),
+        "f" => e.attrs.is_empty(),
         _ => false,
     });
     !(plain_attrs && plain_type && plain_children)
 }
 
 /// Whether an `f`'s only attribute is `aca="false"`, which LibreOffice writes on every formula.
-/// That's what leaving it out means, so it isn't worth keeping each cell's markup for.
+/// That's what leaving it out means, so the origin doesn't keep the formula (see
+/// [`compact_origin`]).
 fn is_default_aca(f: &Element) -> bool {
     matches!(f.attrs.as_slice(), [a] if a.ns.is_none() && a.prefix.is_none() && a.local == "aca" && a.value == "false")
 }
@@ -322,9 +323,13 @@ fn is_default_aca(f: &Element) -> bool {
 /// A cell's origin without what the model holds and the writer always writes again: the address,
 /// the style and the value. Only whether there is a value matters then, so any value is `0`.
 /// A shared string keeps its index, which the writer looks for. Shared formulas' other cells
-/// then become the same few elements, which [`ShellNames::bare_formula`] shares between them.
+/// then become the same few elements, which [`ShellNames::shared_origin`] shares between them, and
+/// so do LibreOffice's formulas. Those still get an origin, though it says nothing: a change in a
+/// recovery file or from someone on another version names origins by their place among the
+/// sheet's ([`crate::model::wire`]), so which cells have one can't change.
 fn compact_origin(c: &Element) -> Element {
     let mut c = c.clone();
+    c.children.retain(|n| !matches!(n, Node::Element(f) if f.is(ns::X, "f") && is_default_aca(f) && !f.text().is_empty()));
     for local in ["r", "s"] {
         if let Some(a) = c.attrs.iter_mut().find(|a| a.ns.is_none() && a.local == local) {
             a.value = String::new();
@@ -782,7 +787,7 @@ fn try_scan_plain_row(
             continue;
         }
         let mut formula: Option<Box<String>> = None;
-        let mut bare = None;
+        let mut shape = None;
         let default_aca = b[p..].starts_with(DEFAULT_ACA);
         if default_aca || b[p..].starts_with(b"<f>") {
             p += if default_aca { DEFAULT_ACA.len() } else { 3 };
@@ -801,13 +806,14 @@ fn try_scan_plain_row(
             } else if default_aca {
                 return None;
             }
+            shape = default_aca.then_some("aca");
             p += 4;
         } else if b[p..].starts_with(b"<f/>") {
             p += 4;
         } else if b[p..].starts_with(b"<f ") {
             // A formula without text (a shared formula's other cell), which keeps its markup.
             let end = scan_empty_formula(b, p)?;
-            bare = Some(&content[p..end]);
+            shape = Some(&content[p..end]);
             p = end;
         }
         let v_slice = if b[p..].starts_with(b"<v>") {
@@ -855,8 +861,8 @@ fn try_scan_plain_row(
             (b'S', Some(v)) => Value::Text(if v.contains("_x") { Arc::from(super::props::unescape(v)) } else { Arc::from(v) }),
             _ => return None,
         };
-        let origin = match bare {
-            Some(f) => bare_formula_origin(names, table.scope, &content[cell_start..p], f, v_slice)?,
+        let origin = match shape {
+            Some(f) => shared_formula_origin(names, table.scope, &content[cell_start..p], f, v_slice)?,
             None => Origin::default(),
         };
         next_col = col.saturating_add(1);
@@ -898,11 +904,11 @@ fn scan_empty_formula(b: &[u8], mut p: usize) -> Option<usize> {
     }
 }
 
-/// [`ShellNames::bare_formula`] for the scanner, which has checked that the cell's start tag
+/// [`ShellNames::shared_origin`] for the scanner, which has checked that the cell's start tag
 /// holds only `r`, `s` and `t`, once each and double-quoted.
 #[cold]
 #[inline(never)]
-fn bare_formula_origin(names: &mut ShellNames, scope: &[Attr], cell: &str, f: &str, v: Option<&str>) -> Option<Origin> {
+fn shared_formula_origin(names: &mut ShellNames, scope: &[Attr], cell: &str, f: &str, v: Option<&str>) -> Option<Origin> {
     let (mut order, mut kind) = (String::with_capacity(3), "");
     let mut rest = &cell[2..cell.find('>')?];
     while let Some((name, after)) = rest.split_once("=\"") {
@@ -914,7 +920,7 @@ fn bare_formula_origin(names: &mut ShellNames, scope: &[Attr], cell: &str, f: &s
         }
         rest = after;
     }
-    names.bare_formula(scope, cell, &order, kind, f, v, false)
+    names.shared_origin(scope, cell, &order, kind, f, v, false)
 }
 
 #[inline]
@@ -981,8 +987,8 @@ struct ShellNames {
     /// Each attribute name seen, with its prefix, local name and namespace, or `None` when the
     /// element parser should read it.
     attrs: Vec<(Box<str>, Option<AttrName>)>,
-    /// The origins of cells whose formula has no text of its own, by what sets them apart (see
-    /// [`ShellNames::bare_formula`]).
+    /// The origins that cells share, by what sets them apart (see
+    /// [`ShellNames::shared_origin`]).
     formulas: FxHashMap<Box<str>, Origin>,
 }
 
@@ -1005,15 +1011,16 @@ impl ShellNames {
         ShellNames { row: Name::from("row"), ns, attrs: Vec::new(), formulas: FxHashMap::default() }
     }
 
-    /// The origin of a cell whose formula has no text of its own: a shared formula's other cells
-    /// (`<c r s t><f t="shared" si/><v/></c>`), and those an array or data table fills. A
-    /// workbook can have hundreds of thousands, and [`compact_origin`] makes them alike but for
-    /// `f`, so cells written the same way share one. `cell` is the cell's source, `order` its
-    /// attribute names (only `r`, `s` and `t`), `kind` its type, `f` the formula's tag, and
+    /// The origin of a cell whose formula has no text of its own (a shared formula's other cells,
+    /// `<c r s t><f t="shared" si/><v/></c>`, and those an array or data table fills), or whose
+    /// formula LibreOffice wrote. A workbook can have hundreds of thousands, and
+    /// [`compact_origin`] makes them alike but for `f`, so cells written the same way share one.
+    /// `cell` is the cell's source, `order` its attribute names (only `r`, `s` and `t`), `kind`
+    /// its type, `f` what tells its formula apart (the tag, or `aca` for LibreOffice's), and
     /// `v_first` whether the value comes before it. `None` when the element path should read it.
     #[allow(clippy::too_many_arguments)]
     #[inline(never)]
-    fn bare_formula(
+    fn shared_origin(
         &mut self,
         scope: &[Attr],
         cell: &str,
@@ -1322,9 +1329,10 @@ fn fast_cell(
         }));
     }
     let (mut v, mut f): (Option<Cow<str>>, Option<Cow<str>>) = (None, None);
-    // A formula without text (a shared formula's other cell) keeps its markup: `f`'s source,
-    // whether `v` came first, and whether any text lay between the children.
-    let mut bare: Option<String> = None;
+    // A formula without text (a shared formula's other cell) keeps its markup, and LibreOffice's
+    // formulas an origin: what tells `f` apart in it (its source, or `aca`), whether `v` came
+    // first, and whether any text lay between the children.
+    let mut shape: Option<String> = None;
     let (mut v_first, mut text) = (false, false);
     if !empty {
         loop {
@@ -1341,16 +1349,24 @@ fn fast_cell(
                     }
                     match text_until_end(cur, name)? {
                         Some(text) if default_aca && text.is_empty() => return Ok(None),
+                        Some(text) if default_aca => {
+                            shape = Some("aca".into());
+                            v_first = v.is_some();
+                            f = Some(text);
+                        }
                         Some(text) => *slot = Some(text),
                         None => return Ok(None),
                     }
                 }
-                // `<f/>`: a shared formula's other cell. `<v/>` keeps its markup.
+                Event::Empty(e) if e.name().as_ref() == "v" && v.is_none() && e.attributes().next().is_none() => {
+                    v = Some(Cow::Borrowed(""))
+                }
+                // `<f/>`: a shared formula's other cell.
                 Event::Empty(e) if e.name().as_ref() == "f" && f.is_none() && e.attributes().next().is_none() => {
                     f = Some(Cow::Borrowed(""))
                 }
                 Event::Empty(e) if e.name().as_ref() == "f" && f.is_none() => {
-                    bare = Some(e.to_string());
+                    shape = Some(e.to_string());
                     v_first = v.is_some();
                     f = Some(Cow::Borrowed(""));
                 }
@@ -1364,13 +1380,13 @@ fn fast_cell(
         }
     }
     // An empty `v` is an uncalculated formula's, which the origin keeps.
-    if v.as_deref() == Some("") {
+    if v.as_deref() == Some("") && shape.is_none() {
         return Ok(None);
     }
     if t == "s" && v.as_deref().and_then(|v| v.trim().parse::<usize>().ok()).and_then(|i| duplicate.get(i)) == Some(&true) {
         return Ok(None);
     }
-    let origin = match &bare {
+    let origin = match &shape {
         // Text between the children stays in the element path's origin.
         Some(_) if text => return Ok(None),
         Some(f) => {
@@ -1379,7 +1395,7 @@ fn fast_cell(
                 order.push_str(a.map_err(|e| e.to_string())?.key.as_ref());
             }
             let cell = &cur.content[start..cur.pos()];
-            match names.bare_formula(table.scope, cell, &order, t, f, v.as_deref(), v_first) {
+            match names.shared_origin(table.scope, cell, &order, t, f, v.as_deref(), v_first) {
                 Some(origin) => origin,
                 None => return Ok(None),
             }
@@ -1388,7 +1404,7 @@ fn fast_cell(
     };
     Ok(Some(SheetCell {
         col: col.flatten().unwrap_or(next_col),
-        value: cell_value(t, v, strings, budget)?,
+        value: cell_value(t, v.filter(|v| !v.is_empty()), strings, budget)?,
         formula: f.filter(|f| !f.is_empty()).map(|s| Box::new(s.into_owned())),
         style: style.flatten(),
         origin,
@@ -1652,7 +1668,12 @@ mod tests {
         r#"<c r="I{r}"><f ca="p:x"/><v>4</v></c>"#,
         r#"<c r="I{r}" r="J{r}"><f ca="1"/><v>4</v></c>"#,
         r#"<c r="I{r}" s="1" s="2"><f ca="1"/><v>4</v></c>"#,
+        r#"<c r="I{r}"><f t="shared" si="0"/><v/></c>"#,
+        r#"<c r="I{r}" t="str"><v/><f t="shared" si="0"/></c>"#,
         // LibreOffice's formulas.
+        r#"<c r="H{r}"><f aca="false">NOW()</f><v></v></c>"#,
+        r#"<c r="H{r}"><v>3</v><f aca="false">NOW()</f></c>"#,
+        r#"<c r="H{r}" t="s"><f aca="false">A1</f><v>3</v></c>"#,
         r#"<c r="H{r}"><f aca="false">SUM(A1:B1)</f><v>3</v></c>"#,
         r#"<c r="H{r}" s="4" t="str"><f aca="false">A1&amp;"x"</f><v>ax</v></c>"#,
         r#"<c r="H{r}"><f aca="false"></f><v>3</v></c>"#,
@@ -1815,15 +1836,20 @@ mod tests {
         let content = concat!(
             r#"<row r="1"><c r="A1" s="1"><f t="shared" ca="1" si="0"/><v>1</v></c><c r="B1" s="2"><f t="shared" ca="1" si="0"/><v>2</v></c></row>"#,
             r#"<row r="2"><c r="A2" s="1"><f t="shared" ca="1" si="0"/><v>3</v></c><!-- --><c r="B2" s="1"><f t="shared" ca="1" si="1"/><v>4</v></c></row>"#,
-            r#"<row r="3"><c r="A3"><f aca="false">A1+1</f><v>2</v></c></row>"#,
+            r#"<row r="3"><c r="A3"><f aca="false">A1+1</f><v>2</v></c><c r="B3"><f aca="false">A1+2</f><v>3</v></c></row>"#,
+            r#"<row r="4"><c r="A4"><f t="shared" si="2"/><v/></c><c r="B4"><f t="shared" si="2"/><v></v></c><c r="C4"><f t="shared" si="2"/></c></row>"#,
         );
         let rows = read_rows(content, &scope, &[], &[], &mut TextBudget(MAX_SHARED_TEXT)).unwrap();
         let id = |r: usize, c: usize| rows[r].cells[c].origin.id();
         assert!(id(0, 0) != 0 && id(0, 0) == id(0, 1));
-        // Another group's cell differs, and so does a formula LibreOffice wrote plain.
         assert_ne!(id(0, 0), id(1, 1));
-        assert_eq!(id(2, 0), 0);
-        assert_eq!(rows[2].cells[0].formula.as_deref().map(String::as_str), Some("A1+1"));
+        // LibreOffice's formulas keep an origin, as recovery files name origins by their place,
+        // but share one without the formula.
+        assert!(id(2, 0) != 0 && id(2, 0) == id(2, 1));
+        assert!(rows[2].cells[0].origin.get().unwrap().child(ns::X, "f").is_none());
+        assert_eq!(rows[2].cells[1].formula.as_deref().map(String::as_str), Some("A1+2"));
+        // Uncalculated cells share theirs too, however the empty value is written.
+        assert!(id(3, 0) != 0 && id(3, 0) == id(3, 1) && id(3, 0) != id(3, 2));
     }
 
     #[test]
