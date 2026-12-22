@@ -19,6 +19,7 @@
 - [Editing together: how sharing works](internals/collaboration.md)
 - [Editing together: limits and what's left](internals/collaboration-todo.md)
 - [The web build: editing a shared document in a browser](internals/web.md)
+- [Files on a server, over SSH](internals/servers.md)
 - [Files on other computers: pairing and serving](internals/remote-files.md)
 - [Usage analytics](internals/analytics.md) and [rendering reports](internals/render-reports.md)
 - [The layout check, screenshots, and `writan check` and `writan render`](internals/layout-check.md)
