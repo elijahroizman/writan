@@ -20,7 +20,8 @@ const PAGE_ASPECT = 1.2
 /** Word: the top of the first page. */
 export async function wordPreview(e: WordEngine): Promise<HTMLCanvasElement | null> {
   if (!e.state.page.total) return null
-  const p = e.paintStandalone(0)
+  let p = e.paintStandalone(0)
+  if (!(await e.drewWhole().catch(() => true))) p = e.paintStandalone(0)
   if (!p.width) return null
   const view = { x: 0, y: 0, w: p.width, h: Math.min(p.height, p.width * PAGE_ASPECT) }
   return draw({ width: p.width, height: p.height, items: p.items, styles: e.styles, media: e.media }, PREVIEW_WIDTH / p.width, [], view)

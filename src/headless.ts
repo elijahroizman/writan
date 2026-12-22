@@ -63,6 +63,7 @@ async function settle(d: Checked) {
     for (let round = 0; round < 20 && changed; round++) {
       changed = false
       touch(d)
+      if (d.kind === 'docx' && !(await d.engine.drewWhole())) changed = true
       await document.fonts.ready
       // A font that loads tells the engine 30 ms later (host.ts).
       await sleep(150)

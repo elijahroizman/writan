@@ -2688,23 +2688,33 @@ impl WordView {
 
     // ---- inline LaTeX math (real Office Math / OMML) ----
 
-    /// The selected equation and its LaTeX tag: Writan's own when it still matches the equation,
-    /// otherwise one made from the equation's Office Math, so the LaTeX editor opens any equation
-    /// (Word's included) and saving it replaces the equation with the edited one.
-    pub fn selected_math_raw(&self) -> Option<(Path, usize, String)> {
+    /// Where the selected equation is. Edits go by this: it doesn't need the code that reads one,
+    /// which may not have loaded (`on_demand`).
+    pub(super) fn selected_math(&self) -> Option<(Path, usize)> {
         let (from, to) = self.sel.ordered();
         if from.path != to.path {
             return None;
         }
         let p = pos::para(self.blocks(self.story), &from.path)?;
         let (i, at) = text::inline_at(p, from.offset)?;
-        match p.content.get(i)? {
-            Inline::Raw { xml } if at == from.offset && to.offset == from.offset + text::inline_len(&p.content[i]) => {
+        let whole = at == from.offset && to.offset == from.offset + text::inline_len(p.content.get(i)?);
+        matches!(&p.content[i], Inline::Raw { xml } if whole
+            && (super::resolve::inline_latex_math_tag(xml).is_some() || super::math::equation(xml).is_some()))
+        .then_some((from.path, i))
+    }
+
+    /// The selected equation and its LaTeX tag: Writan's own when it still matches the equation,
+    /// otherwise one made from the equation's Office Math, so the LaTeX editor opens any equation
+    /// (Word's included) and saving it replaces the equation with the edited one.
+    pub fn selected_math_raw(&self) -> Option<(Path, usize, String)> {
+        let (path, i) = self.selected_math()?;
+        match pos::para(self.blocks(self.story), &path)?.content.get(i)? {
+            Inline::Raw { xml } => {
                 if let Some(tag) = super::resolve::inline_latex_math_tag(xml) {
-                    return Some((from.path, i, tag.to_string()));
+                    return Some((path, i, tag.to_string()));
                 }
                 let eq = super::math::equation(xml)?;
-                let math = office_math::omml::read(eq)?;
+                let (latex, display) = super::on_demand::equation_tex(eq)?;
                 let size = eq
                     .descendant(ns::W, "sz")
                     .and_then(|s| s.attr_ns(ns::W, "val"))
@@ -2713,12 +2723,12 @@ impl WordView {
                     .unwrap_or(11.0);
                 let spec = serde_json::json!({
                     "v": 1,
-                    "latex": office_math::omml::to_tex(&math),
-                    "display": math.display,
+                    "latex": latex,
+                    "display": display,
                     "fontSizePt": size,
                     "color": super::math::color(xml),
                 });
-                Some((from.path, i, format!("{LATEX_MATH_PREFIX}{spec}")))
+                Some((path, i, format!("{LATEX_MATH_PREFIX}{spec}")))
             }
             _ => None,
         }
@@ -2739,13 +2749,11 @@ impl WordView {
 
     /// Replaces the currently selected LaTeX equation (OMML `<w:sdt>` or legacy tagged image) in place.
     pub fn update_selected_math(&mut self, tag: &str, omml_xml: &str) -> bool {
-        let target = if let Some((path, i, _)) = self.selected_math_raw() {
-            Some((path, i))
-        } else {
+        let target = self.selected_math().or_else(|| {
             self.selected_image()
                 .filter(|(_, _, img)| img.description.as_deref().is_some_and(|t| t.starts_with(LATEX_MATH_PREFIX)))
                 .map(|(path, i, _)| (path, i))
-        };
+        });
         let Some((path, i)) = target else {
             return false;
         };

@@ -883,3 +883,79 @@ fn a_box_after_a_break_stays_below_the_top_of_its_page() {
     let p = pages(&(float("paragraph", 55, 214, "") + &float("paragraph", 138, 252, brk) + &para("after")));
     assert_eq!((tall(&p[0], 252.0).len(), spans(&p[1], "after").len()), (1, 1));
 }
+
+/// The code that draws these loads on demand (`on_demand`). The app loads it before the first
+/// layout of a document that `needed` picks out, so that has to know of every one that's drawn,
+/// and the text around them has to be in the same place without it.
+#[test]
+fn what_loads_on_demand_is_known_of_on_opening_and_moves_no_text() {
+    let mut host = FixedMeasurer::default();
+    let boxed_shape = shape(BOX, &boxed("<w:p><w:r><w:t>Boxed</w:t></w:r></w:p>"), "");
+    let over = |graphic: &str| anchored(OVER, &at(("column", 10), ("paragraph", 5)), (120, 60), graphic);
+    let bordered = PICTURE.replace(
+        "</pic:pic>",
+        r#"<pic:spPr><a:prstGeom prst="rect"/><a:ln w="9525"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></pic:spPr></pic:pic>"#,
+    );
+    let chart = r#"<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="none"/></a:graphicData>"#;
+    let vml = r##"<w:p><w:r><w:pict><v:rect xmlns:v="urn:schemas-microsoft-com:vml" style="width:90pt;height:30pt" fillcolor="#ff0000"/></w:pict></w:r></w:p>"##;
+    let math =
+        r#"<w:p><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath></w:p>"#;
+    let after = "<w:p><w:r><w:t>After</w:t></w:r></w:p>";
+    let cell = |inside: &str| format!(r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>{inside}</w:tc></w:tr></w:tbl>"#);
+    let cases = [
+        ("text", after.to_string(), String::new(), false),
+        ("a floating picture", over(PICTURE), String::new(), false),
+        ("a picture with a border", over(&bordered), String::new(), true),
+        ("a box", over(&boxed_shape), String::new(), true),
+        ("a box in the text", over(&boxed_shape).replace("wp:anchor", "wp:inline"), String::new(), true),
+        ("a box in a header", String::new(), over(&boxed_shape), true),
+        ("a box in a cell", cell(&over(&boxed_shape)), String::new(), true),
+        ("a chart", over(chart), String::new(), true),
+        ("an old drawing", vml.to_string(), String::new(), true),
+        ("an equation", math.to_string(), String::new(), true),
+        ("an equation in a cell", cell(math), String::new(), true),
+    ];
+    for (name, body, header, needs) in cases {
+        let bytes = doc(&(body + after), &format!("{header}<w:p/>"));
+        let mut v = WordView::open(&bytes).unwrap();
+        assert_eq!(on_demand::needed(&v.doc), needs, "{name}");
+        let text = |v: &mut WordView, host: &mut FixedMeasurer| {
+            let mut text = drawn_text(&v.paint(host, 0).items, (0.0, 0.0));
+            text.retain(|t| t.2 == "After");
+            text
+        };
+        on_demand::set_here(false);
+        let early = text(&mut v, &mut host);
+        assert_eq!(early.len(), 1 + (name == "text") as usize, "{name}");
+        assert!(needs || !on_demand::wanted(), "{name} asks for code it isn't known to need");
+        // One that can't be drawn at all, like this chart, asks too: only its code can tell.
+        assert!(!needs || on_demand::wanted(), "{name} never asks");
+        let saved = v.save().unwrap();
+        on_demand::arrived();
+        v.fonts_changed();
+        // An equation shows as text meanwhile, so its line can grow.
+        if !name.starts_with("an equation") {
+            assert_eq!(text(&mut v, &mut host), early, "{name}");
+        }
+        assert_eq!(v.save().unwrap(), saved, "{name}");
+    }
+}
+
+/// Someone sharing the document may not have the code for equations yet: replacing one has to do
+/// the same for them.
+#[test]
+fn replacing_an_equation_does_not_wait_for_its_code() {
+    const M: &str = r#"xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math""#;
+    let bytes = doc(&format!("<w:p><m:oMath {M}><m:r><m:t>x</m:t></m:r></m:oMath></w:p>"), "<w:p/>");
+    let replaced = |here: bool| {
+        let mut v = WordView::open(&bytes).unwrap();
+        on_demand::set_here(here);
+        let end = office_engine::text::len(pos::para(v.blocks(StoryId::Body), &Path::top(0)).unwrap());
+        v.sel = Selection { anchor: Pos { path: Path::top(0), offset: 0 }, focus: Pos { path: Path::top(0), offset: end } };
+        assert_eq!(v.selected_math(), Some((Path::top(0), 0)));
+        assert_eq!(v.selected_math_raw().is_some(), here);
+        assert!(v.update_selected_math("writan:latex:{}", &format!("<m:oMath {M}><m:r><m:t>y</m:t></m:r></m:oMath>")));
+        v.save().unwrap()
+    };
+    assert_eq!(replaced(false), replaced(true));
+}
