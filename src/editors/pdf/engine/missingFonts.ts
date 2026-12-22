@@ -1,18 +1,15 @@
-// The computer's fonts for Chinese, Japanese and Korean text in a PDF whose own font isn't in the file.
+// Fonts for text in a PDF whose own font isn't in the file: the computer's for Chinese, Japanese and
+// Korean, and ones made for Arabic and other scripts, from the bundled fonts and the computer's.
 // Loaded the first time a PDF needs them (see `askForFonts` in worker.ts).
 
-import { installedFont } from '../../../lib/pdf/fonts'
+import { pdfEngineClient } from '../../../lib/pdf/client'
+import { installedFont, loadFontsForText } from '../../../lib/pdf/fonts'
 import { isTauri } from '../../../lib/platform'
-import type { PageFont } from './protocol'
-import { JAPANESE, KOREAN, SIMPLIFIED, TRADITIONAL } from './textDrawing'
+import type { FontAnswer, GlyphsWanted, PageFont } from './protocol'
+import { cssFamilies, JAPANESE, KOREAN, SIMPLIFIED, TRADITIONAL, withInstalledFonts } from './textDrawing'
 
-/** Families by PDFium's number for the script (FontCharset). Noto and Source Han are what most Linux systems have. */
-const FAMILIES: Record<number, string[]> = {
-  128: [...JAPANESE, 'Noto Sans CJK JP', 'Noto Sans JP', 'Source Han Sans JP'],
-  129: [...KOREAN, 'Noto Sans CJK KR', 'Noto Sans KR', 'Source Han Sans KR'],
-  134: [...SIMPLIFIED, 'Noto Sans CJK SC', 'Noto Sans SC', 'Source Han Sans CN'],
-  136: [...TRADITIONAL, 'Noto Sans CJK TC', 'Noto Sans TC', 'Source Han Sans TW'],
-}
+/** Families by PDFium's number for the script (FontCharset). */
+const FAMILIES: Record<number, string[]> = { 128: JAPANESE, 129: KOREAN, 134: SIMPLIFIED, 136: TRADITIONAL }
 
 /** A font for each script asked for. One the computer has no font for is left out. */
 export async function findPageFonts(charsets: number[]): Promise<PageFont[]> {
@@ -25,6 +22,20 @@ export async function findPageFonts(charsets: number[]): Promise<PageFont[]> {
       out.push({ charset, name, data })
       break
     }
+  }
+  return out
+}
+
+/** The fonts `wanted`, each with a glyph for each of its codes. */
+export async function makeFonts(wanted: GlyphsWanted[]): Promise<FontAnswer['made']> {
+  const out: FontAnswer['made'] = []
+  for (const { family, ...rest } of wanted) {
+    const text = rest.glyphs.map((g) => g.text).join('')
+    out.push(
+      await withInstalledFonts('regular', async (installed) =>
+        pdfEngineClient.glyphFont({ ...rest, font: `1px ${cssFamilies([family, ...installed])}` }, await loadFontsForText(text, family, 'regular', installed)),
+      ),
+    )
   }
   return out
 }

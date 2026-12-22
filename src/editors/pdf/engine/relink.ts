@@ -162,7 +162,7 @@ export function get(d: Text, key: string): Text | undefined {
   return e && { text: d.text.slice(e[1], e[2]), mask: d.mask.slice(e[1], e[2]) }
 }
 
-function splice(d: Text, start: number, end: number, v: Text) {
+export function splice(d: Text, start: number, end: number, v: Text) {
   d.text = d.text.slice(0, start) + v.text + d.text.slice(end)
   d.mask = d.mask.slice(0, start) + v.mask + d.mask.slice(end)
 }
@@ -170,7 +170,9 @@ function splice(d: Text, start: number, end: number, v: Text) {
 /** Set `key` to `v`, in place of its value or at the end. */
 export function put(d: Text, key: string, v: Text) {
   const e = entries(d).get(key)
-  if (e) splice(d, e[1], e[2], v)
+  // "/Key/Name" needs a space once the value isn't a name.
+  const space = e && e[1] > 0 && !/\s/.test(d.mask[e[1] - 1]) && !/^[\s/<[(]/.test(v.mask) ? ' ' : ''
+  if (e) splice(d, e[1], e[2], { text: space + v.text, mask: space + v.mask })
   else splice(d, d.mask.length - 2, d.mask.length - 2, { text: `/${key} ${v.text}`, mask: `/${key} ${v.mask}` })
 }
 

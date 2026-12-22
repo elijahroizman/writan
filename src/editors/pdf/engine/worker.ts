@@ -20,7 +20,9 @@ import { ALIAS, dropXfa, joinFields, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
 import liberationSansUrl from '../../../engine/fonts/pdf/LiberationSans-Regular.ttf?url'
-import { scanFonts } from './fontScan'
+import { scanFonts, UNREAD, type FontScan } from './fontScan'
+import { byCode, glyphFonts, joinedSides, otherFonts, withFonts, withoutFonts, type Placed, type Undo } from './otherScripts'
+import type { StreamCipher } from './crypt'
 import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, FontAnswer, FontAsk, FontWant, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageFont, PageTextStats, Request, Response, TextBox, TextDrawing, UndrawnText } from './protocol'
 
 type Module = Awaited<ReturnType<typeof init>>
@@ -160,8 +162,8 @@ const askedCharsets = new Map<number, Promise<void>>()
 const fontFaces = new Map<string, number[]>()
 const MAX_FACES = 64
 /** What `scanFonts` makes of a file, once the fonts it needs are here. Started as soon as the file arrives. */
-const fontScans = new WeakMap<ArrayBuffer, Promise<FontWant[]>>()
-const fontAnswers = new Map<number, (fonts: PageFont[]) => void>()
+const fontScans = new WeakMap<ArrayBuffer, Promise<FontScan>>()
+const fontAnswers = new Map<number, (answer: Omit<FontAnswer, 'answer'>) => void>()
 let fontAsks = 0
 /** PDFium's form code guesses a script from what's typed (Chinese for curly quotes): it gets none while filling in. */
 let fillingForm = false
@@ -210,29 +212,42 @@ async function readAll(stream: ReadableStream<Uint8Array>, limit: number): Promi
   return out
 }
 
-function scanFor(bytes: ArrayBuffer): Promise<FontWant[]> {
+function scanFor(bytes: ArrayBuffer, password: string): Promise<FontScan> {
   let scan = fontScans.get(bytes)
   if (!scan) {
-    scan = scanFonts(new Uint8Array(bytes), inflate).then(
-      async (wants) => {
-        askForFonts(wants)
-        await Promise.all(wants.map((w) => askedCharsets.get(w.charset)))
-        return wants
-      },
-      (err) => {
-        console.warn('Reading the fonts of this PDF failed', err)
-        return []
-      },
-    )
+    scan = scanFonts(new Uint8Array(bytes), inflate, password).catch((err) => {
+      console.warn('Reading the fonts of this PDF failed', err)
+      return UNREAD
+    })
+    void scan.then(({ wants }) => askForFonts(wants))
     fontScans.set(bytes, scan)
   }
   return scan
 }
 
-/** Before PDFium reads a page of `bytes`: get the fonts its text needs from outside it. */
-async function getPageFonts(bytes: ArrayBuffer) {
-  const wants = await scanFor(bytes)
+/** What a save takes out again: the fonts `getPageFonts` put in the open copy of the file. */
+let fontUndo: Undo = []
+/** Letters of the open file that no font on this computer has, though its fonts in other scripts need them. */
+let lacking = ''
+/** Whether to look for text that has no font when a page is first drawn, and the pages looked at. */
+let watchBlanks = false
+const blankChecked = new Set<number>()
+const MAX_CHECKED = 4096
+/** Letters found on a page that aren't drawn, for the response being made. */
+let blankNow = ''
+
+/** Before PDFium opens `bytes`: get the fonts its text needs from outside it. Returns what to open: the file, or a copy with a font added. */
+async function getPageFonts(bytes: ArrayBuffer, password: string): Promise<ArrayBuffer> {
+  let scan = await scanFor(bytes, password)
   fontScans.delete(bytes)
+  fontUndo = []
+  lacking = ''
+  // A damaged file is read as PDFium makes it out, and so is one whose letters have to be found on its pages.
+  const file = scan.unread || scan.others ? asPdfiumReads(bytes, password) : null
+  if (scan.unread && file) scan = { ...(await scanFonts(file, inflate).catch(() => UNREAD)), cipher: scan.cipher }
+  const { wants } = scan
+  askForFonts(wants)
+  await Promise.all(wants.map((w) => askedCharsets.get(w.charset)))
   fontFaces.clear()
   for (const { charset, face } of wants) {
     if (!face || fontFaces.size >= MAX_FACES) continue
@@ -240,6 +255,131 @@ async function getPageFonts(bytes: ArrayBuffer) {
     const charsets = fontFaces.get(faceKey(face)) ?? []
     if (!charsets.includes(charset)) fontFaces.set(faceKey(face), isEastAsian(charset) ? [charset, ...charsets] : [...charsets, charset])
   }
+  watchBlanks = wants.length > 0 || scan.others || scan.unknown
+  blankChecked.clear()
+  if (!scan.others || !file) return bytes
+  try {
+    return await withOtherFonts(bytes, file, scan.cipher)
+  } catch (err) {
+    console.warn('Making a font for this PDF failed', err)
+    return bytes
+  }
+}
+
+/** The file saved by PDFium: whole, unencrypted, and its objects numbered as before. Null when it can't open it. */
+function asPdfiumReads(bytes: ArrayBuffer, password: string): Uint8Array | null {
+  try {
+    return decrypted(new Uint8Array(bytes), password)
+  } catch {
+    return null
+  }
+}
+
+/** `bytes` with fonts for its text in Arabic and other scripts (otherScripts.ts). `file` is the same as PDFium saved it. */
+async function withOtherFonts(bytes: ArrayBuffer, file: Uint8Array, cipher: StreamCipher | null | undefined): Promise<ArrayBuffer> {
+  const fonts = await otherFonts(file, inflate)
+  if (!fonts.length) return bytes
+  const coded = await byCode(file, fonts, inflate)
+  const sides = coded && joinedSides(charactersOf(coded.file), fonts, coded.codes)
+  const { made } = await askMain({ charsets: [], make: glyphFonts(fonts, coded?.codes, sides ?? undefined) })
+  lacking = made.length ? made.map((m) => m.missing).join('') : fonts.flatMap((f) => [...f.codes.values()].map((c) => c.text)).join('')
+  if (made.length !== fonts.length || cipher === null) return bytes
+  const out = await withFonts(new Uint8Array(bytes), file, fonts, made.map((m) => m.font), cipher ?? null)
+  fontUndo = out.undo
+  return out.file.buffer
+}
+
+/** Every page's characters and where they are, from a file only read for that. */
+function* charactersOf(file: Uint8Array): Generator<Placed[]> {
+  const source = openSource(file, '')
+  const buf = scratch(40)
+  try {
+    for (let i = 0; i < mod.FPDF_GetPageCount(source.docPtr); i++) {
+      const page = mod.FPDF_LoadPage(source.docPtr, i)
+      if (!page) continue
+      const text = mod.FPDFText_LoadPage(page)
+      const out: Placed[] = []
+      for (let c = 0, n = mod.FPDFText_CountChars(text); c < n; c++) {
+        if (mod.FPDFText_IsGenerated(text, c) === 1 || !mod.FPDFText_GetCharOrigin(text, c, buf, buf + 8) || !mod.FPDFText_GetMatrix(text, c, buf + 16)) continue
+        const [a, b] = [getF(buf + 16), getF(buf + 20)]
+        const length = Math.hypot(a, b) || 1
+        out.push({ char: String.fromCodePoint(mod.FPDFText_GetUnicode(text, c) || 32), x: getD(buf), y: getD(buf + 8), dx: a / length, dy: b / length, em: mod.FPDFText_GetFontSize(text, c) * length })
+      }
+      mod.FPDFText_ClosePage(text)
+      mod.FPDF_ClosePage(page)
+      yield out
+    }
+  } finally {
+    free(buf)
+    source.close()
+  }
+}
+
+/** The characters a TrueType or OpenType font has, as pairs of where each run of them starts and ends. */
+function charactersIn(font: Uint8Array): Uint32Array {
+  const v = new DataView(font.buffer, font.byteOffset, font.byteLength)
+  const runs: number[] = []
+  try {
+    let cmap = 0
+    for (let i = 0; i < v.getUint16(4); i++) if (v.getUint32(12 + 16 * i) === 0x636d6170 /* cmap */) cmap = v.getUint32(12 + 16 * i + 8)
+    for (let i = 0; cmap && i < v.getUint16(cmap + 2); i++) {
+      const at = cmap + v.getUint32(cmap + 4 + 8 * i + 4)
+      if (v.getUint16(at) === 12) {
+        for (let g = 0; g < v.getUint32(at + 12); g++) runs.push(v.getUint32(at + 16 + 12 * g), v.getUint32(at + 20 + 12 * g))
+      } else if (v.getUint16(at) === 4) {
+        const segments = v.getUint16(at + 6)
+        for (let g = 0; g < segments; g += 2) runs.push(v.getUint16(at + 16 + segments + g), v.getUint16(at + 14 + g))
+      }
+    }
+  } catch {
+    // A table cut short: what came before.
+  }
+  return Uint32Array.from(runs)
+}
+const fontCharacters = new WeakMap<PageFont, Uint32Array>()
+
+/** Whether one of the fonts given to PDFium has a character. */
+function hasCharacter(code: number): boolean {
+  for (const font of pageFonts.values()) {
+    let runs = fontCharacters.get(font)
+    if (!runs) fontCharacters.set(font, (runs = charactersIn(font.data)))
+    for (let i = 0; i < runs.length; i += 2) if (code >= runs[i] && code <= runs[i + 1]) return true
+  }
+  return false
+}
+
+/** Notes the letters on a page that aren't drawn, since their font isn't in the file and nobody here has one with them. */
+function findBlanks(key: number, pc: PageCtx) {
+  if (!watchBlanks || blankChecked.has(key)) return
+  if (blankChecked.size >= MAX_CHECKED) blankChecked.clear()
+  blankChecked.add(key)
+  const text = pc.getTextPage()
+  /** Whether each font is one PDFium has to find a font for. */
+  const outside = new Map<number, boolean>()
+  const found = new Set<string>()
+  for (let i = 0, n = mod.FPDFText_CountChars(text); i < n && found.size < 50; i++) {
+    const code = mod.FPDFText_GetUnicode(text, i)
+    const unknown = mod.FPDFText_HasUnicodeMapError(text, i) === 1
+    const char = code ? String.fromCodePoint(code) : ''
+    if (!unknown && !(NEEDS_FONT.test(char) && /[\p{L}\p{M}\p{N}]/u.test(char))) continue
+    if (lacking.includes(char) && char) {
+      found.add(char)
+      continue
+    }
+    const object = mod.FPDFText_GetTextObject(text, i)
+    const font = object && mod.FPDFTextObj_GetFont(object)
+    if (!font) continue
+    if (!outside.has(font)) outside.set(font, mod.FPDFFont_GetIsEmbedded(font) === 0 && !/symbol|dingbats/i.test(fontName((buf, len) => mod.FPDFFont_GetBaseFontName(font, buf, len))))
+    if (outside.get(font) && (unknown || !hasCharacter(code))) found.add(unknown ? '\ufffd' : char)
+  }
+  blankNow += [...found].join('')
+}
+
+function askMain(ask: Omit<FontAsk, 'ask'>): Promise<Omit<FontAnswer, 'answer'>> {
+  const id = ++fontAsks
+  const answered = new Promise<Omit<FontAnswer, 'answer'>>((resolve) => fontAnswers.set(id, resolve))
+  self.postMessage({ ask: id, ...ask } satisfies FontAsk)
+  return answered
 }
 
 /** Starts getting the fonts that weren't asked for yet: the bundled one from here, and the computer's from the main thread. */
@@ -248,12 +388,10 @@ function askForFonts(wants: FontWant[]) {
   if (charsets.includes(WESTERN)) askedCharsets.set(WESTERN, getWesternFont())
   const asking = charsets.filter((c) => c !== WESTERN)
   if (!asking.length) return
-  const ask = ++fontAsks
-  const answered = new Promise<PageFont[]>((resolve) => fontAnswers.set(ask, resolve)).then((found) => {
-    for (const font of found) if (asking.includes(font.charset)) pageFonts.set(font.charset, font)
+  const answered = askMain({ charsets: asking, make: [] }).then(({ fonts }) => {
+    for (const font of fonts) if (asking.includes(font.charset)) pageFonts.set(font.charset, font)
   })
   for (const charset of asking) askedCharsets.set(charset, answered)
-  self.postMessage({ ask, charsets: asking } satisfies FontAsk)
 }
 
 /**
@@ -812,6 +950,7 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
       if (canMakeBitmaps) image = await createImageBitmap(new ImageData(view, width, rows)).catch(() => undefined)
       bands.push(image ? { y, height: rows, image } : { y, height: rows, data: view.slice().buffer })
     }
+    findBlanks(key, pc)
     return { width, height, bands }
   } finally {
     form?.close()
@@ -2971,8 +3110,8 @@ function plainCopy(docPtr: number): Uint8Array {
 }
 
 /** A saved copy of the open document without its encryption. Its objects keep their numbers. */
-function decrypted(bytes: Uint8Array): Uint8Array {
-  const copy = openSource(bytes, openPassword)
+function decrypted(bytes: Uint8Array, password = openPassword): Uint8Array {
+  const copy = openSource(bytes, password)
   try {
     mod.EPDF_RemoveEncryption(copy.docPtr)
     return saveDocument(copy.docPtr)
@@ -3136,19 +3275,19 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   notPhotos.clear()
   plainStreams.clear()
   fileJpegs = null
-  await getPageFonts(bytes)
-  fileLength = bytes.byteLength
   packOnSave = usesObjectStreams(new Uint8Array(bytes))
+  let content = await getPageFonts(bytes, password)
+  fileLength = content.byteLength
   let opened: PdfDocumentObject
   try {
-    opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content: bytes }, { password }))
+    opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content }, { password }))
   } catch (err) {
     // A file cut off before its end may only lack its trailer (recover.ts).
     const fixed = (err as { code?: number }).code === FORMAT_ERROR ? withTrailer(new Uint8Array(bytes)) : null
     if (!fixed) throw err
-    fileLength = fixed.byteLength
-    await getPageFonts(fixed.buffer as ArrayBuffer)
-    opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content: fixed.buffer }, { password })).catch(() => {
+    content = await getPageFonts(fixed.buffer, password)
+    fileLength = content.byteLength
+    opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content }, { password })).catch(() => {
       throw err
     })
   }
@@ -3206,6 +3345,7 @@ function isSigned(): boolean {
 function save(): Promise<ArrayBuffer> {
   settleDrawings()
   let bytes = saveDocument(ctx().docPtr)
+  if (fontUndo.length) bytes = withoutFonts(bytes, fontUndo)
   if (xfaStale) dropXfa(bytes)
   if (joinOnSave) bytes = joinFields(bytes)
   const pages = doc!.pages
@@ -3407,6 +3547,10 @@ async function runNext() {
     const message = err instanceof WebAssembly.RuntimeError ? 'Writan’s PDF engine failed on this document.' : e.message || String(err)
     response.error = { message, code: e.code }
   }
+  if (blankNow) {
+    response.blank = blankNow
+    blankNow = ''
+  }
   if (undrawnNow.length) {
     response.undrawn = undrawnNow
     undrawnNow = []
@@ -3423,7 +3567,7 @@ self.onmessage = (e: MessageEvent<Request | Boot | FontAnswer>) => {
     return
   }
   if ('answer' in msg) {
-    fontAnswers.get(msg.answer)?.(msg.fonts)
+    fontAnswers.get(msg.answer)?.(msg)
     fontAnswers.delete(msg.answer)
     return
   }
@@ -3437,7 +3581,7 @@ self.onmessage = (e: MessageEvent<Request | Boot | FontAnswer>) => {
   }
   queue.push(msg)
   // Reading and finding its fonts can go on while PDFium starts and other requests run.
-  if (msg.method === 'open' && msg.args[0] instanceof ArrayBuffer) void scanFor(msg.args[0])
+  if (msg.method === 'open' && msg.args[0] instanceof ArrayBuffer) void scanFor(msg.args[0], String(msg.args[1] ?? ''))
   if (msg.method === 'render' && msg.priority < Priority.thumbnails) lastDrawing = performance.now()
   tick.port2.postMessage(0)
 }
