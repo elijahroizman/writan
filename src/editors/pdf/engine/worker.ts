@@ -2136,8 +2136,8 @@ async function createAnnotation(key: number, annot: PdfAnnotationObject, image: 
 /** Letters outside Windows-1252, which PDFium's own fonts and the standard ones in other readers don't have. */
 const NEEDS_FONT = /[^\t\n\r\x20-\x7e\xa0-\xff€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]/u
 
-/** Annotations waiting for `drawText`, by id: their last edit, and how the drawing is turned. */
-const awaitingText = new Map<string, { token: number; matrix: number[] | null }>()
+/** Annotations waiting for `drawText`, by id: their last edit, how the drawing is turned, and the form field's name. */
+const awaitingText = new Map<string, { token: number; matrix: number[] | null; field?: string }>()
 /** What the request being answered left undrawn; goes out with its response. */
 let undrawnNow: UndrawnText[] = []
 
@@ -2150,9 +2150,9 @@ function fontOf(font: number | undefined): Pick<TextBox, 'family' | 'bold' | 'it
   return { family: f < 4 ? 'Courier New' : f < 8 ? 'Arial' : 'Times New Roman', bold: style === 1 || style === 2, italic: style >= 2 }
 }
 
-function leaveUndrawn(key: number, id: string, box: TextBox, matrix: number[] | null) {
+function leaveUndrawn(key: number, id: string, box: TextBox, matrix: number[] | null, field?: string) {
   const token = nextToken++
-  awaitingText.set(id, { token, matrix })
+  awaitingText.set(id, { token, matrix, field })
   undrawnNow.push({ key, id, token, box })
 }
 
@@ -2303,7 +2303,7 @@ async function drawField(key: number, annot: PdfAnnotationObject): Promise<numbe
         border: widget.strokeColor,
         borderWidth: mod.FPDFAnnot_HasKey(a, 'BS') ? widget.strokeWidth : mod.FPDFAnnot_GetBorder(a, buf, buf + 4, buf + 8) ? getF(buf + 8) : 1,
       }
-      leaveUndrawn(at, widget.id, box, m[0] === 1 ? null : [...m, 0, 0])
+      leaveUndrawn(at, widget.id, box, m[0] === 1 ? null : [...m, 0, 0], f.name)
     } finally {
       free(buf)
       if (a) mod.FPDFPage_CloseAnnot(a)
@@ -2472,7 +2472,9 @@ async function setField(key: number, annot: PdfAnnotationObject, value: { text: 
   if ('checked' in value && before.startsWith(value.checked ? '1' : '0')) return false
   fillingForm = true
   await task(engine.setFormFieldValue(doc!, page(key), annot as PdfWidgetAnnoObject, v)).finally(() => (fillingForm = false))
-  awaitingText.delete(annot.id)
+  // Its old answer's drawings are for nothing now, wherever the field shows.
+  const { name } = (annot as PdfWidgetAnnoObject).field
+  for (const [id, waiting] of awaitingText) if (id === annot.id || (name && waiting.field === name)) awaitingText.delete(id)
   if ('text' in value && /[\u{10000}-\u{10ffff}]/u.test(value.text)) {
     const { field } = annot as PdfWidgetAnnoObject
     const most = field.type === PDF_FORM_FIELD_TYPE.TEXTFIELD ? field.maxLen : 0
