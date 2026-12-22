@@ -156,6 +156,11 @@ try {
   })
   await page.waitForTimeout(100)
   check('the editor shows a change at once', (await vars('--accent'))[0] === '#00ffaa', (await vars('--accent'))[0])
+  const typed = page.getByLabel('Accent value', { exact: true })
+  await typed.click()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.type('#e07a1f', { delay: 20 })
+  check('a color can be typed, though its first half is a color too', (await typed.inputValue()) === '#e07a1f' && (await vars('--accent'))[0] === '#e07a1f', `${await typed.inputValue()} ${(await vars('--accent'))[0]}`)
   check('Esc in the editor leaves Settings open', await page.locator('.theme-panel .field input').first().press('Escape').then(() => page.locator('.settings').count()) === 1)
   check('closing it puts the theme back', (await vars('--accent'))[0] === before, (await vars('--accent'))[0])
 

@@ -57,6 +57,14 @@ export interface DocTab {
    * saving it puts the edited picture back in that document.
    */
   embeddedIn?: string
+  /** The file this tab without one was made from (a converted copy): its save dialog starts there. */
+  near?: string | null
+}
+
+/** The file a tab's save dialogs start beside: its own, or the one it came from. */
+export function saveNear(tab: DocTab): string | null {
+  const owner = tab.embeddedIn && useWorkspace.getState().tabs.find((t) => t.id === tab.embeddedIn)
+  return tab.path ?? tab.near ?? (owner ? owner.path : null)
 }
 
 /** One tab in the tab bar: a document, or the pictures of a group. */
@@ -448,10 +456,10 @@ interface WorkspaceState {
   /**
    * Open bytes that aren't a file yet (a plugin's compiled PDF) as an unsaved tab of the kind
    * `name`'s extension says. Passing the id this returned last time reopens that tab instead
-   * (from the top, under a new id), if it's still open and unchanged. Returns the tab's id, or
-   * null if no plugin opens the kind.
+   * (from the top, under a new id), if it's still open and unchanged. `near`: the file the bytes
+   * came from. Returns the tab's id, or null if no plugin opens the kind.
    */
-  openUnsaved(bytes: Uint8Array, name: string, replace?: string | null): string | null
+  openUnsaved(bytes: Uint8Array, name: string, opts?: { replace?: string | null; near?: string | null }): string | null
   /**
    * Replace the bytes of a tab openUnsaved made, without switching to it. Returns false once the
    * tab is gone, or saved or edited (it's the user's now, so a rebuild must not overwrite it).
@@ -845,20 +853,20 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       await get().openPaths(await platform.pickPaths())
     },
 
-    openUnsaved: (bytes, name, replace) => {
+    openUnsaved: (bytes, name, opts) => {
       const kind = kindFromPath(name)
       if (!kind || !kindEnabled(kind)) return null
       warmEditor(kind)
-      const existing = replace ? get().tabs.find((t) => t.id === replace && !t.path && !t.dirty && t.kind === kind) : undefined
+      const existing = opts?.replace ? get().tabs.find((t) => t.id === opts.replace && !t.path && !t.dirty && t.kind === kind) : undefined
       if (existing) {
         // Opening it again starts at the top, so it gets a new id: a viewer finds its old place by
         // tab id (refreshUnsaved keeps the id, so a rebuild stays where you were).
         const id = newId()
-        set({ tabs: get().tabs.map((t) => (t.id === existing.id ? { ...t, id, bytes, loadId: t.loadId + 1 } : t)), activeId: id })
+        set({ tabs: get().tabs.map((t) => (t.id === existing.id ? { ...t, id, bytes, loadId: t.loadId + 1, near: opts?.near } : t)), activeId: id })
         return id
       }
       const id = newId()
-      addTab({ id, kind, title: stripExtension(name), path: null, bytes, loadId: 0, dirty: false })
+      addTab({ id, kind, title: stripExtension(name), path: null, bytes, loadId: 0, dirty: false, near: opts?.near })
       return id
     },
 
@@ -946,7 +954,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             editor.prepareSave?.()
             const editsBefore = edits.get(tab.id) ?? 0
             const bytes = await editor.getBytes()
-            if (opts?.saveAs) return await platform.saveBytesAs(`${tab.title}.${sniffPicture(bytes) === 'jpeg' ? 'jpg' : 'png'}`, bytes)
+            if (opts?.saveAs) return await platform.saveBytesAs(`${tab.title}.${sniffPicture(bytes) === 'jpeg' ? 'jpg' : 'png'}`, bytes, saveNear(tab))
             // Closed while the picture was encoded.
             if (pictureWriters.get(tab.id) !== write) return false
             if (!write(bytes)) {
@@ -981,7 +989,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         const editor = getEditor(first.id)!
         editor.prepareSave?.()
         try {
-          return await platform.saveBytesAs(`${first.title}.${KINDS[first.kind].extensions[0]}`, await editor.getBytes())
+          return await platform.saveBytesAs(`${first.title}.${KINDS[first.kind].extensions[0]}`, await editor.getBytes(), saveNear(first))
         } catch (err) {
           await platform.showError(String(err))
           return false
@@ -998,7 +1006,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           const saveAsPpt = tab.kind === 'pptx' && !opts?.to && !!path && path.toLowerCase().endsWith('.ppt')
           let normalizedPpt = false
           if (!path || opts?.saveAs || saveAsPpt) {
-            path = await platform.pickSavePath(tab.title, tab.kind, tab.path)
+            path = await platform.pickSavePath(tab.title, tab.kind, saveNear(tab))
             if (!path) return false
           }
           if (tab.kind === 'pptx' && path.toLowerCase().endsWith('.ppt')) {

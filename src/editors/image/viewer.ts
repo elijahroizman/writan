@@ -29,6 +29,8 @@ export interface ImageViewerOptions {
   bytes: Uint8Array | null
   title: () => string
   path: string | null
+  /** The file its save dialogs start beside, which changes when the picture is saved elsewhere. */
+  near: () => string | null
   active: boolean
   onChange(): void
   onOpenCopy(document: { bytes: Uint8Array; name: string }): void
@@ -114,6 +116,7 @@ function selectedOcrLanguages() {
 async function recognizePicture(
   image: { bytes: Uint8Array; mime: string },
   title: () => string,
+  near: string | null,
   { signal, onProgress }: { signal?: AbortSignal; onProgress?(message: string): void },
 ): Promise<RecognizedText> {
   const [{ recognizeImage, saveOcrCopy }, { ocrResultsToPlainText }, { pageText, searchPageText }] = await Promise.all([
@@ -135,7 +138,7 @@ async function recognizePicture(
     saveSearchablePdf: async (buildSignal) => {
       const pdf = await result.buildSearchablePdf(buildSignal)
       buildSignal?.throwIfAborted()
-      return saveOcrCopy(`${title()} (OCR).pdf`, pdf, buildSignal)
+      return saveOcrCopy(`${title()} (OCR).pdf`, pdf, near, buildSignal)
     },
   }
 }
@@ -682,6 +685,7 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
         const result = await recognizePicture(
           { bytes, mime: useOriginal ? PICTURE_MIME[format] : PICTURE_MIME.png },
           options.title,
+          options.near(),
           { signal: job.signal, onProgress: showOcrStatus },
         )
         if (revision !== started) throw new Error('The picture changed. Recognize the text again.')
@@ -805,7 +809,7 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
         await ready
         job.signal.throwIfAborted()
         if (!work || !source) throw new Error('Open a picture to find text in it.')
-        const result = await recognizePicture(await plainPicture(), options.title, { signal: job.signal })
+        const result = await recognizePicture(await plainPicture(), options.title, options.near(), { signal: job.signal })
         if (findJob !== job) return
         findJob = undefined
         useFindText({ geometry: job.geometry, langs, result })

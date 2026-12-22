@@ -164,7 +164,7 @@ export function VersionHistory() {
   const openCopy = async (v: FileVersion) => {
     const bytes = await platform.readVersion(path, v.id)
     const stamp = new Date(v.time).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).replace(/[/:]/g, '.')
-    const id = useWorkspace.getState().openUnsaved(bytes, `${tab.title} (${v.label || stamp}).${ext}`)
+    const id = useWorkspace.getState().openUnsaved(bytes, `${tab.title} (${v.label || stamp}).${ext}`, { near: path })
     if (id) close()
   }
 

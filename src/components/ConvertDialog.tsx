@@ -15,7 +15,7 @@ import {
 import type { ConvertFormat } from '../lib/convert'
 import * as platform from '../lib/platform'
 import { useConvertDialog, type ConvertModalMode } from '../state/modals'
-import { getEditor, useWorkspace } from '../state/workspace'
+import { getEditor, saveNear, useWorkspace } from '../state/workspace'
 import { DocBadge, Kbd, Modal } from './ui'
 
 export { useConvertDialog, type ConvertModalMode }
@@ -269,12 +269,13 @@ function BundlePdfDialog() {
         setBusy(done < total ? `Rendering “${current}” (${done + 1}/${total})…` : current)
       })
       const cleanName = (name.trim() || 'Bundle').replace(/\.pdf$/i, '') + '.pdf'
+      const near = saveNear(chosenTabs[0])
       if (delivery === 'save') {
-        const saved = await platform.saveBytesAs(cleanName, pdfBytes)
+        const saved = await platform.saveBytesAs(cleanName, pdfBytes, near)
         if (saved) close()
       } else {
         close()
-        useWorkspace.getState().openUnsaved(pdfBytes, cleanName)
+        useWorkspace.getState().openUnsaved(pdfBytes, cleanName, { near })
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
