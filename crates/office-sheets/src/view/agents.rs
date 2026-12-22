@@ -93,7 +93,7 @@ fn same_origin(a: &Origin, b: &Origin) -> bool {
 }
 
 /// Whether two cells hold the same thing. A formula's result doesn't count: it's worked out again.
-fn same_content(a: Option<&SheetCell>, b: Option<&SheetCell>) -> bool {
+pub(super) fn same_content(a: Option<&SheetCell>, b: Option<&SheetCell>) -> bool {
     let empty = SheetCell::default();
     let (a, b) = (a.unwrap_or(&empty), b.unwrap_or(&empty));
     let (fa, fb) = (crate::cell_has_formula(a), crate::cell_has_formula(b));
@@ -110,7 +110,7 @@ fn same_cell(a: Option<&SheetCell>, b: Option<&SheetCell>) -> bool {
     same_content(a, b) && a.and_then(|c| c.style) == b.and_then(|c| c.style)
 }
 
-fn every_cell(s: &Sheet) -> Vec<CellRef> {
+pub(super) fn every_cell(s: &Sheet) -> Vec<CellRef> {
     s.rows.iter().flat_map(|r| r.cells.iter().map(|c| CellRef::new(r.index, c.col))).collect()
 }
 
