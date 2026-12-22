@@ -2009,6 +2009,75 @@ fn tabs_go_to_the_paragraphs_stops() {
     assert!((price("en-US") - (209.6 - letter)).abs() < 0.02 && (price("de-DE") - (209.6 - 5.0 * letter)).abs() < 0.02, "{letter}");
 }
 
+/// The first slide's text box, 480 by 240 px at (96, 96), with `body` as its `a:bodyPr`, and its box
+/// after typing `typed` at the end.
+fn typed_in(body: &str, xfrm: &str, para: &str, typed: &str) -> (SlidesView, Boxed) {
+    let xfrm = format!(r#"<a:xfrm{xfrm}><a:off x="914400" y="914400"/><a:ext cx="4572000" cy="2286000"/></a:xfrm>"#);
+    let bytes = text_box(&format!("<a:p>{para}<a:r><a:t>ab</a:t></a:r></a:p>"));
+    let xml = slide_xml(&bytes, 0);
+    // The first one is the slide's own.
+    let (from, to) = (xml.rfind("<a:xfrm").unwrap(), xml.rfind("</a:xfrm>").unwrap() + "</a:xfrm>".len());
+    let bytes = slide_with(&bytes, &[(&xml[from..to], &xfrm), ("<a:bodyPr/>", body)]);
+    let mut host = FixedMeasurer::default();
+    let mut v = SlidesView::open(&bytes).unwrap();
+    v.begin_edit(&mut host, 2, None);
+    v.move_caret(&mut host, "end", false);
+    for c in typed.chars() {
+        v.insert_text(&c.to_string());
+        v.fit_text(&mut host);
+    }
+    let b = Boxed::of(v.frame(2).unwrap().shape.xfrm.as_ref().unwrap());
+    (v, b)
+}
+
+#[test]
+fn a_box_that_fits_its_text_grows_as_its_typed_in() {
+    let fits = |attrs: &str| format!("<a:bodyPr {attrs}><a:spAutoFit/></a:bodyPr>");
+    // One line of 18 pt text, as high as PowerPoint makes the box: 369332 EMU.
+    let (mut v, b) = typed_in(&fits(""), "", "", "c");
+    assert!((b.y, b.w) == (96.0, 480.0) && (b.h * 9525.0 - 369_332.0).abs() < 60.0, "{b:?}");
+    // The typing and the size are undone together, and nothing is left to undo.
+    assert!(v.undo() && !v.can_undo() && !v.is_dirty());
+    assert_eq!(v.frame(2).unwrap().shape.xfrm.as_ref().unwrap().height.0, 2_286_000);
+
+    // The edge its text is anchored to stays put; without wrapping, so does the one it's aligned to.
+    let edges = |b: Boxed| (b.y.round(), (b.y + b.h / 2.0).round(), (b.y + b.h).round());
+    let two_lines = "word ".repeat(10);
+    let (_, top) = typed_in(&fits(r#"anchor="t""#), "", "", &two_lines);
+    let (_, middle) = typed_in(&fits(r#"anchor="ctr""#), "", "", &two_lines);
+    let (_, bottom) = typed_in(&fits(r#"anchor="b""#), "", "", &two_lines);
+    assert!((top.h * 9525.0 - 646_331.0).abs() < 60.0, "{top:?}");
+    assert_eq!((edges(top).0, edges(middle).1, edges(bottom).2), (96.0, 216.0, 336.0));
+    let (_, centered) = typed_in(&fits(r#"wrap="none""#), "", r#"<a:pPr algn="ctr"/>"#, &two_lines);
+    assert!((centered.x + centered.w / 2.0 - 336.0).abs() < 0.01 && centered.h == b.h && centered.w > 480.0, "{centered:?}");
+
+    // Turned a quarter, the top edge is the right one on the slide.
+    let (_, turned) = typed_in(&fits(""), r#" rot="5400000""#, "", "c");
+    let right = |b: Boxed| b.x + b.w / 2.0 + b.h / 2.0;
+    assert!((right(turned) - (336.0 + 120.0)).abs() < 0.01 && (turned.h - b.h).abs() < 0.01, "{turned:?}");
+    // Text running down stacks to the left, so the box gets narrower from its right edge.
+    let (_, down) = typed_in(&fits(r#"vert="vert""#), "", "", "c");
+    assert!((down.x + down.w - 576.0).abs() < 0.01 && (down.w - b.h).abs() < 0.01 && down.h == 240.0, "{down:?}");
+}
+
+#[test]
+fn a_box_keeps_its_size_until_its_text_changes() {
+    let mut host = FixedMeasurer::default();
+    let (mut v, _) = typed_in("<a:bodyPr><a:spAutoFit/></a:bodyPr>", "", "", "");
+    v.end_edit();
+    v.move_frames(&mut host, &[2], 5.0, 0.0);
+    v.set_fill(Some("ff0000"));
+    v.fit_text(&mut host);
+    assert_eq!(v.frame(2).unwrap().shape.xfrm.as_ref().unwrap().height.0, 2_286_000);
+    // Making it narrower wraps its text again, and its height follows.
+    let b = Boxed::of(v.frame(2).unwrap().shape.xfrm.as_ref().unwrap());
+    v.set_box(&mut host, 2, Boxed { w: 200.0, ..b });
+    v.fit_text(&mut host);
+    assert!(v.frame(2).unwrap().shape.xfrm.as_ref().unwrap().height.0 < 400_000);
+    let saved = SlidesView::open(&v.save().unwrap()).unwrap();
+    assert_eq!(saved.frame(2).unwrap().shape.xfrm, v.frame(2).unwrap().shape.xfrm);
+}
+
 fn slide_xml(bytes: &[u8], index: usize) -> String {
     let v = SlidesView::open(bytes).unwrap();
     let part = v.slides()[index].part.clone().unwrap();

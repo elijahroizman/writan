@@ -41,6 +41,8 @@ pub struct Body {
     pub columns: usize,
     pub column_gap: f64,
     pub columns_rtl: bool,
+    /// The box takes its text's size (`spAutoFit`; see `autofit`).
+    pub fits: bool,
 }
 
 impl Default for Body {
@@ -55,6 +57,7 @@ impl Default for Body {
             columns: 1,
             column_gap: 0.0,
             columns_rtl: false,
+            fits: false,
         }
     }
 }
@@ -84,6 +87,9 @@ impl Body {
         } else if pr.child(ns::A, "noAutofit").is_some() || pr.child(ns::A, "spAutoFit").is_some() {
             self.font_scale = 1.0;
             self.spacing_cut = 0.0;
+        }
+        if let Some(fit) = pr.elements().find(|e| ["normAutofit", "noAutofit", "spAutoFit"].iter().any(|n| e.is(ns::A, n))) {
+            self.fits = fit.is(ns::A, "spAutoFit");
         }
         match pr.attr("vert") {
             Some("vert") | Some("eaVert") => self.vertical = 90,
@@ -437,7 +443,7 @@ impl<'a> Paint<'a> {
 const DEFAULT_PX: f64 = 18.0 * 96.0 / 72.0;
 
 /// How far apart PowerPoint sets single-spaced lines, times the text's size, whatever its font.
-const LINE_EM: f64 = 1.2;
+pub const LINE_EM: f64 = 1.2;
 
 /// How tall a line of text of the default size is, in pixels.
 pub const DEFAULT_LINE: f64 = DEFAULT_PX * LINE_EM;

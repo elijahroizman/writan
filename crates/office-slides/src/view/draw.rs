@@ -48,6 +48,14 @@ impl Boxed {
         lx >= -slack && ly >= -slack && lx <= self.w + slack && ly <= self.h + slack
     }
 
+    /// Where on the slide the point `fx` across and `fy` down the box is (0 to 1).
+    pub fn point(&self, fx: f64, fy: f64) -> (f64, f64) {
+        let at = |f: f64, flip: bool| if flip { 0.5 - f } else { f - 0.5 };
+        let (dx, dy) = (at(fx, self.flip_h) * self.w, at(fy, self.flip_v) * self.h);
+        let (sin, cos) = self.rot.to_radians().sin_cos();
+        (self.x + self.w / 2.0 + dx * cos - dy * sin, self.y + self.h / 2.0 + dx * sin + dy * cos)
+    }
+
     /// A slide point in the box's own coordinates (unrotated, from its top left).
     pub fn to_local(&self, px: f64, py: f64) -> (f64, f64) {
         let (cx, cy) = (self.x + self.w / 2.0, self.y + self.h / 2.0);

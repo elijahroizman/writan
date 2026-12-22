@@ -5,6 +5,7 @@
 
 mod agents;
 mod art;
+mod autofit;
 mod chart;
 mod collab;
 mod commands;
@@ -155,11 +156,14 @@ fn changed_frame(was: &Slide, now: &Slide) -> Option<usize> {
 /// Whether the change from `mid` to `after` is more typing in the one frame that the change from
 /// `base` to `mid` was typing in ([`merge::carries_on`]).
 fn carries_on(base: &Slide, mid: &Slide, after: &Slide) -> bool {
-    // A frame without its text, wherever that is in it.
+    // A frame without its text, wherever that is in it, and without the size that follows its text.
     fn bare(f: &Frame) -> Frame {
         let mut f = f.clone();
         match &mut f.content {
-            FrameContent::Shape { text: Some(t), .. } => t.paragraphs.clear(),
+            FrameContent::Shape { text: Some(t), .. } => {
+                t.paragraphs.clear();
+                f.shape.xfrm = None;
+            }
             FrameContent::Table { table } => {
                 table.rows.iter_mut().flat_map(|r| &mut r.cells).for_each(|c| c.blocks.retain(|b| !matches!(b, Block::Paragraph(_))));
             }
@@ -171,6 +175,10 @@ fn carries_on(base: &Slide, mid: &Slide, after: &Slide) -> bool {
     let Some(i) = changed_frame(base, mid).filter(|i| changed_frame(mid, after) == Some(*i)) else { return false };
     let (b, m, a) = (&base.frames[i], &mid.frames[i], &after.frames[i]);
     let shell = bare(m);
+    // A box moved before it's typed in is a change of its own: someone moving it too only beats that.
+    if b.shape.xfrm != m.shape.xfrm && b.content == m.content {
+        return false;
+    }
     merge::carries_on(&b.paragraphs(), &m.paragraphs(), &a.paragraphs()) && merge::same(&bare(b), &shell) && merge::same(&shell, &bare(a))
 }
 
@@ -281,6 +289,8 @@ pub struct SlidesView {
     /// Someone else has changed something since the change being undone (`collab`).
     pub(crate) mixed: bool,
     pub(crate) journal: Option<office_engine::collab::Journal<SStep>>,
+    /// Frames (slide, id) whose text or size changed since [`Self::fit_text`] last ran.
+    pub(crate) to_fit: Vec<(usize, u32)>,
     /// Changes to the layer's own tables (copied notes) to send with the next shared change.
     pub(crate) collab_extra: Vec<serde_json::Value>,
 }
@@ -349,6 +359,7 @@ impl SlidesView {
             mixed: false,
             journal: None,
             collab_extra: Vec::new(),
+            to_fit: Vec::new(),
         }
     }
 
