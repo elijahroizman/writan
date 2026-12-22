@@ -1045,14 +1045,13 @@ impl WordView {
         if before_text && !in_cell {
             // The break goes in a plain paragraph before this one, which would otherwise leave an
             // empty heading or a list number with it.
-            let e = self.replace_sel(&sel, |root, at| {
-                let at = &at.focus;
-                let mark = pos::para(root, &at.path).and_then(|p| p.mark.clone());
-                let p = Paragraph { content: vec![page_break()], mark, ..Default::default() };
-                let s = edit::replace(root, at.path.container(), at.path.block(), 0, vec![Block::Paragraph(p)]);
-                Edit { splices: vec![s], selection: Some(Selection::caret(Pos::new(at.path.sibling(at.path.block() + 1), 0))) }
-            });
-            self.apply_edit(e, None);
+            // Like the break, that paragraph isn't tracked: rejecting its mark would join the
+            // heading to it and take the heading's style away.
+            let root = self.blocks_mut(self.story);
+            let mark = pos::para(root, &at.path).and_then(|p| p.mark.clone());
+            let p = Paragraph { content: vec![page_break()], mark, ..Default::default() };
+            let s = edit::replace(root, at.path.container(), at.path.block(), 0, vec![Block::Paragraph(p)]);
+            self.record(vec![s], Some(Selection::caret(Pos::new(at.path.sibling(at.path.block() + 1), 0))), None);
         } else {
             let e = self.replace_sel(&sel, |root, at| edit::insert_inline(root, at, page_break()));
             self.apply_edit(e, None);
@@ -1229,7 +1228,7 @@ impl WordView {
         let mut read = 0;
         while let Some(path) = at {
             if let Some(p) = pos::para(blocks, &path).filter(|p| !self.is_heading(p)) {
-                for r in p.runs() {
+                for r in p.runs().filter(|r| r.tracked.deleted.is_none()) {
                     let n = r.text.chars().filter(|c| !c.is_whitespace()).count();
                     if n > 0 {
                         super::state::add_count(&mut looks, self.look_of(p, &r.props), n);
@@ -1281,7 +1280,8 @@ impl WordView {
         if set.size == plain.size {
             set.size = None;
         }
-        if set.size_complex == plain.size_complex {
+        // Word writes the size for complex-script text too, so a size of its own stays beside it.
+        if set.size.is_none() && set.size_complex == plain.size_complex {
             set.size_complex = None;
         }
         (!set.is_empty()).then(|| Box::new(set))

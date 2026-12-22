@@ -2546,6 +2546,11 @@ fn para_at(v: &WordView, i: usize) -> &Paragraph {
     p
 }
 
+/// Where the first line of a body page starts.
+fn top_of_page(v: &WordView) -> f64 {
+    emu_px(v.sections[0].section.margin_top)
+}
+
 #[test]
 fn a_page_break_starts_a_new_paragraph_as_one_step() {
     let mut host = FixedMeasurer::default();
@@ -2561,6 +2566,7 @@ fn a_page_break_starts_a_new_paragraph_as_one_step() {
     v.layout(&mut host);
     let caret = v.overlay(&mut host).caret.unwrap();
     assert_eq!(caret.0, 1);
+    assert!((caret.2 - top_of_page(&v)).abs() < 0.1, "{caret:?}");
 
     // Before a heading's text, the break doesn't take the heading's style with it.
     v.sel = Selection::caret(Pos::new(Path::top(1), 0));
@@ -2616,4 +2622,16 @@ fn tables_and_headers_start_in_the_documents_font() {
     plain.insert_table(1, 1);
     let at = plain.sel.focus.path.clone();
     assert_eq!(office_engine::pos::para(plain.body(), &at).unwrap().mark, None);
+}
+
+#[test]
+fn a_page_break_that_ends_a_document_still_makes_a_page() {
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&doc_bytes(&["one", "two"])).unwrap();
+    v.sel = Selection::caret(Pos::new(Path::top(1), 3));
+    v.page_break();
+    v.backspace(false);
+    assert_eq!(body_texts(&v), ["one", "two\u{c}"]);
+    v.layout(&mut host);
+    assert_eq!(v.page_count(), 2);
 }

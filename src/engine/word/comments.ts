@@ -126,7 +126,7 @@ export function commentEditor(engine: WordEngine): CommentEditor {
       return out
     },
     selectMatch: (m) => {
-      engine.run({ cmd: 'select', anchor: [pathOf(m.blockId), m.start], focus: [pathOf(m.blockId), m.end] })
+      engine.runAndReveal({ cmd: 'select', anchor: [pathOf(m.blockId), m.start], focus: [pathOf(m.blockId), m.end] })
       return { ok: true }
     },
     focus: () => engine.focus(),
