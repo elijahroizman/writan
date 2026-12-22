@@ -1320,7 +1320,13 @@ async function collecting(link: Link, c: Stopping) {
   // go out meanwhile, so the others' copies end with them; the relay is on this computer.
   link.transport?.send(JSON.stringify({ t: 'hold', on: true }))
   flush(link)
-  for (const until = Date.now() + QUIET; (!c.held || link.engine?.doc.collabPending()) && !link.closed && Date.now() < until; ) await new Promise((r) => setTimeout(r, 5))
+  // One goes at a time, which a slow computer needs a while for.
+  c.heard = Date.now()
+  for (const until = Math.max(began + LONGEST, c.heard + QUIET); !link.closed && Date.now() < until && Date.now() - c.heard < QUIET; ) {
+    if (c.held && (c.skip || !link.engine?.doc.collabPending())) break
+    if (Date.now() - began > SHOW_AFTER && !c.skip) useCollecting.setState({ [tabId]: { title: stripExtension(title), names: [] } })
+    await new Promise((r) => setTimeout(r, 5))
+  }
   useCollecting.setState(({ [tabId]: _done, ...rest }) => rest, true)
 }
 

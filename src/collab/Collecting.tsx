@@ -5,7 +5,7 @@
 import { Button, Modal, Spinner } from '../components/ui'
 import { collabRuntime, useCollecting } from './state'
 
-const list = (names: string[]) => (names.length < 2 ? (names[0] ?? 'the others') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`)
+const list = (names: string[]) => (names.length < 2 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`)
 
 export function Collecting() {
   const tabs = Object.entries(useCollecting())
@@ -15,10 +15,10 @@ export function Collecting() {
       <div className="dialog" role="alertdialog" aria-modal="true" aria-labelledby="collecting-title">
         <div className="dialog-text">
           <h2 id="collecting-title">
-            <Spinner size={14} /> Getting the last changes
+            <Spinner size={14} /> {tabs.some(([, { names }]) => names.length) ? 'Getting the last changes' : 'Sending your last changes'}
           </h2>
           {tabs.map(([id, { title, names }]) => (
-            <p key={id}>{`Waiting for ${list(names)} to finish sending changes to “${title}”. It goes on without them after 15 seconds at most.`}</p>
+            <p key={id}>{`${names.length ? `Waiting for ${list(names)} to finish sending changes to “${title}”.` : `Sending what you changed in “${title}” to the others.`} It goes on without them after 15 seconds at most.`}</p>
           ))}
         </div>
         <div className="dialog-actions">

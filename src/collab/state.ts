@@ -215,7 +215,7 @@ collabHooks.hosting = (tabId) => {
 }
 
 /** For tabs that are about to stop sharing: whose last changes each waits for, once that has taken
- * long enough to show (Collecting.tsx). */
+ * long enough to show (Collecting.tsx). Nobody's: its own are on their way to the others. */
 export const useCollecting = create<Record<string, { title: string; names: string[] }>>(() => ({}))
 
 /** Runtime hooks wired by session.ts once sharing is actually loaded. */

@@ -10,6 +10,8 @@ const logs = []
 const browsers = []
 // How long each of the guest's messages takes to the relay, and the relay's to the guest.
 let delay = 0
+// The same for the host's.
+let hostDelay = 0
 
 /** The host's page and the guest's, sharing the document `make` puts in the host's. */
 async function shared(make) {
@@ -19,14 +21,16 @@ async function shared(make) {
   await relay.share(b.page)
   a.page.on('pageerror', (e) => logs.push(`[pageerror host] ${e.message}`))
   b.page.on('pageerror', (e) => logs.push(`[pageerror guest] ${e.message}`))
-  await b.page.routeWebSocket(new RegExp(new URL(relay.url).host), (ws) => {
-    const server = ws.connectToServer()
-    ws.onMessage((m) => setTimeout(() => server.send(m), delay))
-    server.onMessage((m) => setTimeout(() => ws.send(m), delay))
-    // After what was sent before it, as on a real line.
-    server.onClose(() => setTimeout(() => ws.close(), delay))
-    ws.onClose(() => setTimeout(() => server.close(), delay))
-  })
+  for (const [page, late] of [[a.page, () => hostDelay], [b.page, () => delay]]) {
+    await page.routeWebSocket(new RegExp(new URL(relay.url).host), (ws) => {
+      const server = ws.connectToServer()
+      ws.onMessage((m) => setTimeout(() => server.send(m), late()))
+      server.onMessage((m) => setTimeout(() => ws.send(m), late()))
+      // After what was sent before it, as on a real line.
+      server.onClose(() => setTimeout(() => ws.close(), late()))
+      ws.onClose(() => setTimeout(() => server.close(), late()))
+    })
+  }
   await start(a.page)
   await start(b.page)
   await make(a.page)
@@ -80,6 +84,18 @@ try {
     await stopped(host)
     check('a word being put together counts', (await text(host)).includes('にほん'), await text(host))
   }
+
+  // ── The host's own last changes take more than a few seconds to go, on a slow computer.
+  ;[host, guest] = await shared(word)
+  await guest.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Hello.'))
+  hostDelay = 40
+  const lots = `${'x'.repeat(50)}END`
+  await type(host, lots)
+  await host.evaluate(() => document.querySelector('.share-stop').click())
+  check('the host is told its own are going', await host.locator('.dialog').filter({ hasText: 'Sending what you changed' }).waitFor({ timeout: 3000 }).then(() => true, () => false))
+  await stopped(host)
+  hostDelay = 0
+  check('the guest gets all of the host’s last changes', (await settled(() => text(guest), (t) => t.includes(lots))).includes(lots), await text(guest))
 
   // ── Two things stop the tab, and one is called off.
   delay = 0
@@ -188,7 +204,7 @@ try {
   await stopped(host)
   const name = await host.evaluate(() => window.__sheets.sheets[0].name)
   check('a sheet’s name being typed counts', name === 'Budget', name)
-  check('the guest’s copies stay', (await status(guest)) === 'ended')
+  check('the guest’s copies stay', (await settled(() => status(guest), (s) => s === 'ended')) === 'ended')
 } finally {
   for (const browser of browsers.slice(1)) await browser.close()
   await done(browsers[0], logs)
