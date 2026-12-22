@@ -282,7 +282,7 @@ fn a_shape_casts_its_shadow_behind_it() {
     let items = frame(&deck("", &shape("ellipse", &format!("{GREEN}{SHADOW}"), "")));
     let [Item::Layer(shadow), Item::Path { d, .. }] = &items[..] else { panic!("{items:?}") };
     assert_eq!((shadow.tint.as_deref(), shadow.alpha, shadow.blur), (Some("#ff0000"), Some(0.4), 4.0));
-    assert_eq!(shadow.m, Some([1.0, 0.0, 0.0, 1.0, 0.0, 10.0]));
+    assert_eq!((shadow.x, shadow.y, shadow.m), (0.0, 10.0, None));
     assert!(matches!(&shadow.items[..], [Item::Path { d: cast, .. }] if cast == d));
     // An empty list takes the theme's away; without one, the style names it.
     let style = r#"<p:style><a:lnRef idx="0"/><a:fillRef idx="0"/><a:effectRef idx="2"><a:srgbClr val="0000FF"/></a:effectRef></p:style>"#;

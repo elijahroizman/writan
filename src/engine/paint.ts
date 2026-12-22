@@ -243,21 +243,27 @@ const matrixCss = (it: LayerLook, past = 0) =>
 function castHtml(it: Extract<PaintItem, { t: 'group' }>): string {
   const past = Math.ceil(it.blur! * 3) + 1
   const [w, h] = [n(it.w + 2 * past), n(it.h + 2 * past)]
+  const round = host.boxShadows && it.round
   // The style sheets place what's in a `gr`.
-  const start = `<div class="${it.round ? 'gr' : 'rc'}" style="left:${n(it.x - past)}px;top:${n(it.y - past)}px;width:${w}px;height:${h}px${it.alpha === undefined ? '' : `;opacity:${n(it.alpha)}`}${matrixCss(it, past)}`
-  if (it.round) {
-    const [inset, rx, ry] = it.round
+  const start = `<div class="${round ? 'gr' : 'rc'}" style="left:${n(it.x - past)}px;top:${n(it.y - past)}px;width:${w}px;height:${h}px${matrixCss(it, past)}`
+  const alpha = it.alpha ?? 1
+  if (round) {
+    const [inset, rx, ry] = round
     const at = past + inset
-    return `${start};overflow:hidden"><div class="rc" style="left:${n(at - it.w - 2 * past)}px;top:${n(at)}px;width:${n(it.w - 2 * inset)}px;height:${n(it.h - 2 * inset)}px;border-radius:${n(rx)}px/${n(ry)}px;box-shadow:${w}px 0 ${n(2 * it.blur!)}px;color:${esc(it.tint!)}"></div></div>`
+    // How solid the shadow is is in its color, as `opacity` would have it drawn apart first.
+    const color = esc(it.tint!) + Math.round(alpha * 255).toString(16).padStart(2, '0')
+    return `${start};overflow:hidden"><div class="rc" style="left:${n(at - it.w - 2 * past)}px;top:${n(at)}px;width:${n(it.w - 2 * inset)}px;height:${n(it.h - 2 * inset)}px;border-radius:${n(rx)}px/${n(ry)}px;box-shadow:${w}px 0 ${n(2 * it.blur!)}px;color:${color}"></div></div>`
   }
+  const box = it.round && `%3Crect x=%22${n(it.round[0])}%22 y=%22${n(it.round[0])}%22 width=%22${n(it.w - 2 * it.round[0])}%22 height=%22${n(it.h - 2 * it.round[0])}%22 rx=%22${n(it.round[1])}%22 ry=%22${n(it.round[2])}%22/%3E`
   const paths = it.items.map((p) =>
     p.t === 'path'
-      ? `%3Cpath transform=%22translate(${n(p.x)} ${n(p.y)})%22 d=%22${esc(p.d)}%22${p.fill ? '' : ' fill=%22none%22'}${p.stroke ? ` stroke=%22%23000%22 stroke-width=%22${n(p.sw ?? 0)}%22${dashAttr(p.dash, '%22')}` : ''}/%3E`
+      ? `%3Cpath transform=%22translate(${n(p.x)} ${n(p.y)})%22 d=%22${esc(p.d)}%22${p.fill ? '' : ' fill=%22none%22'}${p.stroke ? ` stroke=%22currentColor%22 stroke-width=%22${n(p.sw ?? 0)}%22${dashAttr(p.dash, '%22')}` : ''}/%3E`
       : '',
   )
   return (
-    `${start};-webkit-mask:${SVG} width=%22${w}%22 height=%22${h}%22%3E%3Cfilter id=%22f%22 filterUnits=%22userSpaceOnUse%22 x=%22${-past}%22 y=%22${-past}%22 width=%22${w}%22 height=%22${h}%22%3E%3CfeGaussianBlur stdDeviation=%22${n(it.blur!)}%22/%3E%3C/filter%3E` +
-    `%3Cg filter=%22url(%23f)%22 transform=%22translate(${past} ${past})%22 stroke-linejoin=%22round%22%3E${paths.join('')}%3C/g%3E%3C/svg%3E') 0 0/${w}px ${h}px no-repeat;background:${esc(it.tint!)}"></div>`
+    `${start};background:${SVG} width=%22${w}%22 height=%22${h}%22%3E%3Cfilter id=%22f%22 filterUnits=%22userSpaceOnUse%22 x=%22${-past}%22 y=%22${-past}%22 width=%22${w}%22 height=%22${h}%22%3E%3CfeGaussianBlur stdDeviation=%22${n(it.blur!)}%22/%3E%3C/filter%3E` +
+    `%3Cg filter=%22url(%23f)%22 transform=%22translate(${past} ${past})%22 stroke-linejoin=%22round%22 ${box ? 'fill-' : ''}opacity=%22${n(alpha)}%22 fill=%22currentColor%22 color=%22%23${esc(it.tint!.replace('#', ''))}%22%3E` +
+    `${box ?? paths.join('')}%3C/g%3E%3C/svg%3E') 0 0/${w}px ${h}px no-repeat"></div>`
   )
 }
 

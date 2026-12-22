@@ -170,6 +170,10 @@ extern "C" {
     /// The font's ascent, descent and line gap, as `[ascent, descent, gap]`.
     #[wasm_bindgen(method)]
     fn metrics(this: &Host, font: &str) -> Vec<f64>;
+
+    /// Whether the page draws a box's own shadow fast. It does if this isn't there.
+    #[wasm_bindgen(method, getter, js_name = boxShadows)]
+    fn box_shadows(this: &Host) -> Option<bool>;
 }
 
 /// The host as the engine's measurer.
@@ -195,6 +199,10 @@ impl Measurer for JsMeasurer<'_> {
 
     fn monotonic_ascii(&self) -> bool {
         true
+    }
+
+    fn box_shadows(&self) -> bool {
+        self.0.box_shadows().unwrap_or(true)
     }
 }
 

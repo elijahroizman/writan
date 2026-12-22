@@ -157,6 +157,8 @@ function setFont(font: string) {
 }
 
 export const host = {
+  /** Whether the page draws a box's own shadow fast (`cast` in crates/office-engine/src/html.rs). WebKit doesn't. */
+  boxShadows: typeof navigator === 'undefined' || !/AppleWebKit(?!.*Chrom)/.test(navigator.userAgent),
   width(font: string, text: string): number {
     // Text advances scale linearly with size, so cache a word once per face rather than once
     // per face and size. Body, headings, footnotes and captions then share the same entries.

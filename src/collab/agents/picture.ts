@@ -408,13 +408,21 @@ export function blurAlpha(read: (y: number, rows: number) => Uint8ClampedArray, 
   const out = new Uint8Array(w * h)
   let line = new Float32Array(Math.max(w, h) + 2 * past)
   let next = new Float32Array(line.length)
+  // A box's shadow is mostly the same line again and again: the last one, and what became of it.
+  const asked = new Float32Array(line.length)
+  const answer = new Float32Array(line.length)
   const blurLine = (count: number) => {
+    let same = past
+    while (same < past + count && line[same] === asked[same]) same++
+    if (same === past + count) return line.set(answer)
+    asked.set(line)
     line.fill(0, past + count)
     for (let n = 0; n < 3; n++) {
       average(line, next, count, past, n < lows ? low : low + 2)
       ;[line, next] = [next, line]
       line.fill(0, past + count)
     }
+    answer.set(line)
   }
   const rows = Math.max(1, Math.floor(READ_AT_ONCE / w))
   for (let top = 0; top < h; top += rows) {
@@ -430,6 +438,8 @@ export function blurAlpha(read: (y: number, rows: number) => Uint8ClampedArray, 
     }
   }
   if (!blurs) return out
+  asked.fill(0)
+  answer.fill(0)
   for (let x = 0; x < w; x++) {
     for (let y = 0; y < h; y++) line[past + y] = turned[x * h + y] / 256
     blurLine(h)
@@ -488,7 +498,8 @@ export async function layerCoverage(it: Layer, box: Box, styles: Styles, media: 
   const images = await pictures(it.items, media)
   const [a, b, c, d, e, f] = it.m ?? [1, 0, 0, 1, 0, 0]
   const blur = (it.blur ?? 0) * Math.sqrt(Math.abs(a * d - b * c))
-  const scale = Math.min(2, blur ? 1.6 / blur : 2, MAX_LAYER / box.w, MAX_LAYER / box.h)
+  // Not all PDF viewers smooth a picture's pixels, so none gets big enough to see.
+  const scale = Math.min(2, blur ? Math.max(0.75, 1.6 / blur) : 2, MAX_LAYER / box.w, MAX_LAYER / box.h)
   const [width, height] = [Math.max(1, Math.ceil(box.w * scale)), Math.max(1, Math.ceil(box.h * scale))]
   const canvas = like({ width, height }, true)
   const ctx = canvas.getContext('2d')!

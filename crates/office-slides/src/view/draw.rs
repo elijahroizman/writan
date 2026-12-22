@@ -460,6 +460,9 @@ impl Drawer<'_, '_, '_> {
             Vec::new()
         };
         let filled = rich.and_then(|_| {
+            if let ([only], [runs]) = (&g.paths[..], &runs[..]) {
+                return outline::bounds(runs).filter(|_| only.fill != PathFill::None);
+            }
             let filled = g.paths.iter().zip(&runs).filter(|(p, _)| p.fill != PathFill::None);
             outline::bounds(&filled.flat_map(|(_, runs)| runs).cloned().collect::<Vec<_>>())
         });

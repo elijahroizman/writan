@@ -190,11 +190,11 @@ impl Effects {
             if !filled && !builds {
                 items.extend(silhouette(&text, grow));
             }
-            let round = rounded(&items);
+            let (within, round) = rounded(&items).unzip();
             let look = Layer { tint: Some(hex(color)), blur: r(blur), alpha: solid(color.alpha), m, round, ..Default::default() };
-            out.extend(layer(items, size, look));
+            out.extend(within.or_else(|| extent(&items, size)).map(|within| layer_in(within, items, look)));
         }
-        let covered = covering(&shape);
+        let covered = if self.soft.is_some() || self.inner.is_some() { covering(&shape) } else { String::new() };
         let mut body = match self.soft.filter(|_| !covered.is_empty()) {
             Some(soft) => {
                 layer(shape, size, Layer { path: Some(covered.clone()), soft: r(soft), ..Default::default() }).into_iter().collect()
@@ -267,8 +267,12 @@ fn plain(m: [f64; 6]) -> Option<[f64; 6]> {
 }
 
 /// Items in a layer just big enough for them.
-fn layer(mut items: Vec<Item>, size: &dyn Fn(u32) -> f64, look: Layer) -> Option<Item> {
-    let [x0, y0, x1, y1] = extent(&items, size)?;
+fn layer(items: Vec<Item>, size: &dyn Fn(u32) -> f64, look: Layer) -> Option<Item> {
+    Some(layer_in(extent(&items, size)?, items, look))
+}
+
+/// Items in a layer that's `within` (their [`extent`]).
+fn layer_in([x0, y0, x1, y1]: [f64; 4], mut items: Vec<Item>, look: Layer) -> Item {
     for item in &mut items {
         super::draw::shift(item, -x0, -y0);
     }
@@ -278,7 +282,21 @@ fn layer(mut items: Vec<Item>, size: &dyn Fn(u32) -> f64, look: Layer) -> Option
         let m = times(times([1.0, 0.0, 0.0, 1.0, -x0, -y0], m), [1.0, 0.0, 0.0, 1.0, x0, y0]);
         [m[0], m[1], m[2], m[3], r(m[4]), r(m[5])]
     });
-    Some(Item::Layer(Box::new(Layer { x: r(x0), y: r(y0), w: r(x1 - x0), h: r(y1 - y0), path: look.path.map(moved), items, m, ..look })))
+    // One that's only moved is put there, as browsers draw a `transform` apart from the rest.
+    let (m, [dx, dy]) = match m {
+        Some([1.0, 0.0, 0.0, 1.0, dx, dy]) => (None, [dx, dy]),
+        m => (m, [0.0; 2]),
+    };
+    Item::Layer(Box::new(Layer {
+        x: r(x0 + dx),
+        y: r(y0 + dy),
+        w: r(x1 - x0),
+        h: r(y1 - y0),
+        path: look.path.map(moved),
+        items,
+        m,
+        ..look
+    }))
 }
 
 /// The box around everything items draw (left, top, right, bottom).
@@ -382,18 +400,26 @@ fn silhouette(items: &[Item], grow: f64) -> Vec<Item> {
     out
 }
 
-/// For a silhouette that's a box, maybe with its corners rounded or an ellipse: how far it is inside
-/// its layer, and its corners' radii.
-fn rounded(items: &[Item]) -> Option<[f64; 3]> {
+/// For a silhouette that's a box, maybe with its corners rounded or an ellipse: its [`extent`], and
+/// how far it is inside that and its corners' radii.
+fn rounded(items: &[Item]) -> Option<([f64; 4], [f64; 3])> {
     let (mut solid, mut past, mut first) = (false, 0.0_f64, None);
+    let mut read = None;
     for item in items {
         let Item::Path { x, y, d, fill, stroke, sw, dash: "solid", .. } = item else { return None };
         solid |= fill.is_some();
         if stroke.is_some() {
             past = past.max(sw / 2.0);
         }
+        // A shape's fill and line have the same outline.
+        if read.replace((x, y, d)) == Some((x, y, d)) {
+            continue;
+        }
         let runs = outline::parse(d);
         let [a, b, c, e] = outline::bounds(&runs)?;
+        if !(c > a && e > b) {
+            return None;
+        }
         let mut arcs = d.split('A').skip(1).map(|arc| {
             let mut n = arc.split(',').map(|v| v.parse::<f64>().unwrap_or(0.0));
             [n.next().unwrap_or(0.0), n.next().unwrap_or(0.0)]
@@ -411,9 +437,10 @@ fn rounded(items: &[Item]) -> Option<[f64; 3]> {
             return None;
         }
     }
-    let [.., rx, ry] = first.filter(|_| solid)?;
-    // The layer has room for a line's whole width, and half of it is outside the outline.
-    Some([r(past), r(rx + past), r(ry + past)])
+    let [x0, y0, x1, y1, rx, ry] = first.filter(|_| solid)?;
+    // The extent has room for a line's whole width, and half of it is outside the outline.
+    let line = 2.0 * past;
+    Some(([x0 - line, y0 - line, x1 + line, y1 + line], [r(past), r(rx + past), r(ry + past)]))
 }
 
 const INK: &str = "#000000";
