@@ -430,15 +430,8 @@ async fn share_nearby<R: Runtime>(
     }
     let host = slot.clone().expect("set above");
     let added = (|| {
-        let (id, port) = host.local_addr()?;
         let key = host.add_local(session, token)?;
-        let found = codes::Found {
-            session: session.to_owned(),
-            key,
-            id,
-            port,
-            build,
-        };
+        let found = found(&host, session, key, build)?;
         let server = SERVER.lock().unwrap();
         let server = server
             .as_ref()
@@ -467,6 +460,83 @@ async fn p2p_host() -> Result<Arc<P2pHost>, String> {
 pub async fn collab_rotate_code(session: String) -> Result<CodeUpdate, String> {
     let code = p2p_host().await?.rotate(&session).await?;
     Ok(CodeUpdate { session, code })
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Removed {
+    /// The new code, or why there isn't one. The old one doesn't work either way.
+    pub code: Option<String>,
+    pub code_error: Option<String>,
+}
+
+/// Removes someone from a document this computer shares: whoever `client` is, here or not, and their
+/// agents. The code changes, since they know it, so coming back takes the new one and being let in.
+#[tauri::command]
+pub async fn collab_remove(session: String, client: String) -> Result<Removed, String> {
+    let seat = {
+        let server = SERVER.lock().unwrap();
+        let server = server
+            .as_ref()
+            .ok_or("This document isn't shared any more.")?;
+        server.seat_of(&session, &client)
+    };
+    let seat = seat.ok_or("They didn't join from another computer.")?;
+    end_seat(&session, &seat).await;
+    let (code, code_error) = match change_code(&session).await {
+        Ok(code) => (code, None),
+        Err(e) => (None, Some(e)),
+    };
+    Ok(Removed { code, code_error })
+}
+
+/// Ends everything a seat allows, by its hash (`relay::hashed`), at once: whoever has it is told and
+/// disconnected with their agents, agents that still wait are turned away, and it lets nobody in
+/// again, also when they were away. The relay has the last word on a seat, under its lock, so nobody
+/// slips in meanwhile. It does nothing for a seat that has ended.
+async fn end_seat(session: &str, seat: &str) {
+    if let Some(server) = SERVER.lock().unwrap().as_ref() {
+        server.remove(session, seat);
+    }
+    for host in [&*P2P_HOST, &*LAN_HOST] {
+        if let Some(host) = host.lock().await.as_ref() {
+            host.turn_away(session, seat);
+        }
+    }
+}
+
+/// Makes the code people join `session` with stop working, and then gets another. `None` when it had
+/// none.
+async fn change_code(session: &str) -> Result<Option<String>, String> {
+    let online = P2P_HOST.lock().await.clone();
+    if let Some(host) = online {
+        if host.change_key(session)?.is_some() {
+            return host.rotate(session).await.map(Some);
+        }
+    }
+    let nearby = LAN_HOST.lock().await.clone();
+    let Some(host) = nearby else { return Ok(None) };
+    let Some(key) = host.change_key(session)? else {
+        return Ok(None);
+    };
+    let found = found(&host, session, key, host.build())?;
+    let server = SERVER.lock().unwrap();
+    let server = server
+        .as_ref()
+        .ok_or("This document isn't shared any more.")?;
+    server.change_code(found).map(Some)
+}
+
+/// What a code for the local network finds.
+fn found(host: &P2pHost, session: &str, key: String, build: Build) -> Result<codes::Found, String> {
+    let (id, port) = host.local_addr()?;
+    Ok(codes::Found {
+        session: session.to_owned(),
+        key,
+        id,
+        port,
+        build,
+    })
 }
 
 /// Lets someone in, or doesn't, after `collab-join-request`, from the internet or the network.
