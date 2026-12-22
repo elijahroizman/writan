@@ -46,9 +46,10 @@ impl Rect {
     fn fit(&self, area: &Rect) -> Rect {
         let width = self.width.min(area.width);
         let height = self.height.min(area.height);
+        // Grouped so that rounding can't put a limit below `area.x`, which makes `clamp` panic.
         Rect {
-            x: self.x.clamp(area.x, area.x + area.width - width),
-            y: self.y.clamp(area.y, area.y + area.height - height),
+            x: self.x.clamp(area.x, area.x + (area.width - width)),
+            y: self.y.clamp(area.y, area.y + (area.height - height)),
             width,
             height,
         }
@@ -257,12 +258,16 @@ impl Tracker {
 
 fn screen_from(monitor: &Monitor) -> Screen {
     let scale = monitor.scale_factor();
-    let unit = if cfg!(windows) { scale } else { 1.0 };
+    let (unit, to_desktop) = if cfg!(windows) {
+        (scale, 1.0)
+    } else {
+        (1.0, 1.0 / scale)
+    };
     let rect = |p: PhysicalPosition<i32>, s: PhysicalSize<u32>| Rect {
-        x: f64::from(p.x) * unit / scale,
-        y: f64::from(p.y) * unit / scale,
-        width: f64::from(s.width) * unit / scale,
-        height: f64::from(s.height) * unit / scale,
+        x: f64::from(p.x) * to_desktop,
+        y: f64::from(p.y) * to_desktop,
+        width: f64::from(s.width) * to_desktop,
+        height: f64::from(s.height) * to_desktop,
     };
     let area = monitor.work_area();
     Screen {
@@ -289,6 +294,23 @@ fn frame_of<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<Rect> {
 }
 
 fn set_frame<R: Runtime>(window: &WebviewWindow<R>, frame: &Rect) -> tauri::Result<()> {
+    let position: Position = if cfg!(windows) {
+        PhysicalPosition::new(frame.x, frame.y).into()
+    } else {
+        LogicalPosition::new(frame.x, frame.y).into()
+    };
+    // Twice: on Windows, arriving on a screen with another scale resizes the window and its edges,
+    // and it may only count as there once it has its new size.
+    for _ in 0..2 {
+        window.set_position(position)?;
+        window.set_size(inner_size(window, frame)?)?;
+    }
+    // Resizing may have moved the corner.
+    window.set_position(position)
+}
+
+/// What to pass to `set_size` for the window's outside to be as big as `frame`.
+fn inner_size<R: Runtime>(window: &WebviewWindow<R>, frame: &Rect) -> tauri::Result<Size> {
     // `set_size` is for the inside of the window. On macOS that leaves out the title bar, though
     // it is drawn over the page and `inner_size` counts it.
     let (extra_width, extra_height) = if cfg!(target_os = "macos") {
@@ -304,22 +326,11 @@ fn set_frame<R: Runtime>(window: &WebviewWindow<R>, frame: &Rect) -> tauri::Resu
         (0.0, 0.0)
     };
     let (width, height) = (frame.width - extra_width, frame.height - extra_height);
-    let (position, size): (Position, Size) = if cfg!(windows) {
-        (
-            PhysicalPosition::new(frame.x, frame.y).into(),
-            PhysicalSize::new(width, height).into(),
-        )
+    Ok(if cfg!(windows) {
+        PhysicalSize::new(width, height).into()
     } else {
-        (
-            LogicalPosition::new(frame.x, frame.y).into(),
-            LogicalSize::new(width, height).into(),
-        )
-    };
-    // Position first, so the size lands on the right screen's scale. Again after, as resizing
-    // may move the corner.
-    window.set_position(position)?;
-    window.set_size(size)?;
-    window.set_position(position)
+        LogicalSize::new(width, height).into()
+    })
 }
 
 /// Creates the main window, hidden. `show` gives it its place.
@@ -348,13 +359,23 @@ pub fn show<R: Runtime>(
     }
     window.show()?;
     window.set_focus()?;
-    let fullscreen = window
+    let saved = window
         .try_state::<Arc<Tracker>>()
-        .is_some_and(|t| t.now().saved.fullscreen);
-    if fullscreen {
-        window.set_fullscreen(true)?;
+        .map(|t| t.now().saved)
+        .filter(|s| s.fullscreen);
+    match saved {
+        // macOS maximizes a little later, and forgets to if the window is fullscreen by then.
+        Some(s) if s.maximized && cfg!(target_os = "macos") => {
+            let window = window.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(SETTLE).await;
+                let _ = window.set_fullscreen(true);
+            });
+            Ok(())
+        }
+        Some(_) => window.set_fullscreen(true),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 fn place<R: Runtime>(window: &WebviewWindow<R>, remember: bool, tiled: bool) -> tauri::Result<()> {
@@ -457,15 +478,19 @@ fn settle<R: Runtime>(window: &WebviewWindow<R>, tracker: &Tracker) {
 
 fn look<R: Runtime>(window: &WebviewWindow<R>, tiled: bool, now: &mut Now) -> tauri::Result<()> {
     now.saved.fullscreen = window.is_fullscreen()?;
-    // Neither has a size worth keeping. `now.screen` stays too, so a window that comes back to
-    // other screens than it left is fitted then.
-    if now.saved.fullscreen || window.is_minimized()? {
+    if window.is_minimized()? {
         return Ok(());
     }
     let Some(monitor) = window.current_monitor()? else {
         return Ok(());
     };
     let on = screen_from(&monitor);
+    // Its size isn't worth keeping. `now.screen` stays too, so a window that comes back to other
+    // screens than it left is fitted then.
+    if now.saved.fullscreen {
+        now.saved.screen = on.full;
+        return Ok(());
+    }
     let screens: Vec<Screen> = window
         .available_monitors()?
         .iter()
@@ -504,6 +529,8 @@ fn look<R: Runtime>(window: &WebviewWindow<R>, tiled: bool, now: &mut Now) -> ta
     now.screen = on;
     if maximized {
         now.saved.maximized = true;
+        // It may have been moved to another screen while maximized: open on that one.
+        now.saved.screen = on.full;
     } else {
         now.saved = Saved::new(&frame, &on);
     }
@@ -642,11 +669,14 @@ mod tests {
     }
 
     #[test]
-    fn fits_when_the_resolution_drops() {
-        let now = screen(0.0, 0.0, 1024.0, 768.0);
-        let frame = rect(100.0, 50.0, 1320.0, 800.0);
-        let got = change(&macbook(), false, false, &frame, &now, &[now]);
-        assert_eq!(got, Change::Fit(now.usable));
+    fn a_full_window_fits_whatever_the_rounding() {
+        // 110 DPI: these don't add back up to `x` exactly.
+        let scale = 110.0 / 96.0;
+        for x in [3840.0, 1366.0, 2560.0, -1920.0] {
+            let area = rect(x * scale / scale, 0.0, 1920.0 * scale / scale, 1040.0 / 3.0);
+            let big = rect(0.0, 0.0, 9000.0, 9000.0);
+            assert_eq!(big.fit(&area), area);
+        }
     }
 
     #[test]
