@@ -55,7 +55,7 @@ fn digit(font: Option<&str>, points: Option<f64>) -> f64 {
 }
 
 /// How wide Excel has a font's digits, for how wide they are here, where they aren't rounded to
-/// whole pixels. At most 1: a number that fits here always shows.
+/// whole pixels. At most 1.
 pub(crate) fn digit_ratio(font: Option<&str>, points: Option<f64>) -> f64 {
     (digit_px(font, points) / digit(font, points)).clamp(0.85, 1.0)
 }
@@ -65,14 +65,28 @@ pub(crate) fn digit_ratio(font: Option<&str>, points: Option<f64>) -> f64 {
 pub(crate) struct CharWidth(f64);
 
 impl CharWidth {
-    /// By the workbook's default font: its style sheet's first one.
+    /// By the font of the workbook's Normal style, or the theme's if the style goes by that.
     pub(crate) fn of(doc: &office_core::Document) -> CharWidth {
-        let font = crate::excel(doc).and_then(|x| x.styles.default_font());
-        CharWidth(digit_px(font.and_then(|f| f.name.as_deref()), font.and_then(|f| f.size)))
+        let font = crate::excel(doc).and_then(|x| x.styles.normal_font());
+        let own = font.and_then(|f| f.name.as_deref());
+        let theme = font.and_then(|f| f.scheme.as_deref()).zip(doc.theme.as_ref()).and_then(|(scheme, theme)| match scheme {
+            "major" => Some(&theme.fonts.major),
+            "minor" => Some(&theme.fonts.minor),
+            _ => None,
+        });
+        // The style also says the name Excel found last, which in Japan, say, is the theme's font
+        // for Japanese. One that isn't the theme's is out of date.
+        let named = |set: &office_core::drawing::FontSet| {
+            own.is_some_and(|own| own == set.latin || own == set.east_asian || set.scripts.iter().any(|(_, font)| own == font))
+        };
+        let name = theme.filter(|set| !set.latin.is_empty() && !named(set)).map(|set| set.latin.as_str()).or(own);
+        CharWidth(digit_px(name, font.and_then(|f| f.size)))
     }
 
+    /// A stored width in pixels, cut to whole ones as ECMA-376 part 1, 18.3.1.13 has it: half a
+    /// pixel is added in 256ths of a character first.
     pub(crate) fn px(self, chars: f64) -> f64 {
-        (chars * self.0).round()
+        ((chars * 256.0 + (128.0 / self.0).floor()) / 256.0 * self.0).floor()
     }
 
     /// As Excel stores it, in 256ths of a character.
@@ -112,6 +126,8 @@ mod tests {
         }
         let calibri = CharWidth(7.0);
         assert_eq!((calibri.default_px(None), CharWidth(9.0).default_px(None)), (64.0, 80.0));
+        // Cut, not rounded: 11.5 is 80.99 pixels by the formula.
+        assert_eq!((calibri.px(11.5), calibri.px(10.0), CharWidth(9.0).px(7.0546875)), (80.0, 70.0, 63.0));
         // Excel's own 9.140625 is 64 pixels, and every width comes back as it went in.
         assert_eq!((calibri.px(9.140625), calibri.chars(64.0)), (64.0, 9.140625));
         for px in 0..2000 {
