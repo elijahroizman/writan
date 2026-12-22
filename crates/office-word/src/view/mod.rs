@@ -6,6 +6,7 @@
 mod agents;
 mod collab;
 mod commands;
+mod drawings;
 pub mod extras;
 mod fields;
 mod fingerprint;
@@ -1549,6 +1550,7 @@ impl WordView {
         let Some(p) = self.pages.get(page).cloned() else { return PagePaint { width: 0.0, height: 0.0, items: Vec::new() } };
         let mut items = Vec::new();
         let editing_story = matches!(self.story, StoryId::Story(_));
+        let section = &self.sections[p.section].section.clone();
         // Headers and footers, dimmed while the body is edited, as Word shows them.
         for story in [p.header, p.footer].into_iter().flatten() {
             let Some(flow) = self.story_flow(host, story, page) else { continue };
@@ -1557,6 +1559,11 @@ impl WordView {
             let mut objects = PageObjects { doc: &self.doc, story: StoryId::Story(story) };
             let links = |_: &Path, _: u32| None;
             let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
+            let blocks = word(&self.doc).and_then(|w| w.headers.get(story)).map_or(&[][..], |s| &s.blocks);
+            let mut floating = drawings::Floating::new(&self.doc, &p, section, StoryId::Story(story));
+            floating.collect(&mut ctx, blocks, &flow, (x, y), (f64::MIN, f64::MAX));
+            let (behind, over) = floating.layers();
+            out.extend(behind);
             display::paint_flow(
                 &mut ctx,
                 &flow,
@@ -1565,6 +1572,7 @@ impl WordView {
                 (f64::MIN, f64::MAX),
                 &mut display::Sink { objects: &mut objects, links: &links, out: &mut out },
             );
+            out.extend(over);
             if !self.specs.hide_markup {
                 change_bars(self.blocks(StoryId::Story(story)), &flow, x - 12.0, y, (f64::MIN, f64::MAX), &mut out);
             }
@@ -1589,8 +1597,10 @@ impl WordView {
         let links = |path: &Path, offset: u32| link_at(blocks, path, offset);
         let mut objects = PageObjects { doc: &self.doc, story: StoryId::Body };
         let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
-        let mut foreground = Vec::new();
-        paint_floating(&mut ctx, &self.doc, &p, blocks, &sf.flow, &mut items, &mut foreground);
+        let mut floating = drawings::Floating::new(&self.doc, &p, section, StoryId::Body);
+        floating.collect(&mut ctx, blocks, &sf.flow, (p.body_x, p.body_y - p.top), (p.top, p.bottom));
+        let (behind, over) = floating.layers();
+        items.extend(behind);
         display::paint_flow(
             &mut ctx,
             &sf.flow,
@@ -1603,7 +1613,7 @@ impl WordView {
             // Word's change bars: a line in the margin beside each line with a tracked change.
             change_bars(blocks, &sf.flow, p.body_x - 12.0, p.body_y - p.top, (p.top, p.bottom), &mut items);
         }
-        items.extend(foreground);
+        items.extend(over);
         self.paint_footnotes(host, &p, &mut items);
         self.paint_notes(host, &p, &p.endnotes, p.endnotes_y, &mut items);
         PagePaint { width: display::r(p.width), height: display::r(p.height), items }
@@ -2446,87 +2456,6 @@ pub fn image_crop(img: &office_core::model::Image) -> Option<[f64; 4]> {
     office_core::formats::dml::read_src_rect(img.origin.get()?).filter(|c| c.iter().any(|x| *x != 0.0))
 }
 
-/// Pictures and SmartArt diagrams anchored to the page rather than sitting in the text
-/// (`wp:anchor`). Word places drawings marked behindDoc under the text. The other
-/// drawings go over it. Text does not wrap around either kind here.
-fn paint_floating(
-    ctx: &mut Ctx,
-    doc: &Document,
-    page: &Page,
-    blocks: &[Block],
-    flow: &FlowLayout,
-    background: &mut Vec<Item>,
-    foreground: &mut Vec<Item>,
-) {
-    let Some(pkg) = &doc.package else { return };
-    let Ok(main) = pkg.main_part() else { return };
-    let Ok(rels) = pkg.rels(&main) else { return };
-    let start = flow.blocks.partition_point(|b| b.bottom_y() <= page.top - 0.01);
-    for b in &flow.blocks[start..] {
-        if b.top_y() >= page.bottom - 0.01 {
-            break;
-        }
-        let BlockBox::Para(pb) = b else { continue };
-        let top = pb.y;
-        // Drawn on the page where its paragraph starts, not on every page the paragraph reaches.
-        if top < page.top - 0.01 {
-            continue;
-        }
-        let Some(p) = pos::para(blocks, &pb.path) else { continue };
-        for inline in &p.content {
-            let Inline::Raw { xml } = inline else { continue };
-            let Some(anchor) = xml.descendant(ns::WP, "anchor") else { continue };
-            let diagram = anchor.path(ns::A, &["graphic", "graphicData"]).filter(|d| office_core::formats::diagram::is_diagram(d));
-            let media = || {
-                let rid = anchor.descendant(ns::A, "blip")?.attr_ns(ns::R, "embed")?;
-                pkg.target(&main, rels.get(rid)?)
-            };
-            let media = if diagram.is_some() { None } else { media() };
-            if diagram.is_none() && media.is_none() {
-                continue;
-            }
-            let extent = anchor.child(ns::WP, "extent");
-            let size = |k: &str| extent.and_then(|e| e.attr(k)).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 9525.0;
-            let (w, h) = (size("cx"), size("cy"));
-            let offset = |axis: &str| -> f64 {
-                let Some(pos) = anchor.child(ns::WP, axis) else { return 0.0 };
-                let from = pos.attr("relativeFrom").unwrap_or("column");
-                let off = pos.child(ns::WP, "posOffset").map(|o| o.text().trim().parse::<f64>().unwrap_or(0.0) / 9525.0);
-                let align = pos.child(ns::WP, "align").map(|a| a.text());
-                let horizontal = axis == "positionH";
-                let (origin, extent) = match (from, horizontal) {
-                    ("page", true) => (0.0, page.width),
-                    ("page", false) => (0.0, page.height),
-                    ("margin" | "column", true) => (page.body_x, page.width - 2.0 * page.body_x),
-                    ("margin", false) => (page.body_y, page.height - page.body_y * 2.0),
-                    (_, false) => (page.body_y + top - page.top, 0.0),
-                    _ => (page.body_x, page.width - 2.0 * page.body_x),
-                };
-                let size = if horizontal { w } else { h };
-                match align.as_deref() {
-                    Some("center") => origin + (extent - size) / 2.0,
-                    Some("right" | "bottom" | "outside") => origin + extent - size,
-                    Some(_) => origin,
-                    None => origin + off.unwrap_or(0.0),
-                }
-            };
-            let (x, y) = (display::r(offset("positionH")), display::r(offset("positionV")));
-            let out = match anchor.attr("behindDoc") {
-                Some("1" | "true" | "on") => &mut *background,
-                _ => &mut *foreground,
-            };
-            if let Some(data) = diagram {
-                let emu = |k: &str| office_core::units::Emu(extent.and_then(|e| e.attr(k)).and_then(|v| v.parse().ok()).unwrap_or(0));
-                out.push(diagram_item(office_slides::view::paint_diagram(doc, ctx, &main, data, (emu("cx"), emu("cy")), w, h), x, y, w, h));
-                continue;
-            }
-            let Some(media) = media else { continue };
-            let crop = office_core::formats::dml::read_src_rect(anchor);
-            out.push(Item::Image { x, y, w: display::r(w), h: display::r(h), media, crop, id: None });
-        }
-    }
-}
-
 /// Where each section ends: the body block holding its `w:sectPr`; `None` for the last.
 fn section_ends(doc: &Document) -> Vec<Option<usize>> {
     let blocks = match &doc.body {
@@ -2711,6 +2640,8 @@ mod timing {
     }
 }
 
+#[cfg(test)]
+mod drawing_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
