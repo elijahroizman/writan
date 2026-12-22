@@ -13,7 +13,8 @@ pub mod history;
 pub mod math;
 pub(crate) mod notes;
 mod paginate;
-pub mod resolve;
+pub mod parts;
+mod resolve;
 mod state;
 mod track;
 
@@ -2089,9 +2090,13 @@ fn change_bars(blocks: &[Block], flow: &FlowLayout, bar_x: f64, y: f64, rows: (f
                         continue;
                     }
                     let hit = changed_row
-                        || ranges
-                            .iter()
-                            .any(|&(a, b)| if a == b { line.start <= a && a <= line.end } else { a < line.end && b > line.start });
+                        || ranges.iter().any(|&(a, b)| {
+                            if a == b {
+                                line.start <= a && a <= line.end
+                            } else {
+                                a < line.end.max(line.start + 1) && b > line.start
+                            }
+                        });
                     if hit {
                         let (y1, y2) = (display::r(y + top), display::r(y + top + line.height));
                         out.push(Item::Line {
