@@ -40,7 +40,7 @@ These need two people to do the same rare thing within the time a change takes t
 
 ## Sharing that survives sleep, restarts and offline edits
 
-Not built yet. This is the design to build from. The host still orders the edits and writes the file.
+This is the design to build from. Only the file each session is kept in exists so far (`src-tauri/src/collab/store.rs`), and nothing uses it yet. The host still orders the edits and writes the file.
 
 ### What was measured
 
@@ -51,18 +51,19 @@ Not built yet. This is the design to build from. The host still orders the edits
 
 ### What the host keeps
 
-In `<app data>/collab/<session>/` (folder 0700, files 0600), never beside the document, where a synced folder would upload the secrets:
+In `<app data>/collab/host-<session>/` (folder 0700, files 0600), never beside the document, where a synced folder would upload the secrets:
 
 - `log`: the session, append-only.
 - `lock`: an exclusive OS lock held while this app runs the session.
+- `../lock`: held while a session's folder is made, opened, moved or deleted.
 - `../endpoint.key`: the app's iroh secret key, made at the first share. The endpoint has a new identity at each start today, so a returning guest would have nobody to dial.
 
-`log` is records of `[length: u32 BE][crc32c: u32 BE][payload]`. The payload is JSON, or for the first record a binary envelope (`encode_binary_envelope` in `relay.rs`) around the opening bytes:
+`log` is records of `[length: u32 BE][crc32 of the length and payload: u32 BE][payload]`. The payload is JSON, or for the first record a binary envelope (`encode_binary_envelope` in `relay.rs`) around the opening bytes:
 
 ```jsonc
 {"r":"head","v":1,"role":"host","session":"…","epoch":"<16 hex>","seq":0,"engine":"…","version":"…",
  "kind":"docx","name":"…","path":"…","sha":"<the file on disk>","token":"…","hostKey":"…",
- "client":"…","clientKey":"…","at":1766300000}
+ "client":"…","clientKey":"…"}
 {"r":"op","h":"<16 hex>","seq":41,"client":"…","id":"…:7","base":40,"steps":{…}}
 {"r":"guest","seat":"<sha256 of the seat>","name":"…"}              // let in; later with "removed":true
 {"r":"claim","client":"…","key":"<sha256 of clientKey>","seat":"<sha256>"}
@@ -74,13 +75,14 @@ In `<app data>/collab/<session>/` (folder 0700, files 0600), never beside the do
 ```
 
 - `h` is the first 16 hex digits of SHA-256 over the last `h` and the entry without `r` and `h`. The relay adds it to each `op` it sends, and guests repeat the last one they saw. It tells apart two histories with the same number.
+- `sha` is left out when the opening bytes had anything the file didn't, as when agents join a document with unsaved edits. Whoever resumes the session has to tell that from a file that was changed.
 - `epoch` is new whenever a session starts again from other opening bytes.
 - **A change is written and synced before anyone is sent it**, its sender included, so what any copy counts as accepted survives a power cut. One writer per session takes what's queued, syncs once, then lets those frames go, with presence in the same queue. Every record but `local` is synced.
 - It's deleted when sharing stops or the tab closes, after `end` is written. Quitting or crashing pauses the session. One paused for 14 days is deleted at launch if everything in it was saved, and otherwise Writan asks.
 
 ### What a guest keeps
 
-In `<app data>/collab/<session>-guest/`, or IndexedDB in a browser. `log` is the same format with the invite and the guest's own seat, so the document opens while the host is away. `pending.json` is replaced whole (temporary file, then rename), at most every 250 ms and always before a change is sent:
+In `<app data>/collab/guest-<session>/`, or IndexedDB in a browser. `log` is the same format with the invite and the guest's own seat, so the document opens while the host is away. `pending.json` is replaced whole (temporary file, then rename), once the changes it builds on are synced in `log`, at most every 250 ms and always before a change is sent:
 
 ```jsonc
 {"v":1,"epoch":"…","seq":40,"h":"…","count":7,
@@ -88,7 +90,7 @@ In `<app data>/collab/<session>-guest/`, or IndexedDB in a browser. `log` is the
  "wait":[{…}]}                               // each on top of the one before
 ```
 
-It's deleted when the session ends or the guest leaves with nothing pending. Otherwise it's kept until they save a copy or discard it, or for 30 days.
+It's deleted when the session ends or the guest leaves with nothing pending. Otherwise it's kept until they save a copy or discard it. After 30 days Writan asks, and never deletes unsent changes by itself.
 
 ### Coming back
 
@@ -129,7 +131,7 @@ If Writan was updated in between, the log's engine isn't this one. The host appl
 ### When things go wrong
 
 - **Disk full:** sharing goes on in memory, as today, and the host is told it won't survive quitting. Writan tries again every 30 s. Quitting then ends the session.
-- **A bad record in the log:** cut there. Guests who had more come back through `reset`. A bad `head` can't be resumed: the document opens from disk, and the folder is kept 14 days as `<session>.bad`.
+- **A bad record in the log:** cut there. Guests who had more come back through `reset`. A bad `head` can't be resumed: the document opens from disk, and the folder is kept as `host-<session>.<number>.bad`. After 14 days Writan asks before deleting it, since it may hold the only copy of some changes.
 - **Two hosts with one session:** on one computer, `lock` stops the second. On two (app data copied), `epoch` and `h` keep the histories apart.
 - **A guest removed while offline:** the log says so, and `resume` always checks it.
 - **A log over 200 MB:** no more is kept, with the same message as a full disk.
