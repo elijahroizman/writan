@@ -238,13 +238,15 @@ fn over_ssh_files_open_save_and_survive_a_drop() {
     assert!(block(client::hello(id.clone())).is_ok());
     assert!(!sshd.home().join("pwned").exists());
 
-    // Nothing of the files is on this side: only the list of servers.
+    // Nothing of the files is on this side: only the list of servers, and this computer's keys,
+    // which name it to a server that holds a version for it.
     let laptop = sshd.dir.path().join("laptop");
-    let kept: Vec<_> = std::fs::read_dir(laptop.join("com.eliroizman.workspace"))
+    let mut kept: Vec<_> = std::fs::read_dir(laptop.join("com.eliroizman.workspace"))
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
-    assert_eq!(kept, ["servers.json"]);
+    kept.sort();
+    assert_eq!(kept, ["remote.json", "servers.json"]);
     client::forget(&id);
 }
 
