@@ -10,6 +10,7 @@ import { kindOf } from '../lib/analytics/events'
 import { trackError } from '../lib/analytics/usage'
 import { ensureTabLoaded, useWoken, useWorkspace } from '../state/workspace'
 import { cachedEditor, loadEditor, type EditorProps } from './editorLoader'
+import { WaitingTab } from './WaitingTab'
 import { warmMarkdownWorker } from '../editors/markdown/startWorker'
 
 export { loadEditor, loadedEditors, OFFICE_KINDS, warmEditor, type EditorProps } from './editorLoader'
@@ -107,7 +108,9 @@ export const EditorSlot = memo(function EditorSlot({ tab, active, pane }: Editor
       onFocusCapture={visible ? () => useWorkspace.getState().activate(tab.id) : undefined}
     >
       {shown &&
-        (tab.deferred ? (
+        (tab.waiting ? (
+          <WaitingTab tab={tab} />
+        ) : tab.deferred ? (
           <CenterState spinner />
         ) : (
           <EditorBoundary key={tab.loadId} name={tab.title} tabId={tab.id} kind={tab.kind}>
