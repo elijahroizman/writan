@@ -198,7 +198,7 @@ function WordPage({ engine, index, w, h, scale }: { engine: WordEngine; index: n
   }, [near, engine, index, engine.mediaVersion, dark])
   return (
     <div ref={box} className="vp-page" data-page-colors={dark ? '' : undefined} style={{ width: w * scale, height: h * scale }}>
-      <div ref={content} className="docx-page-content" style={{ inset: 'auto', left: 0, top: 0, width: w, height: h, zoom: scale }} />
+      <div ref={content} className="docx-page-content" style={{ inset: 'auto', left: 0, top: 0, width: w, height: h, transform: `scale(${scale})`, transformOrigin: '0 0' }} />
     </div>
   )
 }

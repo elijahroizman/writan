@@ -5,6 +5,12 @@
   overflow: hidden;
 }
 
+/* Before the slide is drawn, and then under it (SlideImage.tsx). */
+.slide-preview:empty,
+.slide-preview > .slide-surface {
+  background: #fff;
+}
+
 .slide-surface {
   position: absolute;
   left: 0;
@@ -166,7 +172,7 @@
 /* A light slide on a dark page (src/engine/pageColors.ts): its colors are mapped where it's
    drawn. A chart keeps its own, on the slide's real background (--slide-paper). */
 [data-page-colors] .sc-slide,
-.slide-preview[data-page-colors] {
+.slide-preview[data-page-colors] > .slide-surface {
   background: var(--page);
 }
 
