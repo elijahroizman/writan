@@ -3,9 +3,9 @@
 // page (see "Text whose font isn't in the file" in docs/internals/pdf-and-ocr.md). This follows the
 // cross-reference table from the pages to their fonts, and never reads a page's content.
 
-import { WESTERN, type FontWant } from './protocol'
+import { WESTERN, type FontWant } from './protocol.ts'
 
-type Value = number | boolean | null | string | Str | Ref | Value[] | Dict
+export type Value = number | boolean | null | string | Str | Ref | Value[] | Dict
 /** Names are kept as strings with their slash, other words without one; strings as this. */
 interface Str {
   s: string
@@ -13,11 +13,11 @@ interface Str {
 interface Ref {
   r: number
 }
-type Dict = Map<string, Value>
+export type Dict = Map<string, Value>
 
-const isDict = (v: Value | undefined): v is Dict => v instanceof Map
-const isRef = (v: Value | undefined): v is Ref => typeof v === 'object' && v !== null && 'r' in v
-const isStr = (v: Value | undefined): v is Str => typeof v === 'object' && v !== null && 's' in v
+export const isDict = (v: Value | undefined): v is Dict => v instanceof Map
+export const isRef = (v: Value | undefined): v is Ref => typeof v === 'object' && v !== null && 'r' in v
+export const isStr = (v: Value | undefined): v is Str => typeof v === 'object' && v !== null && 's' in v
 
 const WHITE = new Uint8Array(256)
 for (const c of [0, 9, 10, 12, 13, 32]) WHITE[c] = 1
@@ -60,9 +60,11 @@ const ALL = new Set(['Font', 'XObject'])
 class Reader {
   readonly b: Uint8Array
   at: number
-  constructor(b: Uint8Array, at: number) {
+  private readonly keep: Set<string>
+  constructor(b: Uint8Array, at: number, keep = KEEP) {
     this.b = b
     this.at = at
+    this.keep = keep
   }
 
   skip() {
@@ -166,7 +168,7 @@ class Reader {
         const key = this.value(depth + 1)
         if (typeof key !== 'string' || !key.startsWith('/')) return dict
         const name = key.slice(1)
-        if (!all && !KEEP.has(name)) {
+        if (!all && !this.keep.has(name)) {
           this.pass()
           continue
         }
@@ -260,6 +262,9 @@ class Reader {
   }
 }
 
+/** A value written as `text`, with the dictionary entries `keys` names. */
+export const valueOf = (text: string, keys: string[]): Value | undefined => new Reader(Uint8Array.from(text, (c) => c.charCodeAt(0)), 0, new Set([...KEEP, ...keys])).value()
+
 /** The most bytes a stream is decompressed to, and all of them together, so a hostile file can't take the memory. */
 const MAX_STREAM = 4 << 20
 const MAX_INFLATED = 32 << 20
@@ -272,12 +277,28 @@ const MAX_LETTERS = 400
 /** How deep forms drawn in forms are looked into. */
 const MAX_DEPTH = 4
 
-type Inflate = (data: Uint8Array, limit: number) => Promise<Uint8Array | null>
+export type Inflate = (data: Uint8Array, limit: number) => Promise<Uint8Array | null>
 /** Where an object is: at an offset of the file, or the `index`th of an object stream. */
 type Entry = { at: number } | { stream: number; index: number } | null
 
-class Pdf {
-  readonly b: Uint8Array
+/** Decrypts a stream or string of the object `num`. */
+export type Decrypt = (num: number, gen: number, data: Uint8Array) => Promise<Uint8Array>
+
+/** What to read besides what leads to the fonts: more dictionary entries, and an encrypted file's streams and strings. */
+interface ReadMore {
+  keys?: string[]
+  decrypt?: Decrypt
+}
+
+export class Pdf {
+  /** The file, from its header. */
+  b: Uint8Array
+  /** How many bytes the file has before that: places are counted from the header. */
+  before = 0
+  /** Where the newest trailer is: just before its dictionary, or the start of its cross-reference stream's object. */
+  trailerAt = -1
+  private readonly keep: Set<string>
+  private readonly decrypt?: Decrypt
   private readonly inflate: Inflate
   readonly entries = new Map<number, Entry>()
   trailer: Dict = new Map()
@@ -291,9 +312,16 @@ class Pdf {
   /** Found by looking through the whole file, when its cross-reference table is wrong. */
   private scanned = false
 
-  constructor(b: Uint8Array, inflate: Inflate) {
+  constructor(b: Uint8Array, inflate: Inflate, { keys, decrypt }: ReadMore = {}) {
     this.b = b
     this.inflate = inflate
+    this.keep = keys ? new Set([...KEEP, ...keys]) : KEEP
+    this.decrypt = decrypt
+  }
+
+  /** Reads from `file` from now on: the same bytes, when the memory they're in moved. */
+  use(file: Uint8Array) {
+    this.b = file.subarray(this.before)
   }
 
   /** Reads the cross-reference sections, newest first. False when there's none to read. */
@@ -314,11 +342,13 @@ class Pdf {
         r.skip()
         if (!startsWith(b, r.at, 'trailer')) return false
         r.at += 7
+        if (this.trailerAt < 0) this.trailerAt = r.at
         trailer = r.value()
         if (!isDict(trailer)) return false
         const hybrid = trailer.get('XRefStm')
         if (typeof hybrid === 'number') await this.xrefStream(hybrid)
       } else {
+        if (this.trailerAt < 0) this.trailerAt = r.at
         trailer = await this.xrefStream(r.at)
         if (!trailer) return false
       }
@@ -342,6 +372,7 @@ class Pdf {
     const trailer = at < 0 ? undefined : new Reader(this.b, at + 7).value()
     if (!isDict(trailer) || !trailer.has('Root')) return false
     this.trailer = trailer
+    this.trailerAt = at + 7
     this.encrypted = trailer.has('Encrypt')
     this.scan()
     return true
@@ -398,8 +429,34 @@ class Pdf {
   /** The dictionary and decoded data of the stream object at `at`. */
   private async streamAt(at: number, encrypted = this.encrypted): Promise<{ dict: Dict; data: Uint8Array } | null> {
     const { b } = this
-    const r = new Reader(b, at)
-    if (r.int() < 0 || r.int() < 0) return null
+    const found = await this.rawStream(at)
+    if (!found || (encrypted && !this.decrypt)) return null
+    const { num, gen, dict } = found
+    const { start, end } = found
+    const filter = dict.get('Filter')
+    const filters = Array.isArray(filter) ? filter : filter === undefined ? [] : [filter]
+    if (filters.length > 1 || (filters.length && filters[0] !== '/FlateDecode' && filters[0] !== '/Fl') || (filters.length && this.inflated >= MAX_INFLATED)) return null
+    const raw = encrypted ? await this.decrypt!(num, gen, b.subarray(start, end)).catch(() => null) : b.subarray(start, end)
+    if (!raw) return null
+    if (!filters.length) return { dict, data: raw }
+    const out = await this.inflate(raw, Math.min(MAX_STREAM, MAX_INFLATED - this.inflated)).catch(() => null)
+    if (!out) return null
+    this.inflated += out.length
+    const parms = await this.get(dict.get('DecodeParms'))
+    if (!isDict(parms)) return { dict, data: out }
+    const predictor = parms.get('Predictor')
+    const columns = parms.get('Columns')
+    if (typeof predictor !== 'number' || predictor < 10) return predictor === undefined || predictor === 1 ? { dict, data: out } : null
+    return { dict, data: unpredict(out, typeof columns === 'number' ? columns : 1) }
+  }
+
+  /** The dictionary of the stream object at `at`, and where its data is. */
+  private async rawStream(at: number): Promise<{ num: number; gen: number; dict: Dict; start: number; end: number } | null> {
+    const { b } = this
+    const r = new Reader(b, at, this.keep)
+    const num = r.int()
+    const gen = r.int()
+    if (num < 0 || gen < 0) return null
     r.skip()
     if (!startsWith(b, r.at, 'obj')) return null
     r.at += 3
@@ -412,20 +469,31 @@ class Pdf {
     if (b[start] === 10) start++
     const length = await this.get(dict.get('Length'))
     const end = typeof length === 'number' && length >= 0 && start + length <= b.length ? start + length : find(b, 'endstream', start)
-    if (end < 0 || encrypted) return null
-    const filter = dict.get('Filter')
-    const filters = Array.isArray(filter) ? filter : filter === undefined ? [] : [filter]
-    if (!filters.length) return { dict, data: b.subarray(start, end) }
-    if (filters.length > 1 || (filters[0] !== '/FlateDecode' && filters[0] !== '/Fl') || this.inflated >= MAX_INFLATED) return null
-    const out = await this.inflate(b.subarray(start, end), Math.min(MAX_STREAM, MAX_INFLATED - this.inflated)).catch(() => null)
-    if (!out) return null
-    this.inflated += out.length
-    const parms = await this.get(dict.get('DecodeParms'))
-    if (!isDict(parms)) return { dict, data: out }
-    const predictor = parms.get('Predictor')
-    const columns = parms.get('Columns')
-    if (typeof predictor !== 'number' || predictor < 10) return predictor === undefined || predictor === 1 ? { dict, data: out } : null
-    return { dict, data: unpredict(out, typeof columns === 'number' ? columns : 1) }
+    return end < 0 ? null : { num, gen, dict, start, end }
+  }
+
+  /** Where the file has the data of stream `num`, if it's `data`, or -1. Encrypted data is different each time it's written, so what it holds is compared. */
+  async sameStream(num: number, gen: number, data: Uint8Array): Promise<number> {
+    const entry = this.entries.get(num)
+    if (!entry || !('at' in entry) || !this.isObject(entry.at, num)) return -1
+    const found = await this.rawStream(entry.at)
+    if (!found || found.end - found.start !== data.length || found.gen !== gen) return -1
+    const there = this.b.subarray(found.start, found.end)
+    if (sameBytes(there, data)) return found.start
+    if (!this.encrypted || !this.decrypt) return -1
+    const [a, b] = [await this.decrypt(num, gen, there).catch(() => null), await this.decrypt(num, gen, data).catch(() => null)]
+    return a && b && sameBytes(a, b) ? found.start : -1
+  }
+
+  /** The bytes of a string in object `num`, one a character. */
+  async stringOf(num: number, { s }: Str): Promise<string> {
+    const entry = this.entries.get(num)
+    // One in an object stream is encrypted with the stream, not on its own.
+    if (!this.encrypted || !this.decrypt || !entry || !('at' in entry) || !s) return s
+    const r = new Reader(this.b, entry.at)
+    r.int()
+    const plain = await this.decrypt(num, r.int(), Uint8Array.from(s, (c) => c.charCodeAt(0))).catch(() => null)
+    return plain ? latin1(plain, 0, plain.length) : s
   }
 
   /** A stream's data, from a reference to it. */
@@ -489,7 +557,7 @@ class Pdf {
     const entry = await this.entry(num)
     if (!entry) return undefined
     if ('at' in entry) {
-      const r = new Reader(this.b, entry.at)
+      const r = new Reader(this.b, entry.at, this.keep)
       r.int()
       r.int()
       r.skip()
@@ -498,7 +566,7 @@ class Pdf {
     }
     const packed = await this.objectStream(entry.stream)
     const at = packed?.offsets[entry.index]
-    return packed && at !== undefined ? new Reader(packed.data, at).value(0, all) : undefined
+    return packed && at !== undefined ? new Reader(packed.data, at, this.keep).value(0, all) : undefined
   }
 
   private async objectStream(num: number) {
@@ -525,6 +593,12 @@ class Pdf {
     }
     return { data: found.data, offsets }
   }
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
 }
 
 /** Undoes a PNG predictor, as cross-reference streams use. */

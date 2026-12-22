@@ -55,7 +55,7 @@ export interface OpenResult {
   signed: boolean
   /** How many files are attached to the document itself (not to a mark on a page). */
   attachments: number
-  /** The file has layers. `maybe`: it has packed objects they could be in (see Api.packedLayers). */
+  /** The file has layers. `maybe`: it has packed objects they could be in (see Api.hasLayers). */
   layered: 'yes' | 'maybe' | 'no'
 }
 
@@ -311,7 +311,8 @@ export interface TextDrawing {
 
 /** Methods take a page's `key` (see PageInfo), except where they take a position in the document. */
 export interface Api {
-  open(bytes: ArrayBuffer, password: string): OpenResult
+  /** With `shown`, to read what the pages show with those layers switched: content in hidden layers is left out. */
+  open(bytes: ArrayBuffer, password: string, shown?: Layers): OpenResult
   /**
    * Render `rect` (display points; whole page when omitted) at `scale` device pixels per point.
    * With `dark`, for a dark page: every color but the pictures' turned over (engine/pageColors.ts).
@@ -373,15 +374,15 @@ export interface Api {
   attachments(): AttachedFile[]
   /** An attached file's bytes. */
   attachment(file: AttachedFile): ArrayBuffer
-  /** Look for layers in the file's packed objects, from `from` (0 to start), for a short time: whether there are any, or where to go on from. */
-  packedLayers(from: number): boolean | number
-  /** The document's layers, read from a copy of it. */
+  /** Whether the file has layers, for one whose objects are packed. */
+  hasLayers(): boolean
+  /** The document's layers, read from the file. */
   layers(): Layer[]
   /** Get drawings with these layers switched ready (see render), or say why that can't be done. With none switched, let go of what they needed. */
   switchLayers(changes: Layers): void
   save(): ArrayBuffer
-  /** A copy with form fields and annotations made part of the page, so they can't be changed. */
-  flatten(saved?: ArrayBuffer): ArrayBuffer
+  /** A copy with form fields and annotations made part of the page, so they can't be changed, and the layers in `shown` switched. */
+  flatten(saved?: ArrayBuffer, shown?: Layers): ArrayBuffer
   /** Bytes of WebAssembly memory in use, for diagnostics. */
   memory(): number
 }

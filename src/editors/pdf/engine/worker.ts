@@ -16,7 +16,7 @@ import { pagesRemoved } from './pages'
 import { withTrailer } from './recover'
 import { Priority, WESTERN } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
-import { find, findPacked, readLayers, switchLayers as switchLayersIn } from './layers'
+import { find, hasLayers, HIDDEN_KEY, hideLayers, keepLayers, LayeredFile, openReader, readLayers, States } from './layers'
 import { ALIAS, dropXfa, joinFields, markFile, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
@@ -366,7 +366,9 @@ function watchPages() {
       })
       undrawn.set(key, nums)
     }
-    return acquire(index)
+    const pc = acquire(index)
+    if (onlyShown) takeOutHidden(pc.pagePtr)
+    return pc
   }
 }
 
@@ -773,14 +775,13 @@ function eachPicture(pagePtr: number, fn: (obj: number, toPage: Matrix) => void)
   }
 }
 
-/** An encrypted file up to this size is looked at in a copy PDFium saves, which leaves names readable. */
-const ENCRYPTED_LAYERS_BYTES = 32 * 1024 * 1024
-
-async function packedLayers(from: number): Promise<boolean | number> {
+/** The open file's bytes, which PDFium keeps in its memory. Good until PDFium runs again: the memory can move. */
+function fileBytesNow(): Uint8Array | null {
   const { filePtr } = ctx() as DocCtx & { filePtr?: number }
-  if (doc?.isEncrypted) return fileLength <= ENCRYPTED_LAYERS_BYTES && find(saveDocument(ctx().docPtr), '/OCProperties') !== -1
-  return !!filePtr && findPacked(heap().HEAPU8.subarray(filePtr, filePtr + fileLength), from, BATCH_BUDGET_MS)
+  return filePtr ? heap().HEAPU8.subarray(filePtr, filePtr + fileLength) : null
 }
+
+const reader = (bytes: Uint8Array, password: string) => openReader(bytes, inflate, password)
 
 /** The open document as PDFium saves it, without encryption, for reading and changing its objects. */
 function savedCopy(): Uint8Array {
@@ -788,14 +789,32 @@ function savedCopy(): Uint8Array {
   return doc?.isEncrypted ? decrypted(saved) : saved
 }
 
-const layers = (): Layer[] => readLayers(savedCopy())
+/** Whether the open file has layers. `maybe`: it has packed objects, and nobody has looked in them yet (isLayered). */
+let layered: OpenResult['layered'] = 'no'
+
+async function isLayered(): Promise<boolean> {
+  if (layered === 'maybe') {
+    const file = fileBytesNow()
+    const pdf = file && (await reader(file, openPassword).catch(() => null))
+    layered = pdf && (await hasLayers(pdf)) ? 'yes' : 'no'
+  }
+  return layered === 'yes'
+}
+
+async function layers(): Promise<Layer[]> {
+  const file = fileBytesNow()
+  const pdf = file && (await reader(file, openPassword))
+  if (!pdf) throw new Error('Couldn’t read the layers of this PDF.')
+  return readLayers(pdf)
+}
 
 /**
- * A copy of the open document with layers switched, which pages are drawn from while any are:
- * `changes` as text, and how often the document had changed when it was made. Pages used last
- * stay open, at most VIEW_PAGES.
+ * The document pages are drawn from while layers are switched: the open one's bytes, read where
+ * they are, with what changed since and the layers' states (LayeredFile). `changes` is what's
+ * switched, as text, and `edits` how often the open document had changed. Pages used last stay
+ * open, at most VIEW_PAGES.
  */
-let view: { changes: string; edits: number; docPtr: number; pages: Map<number, number>; close(): void } | null = null
+let view: { changes: string; edits: number; docPtr: number; states: States | null; pages: Map<number, number>; close(): void } | null = null
 const VIEW_PAGES = 4
 /** How often the open document has changed. */
 let edits = 0
@@ -808,23 +827,103 @@ function closeView() {
   old.close()
 }
 
-/** The copy to draw from with `changes`, made when there's none or it's out of date. */
-function switchedView(changes: Layers) {
+/** What PDFium writes after the open file's own bytes, `length` of them, to save the changes since it was opened. */
+function changesSaved(length: number): Uint8Array {
+  const parts: Uint8Array[] = []
+  let at = 0
+  const { addFunction, removeFunction, setValue } = mod.pdfium
+  const write = addFunction((_: number, data: number, size: number) => {
+    const from = Math.max(0, length - at)
+    if (from < size) parts.push(heap().HEAPU8.slice(data + from, data + size))
+    at += size
+    return 1
+  }, 'iiii')
+  // FPDF_FILEWRITE: a version and the function.
+  const writer = scratch(8)
+  setValue(writer, 1, 'i32')
+  setValue(writer + 4, write, 'i32')
+  try {
+    if (!mod.FPDF_SaveAsCopy(ctx().docPtr, writer, 1 /* FPDF_INCREMENTAL */)) throw new Error('Couldn’t copy the changes')
+  } finally {
+    removeFunction(write)
+    free(writer)
+  }
+  const out = new Uint8Array(Math.max(0, at - length))
+  let to = 0
+  for (const part of parts) {
+    out.set(part, to)
+    to += part.length
+  }
+  return out
+}
+
+/** Opens a document PDFium reads through `file`, from the open one's bytes. */
+function openLayered(file: LayeredFile): { docPtr: number; close(): void } | null {
+  const { filePtr } = ctx() as DocCtx & { filePtr?: number }
+  if (!filePtr) return null
+  const { addFunction, removeFunction, setValue } = mod.pdfium
+  const read = addFunction((_: number, at: number, to: number, size: number) => (file.read(heap().HEAPU8, filePtr, at >>> 0, to, size) ? 1 : 0), 'iiiii')
+  // FPDF_FILEACCESS: the length, the function and what it's given.
+  const access = scratch(12)
+  setValue(access, file.length, 'i32')
+  setValue(access + 4, read, 'i32')
+  setValue(access + 8, 0, 'i32')
+  const docPtr = mod.FPDF_LoadCustomDocument(access, openPassword)
+  const release = () => {
+    removeFunction(read)
+    free(access)
+  }
+  if (!docPtr || mod.FPDF_GetPageCount(docPtr) !== doc?.pageCount) {
+    if (docPtr) mod.FPDF_CloseDocument(docPtr)
+    release()
+    return null
+  }
+  return {
+    docPtr,
+    close() {
+      mod.FPDF_CloseDocument(docPtr)
+      release()
+    },
+  }
+}
+
+/** The document to draw from with `changes`, made when there's none or it's out of date. */
+async function switchedView(changes: Layers) {
   const key = JSON.stringify(changes)
   if (view?.changes === key && view.edits === edits) return view
   closeView()
-  const copy = openSource(switchLayersIn(savedCopy(), changes), '')
-  view = { changes: key, edits, docPtr: copy.docPtr, pages: new Map(), close: copy.close }
+  const bytes = fileBytesNow()
+  const pdf = bytes && (await reader(bytes, openPassword).catch(() => null))
+  // PDFium leaves out what's before the header.
+  const make = (added: Uint8Array) => {
+    pdf!.use(fileBytesNow()!)
+    return LayeredFile.make(pdf!, added, changes)
+  }
+  // A file whose table is broken gets a whole one from PDFium, so that's asked for without edits too.
+  const file = pdf && ((edits ? null : await make(new Uint8Array())) ?? (await make(changesSaved(pdf.b.length))))
+  const states = pdf && (await States.read(pdf, changes))
+  const opened = (file && openLayered(file)) ?? (await openStates(changes))
+  view = { changes: key, edits, docPtr: opened.docPtr, states, pages: new Map(), close: opened.close }
   return view
 }
 
-/** A page of that copy, like acquirePage's. */
-function viewPage(changes: Layers, index: number) {
-  const v = switchedView(changes)
+/** For a file that can't be read here though PDFium opens it: a whole copy with the states in it. */
+async function openStates(changes: Layers) {
+  const copy = savedCopy()
+  const pdf = await reader(copy, '')
+  return openSource(pdf ? await keepLayers(copy, pdf, changes) : copy, '')
+}
+
+/** A page of that document, like acquirePage's. */
+async function viewPage(changes: Layers, index: number) {
+  const v = await switchedView(changes)
   let pagePtr = v.pages.get(index)
   if (pagePtr) v.pages.delete(index)
-  else pagePtr = mod.FPDF_LoadPage(v.docPtr, index)
-  if (!pagePtr) throw new Error('Couldn’t show the page with those layers.')
+  else {
+    pagePtr = mod.FPDF_LoadPage(v.docPtr, index)
+    if (!pagePtr) throw new Error('Couldn’t show the page with those layers.')
+    await hideMarks(pagePtr, v.states)
+  }
   v.pages.set(index, pagePtr)
   for (const [oldest, ptr] of v.pages) {
     if (v.pages.size <= VIEW_PAGES) break
@@ -834,13 +933,70 @@ function viewPage(changes: Layers, index: number) {
   return { docPtr: v.docPtr, pagePtr, release() {} }
 }
 
-/** Every layer was switched back: a drawing asked for before then must not keep a copy it had to make. */
+/** Hides the marks on a page of that document that a hidden layer has. */
+async function hideMarks(pagePtr: number, states: States | null) {
+  for (let i = mod.FPDFPage_GetAnnotCount(pagePtr) - 1; i >= 0; i--) {
+    const annot = mod.FPDFPage_GetAnnot(pagePtr, i)
+    if (!annot) continue
+    const bytes = mod.FPDFAnnot_HasKey(annot, 'OC') ? fileBytesNow() : null
+    if (bytes && (await states?.hides(mod.EPDFAnnot_GetObjectNumber(annot), bytes))) mod.FPDFAnnot_SetFlags(annot, mod.FPDFAnnot_GetFlags(annot) | PdfAnnotationFlags.HIDDEN)
+    mod.FPDFPage_CloseAnnot(annot)
+  }
+}
+
+/** Whether each page has marks with a layer of their own, by key, until the pages change. */
+const layeredMarks = new Map<number, boolean>()
+
+/** Such a page is drawn from that document also when no layer is switched, since PDFium shows the marks in the open one whatever their layer. */
+function hasLayeredMarks(key: number, index: number): boolean {
+  let known = layeredMarks.get(key)
+  if (known === undefined) {
+    known = false
+    eachAnnot(index, (annot) => {
+      if (mod.FPDFAnnot_HasKey(annot, 'OC')) known = true
+    })
+    layeredMarks.set(key, known)
+  }
+  return known
+}
+
+/** Every layer was switched back: a drawing asked for before then must not keep a document it had to make. */
 let switchedBack = false
 
-function switchLayers(changes: Layers) {
+async function switchLayers(changes: Layers) {
   switchedBack = !Object.keys(changes).length
   if (switchedBack) closeView()
-  else switchedView(changes)
+  else await switchedView(changes)
+}
+
+/** The document is open to be read as it looks (open's `shown`): what hidden layers hold is taken out of each page. */
+let onlyShown = false
+
+/** Takes the content of hidden layers out of a page, and out of the drawings on it (see hideLayers). */
+function takeOutHidden(pagePtr: number) {
+  const buf = scratch(72)
+  const hidden = (obj: number) => {
+    for (let i = mod.FPDFPageObj_CountMarks(obj) - 1; i >= 0; i--) {
+      const mark = mod.FPDFPageObj_GetMark(obj, i)
+      if (mark && mod.FPDFPageObjMark_GetName(mark, buf + 8, 64, buf) && mod.pdfium.UTF16ToString(buf + 8) === 'OC' && mod.FPDFPageObjMark_GetParamIntValue(mark, HIDDEN_KEY, buf + 4)) return true
+    }
+    return false
+  }
+  const visit = (count: number, at: (i: number) => number, remove: (obj: number) => boolean, depth: number) => {
+    for (let i = count - 1; i >= 0; i--) {
+      const obj = at(i)
+      if (hidden(obj)) {
+        if (remove(obj)) mod.FPDFPageObj_Destroy(obj)
+      } else if (mod.FPDFPageObj_GetType(obj) === 5 /* FPDF_PAGEOBJ_FORM */ && depth < MAX_NESTING) {
+        visit(mod.FPDFFormObj_CountObjects(obj), (k) => mod.FPDFFormObj_GetObject(obj, k), (o) => mod.FPDFFormObj_RemoveObject(obj, o), depth + 1)
+      }
+    }
+  }
+  try {
+    visit(mod.FPDFPage_CountObjects(pagePtr), (i) => mod.FPDFPage_GetObject(pagePtr, i), (o) => mod.FPDFPage_RemoveObject(pagePtr, o), 0)
+  } finally {
+    free(buf)
+  }
 }
 
 // ── Pictures too big to decode
@@ -971,10 +1127,11 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
   let sx = width / r.w
   let sy = height / r.h
   // A page that's one photo (a scan) is a picture: a dark page leaves it as it is.
-  const switched = layerChanges && Object.keys(layerChanges).length ? layerChanges : null
+  const changed = !!layerChanges && Object.keys(layerChanges).length > 0
+  const switched = changed ? layerChanges : layered === 'yes' && hasLayeredMarks(key, p.index) ? {} : null
   const photo = switched ? null : await drawnPhoto(key, p, width, height, [sx, 0, 0, sy, -sx * r.x, -sy * r.y])
   if (photo) return { width, height, photo: true, bands: [{ y: 0, height, image: photo.transferToImageBitmap() }] }
-  const pc = switched ? viewPage(switched, p.index) : ownPage(p.index)
+  const pc = switched ? await viewPage(switched, p.index) : ownPage(p.index)
   // A picture too big to decode at this size: the page is drawn smaller, and its bands share one
   // decoding of it (PDFium's limited image cache would decode it again for each). For part of a
   // page (a tile), PDFium decodes only that part.
@@ -1034,7 +1191,7 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
     free(matrix)
     free(clip)
     pc.release()
-    if (switched && switchedBack) closeView()
+    if (changed && switchedBack) closeView()
   }
 }
 
@@ -3064,6 +3221,7 @@ function forgetPage(key: number) {
 /** Forget what's remembered about every page: the pages changed, or another document opened. */
 function forgetPages() {
   decodable.clear()
+  layeredMarks.clear()
   searchTexts.clear()
   modelPages.clear()
   searchTextBytes = 0
@@ -3478,8 +3636,9 @@ async function extract(keys: number[]) {
 /** PDFium's error for a file it can't read as a PDF (FPDF_ERR_FORMAT). */
 const FORMAT_ERROR = 3
 
-async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
+async function open(bytes: ArrayBuffer, password: string, shown?: Layers): Promise<OpenResult> {
   // A preview opens each new version in the same worker; the old one goes first.
+  closeView()
   if (doc) {
     const old = doc
     doc = null
@@ -3488,8 +3647,9 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   forgetPhotos()
   forgetPages()
   seeThroughs.clear()
-  closeView()
   switchedBack = false
+  onlyShown = false
+  edits = 0
   awaitingText.clear()
   notPhotos.clear()
   plainStreams.clear()
@@ -3497,7 +3657,7 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   await getPageFonts(bytes)
   fileLength = bytes.byteLength
   const file = new Uint8Array(bytes)
-  const layered = find(file, '/OCProperties') !== -1 ? 'yes' : find(file, '/ObjStm') !== -1 ? 'maybe' : 'no'
+  layered = find(file, '/OCProperties') !== -1 ? 'yes' : find(file, '/ObjStm') !== -1 ? 'maybe' : 'no'
   packOnSave = usesObjectStreams(new Uint8Array(bytes))
   let opened: PdfDocumentObject
   try {
@@ -3514,6 +3674,20 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   }
   doc = opened
   openPassword = password
+  if (shown && (await isLayered())) {
+    // What's hidden is marked in a copy, which is opened instead.
+    const copy = savedCopy()
+    const pdf = await reader(copy, '')
+    const marked = pdf && (await hideLayers(copy, pdf, shown))
+    if (marked) {
+      doc = null
+      await task(engine.closeDocument(opened))
+      fileLength = marked.byteLength
+      doc = opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content: marked.slice().buffer }, { password: '' }))
+      openPassword = ''
+      onlyShown = true
+    }
+  }
   setPages(opened.pages)
   watchPages()
   hasForms = mod.FPDF_GetFormType(ctx().docPtr) !== 0
@@ -3632,9 +3806,17 @@ function printShownMarks(pagePtr: number) {
  * into its content (what prints, plus marks shown on screen; hidden ones go), and save that.
  * The open document is untouched.
  */
-async function flatten(saved?: ArrayBuffer): Promise<ArrayBuffer> {
+async function flatten(saved?: ArrayBuffer, shown: Layers = {}): Promise<ArrayBuffer> {
   const bytes = saved ?? (await save())
-  const copy = await task(engine.openDocumentBuffer({ id: FLAT_ID, content: bytes }, { password: openPassword }))
+  let copy = await task(engine.openDocumentBuffer({ id: FLAT_ID, content: bytes }, { password: openPassword }))
+  if (await isLayered()) {
+    // The copy keeps the layers as they are on screen, and marks in hidden ones aren't made part of the page.
+    const raw = saveDocument(internals.cache.getContext(FLAT_ID)!.docPtr)
+    await task(engine.closeDocument(copy))
+    const pdf = await reader(raw, openPassword)
+    const kept = pdf ? await keepLayers(raw, pdf, shown) : raw
+    copy = await task(engine.openDocumentBuffer({ id: FLAT_ID, content: kept.slice().buffer }, { password: openPassword }))
+  }
   try {
     const c = internals.cache.getContext(FLAT_ID)
     if (!c) throw new Error('Couldn’t make the copy')
@@ -3691,7 +3873,7 @@ const api: { [M in Method]: (...args: never[]) => unknown } = {
   extract,
   attachments,
   attachment: readAttachment,
-  packedLayers,
+  hasLayers: isLayered,
   layers,
   switchLayers,
   save,

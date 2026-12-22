@@ -15,6 +15,8 @@ import { pdfToDocxOffThread } from './convertClient'
 export interface PdfToDocxOptions {
   pdfBytes: Uint8Array
   password?: string
+  /** The layers switched on screen. What hidden layers hold is left out. */
+  layers?: Record<number, boolean>
   title?: string
   signal?: AbortSignal
   onProgress?: (message: string) => void
@@ -51,7 +53,7 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
   const engine = await PdfEngine.create()
   try {
     onProgress?.('Opening PDF…')
-    const opened = await engine.call('open', [opts.pdfBytes.slice().buffer, opts.password ?? ''], { signal })
+    const opened = await engine.call('open', [opts.pdfBytes.slice().buffer, opts.password ?? '', opts.layers ?? {}], { signal })
     const pages = opened.pages
     if (!pages.length) throw new Error('This PDF has no pages to convert.')
     const stats = await engine.call('documentTextStats', [true], { signal })
