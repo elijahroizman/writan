@@ -256,6 +256,20 @@ impl<'a> Cut<'a> {
         }
     }
 
+    /// Where the text from `a` to `b` is when the splice only seems to change it. With "a b " put in
+    /// before "a c", or taken out, it can't be told which "a" is new. And one that changed both what's
+    /// before it and after it has it once, before and after.
+    fn kept(&self, a: usize, b: usize) -> Option<(usize, usize)> {
+        let was = self.was.text.get(a..b).filter(|_| self.head < b && self.was_end > a)?;
+        // Counted from its start, which is before the change, or from its end, which is after it.
+        let start = Some(a).filter(|a| *a <= self.head);
+        let end = Some(b).filter(|b| *b >= self.was_end).and_then(|b| self.past(b).checked_sub(was.len()));
+        let same = [start, end].into_iter().flatten().find(|&x| self.now.text.get(x..x + was.len()) == Some(was));
+        let once = |text: &str| if text.matches(was).count() == 1 { text.find(was) } else { None };
+        let inside = || once(&self.was.text).and_then(|_| once(&self.now.text));
+        same.or_else(inside).map(|x| (x, x + was.len()))
+    }
+
     /// The paragraphs that have text of one it took out but aren't it, each with that one: what
     /// Enter, or putting something in the middle, splits off.
     fn splits(&self) -> Vec<(String, String)> {
@@ -311,6 +325,12 @@ impl<'a> Cut<'a> {
         best
     }
 
+    /// Whether `quote` is in what was put in, and only once.
+    fn puts_once(&self, quote: &str) -> bool {
+        let put = without_objects(self.now.text.get(self.head..self.now_end).unwrap_or(""));
+        put.matches(quote).count() == 1
+    }
+
     /// Whether what was put in is enough to say that `quote` in it is a comment's text put
     /// somewhere else, rather than someone typing the same words.
     fn brings(&self, quote: &str) -> bool {
@@ -345,7 +365,15 @@ impl Place {
                 let at = cut.end(a.min(b));
                 self.from = cut.now.pos(cut.s, at);
                 self.to = self.from.clone();
-                near = Some((at, at));
+                // Text deleted from around it too comes back with it.
+                let back = (cut.head..=cut.was_end).contains(&a) && self.before.as_deref().is_some_and(|q| cut.puts_once(q));
+                near = Some(if back { (cut.head, cut.now_end) } else { (at, at) });
+            }
+            (Side::Inside(a), Side::Inside(b)) if cut.kept(a, b).is_some() => {
+                let (x, y) = cut.kept(a, b).unwrap_or((a, b));
+                self.from = cut.now.pos(cut.s, x);
+                self.to = cut.now.pos(cut.s, y);
+                near = Some((x, y));
             }
             (Side::Inside(a), Side::Inside(b)) => {
                 let put = &cut.now.text[cut.head..cut.now_end];
@@ -485,6 +513,41 @@ fn same_text(blocks: &[Block], a: &Place, b: &Place) -> bool {
     same_paras && said(a) == said(b)
 }
 
+/// A splice as one for each stretch of blocks it changed, first to last: paragraphs it leaves as they
+/// were, by their ids, aren't in any.
+fn stretches(s: &Splice) -> Vec<Splice> {
+    let same = |a: &Block, b: &Block| match (a, b) {
+        (Block::Paragraph(p), Block::Paragraph(q)) => {
+            para_id(p).is_some_and(|id| para_id(q) == Some(id)) && text::flat(p).text == text::flat(q).text
+        }
+        _ => false,
+    };
+    let mut out = Vec::new();
+    let (mut from, mut to) = (0, 0);
+    for i in 0..=s.removed.len() {
+        // The next that's in both, or the end.
+        let kept = match s.removed.get(i) {
+            Some(b) => s.inserted[to..].iter().position(|n| same(b, n)).map(|k| to + k),
+            None => Some(s.inserted.len()),
+        };
+        let Some(kept) = kept else { continue };
+        if i > from || kept > to {
+            out.push(Splice {
+                container: s.container.clone(),
+                index: s.index + to as u32,
+                removed: s.removed[from..i].to_vec(),
+                inserted: s.inserted[to..kept].to_vec(),
+            });
+        }
+        (from, to) = (i + 1, kept + 1);
+    }
+    if out.is_empty() {
+        // Only markup changed.
+        out.push(s.clone());
+    }
+    out
+}
+
 /// Moves every comment past a change's steps, which are in `blocks` already. Returns whether they
 /// changed a paragraph with a comment's marker, or that saving would put one in.
 fn follow_steps(table: &mut Arc<Table>, steps: &[WStep], blocks: &[Block]) -> bool {
@@ -503,18 +566,19 @@ fn follow_steps(table: &mut Arc<Table>, steps: &[WStep], blocks: &[Block]) -> bo
         return false;
     }
     let mut any = false;
-    let mut cuts = Vec::new();
+    let mut parts = Vec::new();
     for s in steps {
         let WStep::Text(story, s) = s else { continue };
         // In any story: a note's or a header's comments have their markers there.
         any |= s.removed.iter().chain(&s.inserted).any(|b| any_in(b, &|_| false, &has_a_marker));
         if *story == StoryId::Body {
-            cuts.push(Cut::new(s));
+            parts.extend(stretches(s));
         }
     }
-    if cuts.is_empty() {
+    if parts.is_empty() {
         return any;
     }
+    let cuts: Vec<Cut> = parts.iter().map(Cut::new).collect();
     for place in Arc::make_mut(table).items.iter_mut().filter_map(|i| i.place.as_mut()) {
         let was_lost = place.lost;
         let mut touched = false;

@@ -211,6 +211,27 @@ impl SheetsDoc {
         self.view.set_input(sheet, CellRef::new(row, col), text);
     }
 
+    /// The person started typing in a cell (see `SheetsView::typing_started`).
+    #[wasm_bindgen(js_name = typingStarted)]
+    pub fn typing_started(&mut self, sheet: usize, row: u32, col: u32) {
+        self.view.typing_started(sheet, CellRef::new(row, col));
+    }
+
+    #[wasm_bindgen(js_name = typingEnded)]
+    pub fn typing_ended(&mut self) {
+        self.view.typing_ended();
+    }
+
+    /// Where the cell being typed in is, when someone moved it since the last call, and what
+    /// `text` typed in it, and what the cell said before (`original`), say now:
+    /// `{ at: [sheet, row, col] | null, text, original }`, `at` null when the cell was deleted.
+    #[wasm_bindgen(js_name = typingMoved)]
+    pub fn typing_moved(&mut self, text: &str, original: &str) -> Option<String> {
+        let (at, [text, original]) = self.view.typing_moved([text, original])?;
+        let at = at.map(|(sheet, at)| (sheet, at.row, at.col));
+        Some(serde_json::json!({ "at": at, "text": text, "original": original }).to_string())
+    }
+
     /// Updates the selection directly without JSON command round-tripping.
     #[wasm_bindgen(js_name = selectCell)]
     pub fn select_cell(&mut self, sheet: usize, ar: u32, ac: u32, fr: u32, fc: u32) {
