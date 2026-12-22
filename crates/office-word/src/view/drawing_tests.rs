@@ -750,3 +750,26 @@ fn a_box_isnt_in_the_way_of_text_after_a_page_or_column_break() {
         assert!(lines[0].0 < 120.0 && lines[0].1 >= left + 80.0, "{kind}, after: {lines:?}");
     }
 }
+
+#[test]
+fn a_box_doesnt_count_as_a_line_for_widows_and_orphans() {
+    let mut host = FixedMeasurer::default();
+    let float = anchored(OVER, &at(("column", 0), ("paragraph", 0)), (400, 100), &shape(BOX, "", ""))
+        .replace("<wp:wrapNone/>", "<wp:wrapTopAndBottom/>");
+    let own = float.replacen("<w:p>", "<w:p><w:pPr><w:widowControl/></w:pPr>", 1);
+    let own = own.replacen("</w:p>", &format!("<w:r><w:t>{}</w:t></w:r></w:p>", "word ".repeat(55)), 1);
+    let mut split = Vec::new();
+    for above in 14..24 {
+        let mut v = WordView::open(&doc(&(para("line").repeat(above) + &own), "<w:p/>")).unwrap();
+        v.layout(&mut host);
+        let pages: Vec<_> = (0..v.page_count()).map(|p| v.paint(&mut host, p).items).collect();
+        let lines: Vec<usize> = pages.iter().map(|p| spans(p, "word").len()).collect();
+        let boxes: Vec<bool> = pages.iter().map(|p| p.iter().any(|i| matches!(i, Item::Group { h, .. } if *h == 100.0))).collect();
+        let total: usize = lines.iter().sum();
+        assert!(total >= 4 && lines.iter().all(|n| *n == 0 || (*n >= 2 && total - n != 1)), "{above}: {lines:?}");
+        let first = lines.iter().position(|n| *n > 0);
+        assert_eq!(boxes.iter().position(|b| *b), first, "{above}: the box is with its paragraph's first lines");
+        split.push(lines.iter().filter(|n| **n > 0).count());
+    }
+    assert!(split.contains(&1) && split.contains(&2), "{split:?}");
+}

@@ -679,7 +679,7 @@ fn lay_out(ctx: &mut Ctx, spec: &ParaSpec, width: f64, gaps: &[Gap]) -> ParaLayo
 struct Need {
     line: usize,
     height: f64,
-    /// Its widest picture.
+    /// From where it starts to the end of its last picture.
     width: f64,
 }
 
@@ -704,6 +704,7 @@ fn lay_out_lines(ctx: &mut Ctx, spec: &ParaSpec, width: f64, gaps: &[Gap], talle
         gaps,
         taller,
         cleared: (0.0, 0.0),
+        picture: 0.0,
         reaches: None,
     };
     b.start_line(true);
@@ -1051,6 +1052,8 @@ struct Builder<'a, 'b, 'c> {
     taller: &'a [Need],
     /// How tall a line, and how wide a picture, has a clear place here.
     cleared: (f64, f64),
+    /// From where the line starts to the end of its last picture.
+    picture: f64,
     reaches: Option<Need>,
 }
 
@@ -1224,6 +1227,7 @@ impl Builder<'_, '_, '_> {
         self.frags.clear();
         self.pending_tabs.clear();
         self.clear_gaps(first);
+        self.picture = 0.0;
         self.x = self.left(first);
         if first {
             if let Some(label) = &self.spec.label {
@@ -1282,6 +1286,9 @@ impl Builder<'_, '_, '_> {
                 self.x += width;
                 return;
             }
+        }
+        if matches!(kind, FragKind::Object { .. }) {
+            self.picture = self.picture.max(self.x + width - self.left(self.lines.is_empty()));
         }
         self.frags.push(Frag { x: self.x, width, start: p.start, end: p.end, kind, space: 0.0, rtl: false });
         self.x += width;
@@ -1769,8 +1776,7 @@ impl Builder<'_, '_, '_> {
                 let (left, right) = self.across(g);
                 g.y.0 < top + height - 0.01 && g.y.1 > top + 0.01 && left < to && right > from
             };
-            let pictures = frags.iter().filter(|f| matches!(f.kind, FragKind::Object { .. }));
-            let width = pictures.map(|f| f.width).fold(0.0, f64::max);
+            let width = self.picture;
             let narrow = self.room.0 > f64::NEG_INFINITY && width > (to - from).max(self.cleared.1) + 0.01;
             if narrow || height > self.cleared.0 + 0.01 && self.gaps.iter().any(hit) {
                 self.reaches = Some(Need { line: self.lines.len(), height, width: if narrow { width } else { self.cleared.1 } });
@@ -2893,6 +2899,15 @@ mod tests {
                     }
                 }
             }
+        }
+        // Nor one after a list number, which takes some of the room.
+        for rtl in [false, true] {
+            let mut spec = ParaSpec::plain("\u{fffc}", s);
+            spec.items = vec![Item { start: 0, end: 3, kind: ItemKind::Object { width: 280.0, height: 40.0, depth: 0.0, inline: 0 } }];
+            (spec.label, spec.indent_start, spec.first_line) = (Some(Label { text: "1.".into(), style: s }), 40.0, -40.0);
+            let x = if rtl { (0.0, 200.0) } else { (300.0, 500.0) };
+            (spec.rtl, spec.around) = (rtl, vec![Gap { x, y: (0.0, 100.0), table: false, at: None }]);
+            assert_eq!(layout(&mut ctx, &spec, 500.0).lines[0].top, 100.0, "rtl {rtl}");
         }
     }
 }

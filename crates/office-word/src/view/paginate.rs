@@ -33,10 +33,11 @@ struct Unit {
     sub: usize,
     top: f64,
     bottom: f64,
-    /// Its line in the paragraph (rows count as line 0 of a one-line paragraph). The floats a line
-    /// moved down past count as a line of their own.
+    /// Which of its paragraph's units it is (0 for a row). The floats a line moved down past are a
+    /// unit of their own before it.
     line: usize,
-    lines: usize,
+    /// The line of text it is, or that its floats are above, of how many.
+    text: (usize, usize),
     keep: Keep,
     /// A page break ends this line.
     break_after: bool,
@@ -300,7 +301,7 @@ fn push_block_units(
                     top: y + p.y + from,
                     bottom: reach(i).max(y + p.y + l.top + l.height),
                     line: 0,
-                    lines: 0,
+                    text: (i, n),
                     keep: p.keep,
                     break_after: l.ends == LineEnd::PageBreak,
                     col_break: l.ends == LineEnd::ColumnBreak,
@@ -314,9 +315,8 @@ fn push_block_units(
                 }
                 out.push(unit);
             }
-            let lines = out.len() - start;
             for (line, u) in out[start..].iter_mut().enumerate() {
-                (u.sub, u.line, u.lines) = (*sub, line, lines);
+                (u.sub, u.line) = (*sub, line);
                 *sub += 1;
             }
         }
@@ -336,7 +336,7 @@ fn push_block_units(
                 top: y + at,
                 bottom: y + bottom,
                 line: 0,
-                lines: 1,
+                text: (0, 1),
                 keep,
                 break_after: false,
                 col_break: false,
@@ -363,7 +363,7 @@ fn push_block_units(
                     top: y + t.y + r.y,
                     bottom: y + t.y + r.y + r.height,
                     line: 0,
-                    lines: 1,
+                    text: (0, 1),
                     keep: Keep::default(),
                     break_after: false,
                     col_break: false,
@@ -502,15 +502,27 @@ fn adjust(units: &[Unit], i: usize, first: usize) -> usize {
 fn keep_back(units: &[Unit], i: usize, first: usize) -> usize {
     let mut cut = i;
     let u = &units[cut];
+    let (line, lines) = u.text;
     if u.keep.together && u.line > 0 {
         cut -= u.line;
-    } else if u.keep.widows && u.lines >= 2 {
-        if u.line == 1 {
-            // An orphan: the paragraph's first line alone at the bottom of the page.
-            cut -= 1;
-        } else if u.line + 1 == u.lines && u.lines >= 3 && u.line >= 2 {
-            // A widow: its last line alone at the top of the next.
-            cut -= 1;
+    } else {
+        // Back over the units of its paragraph from text line `to` on.
+        let back = |mut cut: usize, to: usize| {
+            while units[cut].line > 0 && units[cut - 1].text.0 >= to {
+                cut -= 1;
+            }
+            cut
+        };
+        // A line's floats stay with it.
+        cut = back(cut, line);
+        if u.keep.widows && lines >= 2 {
+            if line == 1 {
+                // An orphan: the paragraph's first line alone at the bottom of the page.
+                cut = back(cut, 0);
+            } else if line + 1 == lines && lines >= 3 {
+                // A widow: its last line alone at the top of the next.
+                cut = back(cut, line - 1);
+            }
         }
     }
     // Headings stay with the paragraph after them.
@@ -1740,7 +1752,18 @@ mod tests {
 
     fn unit(block: usize, line: usize, lines: usize, keep: Keep) -> Unit {
         let top = (block * 10 + line) as f64 * 10.0;
-        Unit { block, sub: line, top, bottom: top + 10.0, line, lines, keep, break_after: false, col_break: false, notes: Vec::new() }
+        Unit {
+            block,
+            sub: line,
+            top,
+            bottom: top + 10.0,
+            line,
+            text: (line, lines),
+            keep,
+            break_after: false,
+            col_break: false,
+            notes: Vec::new(),
+        }
     }
 
     #[test]
