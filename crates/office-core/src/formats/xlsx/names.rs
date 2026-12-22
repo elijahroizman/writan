@@ -16,7 +16,8 @@ pub(super) struct Names {
 }
 
 /// The language of a format's `[$-...]`: a Windows number in hex (`407`, and `FC19` for a month as
-/// it's said with a day) or a tag (`de-DE`). `None` for English and what isn't here.
+/// it's said with a day) or a tag (`de-DE`,
+/// `ru-RU-x-genlower`). `None` for English and what isn't here.
 pub(super) fn find(locale: &str) -> Option<(&'static Names, bool)> {
     let locale = locale.split(',').next()?.trim();
     if let Ok(n) = u32::from_str_radix(locale, 16) {
@@ -25,8 +26,9 @@ pub(super) fn find(locale: &str) -> Option<(&'static Names, bool)> {
         let (language, with_day) = (n as u16 & 0x3FF, n as u16 >= 0xFC00);
         return LANGUAGES.iter().find(|l| l.id == language).map(|l| (l, with_day));
     }
+    let with_day = locale.to_ascii_lowercase().ends_with("-x-genlower");
     let tag = locale.split('-').next()?.to_ascii_lowercase();
-    LANGUAGES.iter().find(|l| l.tag == tag).map(|l| (l, false))
+    LANGUAGES.iter().find(|l| l.tag == tag).map(|l| (l, with_day))
 }
 
 fn nth(list: &'static str, i: u32) -> &'static str {

@@ -126,7 +126,9 @@ pub fn has_calendar_date(code: &str, n: f64) -> bool {
     let (tokens, _) = number_section(&cached.sections, n);
     !tokens.iter().any(|t| matches!(t, Token::General))
         && tokens.iter().enumerate().any(|(i, t)| match date_field(t) {
-            Some('d' | 'y') => true,
+            Some('d' | 'y' | 'g' | 'e') => true,
+            // `aaa`, a weekday, and not the start of `am/pm`.
+            Some('a') => matches!(t, Token::Date(d) if d.starts_with("aaa")),
             Some('m') => !is_minute(tokens, i),
             _ => false,
         })
@@ -172,16 +174,14 @@ fn number_section(parsed: &[Vec<Token>], n: f64) -> (&[Token], f64) {
             })
         };
         let i = section(n);
-        // A section no positive number gets writes the minus itself, as in `[<0]\-0.00;0.00`. One
-        // that takes both (the 0 in `[>=1000]0,"K";0`) doesn't. Sections only change at a condition's
-        // number, so trying the numbers around each one tries them all.
+        // A section shows the minus of its number unless it has one of its own, or parentheses, and
+        // no positive number gets it, as in `[<0]\-0.00;[>0]\+0.00`. Sections only change at a
+        // condition's number, so trying the numbers around each one tries them all.
         let positive = || {
             let edges = conditions.iter().flatten().flat_map(|c| [c.value.next_down(), c.value, c.value.next_up()]);
             edges.chain([f64::MIN_POSITIVE, f64::MAX]).any(|p| p > 0.0 && section(p) == i)
         };
-        // The second of three without a condition is the one for negative numbers, as usual.
-        let negatives = i == 1 && parsed.len() > 2 && conditions[1].is_none();
-        (i, n < 0.0 && (negatives || !positive()))
+        (i, n < 0.0 && writes_minus(&parsed[i.min(parsed.len() - 1)]) && !positive())
     } else {
         match (parsed.len(), n) {
             (1, _) => (0, false),
@@ -192,6 +192,19 @@ fn number_section(parsed: &[Vec<Token>], n: f64) -> (&[Token], f64) {
         }
     };
     (&parsed[index.min(parsed.len() - 1)], if abs { -n } else { n })
+}
+
+/// Whether a section marks its number as negative itself: a minus or an opening parenthesis before
+/// its digits. A hyphen in a word isn't one, and a date has no sign to replace.
+fn writes_minus(section: &[Token]) -> bool {
+    if section.iter().any(|t| matches!(t, Token::Date(_) | Token::Elapsed(..))) {
+        return false;
+    }
+    let before = section.iter().take_while(|t| !matches!(t, Token::Digit(_) | Token::Point | Token::General | Token::Text));
+    before.filter_map(|t| if let Token::Literal(l) = t { Some(l) } else { None }).any(|l| {
+        let mut previous = ' ';
+        l.chars().any(|c| !std::mem::replace(&mut previous, c).is_alphanumeric() && matches!(c, '-' | '\u{2212}' | '('))
+    })
 }
 
 /// A number with an exponent and at most `decimals` decimals, as General shows one that's too
@@ -996,9 +1009,16 @@ mod tests {
         assert_eq!(f(-3.0, r#"[>=1000000]0.0,,"M";[>=1000]0.0,"K";0"#), "-3");
         assert_eq!(f(-3.0, r#"[=1]0" day";0" days""#), "-3 days");
         assert_eq!(f(-3.0, "[<1000]0;0.0,"), "-3");
-        // What's left for the second one is below zero.
+        // Parentheses are a sign too, where only negative numbers get them.
         assert_eq!(f(-3.0, "[>=0]0;(0)"), "(3)");
-        assert_eq!(f(-3.0, "[>5]0.0;(0);0.000"), "(3)");
+        // A section that says nothing of the sign keeps it, so -3 never reads as 3.
+        for code in ["[Red][<0]0.00;0.00", "[>=0]0.00;[Red]0.00", "[>5]0.0;0.00;0.000", "[<0]0.00;[>0]0.00;0"] {
+            assert_eq!(f(-3.0, code), "-3.00", "{code}");
+        }
+        assert_eq!(f(-3.0, r#"[<0]"below-par "0;0"#), "-below-par 3");
+        // Nor is a day before 1900 one after it.
+        assert_eq!(f(-3.0, "[<0]yyyy-mm-dd;yyyy-mm-dd"), "########");
+        assert_eq!(f(-3.0, r"[>=0]yyyy-mm-dd;\-yyyy-mm-dd"), "########");
     }
 
     #[test]
@@ -1065,6 +1085,11 @@ mod tests {
         ] {
             assert_eq!(f(46022.0, code), shown, "{code}");
         }
+        for code in ["[$-411]gge", "[$-411]e", "[$-411]aaaa"] {
+            assert!(has_calendar_date(code, 46022.0), "{code}");
+        }
+        assert!(!has_calendar_date("h:mm a/p", 46022.0) && !has_calendar_date("[$-411]h:mm AM/PM", 46022.0));
+        assert_eq!(f(46022.0, "[$-ru-RU-x-genlower]mmmm"), "декабря");
         assert_eq!(f(43585.0, "[$-411]ggge"), "平成31", "the day before the era changed");
         assert_eq!(f(43586.0, "[$-411]gge"), "令1");
     }
