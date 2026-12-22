@@ -233,14 +233,31 @@ pub async fn write_frame(
     send.write_all(payload).await.map_err(|e| e.to_string())
 }
 
+/// `read_frame`, for a frame that's on its way: it fails when nothing of it comes for `stall`.
+pub async fn read_moving_frame(
+    recv: &mut (impl AsyncRead + Unpin),
+    max: usize,
+    stall: Duration,
+) -> Result<Option<Vec<u8>>, String> {
+    frame(recv, max, Some(stall)).await
+}
+
 /// The next frame, or `None` when the other side finished. Grows its buffer as bytes arrive, so a
 /// length from the other side can't make it take memory up front.
 pub async fn read_frame(
     recv: &mut (impl AsyncRead + Unpin),
     max: usize,
 ) -> Result<Option<Vec<u8>>, String> {
+    frame(recv, max, None).await
+}
+
+async fn frame(
+    recv: &mut (impl AsyncRead + Unpin),
+    max: usize,
+    stall: Option<Duration>,
+) -> Result<Option<Vec<u8>>, String> {
     let mut len = [0u8; 4];
-    let first = recv.read(&mut len).await.map_err(|e| e.to_string())?;
+    let first = some(recv, &mut len, stall).await?;
     if first == 0 {
         return Ok(None);
     }
@@ -255,16 +272,29 @@ pub async fn read_frame(
     while buf.len() < len {
         let start = buf.len();
         buf.resize(len.min(start + (1 << 20)), 0);
-        let n = recv
-            .read(&mut buf[start..])
-            .await
-            .map_err(|e| e.to_string())?;
+        let n = some(recv, &mut buf[start..], stall).await?;
         if n == 0 {
             return Err("The connection ended mid-message.".into());
         }
         buf.truncate(start + n);
     }
     Ok(Some(buf))
+}
+
+/// Some bytes, as many as there are, waiting for them no longer than `stall`.
+async fn some(
+    recv: &mut (impl AsyncRead + Unpin),
+    buf: &mut [u8],
+    stall: Option<Duration>,
+) -> Result<usize, String> {
+    let read = recv.read(buf);
+    let read = match stall {
+        Some(stall) => tokio::time::timeout(stall, read)
+            .await
+            .map_err(|_| "nothing came for a while".to_owned())?,
+        None => read.await,
+    };
+    read.map_err(|e| e.to_string())
 }
 
 pub async fn write_json<T: Serialize>(
@@ -295,11 +325,12 @@ pub async fn write_pieces(
     bytes: &[u8],
     mut sent: impl FnMut(usize),
 ) -> Result<(), String> {
-    for piece in bytes.chunks(CHUNK) {
+    // The empty one ends them.
+    for piece in bytes.chunks(CHUNK).chain([&[][..]]) {
         tokio::time::timeout(PIECE, write_frame(send, piece))
             .await
             .map_err(|_| "nothing went for a minute".to_owned())??;
         sent(piece.len());
     }
-    write_frame(send, &[]).await
+    Ok(())
 }
