@@ -131,14 +131,13 @@ If Writan was updated in between, the log's engine isn't this one. The host appl
 | Sleeps, or has no network (nothing for 30 s) | "Sam's computer is offline or asleep. Keep editing. 3 changes will go when it's back." |
 | Quits, or closes the document's tab (`{"t":"pause"}`) | "Sam closed the document. Keep editing; your changes will go when Sam opens it again." |
 | Stops sharing | Today's bar, and how many changes didn't arrive. |
-| Removed the guest (`removed`) | "Sam removed you from this document. This copy is yours now." |
 
 ### When things go wrong
 
 - **Disk full:** sharing goes on in memory, as today, and the host is told it won't survive quitting. Writan tries again every 30 s. Quitting then ends the session.
 - **A bad record in the log:** cut there. Guests who had more [start over](collaboration.md#coming-back-when-the-host-lost-some-of-it). A bad `head` can't be resumed: the document opens from disk, and the folder is kept as `host-<session>.<number>.bad`. After 14 days Writan asks before deleting it, since it may hold the only copy of some changes.
 - **Two hosts with one session:** on one computer, `lock` stops the second. On two (app data copied), `epoch` and `h` keep the histories apart.
-- **A guest removed while offline:** the log says so, and `resume` always checks it.
+- **A guest removed while offline:** the log says so. A host that starts again has to give the relay the seats and claims back, removed ones too.
 - **A log over 200 MB:** no more is kept, with the same message as a full disk.
 
 ### In what order
@@ -146,9 +145,11 @@ If Writan was updated in between, the log's engine isn't this one. The host appl
 1. The session file on its own, with tests that cut it at every byte (`store.rs`). Done.
 2. Write it while sharing (`keep.rs`). Done. In a macOS virtual machine a sync took 5 to 8 ms (median) and 9 to 13 ms (95th percentile). It still has to be measured on a real Mac's drive: past 50 ms at the 95th percentile, use plain `fsync` there. It has the changes and saves so far. `guest`, `claim`, `code` and `local` come with what reads them. A disk that failed isn't tried again, and the file goes.
 3. `epoch` and `h` ([coming back when the host lost some of it](collaboration.md#coming-back-when-the-host-lost-some-of-it)). Done.
+
+2. Write it while sharing (`keep.rs`). Done. In a macOS virtual machine a sync took 5 to 8 ms (median) and 9 to 13 ms (95th percentile). It still has to be measured on a real Mac's drive: past 50 ms at the 95th percentile, use plain `fsync` there. It has the changes, the saves, and who was let in and [removed](collaboration.md#removing-someone) so far. `code` and `local` come with what reads them. A disk that failed isn't tried again, and the file goes.
+3. `epoch`, `h` and `reset`.
 4. Resume on the host. Raise `VERSION` in `store.rs` with it: a Writan from before deletes every session of its own version at launch, and leaves a later one's alone. From then on no launch deletes a log with edits that aren't known to be in the document or in crash recovery, whose last second can be missing (`DELAY` in `src/lib/recovery.ts`). Save As while sharing gives the document another file, which the session has to name; until then such saves aren't noted. Check first that a restarted host can be dialed by its endpoint's id alone. Fix the two gaps where copies with one engine can disagree (new lists, new headers) before this, since longer sessions give them more time to happen.
 5. The guest's file.
-6. Removing a guest.
 
 ## Shared with me
 
