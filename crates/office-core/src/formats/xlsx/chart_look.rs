@@ -4,7 +4,7 @@
 
 use super::chart::{group_kind, val};
 use crate::drawing::{Color, Fill, Line};
-use crate::model::{AxisLook, ChartGrouping, ChartKind, ChartLook, GroupLook, Ink, LabelLook, SeriesLook};
+use crate::model::{AxisLook, ChartGrouping, ChartKind, ChartLook, FrameLook, GroupLook, Ink, LabelLook, SeriesLook};
 use crate::xml::{ns, Element};
 
 pub(super) fn read_look(root: &Element) -> Option<ChartLook> {
@@ -47,7 +47,25 @@ pub(super) fn read_look(root: &Element) -> Option<ChartLook> {
     if !matches!(look.groups.first()?.kind, ChartKind::Pie | ChartKind::Doughnut) {
         look.legend = Some(legend(chart, &look));
     }
+    let paper = root.child(ns::C, "spPr");
+    look.frame = FrameLook {
+        fill: ink(paper.and_then(Fill::in_children)),
+        line: ink(paper.and_then(|p| p.child(ns::A, "ln")).and_then(Fill::in_children)),
+        plot: read_layout(plot),
+        inner: plot.path(ns::C, &["layout", "manualLayout"]).is_some_and(|l| val(l, "layoutTarget") == Some("inner")),
+        legend: chart.child(ns::C, "legend").and_then(read_layout),
+    };
     Some(look)
+}
+
+/// Where the author dragged a part of the chart to: left, top, width and height.
+fn read_layout(el: &Element) -> Option<[f64; 4]> {
+    let l = el.path(ns::C, &["layout", "manualLayout"])?;
+    if val(l, "xMode") != Some("edge") || val(l, "yMode") != Some("edge") {
+        return None;
+    }
+    let at = [number(l, "x")?, number(l, "y")?, number(l, "w")?, number(l, "h")?];
+    (at.iter().all(|v| (-0.5..=1.5).contains(v)) && at[2] > 0.02 && at[3] > 0.02).then_some(at)
 }
 
 /// The series the legend lists, in its order: kind by kind, and beside the chart a stack's from the
@@ -116,17 +134,33 @@ fn format_code(el: &Element) -> Option<String> {
     el.child(ns::C, "numFmt")?.attr("formatCode").filter(|f| !f.is_empty() && !f.eq_ignore_ascii_case("general")).map(str::to_string)
 }
 
+fn visit<'a>(el: &'a Element, f: &mut impl FnMut(&'a Element)) {
+    el.elements().for_each(|e| {
+        f(e);
+        visit(e, f);
+    });
+}
+
 fn read_label(el: &Element) -> Option<LabelLook> {
     if on(el, "delete") {
         return None;
     }
     let linked = el.child(ns::C, "numFmt").and_then(|f| f.attr("sourceLinked")).and_then(crate::units::parse_bool) == Some(true);
+    let rich = el.path(ns::C, &["tx", "rich"]);
+    let mut fields = Vec::new();
+    rich.into_iter().for_each(|r| visit(r, &mut |e| fields.extend(e.attr("type").filter(|_| e.is(ns::A, "fld")))));
+    let shows = |flag: &str, field: &str| if rich.is_some() { fields.contains(&field) } else { on(el, flag) };
+    let mut cells = fields.contains(&"CELLRANGE");
+    el.children_named(ns::C, "extLst").for_each(|l| {
+        visit(l, &mut |e| cells |= e.local == "showDataLabelsRange" && e.attr("val").and_then(crate::units::parse_bool) == Some(true))
+    });
     let label = LabelLook {
-        series: on(el, "showSerName"),
-        category: on(el, "showCatName"),
-        value: on(el, "showVal"),
-        percent: on(el, "showPercent"),
-        text: el.path(ns::C, &["tx", "rich"]).map(Element::text).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
+        series: shows("showSerName", "SERIESNAME"),
+        category: shows("showCatName", "CATEGORYNAME"),
+        value: shows("showVal", "VALUE"),
+        percent: shows("showPercent", "PERCENTAGE"),
+        cells,
+        text: rich.filter(|_| fields.is_empty()).map(Element::text).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
         format: format_code(el).filter(|_| !linked),
         place: val(el, "dLblPos").map(str::to_string),
     };
@@ -140,6 +174,16 @@ fn read_series_look(s: &Element, g: &Element, kind: ChartKind, group: usize) -> 
     let symbol = marker.and_then(|m| val(m, "symbol"));
     let styled = |on: &[&str]| val(g, "scatterStyle").is_none_or(|v| on.contains(&v));
     let scatter = kind == ChartKind::Scatter;
+    let mut cell_labels = Vec::new();
+    s.children_named(ns::C, "extLst").for_each(|l| {
+        visit(l, &mut |e| {
+            if e.local == "dlblRangeCache" {
+                cell_labels.extend(
+                    e.children_named(ns::C, "pt").filter_map(|p| Some((p.attr("idx")?.parse().ok()?, p.child(ns::C, "v")?.text()))),
+                );
+            }
+        })
+    });
     let labels = s.child(ns::C, "dLbls").or_else(|| g.child(ns::C, "dLbls"));
     SeriesLook {
         group,
@@ -158,9 +202,10 @@ fn read_series_look(s: &Element, g: &Element, kind: ChartKind, group: usize) -> 
             None => on(g, "marker"),
         },
         // A dash or a cross is all line.
+        symbol: symbol.filter(|s| !matches!(*s, "none" | "auto" | "circle")).map(str::to_string),
         marker_fill: marker.and_then(|m| m.child(ns::C, "spPr")).and_then(|p| {
             let line = p.child(ns::A, "ln").and_then(Fill::in_children);
-            let fill = Fill::in_children(p).filter(|_| !matches!(symbol, Some("dash" | "x" | "plus" | "star")));
+            let fill = Fill::in_children(p).filter(|_| !matches!(symbol, Some("dash" | "dot" | "x" | "plus" | "star")));
             ink(fill.or(line))
         }),
         points: s
@@ -176,6 +221,7 @@ fn read_series_look(s: &Element, g: &Element, kind: ChartKind, group: usize) -> 
             .flat_map(|l| l.children_named(ns::C, "dLbl"))
             .filter_map(|l| Some((val(l, "idx")?.parse().ok()?, read_label(l))))
             .collect(),
+        cell_labels,
     }
 }
 

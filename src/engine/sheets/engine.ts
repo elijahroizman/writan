@@ -390,11 +390,16 @@ export interface ChartView {
   groups?: ChartGroup[]
   /** What an empty cell is in a line. */
   blanks?: 'gap' | 'zero' | 'span'
+  /** The paper, and where the author put the chart's parts: left, top, width and height as
+   * fractions of the chart. `inner` says the plot's leaves out the axes' labels. */
+  frame?: { fill?: string; line?: string; plot?: Box4; inner: boolean; legend?: Box4 }
   /** The level over the categories: a name, and the first and last place it covers. */
   above?: [string, number, number][]
   /** The series the legend lists, in its order. Without it, all of them. */
   listed?: number[]
 }
+
+type Box4 = [number, number, number, number]
 
 export interface ChartGroup {
   kind: ChartKind
@@ -434,6 +439,8 @@ export interface SeriesInk {
   width?: number
   dash?: string
   marker: boolean
+  /** `square`, `dash`… when it isn't a circle. */
+  symbol?: string
   markerFill?: string
   /** The points with a fill of their own. */
   points?: [number, string][]

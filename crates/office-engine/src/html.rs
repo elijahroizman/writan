@@ -418,6 +418,7 @@ mod tests {
             baseline,
             caps: false,
             small_caps: false,
+            symbols: None,
             link: false,
             full_px,
         };

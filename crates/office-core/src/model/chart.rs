@@ -183,6 +183,24 @@ pub struct ChartLook {
     /// The series the legend lists, in its order. A pie's legend lists its slices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legend: Option<Vec<usize>>,
+    pub frame: FrameLook,
+}
+
+/// The chart's paper, and where the author put its parts: left, top, width and height as fractions
+/// of the chart.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameLook {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<Ink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<Ink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plot: Option<[f64; 4]>,
+    /// `plot` leaves out the axes' labels.
+    pub inner: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legend: Option<[f64; 4]>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -237,6 +255,8 @@ pub struct LabelLook {
     pub category: bool,
     pub value: bool,
     pub percent: bool,
+    /// The words kept for each point from a range of cells.
+    pub cells: bool,
     /// The author's own words, in place of all of those.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -250,7 +270,7 @@ pub struct LabelLook {
 
 impl LabelLook {
     pub fn says_something(&self) -> bool {
-        self.series || self.category || self.value || self.percent || self.text.is_some()
+        self.series || self.category || self.value || self.percent || self.cells || self.text.is_some()
     }
 }
 
@@ -280,6 +300,9 @@ pub struct SeriesLook {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dash: Option<String>,
     pub marker: bool,
+    /// `square`, `dash`… when it isn't a circle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marker_fill: Option<Ink>,
     /// The points with a fill of their own.
@@ -290,6 +313,9 @@ pub struct SeriesLook {
     pub label: Option<LabelLook>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub own_labels: Vec<(usize, Option<LabelLook>)>,
+    /// The words [`LabelLook::cells`] shows, as last saved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cell_labels: Vec<(usize, String)>,
 }
 
 impl Chart {

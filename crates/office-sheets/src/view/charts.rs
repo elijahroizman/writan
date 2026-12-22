@@ -10,7 +10,6 @@ use office_core::model::{CellRef, SheetCell};
 use serde::{Deserialize, Serialize};
 
 use super::{CStep, Grid, SheetsView};
-use crate::Sheets;
 use office_core::formats::xlsx::numfmt;
 
 /// EMUs in a pixel at 96 dpi.
@@ -43,6 +42,8 @@ pub struct ChartView {
     /// The kinds a chart from a file holds, with their axes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub groups: Option<Vec<GroupLook>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<FrameView>,
     /// The level over the categories, when they have two: a name, and the first and last place it covers.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub above: Vec<(String, usize, usize)>,
@@ -83,6 +84,8 @@ pub struct SeriesInk {
     pub dash: Option<String>,
     pub marker: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub marker_fill: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<(usize, String)>,
@@ -91,12 +94,31 @@ pub struct SeriesInk {
     pub labels: Vec<(usize, String, Option<String>)>,
 }
 
+/// The chart's paper in CSS colors, and where its parts are.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plot: Option<[f64; 4]>,
+    pub inner: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend: Option<[f64; 4]>,
+}
+
+fn ink_css(ink: &Ink, theme: Option<&Theme>) -> String {
+    match ink {
+        Ink::None => "none".into(),
+        Ink::Color(c) => c.resolve(&|name| theme.and_then(|t| t.scheme_color(name))).css(),
+    }
+}
+
 impl SeriesInk {
     fn new(s: &SeriesLook, theme: Option<&Theme>) -> SeriesInk {
-        let css = |ink: &Ink| match ink {
-            Ink::None => "none".to_string(),
-            Ink::Color(c) => c.resolve(&|name| theme.and_then(|t| t.scheme_color(name))).css(),
-        };
+        let css = |ink: &Ink| ink_css(ink, theme);
         SeriesInk {
             group: s.group,
             index: s.index,
@@ -105,6 +127,7 @@ impl SeriesInk {
             width: s.width,
             dash: s.dash.clone(),
             marker: s.marker,
+            symbol: s.symbol.clone(),
             marker_fill: s.marker_fill.as_ref().map(css),
             points: s.points.iter().map(|(i, ink)| (*i, css(ink))).collect(),
             labels: Vec::new(),
@@ -138,6 +161,7 @@ fn labels(
         let text = label.text.clone().unwrap_or_else(|| {
             let format = label.format.as_deref();
             let parts = [
+                label.cells.then(|| look.cell_labels.iter().find(|(p, _)| *p == i).map(|(_, t)| t.clone()).unwrap_or_default()),
                 label.series.then(|| name.to_string()),
                 label.category.then(|| categories.get(i).cloned().unwrap_or_default()),
                 label.value.then(|| number(i, v, format.filter(|_| !label.percent))),
@@ -317,7 +341,7 @@ impl SheetsView {
         let sheets = self.sheets();
         let Some(s) = sheets.get(sheet) else { return Vec::new() };
         let theme = doc.theme.clone();
-        let dates = doc.layer::<Sheets>().map(|x| x.date_system).unwrap_or_default();
+        let dates = crate::excel(doc).map(|x| x.date_system).unwrap_or_default();
         let accent = |i: usize| {
             let rgb = theme.as_ref().and_then(|t| t.scheme_color(&format!("accent{}", i % 6 + 1)));
             format!(
@@ -413,6 +437,13 @@ impl SheetsView {
                     groups: look.map(|l| l.groups.clone()),
                     blanks: look.and_then(|l| l.blanks.clone()),
                     above,
+                    frame: look.map(|l| FrameView {
+                        fill: l.frame.fill.as_ref().map(|i| ink_css(i, theme.as_ref())),
+                        line: l.frame.line.as_ref().map(|i| ink_css(i, theme.as_ref())),
+                        plot: l.frame.plot,
+                        inner: l.frame.inner,
+                        legend: l.frame.legend,
+                    }),
                     listed: look.and_then(|l| l.legend.clone()),
                 }
             })

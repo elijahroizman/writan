@@ -20,8 +20,8 @@ use serde::{Deserialize, Serialize};
 
 pub use chart::{
     make_ref, parse_ref, quote_sheet, ref_cells, ref_numbers, ref_texts, rename_in_ref, AnchorPoint, AxisLook, Chart, ChartAnchor,
-    ChartGrouping, ChartKind, ChartLook, ChartSeries, ChartSource, GroupLook, Ink, LabelLook, LegendPosition, SeriesCache, SeriesLook,
-    SheetPicture,
+    ChartGrouping, ChartKind, ChartLook, ChartSeries, ChartSource, FrameLook, GroupLook, Ink, LabelLook, LegendPosition, SeriesCache,
+    SeriesLook, SheetPicture,
 };
 pub(crate) use sheet::write_number;
 pub use sheet::{format_number, CellRef, InlineFlag, Range, Sheet, SheetCell, SheetRow, Value};

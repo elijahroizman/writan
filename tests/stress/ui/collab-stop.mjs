@@ -54,7 +54,7 @@ const word = async (page) => {
   await page.evaluate(() => window.__docxEditor.run({ cmd: 'insertText', text: 'Hello. ' }))
 }
 const text = (page) => page.evaluate(() => document.querySelector('.docx-pages').innerText)
-/** Typed a letter at a time: each is a change, and only one is out with the relay at once. */
+/** Typed a letter at a time: what's typed while one change is out with the relay goes as the next. */
 const type = (page, words) => page.evaluate((words) => { for (const c of words) window.__docxEditor.run({ cmd: 'insertText', text: c }) }, words)
 const status = (page) => page.evaluate(() => window.__collab.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId]?.status ?? null)
 const stopped = (page) => page.waitForFunction(() => { const s = window.__collab.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId]?.status; return s !== 'live' }, null, { timeout: 25_000 })
@@ -89,13 +89,20 @@ try {
   ;[host, guest] = await shared(word)
   await guest.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Hello.'))
   hostDelay = 40
-  const lots = `${'x'.repeat(50)}END`
-  await type(host, lots)
+  // Each on a line of its own: letters typed in a row go as one change.
+  await host.evaluate(() => {
+    for (let i = 0; i < 26; i++) {
+      window.__docxEditor.run({ cmd: 'insertText', text: 'x' })
+      window.__docxEditor.run({ cmd: 'enter' })
+    }
+    window.__docxEditor.run({ cmd: 'insertText', text: 'END' })
+  })
+  const all = (t) => (t.match(/x/g) ?? []).length === 26 && t.includes('END')
   await host.evaluate(() => document.querySelector('.share-stop').click())
   check('the host is told its own are going', await host.locator('.dialog').filter({ hasText: 'Sending what you changed' }).waitFor({ timeout: 3000 }).then(() => true, () => false))
   await stopped(host)
   hostDelay = 0
-  check('the guest gets all of the host’s last changes', (await settled(() => text(guest), (t) => t.includes(lots))).includes(lots), await text(guest))
+  check('the guest gets all of the host’s last changes', all(await settled(() => text(guest), all)), await text(guest))
 
   // ── Two things stop the tab, and one is called off.
   delay = 0
