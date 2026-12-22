@@ -28,7 +28,7 @@ const SIGNS = new Map<string, string>([
   ...names('bracketleft backslash bracketright asciicircum underscore grave', 91),
   ...names('braceleft bar braceright asciitilde', 123),
   ...names('nbspace exclamdown cent sterling currency yen brokenbar section dieresis copyright ordfeminine guillemotleft logicalnot sfthyphen registered macron degree plusminus twosuperior threesuperior acute mu paragraph periodcentered cedilla onesuperior ordmasculine guillemotright onequarter onehalf threequarters questiondown', 160),
-  ...'AE\u00c6 ae\u00e6 Eth\u00d0 eth\u00f0 Oslash\u00d8 oslash\u00f8 Thorn\u00de thorn\u00fe germandbls\u00df multiply\u00d7 divide\u00f7 dotlessi\u0131 Lslash\u0141 lslash\u0142 OE\u0152 oe\u0153 Dcroat\u0110 dcroat\u0111 florin\u0192 circumflex\u02c6 tilde\u02dc breve\u02d8 dotaccent\u02d9 ring\u02da ogonek\u02db hungarumlaut\u02dd caron\u02c7 endash\u2013 emdash\u2014 quoteleft\u2018 quoteright\u2019 quotesinglbase\u201a quotedblleft\u201c quotedblright\u201d quotedblbase\u201e dagger\u2020 daggerdbl\u2021 bullet\u2022 ellipsis\u2026 perthousand\u2030 guilsinglleft\u2039 guilsinglright\u203a fraction\u2044 Euro\u20ac trademark\u2122 minus\u2212 fi\ufb01 fl\ufb02 ff\ufb00 ffi\ufb03 ffl\ufb04 middot\u00b7 overscore\u00af softhyphen\u00ad nonbreakingspace\u00a0 theta1\u03d1 Upsilon1\u03d2 phi1\u03d5 omega1\u03d6 Omega\u2126 partialdiff\u2202 Delta\u2206 product\u220f summation\u2211 radical\u221a infinity\u221e integral\u222b approxequal\u2248 notequal\u2260 lessequal\u2264 greaterequal\u2265 lozenge\u25ca pi\u03c0'
+  ...'AE\u00c6 ae\u00e6 Eth\u00d0 eth\u00f0 Oslash\u00d8 oslash\u00f8 Thorn\u00de thorn\u00fe germandbls\u00df multiply\u00d7 divide\u00f7 dotlessi\u0131 Lslash\u0141 lslash\u0142 OE\u0152 oe\u0153 Dcroat\u0110 dcroat\u0111 florin\u0192 circumflex\u02c6 tilde\u02dc breve\u02d8 dotaccent\u02d9 ring\u02da ogonek\u02db hungarumlaut\u02dd caron\u02c7 endash\u2013 emdash\u2014 quoteleft\u2018 quoteright\u2019 quotesinglbase\u201a quotedblleft\u201c quotedblright\u201d quotedblbase\u201e dagger\u2020 daggerdbl\u2021 bullet\u2022 ellipsis\u2026 perthousand\u2030 guilsinglleft\u2039 guilsinglright\u203a fraction\u2044 Euro\u20ac trademark\u2122 minus\u2212 fi\ufb01 fl\ufb02 middot\u00b7 overscore\u00af softhyphen\u00ad nonbreakingspace\u00a0 theta1\u03d1 Upsilon1\u03d2 phi1\u03d5 omega1\u03d6 Omega\u2126 partialdiff\u2202 Delta\u2206 product\u220f summation\u2211 radical\u221a infinity\u221e integral\u222b approxequal\u2248 notequal\u2260 lessequal\u2264 greaterequal\u2265 lozenge\u25ca pi\u03c0'
     .split(' ')
     .map((pair) => [pair.slice(0, -1), pair.slice(-1)] as const),
 ])
@@ -49,7 +49,8 @@ export function encodedLetters(encoding: string): Map<number, string> {
   if (encoding === 'WinAnsiEncoding' || encoding === 'MacRomanEncoding') {
     const upper = new TextDecoder(encoding === 'WinAnsiEncoding' ? 'windows-1252' : 'macintosh').decode(Uint8Array.from({ length: 128 }, (_, i) => 128 + i))
     // Codes with nothing to show, and those Windows left empty, which PDF makes bullets.
-    ;[...upper].forEach((c, i) => out.set(128 + i, c < '\xa0' ? '\u2022' : c === '\xa0' ? ' ' : c === '\xad' ? '-' : c))
+    // MacRoman's last one, Apple's logo, isn't in other fonts.
+    ;[...upper].forEach((c, i) => c !== '\uf8ff' && out.set(128 + i, c < '\xa0' ? '\u2022' : c === '\xa0' ? ' ' : c === '\xad' ? '-' : c))
     return out
   }
   out.set(0x27, '\u2019').set(0x60, '\u2018')
@@ -74,6 +75,8 @@ export function letterOf(glyph: string): string {
     return run ? String.fromCharCode(run[1] + +afii[1] - run[0]) : ''
   }
   if (/^[A-Za-z]$/.test(name)) return name
+  // As letters: few fonts have these joined.
+  if (/^ff[il]?$/.test(name)) return name
   const sign = SIGNS.get(name) ?? GREEK.get(name)
   if (sign) return sign === '\xa0' ? ' ' : sign === '\xad' ? '-' : sign
   for (const [accent, mark] of Object.entries(ACCENTS)) {

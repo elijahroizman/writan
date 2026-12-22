@@ -411,10 +411,9 @@ class Changes {
 
 /** The newest cross-reference section of a file: where it is, its trailer, and whether it's a stream. Null when it can't be read. */
 export function lastSection(file: Uint8Array): { at: number; trailer: Text; stream: boolean } | null {
-  // The last one, though some files have more after it.
-  let found = -1
-  for (let i = file.lastIndexOf(0x73 /* s */); i >= 0 && found < 0; i = i ? file.lastIndexOf(0x73, i - 1) : -1) if (latin1(file.subarray(i, i + 9)) === 'startxref') found = i
-  const at = found < 0 ? 0 : Number(/^startxref\s+(\d+)\s/.exec(latin1(file.subarray(found, found + 64)))?.[1])
+  // As far from the end as PDFium looks: some files have more after it. One further back can be an
+  // older version's, when the file is cut off in the middle of its last save.
+  const at = Number([...latin1(file.subarray(Math.max(0, file.length - 4096))).matchAll(/startxref\s+(\d+)\s/g)].at(-1)?.[1])
   if (!(at > 0 && at < file.length)) return null
   if (latin1(file.subarray(at, at + 4)) === 'xref') {
     for (let i = at; (i = file.indexOf(0x74 /* t */, i)) >= 0; i++) {
