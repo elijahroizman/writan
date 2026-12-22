@@ -62,6 +62,8 @@ pub struct WordResolver<'a> {
     pub fields: Option<PageFields>,
     /// The note being laid out, by id: its own reference mark (`w:footnoteRef`) shows its number.
     pub note: Option<(&'a str, crate::NoteKind)>,
+    /// The section's line grid, in pixels.
+    pub grid: Option<f64>,
     /// Specs worked out before, by what they were worked out from (see [`spec_key`]).
     pub specs: &'a mut SpecCache,
 }
@@ -729,7 +731,7 @@ impl WordResolver<'_> {
                 }
             }
         }
-        self.specs.hide_markup.hash(&mut h);
+        (self.specs.hide_markup, self.grid.map(f64::to_bits)).hash(&mut h);
         if let Some((table_path, _, _)) = path.cell() {
             if let Some(Block::Table(t)) = blocks_at(self.story, table_path.container()).and_then(|b| b.get(table_path.block() as usize)) {
                 (t.rows.len(), t.columns.len(), &t.style, t.origin.id()).hash(&mut h);
@@ -760,6 +762,7 @@ impl Resolver for WordResolver<'_> {
             label_prefix: &prefix,
             fields: self.fields,
             note: self.note,
+            grid: self.grid,
             specs: self.specs,
         };
         flow::layout(ctx, cache, &mut resolver, blocks, &[], width)
@@ -1238,6 +1241,7 @@ impl WordResolver<'_> {
             line_gap: true,
             nowrap: false,
             frame: self.para_frame(path, p, &extras),
+            grid: self.grid.filter(|_| extras.snap_to_grid != Some(false) && (self.extras.grid_in_tables || path.cell().is_none())),
         };
         let keep = Keep {
             with_next: extras.keep_next.unwrap_or(false),

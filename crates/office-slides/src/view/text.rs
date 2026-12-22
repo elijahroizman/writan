@@ -543,6 +543,7 @@ fn para_spec(
         line_gap: true,
         nowrap: !body.wrap,
         frame: None,
+        grid: None,
     }
 }
 
