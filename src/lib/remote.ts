@@ -36,7 +36,7 @@ export interface RemoteFolder {
 }
 
 export type PairEvent =
-  /** `words`: what the other computer shows too, to compare before allowing it. */
+  /** `words`: what the other computer shows too, to compare before allowing it. Its person is asked as well. */
   | { type: 'request'; request: string; name: string; words: string }
   /** That computer stopped waiting. */
   | { type: 'gone'; request: string }
@@ -127,13 +127,16 @@ export const shareAllFolders = (all: boolean) => call<RemoteStatus>('remote_shar
 export const setComputerName = (name: string) => call<RemoteStatus>('remote_set_name', { name }).then(setStatus)
 export const forgetMachine = (id: string) => call<RemoteStatus>('remote_forget', { id }).then(setStatus)
 export const machineFolders = (id: string) => call<RemoteFolder[]>('remote_folders', { id })
+/** Fails when that computer stopped waiting, or when another one is being added with the code. */
 export const answerPairing = (request: string, allow: boolean) => call<void>('remote_pair_answer', { request, allow })
-export const stopPairing = () => call<void>('remote_pair_stop')
+
+/** The person says that `words` are on the other computer too. */
+export const agreePairing = (words: string) => call<void>('remote_pair_agree', { words })
 
 /** Stops entering a code, unless the other computer has allowed it by now. */
 export const cancelPairing = () => call<void>('remote_pair_cancel')
 
-/** Adds the computer showing `code`. Waits for it to allow. `onWords` gets the two words it shows too. */
+/** Adds the computer showing `code`. `onWords` gets the two words it shows too. Then it waits for `agreePairing` here and for the person there. */
 export async function joinPairing(code: string, onWords: (words: string) => void): Promise<Machine> {
   const { Channel } = await import('@tauri-apps/api/core')
   const events = new Channel<{ type: 'words'; words: string }>((e) => onWords(e.words))
@@ -142,14 +145,25 @@ export async function joinPairing(code: string, onWords: (words: string) => void
   return machine
 }
 
-/** Shows a code that lets another computer open this one's files. `onEvent` hears who asks and who paired. */
-export async function showPairing(onEvent: (e: PairEvent) => void): Promise<string> {
+let showings = 0
+
+/**
+ * Shows a code that lets another computer open this one's files. `onEvent` hears who asks and who paired.
+ * `stop` ends it, also while the code is still being made.
+ */
+export function showPairing(onEvent: (e: PairEvent) => void): { code: Promise<string>; stop: () => void } {
+  // Not only a count, which would start again when the page reloads.
+  const showing = `${Date.now()}-${++showings}`
+  return { code: showCode(showing, onEvent), stop: () => void call<void>('remote_pair_stop', { showing }).catch(() => {}) }
+}
+
+async function showCode(showing: string, onEvent: (e: PairEvent) => void): Promise<string> {
   const { Channel } = await import('@tauri-apps/api/core')
   const events = new Channel<PairEvent>((e) => {
     if (e.type === 'paired') void useRemote.getState().load()
     onEvent(e)
   })
-  const { code } = await call<{ code: string }>('remote_pair_show', { events })
+  const { code } = await call<{ code: string }>('remote_pair_show', { showing, events })
   return code
 }
 

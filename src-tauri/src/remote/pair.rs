@@ -8,18 +8,29 @@
 //! The other computer looks the code up, dials, and sends the key, its name and its two ids
 //! (`Hello`). Both work out the same two words, as when joining a document (`words.rs`), and show
 //! them: the directory could name another computer, which would get at the files if nobody could
-//! tell. The first computer's person allows it or not, and on yes it answers with its own name
-//! and ids. Each side keeps the other in `remote.json`: the first one as let in, and the other one
-//! as a computer it opens. The code is used once.
+//! tell. Then a person at each computer says that the words match:
 //!
-//! A nightly from before the words can't pair with this, on either end: whoever is in between could
-//! say it is one. Computers paired before stay paired.
+//! ```text
+//! shows the code    waits for Allow here, and for `agree` from the other
+//! enters the code   sends `agree` after "Yes, they match", and only then takes an `ok`
+//! shows the code    has both: keeps the other as let in, sends `ok` with its name and ids
+//! enters the code   keeps it as a computer it opens, sends `saved`
+//! shows the code    without `saved`, takes the other out again
+//! ```
+//!
+//! So neither keeps the other in `remote.json` unless both said yes. The code is good for one
+//! computer.
+//!
+//! This has its own name in iroh. A nightly from before the words used `OLD_ALPN`: one that enters
+//! a code is told to update, and one that shows a code is never sent anything.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
+use iroh::endpoint::{
+    presets, ConnectError, ConnectingError, Connection, ConnectionError, RecvStream, SendStream,
+};
 use iroh::{Endpoint, EndpointAddr, EndpointId, TransportAddr};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -33,12 +44,14 @@ use crate::collab::directory;
 use crate::collab::p2p::words::{GuestSide, HostSide, Value as Secret};
 
 /// Names pairing to iroh.
-const ALPN: &[u8] = b"writan/pair/1";
+const ALPN: &[u8] = b"writan/pair/2";
+/// Pairing without the words.
+const OLD_ALPN: &[u8] = b"writan/pair/1";
 
-/// How long the person has to allow a computer.
-const APPROVAL: Duration = Duration::from_secs(60);
+/// How long the people have to say that the words match, at both computers.
+const APPROVAL: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 120 });
 
-/// Dialing and the first message take at most this long.
+/// Dialing and each message that nobody has to think about take at most this long.
 const HANDSHAKE: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 15 });
 
 /// How often a code being shown is renewed in the directory, which keeps one for ten minutes.
@@ -60,10 +73,10 @@ const USED_UP: &str = "Several computers have tried that code. Show a new one.";
 const REFUSALS: [&str; 4] = [EXPIRED, NOT_ALLOWED, NOT_SAVED, USED_UP];
 const UNREACHABLE: &str = "Couldn't reach the other computer.";
 const UNEXPECTED: &str = "The other computer sent something unexpected.";
-const OLDER: &str = "The other computer has an older version of Writan. Update it, then try again.";
-/// This version answers at once. One from before the words says nothing until its person decides.
-const SILENT: &str = "The other computer didn't answer. If it has an older version of Writan, update it, then try again.";
-/// For a computer from before the words, which shows this instead of going on.
+const CANCELLED: &str = "Cancelled.";
+const OLDER: &str =
+    "The other computer has an older version of Writan. Update it there, then try again.";
+/// For a computer from before the words, which shows it as it is.
 const NEWER: &str =
     "The other computer has a newer version of Writan. Update this one, then try again.";
 
@@ -93,8 +106,14 @@ struct Reveal {
     value: Secret,
 }
 
-/// The answers: `commit`, then `value` once the person is asked (`words.rs`), then the showing
-/// computer's own name and ids, or why not.
+/// Its third, once its person said that the words match.
+#[derive(Serialize, Deserialize)]
+struct Agreed {
+    agree: bool,
+}
+
+/// The answers: `commit`, then `value` once the person is asked (`words.rs`), then `ok` with the
+/// showing computer's own name and ids. Or why not, at any time.
 #[derive(Serialize, Deserialize, Default)]
 struct Answer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -129,8 +148,33 @@ fn same(a: &str, b: &str) -> bool {
             == 0
 }
 
+/// Where a pairing is kept: `remote.json`, or a test's own.
+trait Book: Send + Sync + 'static {
+    fn load(&self) -> Config;
+    fn save(&self, config: &Config) -> Result<(), String>;
+    /// Starts or stops the server for the computers let in.
+    fn serve(&self, sharing: bool);
+}
+
+struct Disk;
+
+impl Book for Disk {
+    fn load(&self) -> Config {
+        Config::load()
+    }
+
+    fn save(&self, config: &Config) -> Result<(), String> {
+        config.save()
+    }
+
+    fn serve(&self, sharing: bool) {
+        let _ = crate::collab::background::set_sharing(sharing);
+    }
+}
+
 // ── Showing a code
 
+/// The code on screen.
 struct Showing {
     endpoint: Endpoint,
     room: Option<(String, String, String)>,
@@ -139,22 +183,127 @@ struct Showing {
     waiting: HashMap<String, oneshot::Sender<bool>>,
     /// How many the person was asked about.
     asked: usize,
+    /// The request the code went to with Allow, until it's done or didn't work.
+    taken: Option<String>,
 }
 
-static SHOWING: LazyLock<Mutex<Option<Showing>>> = LazyLock::new(Default::default);
+impl Showing {
+    fn end(self) {
+        for t in &self.tasks {
+            t.abort();
+        }
+        if let Some((url, code, secret)) = self.room {
+            std::thread::spawn(move || directory::delete_room(&url, &code, &secret));
+        }
+        let ep = self.endpoint;
+        tauri::async_runtime::spawn(async move { ep.close().await });
+    }
+}
 
-fn stop_showing() {
-    let Some(s) = SHOWING.lock().unwrap().take() else {
-        return;
-    };
-    for t in &s.tasks {
-        t.abort();
+/// One code at a time, by an id the page picks for each time it shows one. Getting a code takes a
+/// while, and computers that dialed an earlier one can still be around, so everything that has to
+/// do with a showing names it and does nothing once another took its place.
+#[derive(Default)]
+struct Shows {
+    current: Option<String>,
+    /// The current one, once it has a code.
+    showing: Option<Showing>,
+    /// One that was stopped before it started.
+    stopped: Option<String>,
+}
+
+static SHOWS: LazyLock<Mutex<Shows>> = LazyLock::new(Default::default);
+
+/// Makes `id` the current showing and ends the one before.
+fn begin(id: &str) -> Result<(), String> {
+    let mut shows = SHOWS.lock().unwrap();
+    if shows.stopped.take().is_some_and(|s| s == id) {
+        return Err(CANCELLED.into());
     }
-    if let Some((url, code, secret)) = s.room {
-        std::thread::spawn(move || directory::delete_room(&url, &code, &secret));
+    shows.current = Some(id.to_owned());
+    if let Some(before) = shows.showing.take() {
+        before.end();
     }
-    let ep = s.endpoint;
-    tauri::async_runtime::spawn(async move { ep.close().await });
+    Ok(())
+}
+
+/// Puts `id`'s code up, unless it was stopped while the code was being made.
+fn publish(id: &str, showing: Showing) -> Result<(), String> {
+    let mut shows = SHOWS.lock().unwrap();
+    if shows.current.as_deref() != Some(id) {
+        showing.end();
+        return Err(CANCELLED.into());
+    }
+    shows.showing = Some(showing);
+    Ok(())
+}
+
+/// Ends `id`, wherever it's got to, and no other.
+fn stop(id: &str) {
+    let mut shows = SHOWS.lock().unwrap();
+    if shows.current.as_deref() == Some(id) {
+        shows.current = None;
+        if let Some(showing) = shows.showing.take() {
+            showing.end();
+        }
+    } else {
+        shows.stopped = Some(id.to_owned());
+    }
+}
+
+/// What a computer that dialed needs to know about the showing it dialed.
+struct Show {
+    id: String,
+    key: String,
+    endpoint: Endpoint,
+    events: Channel<Value>,
+    book: Arc<dyn Book>,
+}
+
+impl Show {
+    /// Runs `f` on this showing, if it's still the current one.
+    fn with<T>(&self, f: impl FnOnce(&mut Showing) -> T) -> Option<T> {
+        let mut shows = SHOWS.lock().unwrap();
+        if shows.current.as_deref() != Some(&self.id) {
+            return None;
+        }
+        shows.showing.as_mut().map(f)
+    }
+
+    fn tell(&self, event: Value) {
+        if self.with(|_| ()).is_some() {
+            let _ = self.events.send(event);
+        }
+    }
+
+    fn fail(&self, message: &str) {
+        self.tell(json!({ "type": "error", "message": message }));
+    }
+}
+
+/// A computer the person is asked about. However that ends, the request goes away, and the code is
+/// free again if this one had it.
+struct Asking<'a> {
+    show: &'a Show,
+    request: String,
+}
+
+impl Asking<'_> {
+    fn has_the_code(&self) -> bool {
+        let taken = |s: &mut Showing| s.taken.as_ref() == Some(&self.request);
+        self.show.with(taken) == Some(true)
+    }
+}
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        self.show.with(|s| {
+            s.waiting.remove(&self.request);
+            s.taken.take_if(|t| *t == self.request);
+        });
+        self.show
+            .tell(json!({ "type": "gone", "request": self.request }));
+    }
 }
 
 #[derive(Serialize)]
@@ -162,21 +311,40 @@ pub struct Shown {
     code: String,
 }
 
-/// Shows a code until a computer pairs or `remote_pair_stop`. `events` hears
-/// `{ type: 'request', request, name, words }`, `{ type: 'gone', request }` when that one stops
-/// waiting, `{ type: 'paired', machine }` and `{ type: 'error', message }`.
+/// Shows a code until a computer pairs or `remote_pair_stop` names the same `showing`. `events`
+/// hears `{ type: 'request', request, name, words }`, `{ type: 'gone', request }` when that one
+/// stops waiting, `{ type: 'paired', machine }` and `{ type: 'error', message }`.
 #[tauri::command]
-pub async fn remote_pair_show(events: Channel<Value>) -> Result<Shown, String> {
-    stop_showing();
-    if Config::load().shared().is_empty() {
-        return Err("Choose a folder to share first.".into());
+pub async fn remote_pair_show(showing: String, events: Channel<Value>) -> Result<Shown, String> {
+    begin(&showing)?;
+    let shown = if Config::load().shared().is_empty() {
+        Err("Choose a folder to share first.".into())
+    } else {
+        run(show(showing.clone(), events)).await
+    };
+    if shown.is_err() {
+        let mut shows = SHOWS.lock().unwrap();
+        shows.current.take_if(|c| *c == showing);
     }
-    run(show(events)).await
+    shown
 }
 
-async fn show(events: Channel<Value>) -> Result<Shown, String> {
+fn accepting(show: Arc<Show>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(incoming) = show.endpoint.accept().await {
+            let show = show.clone();
+            tokio::spawn(async move {
+                if let Ok(conn) = incoming.await {
+                    arrival(conn, &show).await;
+                }
+            });
+        }
+    })
+}
+
+async fn show(id: String, events: Channel<Value>) -> Result<Shown, String> {
     let endpoint = Endpoint::builder(presets::N0)
-        .alpns(vec![ALPN.to_vec()])
+        .alpns(vec![ALPN.to_vec(), OLD_ALPN.to_vec()])
         .bind()
         .await
         .map_err(|e| format!("Couldn't start pairing: {e}"))?;
@@ -201,23 +369,14 @@ async fn show(events: Channel<Value>) -> Result<Shown, String> {
         }
     };
     let code = room.code.clone();
-    let mut tasks = Vec::new();
-    let ep = endpoint.clone();
-    let events = Arc::new(events);
-    tasks.push(tokio::spawn({
-        let events = events.clone();
-        async move {
-            while let Some(incoming) = ep.accept().await {
-                let (key, events, ep) = (key.clone(), events.clone(), ep.clone());
-                tokio::spawn(async move {
-                    if let Ok(conn) = incoming.await {
-                        arrival(conn, &key, &events, &ep).await;
-                    }
-                });
-            }
-        }
+    let accept = accepting(Arc::new(Show {
+        id: id.clone(),
+        key,
+        endpoint: endpoint.clone(),
+        events,
+        book: Arc::new(Disk),
     }));
-    tasks.push(tokio::spawn({
+    let renew = tokio::spawn({
         let (url, code, secret) = (url.clone(), code.clone(), room.host_secret.clone());
         async move {
             loop {
@@ -227,39 +386,60 @@ async fn show(events: Channel<Value>) -> Result<Shown, String> {
                     tokio::task::spawn_blocking(move || directory::renew_room(&u, &c, &s)).await;
             }
         }
-    }));
-    *SHOWING.lock().unwrap() = Some(Showing {
+    });
+    let showing = Showing {
         endpoint,
         room: Some((url, code.clone(), room.host_secret)),
-        tasks,
+        tasks: vec![accept, renew],
         waiting: HashMap::new(),
         asked: 0,
-    });
+        taken: None,
+    };
+    publish(&id, showing)?;
     Ok(Shown { code })
 }
 
-/// A computer that dialed the code: checked, and shown to the person with the two words. What it
-/// said, if they allow it.
-async fn admit(
+/// A computer that dialed the code.
+async fn arrival(conn: Connection, show: &Show) {
+    let Ok(Ok((mut send, mut recv))) = tokio::time::timeout(HANDSHAKE, conn.accept_bi()).await
+    else {
+        return;
+    };
+    if conn.alpn() == OLD_ALPN {
+        refuse(&mut send, NEWER).await;
+        return;
+    }
+    // The code stays taken until it's gone.
+    if let Some((machine, _asking)) = pair(&conn, show, &mut send, &mut recv).await {
+        let sharing = show.book.load().sharing();
+        let book = show.book.clone();
+        let _ = tokio::task::spawn_blocking(move || book.serve(sharing)).await;
+        show.tell(json!({ "type": "paired", "machine": MachineInfo::from(&machine) }));
+        // Used once.
+        stop(&show.id);
+    }
+}
+
+/// Checks a computer, shows it to the person with the two words, and keeps it once this person
+/// allowed it and the one at the other computer agreed.
+async fn pair<'a>(
     conn: &Connection,
-    key: &str,
-    events: &Channel<Value>,
-    me: EndpointId,
+    show: &'a Show,
     send: &mut SendStream,
     recv: &mut RecvStream,
-) -> Option<Hello> {
+) -> Option<(Machine, Asking<'a>)> {
     let hello: Hello = tokio::time::timeout(HANDSHAKE, read_json(recv, 16 << 10))
         .await
         .ok()?
         .ok()?;
-    if !same(&hello.key, key) {
+    if !same(&hello.key, &show.key) {
         refuse(send, EXPIRED).await;
         return None;
     }
-    let side = HostSide::new(conn.remote_id().as_bytes(), me.as_bytes(), PURPOSE).ok()?;
+    let (them, me) = (conn.remote_id(), show.endpoint.id());
+    let side = HostSide::new(them.as_bytes(), me.as_bytes(), PURPOSE).ok()?;
     let first = Answer {
         commit: Some(side.commitment()),
-        error: NEWER.into(),
         ..Answer::default()
     };
     write_json(send, &first).await.ok()?;
@@ -271,57 +451,68 @@ async fn admit(
     // Unguessable, so an answer meant for one request never reaches another.
     let request = crate::collab::random_text(12).ok()?;
     let (tx, rx) = oneshot::channel();
-    let asked = {
-        let mut guard = SHOWING.lock().unwrap();
-        let s = guard.as_mut()?;
+    let asked = show.with(|s| {
         s.asked += 1;
         if s.asked <= MAX_ASKS {
             s.waiting.insert(request.clone(), tx);
         }
         s.asked
-    };
+    })?;
     if asked > MAX_ASKS {
         if asked == MAX_ASKS + 1 {
-            let message = "Several computers have tried this code. Close this and show a new one.";
-            let _ = events.send(json!({ "type": "error", "message": message }));
+            show.fail("Several computers have tried this code. Close this and show a new one.");
         }
         refuse(send, USED_UP).await;
         return None;
     }
+    let asking = Asking { show, request };
     let name: String = hello.name.chars().take(64).collect();
     // Before the value goes out, so nobody knows this computer's words before its person is asked.
-    let _ =
-        events.send(json!({ "type": "request", "request": request, "name": name, "words": words }));
+    show.tell(
+        json!({ "type": "request", "request": asking.request, "name": name, "words": words }),
+    );
     let opened = Answer {
         value: Some(value),
         ..Answer::default()
     };
-    let allowed = write_json(send, &opened).await.is_ok()
-        && tokio::select! {
-            r = tokio::time::timeout(APPROVAL, rx) => matches!(r, Ok(Ok(true))),
-            _ = conn.closed() => false,
-        };
-    if let Some(s) = SHOWING.lock().unwrap().as_mut() {
-        s.waiting.remove(&request);
-    }
-    let _ = events.send(json!({ "type": "gone", "request": request }));
-    if !allowed {
+    write_json(send, &opened).await.ok()?;
+    let allowed = async { rx.await.unwrap_or(false).then_some(()).ok_or(true) };
+    let agreed = async {
+        let said = read_json::<Agreed>(recv, 1024).await;
+        said.is_ok_and(|a| a.agree).then_some(()).ok_or(false)
+    };
+    // Both, or whichever says no first.
+    let both = async { tokio::try_join!(allowed, agreed) };
+    let said = tokio::select! {
+        said = tokio::time::timeout(APPROVAL, both) => said.unwrap_or(Err(true)),
+        _ = conn.closed() => Err(false),
+    };
+    if let Err(here) = said {
+        if !here && asking.has_the_code() {
+            show.fail("The other computer didn't confirm the words, so it wasn't added.");
+        }
         refuse(send, NOT_ALLOWED).await;
         return None;
     }
-    Some(Hello { name, ..hello })
+    let machine = keep(show, &asking, Hello { name, ..hello }, send, recv).await?;
+    Some((machine, asking))
 }
 
-/// A computer that dialed the code, kept if the person allows it.
-async fn arrival(conn: Connection, key: &str, events: &Channel<Value>, ep: &Endpoint) {
-    let Ok(Ok((mut send, mut recv))) = tokio::time::timeout(HANDSHAKE, conn.accept_bi()).await
-    else {
-        return;
-    };
-    let Some(hello) = admit(&conn, key, events, ep.id(), &mut send, &mut recv).await else {
-        return;
-    };
-    let mut config = Config::load();
+/// Keeps a computer that both people said yes to, tells it so, and takes it out again unless it
+/// says that it has kept this one.
+async fn keep(
+    show: &Show,
+    asking: &Asking<'_>,
+    hello: Hello,
+    send: &mut SendStream,
+    recv: &mut RecvStream,
+) -> Option<Machine> {
+    // Stopped meanwhile, or the code isn't this computer's.
+    if !asking.has_the_code() {
+        refuse(send, NOT_ALLOWED).await;
+        return None;
+    }
+    let mut config = show.book.load();
     let machine = Machine {
         name: hello.name,
         host: hello.host,
@@ -340,10 +531,10 @@ async fn arrival(conn: Connection, key: &str, events: &Channel<Value>, ep: &Endp
     config.remember(machine);
     // With what already went the other way.
     let machine = config.machines.last().expect("remembered").clone();
-    if let Err(e) = config.save() {
-        let _ = events.send(json!({ "type": "error", "message": e }));
-        refuse(&mut send, NOT_SAVED).await;
-        return;
+    if let Err(e) = show.book.save(&config) {
+        show.fail(&e);
+        refuse(send, NOT_SAVED).await;
+        return None;
     }
     let host = config.host_key().public();
     let answer = Answer {
@@ -351,35 +542,30 @@ async fn arrival(conn: Connection, key: &str, events: &Channel<Value>, ep: &Endp
         name: config.name.clone(),
         host: Some(host),
         client: Some(config.client_key().public()),
-        addr: Some(host_addr(ep, host)),
+        addr: Some(host_addr(&show.endpoint, host)),
         ..Answer::default()
     };
-    let _ = write_json(&mut send, &answer).await;
+    let _ = write_json(send, &answer).await;
     let _ = send.finish();
     // The other computer says when it has kept this one, so its server knows this one before
     // anyone here opens its files.
     let saved = matches!(
-        tokio::time::timeout(HANDSHAKE, read_json::<Value>(&mut recv, 1024)).await,
+        tokio::time::timeout(HANDSHAKE, read_json::<Value>(recv, 1024)).await,
         Ok(Ok(v)) if v["saved"] == true
     );
-    if !saved {
-        // It didn't keep this one, so this one doesn't keep it either.
-        // Only if the record is still this attempt's: a Forget or another pairing since stays.
-        let mut config = Config::load();
-        if config.machines.contains(&machine) {
-            config.machines.retain(|m| m != &machine);
-            config.machines.extend(previous);
-            let _ = config.save();
-        }
-        let _ = events.send(json!({ "type": "error", "message": NOT_SAVED }));
-        return;
+    if saved {
+        return Some(machine);
     }
-    let sharing = config.sharing();
-    let _ =
-        tokio::task::spawn_blocking(move || crate::collab::background::set_sharing(sharing)).await;
-    let _ = events.send(json!({ "type": "paired", "machine": MachineInfo::from(&machine) }));
-    // Used once.
-    stop_showing();
+    // It didn't keep this one, so this one doesn't keep it either.
+    // Only if the record is still this attempt's: a Forget or another pairing since stays.
+    let mut config = show.book.load();
+    if config.machines.contains(&machine) {
+        config.machines.retain(|m| m != &machine);
+        config.machines.extend(previous);
+        let _ = show.book.save(&config);
+    }
+    show.fail(NOT_SAVED);
+    None
 }
 
 async fn refuse(send: &mut SendStream, why: &str) {
@@ -395,35 +581,56 @@ async fn refuse(send: &mut SendStream, why: &str) {
     let _ = tokio::time::timeout(Duration::from_secs(2), send.stopped()).await;
 }
 
-/// The person's answer to a computer waiting to pair.
+/// The person's answer to a computer waiting to pair. Allowing one takes the code, so another can't
+/// be allowed until that one is done or didn't work.
 #[tauri::command]
-pub fn remote_pair_answer(request: String, allow: bool) {
-    if let Some(tx) = SHOWING
-        .lock()
-        .unwrap()
-        .as_mut()
-        .and_then(|s| s.waiting.remove(&request))
-    {
-        let _ = tx.send(allow);
+pub fn remote_pair_answer(request: String, allow: bool) -> Result<(), String> {
+    let gone = || "That computer isn't waiting any more.".to_owned();
+    let mut shows = SHOWS.lock().unwrap();
+    let s = shows.showing.as_mut().ok_or_else(gone)?;
+    if allow && s.taken.is_some() {
+        return Err("Another computer is being added with this code.".into());
     }
+    let tx = s.waiting.remove(&request).ok_or_else(gone)?;
+    if allow {
+        s.taken = Some(request);
+    }
+    tx.send(allow).map_err(|_| {
+        s.taken.take_if(|_| allow);
+        gone()
+    })
 }
 
 #[tauri::command]
-pub fn remote_pair_stop() {
-    stop_showing();
+pub fn remote_pair_stop(showing: String) {
+    stop(&showing);
 }
 
 // ── Joining
 
-/// What stops the code being entered, and only while it waits for the other computer.
-static JOINING: LazyLock<Mutex<Option<oneshot::Sender<()>>>> = LazyLock::new(Default::default);
+/// The person at the computer that entered the code: whether the words match, or they stopped.
+struct Person {
+    agree: oneshot::Receiver<()>,
+    cancel: oneshot::Receiver<()>,
+}
+
+/// The other ends of `Person`, for the page.
+struct Joining {
+    agree: Option<oneshot::Sender<()>>,
+    /// The words on screen, which is what the person agrees to.
+    words: Option<String>,
+    /// Dropped to stop, as when another code is entered.
+    _cancel: oneshot::Sender<()>,
+}
+
+static JOINING: LazyLock<Mutex<Option<Joining>>> = LazyLock::new(Default::default);
 
 /// Adds the computer showing `code`. Returns it once it's kept. `on_words` gets the two words the
-/// other computer shows too, while its person decides, and `cancel` stops waiting for them.
+/// other computer shows too, for the person to compare.
 async fn join(
     code: String,
     on_words: impl FnOnce(String),
-    cancel: oneshot::Receiver<()>,
+    person: Person,
 ) -> Result<Machine, String> {
     let code: String = code.chars().filter(char::is_ascii_digit).collect();
     if code.len() != 6 {
@@ -439,14 +646,30 @@ async fn join(
     if !invite.pair {
         return Err(document.into());
     }
-    let mut config = Config::load();
     let endpoint = Endpoint::builder(presets::N0)
         .bind()
         .await
         .map_err(|e| format!("Couldn't start pairing: {e}"))?;
-    let result = exchange(&endpoint, invite, &mut config, on_words, cancel).await;
+    let result = exchange(&endpoint, invite, &Disk, on_words, person).await;
     endpoint.close().await;
     result
+}
+
+/// Why dialing failed. A computer that's there but doesn't know this kind of pairing is older.
+fn dial_error(e: &ConnectError) -> &'static str {
+    let source = match e {
+        ConnectError::Connecting {
+            source: ConnectingError::ConnectionError { source, .. },
+            ..
+        }
+        | ConnectError::Connection { source, .. } => source,
+        _ => return UNREACHABLE,
+    };
+    match source {
+        // TLS's `no_application_protocol`, which is 120.
+        ConnectionError::ConnectionClosed(c) if u64::from(c.error_code) == 0x100 + 120 => OLDER,
+        _ => UNREACHABLE,
+    }
 }
 
 /// The showing computer's next answer, without repeating what it wrote unless it's one of ours.
@@ -455,51 +678,54 @@ async fn next_answer(recv: &mut RecvStream, wait: Duration) -> Result<Answer, St
         .await
         .map_err(|_| "The other computer didn't answer in time.".to_owned())?
         .map_err(|_| "The other computer closed the connection.".to_owned())?;
-    // A commitment comes with an error, for a computer that doesn't know what it is.
-    if a.error.is_empty() || a.commit.is_some() {
+    if a.error.is_empty() {
         return Ok(a);
     }
     let known = REFUSALS.into_iter().find(|r| *r == a.error);
     Err(known.unwrap_or("Couldn't pair.").into())
 }
 
-/// Dials the showing computer, compares words with it and waits for its person to allow this one:
-/// the connection and the answer with its ids.
+/// Dials the showing computer, shows the words, and once this person says they match, waits for the
+/// other one's: the connection and the answer with its ids.
 async fn ask(
     endpoint: &Endpoint,
     addr: EndpointAddr,
     hello: Hello,
     on_words: impl FnOnce(String),
-    cancel: oneshot::Receiver<()>,
+    person: Person,
 ) -> Result<(Connection, SendStream, RecvStream, Answer), String> {
-    let unreachable = |_| UNREACHABLE.to_owned();
-    let waiting = async {
-        let (conn, mut send, mut recv) = tokio::time::timeout(HANDSHAKE, async {
-            let conn = endpoint.connect(addr, ALPN).await.map_err(|_| ())?;
-            let (send, recv) = conn.open_bi().await.map_err(|_| ())?;
-            Ok::<_, ()>((conn, send, recv))
-        })
-        .await
-        .map_err(|_| UNREACHABLE.to_owned())?
-        .map_err(unreachable)?;
-        write_json(&mut send, &hello)
+    let hung_up = |_| "The other computer closed the connection.".to_owned();
+    let Person { agree, cancel } = person;
+    let asking = async {
+        let conn = tokio::time::timeout(HANDSHAKE, endpoint.connect(addr, ALPN))
             .await
-            .map_err(|_| UNREACHABLE.to_owned())?;
-        let commitment = tokio::time::timeout(HANDSHAKE, next_answer(&mut recv, APPROVAL))
-            .await
-            .map_err(|_| SILENT.to_owned())??
+            .map_err(|_| UNREACHABLE)?
+            .map_err(|e| dial_error(&e))?;
+        let (mut send, mut recv) = conn.open_bi().await.map_err(|_| UNREACHABLE)?;
+        write_json(&mut send, &hello).await.map_err(hung_up)?;
+        let commitment = next_answer(&mut recv, HANDSHAKE)
+            .await?
             .commit
-            .ok_or(OLDER)?;
+            .ok_or(UNEXPECTED)?;
         let (me, host) = (endpoint.id(), conn.remote_id());
         let side = GuestSide::new(me.as_bytes(), host.as_bytes(), PURPOSE, commitment)?;
         let reveal = Reveal {
             value: side.value(),
         };
-        write_json(&mut send, &reveal)
-            .await
-            .map_err(|_| UNREACHABLE.to_owned())?;
+        write_json(&mut send, &reveal).await.map_err(hung_up)?;
         let value = next_answer(&mut recv, HANDSHAKE).await?.value;
         on_words(value.and_then(|v| side.open(&v)).ok_or(UNEXPECTED)?);
+        // The other one may say no first, but not yes: it waits for this one's.
+        tokio::select! {
+            agreed = agree => agreed.map_err(|_| CANCELLED)?,
+            early = next_answer(&mut recv, APPROVAL + HANDSHAKE) => {
+                early?;
+                return Err(UNEXPECTED.to_owned());
+            }
+        }
+        write_json(&mut send, &Agreed { agree: true })
+            .await
+            .map_err(hung_up)?;
         let answer = next_answer(&mut recv, APPROVAL + HANDSHAKE).await?;
         if !answer.ok {
             return Err(UNEXPECTED.into());
@@ -507,20 +733,22 @@ async fn ask(
         Ok((conn, send, recv, answer))
     };
     tokio::select! {
-        r = waiting => r,
+        biased;
         // Asked to stop, or another code was entered since.
-        _ = cancel => Err("Cancelled.".into()),
+        _ = cancel => Err(CANCELLED.into()),
+        r = asking => r,
     }
 }
 
-/// Pairs over `endpoint`, and keeps the other computer in `config` before saying so.
+/// Pairs over `endpoint`, and keeps the other computer in `book` before saying so.
 async fn exchange(
     endpoint: &Endpoint,
     invite: Invite,
-    config: &mut Config,
+    book: &dyn Book,
     on_words: impl FnOnce(String),
-    cancel: oneshot::Receiver<()>,
+    person: Person,
 ) -> Result<Machine, String> {
+    let config = book.load();
     let host = config.host_key().public();
     let hello = Hello {
         key: invite.key,
@@ -530,7 +758,7 @@ async fn exchange(
         addr: Some(host_addr(endpoint, host)),
     };
     let (conn, mut send, _recv, answer) =
-        ask(endpoint, invite.addr, hello, on_words, cancel).await?;
+        ask(endpoint, invite.addr, hello, on_words, person).await?;
     let (Some(host), Some(client)) = (answer.host, answer.client) else {
         conn.close(0u32.into(), b"");
         return Err(UNEXPECTED.into());
@@ -544,10 +772,10 @@ async fn exchange(
         let_in: false,
         old: false,
     };
-    // Read again: the folders or computers may have changed while the other computer decided.
-    *config = Config::load();
+    // Read again: the folders or computers may have changed while the people decided.
+    let mut config = book.load();
     config.remember(machine.clone());
-    let saved = config.save();
+    let saved = book.save(&config);
     let _ = write_json(&mut send, &json!({ "saved": saved.is_ok() })).await;
     let _ = send.finish();
     let _ = tokio::time::timeout(Duration::from_secs(2), send.stopped()).await;
@@ -556,20 +784,44 @@ async fn exchange(
 }
 
 /// The app's side of joining. `events` hears `{ type: 'words', words }` once the other computer's
-/// person is asked.
+/// person is asked. Then this waits for `remote_pair_agree`, and for the other person.
 #[tauri::command]
 pub async fn remote_pair_join(code: String, events: Channel<Value>) -> Result<MachineInfo, String> {
-    let (tx, cancel) = oneshot::channel();
-    *JOINING.lock().unwrap() = Some(tx);
+    let (agree_tx, agree) = oneshot::channel();
+    let (cancel_tx, cancel) = oneshot::channel();
+    *JOINING.lock().unwrap() = Some(Joining {
+        agree: Some(agree_tx),
+        words: None,
+        _cancel: cancel_tx,
+    });
+    // An earlier attempt never gets here: the line above ended it.
     let on_words = move |words: String| {
+        if let Some(j) = JOINING.lock().unwrap().as_mut() {
+            j.words = Some(words.clone());
+        }
         let _ = events.send(json!({ "type": "words", "words": words }));
     };
-    run(join(code, on_words, cancel))
+    run(join(code, on_words, Person { agree, cancel }))
         .await
         .map(|m| MachineInfo::from(&m))
 }
 
-/// Stops entering a code, unless the other computer has allowed it by now.
+/// The person says that `words`, the ones on their screen, are on the other computer too.
+#[tauri::command]
+pub fn remote_pair_agree(words: String) {
+    let mut joining = JOINING.lock().unwrap();
+    if let Some(j) = joining
+        .as_mut()
+        .filter(|j| j.words.as_ref() == Some(&words))
+    {
+        if let Some(agree) = j.agree.take() {
+            let _ = agree.send(());
+        }
+    }
+}
+
+/// Stops entering a code: the words don't match, or the person closed it. Does nothing once the
+/// other computer has allowed it.
 #[tauri::command]
 pub fn remote_pair_cancel() {
     JOINING.lock().unwrap().take();
@@ -577,6 +829,7 @@ pub fn remote_pair_cancel() {
 
 #[cfg(test)]
 mod tests {
+    use super::super::new_key;
     use super::*;
 
     #[test]
@@ -587,137 +840,305 @@ mod tests {
         assert!(serde_json::from_value::<Invite>(entry).is_err());
     }
 
-    /// A code being shown, over endpoints on this computer. One at a time, as in the app.
-    struct Shower {
-        addr: EndpointAddr,
-        events: std::sync::mpsc::Receiver<Value>,
-        admitted: tokio::sync::mpsc::UnboundedReceiver<Option<String>>,
-        _one: tokio::sync::MutexGuard<'static, ()>,
+    /// A computer's `remote.json`, in memory.
+    struct Memory {
+        config: Mutex<Config>,
+        /// Whether saving works.
+        saves: bool,
     }
 
-    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    impl Memory {
+        fn new(name: &str) -> Arc<Self> {
+            Self::saving(name, true)
+        }
 
-    /// Allows or denies whoever asks. Says who was let in, and answers them as `arrival` does.
-    async fn show_here(allow: Option<bool>) -> Shower {
-        let one = ONE.lock().await;
-        let endpoint = listening().await;
-        let addr = endpoint.addr();
-        *SHOWING.lock().unwrap() = Some(Showing {
-            endpoint: endpoint.clone(),
-            room: None,
-            tasks: Vec::new(),
-            waiting: HashMap::new(),
-            asked: 0,
-        });
-        let (tx, events) = std::sync::mpsc::channel();
-        let channel = Channel::<Value>::new(move |body| {
-            let tauri::ipc::InvokeResponseBody::Json(text) = body else {
-                return Ok(());
+        fn saving(name: &str, saves: bool) -> Arc<Self> {
+            let config = Config {
+                name: name.into(),
+                host_key: new_key(),
+                client_key: new_key(),
+                ..Config::default()
             };
-            let event: Value = serde_json::from_str(&text).unwrap();
-            if let (Some(allow), "request") = (allow, event["type"].as_str().unwrap()) {
-                remote_pair_answer(event["request"].as_str().unwrap().into(), allow);
-            }
-            let _ = tx.send(event);
-            Ok(())
-        });
-        let (tx, admitted) = tokio::sync::mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            while let Some(incoming) = endpoint.accept().await {
-                let (channel, tx, me) = (channel.clone(), tx.clone(), endpoint.id());
-                tokio::spawn(async move {
-                    let conn = incoming.await.unwrap();
-                    let (mut send, mut recv) = conn.accept_bi().await.unwrap();
-                    let who = admit(&conn, "key", &channel, me, &mut send, &mut recv).await;
-                    if who.is_some() {
-                        let ok = Answer {
-                            ok: true,
-                            ..Answer::default()
-                        };
-                        write_json(&mut send, &ok).await.unwrap();
-                    }
-                    let _ = tx.send(who.map(|h| h.name));
-                    conn.closed().await;
-                });
-            }
-        });
-        Shower {
-            addr,
-            events,
-            admitted,
-            _one: one,
+            Arc::new(Self {
+                config: Mutex::new(config),
+                saves,
+            })
+        }
+
+        /// The names of the computers in it.
+        fn kept(&self) -> Vec<String> {
+            let config = self.config.lock().unwrap();
+            config.machines.iter().map(|m| m.name.clone()).collect()
         }
     }
 
-    async fn listening() -> Endpoint {
+    impl Book for Memory {
+        fn load(&self) -> Config {
+            self.config.lock().unwrap().clone()
+        }
+
+        fn save(&self, config: &Config) -> Result<(), String> {
+            if !self.saves {
+                return Err("The disk is full.".into());
+            }
+            *self.config.lock().unwrap() = config.clone();
+            Ok(())
+        }
+
+        fn serve(&self, _: bool) {}
+    }
+
+    /// Only one test at a time shows codes, as they share `SHOWS`.
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    type Events = tokio::sync::mpsc::UnboundedReceiver<Value>;
+
+    /// A code being shown, on an endpoint on this computer.
+    struct Shower {
+        addr: EndpointAddr,
+        events: Events,
+        book: Arc<Memory>,
+    }
+
+    impl Shower {
+        fn invite(&self) -> Invite {
+            Invite {
+                addr: self.addr.clone(),
+                key: "key".into(),
+                pair: true,
+            }
+        }
+
+        /// The next event of this kind, past any others.
+        async fn next(&mut self, kind: &str) -> Value {
+            loop {
+                let next = tokio::time::timeout(Duration::from_secs(5), self.events.recv());
+                let event = next.await.expect(kind).expect(kind);
+                if event["type"] == kind {
+                    return event;
+                }
+            }
+        }
+    }
+
+    async fn show_here(id: &str) -> Shower {
+        begin(id).unwrap();
+        let (shower, showing) = ready(id, Memory::new("nas")).await;
+        publish(id, showing).unwrap();
+        shower
+    }
+
+    /// A showing that has its code and isn't up yet.
+    async fn ready(id: &str, book: Arc<Memory>) -> (Shower, Showing) {
+        let endpoint = listening(&[ALPN, OLD_ALPN]).await;
+        let (tx, events) = tokio::sync::mpsc::unbounded_channel();
+        let channel = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(text) = body {
+                let _ = tx.send(serde_json::from_str(&text).unwrap());
+            }
+            Ok(())
+        });
+        let accept = accepting(Arc::new(Show {
+            id: id.into(),
+            key: "key".into(),
+            endpoint: endpoint.clone(),
+            events: channel,
+            book: book.clone(),
+        }));
+        let shower = Shower {
+            addr: endpoint.addr(),
+            events,
+            book,
+        };
+        let showing = Showing {
+            endpoint,
+            room: None,
+            tasks: vec![accept],
+            waiting: HashMap::new(),
+            asked: 0,
+            taken: None,
+        };
+        (shower, showing)
+    }
+
+    async fn listening(alpns: &[&[u8]]) -> Endpoint {
         Endpoint::builder(presets::Minimal)
-            .alpns(vec![ALPN.to_vec()])
+            .alpns(alpns.iter().map(|a| a.to_vec()).collect())
             .bind()
             .await
             .unwrap()
     }
 
-    fn hello(key: &str) -> Hello {
-        let id = iroh::SecretKey::from_bytes(&[9; 32]).public();
-        Hello {
-            key: key.into(),
-            name: "macbook".into(),
-            host: id,
-            client: id,
-            addr: None,
+    /// A computer entering the code, with its person's answers in the test's hands.
+    struct Entering {
+        words: Option<oneshot::Receiver<String>>,
+        agree: Option<oneshot::Sender<()>>,
+        cancel: Option<oneshot::Sender<()>>,
+        book: Arc<Memory>,
+        done: tokio::task::JoinHandle<Result<Machine, String>>,
+    }
+
+    fn enter(invite: Invite, book: Arc<Memory>) -> Entering {
+        let (agree, agreed) = oneshot::channel();
+        let (cancel, cancelled) = oneshot::channel();
+        let (tx, words) = oneshot::channel();
+        let theirs = book.clone();
+        let done = tokio::spawn(async move {
+            let endpoint = Endpoint::bind(presets::Minimal).await.unwrap();
+            let person = Person {
+                agree: agreed,
+                cancel: cancelled,
+            };
+            let on_words = |w| drop(tx.send(w));
+            let result = exchange(&endpoint, invite, &*theirs, on_words, person).await;
+            endpoint.close().await;
+            result
+        });
+        Entering {
+            words: Some(words),
+            agree: Some(agree),
+            cancel: Some(cancel),
+            book,
+            done,
         }
     }
 
-    /// Enters a code: the words this computer showed, and how it went.
-    async fn enter(addr: EndpointAddr, key: &str) -> (Option<String>, Result<(), String>) {
-        let endpoint = Endpoint::bind(presets::Minimal).await.unwrap();
-        let (_keep, cancel) = oneshot::channel();
-        let mut words = None;
-        let got = ask(&endpoint, addr, hello(key), |w| words = Some(w), cancel).await;
-        (words, got.map(drop))
+    impl Entering {
+        async fn words(&mut self) -> String {
+            let words = self.words.take().unwrap();
+            let soon = tokio::time::timeout(Duration::from_secs(5), words);
+            soon.await.unwrap().expect("no words")
+        }
+
+        fn agree(&mut self) {
+            self.agree.take().unwrap().send(()).unwrap();
+        }
+
+        /// How it ended, as a message for the person.
+        async fn end(self) -> Result<String, String> {
+            let soon = tokio::time::timeout(Duration::from_secs(20), self.done);
+            soon.await.unwrap().unwrap().map(|m| m.name)
+        }
     }
 
-    fn runtime() -> tokio::runtime::Runtime {
-        tokio::runtime::Runtime::new().unwrap()
+    fn id_of(event: &Value) -> String {
+        event["request"].as_str().unwrap().to_owned()
     }
 
-    #[test]
-    fn both_computers_show_the_same_two_words() {
-        runtime().block_on(async {
-            for allow in [true, false] {
-                let mut shower = show_here(Some(allow)).await;
-                let (words, got) = enter(shower.addr.clone(), "key").await;
-                let asked = shower.events.recv().unwrap();
-                assert_eq!(asked["name"], "macbook");
-                assert_eq!(asked["words"].as_str(), words.as_deref());
-                assert!(words.is_some());
-                let gone = shower.events.recv().unwrap();
-                assert_eq!(
-                    (&gone["type"], &gone["request"]),
-                    (&json!("gone"), &asked["request"])
-                );
-                assert_eq!(shower.admitted.recv().await.unwrap().is_some(), allow);
-                let want = if allow {
-                    Ok(())
-                } else {
-                    Err(NOT_ALLOWED.into())
-                };
-                assert_eq!(got, want);
+    async fn a_moment() {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    macro_rules! test {
+        ($(#[$doc:meta])* $name:ident, $body:block) => {
+            $(#[$doc])*
+            #[test]
+            fn $name() {
+                tokio::runtime::Runtime::new().unwrap().block_on(async {
+                    let _one = ONE.lock().await;
+                    *SHOWS.lock().unwrap() = Shows::default();
+                    $body
+                });
             }
-            let shower = show_here(Some(true)).await;
-            let (words, got) = enter(shower.addr.clone(), "old key").await;
-            assert_eq!((words, got), (None, Err(EXPIRED.into())));
-            assert!(shower.events.try_recv().is_err(), "asked about a wrong key");
-        });
+        };
     }
 
-    /// Someone who gave out another address for the code and passes everything on.
-    #[test]
-    fn whoever_is_in_between_is_noticed() {
-        runtime().block_on(async {
-            let mut shower = show_here(Some(true)).await;
-            let middle = listening().await;
-            let (to_middle, to_shower) = (middle.addr(), shower.addr.clone());
+    test! {
+        /// Both show the same words, and nothing is kept until both people said yes, whoever is
+        /// first.
+        neither_keeps_the_other_until_both_people_agree, {
+            for here_first in [true, false] {
+                let mut shower = show_here("a").await;
+                let mut there = enter(shower.invite(), Memory::new("macbook"));
+                let words = there.words().await;
+                let asked = shower.next("request").await;
+                assert_eq!((&asked["name"], &asked["words"]), (&json!("macbook"), &json!(words)));
+                if here_first {
+                    remote_pair_answer(id_of(&asked), true).unwrap();
+                } else {
+                    there.agree();
+                }
+                a_moment().await;
+                assert!(shower.book.kept().is_empty() && there.book.kept().is_empty());
+                if here_first {
+                    there.agree();
+                } else {
+                    remote_pair_answer(id_of(&asked), true).unwrap();
+                }
+                let book = there.book.clone();
+                assert_eq!(there.end().await.as_deref(), Ok("nas"));
+                assert_eq!(shower.next("paired").await["machine"]["name"], "macbook");
+                assert_eq!(shower.book.kept(), ["macbook"]);
+                assert_eq!(book.kept(), ["nas"]);
+                let (theirs, ours) = (book.load().machines.remove(0), shower.book.load().machines.remove(0));
+                assert!(theirs.opens && !theirs.let_in && ours.let_in && !ours.opens);
+            }
+        }
+    }
+
+    test! {
+        /// **No** at the computer that entered the code, after the other one allowed it, and
+        /// **Deny** at the other, after this one agreed.
+        a_no_at_either_computer_keeps_nothing, {
+            let mut shower = show_here("a").await;
+            let mut there = enter(shower.invite(), Memory::new("macbook"));
+            there.words().await;
+            let asked = shower.next("request").await;
+            remote_pair_answer(id_of(&asked), true).unwrap();
+            a_moment().await;
+            drop(there.cancel.take());
+            let book = there.book.clone();
+            assert_eq!(there.end().await, Err(CANCELLED.into()));
+            let why = shower.next("error").await;
+            assert!(why["message"].as_str().unwrap().contains("didn't confirm"));
+            assert_eq!(shower.next("gone").await["request"], asked["request"]);
+            assert!(shower.book.kept().is_empty() && book.kept().is_empty());
+
+            let mut there = enter(shower.invite(), book.clone());
+            there.words().await;
+            there.agree();
+            remote_pair_answer(id_of(&shower.next("request").await), false).unwrap();
+            assert_eq!(there.end().await, Err(NOT_ALLOWED.into()));
+            assert!(shower.book.kept().is_empty() && book.kept().is_empty());
+        }
+    }
+
+    test! {
+        /// Whoever is in between can say yes at once, for a computer nobody has compared words on.
+        a_yes_before_this_person_agrees_isnt_taken, {
+            let endpoint = listening(&[ALPN]).await;
+            let invite = Invite { addr: endpoint.addr(), key: "key".into(), pair: true };
+            tokio::spawn(async move {
+                let conn = endpoint.accept().await.unwrap().await.unwrap();
+                let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+                let _: Hello = read_json(&mut recv, 16 << 10).await.unwrap();
+                let (them, me) = (conn.remote_id(), endpoint.id());
+                let side = HostSide::new(them.as_bytes(), me.as_bytes(), PURPOSE).unwrap();
+                let commit = Some(side.commitment());
+                write_json(&mut send, &Answer { commit, ..Answer::default() }).await.unwrap();
+                let theirs: Reveal = read_json(&mut recv, 1024).await.unwrap();
+                let value = Some(side.open(&theirs.value).1);
+                write_json(&mut send, &Answer { value, ..Answer::default() }).await.unwrap();
+                let id = Some(endpoint.id());
+                let ok = Answer { ok: true, name: "nas".into(), host: id, client: id, ..Answer::default() };
+                write_json(&mut send, &ok).await.unwrap();
+                conn.closed().await;
+            });
+            let mut there = enter(invite, Memory::new("macbook"));
+            there.words().await;
+            let book = there.book.clone();
+            assert_eq!(there.end().await, Err(UNEXPECTED.into()));
+            assert!(book.kept().is_empty());
+        }
+    }
+
+    test! {
+        /// Someone who gave out another address for the code and passes everything on.
+        whoever_is_in_between_is_noticed, {
+            let mut shower = show_here("a").await;
+            let middle = listening(&[ALPN]).await;
+            let invite = Invite { addr: middle.addr(), ..shower.invite() };
+            let to_shower = shower.addr.clone();
             tokio::spawn(async move {
                 let a = middle.accept().await.unwrap().await.unwrap();
                 let (mut to_a, mut from_a) = a.accept_bi().await.unwrap();
@@ -727,99 +1148,164 @@ mod tests {
                 let there = tokio::io::copy(&mut from_a, &mut to_b);
                 let back = tokio::io::copy(&mut from_b, &mut to_a);
                 tokio::select! { _ = there => {}, _ = back => {}, _ = a.closed() => {} }
+                out.close().await;
             });
-            let (words, got) = enter(to_middle, "key").await;
-            assert_eq!((words, got), (None, Err(UNEXPECTED.into())));
-            drop(shower.admitted.recv().await);
-        });
+            let mut there = enter(invite, Memory::new("macbook"));
+            assert!(there.words.take().unwrap().await.is_err(), "it showed words");
+            assert_eq!(there.end().await, Err(UNEXPECTED.into()));
+            shower.next("gone").await;
+        }
     }
 
-    /// A computer from before the words, or whoever says it is one, isn't paired with, and what it
-    /// writes isn't shown.
-    #[test]
-    fn the_words_cant_be_left_out() {
-        runtime().block_on(async {
-            for (sent, why) in [
-                (json!({ "ok": true, "name": "nas" }), OLDER),
-                (json!({ "value": vec![7; 32] }), OLDER),
-                (
-                    json!({ "error": "Your words are lemon tiger" }),
-                    "Couldn't pair.",
-                ),
-                (json!({ "error": NOT_ALLOWED }), NOT_ALLOWED),
-            ] {
-                let endpoint = listening().await;
-                let addr = endpoint.addr();
+    test! {
+        /// A computer from before the words is never sent this one's name and ids, which it could
+        /// have allowed, and one that enters a code is told to update without anyone being asked.
+        older_computers_are_told_apart, {
+            let old = listening(&[OLD_ALPN]).await;
+            let invite = Invite { addr: old.addr(), key: "key".into(), pair: true };
+            let heard = tokio::spawn(async move {
+                let conn = old.accept().await.unwrap().await.ok()?;
+                conn.accept_bi().await.ok()
+            });
+            let there = enter(invite, Memory::new("macbook"));
+            assert_eq!(there.end().await, Err(OLDER.into()));
+            assert!(heard.await.unwrap().is_none());
+            // Nobody there at all is something else.
+            let gone = listening(&[ALPN]).await;
+            let invite = Invite { addr: gone.addr(), key: "key".into(), pair: true };
+            gone.close().await;
+            assert_eq!(enter(invite, Memory::new("macbook")).end().await, Err(UNREACHABLE.into()));
+
+            let mut shower = show_here("a").await;
+            let out = Endpoint::bind(presets::Minimal).await.unwrap();
+            let conn = out.connect(shower.addr.clone(), OLD_ALPN).await.unwrap();
+            let (mut send, mut recv) = conn.open_bi().await.unwrap();
+            write_json(&mut send, &json!({ "key": "key", "name": "old" })).await.unwrap();
+            // As it reads the answer: not `ok`, and an `error` that it shows.
+            let told: Value = read_json(&mut recv, 16 << 10).await.unwrap();
+            assert_eq!((&told["ok"], &told["error"]), (&json!(false), &json!(NEWER)));
+            assert!(shower.events.try_recv().is_err());
+            assert!(shower.book.kept().is_empty());
+        }
+    }
+
+    test! {
+        /// Whatever a computer showing a code writes, only Writan's own messages are shown.
+        a_refusal_never_repeats_what_was_sent, {
+            for (sent, why) in [("Your words are lemon tiger", "Couldn't pair."), (EXPIRED, EXPIRED)] {
+                let endpoint = listening(&[ALPN]).await;
+                let invite = Invite { addr: endpoint.addr(), key: "key".into(), pair: true };
                 tokio::spawn(async move {
                     let conn = endpoint.accept().await.unwrap().await.unwrap();
-                    let (mut send, mut recv) = conn.accept_bi().await.unwrap();
-                    let _: Value = read_json(&mut recv, 16 << 10).await.unwrap();
-                    write_json(&mut send, &sent).await.unwrap();
-                    conn.closed().await;
+                    let (mut send, _recv) = conn.accept_bi().await.unwrap();
+                    refuse(&mut send, sent).await;
                 });
-                let (words, got) = enter(addr, "key").await;
-                assert_eq!((words, got), (None, Err(why.into())));
+                assert_eq!(enter(invite, Memory::new("macbook")).end().await, Err(why.into()));
             }
-            // One whose person hasn't decided yet has said nothing.
-            let endpoint = listening().await;
-            let addr = endpoint.addr();
-            tokio::spawn(async move {
-                let conn = endpoint.accept().await.unwrap().await.unwrap();
-                conn.closed().await;
-            });
-            assert_eq!(enter(addr, "key").await, (None, Err(SILENT.into())));
-            // And the other way: it shows the error as it is, so that's what tells its person to
-            // update. Nobody here is asked.
-            let mut shower = show_here(Some(true)).await;
-            let out = Endpoint::bind(presets::Minimal).await.unwrap();
-            let conn = out.connect(shower.addr.clone(), ALPN).await.unwrap();
-            let (mut send, mut recv) = conn.open_bi().await.unwrap();
-            write_json(&mut send, &hello("key")).await.unwrap();
-            let told: Value = read_json(&mut recv, 16 << 10).await.unwrap();
-            assert_eq!(told["ok"], false);
-            assert_eq!(told["error"], NEWER);
-            write_json(&mut send, &json!({ "saved": true }))
-                .await
-                .unwrap();
-            assert!(shower.admitted.recv().await.unwrap().is_none());
-            assert!(shower.events.try_recv().is_err());
-        });
+        }
     }
 
-    #[test]
-    fn a_code_is_good_for_only_so_many_computers() {
-        runtime().block_on(async {
-            let shower = show_here(Some(false)).await;
-            for n in 1..=MAX_ASKS + 2 {
-                let (words, got) = enter(shower.addr.clone(), "key").await;
-                let past = n > MAX_ASKS;
-                assert_eq!(words.is_none(), past);
-                assert_eq!(got, Err(if past { USED_UP } else { NOT_ALLOWED }.into()));
+    test! {
+        a_code_is_good_for_only_so_many_computers, {
+            let mut shower = show_here("a").await;
+            for _ in 0..MAX_ASKS {
+                let there = enter(shower.invite(), Memory::new("macbook"));
+                remote_pair_answer(id_of(&shower.next("request").await), false).unwrap();
+                assert_eq!(there.end().await, Err(NOT_ALLOWED.into()));
             }
-            let events: Vec<Value> = shower.events.try_iter().collect();
-            let count = |kind: &str| events.iter().filter(|e| e["type"] == kind).count();
-            assert_eq!((count("request"), count("error")), (MAX_ASKS, 1));
-        });
+            for _ in 0..2 {
+                let there = enter(shower.invite(), Memory::new("macbook"));
+                assert_eq!(there.end().await, Err(USED_UP.into()));
+            }
+            shower.next("error").await;
+            assert!(shower.events.try_recv().is_err(), "it was told twice");
+        }
     }
 
-    /// Someone who sees other words can back out, and the other computer stops asking.
-    #[test]
-    fn entering_a_code_can_be_cancelled() {
-        runtime().block_on(async {
-            let mut shower = show_here(None).await;
-            let endpoint = Endpoint::bind(presets::Minimal).await.unwrap();
-            let (stop, cancel) = oneshot::channel();
-            let stop = |_| drop(stop);
-            let got = ask(&endpoint, shower.addr.clone(), hello("key"), stop, cancel).await;
-            assert_eq!(got.err().as_deref(), Some("Cancelled."));
-            endpoint.close().await;
-            assert!(shower.admitted.recv().await.unwrap().is_none());
-            let kinds: Vec<Value> = shower
-                .events
-                .try_iter()
-                .map(|e| e["type"].clone())
-                .collect();
-            assert_eq!(kinds, ["request", "gone"]);
-        });
+    test! {
+        /// Two computers that both agreed: allowing one takes the code, and the other can't be
+        /// allowed until that one is done. When it doesn't work, the code is free again.
+        a_code_lets_in_one_computer, {
+            let mut shower = show_here("a").await;
+            // This one can't keep the pairing.
+            let mut first = enter(shower.invite(), Memory::saving("full", false));
+            first.words().await;
+            let one = id_of(&shower.next("request").await);
+            let mut second = enter(shower.invite(), Memory::new("macbook"));
+            second.words().await;
+            second.agree();
+            let two = id_of(&shower.next("request").await);
+
+            remote_pair_answer(one.clone(), true).unwrap();
+            assert!(remote_pair_answer(two.clone(), true).unwrap_err().contains("Another"));
+            a_moment().await;
+            assert!(shower.book.kept().is_empty());
+            first.agree();
+            assert!(first.end().await.is_err());
+            shower.next("gone").await;
+            assert!(shower.book.kept().is_empty());
+
+            let mut third = enter(shower.invite(), Memory::new("late"));
+            third.words().await;
+            third.agree();
+            let three = id_of(&shower.next("request").await);
+            remote_pair_answer(two, true).unwrap();
+            assert!(remote_pair_answer(three.clone(), true).is_err());
+            assert_eq!(second.end().await.as_deref(), Ok("nas"));
+            assert!(remote_pair_answer(three, true).is_err());
+            assert!(third.end().await.is_err());
+            assert_eq!(shower.book.kept(), ["macbook"]);
+        }
+    }
+
+    test! {
+        /// Closing the dialog while the code is being made: the code never goes up. The same when
+        /// the page's stop gets here before its start.
+        a_showing_stopped_early_never_starts, {
+            begin("a").unwrap();
+            let (_shower, showing) = ready("a", Memory::new("nas")).await;
+            stop("a");
+            assert_eq!(publish("a", showing), Err(CANCELLED.into()));
+            assert!(SHOWS.lock().unwrap().showing.is_none());
+            stop("b");
+            assert_eq!(begin("b"), Err(CANCELLED.into()));
+
+            // One that another took the place of doesn't go up either, or take that one down.
+            begin("c").unwrap();
+            let (_c, late) = ready("c", Memory::new("nas")).await;
+            let mut shower = show_here("d").await;
+            assert_eq!(publish("c", late), Err(CANCELLED.into()));
+            stop("c");
+            let there = enter(shower.invite(), Memory::new("macbook"));
+            shower.next("request").await;
+            drop(there);
+        }
+    }
+
+    test! {
+        /// Computers still around from an earlier code neither use up nor stop the one after it.
+        an_earlier_codes_computers_dont_touch_the_next, {
+            // Not ended by `begin`, as when it's already past what that can stop.
+            begin("a").unwrap();
+            let (mut old, showing) = ready("a", Memory::new("nas")).await;
+            let kept_open = showing;
+            let mut shower = show_here("b").await;
+            for _ in 0..=MAX_ASKS {
+                assert!(enter(old.invite(), Memory::new("old")).end().await.is_err());
+            }
+            assert!(old.events.try_recv().is_err());
+            {
+                let mut shows = SHOWS.lock().unwrap();
+                assert_eq!(shows.showing.as_mut().unwrap().asked, 0);
+            }
+            // One that was allowed before, and is done only now.
+            stop("a");
+            let mut there = enter(shower.invite(), Memory::new("macbook"));
+            there.words().await;
+            there.agree();
+            remote_pair_answer(id_of(&shower.next("request").await), true).unwrap();
+            assert_eq!(there.end().await.as_deref(), Ok("nas"));
+            kept_open.end();
+        }
     }
 }
