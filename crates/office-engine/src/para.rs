@@ -722,20 +722,31 @@ struct Builder<'a, 'b, 'c> {
     levels: Option<Vec<u8>>,
 }
 
-/// The text as Word orders it. In a right-to-left run Word reads numbers on either side of a slash
-/// or hyphen as two numbers, first one on the right, where the bidi algorithm keeps them as one:
-/// resolution 78/265 shows as 265/78 in Arabic. Swapping those marks for one of the same length
-/// that doesn't join numbers has that effect.
+/// The text as Word orders it. In a right-to-left run Word takes two numbers joined by a slash or a
+/// hyphen as two, the first on the right, where the bidi algorithm keeps them as one: resolution
+/// 78/265 shows as 265/78 in Arabic, and 2024-2025 as 2025-2024. Swapping the mark for one of the
+/// same length that doesn't join numbers has that effect. Longer ones (dates, phone numbers) stay:
+/// no file from Word showed what it does with those.
 fn bidi_text<'a>(ctx: &Ctx, spec: &'a ParaSpec) -> std::borrow::Cow<'a, str> {
     let mut out = std::borrow::Cow::Borrowed(spec.text.as_str());
     if !spec.rtl {
         return out;
     }
-    for item in &spec.items {
-        let (a, b) = (item.start as usize, item.end as usize);
-        if matches!(item.kind, ItemKind::Text(s) if ctx.styles.get(s).rtl) && spec.text[a..b].contains(['/', '-']) {
-            out.to_mut().replace_range(a..b, &spec.text[a..b].replace(['/', '-'], "*"));
+    let in_run = |at: usize| {
+        let i = spec.items.partition_point(|i| i.end as usize <= at);
+        spec.items.get(i).is_some_and(|i| matches!(i.kind, ItemKind::Text(s) if ctx.styles.get(s).rtl))
+    };
+    let mut at = 0;
+    for token in spec.text.split_inclusive(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '.' | ',' | ':'))) {
+        let pair = token.trim_end_matches(|c: char| !c.is_ascii_digit());
+        if let Some((a, b)) = pair.split_once(['/', '-']) {
+            let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            let mark = at + a.len();
+            if number(a) && number(b) && in_run(mark) {
+                out.to_mut().replace_range(mark..=mark, "*");
+            }
         }
+        at += token.len();
     }
     out
 }
@@ -1954,6 +1965,10 @@ mod tests {
             frags.into_iter().map(|f| f.0).collect::<String>()
         };
         assert_eq!((shown("78/265", run), shown("24-9", run)), ("265/78".into(), "9-24".into()));
+        assert_eq!(shown("אב 2024-2025.", run), ".2025-2024אב ");
+        for same in ["2025-12-22", "17/10/1445", "1-800-555-0100", "3.5-4.5"] {
+            assert_eq!(shown(same, run), same);
+        }
         // As Word does, only in such a run, and not in a name in Latin letters.
         assert_eq!((shown("78/265", s), shown("A/78/265", run), shown("1,5", run)), ("78/265".into(), "A/78/265".into(), "1,5".into()));
     }

@@ -521,6 +521,46 @@ fn form_value(begin: &Element) -> Option<String> {
     list.children_named(ns::W, "listEntry").nth(chosen.unwrap_or(0)).and_then(val).map(str::to_string)
 }
 
+/// An old form field that shows its value because nothing in its result is drawn.
+pub(super) struct FormField {
+    /// Its first and last inline, the marks that begin and end it.
+    first: usize,
+    last: usize,
+    /// Where it is in the paragraph's flat text.
+    pub start: u32,
+    pub end: u32,
+    value: String,
+    props: RunProps,
+}
+
+/// A paragraph's form fields that are drawn whole, in order. The caret can't go inside one.
+pub(super) fn form_fields(p: &Paragraph) -> Vec<FormField> {
+    let mut out = Vec::new();
+    let mut open: Option<FormField> = None;
+    let mut at = 0;
+    for (i, inline) in p.content.iter().enumerate() {
+        let start = at;
+        at += text::inline_len(inline);
+        let show = match inline {
+            Inline::Raw { xml } if open.is_some() || xml.child(ns::W, "fldChar").is_some() => raw_show(xml),
+            Inline::Raw { .. } => continue,
+            Inline::Text(r) if r.text.is_empty() => continue,
+            _ => RawShow::OwnNoteRef,
+        };
+        match (show, inline) {
+            (RawShow::FieldBegin, Inline::Raw { xml }) => {
+                let props = xml.child(ns::W, "rPr").map(office_core::formats::docx::read_run_props).unwrap_or_default();
+                open = form_value(xml).map(|value| FormField { first: i, last: i, start, end: at, value, props });
+            }
+            (RawShow::FieldEnd, _) => out.extend(open.take().map(|f| FormField { last: i, end: at, ..f })),
+            (RawShow::FieldInstr(_) | RawShow::FieldSeparate | RawShow::Hidden, _) => {}
+            // A result of its own.
+            _ => open = None,
+        }
+    }
+    out
+}
+
 /// What a field instruction computes on a page, if it's one the view keeps current.
 fn page_field(instr: &str, fields: Option<PageFields>) -> Option<String> {
     let f = fields?;
@@ -692,14 +732,21 @@ impl WordResolver<'_> {
         let flat = text::flat(p);
         let mut items: Vec<Item> = Vec::with_capacity(p.content.len() + 4);
         let mut field: Option<(String, bool, bool)> = None; // (instruction, in result, result shown)
-                                                            // An old form field's value and formatting, until a result shows instead.
-        let mut form: Option<(String, RunProps)> = None;
+        let forms = form_fields(p);
 
         // A display equation (`m:oMathPara`) on a line of its own is aligned as its `m:jc` says:
         // centred unless it's left or right, as in Word.
         let mut display_math: Option<para::Align> = None;
         for (i, inline) in p.content.iter().enumerate() {
             let (start, end) = flat.spans[i];
+            if let Some(f) = forms.iter().find(|f| f.first <= i && i <= f.last) {
+                if i == f.last {
+                    let props = self.run_props_with(p, &f.props, cell_override.as_ref());
+                    let kind = ItemKind::Atomic { text: f.value.clone(), style: self.style(ctx, &props, false), inline: i as u32 };
+                    items.push(Item { start: f.start, end: f.end, kind });
+                }
+                continue;
+            }
             if self.specs.hide_markup && crate::revisions::object_deletion(inline).is_some() {
                 items.push(Item { start, end, kind: ItemKind::Hidden });
                 continue;
@@ -731,7 +778,6 @@ impl WordResolver<'_> {
                 Inline::Text(r) => {
                     if let Some((instr, in_result, shown)) = &mut field {
                         if *in_result {
-                            form = None;
                             if let Some(v) = page_field(instr, self.fields) {
                                 let kind = if *shown {
                                     ItemKind::Hidden
@@ -813,8 +859,6 @@ impl WordResolver<'_> {
                     let kind = match shown {
                         RawShow::FieldBegin => {
                             field = Some((String::new(), false, false));
-                            let rpr = || xml.child(ns::W, "rPr").map(office_core::formats::docx::read_run_props).unwrap_or_default();
-                            form = form_value(xml).map(|v| (v, rpr()));
                             ItemKind::Hidden
                         }
                         RawShow::FieldInstr(s) => {
@@ -834,13 +878,7 @@ impl WordResolver<'_> {
                             // A page field with no result yet still shows its number.
                             match pending.and_then(|(instr, _, shown)| (!shown).then(|| page_field(&instr, self.fields)).flatten()) {
                                 Some(v) => ItemKind::Atomic { text: v, style: mark, inline: i as u32 },
-                                None => match form.take() {
-                                    Some((text, rpr)) => {
-                                        let props = self.run_props_with(p, &rpr, cell_override.as_ref());
-                                        ItemKind::Atomic { text, style: self.style(ctx, &props, false), inline: i as u32 }
-                                    }
-                                    None => ItemKind::Hidden,
-                                },
+                                None => ItemKind::Hidden,
                             }
                         }
                         RawShow::Simple(instr, shown) => {

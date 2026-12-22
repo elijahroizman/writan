@@ -108,7 +108,7 @@ impl Numbering {
         let levels = self.levels(&place.num)?;
         let known = |l: usize| {
             let named = |k: usize| k == l || levels[l].text.contains(&format!("%{}", k + 1));
-            !levels[l].near && (0..=l).all(|k| !named(k) || FORMATS.contains(&levels[k].format.as_str()))
+            !levels[l].near && (0..=l).all(|k| !named(k) || writes(place.counts[k], shown_format(&levels[l], &levels[k])))
         };
         let mut out = Vec::new();
         let mut level = place.level;
@@ -237,14 +237,25 @@ fn label(levels: &[Level], level: usize, counts: &[u32; 9]) -> String {
     }
     let mut label = own.text.clone();
     for l in 0..=level {
-        let format = match levels[l].format.as_str() {
-            "decimalZero" => "decimalZero",
-            _ if own.legal => "decimal",
-            format => format,
-        };
-        label = label.replace(&format!("%{}", l + 1), &format_number(counts[l], format));
+        label = label.replace(&format!("%{}", l + 1), &format_number(counts[l], shown_format(own, &levels[l])));
     }
     label
+}
+
+/// The format `level`'s number has in `own`'s label.
+fn shown_format<'a>(own: &Level, level: &'a Level) -> &'a str {
+    match level.format.as_str() {
+        "decimalZero" => "decimalZero",
+        _ if own.legal => "decimal",
+        format => format,
+    }
+}
+
+/// Whether [`format_number`] writes `n` as Word does, not in digits because the format has no more
+/// letters.
+fn writes(n: u32, format: &str) -> bool {
+    let digits = matches!(format, "decimal" | "decimalZero" | "decimalHalfWidth");
+    FORMATS.contains(&format) && (digits || format_number(n, format) != n.to_string())
 }
 
 fn default_level(i: u8) -> Level {
