@@ -199,6 +199,10 @@ pub struct WordView {
     pub(crate) dirty: Dirty,
     /// What changed in the body since the spellchecker last acknowledged a check (see [`SpellDirty`]).
     pub(crate) spell_dirty: SpellDirty,
+    /// The change being recorded deleted what was at the caret (`collab`).
+    pub(crate) cut_at_caret: bool,
+    /// How often blocks have been put in, for knowing when what wasn't there may be again (`collab`).
+    pub(crate) blocks_put_in: u64,
     /// The body was handed out for changing and no change was recorded: lay it all out again.
     pub(crate) unrecorded: bool,
     /// Which list each paragraph is in, by its markup, style and level (see `body_labels`).
@@ -733,6 +737,8 @@ impl WordView {
             pagination_version: 0,
             dirty: Dirty::Full,
             spell_dirty: SpellDirty::Full,
+            cut_at_caret: false,
+            blocks_put_in: 0,
             unrecorded: false,
             list_memo: HashMap::new(),
             last_lists: Vec::new(),
