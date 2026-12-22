@@ -4,7 +4,7 @@
 //! shape renderer can draw them. A diagram without a cached drawing gets a plain layout of its
 //! top-level points (boxes in a row, with arrows for processes), so its text still shows.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::opc::Package;
@@ -115,7 +115,8 @@ fn point_text(pt: &Element) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The data model's top-level points with their text, and each one's children's text.
+/// The data model's top-level points with their text, and the text of everything below each one,
+/// every point before its own children.
 fn outline(data: &Element) -> Vec<(Vec<String>, Vec<String>)> {
     let pts: HashMap<&str, &Element> = data
         .child(ns::DGM, "ptLst")
@@ -143,7 +144,17 @@ fn outline(data: &Element) -> Vec<(Vec<String>, Vec<String>)> {
         .into_iter()
         .map(|id| {
             let own = pts.get(id).map(|p| point_text(p)).unwrap_or_default();
-            let sub = kids(id).into_iter().filter_map(|c| pts.get(c)).flat_map(|p| point_text(p)).collect();
+            let mut sub = Vec::new();
+            // A point is taken once, in case a damaged file's connections go round.
+            let mut seen = HashSet::from([root, id]);
+            let mut next = kids(id);
+            next.reverse();
+            while let Some(below) = next.pop() {
+                if seen.insert(below) {
+                    sub.extend(pts.get(below).map(|p| point_text(p)).unwrap_or_default());
+                    next.extend(kids(below).into_iter().rev());
+                }
+            }
             (own, sub)
         })
         .filter(|(own, sub): &(Vec<String>, Vec<String>)| !own.is_empty() || !sub.is_empty())
@@ -154,7 +165,7 @@ fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-/// Boxes in a row for the top-level points, their children's text under their own, joined by
+/// Boxes in a row for the top-level points, the text below each one under its own, joined by
 /// arrows when the diagram is a process.
 fn fallback(data: &Element, process: bool, (w, h): (Emu, Emu)) -> Vec<Element> {
     let nodes = outline(data);
@@ -259,6 +270,24 @@ mod tests {
     fn outline_follows_parent_connections_in_order() {
         let data = parse_element(DATA).unwrap();
         assert_eq!(outline(&data), vec![(vec!["Plan".to_string()], vec!["Scope".to_string()]), (vec!["Build".to_string()], vec![])]);
+    }
+
+    #[test]
+    fn outline_keeps_every_level_below_a_point() {
+        let point = |id: &str| format!(r#"<dgm:pt modelId="{id}"><dgm:t><a:p><a:r><a:t>{id}</a:t></a:r></a:p></dgm:t></dgm:pt>"#);
+        let under =
+            |parent: &str, id: &str, at: u32| format!(r#"<dgm:cxn modelId="{parent}-{id}" srcId="{parent}" destId="{id}" srcOrd="{at}"/>"#);
+        // The last connection goes back up, which a damaged file could do.
+        let links = [("0", "a", 0), ("a", "b", 0), ("a", "e", 1), ("b", "c", 0), ("c", "d", 0), ("d", "a", 0)];
+        let data = format!(
+            r#"<dgm:dataModel xmlns:dgm="{}" xmlns:a="{}"><dgm:ptLst><dgm:pt modelId="0" type="doc"/>{}</dgm:ptLst><dgm:cxnLst>{}</dgm:cxnLst></dgm:dataModel>"#,
+            ns::DGM,
+            ns::A,
+            ["a", "b", "c", "d", "e"].map(point).concat(),
+            links.map(|(parent, id, at)| under(parent, id, at)).concat()
+        );
+        let words = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(outline(&parse_element(&data).unwrap()), vec![(words(&["a"]), words(&["b", "c", "d", "e"]))]);
     }
 
     #[test]
