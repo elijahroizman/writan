@@ -805,3 +805,47 @@ fn boxes_in_columns_of_two_widths_go_where_there_is_room() {
     let (word, after) = (spans(&items, "word")[0], spans(&items, "after")[0]);
     assert!(word.1 == 360.0 && word.0 > 400.0 && after.0 > word.0, "{word:?} {after:?}");
 }
+
+#[test]
+fn boxes_placed_low_on_the_page_go_where_the_file_says() {
+    let mut host = FixedMeasurer::default();
+    // Pages 800 pixels tall, with margins of 100. Word lets a box go past the paper's edge.
+    for (from, down) in [("page", 760), ("margin", 660), ("bottomMargin", 60)] {
+        let float = anchored(OVER, &at(("page", 100), (from, down)), (200, 80), &shape(BOX, &boxed(&para("low")), ""));
+        for float in [square(float.clone()), float] {
+            let mut v = WordView::open(&doc(&(para("above").repeat(30) + &float + &para("after").repeat(30)), "<w:p/>")).unwrap();
+            v.layout(&mut host);
+            let pages: Vec<_> = (0..v.page_count()).map(|p| v.paint(&mut host, p).items).collect();
+            let boxes: Vec<_> = pages
+                .iter()
+                .flatten()
+                .filter_map(|i| if let Item::Group { x, y, h, .. } = i { (*h == 80.0).then_some((*x, *y)) } else { None })
+                .collect();
+            assert_eq!(boxes, [(100.0, 760.0)], "{from}");
+            for word in ["above", "after"] {
+                let lines: Vec<_> = pages.iter().flat_map(|p| spans(p, word)).collect();
+                assert!(lines.len() == 30 && lines.iter().all(|l| l.0 <= 700.0), "{from}: {lines:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_floating_table_after_a_break_and_a_box_stays_on_its_page() {
+    let mut host = FixedMeasurer::default();
+    // The box is after the page break in its paragraph, and lower than that paragraph's text. The
+    // table that sits in the text doesn't fit under the one that floats.
+    let float = anchored(OVER, &at(("column", 50), ("paragraph", 100)), (40, 300), &shape(BOX, "", ""));
+    let float = square(float).replacen("<w:p>", r#"<w:p><w:r><w:t>first</w:t></w:r><w:r><w:br w:type="page"/></w:r>"#, 1);
+    let table = |pr: &str, text: &str, rows: usize| {
+        let row = format!(r#"<w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{text}</w:tc></w:tr>"#);
+        format!(r#"<w:tbl><w:tblPr>{pr}</w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>{}</w:tbl>"#, row.repeat(rows))
+    };
+    let floating = table(r#"<w:tblpPr w:vertAnchor="text" w:horzAnchor="text" w:tblpX="2000" w:tblpY="9000"/>"#, &para("floats"), 20);
+    let body = float + &floating + &table("", &para("sits").repeat(6), 1) + &para("after");
+    let mut v = WordView::open(&doc(&body, "<w:p/>")).unwrap();
+    v.layout(&mut host);
+    let pages: Vec<_> = (0..v.page_count()).map(|p| v.paint(&mut host, p).items).collect();
+    let lines: Vec<_> = pages.iter().flat_map(|p| spans(p, "floats")).collect();
+    assert!(lines.len() == 20 && lines.iter().all(|l| l.0 <= 700.0), "{lines:?}");
+}
