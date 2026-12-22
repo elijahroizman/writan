@@ -1918,7 +1918,7 @@ impl WordView {
                 break;
             }
             let BlockBox::Para(pb) = b else { continue };
-            if pb.keep.uncounted {
+            if pb.keep.uncounted || pb.spec.floats {
                 continue;
             }
             for line in &pb.layout.lines {
@@ -1987,7 +1987,9 @@ impl WordView {
                 _ => starts.get(k).copied().unwrap_or(n.first),
             };
             on_page += lines.len() as u32;
-            let gap = n.distance.map_or(24.0, emu_px);
+            // Word's automatic distance: a quarter inch, or 0.13 inch where text is in columns.
+            let auto = if self.sections[part.section].section.column_boxes().len() > 1 { 12.48 } else { 24.0 };
+            let gap = n.distance.map_or(auto, emu_px);
             let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
             for (j, baseline) in lines.into_iter().enumerate() {
                 let number = first + j as u32;

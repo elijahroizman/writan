@@ -336,6 +336,38 @@ pub(super) fn line_number_style(doc: &Document, ctx: &mut Ctx) -> StyleId {
     ctx.styles.add(ctx.measure, s)
 }
 
+/// A paragraph that's a drop cap (`w:framePr w:dropCap`): the big first letter that the next
+/// paragraph's first lines go beside.
+#[derive(Copy, Clone, Debug)]
+pub(super) struct DropCap {
+    /// In the margin, rather than in the text.
+    pub margin: bool,
+    /// How many of the next paragraph's lines go beside it.
+    pub lines: u32,
+    /// From it to the text, in pixels.
+    pub gap: f64,
+}
+
+pub(super) fn drop_cap(p: &Paragraph) -> Option<DropCap> {
+    let frame = p.origin.get()?.path(ns::W, &["pPr", "framePr"])?;
+    let margin = match frame.attr_ns(ns::W, "dropCap")? {
+        "drop" => false,
+        "margin" => true,
+        _ => return None,
+    };
+    let lines = frame.attr_ns(ns::W, "lines").and_then(|v| v.parse::<u32>().ok()).unwrap_or(3).clamp(1, 10);
+    let gap = frame.attr_ns(ns::W, "hSpace").and_then(|v| v.parse::<i64>().ok()).map_or(0.0, super::extras::twips_px).max(0.0);
+    Some(DropCap { margin, lines, gap })
+}
+
+/// How wide a paragraph's longest line is, without wrapping.
+fn content_width(ctx: &mut Ctx, spec: &ParaSpec) -> f64 {
+    let layout = para::layout(ctx, &ParaSpec { beside: None, ..spec.clone() }, 1e5);
+    let frags = || layout.lines.iter().flat_map(|l| &l.frags);
+    let (left, right) = (frags().map(|f| f.x).fold(f64::MAX, f64::min), frags().map(|f| f.x + f.width).fold(f64::MIN, f64::max));
+    (right - left).max(0.0)
+}
+
 /// A paragraph's or text's border as it's drawn, unless it's set to none. Word gives each line of
 /// a double border the width the file names.
 pub(super) fn border_line(b: &Border) -> Option<BorderLine> {
@@ -773,6 +805,10 @@ impl WordResolver<'_> {
         let indents = |q: &Paragraph| [q.props.indent_start, q.props.indent_end, q.props.indent_first_line].map(|e| e.map(|e| e.0));
         for delta in [-1, 1] {
             self.sibling(path, delta).map(|q| (&q.props.style, q.origin.id(), indents(q))).hash(&mut h);
+        }
+        // The drop cap before it, whose width its first lines leave room for.
+        if let Some(q) = self.sibling(path, -1).filter(|q| drop_cap(q).is_some()) {
+            super::fingerprint::paragraph(&mut h, q);
         }
         self.fields.map(|f| (f.page, f.pages, f.format)).hash(&mut h);
         self.note.map(|(id, kind)| (id, kind, self.extras.note_label(kind, id))).hash(&mut h);
@@ -1283,7 +1319,7 @@ impl WordResolver<'_> {
         });
         let rtl = resolved.rtl == Some(true);
         let display_math = display_math.filter(|_| !items.iter().any(|it| matches!(it.kind, ItemKind::Text(_) | ItemKind::Atomic { .. })));
-        let spec = ParaSpec {
+        let mut spec = ParaSpec {
             text: flat.text,
             items,
             // Word's left and right are the start and end: in a right-to-left paragraph,
@@ -1310,14 +1346,30 @@ impl WordResolver<'_> {
             nowrap: false,
             frame: self.para_frame(path, p, &extras),
             grid: self.grid.filter(|_| extras.snap_to_grid != Some(false) && (self.extras.grid_in_tables || path.cell().is_none())),
+            beside: None,
+            floats: false,
         };
-        let keep = Keep {
+        let mut keep = Keep {
             with_next: extras.keep_next.unwrap_or(false),
             together: extras.keep_lines.unwrap_or(false),
             page_break_before: extras.page_break_before.unwrap_or(false),
             widows: extras.widow_control.unwrap_or(true),
             uncounted: extras.suppress_line_numbers.unwrap_or(false),
         };
+        if let Some(cap) = drop_cap(p) {
+            // A drop cap sits at the start of the next paragraph's first lines, or in the margin
+            // beside them, and stays on the page with them.
+            spec.floats = true;
+            (spec.space_before, spec.space_after, spec.first_line, spec.indent_start, spec.indent_end) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            spec.label = None;
+            if cap.margin {
+                spec.indent_start = -(content_width(ctx, &spec) + cap.gap);
+            }
+            keep = Keep { with_next: true, together: true, ..keep };
+        } else if let Some((cap, q)) = self.sibling(path, -1).and_then(|q| Some((drop_cap(q)?, q))).filter(|(cap, _)| !cap.margin) {
+            let (beside, _) = self.para(ctx, &path.sibling(path.block() - 1), q, 0.0);
+            spec.beside = Some((cap.lines, content_width(ctx, &beside) + cap.gap));
+        }
         (spec, keep)
     }
 

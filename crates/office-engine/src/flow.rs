@@ -454,28 +454,48 @@ pub fn layout_block(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolve
 pub fn restack(blocks: &mut [BlockBox], larger_spacing: bool) -> f64 {
     let mut y = 0.0;
     let mut prev_after: f64 = 0.0;
-    for b in blocks {
-        match b {
+    // A paragraph that floats beside the next block, waiting for that block's top.
+    let mut floating: Option<usize> = None;
+    let n = blocks.len();
+    for i in 0..n {
+        let top = match &mut blocks[i] {
+            BlockBox::Para(p) if p.spec.floats && i + 1 < n => {
+                p.y = y + prev_after;
+                floating = Some(i);
+                continue;
+            }
             BlockBox::Para(p) => {
                 let before = p.spec.space_before;
                 y += if larger_spacing { prev_after.max(before) } else { prev_after + before };
                 prev_after = p.spec.space_after;
                 p.y = y;
                 y += p.layout.height;
+                p.y
             }
             BlockBox::Table(t) => {
                 y += prev_after;
                 prev_after = 0.0;
                 t.y = y;
                 y += t.height;
+                t.y
             }
             BlockBox::Preview { y: top, flow, .. } => {
                 y += prev_after;
                 prev_after = 0.0;
                 *top = y;
                 y += flow.height;
+                *top
             }
-            BlockBox::Empty { y: top, .. } => *top = y,
+            BlockBox::Empty { y: top, .. } => {
+                *top = y;
+                continue;
+            }
+        };
+        if let Some(BlockBox::Para(f)) = floating.take().map(|f| &mut blocks[f]) {
+            // It sits at the top of the block it floats beside, and what comes after starts
+            // below it even when that block is shorter.
+            f.y = top;
+            y = y.max(top + f.layout.height);
         }
     }
     y + prev_after
@@ -890,6 +910,14 @@ pub fn hit(ctx: &mut Ctx, flow: &FlowLayout, x: f64, y: f64) -> Option<crate::po
     });
     if idx >= flow.blocks.len() {
         idx = flow.blocks.len().checked_sub(1)?;
+    }
+    // Beside a drop cap is the paragraph it floats beside.
+    if let Some(BlockBox::Para(p)) = flow.blocks.get(idx).filter(|_| idx + 1 < flow.blocks.len()) {
+        let right = p.layout.lines.iter().flat_map(|l| &l.frags).map(|f| f.x + f.width).fold(f64::MIN, f64::max);
+        let left = p.layout.lines.iter().flat_map(|l| &l.frags).map(|f| f.x).fold(f64::MAX, f64::min);
+        if p.spec.floats && (x > right || x < left) {
+            idx += 1;
+        }
     }
     // Skip any Empty blocks forward, or fall back backward to the nearest non-Empty block.
     let best = flow.blocks[idx..]
