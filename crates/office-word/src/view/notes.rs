@@ -1,4 +1,4 @@
-//! Footnotes and endnotes: their numbers, putting a footnote in, and taking notes along when
+//! Footnotes and endnotes: their numbers, putting one in, and taking notes along when
 //! text is copied.
 
 use std::collections::{HashMap, HashSet};
@@ -200,9 +200,9 @@ impl WordView {
         }
     }
 
-    /// Puts a footnote in after the selection and starts editing it. Only the body's text can
-    /// have footnotes.
-    pub fn insert_footnote(&mut self, host: &mut dyn Measurer) -> bool {
+    /// Puts a footnote or endnote in after the selection and starts editing it. Only the body's
+    /// text can have notes.
+    pub fn insert_note(&mut self, host: &mut dyn Measurer, kind: NoteKind) -> bool {
         if self.story != StoryId::Body {
             return false;
         }
@@ -210,24 +210,33 @@ impl WordView {
         let Some(p) = pos::para(self.blocks(StoryId::Body), &at.path) else { return false };
         // The mark is the size of the text it's in.
         let look = super::commands::only_look(&text::props_at(p, at.offset));
-        let text_style = self.style_named("footnote text", "FootnoteText");
-        let mark_style = self.style_named("footnote reference", "FootnoteReference");
+        // The styles by Word's names and ids, the note's own mark and the reference to it.
+        let (text, mark, own, reference) = match kind {
+            NoteKind::Footnote => {
+                (("footnote text", "FootnoteText"), ("footnote reference", "FootnoteReference"), "footnoteRef", "footnoteReference")
+            }
+            NoteKind::Endnote => {
+                (("endnote text", "EndnoteText"), ("endnote reference", "EndnoteReference"), "endnoteRef", "endnoteReference")
+            }
+        };
+        let text_style = self.style_named(text.0, text.1);
+        let mark_style = self.style_named(mark.0, mark.1);
         let props = RunProps { style: Some(mark_style.clone()), ..look };
         let font = self.document_look().map(|l| RunProps { font: l.font, font_complex: l.font_complex, ..Default::default() });
         let font = font.filter(|f| !f.is_empty()).unwrap_or_default();
         let note = Paragraph {
             props: ParaProps { style: Some(text_style), ..Default::default() },
             content: vec![
-                self.mark_run("footnoteRef", RunProps { style: Some(mark_style), ..font.clone() }, None),
+                self.mark_run(own, RunProps { style: Some(mark_style), ..font.clone() }, None),
                 Inline::Text(Run { text: " ".into(), props: font.clone(), ..Default::default() }),
             ],
             mark: (!font.is_empty()).then(|| Box::new(font)),
             ..Default::default()
         };
         let caret = Pos::new(Path::top(0), text::len(&note));
-        let id = self.new_note_id(NoteKind::Footnote);
-        let note = self.add_note(NoteKind::Footnote, &id, vec![Block::Paragraph(note)]);
-        let mark = self.mark_run("footnoteReference", props, Some(&id));
+        let id = self.new_note_id(kind);
+        let note = self.add_note(kind, &id, vec![Block::Paragraph(note)]);
+        let mark = self.mark_run(reference, props, Some(&id));
         self.history.seal();
         let mut e = edit::insert_inline(self.blocks_mut(StoryId::Body), &Selection::caret(at.clone()), mark);
         self.mark_new(&mut e, &at);
@@ -236,7 +245,7 @@ impl WordView {
         self.story = StoryId::Note(note);
         self.sel = Selection::caret(caret);
         self.layout(host);
-        self.story_page = self.pages.iter().position(|p| p.footnotes.iter().any(|s| s.note == note)).unwrap_or(0);
+        self.story_page = self.pages.iter().position(|p| p.footnotes.iter().chain(&p.endnotes).any(|s| s.note == note)).unwrap_or(0);
         true
     }
 
@@ -462,6 +471,13 @@ impl WordView {
                 let id = self.new_note_id(kind);
                 let mut note: Vec<Block> = note.into_iter().map(edit::strip_origins).collect();
                 Self::without_changes(&mut note);
+                // Another document's note comes in Word's styles, which this one can be without.
+                for style in match kind {
+                    NoteKind::Footnote => ["FootnoteText", "FootnoteReference"],
+                    NoteKind::Endnote => ["EndnoteText", "EndnoteReference"],
+                } {
+                    self.add_style(style);
+                }
                 self.add_note(kind, &id, note);
                 el.set_attr(ns::W, "id", &id);
                 used.push((kind, id));
