@@ -1,5 +1,6 @@
 // Scripted performance measurements for the fixed corpus. The runner (scripts/perf.mjs) owns
 // the preview server; this file is written so its JSON can also feed a comparison harness.
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { launch, open } from '../ui/harness.mjs'
 import { pageMemoryMb } from './pss.mjs'
@@ -1491,6 +1492,68 @@ try {
     })
     const mainThread = summarizeMainThread({ open: openMT, actions: actionsMT })
     console.log(JSON.stringify({ type, file, appMs, firstPaintMs, searchMs, repeatSearchMs, editMs, saveMs, exportMs, ...output, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
+  } else if (type === 'pdf-sign') {
+    // Initials every page of a normal PDF by hand, signs the last one, and saves. The saved size
+    // shows whether a repeated picture is stored once.
+    const file = target ?? `${root}generated/normal-paper.pdf`
+    await page.evaluate(() => {
+      // Noise doesn't compress, so each copy of a picture shows in the saved size.
+      const picture = (id, kind, width, height) => {
+        const c = document.createElement('canvas')
+        c.width = width
+        c.height = height
+        const ctx = c.getContext('2d')
+        const px = ctx.createImageData(width, height)
+        let seed = width
+        for (let i = 0; i < px.data.length; i++) px.data[i] = i % 4 === 3 ? 255 : (seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) >> 16 & 255
+        ctx.putImageData(px, 0, 0)
+        return { id, kind, png: c.toDataURL('image/png'), width, height }
+      }
+      localStorage.setItem('workspace.signatures', JSON.stringify([picture('perf-sig', 'signature', 300, 90), picture('perf-ini', 'initials', 160, 90)]))
+    })
+    await page.reload()
+    await page.waitForFunction(() => window.__workspace)
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] .text-layer[data-ready]', { timeout: 60000 })
+    await page.evaluate(() => {
+      const s = window.__workspace.useWorkspace.getState()
+      if (!s.rightOpen.pdf) s.toggleRight('pdf')
+    })
+    const count = readFileSync(file, 'latin1').match(/\/Type\s*\/Page\b/g).length
+    await resetProbe(page)
+    const place = async (n, title, y) => {
+      const sheet = page.locator(`.view[data-active="true"] .page[data-page-number="${n}"]`)
+      // Pages far from the view aren't in the document until it scrolls near them.
+      while (!(await sheet.count())) {
+        await page.evaluate(() => document.querySelector('.view[data-active="true"] .pdf-container').scrollBy(0, 600))
+        await page.waitForTimeout(30)
+      }
+      await sheet.evaluate((el) => el.scrollIntoView({ block: 'start' }))
+      await page.locator(`.sign-pick:has(img[alt="${title}"])`).click()
+      const layer = sheet.locator('.tool-layer.place')
+      await layer.waitFor({ state: 'visible', timeout: 10000 })
+      await layer.click({ position: { x: 200, y } })
+      await layer.waitFor({ state: 'detached', timeout: 10000 })
+    }
+    for (let n = 1; n <= count; n++) await place(n, 'Initials', 120)
+    await place(count, 'Signature', 240)
+    const saveMs = await page.evaluate(async () => {
+      const start = performance.now()
+      const ok = await window.__workspace.useWorkspace.getState().save()
+      if (!ok || !window.__fake.writes.length) throw Error('PDF save failed')
+      return performance.now() - start
+    })
+    const actionsMT = await finishProbe(page)
+    const output = await page.evaluate(() => {
+      const f = window.__fake
+      const saved = f.files.get(f.writes.at(-1).path)
+      const text = new TextDecoder('latin1').decode(saved)
+      return { outputBytes: saved.length, stamps: text.match(/\/Subtype\s*\/Stamp\b/g)?.length ?? 0, pictures: text.match(/\/Subtype\s*\/Image\b/g)?.length ?? 0 }
+    })
+    if (output.stamps !== count + 1) failures.push(`expected ${count + 1} stamps in the saved PDF, found ${output.stamps}`)
+    const mainThread = summarizeMainThread({ actions: actionsMT })
+    console.log(JSON.stringify({ type, file, appMs, pages: count, saveMs, ...output, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
   } else if (type === 'pdf-grid') {
     const file = `${root}generated/dense-grid.pdf`
