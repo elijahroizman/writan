@@ -107,6 +107,75 @@ fn letters_in_symbol_fonts_show_what_the_font_draws() {
 }
 
 #[test]
+fn text_in_a_control_or_a_tracked_change_wraps_with_its_own_formatting() {
+    let long = "words in a control that wrap ".repeat(12);
+    let run = |t: &str| format!(r#"<w:r><w:t xml:space="preserve">{t}</w:t></w:r>"#);
+    let bytes = markup_bytes(&format!(
+        r#"<w:p>{}<w:sdt><w:sdtPr/><w:sdtContent><w:r><w:rPr><w:b/></w:rPr><w:t>{long}</w:t></w:r>{}</w:sdtContent></w:sdt>{}</w:p>
+           <w:p><w:ins w:id="1" w:author="A">{}<w:hyperlink w:anchor="x">{}</w:hyperlink></w:ins></w:p>"#,
+        run("Before "),
+        run("plain"),
+        run(" after"),
+        run("in"),
+        run("serted")
+    ));
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&bytes).unwrap();
+    let items = v.paint(&mut host, 0).items;
+    let shown: Vec<(&str, f64, f64, f64, u32)> = items
+        .iter()
+        .filter_map(|i| if let Item::Text { text, x, y, w, s, .. } = i { Some((text.as_str(), *x, *y, *w, *s)) } else { None })
+        .collect();
+    let text: String = shown.iter().map(|t| t.0).collect();
+    assert_eq!(text, format!("Before {long}plain afterinserted"));
+    let right = v.pages[0].body_x + v.sections[0].section.text_width().0 as f64 / 9525.0;
+    assert!(shown.iter().all(|t| t.1 + t.0.trim_end().len() as f64 / t.0.len() as f64 * t.3 <= right + 0.1), "{shown:?}");
+    let of = |w: &str| *shown.iter().find(|t| t.0 == w).unwrap();
+    assert!(of("wrap ").4 != of("plain").4 && of("plain").2 > of("Before ").2);
+    // A word with a link starting inside it stays whole.
+    assert_eq!(of("in").1 + of("in").3, of("serted").1);
+
+    // The caret before the control is where it starts, and Down goes past it.
+    let caret = |v: &mut WordView, host: &mut FixedMeasurer| v.overlay(host).caret.map(|c| (c.1, c.2)).unwrap();
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 7)));
+    let before = caret(&mut v, &mut host);
+    assert!((before.0 - of("words ").1).abs() < 0.1, "{before:?}");
+    v.move_caret(&mut host, Move::Down, false);
+    assert!(v.selection().focus.path == Path::top(1) || v.selection().focus.offset > 7, "{:?}", v.selection());
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 7), focus: Pos::new(Path::top(0), 10) });
+    let covered: f64 = v.overlay(&mut host).rects.iter().map(|r| r.3).sum();
+    let drawn: f64 = shown.iter().filter(|t| long.contains(t.0) || t.0 == "plain").map(|t| t.3).sum();
+    assert!(covered > drawn * 0.95, "{covered} of {drawn}");
+}
+
+#[test]
+fn end_stops_before_a_line_break_inside_a_control() {
+    let run = |t: &str| format!("<w:r>{t}</w:r>");
+    let inside = run("<w:t>one</w:t><w:br/><w:t>two</w:t>");
+    let body = format!("<w:p>{}<w:sdt><w:sdtContent>{inside}</w:sdtContent></w:sdt></w:p>", run("<w:t>é</w:t>"));
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
+    v.layout(&mut host);
+    let top = |v: &mut WordView, host: &mut FixedMeasurer| v.overlay(host).caret.unwrap().2;
+    let first = top(&mut v, &mut host);
+    v.move_caret(&mut host, Move::LineEnd, false);
+    assert_eq!((v.selection().focus.offset, top(&mut v, &mut host)), (2, first));
+}
+
+#[test]
+fn a_selected_right_to_left_control_is_highlighted_on_all_its_lines() {
+    let long = "מילים בתוך פקד ".repeat(20);
+    let run = |t: &str| format!(r#"<w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">{t}</w:t></w:r>"#);
+    let body = format!("<w:p><w:pPr><w:bidi/></w:pPr>{}<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt></w:p>", run("לפני "), run(&long));
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
+    let drawn: f64 = v.paint(&mut host, 0).items.iter().map(|i| if let Item::Text { w, .. } = i { *w } else { 0.0 }).sum();
+    v.select_all();
+    let covered: f64 = v.overlay(&mut host).rects.iter().map(|r| r.3).sum();
+    assert!(covered > drawn * 0.95, "{covered} of {drawn}");
+}
+
+#[test]
 fn block_content_control_flows_across_pages() {
     let content: String = (0..140).map(|i| format!("<w:p><w:r><w:t>Entry {i:03}</w:t></w:r></w:p>")).collect();
     let mut v = WordView::open(&block_control_doc(&doc_bytes(&["Before", "After"]), &content).to_bytes().unwrap()).unwrap();

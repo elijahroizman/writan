@@ -348,7 +348,13 @@ pub type Rect = (f64, f64, f64, f64);
 pub fn selection_rects(ctx: &mut Ctx, p: &ParaBox, x: f64, y: f64, from: u32, to: u32, to_end: bool) -> Vec<Rect> {
     let mut out = Vec::new();
     for line in &p.layout.lines {
+        // An object that wraps shows on lines it takes up no text of.
+        let parts = if from < to { line.parts_in(from, to - 1) } else { None };
         if to < line.start || from > line.end || (from == line.end && line.ends == LineEnd::Wrap && from != to) {
+            if let Some((x0, x1)) = parts {
+                let (top, h) = line.bar();
+                out.push((r(x + x0), r(y + p.y + line.top + top), r(x1 - x0), r(h)));
+            }
             continue;
         }
         let a = from.max(line.start);
@@ -359,6 +365,7 @@ pub fn selection_rects(ctx: &mut Ctx, p: &ParaBox, x: f64, y: f64, from: u32, to
         }
         let x0 = crate::para::x_in_line(ctx, &p.spec, line, a);
         let mut x1 = crate::para::x_in_line(ctx, &p.spec, line, b);
+        x1 = x1.max(parts.map_or(x1, |(_, right)| right));
         let through_end = to > line.end || (to == line.end && line.ends == LineEnd::Wrap);
         if through_end || (to_end && b == line.end) {
             x1 += 5.0;
@@ -384,6 +391,11 @@ fn bidi_line_rects(
 ) -> Vec<Rect> {
     let mut spans: Vec<(f64, f64)> = Vec::new();
     for f in &line.frags {
+        // Part of an object that wraps: it takes up no text on this line.
+        if matches!(f.kind, FragKind::Atomic { .. }) && f.start == f.end && from <= f.start && f.start < to {
+            spans.push((f.x, f.x + f.width));
+            continue;
+        }
         if matches!(f.kind, FragKind::Label { .. }) || f.end <= a || f.start >= b {
             continue;
         }
