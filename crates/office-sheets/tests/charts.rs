@@ -459,6 +459,21 @@ fn a_combination_chart_from_a_file_keeps_each_kind_and_its_look() {
     assert_eq!((look(1).group, look(1).dash.as_deref(), look(1).width), (1, Some("dash"), Some(2.0)));
     assert!(look(1).line.as_ref().is_some_and(|l| *l != c.palette[0]), "its shade of the accent");
 
+    // References follow their cells, and the rest of the part stays: here, after a row above and a new sheet name.
+    let bytes = pkg.to_bytes().unwrap();
+    let mut moved = SheetsView::open(&bytes, "book.xlsx").unwrap();
+    moved.shift_rows(0, 0, 1);
+    moved.rename_sheet(0, "Data");
+    assert_eq!(moved.charts(0)[0].groups.as_ref().map(Vec::len), Some(2), "still drawn as a combination");
+    let mut expected = combined.clone();
+    for (was, now) in [("$1", "$2"), ("$2:$A$4", "$3:$A$5"), ("$2:$B$4", "$3:$B$5"), ("$2:$C$4", "$3:$C$5")] {
+        for col in ["A", "B", "C"] {
+            expected = expected.replace(&format!("<c:f>Sheet1!${col}{was}</c:f>"), &format!("<c:f>Data!${col}{now}</c:f>"));
+        }
+    }
+    assert_ne!(expected, combined);
+    assert_eq!(part(&moved.save().unwrap(), name), Some(expected));
+
     // Drawing it changes nothing in the file. A chart someone changes is saved plain, so it's drawn plain.
     let saved = v.save().unwrap();
     assert_eq!(part(&saved, name), Some(combined));
