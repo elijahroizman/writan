@@ -142,7 +142,9 @@ export function checkSplit({ entries, always }, split, source) {
   const listed = [...(source.split('\non_demand! {')[1] ?? '').matchAll(/^    fn (\w+)\(/gm)].map((m) => m[1])
   const gone = listed.filter((name) => !found.has(name))
   if (!listed.length || gone.length) throw new Error(`${split.source}: no function in the module for ${gone.join(', ') || 'any of on_demand!'}`)
-  const stayed = [...always].map(plainName).filter((name) => split.moved.some((path) => name.startsWith(path) || name.startsWith(`<${path}`)))
+  // Closures are left out: one called through a table stays, and so does one the linker merged with
+  // the same code elsewhere. A function that came back would bring its caller.
+  const stayed = [...always].map(plainName).filter((name) => !name.includes('{closure#') && split.moved.some((path) => name.startsWith(path) || name.startsWith(`<${path}`)))
   if (stayed.length) {
     throw new Error(`Code that loads on demand is back in the module every start downloads. Call it through ${split.source}:\n${stayed.slice(0, 20).join('\n')}`)
   }
