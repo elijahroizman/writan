@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { EditorProps } from '../App'
 import { Button, CenterState } from '../components/ui'
-import type { ViewMode } from '../components/ViewSwitch'
-import { initialView, nextView, ViewSwitch } from '../components/ViewSwitch'
+import { nextView, useView, ViewSwitch } from '../components/ViewSwitch'
 import { CanvasBar, Workbench } from '../components/Workbench'
 import { KINDS } from '../lib/kinds'
 import { isTauri, openExternal, readFile, saveBytesAs, showError } from '../lib/platform'
@@ -158,7 +157,7 @@ export default function PluginEditor({ tab, active }: EditorProps) {
   /** `start`: the plugin didn't load. `open`: it did, but couldn't open this file. */
   const [error, setError] = useState<{ stage: 'start' | 'open'; message: string } | null>(null)
   const [ready, setReady] = useState(false)
-  const [view, setView] = useState<ViewMode>(() => initialView(!!tab.bytes))
+  const [view, setView] = useView(tab)
   const theme = useWorkspace((s) => s.theme)
   const plugin = pluginForKind(tab.kind)
   // Kinds with a sidebar get an element in it that outlives the sidebar being hidden.

@@ -223,6 +223,8 @@ function DocxWorkbench({
   const [mathModal, setMathModal] = useState<{ mode: 'insert' | 'edit'; initialSpec: LatexMathSpec } | null>(null)
   const editorRef = useRef<WordEngine | null>(null)
   editorRef.current = editor
+  // Its document is freed as this editor goes (another version was loaded, say), and what still has its handle mustn't use it.
+  useEffect(() => () => void (editorRef.current = null), [])
   const host = useMemo(() => (editor ? hostFor(editor) : null), [editor, hostFor])
   const hostRef = useRef<CommentEditor | null>(host)
   hostRef.current = host
