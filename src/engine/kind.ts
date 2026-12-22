@@ -7,10 +7,20 @@ export type EngineKind = 'word' | 'slides' | 'sheets'
 
 const ENGINE_KINDS: Readonly<Record<string, EngineKind>> = {
   docx: 'word',
+  docm: 'word',
+  dotx: 'word',
+  dotm: 'word',
   pptx: 'slides',
   ppt: 'slides',
+  pptm: 'slides',
+  ppsx: 'slides',
+  ppsm: 'slides',
+  potx: 'slides',
+  potm: 'slides',
   xlsx: 'sheets',
   xlsm: 'sheets',
+  xltx: 'sheets',
+  xltm: 'sheets',
   csv: 'sheets',
   tsv: 'sheets',
 }

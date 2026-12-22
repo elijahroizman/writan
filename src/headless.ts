@@ -11,6 +11,7 @@ import { viewSlide } from './collab/agents/slides'
 import { viewPage } from './collab/agents/word'
 import type { Answer } from './collab/agents/common'
 import { onFontsChanged } from './engine/host'
+import { engineKindOf } from './engine/kind'
 import { SheetsEngine } from './engine/sheets/engine'
 import { SlidesEngine } from './engine/slides/engine'
 import { WordEngine } from './engine/word/engine'
@@ -41,8 +42,9 @@ const join = (dir: string, file: string) => `${dir.replace(/[\\/]+$/, '')}${dir.
 async function open(path: string): Promise<Checked> {
   const bytes = await readFile(path)
   const ext = name(path).split('.').pop()?.toLowerCase()
-  if (ext === 'pptx' || ext === 'ppt') return { kind: 'pptx', engine: await SlidesEngine.open(bytes) }
-  if (ext === 'docx') return { kind: 'docx', engine: await WordEngine.open(bytes) }
+  const engine = engineKindOf(ext ?? '')
+  if (engine === 'slides') return { kind: 'pptx', engine: await SlidesEngine.open(bytes) }
+  if (engine === 'word') return { kind: 'docx', engine: await WordEngine.open(bytes) }
   return { kind: 'xlsx', engine: await SheetsEngine.open(bytes, name(path)) }
 }
 
