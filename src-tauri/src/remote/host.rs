@@ -6,16 +6,19 @@
 //! time, so forgetting a computer or a folder in the app takes effect at once.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock};
 
 use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
 use iroh::Endpoint;
 use serde_json::json;
 use tokio::sync::Semaphore;
+use writan_server::save::State;
+use writan_server::serve::{self, Access};
 
-use super::proto::{self, Hello, Request, Response, ALPN, MAX_BRIDGE, MAX_FILE, MAX_REQUEST};
-use super::Config;
+use super::proto::{self, Request, Response, ALPN, MAX_BRIDGE, MAX_REQUEST};
+use super::{Config, Private};
 use crate::cli::plain_path;
+use crate::collab::background::data_dir;
 use crate::collab::mcp::{self, SharedMcp};
 use crate::collab::socket::Cmd;
 
@@ -30,8 +33,67 @@ pub fn recheck() {
     RECHECK.notify_waiters();
 }
 
-/// Saves other computers ask for, one at a time.
-static WRITES: Mutex<()> = Mutex::new(());
+/// Versions of the files other computers saved here, apart from this computer's own history, which
+/// only the app writes to.
+static STATE: LazyLock<Result<State, String>> = LazyLock::new(|| {
+    let dir = data_dir().ok_or("Couldn't find Writan's data folder.")?;
+    State::open(dir.join("remote-files"))
+        .map_err(|e| format!("Couldn't use {}: {e}", dir.display()))
+});
+
+/// What a paired computer may reach: the folders this one shares, as `remote.json` had them when
+/// the request came.
+struct Folders {
+    config: Config,
+    private: Option<Private>,
+    state: State,
+}
+
+impl Folders {
+    fn now(config: Config) -> Result<Folders, String> {
+        Ok(Folders {
+            private: config.private(),
+            state: STATE.clone()?,
+            config,
+        })
+    }
+}
+
+impl Access for Folders {
+    fn name(&self) -> String {
+        self.config.name.clone()
+    }
+
+    fn version(&self) -> String {
+        env!("CARGO_PKG_VERSION").into()
+    }
+
+    fn folders(&self) -> Vec<String> {
+        self.config.shared()
+    }
+
+    fn open(&self, path: &str) -> Option<PathBuf> {
+        // Plain paths, without Windows' `\\?\` prefix, match the ones the app asks with.
+        self.config
+            .serves(path)
+            .map(|full| PathBuf::from(plain_path(&full.to_string_lossy())))
+    }
+
+    fn hides(&self, path: &Path) -> bool {
+        // A link counts by where it leads, as opening it does.
+        self.private.as_ref().is_some_and(|p| {
+            p.covers(path) || std::fs::canonicalize(path).is_ok_and(|to| p.covers(&to))
+        })
+    }
+
+    fn refusal(&self, path: &str) -> String {
+        format!("{path} isn't in a folder this computer shares.")
+    }
+
+    fn state(&self) -> &State {
+        &self.state
+    }
+}
 
 pub struct Host {
     endpoint: Endpoint,
@@ -125,133 +187,17 @@ async fn request(
         .await;
         return;
     }
-    match req {
-        Request::Bridge => bridge(send, recv, mcp, who).await,
-        Request::Read { path } => {
-            let got = match config.serves(&path) {
-                Some(full) => tokio::task::spawn_blocking(move || std::fs::read(full))
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| r.map_err(|e| read_error(&path, e))),
-                None => Err(not_shared(&path)),
-            };
-            match got {
-                Ok(bytes) if bytes.len() <= MAX_FILE => {
-                    if answer(&mut send, Ok(json!(bytes.len()))).await.is_ok() {
-                        let _ = proto::write_frame(&mut send, &bytes).await;
-                    }
-                }
-                Ok(_) => {
-                    let _ = answer(
-                        &mut send,
-                        Err("The file is too big to open from here.".into()),
-                    )
-                    .await;
-                }
-                Err(e) => {
-                    let _ = answer(&mut send, Err(e)).await;
-                }
-            }
+    if let Request::Bridge = req {
+        return bridge(send, recv, mcp, who).await;
+    }
+    match Folders::now(config) {
+        Ok(access) => serve::request(req, &mut recv, &mut send, &Arc::new(access)).await,
+        Err(e) => {
+            let _ = answer(&mut send, Err(e)).await;
             let _ = send.finish();
-            let _ = send.stopped().await;
-        }
-        Request::Write {
-            path,
-            expected_sha256,
-            no_clobber,
-        } => {
-            let bytes = match proto::read_frame(&mut recv, MAX_FILE).await {
-                Ok(Some(b)) => b,
-                _ => return,
-            };
-            let result = match config.serves(&path) {
-                Some(full) => tokio::task::spawn_blocking(move || {
-                    // One save at a time, so two can't both pass the digest check.
-                    let _one = WRITES.lock().unwrap_or_else(|e| e.into_inner());
-                    crate::files::write_local(&full, &bytes, expected_sha256.as_deref(), no_clobber)
-                })
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r)
-                .map(|digest| json!(digest)),
-                None => Err(not_shared(&path)),
-            };
-            let _ = answer(&mut send, result).await;
-            let _ = send.finish();
-            let _ = send.stopped().await;
-        }
-        other => {
-            let result = tokio::task::spawn_blocking(move || small(other, &config))
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r);
-            let _ = answer(&mut send, result).await;
-            let _ = send.finish();
-            let _ = send.stopped().await;
         }
     }
-}
-
-/// The requests whose answers are small, on a thread that may block.
-fn small(req: Request, config: &Config) -> Result<serde_json::Value, String> {
-    match req {
-        Request::Hello => Ok(json!(Hello {
-            name: config.name.clone(),
-            folders: config.shared(),
-            version: env!("CARGO_PKG_VERSION").into(),
-        })),
-        Request::List { path } => {
-            let full = config.serves(&path).ok_or_else(|| not_shared(&path))?;
-            // Plain paths, without Windows' `\\?\` prefix, match the ones the app asks with.
-            let mut entries = crate::files::list_dir_sync(&plain_path(&full.to_string_lossy()))?;
-            if let Some(private) = config.private() {
-                // A link counts by where it leads, as opening it does.
-                entries.retain(|e| {
-                    let path = Path::new(&e.path);
-                    !private.covers(path)
-                        && !std::fs::canonicalize(path).is_ok_and(|to| private.covers(&to))
-                });
-            }
-            Ok(json!(entries))
-        }
-        Request::Walk {
-            root,
-            extensions,
-            limit,
-        } => {
-            let full = config.serves(&root).ok_or_else(|| not_shared(&root))?;
-            let private = config.private();
-            Ok(json!(crate::files::walk_dir_where(
-                &plain_path(&full.to_string_lossy()),
-                &extensions,
-                limit.min(20_000),
-                |dir| private.as_ref().is_some_and(|p| p.covers(dir)),
-            )))
-        }
-        Request::Info { path } => {
-            // A path outside the shared folders looks like one that isn't there.
-            let info = match config.serves(&path) {
-                Some(full) => crate::files::path_info(full.to_string_lossy().into_owned()),
-                None => crate::files::path_info(String::new()),
-            };
-            Ok(json!(info))
-        }
-        Request::Read { .. } | Request::Write { .. } | Request::Bridge => {
-            Err("Unexpected request.".into())
-        }
-    }
-}
-
-fn not_shared(path: &str) -> String {
-    format!("{path} isn't in a folder this computer shares.")
-}
-
-fn read_error(path: &str, e: std::io::Error) -> String {
-    let name = PathBuf::from(path)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.to_owned());
-    format!("Couldn't open “{name}”: {e}")
+    let _ = send.stopped().await;
 }
 
 async fn answer(
@@ -259,10 +205,13 @@ async fn answer(
     result: Result<serde_json::Value, String>,
 ) -> Result<(), String> {
     let response = match result {
-        Ok(value) => Response { value, error: None },
+        Ok(value) => Response {
+            value,
+            ..Response::default()
+        },
         Err(e) => Response {
-            value: serde_json::Value::Null,
             error: Some(e),
+            ..Response::default()
         },
     };
     proto::write_json(send, &response).await
