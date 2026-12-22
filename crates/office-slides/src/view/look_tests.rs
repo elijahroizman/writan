@@ -297,6 +297,26 @@ fn a_shape_casts_its_shadow_behind_it() {
 }
 
 #[test]
+fn a_box_casts_the_shadow_browsers_draw_fastest() {
+    let round = |preset: &str, line: &str| {
+        let items = frame(&deck("", &shape(preset, &format!("{GREEN}{line}{SHADOW}"), "")));
+        let shadow = layer(&items[0]);
+        shadow.round.map(|[inset, rx, ry]| [shadow.w - 2.0 * inset, shadow.h - 2.0 * inset, rx, ry])
+    };
+    let line = r#"<a:ln w="38100"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln>"#;
+    // The line reaches 2 pixels past the shape's 200 by 100.
+    assert_eq!(round("rect", ""), Some([200.0, 100.0, 0.0, 0.0]));
+    assert_eq!(round("rect", line), Some([204.0, 104.0, 2.0, 2.0]));
+    assert_eq!(round("roundRect", ""), Some([200.0, 100.0, 16.67, 16.67]));
+    assert_eq!(round("ellipse", line), Some([204.0, 104.0, 102.0, 52.0]));
+    // Not a box, though they take up the same space, and a line that has gaps.
+    let dashed = line.replace("</a:ln>", r#"<a:prstDash val="dash"/></a:ln>"#);
+    for (preset, line) in [("star5", ""), ("plaque", ""), ("snip1Rect", ""), ("round2SameRect", ""), ("frame", ""), ("rect", &dashed)] {
+        assert_eq!(round(preset, line), None, "{preset}");
+    }
+}
+
+#[test]
 fn text_has_its_shapes_shadow_only_where_nothing_is_behind_it() {
     let text = |fill: &str, run: &str| {
         shape("rect", &format!("{fill}{SHADOW}"), "").replace(
@@ -343,16 +363,35 @@ fn a_group_casts_one_shadow() {
     assert!(matches!(&shadow.items[..], [Item::Group { items, .. }] if matches!(&items[..], [Item::Path { .. }])), "{shadow:?}");
 }
 
-#[test]
-fn smartart_text_leaves_the_shadow_to_its_shape() {
+/// A deck with a SmartArt diagram of one box, and the part it's drawn in.
+fn smartart() -> (Package, String) {
     let bytes = office_core::formats::diagram::test_diagram(&super::tests::deck(&[&[]]), SLIDE, true, |xml, data| {
         let frame = format!(
             r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="20" name="d"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="3048000" cy="1524000"/></p:xfrm><a:graphic>{data}</a:graphic></p:graphicFrame>"#
         );
         xml.replace("</p:spTree>", &format!("{frame}</p:spTree>"))
     });
-    let mut pkg = Package::read(&bytes).unwrap();
+    let pkg = Package::read(&bytes).unwrap();
     let drawing = pkg.part_names().find(|n| n.contains("diagrams/drawing")).unwrap().to_string();
+    (pkg, drawing)
+}
+
+#[test]
+fn a_smartart_shapes_picture_is_one_of_the_diagrams() {
+    let (mut pkg, drawing) = smartart();
+    // Both parts have an rId1, and the slide's isn't a picture.
+    let id = picture(&mut pkg, &drawing);
+    let xml = String::from_utf8(pkg.part(&drawing).unwrap().to_vec()).unwrap();
+    let fill = format!(r#"<a:blipFill><a:blip xmlns:r="{}" r:embed="{id}"/><a:stretch/></a:blipFill>"#, ns::R);
+    let xml = xml.replace(r#"<a:solidFill><a:srgbClr val="4472C4"/></a:solidFill>"#, &fill);
+    pkg.replace(&drawing, xml.into_bytes()).unwrap();
+    let json = serde_json::to_string(&frame(&pkg)).unwrap();
+    assert!(json.contains(PNG), "{json}");
+}
+
+#[test]
+fn smartart_text_leaves_the_shadow_to_its_shape() {
+    let (mut pkg, drawing) = smartart();
     let xml =
         String::from_utf8(pkg.part(&drawing).unwrap().to_vec()).unwrap().replace(r#"<a:effectRef idx="0">"#, r#"<a:effectRef idx="1">"#);
     pkg.replace(&drawing, xml.into_bytes()).unwrap();

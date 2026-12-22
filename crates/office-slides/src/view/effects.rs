@@ -162,45 +162,37 @@ impl Effects {
     }
 
     /// What a frame in the box `b` draws with its effects. `size` gives a text style's size in pixels.
-    pub fn draw(&self, drawn: Drawn, b: &Boxed, size: &dyn Fn(u32) -> f64) -> Vec<Item> {
+    pub fn draw<const BUILDS: bool>(&self, drawn: Drawn, b: &Boxed, size: &dyn Fn(u32) -> f64) -> Vec<Item> {
         let Drawn { shape, mut text, filled, builds } = drawn;
+        // SmartArt's text comes in all at once, and Word's engine goes without the code for the rest.
+        let builds = BUILDS && builds;
         let mut out = Vec::new();
-        if builds && !filled {
+        if BUILDS && builds && !filled {
             let around = Effects { shadow: self.shadow.clone(), glow: self.glow, ..Default::default() };
             for build in &mut text {
                 let Item::Group { x, y, items, .. } = build else { continue };
                 let (x, y) = (*x, *y);
                 let mut lines = std::mem::take(items);
                 lines.iter_mut().for_each(|i| super::draw::shift(i, x, y));
-                lines = around.draw(Drawn { shape: Vec::new(), text: lines, filled, builds: false }, b, size);
+                lines = around.draw::<false>(Drawn { shape: Vec::new(), text: lines, filled, builds: false }, b, size);
                 lines.iter_mut().for_each(|i| super::draw::shift(i, -x, -y));
                 *items = lines;
             }
         }
-        let cast = |grow: f64| {
-            let mut all = silhouette(&shape, grow);
-            if !filled && !builds {
-                all.extend(silhouette(&text, grow));
-            }
-            all
-        };
-        if let Some(s) = &self.shadow {
-            let items = cast(0.0);
+        // A shadow, and a glow over it: half of the way out it's half as strong, and gone at the end.
+        let shadow = self.shadow.as_ref().map(|s| {
             let alpha = s.color.alpha * if filled { solidity(&shape) } else { 1.0 };
-            out.extend(layer(
-                items,
-                size,
-                Layer { tint: Some(hex(s.color)), blur: r(s.blur), alpha: solid(alpha), m: plain(s.matrix(b)), ..Default::default() },
-            ));
-        }
-        if let Some((color, reach)) = self.glow {
-            // Half of the way out it's half as strong, and it's gone at the end.
-            let items = cast(reach / 2.0);
-            out.extend(layer(
-                items,
-                size,
-                Layer { tint: Some(hex(color)), blur: r(reach / 4.0), alpha: solid(color.alpha), ..Default::default() },
-            ));
+            (Rgba { alpha, ..s.color }, s.blur, plain(s.matrix(b)), 0.0)
+        });
+        let glow = self.glow.map(|(color, reach)| (color, reach / 4.0, None, reach / 2.0));
+        for (color, blur, m, grow) in [shadow, glow].into_iter().flatten() {
+            let mut items = silhouette(&shape, grow);
+            if !filled && !builds {
+                items.extend(silhouette(&text, grow));
+            }
+            let round = rounded(&items);
+            let look = Layer { tint: Some(hex(color)), blur: r(blur), alpha: solid(color.alpha), m, round, ..Default::default() };
+            out.extend(layer(items, size, look));
         }
         let covered = covering(&shape);
         let mut body = match self.soft.filter(|_| !covered.is_empty()) {
@@ -388,6 +380,40 @@ fn silhouette(items: &[Item], grow: f64) -> Vec<Item> {
         }
     }
     out
+}
+
+/// For a silhouette that's a box, maybe with its corners rounded or an ellipse: how far it is inside
+/// its layer, and its corners' radii.
+fn rounded(items: &[Item]) -> Option<[f64; 3]> {
+    let (mut solid, mut past, mut first) = (false, 0.0_f64, None);
+    for item in items {
+        let Item::Path { x, y, d, fill, stroke, sw, dash: "solid", .. } = item else { return None };
+        solid |= fill.is_some();
+        if stroke.is_some() {
+            past = past.max(sw / 2.0);
+        }
+        let runs = outline::parse(d);
+        let [a, b, c, e] = outline::bounds(&runs)?;
+        let mut arcs = d.split('A').skip(1).map(|arc| {
+            let mut n = arc.split(',').map(|v| v.parse::<f64>().unwrap_or(0.0));
+            [n.next().unwrap_or(0.0), n.next().unwrap_or(0.0)]
+        });
+        let [rx, ry] = arcs.next().unwrap_or_default();
+        // Only a box covers as much of the space it takes up, less what round corners cut off. The
+        // area is worked out in short lines, a little inside the arcs.
+        let (whole, corners) = ((c - a) * (e - b), rx * ry);
+        let short = whole - (4.0 - std::f64::consts::PI) * corners - outline::area(&runs).abs();
+        if runs.len() != 1 || arcs.any(|r| r != [rx, ry]) || short.abs() > 0.03 * corners + 0.001 * whole {
+            return None;
+        }
+        let this = [x + a, y + b, x + c, y + e, rx, ry];
+        if first.get_or_insert(this).iter().zip(&this).any(|(p, q)| (p - q).abs() > 0.1) {
+            return None;
+        }
+    }
+    let [.., rx, ry] = first.filter(|_| solid)?;
+    // The layer has room for a line's whole width, and half of it is outside the outline.
+    Some([r(past), r(rx + past), r(ry + past)])
 }
 
 const INK: &str = "#000000";

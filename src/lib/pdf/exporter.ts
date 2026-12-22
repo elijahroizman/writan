@@ -450,15 +450,14 @@ type PaintStyles = Pick<StyleSheet, 'style'>
 function effectsFor(styles: PaintStyles, lookup: MediaLookup, extra: Map<string, Uint8Array>) {
   let drawer: import('./effects').EffectPictures | undefined
   return {
-    async replace(items: PaintItem[], signal?: AbortSignal): Promise<PaintItem[]> {
+    /** The items with pictures in their place, which `draw` then draws. */
+    async replace(items: PaintItem[]): Promise<PaintItem[]> {
       if (!drawer && !hasEffects(items)) return items
-      drawer ??= new (await import('./effects')).EffectPictures(styles, lookup, extra, (text) => !RASTER_TEXT_RE.test(text), (canvas, color) => {
-        const ctx = canvas.getContext('2d')!
-        ctx.fillStyle = color
-        return textMask(ctx, canvas.width, canvas.height)
-      })
-      return drawer.replace(items, signal)
+      if (!drawer) pdfEngineClient.start()
+      drawer ??= new (await import('./effects')).EffectPictures(styles, lookup, extra, (text) => !RASTER_TEXT_RE.test(text), packMask)
+      return drawer.replace(items)
     },
+    draw: async (signal?: AbortSignal) => drawer?.draw(signal),
     dispose: () => drawer?.dispose(),
   }
 }
@@ -587,7 +586,6 @@ let textProbeCtx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D |
 
 type TextOverlayMeta = { key: string; boxW: number; offsetX: number; offsetY: number; width: number; height: number }
 
-// WAM1, little-endian width and height, RGB ink, then zlib-compressed 8-bit coverage.
 // Check the painted pixels too. A color font can supply its own colors even in a mixed run.
 function textMask(
   ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
@@ -595,11 +593,8 @@ function textMask(
   height: number,
 ): Promise<Uint8Array> | undefined {
   const fill = ctx.fillStyle
-  if (typeof CompressionStream === 'undefined' || typeof fill !== 'string' || !/^#[0-9a-f]{6}$/i.test(fill)) return
-  const rgb = parseInt(fill.slice(1), 16)
-  const r = rgb >> 16
-  const g = (rgb >> 8) & 255
-  const b = rgb & 255
+  if (typeof fill !== 'string' || !INK_RE.test(fill)) return
+  const [r, g, b] = rgbOf(fill)
   const pixels = ctx.getImageData(0, 0, width, height).data
   // Compact in place before handing the coverage to the compressor.
   const alpha = new Uint8Array(pixels.buffer, pixels.byteOffset, width * height)
@@ -609,6 +604,19 @@ function textMask(
     if (a && (Math.abs(pixels[i] - r) * a > 255 || Math.abs(pixels[i + 1] - g) * a > 255 || Math.abs(pixels[i + 2] - b) * a > 255)) return
     alpha[j++] = a
   }
+  return packMask(alpha, width, height, fill)
+}
+
+const INK_RE = /^#[0-9a-f]{6}$/i
+
+function rgbOf(ink: string): [number, number, number] {
+  const rgb = parseInt(ink.slice(1), 16)
+  return [rgb >> 16, (rgb >> 8) & 255, rgb & 255]
+}
+
+// WAM1, little-endian width and height, RGB ink, then zlib-compressed 8-bit coverage.
+function packMask(alpha: Uint8Array<ArrayBuffer>, width: number, height: number, ink: string): Promise<Uint8Array> | undefined {
+  if (typeof CompressionStream === 'undefined' || !INK_RE.test(ink)) return
   // Keep only compressed coverage while collecting the document's media.
   const stream = new CompressionStream('deflate')
   const writer = stream.writable.getWriter()
@@ -619,7 +627,7 @@ function textMask(
     const header = new DataView(mask.buffer)
     header.setUint32(4, width, true)
     header.setUint32(8, height, true)
-    mask.set([r, g, b], 12)
+    mask.set(rgbOf(ink), 12)
     mask.set(new Uint8Array(compressed), 15)
     return mask
   })
@@ -1081,7 +1089,7 @@ export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, titl
       }
       signal?.throwIfAborted?.()
       const p = 'pages' in word ? word.pages[i] : word.paintStandalone(i)
-      const drawn = await effects.replace(p.items, signal)
+      const drawn = await effects.replace(p.items)
       walkItems(drawn, ctx)
       const items = await prepareTextOverlays(drawn, styleSheet, ctx, extraMedia, overlayCache, signal)
       pages.push({
@@ -1098,12 +1106,7 @@ export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, titl
     if (!pages.length) throw new Error('This document has no pages to export.')
     const { all: styles, used } = buildStyleTable(styleSheet, ctx.usedStyleIds)
     const [{ pack: mediaPack, hasSvg }, fontPack] = await Promise.all([
-      resolveMediaPack(
-        ctx.mediaKeys,
-        lookup,
-        extraMedia,
-        signal,
-      ),
+      effects.draw(signal).then(() => resolveMediaPack(ctx.mediaKeys, lookup, extraMedia, signal)),
       loadFontsForDocument(used, ctx.texts, ctx.hasSvg),
     ])
     const finalFontPack = hasSvg && !ctx.hasSvg ? await loadFontsForDocument(used, ctx.texts, true) : fontPack
@@ -1150,7 +1153,7 @@ export async function exportSlidesToPdf(source: Uint8Array | SlidesPdfSnapshot, 
         lastYield = performance.now()
       }
       signal?.throwIfAborted()
-      const rawItems = await effects.replace('pages' in engine ? engine.pages[i] : engine.paintItems(i), signal)
+      const rawItems = await effects.replace('pages' in engine ? engine.pages[i] : engine.paintItems(i))
       const firstText = ctx.texts.length
       walkItems(rawItems, ctx)
       // Keep the original display list and nested groups unless this slide needs text masks.
@@ -1174,12 +1177,7 @@ export async function exportSlidesToPdf(source: Uint8Array | SlidesPdfSnapshot, 
     if (!pages.length) throw new Error('This presentation has no visible slides.')
     const { all: styles, used } = buildStyleTable(engine.styles, ctx.usedStyleIds)
     const [{ pack: mediaPack, hasSvg }, fontPack] = await Promise.all([
-      resolveMediaPack(
-        ctx.mediaKeys,
-        lookup,
-        extraMedia,
-        signal,
-      ),
+      effects.draw(signal).then(() => resolveMediaPack(ctx.mediaKeys, lookup, extraMedia, signal)),
       loadFontsForDocument(used, ctx.texts, ctx.hasSvg),
     ])
     const finalFontPack = hasSvg && !ctx.hasSvg ? await loadFontsForDocument(used, ctx.texts, true) : fontPack

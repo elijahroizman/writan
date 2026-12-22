@@ -1136,6 +1136,11 @@ test('a gradient that fills a line is ink on a dark page, a shape’s is a fill'
         { t: 'text', x: 0, y: 239.1, w: 10, s: 1, text: 'cast' },
         { t: 'image', x: 1, y: 2, w: 80, h: 50, media: 'm1', crop: [0.2, 0, 0, 0] },
       ] },
+      { ...at, x: 1, tint: '#abcdef', blur: 2.5, alpha: 0.4, m: [1, 0, 0, 1, 3, 4], items: [
+        { t: 'path', x: 0, y: 0, d: 'M0 0L9 9', fill: '#111' },
+        { t: 'path', x: 1, y: 2, d: 'M0 0', stroke: '#111', sw: 1.5, dash: 'dash' },
+      ] },
+      { ...at, x: 2, w: 90, h: 40.5, tint: '#abcdef', blur: 1.78, alpha: 0.4, round: [0.67, 8.67, 6.67], m: [1.02, 0, 0, 1, 3, 4], items: [] },
       { ...at, path: 'M0 0H1V1H0Z', tile: 8, items: [] },
       { ...at, fade: [0, 0, 0.5, 0.35, 0], items: [] },
       { ...at, path: 'M0 0L9 9Z', soft: 8, items: [] },
@@ -1148,11 +1153,29 @@ test('a gradient that fills a line is ink on a dark page, a shape’s is a fill'
   assert.equal(effects, wanted)
   // On a dark page a shadow is dark, as the text over it is light.
   assert.ok(darkHtml('<span class="w0_1" style="left:0px;top:0px;color:#dddddd;background:none">cast</span>', DARK).includes(`;color:${mapCss('#dddddd', 'fill', DARK)};background:none"`))
+  assert.ok(darkHtml('<div class="rc" style="left:0px;box-shadow:9px 0 4px;color:#dddddd"></div>', DARK).includes(`;color:${mapCss('#dddddd', 'fill', DARK)}"`))
   const lineShadow = darkHtml('<path class="sh" fill="none" d="M0 0" stroke="#000000"/>', DARK)
   assert.ok(lineShadow.includes(`fill="none" d="M0 0" stroke="${mapCss('#000000', 'fill', DARK)}"`), lineShadow)
   const [white, black] = [(role) => mapCss('#ffffff', role, DARK), (role) => mapCss('#000000', role, DARK)]
   assert.ok(darkHtml(shape, DARK).includes(`(90deg,${white('fill')} 0%,${black('fill')} 100%)`))
   assert.ok(darkHtml(line, DARK).includes(`(90deg,${white('ink')} 0%,${black('ink')} 100%)`))
+})
+
+test('a blurred edge falls off as a Gaussian does', async () => {
+  const { blurAlpha } = await load('collab/agents/picture.ts')
+  const [w, h] = [80, 30]
+  for (const deviation of [1.8, 3, 5]) {
+    const px = new Uint8ClampedArray(w * h * 4)
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) px[(y * w + x) * 4 + 3] = x >= 40 ? 255 : 0
+    const alpha = blurAlpha((y, rows) => px.subarray(y * w * 4, (y + rows) * w * 4), w, h, deviation)
+    const at = (x) => alpha[15 * w + x] / 255
+    // Halfway at the edge between pixels 39 and 40, 16% one deviation out and 2% two out.
+    for (const [away, want] of [[0, 0.5], [1, 0.159], [-1, 0.841], [2, 0.023]]) {
+      const x = 39.5 - away * deviation
+      const got = at(Math.floor(x)) + (at(Math.ceil(x)) - at(Math.floor(x))) * (x % 1)
+      assert.ok(Math.abs(got - want) < 0.025, `${deviation}: ${got} at ${away}, not ${want}`)
+    }
+  }
 })
 
 test('gradients read back from their CSS have its colors', () => {

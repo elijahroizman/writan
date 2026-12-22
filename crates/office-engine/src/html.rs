@@ -110,18 +110,10 @@ fn write_items<F>(
                 out.push_str("</span>");
             }
             Item::Rect { x, y, w, h, fill } => {
-                out.push_str(if role == Role::Line { "<div class=\"rc ik\" style=\"left:" } else { "<div class=\"rc\" style=\"left:" });
-                push_num(out, *x);
-                out.push_str("px;top:");
-                push_num(out, *y);
-                out.push_str("px;width:");
-                push_num(out, *w);
-                out.push_str("px;height:");
-                push_num(out, *h);
-                out.push_str("px");
+                let class = if role == Role::Line { " ik" } else { "" };
+                put(out, "<div class=\"rc^\" style=\"left:~px;top:~px;width:~px;height:~px", &[*x, *y, *w, *h], &[class]);
                 if let Some(bg) = fill.as_deref().filter(|f| !f.is_empty()) {
-                    out.push_str(";background:");
-                    push_esc(out, bg);
+                    put(out, ";background:^", &[], &[bg]);
                 }
                 out.push_str("\"></div>");
             }
@@ -131,111 +123,41 @@ fn write_items<F>(
                     _ => "solid",
                 };
                 if (*y1 - *y2).abs() < 0.01 {
-                    let x = x1.min(*x2);
-                    out.push_str("<div class=\"ln-h\" style=\"left:");
-                    push_num(out, x);
-                    out.push_str("px;top:");
-                    push_num(out, *y1 - *w / 2.0);
-                    out.push_str("px;width:");
-                    push_num(out, (*x2 - *x1).abs());
-                    out.push_str("px;border-top:");
-                    push_num(out, *w);
-                    out.push_str("px ");
-                    out.push_str(dash);
-                    out.push(' ');
-                    push_esc(out, color);
-                    out.push_str("\"></div>");
+                    let at = [x1.min(*x2), *y1 - *w / 2.0, (*x2 - *x1).abs(), *w];
+                    put(out, "<div class=\"ln-h\" style=\"left:~px;top:~px;width:~px;border-top:~px ^ ^\"></div>", &at, &[dash, color]);
                 } else if (*x1 - *x2).abs() < 0.01 {
-                    let y = y1.min(*y2);
-                    out.push_str("<div class=\"ln-v\" style=\"left:");
-                    push_num(out, *x1 - *w / 2.0);
-                    out.push_str("px;top:");
-                    push_num(out, y);
-                    out.push_str("px;height:");
-                    push_num(out, (*y2 - *y1).abs());
-                    out.push_str("px;border-left:");
-                    push_num(out, *w);
-                    out.push_str("px ");
-                    out.push_str(dash);
-                    out.push(' ');
-                    push_esc(out, color);
-                    out.push_str("\"></div>");
+                    let at = [*x1 - *w / 2.0, y1.min(*y2), (*y2 - *y1).abs(), *w];
+                    put(out, "<div class=\"ln-v\" style=\"left:~px;top:~px;height:~px;border-left:~px ^ ^\"></div>", &at, &[dash, color]);
                 } else {
-                    out.push_str("<svg class=\"pa\"><line x1=\"");
-                    push_num(out, *x1);
-                    out.push_str("\" y1=\"");
-                    push_num(out, *y1);
-                    out.push_str("\" x2=\"");
-                    push_num(out, *x2);
-                    out.push_str("\" y2=\"");
-                    push_num(out, *y2);
-                    out.push_str("\" stroke=\"");
-                    push_esc(out, color);
-                    out.push_str("\" stroke-width=\"");
-                    push_num(out, *w);
-                    out.push_str("\"/></svg>");
+                    let line = "<svg class=\"pa\"><line x1=\"~\" y1=\"~\" x2=\"~\" y2=\"~\" stroke=\"^\" stroke-width=\"~\"/></svg>";
+                    put(out, line, &[*x1, *y1, *x2, *y2, *w], &[color]);
                 }
             }
             Item::Image { x, y, w, h, media: media_id, crop, .. } if role.tint().is_some() => {
                 // The color, where the picture isn't clear.
                 let (Some(src), Some(tint)) = (media(media_id), role.tint()) else { continue };
-                let [l, t, r, b] = crop.unwrap_or([0.0, 0.0, 0.0, 0.0]);
-                let iw = *w / (1.0 - l - r).max(0.01);
-                let ih = *h / (1.0 - t - b).max(0.01);
-                out.push_str("<div class=\"rc\" style=\"left:");
-                push_num(out, *x);
-                out.push_str("px;top:");
-                push_num(out, *y);
-                out.push_str("px;width:");
-                push_num(out, *w);
-                out.push_str("px;height:");
-                push_num(out, *h);
-                out.push_str("px;-webkit-mask:url('");
-                push_esc(out, &src);
-                out.push_str("') ");
-                push_num(out, -l * iw);
-                out.push_str("px ");
-                push_num(out, -t * ih);
-                out.push_str("px/");
-                push_num(out, iw);
-                out.push_str("px ");
-                push_num(out, ih);
-                out.push_str("px no-repeat;background:");
-                push_esc(out, tint);
-                out.push_str("\"></div>");
+                let [l, t, r, b] = crop.unwrap_or_default();
+                let (iw, ih) = (*w / (1.0 - l - r).max(0.01), *h / (1.0 - t - b).max(0.01));
+                put(
+                    out,
+                    "<div class=\"rc\" style=\"left:~px;top:~px;width:~px;height:~px;-webkit-mask:url('^') ~px ~px/~px ~px no-repeat;background:^\"></div>",
+                    &[*x, *y, *w, *h, -l * iw, -t * ih, iw, ih],
+                    &[&src, tint],
+                );
             }
             Item::Image { x, y, w, h, media: media_id, crop, id } => {
                 let src = media(media_id);
-                out.push_str(if src.is_some() { "<div class=\"im\" style=\"left:" } else { "<div class=\"im missing\" style=\"left:" });
-                push_num(out, *x);
-                out.push_str("px;top:");
-                push_num(out, *y);
-                out.push_str("px;width:");
-                push_num(out, *w);
-                out.push_str("px;height:");
-                push_num(out, *h);
-                out.push_str("px\"");
-                if let Some(obj_id) = id.as_deref().filter(|s| !s.is_empty()) {
-                    out.push_str(" data-id=\"");
-                    push_esc(out, obj_id);
-                    out.push('"');
+                let missing = if src.is_some() { "" } else { " missing" };
+                put(out, "<div class=\"im^\" style=\"left:~px;top:~px;width:~px;height:~px\"", &[*x, *y, *w, *h], &[missing]);
+                if let Some(id) = id.as_deref().filter(|s| !s.is_empty()) {
+                    put(out, " data-id=\"^\"", &[], &[id]);
                 }
                 out.push('>');
                 if let Some(src) = src {
-                    let [l, t, r, b] = crop.unwrap_or([0.0, 0.0, 0.0, 0.0]);
-                    let iw = *w / (1.0 - l - r).max(0.01);
-                    let ih = *h / (1.0 - t - b).max(0.01);
-                    out.push_str("<img src=\"");
-                    push_esc(out, &src);
-                    out.push_str("\" draggable=\"false\" style=\"left:");
-                    push_num(out, -l * iw);
-                    out.push_str("px;top:");
-                    push_num(out, -t * ih);
-                    out.push_str("px;width:");
-                    push_num(out, iw);
-                    out.push_str("px;height:");
-                    push_num(out, ih);
-                    out.push_str("px\" alt=\"\">");
+                    let [l, t, r, b] = crop.unwrap_or_default();
+                    let (iw, ih) = (*w / (1.0 - l - r).max(0.01), *h / (1.0 - t - b).max(0.01));
+                    let img = "<img src=\"^\" draggable=\"false\" style=\"left:~px;top:~px;width:~px;height:~px\" alt=\"\">";
+                    put(out, img, &[-l * iw, -t * ih, iw, ih], &[&src]);
                 }
                 out.push_str("</div>");
             }
@@ -281,45 +203,22 @@ fn write_items<F>(
                 out.push_str("/></svg>");
             }
             Item::Group { x, y, w, h, rot, fh, fv, clip, id, items: children } => {
-                out.push_str("<div class=\"gr");
-                if *clip {
-                    out.push_str(" clip");
-                }
-                if id.as_deref() == Some("hf-dim") {
-                    out.push_str(" dim");
-                }
-                out.push_str("\" style=\"left:");
-                push_num(out, *x);
-                out.push_str("px;top:");
-                push_num(out, *y);
-                out.push_str("px;width:");
-                push_num(out, *w);
-                out.push_str("px;height:");
-                push_num(out, *h);
-                out.push_str("px");
+                let clip = if *clip { " clip" } else { "" };
+                let dim = if id.as_deref() == Some("hf-dim") { " dim" } else { "" };
+                put(out, "<div class=\"gr^^\" style=\"left:~px;top:~px;width:~px;height:~px", &[*x, *y, *w, *h], &[clip, dim]);
                 if *rot != 0.0 || *fh || *fv {
                     out.push_str(";transform:");
                     if *rot != 0.0 {
-                        out.push_str("rotate(");
-                        push_num(out, *rot);
-                        out.push_str("deg)");
-                        if *fh || *fv {
-                            out.push(' ');
-                        }
+                        put(out, "rotate(~deg)", &[*rot], &[]);
                     }
                     if *fh || *fv {
-                        out.push_str("scale(");
-                        out.push_str(if *fh { "-1" } else { "1" });
-                        out.push(',');
-                        out.push_str(if *fv { "-1" } else { "1" });
-                        out.push(')');
+                        let flip = |f: bool| if f { -1.0 } else { 1.0 };
+                        put(out, if *rot != 0.0 { " scale(~,~)" } else { "scale(~,~)" }, &[flip(*fh), flip(*fv)], &[]);
                     }
                 }
                 out.push('"');
-                if let Some(gid) = id.as_deref().filter(|s| !s.is_empty()) {
-                    out.push_str(" data-id=\"");
-                    push_esc(out, gid);
-                    out.push('"');
+                if let Some(id) = id.as_deref().filter(|s| !s.is_empty()) {
+                    put(out, " data-id=\"^\"", &[], &[id]);
                 }
                 out.push('>');
                 write_items(children, role, prefix, styles, measure, host, media, out);
@@ -327,40 +226,20 @@ fn write_items<F>(
             }
             Item::Tile { x, y, w, h, media: media_id, tx, ty, tw, th } => {
                 let src = media(media_id);
-                out.push_str(if src.is_some() { "<div class=\"im\" style=\"left:" } else { "<div class=\"im missing\" style=\"left:" });
-                push_num(out, *x);
-                out.push_str("px;top:");
-                push_num(out, *y);
-                out.push_str("px;width:");
-                push_num(out, *w);
-                out.push_str("px;height:");
-                push_num(out, *h);
-                out.push_str("px");
+                put(
+                    out,
+                    "<div class=\"im^\" style=\"left:~px;top:~px;width:~px;height:~px",
+                    &[*x, *y, *w, *h],
+                    &[if src.is_some() { "" } else { " missing" }],
+                );
                 if let Some(src) = src {
-                    out.push_str(";background:url('");
-                    push_esc(out, &src);
-                    out.push_str("') ");
-                    push_num(out, *tx);
-                    out.push_str("px ");
-                    push_num(out, *ty);
-                    out.push_str("px/");
-                    push_num(out, *tw);
-                    out.push_str("px ");
-                    push_num(out, *th);
-                    out.push_str("px");
+                    put(out, ";background:url('^') ~px ~px/~px ~px", &[*tx, *ty, *tw, *th], &[&src]);
                 }
                 out.push_str("\"></div>");
             }
+            Item::Layer(l) if l.tint.is_some() && l.blur > 0.0 && l.items.iter().all(|i| matches!(i, Item::Path { .. })) => cast(out, l),
             Item::Layer(l) => {
-                out.push_str("<div class=\"gr\" style=\"left:");
-                push_num(out, l.x);
-                out.push_str("px;top:");
-                push_num(out, l.y);
-                out.push_str("px;width:");
-                push_num(out, l.w);
-                out.push_str("px;height:");
-                push_num(out, l.h);
-                out.push_str("px");
+                put(out, "<div class=\"gr\" style=\"left:~px;top:~px;width:~px;height:~px", &[l.x, l.y, l.w, l.h], &[]);
                 push_layer(out, l);
                 out.push_str("\">");
                 let role = match &l.tint {
@@ -384,101 +263,142 @@ fn dash_attr(dash: &str, q: &str) -> String {
     }
 }
 
+/// Writes `text` with the next of `numbers` for each `~` and the next of `strings`, escaped, for each
+/// `^`. Each use is much smaller than pushing the pieces one by one, which is what text and paths, most
+/// of what's drawn, still do.
+#[inline(never)]
+pub fn put(out: &mut String, text: &str, numbers: &[f64], strings: &[&str]) {
+    let (mut numbers, mut strings) = (numbers.iter(), strings.iter());
+    for piece in text.split_inclusive(['~', '^']) {
+        if let Some(before) = piece.strip_suffix('~') {
+            out.push_str(before);
+            number(out, numbers.next().copied().unwrap_or(0.0));
+        } else if let Some(before) = piece.strip_suffix('^') {
+            out.push_str(before);
+            escaped(out, strings.next().unwrap_or(&""));
+        } else {
+            out.push_str(piece);
+        }
+    }
+}
+
+#[inline(never)]
+fn number(out: &mut String, v: f64) {
+    push_num(out, v);
+}
+
+#[inline(never)]
+fn escaped(out: &mut String, s: &str) {
+    push_esc(out, s);
+}
+
+/// An SVG picture in a style, as the start of what draws it.
+const SVG: &str = "url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22~%22 height=%22~%22%3E";
+
 /// What a layer does to its items, in CSS. Nothing here refers to an element by id: a slide's HTML
 /// is in the page several times (the slide, its thumbnail, a hidden tab's), and a hidden copy's
 /// gradient or clip path would be the one found.
 fn push_layer(out: &mut String, l: &Layer) {
     if let Some(alpha) = l.alpha {
-        out.push_str(";opacity:");
-        push_num(out, alpha);
+        put(out, ";opacity:~", &[alpha], &[]);
     }
-    if let Some(m) = l.m {
-        out.push_str(";transform-origin:0 0;transform:matrix(");
-        for (i, v) in m.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            // A share of the size needs more than hundredths.
-            let _ = write!(out, "{}", (v * 1e4).round() / 1e4 + 0.0);
-        }
-        out.push(')');
-    }
+    push_matrix(out, l, 0.0);
     if l.blur > 0.0 {
-        out.push_str(";filter:blur(");
-        push_num(out, l.blur);
-        out.push_str("px)");
+        put(out, ";filter:blur(~px)", &[l.blur], &[]);
     }
     if let Some([angle, from, solid, to, clear]) = l.fade {
-        out.push_str(";-webkit-mask:linear-gradient(");
-        push_num(out, angle);
-        for (at, alpha) in [(from, solid), (to, clear)] {
-            out.push_str(if at == from && alpha == solid { "deg,rgba(0,0,0," } else { ",rgba(0,0,0," });
-            push_num(out, alpha);
-            out.push_str(") ");
-            push_num(out, at * 100.0);
-            out.push('%');
-        }
-        out.push(')');
+        let numbers = [angle, solid, from * 100.0, clear, to * 100.0];
+        put(out, ";-webkit-mask:linear-gradient(~deg,rgba(0,0,0,~) ~%,rgba(0,0,0,~) ~%)", &numbers, &[]);
         return;
     }
     let Some(d) = l.path.as_deref() else { return };
-    if l.tile > 0.0 {
-        out.push_str(";-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22");
-        push_num(out, l.tile);
-        out.push_str("%22 height=%22");
-        push_num(out, l.tile);
-        out.push_str("%22%3E%3Cpath d=%22");
-        push_esc(out, d);
-        out.push_str("%22/%3E%3C/svg%3E') 0 0/");
-        push_num(out, l.tile);
-        out.push_str("px ");
-        push_num(out, l.tile);
-        out.push_str("px");
-        return;
+    let (w, h) = if l.tile > 0.0 { (l.tile, l.tile) } else { (l.w, l.h) };
+    if l.tile > 0.0 || l.soft > 0.0 || l.sw > 0.0 {
+        out.push_str(";-webkit-mask:");
+        put(out, SVG, &[w, h], &[]);
     }
-    if l.soft > 0.0 {
+    if l.tile > 0.0 {
+        put(out, "%3Cpath d=%22^%22/%3E%3C/svg%3E') 0 0/~px ~px", &[w, h], &[d]);
+    } else if l.soft > 0.0 {
         // The outline drawn in by half of that far, then blurred out to it.
-        push_mask(out, l, |out| {
-            out.push_str("%3Cfilter id=%22f%22%3E%3CfeGaussianBlur stdDeviation=%22");
-            push_num(out, l.soft / 4.0);
-            out.push_str("%22/%3E%3C/filter%3E%3Cmask id=%22m%22%3E%3Cpath fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%22");
-            push_num(out, l.soft);
-            out.push_str("%22 d=%22");
-            push_esc(out, d);
-            out.push_str("%22/%3E%3C/mask%3E%3Cg filter=%22url(%23f)%22%3E%3Cpath mask=%22url(%23m)%22 fill=%22%23fff%22 d=%22");
-            push_esc(out, d);
-            out.push_str("%22/%3E%3C/g%3E");
-        });
+        put(
+            out,
+            "%3Cfilter id=%22f%22%3E%3CfeGaussianBlur stdDeviation=%22~%22/%3E%3C/filter%3E%3Cmask id=%22m%22%3E%3Cpath fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%22~%22 d=%22^%22/%3E%3C/mask%3E%3Cg filter=%22url(%23f)%22%3E%3Cpath mask=%22url(%23m)%22 fill=%22%23fff%22 d=%22^%22/%3E%3C/g%3E%3C/svg%3E') 0 0/~px ~px no-repeat",
+            &[l.soft / 4.0, l.soft, w, h],
+            &[d, d],
+        );
     } else if l.sw > 0.0 {
-        push_mask(out, l, |out| {
-            out.push_str("%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%22");
-            push_num(out, l.sw);
-            out.push_str("%22");
-            out.push_str(&dash_attr(l.dash, "%22"));
-            out.push_str(" d=%22");
-            push_esc(out, d);
-            out.push_str("%22/%3E");
-        });
+        put(out, "%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%22~%22", &[l.sw], &[]);
+        out.push_str(&dash_attr(l.dash, "%22"));
+        put(out, " d=%22^%22/%3E%3C/svg%3E') 0 0/~px ~px no-repeat", &[w, h], &[d]);
     } else {
-        out.push_str(";clip-path:path('");
-        push_esc(out, d);
-        out.push_str("')");
+        put(out, ";clip-path:path('^')", &[], &[d]);
     }
 }
 
-/// A mask over a layer, drawn as SVG.
-fn push_mask(out: &mut String, l: &Layer, draw: impl FnOnce(&mut String)) {
-    out.push_str(";-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22");
-    push_num(out, l.w);
-    out.push_str("%22 height=%22");
-    push_num(out, l.h);
-    out.push_str("%22%3E");
-    draw(out);
-    out.push_str("%3C/svg%3E') 0 0/");
-    push_num(out, l.w);
-    out.push_str("px ");
-    push_num(out, l.h);
-    out.push_str("px no-repeat");
+/// A layer's matrix, about the point `past` in from its element's corner both ways.
+fn push_matrix(out: &mut String, l: &Layer, past: f64) {
+    let Some(m) = l.m else { return };
+    put(
+        out,
+        if past > 0.0 { ";transform-origin:~px ~px;transform:matrix(" } else { ";transform-origin:0 0;transform:matrix(" },
+        &[past; 2],
+        &[],
+    );
+    for (i, v) in m.iter().enumerate() {
+        // A share of the size needs more than hundredths.
+        let _ = write!(out, "{}{}", if i > 0 { "," } else { "" }, (v * 1e4).round() / 1e4 + 0.0);
+    }
+    out.push(')');
+}
+
+/// A shadow or glow of outlines alone, which most are: a box's own shadow, or its color through a
+/// picture of the outlines blurred. WebKit without a graphics card takes many times as long to blur elements, and that's what the
+/// Linux app draws with on such a computer.
+fn cast(out: &mut String, l: &Layer) {
+    // Room for the blur on each side.
+    let past = (l.blur * 3.0).ceil() + 1.0;
+    let (w, h) = (l.w + 2.0 * past, l.h + 2.0 * past);
+    // The style sheets place what's in a `gr`.
+    let class = if l.round.is_some() { "gr" } else { "rc" };
+    put(out, "<div class=\"^\" style=\"left:~px;top:~px;width:~px;height:~px", &[l.x - past, l.y - past, w, h], &[class]);
+    if let Some(alpha) = l.alpha {
+        put(out, ";opacity:~", &[alpha], &[]);
+    }
+    push_matrix(out, l, past);
+    let tint = l.tint.as_deref().unwrap_or("#000");
+    if let Some([inset, rx, ry]) = l.round {
+        // CSS leaves a shadow out where its box is, so the box is out of sight on the left.
+        let (at, side) = (past + inset, 2.0 * inset);
+        put(
+            out,
+            ";overflow:hidden\"><div class=\"rc\" style=\"left:~px;top:~px;width:~px;height:~px;border-radius:~px/~px;box-shadow:~px 0 ~px;color:^\"></div></div>",
+            &[at - w, at, l.w - side, l.h - side, rx, ry, w, 2.0 * l.blur],
+            &[tint],
+        );
+        return;
+    }
+    out.push_str(";-webkit-mask:");
+    put(out, SVG, &[w, h], &[]);
+    put(
+        out,
+        "%3Cfilter id=%22f%22 filterUnits=%22userSpaceOnUse%22 x=%22~%22 y=%22~%22 width=%22~%22 height=%22~%22%3E%3CfeGaussianBlur stdDeviation=%22~%22/%3E%3C/filter%3E%3Cg filter=%22url(%23f)%22 transform=%22translate(~ ~)%22 stroke-linejoin=%22round%22%3E",
+        &[-past, -past, w, h, l.blur, past, past],
+        &[],
+    );
+    for item in &l.items {
+        let Item::Path { x, y, d, fill, stroke, sw, dash, .. } = item else { continue };
+        put(out, "%3Cpath transform=%22translate(~ ~)%22 d=%22^%22", &[*x, *y], &[d]);
+        if fill.is_none() {
+            out.push_str(" fill=%22none%22");
+        }
+        if stroke.is_some() {
+            put(out, " stroke=%22%23000%22 stroke-width=%22~%22", &[*sw], &[]);
+            out.push_str(&dash_attr(dash, "%22"));
+        }
+        out.push_str("/%3E");
+    }
+    put(out, "%3C/g%3E%3C/svg%3E') 0 0/~px ~px no-repeat;background:^\"></div>", &[w, h], &[tint]);
 }
 
 /// Escapes `&`, `<`, `>`, and `"` for HTML text and double-quoted attribute values.
@@ -630,6 +550,49 @@ mod tests {
                 ],
                 ..Default::default()
             })),
+            Item::Layer(Box::new(Layer {
+                x: 1.0,
+                w: 9.0,
+                h: 9.0,
+                tint: Some("#abcdef".into()),
+                blur: 2.5,
+                alpha: Some(0.4),
+                m: Some([1.0, 0.0, 0.0, 1.0, 3.0, 4.0]),
+                items: vec![
+                    Item::Path {
+                        x: 0.0,
+                        y: 0.0,
+                        d: "M0 0L9 9".into(),
+                        fill: Some("#111".into()),
+                        stroke: None,
+                        sw: 0.0,
+                        dash: "solid",
+                        ink: false,
+                    },
+                    Item::Path {
+                        x: 1.0,
+                        y: 2.0,
+                        d: "M0 0".into(),
+                        fill: None,
+                        stroke: Some("#111".into()),
+                        sw: 1.5,
+                        dash: "dash",
+                        ink: false,
+                    },
+                ],
+                ..Default::default()
+            })),
+            Item::Layer(Box::new(Layer {
+                x: 2.0,
+                w: 90.0,
+                h: 40.5,
+                tint: Some("#abcdef".into()),
+                blur: 1.78,
+                alpha: Some(0.4),
+                round: Some([0.67, 8.67, 6.67]),
+                m: Some([1.02, 0.0, 0.0, 1.0, 3.0, 4.0]),
+                ..Default::default()
+            })),
             Item::Layer(Box::new(Layer { w: 9.0, h: 9.0, path: Some("M0 0H1V1H0Z".into()), tile: 8.0, ..Default::default() })),
             Item::Layer(Box::new(Layer { w: 9.0, h: 9.0, fade: Some([0.0, 0.0, 0.5, 0.35, 0.0]), ..Default::default() })),
             Item::Layer(Box::new(Layer { w: 9.0, h: 9.0, path: Some("M0 0L9 9Z".into()), soft: 8.0, ..Default::default() })),
@@ -719,6 +682,12 @@ mod tests {
         "<svg class=\"pa\" style=\"left:0px;top:0px\"><path class=\"sh\" fill=\"#abcdef\" d=\"M0 0L9 9\" stroke=\"none\"/></svg>",
         "<span class=\"w0_1\" style=\"left:0px;top:229.86px;color:#abcdef;background:none\">cast</span>",
         "<div class=\"rc\" style=\"left:1px;top:2px;width:80px;height:50px;-webkit-mask:url('blob:ok') -20px 0px/100px 50px no-repeat;background:#abcdef\"></div></div>",
+        "<div class=\"rc\" style=\"left:-8px;top:-9px;width:27px;height:27px;opacity:0.4;transform-origin:9px 9px;transform:matrix(1,0,0,1,3,4);-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2227%22 height=%2227%22%3E",
+        "%3Cfilter id=%22f%22 filterUnits=%22userSpaceOnUse%22 x=%22-9%22 y=%22-9%22 width=%2227%22 height=%2227%22%3E%3CfeGaussianBlur stdDeviation=%222.5%22/%3E%3C/filter%3E%3Cg filter=%22url(%23f)%22 transform=%22translate(9 9)%22 stroke-linejoin=%22round%22%3E",
+        "%3Cpath transform=%22translate(0 0)%22 d=%22M0 0L9 9%22/%3E%3Cpath transform=%22translate(1 2)%22 d=%22M0 0%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%221.5%22 stroke-dasharray=%226 4%22/%3E",
+        "%3C/g%3E%3C/svg%3E') 0 0/27px 27px no-repeat;background:#abcdef\"></div>",
+        "<div class=\"gr\" style=\"left:-5px;top:-7px;width:104px;height:54.5px;opacity:0.4;transform-origin:7px 7px;transform:matrix(1.02,0,0,1,3,4);overflow:hidden\">",
+        "<div class=\"rc\" style=\"left:-96.33px;top:7.67px;width:88.66px;height:39.16px;border-radius:8.67px/6.67px;box-shadow:104px 0 3.56px;color:#abcdef\"></div></div>",
         "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%228%22 height=%228%22%3E%3Cpath d=%22M0 0H1V1H0Z%22/%3E%3C/svg%3E') 0 0/8px 8px\"></div>",
         "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;-webkit-mask:linear-gradient(0deg,rgba(0,0,0,0.5) 0%,rgba(0,0,0,0) 35%)\"></div>",
         "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%229%22 height=%229%22%3E",

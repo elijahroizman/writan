@@ -149,6 +149,10 @@ pub struct Layer {
     /// They're blurred, by this standard deviation.
     #[serde(skip_serializing_if = "is_zero")]
     pub blur: f64,
+    /// Together they fill a box this far in from the layer's edges, with corners rounded this much
+    /// across and down. Every browser draws a box's shadow many times faster than one of an outline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<[f64; 3]>,
     /// The edges of `path` fade out over this far inside it.
     #[serde(skip_serializing_if = "is_zero")]
     pub soft: f64,

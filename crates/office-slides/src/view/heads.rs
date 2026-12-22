@@ -3,9 +3,8 @@
 //! less than those of a 2 pt line, as PowerPoint draws them.
 
 use office_core::xml::{ns, Element};
-use office_engine::display::r;
 
-use super::outline::{dist, Pt, Run, Seg};
+use super::outline::{self, dist, Pt, Run, Seg};
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 enum Kind {
@@ -134,21 +133,19 @@ impl Head {
         let (long, wide) = self.size(w);
         let away = dist(tip, from).max(1e-9);
         let back = [(from[0] - tip[0]) / away, (from[1] - tip[1]) / away];
-        // `x` back from the tip and `y` to its side.
-        let at = |x: f64, y: f64| {
-            let [px, py] = [tip[0] + back[0] * x - back[1] * y, tip[1] + back[1] * x + back[0] * y];
-            format!("{} {}", r(px), r(py))
+        // Points `x` back from the tip and `y` to its side, in the order `path` has them.
+        let draw = |path: &str, points: &[Pt]| {
+            let at = |p: &Pt| [tip[0] + back[0] * p[0] - back[1] * p[1], tip[1] + back[1] * p[0] + back[0] * p[1]];
+            outline::text(path, &points.iter().flat_map(at).collect::<Vec<_>>(), &[])
         };
         let half = wide / 2.0;
         match self.kind {
-            Kind::Triangle => format!("M{}L{}L{}Z", at(0.0, 0.0), at(long, half), at(long, -half)),
-            Kind::Stealth => format!("M{}L{}L{}L{}Z", at(0.0, 0.0), at(long, half), at(long * NOTCH, 0.0), at(long, -half)),
-            Kind::Diamond => format!("M{}L{}L{}L{}Z", at(-long / 2.0, 0.0), at(0.0, half), at(long / 2.0, 0.0), at(0.0, -half)),
+            Kind::Triangle => draw("M~ ~L~ ~L~ ~Z", &[[0.0, 0.0], [long, half], [long, -half]]),
+            Kind::Stealth => draw("M~ ~L~ ~L~ ~L~ ~Z", &[[0.0, 0.0], [long, half], [long * NOTCH, 0.0], [long, -half]]),
+            Kind::Diamond => draw("M~ ~L~ ~L~ ~L~ ~Z", &[[-long / 2.0, 0.0], [0.0, half], [long / 2.0, 0.0], [0.0, -half]]),
             Kind::Oval => {
-                let turn = r(back[1].atan2(back[0]).to_degrees());
-                let radii = format!("{} {} {turn}", r(long / 2.0), r(half));
-                let (a, b) = (at(-long / 2.0, 0.0), at(long / 2.0, 0.0));
-                format!("M{a}A{radii} 0 1 {b}A{radii} 0 1 {a}Z")
+                let arc = outline::text("A~ ~ ~ 0 1 ", &[long / 2.0, half, back[1].atan2(back[0]).to_degrees()], &[]);
+                draw(&format!("M~ ~{arc}~ ~{arc}~ ~Z"), &[[-long / 2.0, 0.0], [long / 2.0, 0.0], [-long / 2.0, 0.0]])
             }
             Kind::Open => {
                 // Two strokes from the back corners to where they meet, with round ends.
@@ -156,17 +153,11 @@ impl Head {
                 let arm = long.hypot(half);
                 let (nx, ny) = (half / arm * w / 2.0, long / arm * w / 2.0);
                 let sharp = w / 2.0 * arm / half;
-                let end = format!("A{0} {0} 0 0 0 ", r(w / 2.0));
-                let (outer, inner) = (tip - sharp, tip + sharp);
+                let end = outline::text("A~ ~ 0 0 0 ", &[w / 2.0; 2], &[]);
                 let (x, y) = (tip + long, half);
-                format!(
-                    "M{}L{}{end}{}L{}L{}{end}{}Z",
-                    at(outer, 0.0),
-                    at(x - nx, y + ny),
-                    at(x + nx, y - ny),
-                    at(inner, 0.0),
-                    at(x + nx, -y + ny),
-                    at(x - nx, -y - ny),
+                draw(
+                    &format!("M~ ~L~ ~{end}~ ~L~ ~L~ ~{end}~ ~Z"),
+                    &[[tip - sharp, 0.0], [x - nx, y + ny], [x + nx, y - ny], [tip + sharp, 0.0], [x + nx, -y + ny], [x - nx, -y - ny]],
                 )
             }
         }

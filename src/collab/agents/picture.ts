@@ -293,7 +293,7 @@ function apart(ctx: CanvasRenderingContext2D, it: Layer, draw: (ctx: CanvasRende
   const [top, height] = span(corners.map((p) => p.y), ctx.canvas.height)
   if (!(width > 0 && height > 0)) return
   const at = new DOMMatrix().translate(-left, -top).multiply(whole)
-  let canvas = like({ width, height })
+  let canvas = like({ width, height }, !!it.tint)
   const on = canvas.getContext('2d')!
   on.setTransform(at)
   draw(on)
@@ -317,7 +317,7 @@ function apart(ctx: CanvasRenderingContext2D, it: Layer, draw: (ctx: CanvasRende
   }
   if (it.soft && it.path) {
     // The outline drawn in by half of that far, then blurred out to it.
-    const shape = like(canvas)
+    const shape = like(canvas, true)
     const g = shape.getContext('2d')!
     g.setTransform(at)
     const path = new Path2D(it.path)
@@ -349,49 +349,158 @@ function apart(ctx: CanvasRenderingContext2D, it: Layer, draw: (ctx: CanvasRende
   canvas.width = canvas.height = 0
 }
 
-function like(size: { width: number; height: number }) {
+/** An empty canvas. One whose pixels are `read` back is kept in plain memory, not the graphics card's. */
+function like(size: { width: number; height: number }, read = false) {
   const canvas = document.createElement('canvas')
   canvas.width = size.width
   canvas.height = size.height
+  if (read) canvas.getContext('2d', { willReadFrequently: true })
   return canvas
 }
 
-/** What `from` draws, in one color and blurred: its shadow, with `from` itself out of sight. Frees `from`. */
+/**
+ * What `from` draws, in one color and blurred by `blur` pixels: its shadow. Frees `from`. A canvas has
+ * shadows of its own, but WebKit without a graphics card takes a tenth of a second for each.
+ */
 function cast(from: HTMLCanvasElement, blur: number, color: string) {
-  const canvas = like(from)
-  const ctx = canvas.getContext('2d')!
-  const away = from.width + Math.ceil(blur * 4) + 1
-  ctx.shadowColor = color
-  ctx.shadowBlur = blur * 2
-  ctx.shadowOffsetX = away
-  ctx.drawImage(from, -away, 0)
-  ctx.shadowColor = 'transparent'
-  from.width = from.height = 0
-  return canvas
+  // A wide blur has nothing fine in it, so it's worked out smaller and drawn back up.
+  const down = Math.max(1, blur / 3)
+  const [w, h] = [Math.max(1, Math.ceil(from.width / down)), Math.max(1, Math.ceil(from.height / down))]
+  let small = from
+  if (down > 1) {
+    small = like({ width: w, height: h }, true)
+    small.getContext('2d')!.drawImage(from, 0, 0, from.width / down, from.height / down)
+  }
+  const ctx = small.getContext('2d')!
+  const alpha = blurAlpha((y, rows) => ctx.getImageData(0, y, w, rows).data, w, h, blur / down)
+  const px = ctx.createImageData(w, h)
+  for (let i = 0; i < alpha.length; i++) px.data[i * 4 + 3] = alpha[i]
+  ctx.globalCompositeOperation = 'source-over'
+  ctx.putImageData(px, 0, 0)
+  ctx.resetTransform()
+  ctx.globalCompositeOperation = 'source-in'
+  ctx.fillStyle = color
+  ctx.fillRect(0, 0, w, h)
+  ctx.globalCompositeOperation = 'source-over'
+  if (small === from) return from
+  const out = like(from, true)
+  out.getContext('2d')!.drawImage(small, 0, 0, w * down, h * down)
+  from.width = from.height = small.width = small.height = 0
+  return out
+}
+
+/** How many pixels `blurAlpha` reads at a time. */
+const READ_AT_ONCE = 1 << 16
+
+/**
+ * How solid each pixel is once blurred as a Gaussian of this deviation does: three averages of the
+ * pixels around, each way. `read` gives some rows' pixels, a few at a time to save memory.
+ */
+export function blurAlpha(read: (y: number, rows: number) => Uint8ClampedArray, w: number, h: number, deviation: number): Uint8Array<ArrayBuffer> {
+  const blurs = deviation >= 0.3
+  // The widths of three averages that spread as far together.
+  const ideal = Math.sqrt(4 * deviation * deviation + 1)
+  const low = Math.floor(ideal) - (Math.floor(ideal) % 2 ? 0 : 1)
+  const lows = Math.round((12 * deviation * deviation - 3 * low * low - 12 * low - 9) / (-4 * low - 4))
+  const past = low + 3
+  // Blurred across, in 256ths, and turned on its side for each column to be a row.
+  const turned = new Uint16Array(blurs ? w * h : 0)
+  const out = new Uint8Array(w * h)
+  let line = new Float32Array(Math.max(w, h) + 2 * past)
+  let next = new Float32Array(line.length)
+  const blurLine = (count: number) => {
+    line.fill(0, past + count)
+    for (let n = 0; n < 3; n++) {
+      average(line, next, count, past, n < lows ? low : low + 2)
+      ;[line, next] = [next, line]
+      line.fill(0, past + count)
+    }
+  }
+  const rows = Math.max(1, Math.floor(READ_AT_ONCE / w))
+  for (let top = 0; top < h; top += rows) {
+    const px = read(top, Math.min(rows, h - top))
+    for (let i = 0; i * w * 4 < px.length; i++) {
+      if (!blurs) {
+        for (let x = 0; x < w; x++) out[(top + i) * w + x] = px[(i * w + x) * 4 + 3]
+        continue
+      }
+      for (let x = 0; x < w; x++) line[past + x] = px[(i * w + x) * 4 + 3]
+      blurLine(w)
+      for (let x = 0; x < w; x++) turned[x * h + top + i] = line[past + x] * 256
+    }
+  }
+  if (!blurs) return out
+  for (let x = 0; x < w; x++) {
+    for (let y = 0; y < h; y++) line[past + y] = turned[x * h + y] / 256
+    blurLine(h)
+    for (let y = 0; y < h; y++) out[y * w + x] = line[past + y] + 0.5
+  }
+  return out
+}
+
+/**
+ * Averages the `wide` numbers around each of `count`, which start at `at`. It's a small function
+ * without branches because most exports blur only a few pictures, and browsers are quicker to
+ * optimize one of those.
+ */
+function average(from: Float32Array, to: Float32Array, count: number, at: number, wide: number) {
+  const first = at - (wide - 1) / 2
+  let sum = 0
+  for (let i = 0; i < wide; i++) sum += from[first + i]
+  for (let i = 0; i < count; i++) {
+    to[at + i] = sum / wide
+    sum += from[first + i + wide] - from[first + i]
+  }
 }
 
 /** The most pixels a side of a layer's own picture has. */
 const MAX_LAYER = 4096
 
-/** A layer drawn alone, and where it goes, for a PDF. Null when there's nothing to see. */
-export async function layerPicture(it: Layer, styles: Styles, media: MediaCache): Promise<{ canvas: HTMLCanvasElement; box: Box } | null> {
+/** Where a layer's own picture goes. Null when there's nothing to see. */
+export function layerBox(it: Layer): Box | null {
   const past = (it.blur ?? 0) * 3
   const m = new DOMMatrix(it.m)
   const corners = [[-past, -past], [it.w + past, -past], [-past, it.h + past], [it.w + past, it.h + past]].map(([x, y]) => m.transformPoint({ x, y }))
   const [xs, ys] = [corners.map((p) => it.x + p.x), corners.map((p) => it.y + p.y)]
   const box = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) }
-  if (!(box.w > 0 && box.h > 0)) return null
-  // A blurred shadow needs few pixels; anything with an edge is as sharp as a good print.
-  const sharp = it.tint && it.blur ? Math.min(2, Math.max(0.5, 2 / it.blur)) : 2
-  const scale = Math.min(sharp, MAX_LAYER / box.w, MAX_LAYER / box.h)
+  return box.w > 0 && box.h > 0 ? box : null
+}
+
+/** What a layer looks like alone, in its `layerBox`, for a PDF. */
+export async function layerPicture(it: Layer, box: Box, styles: Styles, media: MediaCache): Promise<HTMLCanvasElement> {
   const images = await pictures(it.items, media)
-  const canvas = like({ width: Math.max(1, Math.ceil(box.w * scale)), height: Math.max(1, Math.ceil(box.h * scale)) })
-  const ctx = canvas.getContext('2d', { willReadFrequently: true })!
+  // Its edges are as sharp as a good print.
+  const scale = Math.min(2, MAX_LAYER / box.w, MAX_LAYER / box.h)
+  const canvas = like({ width: Math.max(1, Math.ceil(box.w * scale)), height: Math.max(1, Math.ceil(box.h * scale)) }, true)
+  const ctx = canvas.getContext('2d')!
   ctx.scale(canvas.width / box.w, canvas.height / box.h)
   ctx.translate(-box.x, -box.y)
   ctx.textBaseline = 'alphabetic'
   paint(ctx, [it], styles, images)
-  return { canvas, box }
+  return canvas
+}
+
+/**
+ * How solid a shadow or glow is over its `layerBox`, row by row, which is all a PDF needs besides
+ * its color. The more it's blurred, the fewer pixels that takes.
+ */
+export async function layerCoverage(it: Layer, box: Box, styles: Styles, media: MediaCache): Promise<{ alpha: Uint8Array<ArrayBuffer>; width: number; height: number }> {
+  const images = await pictures(it.items, media)
+  const [a, b, c, d, e, f] = it.m ?? [1, 0, 0, 1, 0, 0]
+  const blur = (it.blur ?? 0) * Math.sqrt(Math.abs(a * d - b * c))
+  const scale = Math.min(2, blur ? 1.6 / blur : 2, MAX_LAYER / box.w, MAX_LAYER / box.h)
+  const [width, height] = [Math.max(1, Math.ceil(box.w * scale)), Math.max(1, Math.ceil(box.h * scale))]
+  const canvas = like({ width, height }, true)
+  const ctx = canvas.getContext('2d')!
+  ctx.scale(width / box.w, height / box.h)
+  ctx.translate(-box.x, -box.y)
+  ctx.transform(a, b, c, d, e, f)
+  ctx.textBaseline = 'alphabetic'
+  paint(ctx, it.items, styles, images)
+  const alpha = blurAlpha((y, rows) => ctx.getImageData(0, y, width, rows).data, width, height, blur * scale)
+  canvas.width = canvas.height = 0
+  if (it.alpha !== undefined) for (let i = 0; i < alpha.length; i++) alpha[i] = alpha[i] * it.alpha + 0.5
+  return { alpha, width, height }
 }
 
 /** Repeats a picture over a box. It's drawn once at the size it shows, so a big one scaled down stays smooth. */

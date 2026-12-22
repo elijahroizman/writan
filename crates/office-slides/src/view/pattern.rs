@@ -5,6 +5,7 @@ use office_core::xml::{ns, Element};
 use office_engine::display::{r, Item, Layer};
 
 use super::fills::{themed, Area};
+use super::outline::text;
 use super::text::Paint;
 
 /// DrawingML's patterns, a byte for each row and its highest bit at the left. They're the hatches of
@@ -135,7 +136,7 @@ impl Pattern {
                     x += 1;
                 }
                 if x > from {
-                    out += &format!("M{from} {y}H{x}V{}H{from}Z", y + 1);
+                    out += &text("M~ ~H~V~H~Z", &[from, y, x, y + 1, from].map(|v| v as f64), &[]);
                 }
                 x += 1;
             }

@@ -8,6 +8,7 @@ use office_engine::display::{r, Item, Layer};
 use office_engine::geometry::PathFill;
 
 use super::blip::{Found, Owner, Picture};
+use super::outline::text;
 use super::pattern::Pattern;
 use super::text::Paint;
 
@@ -150,12 +151,21 @@ impl Gradient {
         let mut stops: Vec<Stop> = xml
             .child(ns::A, "gsLst")?
             .children_named(ns::A, "gs")
+            // More than any app writes: each is drawn, and put in order one by one.
+            .take(256)
             .filter_map(|g| Some((share(g, "pos").clamp(0.0, 1.0), paint.color(&themed(Color::in_drawingml(g)?, with)))))
             .collect();
         if stops.is_empty() {
             return None;
         }
-        stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // They're nearly always in order already, and are few.
+        for i in 1..stops.len() {
+            let mut at = i;
+            while at > 0 && stops[at - 1].0 > stops[at].0 {
+                stops.swap(at - 1, at);
+                at -= 1;
+            }
+        }
         let shape = match xml.child(ns::A, "path") {
             Some(p) => Shape::Path {
                 path: match p.attr("path") {
@@ -214,8 +224,8 @@ impl Gradient {
         match self.shape {
             Shape::Linear { angle, .. } => linear(angle, self.stops.iter().copied()),
             Shape::Path { to, .. } => {
-                let [x, y] = [focus(to[0], to[2]), focus(to[1], to[3])].map(|v| r(v.clamp(0.0, 1.0) * 100.0));
-                format!("radial-gradient(circle at {x}% {y}%{})", listed(self.stops.iter().copied()))
+                let at = [focus(to[0], to[2]), focus(to[1], to[3])].map(|v| v.clamp(0.0, 1.0) * 100.0);
+                text("radial-gradient(circle at ~% ~%^)", &at, &[&listed(self.stops.iter().copied())])
             }
         }
     }
@@ -295,10 +305,7 @@ impl Gradient {
         let show = |d: String, item: Item| {
             Item::Layer(Box::new(Layer { x: 0.0, y: 0.0, w: r(x1), h: r(y1), path: Some(d), items: vec![item], ..Default::default() }))
         };
-        let quad = |p: [f64; 8]| {
-            let [a, b, c, d, e, f, g, h] = p.map(r);
-            format!("M{a} {b}L{c} {d}L{e} {f}L{g} {h}Z")
-        };
+        let quad = |p: [f64; 8]| text("M~ ~L~ ~L~ ~L~ ~Z", &p, &[]);
         let above = quad([x0, y0, x1, y0, fx1, fy0, fx0, fy0]) + &quad([x0, y1, x1, y1, fx1, fy1, fx0, fy1]);
         // The colors meet along the diagonals. Solid ones go a little under each other there, so
         // what's behind doesn't show between them.
@@ -322,21 +329,15 @@ impl Gradient {
         };
         let (px, py) = (a.x + a.w * focus(to[0], to[2]), a.y + a.h * focus(to[1], to[3]));
         if (px - cx).abs() < 0.5 && (py - cy).abs() < 0.5 {
-            let shape = if ellipse { format!("ellipse {}px {}px", r(rx), r(ry)) } else { format!("circle {}px", r(rx)) };
-            let css = format!("radial-gradient({shape} at {}px {}px{})", r(cx - a.x), r(cy - a.y), listed(self.stops.iter().copied()));
+            let shape = text(if ellipse { "ellipse ~px ~px" } else { "circle ~px" }, &[rx, ry], &[]);
+            let css = text("radial-gradient(^ at ~px ~px^)", &[cx - a.x, cy - a.y], &[&shape, &listed(self.stops.iter().copied())]);
             return (vec![fill(a.x, a.y, a.w, a.h, css)], false);
         }
         if !self.opaque() {
             // Clear circles would show through each other: this has the same colors at the point and
             // at the corner furthest from it, and is close between.
             let reach = (px - x0).max(x1 - px).hypot((py - y0).max(y1 - py));
-            let css = format!(
-                "radial-gradient(circle {}px at {}px {}px{})",
-                r(reach),
-                r(px - a.x),
-                r(py - a.y),
-                listed(self.stops.iter().copied())
-            );
+            let css = text("radial-gradient(circle ~px at ~px ~px^)", &[reach, px - a.x, py - a.y], &[&listed(self.stops.iter().copied())]);
             return (vec![fill(a.x, a.y, a.w, a.h, css)], false);
         }
         let last = self.stops[self.stops.len() - 1].1;
@@ -355,8 +356,8 @@ impl Gradient {
         for i in (0..steps).rev() {
             let s = (i + 1) as f64 / steps as f64;
             let (x, y, rx, ry) = (px + s * (cx - px), py + s * (cy - py), s * rx, s * ry);
-            let [l, y, w, a, b] = [x - rx, y, 2.0 * rx, rx, ry].map(r);
-            let d = format!("M{l} {y}A{a} {b} 0 0 1 {} {y}A{a} {b} 0 0 1 {l} {y}Z", r(l + w));
+            let (l, end) = (x - rx, x + rx);
+            let d = text("M~ ~A~ ~ 0 0 1 ~ ~A~ ~ 0 0 1 ~ ~Z", &[l, y, rx, ry, end, y, rx, ry, l, y], &[]);
             let color = self.at((i as f64 + 0.5) / steps as f64);
             out.push(Item::Path { x: 0.0, y: 0.0, d, fill: Some(color.css()), stroke: None, sw: 0.0, dash: "solid", ink: false });
         }
@@ -377,8 +378,7 @@ impl Gradient {
 
 /// A box (left, top, right, bottom) as an outline.
 pub fn boxed(b: [f64; 4]) -> String {
-    let [l, t, rr, b] = b.map(r);
-    format!("M{l} {t}H{rr}V{b}H{l}Z")
+    text("M~ ~H~V~H~Z", &[b[0], b[1], b[2], b[3], b[0]], &[])
 }
 
 /// A percentage as a share. No slide has one past a million percent, and a PDF can't hold where that
@@ -408,7 +408,7 @@ fn fill(x: f64, y: f64, w: f64, h: f64, css: String) -> Item {
 
 /// A CSS linear gradient. DrawingML's angles start from left to right, CSS's from up.
 fn linear(angle: f64, stops: impl Iterator<Item = Stop>) -> String {
-    format!("linear-gradient({}deg{})", r((angle + 90.0).rem_euclid(360.0)), listed(stops))
+    text("linear-gradient(~deg^)", &[(angle + 90.0).rem_euclid(360.0)], &[&listed(stops)])
 }
 
 fn listed(stops: impl Iterator<Item = Stop>) -> String {
@@ -416,7 +416,7 @@ fn listed(stops: impl Iterator<Item = Stop>) -> String {
     if let [only] = stops[..] {
         stops.push(only);
     }
-    stops.iter().map(|(at, c)| format!(",{} {}%", c.css(), r(at * 100.0) + 0.0)).collect()
+    stops.iter().map(|(at, c)| text(",^ ~%", &[at * 100.0], &[&c.css()])).collect()
 }
 
 /// Between two colors: `rgb` gives how far each channel is (told whether it gets lighter).

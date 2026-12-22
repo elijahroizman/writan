@@ -87,8 +87,9 @@ export function pageColor(css: string, role: PageRole, dark = current): string {
 // are classes (the style sheet's). Characters in text and links are escaped, so `"` only ever
 // closes an attribute and `<` only ever opens an element.
 // A path marked `ik` is an equation's glyphs, so its fill is text; a rectangle marked `ik` is what a
-// line is filled with; a path marked `sh` is all shadow, its stroke too. Text says its color itself only in a shadow, which text is drawn over.
-const COLORS = /(<span class="[^"]*" style="[^"]*;color:)([^";]*)(;background:none")|(<path class="sh" fill=")([^"<>]*)(" d="[^"]*" stroke=")([^"<>]*)(")|(<div class="rc" style="[^"]*;background:)([^"<>]*)(")|(<div class="rc ik" style="[^"]*;background:)([^"<>]*)(")|(<div class="ln-[hv]" style="[^"]*;border-(?:top|left):[\d.]+px [a-z]+ )([^"<>]*)(")|(<path class="ik" fill=")([^"<>]*)(")|( fill=")([^"<>]*)(")|( stroke=")([^"<>]*)(")/g
+// line is filled with; a path marked `sh` is all shadow, its stroke too. Text says its
+// color itself only in a shadow, which text is drawn over, and so does a box that's all shadow.
+const COLORS = /(<span class="[^"]*" style="[^"]*;color:)([^";]*)(;background:none")|(<path class="sh" fill=")([^"<>]*)(" d="[^"]*" stroke=")([^"<>]*)(")|(<div class="rc" style="[^"]*;(?:background|color):)([^"<>]*)(")|(<div class="rc ik" style="[^"]*;background:)([^"<>]*)(")|(<div class="ln-[hv]" style="[^"]*;border-(?:top|left):[\d.]+px [a-z]+ )([^"<>]*)(")|(<path class="ik" fill=")([^"<>]*)(")|( fill=")([^"<>]*)(")|( stroke=")([^"<>]*)(")/g
 
 function mapAll(html: string, dark: DarkPage, lines: PageRole): string {
   return html.replace(COLORS, (all, castA, cast, castZ, shA, sh, shB, edge, shZ, bgA, bg, bgZ, barA, bar, barZ, lineA, line, lineZ, inkA, ink, inkZ, fillA, fill, fillZ, strokeA, stroke, strokeZ) => {
