@@ -73,8 +73,29 @@ fn theme_color(el: &Element, [color, tint, shade]: [&str; 3]) -> Option<Color> {
     })
 }
 
-/// The color behind a paragraph or run (`w:shd`), or `None` for no color.
+/// The color behind a paragraph, a run or a table cell (`w:shd`), or `None` for no color. A pattern
+/// is the one color it looks like: the share of the pattern's color its dots or stripes cover,
+/// mixed into the fill's.
 pub fn read_shading(shd: &Element) -> Option<Color> {
+    let ink = match val(shd).unwrap_or("clear") {
+        "clear" | "nil" => 0.0,
+        "solid" => 1.0,
+        "diagCross" | "horzCross" | "reverseDiagStripe" | "diagStripe" | "horzStripe" | "vertStripe" => 0.5,
+        "thinDiagCross" | "thinHorzCross" => 0.4,
+        "thinReverseDiagStripe" | "thinDiagStripe" | "thinHorzStripe" | "thinVertStripe" => 0.25,
+        // Word's names leave out the half: 12 is 12.5%.
+        "pct12" => 0.125,
+        "pct37" => 0.375,
+        "pct62" => 0.625,
+        "pct87" => 0.875,
+        v => v.strip_prefix("pct").and_then(|n| n.parse::<f64>().ok()).map_or(0.0, |n| (n / 100.0).clamp(0.0, 1.0)),
+    };
+    if ink > 0.0 {
+        let rgb = |k: &str, auto: Rgb| shd.attr_ns(ns::W, k).and_then(Rgb::parse).unwrap_or(auto);
+        let (dots, fill) = (rgb("color", Rgb::BLACK), rgb("fill", Rgb::WHITE));
+        let mix = |a: u8, b: u8| (f64::from(a) * ink + f64::from(b) * (1.0 - ink)).round() as u8;
+        return Some(Color::rgb(Rgb(mix(dots.0, fill.0), mix(dots.1, fill.1), mix(dots.2, fill.2))));
+    }
     // Word writes the color a theme color came to beside its name.
     let fill = shd.attr_ns(ns::W, "fill").and_then(Rgb::parse).map(Color::rgb);
     fill.or_else(|| theme_color(shd, ["themeFill", "themeFillTint", "themeFillShade"]))
@@ -588,6 +609,19 @@ mod tests {
         // Shade BF (191/255, a hair under 75%) is Word's "Darker 25%": Word itself writes 2F5496 for it.
         let c = p.color.unwrap();
         assert_eq!(c.resolve(&|n| (n == "accent1").then_some(Rgb(0x44, 0x72, 0xC4))).rgb, Rgb(0x2F, 0x54, 0x96));
+    }
+
+    #[test]
+    fn pattern_shading_is_the_color_it_looks_like() {
+        let shade = |v: &str, color: &str, fill: &str| {
+            let xml = format!(r#"<w:shd xmlns:w="{}" w:val="{v}" w:color="{color}" w:fill="{fill}"/>"#, ns::W);
+            read_shading(&parse_element(&xml).unwrap()).map(|c| c.resolve(&|_| None).rgb.hex())
+        };
+        assert_eq!(shade("clear", "auto", "FFE599").as_deref(), Some("FFE599"));
+        assert_eq!(shade("clear", "auto", "auto"), None);
+        assert_eq!(shade("pct30", "FFFF00", "auto").as_deref(), Some("FFFFB3"));
+        assert_eq!(shade("solid", "000080", "FFFFFF").as_deref(), Some("000080"));
+        assert_eq!(shade("pct12", "auto", "auto").as_deref(), Some("DFDFDF"));
     }
 
     #[test]

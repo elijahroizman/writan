@@ -1,4 +1,4 @@
-use super::props::{read_para_props, read_run_props, val};
+use super::props::{read_para_props, read_run_props, read_shading, val};
 use crate::formats::common::{expect_root, read_theme, rel_attr, shell, PartRels};
 use crate::model::{
     Block, Body, BreakKind, Cell, Change, Document, Image, Inline, Kind, Link, Origin, Paragraph, Row, Run, Table, Tracked,
@@ -467,11 +467,7 @@ fn read_table(tbl: &Element, rels: &PartRels, doc: &mut Document, preview: bool)
                 tcpr.and_then(|p| p.child(ns::W, "gridSpan")).and_then(val).and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, room);
             // vMerge="restart" starts a row span; a bare vMerge continues one.
             let continued = tcpr.and_then(|p| p.child(ns::W, "vMerge")).is_some_and(|m| val(m) != Some("restart"));
-            let fill = tcpr
-                .and_then(|p| p.child(ns::W, "shd"))
-                .and_then(|s| s.attr_ns(ns::W, "fill"))
-                .and_then(crate::drawing::Rgb::parse)
-                .map(crate::drawing::Color::rgb);
+            let fill = tcpr.and_then(|p| p.child(ns::W, "shd")).and_then(read_shading);
             cells.push(Cell {
                 blocks: read_blocks(tc, rels, doc, preview, |e| e.is(ns::W, "tcPr")),
                 // A covered cell's span is its owner's business.
