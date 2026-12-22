@@ -341,7 +341,7 @@ impl WordView {
                 if let Inline::Raw { xml } = inline {
                     if let Some(name) = bookmark_name(xml) {
                         let text = marked_text(p, i, xml);
-                        out.marks.insert(name.to_string(), Bookmark { path: path.clone(), offset, text });
+                        out.marks.entry(name.to_string()).or_insert(Bookmark { path: path.clone(), offset, text });
                     }
                 }
                 offset += text::inline_len(inline);

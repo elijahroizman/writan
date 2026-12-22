@@ -328,7 +328,7 @@ fn one_table_updates_on_its_own_or_only_its_pages() {
     v.insert_text(" more");
     assert_eq!(v.update_table(&mut host, 0, true).tables, 1);
     assert_eq!((lines(&v, 0), lines(&v, 1)), (vec!["One\t2".into(), "".into()], vec!["One\t1".to_string(), "".into()]));
-    v.update_table(&mut host, 3, false);
+    v.update_table(&mut host, 2, false);
     assert_eq!((lines(&v, 0), lines(&v, 1)), (vec!["One\t2".into(), "".into()], vec!["One more\t2".to_string(), "".into()]));
     // The menu for the one under the pointer.
     v.layout(&mut host);
@@ -359,7 +359,7 @@ fn removing_a_table_keeps_what_shares_its_paragraphs() {
     let mut v = doc(&[first, last, heading(1, "One")].concat());
     update(&mut v);
     let before = saved(&mut v);
-    assert!(v.remove_table(&mut host, 1));
+    assert!(v.remove_table(&mut host, 0));
     let xml = saved(&mut v);
     assert!(xml.contains("See: ") && xml.contains(r#"<w:pgSz w:w="11906" w:h="16838"/>"#) && !xml.contains("fldChar"), "{xml}");
     v.undo();
@@ -385,5 +385,113 @@ fn people_sharing_a_document_get_the_same_table() {
     room.sync();
     for v in &room.views {
         assert_eq!(lines(v, 0), ["One\t1", "Two more\t1", ""]);
+    }
+}
+
+#[test]
+fn a_reference_beside_a_table_stays() {
+    let mut host = FixedMeasurer::default();
+    let first = format!("<w:p>{}{}</w:p>", field("REF nowhere", "clause 9"), begin(r"TOC \o \h"));
+    let mut v = doc(&[first, format!("<w:p>{}</w:p>", code("end")), heading(1, "One")].concat());
+    let clean = |v: &mut WordView| {
+        let xml = saved(v);
+        let n = |kind: &str| xml.matches(&format!(r#"w:fldCharType="{kind}""#)).count();
+        (xml.contains("clause 9"), n("begin"), n("separate"), n("end"))
+    };
+    update(&mut v);
+    assert_eq!(lines(&v, 0), ["clause 9One\t1", ""]);
+    assert_eq!(clean(&mut v), (true, 3, 3, 3));
+    assert!(v.remove_table(&mut host, 0));
+    assert_eq!(clean(&mut v), (true, 1, 1, 1));
+}
+
+#[test]
+fn removing_a_table_leaves_the_rest_of_a_content_control() {
+    let mut host = FixedMeasurer::default();
+    let control = |inside: &str| format!("<w:sdt><w:sdtPr/><w:sdtContent>{inside}</w:sdtContent></w:sdt>");
+    let text = para("Normal", &run("Keep me"));
+    let mut v = doc(&[control(&(text.clone() + &table(r"TOC \o \h") + &text)), heading(1, "One")].concat());
+    update(&mut v);
+    assert!(v.remove_table(&mut host, 0));
+    let xml = saved(&mut v);
+    assert_eq!((xml.matches("Keep me").count(), xml.matches("fldChar").count(), xml.matches("<w:sdt>").count()), (2, 0, 1), "{xml}");
+    // Two in one control: neither is taken for the other.
+    let mut v = doc(&[control(&(table("TOC") + &text + &table("TOC"))), heading(1, "One")].concat());
+    assert!(!v.remove_table(&mut host, 0));
+}
+
+#[test]
+fn where_two_tables_share_a_paragraph_the_one_starting_there_is_meant() {
+    let mut host = FixedMeasurer::default();
+    let shared = format!("<w:p>{}{}</w:p>", code("end"), begin(r"TOC \o 2 \h"));
+    let first = format!("<w:p>{}</w:p>", begin(r"TOC \o 1 \h"));
+    let last = para("Heading1", &(code("end") + &run("One")));
+    let mut v = doc(&[first, shared, last, heading(2, "Two")].concat());
+    let done = v.update_table(&mut host, 1, false);
+    assert_eq!((done.tables, lines(&v, 0)[0].as_str(), lines(&v, 1)[0].as_str()), (1, "", "Two\t1"));
+    // The heading the second ends in isn't part of it.
+    assert_eq!(v.update_table(&mut host, 2, false).tables, 0);
+    assert!(!v.remove_table(&mut host, 2) && v.remove_table(&mut host, 1));
+    update(&mut v);
+    assert_eq!(lines(&v, 0)[0], "One\t1");
+}
+
+#[test]
+fn a_table_that_would_come_out_empty_stays() {
+    let mut v = doc(&[table(r#"TOC \o "1-3" \n"#), heading(1, "One")].concat());
+    update(&mut v);
+    assert_eq!(lines(&v, 0), ["One", ""]);
+    v.delete_blocks(&[], 2, 2).unwrap_or_else(|_| v.set_selection(caret(2, 0)));
+    if v.body().len() > 2 {
+        v.set_style("Normal");
+    }
+    assert_eq!(update(&mut v).tables_skipped, 1);
+    assert_eq!(lines(&v, 0), ["One", ""]);
+}
+
+#[test]
+fn page_numbers_with_the_chapters_in_front_are_left_alone() {
+    let mut host = FixedMeasurer::default();
+    let mut v = doc(&[table(r"TOC \o \h"), heading(1, "One"), on_new_page(1, "Two")].concat());
+    update(&mut v);
+    let mut v = edited(&mut v, |xml| {
+        xml.replace("<w:t>1</w:t>", "<w:t>9</w:t>").replacen("<w:pgSz ", r#"<w:pgNumType w:chapStyle="1"/><w:pgSz "#, 1)
+    });
+    let before = lines(&v, 0);
+    assert_eq!(v.update_table(&mut host, 0, true).tables_skipped, 1);
+    assert_eq!(lines(&v, 0), before);
+}
+
+#[test]
+fn emphasis_added_to_an_entry_stays() {
+    let partly = r#"<w:r><w:t xml:space="preserve">A </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>Book</w:t></w:r>"#;
+    let mut v = doc(&[table(r"TOC \o \h"), para("Heading1", partly)].concat());
+    update(&mut v);
+    let mut v = edited(&mut v, |xml| {
+        let at = xml.find("A </w:t>").unwrap();
+        let run = xml[..at].rfind("<w:noProof/>").unwrap();
+        format!("{}<w:i/>{}", &xml[..run], &xml[run..])
+    });
+    let before = saved(&mut v);
+    assert!(before.contains("<w:i/>"));
+    update(&mut v);
+    assert_eq!(saved(&mut v), before);
+}
+
+#[test]
+fn two_people_updating_different_tables_mark_headings_apart() {
+    let bytes = doc(&[table(r"TOC \o 1 \h"), table(r"TOC \o 2 \h"), heading(1, "One"), heading(2, "Two")].concat()).save().unwrap();
+    let mut host = FixedMeasurer::default();
+    let mut room = collab::TestRoom::from_views((0..2).map(|_| WordView::open(&bytes).unwrap()).collect());
+    room.views[0].update_table(&mut host, 0, false);
+    room.views[1].update_table(&mut host, 2, false);
+    room.sync();
+    for v in &mut room.views {
+        assert_eq!((lines(v, 0)[0].as_str(), lines(v, 1)[0].as_str()), ("One\t1", "Two\t1"));
+        let xml = saved(v);
+        for what in ["w:name=\"_Toc", "<w:bookmarkStart w:id=\""] {
+            let all: Vec<&str> = xml.split(what).skip(1).map(|s| s.split('"').next().unwrap()).collect();
+            assert!(all.len() == 2 && all[0] != all[1], "{what}: {all:?}");
+        }
     }
 }

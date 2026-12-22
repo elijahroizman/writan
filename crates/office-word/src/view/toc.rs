@@ -242,6 +242,11 @@ pub(super) fn tables(blocks: &[Block]) -> Vec<Toc> {
     out
 }
 
+/// Which of `tables` a block shows: the one starting there, where another ends in the same block.
+fn shown_at(tables: &[Toc], block: usize) -> Option<usize> {
+    tables.iter().rposition(|t| (t.first..=t.within).contains(&block))
+}
+
 /// Whether a field from an earlier paragraph ends in this one before anything it says.
 fn ends_first(p: &Paragraph) -> bool {
     for inline in &p.content {
@@ -300,30 +305,40 @@ fn words(local: &str, text: &str) -> Element {
     Element::new(ns::W, local).with_attr(ns::XML, "space", "preserve").with_text(text)
 }
 
-/// Where the field that opens in a paragraph's children starts its result, and where the one
-/// open at the start of them (or opened there) ends: the child after the first, and the child
-/// holding the second.
-fn field_edges(p: &Element, open: usize) -> (Option<usize>, Option<usize>) {
-    let (mut depth, mut start, mut end) = (open, None, None);
-    let mut begun = open > 0;
+/// Where a table's field is among a paragraph's children: the one it opens in, the first of its
+/// result, and the one it ends in. `inside` when the paragraph starts within it.
+fn table_edges(p: &Element, inside: bool) -> (Option<usize>, Option<usize>, Option<usize>) {
+    let (mut begin, mut start, mut end) = (None, None, None);
+    // The fields open: where each starts, its code, and whether it's the table.
+    let mut open: Vec<(usize, String, bool)> = Vec::new();
+    if inside {
+        open.push((0, String::new(), true));
+    }
     for (i, n) in p.children.iter().enumerate() {
         let Node::Element(c) = n else { continue };
         field_marks(c, &mut |mark| match mark {
-            Mark::Begin => {
-                depth += 1;
-                begun = true;
+            _ if end.is_some() => {}
+            Mark::Begin => open.push((i, String::new(), false)),
+            Mark::Code(code) => {
+                if let Some((_, instr, false)) = open.last_mut() {
+                    instr.push_str(&code.text());
+                }
             }
-            Mark::Separate if depth == 1 && start.is_none() && open == 0 => start = Some(i + 1),
+            Mark::Separate => {
+                if let [(at, instr, table)] = &mut open[..] {
+                    if !*table && Lists::parse(instr).is_some() {
+                        (begin, start, *table) = (Some(*at), Some(i + 1), true);
+                    }
+                }
+            }
             Mark::End => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 && begun && end.is_none() {
+                if let Some((.., true)) = open.pop() {
                     end = Some(i);
                 }
             }
-            _ => {}
         });
     }
-    (start, end)
+    (begin, start, end)
 }
 
 /// Runs `f` on each run in order, those in links included.
@@ -425,6 +440,7 @@ impl WordView {
                 }
             }
         }
+        last_id += self.apart(last_id);
         let (mut out, mut new) = (Vec::new(), Vec::new());
         for (nth, (path, p, raw)) in paras.iter().enumerate() {
             if tables.iter().any(|t| t.has(path)) || within.is_some_and(|(a, b)| nth < a || nth > b) {
@@ -498,6 +514,7 @@ impl WordView {
                 }
             });
         }
+        id += self.apart(id);
         let mut splices = Vec::new();
         for (path, name) in marks {
             id += 1;
@@ -567,16 +584,15 @@ impl WordView {
         let listed: Vec<String> = markup.iter().filter_map(|p| Some(read_entry(p, "")?.mark)).collect();
         let listed = listed.iter().map(String::as_str).collect();
         let Some((entries, marks)) = self.entries(lists, &all, &listed) else { return false };
-        let followed = |e: &Entry| self.sections.iter().any(|s| (s.first..=s.last).contains(&e.block) && s.section.pages_followed());
-        if !entries.iter().all(followed) {
+        if !entries.iter().all(|e| self.page_followed(e.block)) {
             return false;
         }
         // Where in the markup the field starts and ends.
         let spans = outer_fields(markup.iter().map(|e| e.is(ns::W, "p").then(|| vec![e])));
         let Some((first, last, _)) = spans.into_iter().find(|(.., instr)| Lists::parse(instr).is_some()) else { return false };
-        let (Some(start), _) = table_edges(&markup[first]) else { return false };
-        let end = if first == last { table_edges(&markup[first]).1 } else { field_edges(&markup[last], 1).1 };
-        let Some(end) = end else { return false };
+        let (_, start, end) = table_edges(&markup[first], false);
+        let end = if first == last { end } else { table_edges(&markup[last], true).2 };
+        let (Some(start), Some(end)) = (start, end) else { return false };
 
         let is_ppr = |n: &Node| matches!(n, Node::Element(e) if e.is(ns::W, "pPr"));
         let head: Vec<Node> = markup[first].children[..start].iter().filter(|n| !is_ppr(n)).cloned().collect();
@@ -605,9 +621,23 @@ impl WordView {
         let levels: Vec<u8> = (1..=9).filter(|l| entries.iter().any(|e| e.level == *l)).collect();
         // Nothing found where there were entries: they came from other files, or from styles this
         // doesn't list. What's there is worth more than a line saying there's nothing.
-        let says = markup[first..=last].iter().filter(|p| p.descendant(ns::W, "t").is_some()).count();
-        if entries.is_empty() && (says > 1 || !old.is_empty()) {
-            return false;
+        if entries.is_empty() {
+            let shown = |p: &Element| link_parts(p.child(ns::W, "hyperlink").unwrap_or(p)).into_iter().map(|(t, _)| t).collect::<String>();
+            let last_shown = if toc.within < toc.last { last } else { last + 1 };
+            let mut said = String::new();
+            for (i, p) in markup[first..last_shown].iter().enumerate() {
+                let mut p = p.clone();
+                if first + i == last {
+                    p.children.truncate(end);
+                }
+                if i == 0 {
+                    p.children.drain(..start);
+                }
+                said.push_str(&shown(&p));
+            }
+            if !said.trim().is_empty() {
+                return said.starts_with("No table of ");
+            }
         }
         // The bookmarks first: a heading can be in the paragraph the table ends in.
         if !marks.is_empty() {
@@ -655,6 +685,19 @@ impl WordView {
         true
     }
 
+    /// Whether the page number of a block of the body is one Writan works out.
+    fn page_followed(&self, block: u32) -> bool {
+        self.sections.iter().any(|s| (s.first..=s.last).contains(&block) && s.section.pages_followed())
+    }
+
+    /// Whether every page number in a table is one Writan works out.
+    fn pages_followed(&self, toc: &Toc) -> bool {
+        let Some(markup) = self.table_markup(toc).filter(|_| toc.lists.is_some()) else { return false };
+        let targets = self.targets();
+        let mut marks = markup.iter().filter_map(|p| read_entry(p, ""));
+        marks.all(|e| targets.mark(&e.mark).is_none_or(|to| self.page_followed(to.path.0[0])))
+    }
+
     /// Puts the right page numbers in a table; says whether any changed.
     fn number_pages(&mut self, host: &mut dyn Measurer, nth: usize) -> bool {
         let targets = self.targets();
@@ -684,7 +727,10 @@ impl WordView {
     /// of the change being made. With `pages_only`, just their page numbers.
     pub(super) fn update_tables(&mut self, host: &mut dyn Measurer, only: Option<usize>, pages_only: bool, out: &mut FieldsUpdated) {
         let all = tables(self.blocks(StoryId::Body));
-        let mut wanted: Vec<usize> = (0..all.len()).filter(|&i| only.is_none_or(|b| (all[i].first..=all[i].last).contains(&b))).collect();
+        let mut wanted: Vec<usize> = match only {
+            Some(block) => shown_at(&all, block).into_iter().collect(),
+            None => (0..all.len()).collect(),
+        };
         // One in a table's cell, or running through a table, isn't followed.
         if only.is_none() {
             let nested = |(path, p, _): &super::fields::Placed| path.0.len() > 1 && !all.iter().any(|t| t.has(path)) && starts_table(p);
@@ -693,7 +739,7 @@ impl WordView {
         // The last first: one table ending in the paragraph the next starts in stays in step.
         wanted.reverse();
         wanted.retain(|&i| {
-            let ok = if pages_only { all[i].lists.is_some() } else { self.rebuild_table(host, i) };
+            let ok = if pages_only { self.pages_followed(&all[i]) } else { self.rebuild_table(host, i) };
             if ok {
                 out.tables += 1;
             } else {
@@ -843,31 +889,52 @@ impl WordView {
         true
     }
 
-    /// Takes a table of contents out, with its control if it's in one.
+    /// Takes a table of contents out, with its control if that's Word's own. `false` when it can't be.
     pub fn remove_table(&mut self, host: &mut dyn Measurer, block: usize) -> bool {
         let all = tables(self.blocks(StoryId::Body));
-        let Some(toc) = all.iter().find(|t| (t.first..=t.last).contains(&block)) else { return false };
-        let mut left: Vec<Element> = Vec::new();
-        if !toc.boxed {
+        let Some(toc) = shown_at(&all, block).map(|i| &all[i]) else { return false };
+        let Some(mut left) = self.table_markup(toc) else { return false };
+        let control = match &self.blocks(StoryId::Body)[toc.first] {
+            Block::Raw { xml, .. } => Some(xml.clone()),
+            _ => None,
+        };
+        // Word's own control goes whole. Another can hold more than the table.
+        let gallery = control.as_ref().and_then(|c| c.child(ns::W, "sdtPr")?.descendant(ns::W, "docPartGallery"));
+        let whole = gallery.and_then(|g| g.attr_ns(ns::W, "val")) == Some("Table of Contents");
+        let spans = outer_fields(left.iter().map(|e| e.is(ns::W, "p").then(|| vec![e])));
+        let mut spans = spans.into_iter().filter(|(.., instr)| Lists::parse(instr).is_some());
+        let Some((from, to, _)) = spans.next() else { return false };
+        if toc.boxed && spans.next().is_some() {
+            return false;
+        }
+        if whole {
+            left.clear();
+        } else {
             // What's before and after the field in its first and last paragraphs stays, and so does
             // the end of a section.
-            let Some(markup) = self.table_markup(toc) else { return false };
-            let n = markup.len() - 1;
-            let (Some(end), Some(start)) =
-                (if n == 0 { table_edges(&markup[0]).1 } else { field_edges(&markup[n], 1).1 }, field_start(&markup[0]))
-            else {
-                return false;
-            };
-            let keep = |p: &Element, range: std::ops::Range<usize>| {
+            let (begin, _, end) = table_edges(&left[from], false);
+            let end = if from == to { end } else { table_edges(&left[to], true).2 };
+            let (Some(begin), Some(end)) = (begin, end) else { return false };
+            let is_ppr = |n: &&Node| matches!(n, Node::Element(e) if e.is(ns::W, "pPr"));
+            let keep = |p: &Element, range: std::ops::Range<usize>, section: bool| {
                 let mut q = p.clone();
-                let ppr = p.children.iter().take(1).filter(|n| matches!(n, Node::Element(e) if e.is(ns::W, "pPr"))).cloned();
-                q.children =
-                    ppr.chain(p.children[range].iter().filter(|n| !matches!(n, Node::Element(e) if e.is(ns::W, "pPr"))).cloned()).collect();
-                let more = q.elements().any(|e| !e.is(ns::W, "pPr")) || q.path(ns::W, &["pPr", "sectPr"]).is_some();
+                let rest = p.children[range].iter().filter(|n| !is_ppr(n));
+                q.children = p.children.iter().filter(is_ppr).chain(rest).cloned().collect();
+                let more = q.elements().any(|e| !e.is(ns::W, "pPr")) || (section && q.path(ns::W, &["pPr", "sectPr"]).is_some());
                 more.then_some(q)
             };
-            left.extend(keep(&markup[0], 0..start).filter(|p| p.elements().any(|e| !e.is(ns::W, "pPr"))));
-            left.extend(keep(&markup[n], end + 1..markup[n].children.len()));
+            let before = keep(&left[from], 0..begin, false);
+            let after = keep(&left[to], end + 1..left[to].children.len(), true);
+            left.splice(from..=to, before.into_iter().chain(after));
+        }
+        if let Some(mut control) = control.filter(|_| !whole) {
+            if left.is_empty() {
+                left.push(el("p", &[]));
+            }
+            if let Some(content) = control.child_mut(ns::W, "sdtContent") {
+                content.children = left.into_iter().map(Node::Element).collect();
+            }
+            left = vec![control];
         }
         let holder = left.into_iter().fold(Element::new(ns::W, "body"), Element::with_child);
         let (first, n) = (toc.first, toc.last - toc.first + 1);
@@ -904,7 +971,7 @@ impl WordView {
         let section = &self.sections[p.section];
         let nth = section.flow.blocks.iter().take_while(|b| b.top_y() <= y).count().checked_sub(1)?;
         let block = section.first as usize + nth;
-        tables(self.blocks(StoryId::Body)).iter().any(|t| (t.first..=t.last).contains(&block)).then_some(block)
+        shown_at(&tables(self.blocks(StoryId::Body)), block).map(|_| block)
     }
 
     /// Goes to a bookmark; `false` if there's none by that name.
@@ -936,21 +1003,6 @@ fn for_raw(blocks: &[Block], f: &mut dyn FnMut(&Element)) {
     }
 }
 
-fn table_edges(p: &Element) -> (Option<usize>, Option<usize>) {
-    field_edges(p, 0)
-}
-
-/// The child of a paragraph the first field starts in.
-fn field_start(p: &Element) -> Option<usize> {
-    p.children.iter().position(|n| {
-        let mut begins = false;
-        if let Node::Element(e) = n {
-            field_marks(e, &mut |m| begins |= matches!(m, Mark::Begin));
-        }
-        begins
-    })
-}
-
 /// Whether a table of contents starts in a paragraph.
 fn starts_table(p: &Paragraph) -> bool {
     p.content
@@ -964,15 +1016,16 @@ fn carries(old: &[(RunProps, String)], new: &[(RunProps, String)]) -> bool {
     if new.iter().all(|(p, _)| p.is_empty()) {
         return true;
     }
-    let spread = |runs: &[(RunProps, String)]| -> Vec<(bool, bool, bool, bool)> {
+    let spread = |runs: &[(RunProps, String)]| -> Vec<[bool; 4]> {
         let on = |p: &RunProps| {
-            (p.bold == Some(true), p.italic == Some(true), p.underline.as_deref().is_some_and(|u| u != "none"), p.baseline.is_some())
+            [p.bold == Some(true), p.italic == Some(true), p.underline.as_deref().is_some_and(|u| u != "none"), p.baseline.is_some()]
         };
         runs.iter().flat_map(|(p, t)| t.chars().map(move |_| on(p))).collect()
     };
     let (old, new) = (spread(old), spread(new));
     // The heading's number comes before its text in the entry.
-    old.len() >= new.len() && old[old.len() - new.len()..] == new[..]
+    let has = |(old, new): (&[bool; 4], &[bool; 4])| old.iter().zip(new).all(|(old, new)| *old || !new);
+    old.len() >= new.len() && old.iter().rev().zip(new.iter().rev()).all(has)
 }
 
 /// The name of the contents bookmark an inline starts.

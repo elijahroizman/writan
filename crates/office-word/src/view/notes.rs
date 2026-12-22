@@ -289,14 +289,17 @@ impl WordView {
                 last = last.max(id_rank(&n.id).min(i64::from(i32::MAX) - 1));
             }
         }
-        // Shared, a way past, as far as only this copy goes. Notes added one after another still
-        // get rising ids.
-        let apart = self.replica.as_ref().map_or(0, |r| {
+        (last + 1 + i64::from(self.apart(last))).to_string()
+    }
+
+    /// How far past the `last` id a new one goes. While shared that's a way, as far as only this
+    /// copy goes, so two copies don't give out the same one. Ones added one after another still rise.
+    pub(super) fn apart(&self, last: impl Hash) -> u32 {
+        self.replica.as_ref().map_or(0, |r| {
             let mut h = office_engine::Fnv::default();
             (r.tag(), last).hash(&mut h);
-            (h.finish() >> 20) as i64 % 0x10_0000
-        });
-        (last + 1 + apart).to_string()
+            (h.finish() >> 20) as u32 % 0x10_0000
+        })
     }
 
     /// Gives the notes' ids out again so they rise in the order the text references the notes,
