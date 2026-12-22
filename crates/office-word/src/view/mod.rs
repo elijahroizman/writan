@@ -3269,6 +3269,8 @@ mod columns_tests;
 #[cfg(test)]
 mod drawing_edit_tests;
 #[cfg(test)]
+mod drawing_look_tests;
+#[cfg(test)]
 mod drawing_tests;
 #[cfg(test)]
 mod layout_tests;

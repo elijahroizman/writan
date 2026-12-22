@@ -217,6 +217,38 @@ fn write_items<F>(
                 out.push_str(dash_attr);
                 out.push_str("/></svg>");
             }
+            Item::Layer(l) => {
+                out.push_str("<div class=\"gr\" style=\"left:");
+                push_num(out, l.x);
+                out.push_str("px;top:");
+                push_num(out, l.y);
+                out.push_str("px;width:");
+                push_num(out, l.w);
+                out.push_str("px;height:");
+                push_num(out, l.h);
+                out.push_str("px");
+                if let Some(d) = &l.path {
+                    out.push_str(";clip-path:path('");
+                    push_esc(out, d);
+                    out.push_str("')");
+                }
+                if let Some(alpha) = l.alpha {
+                    out.push_str(";opacity:");
+                    push_num(out, alpha);
+                }
+                if l.blur != 0.0 {
+                    out.push_str(";filter:blur(");
+                    push_num(out, l.blur);
+                    out.push_str("px)");
+                }
+                if let Some(m) = l.m {
+                    let [a, b, c, d, e, f] = m;
+                    let _ = write!(out, ";transform-origin:0 0;transform:matrix({a},{b},{c},{d},{e},{f})");
+                }
+                out.push_str("\">");
+                write_items(&l.items, prefix, styles, measure, host, media, out);
+                out.push_str("</div>");
+            }
             Item::Group { x, y, w, h, rot, fh, fv, clip, id, items: children } => {
                 out.push_str("<div class=\"gr");
                 if *clip {
@@ -428,6 +460,8 @@ mod tests {
             raise: 0.0,
             scale: 1.0,
             outline: false,
+            line: None,
+            stroke: None,
         };
         styles.add(&mut measure, base_style(1000, None, 10.0));
         // baseline_shift = full_px * 0.33 = 2.86 -> full_px = 2.86 / 0.33

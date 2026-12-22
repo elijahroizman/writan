@@ -22,13 +22,25 @@ export interface PaintStyle {
   outline?: number
 }
 
+/** What a group shows its items through (`Layer` in crates/office-engine/src/display.rs). */
+export interface LayerLook {
+  /** They show only inside this outline. */
+  path?: string
+  /** How solid they are together. */
+  alpha?: number
+  /** They're blurred, by this standard deviation. */
+  blur?: number
+  /** They're laid over the page by this matrix, about the group's top left corner. */
+  m?: [number, number, number, number, number, number]
+}
+
 export type PaintItem =
   | { t: 'text'; x: number; y: number; w: number; s: number; text: string; ws?: number; link?: string; rtl?: boolean }
   | { t: 'rect'; x: number; y: number; w: number; h: number; fill?: string }
   | { t: 'line'; x1: number; y1: number; x2: number; y2: number; color: string; w: number; dash?: string }
   | { t: 'image'; x: number; y: number; w: number; h: number; media: string; crop?: [number, number, number, number]; id?: string }
   | { t: 'path'; x: number; y: number; d: string; fill?: string; stroke?: string; sw?: number; dash?: string; ink?: boolean }
-  | { t: 'group'; x: number; y: number; w: number; h: number; rot?: number; fh?: boolean; fv?: boolean; clip?: boolean; id?: string; items: PaintItem[] }
+  | ({ t: 'group'; x: number; y: number; w: number; h: number; rot?: number; fh?: boolean; fv?: boolean; clip?: boolean; id?: string; items: PaintItem[] } & LayerLook)
 
 export interface Painted {
   width: number
@@ -256,9 +268,10 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
         const tf: string[] = []
         if (it.rot) tf.push(`rotate(${n(it.rot)}deg)`)
         if (it.fh || it.fv) tf.push(`scale(${it.fh ? -1 : 1},${it.fv ? -1 : 1})`)
+        const look = `${it.path ? `;clip-path:path('${esc(it.path)}')` : ''}${it.alpha !== undefined ? `;opacity:${n(it.alpha)}` : ''}${it.blur ? `;filter:blur(${n(it.blur)}px)` : ''}${it.m ? `;transform-origin:0 0;transform:matrix(${it.m.join(',')})` : ''}`
         const cls = `gr${it.clip ? ' clip' : ''}${it.id === 'hf-dim' ? ' dim' : ''}`
         const id = it.id ? ` data-id="${esc(it.id)}"` : ''
-        out += `<div class="${cls}" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px${tf.length ? `;transform:${tf.join(' ')}` : ''}"${id}>${itemsHtml(it.items, styles, media)}</div>`
+        out += `<div class="${cls}" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px${tf.length ? `;transform:${tf.join(' ')}` : ''}${look}"${id}>${itemsHtml(it.items, styles, media)}</div>`
         break
       }
     }

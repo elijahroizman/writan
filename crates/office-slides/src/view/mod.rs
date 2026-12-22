@@ -10,7 +10,9 @@ mod collab;
 mod commands;
 mod design;
 mod draw;
+mod effects;
 mod elements;
+mod fills;
 mod graphics;
 pub mod history;
 mod placeholder;
@@ -33,7 +35,9 @@ use crate::Decks;
 pub use chart::data::ChartInfo;
 pub use commands::{LinkedCell, RangeBoxes, TextOverlay, TextPatch, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
 pub use draw::{paint_chart, paint_diagram, paint_shape, Boxed, ShapeArt};
+pub use effects::Cast;
 pub use elements::{Element, SlideInfo};
+pub use fills::{through, Area, SizeOf};
 pub use text::Body as ShapeText;
 
 /// Text being edited in a frame: which frame (and table cell), and the selection in its text.

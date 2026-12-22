@@ -23,7 +23,7 @@ export interface Drawing {
 }
 
 /** Loads the pictures the items show. */
-async function pictures(items: PaintItem[], media: MediaCache): Promise<Map<string, HTMLImageElement>> {
+async function pictures(items: PaintItem[], load: (id: string) => Promise<string | undefined>): Promise<Map<string, HTMLImageElement>> {
   const ids = new Set<string>()
   const walk = (list: PaintItem[]) => {
     for (const it of list) {
@@ -36,7 +36,7 @@ async function pictures(items: PaintItem[], media: MediaCache): Promise<Map<stri
   await Promise.all(
     [...ids].map(async (id) => {
       // A metafile, TIFF or HEIC is converted first, as the editor does.
-      const url = await media.load(id)
+      const url = await load(id)
       if (!url) return
       const img = new Image()
       img.src = url
@@ -58,7 +58,7 @@ const DASHES: Record<string, number[]> = { dashed: [6, 4], dash: [6, 4], dotted:
  * given, with `marks` outlined and labelled on top.
  */
 export async function draw(d: Drawing, scale: number, marks: Mark[] = [], view?: { x: number; y: number; w: number; h: number }): Promise<HTMLCanvasElement> {
-  const images = await pictures(d.items, d.media)
+  const images = await pictures(d.items, d.media.load)
   const area = view ?? { x: 0, y: 0, w: d.width, h: d.height }
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1, Math.round(area.w * scale))
@@ -150,7 +150,143 @@ export function markAll(ctx: CanvasRenderingContext2D, marks: Mark[], text: Box[
   marks.forEach((m, i) => tag(ctx, m.label, tags[i], px))
 }
 
-function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: StyleSheet, images: Map<string, HTMLImageElement>) {
+type Styles = Pick<StyleSheet, 'style'>
+export type Layer = Extract<PaintItem, { t: 'group' }>
+
+/** Whether a group shows its items through something. */
+export const isLayer = (it: PaintItem): boolean => it.t === 'group' && !!(it.path || it.alpha !== undefined || it.blur || it.m)
+
+/** A CSS gradient over a box, in the forms crates/office-slides/src/view/fills.rs writes. */
+function gradient(ctx: CanvasRenderingContext2D, css: string, { x, y, w, h }: Box): CanvasGradient | string {
+  const stops = [...css.matchAll(/,\s*(#[0-9a-f]+|rgba?\([^)]*\)) (-?[\d.]+)%/gi)].map(([, color, at]) => ({ color, at: Number(at) / 100 }))
+  const turn = /^linear-gradient\((-?[\d.]+)deg/.exec(css)
+  const circle = /^radial-gradient\(circle ([\d.]+)px at (-?[\d.]+)px (-?[\d.]+)px/.exec(css)
+  if (!stops.length || (!turn && !circle)) return stops[0]?.color ?? 'transparent'
+  // A canvas only takes stops from 0 to 1: the line is made as long as they need.
+  const [from, to] = [Math.min(0, stops[0].at), Math.max(1, stops[stops.length - 1].at)]
+  let g: CanvasGradient
+  if (turn) {
+    const a = (Number(turn[1]) * Math.PI) / 180
+    const [dx, dy] = [Math.sin(a), -Math.cos(a)]
+    const long = Math.abs(w * dx) + Math.abs(h * dy)
+    const at = (t: number) => [x + w / 2 + dx * long * (t - 0.5), y + h / 2 + dy * long * (t - 0.5)] as const
+    g = ctx.createLinearGradient(...at(from), ...at(to))
+  } else {
+    const [r, cx, cy] = circle!.slice(1).map(Number)
+    g = ctx.createRadialGradient(x + cx, y + cy, 0, x + cx, y + cy, r * to)
+  }
+  const start = turn ? from : 0
+  for (const s of stops) g.addColorStop(Math.min(1, Math.max(0, (s.at - start) / (to - start))), s.color)
+  return g
+}
+
+/** A layer's items, cut to its outline and laid over the page by its matrix. */
+function paintLayer(ctx: CanvasRenderingContext2D, it: Layer, styles: Styles, images: Map<string, HTMLImageElement>) {
+  ctx.save()
+  ctx.translate(it.x, it.y)
+  if (it.m) ctx.transform(...it.m)
+  if (it.path) ctx.clip(new Path2D(it.path))
+  paint(ctx, it.items, styles, images)
+  ctx.restore()
+}
+
+/** A layer that's see-through or blurred: drawn on a canvas of its own first, then all of it at once. */
+function paintTogether(ctx: CanvasRenderingContext2D, it: Layer, styles: Styles, images: Map<string, HTMLImageElement>) {
+  const { width, height } = ctx.canvas
+  const own = document.createElement('canvas')
+  own.width = width
+  own.height = height
+  const inner = own.getContext('2d')!
+  inner.setTransform(ctx.getTransform())
+  inner.textBaseline = ctx.textBaseline
+  paintLayer(inner, it, styles, images)
+  ctx.save()
+  ctx.globalAlpha *= it.alpha ?? 1
+  const t = ctx.getTransform()
+  ctx.setTransform(1, 0, 0, 1, 0, 0)
+  if (it.blur) {
+    // As its own shadow, drawn off to the side: not every web view's canvas has filters. It's all one color.
+    ctx.shadowColor = colorOf(it.items) ?? '#000000'
+    ctx.shadowBlur = 2 * it.blur * Math.hypot(t.a, t.b)
+    ctx.shadowOffsetX = width * 2
+    ctx.drawImage(own, -width * 2, 0)
+  } else ctx.drawImage(own, 0, 0)
+  ctx.restore()
+  own.width = own.height = 0
+}
+
+function colorOf(items: PaintItem[]): string | undefined {
+  for (const it of items) if (it.t === 'path') return it.fill ?? it.stroke
+}
+
+/** The box around what items draw, from the outlines and boxes they say. */
+function extent(items: PaintItem[]): [number, number, number, number] {
+  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity]
+  const add = (x: number, y: number) => {
+    ;[x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y)]
+  }
+  for (const it of items) {
+    if (it.t === 'line') {
+      add(it.x1, it.y1)
+      add(it.x2, it.y2)
+    } else if (it.t === 'path') {
+      const past = (it.sw ?? 0) * 2
+      let [x, y] = [0, 0]
+      for (const [, c, args] of it.d.matchAll(/([MLHVCQAZ])([^MLHVCQAZ]*)/g)) {
+        const v = args.match(/-?[\d.]+(?:e-?\d+)?/g)?.map(Number) ?? []
+        const step = c === 'A' ? 7 : c === 'H' || c === 'V' ? 1 : 2
+        for (let i = 0; i + step <= v.length; i += step) {
+          if (c === 'H') x = v[i]
+          else if (c === 'V') y = v[i]
+          else [x, y] = [v[i + step - 2], v[i + step - 1]]
+          // (An arc can go on past its ends.)
+          const reach = c === 'A' ? 2 * Math.max(v[i], v[i + 1]) : 0
+          add(it.x + x - reach - past, it.y + y - reach - past)
+          add(it.x + x + reach + past, it.y + y + reach + past)
+        }
+      }
+    } else if (it.t === 'text') {
+      add(it.x - 20, it.y - 400)
+      add(it.x + it.w + 20, it.y + 200)
+    } else {
+      add(it.x, it.y)
+      add(it.x + it.w, it.y + it.h)
+    }
+  }
+  return x1 < x0 ? [0, 0, 0, 0] : [x0, y0, x1, y1]
+}
+
+/** A layer as a picture, and where it goes, for a PDF. */
+export async function layerPicture(it: Layer, styles: Styles, load: (id: string) => Promise<string | undefined>): Promise<{ png: Uint8Array; x: number; y: number; w: number; h: number } | null> {
+  const [x0, y0, x1, y1] = it.path ? [0, 0, it.w, it.h] : extent(it.items)
+  const past = (it.blur ?? 0) * 3 + 1
+  const m = new DOMMatrix(it.m)
+  const corners = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(([x, y]) => m.transformPoint({ x, y }))
+  const x = it.x + Math.min(...corners.map((p) => p.x)) - past
+  const y = it.y + Math.min(...corners.map((p) => p.y)) - past
+  const w = it.x + Math.max(...corners.map((p) => p.x)) + past - x
+  const h = it.y + Math.max(...corners.map((p) => p.y)) + past - y
+  if (!(w > 0 && h > 0 && w < 20000 && h < 20000)) return null
+  const images = await pictures(it.items, load)
+  // Blurred things need fewer pixels, and none more than a canvas can be.
+  const scale = Math.min(it.blur ? 2 : 4, 4096 / Math.max(w, h))
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.ceil(w * scale))
+  canvas.height = Math.max(1, Math.ceil(h * scale))
+  try {
+    const ctx = canvas.getContext('2d')!
+    ctx.scale(scale, scale)
+    ctx.translate(-x, -y)
+    ctx.textBaseline = 'alphabetic'
+    paint(ctx, [it], styles, images)
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+    return blob && { png: new Uint8Array(await blob.arrayBuffer()), x, y, w: canvas.width / scale, h: canvas.height / scale }
+  } finally {
+    canvas.width = canvas.height = 0
+  }
+}
+
+function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: Styles, images: Map<string, HTMLImageElement>) {
   for (const it of items) {
     switch (it.t) {
       case 'text': {
@@ -196,7 +332,7 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: StyleS
       }
       case 'rect':
         if (it.fill) {
-          ctx.fillStyle = it.fill
+          ctx.fillStyle = it.fill.includes('gradient(') ? gradient(ctx, it.fill, it) : it.fill
           ctx.fillRect(it.x, it.y, it.w, it.h)
         }
         break
@@ -254,6 +390,14 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: StyleS
         break
       }
       case 'group': {
+        if (it.alpha !== undefined || it.blur) {
+          paintTogether(ctx, it, styles, images)
+          break
+        }
+        if (it.path || it.m) {
+          paintLayer(ctx, it, styles, images)
+          break
+        }
         ctx.save()
         // Turned and flipped about its middle, as the editor's CSS does.
         ctx.translate(it.x + it.w / 2, it.y + it.h / 2)

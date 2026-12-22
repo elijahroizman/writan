@@ -43,6 +43,10 @@ pub struct TextStyle {
     pub scale: f64,
     /// Drawn as outlines (Word's `w:outline`).
     pub outline: bool,
+    /// How wide the line of those is, in pixels, when it says.
+    pub line: Option<f64>,
+    /// Drawn over the letters: a line around them in another color, this wide (WordArt's outline).
+    pub stroke: Option<(Rgba, f64)>,
 }
 
 /// The size superscript and subscript text is drawn at, relative to the text around it (Word's).
@@ -79,7 +83,16 @@ impl TextStyle {
             raise: 0.0,
             scale: 1.0,
             outline: false,
+            line: None,
+            stroke: None,
         }
+    }
+
+    /// The style of the line around the letters, for text that's drawn with one over it.
+    pub fn stroked(&self) -> Option<TextStyle> {
+        let (color, width) = self.stroke?;
+        let plain = TextStyle { stroke: None, underline: None, strike: None, highlight: None, frame: None, link: false, ..self.clone() };
+        Some(TextStyle { color, outline: true, line: Some(width), ..plain })
     }
 
     /// How far the baseline moves up (positive) for superscript and raised text, or down for
@@ -135,7 +148,11 @@ impl TextStyle {
             letter_spacing: self.letter_spacing,
             scale: self.scale,
             // About as thick as Word draws it.
-            outline: if self.outline { (self.full_px / 24.0 * 100.0).round().max(50.0) / 100.0 } else { 0.0 },
+            outline: match self.line {
+                _ if !self.outline => 0.0,
+                Some(w) => (w * 100.0).round() / 100.0,
+                None => (self.full_px / 24.0 * 100.0).round().max(50.0) / 100.0,
+            },
         }
     }
 }

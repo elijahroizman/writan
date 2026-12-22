@@ -99,6 +99,32 @@ pub enum Item {
         id: Option<String>,
         items: Vec<Item>,
     },
+    /// Items drawn through something. The app gets it as a group with more to it, so whatever only
+    /// looks for what's in groups finds what's in it too.
+    #[serde(rename = "group")]
+    Layer(Box<Layer>),
+}
+
+/// Items at (`x`, `y`) that show only in part.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Layer {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    /// They show only inside this outline, in the layer's own coordinates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// How solid they are together, from 0 to 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alpha: Option<f64>,
+    /// They're blurred, by this standard deviation.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub blur: f64,
+    /// They're laid over the page by this matrix, about the layer's top left corner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub m: Option<[f64; 6]>,
+    pub items: Vec<Item>,
 }
 
 fn is_false(v: &bool) -> bool {
@@ -388,16 +414,16 @@ pub fn paint_line(ctx: &mut Ctx, p: &ParaBox, line: &crate::para::Line, x: f64, 
                 }
                 let style = ctx.styles.get(*s);
                 let shown = style.transform(text).into_owned();
-                out.push(Item::Text {
-                    x: r(x + f.x),
-                    y: r(baseline),
-                    w: r(f.width),
-                    s: s.0,
-                    text: shown,
-                    ws: r(f.space),
-                    link: if style.link { links(&p.path, f.start) } else { None },
-                    rtl: f.rtl,
-                });
+                let link = if style.link { links(&p.path, f.start) } else { None };
+                let over = style.stroked();
+                let drawn = |s: StyleId, text: String, link| {
+                    let (x, y, w) = (r(x + f.x), r(baseline), r(f.width));
+                    Item::Text { x, y, w, s: s.0, text, ws: r(f.space), link, rtl: f.rtl }
+                };
+                let line = over.map(|style| (ctx.styles.add(ctx.measure, style), shown.clone()));
+                out.push(drawn(*s, shown, link));
+                // The line around letters that have one in another color.
+                out.extend(line.map(|(s, text)| drawn(s, text, None)));
             }
             FragKind::Label { text, style } => {
                 out.push(Item::Text {
@@ -517,6 +543,9 @@ pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64)
                 all,
                 &mut Sink { objects: sink.objects, links: sink.links, out: &mut items },
             );
+            if cell.look.turn > 0 {
+                upright(ctx, &mut items);
+            }
             let group = |x: f64, y: f64, w: f64, h: f64, rot: f64, clip: bool, items: Vec<Item>| Item::Group {
                 x: r(x),
                 y: r(y),
@@ -685,6 +714,80 @@ pub fn caret_rect_near(ctx: &mut Ctx, p: &ParaBox, x: f64, y: f64, offset: u32, 
     }
     let (top, h) = line.bar();
     (r(x + cx), r(y + p.y + line.top + top), r(h))
+}
+
+/// How a character stands in Japanese and Chinese text that runs down the page. `None` for one that lies
+/// on its side with the line, as Latin letters, brackets and dashes do. Otherwise how far it's moved
+/// from the middle of its square, right and up, as a share of that.
+fn stands(c: char) -> Option<f64> {
+    match c {
+        // Marks at the lower left of their square go to the upper right.
+        '、' | '。' | '，' | '．' => Some(0.6),
+        'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'っ' | 'ゃ' | 'ゅ' | 'ょ' | 'ゎ' => Some(0.12),
+        'ァ' | 'ィ' | 'ゥ' | 'ェ' | 'ォ' | 'ッ' | 'ャ' | 'ュ' | 'ョ' | 'ヮ' | 'ヵ' | 'ヶ' => Some(0.12),
+        'ー' | '\u{3008}'..='\u{3011}' | '\u{3014}'..='\u{301F}' | '\u{30A0}' => None,
+        '（' | '）' | '－' | '：' | '；' | '＜'..='＞' | '［' | '］' | '＿' | '｛'..='｠' => None,
+        '\u{1100}'..='\u{11FF}' | '\u{2E80}'..='\u{A4CF}' | '\u{A960}'..='\u{A97F}' | '\u{AC00}'..='\u{D7FF}' => Some(0.0),
+        '\u{F900}'..='\u{FAFF}' | '\u{FF01}'..='\u{FF60}' | '\u{1F200}'..='\u{1F2FF}' | '\u{20000}'..='\u{3FFFF}' => Some(0.0),
+        _ => None,
+    }
+}
+
+/// Stands the characters up that do in text that runs down the page: `items` are drawn along lines that
+/// are turned a quarter clockwise, and each such character is turned back.
+pub fn upright(ctx: &mut Ctx, items: &mut Vec<Item>) {
+    let any = |i: &Item| match i {
+        Item::Text { text, .. } => text.chars().any(|c| stands(c).is_some()),
+        Item::Group { .. } => true,
+        _ => false,
+    };
+    if !items.iter().any(any) {
+        return;
+    }
+    for item in std::mem::take(items) {
+        let Item::Text { x, y, w, s, text, ws, link, rtl } = item else {
+            items.push(item);
+            continue;
+        };
+        if rtl || !text.chars().any(|c| stands(c).is_some()) {
+            items.push(Item::Text { x, y, w, s, text, ws, link, rtl });
+            continue;
+        }
+        let style = StyleId(s);
+        let (m, _) = ctx.metrics(style);
+        let shift = ctx.styles.get(style).baseline_shift();
+        let mut at = x;
+        let mut lying = String::new();
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            if stands(c).is_none() {
+                lying.push(c);
+            }
+            if !lying.is_empty() && chars.peek().is_none_or(|n| stands(*n).is_some()) {
+                let wide = ctx.text_width(style, &lying) + ws * lying.matches(' ').count() as f64;
+                let text = std::mem::take(&mut lying);
+                items.push(Item::Text { x: r(at), y, w: r(wide), s, text, ws, link: link.clone(), rtl });
+                at += wide;
+            }
+            let Some(off) = stands(c) else { continue };
+            let wide = ctx.text_width(style, c.encode_utf8(&mut [0; 4]));
+            // Turned about the middle of its square, which is the middle of the line's letters.
+            let middle = y - shift - (m.ascent - m.descent) / 2.0;
+            let own = Item::Text {
+                x: r(off * wide),
+                y: r((wide + m.ascent - m.descent) / 2.0 + shift - off * wide),
+                w: r(wide),
+                s,
+                text: c.to_string(),
+                ws: 0.0,
+                link: link.clone(),
+                rtl: false,
+            };
+            let (x, y, w, h) = (r(at), r(middle - wide / 2.0), r(wide), r(wide));
+            items.push(Item::Group { x, y, w, h, rot: 270.0, fh: false, fv: false, clip: false, id: None, items: vec![own] });
+            at += wide;
+        }
+    }
 }
 
 /// Paint styles the host hasn't been sent yet.

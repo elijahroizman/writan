@@ -52,6 +52,46 @@ pub struct RunExtras {
     pub raise: Option<f64>,
     pub scale: Option<f64>,
     pub outline: Option<bool>,
+    /// WordArt's letters in Word 2010 and later.
+    pub art: Option<Letters>,
+}
+
+/// How WordArt's letters are drawn (`w14:textFill`, `w14:textOutline`): their color, which is `None` for
+/// hollow ones, and the line around them, in pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Letters {
+    pub fill: Option<Option<Color>>,
+    pub line: Option<(Color, f64)>,
+}
+
+impl Letters {
+    fn read(rpr: &Element) -> Option<Letters> {
+        let (fill, line) = (rpr.child(ns::W14, "textFill"), rpr.child(ns::W14, "textOutline"));
+        // One color for a gradient: the first of its colors.
+        let color = |e: &Element| {
+            let from =
+                e.child(ns::W14, "solidFill").or_else(|| e.child(ns::W14, "gradFill")?.child(ns::W14, "gsLst")?.child(ns::W14, "gs"));
+            Color::in_drawingml(&drawingml(from?))
+        };
+        let width = |e: &Element| e.attr_ns(ns::W14, "w").and_then(|w| w.parse::<f64>().ok()).unwrap_or(9525.0) / 9525.0;
+        let letters = Letters {
+            fill: fill.and_then(|f| if f.child(ns::W14, "noFill").is_some() { Some(None) } else { color(f).map(Some) }),
+            line: line.and_then(|l| Some((color(l)?, width(l)))).filter(|l| l.1 > 0.0),
+        };
+        (letters.fill.is_some() || letters.line.is_some()).then_some(letters)
+    }
+}
+
+/// Word 2010's copy of some of DrawingML's markup, in its own namespace, as that.
+fn drawingml(el: &Element) -> Element {
+    let mut out = Element::new(ns::A, &el.local);
+    for a in &el.attrs {
+        out.set_attr("", &a.local, a.value.clone());
+    }
+    for e in el.elements() {
+        out.push(drawingml(e));
+    }
+    out
 }
 
 impl RunExtras {
@@ -67,6 +107,7 @@ impl RunExtras {
             // A percentage; Word allows 1 to 600.
             scale: number("w").map(|v| (v / 100.0).clamp(0.01, 6.0)).filter(|v| v.is_finite()),
             outline: toggle(rpr, "outline"),
+            art: Letters::read(rpr),
         }
     }
 
@@ -81,6 +122,9 @@ impl RunExtras {
         self.raise = over.raise.or(self.raise);
         self.scale = over.scale.or(self.scale);
         self.outline = over.outline.or(self.outline);
+        if over.art.is_some() {
+            self.art = over.art.clone();
+        }
     }
 }
 

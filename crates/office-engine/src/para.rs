@@ -75,7 +75,8 @@ fn style_hash(s: &TextStyle) -> u64 {
     (s.color.rgb, s.color.alpha.to_bits(), s.highlight.map(|c| (c.rgb, c.alpha.to_bits()))).hash(&mut h);
     (&s.underline, s.strike.map(|x| x as u8), s.baseline.map(|x| x as u8), s.caps, s.small_caps, s.link, s.letter_spacing.to_bits())
         .hash(&mut h);
-    (s.raise.to_bits(), s.scale.to_bits(), s.outline).hash(&mut h);
+    (s.raise.to_bits(), s.scale.to_bits(), s.outline, s.line.map(f64::to_bits)).hash(&mut h);
+    s.stroke.map(|(c, w)| (c.rgb, c.alpha.to_bits(), w.to_bits())).hash(&mut h);
     s.frame.as_ref().map(|f| (f.width.to_bits(), &f.color, f.style)).hash(&mut h);
     h.finish()
 }

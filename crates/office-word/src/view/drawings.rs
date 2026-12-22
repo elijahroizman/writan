@@ -18,11 +18,11 @@ use office_core::units::Emu;
 use office_core::xml::{ns, Element, Node};
 use office_engine::display::{self, Item};
 use office_engine::flow::{self, BlockBox, FlowLayout, ParaBox};
-use office_engine::para::{x_in_line, Band, Ctx, Float};
+use office_engine::para::{x_in_line, Band, Ctx, Float, FragKind};
 use office_engine::pos::Path;
 use office_engine::style::TextStyle;
 use office_engine::{pos, text};
-use office_slides::view::{ShapeArt, ShapeText};
+use office_slides::view::{Area, Cast, ShapeArt, ShapeText};
 
 use super::box_text::{TextArea, Turn};
 use super::drawing_edit::DrawingId;
@@ -36,7 +36,7 @@ use crate::{list_of, word};
 
 /// A box drawings are placed against: x, y, width and height, in page pixels.
 #[derive(Copy, Clone, Debug)]
-struct Area {
+struct Frame {
     x: f64,
     y: f64,
     w: f64,
@@ -48,11 +48,11 @@ struct Area {
 struct Place {
     /// Odd-numbered pages have their inside edge at the left.
     odd: bool,
-    page: Area,
+    page: Frame,
     /// Inside the page's margins.
-    margin: Area,
+    margin: Frame,
     /// The text column, or the table cell, the anchor is in.
-    column: Area,
+    column: Frame,
     /// The anchor's paragraph's top, and the line and the character it sits at.
     para_y: f64,
     line_y: f64,
@@ -434,7 +434,7 @@ pub(super) fn floats(p: &Paragraph, in_cell: bool, width: f64, page: Option<Page
     let mut out = (Vec::new(), Vec::new());
     let page = page.filter(|_| !in_cell);
     each_wrapped(p, &mut |d, wrap, at| {
-        let column = Area { x: 0.0, y: 0.0, w: width, h: 0.0 };
+        let column = Frame { x: 0.0, y: 0.0, w: width, h: 0.0 };
         if needs_page(d, wrap, page.is_some_and(|p| p.columns)) {
             if let Some(page) = page {
                 let on = Paper {
@@ -448,7 +448,7 @@ pub(super) fn floats(p: &Paragraph, in_cell: bool, width: f64, page: Option<Page
             }
             return;
         }
-        let edges = page.map_or(column, |p| Area { x: -p.left, y: 0.0, w: p.width, h: 0.0 });
+        let edges = page.map_or(column, |p| Frame { x: -p.left, y: 0.0, w: p.width, h: 0.0 });
         let place = Place { odd: true, page: edges, margin: column, column, para_y: 0.0, line_y: 0.0, char_x: 0.0 };
         let from_line = position(d, "positionV").and_then(|v| v.attr("relativeFrom")) == Some("line");
         out.0.extend(in_the_way(d, wrap, at, &place).map(|f| Float { from_line, ..f }));
@@ -476,9 +476,9 @@ impl Paper {
         let (x, y, w, h) = self.margins;
         Place {
             odd: self.odd,
-            page: Area { x: 0.0, y: 0.0, w: self.size.0, h: self.size.1 },
-            margin: Area { x, y, w, h },
-            column: Area { x: self.column.0, y, w: self.column.1, h },
+            page: Frame { x: 0.0, y: 0.0, w: self.size.0, h: self.size.1 },
+            margin: Frame { x, y, w, h },
+            column: Frame { x: self.column.0, y, w: self.column.1, h },
             para_y: self.text.0,
             line_y: self.text.1,
             char_x,
@@ -687,23 +687,26 @@ impl<'a> Shapes<'a> {
             id: None,
         }];
         let props = pic.elements().find(|e| e.local == "spPr");
-        if props.and_then(|p| p.child(ns::A, "ln")).is_some_and(|l| l.child(ns::A, "solidFill").is_some()) {
-            items.extend(self.outline(ctx, part, pic, w, h).map(|art| art.items).unwrap_or_default());
-        }
         let (rot, flips) = turned(props);
+        let has = |list: &str| props.and_then(|p| p.child(ns::A, list));
+        let cut = has("prstGeom").and_then(|g| g.attr("prst")).is_some_and(|p| p != "rect") || has("custGeom").is_some();
+        let cast = has("effectLst").is_some_and(|l| l.elements().next().is_some());
+        if cut || cast || has("ln").is_some_and(|l| l.child(ns::A, "solidFill").is_some()) {
+            let mut shape = as_slides(pic);
+            if let Some(props) = shape.child_mut(ns::P, "spPr") {
+                props.children.retain(|n| !matches!(n, Node::Element(e) if e.in_ns(ns::A) && e.local.ends_with("Fill")));
+                props.push(Element::new(ns::A, "solidFill").with_child(Element::new(ns::A, "srgbClr").with_attr("", "val", "FFFFFF")));
+            }
+            let area = Area { w, h, rot, flip_h: flips.0, flip_v: flips.1 };
+            items = on_demand::framed(self.doc, ctx, part, &shape, area, items.remove(0));
+        }
         Some(if rot != 0.0 || flips != (false, false) { vec![group(items, w, h, rot, flips)] } else { items })
     }
 
-    /// A shape's outline and fill, drawn the way a slide's are.
+    /// A shape's outline and fill, drawn the way a slide's are, with its shadow behind them.
     fn outline(&mut self, ctx: &mut Ctx, part: &str, shape: &Element, w: f64, h: f64) -> Option<ShapeArt> {
-        let connector = shape.elements().any(|e| e.local == "cNvCnPr");
-        let mut slide_shape = Element::new(ns::P, if connector { "cxnSp" } else { "sp" });
-        for e in shape.elements().filter(|e| matches!(e.local.as_str(), "spPr" | "style")) {
-            let mut copy = Element::new(ns::P, &e.local);
-            copy.children = e.children.clone();
-            slide_shape.push(copy);
-        }
-        on_demand::outline(self.doc, ctx, part, &slide_shape, w, h)
+        let (rot, (flip_h, flip_v)) = turned(shape.elements().find(|e| e.local == "spPr"));
+        on_demand::outline(self.doc, ctx, part, &as_slides(shape), Area { w, h, rot, flip_h, flip_v })
     }
 
     /// A shape (`wps:wsp`) and its text. Called through [`on_demand::shape`], and only there.
@@ -718,10 +721,12 @@ impl<'a> Shapes<'a> {
     ) -> Option<Vec<Item>> {
         let find = |local: &str| shape.elements().find(|e| e.local == local);
         let (rot, flips) = turned(find("spPr"));
-        if let Some(art) = find("wordArt") {
-            return Some(vec![group(self.word_art(ctx, art, w, h), w, h, rot, (false, false))]);
-        }
         let mut art = self.outline(ctx, part, shape, w, h)?;
+        if let Some(letters) = find("wordArt") {
+            let lines = letters.attr("text").unwrap_or("").lines().map(|l| l.trim().to_string()).collect();
+            let items = word_art(ctx, lines, &art_style(letters), (0.0, 0.0, w, h), &art.casts);
+            return Some(vec![group(items, w, h, rot, (false, false))]);
+        }
         let empty = Element::new("", "");
         let props = find("bodyPr").unwrap_or(&empty);
         let settings = ShapeText::of(props);
@@ -774,6 +779,28 @@ impl<'a> Shapes<'a> {
             let (l, t, ..) = art.text_rect;
             let spare = (inner_h - flow.height).max(0.0);
             let dy = [0.0, spare / 2.0, spare][settings.anchor as usize % 3];
+            // WordArt of Word 2010 and later: text stretched to fill its box.
+            let warped = props.child(ns::A, "prstTxWarp").and_then(|w| w.attr("prst")).is_some_and(|w| w != "textNoShape");
+            if let Some((lines, style)) = if warped { art_of(ctx, &flow) } else { None } {
+                let (x, y) = (l + settings.insets[0] + edge, t + settings.insets[1] + edge);
+                text = word_art(ctx, lines, &style, (x, y, inner_w, inner_h), &art.casts);
+                if let Some(areas) = self.areas.as_mut() {
+                    let turn = Turn::NONE.moved(x, y);
+                    let content = content.into_owned();
+                    areas.push(TextArea {
+                        content,
+                        flow: flow.clone(),
+                        turn,
+                        rows: (0.0, flow.height),
+                        size: (inner_w, inner_h.max(1.0)),
+                        over,
+                    });
+                }
+                let mut items = art.items;
+                items.append(&mut text);
+                self.turn_areas(before_text, |t| t.turned(rot, (w / 2.0, height / 2.0)));
+                return Some(if rot == 0.0 { items } else { vec![group(items, w, height, rot, (false, false))] });
+            }
             let (x, y) = (l + settings.insets[0] + edge, t + settings.insets[1] + edge + dy);
             // Lines that start below the shape don't show, as in Word.
             let bottom = rows.0 + inner_h + settings.insets[3] - dy;
@@ -804,6 +831,10 @@ impl<'a> Shapes<'a> {
                 return None;
             };
             let (x, y) = (display::r((w - tw) / 2.0), display::r((height - th) / 2.0));
+            let mut items = items;
+            if props.attr("vert").is_some_and(|v| v.starts_with("ea")) {
+                display::upright(ctx, &mut items);
+            }
             self.turn_areas(before_text, |t| t.turned(settings.vertical as f64, (tw / 2.0, th / 2.0)).moved(x, y));
             text = vec![Item::Group { x, y, w: gw, h: gh, rot, fh: false, fv: false, clip: false, id: None, items }];
         }
@@ -875,43 +906,101 @@ impl<'a> Shapes<'a> {
         }
         flow
     }
+}
 
-    /// VML's WordArt (a watermark, mostly): a line of text as big as its shape.
-    fn word_art(&mut self, ctx: &mut Ctx, art: &Element, w: f64, h: f64) -> Vec<Item> {
-        let text = art.attr("text").unwrap_or("").trim().to_string();
-        let color = Fill::in_children(art).and_then(|f| if let Fill::Solid { color } = f { Some(color.resolve(&|_| None)) } else { None });
-        let styled = |ctx: &mut Ctx, px: f64| {
-            let props = RunProps {
-                font: art.attr("font").filter(|f| !f.is_empty()).map(str::to_string),
-                bold: Some(art.attr("bold") == Some("1")),
-                italic: Some(art.attr("italic") == Some("1")),
-                ..Default::default()
-            };
-            let mut style = TextStyle::from_props(&props, px, &|_| Rgba { rgb: Rgb::BLACK, alpha: 1.0 });
-            style.color = color.unwrap_or(style.color);
-            ctx.styles.add(ctx.measure, style)
-        };
-        let probe = styled(ctx, 100.0);
-        let width = ctx.text_width(probe, &text);
-        if text.is_empty() || width <= 0.0 {
-            return Vec::new();
-        }
-        // Capitals are about seven tenths of the font's size tall.
-        const CAPITAL: f64 = 0.7;
-        let px = (100.0 * w / width).min(h / CAPITAL).clamp(1.0, 2000.0);
-        let style = styled(ctx, px);
-        let width = ctx.text_width(style, &text);
-        vec![Item::Text {
-            x: display::r((w - width) / 2.0),
-            y: display::r((h + px * CAPITAL) / 2.0),
-            w: display::r(width),
-            s: style.0,
-            text,
-            ws: 0.0,
-            link: None,
-            rtl: false,
-        }]
+/// A shape's markup as a slide's, for the code that draws those.
+fn as_slides(shape: &Element) -> Element {
+    let connector = shape.elements().any(|e| e.local == "cNvCnPr");
+    let mut slide_shape = Element::new(ns::P, if connector { "cxnSp" } else { "sp" });
+    for e in shape.elements().filter(|e| matches!(e.local.as_str(), "spPr" | "style")) {
+        let mut copy = Element::new(ns::P, &e.local);
+        copy.children = e.children.clone();
+        slide_shape.push(copy);
     }
+    slide_shape
+}
+
+/// How VML's WordArt (a watermark, mostly) says its letters look.
+fn art_style(art: &Element) -> TextStyle {
+    let color = |e: &Element| match Fill::in_children(e) {
+        Some(Fill::Solid { color }) => Some(color.resolve(&|_| None)),
+        _ => None,
+    };
+    let props = RunProps {
+        font: art.attr("font").filter(|f| !f.is_empty()).map(str::to_string),
+        bold: Some(art.attr("bold") == Some("1")),
+        italic: Some(art.attr("italic") == Some("1")),
+        ..Default::default()
+    };
+    let mut style = TextStyle::from_props(&props, 100.0, &|_| Rgba { rgb: Rgb::BLACK, alpha: 1.0 });
+    let line = art.child(ns::A, "ln").and_then(|l| Some((color(l)?, l.attr("w")?.parse::<f64>().ok()? / 9525.0)));
+    match (color(art), line) {
+        (Some(fill), line) => (style.color, style.stroke) = (fill, line),
+        (None, Some((c, w))) => (style.color, style.outline, style.line) = (c, true, Some(w)),
+        (None, None) => style.color.alpha = 0.0,
+    }
+    style
+}
+
+/// The lines of text in a box, and how its first letters look, for text that fills it.
+fn art_of(ctx: &Ctx, flow: &FlowLayout) -> Option<(Vec<String>, TextStyle)> {
+    let Some(BlockBox::Preview { flow, .. }) = flow.blocks.first() else { return None };
+    let paras = || flow.blocks.iter().filter_map(|b| if let BlockBox::Para(p) = b { Some(p) } else { None });
+    let mut frags = paras().flat_map(|p| p.layout.lines.iter().flat_map(|l| &l.frags));
+    let style = frags.find_map(|f| if let FragKind::Text(s) = f.kind { Some(ctx.styles.get(s).clone()) } else { None })?;
+    Some((paras().map(|p| p.spec.text.trim().to_string()).collect(), style))
+}
+
+/// Text drawn to fill a box (left, top, width, height): each line is as tall as its share of it, from the
+/// top of the tallest letters to the bottom of the lowest, and the longest is as wide.
+fn word_art(ctx: &mut Ctx, mut lines: Vec<String>, look: &TextStyle, (x, y, w, h): (f64, f64, f64, f64), casts: &[Cast]) -> Vec<Item> {
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    let sized = |px: f64, scale: f64, style: &TextStyle| {
+        let mut style = style.clone();
+        style.font.size = (px * 100.0).round().max(1.0) as u32;
+        (style.full_px, style.scale, style.letter_spacing, style.raise, style.baseline) = (px, scale, 0.0, 0.0, None);
+        style
+    };
+    let probe = ctx.styles.add(ctx.measure, sized(100.0, 1.0, look));
+    let (m, _) = ctx.metrics(probe);
+    let widths: Vec<f64> = lines.iter().map(|l| ctx.text_width(probe, l)).collect();
+    let widest = widths.iter().copied().fold(0.0, f64::max);
+    if widest <= 0.0 || w <= 0.0 || h <= 0.0 {
+        return Vec::new();
+    }
+    let step = h / lines.len() as f64;
+    let px = (100.0 * step / m.height().max(1.0)).clamp(1.0, 2000.0);
+    let scale = (w / widest * 100.0 / px).clamp(0.01, 100.0);
+    let mut draw = |style: &TextStyle| -> Vec<Item> {
+        let s = ctx.styles.add(ctx.measure, sized(px, scale, style)).0;
+        let line = |(i, text): (usize, &String)| {
+            let width = widths[i] * w / widest;
+            Item::Text {
+                x: display::r(x + (w - width) / 2.0),
+                y: display::r(y + step * i as f64 + px * m.ascent / 100.0),
+                w: display::r(width),
+                s,
+                text: text.clone(),
+                ws: 0.0,
+                link: None,
+                rtl: false,
+            }
+        };
+        lines.iter().enumerate().filter(|(_, t)| !t.is_empty()).map(line).collect()
+    };
+    let mut out = Vec::new();
+    for cast in casts {
+        let color = Rgba { alpha: 1.0, ..cast.color };
+        let shadow = TextStyle { color, stroke: look.stroke.map(|(_, w)| (color, w + 2.0 * cast.grow)), ..look.clone() };
+        let mut items = draw(&shadow);
+        items.extend(shadow.stroked().map(|s| draw(&s)).unwrap_or_default());
+        out.push(cast.layer(items, w, h));
+    }
+    out.extend(draw(look));
+    out.extend(look.stroked().map(|s| draw(&s)).unwrap_or_default());
+    out
 }
 
 /// A shape's rotation in degrees and its flips.
@@ -963,8 +1052,8 @@ pub(super) struct Floating<'a, 'b> {
     shapes: &'a mut Shapes<'b>,
     page: &'a Page,
     /// Inside the page's margins, and the column of text.
-    margin: Area,
-    column: Area,
+    margin: Frame,
+    column: Frame,
     story: StoryId,
     behind: Vec<(f64, Item)>,
     over: Vec<(f64, Item)>,
@@ -1170,12 +1259,12 @@ impl<'a, 'b> Floating<'a, 'b> {
     pub fn new(shapes: &'a mut Shapes<'b>, page: &'a Page, section: &Section, part: Option<&PagePart>, story: StoryId) -> Self {
         let top = page.part().band();
         let h = page.height - top - emu_px(section.margin_bottom);
-        let mut margin = Area { x: page.body_x, y: top, w: emu_px(section.text_width()), h };
+        let mut margin = Frame { x: page.body_x, y: top, w: emu_px(section.text_width()), h };
         let mut column = margin;
         if let Some(part) = part {
             let (left, w) = section.column_boxes().get(part.column as usize).map_or((0.0, margin.w), |c| (emu_px(c.0), emu_px(c.1)));
             margin.x = part.body_x - left;
-            column = Area { x: part.body_x, w, ..margin };
+            column = Frame { x: part.body_x, w, ..margin };
         }
         Floating { shapes, page, margin, column, story, behind: Vec::new(), over: Vec::new(), found: None }
     }
@@ -1213,7 +1302,7 @@ impl<'a, 'b> Floating<'a, 'b> {
         flow: &FlowLayout,
         (x, y): (f64, f64),
         rows: (f64, f64),
-        column: (Area, bool),
+        column: (Frame, bool),
     ) {
         let start = flow.blocks.partition_point(|b| b.bottom_y() <= rows.0 - 0.01);
         for b in &flow.blocks[start..] {
@@ -1228,7 +1317,7 @@ impl<'a, 'b> Floating<'a, 'b> {
                     t.for_each_cell_in_y_range(rows.0 - t.y, rows.1 - t.y, |cell| {
                         let (dx, dy) = (t.x + cell.x + cell.look.margins[3], t.y + cell.y + cell.content_y);
                         let w = cell.width - cell.look.margins[1] - cell.look.margins[3];
-                        let area = Area { x: x + dx, y: y + t.y + cell.y, w, h: cell.height };
+                        let area = Frame { x: x + dx, y: y + t.y + cell.y, w, h: cell.height };
                         self.flow(ctx, src, blocks, &cell.content, (x + dx, y + dy), (rows.0 - dy, rows.1 - dy), (area, true));
                     })
                 }
@@ -1249,7 +1338,7 @@ impl<'a, 'b> Floating<'a, 'b> {
         pb: &ParaBox,
         (x, y): (f64, f64),
         rows: (f64, f64),
-        (column, in_cell): (Area, bool),
+        (column, in_cell): (Frame, bool),
     ) {
         let Some(p) = pos::para(blocks, &pb.path) else { return };
         let mut offset = 0;
@@ -1267,7 +1356,7 @@ impl<'a, 'b> Floating<'a, 'b> {
             }
             let on = pb.layout.line_of(at, false);
             let line = &pb.layout.lines[on];
-            let page = Area { x: 0.0, y: 0.0, w: self.page.width, h: self.page.height };
+            let page = Frame { x: 0.0, y: 0.0, w: self.page.width, h: self.page.height };
             let place = Place {
                 odd: self.page.shown % 2 == 1,
                 page,
