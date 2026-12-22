@@ -392,19 +392,30 @@ impl<'a> Engine<'a> {
         cell: Option<[f64; 4]>,
     ) -> Result<[f64; 4], String> {
         let TextRun { text, bounds: [x, y, w], spacing, rtl, invisible } = run;
-        valid_coords([x, y, w, spacing, style.shift.unwrap_or(0.), style.ascent.unwrap_or(0.), style.descent.unwrap_or(0.)])?;
+        valid_coords([
+            x,
+            y,
+            w,
+            spacing,
+            style.shift.unwrap_or(0.),
+            style.ascent.unwrap_or(0.),
+            style.descent.unwrap_or(0.),
+            style.letter_spacing.unwrap_or(0.),
+        ])?;
         let spec = &parsed.font;
         let color = parsed.color;
         let shaped = self.fonts.shape(text, spec, Some(rtl), style.small_caps, spacing)?;
+        let letter = style.letter_spacing.unwrap_or(0.);
+        let natural = shaped.width + shaped.spacing_width(letter);
         let baseline = y - style.shift.unwrap_or(0.);
         let ascent = style.ascent.unwrap_or(shaped.ascent);
         let descent = style.descent.unwrap_or(shaped.descent);
-        let width = if w > 0. { w } else { shaped.width };
+        let width = if w > 0. { w } else { natural };
         let rect = [x, baseline - ascent, width, ascent + descent];
-        let (draw_x, sx) = if w > 0. && shaped.width > w * 1.005 {
-            (x, (w / shaped.width).max(0.5))
-        } else if rtl && shaped.width > 0. && w - shaped.width > 0.5 {
-            (x + (w - shaped.width), 1.)
+        let (draw_x, sx) = if w > 0. && natural > w * 1.005 {
+            (x, (w / natural).max(0.5))
+        } else if rtl && natural > 0. && w - natural > 0.5 {
+            (x + (w - natural), 1.)
         } else {
             (x, 1.)
         };
@@ -439,7 +450,7 @@ impl<'a> Engine<'a> {
             if invisible {
                 drawing.content.set_text_rendering_mode(TextRenderingMode::Invisible);
             }
-            shaped.write(&mut drawing.content, &self.font_names, [draw_x, baseline], [sx, 1.]);
+            shaped.write_spaced(&mut drawing.content, &self.font_names, [draw_x, baseline], [sx, 1.], letter);
             drawing.content.end_text();
             if color.alpha() > 0. {
                 if let Some(decoration) = &style.decoration {

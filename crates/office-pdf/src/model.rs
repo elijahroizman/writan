@@ -34,6 +34,7 @@ pub struct PaintStyleInput {
     #[serde(default)]
     pub small_caps: bool,
     pub shift: Option<f64>,
+    pub letter_spacing: Option<f64>,
     pub ascent: Option<f64>,
     pub descent: Option<f64>,
 }
