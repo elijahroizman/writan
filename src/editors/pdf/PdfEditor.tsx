@@ -382,10 +382,10 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           const pages = `${r.pages} page${r.pages === 1 ? '' : 's'}`
           if (r.lost) {
             const lost = r.lost === 1 ? 'One page' : `${r.lost} pages`
-            void platform.showMessage(`Part of “${tab.title}” is missing, as when a download stops before it’s done. Writan opened the ${pages} that were whole. ${lost} couldn’t be read. Save a copy to keep what’s here.`, 'This PDF is incomplete')
+            void platform.showMessage(`Part of “${tab.title}” is missing, as when a download stops before it’s done. Writan opened ${r.pages === 1 ? 'the page that was whole' : `the ${pages} that were whole`}. ${lost} couldn’t be read. Save a copy to keep what’s here.`, 'This PDF is incomplete')
           } else if (r.cut) {
-            void platform.showMessage(`“${tab.title}” ends before it should, as when a download stops before it’s done. Its ${pages} were whole, and Writan opened them. Save a copy to keep them.`, 'This PDF was cut off')
-          } else void platform.showMessage(`“${tab.title}” was damaged, and Writan repaired it to open it. Its ${pages} are all there.`, 'This PDF was repaired')
+            void platform.showMessage(`“${tab.title}” ends before it should, as when a download stops before it’s done. ${r.pages === 1 ? 'Its page was whole, and Writan opened it. Save a copy to keep it.' : `Its ${pages} were whole, and Writan opened them. Save a copy to keep them.`}`, 'This PDF was cut off')
+          } else void platform.showMessage(`“${tab.title}” was damaged, and Writan repaired it to open it. ${r.pages === 1 ? 'Its page is all there.' : `Its ${pages} are all there.`}`, 'This PDF was repaired')
         }
       } catch (err) {
         if (isCancelled(err)) return
