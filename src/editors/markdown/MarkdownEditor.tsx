@@ -601,6 +601,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   const pastePictures = useCallback(
     async (view: EditorView, pasted: Promise<PastedPicture[]>) => {
       const { from, to } = view.state.selection.main
+      const selected = view.state.sliceDoc(from, to)
       const start = { pos: from }
       const end = { pos: to }
       pictureSpots.current.add(start).add(end)
@@ -631,6 +632,8 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         // The tab may have closed while a slow computer saved the picture.
         if (links.length && viewRef.current === view) {
           const insert = links.join('\n')
+          // Typed over while the picture was being saved: the link goes before the new text, not over it.
+          if (view.state.sliceDoc(start.pos, end.pos) !== selected) end.pos = start.pos
           const { main } = view.state.selection
           const stayed = main.from === start.pos && main.to === end.pos
           view.dispatch({
