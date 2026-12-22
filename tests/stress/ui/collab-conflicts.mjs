@@ -238,6 +238,19 @@ try {
   check('typing in a cell goes with its row', (await agree(cell(4, 1))) === '=A5&" rate"', JSON.stringify(await agree(cell(4, 1))))
   check('the cell that took its place is as it was', (await agree(cell(3, 1))) === '8 hours each')
 
+  // The guest only looks at a formula. A row goes in above it, and then the host writes over it.
+  await run(a.page, { cmd: 'input', sheet: 0, row: 4, col: 2, text: '=A5' })
+  await b.page.waitForFunction(() => JSON.parse(window.__sheets.doc.cell(0, 4, 2)).input === '=A5')
+  await run(b.page, { cmd: 'select', sheet: 0, anchor: [4, 2], focus: [4, 2] })
+  await b.page.keyboard.press('F2')
+  await run(a.page, { cmd: 'shiftRows', sheet: 0, at: 1, n: 1 })
+  await run(a.page, { cmd: 'input', sheet: 0, row: 5, col: 2, text: 'theirs' })
+  await b.page.waitForFunction(() => JSON.parse(window.__sheets.doc.cell(0, 5, 2)).input === 'theirs')
+  await b.page.keyboard.press('Enter')
+  check('a formula only looked at doesn’t go over what someone put there', (await agree(cell(5, 2))) === 'theirs', JSON.stringify(await agree(cell(5, 2))))
+  await run(a.page, { cmd: 'shiftRows', sheet: 0, at: 1, n: -1 })
+  await b.page.waitForFunction(() => JSON.parse(window.__sheets.doc.cell(0, 4, 2)).input === 'theirs')
+
   // The row goes while the guest types in it: the text stays to copy.
   await run(b.page, { cmd: 'select', sheet: 0, anchor: [5, 1], focus: [5, 1] })
   await b.page.keyboard.type('County ')
