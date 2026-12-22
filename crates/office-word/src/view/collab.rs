@@ -742,6 +742,7 @@ mod tests {
 
     use super::*;
     use crate::Words;
+    use collab::TestNet;
 
     fn bytes(paras: &[&str]) -> Vec<u8> {
         let mut doc = Document::new(Kind::Word);
@@ -2187,5 +2188,187 @@ mod tests {
         assert_eq!(shown(v), ["mine"]);
         assert!(v.undo());
         assert_eq!(shown(v), ["mine", "agent's"]);
+    }
+
+    /// Three copies on connections of their own speeds type runs, delete, add lines, format and
+    /// undo, in the same few paragraphs: they always end up the same, markup and all.
+    #[test]
+    fn random_edits_on_slow_connections_converge() {
+        for round in TestNet::rounds(400) {
+            let mut seed = (u64::from(round) + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            let mut next = |n: u64| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed % n.max(1)
+            };
+            let mut room = Room::new(&["The quick brown fox", "", "jumps over"], 3);
+            let delays = [0.1, 10.0 + next(100) as f64, 100.0 + next(400) as f64];
+            let mut net = TestNet::new(&delays);
+            for _ in 0..60 {
+                net.until(&mut room, net.now + next(120) as f64);
+                let i = next(3) as usize;
+                let v = &mut room.views[i];
+                let p = next(v.blocks(StoryId::Body).len() as u64) as u32;
+                let len = texts(v)[p as usize].len() as u64;
+                // Often on from where it was, as people type.
+                if next(3) == 0 {
+                    caret(v, p, next(len + 1) as u32);
+                }
+                let mut keys = 1;
+                match next(10) {
+                    0 => v.enter(),
+                    1 => _ = v.undo(),
+                    2 => _ = v.redo(),
+                    3 if len > 3 => {
+                        v.set_selection(Selection { anchor: Pos::new(Path::top(p), 0), focus: Pos::new(Path::top(p), 3) });
+                        v.format(&|r| r.bold = Some(true));
+                    }
+                    4 | 5 => {
+                        keys = 1 + next(6);
+                        v.backspace(false);
+                    }
+                    _ => {
+                        keys = 1 + next(12);
+                        v.insert_text("k");
+                    }
+                }
+                let deletes = keys > 1 && next(4) == 0;
+                net.flush(&mut room, i);
+                for k in 1..keys {
+                    net.until(&mut room, net.now + 30.0);
+                    let v = &mut room.views[i];
+                    if deletes {
+                        v.backspace(false);
+                    } else {
+                        v.insert_text(&char::from(b'a' + k as u8).to_string());
+                    }
+                    net.flush(&mut room, i);
+                }
+            }
+            net.settle(&mut room);
+            room.agree();
+            let whole =
+                |v: &WordView| v.blocks(StoryId::Body).iter().map(|b| blocks_fingerprint(std::slice::from_ref(b))).collect::<Vec<_>>();
+            for v in &room.views[1..] {
+                assert_eq!(whole(v), whole(&room.views[0]), "round {round}");
+            }
+            assert!(room.views.iter().all(|v| !v.collab_pending()), "round {round}");
+        }
+    }
+
+    /// The guest types a sentence, 15 characters a second, half a second away from the relay.
+    #[test]
+    fn typing_on_a_slow_connection_arrives_as_its_typed() {
+        const LINE: &str = "Most learners live within a ten minute walk.";
+        let mut room = Room::new(&["Intro.", "Body: ", "End"], 2);
+        let mut net = TestNet::new(&[0.1, 200.0]);
+        caret(&mut room.views[1], 1, 6);
+        for c in LINE.chars() {
+            room.views[1].insert_text(&c.to_string());
+            net.flush(&mut room, 1);
+            net.until(&mut room, net.now + 1000.0 / 15.0);
+        }
+        // The change on its way when the last key came, and the one with the rest.
+        assert!(net.settle(&mut room) < 850.0);
+        assert_eq!(room.agree()[1], format!("Body: {LINE}"));
+        assert!(net.sent[1] <= 10, "{} changes", net.sent[1]);
+        // It's still one run of typing to undo at each space, and undo reaches the others.
+        while room.views[1].undo() {
+            net.settle(&mut room);
+        }
+        assert_eq!(room.agree()[1], "Body: ");
+    }
+
+    /// How many changes go out for what `edit` does while another change is on its way.
+    fn changes_after(paras: &[&str], edit: impl FnOnce(&mut dyn FnMut(&mut dyn FnMut(&mut WordView)))) -> (usize, Vec<String>) {
+        let mut room = Room::new(paras, 2);
+        let mut net = TestNet::new(&[0.1, 200.0]);
+        caret(&mut room.views[1], 0, 0);
+        room.views[1].insert_text("x");
+        net.flush(&mut room, 1);
+        edit(&mut |f| {
+            f(&mut room.views[1]);
+            net.flush(&mut room, 1);
+        });
+        net.settle(&mut room);
+        (net.sent[1] - 1, room.agree())
+    }
+
+    #[test]
+    fn only_typing_that_carries_on_goes_as_one_change() {
+        // Typing, and taking back some of what was just typed.
+        let (n, text) = changes_after(&["One", "Two"], |step| {
+            step(&mut |v| caret(v, 1, 3));
+            "abcd".chars().for_each(|c| step(&mut |v| v.insert_text(&c.to_string())));
+            step(&mut |v| v.backspace(false));
+        });
+        assert_eq!((n, text), (1, vec!["xOne".to_string(), "Twoabc".into()]));
+        // Two places in a paragraph: someone may be changing what's between them.
+        let (n, text) = changes_after(&["One", "Two words"], |step| {
+            for (at, c) in [(9, "a"), (10, "b"), (0, "c"), (1, "d")] {
+                step(&mut |v| caret(v, 1, at));
+                step(&mut |v| v.insert_text(c));
+            }
+        });
+        assert_eq!((n, text), (2, vec!["xOne".to_string(), "cdTwo wordsab".into()]));
+        // Typing merges with a change elsewhere in its paragraph, and Enter doesn't. What's typed
+        // on the new line goes with it.
+        let (n, text) = changes_after(&["One", "Two"], |step| {
+            step(&mut |v| caret(v, 1, 3));
+            step(&mut |v| v.insert_text("a"));
+            step(&mut |v| v.insert_text("b"));
+            step(&mut |v| v.enter());
+            step(&mut |v| v.insert_text("c"));
+            step(&mut |v| v.insert_text("d"));
+        });
+        assert_eq!((n, text), (2, vec!["xOne".to_string(), "Twoab".into(), "cd".into()]));
+        // But not deleting what it took along, or typing in the first half.
+        let (n, text) = changes_after(&["One", "Two words"], |step| {
+            step(&mut |v| caret(v, 1, 3));
+            step(&mut |v| v.enter());
+            step(&mut |v| v.insert_text("c"));
+            step(&mut |v| v.delete_forward(false));
+            step(&mut |v| caret(v, 1, 3));
+            step(&mut |v| v.insert_text("!"));
+        });
+        assert_eq!((n, text), (3, vec!["xOne".to_string(), "Two!".into(), "cwords".into()]));
+        // Deleting back into what was there takes more of it with each key.
+        let (n, text) = changes_after(&["One", "Two"], |step| {
+            step(&mut |v| caret(v, 1, 3));
+            (0..3).for_each(|_| step(&mut |v| v.backspace(false)));
+        });
+        assert_eq!((n, text), (3, vec!["xOne".to_string(), String::new()]));
+        // Formatting isn't typing.
+        let (n, _) = changes_after(&["One", "Two"], |step| {
+            step(&mut |v| caret(v, 1, 3));
+            step(&mut |v| v.insert_text("a"));
+            step(&mut |v| v.list(Some(crate::ListKind::Bullets)));
+        });
+        assert_eq!(n, 2);
+    }
+
+    #[test]
+    fn a_long_time_offline_goes_out_a_batch_at_a_time() {
+        let mut room = Room::new(&["One", "Two"], 2);
+        let mut net = TestNet::new(&[0.1, 10.0]);
+        let typed: String = "a sentence typed offline, again and again. ".chars().cycle().take(3000).collect();
+        caret(&mut room.views[1], 1, 3);
+        for c in typed.chars() {
+            room.views[1].insert_text(&c.to_string());
+            room.views[1].collab_stage();
+        }
+        let first = room.views[1].collab_take().unwrap();
+        let sent = first["steps"]["steps"][0]["after"].to_string().len();
+        assert!((250..450).contains(&sent), "{sent}");
+        // Back online, the rest follows as each comes back.
+        room.seq += 1;
+        let op = json!({ "seq": room.seq, "client": "c1", "id": first["id"], "base": first["base"], "steps": first["steps"] });
+        for v in &mut room.views {
+            v.collab_receive(&op);
+        }
+        net.settle(&mut room);
+        assert!((12..30).contains(&net.sent[1]), "{}", net.sent[1]);
+        assert_eq!(room.agree(), ["One".to_string(), format!("Two{typed}")]);
     }
 }

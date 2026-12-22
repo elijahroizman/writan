@@ -74,6 +74,13 @@ impl Step for WStep {
         }
     }
 
+    fn follow(&mut self, next: &Self) -> bool {
+        match (self, next) {
+            (WStep::Text(a, s), WStep::Text(b, n)) if a == b => s.follow(n),
+            _ => false,
+        }
+    }
+
     fn approx_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + match self {
