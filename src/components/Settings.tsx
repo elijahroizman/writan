@@ -305,11 +305,14 @@ function GeneralPage() {
 /** Kept when they leave the field, press return or close Settings, so others don't see it half typed. */
 function NameRow() {
   const name = useName((s) => s.name)
-  const [draft, setDraft] = useState(name)
+  // Null until they type, so closing Settings can't put back a name that has changed since it opened.
+  const [draft, setDraft] = useState<string | null>(null)
   const latest = useRef(draft)
   latest.current = draft
   const save = () => {
+    if (latest.current === null) return
     if (latest.current.trim() !== personName()) setPersonName(latest.current)
+    setDraft(null)
   }
   useEffect(() => save, [])
   return (
@@ -319,7 +322,7 @@ function NameRow() {
         placeholder="Not set"
         autoComplete="name"
         maxLength={MAX_NAME}
-        value={draft}
+        value={draft ?? name}
         onChange={(e) => setDraft(e.currentTarget.value)}
         onBlur={save}
         onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && save()}
