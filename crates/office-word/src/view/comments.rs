@@ -486,6 +486,9 @@ fn follow_steps(table: &mut Arc<Table>, steps: &[WStep], blocks: &[Block]) -> bo
     if table.places.is_empty() {
         return false;
     }
+    // In any story: a note's or a header's comments have their markers there.
+    let mut any =
+        steps.iter().any(|s| matches!(s, WStep::Text(_, s) if s.removed.iter().chain(&s.inserted).any(|b| has_marker(b, &|_| true))));
     let cuts: Vec<Cut> = steps
         .iter()
         .filter_map(|s| match s {
@@ -494,9 +497,8 @@ fn follow_steps(table: &mut Arc<Table>, steps: &[WStep], blocks: &[Block]) -> bo
         })
         .collect();
     if cuts.is_empty() {
-        return false;
+        return any;
     }
-    let mut any = cuts.iter().flat_map(|c| c.s.removed.iter().chain(&c.s.inserted)).any(|b| has_marker(b, &|_| true));
     for place in Arc::make_mut(table).places.values_mut() {
         let was_lost = place.lost;
         let mut touched = false;
@@ -706,7 +708,7 @@ pub(crate) fn unmark(xml: &mut Element, gone: &dyn Fn(&str) -> bool) -> bool {
     holder && xml.children.len() < before && xml.elements().all(|e| e.is(ns::W, "rPr"))
 }
 
-fn has_marker(b: &Block, of: &dyn Fn(&str) -> bool) -> bool {
+pub(super) fn has_marker(b: &Block, of: &dyn Fn(&str) -> bool) -> bool {
     let has = |xml: &Element| {
         let mut found = Vec::new();
         markers(xml, false, &mut found);

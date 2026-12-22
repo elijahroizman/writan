@@ -698,6 +698,32 @@ fn recovery_after_sharing_takes_a_new_copy_when_a_comments_paragraph_changes() {
 }
 
 #[test]
+fn recovery_takes_a_new_copy_when_a_note_with_a_marker_changes() {
+    use office_engine::collab::JournalTake;
+    // Answered while shared, or a comment there deleted in a document that never was.
+    for shared in [true, false] {
+        for (story, block, new_copy) in [(StoryId::Note(0), 0, true), (StoryId::Body, 1, false)] {
+            let mut room = Room::open(commented_note(), 1);
+            let mut alone = WordView::open(&room.opening).unwrap();
+            let v = if shared { room.v(0) } else { &mut alone };
+            if shared {
+                reply(v, "0", "Ada", "Yes");
+                v.collab_stop();
+            }
+            v.recovery_start();
+            if !shared {
+                v.recovery_marked(Vec::new());
+            }
+            v.story = story;
+            let end = text::len(pos::para(v.blocks(story), &Path::top(block)).unwrap());
+            caret(v, block, end);
+            v.insert_text("typed");
+            assert_eq!(matches!(v.recovery_take(), JournalTake::Invalidated), new_copy, "{story:?}, shared: {shared}");
+        }
+    }
+}
+
+#[test]
 fn a_new_comment_never_has_an_old_ones_id() {
     let mut room = Room::new(&["The quick brown fox"], 2);
     let old = post(room.v(0), 0, "quick", "Ada", "Hm");
@@ -724,8 +750,8 @@ fn answered(range: &str) -> String {
     })
 }
 
-#[test]
-fn an_answer_to_a_comment_in_a_footnote_goes_there() {
+/// A document with a comment on a footnote's text.
+fn commented_note() -> Vec<u8> {
     let mut host = office_engine::measure::FixedMeasurer::default();
     let mut v = WordView::open(&commented()).unwrap();
     caret(&mut v, 0, 0);
@@ -741,8 +767,12 @@ fn an_answer_to_a_comment_in_a_footnote_goes_there() {
     let end = notes.rfind("</w:p>").unwrap();
     let marks = format!(r#"{RANGE}<w:r><w:commentReference w:id="0"/></w:r>"#);
     pkg.replace("word/footnotes.xml", format!("{}{marks}{}", &notes[..end], &notes[end..]).into_bytes()).unwrap();
+    pkg.to_bytes().unwrap()
+}
 
-    let mut room = Room::open(pkg.to_bytes().unwrap(), 2);
+#[test]
+fn an_answer_to_a_comment_in_a_footnote_goes_there() {
+    let mut room = Room::open(commented_note(), 2);
     reply(room.v(1), "0", "Bo", "Yes");
     room.sync();
     room.agree();

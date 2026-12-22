@@ -2,7 +2,7 @@
 // verifies 0 editor.getBytes() calls on disk-backed edits, WAL delta persistence across crash
 // reloads (including undo and crash-after-crash), and clean WAL deletion on save/discard.
 import assert from 'node:assert/strict'
-import { copyFileSync } from 'node:fs'
+import { copyFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import JSZip from 'jszip'
 import { launch, start, open, done, giveName, TMP } from './harness.mjs'
@@ -334,7 +334,8 @@ try {
   const gone = await page.evaluate(async () => {
     const e = window.__docxEditor
     const ed = window.__workspace.getEditor(window.__workspace.useWorkspace.getState().activeId)
-    await new Promise((r) => setTimeout(r, 400))
+    // The comment has followed its text there: a copy starts with that.
+    ed.resetRecoveryJournal()
     e.run({ cmd: 'deleteBlocks', container: [], from: 4, to: 4 })
     const delta = (block) => {
       ed.resetRecoveryJournal()
@@ -352,6 +353,78 @@ try {
   assert.deepEqual(gone.deltas, [false, true, true, false, false, true], 'only paragraphs with markers need a copy')
   await page.evaluate(() => window.__workspace.useWorkspace.setState((s) => ({ tabs: s.tabs.map((x) => ({ ...x, dirty: false })) })))
   await page.evaluate(() => window.__workspace.useWorkspace.getState().closeTab())
+
+  // ── 2c. Word: typing in a footnote whose comment was answered while shared, or had its answer deleted in a document
+  // that never was. Either way the copy's footnote has other markers than the open one, so the typing takes a new copy.
+  const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+  const RELS = 'http://schemas.openxmlformats.org/package/2006/relationships'
+  const OFFICE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml'
+  const marks = (m) => ['0', '1'].map((id) => `<w:${m} w:id="${id}"/>`)
+  const noted = new JSZip()
+  noted.file(
+    '[Content_Types].xml',
+    `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${TYPE}.document.main+xml"/>${['footnotes', 'comments', 'commentsExtended'].map((p) => `<Override PartName="/word/${p}.xml" ContentType="${TYPE}.${p}+xml"/>`).join('')}</Types>`,
+  )
+  noted.file('_rels/.rels', `<Relationships xmlns="${RELS}"><Relationship Id="r1" Type="${OFFICE}/officeDocument" Target="word/document.xml"/></Relationships>`)
+  noted.file(
+    'word/_rels/document.xml.rels',
+    `<Relationships xmlns="${RELS}"><Relationship Id="r1" Type="${OFFICE}/footnotes" Target="footnotes.xml"/><Relationship Id="r2" Type="${OFFICE}/comments" Target="comments.xml"/><Relationship Id="r3" Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended" Target="commentsExtended.xml"/></Relationships>`,
+  )
+  noted.file('word/document.xml', `<w:document xmlns:w="${W}"><w:body><w:p><w:r><w:t>Body</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p><w:sectPr/></w:body></w:document>`)
+  noted.file(
+    'word/footnotes.xml',
+    `<w:footnotes xmlns:w="${W}"><w:footnote w:id="2"><w:p><w:r><w:t>Before </w:t></w:r>${marks('commentRangeStart').join('')}<w:r><w:t>noted</w:t></w:r>${marks('commentRangeEnd').join('')}${marks('commentReference').map((m) => `<w:r>${m}</w:r>`).join('')}</w:p></w:footnote></w:footnotes>`,
+  )
+  const PARA = 'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"'
+  noted.file('word/comments.xml', `<w:comments xmlns:w="${W}" ${PARA}>${['Asked', 'Answered'].map((t, i) => `<w:comment w:id="${i}" w:author="Wes"><w:p w14:paraId="0000001${i}"><w:r><w:t>${t}</w:t></w:r></w:p></w:comment>`).join('')}</w:comments>`)
+  noted.file(
+    'word/commentsExtended.xml',
+    '<w15:commentsEx xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"><w15:commentEx w15:paraId="00000010" w15:done="0"/><w15:commentEx w15:paraId="00000011" w15:paraIdParent="00000010" w15:done="0"/></w15:commentsEx>',
+  )
+  const notedBytes = await noted.generateAsync({ type: 'nodebuffer' })
+  for (const how of ['shared', 'alone']) {
+    const path = join(TMP, `recovery-footnote-${how}.docx`)
+    writeFileSync(path, notedBytes)
+    await open(page, path)
+    const card = page.locator('.view[data-active="true"] .comment')
+    await card.locator('.comment-text', { hasText: 'Asked' }).click()
+    if (how === 'shared') {
+      await page.evaluate(() => window.__docxEditor.doc.collabStart('test'))
+      await card.getByPlaceholder('Reply').fill('Once more')
+      await card.getByRole('button', { name: 'Reply', exact: true }).click()
+      await card.locator('.comment-text', { hasText: 'Once more' }).waitFor()
+      await page.evaluate(() => window.__docxEditor.doc.collabStop())
+    } else {
+      await card.getByRole('button', { name: 'Delete reply' }).click()
+    }
+    const copy = await waitForIdb((s) => s.docs.length === 1, `${how}: the copy with the comment changed`)
+    const typed = await page.evaluate(() => {
+      const e = window.__docxEditor
+      let y = 0
+      while (y < 2000 && e.doc.noteAt(0, y) === undefined) y += 4
+      const there = e.run({ cmd: 'editNote', page: 0, x: 300, y: y + 4 })
+      e.run({ cmd: 'insertText', text: 'IN_NOTE' })
+      return there
+    })
+    assert.ok(typed, `${how}: the caret is in the footnote`)
+    await waitForIdb((s) => s.docs[0]?.byteLength !== copy.docs[0].byteLength || s.ops.length > 0, `${how}: typing in the footnote`)
+    await page.reload()
+    await page.waitForFunction(() => window.__docxEditor && document.querySelector('.comment-text'), null, { timeout: 20_000 })
+    await page.waitForTimeout(400)
+    const back = await JSZip.loadAsync(
+      Uint8Array.from(await page.evaluate(async () => [...(await window.__workspace.getEditor(window.__workspace.useWorkspace.getState().activeId).getBytes())])),
+    )
+    assert.ok((await back.file('word/footnotes.xml').async('string')).includes('IN_NOTE'), `${how}: typing in a footnote with a comment should survive a crash`)
+    const said = (await page.locator('.comment-text').allTextContents()).join()
+    assert.equal(said, how === 'shared' ? 'Asked,Answered,Once more' : 'Asked')
+    await page.evaluate(async () => {
+      const ws = window.__workspace.useWorkspace
+      ws.setState((s) => ({ tabs: s.tabs.map((x) => ({ ...x, dirty: false, recovered: false })) }))
+      await ws.getState().closeTab()
+    })
+    await waitForIdb((s) => s.docs.length === 0 && s.ops.length === 0, `${how}: closing clears docs and WAL`)
+  }
 
   // ── 3. Slides: shape move via op-log WAL, 0 getBytes calls, survives crash reload
   await open(page, PPTX)
