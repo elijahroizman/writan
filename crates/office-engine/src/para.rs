@@ -580,7 +580,7 @@ fn lay_out(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
         pending_tabs: Vec::new(),
         levels,
         skipped: 0.0,
-        room: (0.0, width),
+        room: (f64::NEG_INFINITY, f64::INFINITY),
     };
     b.start_line(true);
     let mut i = 0;
@@ -914,7 +914,7 @@ struct Builder<'a, 'b, 'c> {
     /// direction (`None` for plain left-to-right text, which needs no reordering).
     levels: Option<Vec<u8>>,
     /// How far this line moved down to clear floats, and the stretch it has between them, from
-    /// the start edge.
+    /// the start edge: no limit when there are none, as an indent can reach past the column.
     skipped: f64,
     room: (f64, f64),
 }
@@ -1020,7 +1020,7 @@ impl Builder<'_, '_, '_> {
     /// Finds the line about to start a place clear of the floats: the widest stretch beside them,
     /// or below them.
     fn clear_floats(&mut self, first: bool) {
-        (self.skipped, self.room) = (0.0, (0.0, self.width));
+        (self.skipped, self.room) = (0.0, (f64::NEG_INFINITY, f64::INFINITY));
         if self.spec.floats.is_empty() {
             return;
         }
@@ -1983,6 +1983,39 @@ mod tests {
         assert_eq!(f.space, 2.5);
         // The last line isn't stretched.
         assert_eq!(l.lines.last().unwrap().frags[0].space, 0.0);
+    }
+
+    #[test]
+    fn indents_reach_past_the_column_and_floats_push_text_aside() {
+        let (mut host, mut measure, mut styles, s) = setup();
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        // Out into the margins on both sides: 20 px more room than the column.
+        let spec = ParaSpec { indent_start: -10.0, indent_end: -10.0, ..ParaSpec::plain("aaaa bbbb cccc dddd", s) };
+        let l = layout(&mut ctx, &spec, 45.0);
+        assert_eq!(l.lines[0].frags[0].x, -10.0);
+        assert_eq!(lines_text(&spec, &l), vec!["aaaa bbbb cccc ", "dddd"]);
+        // A float over the left of the first line moves it right; the second line is clear.
+        let float = Float { at: 0, top: 0.0, bottom: 5.0, left: -10.0, right: 10.0, from_line: false };
+        let spec = ParaSpec { floats: vec![float], ..ParaSpec::plain("aaaa bbbb cccc dddd eeee ffff gggg hhhh", s) };
+        let l = layout(&mut ctx, &spec, 200.0);
+        assert_eq!(l.lines[0].frags[0].x, 10.0);
+        assert!(l.avoids_floats);
+    }
+
+    #[test]
+    fn floats_placed_from_their_line_are_placed_where_it_was() {
+        let (mut host, mut measure, mut styles, s) = setup();
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        // Two words a line; anchored at "cccc", on the second line, and as wide as the text.
+        let float = Float { at: 10, top: 0.0, bottom: 30.0, left: f64::MIN, right: f64::MAX, from_line: true };
+        let spec = ParaSpec { floats: vec![float], ..ParaSpec::plain("aaaa bbbb cccc dddd eeee ffff", s) };
+        let l = layout(&mut ctx, &spec, 45.0);
+        assert_eq!(l.anchor_lines, vec![(10, 10.0)]);
+        // The first line stays; the second moves down past the float, its text 8 under it.
+        assert_eq!((l.lines[0].top, l.lines[1].top), (0.0, 10.0));
+        assert_eq!(l.lines[1].baseline, 38.0);
+        let placed: Vec<Float> = spec.placed_floats(&l.anchor_lines).collect();
+        assert_eq!((placed[0].top, placed[0].bottom, placed[0].from_line), (10.0, 40.0, false));
     }
 
     #[test]
