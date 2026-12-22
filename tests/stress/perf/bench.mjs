@@ -502,9 +502,10 @@ try {
     await open(page, file)
     await page.waitForFunction(() => window.__docxEditor, null, { timeout: 30000 })
     const readyMs = performance.now() - tOpen
-    const firstPaintMs = await wordPaintMs(page)
+    await page.waitForSelector('.docx-page-content span', { timeout: 30000 })
     await page.waitForFunction(() => !window.__docxEditor?.progressive, null, { timeout: 30000 })
     const fullLayoutMs = performance.now() - tOpen
+    const firstPaintMs = await wordPaintMs(page)
     const openMT = await finishProbe(page)
     const stats = await page.evaluate(async () => {
       const e = window.__docxEditor
@@ -599,7 +600,7 @@ try {
     const tOpen = performance.now()
     await open(page, file)
     await page.waitForFunction(() => window.__docxEditor, null, { timeout: 30000 })
-    const firstPaintMs = await wordPaintMs(page)
+    await page.waitForSelector('.docx-page-content span', { timeout: 30000 })
     await page.waitForFunction(
       () =>
         !window.__docxEditor?.progressive &&
@@ -609,6 +610,7 @@ try {
       { timeout: 60000 },
     )
     const commentsReadyMs = performance.now() - tOpen
+    const firstPaintMs = await wordPaintMs(page)
     const openMT = await finishProbe(page)
 
     // Typing burst in paragraph 0 (uncommented), followed by relocate cycles across unrelated and
@@ -713,7 +715,7 @@ try {
     const tOpen = performance.now()
     await open(page, file)
     await page.waitForFunction(() => window.__docxEditor, null, { timeout: 30000 })
-    const firstPaintMs = await wordPaintMs(page)
+    await page.waitForSelector('.docx-page-content span', { timeout: 30000 })
     await page.waitForFunction(
       () =>
         !window.__docxEditor?.progressive &&
@@ -722,6 +724,7 @@ try {
       { timeout: 60000 },
     )
     const fullLayoutMs = performance.now() - tOpen
+    const firstPaintMs = await wordPaintMs(page)
     const openMT = await finishProbe(page)
 
     const stats = await page.evaluate(async () => {
@@ -871,11 +874,12 @@ try {
     const tOpen = performance.now()
     await open(page, file)
     await page.waitForFunction(() => window.__docxEditor, null, { timeout: 30000 })
-    const firstPaintMs = await wordPaintMs(page)
+    await page.waitForSelector('.docx-page-content span', { timeout: 30000 })
     await page.waitForFunction(() => !window.__docxEditor?.progressive, null, { timeout: 60000 })
     const expected = await page.evaluate(() => JSON.parse(window.__docxEditor.doc.revisions()).length)
     if (expected) await page.waitForFunction((n) => document.querySelectorAll('.revision-list .revision').length === Math.min(n, 50), expected, { timeout: 30000 })
     const fullLayoutMs = performance.now() - tOpen
+    const firstPaintMs = await wordPaintMs(page)
     const openMT = await finishProbe(page)
 
     const stats = await page.evaluate(async () => {
@@ -3419,10 +3423,11 @@ try {
     await open(page, file)
     await page.waitForFunction(() => window.__docxEditor, null, { timeout: 30000 })
     const readyMs = performance.now() - tOpen
-    const firstPaintMs = await wordPaintMs(page)
+    await page.waitForSelector('.docx-page-content span', { timeout: 30000 })
     // Wait for progressive pagination to settle so startup layout stays in the open phase.
     await page.waitForFunction(() => !window.__docxEditor?.progressive, null, { timeout: 30000 })
     const fullLayoutMs = performance.now() - tOpen
+    const firstPaintMs = await wordPaintMs(page)
     const openMT = await finishProbe(page)
     const stats = await page.evaluate(async () => {
       const e = window.__docxEditor
