@@ -39,13 +39,13 @@ const refs = (text: string) => [...text.matchAll(REF)].map((m) => Number(m[1]))
 /** Some PDF text, and the same with each string's content and each comment blanked out, so keys
  *  are found by pattern without matching what a field's value says. Strings keep their brackets
  *  in the mask as ( ), hex strings too. */
-interface Text {
+export interface Text {
   text: string
   mask: string
 }
 
 /** An object's dictionary, where it sits in the file. */
-interface Dict extends Text {
+export interface Dict extends Text {
   start: number
   end: number
   stream: boolean
@@ -98,7 +98,7 @@ export function scanDict(bytes: Uint8Array, start: number, to: number): (Text & 
 }
 
 /** The dictionary that opens the object at `from` (before `to`), or null when it isn't one. */
-function readDict(bytes: Uint8Array, from: number, to: number): Dict | null {
+export function readDict(bytes: Uint8Array, from: number, to: number): Dict | null {
   let i = from
   while (i < to && !startsWith(bytes, i, 'obj')) i++
   i += 3
@@ -180,7 +180,7 @@ function drop(d: Text, key: string) {
 }
 
 /** The object number a value refers to, or 0. */
-const refOf = (v: Text | undefined) => Number(/^\s*(\d+)\s+\d+\s+R\s*$/.exec(v?.mask ?? '')?.[1] ?? 0)
+export const refOf = (v: Text | undefined) => Number(/^\s*(\d+)\s+\d+\s+R\s*$/.exec(v?.mask ?? '')?.[1] ?? 0)
 
 /** Replace what `re` (global) finds in the dictionary, outside its strings. */
 function edit(d: Text, re: RegExp, fn: (m: RegExpMatchArray) => string) {
