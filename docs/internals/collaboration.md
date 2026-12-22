@@ -162,9 +162,17 @@ When the host calls it off (Cancel in the question about unsaved changes, or an 
 
 `people.rs` keeps who this person has shared with, so that either can later invite the other without a code. The rest of that is [designed, not built](collaboration-todo.md), and nothing turns it on yet, so today no key is made and nothing is sent.
 
-While it's on in both apps, a person who was let in and the host each send the other `{ people, name, sig }`. It goes over the connection their two words were compared on, on a stream of its own beside the relay's, so neither the join nor the relay knows about it, and a version without it ignores it. `people` is the id of `people.key`, a key only for this. `sig` signs that id with the side it's from, both endpoint ids and the session, so it can't be used for another connection or sent back as the other's. Agents and guests in a browser don't take part.
+Once a person is in, their app and the host's can swap ids over the connection their two words were compared on. That goes on a stream of its own beside the relay's, so neither the join nor the relay knows about it, and a version without it ignores it.
 
-Each app keeps the other in `people.json` once it has both sent and received. If the connection drops in between, only one of them does, and it's put right the next time they meet. Both files are in `<app data>/collab/`, readable only by their owner. One that can't be read is left as it is, not started over, since it may say who is blocked.
+1. The guest's app sends `{ on: true }`, if it has invitations on. That says nothing about who they are.
+2. The host's app answers with `{ people, name, sig }`, only if it has invitations on too. Otherwise it closes the stream without a word.
+3. The guest's app sends its own.
+
+So neither gives its id or name to someone who doesn't want to swap. **What does show is that invitations are on**: whoever is let in, or lets someone in, can find that out by asking or being asked. Either side may start a swap later, for when someone turns invitations on while they're connected. A swap gets 10 seconds, and one that fails or stalls leaves the document's connection alone.
+
+`people` is the id of `people.key`, a key only for this. `sig` signs that id with the side it's from, both endpoint ids and the session, so it can't be used for another connection or sent back as the other's. Agents and guests in a browser don't take part.
+
+Each app keeps the other in `people.json` once it has both sent and received. If the connection drops in between, only one of them does, and it's put right the next time they meet. Both files are in `<app data>/collab/`, readable only by their owner, and written so that a power cut leaves the old one or the new one (`store.rs` has the same rules). One that can't be read is left as it is, not started over, since it may say who is blocked.
 
 ## On the local network
 

@@ -2,24 +2,35 @@
 //! (docs/internals/collaboration-todo.md, "Shared with me, and inviting by name").
 //!
 //! Each app has a key for this, `people.key`, apart from the ones it shares documents with, and
-//! gives its id only to people it let in or was let in by. Once a guest is in, both apps send their
-//! ids over the connection whose two words the people compared (`words.rs`), and each keeps the
-//! other's in `people.json`. That happens only while invitations are on in both. Nothing turns them on
-//! yet, so for now no key is made and nothing is sent.
+//! gives its id only to people it let in or was let in by, and only when both have invitations on.
+//! Once a guest is in, the two apps can swap ids over the connection whose two words the people
+//! compared (`words.rs`), on a stream of its own beside the relay's:
+//!
+//! ```text
+//! one side    { on: true }              nothing about who it is
+//! the other   { people, name, sig }     only if it has invitations on too
+//! one side    { people, name, sig }
+//! ```
+//!
+//! Each keeps the other in `people.json`. Nothing turns invitations on yet, so for now no key is
+//! made and nothing is sent.
 
 use std::io::{ErrorKind, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use iroh::endpoint::Connection;
+use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{EndpointId, SecretKey, Signature};
 use serde::{Deserialize, Serialize};
 
-use super::p2p::{clean_name, read_frame, write_frame};
+use super::p2p::{clean_name, read_frame, write_frame, Met, Side};
+use super::store::{create_private, create_root, publish};
 
 /// An introduction is at most this long.
 const MAX_FRAME: usize = 1024;
+/// How long one swap may take, from its first word. The connection's document goes on either way.
+const SWAP: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 /// The version of `people.json`. Another one is left alone.
 const VERSION: u32 = 1;
 
@@ -63,25 +74,6 @@ impl Default for Book {
     }
 }
 
-/// Which side of a connection someone is.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Side {
-    Host,
-    Guest,
-}
-
-/// A connection a guest was let in on: both endpoints it's between, and the session.
-#[derive(Clone, Debug)]
-pub struct Met {
-    pub guest: EndpointId,
-    pub host: EndpointId,
-    pub session: String,
-    /// This app's side.
-    pub side: Side,
-    /// Who the host let in. A guest hears the host's name with their id.
-    pub name: Option<String>,
-}
-
 impl Met {
     /// What `side` signs with its people key: that `id` is its own, on this connection. The side is
     /// in it, so one's own introduction sent back isn't the other's.
@@ -106,7 +98,13 @@ impl Met {
     }
 }
 
-/// What each side sends the other.
+/// What a swap starts with, which says nothing about who is asking.
+#[derive(Serialize, Deserialize)]
+struct Asking {
+    on: bool,
+}
+
+/// What each side sends the other, once both have invitations on.
 #[derive(Serialize, Deserialize)]
 struct Introduction {
     people: EndpointId,
@@ -155,7 +153,7 @@ impl People {
                 .map_err(|_| format!("{} isn't a key.", path.display())),
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 let key = SecretKey::generate();
-                write_whole(&path, &key.to_bytes())?;
+                self.write("people.key", &key.to_bytes())?;
                 Ok(key)
             }
             Err(e) => Err(format!("Couldn't read {}: {e}", path.display())),
@@ -210,59 +208,107 @@ impl People {
             }),
         }
         let text = serde_json::to_vec_pretty(&book).map_err(|e| e.to_string())?;
-        write_whole(&self.dir.join("people.json"), &text)
+        self.write("people.json", &text)
+    }
+
+    fn on(&self) -> Result<bool, String> {
+        let _files = self.files.lock().unwrap();
+        Ok(self.book()?.on)
+    }
+
+    /// Replaces a file whole, for its owner only, so that a power cut leaves the old one or the new
+    /// one, and the folder it's in. Holds `files`.
+    fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        let (path, new) = (self.dir.join(name), self.dir.join(format!("{name}.new")));
+        let write = || {
+            create_root(&self.dir)?;
+            // One left by a crash.
+            let _ = std::fs::remove_file(&new);
+            // Closed before it's renamed.
+            let mut file = create_private(&new)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            drop(file);
+            publish(&new, &path)
+        };
+        write().map_err(|e| format!("Couldn't save {}: {e}", path.display()))
     }
 }
 
-/// Writes a file whole, readable only by its owner, as a new temporary file is.
-fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let failed = |e: std::io::Error| format!("Couldn't save {}: {e}", path.display());
-    let dir = path.parent().ok_or("Couldn't find Writan's data folder.")?;
-    let mut folder = std::fs::DirBuilder::new();
-    folder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
-    folder.create(dir).map_err(failed)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
-    tmp.write_all(bytes).map_err(failed)?;
-    tmp.as_file().sync_all().map_err(failed)?;
-    tmp.persist(path).map_err(|e| failed(e.error))?;
-    Ok(())
+/// Runs what reads or writes the files where it may wait for the disk. Failing is only worth a line
+/// on the terminal: the document goes on.
+async fn on_disk<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Option<T> {
+    match tokio::task::spawn_blocking(f).await.ok()? {
+        Ok(v) => Some(v),
+        Err(e) => {
+            eprintln!("writan: {e}");
+            None
+        }
+    }
 }
 
-/// Tells the other side of `conn` who this is and keeps who they are, once both have said so. Each
-/// goes on a stream of its own, beside the relay's. Someone whose Writan has invitations off, or
-/// doesn't have them, sends nothing, and this ends with the connection.
+async fn say<T: Serialize>(send: &mut SendStream, it: &T) -> Option<()> {
+    let text = serde_json::to_string(it).ok()?;
+    write_frame(send, text.as_bytes()).await.ok()
+}
+
+async fn hear<T: for<'de> Deserialize<'de>>(recv: &mut RecvStream) -> Option<T> {
+    let text = read_frame(recv, MAX_FRAME).await.ok()??;
+    serde_json::from_str(&text).ok()
+}
+
+/// One swap, started here or by the other side. `None` when either has invitations off or it
+/// didn't work.
+async fn swap(
+    people: &Arc<People>,
+    met: &Arc<Met>,
+    (mut send, mut recv): (SendStream, RecvStream),
+    started_here: bool,
+) -> Option<()> {
+    let (store, about) = (people.clone(), met.clone());
+    let introduce = on_disk(move || store.introduce(&about));
+    let them = if started_here {
+        say(&mut send, &Asking { on: true }).await?;
+        let them: Introduction = hear(&mut recv).await?;
+        say(&mut send, &introduce.await??).await?;
+        them
+    } else {
+        // Nothing goes back before this, not even whether invitations are on.
+        hear::<Asking>(&mut recv).await?.on.then_some(())?;
+        say(&mut send, &introduce.await??).await?;
+        hear(&mut recv).await?
+    };
+    let _ = send.finish();
+    let (store, about) = (people.clone(), met.clone());
+    on_disk(move || store.remember(&about, &them)).await
+}
+
+/// Swaps ids with the other side of `conn`: the guest asks once it's in, and either may ask later,
+/// for when someone turns invitations on. Ends with the connection, and never ends it.
 pub async fn meet(people: Arc<People>, conn: Connection, met: Met) {
     let met = Arc::new(met);
-    let (store, about) = (people.clone(), met.clone());
-    let mine = tokio::task::spawn_blocking(move || store.introduce(&about)).await;
-    let mine = match mine {
-        Ok(Ok(Some(mine))) => serde_json::to_string(&mine).unwrap_or_default(),
-        Ok(Err(e)) => return eprintln!("writan: {e}"),
-        _ => return,
+    let ask = async {
+        let store = people.clone();
+        if met.side == Side::Guest && on_disk(move || store.on()).await == Some(true) {
+            let swapping = async { swap(&people, &met, conn.open_bi().await.ok()?, true).await };
+            let _ = tokio::time::timeout(SWAP, swapping).await;
+        }
     };
-    let say = async {
-        let mut send = conn.open_uni().await.ok()?;
-        write_frame(&mut send, mine.as_bytes()).await.ok()?;
-        send.finish().ok()
+    let answer = async {
+        while let Ok(streams) = conn.accept_bi().await {
+            let _ = tokio::time::timeout(SWAP, swap(&people, &met, streams, false)).await;
+        }
     };
-    let hear = async {
-        let mut recv = conn.accept_uni().await.ok()?;
-        let text = read_frame(&mut recv, MAX_FRAME).await.ok()??;
-        serde_json::from_str::<Introduction>(&text).ok()
-    };
-    let (Some(()), Some(them)) = tokio::join!(say, hear) else {
-        return;
-    };
-    let kept = tokio::task::spawn_blocking(move || people.remember(&met, &them)).await;
-    if let Ok(Err(e)) = kept {
-        eprintln!("writan: couldn't remember someone: {e}");
-    }
+    tokio::join!(ask, answer);
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use iroh::endpoint::presets;
+    use iroh::Endpoint;
+
     use super::*;
 
     /// Someone's files, with invitations on or not. The folder goes when it's dropped.
@@ -281,11 +327,8 @@ pub(crate) mod tests {
     }
 
     fn save(people: &People, book: &Book) {
-        write_whole(
-            &people.dir.join("people.json"),
-            &serde_json::to_vec(book).unwrap(),
-        )
-        .unwrap();
+        let text = serde_json::to_vec(book).unwrap();
+        people.write("people.json", &text).unwrap();
     }
 
     /// Who `people` knows: their id and name.
@@ -438,11 +481,126 @@ pub(crate) mod tests {
         use std::os::unix::fs::PermissionsExt;
         let (_sam, sam) = person("Sam", true);
         id(&sam);
-        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&sam.dir), 0o700);
         assert_eq!(mode(&sam.dir.join("people.json")), 0o600);
         assert_eq!(mode(&sam.dir.join("people.key")), 0o600);
         // The key stays the same.
         assert_eq!(id(&sam), id(&People::new(sam.dir.clone())));
+    }
+
+    /// A new name in a folder lasts through a power cut only once the folder is synced, and so
+    /// does the folder in the one above it.
+    #[cfg(unix)]
+    #[test]
+    fn people_files_last_through_a_power_cut() {
+        use crate::collab::store::tests::SYNCED;
+        let above = tempfile::tempdir().unwrap();
+        let sam = People::new(above.path().join("collab"));
+        SYNCED.take();
+        sam.write("people.json", b"{}").unwrap();
+        let synced = SYNCED.take();
+        assert!(synced.contains(&above.path().to_owned()), "{synced:?}");
+        assert_eq!(synced.last(), Some(&sam.dir));
+        sam.write("people.json", b"{ }").unwrap();
+        assert_eq!(SYNCED.take().last(), Some(&sam.dir));
+        let left = std::fs::read_dir(&sam.dir).unwrap().count();
+        assert_eq!(left, 1, "the temporary file is still there");
+    }
+
+    /// A connection with `people` on one side, and the other side in the test's hands.
+    async fn facing(people: &Arc<People>, side: Side) -> (Connection, [Endpoint; 2]) {
+        let bind = || async {
+            let endpoint = Endpoint::builder(presets::Minimal).alpns(vec![b"test".to_vec()]);
+            endpoint.bind().await.unwrap()
+        };
+        let (here, there) = (bind().await, bind().await);
+        let dial = there.connect(here.addr(), b"test");
+        let (theirs, mine) =
+            tokio::join!(dial, async { here.accept().await.unwrap().await.unwrap() });
+        let met = Met {
+            guest: if side == Side::Guest {
+                here.id()
+            } else {
+                there.id()
+            },
+            host: if side == Side::Guest {
+                there.id()
+            } else {
+                here.id()
+            },
+            session: "doc".into(),
+            side,
+            name: (side == Side::Host).then(|| "Lee".into()),
+        };
+        tokio::spawn(meet(people.clone(), mine, met));
+        (theirs.unwrap(), [here, there])
+    }
+
+    /// The next frame, or `None` when the other side is done with the stream.
+    async fn next(recv: &mut RecvStream) -> Option<String> {
+        let read = read_frame(recv, MAX_FRAME);
+        let read = tokio::time::timeout(Duration::from_secs(5), read).await;
+        read.expect("still waiting").ok().flatten()
+    }
+
+    /// Someone with invitations on says only that, until the other side has said the same. Someone
+    /// with them off says nothing at all.
+    #[test]
+    fn people_say_who_they_are_only_when_both_want_to() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let (_lee, lee) = person("Lee", true);
+            let (conn, _keep) = facing(&lee, Side::Guest).await;
+            let (_send, mut recv) = conn.accept_bi().await.unwrap();
+            assert_eq!(next(&mut recv).await.as_deref(), Some(r#"{"on":true}"#));
+            assert_eq!(next(&mut recv).await, None);
+
+            for (on, asked) in [
+                (true, r#"{"on":false}"#),
+                (true, "{}"),
+                (false, r#"{"on":true}"#),
+            ] {
+                let (_sam, sam) = person("Sam", on);
+                let (conn, _keep) = facing(&sam, Side::Host).await;
+                let (mut send, mut recv) = conn.open_bi().await.unwrap();
+                write_frame(&mut send, asked.as_bytes()).await.unwrap();
+                assert_eq!(next(&mut recv).await, None, "{on} {asked}");
+            }
+        });
+    }
+
+    /// Someone who starts and says nothing more is given up on, and the connection and the next
+    /// swap go on.
+    #[test]
+    fn people_who_stall_are_given_up_on() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let (_sam, sam) = person("Sam", true);
+            let (_lee, lee) = person("Lee", true);
+            let (conn, _keep) = facing(&sam, Side::Host).await;
+            let (mut stalled, mut recv) = conn.open_bi().await.unwrap();
+            write_frame(&mut stalled, br#"{"on":true}"#).await.unwrap();
+            assert!(next(&mut recv).await.unwrap().contains("sig"));
+            // Sam stops listening to it, and the stream alone.
+            let stopped = tokio::time::timeout(SWAP * 3, stalled.stopped()).await;
+            assert!(stopped.is_ok(), "still waiting");
+            assert!(conn.close_reason().is_none());
+            let met = Met {
+                guest: _keep[1].id(),
+                host: _keep[0].id(),
+                session: "doc".into(),
+                side: Side::Guest,
+                name: None,
+            };
+            let meeting = tokio::spawn(meet(lee.clone(), conn, met));
+            for _ in 0..100 {
+                if !known(&sam).is_empty() && !known(&lee).is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(known(&sam), [(id(&lee), "Lee".to_owned())]);
+            assert_eq!(known(&lee), [(id(&sam), "Sam".to_owned())]);
+            meeting.abort();
+        });
     }
 }

@@ -66,6 +66,13 @@ static PEOPLE: LazyLock<Option<Arc<people::People>>> = LazyLock::new(|| {
     Some(Arc::new(people::People::new(dir)))
 });
 
+/// Swaps ids with someone who was let in, or who let this person in, if both want to.
+fn remember(conn: iroh::endpoint::Connection, met: p2p::Met) {
+    if let Some(people) = PEOPLE.clone() {
+        tauri::async_runtime::spawn(people::meet(people, conn, met));
+    }
+}
+
 enum Conn {
     Ws(client::Client),
     P2p(P2pClient),
@@ -225,8 +232,8 @@ impl<R: Runtime> HostEvents for AppHostEvents<R> {
         let _ = self.app.emit("collab-join-request", event);
     }
 
-    fn people(&self) -> Option<Arc<people::People>> {
-        PEOPLE.clone()
+    fn met(&self, conn: &iroh::endpoint::Connection, met: p2p::Met) {
+        remember(conn.clone(), met);
     }
 }
 
@@ -724,7 +731,7 @@ pub async fn collab_connect_p2p(
     let guest = p2p::Guest {
         name,
         seat: seat.unwrap_or_default(),
-        people: PEOPLE.clone().filter(|_| agent.is_none()),
+        on_met: agent.is_none().then(|| Box::new(remember) as p2p::OnMet),
         agent,
         resume: resume.unwrap_or(false),
         engine,
