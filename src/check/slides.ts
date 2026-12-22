@@ -6,6 +6,7 @@ import type { Element, SlidesEngine } from '../engine/slides/engine'
 import { grouped } from '../collab/agents/common'
 import { BLACK, contrast, neededContrast, over, parseColor, type Rgba, WHITE } from './color'
 import { firstFamily, fontPx, missingFont, replacementFont } from './fonts'
+import { plainTitles } from './titles'
 import { plural, type Problem } from './types'
 
 interface Box {
@@ -332,6 +333,7 @@ export function checkSlides(e: SlidesEngine): Problem[] {
     onLayout.set(layout, [...(onLayout.get(layout) ?? []), t])
   }
   for (const same of onLayout.values()) problems.push(...movingTitles(e, same), ...titleSizes(e, same))
+  problems.push(...plainTitles(e))
 
   // Fonts the theme doesn't name, used for a little of the text.
   const total = [...families.values()].reduce((n, u) => n + u.chars, 0)

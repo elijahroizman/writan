@@ -246,9 +246,9 @@ The box offers the agents you connected in **Settings › AI agents** and starts
 
 The **Check** block in the sidebar of a presentation, Word document or workbook lists what's wrong with the layout. Click **Check layout** to start. Writan measures the text with the fonts this computer has and its own layout engine, the same ones that draw the document, so what it finds is what shows. After the first check, the list follows your changes. Click a problem to go to it. Its button fixes it, and undo takes the fix back.
 
-- **Presentations:** text that runs past its box, titles that sit somewhere else than on the other slides with the same layout, shapes a few pixels off lining up with another, a few shapes in another font than the rest of the deck, titles in another size, text that's hard to read on what's behind it, and fonts this computer doesn't have.
+- **Presentations:** text that runs past its box, titles that sit somewhere else or look different than on the other slides with the same layout, shapes a few pixels off lining up with another, a few shapes in another font than the rest of the deck, titles in another size, text that's hard to read on what's behind it, and fonts this computer doesn't have.
 - **Word documents:** a paragraph's first line alone at the bottom of a page or its last line alone at the top, empty headings, a few paragraphs in another font or size than the rest of their style, and fonts this computer doesn't have.
-- **Workbooks:** numbers stored as text, which sums and sorting skip, and formulas that refer to a deleted cell (`#REF!`). Text with a leading zero, like an ID, counts as meant to be text. A broken formula has no fix button, since only you know which cell it should use.
+- **Workbooks:** numbers stored as text, which sums and sorting skip, formulas that refer to a deleted cell (`#REF!`), and charts on top of cells with something in them. Text with a leading zero, like an ID, counts as meant to be text. A broken formula has no fix button, since only you know which cell it should use.
 
 Fonts with the same widths as Office's own, like Carlito for Calibri, don't count as missing, because the layout is the same. The same check runs for AI agents (`check_document`) and from a terminal (`writan check`), with the same results.
 
