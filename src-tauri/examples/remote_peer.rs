@@ -114,6 +114,7 @@ fn run(machine: Value) {
                 ..Save::default()
             },
             after.clone(),
+            false,
         ))
         .expect("write");
         println!("saved, digest {saved}");
@@ -125,6 +126,7 @@ fn run(machine: Value) {
                 ..Save::default()
             },
             after.clone(),
+            false,
         ));
         println!("a save from a stale copy: {stale:?}");
         let again =

@@ -753,11 +753,12 @@ async fn piece_of(
     stamp: &mut Option<String>,
 ) -> Result<bool, Failure> {
     let (mut send, mut recv) = stream(id).await?;
+    let who = (hold && is_server(id)).then(opener);
     let req = Request::Open {
         path: path.into(),
         offset: bytes.len() as u64,
         stamp: stamp.clone(),
-        hold: (hold && is_server(id)).then(opener),
+        hold: who.clone(),
     };
     send_request(&mut send, &req).await?;
     finish(&mut send).await?;
@@ -769,11 +770,24 @@ async fn piece_of(
     bytes.reserve((opened.size.min(MAX_FILE as u64) as usize).saturating_sub(bytes.len()));
     pieces(&mut recv, bytes, progress(id, path, opened.size)).await?;
     let end: Read = step(proto::read_json(&mut recv, MAX_REQUEST)).await?;
-    Ok(!end.changed && end.sha256 == sha256_hex(bytes))
+    let whole = !end.changed && end.sha256 == sha256_hex(bytes);
+    if let Some(who) = who.filter(|_| whole) {
+        let key = (join(id, path), end.sha256);
+        handoffs().entry(key).or_default().push(who);
+    }
+    Ok(whole)
 }
 
 /// Saves `bytes` as `save` says. Returns their digest. `save`'s own digest and size are set here.
-pub async fn write(id: String, mut save: Save, bytes: Vec<u8>) -> Result<String, String> {
+/// With `hold`, a server keeps the saved version for the edits made after it.
+pub async fn write(
+    id: String,
+    mut save: Save,
+    bytes: Vec<u8>,
+    hold: bool,
+) -> Result<String, String> {
+    save.hold = (hold && is_server(&id)).then(opener);
+    let who = save.hold.clone();
     save.sha256 = sha256_hex(&bytes);
     save.size = bytes.len() as u64;
     let sha256 = save.sha256.clone();
@@ -837,6 +851,10 @@ pub async fn write(id: String, mut save: Save, bytes: Vec<u8>) -> Result<String,
         twice(&id, exchange).await
     };
     done.map_err(words)?;
+    if let Some(who) = who {
+        let key = (join(&id, path), sha256.clone());
+        handoffs().entry(key).or_default().push(who);
+    }
     Ok(sha256)
 }
 
@@ -1010,10 +1028,21 @@ fn holder() -> String {
     sha256_hex(key.as_bytes())[..16].to_owned()
 }
 
-/// The name a version is held under as it's opened or saved, until the page asks for it under
-/// `holder`. A tab closing just then lets go of that one, and mustn't take the next tab's with it.
-pub fn opener() -> String {
-    format!("{}open", holder())
+/// Versions held while a file was opened or saved, until the page holds them itself: each under a
+/// name of its own, by path and digest. The page's request lets go only of those there were when it
+/// came, so it can't take one from a tab that opened the file since.
+type Handoffs = HashMap<(String, String), Vec<String>>;
+static HANDOFFS: LazyLock<Mutex<Handoffs>> = LazyLock::new(Default::default);
+
+fn handoffs() -> MutexGuard<'static, Handoffs> {
+    HANDOFFS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A new name to hold a version under.
+fn opener() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}x{}x{n}", holder(), std::process::id())
 }
 
 fn on_other(path: &str) -> Result<(String, String), String> {
@@ -1032,12 +1061,18 @@ pub async fn unsaved_hold(path: String, sha256: String) -> Result<bool, String> 
             sha256: sha256.clone(),
             who,
         };
-        let held: bool = parse(request(&id, &hold).await?)?;
-        if held {
-            let who = opener();
+        let key = (join(&id, &path), sha256.clone());
+        let before = handoffs().remove(&key).unwrap_or_default();
+        let held = request(&id, &hold).await.and_then(parse::<bool>);
+        if held != Ok(true) {
+            handoffs().entry(key).or_default().extend(before);
+            return held;
+        }
+        for who in before {
+            let (path, sha256) = (path.clone(), sha256.clone());
             let _ = request(&id, &Request::Release { path, sha256, who }).await;
         }
-        Ok(held)
+        held
     })
     .await
 }
@@ -1082,6 +1117,7 @@ pub fn forget(id: &str) {
     }
     state.bridges.remove(id);
     state.used.remove(id);
+    handoffs().retain(|(path, _), _| super::split(path).is_some_and(|(on, _)| on != id));
 }
 
 // ── Agents on servers and paired computers

@@ -51,7 +51,7 @@ fn one(host: &str) -> Result<String, String> {
             history: true,
             ..Save::default()
         };
-        block(client::write(id.clone(), save, text.into()))
+        block(client::write(id.clone(), save, text.into(), false))
     };
     save("one", true)?;
     save("two", false)?;
