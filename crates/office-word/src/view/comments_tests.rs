@@ -1,0 +1,628 @@
+//! Comments in shared copies: every copy ends up with the same ones, on the same text.
+
+use office_core::model::{Block, Body, Document, Paragraph};
+use office_core::{Compiler, Kind};
+use office_engine::collab::{TestPeer, TestRoom};
+use office_engine::pos::Selection;
+
+use super::*;
+use crate::Words;
+
+impl TestPeer for Copy {
+    fn collab_start(&mut self, client: &str) {
+        self.0.collab_start(client)
+    }
+    fn collab_take(&mut self) -> Option<Value> {
+        self.0.collab_take()
+    }
+    fn collab_receive(&mut self, op: &Value) -> bool {
+        self.0.collab_receive(op)
+    }
+}
+
+struct Copy(WordView);
+
+struct Room {
+    room: TestRoom<Copy>,
+    opening: Vec<u8>,
+    /// Every change the relay ordered, for someone joining late.
+    log: Vec<Value>,
+}
+
+fn write(doc: &Document) -> Vec<u8> {
+    Compiler::new().with_layer(Words).write_as::<office_core::Docx>(doc).unwrap()
+}
+
+fn document(paras: &[&str]) -> Document {
+    let mut doc = Document::new(Kind::Word);
+    doc.body = Body::Flow { blocks: paras.iter().map(|t| Block::Paragraph(Paragraph::text(*t))).collect() };
+    doc
+}
+
+impl Room {
+    fn new(paras: &[&str], n: usize) -> Room {
+        Room::open(write(&document(paras)), n)
+    }
+
+    fn open(opening: Vec<u8>, n: usize) -> Room {
+        let views = (0..n).map(|_| Copy(WordView::open(&opening).unwrap())).collect();
+        Room { room: TestRoom::from_views(views), opening, log: Vec::new() }
+    }
+
+    fn v(&mut self, i: usize) -> &mut WordView {
+        &mut self.room.views[i].0
+    }
+
+    fn send(&mut self, i: usize) {
+        self.room.send(i)
+    }
+
+    /// The relay's next change reaches everyone.
+    fn deliver_one(&mut self) {
+        if self.room.queue.is_empty() {
+            return;
+        }
+        let op = self.room.queue.remove(0);
+        for v in &mut self.room.views {
+            v.collab_receive(&op);
+        }
+        self.log.push(op);
+    }
+
+    fn sync(&mut self) {
+        loop {
+            while !self.room.queue.is_empty() {
+                self.deliver_one();
+            }
+            for i in 0..self.room.views.len() {
+                self.send(i);
+            }
+            if self.room.queue.is_empty() {
+                break;
+            }
+        }
+    }
+
+    /// Everyone has the same text and comments, someone who joins now too. Returns the comments.
+    fn agree(&mut self) -> Value {
+        let mut late = Copy(WordView::open(&self.opening).unwrap());
+        late.0.collab_start("late");
+        for op in &self.log {
+            late.0.collab_receive(op);
+        }
+        let first = self.v(0).comments().unwrap();
+        let said = texts(self.v(0));
+        for v in self.room.views.iter().chain([&late]) {
+            assert_eq!(texts(&v.0), said);
+            assert_eq!(v.0.comments().unwrap(), first);
+            let c = v.0.comments.as_ref().unwrap();
+            assert_eq!(c.now, c.settled, "nothing is waiting");
+        }
+        first
+    }
+}
+
+fn texts(v: &WordView) -> Vec<String> {
+    Stream::of(v.blocks(StoryId::Body)).text.split('\n').map(str::to_string).collect()
+}
+
+fn at(block: u32, offset: u32) -> Pos {
+    Pos::new(Path::top(block), offset)
+}
+
+fn select(v: &mut WordView, from: (u32, u32), to: (u32, u32)) {
+    v.set_selection(Selection { anchor: at(from.0, from.1), focus: at(to.0, to.1) });
+}
+
+fn caret(v: &mut WordView, block: u32, offset: u32) {
+    select(v, (block, offset), (block, offset));
+}
+
+const DATE: &str = "2026-12-22T10:00:00Z";
+
+/// Comments on `what` in paragraph `block`.
+fn post(v: &mut WordView, block: u32, what: &str, author: &str, text: &str) -> String {
+    let said = texts(v)[block as usize].clone();
+    let start = said.find(what).unwrap();
+    let units = |s: &str| s.encode_utf16().count() as u32;
+    let (start, end) = (units(&said[..start]), units(&said[..start + what.len()]));
+    let cmd = CommentCmd::Post { path: vec![block], start, end, author: author.into(), date: DATE.into(), text: text.into() };
+    v.comment(cmd).unwrap()
+}
+
+fn reply(v: &mut WordView, thread: &str, author: &str, text: &str) -> Option<String> {
+    v.comment(CommentCmd::Reply { thread: thread.into(), author: author.into(), date: DATE.into(), text: text.into() })
+}
+
+fn resolve(v: &mut WordView, id: &str, on: bool) -> Option<String> {
+    v.comment(CommentCmd::Resolve { id: id.into(), on })
+}
+
+fn delete(v: &mut WordView, id: &str) -> Option<String> {
+    v.comment(CommentCmd::Delete { id: id.into(), undo: false })
+}
+
+fn restore(v: &mut WordView, id: &str) -> Option<String> {
+    v.comment(CommentCmd::Restore { id: id.into() })
+}
+
+fn said(all: &Value) -> Vec<&str> {
+    all["notes"].as_array().unwrap().iter().map(|n| n["text"].as_str().unwrap()).collect()
+}
+
+/// What a comment is on, and where: its paragraphs' `[path, start, end]`.
+fn on<'a>(all: &'a Value, id: &str) -> (&'a str, bool, String) {
+    let p = &all["places"][id];
+    (p["text"].as_str().unwrap(), p["lost"].as_bool().unwrap(), p["at"].to_string())
+}
+
+#[test]
+fn a_comment_its_answer_and_resolving_it_reach_everyone() {
+    let mut room = Room::new(&["The quick brown fox", "jumps"], 3);
+    let id = post(room.v(1), 0, "quick", "Bo", "How quick?");
+    room.sync();
+    assert!(room.v(0).is_dirty(), "the host has something to save");
+    assert!(reply(room.v(2), &id, "Cy", "Very").is_some());
+    room.sync();
+    resolve(room.v(0), &id, true);
+    room.sync();
+    let all = room.agree();
+    assert_eq!(said(&all), ["How quick?", "Very"]);
+    assert_eq!((&all["notes"][0]["author"], &all["notes"][0]["date"]), (&json!("Bo"), &json!(DATE)));
+    assert_eq!(all["notes"][1]["thread"], json!(id));
+    assert_eq!(all["resolved"][&id], json!(true));
+    assert_eq!(on(&all, &id), ("quick", false, "[[[0],4,9]]".into()));
+}
+
+#[test]
+fn a_comment_doesnt_conflict_with_typing_in_its_words() {
+    for first in [0, 1] {
+        let mut room = Room::new(&["The quick brown fox"], 2);
+        let id = post(room.v(0), 0, "quick brown", "Ada", "Hm");
+        caret(room.v(1), 0, 9);
+        room.v(1).insert_text(", clever");
+        room.send(first);
+        room.send(1 - first);
+        room.sync();
+        let all = room.agree();
+        assert_eq!(on(&all, &id).0, "quick, clever brown", "relay order {first}");
+        assert_eq!(room.v(0).collab_lost(), json!([]));
+        assert_eq!(room.v(1).collab_lost(), json!([]));
+    }
+}
+
+#[test]
+fn a_comment_stays_on_its_text_as_others_edit_around_it() {
+    let mut room = Room::new(&["Intro", "The quick brown fox jumps"], 2);
+    let id = post(room.v(0), 1, "brown fox", "Ada", "Hm");
+    room.sync();
+    // Before it, and right against both its ends.
+    caret(room.v(1), 1, 4);
+    room.v(1).insert_text("very ");
+    caret(room.v(1), 1, 15);
+    room.v(1).insert_text("dark");
+    let end = 15 + 4 + "brown fox".len() as u32;
+    caret(room.v(1), 1, end);
+    room.v(1).insert_text("es");
+    room.sync();
+    assert_eq!(on(&room.agree(), &id), ("brown fox", false, "[[[1],19,28]]".into()));
+    // Above it, and split inside it.
+    caret(room.v(1), 0, 5);
+    room.v(1).enter();
+    caret(room.v(1), 2, 25);
+    room.v(1).enter();
+    room.sync();
+    assert_eq!(on(&room.agree(), &id), ("brown \nfox", false, "[[[2],19,25],[[3],0,3]]".into()));
+    // Joined again.
+    room.v(1).backspace(false);
+    room.sync();
+    assert_eq!(on(&room.agree(), &id), ("brown fox", false, "[[[2],19,28]]".into()));
+}
+
+#[test]
+fn a_comment_whose_text_goes_stays_and_undo_puts_it_back() {
+    let mut room = Room::new(&["One", "The quick brown fox", "Three"], 2);
+    let id = post(room.v(0), 1, "quick", "Ada", "Hm");
+    room.sync();
+    select(room.v(1), (1, 4), (1, 9));
+    room.v(1).backspace(false);
+    room.sync();
+    assert_eq!(on(&room.agree(), &id), ("quick", true, "[[[1],4,4]]".into()));
+    assert!(room.v(1).undo());
+    room.sync();
+    assert_eq!(on(&room.agree(), &id), ("quick", false, "[[[1],4,9]]".into()));
+    // The whole paragraph too.
+    room.v(1).delete_blocks(&[], 1, 1).unwrap();
+    room.sync();
+    let all = room.agree();
+    assert_eq!(said(&all), ["Hm"]);
+    assert!(on(&all, &id).1);
+    assert!(room.v(1).undo());
+    room.sync();
+    assert_eq!(on(&room.agree(), &id), ("quick", false, "[[[1],4,9]]".into()));
+}
+
+#[test]
+fn part_of_the_text_going_and_coming_back() {
+    let mut room = Room::new(&["The quick brown fox"], 2);
+    let id = post(room.v(0), 0, "quick brown", "Ada", "Hm");
+    room.sync();
+    select(room.v(1), (0, 9), (0, 19));
+    room.v(1).backspace(false);
+    room.sync();
+    assert_eq!(on(&room.agree(), &id).0, "quick");
+    assert!(room.v(1).undo());
+    room.sync();
+    assert_eq!(on(&room.agree(), &id).0, "quick brown");
+}
+
+#[test]
+fn a_comment_follows_text_thats_moved() {
+    // Cut and pasted, in two changes.
+    let mut room = Room::new(&["One", "A sentence worth a remark.", "Three"], 2);
+    let id = post(room.v(0), 1, "worth a remark", "Ada", "Hm");
+    room.sync();
+    select(room.v(1), (1, 0), (1, 26));
+    let (text, rich) = room.v(1).cut();
+    room.sync();
+    caret(room.v(1), 2, 5);
+    room.v(1).paste(&text, Some(&rich));
+    room.sync();
+    assert_eq!(on(&room.agree(), &id), ("worth a remark", false, "[[[2],16,30]]".into()));
+
+    // Put in at the new place first, in one change.
+    let mut room = Room::new(&["One", "A sentence worth a remark.", "Three"], 2);
+    let id = post(room.v(0), 1, "worth a remark", "Ada", "Hm");
+    room.sync();
+    room.v(1).insert_paragraphs(&[], 3, &[1], &[("A sentence worth a remark.".to_string(), None)]).unwrap();
+    room.v(1).delete_blocks(&[], 1, 1).unwrap();
+    room.sync();
+    assert_eq!(on(&room.agree(), &id), ("worth a remark", false, "[[[2],11,25]]".into()));
+}
+
+#[test]
+fn a_comment_stays_on_a_word_typed_over_its_own() {
+    let mut room = Room::new(&["A fox runs", "Tail"], 2);
+    let id = post(room.v(0), 0, "fox", "Ada", "Hm");
+    room.sync();
+    select(room.v(1), (0, 2), (0, 5));
+    for c in ["c", "a", "t"] {
+        room.v(1).insert_text(c);
+        room.sync();
+    }
+    assert_eq!(on(&room.agree(), &id), ("cat", false, "[[[0],2,5]]".into()));
+}
+
+#[test]
+fn a_comment_made_while_its_paragraph_changes() {
+    for first in [0, 1] {
+        // Split before it, joined to the one above, and deleted.
+        let mut room = Room::new(&["Some words here", "Other", "Last"], 2);
+        let id = post(room.v(0), 0, "here", "Ada", "Hm");
+        caret(room.v(1), 0, 5);
+        room.v(1).enter();
+        room.send(first);
+        room.send(1 - first);
+        room.sync();
+        assert_eq!(on(&room.agree(), &id), ("here", false, "[[[1],6,10]]".into()));
+
+        let mut room = Room::new(&["Some words here", "Other", "Last"], 2);
+        let id = post(room.v(0), 1, "Other", "Ada", "Hm");
+        caret(room.v(1), 1, 0);
+        room.v(1).backspace(false);
+        room.send(first);
+        room.send(1 - first);
+        room.sync();
+        assert_eq!(on(&room.agree(), &id), ("Other", false, "[[[0],15,20]]".into()));
+
+        let mut room = Room::new(&["Some words here", "Other", "Last"], 2);
+        let id = post(room.v(0), 1, "Other", "Ada", "Hm");
+        room.v(1).delete_blocks(&[], 1, 1).unwrap();
+        room.send(first);
+        room.send(1 - first);
+        room.sync();
+        let all = room.agree();
+        assert_eq!((said(&all), on(&all, &id).0, on(&all, &id).1), (vec!["Hm"], "Other", true));
+    }
+}
+
+#[test]
+fn an_answer_and_deleting_the_comment_at_once_keep_both() {
+    for first in [0, 1] {
+        let mut room = Room::new(&["The quick brown fox"], 2);
+        let id = post(room.v(0), 0, "quick", "Ada", "Hm");
+        let old = reply(room.v(0), &id, "Ada", "Anyone?").unwrap();
+        let gone = reply(room.v(0), &id, "Ada", "Never mind").unwrap();
+        delete(room.v(0), &gone);
+        room.sync();
+        assert!(delete(room.v(0), &id).is_some());
+        assert!(reply(room.v(1), &id, "Bo", "Me").is_some());
+        room.send(first);
+        room.send(1 - first);
+        room.sync();
+        // The comment, the answer both had seen and the new one, but not the one deleted before.
+        assert_eq!(said(&room.agree()), ["Hm", "Anyone?", "Me"], "relay order {first}");
+        // Having seen the answer, deleting it does.
+        assert!(delete(room.v(0), &id).is_some());
+        room.sync();
+        let all = room.agree();
+        assert_eq!(all["places"], json!({}));
+        assert!(all["deleted"].as_array().unwrap().contains(&json!(id)));
+        // There's nothing left to answer, or to bring an answer back to.
+        assert_eq!(reply(room.v(1), &id, "Bo", "Hello?"), None);
+        assert_eq!(restore(room.v(1), &old), None);
+        // Undoing the deletion brings all of it back.
+        assert!(restore(room.v(0), &id).is_some());
+        room.sync();
+        assert_eq!(said(&room.agree()), ["Hm", "Anyone?", "Me"]);
+    }
+}
+
+#[test]
+fn an_answer_and_resolving_at_once_both_count_and_the_last_to_resolve_wins() {
+    for first in [0, 1] {
+        let mut room = Room::new(&["The quick brown fox"], 2);
+        let id = post(room.v(0), 0, "quick", "Ada", "Hm");
+        room.sync();
+        resolve(room.v(0), &id, true);
+        reply(room.v(1), &id, "Bo", "Me");
+        room.send(first);
+        room.send(1 - first);
+        room.sync();
+        let all = room.agree();
+        assert_eq!((said(&all), &all["resolved"][&id]), (vec!["Hm", "Me"], &json!(true)));
+
+        resolve(room.v(0), &id, false);
+        room.sync();
+        // Copy 0 resolves it and thinks better of it; copy 1 resolves it.
+        resolve(room.v(0), &id, true);
+        resolve(room.v(0), &id, false);
+        resolve(room.v(1), &id, true);
+        room.send(first);
+        room.send(1 - first);
+        room.sync();
+        // Copy 0's second change waits for its first, so it comes last whichever went first.
+        assert_eq!(room.agree()["resolved"][&id], json!(false));
+    }
+}
+
+#[test]
+fn undoing_a_comment_someone_answered_leaves_it() {
+    let mut room = Room::new(&["The quick brown fox"], 2);
+    let id = post(room.v(0), 0, "quick", "Ada", "Hm");
+    room.sync();
+    reply(room.v(1), &id, "Bo", "Me");
+    room.sync();
+    room.v(0).comment(CommentCmd::Delete { id: id.clone(), undo: true });
+    room.sync();
+    assert_eq!(said(&room.agree()), ["Hm", "Me"]);
+}
+
+#[test]
+fn comments_go_on_after_sharing_stops() {
+    let mut room = Room::new(&["The quick brown fox"], 2);
+    let id = post(room.v(1), 0, "quick", "Bo", "Hm");
+    room.sync();
+    let v = room.v(0);
+    v.collab_stop();
+    caret(v, 0, 0);
+    v.insert_text("Oh! ");
+    assert!(reply(v, &id, "Ada", "Yes").is_some());
+    let all = v.comments().unwrap();
+    assert_eq!((said(&all), on(&all, &id).2), (vec!["Hm", "Yes"], "[[[0],8,13]]".into()));
+    assert!(v.undo());
+    assert_eq!(on(&v.comments().unwrap(), &id).2, "[[[0],4,9]]");
+}
+
+/// A file with a comment on "quick", as Word writes it.
+fn commented() -> Vec<u8> {
+    let mut doc = document(&["Intro", "quick", "End"]);
+    crate::add_comment(&mut doc, 1, "Wes", None, Some(DATE), "From the file").unwrap();
+    write(&doc)
+}
+
+fn part(bytes: &[u8], name: &str) -> String {
+    String::from_utf8(office_core::opc::Package::read(bytes).unwrap().part(name).unwrap().to_vec()).unwrap()
+}
+
+#[test]
+fn the_files_own_comments_are_shared_too() {
+    let mut room = Room::open(commented(), 2);
+    assert_eq!(on(&room.agree(), "0"), ("quick", false, "[[[1],1,6]]".into()));
+    resolve(room.v(1), "0", true);
+    reply(room.v(0), "0", "Ada", "Yes");
+    room.sync();
+    let all = room.agree();
+    assert_eq!((&all["resolved"]["0"], &all["notes"][0]["number"]), (&json!(true), &json!("1")));
+    delete(room.v(1), "0");
+    room.sync();
+    assert_eq!(room.agree()["deleted"], json!(["0"]));
+}
+
+#[test]
+fn saving_puts_the_markers_around_the_text() {
+    let mut room = Room::open(commented(), 2);
+    // Untouched, the document is written as it would be without sharing.
+    let alone = WordView::open(&room.opening.clone()).unwrap().save().unwrap();
+    assert_eq!(part(&room.v(0).save().unwrap(), "word/document.xml"), part(&alone, "word/document.xml"));
+
+    let id = post(room.v(1), 2, "nd", "Bo", "Hm");
+    reply(room.v(1), &id, "Bo", "Hm?");
+    reply(room.v(0), "0", "Ada", "Yes");
+    room.sync();
+    // The file's commented text goes, markers and all.
+    room.v(0).delete_blocks(&[], 1, 1).unwrap();
+    room.sync();
+    let before = texts(room.v(0));
+    let saved = room.v(0).save().unwrap();
+    assert_eq!(texts(room.v(0)), before, "saving leaves the document as it was");
+    let back = WordView::open(&saved).unwrap();
+    let places = marked(back.blocks(StoryId::Body));
+    let place = |id: &str| (&*places[id].0.quote, places[id].1);
+    // Every comment is still in the text: those whose text is gone at the point where it was.
+    assert_eq!(place("0"), ("", true));
+    let numbers: BTreeMap<String, String> = room.v(0).comments().unwrap()["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| (n["text"].as_str().unwrap().to_string(), n["number"].as_str().unwrap().to_string()))
+        .collect();
+    assert_eq!(place(&numbers["Hm"]), ("nd", true));
+    assert_eq!(place(&numbers["Hm?"]), ("nd", true));
+    assert_eq!(place(&numbers["Yes"]), ("", true));
+    // Each marker is there once.
+    let xml = part(&saved, "word/document.xml");
+    for n in ["0", "1", "2", "3"] {
+        for m in ["commentRangeStart", "commentRangeEnd", "commentReference"] {
+            assert_eq!(xml.matches(&format!("<w:{m} w:id=\"{n}\"")).count(), 1, "{m} {n}\n{xml}");
+        }
+    }
+}
+
+#[test]
+fn a_comment_in_a_table_and_past_characters_of_other_lengths() {
+    let mut room = Room::new(&["שלום 👋 quick", "After"], 2);
+    let id = post(room.v(0), 0, "quick", "Ada", "Hm");
+    room.sync();
+    assert_eq!(on(&room.agree(), &id), ("quick", false, "[[[0],8,13]]".into()));
+    caret(room.v(1), 0, 0);
+    room.v(1).insert_table(2, 2);
+    room.sync();
+    assert_eq!(on(&room.agree(), &id).0, "quick");
+    let table = room.v(0).blocks(StoryId::Body).iter().position(|b| matches!(b, Block::Table(_))).unwrap() as u32;
+    let cell = Path(vec![table, 1, 1, 0]);
+    room.v(0).set_selection(Selection::caret(Pos::new(cell.clone(), 0)));
+    room.v(0).insert_text("in a cell");
+    let cmd = CommentCmd::Post { path: cell.0.clone(), start: 5, end: 9, author: "Ada".into(), date: DATE.into(), text: "Cell".into() };
+    let id = room.v(0).comment(cmd).unwrap();
+    room.sync();
+    room.v(1).set_selection(Selection::caret(Pos::new(Path(vec![table, 0, 0, 0]), 0)));
+    room.v(1).table_op(super::super::TableOp::InsertRow { below: false });
+    room.sync();
+    assert_eq!(on(&room.agree(), &id), ("cell", false, format!("[[[{table},2,1,0],5,9]]")));
+}
+
+/// Three copies typing, splitting, joining, deleting, pasting, undoing and commenting at random,
+/// sending and receiving in a random order: they always end up the same, and so does someone who
+/// joins late. No comment goes unless someone deletes it, and none is in a place that isn't there.
+#[test]
+fn random_edits_and_comments_converge() {
+    let rounds = std::env::var("ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(150);
+    let mut seed = 0x51a7_2d3c_9be1_4f03u64;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n.max(1) as u64) as usize
+    };
+    for round in 0..rounds {
+        let mut room = Room::open(commented(), 3);
+        // Every comment made, and those anyone ever deleted.
+        let (mut made, mut deleted) = (vec!["0".to_string()], Vec::new());
+        // What each copy can undo that isn't the document's: as the page does.
+        let mut undos: Vec<Vec<CommentCmd>> = (0..3).map(|_| Vec::new()).collect();
+        for step in 0..70 {
+            let i = next(3);
+            let all = texts(room.v(i));
+            let p = next(all.len());
+            let ends: Vec<usize> = all[p].char_indices().map(|(i, _)| i).chain([all[p].len()]).collect();
+            let (a, b) = (ends[next(ends.len())], ends[next(ends.len())]);
+            let (a, b) = (a.min(b) as u32, a.max(b) as u32);
+            let v = room.v(i);
+            match next(14) {
+                0..=2 => {
+                    caret(v, p as u32, a);
+                    v.insert_text(["a", "b ", "quick"][next(3)]);
+                }
+                3 => {
+                    caret(v, p as u32, a);
+                    v.enter();
+                }
+                4 => {
+                    caret(v, p as u32, 0);
+                    v.backspace(false);
+                }
+                5 => {
+                    select(v, (p as u32, a), (p as u32, b));
+                    if next(2) == 0 {
+                        v.backspace(false);
+                    } else {
+                        let (text, rich) = v.cut();
+                        let to = next(v.blocks(StoryId::Body).len()) as u32;
+                        caret(v, to, 0);
+                        v.paste(&text, Some(&rich));
+                    }
+                }
+                6 => drop(v.undo()),
+                7 | 8 if a < b => {
+                    let units = |n: u32| all[p][..n as usize].encode_utf16().count() as u32;
+                    let (start, end) = (units(a), units(b));
+                    let cmd = CommentCmd::Post {
+                        path: vec![p as u32],
+                        start,
+                        end,
+                        author: format!("c{i}"),
+                        date: DATE.into(),
+                        text: step.to_string(),
+                    };
+                    let id = v.comment(cmd).unwrap();
+                    undos[i].push(CommentCmd::Delete { id: id.clone(), undo: true });
+                    made.push(id);
+                }
+                9 | 10 => {
+                    let id = made[next(made.len())].clone();
+                    match next(5) {
+                        0 | 1 => {
+                            if let Some(r) = reply(v, &id, &format!("c{i}"), &format!("r{step}")) {
+                                undos[i].push(CommentCmd::Delete { id: r, undo: true });
+                            }
+                        }
+                        2 => drop(resolve(v, &id, next(2) == 0)),
+                        3 => {
+                            if delete(v, &id).is_some() {
+                                undos[i].push(CommentCmd::Restore { id: id.clone() });
+                                deleted.push(id);
+                            }
+                        }
+                        _ => {
+                            if let Some(cmd) = undos[i].pop() {
+                                if let CommentCmd::Delete { id, .. } = &cmd {
+                                    deleted.push(id.clone());
+                                }
+                                v.comment(cmd);
+                            }
+                        }
+                    }
+                }
+                11 | 12 => room.send(i),
+                _ => room.deliver_one(),
+            }
+        }
+        room.sync();
+        let all = room.agree();
+        for id in made.iter().filter(|id| !deleted.contains(id)) {
+            assert!(all["places"].get(id).is_some(), "round {round}: {id} is gone\n{all:#}");
+        }
+        // Each says what's at its place, unless that's gone.
+        let blocks = room.v(0).blocks(StoryId::Body).to_vec();
+        for (id, p) in &room.v(0).comments.as_ref().unwrap().now.places {
+            assert!(pos::para(&blocks, &p.from.path).is_some() && pos::para(&blocks, &p.to.path).is_some(), "round {round}: {id}");
+            if !p.lost {
+                assert_eq!(without_objects(&text_between(&blocks, &p.from, &p.to)), *p.quote, "round {round}: {id}");
+            }
+        }
+        // And the file has every one of them, once.
+        let saved = room.v(0).save().unwrap();
+        let back = WordView::open(&saved).unwrap();
+        let there = marked(back.blocks(StoryId::Body));
+        for (id, p) in all["places"].as_object().unwrap() {
+            let number =
+                all["notes"].as_array().unwrap().iter().find(|n| n["id"] == *id).map_or(id.as_str(), |n| n["number"].as_str().unwrap());
+            let (place, whole) = there.get(number).unwrap_or_else(|| panic!("round {round}: {id} isn't in the file"));
+            assert!(*whole, "round {round}: {id}");
+            if p["lost"] == false {
+                assert_eq!(json!(&*place.quote), p["text"], "round {round}: {id}");
+            }
+        }
+    }
+}

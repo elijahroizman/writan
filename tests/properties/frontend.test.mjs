@@ -1169,3 +1169,34 @@ property('LaTeX spelling keeps every offset and reads from where it is asked', s
   for (let i = 0; i < src.length; i++) assert.ok(out[i] === src[i] || out[i] === ' ', `${JSON.stringify(src)} changed at ${i}`)
   for (const from of [0, src.length >> 1, src.length]) assert.equal(latexProse(src, from), out.slice(from))
 })
+
+// ── editors/docx/sharedComments.ts
+
+const { sharedThreads, numbered } = await load('editors/docx/sharedComments.ts')
+
+test('shared comments: the file’s and the new ones, in the order of their text', () => {
+  const note = (id, extra) => ({ id, author: 'Wes', date: '', text: id, paraId: `P${id}`, inFile: true, ...extra })
+  const anchor = { paraId: 'x', index: 3, start: 0, text: 'old' }
+  const file = [note('0', { replies: [note('1'), note('2')], resolved: false, anchor }), note('3', { replies: [note('4')], resolved: true, anchor }), note('5', { replies: [], resolved: false, anchor })]
+  const made = (id, thread, number) => ({ id, number, thread, paraId: id, author: 'Bo', date: '', text: id })
+  const shared = {
+    notes: [made('b-1', null, '6'), made('b-2', '0', '7'), made('b-3', '3', '8')],
+    deleted: ['1', '3'],
+    resolved: { 0: true },
+    places: {
+      0: { at: [[[4], 2, 5]], text: 'new', lost: false },
+      'b-1': { at: [[[2, 0, 1, 0], 3, 3]], text: 'was here', lost: true },
+    },
+  }
+  const { threads, lost, deleted } = sharedThreads(file, shared)
+  // A comment with no place in the text comes last, and one deleted takes its answers along.
+  assert.deepEqual(threads.map((t) => [t.id, t.replies.map((r) => r.id), t.resolved, t.anchor.text]), [
+    ['b-1', [], false, 'was here'],
+    ['0', ['2', 'b-2'], true, 'new'],
+    ['5', [], false, 'old'],
+  ])
+  assert.deepEqual([...lost], ['b-1'])
+  assert.deepEqual([...deleted], ['1', '3', '4'])
+  assert.deepEqual(numbered(threads, shared).map((t) => [t.id, t.replies.map((r) => r.id)]), [['6', []], ['0', ['2', '7']], ['5', []]])
+  assert.equal(file[0].replies.length, 2, 'the file’s own are left as they were')
+})
