@@ -64,6 +64,11 @@ export class PdfEngine {
   /** Called once for letters someone typed that no font has, so the PDF can't show them. */
   onMissingLetters: ((letters: string) => void) | null = null
   private told = new Set<string>()
+  /**
+   * Settles once the text of the edits so far is drawn, which can take a font from the computer.
+   * The edits themselves are in by then, so they're recorded first and only drawing waits for this.
+   */
+  drawing: Promise<void> | null = null
 
   private constructor(worker: Worker) {
     this.worker = worker
@@ -160,10 +165,18 @@ export class PdfEngine {
     if (res.error) {
       if (res.error.code === -1) p.reject(new Cancelled())
       else p.reject(Object.assign(new Error(res.error.message), { code: res.error.code }))
-    } else p.resolve(res.undrawn ? this.drawText(res.undrawn).then(() => res.result) : res.result)
+    } else {
+      if (res.undrawn) {
+        const all = Promise.all([this.drawing, this.drawText(res.undrawn)]).then(() => {
+          if (this.drawing === all) this.drawing = null
+        })
+        this.drawing = all
+      }
+      p.resolve(res.result)
+    }
   }
 
-  /** An edit is done once its text is drawn. What it wrote stays even when it can't be. */
+  /** Draw what edits wrote. It stays written even when it can't be drawn. */
   private async drawText(texts: UndrawnText[]) {
     let missing: string
     try {
@@ -172,7 +185,7 @@ export class PdfEngine {
       await this.call('drawText', [made.drawings])
       missing = made.missing
     } catch (err) {
-      if (err instanceof Cancelled) throw err
+      if (err instanceof Cancelled) return
       console.error('Drawing text failed', err)
       missing = texts.map((t) => t.box.text.replace(/[\0-\xff]/g, '')).join('')
     }
