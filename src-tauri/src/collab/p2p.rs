@@ -42,6 +42,7 @@ use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 
 use super::client::MAX_INCOMING;
 use super::directory;
+use super::people::{meet, Met, People, Side};
 use super::relay::{Bytes, BINARY_MAGIC, MAX_FRAME};
 use super::server::RelayBridge;
 use super::socket::{Cmd, WRITE_TIMEOUT};
@@ -149,7 +150,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 /// Sends one frame. The other side limits what it takes. Like a WebSocket's write timeout, a
 /// side that takes nothing for `WRITE_TIMEOUT` is given up on, so what's waiting for it can't pile
 /// up for good.
-async fn write_frame(send: &mut SendStream, payload: &[u8]) -> Result<(), String> {
+pub(super) async fn write_frame(send: &mut SendStream, payload: &[u8]) -> Result<(), String> {
     let len = u32::try_from(payload.len()).map_err(|_| "Frame too large.".to_owned())?;
     for part in std::iter::once(&len.to_be_bytes()[..]).chain(payload.chunks(64 << 10)) {
         tokio::time::timeout(WRITE_TIMEOUT, send.write_all(part))
@@ -227,7 +228,10 @@ async fn silent(conn: &Connection) {
 }
 
 /// The next UTF-8 text frame, or `None` when the other side finished the stream.
-async fn read_frame(recv: &mut RecvStream, max: usize) -> Result<Option<String>, String> {
+pub(super) async fn read_frame(
+    recv: &mut RecvStream,
+    max: usize,
+) -> Result<Option<String>, String> {
     let mut buf = Vec::new();
     if !read_frame_into(recv, max, &mut buf).await? {
         return Ok(None);
@@ -321,6 +325,12 @@ pub trait HostEvents: Send + Sync + 'static {
         words: Option<&str>,
         waiting: bool,
     );
+
+    /// Who the host knows, for guests who are let in to be added to. None in tests and the
+    /// standalone relay.
+    fn people(&self) -> Option<Arc<People>> {
+        None
+    }
 }
 
 /// The directory's room for a session, which only its secret changes.
@@ -756,7 +766,7 @@ fn check(inner: &mut Inner, join: &Join) -> Result<Option<String>, (&'static str
 }
 
 /// A name as people see it: trimmed, at most 64 characters, `Someone` when empty.
-fn clean_name(name: &str) -> String {
+pub(super) fn clean_name(name: &str) -> String {
     let name: String = name.trim().chars().take(64).collect();
     if name.is_empty() {
         "Someone".to_owned()
@@ -785,7 +795,19 @@ async fn peer(
         return;
     };
     match admit(&conn, me, &mut send, &mut recv, &text, &inner, &*events).await {
-        Some(session) => relay(&conn, send, recv, &session, &bridge, permit).await,
+        Some((session, person)) => {
+            if let (Some(name), Some(people)) = (person, events.people()) {
+                let met = Met {
+                    guest: conn.remote_id(),
+                    host: me,
+                    session: session.clone(),
+                    side: Side::Host,
+                    name: Some(name),
+                };
+                tokio::spawn(meet(people, conn.clone(), met));
+            }
+            relay(&conn, send, recv, &session, &bridge, permit).await;
+        }
         None => finish(&mut send).await,
     }
     conn.close(0u32.into(), b"");
@@ -815,7 +837,8 @@ async fn compare(
     Some(side.open(&guest.value))
 }
 
-/// Answers a guest's `Join`. The session they're let into, if they are.
+/// Answers a guest's `Join`. The session they're let into, if they are, and for a person, not an
+/// agent, their name.
 async fn admit(
     conn: &Connection,
     me: EndpointId,
@@ -824,7 +847,7 @@ async fn admit(
     text: &str,
     inner: &Shared,
     events: &dyn HostEvents,
-) -> Option<String> {
+) -> Option<(String, Option<String>)> {
     let Ok(join) = serde_json::from_str::<Join>(text) else {
         let _ = answer(send, &refuse("bad-message")).await;
         return None;
@@ -955,6 +978,11 @@ async fn admit(
             return None;
         }
     };
+    let person = if resuming {
+        owner.clone()
+    } else {
+        owner.is_none().then(|| name.clone())
+    };
     // A person gets a seat for their agents; an agent doesn't pass one on.
     let seat = if resuming {
         join.seat.clone()
@@ -974,7 +1002,7 @@ async fn admit(
         ..Answer::default()
     };
     answer(send, &ok).await.ok()?;
-    Some(join.session)
+    Some((join.session, person))
 }
 
 /// Carries a guest's relay messages until either side stops. The guest counts against
@@ -1077,6 +1105,8 @@ pub struct Guest {
     pub resume: bool,
     /// This copy's engine (`Build`).
     pub engine: String,
+    /// Who this person knows, for the host to be added to. None for an agent.
+    pub people: Option<Arc<People>>,
 }
 
 /// What joining gives: the connection, the session's token for the hello, and for a person the
@@ -1121,6 +1151,7 @@ async fn connect_with(
     on_closed: impl FnOnce(String) + Send + 'static,
     cancel: impl Future<Output = ()>,
 ) -> Result<Joined, String> {
+    let (session, people) = (invite.session.clone(), guest.people.clone());
     let joined = tokio::select! {
         r = join(&endpoint, invite, guest, on_words) => r,
         () = cancel => Err("Cancelled.".to_owned()),
@@ -1132,6 +1163,16 @@ async fn connect_with(
             return Err(e);
         }
     };
+    if let Some(people) = people {
+        let met = Met {
+            guest: endpoint.id(),
+            host: conn.remote_id(),
+            session,
+            side: Side::Guest,
+            name: None,
+        };
+        tokio::spawn(meet(people, conn.clone(), met));
+    }
     let (tx, mut rx) = mpsc::unbounded_channel::<Cmd>();
     tokio::spawn(async move {
         let writer = async {
@@ -1275,6 +1316,7 @@ mod tests {
         requests: Mutex<Vec<(String, String, bool)>>,
         agents: Mutex<Vec<Option<String>>>,
         words: Mutex<Vec<Option<String>>>,
+        people: Option<Arc<People>>,
     }
 
     impl HostEvents for Events {
@@ -1293,6 +1335,10 @@ mod tests {
                 .push((request.into(), name.into(), waiting));
             self.agents.lock().unwrap().push(agent.map(str::to_owned));
             self.words.lock().unwrap().push(words.map(str::to_owned));
+        }
+
+        fn people(&self) -> Option<Arc<People>> {
+            self.people.clone()
         }
     }
 
@@ -1357,6 +1403,7 @@ mod tests {
             agent: None,
             resume: false,
             engine: String::new(),
+            people: None,
         }
     }
 
@@ -1695,6 +1742,7 @@ mod tests {
                 agent: Some("claude".into()),
                 resume: false,
                 engine: String::new(),
+                people: None,
             };
             let host2 = host.clone();
             let events2 = events.clone();
@@ -1812,6 +1860,7 @@ mod tests {
                 agent: Some("claude".into()),
                 resume: false,
                 engine: String::new(),
+                people: None,
             };
             let (client, token, _, mut grx) =
                 join_as(invite(&host, "doc", "key"), theirs).await.unwrap();
@@ -2577,6 +2626,54 @@ mod tests {
             let closed = tokio::time::timeout(SILENCE * 3, rx.recv()).await.unwrap();
             assert_eq!(closed.as_deref(), Some("<closed>"));
             assert!(began.elapsed() < SILENCE + Duration::from_secs(6));
+        });
+    }
+
+    /// Two people who both have invitations on know each other once one lets the other in, and
+    /// again when they come back. An agent isn't a person, and one side alone is nobody.
+    #[test]
+    fn people_who_are_let_in_know_each_other() {
+        use crate::collab::people::tests::{id, known, person as someone};
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            for (sam_on, lee_on) in [(true, true), (true, false), (false, true)] {
+                let (_sam, sam) = someone("Sam", sam_on);
+                let (_lee, lee) = someone("Lee", lee_on);
+                let events = Events {
+                    people: Some(sam.clone()),
+                    ..Events::default()
+                };
+                let (_server, host) = sharing(Arc::new(events)).await;
+                let _host_lets_in = let_everyone_in(&host);
+                let who = |seat: &str, agent: Option<&str>| Guest {
+                    seat: seat.into(),
+                    resume: agent.is_none() && !seat.is_empty(),
+                    agent: agent.map(str::to_owned),
+                    people: Some(lee.clone()),
+                    ..person("Lee")
+                };
+                let to = invite(&host, "doc", "key");
+                let (_client, _, seat, _rx) = join_as(to.clone(), who("", None)).await.unwrap();
+                let both = sam_on && lee_on;
+                let until = Instant::now() + Duration::from_secs(if both { 10 } else { 1 });
+                while Instant::now() < until && (known(&sam).is_empty() || known(&lee).is_empty()) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                if !both {
+                    assert!(known(&sam).is_empty() && known(&lee).is_empty());
+                    continue;
+                }
+                let (at_sam, at_lee) = (
+                    vec![(id(&lee), "Lee".to_owned())],
+                    vec![(id(&sam), "Sam".to_owned())],
+                );
+                assert_eq!((known(&sam), known(&lee)), (at_sam.clone(), at_lee.clone()));
+                for agent in [None, Some("claude")] {
+                    let (_client, _, _, _rx) =
+                        join_as(to.clone(), who(&seat, agent)).await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    assert_eq!((known(&sam), known(&lee)), (at_sam.clone(), at_lee.clone()));
+                }
+            }
         });
     }
 }
