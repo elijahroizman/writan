@@ -240,17 +240,18 @@ fn luminance(c: office_core::drawing::Rgb) -> f64 {
 impl SlidesView {
     pub(super) fn column_starter(&self, scale: (f64, f64), at: usize, comparison: bool) -> Vec<Frame> {
         let mut b = Builder { sx: scale.0, sy: scale.1, frames: Vec::new() };
-        b.columns(comparison, |accent| self.ink_on(at, accent));
+        b.columns(comparison, |accent| self.ink_on(at, &Color::scheme(accent)));
         b.frames
     }
 
     /// The theme's light or dark color, whichever reads better on `fill` (white on a dark
     /// accent, near-black on a yellow one), as the slide at `at` shows them.
-    fn ink_on(&self, at: usize, fill: &str) -> &'static str {
+    pub(super) fn ink_on(&self, at: usize, fill: &Color) -> &'static str {
         let slides = self.slides();
         let Some(slide) = slides.get(at.min(slides.len().saturating_sub(1))) else { return "lt1" };
-        let lum = |name: &str| luminance(crate::color(&self.doc, slide, &Color::scheme(name)).rgb);
-        let f = lum(fill);
+        let of = |c: &Color| luminance(crate::color(&self.doc, slide, c).rgb);
+        let lum = |name: &str| of(&Color::scheme(name));
+        let f = of(fill);
         let contrast = |l: f64| (f.max(l) + 0.05) / (f.min(l) + 0.05);
         if contrast(lum("lt1")) >= contrast(lum("dk1")) {
             "lt1"
@@ -263,7 +264,7 @@ impl SlidesView {
     pub fn add_template(&mut self, after: usize, template: &str) {
         let (w, h) = self.size();
         let mut b = Builder { sx: w * 9525.0 / 12_192_000.0, sy: h * 9525.0 / 6_858_000.0, frames: Vec::new() };
-        let on_accent1 = self.ink_on(after, "accent1");
+        let on_accent1 = self.ink_on(after, &Color::scheme("accent1"));
         match template {
             // The plain slides a new deck starts with.
             "title" => b.frames = plain_title(b.sx, b.sy),
@@ -302,7 +303,7 @@ impl SlidesView {
                     "t",
                 );
             }
-            "twoContent" | "comparison" => b.columns(template == "comparison", |accent| self.ink_on(after, accent)),
+            "twoContent" | "comparison" => b.columns(template == "comparison", |accent| self.ink_on(after, &Color::scheme(accent))),
             "titleOnly" => b.title(),
             "quote" => {
                 b.text((MARGIN, 1_100_000.0, 1_600_000.0, 1_500_000.0), "Quote Mark", "“", 96.0, "accent1", true, Align::Left, "t");

@@ -157,6 +157,8 @@ export interface EditorHandle {
   previewKey?(): string | null
   /** Editor shortcuts by id (see state/shortcuts.ts). One that can't run right now answers false, and the key goes on to the document. */
   actions?: Record<string, () => boolean | void>
+  /** Whether keys for objects and slides (`objectKeys` in state/shortcuts.ts) do nothing now. */
+  objectKeysOff?(): boolean
   /**
    * Drain pending crash-recovery op-log deltas since the last checkpoint.
    * Returns `''` when unchanged, a JSON delta string to append to the WAL, or `null` to request a full snapshot.
