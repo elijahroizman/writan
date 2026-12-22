@@ -79,6 +79,8 @@ try {
   await tool('read_document', { document: doc })
   await people.getByText('Lee’s Codex').waitFor()
   check('everyone who joined can be removed', (await people.getByRole('button', { name: /^Remove Lee/ }).count()) === 3)
+  // Once the notes about who joined are gone.
+  if (shots) await a.page.waitForTimeout(8000)
   if (shots) await a.page.screenshot({ path: `${shots}/people.png` })
 
   // ── Someone typing, with an agent.
