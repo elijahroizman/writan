@@ -192,7 +192,7 @@ try {
   await row('Launch plan').click()
   await dialed(++n)
   await dialog.getByRole('button', { name: 'Cancel' }).click()
-  await page.waitForFunction(() => window.__shared.cancelled === 1)
+  await page.waitForFunction(() => window.__shared.cancelled === 2)
   await page.evaluate(() => window.__shared.host.letIn())
   await page.waitForTimeout(200)
   check('Cancel gives up, and an answer that comes later opens nothing', (await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.length)) === 0 && (await dialog.count()) === 0)
