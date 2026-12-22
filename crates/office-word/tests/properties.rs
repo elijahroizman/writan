@@ -294,6 +294,8 @@ enum Act {
     Header,
     Note,
     AddNote(bool),
+    /// Puts a table of contents in, updates every field, or updates or removes the first table.
+    Contents(u8),
     /// Copies the selection and pastes it at its end.
     Double,
     Exit,
@@ -324,6 +326,7 @@ fn act() -> impl Strategy<Value = Act> {
         1 => Just(Act::Header),
         1 => Just(Act::Note),
         2 => any::<bool>().prop_map(Act::AddNote),
+        3 => (0u8..5).prop_map(Act::Contents),
         1 => Just(Act::Double),
         1 => Just(Act::Exit),
         1 => Just(Act::Marks),
@@ -370,6 +373,23 @@ fn apply(v: &mut WordView, a: &Act) {
         }
         Act::AddNote(end) => {
             v.insert_note(&mut host, if *end { NoteKind::Endnote } else { NoteKind::Footnote });
+        }
+        Act::Contents(what) => {
+            let blocks = 0..v.body().len();
+            match what {
+                0 => {
+                    v.insert_table_of_contents(&mut host);
+                }
+                1 | 2 => {
+                    v.update_fields(&mut host);
+                }
+                3 => {
+                    let _ = blocks.into_iter().any(|b| v.update_table(&mut host, b, false).tables > 0);
+                }
+                _ => {
+                    let _ = blocks.into_iter().any(|b| v.remove_table(&mut host, b));
+                }
+            }
         }
         Act::Double => {
             let (text, json) = v.copy();
