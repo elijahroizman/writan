@@ -34,6 +34,8 @@ pub struct TextStyle {
     pub full_px: f64,
     /// In a run marked right to left (`w:rtl`), which orders numbers joined by a slash its own way.
     pub rtl: bool,
+    /// Extra space after each character, in pixels.
+    pub letter_spacing: f64,
 }
 
 /// The size superscript and subscript text is drawn at, relative to the text around it (Word's).
@@ -66,6 +68,7 @@ impl TextStyle {
             link: false,
             full_px,
             rtl: props.rtl == Some(true),
+            letter_spacing: 0.0,
         }
     }
 
@@ -118,6 +121,7 @@ impl TextStyle {
             background: self.highlight.map(|h| h.css()),
             small_caps: self.small_caps && !self.caps,
             shift: (self.baseline_shift() * 100.0).round() / 100.0,
+            letter_spacing: self.letter_spacing,
         }
     }
 }
@@ -137,6 +141,8 @@ pub struct PaintStyle {
     /// Baseline shift in pixels, up positive.
     #[serde(skip_serializing_if = "is_zero")]
     pub shift: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub letter_spacing: f64,
 }
 
 fn is_zero(v: &f64) -> bool {

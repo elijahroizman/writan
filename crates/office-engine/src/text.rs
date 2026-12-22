@@ -298,18 +298,23 @@ pub fn format(p: &mut Paragraph, from: u32, to: u32, f: &dyn Fn(&mut RunProps)) 
     tidy(p, a);
 }
 
-/// Sets or removes the link on the text between two offsets.
-pub fn set_link(p: &mut Paragraph, from: u32, to: u32, link: Option<office_core::model::Link>) {
-    let link = link.map(Box::new);
+/// Changes the runs between two offsets.
+pub fn change_runs(p: &mut Paragraph, from: u32, to: u32, f: &dyn Fn(&mut Run)) {
     let a = boundary(p, from);
     let b = boundary(p, to);
     for inline in &mut p.content[a..b] {
         if let Inline::Text(r) = inline {
-            r.link = link.clone();
+            f(r);
         }
     }
     tidy(p, b);
     tidy(p, a);
+}
+
+/// Sets or removes the link on the text between two offsets.
+pub fn set_link(p: &mut Paragraph, from: u32, to: u32, link: Option<office_core::model::Link>) {
+    let link = link.map(Box::new);
+    change_runs(p, from, to, &|r| r.link = link.clone());
 }
 
 /// The inline at `offset` and the offset it starts at.
