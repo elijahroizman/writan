@@ -155,6 +155,8 @@ export interface EditorHandle {
   slidesPdfSnapshot?(): SlidesPdfSnapshot | undefined
   /** Commit pending input before taking the save snapshot. */
   prepareSave?(): void
+  /** Commit pending input and wait until it counts as a change. */
+  commitPending?(): Promise<void>
   /** Content revision, excluding caret and selection changes. */
   getRevision?(): number | string
   /** Whether comments were added or changed here since the document opened. They don't reach others while sharing. */
@@ -1336,6 +1338,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       if (tabId === HOME_TAB_ID) return true
       const tab = get().tabs.find((t) => t.id === tabId)
       if (!tab) return true
+      // What's still being typed counts as a change, so it's saved or asked about too.
+      await getEditor(tabId)?.commitPending?.()
       // Pictures opened out of this document close first: saving one puts it back in.
       for (const picture of get().tabs.filter((t) => t.embeddedIn === tabId)) {
         if (!(await get().closeTab(picture.id))) return false
