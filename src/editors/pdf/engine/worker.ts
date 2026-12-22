@@ -10,7 +10,7 @@ import { init } from '@embedpdf/pdfium'
 import { mergeBoxes, mergeFigureRows, overlaps, unionBox } from './boxes'
 import { compact } from './compact'
 import { canDrawPhotos, compose, drawPhoto, forgetPhotos, jpegFacts, jpegStreams, plainImageStream, type JpegStream, type Matrix, type Photo } from './photo'
-import { hideMetadata, showMetadata } from './metadata'
+import { hideMetadata, restoreFilter, showMetadata } from './metadata'
 import { Priority } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
 import { ALIAS, joinFields, prepareImport } from './relink'
@@ -2250,7 +2250,6 @@ function saveDocument(docPtr: number): Uint8Array {
 
 /** Open `bytes` as a second document, only to copy pages out of it. */
 function openSource(bytes: Uint8Array, password: string) {
-  if (hideMetadata(bytes)) metadataHidden = true
   const ptr = scratch(bytes.length)
   heap().HEAPU8.set(bytes, ptr)
   const docPtr = mod.FPDF_LoadMemDocument(ptr, bytes.length, password)
@@ -2325,7 +2324,7 @@ function decrypted(bytes: Uint8Array): Uint8Array {
 
 /** Whether pages inserted into the open document brought form fields: each save adds the ones still on its pages to its form (joinFields). */
 let joinOnSave = false
-/** Whether anything PDFium has open had metadata hidden from it (metadata.ts), so what it saves needs it shown again. */
+/** Whether the open file's metadata was hidden from PDFium (metadata.ts), so what it saves needs it shown again. */
 let metadataHidden = false
 /** Whether pictures or pages were added to the open document, so a picture may be in it twice. */
 let picturesAdded = false
@@ -2453,7 +2452,7 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   plainStreams.clear()
   fileJpegs = null
   fileLength = bytes.byteLength
-  metadataHidden = hideMetadata(new Uint8Array(bytes))
+  metadataHidden = await hideMetadata(new Uint8Array(bytes))
   const opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content: bytes }, { password }))
   doc = opened
   openPassword = password
@@ -2480,20 +2479,20 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   return { pages, meta, encrypted: opened.isEncrypted, hasForm: hasForms }
 }
 
-function save(): ArrayBuffer {
+function save(): Promise<ArrayBuffer> {
   const bytes = saveDocument(ctx().docPtr)
   return trimmed(joinOnSave ? joinFields(bytes) : bytes)
 }
 
 /** The bytes of a file PDFium saved, ready to hand out: its metadata shown again, and without what nothing in it uses. They're changed in place. */
-function trimmed(bytes: Uint8Array): ArrayBuffer {
+async function trimmed(bytes: Uint8Array): Promise<ArrayBuffer> {
   // Comparing an encrypted file's pictures takes a decrypted copy, so only when there may be repeats.
   const length = compact(bytes, picturesAdded ? decrypted : undefined)
-  if (metadataHidden) showMetadata(bytes.subarray(0, length))
   const buffer = bytes.buffer as ArrayBuffer & { transfer?: (length: number) => ArrayBuffer }
-  if (length === buffer.byteLength) return buffer
   // Shrinks the buffer without a second copy, where the browser can.
-  return buffer.transfer?.(length) ?? buffer.slice(0, length)
+  const out = length === buffer.byteLength ? buffer : (buffer.transfer?.(length) ?? buffer.slice(0, length))
+  if (metadataHidden) await showMetadata(new Uint8Array(out))
+  return restoreFilter(out)
 }
 
 /**
@@ -2529,8 +2528,8 @@ function printShownMarks(pagePtr: number) {
  * The open document is untouched.
  */
 async function flatten(saved?: ArrayBuffer): Promise<ArrayBuffer> {
-  const bytes = saved ?? save()
-  if (hideMetadata(new Uint8Array(bytes))) metadataHidden = true
+  const bytes = saved ?? (await save())
+  if (await hideMetadata(new Uint8Array(bytes))) metadataHidden = true
   const copy = await task(engine.openDocumentBuffer({ id: FLAT_ID, content: bytes }, { password: openPassword }))
   try {
     const c = internals.cache.getContext(FLAT_ID)
