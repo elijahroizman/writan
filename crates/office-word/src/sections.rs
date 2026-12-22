@@ -41,6 +41,9 @@ pub struct Section {
     pub headers: Vec<(String, String)>,
     #[serde(default)]
     pub footers: Vec<(String, String)>,
+    /// The lines around its pages (`w:pgBorders`), as the file has them.
+    #[serde(skip)]
+    pub page_borders: Option<Box<Element>>,
     /// How far apart the lines of the section's grid are, for text to sit on (`w:docGrid`, in
     /// Chinese, Japanese and Korean documents).
     #[serde(default)]
@@ -78,6 +81,7 @@ impl Default for Section {
             start: "nextPage".into(),
             headers: Vec::new(),
             footers: Vec::new(),
+            page_borders: None,
             line_pitch: None,
             page_start: None,
             page_format: None,
@@ -144,6 +148,7 @@ impl Section {
             start: sect.child(ns::W, "type").and_then(val).unwrap_or("nextPage").to_string(),
             headers: refs("headerReference"),
             footers: refs("footerReference"),
+            page_borders: sect.child(ns::W, "pgBorders").filter(|b| b.elements().next().is_some()).map(|b| Box::new(b.clone())),
             line_pitch: sect
                 .child(ns::W, "docGrid")
                 .filter(|g| g.attr_ns(ns::W, "type").is_some_and(|t| t != "default"))

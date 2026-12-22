@@ -139,3 +139,36 @@ fn a_repeated_header_leaves_room_for_the_first_rows_footnote() {
     let page = v.pages.iter().position(|p| !p.footnotes.is_empty()).unwrap();
     assert_eq!(v.pages[page].footnotes[0].top, 0.0);
 }
+
+#[test]
+fn page_borders_are_drawn_on_the_pages_the_section_says() {
+    let borders = |attrs: &str| {
+        let side = |s: &str| format!(r#"<w:{s} w:val="single" w:sz="8" w:space="24" w:color="C00000"/>"#);
+        format!(r#"<w:pgBorders {attrs}>{}</w:pgBorders>"#, ["top", "left", "bottom", "right"].map(side).concat())
+    };
+    let red = |v: &mut WordView, host: &mut FixedMeasurer, page: usize| -> Vec<(f64, f64, f64, f64)> {
+        v.paint(host, page)
+            .items
+            .into_iter()
+            .filter_map(|i| match i {
+                Item::Line { x1, y1, x2, y2, color, .. } if color == "#c00000" => Some((x1, y1, x2, y2)),
+                _ => None,
+            })
+            .collect()
+    };
+    let body: String = (0..80).map(|i| para(&format!("Paragraph {i}"))).collect();
+    // From the page's edge: 24 pt is 32 px, and the line is 1 pt wide.
+    let sect = LETTER.replace("</w:sectPr>", &format!("{}</w:sectPr>", borders(r#"w:offsetFrom="page""#)));
+    let (mut v, mut host) = laid_out(&markup(&body, Some(&sect)));
+    assert!(v.page_count() >= 2);
+    let lines = red(&mut v, &mut host, 1);
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    let top = lines[0];
+    assert!((top.1 - 32.67).abs() < 0.1 && (top.0 - 32.0).abs() < 0.1 && (top.2 - (816.0 - 32.0)).abs() < 0.1, "{top:?}");
+    // From the text, on the first page only.
+    let sect = LETTER.replace("</w:sectPr>", &format!("{}</w:sectPr>", borders(r#"w:display="firstPage""#)));
+    let (mut v, mut host) = laid_out(&markup(&body, Some(&sect)));
+    let lines = red(&mut v, &mut host, 0);
+    assert!((lines[0].1 - (96.0 - 32.67)).abs() < 0.1, "{lines:?}");
+    assert!(red(&mut v, &mut host, 1).is_empty());
+}
