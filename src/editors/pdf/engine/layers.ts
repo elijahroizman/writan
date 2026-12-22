@@ -4,10 +4,48 @@
 // switchedView). The open document is never changed.
 
 import type { Layer, Layers } from './protocol'
-import { decodeString, get, parse, put, refs, rewrite, type Text } from './relink.ts'
+import { decodeString, get, parse, put, readDict, refs, rewrite, type Text } from './relink.ts'
 
 /** More than this many aren't listed. */
 const MAX_LAYERS = 1000
+
+/** Where `word` (ASCII) next is in a file, from `from`, or -1. */
+export function find(file: Uint8Array, word: string, from = 0): number {
+  const codes = Array.from(word, (c) => c.charCodeAt(0))
+  // By its second letter: the first is a slash, which PDFs are full of.
+  for (let i = file.indexOf(codes[1], from + 1); i !== -1; i = file.indexOf(codes[1], i + 1)) {
+    if (codes.every((c, k) => file[i - 1 + k] === c)) return i - 1
+  }
+  return -1
+}
+
+/**
+ * Looks for layer settings in a file's packed objects (/ObjStm), from `from`, for about `budget`
+ * ms: whether there are any, or where to go on from.
+ */
+export async function findPacked(file: Uint8Array, from: number, budget: number): Promise<boolean | number> {
+  const started = performance.now()
+  for (let at = find(file, '/ObjStm', from); at !== -1; at = find(file, '/ObjStm', at + 1)) {
+    if (at !== from && performance.now() - started > budget) return at
+    let start = at
+    while (start > 0 && !(file[start] === 0x6f && file[start + 1] === 0x62 && file[start + 2] === 0x6a)) start-- // obj
+    const d = readDict(file, start, Math.min(file.length, at + 4096))
+    if (!d?.stream) continue
+    let data = find(file, 'stream', d.end) + 6
+    if (file[data] === 0x0d) data++
+    if (file[data] === 0x0a) data++
+    const length = Number(get(d, 'Length')?.mask.trim())
+    let end = Number.isInteger(length) ? data + length : find(file, 'endstream', data)
+    if (!Number.isInteger(length)) while (end > data && (file[end - 1] === 0x0a || file[end - 1] === 0x0d)) end--
+    try {
+      const stream = new Blob([file.subarray(data, end) as BlobPart]).stream().pipeThrough(new DecompressionStream('deflate'))
+      if (find(new Uint8Array(await new Response(stream).arrayBuffer()), '/OCProperties') !== -1) return true
+    } catch {
+      // Not Flate, or damaged: PDFium reads it if it can, and the PDF opens without a Layers section.
+    }
+  }
+  return false
+}
 
 type Parsed = ReturnType<typeof parse>
 

@@ -317,8 +317,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           for (let j = 0; j < stats.length; j++) {
             const p = currentPages[stats[j].index]
             if (!p) continue
-            const { fileMarks = 0, layered } = stats[j]
-            if (layered) setHasLayers(true)
+            const { fileMarks = 0 } = stats[j]
             if (fileMarks !== (fileMarksRef.current.get(p.key) ?? 0)) {
               if (fileMarks) fileMarksRef.current.set(p.key, fileMarks)
               else fileMarksRef.current.delete(p.key)
@@ -340,6 +339,18 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     })()
     return () => job.abort()
   }, [store, pageKeys])
+
+  /** Look for layers in the file's packed objects, after the pages are drawn and checked. */
+  const findLayers = async (s: DocStore) => {
+    try {
+      for (let at: boolean | number = 0; typeof at === 'number'; ) {
+        at = await s.engine.call('packedLayers', [at], { priority: Priority.thumbnails + 6 })
+        if (at === true && storeRef.current === s) setHasLayers(true)
+      }
+    } catch (err) {
+      if (!isCancelled(err)) console.warn(err)
+    }
+  }
 
   const refreshDirty = useCallback(() => {
     markDirty(tab.id, isDocDirty())
@@ -396,8 +407,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         setHasForm(result.hasForm)
         setDocFiles(result.attachments)
         setLayerChanges({})
-        setHasLayers(result.layered)
-        if (s.layers) s.setLayers({})
+        setHasLayers(result.layered === 'yes')
+        if (result.layered === 'maybe') void findLayers(s)
         // With the store, so the form fields aren't counted once without pages and again with them.
         setPages(openedPages)
         setStore(s)
@@ -1536,17 +1547,22 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     [pages, fileMarksVersion],
   )
   const fileCount = fileKeys.reduce((n, key) => n + fileMarksRef.current.get(key)!, docFiles)
-  const switchLayers = async (next: Layers) => {
-    const before = layerChanges
-    setLayerChanges(next)
-    try {
-      await call((s) => s.engine.call('switchLayers', [next]))
-      store?.setLayers(next)
-    } catch (err) {
-      if (isCancelled(err)) return
-      setLayerChanges(before)
-      await platform.showError(err instanceof Error ? err.message : String(err), 'Couldn’t switch the layer')
-    }
+  // One switch at a time, each on what the last one left. The switches and the pages change together, once the engine has.
+  const switching = useRef(Promise.resolve())
+  const switchLayers = (change: (from: Layers) => Layers) => {
+    switching.current = switching.current.then(async () => {
+      const s = storeRef.current
+      if (!s) return
+      const next = change(s.layers ?? {})
+      try {
+        await s.engine.call('switchLayers', [next])
+        if (storeRef.current !== s) return
+        s.setLayers(next)
+        setLayerChanges(next)
+      } catch (err) {
+        if (!isCancelled(err)) await platform.showError(err instanceof Error ? err.message : String(err), 'Couldn’t switch the layer')
+      }
+    })
   }
   const currentPage = pages[page]
   const hist = history.current
@@ -1670,7 +1686,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         ),
         layers: store && hasLayers && (
           <Section title="Layers" collapsible defaultOpen={false}>
-            <LayerList store={store} changes={layerChanges} onChange={(next) => void switchLayers(next)} />
+            <LayerList store={store} changes={layerChanges} onChange={switchLayers} />
           </Section>
         ),
         page: (

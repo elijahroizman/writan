@@ -20,13 +20,13 @@ PDFium fills in only the ordinary fields. A form that also has `/XFA` keeps its 
 
 ## Attached files and layers
 
-The page check that looks for scans after opening (`statsForIndex` in `src/editors/pdf/engine/worker.ts`) also counts marks that hold files and looks for layers, so opening doesn't wait for either. Attached files are listed from PDFium, and one is read only when it's opened or saved. PDFium doesn't find a file named under `/UF` but kept under `/F`. For a mark, that file is read from a copy PDFium saves (`markFile` in `relink.ts`).
+The page check that looks for scans after opening (`statsForIndex` in `src/editors/pdf/engine/worker.ts`) also counts marks that hold files. Layer settings (`/OCProperties`) are looked for in the file as it opens and, when its objects are packed, in those after the page check, a short time at once (`findPacked` in `layers.ts`). So opening waits for neither. Attached files are listed from PDFium, and one is read only when it's opened or saved. PDFium doesn't find a file named under `/UF` but kept under `/F`. For a mark, that file is read from a copy PDFium saves (`markFile` in `relink.ts`).
 
 PDFium draws the layers the file shows but can't list or switch them. The **Layers** section reads them from a saved copy when it's opened (`readLayers` in `src/editors/pdf/engine/layers.ts`). While any layer is switched, pages are drawn from a second document in the worker (`switchedView`): a copy where the switched layers have a state of their own, so PDFium applies its own rules to layers inside drawings and to combinations of layers. An edit makes the copy again, and switching every layer back frees it. The open document never changes, so neither does the saved file. `tests/properties/pdf-layers.test.mjs` and `tests/stress/ui/pdf-notes-files-layers.mjs` check this.
 
 ## Pictures too big to decode
 
-PDFium's memory stops at 2 GB, and decoding a JPEG 2000 picture takes about 13 bytes a pixel. PDFium decodes one at half size, a quarter and so on when it's drawn that much smaller. So a page with a JPEG 2000 picture that needs more than 60 million pixels is drawn at a scale where it doesn't (`maxScale`), and stretched. It looks softer when zoomed far in.
+PDFium's memory stops at 2 GB, and decoding a JPEG 2000 picture takes about 13 bytes a pixel. PDFium decodes one at half size, a quarter and so on when it's drawn that much smaller. So a whole page with a JPEG 2000 picture that would need more than 60 million pixels, as for printing, is drawn at a scale where it doesn't (`maxScale`). A tile of a zoomed-in page isn't limited, since PDFium decodes only the part it draws. The check for see-through pictures on a dark page, which decodes a picture whole, skips one that big.
 
 ## What a saved PDF leaves out
 

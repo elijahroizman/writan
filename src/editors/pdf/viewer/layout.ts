@@ -99,6 +99,10 @@ export function fitWidth(pages: readonly { width: number }[]): number {
   return widest
 }
 
+/** The page the automatic zoom is measured against: `index`, or the first of the usual width when that one is much wider (a wide cover). */
+export const autoFitPage = <P extends { width: number }>(pages: readonly P[], index: number, widest: number): P | undefined =>
+  pages[index]?.width > widest ? (pages.find((p) => p.width <= widest) ?? pages[index]) : pages[index]
+
 /**
  * The zoom for a fit mode, measured against `page`. `widest` is the width in points the width
  * fits too, from fitWidth: a turned or wider page doesn't run off the sides at a fit zoom.

@@ -1966,7 +1966,7 @@ def build_normal_paper(tagged=False):
             objs.extend(n.encode("ascii") for n in notes)
             objs.append(b"<< /Type /EmbeddedFile /Length 8 >>\nstream\na,b\n1,2\n\nendstream")
     if tagged:
-        # Packed objects, as most new files have, so each page is checked for layers.
+        # Packed objects, as most new files have, so they're looked through for layers.
         objs.append(b"<< /Type /ObjStm /N 1 /First 5 /Length 9 >>\nstream\n1000 0 null\nendstream")
     objs[0] = b"<< /Type /Catalog /Pages 2 0 R >>"
     kids = " ".join(f"{n} 0 R" for n in page_nums)

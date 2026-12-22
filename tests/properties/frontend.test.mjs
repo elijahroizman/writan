@@ -181,10 +181,13 @@ property('at a fit zoom every page but a much wider one fits the width', tuple(e
 const similar = array(record({ width: float(300, 700, false), height: float(1, 3000, false) }), 40, 1)
 
 property('one very wide page leaves the others at their fit zoom', tuple(similar, float(10, 100, false), float(400, 3000, false), float(400, 3000, false)), ([ps, times, vw, vh]) => {
-  const wide = [...ps, { width: Math.max(...ps.map((p) => p.width)) * times, height: 100 }]
+  const banner = { width: Math.max(...ps.map((p) => p.width)) * times, height: 100 }
+  const wide = [...ps, banner]
   for (const mode of ['auto', 'page-width', 'page-fit']) {
     assert.equal(layout.fitZoom(mode, ps[0], { width: vw, height: vh }, layout.fitWidth(wide)), layout.fitZoom(mode, ps[0], { width: vw, height: vh }, layout.fitWidth(ps)))
   }
+  // As a cover, it isn't what the automatic zoom is measured against either.
+  assert.equal(layout.autoFitPage([banner, ...ps], 0, layout.fitWidth([banner, ...ps])), ps[0])
 })
 
 property('pages are laid out top to bottom, and found again by position', tuple(pages, anyNumber, float(0, 4000, false), float(-500, 100000, false), float(0, 3000, false)), ([ps, z, vw, top, span]) => {

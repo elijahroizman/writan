@@ -12,7 +12,7 @@ import type { DocStore } from './engine/store'
  * The layers. Switching one changes what's shown and printed, not the file. `changes` are the
  * layers that differ from the file.
  */
-export function LayerList({ store, changes, onChange }: { store: DocStore; changes: Layers; onChange: (changes: Layers) => void }) {
+export function LayerList({ store, changes, onChange }: { store: DocStore; changes: Layers; onChange: (change: (from: Layers) => Layers) => void }) {
   const [layers, setLayers] = useState<Layer[] | null>(null)
   const [failed, setFailed] = useState(false)
   useEffect(() => {
@@ -40,11 +40,10 @@ export function LayerList({ store, changes, onChange }: { store: DocStore; chang
               <Switch
                 label={`Show ${name}`}
                 checked={changes[l.id] ?? l.shown}
-                onChange={(on) => {
+                onChange={(on) =>
                   // Only what differs from the file: a layer switched back is left as the file has it.
-                  const { [l.id]: _, ...rest } = changes
-                  onChange(on === l.shown ? rest : { ...rest, [l.id]: on })
-                }}
+                  onChange(({ [l.id]: _, ...rest }) => (on === l.shown ? rest : { ...rest, [l.id]: on }))
+                }
               />
             }
           >
