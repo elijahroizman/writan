@@ -78,6 +78,7 @@ const all = [
   'tests/stress/ui/tracked-changes-reads.mjs',
   'tests/stress/ui/person-name.mjs',
   'tests/stress/ui/slides-keyboard.mjs',
+  'tests/stress/ui/legacy-ppt.mjs',
   'tests/stress/ui/slides-objects.mjs',
   'tests/stress/ui/slides-presenter.mjs',
   'tests/stress/ui/slides-empty-bullet-output.mjs',
