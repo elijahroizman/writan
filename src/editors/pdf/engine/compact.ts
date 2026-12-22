@@ -12,7 +12,7 @@ interface File {
   order: number[]
   /** 1 for each object the trailer leads to. */
   live: Uint8Array
-  /** The live pictures. */
+  /** The live streams that may be pictures: they have the name /Image in them. */
   images: { num: number; dict: number; data: number; end: number }[]
   /** Where the first /ByteRange value of each signature starts. */
   ranges: number[]
@@ -88,13 +88,6 @@ function scan(b: Uint8Array, i: number, to: number, onRef: (num: number, at: num
   return 0
 }
 
-/** Whether a stream's own /Subtype is /Image. Other streams can have the name in them too. */
-function isPicture(b: Uint8Array, dict: number, stream: number): boolean {
-  while (b[dict] <= 0x20) dict++
-  const d = scanDict(b, dict, stream)
-  return !!d && get(d, 'Subtype')?.mask === '/Image'
-}
-
 /** The file's objects and which of them are used, or null when it isn't laid out as PDFium does. */
 function read(b: Uint8Array): File | null {
   const xrefAt = Number(/startxref\s+(\d+)\s+%%EOF\s*$/.exec(latin1(b.subarray(Math.max(0, b.length - 64))))?.[1])
@@ -167,7 +160,7 @@ function read(b: Uint8Array): File | null {
     const dict = starts[num] + `${num} 0 obj`.length
     picture = false
     const stream = scan(b, dict, ends[num], onRef, onName)
-    if (picture && stream && isPicture(b, dict, stream)) images.push({ num, dict, data: stream, end: ends[num] })
+    if (picture && stream) images.push({ num, dict, data: stream, end: ends[num] })
   }
   const trailer = b.slice(trailerAt)
   let dict = 'trailer'.length
@@ -207,6 +200,13 @@ function shape(b: Uint8Array, image: Picture, ref: (num: number) => number | str
   return `${key}${latin1(b.subarray(last, image.data))} ${image.end - image.data}`
 }
 
+/** Whether a stream's own /Subtype is /Image. Other streams can have the name in them too. */
+function isPicture(b: Uint8Array, { dict, data }: Picture): boolean {
+  while (b[dict] <= 0x20) dict++
+  const d = scanDict(b, dict, data)
+  return !!d && get(d, 'Subtype')?.mask === '/Image'
+}
+
 /** The pictures that could repeat another one, going by their dictionaries and sizes. */
 function candidates(b: Uint8Array, f: File): Picture[] {
   const groups = new Map<string, Picture[]>()
@@ -216,7 +216,7 @@ function candidates(b: Uint8Array, f: File): Picture[] {
     if (group) group.push(image)
     else groups.set(key, [image])
   }
-  return [...groups.values()].filter((g) => g.length > 1).flat()
+  return [...groups.values()].filter((g) => g.length > 1).flat().filter((image) => isPicture(b, image))
 }
 
 /** Pictures that repeat another one exactly, by object number, each with the copy that stays, which has a lower number. */
