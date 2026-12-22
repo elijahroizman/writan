@@ -1017,24 +1017,36 @@ impl SheetsView {
         self.record(steps, before);
     }
 
-    /// Deletes a sheet; a workbook keeps at least one.
+    /// Whether a sheet other than `sheet` shows.
+    pub(super) fn another_shows(&self, sheet: usize) -> bool {
+        self.sheets().iter().enumerate().any(|(i, s)| i != sheet && !s.hidden)
+    }
+
+    /// The sheet to open once `sheet` is gone or hidden: the next that shows, or the one before.
+    fn next_shown(&self, sheet: usize) -> usize {
+        let shows = |i: &usize| !self.sheets()[*i].hidden;
+        (sheet..self.sheets().len()).find(shows).or_else(|| (0..sheet).rev().find(shows)).unwrap_or(0)
+    }
+
+    /// Deletes a sheet; a workbook keeps at least one that shows.
     pub fn delete_sheet(&mut self, sheet: usize) {
-        if self.sheets().len() <= 1 || sheet >= self.sheets().len() {
+        if sheet >= self.sheets().len() || !self.another_shows(sheet) {
             return;
         }
         self.cancel_cut_on_sheet(sheet);
         let before = self.sel;
         let removed = self.sheets_mut().remove(sheet);
-        self.sel = SheetSel { sheet: sheet.saturating_sub(1), ..Default::default() };
+        let open = if sheet > 0 && !self.sheets()[sheet - 1].hidden { sheet - 1 } else { self.next_shown(sheet) };
+        self.sel = SheetSel { sheet: open, ..Default::default() };
         self.changed(None);
         self.record(vec![CStep::RemoveSheet { index: sheet, sheet: Arc::new(removed) }], before);
     }
 
     /// Hides a sheet, or shows a hidden one and opens it. One sheet always shows.
     pub fn hide_sheet(&mut self, sheet: usize, hide: bool) {
-        let shown = self.sheets().iter().filter(|s| !s.hidden).count();
+        let last = !self.another_shows(sheet);
         let Some(s) = self.sheets_mut().get_mut(sheet) else { return };
-        if s.hidden == hide || hide && shown <= 1 {
+        if s.hidden == hide || hide && last {
             return;
         }
         s.hidden = hide;
@@ -1042,9 +1054,7 @@ impl SheetsView {
         if !hide {
             self.sel = SheetSel { sheet, ..Default::default() };
         } else if self.sel.sheet == sheet {
-            // On to the next sheet that shows, or the one before.
-            let showing = |i: &usize| !self.sheets()[*i].hidden;
-            let next = (sheet..self.sheets().len()).find(showing).or_else(|| (0..sheet).rev().find(showing)).unwrap_or(0);
+            let next = self.next_shown(sheet);
             self.sel = SheetSel { sheet: next, ..Default::default() };
         }
         self.changed(None);
@@ -1092,10 +1102,20 @@ impl SheetsView {
         let mut has_formula = false;
         let mut formats: Vec<crate::CellFormat> = Vec::new();
         let mut known: HashMap<u32, usize> = HashMap::new();
+        let mut format_index = |style: u32, formats: &mut Vec<crate::CellFormat>| {
+            *known.entry(style).or_insert_with(|| {
+                formats.push(excel.map(|x| x.styles.format(style)).unwrap_or_default());
+                formats.len() - 1
+            })
+        };
         let mut copied: Vec<(u32, Vec<ClipboardEntry>)> = Vec::new();
         let mut text = String::new();
         let rows = self.sheets().get(sheet).map_or(&[][..], |s| &s.rows);
         let mut reader = self.sheets().get(sheet).map(crate::SheetFormulas::new);
+        // Cells that aren't there still show their column's or row's format.
+        let s = self.sheets().get(sheet);
+        let small = u64::from(range.rows()) * u64::from(range.cols()) <= MAX_TILED;
+        let columns: Vec<_> = s.filter(|_| small && !csv).into_iter().flat_map(super::lines::column_styles).collect();
         let mut next = rows[rows.partition_point(|r| r.index < range.start.row)..].iter().peekable();
         for r in range.start.row..=range.end.row {
             let row = next.next_if(|row| row.index == r);
@@ -1107,10 +1127,7 @@ impl SheetsView {
             let cells = row.map_or(&[][..], |row| &row.cells);
             for cell in cells[cells.partition_point(|c| c.col < col)..].iter().take_while(|c| c.col <= range.end.col) {
                 let style = cell.style.unwrap_or(0);
-                let format = *known.entry(style).or_insert_with(|| {
-                    formats.push(excel.map(|x| x.styles.format(style)).unwrap_or_default());
-                    formats.len() - 1
-                });
+                let format = format_index(style, &mut formats);
                 if !cell.value.is_empty() {
                     text.extend(std::iter::repeat_n('\t', (cell.col - col) as usize));
                     col = cell.col;
@@ -1128,6 +1145,16 @@ impl SheetsView {
             }
             text.extend(std::iter::repeat_n('\t', (range.end.col - col) as usize));
             text.push('\n');
+            let own = row.filter(|_| small && !csv).and_then(|row| super::lines::row_style(&row.origin));
+            if own.is_some() || !columns.is_empty() {
+                for c in range.start.col..=range.end.col {
+                    let style = own.or_else(|| columns.iter().find(|s| (s.0..=s.1).contains(&c)).map(|s| s.2)).unwrap_or(0);
+                    if style != 0 && cells.binary_search_by_key(&c, |cell| cell.col).is_err() {
+                        entries.push(ClipboardEntry(c, format_index(style, &mut formats), ClipboardCell::Value(Value::Empty)));
+                    }
+                }
+                entries.sort_unstable_by_key(|e| e.0);
+            }
             if !entries.is_empty() {
                 copied.push((closed(r), entries));
             }
@@ -1311,7 +1338,7 @@ impl SheetsView {
                     _ => (value.clone(), None),
                 },
             };
-            let is_value = formula.is_none();
+            let is_value = formula.is_none() && !values;
             let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
             let cell = if styled { s.cell_mut(dest) } else { new_cell(s, dest) };
             cell.value = value;
@@ -1320,7 +1347,7 @@ impl SheetsView {
             if styled {
                 cell.style = new_styles.get(*format).copied().filter(|&style| style != 0);
             } else if is_value && code != "General" {
-                // A value brings its number format to a General cell, so a date reads as one.
+                // A date from a workbook shows as one in a CSV file's cell.
                 v.set_general_format(sheet, dest, Some(code));
             }
         };

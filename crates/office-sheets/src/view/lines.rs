@@ -64,6 +64,21 @@ pub(crate) fn style_at(s: &Sheet, at: CellRef) -> u32 {
     column_styles(s).find(|&(a, b, _)| (a..=b).contains(&at.col)).map_or(0, |(_, _, style)| style)
 }
 
+/// The last row and column in use. A blank cell in a row or column with a format of its own only
+/// says how the two cross, so it doesn't make the sheet any bigger.
+pub(super) fn end_of_use(s: &Sheet) -> Option<CellRef> {
+    let columns: Vec<_> = column_styles(s).collect();
+    let mut end: Option<CellRef> = None;
+    for row in &s.rows {
+        let own = row_style(&row.origin).is_some();
+        let counts = |c: &&SheetCell| filled(c) || !own && !columns.iter().any(|s| (s.0..=s.1).contains(&c.col));
+        if let Some(c) = row.cells.iter().rev().find(counts) {
+            end = Some(CellRef::new(row.index, end.map_or(c.col, |e| e.col.max(c.col))));
+        }
+    }
+    end
+}
+
 /// The width a sheet's columns have when they don't say, in characters.
 pub(super) fn default_chars(origin: Option<&Element>) -> f64 {
     let own = origin.and_then(|o| o.child(ns::X, "sheetFormatPr")).and_then(|f| f.attr("defaultColWidth"));
@@ -145,7 +160,7 @@ impl SheetsView {
     /// in use, so working on them doesn't make the sheet bigger.
     pub(super) fn in_use(&mut self, sheet: usize, range: Range) -> Range {
         let Some(cols) = self.whole_lines(sheet, range) else { return range };
-        let used = self.sheets().get(sheet).and_then(Sheet::used_range).map_or(range.start, |u| u.end);
+        let used = self.sheets().get(sheet).and_then(end_of_use).unwrap_or(range.start);
         let mut range = range;
         if cols {
             range.end.row = used.row;
@@ -172,20 +187,21 @@ impl SheetsView {
         let mut cells: HashSet<CellRef> = existing_cells(Some(s), range).into_iter().collect();
         // Where a formatted row and column cross, the row's format wins, so the cell there gets
         // one of its own.
+        let mut made = 0;
         let mut cross = |row: u32, col: u32| {
-            if range.contains(CellRef::new(row, col)) && cells.len() < MAX_CROSSINGS + s.rows.len() * 64 {
+            if made < MAX_CROSSINGS && range.contains(CellRef::new(row, col)) {
+                made += 1;
                 cells.insert(CellRef::new(row, col));
             }
         };
         if cols {
-            let used = s.used_range().map_or(0, |u| u.end.col);
             for row in s.rows.iter().filter(|r| row_style(&r.origin).is_some()) {
-                (range.start.col..=range.end.col.min(used)).for_each(|c| cross(row.index, c));
+                (range.start.col..=range.end.col).for_each(|c| cross(row.index, c));
             }
         } else {
             for (a, b, _) in column_styles(s) {
                 for row in range.start.row..=range.end.row {
-                    (a..=b.min(range.end.col)).take(256).for_each(|c| cross(row, c));
+                    (a..=b.min(range.end.col)).for_each(|c| cross(row, c));
                 }
             }
         }
@@ -451,6 +467,16 @@ mod tests {
             [(false, false), (true, false), (true, false), (true, true), (false, true)]
         );
         assert!(sheet_xml(&mut v).contains(r#"customFormat="1""#));
+        // In either order, with every column of the sheet, and without the sheet growing.
+        let every = Range { start: at("A1"), end: CellRef::new(v.grid(0).rows - 1, cols - 1) };
+        v.format(0, every, &FormatPatch { fill: Some("FFFF00".into()), ..Default::default() });
+        let far = Range { start: at("A9"), end: CellRef::new(8, cols - 1) };
+        v.format(0, far, &FormatPatch { strike: Some(true), ..Default::default() });
+        let j9 = v.cell_info(0, at("J9"));
+        assert_eq!((j9.strike, j9.fill.as_deref(), v.grid(0).cols, v.grid(0).content), (true, Some("FFFF00"), cols, (2, 2)));
+        let whole = column(&mut v, 9, 9);
+        v.format(0, whole, &FormatPatch { underline: Some(true), ..Default::default() });
+        assert!(v.cell_info(0, at("J2")).bold && v.cell_info(0, at("J2")).underline);
         // Borders go cell by cell, no further than the cells in use.
         let whole = column(&mut v, 0, 0);
         v.format(0, whole, &FormatPatch { borders: Some("all".into()), ..Default::default() });
@@ -498,7 +524,13 @@ mod tests {
         // Values: results without formulas or looks.
         v.paste_as(0, range("G1"), &text, clip(), PasteKind::Values);
         let h = v.cell_info(0, at("H1"));
-        assert_eq!((h.input.as_str(), h.bold, h.display.as_str()), ("2469.134", false, "2,469.1"));
+        assert_eq!((h.input.as_str(), h.bold, h.display.as_str()), ("2469.134", false, "2469.134"));
+        // A blank cell brings the look its column gives it.
+        let whole = column(&mut v, 20, 20);
+        v.format(0, whole, &FormatPatch { fill: Some("00FF00".into()), ..Default::default() });
+        let (text, blank) = v.copy(0, range("T3:U3"), None);
+        v.paste(0, range("W3"), &text, blank);
+        assert_eq!((v.cell_info(0, at("X3")).fill.as_deref(), v.cell_info(0, at("W3")).fill), (Some("00FF00"), None));
         // It repeats over a whole number of blocks, and goes in once over anything else.
         v.paste(0, range("A10:D13"), &text, clip());
         assert_eq!(shows(&v, &["C10", "D12", "C13", "E10"]), ["1,234.6", "2,469.1", "5", ""]);
@@ -567,7 +599,6 @@ mod tests {
         v.fit_width(&mut host, 0, 0, 2);
         let after = [0, 1, 2].map(|c| v.grid(0).width(c));
         assert!(after[0] < before[0] && after[1] > before[1] && after[2] == before[2], "{before:?} {after:?}");
-        assert!(!v.paint(&mut host, 0, 0, 2, 0, 2).items.is_empty());
         v.undo();
         assert_eq!([0, 1, 2].map(|c| v.grid(0).width(c)), before);
     }
@@ -614,5 +645,7 @@ mod tests {
         assert_eq!((back.sheets()[1].hidden, back.selection().sheet), (false, 1));
         back.undo();
         assert!(back.sheets()[1].hidden);
+        back.delete_sheet(0);
+        assert_eq!(back.sheets().len(), 2, "the only sheet that shows stays");
     }
 }

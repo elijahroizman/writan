@@ -544,11 +544,10 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     return { text, spreadsheet }
   }
 
-  /** Pastes over the selected cells. `values` leaves formulas and formats behind. */
-  paste(data: SheetClipboard, values = false) {
+  /** Pastes over a range, the selected cells unless it says. `values` leaves formulas and formats behind. */
+  paste(data: SheetClipboard, values = false, { r0, c0, r1, c1 } = this.range, sheet = this.state.sheet) {
     if (this.readOnly) return
-    const { r0, c0, r1, c1 } = this.range
-    this.doc.pasteCells(this.state.sheet, r0, c0, r1, c1, data.text, data.spreadsheet ?? undefined, values)
+    this.doc.pasteCells(sheet, r0, c0, r1, c1, data.text, data.spreadsheet ?? undefined, values)
     this.refresh()
   }
 

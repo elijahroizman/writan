@@ -575,7 +575,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         ...(index < engine.sheets.length - 1 ? [{ label: 'Move down', onSelect: () => run({ cmd: 'moveSheet', from: index, to: index + 1 }) }] : []),
         { label: 'Hide sheet', icon: <EyeOff size={14} />, separatorBefore: true, disabled: engine.sheets.filter((s) => !s.hidden).length <= 1, onSelect: () => run({ cmd: 'hideSheet', sheet: index, hide: true }) },
         ...hiddenSheets(),
-        { label: 'Delete sheet', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, disabled: engine.sheets.length <= 1, onSelect: () => run({ cmd: 'deleteSheet', sheet: index }) },
+        { label: 'Delete sheet', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, disabled: engine.sheets.filter((s) => !s.hidden).length <= 1, onSelect: () => run({ cmd: 'deleteSheet', sheet: index }) },
       ],
     })
 
@@ -656,9 +656,16 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   }
   const pasteCells = async (values: boolean) => {
     flushDraft()
+    // Reading can wait on the person's permission, and they can move on meanwhile.
+    const { range, state: { sheet }, revision } = engine
     const data = await readClipboard()
     if (engine.disposed) return
-    if (data) engine.paste(data, values)
+    if (data === 'unreadable') {
+      void showDialog({ kind: 'info', title: 'Can’t read the clipboard', message: `Paste with ${keyLabel(values ? 'Mod+Shift+V' : 'Mod+V')} instead.`, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+      return
+    }
+    // An edit since may have moved those cells, or their sheet.
+    if (data && engine.revision === revision) engine.paste(data, values, range, sheet)
     focusCells()
   }
 
@@ -1498,7 +1505,7 @@ const SheetMetaSection = memo(function SheetMetaSection({
 }) {
   const { sheet, name, count } = useEngineSelector(
     engine,
-    (e) => ({ sheet: e.state.sheet, name: e.sheets[e.state.sheet]?.name ?? '', count: e.sheets.length }),
+    (e) => ({ sheet: e.state.sheet, name: e.sheets[e.state.sheet]?.name ?? '', count: e.sheets.filter((s) => !s.hidden).length }),
     { sheet: 0, name: '', count: 1 },
   )
   return (
