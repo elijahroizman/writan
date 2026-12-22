@@ -680,17 +680,17 @@ enum Link {
     No,
     /// In the theme's link color, whatever the run's own is.
     Themed,
-    /// In its own color: marked so, or colored since the link was read.
+    /// In its own color, as the file or a color picked here says.
     Own,
 }
 
 impl Link {
     fn of(r: &Run) -> Link {
         let origin = r.origin.get();
-        let clicked = origin.is_some_and(|o| o.path(ns::A, &["rPr", "hlinkClick"]).is_some());
+        let clicked = origin.and_then(|o| o.child(ns::A, "rPr")).is_some_and(dml::has_click);
         if !clicked && r.link.is_none() {
             Link::No
-        } else if origin.is_some_and(|o| dml::link_keeps_color(o) || dml::link_recolored(o, &r.props)) {
+        } else if origin.is_some_and(dml::link_keeps_color) {
             Link::Own
         } else {
             Link::Themed
