@@ -166,16 +166,13 @@ fn question(stream: TcpStream) -> std::io::Result<()> {
     stream.shutdown(std::net::Shutdown::Both)
 }
 
-/// The questions without an answer, for a page that starts to listen.
-pub fn unanswered() -> Vec<Value> {
-    let mut state = state();
-    let questions = state.questions.values_mut();
-    questions
-        .map(|q| {
-            q.told = true;
-            q.event.clone()
-        })
-        .collect()
+/// Says the questions without an answer to a page that starts to listen. Holds the lock meanwhile,
+/// so that a question that ends is said to be gone only after it was said here.
+pub fn repeat(tell: impl Fn(Value)) {
+    for q in state().questions.values_mut() {
+        q.told = true;
+        tell(q.event.clone());
+    }
 }
 
 /// The page's answer. `None` cancels.
@@ -239,13 +236,20 @@ mod tests {
             json!({ "token": asking.token, "text": "password: ", "hint": "" })
         )
         .unwrap();
-        let question = loop {
-            let mine = unanswered().into_iter().find(|q| q["host"] == "early");
-            if let Some(q) = mine {
-                break q["question"].as_str().unwrap().to_owned();
-            }
+        let by = Duration::from_secs(10);
+        stream.set_read_timeout(Some(by)).unwrap();
+        let start = std::time::Instant::now();
+        let found = std::cell::RefCell::new(None);
+        while found.borrow().is_none() {
+            assert!(start.elapsed() < by, "the question was dropped");
+            repeat(|q| {
+                if q["host"] == "early" {
+                    *found.borrow_mut() = q["question"].as_str().map(str::to_owned);
+                }
+            });
             std::thread::sleep(Duration::from_millis(5));
-        };
+        }
+        let question = found.take().unwrap();
         answer(&question, Some("sesame".into()));
         let mut line = String::new();
         BufReader::new(&stream).read_line(&mut line).unwrap();
