@@ -36,9 +36,9 @@ export interface CollabDoc {
  * A change made in this copy that was dropped because someone else changed the same thing at the
  * same moment, and the two couldn't merge. What it was depends on the format (the engines'
  * `collab_lost`): a paragraph (`text` is what this copy had written, or `deleted` the first pieces it took
- * out and how many `more`,
- * when that's all it did), a slide, its notes or the
- * list of slides (`slide` numbers from 1), or cells (`at` is the first, `cells` how many).
+ * out and how many `more`, when that's all it did), a slide, its notes or the list of slides (`slide`
+ * numbers from 1), or cells (`at` is the first, `cells` how many; with `gone`, someone deleted them, and
+ * `text` is what this copy had typed).
  */
 export interface Lost {
   id: number
@@ -52,6 +52,7 @@ export interface Lost {
   sheet?: string | null
   at?: string | null
   cells?: number
+  gone?: boolean
 }
 
 /** An open document's engine, as sharing sees it. */
@@ -61,6 +62,8 @@ export interface CollabEngine {
   collab: { changed(): void } | null
   /** For a tab's engine: told when undo found nothing it could take back. */
   nothingToUndo: (() => void) | null
+  /** For a tab's engine: told when undo or redo left a change as it is (engine/base.ts). */
+  undoLeft: ((cmd: 'undo' | 'redo', all: boolean, done: boolean) => void) | null
   refresh(): void
   /** Where the caret or selection is, as JSON, for the others to draw. */
   presence(): string
@@ -146,22 +149,24 @@ export interface Arrival {
 
 export const useArrivals = create<Arrival[]>(() => [])
 
+/** The start of a text, on one line, to quote. */
+export function short(text = ''): string {
+  const line = text.replace(/\s+/g, ' ').trim()
+  return line.length > 40 ? `${line.slice(0, 40).trimEnd()}…` : line
+}
+
 /** What the change was to, as a sentence about the other person. */
 export function lostDetail(l: Lost): string {
   switch (l.what) {
     case 'paragraph': {
-      const start = (t: string) => {
-        const text = t.replace(/\s+/g, ' ').trim()
-        return text.length > 40 ? `${text.slice(0, 40).trimEnd()}…` : text
-      }
       const same = 'Someone changed the same paragraph at the same moment.'
       if (l.deleted) {
         // The words may be gone by now, so it's what the person tried to do.
-        const all = [...l.deleted.map((t) => `“${start(t)}”`), ...(l.more ? [`${l.more} more`] : [])]
+        const all = [...l.deleted.map((t) => `“${short(t)}”`), ...(l.more ? [`${l.more} more`] : [])]
         if (!l.deleted.length) return `${same} Your deletion didn’t go through.`
         return `${same} Your deletion of ${all.length > 1 ? `${all.slice(0, -1).join(', ')} and ${all.at(-1)}` : all[0]} didn’t go through.`
       }
-      const text = start(l.text ?? '')
+      const text = short(l.text)
       return `${same}${text ? ` Yours said “${text}”.` : ''}`
     }
     case 'header':
@@ -176,6 +181,7 @@ export function lostDetail(l: Lost): string {
       return 'Someone added, moved or removed slides at the same moment.'
     case 'cells': {
       const where = l.cells && l.cells > 1 ? `${l.at} and ${l.cells - 1} more ${l.cells === 2 ? 'cell' : 'cells'}` : (l.at ?? 'those cells')
+      if (l.gone) return `Someone deleted ${where}${l.sheet ? ` on ${l.sheet}` : ''} at the same moment.${short(l.text) ? ` You typed “${short(l.text)}”.` : ''}`
       return `Someone changed ${where}${l.sheet ? ` on ${l.sheet}` : ''} at the same moment.`
     }
     case 'sheet':
@@ -185,6 +191,41 @@ export function lostDetail(l: Lost): string {
 
 /** Each shared tab's lost changes, oldest first, for the note in the corner (LostChanges.tsx). */
 export const useLost = create<Record<string, Lost[]>>(() => ({}))
+
+/** What was typed in a cell someone deleted before it went in, by tab, to copy (LostChanges.tsx). */
+export const useKept = create<Record<string, { id: number; text: string }[]>>(() => ({}))
+let keptCount = 0
+
+export function keepTyped(tabId: string, text: string) {
+  useKept.setState((s) => ({ [tabId]: [...(s[tabId] ?? []).slice(-4), { id: ++keptCount, text }] }))
+}
+
+export function forgetKept(tabId: string, id?: number) {
+  useKept.setState((s) => {
+    const { [tabId]: list = [], ...rest } = s
+    const left = id === undefined ? [] : list.filter((k) => k.id !== id)
+    return left.length ? { ...rest, [tabId]: left } : rest
+  }, true)
+}
+
+/** A note for each tab where undo or redo just left a change of this person's as it is, since someone
+ * else changed the same thing after. It goes away by itself. */
+export const useUndoLeft = create<Record<string, { id: number; title: string; detail: string }>>(() => ({}))
+let undoNotes = 0
+
+export function noteUndoLeft(tabId: string, cmd: 'undo' | 'redo', all: boolean, done: boolean) {
+  const id = ++undoNotes
+  const title = all ? `Your change can’t be ${cmd === 'undo' ? 'undone' : 'redone'}` : 'Some of that change stays as it is'
+  const next = done && all ? (cmd === 'undo' ? ' The one before it was undone.' : ' The next one was redone.') : ''
+  useUndoLeft.setState({ [tabId]: { id, title, detail: `Someone changed the same thing after you did.${next}` } })
+  window.setTimeout(() => {
+    if (useUndoLeft.getState()[tabId]?.id === id) forgetUndoLeft(tabId)
+  }, 6500)
+}
+
+export function forgetUndoLeft(tabId: string) {
+  if (useUndoLeft.getState()[tabId]) useUndoLeft.setState(({ [tabId]: _gone, ...rest }) => rest, true)
+}
 
 /** Where everyone else is, by tab id and then client. Apart from `useCollab`, so the title bar
  * doesn't draw again every time someone moves their caret. */

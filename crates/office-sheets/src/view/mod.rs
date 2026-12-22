@@ -91,9 +91,9 @@ pub enum CStep {
     /// `with` is how many of the steps after it are those (before it, when it's negative).
     RenameSheet { sheet: usize, before: String, after: String, with: i32 },
     /// A whole sheet (rows or columns added or removed, tables created).
-    Sheet { sheet: usize, before: Box<Sheet>, after: Box<Sheet>, shift: Option<Shift> },
+    Sheet { sheet: usize, before: Box<Sheet>, after: Box<Sheet>, shift: Option<Shift>, moved: Lines },
     /// The sheets themselves (cross-sheet structural edits).
-    Book { before: Vec<Sheet>, after: Vec<Sheet>, shift: Option<Shift> },
+    Book { before: Vec<Sheet>, after: Vec<Sheet>, shift: Option<Shift>, moved: Lines },
     /// A sheet's charts.
     Charts { sheet: usize, before: Vec<office_core::model::Chart>, after: Vec<office_core::model::Chart> },
     /// The workbook's defined names, with the workbook XML they're saved in.
@@ -108,6 +108,11 @@ pub enum CStep {
     Part { name: String, before: Vec<u8>, after: Vec<u8> },
 }
 
+/// Every insertion and deletion of rows or columns in a [`CStep::Sheet`] or [`CStep::Book`], in
+/// order, for moving what others do meanwhile. Unlike its `shift`, it's there whatever else the step
+/// does, such as put back what was in deleted rows. `None` when it isn't known.
+pub type Lines = Option<Vec<Shift>>;
+
 /// The rows or columns a [`CStep::Sheet`] or [`CStep::Book`] inserted (or deleted, for a negative
 /// `n`), so other changes can be told apart from it (see `agents`).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -118,7 +123,19 @@ pub struct Shift {
     pub n: i64,
     /// How many of the steps after it move other sheets' references with it (before it, when
     /// it's negative).
+    #[serde(default)]
     pub with: i32,
+}
+
+/// A cell someone is typing in, followed past others' changes (see `collab`).
+pub(crate) struct Typing {
+    sheet: usize,
+    /// `None` once it's deleted.
+    at: Option<CellRef>,
+    /// Rows and columns moved since its text was last asked for, each with its sheet's name and
+    /// whether that's the sheet the cell is on.
+    moves: Vec<collab::Move>,
+    moved: bool,
 }
 
 fn approx_element_bytes(el: &office_core::xml::Element) -> usize {
@@ -513,9 +530,13 @@ pub struct SheetsView {
     pub(crate) replica: Option<office_engine::collab::Replica<CStep>>,
     /// The changes made since an agent's first, to undo the agent's (see `agents`).
     pub(crate) trail: Option<office_engine::trail::Trail<CStep>>,
-    /// The agents' rows and columns the last few undos took back, by the change to the sheet
-    /// (`undone_key`), to find where what was typed on one goes if it's dropped.
-    undone: Vec<(String, Vec<Shift>)>,
+    /// What the last undo or redo left as it is, since someone else changed it after.
+    pub(crate) undo_stays: office_engine::collab::Stays,
+    /// The cell being typed in while its text isn't in the workbook yet.
+    pub(crate) typing: Option<Typing>,
+    /// How many steps of the change being taken still go with the rows or columns it inserted or
+    /// deleted, and what they are here (`collab`).
+    pub(crate) companions: Option<(usize, Vec<CStep>)>,
     pub(crate) journal: Option<office_engine::collab::Journal<CStep>>,
     /// While a change's formulas are worked out: the results that change with it, for undo.
     results: Option<crate::calc::Changes>,
@@ -662,7 +683,9 @@ impl SheetsView {
             others_changed: false,
             replica: None,
             trail: None,
-            undone: Vec::new(),
+            undo_stays: Default::default(),
+            typing: None,
+            companions: None,
             journal: None,
             results: None,
         }

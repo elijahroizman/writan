@@ -276,6 +276,10 @@ pub struct SlidesView {
     pub(crate) replica: Option<office_engine::collab::Replica<SStep>>,
     /// The changes made since an agent's first, to undo the agent's (see `agents`).
     pub(crate) trail: Option<office_engine::trail::Trail<SStep>>,
+    /// What the last undo or redo left as it is, since someone else changed it after.
+    pub(crate) undo_stays: office_engine::collab::Stays,
+    /// Someone else has changed something since the change being undone (`collab`).
+    pub(crate) mixed: bool,
     pub(crate) journal: Option<office_engine::collab::Journal<SStep>>,
     /// Changes to the layer's own tables (copied notes) to send with the next shared change.
     pub(crate) collab_extra: Vec<serde_json::Value>,
@@ -341,6 +345,8 @@ impl SlidesView {
             others_changed: false,
             replica: None,
             trail: None,
+            undo_stays: Default::default(),
+            mixed: false,
             journal: None,
             collab_extra: Vec::new(),
         }

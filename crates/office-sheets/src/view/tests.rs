@@ -1943,7 +1943,7 @@ fn a_model_that_iterates_keeps_its_circular_results() {
 }
 
 /// A workbook with iterative calculation on, with these rows on each sheet.
-fn iterating(sheets: &[&str]) -> Vec<u8> {
+pub(super) fn iterating(sheets: &[&str]) -> Vec<u8> {
     let mut view = SheetsView::blank(Kind::Sheets);
     for _ in 1..sheets.len() {
         view.add_sheet();

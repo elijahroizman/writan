@@ -306,6 +306,100 @@ fn a_comment_whose_text_goes_stays_and_undo_puts_it_back() {
     assert_eq!(on(&room.agree(), &id), ("quick", false, "[[[1],4,9]]".into()));
 }
 
+/// The words come back with others around them, at the point where they were.
+#[test]
+fn undoing_a_deletion_that_took_more_than_the_text_puts_the_comment_back() {
+    for (from, to) in [(0, 10), (0, 19), (2, 12), (4, 9)] {
+        let mut room = Room::new(&["The quick brown fox"], 2);
+        let id = post(room.v(0), 0, "quick", "Ada", "Hm");
+        room.sync();
+        select(room.v(1), (0, from), (0, to));
+        room.v(1).backspace(false);
+        room.sync();
+        assert!(on(&room.agree(), &id).1);
+        assert!(room.v(1).undo());
+        room.sync();
+        assert_eq!(on(&room.agree(), &id), ("quick", false, "[[[0],4,9]]".into()), "{from} to {to}");
+    }
+}
+
+/// Undo merges with what others typed since: the comments go where the text does.
+#[test]
+fn undo_around_what_others_typed_keeps_comments_on_their_text() {
+    let mut room = Room::new(&["One", "The quick brown fox", "Three"], 2);
+    let id = post(room.v(0), 1, "quick", "Ada", "Hm");
+    room.sync();
+    // The words go, someone types in what's left of the paragraph, and they come back.
+    select(room.v(1), (1, 0), (1, 10));
+    room.v(1).backspace(false);
+    room.sync();
+    caret(room.v(0), 1, 9);
+    room.v(0).insert_text(" jumps");
+    room.sync();
+    assert_eq!(texts(room.v(1))[1], "brown fox jumps");
+    assert!(on(&room.agree(), &id).1);
+    assert!(room.v(1).undo());
+    room.sync();
+    assert_eq!(texts(room.v(1))[1], "The quick brown fox jumps");
+    assert_eq!(on(&room.agree(), &id), ("quick", false, "[[[1],4,9]]".into()));
+    // The other way: someone comments on words that undo takes out, and redo puts back.
+    caret(room.v(1), 1, 25);
+    room.v(1).insert_text(" over the dog");
+    room.sync();
+    let over = post(room.v(0), 1, "over the", "Ada", "Over?");
+    caret(room.v(0), 1, 0);
+    room.v(0).insert_text("So: ");
+    room.sync();
+    assert!(room.v(1).undo());
+    room.sync();
+    let all = room.agree();
+    assert_eq!(on(&all, &over), ("over the", true, "[[[1],29,29]]".into()));
+    assert_eq!(on(&all, &id), ("quick", false, "[[[1],8,13]]".into()));
+    assert!(room.v(1).redo());
+    room.sync();
+    assert_eq!(on(&room.agree(), &over), ("over the", false, "[[[1],30,38]]".into()));
+}
+
+/// What goes in or out beside the text starts or ends as it does, so where it went can be read two
+/// ways.
+#[test]
+fn a_comment_stays_whole_when_text_like_it_goes_in_or_out_beside_it() {
+    let mut room = Room::new(&["Say w0-0. now", "Two"], 2);
+    let id = post(room.v(0), 0, "w0-0.", "Ada", "Hm");
+    room.sync();
+    caret(room.v(1), 0, 4);
+    room.v(1).insert_text("w0-5. ");
+    room.sync();
+    assert_eq!(on(&room.agree(), &id), ("w0-0.", false, "[[[0],10,15]]".into()));
+    assert!(room.v(1).undo());
+    room.sync();
+    assert_eq!(on(&room.agree(), &id), ("w0-0.", false, "[[[0],4,9]]".into()));
+}
+
+/// Enter, at the start of the text or in it, and undoing that, once someone has typed there too.
+#[test]
+fn undoing_enter_keeps_comments_on_their_text() {
+    for enter in [0, 4, 6, 9] {
+        let mut room = Room::new(&["The quick brown fox"], 2);
+        let id = post(room.v(0), 0, "quick", "Ada", "Hm");
+        room.sync();
+        caret(room.v(1), 0, enter);
+        room.v(1).enter();
+        room.sync();
+        assert_eq!(on(&room.agree(), &id).0.replace('\n', ""), "quick", "enter at {enter}");
+        // In the first half, which undo joins the rest to.
+        let first = if enter == 0 { 1 } else { 0 };
+        caret(room.v(0), first, 0);
+        room.v(0).insert_text("Oh! ");
+        room.sync();
+        assert!(room.v(1).undo(), "enter at {enter}");
+        room.sync();
+        let all = room.agree();
+        assert_eq!(texts(room.v(0)), ["Oh! The quick brown fox"]);
+        assert_eq!(on(&all, &id), ("quick", false, "[[[0],8,13]]".into()), "enter at {enter}");
+    }
+}
+
 #[test]
 fn part_of_the_text_going_and_coming_back() {
     let mut room = Room::new(&["The quick brown fox"], 2);
@@ -1008,7 +1102,7 @@ fn random_edits_and_comments_converge() {
                         v.paste(&text, Some(&rich));
                     }
                 }
-                6 => drop(v.undo()),
+                6 => drop(if next(3) == 0 { v.redo() } else { v.undo() }),
                 7 | 8 if a < b => {
                     let units = |n: u32| all[p][..n as usize].encode_utf16().count() as u32;
                     let (start, end) = (units(a), units(b));

@@ -118,6 +118,9 @@ pub struct History<S, Sel> {
     max_bytes: usize,
     undo_bytes: usize,
     redo_bytes: usize,
+    /// Entries from before this version have other copies' changes after them (see
+    /// [`History::others_changed`]).
+    mixed: u64,
 }
 
 impl<S: Step, Sel: Clone> Default for History<S, Sel> {
@@ -134,6 +137,7 @@ impl<S: Step, Sel: Clone> Default for History<S, Sel> {
             max_bytes: DEFAULT_MAX_BYTES,
             undo_bytes: 0,
             redo_bytes: 0,
+            mixed: 0,
         }
     }
 }
@@ -271,6 +275,72 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         self.enforce_budget();
         self.sealed = true;
         Some(e)
+    }
+
+    /// Notes what an undo came to: `steps`, in the order that makes the change again, are what
+    /// redo has to do. With none, nothing was undone and there's nothing to redo.
+    pub fn undone(&mut self, steps: Vec<S>) {
+        if let Some(mut e) = self.redo.pop() {
+            self.redo_bytes = self.redo_bytes.saturating_sub(e.bytes);
+            if !steps.is_empty() {
+                e.bytes = Entry::<S, Sel>::measure(&steps);
+                e.steps = steps;
+                self.redo_bytes = self.redo_bytes.saturating_add(e.bytes);
+                self.redo.push(e);
+            }
+        }
+    }
+
+    /// Notes what a redo came to: `steps`, as they were made again.
+    pub fn redone(&mut self, steps: Vec<S>) {
+        if let Some(mut e) = self.undo.pop_back() {
+            self.undo_bytes = self.undo_bytes.saturating_sub(e.bytes);
+            if !steps.is_empty() {
+                e.bytes = Entry::<S, Sel>::measure(&steps);
+                e.steps = steps;
+                self.undo_bytes = self.undo_bytes.saturating_add(e.bytes);
+                self.undo.push_back(e);
+            }
+        }
+    }
+
+    /// Another copy changed the document: what's here now may not be where it was any more, also
+    /// once sharing has stopped.
+    pub fn others_changed(&mut self) {
+        self.mixed = self.next_version;
+    }
+
+    /// Whether another copy changed the document since this entry was made.
+    pub fn is_mixed(&self, e: &Entry<S, Sel>) -> bool {
+        e.version < self.mixed
+    }
+
+    /// Moves the steps kept here past a change `by` someone else, now the last one made. `f` moves
+    /// one step past it, and it past the step: to before the step when the step is done (`true`),
+    /// or to after when it's undone. `None` ends it there.
+    pub fn past<M: Clone>(&mut self, by: M, f: impl Fn(&mut S, M, bool) -> Option<M>) {
+        self.entries_past(by, |steps, by, done| {
+            if done {
+                steps.iter_mut().rev().try_fold(by, |by, s| f(s, by, true))
+            } else {
+                steps.iter_mut().try_fold(by, |by, s| f(s, by, false))
+            }
+        });
+    }
+
+    /// [`Self::past`] with an entry's steps at once, for a layer whose steps go with one another.
+    pub fn entries_past<M: Clone>(&mut self, by: M, f: impl Fn(&mut [S], M, bool) -> Option<M>) {
+        self.left_past(true, by.clone(), &f);
+        self.left_past(false, by, &f);
+    }
+
+    /// [`Self::entries_past`] for what's left to undo, or to redo, only.
+    pub fn left_past<M>(&mut self, undo: bool, by: M, f: impl Fn(&mut [S], M, bool) -> Option<M>) {
+        if undo {
+            self.undo.iter_mut().rev().try_fold(by, |by, e| f(&mut e.steps, by, true));
+        } else {
+            self.redo.iter_mut().rev().try_fold(by, |by, e| f(&mut e.steps, by, false));
+        }
     }
 
     pub fn can_undo(&self) -> bool {

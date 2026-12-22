@@ -14,7 +14,7 @@ import {
 } from './state/modals'
 import { Button, KindIcon } from './components/ui'
 import { LazyBoundary } from './components/LazyBoundary'
-import { resetNative, useArrivals, useCollab, useCollecting, useLost } from './collab/state'
+import { resetNative, useArrivals, useCollab, useCollecting, useKept, useLost, useUndoLeft } from './collab/state'
 import { canAsk, toggleAsk, useAsk } from './collab/agents/ask'
 import { inOrder, useAgentsStatus } from './collab/agents/status'
 import { Home } from './components/Home'
@@ -94,7 +94,9 @@ function ArrivalsHost() {
   const hasArrivals = useArrivals((s) => s.length > 0)
   const hasWaiting = useCollab((s) => Object.values(s).some((x) => x.role === 'host' && (x.status === 'live' || x.status === 'connecting') && (x.waiting?.length ?? 0) > 0))
   const hasLost = useLost((s) => Object.values(s).some((l) => l.length > 0))
-  if (!hasArrivals && !hasWaiting && !hasLost) return null
+  const hasUndoLeft = useUndoLeft((s) => Object.keys(s).length > 0)
+  const hasKept = useKept((s) => Object.keys(s).length > 0)
+  if (!hasArrivals && !hasWaiting && !hasLost && !hasUndoLeft && !hasKept) return null
   return (
     <LazyBoundary>
       <Arrivals />

@@ -281,6 +281,14 @@ fn types_before(was: &Paragraph, head: &Paragraph, tail: &Paragraph, after: &Par
     hunk(&t, &atoms(after, &ak)).to <= t.len() - along
 }
 
+/// Whether some of `was`'s text, at its start or end, is still in `now`.
+pub fn shares_text(was: &Paragraph, now: &Paragraph) -> bool {
+    let (wk, nk) = (run_origins(was), run_origins(now));
+    let w = atoms(was, &wk);
+    let h = hunk(&w, &atoms(now, &nk));
+    h.to - h.from < w.len()
+}
+
 /// Merges two changes to one paragraph's text: typing, deleting or formatting in different
 /// places both count, and two insertions at the same place both go in, ours first. Changes
 /// that overlap don't merge. Paragraph formatting merges as a whole, its markup (a Word list,

@@ -571,11 +571,13 @@ async function runOn(session: AgentSession, copy: Copy, engine: Engine, name: st
     }
     case 'undo':
     case 'redo': {
-      const e = engine as { run(c: { cmd: string }): unknown; state: { canUndo: boolean; canRedo: boolean } }
+      const e = engine as { run(c: { cmd: string }): unknown; doc: { undoStays(): number }; state: { canUndo: boolean; canRedo: boolean } }
       if (name === 'undo' ? !e.state.canUndo : !e.state.canRedo) return { text: name === 'undo' ? 'Nothing of yours to undo.' : 'Nothing to redo.' }
       // Someone else may have changed that part since; then it's left as they made it.
       if (e.run({ cmd: name }) !== true) return { text: `Couldn’t ${name} it: someone else has changed that part since. Read it again.` }
-      answer = { text: name === 'undo' ? 'Undone.' : 'Redone.' }
+      const stays = e.doc.undoStays()
+      const left = !stays ? '' : stays > 1 ? ` Your ${name === 'undo' ? 'last change stays' : 'last undone change stays undone'}, since someone else has changed that part, so this was the next one. Read it again.` : ' Some of it stays, since someone else has changed that part. Read it again.'
+      answer = { text: `${name === 'undo' ? 'Undone.' : 'Redone.'}${left}` }
       break
     }
     case 'replace_text':

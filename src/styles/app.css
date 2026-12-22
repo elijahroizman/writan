@@ -2708,6 +2708,12 @@ button.section-title:hover {
   animation: arrival-in 0.22s ease-out;
 }
 
+/* Undo left a change of yours as it is: like someone joining, it goes away by itself. */
+.arrival.undo-left {
+  --peer: var(--fg-muted);
+  padding-left: 16px;
+}
+
 .lost-detail {
   color: var(--fg-muted);
   font-size: 12.5px;
