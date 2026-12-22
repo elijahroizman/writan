@@ -19,7 +19,7 @@ use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::display::{r, Item};
 use office_engine::para::Ctx;
-use office_slides::view::ShapeArt;
+use office_slides::view::{Graphics, ShapeArt};
 
 use super::drawings::Shapes;
 use super::resolve::resolved_latex_spec;
@@ -69,17 +69,21 @@ macro_rules! on_demand {
 
 on_demand! {
     /// The shapes of the SmartArt diagram `data`, which sits in `part`.
-    fn diagram(doc: &Document, ctx: &mut Ctx, part: &str, data: &Element, size: (Emu, Emu), w: f64, h: f64) -> Vec<Item>, else placeholder(w, h);
+    fn diagram(
+        doc: &Document, ctx: &mut Ctx, drawn: &mut Graphics, part: &str, data: &Element, size: (Emu, Emu), w: f64, h: f64
+    ) -> Vec<Item>, else placeholder(w, h);
     {
-        office_slides::view::paint_diagram(doc, ctx, part, data, size, w, h)
+        office_slides::view::paint_diagram(doc, ctx, drawn, part, data, size, w, h)
     }
 
     /// The chart in `data`, which sits in `part`; `None` for one that can't be read.
-    fn chart(doc: &Document, ctx: &mut Ctx, part: &str, data: &Element, w: f64, h: f64) -> Option<Vec<Item>>, else Some(placeholder(w, h));
+    fn chart(
+        doc: &Document, ctx: &mut Ctx, drawn: &mut Graphics, part: &str, data: &Element, w: f64, h: f64
+    ) -> Option<Vec<Item>>, else Some(placeholder(w, h));
     {
         let chart = data.elements().find(|e| e.local == "chart")?;
         let target = pptx::chart_part(doc.package.as_ref()?, part, chart)?;
-        Some(vec![office_slides::view::paint_chart(doc, ctx, &target, false, w, h)?])
+        Some(vec![office_slides::view::paint_chart(doc, ctx, drawn, &target, false, w, h)?])
     }
 
     /// A shape or text box (`wps:wsp`) and its text. `kept` is as for [`Shapes::drawing`].
