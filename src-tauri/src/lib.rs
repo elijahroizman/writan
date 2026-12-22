@@ -471,7 +471,6 @@ pub fn run() {
             remote::pair::remote_pair_answer,
             remote::pair::remote_pair_stop,
             remote::pair::remote_pair_join,
-            remote::pair::remote_tailnet_offers,
             remote::client::remote_bridge,
             remote::client::remote_events,
             remote::client::remote_watch,
