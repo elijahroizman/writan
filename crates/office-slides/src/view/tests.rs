@@ -458,6 +458,46 @@ fn chart_parts_keep_their_own_text_look() {
     assert!(rain.2 == fell.2 && twice.2 > rain.2, "a title keeps its lines");
 }
 
+/// Data labels are in their number format, beside or inside the bar as the file says, and one point's
+/// label can be deleted or say something of its own.
+#[test]
+fn chart_data_labels_keep_format_and_place() {
+    let draw = |place: &str, dir: &str| {
+        let labels = format!(
+            r#"<c:dLbls><c:dLbl><c:idx val="1"/><c:delete val="1"/></c:dLbl>
+               <c:dLbl><c:idx val="2"/><c:tx><c:rich><a:p><a:r><a:t>Only </a:t></a:r><a:fld type="VALUE"><a:t>[VALUE]</a:t></a:fld></a:p></c:rich></c:tx><c:showVal val="1"/></c:dLbl>
+               <c:numFmt formatCode="0.0%" sourceLinked="0"/>{place}<c:showVal val="1"/></c:dLbls>"#
+        );
+        let points =
+            [0.716, 0.5, 0.25].iter().enumerate().map(|(i, v)| format!(r#"<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>"#)).collect::<String>();
+        let series = format!(r#"<c:ser>{labels}<c:val><c:numLit><c:ptCount val="3"/>{points}</c:numLit></c:val></c:ser>"#);
+        let groups = format!(r#"<c:barChart><c:barDir val="{dir}"/><c:grouping val="clustered"/>{series}</c:barChart>"#);
+        let mut view = SlidesView::open(&chart_deck(&groups, false)).unwrap();
+        let items = chart_items(&view.paint(&mut FixedMeasurer::default(), 0));
+        assert!(texts(&items).join("").contains("Only 25.0%"), "{:?}", texts(&items));
+        assert!(!texts(&items).contains(&"50.0%".to_string()));
+        let label = items
+            .iter()
+            .find_map(|i| match i {
+                Item::Text { text, x, y, w, .. } if text == "71.6%" => Some((*x, *y, *w)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no 71.6% in {:?}", texts(&items)));
+        (label, items)
+    };
+    let end =
+        |items: &[Item]| items.iter().filter_map(|i| if let Item::Rect { x, w, .. } = i { Some(x + w) } else { None }).fold(0., f64::max);
+    // Bars sit in the plot's own box, which starts after the names, so compare the two places.
+    let ((outside, _, w), items) = draw(r#"<c:dLblPos val="outEnd"/>"#, "bar");
+    let ((inside, ..), _) = draw(r#"<c:dLblPos val="inEnd"/>"#, "bar");
+    let ((middle, ..), _) = draw(r#"<c:dLblPos val="ctr"/>"#, "bar");
+    assert!((outside - inside - w - 8.).abs() < 0.1, "{outside} {inside} {w}");
+    assert!((outside - middle - end(&items) / 2. - w / 2. - 4.).abs() < 0.1, "{outside} {middle}");
+    let ((_, above, _), _) = draw("", "col");
+    let ((_, below, _), _) = draw(r#"<c:dLblPos val="inEnd"/>"#, "col");
+    assert!(above < below, "a column's label is over it by default");
+}
+
 /// A legend shows every entry, wrapped if it's long, in the order the plot stacks them, and an
 /// automatic color goes by the series' index rather than its place.
 #[test]
