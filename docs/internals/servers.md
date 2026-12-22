@@ -2,8 +2,6 @@
 
 Writan opens the files on a computer you reach with `ssh` as if they were on this one. Nothing is set up on the server: the app signs in with the system's own `ssh`, puts a small helper in the account's home folder, and talks to it over that connection. [Files on other computers](remote-files.md) is the older way in, a code, for computers without SSH.
 
-**Being built.** The helper, its protocol and its build are in. Adding a server, and unsaved edits, come next, and nothing shows in the app until then.
-
 ## Rules
 
 - **The server has the only copy.** The app holds a file in memory while its tab is open. It never writes the file, a preview or a thumbnail of it to this computer. Only unsaved edits are written here, until the server has them.
@@ -46,13 +44,13 @@ ssh -T -a -x -o ClearAllForwardings=yes -o RemoteCommand=none -o PermitLocalComm
     -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o ConnectTimeout=15 -- <host> <script>
 ```
 
-- **The host** is an argument after `--`, never part of a shell command. It must match `[A-Za-z0-9._%+@:\[\]-]+` and not start with `-`.
+- **The host** is an argument after `--`, never part of a shell command. It may have only letters, digits and `._%+@:[]-`, and may not start with `-` (`servers::checked`).
 - **The script** is a constant with only the helper's digest in it (64 hex characters). The account's login shell runs it as `sh -c '…'`, so that it works from fish and csh too it has no single quotes, backslashes, `!` or line breaks. **No path or file name ever goes into a command.** Those are JSON in the protocol.
-- The script checks the installed helper's digest with `sha256sum`, `shasum` or `openssl` **every time before it runs it**. If it isn't right it prints `WRITAN-SERVER need <uname -s> <uname -m>`. The app answers on standard input with a line holding the packed size and then the gzipped helper. The script unpacks that to a temporary file, checks the digest, renames it into place and runs it. So installing needs no second connection, and no second password.
+- `XDG_DATA_HOME` counts there too. The script checks the installed helper's digest with `sha256sum`, `shasum` or `openssl` **every time before it runs it**. If it isn't right it prints `WRITAN-SERVER need <uname -s> <uname -m>`. The app answers on standard input with a line holding the packed size and then the gzipped helper. The script unpacks that to a temporary file, checks the digest, renames it into place and runs it. So installing needs no second connection, and no second password.
 - The helper prints `WRITAN-SERVER ready`. The app skips everything before a `WRITAN-SERVER` line, since a login shell may print a greeting, but keeps the last lines to show if it never comes.
 - `ssh`'s standard error is kept (the last 4 KB) and is what the person sees when it fails, with **Retry**.
 
-`ssh` asks its questions (a password, a passphrase, a code, whether to trust a new host) through `SSH_ASKPASS`, with `SSH_ASKPASS_REQUIRE=force`. That's Writan's own binary, which passes the question to the running app over a loopback socket, with a one-time token from its environment, and prints the answer. Reconnecting by itself runs with `BatchMode=yes`, so nobody gets a password prompt out of nowhere: a server that needs one waits for **Retry**.
+`ssh` asks its questions (a password, a passphrase, a code, whether to trust a new host) through `SSH_ASKPASS`, with `SSH_ASKPASS_REQUIRE=force`. That's Writan's own binary, which passes the question to the running app over a loopback socket, with a token from its environment that works only until that connection is up or has failed, and prints the answer. Reconnecting by itself runs with `BatchMode=yes`, so nobody gets a password prompt out of nowhere: a server that needs one waits for **Retry**.
 
 ## Protocol
 
@@ -94,6 +92,7 @@ Servers are in the same list as paired computers, so `remote_status` gives each 
 | `server_retry({ id })` | Connects now, and lets `ssh` ask |
 | `server_answer({ question, answer })` | Answers one of `ssh`'s questions. `null` cancels |
 | `remote_events({ events })` | A channel with the events below |
+| `remote_wake()` | The window or the network came back: check each connection, and try unreachable servers now |
 | `remote_watch({ paths })` | The files to hear changes of, replacing the last list |
 | `unsaved_hold({ path, sha256 })`, `unsaved_release({ path, sha256 })` | Hold the version edits are made on, and let it go |
 | `unsaved_base({ path, sha256 })` | That version's bytes, or an error starting `__WRITAN_GONE__` |
@@ -104,7 +103,7 @@ Servers are in the same list as paired computers, so `remote_status` gives each 
 ```ts
 type RemoteEvent =
   | { type: 'state'; id: string; state: 'connecting' | 'online' | 'offline' | 'signIn'; error?: string }
-  | { type: 'question'; question: string; host: string; text: string; kind: 'secret' | 'yesNo' | 'text' }
+  | { type: 'question'; question: string; host: string; text: string; kind: 'secret' | 'yesNo' | 'notice' }
   | { type: 'questionGone'; question: string }
   | { type: 'progress'; path: string; done: number; total: number }
   | { type: 'changed'; path: string; sha256: string | null }
@@ -134,3 +133,7 @@ Closing a tab with edits the server doesn't have asks: wait for the server, save
 - Access control lists and extended attributes aren't copied to the new file. The owner, group and mode are, as far as the account may.
 - Two programs saving within the same instant: the helper looks at the file again right before the rename, which leaves a gap of microseconds.
 - A server's files can't be searched by their content, as local ones can't.
+
+## Testing
+
+`cargo test -p writan-server` runs the helper over a pipe. `cargo test --lib over_ssh -- --ignored --test-threads=1`, after `npm run helper` and `cargo build`, runs the real `ssh` against an `sshd` of the test's own with a temporary home folder: it pulls the plug during a save, damages the helper, and answers a host key and a passphrase question. `tests/stress/ui/servers.mjs` covers the page.

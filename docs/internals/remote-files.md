@@ -1,6 +1,6 @@
 # Files on other computers
 
-Writan opens a file on one of the person's other computers as if it were on this one. The code is in `src-tauri/src/remote/`, and the page's side is `src/lib/remote.ts`.
+Writan opens a file on one of the person's other computers as if it were on this one. This page is about computers paired with a code. A server reached with SSH is in [servers.md](servers.md), and shares the paths, the protocol and `client.rs` with these. The code is in `src-tauri/src/remote/`, and the page's side is `src/lib/remote.ts`.
 
 ## Paths
 
