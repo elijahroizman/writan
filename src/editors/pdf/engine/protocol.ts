@@ -53,6 +53,8 @@ export interface OpenResult {
   hasForm: boolean
   /** The PDF has a certificate signature that fits its bytes, so any change to them makes it invalid. */
   signed: boolean
+  /** The file was damaged, as by being cut off: it opened with the pages that were whole, and this many others were lost. */
+  recovered?: { pages: number; lost: number }
 }
 
 export interface GrayBitmap {
