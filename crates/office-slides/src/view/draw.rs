@@ -664,12 +664,16 @@ fn line_css(paint: &Paint, l: &Line, style: Option<Color>) -> Option<(String, f6
         None => paint.color(&style?).css(),
     };
     let w = l.width.map(emu_px).unwrap_or(1.0).max(0.5);
-    let dash = match l.dash.as_deref() {
+    Some((color, w, dash_name(l.dash.as_deref())))
+}
+
+/// The closest dash the app draws to one of DrawingML's.
+pub(super) fn dash_name(preset: Option<&str>) -> &'static str {
+    match preset {
         Some("dash" | "lgDash" | "sysDash" | "dashDot" | "lgDashDot" | "lgDashDotDot" | "sysDashDot" | "sysDashDotDot") => "dash",
         Some("dot" | "sysDot") => "dot",
         _ => "solid",
-    };
-    Some((color, w, dash))
+    }
 }
 
 /// A background's color: `p:bgPr`'s fill, or `p:bgRef`'s color.
