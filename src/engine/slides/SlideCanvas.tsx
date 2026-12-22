@@ -232,7 +232,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
           setDrag({ ...d, x1: p.x, y1: p.y })
           break
         case 'text':
-          run({ cmd: 'textClick', x: p.x, y: p.y, extend: true, count: 1 })
+          run({ cmd: 'textDrag', x: p.x, y: p.y })
           break
       }
     }
@@ -256,7 +256,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
       else if (d.kind === 'marquee' && (Math.abs(d.x1 - d.x0) > 2 || Math.abs(d.y1 - d.y0) > 2)) run({ cmd: 'selectIn', x0: d.x0, y0: d.y0, x1: d.x1, y1: d.y1, additive: d.additive })
       else if (d.kind === 'text') {
         const p = toSlide(e.clientX, e.clientY)
-        run({ cmd: 'textClick', x: p.x, y: p.y, extend: true, count: 1 })
+        run({ cmd: 'textDrag', x: p.x, y: p.y })
       }
     }
     window.addEventListener('mousemove', move)
