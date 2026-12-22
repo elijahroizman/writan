@@ -193,10 +193,10 @@ export class PdfEngine {
   }
 
   /** Answers the worker, which waits to open a file until it has the fonts its text needs, or none. */
-  private async giveFonts(worker: Worker, { ask, wants }: FontAsk) {
+  private async giveFonts(worker: Worker, { ask, charsets }: FontAsk) {
     let fonts: PageFont[] = []
     try {
-      fonts = await inTime(import('./missingFonts').then((m) => m.findPageFonts(wants)))
+      fonts = await inTime(import('./missingFonts').then((m) => m.findPageFonts(charsets)))
     } catch (err) {
       console.warn('No fonts for this PDF', err)
     }
