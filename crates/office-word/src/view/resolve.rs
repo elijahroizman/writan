@@ -959,6 +959,7 @@ impl WordResolver<'_> {
             label,
             mark,
             line_gap: true,
+            nowrap: false,
         };
         let keep = Keep {
             with_next: extras.keep_next.unwrap_or(false),
