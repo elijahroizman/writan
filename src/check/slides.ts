@@ -176,7 +176,11 @@ function drawn(e: SlidesEngine, index: number): Drawn {
           let cut = shows
           if (it.path) {
             const path = new Path2D(it.path)
-            cut = (px, py) => inPath(path, ...within(px, py)) && (!shows || shows(px, py))
+            const once = (v: number) => (it.tile ? ((v % it.tile) + it.tile) % it.tile : v)
+            cut = (px, py) => {
+              const [lx, ly] = within(px, py)
+              return inPath(path, once(lx), once(ly)) && (!shows || shows(px, py))
+            }
           }
           walk(it.items, x, y, within, own ?? frame, turned || !!it.rot || !!it.fh || !!it.fv, cut)
           break

@@ -8,6 +8,7 @@ use office_engine::display::{r, Item, Layer};
 use office_engine::geometry::PathFill;
 
 use super::blip::{Found, Owner, Picture};
+use super::pattern::Pattern;
 use super::text::Paint;
 
 /// A theme's color with the one it's used with in place of `phClr`.
@@ -69,6 +70,7 @@ pub enum Outline {
 pub enum Rich {
     Gradient(Gradient),
     Picture(Picture),
+    Pattern(Pattern),
 }
 
 impl Rich {
@@ -80,6 +82,7 @@ impl Rich {
         }
         match xml.local.as_str() {
             "gradFill" => Gradient::parse(paint, xml, with).map(Rich::Gradient),
+            "pattFill" => Pattern::parse(paint, xml, with).map(Rich::Pattern),
             "blipFill" => Picture::parse(xml, owner).map(Rich::Picture),
             _ => None,
         }
@@ -90,6 +93,16 @@ impl Rich {
         match self {
             Rich::Gradient(g) => Rich::Gradient(g.shaded(mode)),
             Rich::Picture(p) => Rich::Picture(p.clone()),
+            Rich::Pattern(p) => Rich::Pattern(p.shaded(|c| Rgba { rgb: super::draw::shade_rgb(c.rgb, mode), ..c })),
+        }
+    }
+
+    /// One color for all of it, if it isn't a picture.
+    pub fn average(&self) -> Option<Rgba> {
+        match self {
+            Rich::Gradient(g) => Some(g.average()),
+            Rich::Pattern(p) => Some(p.average()),
+            Rich::Picture(_) => None,
         }
     }
 
@@ -98,6 +111,7 @@ impl Rich {
     pub fn items(&self, a: &Area, outline: Outline, found: Option<&Found>) -> (Vec<Item>, bool) {
         match self {
             Rich::Gradient(g) => g.items(a, outline),
+            Rich::Pattern(p) => (p.items(a), false),
             Rich::Picture(p) => found.map_or((Vec::new(), false), |f| p.items(a, f)),
         }
     }

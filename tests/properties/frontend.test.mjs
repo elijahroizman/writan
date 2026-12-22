@@ -1136,6 +1136,7 @@ test('a gradient that fills a line is ink on a dark page, a shape’s is a fill'
         { t: 'text', x: 0, y: 239.1, w: 10, s: 1, text: 'cast' },
         { t: 'image', x: 1, y: 2, w: 80, h: 50, media: 'm1', crop: [0.2, 0, 0, 0] },
       ] },
+      { ...at, path: 'M0 0H1V1H0Z', tile: 8, items: [] },
       { ...at, fade: [0, 0, 0.5, 0.35, 0], items: [] },
       { ...at, path: 'M0 0L9 9Z', soft: 8, items: [] },
     ],

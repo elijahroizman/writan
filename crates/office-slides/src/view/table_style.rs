@@ -465,8 +465,11 @@ fn theme_look<'a>(paint: &Paint<'a>, list: &str, reference: &Element) -> Option<
 /// A cell's fill in CSS, which can be a gradient.
 fn cell_fill(paint: &Paint, fill: &Fill) -> Option<String> {
     if let Fill::Other { xml } = fill {
-        if let Some(Rich::Gradient(g)) = Rich::parse(paint, xml, None, Owner::Shape) {
-            return Some(g.css());
+        match Rich::parse(paint, xml, None, Owner::Shape) {
+            Some(Rich::Gradient(g)) => return Some(g.css()),
+            // A cell's fill is one CSS value, which a pattern isn't.
+            Some(Rich::Pattern(p)) => return Some(p.average().css()),
+            _ => {}
         }
     }
     super::draw::fill_css(paint, fill)

@@ -547,7 +547,7 @@ impl<'a> Engine<'a> {
                         drawing.content.restore_state();
                     }
                 }
-                PaintItemInput::Group { x, y, w, h, rot, fh, fv, clip, path, sw, dash, alpha, items, .. } => {
+                PaintItemInput::Group { x, y, w, h, rot, fh, fv, clip, path, sw, dash, alpha, tile, items, .. } => {
                     valid_coords([*x, *y, *w, *h, rot.unwrap_or(0.)])?;
                     // The header/footer dimming group is editor chrome. Groups have no export opacity.
                     let local = Matrix::translate(x + w / 2., y + h / 2.)
@@ -561,6 +561,21 @@ impl<'a> Engine<'a> {
                     }
                     let inner = transform.then_local(local);
                     match (path, sw.filter(|w| *w > 0.)) {
+                        (Some(d), _) if tile.is_some_and(|t| t > 0.) => {
+                            // Dots all over a box, in its color.
+                            let size = tile.unwrap_or(1.);
+                            valid_coords([size])?;
+                            for item in items {
+                                let PaintItemInput::Rect { x, y, w, h, fill } = item else { continue };
+                                valid_coords([*x, *y, *w, *h])?;
+                                let Some(color) = visible(fill.as_deref().and_then(Color::parse)) else { continue };
+                                let mut dots = PageDrawing::new(drawing.width, drawing.height)?;
+                                self.path_style(&mut dots, Some(color), None, 0., None);
+                                svg_path::path(&mut dots.content, d)?;
+                                dots.content.fill_nonzero();
+                                self.fill_tiled(drawing, dots, [size; 2], drawing.space.then_local(inner), [*x, *y, *w, *h])?;
+                            }
+                        }
                         (Some(d), Some(width)) => {
                             // What the line is filled with, showing only where the line is.
                             valid_coords([width])?;

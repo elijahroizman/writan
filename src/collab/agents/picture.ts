@@ -267,8 +267,8 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: Styles
           ctx.clip()
         }
         if (it.m) ctx.transform(...it.m)
-        if (it.path && !it.sw && !it.soft) ctx.clip(new Path2D(it.path))
-        if (it.sw || it.soft || it.fade || it.tint || it.blur || it.alpha !== undefined) apart(ctx, it, (on) => paint(on, it.items, styles, images))
+        if (it.path && !it.sw && !it.soft && !it.tile) ctx.clip(new Path2D(it.path))
+        if (it.sw || it.tile || it.soft || it.fade || it.tint || it.blur || it.alpha !== undefined) apart(ctx, it, (on) => paint(on, it.items, styles, images))
         else paint(ctx, it.items, styles, images)
         ctx.restore()
         break
@@ -292,6 +292,17 @@ function apart(ctx: CanvasRenderingContext2D, it: Layer, draw: (ctx: CanvasRende
     on.lineWidth = it.sw
     on.setLineDash(DASHES[it.dash ?? ''] ?? [])
     on.stroke(new Path2D(it.path))
+  }
+  if (it.tile && it.path) {
+    const dots = like({ width: Math.max(1, Math.round(it.tile * scale)), height: Math.max(1, Math.round(it.tile * scale)) })
+    const one = dots.getContext('2d')!
+    one.scale(dots.width / it.tile, dots.height / it.tile)
+    one.fill(new Path2D(it.path))
+    const pattern = on.createPattern(dots, 'repeat')!
+    pattern.setTransform(new DOMMatrix().scale(it.tile / dots.width, it.tile / dots.height))
+    on.globalCompositeOperation = 'destination-in'
+    on.fillStyle = pattern
+    on.fillRect(0, 0, it.w, it.h)
   }
   if (it.soft && it.path) {
     // The outline drawn in by half of that far, then blurred out to it.

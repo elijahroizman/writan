@@ -18,6 +18,7 @@ mod graphics;
 mod heads;
 pub mod history;
 mod outline;
+mod pattern;
 mod placeholder;
 mod table_style;
 mod templates;

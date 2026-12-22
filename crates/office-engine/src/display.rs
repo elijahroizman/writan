@@ -134,6 +134,9 @@ pub struct Layer {
     pub sw: f64,
     #[serde(skip_serializing_if = "is_solid")]
     pub dash: &'static str,
+    /// They show inside `path` over and over instead, in squares this big.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub tile: f64,
     /// It's (part of) a line, not a shape's fill: a dark page turns it light as it does other lines.
     #[serde(skip_serializing_if = "is_false")]
     pub line: bool,
