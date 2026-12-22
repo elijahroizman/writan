@@ -660,7 +660,16 @@ impl CalcEngine {
             ..crate::Known::default()
         };
         let ev = crate::evaluate_subset(doc, now, &self.parsed, keys, known);
-        self.kept.extend(ev.kept.iter().copied());
+        // An empty text the file has is a result like any other it has, so its cell isn't marked.
+        // A library that never worked it out writes the same, so Excel is asked to all the same.
+        let blank = |&(s, r, c): &CellKey| match &doc.body {
+            Body::Workbook { sheets } => sheets.get(s).and_then(|s| s.cell(CellRef::new(r, c))).is_some_and(crate::stored_blank),
+            _ => false,
+        };
+        self.kept.extend(ev.kept.iter().copied().filter(|k| !blank(k)));
+        if !ev.kept.is_empty() {
+            crate::excel_mut(doc).recalc_on_open = true;
+        }
         let count = ev.results.len();
         apply_results(doc, ev.results);
         count
