@@ -100,7 +100,7 @@ About 10 seconds after it starts, and every 4 hours after that, Writan asks GitH
 
 Sharing sends the document, its name, every change and everyone's cursor to the people you let in. Your display name goes with it.
 
-On the same network, the computers connect to each other directly. That connection isn't encrypted, so use it only on a network you trust. To find a session from its code, Writan asks the other computers on the network.
+On the same network, the computers connect to each other directly, and that connection is encrypted too. Writan 1.1 and earlier didn't encrypt it, and can't join a newer Writan this way. To find a session from its code, Writan asks the other computers on the network.
 
 Over the internet, the code people type to join is kept by a small directory service on Cloudflare, run by Writan's developer. It stores the address the sharing computer can be reached at, which includes its IP addresses, for as long as you share. Writan renews the entry every two minutes, and it stops working 10 minutes after the last renewal, for example if Writan quits unexpectedly. The entry is deleted when you stop sharing, or within 24 hours after it stops working. The service also keeps the IP addresses of computers that create codes or type wrong ones for about 10 minutes, to stop guessing. It never receives the document, its name or anyone's name.
 
