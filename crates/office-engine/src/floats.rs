@@ -7,6 +7,7 @@
 
 use crate::flow::{cap_beside, BlockBox, Cache, ParaBox};
 use crate::para::{Ctx, Gap, LineEnd, ParaSpec};
+use crate::text::{COLUMN_BREAK, PAGE_BREAK};
 use crate::FxHashMap;
 
 /// How a table floats, as its layer resolves it.
@@ -62,7 +63,12 @@ pub fn place(
     let around = |i: usize, t: &crate::flow::TableBox, y: f64| {
         let page = fixed.get(&i).map_or((f64::MIN, f64::MAX), |f| f.page);
         let [above, right, below, left] = t.floats.as_deref().map_or([0.0; 4], |f| f.gaps);
-        Gap { x: (t.x - left, t.x + t.width + right), y: ((y - above).max(page.0), (y + t.height + below).min(page.1)), table: true }
+        Gap {
+            x: (t.x - left, t.x + t.width + right),
+            y: ((y - above).max(page.0), (y + t.height + below).min(page.1)),
+            table: true,
+            at: None,
+        }
     };
     let mut gaps: Vec<Gap> = Vec::new();
     for (i, b) in blocks.iter().enumerate() {
@@ -139,14 +145,8 @@ pub fn place(
                 p.y = y;
                 y += p.layout.height;
                 drawn = drawn.max(push_drawings(p, &mut gaps));
-                let to = match p.layout.lines.last().map(|l| l.ends) {
-                    Some(LineEnd::PageBreak) => lowest.max(drawn),
-                    // (A table's stretch of the flow ends with its column: see [`Fixed::page`].)
-                    Some(LineEnd::ColumnBreak) => drawn,
-                    _ => y,
-                };
-                if to > y {
-                    (y, prev_after) = (to, 0.0);
+                if lowest.max(drawn) > y && p.layout.lines.last().is_some_and(|l| l.ends == LineEnd::PageBreak) {
+                    (y, prev_after) = (lowest.max(drawn), 0.0);
                 }
                 p.y
             }
@@ -180,7 +180,9 @@ pub fn place(
 fn push_drawings(p: &ParaBox, gaps: &mut Vec<Gap>) -> f64 {
     let from = gaps.len();
     gaps.extend(
-        p.spec.placed_floats(&p.layout.anchor_lines).map(|f| Gap { x: (f.left, f.right), y: (f.top, f.bottom), table: false }.down(p.y)),
+        p.spec
+            .placed_floats(&p.layout.anchor_lines)
+            .map(|f| Gap { x: (f.left, f.right), y: (f.top, f.bottom), table: false, at: None }.down(p.y)),
     );
     gaps[from..].iter().map(|g| g.y.1).fold(0.0, f64::max)
 }
@@ -193,10 +195,14 @@ fn wrap(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, top: f64, gaps: &[Gap
         p.layout = cache.layout(ctx, &p.spec, width);
         p.wrapped = false;
     }
+    // After a break in it the text goes below every float before, even one below all of the
+    // paragraph. (A table's gap ends with its page or column: see [`Fixed::page`].)
+    let breaks = p.spec.text.contains([PAGE_BREAK, COLUMN_BREAK]);
     let mut met = 0;
     // Going around one makes it longer, so it can meet the next.
     for _ in 0..8 {
-        let now: Vec<Gap> = gaps.iter().filter(|g| g.meets((0.0, width), (top, top + p.layout.height))).map(|g| g.down(-top)).collect();
+        let meets = |g: &&Gap| g.meets((0.0, width), (top, top + p.layout.height)) || breaks && !g.table && g.y.1 > top;
+        let now: Vec<Gap> = gaps.iter().filter(meets).map(|g| g.down(-top)).collect();
         if now.len() <= met {
             break;
         }
