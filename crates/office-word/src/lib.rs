@@ -220,7 +220,7 @@ impl Layer for Words {
             }
         }
         if word.track_changed {
-            edit_settings(pkg, &main, |settings| {
+            edit_settings(pkg, &main, &mut |settings| {
                 settings.clear(ns::W, &["trackRevisions"]);
                 if word.track_revisions {
                     settings.place(Element::new(ns::W, "trackRevisions"), SETTINGS_ORDER);
@@ -244,7 +244,7 @@ impl Layer for Words {
 }
 
 /// Changes the document's settings, making the part if there's none.
-pub(crate) fn edit_settings(pkg: &mut Package, main: &str, f: impl FnOnce(&mut Element)) -> Result<()> {
+pub(crate) fn edit_settings(pkg: &mut Package, main: &str, f: &mut dyn FnMut(&mut Element)) -> Result<()> {
     let part = pkg.related(main, kind::SETTINGS)?.into_iter().next().map(|(_, p)| p).filter(|p| pkg.has(p));
     let mut xml = match &part {
         Some(p) => pkg.xml(p)?,
