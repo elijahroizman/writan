@@ -1918,6 +1918,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn typing_over_a_dropped_undo_stays_in_its_paragraph() {
+        let mut room = Room::new(&["Heading", "Repeated", "Tail"], 3);
+        room.views[0].collab_watch("c1");
+        insert(&mut room.views[1], 1, &["Repeated", "Agent"]);
+        room.sync();
+        assert_eq!(room.agree(), ["Heading", "Repeated", "Agent", "Repeated", "Tail"]);
+        caret(&mut room.views[2], 2, 5);
+        room.views[2].insert_text(" edited");
+        room.send(2);
+        assert!(room.views[0].collab_undo("c1", 0, false).changed > 0);
+        assert_eq!(texts(&room.views[0]), ["Heading", "Repeated", "Tail"]);
+        room.send(0);
+        caret(&mut room.views[0], 1, 8);
+        room.views[0].insert_text(" mine");
+        room.sync();
+        assert_eq!(room.agree(), ["Heading", "Repeated", "Agent edited", "Repeated mine", "Tail"]);
+    }
+
     /// How many random rounds to go through: more with `ROUNDS`, to look for rare cases.
     fn rounds() -> u32 {
         std::env::var("ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(400)

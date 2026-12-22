@@ -349,10 +349,13 @@ impl SheetsView {
                     mine.len() - 1
                 }
             };
-            for (cell, _, value) in cells {
+            for (cell, old, value) in cells {
+                // Typed over an undo that was dropped, which had moved the rows or columns: it goes
+                // where what it replaced is, if that's still the only one.
+                let cell = if lost.under.is_empty() { *cell } else { self.only_match(*sheet, *cell, old.as_ref())? };
                 let list = &mut mine[at].1;
-                list.retain(|(c, _)| c != cell);
-                list.push((*cell, value.clone()));
+                list.retain(|(c, _)| *c != cell);
+                list.push((cell, value.clone()));
             }
         }
         let renames: Vec<(&str, &str)> = since.iter().flat_map(|s| step_renames(s)).collect();
@@ -376,6 +379,17 @@ impl SheetsView {
             }
         }
         (!out.is_empty()).then_some(out)
+    }
+
+    /// The one cell in `at`'s row or column that holds what `old` does. Nothing is only itself.
+    fn only_match(&self, sheet: usize, at: CellRef, old: Option<&SheetCell>) -> Option<CellRef> {
+        let s = self.sheets().get(sheet)?;
+        let same = |c: CellRef| super::agents::same_content(s.cell(c), old);
+        if super::agents::same_content(None, old) {
+            return same(at).then_some(at);
+        }
+        let mut found = super::agents::every_cell(s).into_iter().filter(|c| (c.row == at.row || c.col == at.col) && same(*c));
+        found.next().filter(|_| found.next().is_none())
     }
 
     pub fn recovery_start(&mut self) {
@@ -1127,9 +1141,9 @@ impl Shared for SheetsView {
         step.inverse()
     }
 
-    fn shifts(&self, steps: &[CStep]) -> bool {
+    fn shifts(&self, step: &CStep) -> bool {
         use CStep::{Book, InsertSheet, MoveSheet, RemoveSheet, Sheet};
-        steps.iter().any(|s| matches!(s, Sheet { .. } | Book { .. } | InsertSheet { .. } | RemoveSheet { .. } | MoveSheet { .. }))
+        matches!(step, Sheet { .. } | Book { .. } | InsertSheet { .. } | RemoveSheet { .. } | MoveSheet { .. })
     }
 
     fn revert_step(&mut self, step: &CStep) {
@@ -2047,6 +2061,70 @@ mod tests {
         let lost = room.views[0].collab_lost().to_string();
         assert!(there.contains("C1=typed") || lost.contains(r#""at":"C1""#) && lost.contains(r#""restore":true"#), "{there} {lost}");
         assert!(there.contains("B1==Sheet2!A1") && room.views[1].sheets().len() == 2);
+    }
+
+    #[test]
+    fn what_was_typed_over_a_dropped_undo_goes_back_in_its_row() {
+        let mut room = Room::new(&with_agent(&[&["First"], &["Second"]]).views[0].save().unwrap(), 3);
+        room.views[0].collab_watch("c1");
+        room.views[1].shift_rows(0, 0, 1);
+        room.sync();
+        room.views[1].add_sheet();
+        room.sync();
+        room.views[2].set_input(0, at("B1"), "=Sheet2!A1");
+        room.send(2);
+        assert!(room.views[0].collab_undo("c1", 0, false).changed > 0);
+        assert_eq!(inputs(&room.views[0], 0), "A1=First A2=Second");
+        room.send(0);
+        room.views[0].set_input(0, at("A2"), "my second row");
+        room.sync();
+        room.agree();
+        assert_eq!(inputs(&room.views[0], 0), "B1==Sheet2!A1 A2=First A3=Second");
+        let lost = room.views[0].collab_lost();
+        let entry = lost.as_array().unwrap().iter().find(|l| l["restore"] == true).unwrap();
+        assert!(room.views[0].collab_restore(entry["id"].as_u64().unwrap()));
+        room.sync();
+        room.agree();
+        assert_eq!(inputs(&room.views[0], 0), "B1==Sheet2!A1 A2=First A3=my second row");
+    }
+
+    #[test]
+    fn a_formula_stays_on_its_sheet_past_an_undo_and_a_move() {
+        let mut start = with_agent(&[&["1"]]);
+        start.views[0].add_sheet();
+        start.sync();
+        let mut room = Room::new(&start.views[0].save().unwrap(), 3);
+        room.views[0].collab_watch("c1");
+        room.views[1].add_sheet();
+        room.sync();
+        room.views[1].set_input(2, at("A1"), "10");
+        room.sync();
+        room.views[1].move_sheet(2, 1);
+        room.sync();
+        assert_eq!(room.views[2].sheets()[2].name, "Sheet2");
+        room.views[2].set_input(2, at("B1"), "=Sheet3!A1");
+        room.send(2);
+        let mut delayed = room.queue.pop().unwrap();
+        room.seq -= 1;
+        assert!(room.views[0].collab_undo("c1", 0, false).changed > 0);
+        room.send(0);
+        room.deliver();
+        room.views[0].move_sheet(1, 0);
+        room.send(0);
+        room.seq += 1;
+        delayed["seq"] = json!(room.seq);
+        room.queue.push(delayed);
+        room.deliver();
+        room.sync();
+        room.agree();
+        let v = &room.views[0];
+        let sheet2 = v.sheets().iter().position(|s| s.name == "Sheet2").unwrap();
+        assert_eq!(
+            v.cell_info(sheet2, at("B1")).input,
+            "=Sheet3!A1",
+            "{:?}",
+            v.sheets().iter().enumerate().map(|(i, s)| (&s.name, v.cell_info(i, at("B1")).input)).collect::<Vec<_>>()
+        );
     }
 
     /// How many random rounds to go through: more with `ROUNDS`, to look for rare cases.
