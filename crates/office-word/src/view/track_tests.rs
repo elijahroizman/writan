@@ -1058,3 +1058,15 @@ fn revisions_version_follows_page_setup_and_opened_changes() {
     v.resolve_revisions(true);
     w.changed(&mut v, "accept all");
 }
+
+#[test]
+fn rejecting_changes_keeps_the_style_of_a_heading_a_page_break_was_put_before() {
+    let mut v = WordView::open(&doc_bytes(&["Chapter"])).unwrap();
+    caret(&mut v, 0, 0);
+    v.set_style("Heading1");
+    v.set_tracking(true);
+    v.page_break();
+    v.resolve_revisions(false);
+    let Some(Block::Paragraph(p)) = v.body().last() else { panic!() };
+    assert_eq!((p.plain_text().as_str(), p.props.style.as_deref()), ("Chapter", Some("Heading1")));
+}
