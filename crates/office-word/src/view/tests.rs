@@ -1730,10 +1730,11 @@ fn footnote_text_can_be_edited_undone_and_saved() {
     let mut v = WordView::open(&footnoted_doc(&footnote_para("Foo", "1"), &[("1", "bar")])).unwrap();
     v.layout(&mut host);
     let p = v.pages[0].clone();
-    let (s, oy) = super::note_places(&p)[0];
+    let n = super::note_places(&p)[0];
+    let (s, oy) = (n.slice, n.y);
     let y = oy + (s.top + s.bottom) / 2.0;
-    assert_eq!(v.note_at(0, y), Some(0));
-    assert_eq!(v.note_at(0, p.body_y + 1.0), None);
+    assert_eq!(v.note_at(0, p.width - 1.0, y), Some(0));
+    assert_eq!(v.note_at(0, p.width - 1.0, p.body_y + 1.0), None);
     assert!(v.edit_note(&mut host, 0, p.width - 1.0, y));
     assert_eq!(v.state().note, Some(0));
     assert!(v.overlay(&mut host).caret.is_some_and(|c| c.0 == 0 && c.2 > oy));
@@ -1760,7 +1761,8 @@ fn selecting_all_in_a_footnote_and_typing_keeps_its_mark() {
     let mut v = WordView::open(&footnoted_doc(&footnote_para("Foo", "1"), &[("1", "bar")])).unwrap();
     v.layout(&mut host);
     let p = v.pages[0].clone();
-    let (s, oy) = super::note_places(&p)[0];
+    let n = super::note_places(&p)[0];
+    let (s, oy) = (n.slice, n.y);
     let y = oy + (s.top + s.bottom) / 2.0;
     assert!(v.edit_note(&mut host, 0, p.width - 1.0, y));
     // Cmd+A in the note, then typing: the note's own mark stays, the text is replaced.

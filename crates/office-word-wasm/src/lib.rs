@@ -579,8 +579,8 @@ impl WordDoc {
 
     /// The footnote or endnote painted at a point on a page, by index.
     #[wasm_bindgen(js_name = noteAt)]
-    pub fn note_at(&self, page: usize, y: f64) -> Option<usize> {
-        self.view.note_at(page, y)
+    pub fn note_at(&self, page: usize, x: f64, y: f64) -> Option<usize> {
+        self.view.note_at(page, x, y)
     }
 
     /// The table of contents or of figures at a point on a page, by the block of the body it's in.

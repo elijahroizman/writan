@@ -1,0 +1,404 @@
+//! Columns of text (`w:cols`): how pages are cut into them, drawn, clicked and edited.
+
+use office_core::model::{Document, Kind};
+use office_engine::display::Item;
+use office_engine::measure::FixedMeasurer;
+use office_engine::pos::{Path, Pos, Selection};
+
+use super::*;
+
+const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+/// US Letter with one-inch margins: 624 px of text across, 864 down.
+fn sect(extra: &str) -> String {
+    format!(
+        r#"<w:sectPr>{extra}<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720"/></w:sectPr>"#
+    )
+}
+
+fn para(text: &str) -> String {
+    format!(r#"<w:p><w:pPr><w:spacing w:after="0"/></w:pPr><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#)
+}
+
+/// A paragraph ending a section with these properties.
+fn ends(text: &str, sect_pr: &str) -> String {
+    format!(r#"<w:p><w:pPr><w:spacing w:after="0"/>{sect_pr}</w:pPr><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#)
+}
+
+fn lines(prefix: &str, n: usize) -> String {
+    (0..n).map(|i| para(&format!("{prefix} {i}"))).collect()
+}
+
+/// A document whose body is `body` (its last section's properties included).
+fn open(body: &str) -> WordView {
+    let mut doc = Document::new(Kind::Word);
+    doc.body = Body::Flow { blocks: Vec::new() };
+    let bytes = office_core::Compiler::new().with_layer(crate::Words).write(&doc, Kind::Word).unwrap();
+    let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
+    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let (start, end) = (xml.find("<w:body>").unwrap(), xml.find("</w:body>").unwrap());
+    let xml = format!("{}<w:body>{body}{}", &xml[..start], &xml[end..]);
+    assert!(xml.contains(W));
+    pkg.replace("word/document.xml", xml.into_bytes()).unwrap();
+    WordView::open(&pkg.to_bytes().unwrap()).unwrap()
+}
+
+fn laid(body: &str) -> (WordView, FixedMeasurer) {
+    let mut host = FixedMeasurer::default();
+    let mut v = open(body);
+    v.layout(&mut host);
+    (v, host)
+}
+
+/// Each page's parts as (section, column, body x).
+fn columns(v: &WordView) -> Vec<Vec<(usize, u32, f64)>> {
+    v.pages.iter().map(|p| p.parts().map(|q| (q.section, q.column, q.body_x)).collect()).collect()
+}
+
+/// The text drawn on a page, with each run's x.
+fn texts(v: &mut WordView, host: &mut FixedMeasurer, page: usize) -> Vec<(String, f64, f64)> {
+    fn walk(items: &[Item], dx: f64, dy: f64, out: &mut Vec<(String, f64, f64)>) {
+        for it in items {
+            match it {
+                Item::Text { x, y, text, .. } => out.push((text.clone(), dx + x, dy + y)),
+                Item::Group { x, y, items, .. } => walk(items, dx + x, dy + y, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&v.paint(host, page).items, 0.0, 0.0, &mut out);
+    out
+}
+
+#[test]
+fn reads_column_settings() {
+    let s = |cols: &str| {
+        crate::Section::parse(&office_core::xml::parse_element(&format!(r#"<w:sectPr xmlns:w="{W}"><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>{cols}</w:sectPr>"#)).unwrap())
+    };
+    let px =
+        |b: Vec<(office_core::units::Emu, office_core::units::Emu)>| b.into_iter().map(|(x, w)| (x.twips(), w.twips())).collect::<Vec<_>>();
+    assert_eq!(px(s("").column_boxes()), [(0, 9360)]);
+    let two = s(r#"<w:cols w:num="2" w:space="720" w:sep="1"/>"#);
+    assert!(two.column_line);
+    assert_eq!(px(two.column_boxes()), [(0, 4320), (5040, 4320)]);
+    // Word's half inch between them when the file doesn't say.
+    assert_eq!(px(s(r#"<w:cols w:num="3"/>"#).column_boxes()), [(0, 2640), (3360, 2640), (6720, 2640)]);
+    let unequal = s(r#"<w:cols w:num="2" w:equalWidth="0"><w:col w:w="5760" w:space="720"/><w:col w:w="2880"/></w:cols>"#);
+    assert_eq!(px(unequal.column_boxes()), [(0, 5760), (6480, 2880)]);
+    // Set widths count only while the columns aren't said to be equal.
+    let equal = s(r#"<w:cols w:num="2" w:space="720" w:equalWidth="1"><w:col w:w="5760" w:space="720"/><w:col w:w="2880"/></w:cols>"#);
+    assert_eq!(px(equal.column_boxes()), [(0, 4320), (5040, 4320)]);
+    // Columns too narrow for any text are one column.
+    assert_eq!(px(s(r#"<w:cols w:num="2" w:space="12000"/>"#).column_boxes()), [(0, 9360)]);
+
+    // Choosing a number of columns makes them equal again.
+    let mut el = office_core::xml::parse_element(&format!(
+        r#"<w:sectPr xmlns:w="{W}"><w:cols w:num="2" w:space="720" w:equalWidth="0"><w:col w:w="5760" w:space="720"/><w:col w:w="2880"/></w:cols></w:sectPr>"#
+    ))
+    .unwrap();
+    let mut three = crate::Section::parse(&el);
+    three.columns = 3;
+    three.patch(&mut el);
+    let back = crate::Section::parse(&el);
+    assert_eq!((back.columns, back.column_widths.len(), back.column_space.twips()), (3, 0, 720));
+}
+
+#[test]
+fn text_runs_down_one_column_and_on_into_the_next() {
+    let cols = r#"<w:cols w:num="2" w:space="720"/>"#;
+    let (mut v, mut host) = laid(&format!("{}{}", lines("Line", 150), sect(cols)));
+    let x0 = emu_px(office_core::units::Emu::from_twips(1440));
+    let x1 = x0 + emu_px(office_core::units::Emu::from_twips(5040));
+    assert_eq!(columns(&v)[0], [(0, 0, x0), (0, 1, x1)], "{:?}", columns(&v));
+    // The second column goes on from where the first stops, and the next page from the second.
+    let p = &v.pages[0];
+    let parts: Vec<PagePart> = p.parts().collect();
+    assert!((parts[1].top - parts[0].bottom).abs() < 1e-6 && parts[0].bottom > parts[0].top);
+    assert!((v.pages[1].top - parts[1].bottom).abs() < 1e-6);
+    assert_eq!(parts[1].body_y, parts[0].body_y);
+    // Text is laid out across a column, not the page.
+    let BlockBox::Para(pb) = &v.sections[0].flow.blocks[0] else { panic!() };
+    assert!((pb.layout.width - emu_px(office_core::units::Emu::from_twips(4320))).abs() < 0.01);
+    // And drawn in both columns.
+    let shown = texts(&mut v, &mut host, 0);
+    assert!(shown.iter().any(|(_, x, _)| (*x - x0).abs() < 1.0));
+    assert!(shown.iter().any(|(_, x, _)| (*x - x1).abs() < 1.0), "{shown:?}");
+    // Headers, footers and the page number keep to the page.
+    assert_eq!(v.pages[0].number, 1);
+    assert_eq!(v.pages[1].number, 2);
+    // A one-column document has one part per page.
+    let (one, _) = laid(&format!("{}{}", lines("Line", 150), sect("")));
+    assert!(one.pages.iter().all(|p| p.more.is_empty()));
+}
+
+#[test]
+fn a_column_break_goes_on_in_the_next_column_and_a_page_break_on_the_next_page() {
+    let cols = r#"<w:cols w:num="2" w:space="720"/>"#;
+    let col_break = r#"<w:p><w:r><w:t>Before</w:t><w:br w:type="column"/><w:t>After</w:t></w:r></w:p>"#;
+    let (v, _) = laid(&format!("{}{col_break}{}{}", para("Top"), para("More"), sect(cols)));
+    assert_eq!(v.page_count(), 1);
+    let parts: Vec<PagePart> = v.pages[0].parts().collect();
+    assert_eq!(parts.len(), 2);
+    // "Top" and "Before" in the first column, "After" and "More" in the second.
+    let unit = parts[0].bottom - parts[0].top;
+    assert!(parts[1].content_bottom - parts[1].top > unit * 0.9, "{parts:?}");
+
+    // Two column breaks in a row leave the page.
+    let both = r#"<w:p><w:r><w:t>A</w:t><w:br w:type="column"/><w:t>B</w:t><w:br w:type="column"/><w:t>C</w:t></w:r></w:p>"#;
+    let (v, _) = laid(&format!("{both}{}", sect(cols)));
+    assert_eq!(columns(&v).iter().map(Vec::len).collect::<Vec<_>>(), [2, 1]);
+
+    // A page break skips the columns left.
+    let page_break = r#"<w:p><w:r><w:t>A</w:t><w:br w:type="page"/><w:t>B</w:t></w:r></w:p>"#;
+    let (v, _) = laid(&format!("{page_break}{}", sect(cols)));
+    assert_eq!(columns(&v).iter().map(Vec::len).collect::<Vec<_>>(), [1, 1]);
+
+    // In one column, a column break starts a page, as in Word.
+    let (v, _) = laid(&format!("{col_break}{}", sect("")));
+    assert_eq!(v.page_count(), 2);
+}
+
+#[test]
+fn a_continuous_break_puts_columns_under_a_heading_and_levels_them_before_the_next() {
+    let two = sect(r#"<w:type w:val="continuous"/><w:cols w:num="2" w:space="720"/>"#);
+    let one = sect(r#"<w:type w:val="continuous"/>"#);
+    let body = format!(
+        "{}{}{}{}{}",
+        ends("Heading across the page", &sect("")),
+        lines("Two", 9),
+        ends("Last of two", &two),
+        lines("After", 2),
+        one,
+    );
+    let (v, _) = laid(&body);
+    assert_eq!(v.page_count(), 1, "{:?}", columns(&v));
+    let parts: Vec<PagePart> = v.pages[0].parts().collect();
+    assert_eq!(parts.iter().map(|p| (p.section, p.column)).collect::<Vec<_>>(), [(0, 0), (1, 0), (1, 1), (2, 0)]);
+    // The columns start under the heading, side by side.
+    assert!(parts[1].body_y > parts[0].body_y && parts[1].body_y == parts[2].body_y);
+    // Ten lines in two columns: five each.
+    let height = |p: &PagePart| p.content_bottom - p.top;
+    assert!((height(&parts[1]) - height(&parts[2])).abs() < 0.01, "{parts:?}");
+    // The text after them goes on under the longer.
+    assert!((parts[3].body_y - (parts[1].body_y + parts[1].bottom - parts[1].top)).abs() < 0.01, "{parts:?}");
+
+    // An odd number of lines: the first column takes the extra one.
+    let body = format!("{}{}{}{}{}", ends("Heading", &sect("")), lines("Two", 8), ends("Last", &two), lines("After", 2), one);
+    let (v, _) = laid(&body);
+    let parts: Vec<PagePart> = v.pages[0].parts().collect();
+    assert!(height(&parts[1]) > height(&parts[2]));
+
+    // The document's last section's columns aren't levelled.
+    let body = format!("{}{}{two}", ends("Heading", &sect("")), lines("Two", 9));
+    let (v, _) = laid(&body);
+    assert_eq!(v.pages[0].parts().count(), 2, "{:?}", columns(&v));
+}
+
+#[test]
+fn columns_of_different_widths_each_wrap_their_own_text() {
+    let cols = r#"<w:cols w:num="2" w:equalWidth="0"><w:col w:w="5760" w:space="720"/><w:col w:w="2880"/></w:cols>"#;
+    let long = "word ".repeat(60);
+    let body: String = (0..30).map(|i| para(&format!("{i} {long}"))).collect();
+    let (v, _) = laid(&format!("{body}{}", sect(cols)));
+    let (wide, narrow) = (emu_px(office_core::units::Emu::from_twips(5760)), emu_px(office_core::units::Emu::from_twips(2880)));
+    let p = &v.pages[0];
+    let parts: Vec<PagePart> = p.parts().collect();
+    assert_eq!(parts.len(), 2);
+    let flow = &v.sections[0].flow;
+    // Each paragraph is laid out across the narrowest column it's in, so none runs past its column.
+    for b in &flow.blocks {
+        let BlockBox::Para(pb) = b else { continue };
+        let top = pb.y;
+        let bottom = pb.y + pb.layout.height;
+        let widths: Vec<f64> = parts
+            .iter()
+            .filter(|q| q.top < bottom - 0.01 && q.bottom > top + 0.01)
+            .map(|q| if q.column == 0 { wide } else { narrow })
+            .collect();
+        if let Some(w) = widths.iter().copied().reduce(f64::min) {
+            assert!((pb.layout.width - w).abs() < 0.01, "{} in {widths:?}", pb.layout.width);
+        }
+    }
+    // The first paragraph fills the wide column.
+    let BlockBox::Para(first) = &flow.blocks[0] else { panic!() };
+    assert!((first.layout.width - wide).abs() < 0.01);
+}
+
+#[test]
+fn the_line_between_columns_is_drawn_in_the_middle_of_the_space() {
+    let (mut v, mut host) = laid(&format!("{}{}", lines("Line", 80), sect(r#"<w:cols w:num="2" w:space="720" w:sep="1"/>"#)));
+    let x = emu_px(office_core::units::Emu::from_twips(1440 + 4320 + 360));
+    let found = v
+        .paint(&mut host, 0)
+        .items
+        .iter()
+        .any(|it| matches!(it, Item::Line { x1, x2, y1, y2, .. } if (x1 - x).abs() < 0.5 && x1 == x2 && y2 > y1));
+    assert!(found);
+    let (mut v, mut host) = laid(&format!("{}{}", lines("Line", 80), sect(r#"<w:cols w:num="2" w:space="720"/>"#)));
+    let found = v.paint(&mut host, 0).items.iter().any(|it| matches!(it, Item::Line { x1, x2, .. } if (x1 - x).abs() < 0.5 && x1 == x2));
+    assert!(!found);
+}
+
+#[test]
+fn clicking_typing_and_moving_the_caret_work_in_every_column() {
+    let (mut v, mut host) = laid(&format!("{}{}", lines("Line", 150), sect(r#"<w:cols w:num="2" w:space="720"/>"#)));
+    let parts: Vec<PagePart> = v.pages[0].parts().collect();
+    let (left, right) = (parts[0], parts[1]);
+    // A click at the top of the second column lands in the paragraph that starts it.
+    let at = v.hit(&mut host, 0, right.body_x + 2.0, right.body_y + 2.0).unwrap();
+    let first_right = v.sections[0].flow.blocks.iter().position(|b| b.top_y() >= right.top - 0.01).unwrap();
+    assert_eq!(at.path, Path::top(first_right as u32));
+    let at_left = v.hit(&mut host, 0, left.body_x + 2.0, left.body_y + 2.0).unwrap();
+    assert_eq!(at_left.path, Path::top(0));
+    // The caret shows there, in the second column.
+    v.set_selection(Selection::caret(at.clone()));
+    let caret = v.overlay(&mut host).caret.unwrap();
+    assert_eq!(caret.0, 0);
+    assert!(caret.1 >= right.body_x - 0.01 && (caret.2 - right.body_y).abs() < 2.0, "{caret:?} {right:?}");
+    // Up from there goes to the bottom of the first column.
+    v.move_caret(&mut host, super::commands::Move::Up, false);
+    let up = v.overlay(&mut host).caret.unwrap();
+    assert!(up.1 < right.body_x && up.2 > right.body_y + 100.0, "{up:?}");
+    // Typing there reflows the columns.
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+    v.insert_text(&"many more words ".repeat(40));
+    v.layout(&mut host);
+    let after: Vec<PagePart> = v.pages[0].parts().collect();
+    let now_right = v.sections[0].flow.blocks.iter().position(|b| b.top_y() >= after[1].top - 0.01).unwrap();
+    assert!(now_right < first_right, "{now_right} {first_right}");
+    // A selection from one column into the next is drawn in both.
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(first_right as u32 + 20), 0) });
+    let rects = v.overlay(&mut host).rects;
+    assert!(rects.iter().any(|r| r.0 == 0 && r.1 < after[1].body_x) && rects.iter().any(|r| r.0 == 0 && r.1 >= after[1].body_x - 0.01));
+}
+
+#[test]
+fn footnotes_go_at_the_bottom_of_their_column() {
+    let note_ref = |i: usize, id: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:spacing w:after="0"/></w:pPr><w:r><w:t>Ref {i}</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="{id}"/></w:r></w:p>"#
+        )
+    };
+    let mut body = String::new();
+    for i in 0..120 {
+        body += &if i == 3 {
+            note_ref(i, "1")
+        } else if i == 70 {
+            note_ref(i, "2")
+        } else {
+            para(&format!("Line {i}"))
+        };
+    }
+    body += &sect(r#"<w:cols w:num="2" w:space="720"/>"#);
+    let bytes = {
+        let v = open(&body);
+        let mut pkg =
+            office_core::opc::Package::read(&office_core::Compiler::new().with_layer(crate::Words).write(&v.doc, Kind::Word).unwrap())
+                .unwrap();
+        let xml = format!(
+            r#"<w:footnotes xmlns:w="{W}"><w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote><w:footnote w:id="1"><w:p><w:r><w:t>first note</w:t></w:r></w:p></w:footnote><w:footnote w:id="2"><w:p><w:r><w:t>second note</w:t></w:r></w:p></w:footnote></w:footnotes>"#
+        );
+        pkg.put("word/footnotes.xml", xml.into_bytes(), "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml");
+        pkg.relate("word/document.xml", "footnotes", "word/footnotes.xml").unwrap();
+        pkg.to_bytes().unwrap()
+    };
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&bytes).unwrap();
+    v.layout(&mut host);
+    let p = v.pages[0].clone();
+    let parts: Vec<PagePart> = p.parts().collect();
+    assert_eq!(parts.len(), 2);
+    let places = note_places(&p);
+    assert_eq!(places.len(), 2, "{places:?}");
+    let col_w = emu_px(office_core::units::Emu::from_twips(4320));
+    assert!((places[0].x - parts[0].body_x).abs() < 0.01 && (places[0].width - col_w).abs() < 0.01);
+    assert!((places[1].x - parts[1].body_x).abs() < 0.01, "{places:?}");
+    // Both at the bottom of the page, above the margin.
+    assert!(places.iter().all(|n| n.y + n.slice.bottom <= p.notes_bottom + 0.01 && n.y > p.height / 2.0));
+    // Each column stops above its own notes.
+    for (part, n) in parts.iter().zip(&places) {
+        assert!(part.body_y + part.content_bottom - part.top <= n.y + n.slice.top - NOTE_SEPARATOR + 0.01);
+    }
+    // Clicking a note picks the one in that column.
+    let y = places[1].y + (places[1].slice.top + places[1].slice.bottom) / 2.0;
+    assert_eq!(v.note_at(0, parts[1].body_x + 5.0, y), Some(places[1].slice.note));
+    assert!(v.edit_note(&mut host, 0, parts[1].body_x + 5.0, y));
+    assert!(v.overlay(&mut host).caret.is_some_and(|c| c.1 >= parts[1].body_x - 0.01));
+}
+
+/// A part's section, column, and stretch and place in hundredths of a pixel.
+type Placed = (usize, u32, i64, i64, i64, i64);
+
+#[test]
+fn pages_kept_while_typing_match_pages_made_again() {
+    use super::paginate::paginate_full;
+    let two = sect(r#"<w:type w:val="continuous"/><w:cols w:num="2" w:space="720"/>"#);
+    let three = sect(r#"<w:type w:val="continuous"/><w:cols w:num="3" w:space="360"/>"#);
+    let col_break = r#"<w:p><w:r><w:t>Before</w:t><w:br w:type="column"/><w:t>After</w:t></w:r></w:p>"#;
+    let body = format!(
+        "{}{}{col_break}{}{}{}{}{}",
+        ends("Heading", &sect("")),
+        lines("Two", 130),
+        lines("Two more", 20),
+        ends("Last of two", &two),
+        lines("Three", 200),
+        ends("Last of three", &three),
+        sect(r#"<w:cols w:num="2" w:equalWidth="0"><w:col w:w="5760" w:space="720"/><w:col w:w="2880"/></w:cols>"#),
+    );
+    let mut host = FixedMeasurer::default();
+    let mut v = open(&body);
+    let check = |v: &mut WordView, host: &mut FixedMeasurer, label: &str| {
+        v.layout(host);
+        let kept = v.pages.clone();
+        let (full, _) = paginate_full(v, host);
+        let shape = |pages: &[Page]| -> Vec<Vec<Placed>> {
+            let r = |x: f64| (x * 100.0).round() as i64;
+            pages
+                .iter()
+                .map(|p| p.parts().map(|q| (q.section, q.column, r(q.top), r(q.bottom), r(q.body_x), r(q.body_y))).collect())
+                .collect()
+        };
+        assert_eq!(shape(&kept), shape(&full), "{label}");
+        assert_eq!(kept.iter().map(|p| p.number).collect::<Vec<_>>(), full.iter().map(|p| p.number).collect::<Vec<_>>(), "{label}");
+    };
+    check(&mut v, &mut host, "opened");
+    for (step, block) in [5u32, 60, 140, 160, 200, 300, 380].into_iter().enumerate() {
+        v.set_selection(Selection::caret(Pos::new(Path::top(block), 0)));
+        v.insert_text(&"typing that wraps ".repeat(12));
+        check(&mut v, &mut host, &format!("typed {step}"));
+        v.enter();
+        check(&mut v, &mut host, &format!("enter {step}"));
+        v.backspace(false);
+        check(&mut v, &mut host, &format!("backspace {step}"));
+    }
+    v.undo();
+    check(&mut v, &mut host, "undo");
+}
+
+#[test]
+fn columns_with_footnotes_still_end_level_before_a_continuous_break() {
+    let two = sect(r#"<w:type w:val="continuous"/><w:cols w:num="2" w:space="720"/>"#);
+    let one = sect(r#"<w:type w:val="continuous"/>"#);
+    let reference =
+        r#"<w:p><w:pPr><w:spacing w:after="0"/></w:pPr><w:r><w:t>Noted</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>"#;
+    let body = format!("{}{reference}{}{}{}{one}", ends("Heading", &sect("")), lines("Two", 9), ends("Last", &two), lines("After", 2));
+    let bytes = super::tests::noted_doc("", "footnote", &[("1", "the note")]);
+    let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
+    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let (start, end) = (xml.find("<w:body>").unwrap(), xml.find("</w:body>").unwrap());
+    pkg.replace("word/document.xml", format!("{}<w:body>{body}{}", &xml[..start], &xml[end..]).into_bytes()).unwrap();
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    v.layout(&mut host);
+    assert_eq!(v.page_count(), 1, "{:?}", columns(&v));
+    let parts: Vec<PagePart> = v.pages[0].parts().collect();
+    assert_eq!(parts.iter().map(|p| (p.section, p.column)).collect::<Vec<_>>(), [(0, 0), (1, 0), (1, 1), (2, 0)]);
+    // Within a line of each other (the line with the reference is taller).
+    let height = |p: &PagePart| p.content_bottom - p.top;
+    assert!((height(&parts[1]) - height(&parts[2])).abs() < 17.0, "{parts:?}");
+    // The note stays at the bottom of the first column.
+    let places = note_places(&v.pages[0]);
+    assert_eq!(places.len(), 1);
+    assert!((places[0].x - parts[1].body_x).abs() < 0.01 && places[0].y > parts[3].body_y);
+}

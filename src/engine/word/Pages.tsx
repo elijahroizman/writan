@@ -370,7 +370,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
     }
     const at = pagePoint(e.clientX, e.clientY)
     const area = engine.doc.headerFooterAt(at.page, at.y)
-    const note = engine.doc.noteAt(at.page, at.y) ?? null
+    const note = engine.doc.noteAt(at.page, at.x, at.y) ?? null
     const editingNote = engine.state.note
     if (note != null && note !== editingNote) {
       run({ cmd: 'editNote', page: at.page, x: at.x, y: at.y }, false)

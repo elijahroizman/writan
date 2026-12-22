@@ -210,8 +210,8 @@ impl WordView {
         let p = pos::para(self.blocks(self.story), &at.path)?.clone();
         let p = &p;
         let (pb, dx, dy) = self.find_box(host, &at.path)?;
-        let (_, py0) = self.box_page_origin(&at.path, dy + pb.y);
-        let fx = x - self.page_body_x(page) - dx;
+        let (_, px0, py0) = self.box_page_origin(&at.path, dy + pb.y);
+        let fx = x - px0 - dx;
         let fy = y - py0 - pb.y;
         for line in &pb.layout.lines {
             for f in &line.frags {
@@ -228,32 +228,26 @@ impl WordView {
         None
     }
 
-    fn page_body_x(&self, page: usize) -> f64 {
-        match self.story {
-            StoryId::Body => self.pages.get(page).map(|p| p.body_x).unwrap_or(0.0),
-            StoryId::Story(_) | StoryId::Note(_) => self.pages.get(page).map(|p| p.body_x).unwrap_or(0.0),
-        }
-    }
-
-    /// The top of the flow containing `path` on the page showing flow y `y`: (page, page y of
-    /// flow y 0).
-    fn box_page_origin(&self, path: &Path, y: f64) -> (usize, f64) {
+    /// The top left of the flow containing `path` on the page showing flow y `y`: (page, page x
+    /// and y of the flow's x and y 0).
+    fn box_page_origin(&self, path: &Path, y: f64) -> (usize, f64, f64) {
         match self.story {
             StoryId::Body => {
                 let si = self.sections.iter().position(|s| path.0[0] >= s.first && path.0[0] <= s.last).unwrap_or(0);
                 let (page, p) = self.part_at(si, y);
-                (page, p.body_y - p.top)
+                (page, p.body_x, p.body_y - p.top)
             }
-            StoryId::Story(_) => (self.story_page, 0.0),
+            StoryId::Story(_) => (self.story_page, self.pages.get(self.story_page).map_or(0.0, |p| p.body_x), 0.0),
             StoryId::Note(note) => {
-                let places =
-                    self.pages.iter().enumerate().flat_map(|(i, p)| {
-                        super::note_places(p).into_iter().filter(|(s, _)| s.note == note).map(move |(s, oy)| (i, s, oy))
-                    });
-                let mut best = (self.story_page, 0.0);
-                for (i, s, oy) in places {
-                    best = (i, oy);
-                    if y < s.bottom - 0.01 {
+                let places = self
+                    .pages
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, p)| super::note_places(p).into_iter().filter(|n| n.slice.note == note).map(move |n| (i, n)));
+                let mut best = (self.story_page, 0.0, 0.0);
+                for (i, n) in places {
+                    best = (i, n.x, n.y);
+                    if y < n.slice.bottom - 0.01 {
                         break;
                     }
                 }
@@ -292,7 +286,8 @@ impl WordView {
                 flow.find(path).map(|(p, x, y)| (p.clone(), x, y))
             }
             StoryId::Note(i) => {
-                let width = self.pages.get(self.story_page).or(self.pages.first()).map(|p| self.note_width(p))?;
+                let width =
+                    self.note_width(self.story_page, i).or_else(|| (0..self.pages.len()).find_map(|page| self.note_width(page, i)))?;
                 let cached = self.note_cached(host, i, width)?;
                 cached.flow.find(path).map(|(p, x, y)| (p.clone(), x, y))
             }
@@ -2763,7 +2758,7 @@ impl WordView {
     /// Starts editing the footnote or endnote at a point on a page, with the caret there.
     pub fn edit_note(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> bool {
         self.layout(host);
-        let Some(note) = self.note_at(page, y) else { return false };
+        let Some(note) = self.note_at(page, x, y) else { return false };
         self.story = StoryId::Note(note);
         self.story_page = page;
         let at = self.hit(host, page, x, y).or_else(|| pos::story_start(self.blocks(self.story))).unwrap_or(Pos::start());

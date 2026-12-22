@@ -39,12 +39,12 @@ def rels(items):
     return f'{DECL}<Relationships xmlns="{REL}">{r}</Relationships>'
 
 
-def docx(body):
+def docx(body, sect="<w:sectPr/>"):
     main = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
     return zipped([
         ("[Content_Types].xml", types([("/word/document.xml", main)])),
         ("_rels/.rels", rels([("rId1", OD, "word/document.xml")])),
-        ("word/document.xml", f'{DECL}<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>{body}<w:sectPr/></w:body></w:document>'),
+        ("word/document.xml", f'{DECL}<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>{body}{sect}</w:body></w:document>'),
     ])
 
 
@@ -92,6 +92,10 @@ with open(os.path.join(out, "large-document.docx"), "wb") as f:
 # the long one.
 with open(os.path.join(out, "normal-document.docx"), "wb") as f:
     f.write(docx("".join(pages[: 6 * 8])))
+
+# The same normal-sized prose in two columns of text, as a newsletter has it.
+with open(os.path.join(out, "columns-document.docx"), "wb") as f:
+    f.write(docx("".join(pages[: 6 * 8]), '<w:sectPr><w:cols w:num="2" w:space="720"/></w:sectPr>'))
 
 # A normal-sized document with equations: the same 6 pages, with a display equation after every
 # few paragraphs and an inline one in others. Half are Word's own Office Math, half Writan's LaTeX

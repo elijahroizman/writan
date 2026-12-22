@@ -20,7 +20,18 @@ pub struct Section {
     /// From the page's edge to the header and the footer.
     pub header: Emu,
     pub footer: Emu,
+    /// How many columns of text (`w:cols`).
     pub columns: u32,
+    /// The space between columns of equal width.
+    #[serde(default = "column_space")]
+    pub column_space: Emu,
+    /// Each column's width and the space after it, when the file sets them one by one
+    /// (`w:equalWidth="0"`); empty for columns of equal width.
+    #[serde(default)]
+    pub column_widths: Vec<(Emu, Emu)>,
+    /// A line between the columns (`w:sep`).
+    #[serde(default)]
+    pub column_line: bool,
     /// A different header and footer on the section's first page.
     pub title_page: bool,
     /// How the section starts: `nextPage`, `continuous`, `evenPage`, `oddPage`, `nextColumn`.
@@ -60,6 +71,9 @@ impl Default for Section {
             header: Emu::from_twips(708),
             footer: Emu::from_twips(708),
             columns: 1,
+            column_space: column_space(),
+            column_widths: Vec::new(),
+            column_line: false,
             title_page: false,
             start: "nextPage".into(),
             headers: Vec::new(),
@@ -71,6 +85,14 @@ impl Default for Section {
         }
     }
 }
+
+/// Word's space between columns when the file doesn't say: half an inch.
+fn column_space() -> Emu {
+    Emu::from_twips(720)
+}
+
+/// The most columns laid out; Word allows 45, at a width no text fits in.
+const MAX_COLUMNS: usize = 16;
 
 impl Section {
     /// Whether its page numbers are worked out here as Word has them. Ones with the chapter's
@@ -92,6 +114,18 @@ impl Section {
                 .collect()
         };
         let numbers = |k: &str| sect.child(ns::W, "pgNumType").and_then(|n| n.attr_ns(ns::W, k));
+        let cols = sect.child(ns::W, "cols");
+        let on = |k: &str| cols.and_then(|c| c.attr_ns(ns::W, k)).map(|v| !matches!(v, "0" | "false" | "off"));
+        // Widths set one by one count unless the file says the columns are equal.
+        let column_widths: Vec<(Emu, Emu)> = if on("equalWidth") == Some(true) {
+            Vec::new()
+        } else {
+            cols.map(|c| {
+                c.children_named(ns::W, "col").map(|col| (twips(Some(col), "w", Emu(0)), twips(Some(col), "space", Emu(0)))).collect()
+            })
+            .unwrap_or_default()
+        };
+        let num = cols.and_then(|c| c.attr_ns(ns::W, "num")).and_then(|n| n.parse().ok());
         Section {
             page_width: twips(size, "w", d.page_width),
             page_height: twips(size, "h", d.page_height),
@@ -102,7 +136,10 @@ impl Section {
             margin_left: twips(mar, "left", d.margin_left),
             header: twips(mar, "header", d.header),
             footer: twips(mar, "footer", d.footer),
-            columns: sect.child(ns::W, "cols").and_then(|c| c.attr_ns(ns::W, "num")).and_then(|n| n.parse().ok()).unwrap_or(1),
+            columns: num.or_else(|| (column_widths.len() > 1).then_some(column_widths.len() as u32)).unwrap_or(1),
+            column_space: twips(cols, "space", d.column_space),
+            column_widths,
+            column_line: on("sep").unwrap_or(false),
             title_page: office_core::formats::docx::toggle(sect, "titlePg").unwrap_or(false),
             start: sect.child(ns::W, "type").and_then(val).unwrap_or("nextPage").to_string(),
             headers: refs("headerReference"),
@@ -178,6 +215,9 @@ impl Section {
             } else {
                 cols.remove_attr(ns::W, "num");
             }
+            // A new number of columns makes them equal again, as choosing one in Word does.
+            cols.remove_attr(ns::W, "equalWidth");
+            cols.clear(ns::W, &["col"]);
             sect.place(cols, ORDER);
         }
         if self.title_page != old.title_page {
@@ -215,6 +255,42 @@ impl Section {
     /// The width text has between the margins.
     pub fn text_width(&self) -> Emu {
         Emu(self.page_width.0 - self.margin_left.0 - self.margin_right.0)
+    }
+
+    /// Each column of text: its left edge from the left margin, and its width. One column across
+    /// the text when the section has one, or when its columns wouldn't fit.
+    pub fn column_boxes(&self) -> Vec<(Emu, Emu)> {
+        let text = self.text_width().0.max(0);
+        let whole = vec![(Emu(0), Emu(text))];
+        if !self.column_widths.is_empty() {
+            if self.column_widths.len() < 2 {
+                return whole;
+            }
+            let cols = &self.column_widths[..self.column_widths.len().min(MAX_COLUMNS)];
+            let last = cols.len() - 1;
+            let total: i64 = cols.iter().enumerate().map(|(i, (w, space))| w.0.max(0) + if i < last { space.0.max(0) } else { 0 }).sum();
+            if total <= 0 || cols.iter().any(|(w, _)| w.0 <= 0) {
+                return whole;
+            }
+            // Widths that add up to more than the text has are scaled down to fit.
+            let scale = if total > text { text as f64 / total as f64 } else { 1.0 };
+            let mut x = 0.0_f64;
+            return cols
+                .iter()
+                .map(|(w, space)| {
+                    let at = (Emu(x.round() as i64), Emu((w.0 as f64 * scale).round() as i64));
+                    x += (w.0 + space.0.max(0)) as f64 * scale;
+                    at
+                })
+                .collect();
+        }
+        let n = (self.columns as usize).clamp(1, MAX_COLUMNS);
+        let space = self.column_space.0.max(0);
+        let w = (text - space * (n as i64 - 1)) / n as i64;
+        if n == 1 || w <= 0 {
+            return whole;
+        }
+        (0..n as i64).map(|i| (Emu(i * (w + space)), Emu(w))).collect()
     }
 }
 

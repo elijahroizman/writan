@@ -104,6 +104,7 @@ const ALL_SCENARIOS = [
 
   // Word: normal, equations, comments, table typing, long, large paste, PDF export
   { name: 'normal Word document', type: 'docx', file: 'normal-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'Word document in two columns', type: 'docx-columns', file: 'columns-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('firstColumnKeyMs', 1), ms('secondColumnKeyMs', 1), ms('keyP95Ms', 2, 1.35), ms('caretMoveMedianMs', 1), ...mt, ...mem] },
   { name: 'Word document with equations', type: 'docx', file: 'equations-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'Word table in a long report', type: 'docx-table', weight: 2, metrics: [ms('tabMs', 8), ms('enterMs', 8), ...mem] },
   { name: 'Word document with comments', type: 'docx-comments', file: 'comments-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('commentsReadyMs', 20), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('relocateMs', 15), ms('saveMs', 15), ...mt, ...mem] },
