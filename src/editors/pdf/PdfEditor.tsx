@@ -456,13 +456,14 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
 
   const call = useCallback(<T,>(fn: (s: DocStore) => Promise<T>) => fn(storeRef.current!), [])
   const indexOfKey = (key: number) => storeRef.current?.pages.findIndex((p) => p.key === key) ?? -1
-  /** Draw a page again, once its text is ready to be. */
-  const touch = (key: number, highlight?: Box) => {
-    const now = () => storeRef.current?.touch(indexOfKey(key), highlight)
+  /** Call `fn` once the text of the edits so far is drawn. */
+  const onceDrawn = (fn: () => void) => {
     const drawing = storeRef.current?.engine.drawing
-    if (drawing) void drawing.then(now)
-    else now()
+    if (drawing) void drawing.then(fn)
+    else fn()
   }
+  /** Draw a page again, once its text is ready to be. */
+  const touch = (key: number, highlight?: Box) => onceDrawn(() => storeRef.current?.touch(indexOfKey(key), highlight))
   const setDocPages = (p: PageInfo[]) => storeRef.current!.setPages(p)
 
   const undo = useCallback(
@@ -784,12 +785,16 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           pdfRevisionRef.current++
           fieldsDirty.current = true
           refreshDirty()
-          if (filled === 'drawn') return touch(key)
+          touch(key)
+          if (filled === 'drawn') return
           const shown = await call((s) => s.engine.call('drawField', [key, annot.raw])).catch((err) => {
             if (!isCancelled(err)) console.error('Drawing an answer failed', err)
-            return [key]
+            return []
           })
-          shown.forEach((k) => touch(k))
+          // This page has its answer already, unless its letters needed a font.
+          const { drawing } = storeRef.current!.engine
+          const answer = 'text' in value && annot.field ? { group: annot.field.name, filled: !!value.text.trim() } : undefined
+          onceDrawn(() => storeRef.current?.touchAll(drawing ? shown : shown.filter((k) => k !== key), answer))
         })
       },
       signField: (index, annot) => {
