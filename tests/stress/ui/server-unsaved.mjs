@@ -305,7 +305,7 @@ const stored = () => page.evaluate(async () => {
     docs: (rows.docs ?? []).map((d) => ({ id: d.id, path: d.path, base: d.base, server: d.server, bytes: !!d.bytes, delta: d.delta?.length ?? 0, gen: d.walGen })),
     ops: (rows.ops ?? []).map((o) => ({ id: o.docId, gen: o.gen, op: o.op })),
     holds: rows.holds ?? [],
-    previews: (rows.previews ?? []).length,
+    previews: (rows.previews ?? []).filter((p) => p.path.startsWith('remote:')).length,
   }
 })
 async function storedUntil(ok, what) {
