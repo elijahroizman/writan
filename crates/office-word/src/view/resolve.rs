@@ -48,6 +48,8 @@ pub fn paint_color(theme: Option<&Theme>, c: &Color) -> Rgba {
 pub struct PageFields {
     pub page: u32,
     pub pages: u32,
+    /// Word's name for how the section writes its page numbers.
+    pub format: &'static str,
 }
 
 pub struct WordResolver<'a> {
@@ -223,6 +225,10 @@ impl<'a> WordResolver<'a> {
     /// The run formatting text has in this paragraph, styles and table style included.
     fn run_props_with(&self, p: &Paragraph, direct: &RunProps, cell_override: Option<&(Option<bool>, Option<Color>)>) -> RunProps {
         let mut r = match word(self.doc) {
+            // Word marks contents entries as links and shows them as the contents' style has them.
+            Some(w) if direct.style.as_deref().is_some_and(|s| w.styles.is_named(s, "hyperlink")) && w.styles.is_contents(&p.props) => {
+                w.styles.resolve_run(&p.props, &RunProps { style: None, ..direct.clone() }, self.theme())
+            }
             Some(w) => w.styles.resolve_run(&p.props, direct, self.theme()),
             None => direct.clone(),
         };
@@ -580,6 +586,35 @@ fn raw_change(el: &Element, deleted: bool) -> office_core::model::Tracked {
     }
 }
 
+/// What a link holding fields shows, in words, tabs and their formatting. Field codes stay out.
+pub(super) fn link_parts(link: &Element) -> Vec<(String, RunProps)> {
+    let mut out: Vec<(String, RunProps)> = Vec::new();
+    // For each field open, whether its result has started.
+    let mut fields: Vec<bool> = Vec::new();
+    for run in link.children_named(ns::W, "r") {
+        let props = run.child(ns::W, "rPr").map(office_core::formats::docx::read_run_props).unwrap_or_default();
+        for e in run.elements() {
+            match e.local.as_str() {
+                "fldChar" => match e.attr_ns(ns::W, "fldCharType") {
+                    Some("begin") => fields.push(false),
+                    Some("separate") => {
+                        if let Some(started) = fields.last_mut() {
+                            *started = true;
+                        }
+                    }
+                    _ => drop(fields.pop()),
+                },
+                _ if fields.contains(&false) => {}
+                "tab" => out.push(("\t".into(), props.clone())),
+                "t" => out.extend(e.text().split_inclusive(' ').map(|word| (word.to_string(), props.clone()))),
+                "noBreakHyphen" => out.push(("\u{2011}".into(), props.clone())),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
 fn collect_text(el: &Element, out: &mut String) {
     for c in el.elements() {
         if super::math::is_math(c) {
@@ -691,6 +726,10 @@ pub(super) fn form_fields(p: &Paragraph) -> Vec<FormField> {
                 open = form_value(xml).map(|value| FormField { first: i, last: i, start, end: at, value, props });
             }
             (RawShow::FieldEnd, _) => out.extend(open.take().map(|f| FormField { last: i, end: at, ..f })),
+            // A floating picture anchored between the markers isn't the field's to take along.
+            (RawShow::Hidden, Inline::Raw { xml }) if ["drawing", "pict", "object"].iter().any(|n| xml.descendant(ns::W, n).is_some()) => {
+                open = None
+            }
             (RawShow::FieldInstr(_) | RawShow::FieldSeparate | RawShow::Hidden, _) => {}
             // A result of its own.
             _ => open = None,
@@ -704,7 +743,7 @@ fn page_field(instr: &str, fields: Option<PageFields>) -> Option<String> {
     let f = fields?;
     let name = instr.split_whitespace().next()?.to_ascii_uppercase();
     match name.as_str() {
-        "PAGE" => Some(f.page.to_string()),
+        "PAGE" => Some(crate::numbering::format_number(f.page, f.format)),
         "NUMPAGES" | "SECTIONPAGES" => Some(f.pages.to_string()),
         _ => None,
     }
@@ -723,7 +762,7 @@ impl WordResolver<'_> {
         for delta in [-1, 1] {
             self.sibling(path, delta).map(|q| (&q.props.style, q.origin.id(), indents(q))).hash(&mut h);
         }
-        self.fields.map(|f| (f.page, f.pages)).hash(&mut h);
+        self.fields.map(|f| (f.page, f.pages, f.format)).hash(&mut h);
         self.note.map(|(id, kind)| (id, kind, self.extras.note_label(kind, id))).hash(&mut h);
         for inline in &p.content {
             if let Inline::Raw { xml } = inline {
@@ -1060,6 +1099,21 @@ impl WordResolver<'_> {
                         end,
                         kind: ItemKind::Object { width: emu_px(w), height: emu_px(h), depth: 0.0, inline: i as u32 },
                     });
+                }
+                // A link with a tab in it, such as a contents entry: laid out in its parts.
+                Inline::Raw { xml }
+                    if !matches!(&field, Some((_, false, _))) && xml.is(ns::W, "hyperlink") && xml.descendant(ns::W, "tab").is_some() =>
+                {
+                    let parts = link_parts(xml);
+                    let last = parts.len().saturating_sub(1);
+                    for (k, (text, rpr)) in parts.into_iter().enumerate() {
+                        let props = self.run_props_with(p, &rpr, cell_override.as_ref());
+                        let style = self.style(ctx, &props, true);
+                        // One object in the text, which only the last part takes up.
+                        let end = if k == last { end } else { start };
+                        let kind = if text == "\t" { ItemKind::Tab(style) } else { ItemKind::Atomic { text, style, inline: i as u32 } };
+                        items.push(Item { start, end, kind });
+                    }
                 }
                 Inline::Raw { xml } => {
                     let shown = match raw_show(xml) {

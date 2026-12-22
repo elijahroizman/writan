@@ -93,3 +93,41 @@ fn libreoffice_reads_notes_put_in_here() {
         }
     }
 }
+
+#[test]
+#[ignore]
+fn libreoffice_reads_a_table_of_contents_put_in_here() {
+    let _turn = SOFFICE.lock();
+    use office_engine::measure::FixedMeasurer;
+    use office_engine::pos::{Path, Pos, Selection};
+    let mut host = FixedMeasurer::default();
+    let mut v = view::WordView::blank(false);
+    for (i, (style, text)) in [("Heading1", "Fees"), ("Heading2", "Invoices"), ("Heading1", "Term")].into_iter().enumerate() {
+        if i > 0 {
+            v.enter();
+        }
+        v.set_style(style);
+        v.insert_text(text);
+    }
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+    assert!(v.insert_table_of_contents(&mut host));
+    let dir = std::env::temp_dir().join(format!("office-word-contents-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("contents.docx");
+    std::fs::write(&path, v.save().unwrap()).unwrap();
+    let out = Command::new("soffice").args(["--headless", "--convert-to", "fodt", "--outdir"]).arg(&dir).arg(&path).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let odf = std::fs::read_to_string(dir.join("contents.fodt")).unwrap();
+    let table = &odf[odf.find("<text:table-of-content ").expect("a table of contents")..odf.find("</text:table-of-content>").unwrap()];
+    assert!(table.contains("text:outline-level=\"3\""), "three levels: {table}");
+    let entries: Vec<&str> = table.split("<text:a ").skip(1).collect();
+    assert_eq!(entries.len(), 3, "{table}");
+    for (entry, text) in entries.iter().zip(["Fees", "Invoices", "Term"]) {
+        let mark = entry.split("xlink:href=\"#").nth(1).and_then(|m| m.split('"').next()).expect("a link");
+        assert!(entry.contains(text) && entry.contains("<text:tab/>1"), "{entry}");
+        assert!(
+            odf[odf.find("</text:table-of-content>").unwrap()..].contains(&format!("text:name=\"{mark}\"")),
+            "{mark} is on the heading"
+        );
+    }
+}

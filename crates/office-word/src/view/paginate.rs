@@ -2353,11 +2353,11 @@ mod tests {
         all.push("After".into());
         assert_eq!(drawn, all, "every row once");
 
-        // A click on a repeated row isn't a click on the page's header, and lands on the first row there.
+        // A click on a repeated row isn't a click on the page's header, and lands in the row it repeats.
         let y = v.pages[1].body_y - 3.0;
         assert_eq!(v.in_header_footer(1, y), None);
         let at = v.hit(&mut host, 1, v.pages[1].body_x + 10.0, y).unwrap();
-        assert!(at.path.0[1] > 2);
+        assert_eq!(at.path.0[..2], [1, 1], "the second header row");
 
         // Typing above the table and in a header row keeps the pages as a full layout has them.
         for path in [Path::top(0), Path(vec![1, 0, 0, 0]), Path(vec![1, 80, 0, 0]), Path::top(2)] {

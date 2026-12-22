@@ -1279,7 +1279,7 @@ impl WordView {
     }
 
     /// The font and size text in `p` with `direct` formatting shows in, its style included.
-    fn look_of(&self, p: &Paragraph, direct: &RunProps) -> RunProps {
+    pub(super) fn look_of(&self, p: &Paragraph, direct: &RunProps) -> RunProps {
         let r = match word(&self.doc) {
             Some(w) => w.styles.resolve_run(&p.props, direct, self.doc.theme.as_ref()),
             None => direct.clone(),

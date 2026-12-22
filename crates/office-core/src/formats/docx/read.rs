@@ -142,9 +142,10 @@ fn read_paragraph(p: &Element, rels: &PartRels, doc: &mut Document, preview: boo
         } else if preview && child.is(ns::W, "hyperlink") {
             // TOC hyperlinks can wrap both plain runs and PAGEREF fields. Keep the runs
             // separate so their tabs, formatting and cached field results can be laid out.
+            let link = Link { anchor: child.attr_ns(ns::W, "anchor").map(str::to_string), ..Default::default() };
             for r in child.elements() {
                 if r.is(ns::W, "r") {
-                    read_run(r, None, rels, doc, &mut content);
+                    read_run(r, Some(&link), rels, doc, &mut content);
                 } else {
                     content.push(Inline::Raw { xml: r.clone() });
                 }
