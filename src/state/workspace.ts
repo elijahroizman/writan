@@ -862,7 +862,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         // Opening it again starts at the top, so it gets a new id: a viewer finds its old place by
         // tab id (refreshUnsaved keeps the id, so a rebuild stays where you were).
         const id = newId()
-        set({ tabs: get().tabs.map((t) => (t.id === existing.id ? { ...t, id, bytes, loadId: t.loadId + 1 } : t)), activeId: id })
+        set({ tabs: get().tabs.map((t) => (t.id === existing.id ? { ...t, id, bytes, loadId: t.loadId + 1, near: opts?.near } : t)), activeId: id })
         return id
       }
       const id = newId()

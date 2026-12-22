@@ -52,7 +52,27 @@ await menu('export-pdf')
 await page.waitForFunction((n) => window.__fake.writes.length > n, writes, { timeout: 20000 }).catch(() => {})
 await page.waitForTimeout(500)
 open_ = await tabs(page)
-check('exporting again to the same file adds no tab', open_.length === 2, JSON.stringify(open_))
+const reloaded = await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs[1].loadId)
+check('exporting again to the same file shows the new PDF in the same tab', open_.length === 2 && reloaded > 0, `${reloaded} ${JSON.stringify(open_)}`)
+
+// A dialog that returns a bare name hasn't asked about Report.pdf.
+const activate = (i) => page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), open_[i].id)
+const written = await page.evaluate(() => window.__fake.writes.length)
+await activate(0)
+await savePath('/exports/Report')
+await menu('export-pdf')
+await page.getByRole('button', { name: 'Replace', exact: true }).waitFor()
+await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+await page.waitForTimeout(300)
+check('a name typed without .pdf asks before replacing the file', (await page.evaluate(() => window.__fake.writes.length)) === written)
+
+await savePath('/exports/Report.pdf')
+await page.evaluate((id) => window.__workspace.useWorkspace.getState().markDirty(id, true), open_[1].id)
+await menu('export-pdf')
+await page.getByText('is open with unsaved changes').waitFor()
+check('exporting over an open PDF with unsaved changes leaves it alone', (await page.evaluate(() => window.__fake.writes.length)) === written)
+await page.keyboard.press('Escape')
+await page.evaluate((id) => window.__workspace.useWorkspace.getState().markDirty(id, false), open_[1].id)
 
 // A copy opened in a tab has no file yet: its dialog starts beside the document it came from.
 await savePath(null)
