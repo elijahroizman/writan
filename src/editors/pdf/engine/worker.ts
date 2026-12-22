@@ -2575,7 +2575,7 @@ let picturesAdded = false
 let packOnSave = false
 /** The pages' object numbers in order when the document opened, and those deleted since: each save takes out what still refers to them (pagesRemoved). */
 let openedPages: number[] = []
-/** The annotations' object numbers on each page deleted since, by the page's. */
+/** The annotations' object numbers on each page deleted since, by the page's, also when undo brought it back. */
 const removedPages = new Map<number, number[]>()
 /** Deleted pages that undo brought back, each as the copy it put in its place. */
 const restoredPages = new Map<number, number>()
@@ -2681,7 +2681,7 @@ function restorePages(token: number) {
     withIndices([saved.trashIndices[i]], (ptr) => mod.FPDF_ImportPagesByIndex(docPtr, trashDoc, ptr, 1, at))
     // A copy comes back: to a save, it's the page that was deleted (pagesRemoved).
     const was = saved.nums[i]
-    if (was > 0 && removedPages.delete(was)) restoredPages.set(was, mod.EPDFDoc_GetPageObjectNumberByIndex(docPtr, at))
+    if (was > 0 && removedPages.has(was)) restoredPages.set(was, mod.EPDFDoc_GetPageObjectNumberByIndex(docPtr, at))
   })
   return readPages()
 }

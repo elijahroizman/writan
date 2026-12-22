@@ -380,7 +380,7 @@ function relabel(p: Parsed, opened: readonly number[], restored: ReadonlyMap<num
 
 /** What a save needs to know about the pages since the document opened (see the worker's save). */
 export interface PageChanges {
-  /** The deleted pages' object numbers, each with its annotations'. */
+  /** The deleted pages' object numbers, each with its annotations', also when undo brought them back. */
   removed: ReadonlyMap<number, readonly number[]>
   /** Deleted pages that undo brought back, each with the copy it put in their place. */
   restored: ReadonlyMap<number, number>
@@ -398,13 +398,19 @@ export function pagesRemoved(bytes: Uint8Array, { removed, restored, opened }: P
     const p = parse(bytes)
     const live = p.pages()
     const liveSet = new Set(live)
-    const dead = new Set([...removed.keys()].filter((n) => !liveSet.has(n)))
-    // Undo can bring a page back more than once, each time as a new copy.
+    // Undo brings a page back as a new copy, which can be deleted again, and so on: a deleted
+    // page is in the file as the last copy, if that's still there.
+    const last = (num: number) => {
+      for (let i = 0; restored.has(num) && i < MAX_DEPTH; i++) num = restored.get(num)!
+      return num
+    }
+    const dead = new Set<number>()
     const moved = new Map<number, number>()
-    for (const from of restored.keys()) {
-      let to = restored.get(from)!
-      for (let i = 0; restored.has(to) && i < MAX_DEPTH; i++) to = restored.get(to)!
-      if (liveSet.has(to)) moved.set(from, to)
+    for (const num of removed.keys()) {
+      const now = last(num)
+      if (liveSet.has(now)) {
+        if (now !== num) moved.set(num, now)
+      } else if (!liveSet.has(num)) dead.add(num)
     }
     const updates = new Map<number, Text>()
     if (dead.size || moved.size) pruneOutline(p, dead, moved, updates)
