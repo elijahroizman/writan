@@ -16,6 +16,16 @@ const a = await launch({
   init: () => {
     localStorage.setItem('workspace.agentsBridgeKey', 'agents-test-key')
     localStorage.setItem('workspace.ai', JSON.stringify({ agents: true, token: 'agents-test-token' }))
+    // A copy's goodbye takes a while, so the document can end while the relay still counts it in.
+    // The end then reaches an agent's copy that's already gone.
+    const { send, close } = WebSocket.prototype
+    WebSocket.prototype.send = function (data) {
+      if (data === '{"t":"bye"}') setTimeout(() => send.call(this, data), 200)
+      else send.call(this, data)
+    }
+    WebSocket.prototype.close = function (...args) {
+      setTimeout(() => close.apply(this, args), 250)
+    }
   },
 })
 await relay.share(a.page)

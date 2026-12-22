@@ -5,7 +5,7 @@ import './share.css'
 import { Check, CircleStop, Copy, Link2, LogIn, LogOut, RefreshCw } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { colorFor, join, letIn, newCode, share, stop, useCollab, type Peer } from '../collab/session'
+import { colorFor, join, letIn, newCode, share, stop, stopOnceDone, useCollab, type Peer } from '../collab/session'
 import { cancelJoins, parseCode, parseInvite } from '../collab/transport'
 import { PeerAvatar } from '../collab/cursors'
 import { AGENTS, type AgentId } from '../collab/agents/identity'
@@ -267,7 +267,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
           </div>
         </div>
         <footer className="share-foot">
-          <button type="button" className="share-stop" onClick={() => stop(tabId)}>
+          <button type="button" className="share-stop" onClick={() => void stopOnceDone(tabId)}>
             {host ? <CircleStop size={15} /> : <LogOut size={15} />}
             {host ? 'Stop sharing' : 'Leave'}
           </button>
