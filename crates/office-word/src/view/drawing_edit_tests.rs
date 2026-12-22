@@ -605,6 +605,15 @@ fn a_box_in_a_header_or_a_group_is_edited_where_it_shows() {
 }
 
 #[test]
+fn a_box_is_picked_at_its_edge_even_where_its_text_starts_there() {
+    let filled = shape(BOX, &boxed(&para("Boxed")), r#"lIns="0" tIns="0" rIns="0" bIns="0""#);
+    let (mut v, mut host) = open(&anchored(OVER, &at(("column", 20), ("paragraph", 100)), (100, 50), &filled), "<w:p/>");
+    assert!(click(&mut v, &mut host, 0, 122.0, 210.0).is_some());
+    assert_eq!(click(&mut v, &mut host, 0, 130.0, 210.0), None);
+    assert!(v.state().text_box);
+}
+
+#[test]
 fn turned_text_in_a_box_is_edited_where_it_shows() {
     let turned = shape(&format!(r#"<a:xfrm rot="5400000"/>{BOX}"#), &boxed(&para("Turned")), "");
     let up = shape(BOX, &boxed(&para("Turned")), r#"vert="vert270""#);
@@ -782,4 +791,49 @@ fn edits_around_old_drawings_do_not_wait_for_their_code() {
         kept.push(String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap().contains("w:pict"));
     }
     assert_eq!(kept, [true, true, true, true, false, false, false, false]);
+}
+
+#[test]
+fn two_people_paste_different_pictures_at_once() {
+    let picture = |x: i64, id: &str| anchored(OVER, &at(("column", x), ("paragraph", 100)), (60, 50), &PICTURE.replace("rIdPic", id));
+    let mut pkg = office_core::opc::Package::read(&doc(&(picture(0, "rIdOne") + &picture(200, "rIdTwo")), &para("Header"))).unwrap();
+    let mut xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    // (The header has neither.)
+    for (name, bytes, id) in [("word/media/q.png", [4, 5, 6], "rIdOne"), ("word/media/r.png", [7, 8, 9], "rIdTwo")] {
+        pkg.put(name, bytes.to_vec(), "image/png");
+        xml = xml.replace(id, &pkg.relate("word/document.xml", office_core::opc::rels::kind::IMAGE, name).unwrap());
+    }
+    pkg.replace("word/document.xml", xml.into_bytes()).unwrap();
+    let bytes = pkg.to_bytes().unwrap();
+    let views: Vec<WordView> = (0..2).map(|_| WordView::open(&bytes).unwrap()).collect();
+    let mut room = office_engine::collab::TestRoom::from_views(views);
+    let mut host = FixedMeasurer::default();
+    for (view, nth) in room.views.iter_mut().zip(0..) {
+        let (x, y, ..) = pictures(&view.paint(&mut host, 0).items)[nth];
+        click(view, &mut host, 0, x + 5.0, y + 5.0).unwrap();
+        let (text, json) = view.copy();
+        view.edit_header_footer(0, StoryKind::Header);
+        view.paste(&text, Some(&json));
+    }
+    room.sync();
+    for view in &mut room.views {
+        let pkg = office_core::opc::Package::read(&view.save().unwrap()).unwrap();
+        let mut found = Vec::new();
+        for part in pkg.part_names().filter(|n| n.starts_with("word/header") && n.ends_with(".xml")) {
+            let rels = pkg.rels(part).unwrap();
+            drawings_in(&pkg.xml(part).unwrap().root, &mut |id| {
+                found.push(pkg.part(&pkg.target(part, rels.get(id).unwrap()).unwrap()).unwrap().to_vec());
+            });
+        }
+        found.sort();
+        assert_eq!(found, [vec![4, 5, 6], vec![7, 8, 9]]);
+    }
+}
+
+/// The relationship of each picture in some markup.
+fn drawings_in(el: &Element, f: &mut dyn FnMut(&str)) {
+    if let Some(id) = el.attr_ns(ns::R, "embed") {
+        f(id);
+    }
+    el.elements().for_each(|e| drawings_in(e, f));
 }
