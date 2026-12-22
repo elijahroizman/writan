@@ -86,6 +86,19 @@ export async function supportsCasWrite(): Promise<boolean> {
   return casWriteSupported
 }
 
+/** The file isn't what the save expected: something else changed, moved or deleted it. Nothing was written. */
+export class SaveConflict extends Error {}
+
+/** What a write checks or keeps first. */
+export interface WriteGuard {
+  /** Fails with `SaveConflict` unless the file there has this digest. */
+  expectedSha256?: string
+  /** Puts the file that's there into its version history first, whatever the setting, and fails if it can't. */
+  keepCurrent?: boolean
+  /** Only as a new file. */
+  noClobber?: boolean
+}
+
 /**
  * Save bytes to a file. `history` also keeps this version in the file's version history, named
  * `label` if given (see src-tauri/src/history.rs). Returns the SHA-256 hex digest when saved in Tauri.
@@ -93,9 +106,10 @@ export async function supportsCasWrite(): Promise<boolean> {
 export async function writeFile(
   path: string,
   bytes: Uint8Array,
-  opts: { history?: boolean; label?: string; noClobber?: boolean; expectedSha256?: string } = {},
+  opts: WriteGuard & { history?: boolean; label?: string } = {},
 ): Promise<string | undefined> {
   if (!isTauri) {
+    if (opts.keepCurrent) keepInBrowserHistory(path)
     if (opts.history) browserHistory(path, bytes, opts.label)
     browserFiles.set(path, bytes)
     download(basename(path), bytes)
@@ -105,9 +119,16 @@ export async function writeFile(
   const headers: Record<string, string> = { 'x-path': encodeURIComponent(path) }
   if (opts.noClobber) headers['x-no-clobber'] = '1'
   if (opts.expectedSha256) headers['x-expected-sha256'] = opts.expectedSha256
+  if (opts.keepCurrent) headers['x-keep-current'] = '1'
   if (opts.history) headers['x-history'] = '1'
   if (opts.history && opts.label?.trim()) headers['x-history-label'] = encodeURIComponent(opts.label.trim())
-  return await invoke<string>('write_file', bytes, { headers })
+  try {
+    return await invoke<string>('write_file', bytes, { headers })
+  } catch (err) {
+    // The code src-tauri/src/files.rs answers with, from another computer too.
+    if (String(err).includes('__WRITAN_CONFLICT__')) throw new SaveConflict('The file changed since it was opened.')
+    throw err
+  }
 }
 
 // ── Version history
@@ -132,6 +153,14 @@ function browserHistory(path: string, bytes: Uint8Array, label?: string) {
   if (!list.length && old) list.unshift({ version: { id: `${time}-o`, hash: '', time: time - 1, size: old.length, source: 'original' }, bytes: old })
   list.unshift({ version: { id: `${time}-${list.length}`, hash: '', time, size: bytes.length, label: label?.trim() || undefined, source: 'save' }, bytes: bytes.slice() })
   browserVersions.set(path, list)
+}
+
+function keepInBrowserHistory(path: string) {
+  const old = browserFiles.get(path)
+  if (!old) return
+  const list = browserVersions.get(path) ?? []
+  const time = Date.now()
+  browserVersions.set(path, [{ version: { id: `${time}-k${list.length}`, hash: '', time: time - 1, size: old.length, source: 'outside' }, bytes: old }, ...list])
 }
 
 /** A file's saved versions, newest first. */
@@ -549,6 +578,23 @@ export async function askSaveChanges(name: string): Promise<'save' | 'discard' |
     cancelValue: 'cancel',
   })
   return answer as 'save' | 'discard' | 'cancel'
+}
+
+/** Asks what to do with a save when the file changed since it was opened. `again`: it changed once more while they chose. */
+export async function askSaveConflict(name: string, again: boolean): Promise<'compare' | 'both' | 'replace' | 'cancel'> {
+  const answer = await showDialog({
+    kind: 'warning',
+    title: again ? `“${name}” changed on disk again` : `“${name}” changed on disk`,
+    message: `${again ? 'It was changed once more while you were choosing.' : 'It was changed in another app or another tab since you opened it here.'} Keep both saves your version as a new file next to it. Replace saves over it and keeps the other version in version history.`,
+    buttons: [
+      { label: 'Replace', value: 'replace', danger: true },
+      { label: 'Cancel', value: 'cancel' },
+      { label: 'Compare', value: 'compare' },
+      { label: 'Keep both', value: 'both', primary: true },
+    ],
+    cancelValue: 'cancel',
+  })
+  return answer as 'compare' | 'both' | 'replace' | 'cancel'
 }
 
 export async function setFullscreen(on: boolean): Promise<void> {

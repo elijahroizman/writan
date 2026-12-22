@@ -67,7 +67,9 @@ fn history_worker() -> &'static std::sync::mpsc::SyncSender<HistoryJob> {
 /// hex SHA-256 digest.
 ///
 /// With `x-expected-sha256`, verifies the existing on-disk file first and
-/// fails with `__WRITAN_CONFLICT__` if it changed externally.
+/// fails with `__WRITAN_CONFLICT__` if it changed externally, up to the moment it's replaced.
+/// With `x-keep-current`, the file on disk goes into version history first, whether or not
+/// history is on, and nothing is saved if it can't be kept.
 /// With an `x-history` header the save is also kept in version history (see history.rs),
 /// named by the percent-encoded `x-history-label` if there is one.
 #[tauri::command(async)]
@@ -83,8 +85,13 @@ pub fn write_file<R: tauri::Runtime>(
     };
     let no_clobber = header("x-no-clobber").is_some();
     let expected = header("x-expected-sha256");
+    let keep_current = header("x-keep-current").is_some();
     // Another computer's file is saved there, without this computer's version history.
     if let Some((id, there)) = crate::remote::split(&path.to_string_lossy()) {
+        if keep_current {
+            // Its Writan would save without keeping the file, so don't send it.
+            return Err("Writan can’t keep the other version on that computer yet, so nothing was replaced. Choose Keep both instead.".into());
+        }
         return crate::remote::client::block(crate::remote::client::write(
             id.into(),
             there.into(),
@@ -93,16 +100,21 @@ pub fn write_file<R: tauri::Runtime>(
             no_clobber,
         ));
     }
-    if no_clobber {
-        return save_local(&path, bytes, true);
-    }
-    check_unchanged(&path, expected)?;
+    let seen = check_unchanged(&path, expected.filter(|_| !no_clobber))?;
     let history = header("x-history").and_then(|_| crate::history::history_root(&app));
     let label = header("x-history-label").map(percent_decode).transpose()?;
-    if let Some(root) = &history {
-        crate::history::remember_original(root, &path);
-    }
-    let digest = save_local(&path, bytes, false)?;
+    let keep_in = if keep_current {
+        Some(
+            crate::history::history_root(&app)
+                .ok_or_else(|| not_kept("Writan's data folder is missing"))?,
+        )
+    } else {
+        if let Some(root) = &history {
+            crate::history::remember_original(root, &path);
+        }
+        None
+    };
+    let digest = save_local(&path, bytes, no_clobber, seen, keep_in.as_deref())?;
     if let Some(root) = history {
         let disk = crate::history::stamp(&path);
         // Pin an already-stored object under history's lock so GC cannot delete it while queued,
@@ -124,17 +136,43 @@ pub fn write_file<R: tauri::Runtime>(
     Ok(digest)
 }
 
+const CONFLICT: &str = "__WRITAN_CONFLICT__";
+
+/// What tells that a file was replaced or written to, without reading it.
+#[derive(PartialEq, Clone, Copy, Debug)]
+struct Seen {
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+    /// Seconds and nanoseconds of the last status change, and the inode.
+    #[cfg(unix)]
+    changed: (i64, i64, u64),
+}
+
+fn seen(path: &Path) -> std::io::Result<Seen> {
+    let meta = fs::metadata(path)?;
+    Ok(Seen {
+        size: meta.len(),
+        modified: meta.modified().ok(),
+        #[cfg(unix)]
+        changed: {
+            use std::os::unix::fs::MetadataExt;
+            (meta.ctime(), meta.ctime_nsec(), meta.ino())
+        },
+    })
+}
+
 /// With `expected`, fails with `__WRITAN_CONFLICT__` unless the file on disk still has that digest.
-fn check_unchanged(path: &Path, expected: Option<&str>) -> Result<(), String> {
+/// Returns how the file looked just before it was read.
+fn check_unchanged(path: &Path, expected: Option<&str>) -> Result<Option<Seen>, String> {
     let Some(expected) = expected else {
-        return Ok(());
+        return Ok(None);
     };
     // A file that changed or went away is a conflict the app asks about. One that can't be
     // read stops the save: Writan can't tell what it would replace.
-    match crate::history::sha256_file(path) {
-        Ok(actual) if actual.eq_ignore_ascii_case(expected) => Ok(()),
-        Ok(_) => Err("__WRITAN_CONFLICT__".into()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("__WRITAN_CONFLICT__".into()),
+    match seen(path).and_then(|s| Ok((s, crate::history::sha256_file(path)?))) {
+        Ok((s, actual)) if actual.eq_ignore_ascii_case(expected) => Ok(Some(s)),
+        Ok(_) => Err(CONFLICT.into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(CONFLICT.into()),
         Err(e) => Err(format!(
             "Couldn't check “{}” before saving: {e}",
             display_name(&path.to_string_lossy())
@@ -142,13 +180,58 @@ fn check_unchanged(path: &Path, expected: Option<&str>) -> Result<(), String> {
     }
 }
 
-/// Writes `bytes` to `path` atomically; with `no_clobber`, only as a new file. Returns the digest.
-fn save_local(path: &Path, bytes: &[u8], no_clobber: bool) -> Result<String, String> {
+fn not_kept(why: impl std::fmt::Display) -> String {
+    format!("Couldn't keep the version that's there now, so nothing was replaced: {why}")
+}
+
+/// The last thing before a save replaces the file: with `keep_in`, keeps it in the version history
+/// there. Then fails with `__WRITAN_CONFLICT__` if it isn't the file that was `expected` or kept.
+fn before_replace(
+    path: &Path,
+    mut expected: Option<Seen>,
+    keep_in: Option<&Path>,
+) -> Result<(), String> {
+    if let Some(root) = keep_in {
+        let kept = crate::history::keep_current(root, path).map_err(not_kept)?;
+        let now = check_unchanged(path, Some(&kept))?;
+        if expected.is_some() && expected != now {
+            return Err(CONFLICT.into());
+        }
+        expected = now;
+    }
+    if expected.is_some() && seen(path).ok() != expected {
+        return Err(CONFLICT.into());
+    }
+    Ok(())
+}
+
+/// Writes `bytes` to `path` atomically; with `no_clobber`, only as a new file. Otherwise
+/// `before_replace` has the last word. Returns the digest.
+fn save_local(
+    path: &Path,
+    bytes: &[u8],
+    no_clobber: bool,
+    expected: Option<Seen>,
+    keep_in: Option<&Path>,
+) -> Result<String, String> {
+    let mut refused = None;
     let written = if no_clobber {
         atomic_write_noclobber(path, bytes)
     } else {
-        atomic_write(path, bytes)
+        atomic_write_with(
+            path,
+            |file| file.write_all(bytes),
+            || {
+                before_replace(path, expected, keep_in).map_err(|why| {
+                    refused = Some(why);
+                    std::io::Error::other("refused")
+                })
+            },
+        )
     };
+    if let Some(why) = refused {
+        return Err(why);
+    }
     written.map_err(|e| {
         if no_clobber && e.kind() == std::io::ErrorKind::AlreadyExists {
             "Choose a new file name for the OCR copy.".into()
@@ -170,10 +253,8 @@ pub(crate) fn write_local(
     expected: Option<&str>,
     no_clobber: bool,
 ) -> Result<String, String> {
-    if !no_clobber {
-        check_unchanged(path, expected)?;
-    }
-    save_local(path, bytes, no_clobber)
+    let seen = check_unchanged(path, expected.filter(|_| !no_clobber))?;
+    save_local(path, bytes, no_clobber, seen, None)
 }
 
 /// Lets the frontend verify at runtime that `write_file` enforces `x-expected-sha256`
@@ -472,8 +553,9 @@ pub(crate) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     (ab.len() - i).cmp(&(bb.len() - j))
 }
 
+#[cfg(test)]
 fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    atomic_write_with(path, |file| file.write_all(bytes))
+    atomic_write_with(path, |file| file.write_all(bytes), || Ok(()))
 }
 
 fn new_temp_in(dir: &Path) -> std::io::Result<tempfile::NamedTempFile> {
@@ -505,9 +587,12 @@ fn parent_dir(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
+/// `ready` runs once the new file is complete, right before it replaces the one at `path`, and can
+/// still stop that.
 fn atomic_write_with(
     path: &Path,
     write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+    ready: impl FnOnce() -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     // Saving through a symlink changes the file it points to and keeps the link.
     let linked = fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
@@ -534,6 +619,7 @@ fn atomic_write_with(
     if let Ok(meta) = fs::metadata(path) {
         tmp.as_file().set_permissions(meta.permissions())?;
     }
+    ready()?;
     // NamedTempFile removes partial writes and failed replacements when it is dropped.
     tmp.persist(path).map_err(|e| e.error)?;
     sync_dir(dir);
@@ -623,6 +709,91 @@ mod tests {
     }
 
     #[test]
+    fn a_replace_keeps_what_it_replaces_or_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("history");
+        let file = dir.path().join("notes.md");
+        fs::write(&file, b"theirs").unwrap();
+        let shown = crate::history::sha256_hex(b"theirs");
+        let seen = check_unchanged(&file, Some(&shown)).unwrap();
+        save_local(&file, b"mine", false, seen, Some(&root)).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"mine");
+        assert_eq!(
+            crate::history::read_object(&root, &shown).unwrap(),
+            b"theirs"
+        );
+
+        // History that can't be written: a file is where its folder should be.
+        let blocked = dir.path().join("blocked");
+        fs::write(&blocked, b"").unwrap();
+        let error = save_local(&file, b"more", false, None, Some(&blocked)).unwrap_err();
+        assert!(error.contains("nothing was replaced"), "{error}");
+        assert_eq!(fs::read(&file).unwrap(), b"mine");
+    }
+
+    /// A sync tool changes the file while the save writes its own copy, the slow part.
+    #[test]
+    fn a_change_during_the_write_is_a_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("history");
+        let file = dir.path().join("notes.md");
+        for keep_in in [None, Some(root.as_path())] {
+            for replaced in [false, true] {
+                fs::write(&file, b"first").unwrap();
+                let before = check_unchanged(&file, Some(&crate::history::sha256_hex(b"first")))
+                    .unwrap()
+                    .unwrap();
+                let mut refused = None;
+                atomic_write_with(
+                    &file,
+                    |tmp| {
+                        if replaced {
+                            let other = dir.path().join("synced");
+                            fs::write(&other, b"later")?;
+                            fs::rename(&other, &file)?;
+                        } else {
+                            fs::write(&file, b"later, longer")?;
+                        }
+                        tmp.write_all(b"mine")
+                    },
+                    || {
+                        before_replace(&file, Some(before), keep_in).map_err(|why| {
+                            refused = Some(why);
+                            std::io::Error::other("refused")
+                        })
+                    },
+                )
+                .unwrap_err();
+                assert_eq!(refused.as_deref(), Some(CONFLICT));
+                assert!(fs::read(&file).unwrap().starts_with(b"later"));
+            }
+        }
+        // Nothing half-written is left beside it.
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    /// Without a digest to expect, the version kept is still the one that was there at the end.
+    #[test]
+    fn a_replace_keeps_a_change_made_during_the_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("history");
+        let file = dir.path().join("notes.md");
+        fs::write(&file, b"first").unwrap();
+        atomic_write_with(
+            &file,
+            |tmp| {
+                fs::write(&file, b"later")?;
+                tmp.write_all(b"mine")
+            },
+            || before_replace(&file, None, Some(&root)).map_err(std::io::Error::other),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"mine");
+        let kept = crate::history::sha256_hex(b"later");
+        assert_eq!(crate::history::read_object(&root, &kept).unwrap(), b"later");
+    }
+
+    #[test]
     fn writes_atomically() {
         let dir = std::env::temp_dir().join(format!("workspace-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -682,10 +853,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("notes.md");
         fs::write(&file, b"original").unwrap();
-        let err = atomic_write_with(&file, |tmp| {
-            tmp.write_all(b"partial")?;
-            Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
-        })
+        let err = atomic_write_with(
+            &file,
+            |tmp| {
+                tmp.write_all(b"partial")?;
+                Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
+            },
+            || Ok(()),
+        )
         .unwrap_err();
         assert!(save_error(&err).contains("disk is full"));
         assert_eq!(fs::read(&file).unwrap(), b"original");

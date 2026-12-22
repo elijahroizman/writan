@@ -1,7 +1,8 @@
 import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, FileDown, FileStack, FileWarning, FolderOpen, History, Menu, Minus, PanelLeft, PanelRight, Plus, Save, SaveOff, Square, Users, X } from 'lucide-react'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
-import { autosaveBlock, useAutosaveStatus } from '../lib/autosave'
-import { isLinux, isMac, isOmarchy, isTauri, isWindows, revealInFinder, revealLabel, showError } from '../lib/platform'
+import { showDialog } from '../lib/dialogs'
+import { autosaveBlock, retryAutosave, useAutosaveStatus } from '../lib/autosave'
+import { isLinux, isMac, isOmarchy, isTauri, isWindows, revealInFinder, revealLabel } from '../lib/platform'
 import { keyLabel } from '../lib/keys'
 import { NARROW_TITLEBAR, useTileFit } from '../state/tileFit'
 import { displayPath, isRemotePath } from '../lib/remote'
@@ -565,6 +566,20 @@ function PanelToggles() {
   )
 }
 
+async function explainFailedAutosave(tabId: string, reason: string) {
+  const answer = await showDialog({
+    kind: 'error',
+    title: 'Couldn’t autosave',
+    message: `${/[.!?…]$/.test(reason) ? reason : `${reason}.`} Writan will keep trying.`,
+    buttons: [
+      { label: 'Close', value: 'close' },
+      { label: 'Try now', value: 'retry', primary: true },
+    ],
+    cancelValue: 'close',
+  })
+  if (answer === 'retry') retryAutosave((t) => t.id === tabId)
+}
+
 /** Where the active tab autosaves to, and how the last autosave went; clickable when saving enables autosave. */
 function AutosaveChip() {
   const activeId = useWorkspace((s) => s.activeId)
@@ -634,9 +649,17 @@ function AutosaveChip() {
     // A button, since macOS shows no tooltip here: clicking says why.
     const reason = status.message || 'The file couldn’t be written.'
     return (
-      <button type="button" className="autosave-chip error" title={reason} onClick={() => void showError(reason, 'Couldn’t autosave')}>
+      <button type="button" className="autosave-chip error" title={reason} onClick={() => void explainFailedAutosave(tab.id, reason)}>
         <CircleAlert size={14} />
-        <span>Couldn’t autosave</span>
+        <span>Couldn’t autosave. Will try again</span>
+      </button>
+    )
+  } else if (status?.state === 'conflict' && tab.dirty) {
+    // Save finds the same conflict and asks which version to keep.
+    return (
+      <button type="button" className="autosave-chip error" title={status.message} onClick={() => void useWorkspace.getState().save(tab.id)}>
+        <CircleAlert size={14} />
+        <span>Not saved. Choose a version</span>
       </button>
     )
   } else if (status?.state === 'saving') {

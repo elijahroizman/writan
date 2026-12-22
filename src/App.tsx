@@ -32,7 +32,7 @@ import { kindFromPath } from './lib/kinds'
 import { engineKindOf, type EngineKind } from './engine/kind'
 import { blurNonModalOverlay } from './lib/editorFocus'
 import * as platform from './lib/platform'
-import { flushAutosave, startAutosave } from './lib/autosave'
+import { flushAutosave, holdAutosave, startAutosave } from './lib/autosave'
 import { isRemotePath, startRemote, useRemote } from './lib/remote'
 import { useAi } from './state/ai'
 import { installUpdateIfReady as installUpdate, openUpdatePanel, scheduleUpdateChecks as startUpdateChecks } from './state/update'
@@ -652,6 +652,8 @@ let restarting = false
 async function confirmDiscardAll(): Promise<boolean> {
   persistSession()
   sessionFrozen = true
+  const resume: (() => void)[] = []
+  let leaving = false
   try {
     const review = async (tabs: DocTab[]) => {
       for (const tab of tabs) {
@@ -661,6 +663,8 @@ async function confirmDiscardAll(): Promise<boolean> {
         if (guest && (await collabHooks.settled(tab.id))) continue
         if (!guest && !useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.dirty) continue
         useWorkspace.getState().activate(tab.id)
+        // Until every question is answered: a tab whose changes were discarded mustn't save them after all.
+        resume.push(holdAutosave(tab.id))
         const choice = await platform.askSaveChanges(tab.title)
         if (choice === 'cancel' || (choice === 'save' && (!(await useWorkspace.getState().save(tab.id)) || useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.dirty))) return false
       }
@@ -681,10 +685,13 @@ async function confirmDiscardAll(): Promise<boolean> {
     await loadRecovery()
       .then((m) => m.discardRecovery())
       .catch((err) => console.error('Failed to discard crash recovery:', err))
+    leaving = true
     return true
   } catch (err) {
     sessionFrozen = false
     throw err
+  } finally {
+    if (!leaving) for (const go of resume) go()
   }
 }
 
