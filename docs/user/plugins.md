@@ -14,7 +14,7 @@ LaTeX works like Markdown: source and preview side by side, and ⌘E (Ctrl+E on 
 
 Typing `\` lists LaTeX's commands, as VS Code's LaTeX extension does: `\frac{}{}`, `\section{}`, `\alpha` and the rest. Keep typing to narrow the list, then press Tab or Return to put one in; Tab then moves between its braces. `\begin{` lists the environments and adds the matching `\end`, `\ref{` lists the document's labels, and commands made with `\newcommand` are listed too.
 
-LaTeX compiles with the TeX installed on your computer a few seconds after you stop typing (set how long in **Settings › Plugins**). The PDF shows in Writan's own viewer, and errors and the outline are in the sidebar. A document compiles from the folder it's saved in, so `\input` and pictures beside it work.
+LaTeX compiles with the TeX installed on your computer a few seconds after you stop typing (set how long in **Settings › Plugins**). The PDF shows in Writan's own viewer, and errors and the outline are in the sidebar. Click an error or warning to go to its line; if it's in an included file, that file opens. When an error cuts the PDF short, the preview goes back to your place once it's whole again. A document compiles from the folder it's saved in, so `\input` and pictures beside it work.
 
 ### Moving between source and PDF
 
