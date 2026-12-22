@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 use office_core::model::{Block, Body, Document, Inline};
 use office_core::xml::{ns, Element};
-use office_engine::flow::{BlockBox, FlowLayout, Keep, TableBox};
+use office_engine::flow::{self, BlockBox, FlowLayout, Keep, TableBox};
 use office_engine::measure::Measurer;
 use office_engine::para::LineEnd;
 
@@ -107,7 +107,7 @@ pub(crate) struct PaginationCache {
     pub(crate) pages: Vec<PageCheckpoint>,
     pub(crate) section_page_counts: Vec<usize>,
     /// Where each section could go on under the one before, whether or not it did.
-    pub(super) joins: Vec<Option<Join>>,
+    joins: Vec<Option<Join>>,
     /// The pages as paginated, each showing one section, when some page shows several.
     split_pages: Option<Vec<Page>>,
     pub(crate) endnotes: Option<CachedEndnotes>,
@@ -123,13 +123,13 @@ pub(crate) struct PaginationCache {
 /// The room left under a section's last line for a continuous section to start in: where it starts
 /// on the page, and where the room ends.
 #[derive(Copy, Clone, Debug, PartialEq)]
-pub(super) struct Join {
+struct Join {
     y: f64,
     bottom: f64,
 }
 
 impl Join {
-    pub(super) fn same(a: Option<Join>, b: Option<Join>) -> bool {
+    fn same(a: Option<Join>, b: Option<Join>) -> bool {
         match (a, b) {
             (Some(a), Some(b)) => (a.y - b.y).abs() < 1e-4 && (a.bottom - b.bottom).abs() < 1e-4,
             (None, None) => true,
@@ -393,24 +393,98 @@ struct UnitStream {
     units: Vec<Unit>,
     next_block: usize,
     total_blocks: usize,
+    /// For a section whose columns have different widths.
+    fitting: Option<Fitting>,
+}
+
+/// Lays each block out across the column it's cut into, as its units are built. One that goes on
+/// into a narrower column is laid out across that one in both, from the column it starts in.
+#[derive(Default)]
+struct Fitting {
+    /// The column's width, and the block it starts in.
+    width: f64,
+    from: usize,
+    /// The blocks that go on into a narrower column, in order, with its width.
+    narrowed: Vec<(usize, f64)>,
+    /// The block that goes on from before the stream, which stays where it was put there: what it
+    /// goes around can be in that column.
+    kept: Option<usize>,
+    /// The next column to start is one to cut again with those.
+    again: bool,
+    /// The blocks laid out again, as they were: those that turn out to go in the next column are put
+    /// back, so an edit can stop where the columns come out as before.
+    before: Vec<(usize, BlockBox)>,
+}
+
+impl Fitting {
+    /// Puts the blocks from `from` on back as they were. (`before` is in their order.)
+    fn put_back(&mut self, blocks: &mut [BlockBox], from: usize) {
+        while let Some((k, before)) = self.before.pop_if(|b| b.0 >= from) {
+            blocks[k] = before;
+        }
+    }
 }
 
 impl UnitStream {
-    fn new(start_block: usize, total_blocks: usize) -> Self {
-        Self { units: Vec::new(), next_block: start_block.min(total_blocks), total_blocks }
+    fn new(start_block: usize, total_blocks: usize, fitted: bool) -> Self {
+        let fitting = fitted.then(Fitting::default);
+        Self { units: Vec::new(), next_block: start_block.min(total_blocks), total_blocks, fitting }
     }
 
-    fn ensure(&mut self, idx: usize, view: &WordView, si: usize, footnotes: &HashMap<String, usize>) -> bool {
-        if idx < self.units.len() {
-            return true;
+    /// Starts a column this wide at unit `first`. When the block it goes on with is wider, drops
+    /// that block's units and answers true: it's to be cut again from the column it starts in,
+    /// laid out across this one.
+    fn start_column(&mut self, view: &mut WordView, si: usize, first: usize, width: f64) -> bool {
+        let Some(f) = &mut self.fitting else { return false };
+        let blocks = &mut view.sections[si].flow.blocks;
+        let (block, goes_on) = self.units.get(first).map_or((self.next_block, false), |u| (u.block, u.sub > 0));
+        let too_wide = goes_on && blocks[block].across().is_some_and(|w| w > width + 0.01);
+        let from = block + usize::from(goes_on && !too_wide);
+        f.put_back(blocks, from);
+        if !goes_on {
+            // (The columns a block goes on through can all be cut again.)
+            f.before.clear();
         }
-        let body: &[Block] = match &view.doc.body {
-            Body::Flow { blocks } => blocks,
-            _ => &[],
-        };
-        let blocks = &view.sections[si].flow.blocks;
+        self.units.truncate(self.units.partition_point(|u| u.block < from));
+        self.next_block = from;
+        (f.width, f.from) = (width, block);
+        if !std::mem::replace(&mut f.again, too_wide) {
+            // (One that starts further on after all is as wide as the column it starts in.)
+            f.narrowed.truncate(f.narrowed.partition_point(|n| n.0 < from));
+        }
+        if too_wide {
+            f.narrowed.push((block, width));
+        }
+        too_wide
+    }
+
+    /// Lays block `k` out across the column, or the narrower one it goes on into, and places it
+    /// under the ones before.
+    fn fit(&mut self, view: &mut WordView, host: &mut dyn Measurer, si: usize, k: usize) {
+        let Some(f) = &mut self.fitting else { return };
+        let start = f.from;
+        let width = f.narrowed.binary_search_by_key(&k, |n| n.0).map_or(f.width, |i| f.narrowed[i].1);
+        if view.sections[si].flow.blocks[k].across().is_some_and(|w| (w - width).abs() > 0.01) {
+            f.before.push((k, view.lay_across(host, si, k, width)));
+        }
+        if f.kept != Some(k) {
+            view.stack_block(host, si, start, k);
+        }
+    }
+
+    fn ensure(&mut self, idx: usize, view: &mut WordView, host: &mut dyn Measurer, si: usize, footnotes: &HashMap<String, usize>) -> bool {
         while self.units.len() <= idx && self.next_block < self.total_blocks {
             let bi = self.next_block;
+            self.fit(view, host, si, bi);
+            // (A drop cap's place is the top of the paragraph it's beside.)
+            if self.fitting.is_some() && flow::cap_beside(&view.sections[si].flow.blocks, bi) {
+                self.fit(view, host, si, bi + 1);
+            }
+            let body: &[Block] = match &view.doc.body {
+                Body::Flow { blocks } => blocks,
+                _ => &[],
+            };
+            let blocks = &view.sections[si].flow.blocks;
             let mut sub = 0;
             let from = self.units.len();
             push_block_units(&blocks[bi], bi, &mut sub, 0.0, body, footnotes, &mut self.units);
@@ -577,7 +651,7 @@ fn balance_last_page(
     host: &mut dyn Measurer,
     si: usize,
     sec_start: usize,
-    ncols: usize,
+    columns: &[(f64, f64)],
     (ids, note_w): (&HashMap<String, usize>, f64),
     pages: &mut Vec<Page>,
     checkpoints: &mut Vec<PageCheckpoint>,
@@ -592,24 +666,36 @@ fn balance_last_page(
     }
     let (slot, start_block, start_sub) = (checkpoints[k0].slot, checkpoints[k0].start_block, checkpoints[k0].start_sub);
     let room = on_page.iter().map(|p| p.notes_bottom - p.body_y).fold(0.0, f64::max);
-    let flow = &view.sections[si].flow;
-    let (total, flow_height) = (flow.blocks.len(), flow.height);
-    let mut stream = UnitStream::new(start_block, total);
-    stream.ensure(usize::MAX - 1, view, si, ids);
-    // All of the first paragraph, for keeping its lines together, though it can start before the page.
-    let (units, begin) = (&stream.units, start_sub);
-    if begin >= units.len() {
-        return None;
+    let (total, ncols) = (view.sections[si].flow.blocks.len(), columns.len());
+    let fitted = super::uneven(&view.sections[si].section);
+    let mut stream = UnitStream::new(start_block, total, fitted);
+    // The blocks as they are, for when it can't be done, and the one that goes on from the page
+    // before, whose width is set.
+    let before = if fitted { view.sections[si].flow.blocks[start_block..].to_vec() } else { Vec::new() };
+    let set = before.first().filter(|_| start_sub > 0).and_then(BlockBox::across);
+    if let Some(f) = &mut stream.fitting {
+        f.kept = set.map(|_| start_block);
     }
+    let start = |stream: &mut UnitStream| {
+        if let Some(f) = &mut stream.fitting {
+            f.narrowed = set.map(|w| (start_block, w)).into_iter().collect();
+            f.again = true;
+        }
+    };
+    start(&mut stream);
+    stream.start_column(view, si, 0, columns[slot.0].1);
+    stream.ensure(usize::MAX - 1, view, host, si, ids);
+    // All of the first paragraph, for keeping its lines together, though it can start before the page.
+    let begin = start_sub;
     let mut heights: HashMap<usize, f64> = HashMap::new();
-    for &n in units[begin..].iter().flat_map(|u| &u.notes) {
+    for &n in stream.units.iter().skip(begin).flat_map(|u| &u.notes) {
         let h = view.note_cached(host, n, note_w).map_or(0.0, |c| c.flow.height);
         heights.insert(n, h);
     }
-    // The notes of the lines from `a` to `b`, once each, and the room they take.
-    let notes_of = |a: usize, b: usize| -> (Vec<usize>, f64) {
+    // The notes of these lines, once each, and the room they take.
+    let notes_of = |units: &[Unit]| -> (Vec<usize>, f64) {
         let mut found: Vec<usize> = Vec::new();
-        for &n in units[a..b].iter().flat_map(|u| &u.notes) {
+        for &n in units.iter().flat_map(|u| &u.notes) {
             if !found.contains(&n) {
                 found.push(n);
             }
@@ -618,50 +704,67 @@ fn balance_last_page(
         (found, h)
     };
     // Where each column starts, at height `h`, if the lines go in the columns there are.
-    let cut_at = |h: f64| -> Option<Vec<usize>> {
+    let cut_at = |view: &mut WordView, host: &mut dyn Measurer, stream: &mut UnitStream, h: f64| -> Option<Vec<usize>> {
+        start(stream);
         let mut starts = vec![begin];
-        let (mut first, mut top, mut i) = (begin, units[begin].top, begin + 1);
-        while i < units.len() {
-            if units[i].bottom - top > h + 0.01 {
-                let cut = adjust(units, i, first);
-                starts.push(cut);
-                if slot.0 + starts.len() > ncols {
-                    return None;
-                }
-                (first, top, i) = (cut, units[cut].top, cut + 1);
+        while let Some(&first) = starts.last() {
+            let (_, width) = *columns.get(slot.0 + starts.len() - 1)?;
+            if stream.start_column(view, si, first, width) {
+                // Back to the column where the block that's too wide starts.
+                starts.retain(|&s| s <= stream.units.len());
                 continue;
             }
-            i += 1;
+            let mut i = first + 1;
+            while stream.ensure(i, view, host, si, ids) && stream.units[i].bottom - stream.units[first].top <= h + 0.01 {
+                i += 1;
+            }
+            if i >= stream.units.len() {
+                return Some(starts);
+            }
+            starts.push(adjust(&stream.units, i, first));
         }
-        Some(starts)
+        None
     };
     // Where each column starts, at height `h`, if they all fit with their notes.
-    let fits = |h: f64| -> Option<Vec<usize>> {
-        let starts = cut_at(h)?;
+    let fits = |view: &mut WordView, host: &mut dyn Measurer, stream: &mut UnitStream, h: f64| -> Option<Vec<usize>> {
+        let starts = cut_at(view, host, stream, h)?;
         let fit = |c: usize| {
-            let (a, b) = (starts[c], starts.get(c + 1).copied().unwrap_or(units.len()));
-            lowest(&units[a..b]) - units[a].top + notes_of(a, b).1 <= room + 0.01
+            let on = &stream.units[starts[c]..starts.get(c + 1).copied().unwrap_or(stream.units.len())];
+            lowest(on) - on[0].top + notes_of(on).1 <= room + 0.01
         };
         (0..starts.len()).all(fit).then_some(starts)
     };
     // From the tallest line to the longest column as paginated, which fits.
-    let tallest = units[begin..].iter().map(|u| u.bottom - u.top).fold(0.0, f64::max);
+    let tallest = stream.units.iter().skip(begin).map(|u| u.bottom - u.top).fold(0.0, f64::max);
     let longest = on_page.iter().map(|p| p.content_bottom - p.top).fold(0.0, f64::max);
-    let (mut lo, mut hi) = (tallest, longest.max(tallest));
-    fits(hi)?;
-    if fits(lo).is_some() {
-        hi = lo;
-    }
-    while hi - lo > 0.5 {
-        let mid = (lo + hi) / 2.0;
-        if fits(mid).is_some() {
-            hi = mid;
-        } else {
-            lo = mid;
+    let mut level = |view: &mut WordView| -> Option<Vec<usize>> {
+        if begin >= stream.units.len() {
+            return None;
         }
+        let (mut lo, mut hi) = (tallest, longest.max(tallest));
+        fits(view, host, &mut stream, hi)?;
+        if fits(view, host, &mut stream, lo).is_some() {
+            hi = lo;
+        }
+        while hi - lo > 0.5 {
+            let mid = (lo + hi) / 2.0;
+            if fits(view, host, &mut stream, mid).is_some() {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        fits(view, host, &mut stream, hi)
+    };
+    let starts = level(view);
+    if fitted {
+        if starts.is_none() {
+            view.sections[si].flow.blocks.splice(start_block.., before);
+        }
+        view.stack(si);
     }
-    let starts = fits(hi)?;
-    let units: Vec<Unit> = units.to_vec();
+    let (starts, units) = (starts?, stream.units);
+    let flow_height = view.sections[si].flow.height;
     pages.truncate(k0);
     checkpoints.truncate(k0);
     let mut next = slot;
@@ -671,7 +774,7 @@ fn balance_last_page(
         let at = (slot.0 + c, slot.1);
         let (top, bottom) = (units[a].top, end.map_or(flow_height.max(units[a].top), |b| units[b].top));
         let start_block_y = view.sections[si].flow.blocks[units[a].block].top_y();
-        let notes = notes_of(a, end.unwrap_or(units.len())).0;
+        let notes = notes_of(on).0;
         let notes = notes.into_iter().map(|n| NoteSlice { note: n, top: 0.0, bottom: heights[&n] }).collect();
         make(view, host, top, bottom, at, on, notes, pages);
         next = next_slot(at, ncols, false);
@@ -1022,7 +1125,8 @@ fn paginate_sections(
             }
             find(if even && has_even_hf { "even" } else { "default" })
         };
-        let flow_height = view.sections[si].flow.height;
+        let mut flow_height = view.sections[si].flow.height;
+        let fitted = super::uneven(&section);
         let total_blocks = view.sections[si].flow.blocks.len();
 
         // The body's height on a page of this section (headers and footers measured on the
@@ -1164,6 +1268,10 @@ fn paginate_sections(
                     }
                     keep += 1;
                 }
+                // (A block that goes on past them might have to be narrower in them.)
+                while fitted && keep > 0 && old_sec_cps[keep - 1].next_sub > 0 {
+                    keep -= 1;
+                }
                 if keep > 0 {
                     for (old_p, old_cp) in old_sec_pages[..keep].iter().zip(&old_sec_cps[..keep]) {
                         let mut p = old_p.clone();
@@ -1190,8 +1298,9 @@ fn paginate_sections(
             }
         }
 
-        let mut stream = UnitStream::new(resume_block, total_blocks);
-        let has_first = !converged && stream.ensure(resume_sub, view, si, &footnotes);
+        let mut stream = UnitStream::new(resume_block, total_blocks, fitted);
+        stream.start_column(view, si, 0, columns[slot.0.min(ncols - 1)].1);
+        let has_first = !converged && stream.ensure(resume_sub, view, host, si, &footnotes);
         let mut first_unit = if has_first { resume_sub } else { stream.units.len() };
         let mut i = first_unit;
         let mut page_top = if has_first { stream.units[first_unit].top } else { prev_page_bottom };
@@ -1214,12 +1323,33 @@ fn paginate_sections(
         let old_under = old_join.filter(|_| old_sec_pages.first().is_some_and(|p| p.joins));
         let old_level = old_sec_cps.last().map(|cp| cp.slot.1).filter(|_| balances(view, si));
 
-        while !converged && stream.ensure(i, view, si, &footnotes) {
+        while !converged {
+            if fresh && stream.start_column(view, si, i, columns[slot.0.min(ncols - 1)].1) {
+                // Back to the column where the block that's too wide starts.
+                while let (Some(cp), Some(_)) = (checkpoints.pop(), pages.pop()) {
+                    index_in_section -= 1;
+                    (slot, carry) = (cp.slot, cp.carry_in);
+                    i = stream.units.partition_point(|u| (u.block, u.sub) < (cp.start_block, cp.start_sub));
+                    if i < stream.units.len() || cp.start_sub == 0 {
+                        break;
+                    }
+                }
+                first_unit = i;
+                continue;
+            }
+            if !stream.ensure(i, view, host, si, &footnotes) {
+                break;
+            }
             if fresh {
+                page_top = stream.units[i].top;
+                if fitted && index_in_section > 0 {
+                    // (Out of the way of the drawings in the column before, it can start higher up.)
+                    pages[sec_start_page + index_in_section - 1].bottom = page_top;
+                }
                 // Check suffix convergence at the start of a fresh page past `dirty_hi`.
                 if let Some((_, dirty_hi, delta, old_height)) = partial {
                     let u0 = &stream.units[i];
-                    if u0.block >= dirty_hi && (index_in_section > 0) {
+                    if u0.block >= dirty_hi && (index_in_section > 0) && !(fitted && u0.sub > 0) {
                         if let Ok(old_start_block) = usize::try_from(u0.block as isize - delta) {
                             let target = (old_start_block, u0.sub);
                             if let Ok(old_k) =
@@ -1241,8 +1371,16 @@ fn paginate_sections(
                                         && same_slot
                                         && carry_eq(&carry, &old_cp.carry_in)
                                         && ((old_p.top + dy) - page_top).abs() < 1e-4
-                                        && ((old_height + dy) - flow_height).abs() < 1e-4
+                                        && (fitted || ((old_height + dy) - flow_height).abs() < 1e-4)
                                     {
+                                        if fitted {
+                                            stream
+                                                .fitting
+                                                .iter_mut()
+                                                .for_each(|f| f.put_back(&mut view.sections[si].flow.blocks, u0.block));
+                                            flow_height = view.stack(si);
+                                            debug_assert!(((old_height + dy) - flow_height).abs() < 1e-4);
+                                        }
                                         for (sp, scp) in old_sec_pages[old_k..].iter().zip(&old_sec_cps[old_k..]) {
                                             if !endnotes_same_as_old && scp.is_endnote_page {
                                                 break;
@@ -1382,7 +1520,7 @@ fn paginate_sections(
                     carry = new_notes.iter().map(|&n| (n, 0.0)).collect();
                     slices.extend(place_notes(view, host, note_w, &mut carry, room, false));
                     page_notes.extend(new_notes);
-                    let has_next = stream.ensure(i + 1, view, si, &footnotes);
+                    let has_next = stream.ensure(i + 1, view, host, si, &footnotes);
                     let (next_top, next_block, next_sub, max_block_read) = if has_next {
                         let nu = &stream.units[i + 1];
                         (nu.top, nu.block, nu.sub, nu.block)
@@ -1497,7 +1635,7 @@ fn paginate_sections(
             page_notes.extend(new_notes);
             // A page break goes on to a new page; a column break to the next column.
             if u_break_after || u_col_break {
-                let has_next = stream.ensure(i + 1, view, si, &footnotes);
+                let has_next = stream.ensure(i + 1, view, host, si, &footnotes);
                 let (next_top, next_block, next_sub, max_block_read) = if has_next {
                     let nu = &stream.units[i + 1];
                     (nu.top, nu.block, nu.sub, nu.block)
@@ -1535,6 +1673,9 @@ fn paginate_sections(
         }
 
         if !converged {
+            if fitted {
+                flow_height = view.stack(si);
+            }
             let last_break_after = stream.units.last().map_or(prev_ended_with_break, |u| u.break_after || u.col_break);
             // (Nothing left but trailing spacing after a page that ended on the last line takes no page.)
             let rest = first_unit < stream.units.len() && page_top < flow_height - 0.01;
@@ -1578,7 +1719,7 @@ fn paginate_sections(
                     };
                 let notes = (&footnotes, note_w);
                 if let Some(next) =
-                    balance_last_page(view, host, si, sec_start_page, ncols, notes, &mut pages, &mut checkpoints, &mut column)
+                    balance_last_page(view, host, si, sec_start_page, &columns, notes, &mut pages, &mut checkpoints, &mut column)
                 {
                     slot = next;
                 }

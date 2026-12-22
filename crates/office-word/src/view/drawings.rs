@@ -663,7 +663,7 @@ impl Shapes<'_> {
         self.specs.leave_box(outside);
         let height = inner.height;
         let flow = Arc::new(FlowLayout {
-            blocks: vec![BlockBox::Preview { path: Path::top(0), y: 0.0, flow: inner, blocks }],
+            blocks: vec![BlockBox::Preview { path: Path::top(0), y: 0.0, flow: inner, blocks, across: width }],
             height,
             ..Default::default()
         });
