@@ -3077,7 +3077,7 @@ fn updating_cross_references_with_tracking_on_is_tracked() {
     let mut host = FixedMeasurer::default();
     let mut v = contract(&CLAUSES, &[r"Clause {REF Term \r|7}, {REF Term \p|above}."]);
     v.set_tracking(true);
-    assert_eq!(v.update_fields(&mut host), FieldsUpdated { found: 2, updated: 1, missing: 0, skipped: 1 });
+    assert_eq!(v.update_fields(&mut host), FieldsUpdated { found: 2, updated: 1, missing: 0, skipped: 1, ..Default::default() });
     assert_eq!(v.revisions().len(), 2);
     assert_eq!(v.update_fields(&mut host).updated, 0, "the deleted number doesn't count");
     v.resolve_revisions(true);
@@ -3111,8 +3111,8 @@ fn cross_references_that_cant_be_worked_out_are_left_and_counted() {
     for (part, from, to) in [
         // Locked against updating, by whoever wrote it.
         ("word/document.xml", begin, r#"<w:fldChar w:fldCharType="begin" w:fldLock="1"/>"#),
-        // Page numbers that start again, and clause numbers all in decimals, aren't drawn yet.
-        ("word/document.xml", "<w:pgSz ", r#"<w:pgNumType w:start="7"/><w:pgSz "#),
+        // Page numbers with the chapter's in front, and clause numbers all in decimals, aren't drawn yet.
+        ("word/document.xml", "<w:pgSz ", r#"<w:pgNumType w:chapStyle="1"/><w:pgSz "#),
         ("word/numbering.xml", r#"<w:lvlText w:val="%1.%2"/>"#, r#"<w:isLgl/><w:lvlText w:val="%1.%2"/>"#),
         // A comment on the number would go with it.
         ("word/document.xml", "<w:t>9</w:t></w:r>", r#"<w:t>9</w:t></w:r><w:commentRangeEnd w:id="1"/>"#),
@@ -3127,6 +3127,22 @@ fn cross_references_that_cant_be_worked_out_are_left_and_counted() {
         assert_eq!(v.update_fields(&mut host), FieldsUpdated { found: 1, skipped: 1, ..Default::default() }, "{to}");
         assert_eq!(last_text(&v), "See 9.");
     }
+}
+
+/// "Annex 2", where Word works the 2 out as it draws it: the file doesn't have it to copy.
+#[test]
+fn a_reference_to_a_heading_numbered_by_a_field_keeps_its_number() {
+    let mut host = FixedMeasurer::default();
+    let mut v = contract(&CLAUSES, &[r"See {REF Term|Annex 2 Term} and {REF Term \r|2}."]);
+    let mut pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let number = r#"<w:r><w:t xml:space="preserve">Annex </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> LISTNUM Annexes </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t>Term</w:t></w:r>"#;
+    let numbered = xml.replacen("<w:r><w:t>Term</w:t></w:r>", number, 1);
+    assert_ne!(numbered, xml);
+    pkg.replace("word/document.xml", numbered.into_bytes()).unwrap();
+    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    assert_eq!(v.update_fields(&mut host), FieldsUpdated { found: 2, skipped: 2, ..Default::default() });
+    assert_eq!(last_text(&v), "See Annex 2 Term and 2.");
 }
 
 #[test]
