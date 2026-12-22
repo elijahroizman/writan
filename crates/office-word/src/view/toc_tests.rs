@@ -540,3 +540,25 @@ fn updating_a_tables_pages_leaves_a_reference_beside_it() {
     v.update_table(&mut host, 0, true);
     assert_eq!(lines(&v, 0)[0], "9One\t2");
 }
+
+#[test]
+fn a_field_ending_in_a_tables_last_paragraph_isnt_its_end() {
+    let mut host = FixedMeasurer::default();
+    // An entry's own field runs on into the last paragraph, where the table's end is after it.
+    let first = format!("<w:p>{}{}</w:p>", begin(r"TOC \o \h"), begin("REF x"));
+    let last = |end: String| format!("<w:p>{}{end}{}</w:p>", code("end"), run("After"));
+    let mut v = doc(&[first.clone(), last(code("end")), heading(1, "One")].concat());
+    assert_eq!(update(&mut v).tables, 1);
+    let xml = saved(&mut v);
+    let n = |kind: &str| xml.matches(&format!(r#"w:fldCharType="{kind}""#)).count();
+    assert_eq!((n("begin"), n("separate"), n("end"), xml.contains("After")), (2, 2, 2, true), "{xml}");
+    assert!(v.remove_table(&mut host, 0));
+    let xml = saved(&mut v);
+    assert!(xml.contains("After") && !xml.contains("fldChar"), "{xml}");
+    let link = format!(r#"<w:hyperlink w:anchor="x">{}{}</w:hyperlink>"#, code("end"), run("Linked"));
+    let mut v = doc(&[first, last(link), heading(1, "One")].concat());
+    let before = saved(&mut v);
+    assert!(!v.remove_table(&mut host, 0));
+    assert_eq!(update(&mut v).tables_skipped, 1);
+    assert_eq!(saved(&mut v), before);
+}
