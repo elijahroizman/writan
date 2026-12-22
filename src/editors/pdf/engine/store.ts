@@ -60,6 +60,12 @@ class Lru<V> {
   }
 }
 
+/** A form field's new answer: the field's name, and whether it's filled in now. */
+type Answer = { group: string; filled: boolean }
+
+/** Pages that changed together (touchAll) draw again this long after the last such change, and this far apart. */
+const REDRAW_AFTER_MS = 1000
+const REDRAW_GAP_MS = 50
 /** Pages' form fields kept (see DocStore.formFields): about 120 bytes and the name for each field. */
 const FORM_MAX_PAGES = 4000
 const FORM_MAX_BYTES = 4 * 1024 * 1024
@@ -119,6 +125,9 @@ export class DocStore {
   private revListeners = new Set<() => void>()
   private keyListeners = new Map<number, Set<() => void>>()
   private thumbListeners = new Map<number, Set<() => void>>()
+  /** Pages in view waiting to draw again (touchAll), by key, and the answer that changed on them. */
+  private toRedraw = new Map<number, Answer | undefined>()
+  private redrawTimer: ReturnType<typeof setTimeout> | undefined
   private thumbSubCount = 0
   /** Each page's text in reading order (text/model.ts), by `key:rotation`; `textNow` has the ones that came. */
   private text = new Lru<Promise<PageText>>(48, Infinity, (_, id) => this.textNow.delete(id))
@@ -279,6 +288,41 @@ export class DocStore {
     this.emitKey(page.key)
     this.emitThumb(page.key)
     this.emitRev()
+  }
+
+  /**
+   * The drawings of several pages changed at once, by key: a form can have a field on every page.
+   * With `answer`, that's all that changed on them, so their fields needn't be read again to count them.
+   */
+  touchAll(keys: number[], answer?: Answer) {
+    for (const { key } of this.pages.filter((p) => keys.includes(p.key))) {
+      // Those in view change after a pause, one at a time, so they don't hold up filling in the next field.
+      if (this.keyListeners.has(key) || this.thumbListeners.has(key)) this.toRedraw.set(key, answer)
+      else this.answered(key, answer)
+    }
+    clearTimeout(this.redrawTimer)
+    this.redrawTimer = setTimeout(() => this.redrawNext(), REDRAW_AFTER_MS)
+  }
+
+  private answered(key: number, answer?: Answer) {
+    const rev = this.rev(key)
+    this.revs.set(key, rev + 1)
+    const kept = answer && this.forms.get(String(key))
+    if (!kept || kept.rev !== rev) return
+    const fields = kept.fields.map((f) => (f.group === answer.group ? { ...f, filled: answer.filled } : f))
+    this.forms.set(String(key), { rev: rev + 1, fields }, estimateFormBytes(fields))
+  }
+
+  private redrawNext() {
+    const [next] = this.toRedraw
+    if (this.destroyed) return
+    if (!next) return this.emitRev()
+    const [key, answer] = next
+    this.toRedraw.delete(key)
+    this.answered(key, answer)
+    this.emitKey(key)
+    this.emitThumb(key)
+    this.redrawTimer = setTimeout(() => this.redrawNext(), REDRAW_GAP_MS)
   }
 
   /** Text recognized on a scanned page, as it's now turned. */
