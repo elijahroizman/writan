@@ -177,6 +177,18 @@ commands! {
         height_emu: i64,
     },
     ResetImageSize,
+    /// Moves the selected drawing to a place on a page and gives it a size, in pixels.
+    PlaceDrawing {
+        page: usize,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+    },
+    NudgeDrawing {
+        dx: f64,
+        dy: f64,
+    },
     PageSetup {
         width_twips: Option<i64>,
         height_twips: Option<i64>,
@@ -474,6 +486,8 @@ impl WordDoc {
             rects: &'a [(usize, f64, f64, f64, f64)],
             #[serde(skip_serializing_if = "Option::is_none")]
             image: Option<(usize, f64, f64, f64, f64)>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            drawing: Option<office_word::view::DrawingBox>,
             #[serde(skip_serializing_if = "Vec::is_empty")]
             paragraph: &'a Vec<(usize, f64, f64, f64, f64)>,
             #[serde(rename = "marksKey", skip_serializing_if = "Option::is_none")]
@@ -487,9 +501,23 @@ impl WordDoc {
             caret_w: (ov.caret_w > 0.0).then_some(ov.caret_w),
             rects: &ov.rects,
             image: ov.image,
+            drawing: ov.drawing,
             paragraph: &ov.paragraph,
             marks_key,
         })
+    }
+
+    /// What the selected drawing's element on its page is called (`data-id`).
+    #[wasm_bindgen(js_name = selectedDrawing)]
+    pub fn selected_drawing(&self) -> Option<String> {
+        self.view.selected_drawing().map(|id| id.name())
+    }
+
+    /// Whether a click at a point on a page selects a drawing.
+    #[wasm_bindgen(js_name = overDrawing)]
+    pub fn over_drawing(&mut self, page: usize, x: f64, y: f64) -> bool {
+        let mut m = JsMeasurer(&self.host);
+        self.view.over_drawing(&mut m, page, x, y)
     }
 
     /// Body marks intersecting pages `from_page..=to_page` (0-based), as
@@ -863,6 +891,8 @@ impl WordDoc {
         match cmd {
             Cmd::Click { page, x, y, extend, count } => out = serde_json::json!(v.click(&mut m, page, x, y, extend, count)),
             Cmd::Drag { page, x, y } => v.drag(&mut m, page, x, y),
+            Cmd::PlaceDrawing { page, x, y, w, h } => v.place_drawing(&mut m, page, (x, y), (w, h)),
+            Cmd::NudgeDrawing { dx, dy } => v.nudge_drawing(&mut m, dx, dy),
             Cmd::Move { to, extend } => v.move_caret(&mut m, to, extend),
             Cmd::SelectAll => v.select_all(),
             Cmd::InsertText { text } => v.insert_text(&text),

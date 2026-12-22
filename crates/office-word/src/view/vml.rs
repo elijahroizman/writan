@@ -154,6 +154,45 @@ pub fn drawings(pict: &Element) -> Vec<Element> {
     pict.elements().filter(|e| e.local != "shapetype").filter_map(|e| drawing(e, pict)).collect()
 }
 
+/// Whether [`drawings`] finds a drawing in a child of a `w:pict`.
+pub fn is_drawing(shape: &Element, pict: &Element) -> bool {
+    shape.local != "shapetype" && drawing(shape, pict).is_some()
+}
+
+/// Gives a shape another place, from what it's placed from, and size, in pixels.
+pub fn change(shape: &mut Element, x: Option<f64>, y: Option<f64>, size: Option<(f64, f64)>) {
+    let points = |px: f64| format!("{}pt", (px * 75.0).round() / 100.0);
+    if let (Some((from, to)), Some((x0, y0, w0, h0))) = (ends(shape), frame(shape)) {
+        // A line says where it ends instead.
+        let (x, y, (w, h)) = (x.unwrap_or(x0), y.unwrap_or(y0), size.unwrap_or((w0, h0)));
+        let along = |at: f64, from: f64, was: f64, now: f64| if was > 0.0 { (at - from) / was * now } else { 0.0 };
+        let end = |p: (f64, f64)| format!("{},{}", points(x + along(p.0, x0, w0, w)), points(y + along(p.1, y0, h0, h)));
+        shape.set_attr("", "from", end(from));
+        shape.set_attr("", "to", end(to));
+        return;
+    }
+    let mut set: Vec<(&str, String)> = Vec::new();
+    let mut gone: Vec<&str> = Vec::new();
+    if let Some(x) = x {
+        set.push(("margin-left", points(x)));
+        gone.extend(["left", "mso-position-horizontal", "mso-left-percent"]);
+    }
+    if let Some(y) = y {
+        set.push(("margin-top", points(y)));
+        gone.extend(["top", "mso-position-vertical", "mso-top-percent"]);
+    }
+    if let Some((w, h)) = size {
+        set.extend([("width", points(w)), ("height", points(h))]);
+        gone.extend(["mso-width-percent", "mso-height-percent"]);
+    }
+    let style = shape.attr("style").unwrap_or("");
+    let name = |d: &str| d.split(':').next().unwrap_or("").trim().to_string();
+    let kept = style.split(';').filter(|d| !d.trim().is_empty() && !gone.contains(&name(d).as_str()));
+    let kept = kept.filter(|d| !set.iter().any(|(k, _)| *k == name(d))).map(str::to_string);
+    let style: Vec<String> = kept.chain(set.iter().map(|(k, v)| format!("{k}:{v}"))).collect();
+    shape.set_attr("", "style", style.join(";"));
+}
+
 /// A shape's box: its left, top, width and height.
 fn frame(shape: &Element) -> Option<(f64, f64, f64, f64)> {
     let style = Style::of(shape);

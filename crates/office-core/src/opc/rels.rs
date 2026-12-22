@@ -186,6 +186,15 @@ impl Relationships {
         id
     }
 
+    /// Adds a relationship under an id of the caller's, unless there's one with that id.
+    pub fn add_as(&mut self, r: Relationship) {
+        if self.get(&r.id).is_none() {
+            let mut all = self.0.entries.clone();
+            all.push(r);
+            self.0 = all.into();
+        }
+    }
+
     pub fn remove(&mut self, id: &str) -> Option<Relationship> {
         let i = *self.0.index().ids.get(id)?;
         Some(self.0.remove(i))

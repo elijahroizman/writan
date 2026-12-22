@@ -1,0 +1,118 @@
+// Text boxes, shapes and floating pictures in a Word document are selected with a click, dragged,
+// sized, nudged, cut, copied, pasted and deleted, and undo takes each back.
+// node tests/stress/ui/word-drawings.mjs
+import JSZip from 'jszip'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { launch, start, open, check, done, TMP } from './harness.mjs'
+
+const px = 9525
+const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"'
+const WORDS = 'The council met on Tuesday to look at the plans for the old harbour. '.repeat(9)
+const box = (id, x, y, w, h, text) => `<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="${id}" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>${x * px}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>${y * px}</wp:posOffset></wp:positionV><wp:extent cx="${w * px}" cy="${h * px}"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="${id}" name="Box ${id}"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${w * px}" cy="${h * px}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="DCE6F1"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="1F497D"/></a:solidFill></a:ln></wps:spPr><wps:txbx><w:txbxContent><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>`
+const para = (content = '') => `<w:p>${content}<w:r><w:t xml:space="preserve">${WORDS}</w:t></w:r></w:p>`
+const zip = new JSZip()
+zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+zip.file('_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+zip.file('word/document.xml', `<w:document ${NS}><w:body>${para(box(1, 220, 20, 160, 80, 'First box'))}${para()}${para()}${para()}${para()}${para()}${para()}${para()}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720"/></w:sectPr></w:body></w:document>`)
+mkdirSync(TMP, { recursive: true })
+const file = join(TMP, 'drawings.docx')
+writeFileSync(file, await zip.generateAsync({ type: 'nodebuffer' }))
+
+const { browser, page, logs } = await launch({ viewport: { width: 1400, height: 1200 } })
+await start(page)
+await open(page, file)
+await page.locator('.docx-page').first().waitFor()
+await page.getByText('First box').waitFor()
+
+/** The selected drawing's page and box there, rounded, as the engine has it. */
+const frame = () => page.evaluate(() => window.__docxEditor.overlay.drawing?.slice(0, 5).map(Math.round) ?? null)
+/** A point of a page on screen. */
+const point = async (n, x, y) => {
+  const r = await page.locator(`.docx-page[data-page-index="${n}"]`).boundingBox()
+  const zoom = r.width / (await page.evaluate((n) => window.__docxEditor.sizes[n][0], n))
+  return [r.x + x * zoom, r.y + y * zoom, zoom]
+}
+const drag = async (from, to, during) => {
+  await page.mouse.move(...from.slice(0, 2))
+  await page.mouse.down()
+  await page.mouse.move((from[0] + to[0]) / 2, (from[1] + to[1]) / 2, { steps: 4 })
+  await page.mouse.move(to[0], to[1], { steps: 4 })
+  await page.waitForTimeout(60)
+  await during?.()
+  await page.mouse.up()
+}
+const near = (a, b) => a && b && a.every((v, i) => Math.abs(v - b[i]) <= 1)
+
+const [bx, by] = [96 + 220, 96 + 20]
+check('nothing is selected at first', (await frame()) === null)
+await page.mouse.move(...(await point(0, bx + 5, by + 40)).slice(0, 2))
+await page.waitForTimeout(80)
+check('the pointer says a drawing is under it', await page.locator('.docx-content-mount.over-drawing').count() === 1)
+await page.mouse.click(...(await point(0, bx + 3, by + 60)).slice(0, 2))
+check('a click selects the box', near(await frame(), [0, bx, by, 160, 80]), JSON.stringify(await frame()))
+check('its frame has eight handles', (await page.locator('.wp-drawing-frame [data-grip]').count()) === 8)
+
+// Dragged: the box goes along with the pointer, and the text makes room where it lands.
+const text = page.getByText('First box')
+const before = await text.boundingBox()
+const [, , zoom] = await point(0, 0, 0)
+await drag(await point(0, bx + 3, by + 60), await point(0, bx + 3 - 100, by + 60 + 300), async () => {
+  const now = await text.boundingBox()
+  check('it moves as it’s dragged', Math.abs(now.x - before.x + 100 * zoom) < 3 && Math.abs(now.y - before.y - 300 * zoom) < 3, JSON.stringify([before, now]))
+})
+check('it’s where it was dropped', near(await frame(), [0, bx - 100, by + 300, 160, 80]), JSON.stringify(await frame()))
+const covered = await page.evaluate(() => {
+  const r = document.querySelector('.wp-drawing-frame').getBoundingClientRect()
+  const words = [...document.querySelectorAll('.docx-page-content > span')].filter((s) => s.textContent.includes('council') || s.textContent.includes('harbour'))
+  return words.filter((s) => { const q = s.getBoundingClientRect(); return q.left < r.right - 3 && q.right > r.left + 3 && q.top < r.bottom - 3 && q.bottom > r.top + 3 }).length
+})
+check('no text is under it', covered === 0, `${covered} lines`)
+await page.keyboard.press('Control+z')
+check('undo puts it back', near(await frame(), [0, bx, by, 160, 80]), JSON.stringify(await frame()))
+
+// Sized by a corner and by an edge.
+await drag(await point(0, bx + 160, by + 80), await point(0, bx + 200, by + 110))
+check('a corner sizes it', near(await frame(), [0, bx, by, 200, 110]), JSON.stringify(await frame()))
+await drag(await point(0, bx, by + 55), await point(0, bx + 50, by + 60))
+check('the left edge leaves the right one', near(await frame(), [0, bx + 50, by, 150, 110]), JSON.stringify(await frame()))
+await page.keyboard.press('Control+z')
+await page.keyboard.press('Control+z')
+check('undo gives it its size back', near(await frame(), [0, bx, by, 160, 80]), JSON.stringify(await frame()))
+
+// The arrows nudge it, copies go beside it, and cutting takes it along.
+for (const key of ['ArrowRight', 'ArrowDown', 'Shift+ArrowDown']) await page.keyboard.press(key)
+check('the arrows nudge it', near(await frame(), [0, bx + 1, by + 11, 160, 80]), JSON.stringify(await frame()))
+await page.keyboard.press('Control+z')
+await page.keyboard.press('Control+c')
+await page.keyboard.press('Control+v')
+await page.waitForTimeout(150)
+check('a pasted copy is beside it, and selected', (await text.count()) === 2 && near(await frame(), [0, bx + 12, by + 12, 160, 80]), JSON.stringify([await text.count(), await frame()]))
+await page.keyboard.press('Control+x')
+await page.waitForTimeout(100)
+check('cutting takes it away', (await text.count()) === 1 && (await frame()) === null)
+await page.keyboard.press('Control+z')
+await page.keyboard.press('Control+z')
+check('undo takes both back', (await text.count()) === 1)
+
+// Dropped on the next page, and deleted there.
+await page.mouse.click(...(await point(0, bx + 3, by + 60)).slice(0, 2))
+await page.evaluate(() => {
+  let el = document.querySelector('.docx-content-mount')
+  while (el.scrollHeight <= el.clientHeight + 5) el = el.parentElement
+  el.scrollTop = 500
+})
+await page.waitForTimeout(200)
+await page.evaluate(() => window.__docxEditor.run({ cmd: 'placeDrawing', page: 0, x: 200, y: 850, w: 160, h: 80 }))
+await drag(await point(0, 203, 910), await point(1, 153, 200))
+check('it can be dropped on another page', near(await frame(), [1, 150, 140, 160, 80]), JSON.stringify(await frame()))
+await page.keyboard.press('Delete')
+check('Delete removes it', (await text.count()) === 0 && (await frame()) === null)
+await page.keyboard.press('Control+z')
+check('undo brings it back, selected', (await text.count()) === 1 && near(await frame(), [1, 150, 140, 160, 80]), JSON.stringify(await frame()))
+await page.keyboard.press('Escape')
+check('Escape goes back to the text', (await frame()) === null && (await page.locator('.wp-caret').count()) === 1)
+await page.keyboard.press('Control+a')
+await page.keyboard.press('Delete')
+check('deleting all the text leaves the box', (await text.count()) === 1)
+await done(browser, logs)

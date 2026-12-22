@@ -1003,7 +1003,7 @@ fn editing_a_cell_places_the_floating_tables_of_other_sections_afresh() {
 /// starts with its number, as `p7q`. With `boxes`, some paragraphs have a text box that text goes
 /// around, which says `b7z` in paragraph 7.
 /// `more`: with page and column breaks in paragraphs, and tables in the text with a repeated header row.
-fn random_document(next: &mut dyn FnMut(u32) -> u32, more: bool, boxes: bool) -> (Vec<u8>, u32) {
+pub(super) fn random_document(next: &mut dyn FnMut(u32) -> u32, more: bool, boxes: bool) -> (Vec<u8>, u32) {
     let (mut id, mut notes, mut body, mut last) = (0, Vec::new(), String::new(), String::new());
     let p = |ppr: &str, id: &mut u32, n: u32, note: Option<usize>| {
         *id += 1;
@@ -1136,7 +1136,7 @@ fn stretches(l: &office_engine::para::Line) -> Vec<(f64, f64)> {
 }
 
 /// Runs a check on many seeds, a few at a time. `SEEDS=20000 cargo test random_documents` does more.
-fn on_seeds(mut seeds: Vec<(u64, bool)>, check: impl Fn(u64, bool) + Sync) {
+pub(super) fn on_seeds(mut seeds: Vec<(u64, bool)>, check: impl Fn(u64, bool) + Sync) {
     if let Some(n) = std::env::var("SEEDS").ok().and_then(|n| n.parse::<u64>().ok()) {
         seeds.extend((301..=n).flat_map(|s| [(s, false), (s, true)]));
     }
@@ -1153,7 +1153,7 @@ fn on_seeds(mut seeds: Vec<(u64, bool)>, check: impl Fn(u64, bool) + Sync) {
 }
 
 /// Random numbers below the one asked for, the same ones for a seed each time.
-fn random(seed: u64) -> impl FnMut(u32) -> u32 {
+pub(super) fn random(seed: u64) -> impl FnMut(u32) -> u32 {
     let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     move |n: u32| {
         state ^= state << 13;

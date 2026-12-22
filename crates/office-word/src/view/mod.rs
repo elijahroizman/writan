@@ -7,6 +7,7 @@ mod agents;
 mod collab;
 mod commands;
 mod comments;
+mod drawing_edit;
 mod drawings;
 pub mod extras;
 mod fields;
@@ -45,6 +46,7 @@ use crate::{word, StoryKind, Words};
 pub(crate) use commands::same_block;
 pub use commands::{image_size, BorderScope, LinkedCell, Move, TableOp, Toggle, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
 pub(crate) use comments::unmark;
+pub use drawing_edit::{DrawingBox, DrawingId, DrawingKind};
 use extras::Extras;
 pub use fields::FieldsUpdated;
 use resolve::{emu_px, PageFields, WordResolver};
@@ -315,6 +317,8 @@ pub struct WordView {
     pub(crate) caret_near: Option<(usize, f64)>,
     /// See `index_styles`.
     pub(crate) style_index: style_ref::StyleRefs,
+    /// The drawing selected last (see [`drawing_edit`]).
+    pub(crate) picked: Option<DrawingId>,
     /// The click a drag carries on from.
     pub(crate) pressed: Option<pos::Press>,
     pub(crate) saved: u64,
@@ -811,6 +815,9 @@ pub struct Overlay {
     /// A selected picture: (page, x, y, width, height).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<(usize, f64, f64, f64, f64)>,
+    /// A selected drawing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drawing: Option<DrawingBox>,
     /// Marked text: (page, x, y, width, height, set, id).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<(usize, f64, f64, f64, f64, String, String)>,
@@ -884,6 +891,7 @@ impl WordView {
             goal_x: None,
             caret_near: None,
             style_index: Default::default(),
+            picked: None,
             pressed: None,
             saved: 0,
             stale: true,
@@ -1813,7 +1821,7 @@ impl WordView {
         let WordView { doc, measure, styles, specs, extras, cache, boxes, .. } = self;
         for (slice, cached) in flows {
             let blocks = word(doc).and_then(|w| w.notes.get(slice.note)).map(|n| n.blocks.as_slice()).unwrap_or(&[]);
-            let mut shapes = drawings::Shapes { doc, extras, cache, specs, boxes, page, fields };
+            let mut shapes = drawings::Shapes { doc, extras, cache, specs, boxes, page, fields, height: 0.0 };
             let mut objects = PageObjects { doc, story: StoryId::Note(slice.note), part: None, shapes: &mut shapes };
             let mut ctx = Ctx { host, measure, styles };
             display::paint_flow(
@@ -1863,7 +1871,7 @@ impl WordView {
             let shown = self.shown_on(page, Some(story));
             let fields = shown.fields();
             let WordView { doc, extras, cache, specs, boxes, measure, styles, .. } = &mut *self;
-            let mut shapes = drawings::Shapes { doc, extras, cache, specs, boxes, page, fields };
+            let mut shapes = drawings::Shapes { doc, extras, cache, specs, boxes, page, fields, height: 0.0 };
             let mut ctx = Ctx { host, measure, styles };
             let blocks = word(doc).and_then(|w| w.headers.get(story)).map_or(&[][..], |s| &s.blocks);
             let mut floating = drawings::Floating::new(&mut shapes, &p, section, None, StoryId::Story(story));
@@ -1905,7 +1913,7 @@ impl WordView {
         };
         let links = |path: &Path, offset: u32| link_at(blocks, path, offset);
         let mut ctx = Ctx { host, measure, styles };
-        let mut shapes = drawings::Shapes { doc, extras, cache, specs, boxes, page, fields };
+        let mut shapes = drawings::Shapes { doc, extras, cache, specs, boxes, page, fields, height: 0.0 };
         let mut foreground = Vec::new();
         for part in p.parts() {
             let sf = &sections[part.section];
@@ -2180,6 +2188,9 @@ impl WordView {
     /// or the visible page window changes.
     pub fn overlay_core(&mut self, host: &mut dyn Measurer) -> Overlay {
         self.layout(host);
+        if let Some(drawing) = self.selected_drawing_box(host) {
+            return Overlay { drawing: Some(drawing), ..Overlay::default() };
+        }
         let mut out = Overlay::default();
         if let StoryId::Story(story) = self.story {
             return self.story_overlay(host, story);
@@ -2495,21 +2506,29 @@ impl WordView {
         if at != from.offset || at + text::inline_len(&p.content[i]) != to.offset || !matches!(p.content[i], Inline::Image(_)) {
             return None;
         }
-        let si = self.sections.iter().position(|s| from.path.0[0] >= s.first && from.path.0[0] <= s.last)?;
-        let (pb, dx, dy) = self.sections[si].flow.find(&from.path)?;
+        self.object_box(host, &from.path, i)
+    }
+
+    /// Where something in the body's text is that takes room like a character: its page and box there.
+    pub(crate) fn object_box(&mut self, host: &mut dyn Measurer, path: &Path, i: usize) -> Option<(usize, f64, f64, f64, f64)> {
+        if self.story != StoryId::Body {
+            return None;
+        }
+        self.layout(host);
+        let si = self.sections.iter().position(|s| path.0[0] >= s.first && path.0[0] <= s.last)?;
+        let (pb, dx, dy) = self.sections[si].flow.find(path)?;
         // One in turned text shows as selected text: its handles would resize the wrong side.
-        if self.sections[si].flow.turn_of(&from.path) != 0 {
+        if self.sections[si].flow.turn_of(path) != 0 {
             return None;
         }
         let pb = pb.clone();
-        let _ = host;
         for line in &pb.layout.lines {
             for f in &line.frags {
                 if let office_engine::para::FragKind::Object { inline, height, depth } = f.kind {
                     if inline as usize == i {
                         let x = dx + f.x;
                         let y = dy + pb.y + line.top + line.baseline - height;
-                        let (page, px, py) = self.to_page(&from.path, si, x, y);
+                        let (page, px, py) = self.to_page(path, si, x, y);
                         return Some((page, display::r(px), display::r(py), display::r(f.width), display::r(height + depth)));
                     }
                 }
@@ -2564,7 +2583,8 @@ impl WordView {
 
     /// The page the caret is on.
     pub fn caret_page(&mut self, host: &mut dyn Measurer) -> usize {
-        self.overlay_core(host).caret.map(|c| c.0).or_else(|| self.selected_image_box(host).map(|b| b.0)).unwrap_or(0)
+        let shown = self.overlay_core(host);
+        shown.caret.map(|c| c.0).or(shown.drawing.map(|d| d.0)).or(shown.image.map(|b| b.0)).unwrap_or(0)
     }
 
     /// Whether a page shows a header or footer of this kind.
@@ -2936,6 +2956,10 @@ fn link_at(blocks: &[Block], path: &Path, offset: u32) -> Option<String> {
     }
 }
 
+pub(crate) fn has_drawing(xml: &office_core::xml::Element) -> bool {
+    drawings::count(xml) > 0
+}
+
 /// Draws pictures in Word text.
 struct PageObjects<'a, 'b> {
     doc: &'a Document,
@@ -3208,6 +3232,8 @@ mod timing {
 
 #[cfg(test)]
 mod columns_tests;
+#[cfg(test)]
+mod drawing_edit_tests;
 #[cfg(test)]
 mod drawing_tests;
 #[cfg(test)]

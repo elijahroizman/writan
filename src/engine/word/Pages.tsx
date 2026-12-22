@@ -18,10 +18,11 @@ import { describeChange, lastChange } from '../../lib/partHistory'
 import { showPartHistory } from '../../state/partHistory'
 import { useSettings } from '../../state/settings'
 import { useWorkspace } from '../../state/workspace'
-import type { WordEngine } from './engine'
+import type { DrawingBox, WordEngine } from './engine'
 import { spellingAt, watchSpelling } from './spelling'
 import { pageWindow } from './pageWindow'
 import { useDarkPage } from '../pageColors'
+import { cursorFor, handlePlace, HANDLES, resized, type FrameBox, type HandleName } from '../frame'
 
 /** Space above the first page and between pages, before zoom. */
 const TOP = 24
@@ -321,7 +322,8 @@ export function Pages({ engine, zoom, scroller }: Props) {
   /** Scrolls the caret into view. */
   const revealCaret = (toTop = false) => {
     const sc = scroller()
-    const c = engine.overlay.caret ?? (engine.overlay.image ? [engine.overlay.image[0], engine.overlay.image[1], engine.overlay.image[2], engine.overlay.image[4]] : null)
+    const box = engine.overlay.image ?? engine.overlay.drawing
+    const c = engine.overlay.caret ?? (box ? [box[0], box[1], box[2], box[4]] : null)
     if (!sc || !c) return
     const [page, , cy, h] = c
     const top = (tops[page] ?? 0) + cy * zoom
@@ -369,6 +371,19 @@ export function Pages({ engine, zoom, scroller }: Props) {
       return
     }
     const at = pagePoint(e.clientX, e.clientY)
+    const drawn = engine.overlay.drawing
+    const grip = target.closest<HTMLElement>('[data-grip]')?.dataset.grip as HandleName | undefined
+    if (grip && drawn) {
+      setDrawing({ grip, from: drawn, startX: e.clientX, startY: e.clientY, page: drawn[0], box: boxOf(drawn), moved: false })
+      return
+    }
+    // A drawing is clicked before the text or the header under it. Dragging moves it.
+    if (!e.shiftKey && engine.doc.overDrawing(at.page, at.x, at.y)) {
+      run({ cmd: 'click', page: at.page, x: at.x, y: at.y, extend: false, count: e.detail }, false)
+      const picked = engine.overlay.drawing
+      if (picked?.[6].floating) setDrawing({ grip: null, from: picked, startX: e.clientX, startY: e.clientY, page: picked[0], box: boxOf(picked), moved: false })
+      return
+    }
     const area = engine.doc.headerFooterAt(at.page, at.y)
     const note = engine.doc.noteAt(at.page, at.x, at.y) ?? null
     const editingNote = engine.state.note
@@ -386,11 +401,40 @@ export function Pages({ engine, zoom, scroller }: Props) {
     run({ cmd: 'click', page: at.page, x: at.x, y: at.y, extend: e.shiftKey, count: e.detail }, false)
     drag.current = { page: at.page }
   }
-  const pointer = useRef({ zoom, pagePoint, run })
-  pointer.current = { zoom, pagePoint, run }
+  // A drawing being dragged, or sized by one of its handles.
+  const [drawing, setDrawing] = useState<DrawingDrag | null>(null)
+  const drawingRef = useRef(drawing)
+  drawingRef.current = drawing
+  /** Where the dragged drawing is with the pointer there: on the page under the pointer. */
+  const dragged = (d: DrawingDrag, e: { clientX: number; clientY: number; shiftKey: boolean }): DrawingDrag => {
+    const [dx, dy] = [(e.clientX - d.startX) / zoom, (e.clientY - d.startY) / zoom]
+    if (!d.moved && Math.hypot(dx, dy) * zoom <= 3) return d
+    const was = boxOf(d.from)
+    if (d.grip) return { ...d, moved: true, box: resized(was, d.grip, dx, dy, e.shiftKey || d.from[6].picture) }
+    const [start, now] = [pagePoint(d.startX, d.startY), pagePoint(e.clientX, e.clientY)]
+    return { ...d, moved: true, page: now.page, box: { ...was, x: now.x - start.x + was.x, y: now.y - (start.y - was.y) } }
+  }
+  // The drawing itself goes along with its frame.
+  useLayoutEffect(() => {
+    if (!drawing || drawing.grip || !drawing.moved) return
+    const { from, page, box } = drawing
+    const id = engine.doc.selectedDrawing()
+    const el = id ? pageContentEls.current.get(from[0])?.querySelector<HTMLElement>(`[data-id="${id}"]`) : null
+    if (!el) return
+    const [x0, x1] = [from[0], page].map((p) => -sizes[p][0] / 2)
+    const frame = el.closest<HTMLElement>('.docx-page')!
+    frame.classList.add('moving')
+    el.style.translate = `${x1 - x0 + box.x - from[1]}px ${(tops[page] - tops[from[0]]) / zoom + box.y - from[2]}px`
+    return () => {
+      frame.classList.remove('moving')
+      el.style.translate = ''
+    }
+  }, [drawing, engine, sizes, tops, zoom])
+  const pointer = useRef({ zoom, pagePoint, run, dragged })
+  pointer.current = { zoom, pagePoint, run, dragged }
   useEffect(() => {
     let moveRaf = 0
-    let pendingMove: { clientX: number; clientY: number } | null = null
+    let pendingMove: { clientX: number; clientY: number; shiftKey: boolean } | null = null
     const flushMove = () => {
       moveRaf = 0
       const pt = pendingMove
@@ -410,9 +454,12 @@ export function Pages({ engine, zoom, scroller }: Props) {
         }
         return
       }
-      if (!drag.current) return
-      const at = pagePoint(pt.clientX, pt.clientY)
-      run({ cmd: 'drag', page: at.page, x: at.x, y: at.y }, false)
+      if (drawingRef.current) setDrawing(pointer.current.dragged(drawingRef.current, pt))
+      else if (!drag.current) return
+      else {
+        const at = pagePoint(pt.clientX, pt.clientY)
+        run({ cmd: 'drag', page: at.page, x: at.x, y: at.y }, false)
+      }
       // Keep the pointer's end of the selection in view while dragging past the edge.
       const sc = scrollerRef.current()
       if (sc) {
@@ -422,8 +469,8 @@ export function Pages({ engine, zoom, scroller }: Props) {
       }
     }
     const move = (e: MouseEvent) => {
-      if (!resize.current && (!drag.current || !(e.buttons & 1))) return
-      pendingMove = { clientX: e.clientX, clientY: e.clientY }
+      if (!resize.current && !drawingRef.current && (!drag.current || !(e.buttons & 1))) return
+      pendingMove = { clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey }
       if (!moveRaf) moveRaf = requestAnimationFrame(flushMove)
     }
     const up = (e: MouseEvent) => {
@@ -434,6 +481,13 @@ export function Pages({ engine, zoom, scroller }: Props) {
       }
       pendingMove = null
       const { zoom, run } = pointer.current
+      if (drawingRef.current) {
+        const { page, box, moved } = pointer.current.dragged(drawingRef.current, e)
+        drawingRef.current = null
+        setDrawing(null)
+        if (moved) run({ cmd: 'placeDrawing', page, x: box.x, y: box.y, w: box.w, h: box.h }, false)
+        return
+      }
       if (resize.current) {
         const r = resize.current
         resize.current = null
@@ -491,10 +545,35 @@ export function Pages({ engine, zoom, scroller }: Props) {
     link.title = link.dataset.link!.startsWith('#') ? `${click} to go there` : `${link.dataset.link}\n${click} to open`
   }
 
+  // Over a drawing the pointer says a click there isn't for the text.
+  const hover = useRef(0)
+  const onHover = (e: React.MouseEvent) => {
+    if (e.buttons || hover.current) return
+    const { clientX, clientY } = e
+    hover.current = requestAnimationFrame(() => {
+      hover.current = 0
+      const mount = mountRef.current
+      if (!mount || engine.disposed) return
+      const at = pagePoint(clientX, clientY)
+      mount.classList.toggle('over-drawing', engine.doc.overDrawing(at.page, at.x, at.y))
+    })
+  }
+  useEffect(() => () => cancelAnimationFrame(hover.current), [])
+
   // ── Keyboard and text
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (composing.current || e.nativeEvent.isComposing) return
     const mod = isMac ? e.metaKey : e.ctrlKey
+    // As on a slide: the arrows move a selected drawing, and Escape goes back to the text it's in.
+    const nudge = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]
+    if (engine.state.drawing && !mod && !e.altKey && (e.key === 'Escape' || (nudge && engine.overlay.drawing?.[6].floating))) {
+      const by = e.shiftKey ? 10 : 1
+      if (nudge) run({ cmd: 'nudgeDrawing', dx: nudge[0] * by, dy: nudge[1] * by })
+      else run({ cmd: 'move', to: 'left', extend: false })
+      e.preventDefault()
+      e.stopPropagation()
+      return
+    }
     const byWord = isMac ? e.altKey : e.ctrlKey
     const extend = e.shiftKey
     const move = (to: string) => run({ cmd: 'move', to, extend })
@@ -619,7 +698,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
   }
 
   const onCopy = (e: React.ClipboardEvent, cut: boolean) => {
-    if (!engine.state.hasSelection && !engine.state.image) return
+    if (!engine.state.hasSelection && !engine.state.image && !engine.state.drawing) return
     e.preventDefault()
     const out = engine.run<{ text: string; json: string }>({ cmd: cut ? 'cut' : 'copy' })
     e.clipboardData.setData('text/plain', out.text)
@@ -655,6 +734,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
   // A caret is as wide as its CSS says; in turned text it lies across, that thick.
   const caretStyle = ([page, x, y, h]: readonly [number, number, number, number], w?: number) =>
     w ? { ...place(page, x, y, w, 0), height: 2, marginLeft: 0, marginTop: -1 } : { ...place(page, x, y, 0, h), width: undefined }
+  const frame = drawing ? drawing : overlay.drawing ? { page: overlay.drawing[0], box: boxOf(overlay.drawing) } : null
   // Focus mode's dimming: every page veiled but for a band across the caret's paragraph (an empty
   // paragraph has no text boxes, so the caret's line). Shown by CSS only while dimming is on.
   const c = overlay.caret
@@ -680,7 +760,10 @@ export function Pages({ engine, zoom, scroller }: Props) {
     <div className="docx-content-mount" ref={mountRef} data-page-colors={dark ? '' : undefined} style={{ height, minWidth: width }} onMouseDown={(e) => {
         lastChangeTip.hide()
         onMouseDown(e)
-      }} onMouseOver={onMouseOver} onMouseMove={lastChangeTip.onMove} onMouseLeave={lastChangeTip.hide} onContextMenu={onContextMenu}>
+      }} onMouseOver={onMouseOver} onMouseMove={(e) => {
+        lastChangeTip.onMove(e)
+        onHover(e)
+      }} onMouseLeave={lastChangeTip.hide} onContextMenu={onContextMenu}>
       <div className="docx-pages">
         {/* Only the pages near the screen have frames: a 500-page document doesn't keep 500
             page boxes in the DOM. The window follows scrolling (see draw). */}
@@ -710,12 +793,13 @@ export function Pages({ engine, zoom, scroller }: Props) {
         {/* A selected picture shows only its frame and handles, as in a presentation. Its line's
             selection band would reach above the picture by the line's spacing. */}
         {!overlay.image &&
+          !overlay.drawing &&
           overlay.rects.map((r, k) => (r[0] >= winStart && r[0] <= winEnd ? <div key={k} className="wp-sel" style={place(r[0], r[1], r[2], r[3], r[4])} /> : null))}
         {remote.map(({ place: { peer }, o }) => o.rects.map((r, k) => <PeerSelection key={`${peer.client}:${k}`} peer={peer} style={place(r[0], r[1], r[2], r[3], r[4])} />))}
         {peerCarets.map(({ peers, moves, item: { at, w } }) => (
           <PeerCaret key={peers[0].client} peers={peers} moves={moves} style={caretStyle(at, w)} />
         ))}
-        {overlay.caret && !engine.state.hasSelection && !overlay.image && (
+        {overlay.caret && !engine.state.hasSelection && !overlay.image && !overlay.drawing && (
           <div ref={caretRef} className="wp-caret" style={caretStyle(overlay.caret, overlay.caretW)} />
         )}
       </div>
@@ -723,6 +807,18 @@ export function Pages({ engine, zoom, scroller }: Props) {
         <div className="wp-image-frame" style={place(overlay.image[0], overlay.image[1], overlay.image[2], overlay.image[3], overlay.image[4])}>
           {['nw', 'ne', 'sw', 'se'].map((c) => (
             <div key={c} className={`wp-handle ${c}`} data-corner={c} />
+          ))}
+        </div>
+      )}
+      {frame && sizes[frame.page] && (
+        <div className="wp-drawing-frame" style={{ ...place(frame.page, frame.box.x, frame.box.y, frame.box.w, frame.box.h), rotate: `${frame.box.rot}deg` }}>
+          {HANDLES.map((h) => (
+            <div
+              key={h}
+              className="wp-handle"
+              data-grip={h}
+              style={{ ...handlePlace(h, frame.box.w * zoom, frame.box.h * zoom), margin: '-6px 0 0 -6px', cursor: cursorFor(h, frame.box.rot) }}
+            />
           ))}
         </div>
       )}
@@ -761,6 +857,20 @@ export function Pages({ engine, zoom, scroller }: Props) {
     </div>
   )
 }
+
+/** A drawing's frame while it's dragged (`grip` null) or sized: how it was, where the pointer went down,
+ * and where the frame is now. */
+interface DrawingDrag {
+  grip: HandleName | null
+  from: DrawingBox
+  startX: number
+  startY: number
+  page: number
+  box: FrameBox
+  moved: boolean
+}
+
+const boxOf = ([, x, y, w, h, rot]: DrawingBox): FrameBox => ({ x, y, w, h, rot })
 
 /** The tab an editor's engine is open in. */
 function tabOf(engine: WordEngine) {
