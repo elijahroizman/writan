@@ -70,7 +70,11 @@ test('resources a page inherits, forms it draws, and the form’s fonts are look
   const form = '<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /Font << /F 4 0 R >> >> /Length 0 >>\nstream\n\nendstream'
   assert.deepEqual(await scan(classic([CATALOG, PAGES, '<< /Type /Page /Parent 2 0 R /Resources << /XObject << /X 6 0 R >> >> >>', arial('/afii10017'), DESCRIPTOR, form])), [{ charset: 0, face: 'Arial' }])
   const acroForm = '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] /DR << /Font << /J 4 0 R >> >> >> >>'
-  assert.deepEqual(await scan(classic([acroForm, PAGES, page(''), japanese('UniGB-UCS2-H', 'GB1')])), [{ charset: 134 }])
+  // Only when an answer has letters for them: many forms list such fonts and use none.
+  assert.deepEqual(await scan(classic([acroForm, PAGES, page(''), japanese('UniGB-UCS2-H', 'GB1')])), [])
+  const answered = (v) => acroForm.replace('/Fields []', `/Fields [<< /T (A) /Kids [<< /T (B) /V ${v} >>] >>]`)
+  assert.deepEqual(await scan(classic([answered('<FEFF0041>'), PAGES, page(''), japanese('UniGB-UCS2-H', 'GB1')])), [])
+  assert.deepEqual(await scan(classic([answered('<FEFF00415C71>'), PAGES, page(''), japanese('UniGB-UCS2-H', 'GB1')])), [{ charset: 134 }])
 })
 
 test('an encrypted file with its fonts in an object stream is read', async () => {

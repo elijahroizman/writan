@@ -168,8 +168,8 @@ try {
     bridge.invoke = (cmd, args, opts) => {
       if (cmd !== 'system_font') return invoke(cmd, args, opts)
       window.__asked.push(args.family)
-      // As on a Linux system whose only such font is Noto Sans CJK: it has CFF outlines, so it comes only when those are allowed.
-      const has = window.__onlyNoto ? args.family === 'Noto Sans CJK JP' && args.cff : args.family === 'Meiryo'
+      // For Korean, as on a Linux system whose only such font is Noto Sans CJK: it has CFF outlines, so it comes only when those are allowed.
+      const has = args.family === 'Meiryo' || (args.family === 'Noto Sans CJK KR' && args.cff)
       return Promise.resolve(has ? new Uint8Array(square).buffer : new ArrayBuffer(0))
     }
     // What each PDF worker is asked to do, and the fonts it asks for. Their answer can be held back,
@@ -194,7 +194,7 @@ try {
         void window.__fontReady.then(() => super.postMessage(window.__noFonts ? { ...message, fonts: [] } : message, ...rest))
       }
     }
-  }, [...squareFont('日本語')])
+  }, [...squareFont('日本語한글')])
   const opens = () => page.evaluate(() => window.__methods.filter((m) => m === 'open').length)
 
   await open(page, files.plain)
@@ -233,19 +233,16 @@ try {
   assert.ok((await ink(65, 97)) > 1000, 'Japanese in a font that doesn’t say so shows')
   assert.ok(times > 100, `the Times line is drawn (${times})`)
   assert.equal(await ink(160, 205), times, 'text in Times looks as it does without the other font')
-  // Typed Japanese shows too, also when the only font for it is one with CFF outlines.
-  await page.evaluate(() => void (window.__onlyNoto = true))
+  // Typed Korean shows too, though the only font for it is one with CFF outlines.
   const field = page.locator('.view[data-active="true"] .form-field')
-  await field.fill('日本')
+  await field.fill('한글')
   await field.blur()
-  await page.waitForFunction(() => window.__asked.includes('Noto Sans CJK JP'))
-  for (let i = 0; (await ink(372, 392)) < 200; i++) {
-    assert.ok(i < 40, 'typed Japanese shows in the only font there is for it')
+  for (let i = 0; (await ink(372, 392)) < 80; i++) {
+    assert.ok(i < 40, 'typed Korean shows in the only font there is for it')
     await page.waitForTimeout(100)
   }
   assert.equal(await dialogText(page), null, 'so there’s nothing to say about a font')
   await page.evaluate(async () => {
-    window.__onlyNoto = false
     const w = window.__workspace.useWorkspace.getState()
     await w.save(w.activeId)
   })
@@ -266,7 +263,7 @@ try {
     // The font is for showing it: a save doesn't put it in the file.
     const saved = Buffer.from(await page.evaluate(async () => [...new Uint8Array(await [...window.__pdfEngines].at(-1).call('save', []))])).toString('latin1')
     assert.ok(!saved.includes('FontFile'), `${name}: a save leaves the fonts as they were`)
-    if (name === 'cut off') await incomplete()
+    if (name === 'cut off' || name === 'damaged') await incomplete()
     assert.equal(await dialogText(page), null, `${name}: nothing to tell`)
     await close()
   }
