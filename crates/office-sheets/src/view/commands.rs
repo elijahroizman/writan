@@ -322,7 +322,41 @@ impl SheetsView {
         }) {
             self.pending_cut = None;
         }
+        self.keep_followers(sheet, &mut steps);
         (!steps.is_empty()).then_some(CStep::Cells { sheet, cells: steps })
+    }
+
+    /// Excel saves a copied formula once, with the first of its cells. When `steps` changed that
+    /// cell, the others each get the text it had, moved to where they are.
+    fn keep_followers(&mut self, sheet: usize, steps: &mut Vec<CellChange>) {
+        let leads =
+            |c: &SheetCell| Some((crate::shared(&c.origin).filter(|(_, range)| range.is_some())?.0.to_string(), c.formula.clone()?));
+        let lost: HashMap<String, (CellRef, Box<String>)> = steps
+            .iter()
+            .filter_map(|(at, old, new)| {
+                let lead = leads(old.as_ref()?)?;
+                (new.as_ref().and_then(leads).as_ref() != Some(&lead)).then_some((lead.0, (*at, lead.1)))
+            })
+            .collect();
+        if lost.is_empty() {
+            return;
+        }
+        let place: HashMap<CellRef, usize> = steps.iter().enumerate().map(|(i, s)| (s.0, i)).collect();
+        for row in &mut self.sheets_mut()[sheet].rows {
+            for cell in row.cells.iter_mut().filter(|c| c.formula.is_none()) {
+                let Some((from, text)) = crate::shared(&cell.origin).and_then(|(group, _)| lost.get(group)) else { continue };
+                let at = CellRef::new(row.index, cell.col);
+                let (rows, cols) = (i64::from(at.row) - i64::from(from.row), i64::from(at.col) - i64::from(from.col));
+                let Ok(own) = crate::formula::shift(text, rows, cols) else { continue };
+                let before = cell.clone();
+                cell.formula = Some(Box::new(own));
+                drop_formula_markup(&mut cell.origin);
+                match place.get(&at) {
+                    Some(&i) => steps[i].2 = Some(cell.clone()),
+                    None => steps.push((at, Some(before), Some(cell.clone()))),
+                }
+            }
+        }
     }
 
     /// Inserts or deletes rows or columns through `f`, as one step, then moves the references
@@ -334,19 +368,7 @@ impl SheetsView {
         let book = self.sheets().iter().enumerate().any(|(i, s)| i != sheet && (!s.charts.is_empty() || has_rules(s)));
         let sel = self.sel;
         let before = if book { self.sheets().to_vec() } else { vec![self.sheets()[sheet].clone()] };
-        f(self);
-        let mut steps = shift_tables(&mut self.doc, sheet, &name, axis, at, n);
-        for (i, s) in self.sheets_mut().iter_mut().enumerate() {
-            if i == sheet {
-                continue;
-            }
-            let old = prepare_shift(s, &name, axis, at, n);
-            shift_rules(s, &name, false, axis, at, n);
-            if !book && !old.is_empty() {
-                let cells = old.into_iter().map(|(at, before)| (at, Some(before), s.cell(at).cloned())).collect();
-                steps.push(CStep::Cells { sheet: i, cells });
-            }
-        }
+        let mut steps = self.shift_all(sheet, &name, axis, at, n, !book, f);
         let main = if book {
             CStep::Book { before, after: self.sheets().to_vec() }
         } else {
@@ -354,9 +376,46 @@ impl SheetsView {
             CStep::Sheet { sheet, before: Box::new(before), after: Box::new(self.sheets()[sheet].clone()) }
         };
         steps.insert(0, main);
-        steps.extend(self.shift_names(&name, axis, at, n));
         self.changed(if book || steps.len() > 1 { None } else { Some(sheet) });
         self.record(steps, sel);
+    }
+
+    /// Does a shift through `f` and moves everything that follows it. Gives back the steps for what
+    /// isn't in the sheets, and with `others` for the other sheets' cells.
+    #[allow(clippy::too_many_arguments)]
+    fn shift_all(
+        &mut self,
+        sheet: usize,
+        name: &str,
+        axis: Axis,
+        at: u32,
+        n: i64,
+        others: bool,
+        f: impl FnOnce(&mut SheetsView),
+    ) -> Vec<CStep> {
+        let filters = if n < 0 { self.table_filters(sheet) } else { Vec::new() };
+        f(self);
+        let mut steps = shift_tables(&mut self.doc, sheet, name, axis, at, n);
+        self.release_rows(sheet, filters, |mut r| {
+            match axis {
+                Axis::Row => (r.start.row, r.end.row) = shift_span(r.start.row, r.end.row, at, n, crate::MAX_ROWS)?,
+                Axis::Col => (r.start.col, r.end.col) = shift_span(r.start.col, r.end.col, at, n, crate::MAX_COLS)?,
+            }
+            Some(r)
+        });
+        for (i, s) in self.sheets_mut().iter_mut().enumerate() {
+            if i == sheet {
+                continue;
+            }
+            let old = prepare_shift(s, name, axis, at, n);
+            shift_rules(s, name, false, axis, at, n);
+            if others && !old.is_empty() {
+                let cells = old.into_iter().map(|(at, before)| (at, Some(before), s.cell(at).cloned())).collect();
+                steps.push(CStep::Cells { sheet: i, cells });
+            }
+        }
+        steps.extend(self.shift_names(name, axis, at, n));
+        steps
     }
 
     /// Moves defined names' references to `target` for a row or column insert or delete, in the
@@ -774,11 +833,21 @@ impl SheetsView {
     pub fn delete_visible_rows(&mut self, sheet: usize, rows: std::ops::RangeInclusive<u32>) {
         let out = self.filtered_out(sheet, rows.clone());
         let range = Range { start: CellRef::new(*rows.start(), 0), end: CellRef::new(*rows.end(), 0) };
-        self.history.begin_group(self.sel);
-        for (a, b) in super::filter::visible_runs(range, &out).into_iter().rev() {
-            self.shift_rows(sheet, a, -(i64::from(b - a) + 1));
+        let runs = super::filter::visible_runs(range, &out);
+        if let [(a, b)] = runs[..] {
+            return self.shift_rows(sheet, a, -(i64::from(b - a) + 1));
         }
-        self.history.end_group();
+        // The runs go one by one, but the workbook is kept once before and once after them all.
+        self.cancel_cut_on_sheet(sheet);
+        let Some(name) = self.sheets().get(sheet).map(|s| s.name.clone()) else { return };
+        self.change_book_with_steps(|v| {
+            let mut steps = Vec::new();
+            for (a, b) in runs.into_iter().rev() {
+                let n = -(i64::from(b - a) + 1);
+                steps.extend(v.shift_all(sheet, &name, Axis::Row, a, n, false, |v| v.shift_row_cells(sheet, a, n)));
+            }
+            steps
+        });
     }
 
     /// The cells of a range in rows a filter doesn't leave out.
@@ -804,46 +873,49 @@ impl SheetsView {
                 return;
             }
         }
-        self.change_for_shift(sheet, Axis::Row, at, n, |v| {
-            let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
-            // Shared followers keep their formula only on the group's origin. Copy every formula in a
-            // group that this shift touches before those origins are cleared, and move references the
-            // way inserting or deleting rows does.
-            let name = s.name.clone();
-            prepare_shift(s, &name, Axis::Row, at, n);
-            super::charts::shift_charts(s, true, at, n, |f| adjust_formula(f, &name, Axis::Row, at, n));
-            shift_rules(s, &name, true, Axis::Row, at, n);
-            super::charts::shift_other_chart_refs(v.sheets_mut(), sheet, |f| adjust_formula(f, &name, Axis::Row, at, n));
-            let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
-            if n < 0 {
-                let end = i64::from(at).saturating_sub(n);
-                s.rows.retain(|r| i64::from(r.index) < i64::from(at) || i64::from(r.index) >= end);
-            } else if n > 0 {
-                s.rows.retain(|r| r.index < at || i64::from(r.index).saturating_add(n) < i64::from(crate::MAX_ROWS));
-            }
-            for r in &mut s.rows {
-                if r.index >= at && (n > 0 || i64::from(r.index) >= i64::from(at).saturating_sub(n)) {
-                    r.index = i64::from(r.index).saturating_add(n).clamp(0, i64::from(crate::MAX_ROWS - 1)) as u32;
-                    r.origin = clear_attr(&r.origin, "r");
-                    for c in &mut r.cells {
-                        c.origin = Default::default();
-                    }
+        self.change_for_shift(sheet, Axis::Row, at, n, |v| v.shift_row_cells(sheet, at, n));
+    }
+
+    /// Moves a sheet's own rows for [`Self::shift_rows`].
+    fn shift_row_cells(&mut self, sheet: usize, at: u32, n: i64) {
+        let Some(s) = self.sheets_mut().get_mut(sheet) else { return };
+        // Shared followers keep their formula only on the group's origin. Copy every formula in a
+        // group that this shift touches before those origins are cleared, and move references the
+        // way inserting or deleting rows does.
+        let name = s.name.clone();
+        prepare_shift(s, &name, Axis::Row, at, n);
+        super::charts::shift_charts(s, true, at, n, |f| adjust_formula(f, &name, Axis::Row, at, n));
+        shift_rules(s, &name, true, Axis::Row, at, n);
+        super::charts::shift_other_chart_refs(self.sheets_mut(), sheet, |f| adjust_formula(f, &name, Axis::Row, at, n));
+        let Some(s) = self.sheets_mut().get_mut(sheet) else { return };
+        if n < 0 {
+            let end = i64::from(at).saturating_sub(n);
+            s.rows.retain(|r| i64::from(r.index) < i64::from(at) || i64::from(r.index) >= end);
+        } else if n > 0 {
+            s.rows.retain(|r| r.index < at || i64::from(r.index).saturating_add(n) < i64::from(crate::MAX_ROWS));
+        }
+        for r in &mut s.rows {
+            if r.index >= at && (n > 0 || i64::from(r.index) >= i64::from(at).saturating_sub(n)) {
+                r.index = i64::from(r.index).saturating_add(n).clamp(0, i64::from(crate::MAX_ROWS - 1)) as u32;
+                r.origin = clear_attr(&r.origin, "r");
+                for c in &mut r.cells {
+                    c.origin = Default::default();
                 }
             }
-            s.merges.retain_mut(|m| {
-                let Some((a, b)) = shift_span(m.start.row, m.end.row, at, n, crate::MAX_ROWS) else {
-                    return false;
-                };
-                m.start.row = a;
-                m.end.row = b;
-                m.start != m.end
-            });
-            // A size someone set grows and shrinks with the rows.
-            if let Some((r, c)) = s.size {
-                s.size = Some(((r as i64 + n).clamp(1, crate::MAX_ROWS as i64) as u32, c));
-            }
-            v.shift_filter(sheet, true, at, n);
+        }
+        s.merges.retain_mut(|m| {
+            let Some((a, b)) = shift_span(m.start.row, m.end.row, at, n, crate::MAX_ROWS) else {
+                return false;
+            };
+            m.start.row = a;
+            m.end.row = b;
+            m.start != m.end
         });
+        // A size someone set grows and shrinks with the rows.
+        if let Some((r, c)) = s.size {
+            s.size = Some(((r as i64 + n).clamp(1, crate::MAX_ROWS as i64) as u32, c));
+        }
+        self.shift_filter(sheet, true, at, n);
     }
 
     /// Inserts `n` columns left of column `at` (or deletes `n` from it, for a negative `n`).
