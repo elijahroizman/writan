@@ -16,7 +16,7 @@ export interface KindInfo {
   /** In a sentence: “Open Word, PowerPoint and PDF files.” */
   prose: string
   extensions: string[]
-  /** Extensions offered when saving; defaults to `extensions`. */
+  /** Extensions offered when saving a new document; defaults to `extensions`. */
   saveExtensions?: string[]
   /** CSS custom property used for this kind's accent dot. */
   color: string
@@ -67,7 +67,8 @@ export const PLUGINS: PluginInfo[] = [
         prose: 'Word',
         label: 'Word Document',
         short: 'Document',
-        extensions: ['docx'],
+        extensions: ['docx', 'docm', 'dotx', 'dotm'],
+        saveExtensions: ['docx', 'dotx'],
         color: 'var(--kind-docx)',
         icon: FileText,
         untitled: 'Untitled Document',
@@ -79,8 +80,8 @@ export const PLUGINS: PluginInfo[] = [
         prose: 'PowerPoint',
         label: 'PowerPoint Presentation',
         short: 'Presentation',
-        extensions: ['pptx', 'ppt'],
-        saveExtensions: ['pptx'],
+        extensions: ['pptx', 'ppt', 'pptm', 'ppsx', 'ppsm', 'potx', 'potm'],
+        saveExtensions: ['pptx', 'ppsx', 'potx'],
         color: 'var(--kind-pptx)',
         icon: Presentation,
         untitled: 'Untitled Presentation',
@@ -92,7 +93,8 @@ export const PLUGINS: PluginInfo[] = [
         prose: 'Excel',
         label: 'Excel Workbook',
         short: 'Workbook',
-        extensions: ['xlsx', 'xlsm'],
+        extensions: ['xlsx', 'xlsm', 'xltx', 'xltm'],
+        saveExtensions: ['xlsx', 'xltx'],
         color: 'var(--kind-xlsx)',
         icon: FileSpreadsheet,
         untitled: 'Untitled Workbook',

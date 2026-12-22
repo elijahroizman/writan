@@ -10,6 +10,7 @@
 // The browser then has to collect the old memory, which it won't do by itself (collectMemory).
 
 import { noteEngineStarted } from '../lib/analytics/documents'
+import { zipEntries } from '../lib/zip'
 import type { EngineKind } from './kind'
 import wordWasmUrl from './wasm/office_word_wasm_bg.wasm?url'
 import slidesWasmUrl from './wasm/office_slides_wasm_bg.wasm?url'
@@ -182,26 +183,9 @@ function isEncrypted(bytes: Uint8Array) {
 
 /** Which Office kind a zip holds, from its top folders (word/, ppt/ or xl/); null if unsure. */
 function officeKind(bytes: Uint8Array): OfficeKind | null {
-  if (bytes.length < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) return null
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  // The end-of-central-directory record: the last 22 bytes, before a comment of up to 64 KB.
-  let end = -1
-  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 22 - 0xffff); i--) {
-    if (view.getUint32(i, true) === 0x06054b50) {
-      end = i
-      break
-    }
-  }
-  if (end < 0) return null
   const found = new Set<OfficeKind>()
-  let at = view.getUint32(end + 16, true)
-  const decoder = new TextDecoder()
-  for (let n = view.getUint16(end + 10, true); n > 0 && at + 46 <= bytes.length; n--) {
-    if (view.getUint32(at, true) !== 0x02014b50) return null
-    const nameLength = view.getUint16(at + 28, true)
-    const name = decoder.decode(bytes.subarray(at + 46, at + 46 + nameLength)).replace(/^\//, '')
+  for (const { name } of zipEntries(bytes) ?? []) {
     for (const kind of Object.keys(KINDS) as OfficeKind[]) if (name.startsWith(KINDS[kind][0])) found.add(kind)
-    at += 46 + nameLength + view.getUint16(at + 30, true) + view.getUint16(at + 32, true)
   }
   return found.size === 1 ? [...found][0] : null
 }

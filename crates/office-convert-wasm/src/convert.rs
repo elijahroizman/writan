@@ -23,7 +23,7 @@ use wasm_bindgen::prelude::*;
 
 use office_wasm::{byte_array, err, shared_bytes};
 
-/// Converts Markdown or text (`md`, `txt`) to `docx`, a workbook (`xlsx`, `xlsm`) to `csv`, or a
+/// Converts Markdown or text (`md`, `txt`) to `docx`, a workbook (`xlsx`, `xlsm`, `xltx`, `xltm`) to `csv`, or a
 /// `csv` or `tsv` file to `xlsx`. Other conversions are refused.
 #[wasm_bindgen(js_name = convertDocument)]
 pub fn convert_document(bytes: &js_sys::Uint8Array, name: &str, target: &str) -> Result<js_sys::Uint8Array, JsError> {
@@ -134,7 +134,7 @@ fn convert_inner_arc(bytes: Arc<[u8]>, name: &str, target: &str) -> office_core:
     let ext = ext_lower(name);
     let kind = match (ext.as_str(), target) {
         ("md" | "markdown" | "txt", "docx") => Kind::Word,
-        ("xlsx" | "xlsm", "csv") => Kind::Csv,
+        ("xlsx" | "xlsm" | "xltx" | "xltm", "csv") => Kind::Csv,
         ("csv" | "tsv", "xlsx") => Kind::Sheets,
         _ => return Err(office_core::Error::Invalid(format!("Writan doesn't convert .{ext} files to {target}"))),
     };

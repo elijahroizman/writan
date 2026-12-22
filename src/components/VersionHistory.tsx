@@ -1,7 +1,6 @@
 import './version-history.css'
 import { MoreHorizontal, Pencil, X } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { KINDS } from '../lib/kinds'
 import type { FileVersion } from '../lib/platform'
 import * as platform from '../lib/platform'
 import { formatVersionSize as formatSize, showVersionHistory, useVersionHistory } from '../state/modals'
@@ -125,7 +124,7 @@ export function VersionHistory() {
   }, [close, step, index])
 
   if (!tab || !path) return null
-  const ext = KINDS[tab.kind]?.extensions[0] ?? ''
+  const ext = path.split('.').pop() ?? ''
   const loading = !!version && drawn !== version.id
   // Workbooks and PDFs scroll inside their own view.
   const fills = ['xlsx', 'csv', 'pdf'].includes(tab.kind)

@@ -30,9 +30,20 @@ pub struct SetDefaults {
 #[cfg(any(windows, test))]
 const WINDOWS_FILE_ASSOCIATIONS: &[(&str, &str)] = &[
     ("docx", "Word Document"),
+    ("docm", "Word Macro-Enabled Document"),
+    ("dotx", "Word Template"),
+    ("dotm", "Word Macro-Enabled Template"),
     ("pptx", "PowerPoint Presentation"),
     ("ppt", "PowerPoint Presentation"),
+    ("pptm", "PowerPoint Macro-Enabled Presentation"),
+    ("ppsx", "PowerPoint Slide Show"),
+    ("ppsm", "PowerPoint Macro-Enabled Slide Show"),
+    ("potx", "PowerPoint Template"),
+    ("potm", "PowerPoint Macro-Enabled Template"),
     ("xlsx", "Excel Workbook"),
+    ("xlsm", "Excel Macro-Enabled Workbook"),
+    ("xltx", "Excel Template"),
+    ("xltm", "Excel Macro-Enabled Template"),
     ("csv", "CSV File"),
     ("pdf", "PDF Document"),
     ("md", "Markdown Document"),
@@ -313,15 +324,47 @@ const LINUX_FILE_ASSOCIATIONS: &[(&str, &str)] = &[
         "docx",
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ),
+    ("docm", "application/vnd.ms-word.document.macroEnabled.12"),
+    (
+        "dotx",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+    ),
+    ("dotm", "application/vnd.ms-word.template.macroEnabled.12"),
     (
         "pptx",
         "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     ),
     ("ppt", "application/vnd.ms-powerpoint"),
     (
+        "pptm",
+        "application/vnd.ms-powerpoint.presentation.macroEnabled.12",
+    ),
+    (
+        "ppsx",
+        "application/vnd.openxmlformats-officedocument.presentationml.slideshow",
+    ),
+    (
+        "ppsm",
+        "application/vnd.ms-powerpoint.slideshow.macroEnabled.12",
+    ),
+    (
+        "potx",
+        "application/vnd.openxmlformats-officedocument.presentationml.template",
+    ),
+    (
+        "potm",
+        "application/vnd.ms-powerpoint.template.macroEnabled.12",
+    ),
+    (
         "xlsx",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     ),
+    ("xlsm", "application/vnd.ms-excel.sheet.macroEnabled.12"),
+    (
+        "xltx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
+    ),
+    ("xltm", "application/vnd.ms-excel.template.macroEnabled.12"),
     ("csv", "text/csv"),
     ("pdf", "application/pdf"),
     ("md", "text/markdown"),
