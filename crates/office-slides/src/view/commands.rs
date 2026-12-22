@@ -1056,32 +1056,37 @@ impl SlidesView {
         if boxes.len() < 2 && !to_slide {
             return;
         }
+        // Edges are where a turned frame shows them: half its width and height across the slide.
+        let half = |b: &Boxed| {
+            let (sin, cos) = b.rot.to_radians().sin_cos();
+            (((b.w * cos).abs() + (b.h * sin).abs()) / 2.0, ((b.w * sin).abs() + (b.h * cos).abs()) / 2.0)
+        };
+        let middle = |b: &Boxed| (b.x + b.w / 2.0, b.y + b.h / 2.0);
         let (l, t, r, bt) = if to_slide {
             let (w, h) = self.size();
             (0.0, 0.0, w, h)
         } else {
-            (
-                boxes.iter().map(|(_, b)| b.x).fold(f64::MAX, f64::min),
-                boxes.iter().map(|(_, b)| b.y).fold(f64::MAX, f64::min),
-                boxes.iter().map(|(_, b)| b.x + b.w).fold(f64::MIN, f64::max),
-                boxes.iter().map(|(_, b)| b.y + b.h).fold(f64::MIN, f64::max),
-            )
+            boxes.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |(l, t, r, bt), (_, b)| {
+                let ((x, y), (hw, hh)) = (middle(b), half(b));
+                (l.min(x - hw), t.min(y - hh), r.max(x + hw), bt.max(y + hh))
+            })
         };
         let how = how.to_string();
         let ids: Vec<u32> = boxes.iter().map(|(id, _)| *id).collect();
         self.with_frames(host, &ids, None, |fr, b| {
+            let ((x, y), (hw, hh)) = (middle(&b), half(&b));
             let (nx, ny) = match how.as_str() {
-                "left" => (l, b.y),
-                "center" => ((l + r) / 2.0 - b.w / 2.0, b.y),
-                "right" => (r - b.w, b.y),
-                "top" => (b.x, t),
-                "middle" => (b.x, (t + bt) / 2.0 - b.h / 2.0),
-                _ => (b.x, bt - b.h),
+                "left" => (l + hw, y),
+                "center" => ((l + r) / 2.0, y),
+                "right" => (r - hw, y),
+                "top" => (x, t + hh),
+                "middle" => (x, (t + bt) / 2.0),
+                _ => (x, bt - hh),
             };
-            let mut x = fr.shape.xfrm.clone().unwrap_or_else(|| xfrm_of(&b));
-            x.x = px_emu(nx);
-            x.y = px_emu(ny);
-            fr.shape.xfrm = Some(x);
+            let mut to = fr.shape.xfrm.clone().unwrap_or_else(|| xfrm_of(&b));
+            to.x = px_emu(nx - b.w / 2.0);
+            to.y = px_emu(ny - b.h / 2.0);
+            fr.shape.xfrm = Some(to);
         });
     }
 
@@ -1324,16 +1329,19 @@ impl SlidesView {
             Some(h) => Rgb::parse(h).map(|c| Fill::Solid { color: Color::rgb(c) }),
             None => Some(Fill::None),
         };
-        // Without a fill the text is on the slide, whose own text color reads there.
-        let ink = match &fill {
-            Some(Fill::Solid { color }) => self.ink_on(active, color),
-            _ => "tx1",
+        // Without a fill the text is on the slide's background; over a picture it stays as it is.
+        let under = match &fill {
+            Some(Fill::Solid { color }) => Some(color.clone()),
+            _ => self.background_color(active),
         };
+        let ink = under.map(|c| self.ink_on(active, &c));
         self.change_slide(active, None, |s| {
             for f in s.frames.iter_mut().filter(|f| ids.contains(&f.id)) {
                 for_each_shape(f, &mut |f| {
                     f.shape.fill = fill.clone();
-                    set_style_ink(f, ink);
+                    if let Some(ink) = ink {
+                        set_style_ink(f, ink);
+                    }
                 });
             }
         });

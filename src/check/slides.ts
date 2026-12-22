@@ -200,10 +200,8 @@ function spill(f: Frame): { top: number; bottom: number; left: number; right: nu
   return { top: y - top, bottom: bottom - (y + h), left: x - left, right: right - (x + w) }
 }
 
-/** The color under `run`, from what was drawn before it; null over a picture. `at` is how far along it: 0.5 is its middle. */
-function background(run: Run, fills: Fill[], at = 0.5): Rgba | null {
-  const px = run.x + run.w * at
-  const py = run.y - run.ascent / 2
+/** The color under a point of `run` (its middle unless given), from what was drawn before it; null over a picture. */
+function background(run: Run, fills: Fill[], px = run.x + run.w / 2, py = run.y - run.ascent / 2): Rgba | null {
   let color: Rgba | null = WHITE
   for (const f of fills) {
     if (f.order > run.order) break
@@ -213,6 +211,20 @@ function background(run: Run, fills: Fill[], at = 0.5): Rgba | null {
     else if (color) color = over(f.color, color)
   }
   return color
+}
+
+/** The different colors under a run, a point every 2 pixels, so a thin line behind it counts too; null when some of it is over a picture. */
+function backgrounds(run: Run, fills: Fill[]): Rgba[] | null {
+  const found = new Map<string, Rgba>()
+  const before = fills.filter((f) => f.order < run.order)
+  for (let y = run.y - run.ascent; y <= run.y + run.descent; y += 2) {
+    for (let x = run.x; x <= run.x + run.w; x += 2) {
+      const c = background(run, before, x, y)
+      if (!c) return null
+      found.set(`${c.r},${c.g},${c.b}`, c)
+    }
+  }
+  return [...found.values()]
 }
 
 export function checkSlides(e: SlidesEngine): Problem[] {
@@ -274,14 +286,12 @@ export function checkSlides(e: SlidesEngine): Problem[] {
           // Black or white, whichever reads well on everything behind the shape's text: the fix
           // colors all of it, so none of it may read worse than it does now. Text over both light
           // and dark gets no fix, and nor does text where what's behind some of it isn't known.
-          const spots = frame.runs.flatMap((run) =>
-            [0.02, 0.25, 0.5, 0.75, 0.98].map((at) => {
-              const under = run.turned ? null : background(run, fills, at)
-              const ink = parseColor(run.color)
-              return under && ink ? { under, needed: Math.max(neededContrast(run.px, run.bold), contrast(over(ink, under), under)) } : null
-            }),
-          )
-          const reads = (c: Rgba) => spots.every((s) => s !== null && contrast(c, s.under) >= s.needed)
+          const inks = frame.runs.map((run) => {
+            const ink = parseColor(run.color)
+            const unders = run.turned || !ink ? null : backgrounds(run, fills)
+            return unders && ink ? unders.map((under) => ({ under, needed: Math.max(neededContrast(run.px, run.bold), contrast(over(ink, under), under)) })) : null
+          })
+          const reads = (c: Rgba) => inks.every((spots) => spots !== null && spots.every((s) => contrast(c, s.under) >= s.needed))
           const to = reads(BLACK) ? '#000000' : reads(WHITE) ? '#FFFFFF' : null
           problems.push({
             id: `contrast:${i + 1}:${id}`,

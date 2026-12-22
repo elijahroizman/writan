@@ -135,14 +135,7 @@ impl Drawer<'_, '_, '_> {
     pub fn slide(&mut self, slide: &Slide, out: &mut Vec<Item>, w: f64, h: f64) {
         let sctx = SlideCtx::new(self.doc, self.art, slide);
         let (layout, master) = (sctx.art_layout, sctx.art_master);
-        let (bg, bg_part) = slide
-            .origin
-            .get()
-            .and_then(|o| o.path(ns::P, &["cSld", "bg"]))
-            .map(|b| (b, slide.relationship_part()))
-            .or_else(|| layout.and_then(|l| l.background.as_ref().map(|b| (b, Some(l.part.as_str())))))
-            .or_else(|| master.and_then(|m| m.background.as_ref().map(|b| (b, Some(m.part.as_str())))))
-            .map_or((None, None), |(b, p)| (Some(b), p));
+        let (bg, bg_part) = background_of(slide, layout, master);
         out.push(Item::Rect {
             x: 0.0,
             y: 0.0,
@@ -675,7 +668,23 @@ fn line_css(paint: &Paint, l: &Line, style: Option<Color>) -> Option<(String, f6
 }
 
 /// A background's color: `p:bgPr`'s fill, or `p:bgRef`'s color.
-fn background(paint: &Paint, bg: Option<&Element>) -> Option<String> {
+/// A slide's `p:bg` and the part it's in: its own, else its layout's, else its master's.
+pub(super) fn background_of<'a>(
+    slide: &'a Slide,
+    layout: Option<&'a Art>,
+    master: Option<&'a Art>,
+) -> (Option<&'a Element>, Option<&'a str>) {
+    slide
+        .origin
+        .get()
+        .and_then(|o| o.path(ns::P, &["cSld", "bg"]))
+        .map(|b| (b, slide.relationship_part()))
+        .or_else(|| layout.and_then(|l| l.background.as_ref().map(|b| (b, Some(l.part.as_str())))))
+        .or_else(|| master.and_then(|m| m.background.as_ref().map(|b| (b, Some(m.part.as_str())))))
+        .map_or((None, None), |(b, p)| (Some(b), p))
+}
+
+pub(super) fn background(paint: &Paint, bg: Option<&Element>) -> Option<String> {
     let bg = bg?;
     if let Some(pr) = bg.child(ns::P, "bgPr") {
         return Fill::in_children(pr).and_then(|f| fill_css(paint, &f));
