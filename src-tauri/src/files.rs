@@ -102,7 +102,7 @@ pub fn write_file<R: tauri::Runtime>(
             label: header("x-history-label").map(percent_decode).transpose()?,
             keep_current,
             hold: (header("x-hold").is_some() && crate::remote::servers::is_server(id))
-                .then(crate::remote::client::holder),
+                .then(crate::remote::client::opener),
             ..Default::default()
         };
         let saved = crate::remote::client::block(crate::remote::client::write(

@@ -101,7 +101,8 @@ struct State {
     /// Open bridges, by computer, to send the page's answers on.
     bridges: HashMap<String, UnboundedSender<Vec<u8>>>,
     /// Computers one is being opened to (`Opening`).
-    opening: HashSet<String>,
+    opening: HashMap<String, u64>,
+    turns: u64,
     /// The page's channel for agents' calls, once it asked for them.
     page: Option<Channel<Value>>,
     retrying: bool,
@@ -133,7 +134,8 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| {
         events: None,
         watched: Vec::new(),
         bridges: HashMap::new(),
-        opening: HashSet::new(),
+        opening: HashMap::new(),
+        turns: 0,
         page: None,
         retrying: false,
         used: HashSet::new(),
@@ -701,7 +703,7 @@ async fn download(id: &str, path: &str, hold: bool) -> Result<Vec<u8>, String> {
             send_request(&mut send, &Request::Read { path: path.into() }).await?;
             finish(&mut send).await?;
             receive(&mut recv, ANSWER).await?;
-            proto::read_frame(&mut recv, MAX_FILE)
+            proto::read_moving_frame(&mut recv, MAX_FILE, STALLED)
                 .await
                 .map_err(Failure::Connection)?
                 .ok_or_else(|| Failure::Connection("no file".into()))
@@ -755,7 +757,7 @@ async fn piece_of(
         path: path.into(),
         offset: bytes.len() as u64,
         stamp: stamp.clone(),
-        hold: (hold && is_server(id)).then(holder),
+        hold: (hold && is_server(id)).then(opener),
     };
     send_request(&mut send, &req).await?;
     finish(&mut send).await?;
@@ -1003,9 +1005,15 @@ pub fn server_answer(question: String, answer: Option<String>) {
 }
 
 /// A name for this computer that says nothing about it, for its holds on servers.
-pub fn holder() -> String {
+fn holder() -> String {
     let key = Config::load().client_key().public().to_string();
     sha256_hex(key.as_bytes())[..16].to_owned()
+}
+
+/// The name a version is held under as it's opened or saved, until the page asks for it under
+/// `holder`. A tab closing just then lets go of that one, and mustn't take the next tab's with it.
+pub fn opener() -> String {
+    format!("{}open", holder())
 }
 
 fn on_other(path: &str) -> Result<(String, String), String> {
@@ -1018,7 +1026,20 @@ fn on_other(path: &str) -> Result<(String, String), String> {
 pub async fn unsaved_hold(path: String, sha256: String) -> Result<bool, String> {
     let (id, path) = on_other(&path)?;
     let who = holder();
-    run(async move { parse(request(&id, &Request::Hold { path, sha256, who }).await?) }).await
+    run(async move {
+        let hold = Request::Hold {
+            path: path.clone(),
+            sha256: sha256.clone(),
+            who,
+        };
+        let held: bool = parse(request(&id, &hold).await?)?;
+        if held {
+            let who = opener();
+            let _ = request(&id, &Request::Release { path, sha256, who }).await;
+        }
+        Ok(held)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1079,26 +1100,45 @@ async fn open_stream(id: &str) -> Option<(Writing, Reading)> {
 /// Marks a bridge as being opened, until it's in `State::bridges` or couldn't be. Without it two
 /// reasons to open one, close together, would open two, and the second closes the first with any
 /// call that had come on it.
-struct Opening(String);
+struct Opening {
+    id: String,
+    /// Tells it from a later one, for a newer connection.
+    turn: u64,
+}
 
 impl Opening {
-    /// For a new connection, whatever bridge there was.
+    /// For a new connection, instead of whatever was being opened on the last one.
     fn start(id: &str) -> Opening {
-        self::state().opening.insert(id.to_owned());
-        Opening(id.to_owned())
+        Opening::claim(&mut self::state(), id)
     }
 
     /// Only when there's none and nobody is opening one.
     fn missing(id: &str) -> Option<Opening> {
         let mut state = self::state();
-        (!state.bridges.contains_key(id) && state.opening.insert(id.to_owned()))
-            .then(|| Opening(id.to_owned()))
+        let free = !state.bridges.contains_key(id) && !state.opening.contains_key(id);
+        free.then(|| Opening::claim(&mut state, id))
+    }
+
+    fn claim(state: &mut State, id: &str) -> Opening {
+        state.turns += 1;
+        state.opening.insert(id.to_owned(), state.turns);
+        Opening {
+            id: id.to_owned(),
+            turn: state.turns,
+        }
+    }
+
+    fn current(&self, state: &State) -> bool {
+        state.opening.get(&self.id) == Some(&self.turn)
     }
 }
 
 impl Drop for Opening {
     fn drop(&mut self) {
-        self::state().opening.remove(&self.0);
+        let mut state = self::state();
+        if self.current(&state) {
+            state.opening.remove(&self.id);
+        }
     }
 }
 
@@ -1130,7 +1170,8 @@ async fn open_bridge(id: String, opening: Opening) {
     {
         let mut state = self::state();
         // The page may have closed its last tab from that computer while this one opened.
-        if !state.used.contains(&id) {
+        // Or the connection was replaced, and its own bridge is on its way.
+        if !state.used.contains(&id) || !opening.current(&state) {
             return;
         }
         if let Some(old) = state.bridges.insert(id.clone(), tx.clone()) {
