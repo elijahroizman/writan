@@ -412,7 +412,8 @@ impl Frag {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
-    /// From the top of the paragraph's first line (space before isn't counted).
+    /// From the top of the paragraph (space before isn't counted). Below the line before, or
+    /// further down when the line moved past floats.
     pub top: f64,
     pub height: f64,
     /// From the line's top.
@@ -554,6 +555,19 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
     out
 }
 
+impl ParaLayout {
+    /// Where the anchor of the floats in line `i` is: above the space the line moved down past, so
+    /// they go on the page they were placed on, whichever one the text goes on.
+    pub fn anchor_top(&self, spec: &ParaSpec, i: usize) -> f64 {
+        let l = &self.lines[i];
+        let last = i + 1 == self.lines.len();
+        if !spec.floats.iter().any(|f| f.at >= l.start && (f.at < l.end || last)) {
+            return l.top;
+        }
+        i.checked_sub(1).map_or(0.0, |k| self.lines[k].top + self.lines[k].height)
+    }
+}
+
 impl ParaSpec {
     /// The floats where they go, with those placed from their line placed from where `lines`
     /// ([`ParaLayout::anchor_lines`]) has it.
@@ -565,7 +579,26 @@ impl ParaSpec {
     }
 }
 
+/// How many lines of a paragraph can turn out too tall for the place they were given beside floats.
+const MAX_TALLER: usize = 32;
+
+/// [`layout`], with every float placed from the paragraph's top.
 fn lay_out(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
+    // A line's height isn't known until what's on it is. One that reaches down into a float it
+    // was thought to end above is laid out again as tall as it was.
+    let mut taller = Vec::new();
+    loop {
+        let (out, reaches) = lay_out_lines(ctx, spec, width, &taller);
+        match reaches {
+            Some(line) if taller.len() < MAX_TALLER => taller.push(line),
+            _ => return out,
+        }
+    }
+}
+
+/// Lays out the lines, taking the ones in `taller` (by index) to be that tall. Answers the first
+/// line that reaches into a float, and its height.
+fn lay_out_lines(ctx: &mut Ctx, spec: &ParaSpec, width: f64, taller: &[(usize, f64)]) -> (ParaLayout, Option<(usize, f64)>) {
     let pieces = pieces(ctx, spec);
     let levels = bidi_levels(&bidi_text(ctx, spec), spec.rtl);
     let mut b = Builder {
@@ -581,6 +614,9 @@ fn lay_out(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
         levels,
         skipped: 0.0,
         room: (f64::NEG_INFINITY, f64::INFINITY),
+        taller,
+        cleared: 0.0,
+        reaches: None,
     };
     b.start_line(true);
     let mut i = 0;
@@ -642,7 +678,8 @@ fn lay_out(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
         make_room(&mut b.lines, above, below);
     }
     let height = b.lines.last().map(|l| l.top + l.height).unwrap_or(0.0);
-    ParaLayout {
+    let reaches = b.reaches;
+    let out = ParaLayout {
         width,
         lines: b.lines,
         space_before: spec.space_before,
@@ -650,7 +687,8 @@ fn lay_out(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
         height,
         avoids_floats: !spec.floats.is_empty(),
         anchor_lines: Vec::new(),
-    }
+    };
+    (out, reaches)
 }
 
 /// Makes the first line taller by `above` and the last by `below`, for the paragraph's borders. As
@@ -917,6 +955,11 @@ struct Builder<'a, 'b, 'c> {
     /// the start edge: no limit when there are none, as an indent can reach past the column.
     skipped: f64,
     room: (f64, f64),
+    /// See [`lay_out_lines`].
+    taller: &'a [(usize, f64)],
+    /// How tall a line has a place clear of the floats here.
+    cleared: f64,
+    reaches: Option<(usize, f64)>,
 }
 
 /// The text as Word orders it. In a right-to-left run Word takes two numbers joined by a slash or a
@@ -1025,10 +1068,13 @@ impl Builder<'_, '_, '_> {
             return;
         }
         let (m, _) = self.ctx.metrics(self.spec.mark);
-        let height = m.ascent + m.descent;
+        let line = self.lines.len();
+        let height = self.taller.iter().filter(|t| t.0 == line).map(|t| t.1).fold(m.ascent + m.descent, f64::max);
+        self.cleared = height;
         let (start, end) = (self.left(first), self.width - self.spec.indent_end);
+        let mut y = self.top;
         loop {
-            let y = self.top + self.skipped;
+            self.skipped = y - self.top;
             // From the start edge, the right one in a right-to-left paragraph.
             let mut beside: Vec<(f64, f64, f64)> = self
                 .spec
@@ -1057,7 +1103,7 @@ impl Builder<'_, '_, '_> {
                 self.room = widest;
                 return;
             }
-            self.skipped = beside.iter().map(|f| f.2).fold(f64::MAX, f64::min) - self.top;
+            y = beside.iter().map(|f| f.2).fold(f64::MAX, f64::min);
         }
     }
 
@@ -1600,17 +1646,19 @@ impl Builder<'_, '_, '_> {
             origin = self.width - origin;
         }
         let filled = picture_sets_height.then(|| ((baseline - ascent).clamp(0.0, height), (baseline + text_descent).clamp(0.0, height)));
-        // The space it moved down past is part of the line, so it goes to the next page with it.
-        let skipped = self.skipped;
-        let filled = if skipped > 0.0 {
-            let (top, bottom) = filled.unwrap_or((0.0, height));
-            Some((top + skipped, bottom + skipped))
-        } else {
-            filled
-        };
-        let (height, baseline) = (height + skipped, baseline + skipped);
-        self.lines.push(Line { top: self.top, height, baseline, start, end, text_end: end_start, frags, ends, origin, bidi, filled });
-        self.top += height;
+        let top = self.top + self.skipped;
+        if self.reaches.is_none() && height > self.cleared + 0.01 {
+            let (from, to) = (self.left(first).max(self.room.0), self.edge());
+            let hit = |f: &Float| {
+                let (left, right) = if self.spec.rtl { (self.width - f.right, self.width - f.left) } else { (f.left, f.right) };
+                f.top < top + height - 0.01 && f.bottom > top + 0.01 && left < to && right > from
+            };
+            if self.spec.floats.iter().any(hit) {
+                self.reaches = Some((self.lines.len(), height));
+            }
+        }
+        self.lines.push(Line { top, height, baseline, start, end, text_end: end_start, frags, ends, origin, bidi, filled });
+        self.top = top + height;
         self.line_start = end;
     }
 }
@@ -2011,9 +2059,9 @@ mod tests {
         let spec = ParaSpec { floats: vec![float], ..ParaSpec::plain("aaaa bbbb cccc dddd eeee ffff", s) };
         let l = layout(&mut ctx, &spec, 45.0);
         assert_eq!(l.anchor_lines, vec![(10, 10.0)]);
-        // The first line stays; the second moves down past the float, its text 8 under it.
-        assert_eq!((l.lines[0].top, l.lines[1].top), (0.0, 10.0));
-        assert_eq!(l.lines[1].baseline, 38.0);
+        // The first line stays; the second goes below the float.
+        assert_eq!((l.lines[0].top, l.lines[1].top), (0.0, 40.0));
+        assert_eq!((l.anchor_top(&spec, 0), l.anchor_top(&spec, 1)), (0.0, 10.0));
         let placed: Vec<Float> = spec.placed_floats(&l.anchor_lines).collect();
         assert_eq!((placed[0].top, placed[0].bottom, placed[0].from_line), (10.0, 40.0, false));
     }

@@ -201,7 +201,8 @@ fn inline_picture(r: &Element) -> Option<&Element> {
         return None;
     }
     let inline = drawing.child(ns::WP, "inline")?;
-    inline.descendant(ns::PIC, "pic").and(Some(inline))
+    // Not one inside a group, which has more to it than the picture.
+    inline.path(ns::A, &["graphic", "graphicData"])?.child(ns::PIC, "pic").and(Some(inline))
 }
 
 /// Strips `el`'s concatenated text (matching [`Element::text`], including CDATA and descendant
