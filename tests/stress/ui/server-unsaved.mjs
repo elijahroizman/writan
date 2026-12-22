@@ -412,8 +412,9 @@ try {
       check(`${name}: edits made after that survive another crash`, ['FIRSTEDIT', 'SECONDEDIT', 'THIRDEDIT'].every((e) => times(text, e) === 1))
 
       await save()
-      await storedUntil((s) => !s.docs.length && !s.ops.length && !s.holds.length, 'the save clears it')
-      check(`${name}: a save clears them and lets the version go`, !server.holds.size && sha(server.files.get(path)) !== sha(bytes))
+      const now = () => `${path} ${sha(server.files.get(path))}`
+      await storedUntil((s) => !s.docs.length && !s.ops.length && s.holds.length === 1 && server.holds.size === 1 && server.holds.has(now()), 'the save clears it')
+      check(`${name}: a save clears them, and only the version the open tab has now is held`, sha(server.files.get(path)) !== sha(bytes))
     })
 
     // A save lands while newer edits exist, and the app crashes at each step after it.
@@ -513,11 +514,12 @@ try {
   await part('offline', async () => {
     await openFile(OTHER)
     await openFile(MD)
+    await storedUntil((s) => s.holds.length === 2 && s.holds.every((h) => h.placed), 'the open versions are held')
     await reachable(false)
     await typeMd('AWAYEDIT ')
     const s = await storedUntil((s) => s.docs.length === 1, 'an edit is stored while the server is away')
     await nothingOf('Offline', markdown, s)
-    check('the hold waits for the server', s.holds.length === 1 && !s.holds[0].placed && !server.holds.size)
+    check('the server held that version before the first edit', server.holds.has(`${MD} ${sha(markdown)}`))
     await crash(MD)
     const view = page.locator('.view[data-active="true"]')
     await view.getByText('Waiting for bbb').waitFor()

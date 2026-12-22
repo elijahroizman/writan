@@ -84,7 +84,11 @@ fn run(machine: Value) {
         println!("it shares no folder");
         return;
     };
-    let hidden = client::block(client::read(id.clone(), format!("{folder}/.ssh/config")));
+    let hidden = client::block(client::read(
+        id.clone(),
+        format!("{folder}/.ssh/config"),
+        false,
+    ));
     println!(
         "a hidden file in the shared folder: {:?}",
         hidden.map(|b| b.len())
@@ -94,7 +98,7 @@ fn run(machine: Value) {
     println!("markdown files: {files:?}");
     if let Some(file) = files.first() {
         let (_, path) = remote::split(file).expect("a remote path");
-        let before = client::block(client::read(id.clone(), path.into())).expect("read");
+        let before = client::block(client::read(id.clone(), path.into(), false)).expect("read");
         println!("read {} bytes", before.len());
         let digest: String = Sha256::digest(&before)
             .iter()
@@ -123,9 +127,10 @@ fn run(machine: Value) {
             after.clone(),
         ));
         println!("a save from a stale copy: {stale:?}");
-        let again = client::block(client::read(id.clone(), path.into())).expect("read again");
+        let again =
+            client::block(client::read(id.clone(), path.into(), false)).expect("read again");
         println!("read back matches: {}", again == after);
-        let outside = client::block(client::read(id.clone(), "/etc/hostname".into()));
+        let outside = client::block(client::read(id.clone(), "/etc/hostname".into(), false));
         println!("a file outside the shared folders: {outside:?}");
     }
 

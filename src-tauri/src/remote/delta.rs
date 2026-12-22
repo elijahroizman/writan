@@ -654,6 +654,8 @@ struct Base<'a> {
 impl<'a> Base<'a> {
     fn new(bytes: &'a [u8]) -> Result<Base<'a>, String> {
         let mut places = Vec::new();
+        // The same limits as `Index::new`, which numbered these leaves.
+        let mut budget = Budget(MAX_UNPACKED);
         let mut zip = is_zip(bytes).then(|| open_zip(bytes)).transpose()?;
         match &mut zip {
             None => places.push((0, None)),
@@ -669,8 +671,11 @@ impl<'a> Base<'a> {
                     if !looks || !is_zip(&start) {
                         continue;
                     }
-                    let part = unpack(zip, i, &mut Budget(MAX_UNPACKED))?;
+                    let part = unpack(zip, i, &mut budget)?;
                     if let Some(inner) = inside(&part) {
+                        if places.len() + inner.len() > 2 * MAX_PARTS {
+                            return Err("The file has too many parts.".into());
+                        }
                         places.extend((0..inner.len()).map(|j| (i, Some(j))));
                     }
                 }
