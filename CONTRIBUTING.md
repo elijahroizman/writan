@@ -10,6 +10,7 @@ Report bugs and suggest features in [GitHub issues](https://github.com/elijahroi
 
 - **Title and description.** Follow Conventional Commits (e.g. `fix(excel): keep column widths when a sheet is renamed`) and fill every section of [.github/pull_request_template.md](.github/pull_request_template.md). Write plain bullets and leave implementation detail to the diff; write "None known." under Known limitations only after checking. Drag screenshots into GitHub, or upload them with `scripts/pr-screenshots.sh`. CI checks the title with `.github/workflows/pr-checks.yml`.
 - **Checks.** Run `npm run test:repo`, `npm run typecheck` (after `npm run engine` or `npm run build` has built the engine), `npm run build`, and `cargo check` in `src-tauri` when touching Rust. See [docs/internals/development.md](docs/internals/development.md) for setup and browser tests.
+- **Performance check.** Open the pull request as a draft and mark it ready for review when the work and review are finished, or earlier if you suspect a slowdown. CI compares its performance with main once it's ready, and again on every push after that. A draft gets every other check but can't merge.
 - **Models.** A model may not review its own PR. If a model made the change, end the description with `Created with <model> in <harness>.`, naming every model that wrote part of it (the one opening the PR first) and, on a review, the reviewer; if you wrote it yourself, leave that line out.
 
 ## Releases

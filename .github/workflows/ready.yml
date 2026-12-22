@@ -1,0 +1,52 @@
+name: Ready for review
+
+# Runs the performance check when a draft is marked ready. CI skips it on drafts, so this reruns
+# CI's `perf-gate` job on the latest commit. GitHub reruns the jobs that depend on it as well (the
+# performance check and `ci`), and keeps every other result.
+#
+# pull_request_target gives pull requests from forks a token that may rerun jobs. Never check out
+# or run a pull request's code here.
+on:
+  pull_request_target:
+    types: [ready_for_review]
+
+permissions:
+  actions: write
+  pull-requests: read
+
+jobs:
+  measure:
+    name: Start the performance check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          # GitHub can't rerun part of a run that is still going, so wait for it to finish.
+          while true; do
+            read -r draft sha branch < <(gh api "$api/pulls/$PR" --jq '[.draft, .head.sha, .head.ref] | join(" ")')
+            if [ "$draft" = true ]; then echo "It's a draft again."; exit 0; fi
+            run="$(gh api -X GET "$api/actions/workflows/ci.yml/runs" -f head_sha="$sha" -f branch="$branch" -f event=pull_request --jq '.workflow_runs[0] // empty | "\(.id) \(.status)"')"
+            if [ -z "$run" ]; then echo "CI hasn't started on $sha, and will see that it's ready."; exit 0; fi
+            read -r id status <<< "$run"
+            gate="$(gh api "$api/actions/runs/$id/jobs?per_page=100" --jq '
+              .jobs[] | select(.name == "Performance check gate") |
+              "\(.id) \(if any(.steps[]; .name == "Not measured while a draft" and .conclusion == "success") then "draft" else .conclusion end)"')"
+            read -r job result <<< "${gate:-none none}"
+            if [ "$result" = success ]; then echo "The check already runs on $sha."; exit 0; fi
+            if [ "$result" = skipped ]; then echo "The check doesn't apply to $sha."; exit 0; fi
+            if [ "$status" = completed ]; then
+              if [ "$job" = none ]; then echo "CI didn't get as far as the check on $sha."; exit 0; fi
+              if ! gh api -X POST "$api/actions/jobs/$job/rerun" --silent; then
+                echo "::error::GitHub wouldn't rerun CI on $sha. Push again to start the performance check."
+                exit 1
+              fi
+              echo "Started the check on $sha."
+              exit 0
+            fi
+            sleep 15
+          done
