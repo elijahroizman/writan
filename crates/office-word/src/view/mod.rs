@@ -14,6 +14,7 @@ pub(crate) mod floats;
 pub mod history;
 pub mod math;
 pub(crate) mod notes;
+pub mod on_demand;
 mod paginate;
 pub mod parts;
 mod resolve;
@@ -2909,7 +2910,7 @@ impl PageObjects<'_> {
             StoryId::Note(_) => None,
         };
         if let (Some((data, cx, cy)), Some(part)) = (resolve::inline_diagram(xml), part) {
-            out.push(diagram_item(office_slides::view::paint_diagram(self.doc, ctx, &part, data, (cx, cy), w, h), x, y, w, h));
+            out.push(diagram_item(on_demand::diagram(self.doc, ctx, &part, data, (cx, cy), w, h), x, y, w, h));
         }
     }
 }
@@ -3037,7 +3038,7 @@ fn paint_floating(
             };
             if let Some(data) = diagram {
                 let emu = |k: &str| office_core::units::Emu(extent.and_then(|e| e.attr(k)).and_then(|v| v.parse().ok()).unwrap_or(0));
-                out.push(diagram_item(office_slides::view::paint_diagram(doc, ctx, &main, data, (emu("cx"), emu("cy")), w, h), x, y, w, h));
+                out.push(diagram_item(on_demand::diagram(doc, ctx, &main, data, (emu("cx"), emu("cy")), w, h), x, y, w, h));
                 continue;
             }
             let Some(media) = media else { continue };
