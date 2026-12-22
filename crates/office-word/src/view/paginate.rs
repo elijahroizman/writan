@@ -706,6 +706,10 @@ fn balance_last_page(
         let h = if found.is_empty() { 0.0 } else { NOTE_SEPARATOR + found.iter().map(|n| heights[n]).sum::<f64>() };
         (found, h)
     };
+    // The height of the header rows a column starting with this line or row repeats above it.
+    let repeated = |view: &mut WordView, host: &mut dyn Measurer, first: &Unit| {
+        repeated_rows(view, host, si, first, room, note_w).map_or(0.0, |(_, height)| height)
+    };
     // Where each column starts, at height `h`, if the lines go in the columns there are.
     let cut_at = |view: &mut WordView, host: &mut dyn Measurer, stream: &mut UnitStream, h: f64| -> Option<Vec<usize>> {
         start(stream);
@@ -717,8 +721,10 @@ fn balance_last_page(
                 starts.retain(|&s| s <= stream.units.len());
                 continue;
             }
+            stream.ensure(first, view, host, si, ids);
+            let repeat = stream.units.get(first).map_or(0.0, |u| repeated(view, host, u));
             let mut i = first + 1;
-            while stream.ensure(i, view, host, si, ids) && stream.units[i].bottom - stream.units[first].top <= h + 0.01 {
+            while stream.ensure(i, view, host, si, ids) && repeat + stream.units[i].bottom - stream.units[first].top <= h + 0.01 {
                 i += 1;
             }
             if i >= stream.units.len() {
@@ -733,7 +739,7 @@ fn balance_last_page(
         let starts = cut_at(view, host, stream, h)?;
         let fit = |c: usize| {
             let on = &stream.units[starts[c]..starts.get(c + 1).copied().unwrap_or(stream.units.len())];
-            lowest(on) - on[0].top + notes_of(on).1 <= room + 0.01
+            repeated(view, host, &on[0]) + lowest(on) - on[0].top + notes_of(on).1 <= room + 0.01
         };
         (0..starts.len()).all(fit).then_some(starts)
     };
