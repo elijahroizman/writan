@@ -891,6 +891,7 @@ export default function App() {
         // Plugins and crash recovery first: a restored tab may need a plugin, and restoreSession reads recovery.
         await Promise.all([startPlugins(), recoveryReady])
         await restoreSession()
+        if (platform.isTauri) void import('./collab/atLaunch').then((m) => m.pausedAtLaunch()).catch((err) => console.warn('Paused sharing:', err))
         appLaunched()
         restored.current = true
         // On Windows, files picked together arrive one by one: the same debounce as later

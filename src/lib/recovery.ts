@@ -23,7 +23,7 @@
 
 import * as platform from './platform'
 import type { DocTab, RecoveredDoc } from '../state/workspace'
-import { diskDigest, getEditor, recoveryHooks, saveNear, useWorkspace } from '../state/workspace'
+import { collabHooks, diskDigest, getEditor, recoveryHooks, saveNear, useWorkspace } from '../state/workspace'
 import { useServersOn } from '../state/servers'
 import { isServerPath, onMachine } from './remote'
 
@@ -327,6 +327,7 @@ async function writeFullSnapshot(
     base,
     index,
     savedAt: Date.now(),
+    ...(collabHooks.hosting(tabId) ? { shared: true } : {}),
     ...(gen ? { walGen: gen } : {}),
   }
   const staleOldId = unadoptedOldIds.get(tabId)
@@ -527,6 +528,7 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
             base,
             index,
             savedAt: Date.now(),
+            ...(collabHooks.hosting(tabId) ? { shared: true } : {}),
             walGen: gen,
           }
           try {

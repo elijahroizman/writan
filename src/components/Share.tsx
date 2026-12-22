@@ -2,10 +2,10 @@
 // bar's button and panel, and the dialog for joining what someone else shared. The work is in collab/session.ts.
 
 import './share.css'
-import { Check, CircleStop, Copy, Link2, LogIn, LogOut, RefreshCw } from 'lucide-react'
+import { Check, CircleStop, Copy, Link2, LogIn, LogOut, RefreshCw, UserMinus } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { colorFor, join, letIn, newCode, share, stop, stopOnceDone, useCollab, type Peer } from '../collab/session'
+import { canRemove, colorFor, join, letIn, newCode, removeGuest, share, stop, stopOnceDone, useCollab, type Peer } from '../collab/session'
 import { cancelJoins, parseCode, parseInvite } from '../collab/transport'
 import { PeerAvatar } from '../collab/cursors'
 import { AGENTS, type AgentId } from '../collab/agents/identity'
@@ -13,7 +13,7 @@ import { askForNetwork, NETWORK_ASK, NETWORK_DENIED, openNetworkSettings, whileN
 import { OtherVersion } from '../collab/version'
 import { webLink } from '../collab/webLink'
 import { hasOpenModal } from '../lib/editorFocus'
-import { isMac, isTauri, isWeb, openExternal } from '../lib/platform'
+import { confirmDialog, isMac, isTauri, isWeb, openExternal } from '../lib/platform'
 import { askName, useName } from '../state/name'
 import { showJoinDialog, showSharePanel, useSharePanel } from '../state/modals'
 import { openUpdatePanel } from '../state/update'
@@ -40,6 +40,15 @@ function NetworkNote({ state }: { state: Network }) {
 
 
 const Avatar = PeerAvatar
+
+/** Why sharing can't go on after the tab closes: the app couldn't keep it on this computer. */
+const ENDS = 'Closing the document or quitting ends sharing.'
+const UNKEPT = {
+  full: `This computer’s disk is full. ${ENDS} Free some space and Writan tries again.`,
+  slow: `This computer’s disk is too slow at the moment. ${ENDS}`,
+  failed: `Writan couldn’t write to this computer’s disk. ${ENDS}`,
+  big: `There have been too many changes to keep. ${ENDS}`,
+}
 
 export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.RefObject<HTMLButtonElement | null> }) {
   const state = useCollab((s) => s[tabId])
@@ -77,10 +86,11 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
       const button = panel.current.querySelector<HTMLButtonElement>('.share-foot .btn.primary')
       ;(button ?? panel.current).focus({ preventScroll: true })
     }
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close()
+    // The question before removing someone is over the panel, and takes Escape and clicks itself.
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && !hasOpenModal() && close()
     const onDown = (e: PointerEvent) => {
       // The question for their name is over the panel, not outside it.
-      if (useName.getState().asking) return
+      if (useName.getState().asking || hasOpenModal()) return
       const target = e.target as Node
       if (!panel.current?.contains(target) && !anchor.current?.contains(target)) close()
     }
@@ -123,6 +133,19 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
       setError(String((err as Error)?.message ?? err))
     } finally {
       setRenewing(false)
+    }
+  }
+
+  const remove = async (peer: Peer) => {
+    // An agent joined through its person's place in the document, so that's what goes.
+    const who = (peer.agent && peer.owner) || peer.name || 'Someone'
+    const sure = await confirmDialog(`${who} stops seeing changes at once, and so do AI agents that joined through them. They keep a copy as it is now. The code changes too, so give the new one to anyone who’s still to join.`, { title: `Remove ${who} from this document?`, okLabel: 'Remove', danger: true })
+    if (!sure) return
+    setError(null)
+    try {
+      await removeGuest(tabId, peer)
+    } catch (err) {
+      setError(String((err as Error)?.message ?? err))
     }
   }
 
@@ -181,6 +204,14 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
   } else {
     const host = state.role === 'host'
     const waiting = host ? (state.waiting ?? []) : []
+    const away = host ? (state.away ?? []) : []
+    const removeButton = (p: Peer) =>
+      host &&
+      canRemove(p) && (
+        <IconButton label={`Remove ${p.name || 'Someone'}`} onClick={() => void remove(p)}>
+          <UserMinus size={14} />
+        </IconButton>
+      )
     body = (
       <>
         <header className="share-head">
@@ -230,6 +261,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
             </div>
           )}
           {error && <p className="share-error">{error}</p>}
+          {host && isTauri && <p className="share-note">{state.unkept ? UNKEPT[state.unkept] : 'Closing the document or quitting pauses sharing until you open it again.'}</p>}
           <div className="share-sec">
             {waiting.map((r) => {
               const peer: Peer = { client: r.request, name: r.name, color: r.agent && r.agent in AGENTS ? AGENTS[r.agent as AgentId].color : colorFor(r.name), ...(r.agent ? { agent: r.agent } : {}) }
@@ -260,9 +292,18 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
                   <Avatar peer={p} />
                   <span>{p.name || 'Someone'}</span>
                   {(p.agent || p.host) && <span className="share-role">{p.agent ? 'AI agent' : 'Sharing'}</span>}
+                  {removeButton(p)}
                 </li>
               ))}
-              {!state.peers.length && <li className="share-empty">No one else is here yet.</li>}
+              {away.map((p) => (
+                <li key={p.client} className="share-away">
+                  <Avatar peer={p} />
+                  <span>{p.name || 'Someone'}</span>
+                  <span className="share-role">Not here now</span>
+                  {removeButton(p)}
+                </li>
+              ))}
+              {!state.peers.length && !away.length && <li className="share-empty">No one else is here yet.</li>}
             </ul>
           </div>
         </div>

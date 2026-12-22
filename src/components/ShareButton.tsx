@@ -62,7 +62,7 @@ export function ShareButton() {
         onFocus={() => void SharePanel.preload().catch(() => {})}
         onClick={() => useSharePanel.setState({ tabId: openFor === activeId ? null : activeId })}
       >
-        Share
+        {live && state.again ? <span role="status">Shared again</span> : 'Share'}
         {live && (!peers.length || waiting > 0) && <span className="share-btn-dot" />}
       </button>
       {openFor === activeId && (

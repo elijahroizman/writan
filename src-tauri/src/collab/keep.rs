@@ -9,15 +9,14 @@
 //!
 //! **Sharing never depends on the disk.** When it's full, fails, takes longer than [`LIMIT`], or
 //! more than [`MOST`] waits for it, everything waiting goes out, the file goes away, and sharing goes on without one, as it did
-//! before there were any. The host's page hears `unkept`, with why. It shows nothing yet, since no
-//! session can be resumed yet either.
+//! before there were any. The host's page hears `unkept`, with why, and says so, since the session
+//! then ends with Writan. A new file is tried every [`AGAIN`], which nothing waits for until it has
+//! caught up. The page hears `kept` then.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-
-use serde_json::value::RawValue;
 
 use super::relay::{ConnId, Outgoing, MAX_FRAME};
 use super::store::{Op, Record, Store, StoreError};
@@ -25,6 +24,9 @@ use super::store::{Op, Record, Store, StoreError};
 /// The longest anything waits for the disk. The slowest sync measured on a busy one took 0.6 s,
 /// and a host that stops waits 3 s for the relay (`QUIET` in `session.ts`).
 pub const LIMIT: Duration = Duration::from_secs(2);
+
+/// How long after a file failed the next is tried.
+pub const AGAIN: Duration = Duration::from_secs(30);
 
 /// The most that waits, for all of a session's connections together. More counts as too slow.
 pub const MOST: usize = 2 * MAX_FRAME;
@@ -38,6 +40,8 @@ enum Phase {
     Keeping(Store),
     /// There's none any more.
     Off,
+    /// The same, and another is being made.
+    Again,
 }
 
 struct Waiting {
@@ -50,41 +54,79 @@ struct Waiting {
 /// One session's file, and what waits for it.
 pub struct Keeper {
     phase: Phase,
-    /// The name of the changes so far (`store::chain`), and how many there are.
-    h: String,
-    entries: usize,
+    /// How many of the session's changes it has.
+    changes: usize,
     /// The numbers of the last record, and of the last that's on disk. The head is 1.
     last: u64,
     kept: u64,
     waiting: VecDeque<Waiting>,
     /// How many bytes wait.
     bytes: usize,
+    /// The file is behind: it's one made later, and nothing waits for it yet.
+    behind: bool,
     /// Someone looks now and then whether what's waiting has waited too long.
     pub watched: bool,
 }
 
 impl Keeper {
     /// For a session whose file is being made, until [`Keeper::opened`].
-    pub fn new(epoch: String) -> Keeper {
+    pub fn new() -> Keeper {
         Keeper {
             phase: Phase::Opening(Vec::new()),
-            h: epoch,
-            entries: 0,
+            changes: 0,
             last: 1,
             kept: 0,
             waiting: VecDeque::new(),
             bytes: 0,
+            behind: false,
             watched: false,
         }
     }
 
+    /// For a session that goes on from its file, which has that many changes.
+    pub fn resumed(store: Store, changes: usize) -> Keeper {
+        Keeper {
+            phase: Phase::Keeping(store),
+            changes,
+            kept: 1,
+            ..Keeper::new()
+        }
+    }
+
+    /// Another file is about to be made, after one failed. False when there's no need to.
+    pub fn again(&mut self) -> bool {
+        let off = matches!(self.phase, Phase::Off);
+        if off {
+            self.phase = Phase::Again;
+        }
+        off
+    }
+
+    pub fn is_again(&self) -> bool {
+        matches!(self.phase, Phase::Again)
+    }
+
+    /// That file is there, with its head. Everything else still has to go in.
+    pub fn catch_up(&mut self, store: Store) {
+        *self = Keeper {
+            behind: true,
+            watched: self.watched,
+            ..Keeper::resumed(store, 0)
+        };
+    }
+
+    /// Whether the file has just caught up, so that what goes out waits for it again.
+    pub fn caught_up(&mut self) -> bool {
+        self.behind && self.kept == self.last && std::mem::replace(&mut self.behind, false)
+    }
+
     /// How many of the session's changes it has.
-    pub fn entries(&self) -> usize {
-        self.entries
+    pub fn changes(&self) -> usize {
+        self.changes
     }
 
     pub fn is_off(&self) -> bool {
-        matches!(self.phase, Phase::Off)
+        matches!(self.phase, Phase::Off | Phase::Again)
     }
 
     pub fn is_opening(&self) -> bool {
@@ -104,17 +146,8 @@ impl Keeper {
     }
 
     /// Adds the relay's next change.
-    pub fn change(
-        &mut self,
-        entry: &RawValue,
-        done: impl Fn(u64) -> Done,
-    ) -> Result<(), StoreError> {
-        self.entries += 1;
-        if self.is_off() {
-            return Ok(());
-        }
-        let op = Op::after(&self.h, entry.get()).ok_or(StoreError::OutOfOrder)?;
-        self.h = op.h().to_owned();
+    pub fn change(&mut self, op: Op, done: impl Fn(u64) -> Done) -> Result<(), StoreError> {
+        self.changes += 1;
         self.add(Record::Op(op), done)
     }
 
@@ -123,7 +156,7 @@ impl Keeper {
         match &mut self.phase {
             Phase::Opening(early) => early.push((n, record)),
             Phase::Keeping(store) => store.append(&record, done(n))?,
-            Phase::Off => return Ok(()),
+            Phase::Off | Phase::Again => return Ok(()),
         }
         self.last = n;
         Ok(())
@@ -131,7 +164,11 @@ impl Keeper {
 
     /// What of `out` may go now: all of it, or nothing until the last record is on disk.
     pub fn pass(&mut self, out: Vec<Outgoing>) -> Vec<Outgoing> {
-        if out.is_empty() || self.is_off() || (self.kept == self.last && self.waiting.is_empty()) {
+        if out.is_empty()
+            || self.is_off()
+            || self.behind
+            || (self.kept == self.last && self.waiting.is_empty())
+        {
             return out;
         }
         // What waited for a connection that's closing now, as for one that came back on another,
@@ -201,8 +238,9 @@ impl Keeper {
     pub fn give_up(&mut self) -> (Option<Store>, Vec<Outgoing>) {
         let store = match std::mem::replace(&mut self.phase, Phase::Off) {
             Phase::Keeping(store) => Some(store),
-            Phase::Opening(_) | Phase::Off => None,
+            Phase::Opening(_) | Phase::Off | Phase::Again => None,
         };
+        self.behind = false;
         self.bytes = 0;
         (store, self.waiting.drain(..).flat_map(|w| w.out).collect())
     }
@@ -216,7 +254,7 @@ fn size(o: &Outgoing) -> usize {
     }
 }
 
-/// What still goes out of what waited when the session ends: only the goodbyes. A change that
+/// What still goes out of what waited when the session ends or pauses: only the goodbyes. A change that
 /// waited is in no copy but its maker's, who is told it didn't arrive, which is right, since it
 /// isn't in the host's file. A welcome could have one in it too, and so could anything else rest
 /// on one.
@@ -256,12 +294,25 @@ pub fn remove(store: Option<Store>) {
     }
 }
 
-/// Before quitting: waits a moment for files to be gone. What isn't goes at the next launch
-/// (`store::clear_left`).
+/// Writes what's left for a paused session's file, and lets go of it. What waited for it isn't sent:
+/// whoever made it sends it again when they come back.
+pub fn pause(store: Option<Store>) {
+    if let Some(store) = store {
+        let closing = store.close();
+        spawn(move || drop(closing.wait()));
+    }
+}
+
+/// Whether a session's file is still being made, closed or removed.
+pub fn closing() -> bool {
+    BUSY.lock().unwrap().iter().any(|t| !t.is_finished())
+}
+
+/// Before quitting: waits a moment for files to be written, or gone. One that should be gone and
+/// isn't goes at the next launch (`store::left`).
 pub fn settle(within: Duration) {
     let until = Instant::now() + within;
-    let busy = std::mem::take(&mut *BUSY.lock().unwrap());
-    while !busy.iter().all(JoinHandle::is_finished) && Instant::now() < until {
+    while closing() && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -272,7 +323,7 @@ mod tests {
 
     #[test]
     fn what_waited_for_someone_whos_gone_doesnt_count_as_waiting() {
-        let mut keeper = Keeper::new("e".into());
+        let mut keeper = Keeper::new();
         let send = |conn| Outgoing::Send(conn, "{}".into());
         // The file is still being made, so everything waits.
         assert!(keeper.pass(vec![send(7)]).is_empty());
