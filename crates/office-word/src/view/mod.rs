@@ -30,6 +30,7 @@ mod vml;
 use std::collections::HashMap;
 
 use office_core::model::{Block, Body, Document, Inline, Paragraph};
+use office_core::sort::sort_by;
 use office_core::xml::ns;
 use office_core::{Compiler, Docx};
 use office_engine::display::{self, Item, Objects};
@@ -666,7 +667,7 @@ impl StoryCache {
         let tick = self.next_tick();
         if self.headers.len() >= MAX_HEADER_STORY_CACHE && !self.headers.contains_key(&key) {
             let mut ticks: Vec<u64> = self.headers.values().map(|e| e.last_used).collect();
-            ticks.sort_unstable();
+            sort_by(&mut ticks, Ord::cmp);
             let cutoff = ticks[ticks.len() / 2];
             self.headers.retain(|_, e| e.last_used > cutoff);
             if self.headers.len() >= MAX_HEADER_STORY_CACHE {
@@ -680,7 +681,7 @@ impl StoryCache {
         let tick = self.next_tick();
         if self.notes.len() >= MAX_NOTE_STORY_CACHE && !self.notes.contains_key(&key) {
             let mut ticks: Vec<u64> = self.notes.values().map(|(_, t)| *t).collect();
-            ticks.sort_unstable();
+            sort_by(&mut ticks, Ord::cmp);
             let cutoff = ticks[ticks.len() / 2];
             self.notes.retain(|_, (_, t)| *t > cutoff);
             if self.notes.len() >= MAX_NOTE_STORY_CACHE {

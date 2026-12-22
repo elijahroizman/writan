@@ -4,7 +4,8 @@
 //! `scripts/engine.mjs` splits the module after it's built: whatever can only be reached through
 //! the functions below goes in the second file. Both share one memory, so nothing is copied
 //! between them. Calling a function that hasn't loaded would end the document, so the only way in
-//! is [`on_demand!`], which checks first.
+//! is [`on_demand!`], which checks first. A closure passed as `&dyn Fn` stays in the first file, with
+//! all it calls, so this code shouldn't have any that call much.
 //!
 //! Only layout and drawing belong here. What a command, undo, a save or someone else's edit does
 //! to the document must never depend on what has loaded: people editing together would end up with
@@ -24,6 +25,7 @@ use office_slides::view::{through, Area, ShapeArt};
 use super::commands::image_size;
 use super::drawings::Shapes;
 use super::resolve::resolved_latex_spec;
+use super::vml;
 
 thread_local! {
     /// Whether the second file is here. Everywhere but in the app the code is all in one.
@@ -89,6 +91,12 @@ on_demand! {
     ) -> Option<Vec<Item>>, else Some(placeholder(size.0, size.1));
     {
         shapes.shape(ctx, part, story, shape, size, kept)
+    }
+
+    /// A shape in Word 2007's markup, in today's. Until then, one with nothing to show.
+    fn old_shape(shape: &Element, pict: &Element) -> Element, else Element::new(vml::WPS, "wsp");
+    {
+        vml::shown(shape, pict).unwrap_or_else(|| Element::new(vml::WPS, "wsp"))
     }
 
     /// The outline and fill of `shape`, a picture's say, drawn the way a slide's are.

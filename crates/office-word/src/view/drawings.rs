@@ -14,6 +14,7 @@ use office_core::drawing::{Fill, Rgb, Rgba, Xfrm};
 use office_core::formats::docx::{read_blocks_to_show, val};
 use office_core::formats::{diagram, dml};
 use office_core::model::{Block, Document, Inline, Paragraph, RunProps};
+use office_core::sort::sort_by;
 use office_core::units::Emu;
 use office_core::xml::{ns, Element, Node};
 use office_engine::display::{self, Item};
@@ -338,10 +339,10 @@ fn outline(wrap: &Element, w: f64, h: f64) -> Option<Vec<Band>> {
             reach = (reach.0.min(ends.0.min(ends.1)), reach.1.max(ends.0.max(ends.1)));
             let middle = (y.0 + y.1) / 2.0;
             if (a.1 <= middle) != (b.1 <= middle) {
-                crossings.push(at(middle));
+                let x = at(middle);
+                crossings.insert(crossings.partition_point(|c| *c < x), x);
             }
         }
-        crossings.sort_by(f64::total_cmp);
         let spans: Vec<(f64, f64)> = if wrap.local == "wrapThrough" && crossings.len() > 2 {
             crossings.as_chunks::<2>().0.iter().map(|x| (x[0], x[1])).collect()
         } else {
@@ -530,25 +531,6 @@ pub(super) struct Shapes<'a> {
     pub height: f64,
     /// Where the text of the shapes drawn is, when that's asked for.
     areas: Option<Vec<TextArea>>,
-}
-
-/// Every drawing in some blocks, at any depth.
-fn each_drawing<'a>(blocks: &'a [Block], f: &mut dyn FnMut(&Element)) {
-    for b in blocks {
-        match b {
-            Block::Paragraph(p) => {
-                for inline in &p.content {
-                    if let Inline::Raw { xml } = inline {
-                        let mut found = Vec::new();
-                        collect(xml, &mut found);
-                        found.iter().for_each(|d| f(d));
-                    }
-                }
-            }
-            Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).for_each(|c| each_drawing(&c.blocks, f)),
-            Block::Raw { preview, .. } => each_drawing(preview, f),
-        }
-    }
 }
 
 /// The top and bottom of each line and table row in a flow.
@@ -748,7 +730,7 @@ impl<'a> Shapes<'a> {
         let (inner_w, inner_h) = room(art.text_rect);
         let (content, before) = match (own, link) {
             (Some(own), _) => (Some(own), Vec::new()),
-            (None, Some((id, seq))) => chain(story, id, seq),
+            (None, Some((id, seq))) => Chain::of(story, id, seq),
             _ => (None, Vec::new()),
         };
         if let Some(content) = content {
@@ -1009,26 +991,53 @@ fn turned(props: Option<&Element>) -> (f64, (bool, bool)) {
     (xfrm.rotation.degrees(), (xfrm.flip_h, xfrm.flip_v))
 }
 
-/// The text a box continues, and the height for text of each box in the chain before it.
-fn chain(story: &[Block], id: &str, seq: u32) -> (Option<Cow<'static, Element>>, Vec<f64>) {
-    let mut content = None;
-    let mut before: Vec<(u32, f64)> = Vec::new();
-    each_drawing(story, &mut |d| {
-        let Some(shape) = d.path(ns::A, &["graphic", "graphicData"]).and_then(|g| g.elements().find(|e| e.local == "wsp")) else { return };
+/// The box `seq` of a chain (`wps:linkedTxbx`): the text it continues, and the height for text of each
+/// box before it.
+struct Chain<'a> {
+    id: &'a str,
+    seq: u32,
+    content: Option<Cow<'static, Element>>,
+    before: Vec<(u32, f64)>,
+}
+
+impl Chain<'_> {
+    fn of(story: &[Block], id: &str, seq: u32) -> (Option<Cow<'static, Element>>, Vec<f64>) {
+        let mut chain = Chain { id, seq, content: None, before: Vec::new() };
+        chain.find(story);
+        sort_by(&mut chain.before, |a, b| a.0.cmp(&b.0));
+        (chain.content, chain.before.into_iter().map(|b| b.1).collect())
+    }
+
+    fn find(&mut self, blocks: &[Block]) {
+        for b in blocks {
+            match b {
+                Block::Paragraph(p) => {
+                    for inline in &p.content {
+                        if let Inline::Raw { xml } = inline {
+                            found(xml).iter().for_each(|d| self.add(d));
+                        }
+                    }
+                }
+                Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).for_each(|c| self.find(&c.blocks)),
+                Block::Raw { preview, .. } => self.find(preview),
+            }
+        }
+    }
+
+    fn add(&mut self, d: &Element) {
+        let Some(shape) = content(d).filter(|e| e.local == "wsp") else { return };
         let find = |local: &str| shape.elements().find(|e| e.local == local);
         let insets = find("bodyPr").map(ShapeText::of).unwrap_or_default().insets;
         let room = emu_px(extent(d).1) - insets[1] - insets[3];
-        if let Some(t) = find("txbx").filter(|t| t.attr("id") == Some(id)) {
-            content = t.child(ns::W, "txbxContent").cloned().map(Cow::Owned);
-            before.push((0, room));
-        } else if let Some(l) = find("linkedTxbx").filter(|l| l.attr("id") == Some(id)) {
-            if let Some(n) = l.attr("seq").and_then(|n| n.parse().ok()).filter(|n| *n < seq) {
-                before.push((n, room));
+        if let Some(t) = find("txbx").filter(|t| t.attr("id") == Some(self.id)) {
+            self.content = t.child(ns::W, "txbxContent").cloned().map(Cow::Owned);
+            self.before.push((0, room));
+        } else if let Some(l) = find("linkedTxbx").filter(|l| l.attr("id") == Some(self.id)) {
+            if let Some(n) = l.attr("seq").and_then(|n| n.parse().ok()).filter(|n| *n < self.seq) {
+                self.before.push((n, room));
             }
         }
-    });
-    before.sort_by_key(|b| b.0);
-    (content, before.into_iter().map(|b| b.1).collect())
+    }
 }
 
 /// Puts items drawn at the origin at (`x`, `y`) on the page.
@@ -1287,7 +1296,7 @@ impl<'a, 'b> Floating<'a, 'b> {
     /// The drawings behind the text and over it, each from the bottom one up.
     pub fn layers(mut self) -> (Vec<Item>, Vec<Item>) {
         for list in [&mut self.behind, &mut self.over] {
-            list.sort_by(|a, b| a.0.total_cmp(&b.0));
+            sort_by(list, |a, b| a.0.total_cmp(&b.0));
         }
         let items = |list: Vec<(f64, Item)>| list.into_iter().map(|(_, item)| item).collect();
         (items(self.behind), items(self.over))

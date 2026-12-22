@@ -4,6 +4,8 @@
 
 use office_core::xml::{ns, Element, Node};
 
+use super::on_demand;
+
 /// The namespace of Word's shapes (`wps`), and of the pieces here that have no DrawingML.
 pub const WPS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
 
@@ -155,8 +157,8 @@ pub fn drawings(pict: &Element) -> Vec<Element> {
 }
 
 /// Whether [`drawings`] finds a drawing in a child of a `w:pict`.
-pub fn is_drawing(shape: &Element, pict: &Element) -> bool {
-    shape.local != "shapetype" && drawing(shape, pict).is_some()
+pub fn is_drawing(shape: &Element) -> bool {
+    shape.local != "shapetype" && frame(shape).is_some() && is_shown(shape)
 }
 
 /// Gives a shape another place, from what it's placed from, and size, in pixels.
@@ -212,12 +214,45 @@ fn ends(shape: &Element) -> Option<((f64, f64), (f64, f64))> {
     (shape.local == "line").then(|| (point("from").unwrap_or_default(), point("to").unwrap_or_default()))
 }
 
-fn drawing(shape: &Element, pict: &Element) -> Option<Element> {
+/// What DrawingML calls a shape of this kind, if it has a name for it.
+fn preset(shape: &Element) -> Option<&'static str> {
+    let kind = shape
+        .attr_ns("urn:schemas-microsoft-com:office:office", "spt")
+        .or_else(|| shape.attr("type")?.strip_prefix("#_x0000_t"))
+        .and_then(|n| n.parse::<f64>().ok())
+        .map(|n| n as u32);
+    Some(match shape.local.as_str() {
+        "rect" => "rect",
+        "roundrect" => "roundRect",
+        "oval" => "ellipse",
+        "line" => "line",
+        "shape" if words(shape).is_some() => "rect",
+        "shape" => PRESETS.iter().find(|(n, _)| Some(*n) == kind).map(|(_, p)| *p)?,
+        _ => return None,
+    })
+}
+
+/// WordArt's path and text.
+fn words(shape: &Element) -> Option<(&Element, &str)> {
+    let path = child(shape, "textpath")?;
+    Some((path, path.attr("string")?))
+}
+
+/// Whether [`shown`] has anything to give.
+fn is_shown(shape: &Element) -> bool {
+    match child(shape, "imagedata") {
+        _ if shape.local == "group" => true,
+        Some(data) => data.attr_ns(ns::R, "id").is_some(),
+        None => preset(shape).is_some(),
+    }
+}
+
+/// A shape itself, as DrawingML, `w` by `h` at the origin.
+pub fn shown(shape: &Element, pict: &Element) -> Option<Element> {
     let style = Style::of(shape);
-    let ends = ends(shape);
-    let (x, y, w, h) = frame(shape)?;
+    let (_, _, w, h) = frame(shape)?;
     let flip = style.get("flip").unwrap_or("");
-    let flips = match ends {
+    let flips = match ends(shape) {
         Some(((x1, y1), (x2, y2))) => (x2 < x1, y2 < y1),
         None => (flip.contains('x'), flip.contains('y')),
     };
@@ -236,7 +271,18 @@ fn drawing(shape: &Element, pict: &Element) -> Option<Element> {
             xfrm.set_attr("", k, "1");
         }
     }
-    let content = if shape.local == "group" { group(shape, pict, xfrm) } else { graphic(shape, pict, &style, xfrm)? };
+    if shape.local == "group" {
+        Some(group(shape, pict, xfrm))
+    } else {
+        graphic(shape, pict, &style, xfrm)
+    }
+}
+
+/// A shape as a drawing: where it goes, and what it is as [`shown`] gives it.
+fn drawing(shape: &Element, pict: &Element) -> Option<Element> {
+    let (x, y, w, h) = frame(shape).filter(|_| is_shown(shape))?;
+    let style = Style::of(shape);
+    let content = on_demand::old_shape(shape, pict);
     let graphic = a("graphic").with_child(a("graphicData").with_child(content));
     let extent = Element::new(ns::WP, "extent").with_attr("", "cx", emu(w)).with_attr("", "cy", emu(h));
     if style.get("position") != Some("absolute") {
@@ -311,12 +357,7 @@ fn group(el: &Element, pict: &Element, mut xfrm: Element) -> Element {
     xfrm.push(a("chExt").with_attr("", "cx", emu(size.0)).with_attr("", "cy", emu(size.1)));
     let mut out = Element::new(WPS, "wgp").with_child(Element::new(WPS, "grpSpPr").with_child(xfrm));
     for child in el.elements().filter(|e| e.local != "shapetype") {
-        let Some((x, y, _, _)) = frame(child) else { continue };
-        let Some(mut content) =
-            drawing(child, pict).and_then(|d| d.path(ns::A, &["graphic", "graphicData"]).and_then(|g| g.elements().next().cloned()))
-        else {
-            continue;
-        };
+        let (Some((x, y, _, _)), Some(mut content)) = (frame(child), shown(child, pict)) else { continue };
         if content.local == "wgp" {
             content.local = "grpSp".into();
         }
@@ -444,22 +485,8 @@ fn graphic(shape: &Element, pict: &Element, style: &Style, xfrm: Element) -> Opt
         return Some(Element::new(ns::PIC, "pic").with_child(fill).with_child(Element::new(ns::PIC, "spPr").with_child(xfrm)));
     }
     let of_type = shape.attr("type").and_then(|t| t.strip_prefix('#'));
-    let kind = shape
-        .attr_ns("urn:schemas-microsoft-com:office:office", "spt")
-        .or_else(|| of_type?.strip_prefix("_x0000_t"))
-        .and_then(|n| n.parse::<f64>().ok())
-        .map(|n| n as u32);
     let inherited = of_type.and_then(|id| pict.elements().find(|e| e.local == "shapetype" && e.attr("id") == Some(id)));
-    let word_art = child(shape, "textpath").and_then(|t| Some((t, t.attr("string")?)));
-    let preset = match shape.local.as_str() {
-        "rect" => "rect",
-        "roundrect" => "roundRect",
-        "oval" => "ellipse",
-        "line" => "line",
-        "shape" if word_art.is_some() => "rect",
-        "shape" => PRESETS.iter().find(|(n, _)| Some(*n) == kind).map(|(_, p)| *p)?,
-        _ => return None,
-    };
+    let (preset, word_art) = (preset(shape)?, words(shape));
     let is_line = matches!(preset, "line" | "straightConnector1" | "bentConnector3" | "curvedConnector3");
     let attr = |k: &str| shape.attr(k).or_else(|| inherited.and_then(|t| t.attr(k)));
     let fill = child(shape, "fill");

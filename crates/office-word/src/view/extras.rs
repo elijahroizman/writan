@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use office_core::drawing::{Color, ColorBase};
 use office_core::formats::docx::{read_para_props, read_shading, toggle, val};
 use office_core::model::ParaProps;
+use office_core::sort::sort_by;
 use office_core::units::{parse_bool, Emu};
 use office_core::xml::{ns, Element, XmlDoc};
 use office_engine::para::{Tab, TabKind};
@@ -197,7 +198,7 @@ impl ParaExtras {
                 self.tabs.push((*tab, false));
             }
         }
-        self.tabs.sort_by(|(a, _), (b, _)| a.pos.total_cmp(&b.pos));
+        sort_by(&mut self.tabs, |(a, _), (b, _)| a.pos.total_cmp(&b.pos));
     }
 
     pub fn tab_stops(&self) -> Vec<Tab> {

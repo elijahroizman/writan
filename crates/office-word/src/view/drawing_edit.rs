@@ -92,7 +92,7 @@ fn places(el: &Element, at: &mut Vec<usize>, out: &mut Vec<Place>) {
                 at.push(k);
                 if !old {
                     places(e, at, out);
-                } else if vml::is_drawing(e, el) {
+                } else if vml::is_drawing(e) {
                     out.push(here(at));
                 }
                 at.pop();
