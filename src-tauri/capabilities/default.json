@@ -18,6 +18,7 @@
     "core:window:allow-toggle-maximize",
     "core:window:allow-set-fullscreen",
     "core:window:allow-is-fullscreen",
+    "core:window:allow-set-focus",
     "core:webview:allow-print",
     "dialog:allow-open",
     "dialog:allow-save",

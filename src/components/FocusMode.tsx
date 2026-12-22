@@ -94,7 +94,7 @@ export function FocusMode() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
       // PDF signing still draws .dialog-backdrop; every other overlay is a Modal.
-      if (document.querySelector('.menu, .find-bar, .modal-backdrop, .dialog-backdrop, .present')) return
+      if (document.querySelector('.menu, .find-bar, .modal-backdrop, .dialog-backdrop, .present, .presenter')) return
       useFocus.getState().setOn(false)
     }
     window.addEventListener('keydown', onKey)

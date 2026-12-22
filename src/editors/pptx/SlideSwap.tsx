@@ -3,10 +3,11 @@ import type { ReactNode } from 'react'
 import { useEffect, useState } from 'react'
 import type { Transition } from './types'
 
-let keyframesAdded = false
-function addKeyframes() {
-  if (keyframesAdded) return
-  keyframesAdded = true
+/** The windows the keyframes are in: Writan's, and the slideshow's own on a second screen. */
+const keyframesIn = new WeakSet<Document>()
+export function addKeyframes(document: Document) {
+  if (keyframesIn.has(document)) return
+  keyframesIn.add(document)
   const style = document.createElement('style')
   style.dataset.source = 'pptx-transitions'
   style.textContent = SLIDE_TRANSITION_KEYFRAMES
@@ -22,7 +23,7 @@ export function SlideSwap({ outgoing, incoming, transition, run }: { outgoing: R
   const [ended, setEnded] = useState(run)
   const duration = resolveTransitionDurationMs(transition)
   const active = run !== ended && !!outgoing && duration > 0
-  if (active) addKeyframes()
+  if (active) addKeyframes(document)
   useEffect(() => {
     if (run === ended) return
     const timer = window.setTimeout(() => setEnded(run), duration + 80)
