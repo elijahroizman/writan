@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::drawing::Theme;
-use crate::formats::common::{origin_as, put_if_changed, rel_attr, Out, PartCtx};
+use crate::formats::common::{main_type, origin_as, put_if_changed, rel_attr, Out, PartCtx};
 use crate::formats::dml::{write_paragraph, write_text_body};
 use crate::model::{Block, Body, Document, Frame, FrameContent, Image, Kind, MediaData, Placeholder, Slide, SlideSize, Table};
 use crate::opc::content_types::types;
@@ -213,7 +213,8 @@ pub fn write(doc: &Document) -> Result<Package> {
             pres.root.place(e, PRESENTATION);
         }
     }
-    put_if_changed(&mut out.pkg, &main, pres, types::PPTX_MAIN)?;
+    let main_type = main_type(&out.pkg, &main, types::PPTX_MAIN);
+    put_if_changed(&mut out.pkg, &main, pres, &main_type)?;
     pres_ctx.finish(&mut out.pkg);
     doc.properties.write(&mut out.pkg)?;
     Ok(out.pkg)

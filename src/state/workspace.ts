@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { DocKind } from '../lib/kinds'
 import { KINDS, isKnownKind, kindFromPath, stripExtension } from '../lib/kinds'
+import { asFileType, isTemplate, ownCopy, saveExtensions } from '../lib/officeTypes'
 import * as platform from '../lib/platform'
 import { isOffline, isRemotePath, isServerPath } from '../lib/remote'
 import type { PluginInfo } from '../plugins/catalog'
@@ -80,6 +81,21 @@ export interface WaitingFor {
 export function saveNear(tab: DocTab): string | null {
   const owner = tab.embeddedIn && useWorkspace.getState().tabs.find((t) => t.id === tab.embeddedIn)
   return tab.path ?? tab.near ?? (owner ? owner.path : null)
+}
+
+/**
+ * A new document made from a template, as Office opens one: named after it, with no file until it's
+ * saved, so the template can't be written over by accident. A session that had the template itself
+ * open (saved with Save As) reopens that file instead.
+ */
+function fromTemplate(path: string, kind: DocKind, bytes: Uint8Array): DocTab {
+  return { id: newId(), kind, title: stripExtension(platform.basename(path)), path: null, near: path, bytes, loadId: 0, dirty: false }
+}
+
+/** The tab `openPaths` just showed for a file: the file's own, or the document made from a template. */
+export function tabOpenedFrom(path: string): DocTab | undefined {
+  const { tabs, activeId } = useWorkspace.getState()
+  return tabs.find((t) => t.path === path) ?? tabs.find((t) => t.id === activeId && t.near === path)
 }
 
 /** One tab in the tab bar: a document, or the pictures of a group. */
@@ -927,6 +943,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             return { id: newId(), kind, title, path, bytes: null, deferred: true, loadId: 0, dirty: false }
           }
           try {
+            if (!deferInactive && isTemplate(path)) return fromTemplate(path, kind, await platform.readFile(path))
             const bytes = await platform.readFile(path, { hold: true })
             const id = newId()
             await remember(id, bytes, false)
@@ -952,14 +969,19 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       let existingToActivate: string | null = null
       const seenPaths = new Set(get().tabs.map((t) => t.path).filter((p): p is string => !!p))
       for (const tab of opened) {
-        if (seenPaths.has(tab.path!)) {
+        if (!tab.path) {
+          toAdd.push(tab)
+          recentsToAdd.push({ path: tab.near!, kind: tab.kind })
+          continue
+        }
+        if (seenPaths.has(tab.path)) {
           disk.delete(tab.id)
           existingToActivate = get().tabs.find((t) => t.path === tab.path)?.id ?? existingToActivate
           continue
         }
-        seenPaths.add(tab.path!)
+        seenPaths.add(tab.path)
         toAdd.push(tab)
-        recentsToAdd.push({ path: tab.path!, kind: tab.kind })
+        recentsToAdd.push({ path: tab.path, kind: tab.kind })
       }
       if (toAdd.length) {
         addTabs(toAdd, false)
@@ -970,7 +992,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         for (const tab of toAdd) {
           if (!tab.bytes) continue
           const background = deferInactive ? tab.path !== opts.lazyExcept : tab.id !== activeId
-          openRead(tab.id, tab.path!, tab.kind, tab.bytes.length, started, {
+          openRead(tab.id, (tab.path ?? tab.near)!, tab.kind, tab.bytes.length, started, {
             source: deferInactive ? 'restore' : 'open',
             background,
             ...(activeToRead && tab.path === activeToRead.path ? { engineCold: activeCold } : {}),
@@ -1006,7 +1028,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           continue
         }
         seenPaths.add(file.path)
-        toAdd.push({ id: newId(), kind, title: stripExtension(file.name), path: file.path, bytes: file.bytes, loadId: 0, dirty: false })
+        if (isTemplate(file.name)) toAdd.push(fromTemplate(file.path, kind, file.bytes))
+        else toAdd.push({ id: newId(), kind, title: stripExtension(file.name), path: file.path, bytes: file.bytes, loadId: 0, dirty: false })
         recentsToAdd.push({ path: file.path, kind })
       }
       if (toAdd.length) {
@@ -1168,7 +1191,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         const editor = getEditor(first.id)!
         editor.prepareSave?.()
         try {
-          return await platform.saveBytesAs(`${first.title}.${KINDS[first.kind].extensions[0]}`, await editor.getBytes(), saveNear(first))
+          const copy = await ownCopy(await editor.getBytes(), KINDS[first.kind].extensions[0])
+          return await platform.saveBytesAs(`${first.title}.${copy.ext}`, copy.bytes, saveNear(first))
         } catch (err) {
           await platform.showError(String(err))
           return false
@@ -1185,7 +1209,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           const saveAsPpt = tab.kind === 'pptx' && !opts?.to && !!path && path.toLowerCase().endsWith('.ppt')
           let normalizedPpt = false
           if (!path || opts?.saveAs || saveAsPpt) {
-            path = await platform.pickSavePath(tab.title, tab.kind, saveNear(tab))
+            path = await platform.pickSavePath(tab.title, tab.kind, saveNear(tab), await saveExtensions(tab.path, tab.bytes))
             if (!path) return false
           }
           if (tab.kind === 'pptx' && path.toLowerCase().endsWith('.ppt')) {
@@ -1197,7 +1221,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             editor.prepareSave?.()
             const editsBefore = edits.get(tab.id) ?? 0
             const revisionBefore = editor.getRevision?.()
-            const bytes = await editor.getBytes()
+            const bytes = await asFileType(await editor.getBytes(), savePath, savePath === tab.path)
             const how: SaveOptions = { history: useSettings.getState().history, label: opts?.label, quiet: opts?.quiet }
             let saved: Saved | null
             if (savePath === tab.path && disk.has(tab.id)) {

@@ -51,7 +51,7 @@ import { useTex } from './state/tex'
 import { syncMenu } from './state/shortcuts'
 import { listenForShortcuts } from './state/keyboard'
 import type { DocTab } from './state/workspace'
-import { collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, SPLIT_KINDS, stripEntries, useWorkspace } from './state/workspace'
+import { collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, SPLIT_KINDS, stripEntries, tabOpenedFrom, useWorkspace } from './state/workspace'
 import { preloadable } from './lib/preloadable'
 
 const CommandPalette = preloadable(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })))
@@ -358,7 +358,7 @@ function splitChoices(leftId: string): PaletteItem[] {
   }
   const besidePath = async (path: string) => {
     await useWorkspace.getState().openPaths([path])
-    await beside(useWorkspace.getState().tabs.find((t) => t.path === path)?.id ?? null)
+    await beside(tabOpenedFrom(path)?.id ?? null)
   }
   const open = new Set(ws.tabs.map((t) => t.path))
   const items: PaletteItem[] = ws.tabs

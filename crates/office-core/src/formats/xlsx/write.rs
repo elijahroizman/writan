@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 
 use super::props::escape;
 use crate::drawing::Theme;
-use crate::formats::common::{names_parts, origin_as, put_if_changed, rel_attr, Out, PartCtx};
+use crate::formats::common::{main_type, names_parts, origin_as, put_if_changed, rel_attr, Out, PartCtx};
 use crate::model::{format_number, Baseline, Body, CellRef, Document, Kind, Range, Run, Sheet, SheetCell, SheetRow, Value};
 use crate::opc::content_types::types;
 use crate::opc::{rels::kind, Package};
@@ -470,9 +470,7 @@ pub fn write(doc: &Document) -> Result<Package> {
             ctx.relate(kind::SHARED_STRINGS, &part);
         }
     }
-    // A same-package save of a macro-enabled workbook (.xlsm) must keep that main-part type.
-    // Replacing it with the plain xlsx type makes Excel drop the macros. A new workbook is xlsx.
-    let main_type = if same { out.pkg.content_type(&main).unwrap_or(types::XLSX_MAIN).to_string() } else { types::XLSX_MAIN.to_string() };
+    let main_type = main_type(&out.pkg, &main, types::XLSX_MAIN);
     put_if_changed(&mut out.pkg, &main, workbook, &main_type)?;
     ctx.finish(&mut out.pkg);
     doc.properties.write(&mut out.pkg)?;
