@@ -1,10 +1,12 @@
 //! PowerPoint charts, drawn as display items for the editor, slideshow and export.
 pub(super) mod data;
 mod extended;
+mod names;
 mod plots;
 mod text;
 
 use data::{groups, radial, series_order};
+use names::Names;
 use office_core::formats::{
     pptx,
     xlsx::chart::{group_kind, read_series},
@@ -735,6 +737,73 @@ fn formatted(value: f64, code: Option<&str>, dates: DateSystem) -> String {
     }
 }
 
+fn val_of<'a>(axis: Option<&'a Element>, name: &str) -> Option<&'a str> {
+    val(axis?, name)
+}
+
+fn width_of(item: &Item) -> f64 {
+    match item {
+        Item::Text { w, .. } => *w,
+        _ => 0.,
+    }
+}
+
+/// A value axis: its range, and where its ticks and their text go.
+struct ValueAxis {
+    scale: AxisScaling,
+    lo: f64,
+    hi: f64,
+    px: f64,
+    place: u8,
+    ticks: Vec<(f64, Option<Item>)>,
+}
+
+impl ValueAxis {
+    fn new(
+        ctx: &mut Ctx,
+        texts: &Texts,
+        axis: Option<&Element>,
+        layer: &Layer,
+        values: impl Iterator<Item = f64>,
+        (dates, widest): (DateSystem, f64),
+    ) -> Option<ValueAxis> {
+        let scale = scaling(axis);
+        let (lo, hi) = scale.range(values, true)?;
+        let style = texts.style(ctx, axis);
+        let px = ctx.styles.get(style).full_px;
+        let shown = !axis.is_some_and(|a| yes(a, "delete")) && val_of(axis, "tickLblPos") != Some("none");
+        let percent = layer.chart.grouping == ChartGrouping::PercentStacked;
+        let code = axis.and_then(|a| a.child(ns::C, "numFmt")?.attr("formatCode"));
+        let ticks = scale.ticks((lo, hi)).into_iter();
+        let ticks = ticks
+            .map(|t| {
+                let text = if percent && !code.is_some_and(|c| c.contains('%')) {
+                    format!("{}%", tick_text(t * 100.))
+                } else {
+                    formatted(t, code, dates)
+                };
+                (t, if shown { label(ctx, style, &text, widest) } else { None })
+            })
+            .collect();
+        let place = match val_of(axis, "axPos") {
+            Some("t") => 1,
+            Some("r") => 2,
+            _ => 0,
+        };
+        Some(ValueAxis { scale, lo, hi, px, place, ticks })
+    }
+
+    /// Which side of the plot its text goes: 0 left, 1 top, 2 right, 3 bottom.
+    fn side(&self, bar: bool) -> usize {
+        match (bar, self.place) {
+            (true, 1) => 1,
+            (true, _) => 3,
+            (false, 2) => 2,
+            (false, _) => 0,
+        }
+    }
+}
+
 fn axes(
     ctx: &mut Ctx,
     texts: &Texts,
@@ -745,23 +814,77 @@ fn axes(
     out: &mut Vec<Item>,
 ) -> Option<()> {
     let first = layers[0].group;
-    let cat_style = texts.style(ctx, axis(plot, first, true));
-    let val_style = texts.style(ctx, axis(plot, first, false));
-    let (cat_px, val_px) = (ctx.styles.get(cat_style).full_px, ctx.styles.get(val_style).full_px);
-    let ink = ctx.styles.get(cat_style).color.css();
     let PlotOptions { blanks, dates } = options;
     let bar = layers[0].chart.kind == ChartKind::Bar;
-    let (side_px, foot_px) = if bar { (cat_px, val_px) } else { (val_px, cat_px) };
-    let margin = (side_px * if bar { 5. } else { 3.8 }).min(b.w * 0.25);
-    let secondary = layers.iter().any(|l| axis(plot, l.group, false).is_some_and(|a| val(a, "axPos") == Some("r")));
-    b.x += margin;
-    b.w -= margin + if secondary { margin } else { 0. };
-    b.h -= foot_px * 1.5;
+    let n = layers.iter().map(Layer::count).max()?.max(1);
+    let stacks: Vec<_> = layers.iter().map(|l| l.stacked(blanks)).collect();
+    let id = |g: &Element| axis(plot, g, false).and_then(|a| val(a, "axId"));
+    let values: Vec<_> = layers
+        .iter()
+        .map(|l| {
+            let ys = layers.iter().zip(&stacks).filter(|(o, _)| id(o.group) == id(l.group));
+            let ys = ys.flat_map(|(_, s)| s.iter().flatten().flatten().map(|p| p.1));
+            ValueAxis::new(ctx, texts, axis(plot, l.group, false), l, ys, (dates, b.w * 0.4))
+        })
+        .collect();
+
+    // What the axes' text takes of each side of the plot: left, top, right, bottom.
+    let mut room = [0_f64; 4];
+    let x_axis = axis(plot, first, true);
+    let x_shown = !x_axis.is_some_and(|a| yes(a, "delete"));
+    let cat_style = texts.style(ctx, x_axis);
+    let cat_px = ctx.styles.get(cat_style).full_px;
+    let ink = ctx.styles.get(cat_style).color.css();
+    for v in values.iter().flatten() {
+        let (w, last) = v.ticks.iter().filter_map(|t| t.1.as_ref()).fold((0., 0.), |(m, _), t| (width_of(t).max(m), width_of(t)));
+        if w > 0. {
+            let side = v.side(bar);
+            room[side] = room[side].max(if bar { v.px * 1.5 } else { w + v.px * 0.6 });
+            if bar {
+                room[2] = room[2].max(last / 2. - v.px * 0.5);
+            }
+        }
+    }
+    let scatter = layers[0].chart.kind == ChartKind::Scatter;
+    let place_of = val_of(x_axis, "axPos");
+    let cat_side = match (bar, place_of) {
+        (true, Some("r")) => 2,
+        (true, _) => 0,
+        (false, Some("t")) => 1,
+        (false, _) => 3,
+    };
+    let categories = layers[0].chart.series.iter().max_by_key(|s| s.cache.categories.len())?;
+    let date = x_axis.is_some_and(|a| a.local == "dateAx");
+    let code = x_axis.and_then(|a| a.child(ns::C, "numFmt")?.attr("formatCode")).or(date.then_some("m/d/yy"));
+    let name = |j: usize| {
+        let text = categories.cache.categories.get(j).cloned().unwrap_or_else(|| (j + 1).to_string());
+        match text.parse::<f64>() {
+            Ok(v) if code.is_some() => formatted(v, code, dates),
+            _ => text,
+        }
+    };
+    let names = if scatter || !x_shown || val_of(x_axis, "tickLblPos") == Some("none") {
+        None
+    } else if bar {
+        let skip = x_axis.and_then(|a| number(a, "tickLblSkip")).map_or(1, |v| v as usize);
+        let height = b.h - room[1] - room[3];
+        Some(Names::beside(ctx, cat_style, n, name, skip, height.max(1.) / n as f64, b.w))
+    } else {
+        let width = b.w - room[0] - room[2];
+        Some(Names::along(ctx, cat_style, x_axis, n, name, width.max(1.) / n as f64, b.h))
+    };
+    if let Some(names) = &names {
+        room[cat_side] = room[cat_side].max(names.room);
+    } else if scatter && x_shown {
+        room[3] = cat_px * 1.5;
+    }
+    b.x += room[0];
+    b.y += room[1];
+    b.w -= room[0] + room[2];
+    b.h -= room[1] + room[3];
     if b.w <= 0. || b.h <= 0. {
         return None;
     }
-    let n = layers.iter().map(Layer::count).max()?.max(1);
-    let stacks: Vec<_> = layers.iter().map(|l| l.stacked(blanks)).collect();
     let mut drawn = std::collections::HashSet::new();
     let mut marks = Vec::new();
     let mut labels = Vec::new();
@@ -772,11 +895,8 @@ fn axes(
         let scatter = kind == ChartKind::Scatter;
         let y_axis = axis(plot, g, false);
         let x_axis = axis(plot, g, true);
-        let (x_scale, y_scale) = (scaling(x_axis), scaling(y_axis));
-        let id = |g: &Element| axis(plot, g, false).and_then(|a| val(a, "axId"));
-        let ys =
-            layers.iter().zip(&stacks).filter(|(l, _)| id(l.group) == id(g)).flat_map(|(_, s)| s.iter().flatten().flatten().map(|p| p.1));
-        let Some((lo, hi)) = y_scale.range(ys, true) else { continue };
+        let Some(ValueAxis { scale: y_scale, lo, hi, .. }) = values[index] else { continue };
+        let x_scale = scaling(x_axis);
         let categories = layer.chart.series.iter().max_by_key(|s| s.cache.categories.len())?;
         let date = x_axis.is_some_and(|a| a.local == "dateAx");
         let xs = layer
@@ -815,65 +935,37 @@ fn axes(
         };
         let global = |(x, y): Point| (x + b.x, y + b.y);
         if drawn.insert(id(g)) && !y_axis.is_some_and(|a| yes(a, "delete")) {
-            let style = texts.style(ctx, y_axis);
-            let px = ctx.styles.get(style).full_px;
-            let right = y_axis.is_some_and(|a| val(a, "axPos") == Some("r"));
-            let percent = layer.chart.grouping == ChartGrouping::PercentStacked;
-            let code = y_axis.and_then(|a| a.child(ns::C, "numFmt")?.attr("formatCode"));
-            for t in y_scale.ticks((lo, hi)) {
+            for (t, px, item) in values[index].iter().flat_map(|v| v.ticks.iter().map(|t| (t.0, v.px, &t.1))) {
                 let a = global(xy(0., t));
                 let z = global(xy(1., t));
                 if y_axis.is_some_and(|a| a.child(ns::C, "majorGridlines").is_some()) {
                     line(out, a, z, "#d9d9d9");
                 }
-                let text = if percent && !code.is_some_and(|c| c.contains('%')) {
-                    format!("{}%", tick_text(t * 100.))
-                } else {
-                    formatted(t, code, dates)
-                };
-                if let Some(item) = label(ctx, style, &text, margin - px / 3.) {
-                    labels.push(if bar {
-                        place(item, a.0, b.y + b.h + px, 0.5)
-                    } else if right {
-                        place(item, z.0 + px / 3., z.1 + px * 0.3, 0.)
-                    } else {
-                        place(item, a.0 - px / 3., a.1 + px * 0.3, 1.)
-                    });
-                }
+                let Some(item) = item.clone() else { continue };
+                labels.push(match values[index].as_ref().map_or(0, |v| v.side(bar)) {
+                    1 => place(item, a.0, b.y - px * 0.5, 0.5),
+                    2 => place(item, b.x + b.w + px / 3., a.1 + px * 0.3, 0.),
+                    3 => place(item, a.0, b.y + b.h + px, 0.5),
+                    _ => place(item, b.x - px / 3., a.1 + px * 0.3, 1.),
+                });
             }
             let crossing = x_axis.and_then(|a| number(a, "crossesAt")).unwrap_or(0.).clamp(lo, hi);
             line(out, global(xy(0., crossing)), global(xy(1., crossing)), &ink);
         }
-        if index == 0 && !x_axis.is_some_and(|a| yes(a, "delete")) {
-            let (style, px) = (cat_style, cat_px);
-            if scatter {
-                let ends = if x_scale.reverse { [xhi, xlo] } else { [xlo, xhi] };
-                for (i, t) in ends.into_iter().enumerate() {
-                    if let Some(item) = label(ctx, style, &tick_text(t), b.w / 4.) {
-                        labels.push(place(item, b.x + b.w * i as f64, b.y + b.h + px, i as f64));
-                    }
-                }
-            } else {
-                let space = if bar { b.h } else { b.w } / n as f64;
-                let step = (px * if bar { 1.3 } else { 3. } / space).ceil().max(1.) as usize;
-                for j in (0..n).step_by(step) {
-                    let Some(t) = category(categories, j).filter(|t| (0.0..=1.0).contains(t)) else { continue };
-                    let mut text = categories.cache.categories.get(j).cloned().unwrap_or_else(|| (j + 1).to_string());
-                    if let Ok(v) = text.parse::<f64>() {
-                        let code = x_axis.and_then(|a| a.child(ns::C, "numFmt")?.attr("formatCode")).or(date.then_some("m/d/yy"));
-                        if code.is_some() {
-                            text = formatted(v, code, dates);
-                        }
-                    }
-                    if let Some(item) = label(ctx, style, &text, if bar { margin - px / 3. } else { space * step as f64 - 2. }) {
-                        labels.push(if bar {
-                            place(item, b.x - px / 3., b.y + b.h * (1. - t) + px * 0.3, 1.)
-                        } else {
-                            place(item, b.x + b.w * t, b.y + b.h + px, 0.5)
-                        });
-                    }
+        if index == 0 && scatter && x_shown {
+            let ends = if x_scale.reverse { [xhi, xlo] } else { [xlo, xhi] };
+            for (i, t) in ends.into_iter().enumerate() {
+                if let Some(item) = label(ctx, cat_style, &tick_text(t), b.w / 4.) {
+                    labels.push(place(item, b.x + b.w * i as f64, b.y + b.h + cat_px, i as f64));
                 }
             }
+        } else if let Some(names) = names.as_ref().filter(|_| index == 0) {
+            let at = |j: usize| {
+                let t = category(categories, j).filter(|t| (0.0..=1.0).contains(t))?;
+                Some(if bar { b.y + b.h * (1. - t) } else { b.x + b.w * t })
+            };
+            let edge = [b.x, b.y, b.x + b.w, b.y + b.h][cat_side];
+            names.draw(ctx, bar, edge, cat_side >= 2, at, &mut labels);
         }
         let band = if !date && columns && xhi > xlo { 1. / (xhi - xlo) } else { 1. / n as f64 };
         if g.local == "stockChart" && stack.len() >= 3 {
