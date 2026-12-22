@@ -20,7 +20,7 @@ import { ALIAS, dropXfa, joinFields, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
 import liberationSansUrl from '../../../engine/fonts/pdf/LiberationSans-Regular.ttf?url'
-import { scanFonts, UNREAD, type FontScan } from './fontScan'
+import { scanFonts, unreadable, type FontScan } from './fontScan'
 import { byCode, glyphFonts, joinedSides, otherFonts, withFonts, withoutFonts, type Placed, type Undo } from './otherScripts'
 import type { StreamCipher } from './crypt'
 import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, FontAnswer, FontAsk, FontWant, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageFont, PageTextStats, Request, Response, TextBox, TextDrawing, UndrawnText } from './protocol'
@@ -217,7 +217,7 @@ function scanFor(bytes: ArrayBuffer, password: string): Promise<FontScan> {
   if (!scan) {
     scan = scanFonts(new Uint8Array(bytes), inflate, password).catch((err) => {
       console.warn('Reading the fonts of this PDF failed', err)
-      return UNREAD
+      return unreadable(new Uint8Array(bytes))
     })
     void scan.then(({ wants }) => askForFonts(wants))
     fontScans.set(bytes, scan)
@@ -244,7 +244,7 @@ async function getPageFonts(bytes: ArrayBuffer, password: string): Promise<Array
   lacking = ''
   // A damaged file is read as PDFium makes it out, and so is one whose letters have to be found on its pages.
   const file = scan.unread || scan.others ? asPdfiumReads(bytes, password) : null
-  if (scan.unread && file) scan = { ...(await scanFonts(file, inflate).catch(() => UNREAD)), cipher: scan.cipher }
+  if (scan.unread && file) scan = { ...(await scanFonts(file, inflate).catch(() => unreadable(file))), cipher: scan.cipher }
   const { wants } = scan
   askForFonts(wants)
   await Promise.all(wants.map((w) => askedCharsets.get(w.charset)))
@@ -259,7 +259,7 @@ async function getPageFonts(bytes: ArrayBuffer, password: string): Promise<Array
   blankChecked.clear()
   if (!scan.others || !file) return bytes
   try {
-    return await withOtherFonts(bytes, file, scan.cipher)
+    return await withOtherFonts(bytes, file, await scan.cipher())
   } catch (err) {
     console.warn('Making a font for this PDF failed', err)
     return bytes
@@ -295,8 +295,13 @@ function* charactersOf(file: Uint8Array): Generator<Placed[]> {
   const buf = scratch(40)
   try {
     for (let i = 0; i < mod.FPDF_GetPageCount(source.docPtr); i++) {
-      const page = mod.FPDF_LoadPage(source.docPtr, i)
+      let page = mod.FPDF_LoadPage(source.docPtr, i)
       if (!page) continue
+      // The text of form fields and notes counts only once it's part of the page.
+      if (mod.FPDFPage_GetAnnotCount(page) > 0 && mod.FPDFPage_Flatten(page, 0) === 1) {
+        mod.FPDF_ClosePage(page)
+        page = mod.FPDF_LoadPage(source.docPtr, i)
+      }
       const text = mod.FPDFText_LoadPage(page)
       const out: Placed[] = []
       for (let c = 0, n = mod.FPDFText_CountChars(text); c < n; c++) {
@@ -372,7 +377,61 @@ function findBlanks(key: number, pc: PageCtx) {
     if (!outside.has(font)) outside.set(font, mod.FPDFFont_GetIsEmbedded(font) === 0 && !/symbol|dingbats/i.test(fontName((buf, len) => mod.FPDFFont_GetBaseFontName(font, buf, len))))
     if (outside.get(font) && (unknown || !hasCharacter(code))) found.add(unknown ? '\ufffd' : char)
   }
+  for (const char of blankAnnotations(pc)) found.add(char)
   blankNow += [...found].join('')
+}
+
+/** Letters no font here has, in a form field's answer or a text box whose drawing shows nothing. */
+function blankAnnotations(pc: PageCtx): string[] {
+  const form = hasForms ? openForm(pc.pagePtr) : null
+  const out: string[] = []
+  try {
+    for (let i = mod.FPDFPage_GetAnnotCount(pc.pagePtr) - 1; i >= 0; i--) {
+      const annot = mod.FPDFPage_GetAnnot(pc.pagePtr, i)
+      if (!annot) continue
+      const type = mod.FPDFAnnot_GetSubtype(annot)
+      let text = ''
+      if (type === PdfAnnotationSubtype.FREETEXT) text = annotString(annot, 'Contents')
+      else if (type === PdfAnnotationSubtype.WIDGET && form) text = wide((buf, len) => mod.EPDFAnnot_GetFormFieldRawValue(form.handle, annot, buf, len))
+      const letters = [...text].filter((c) => NEEDS_FONT.test(c) && /[\p{L}\p{N}]/u.test(c) && !hasCharacter(c.codePointAt(0)!))
+      if (letters.length && drawsNothing(pc.pagePtr, annot)) out.push(...letters)
+      mod.FPDFPage_CloseAnnot(annot)
+    }
+  } finally {
+    form?.close()
+  }
+  return out
+}
+
+/** Whether an annotation's drawing is all one color inside its border. */
+function drawsNothing(pagePtr: number, annot: number): boolean {
+  const rect = scratch(16)
+  let buffer = 0
+  let matrix = 0
+  try {
+    if (!mod.EPDFAnnot_GetRect(annot, rect)) return false
+    const [l, b, r, t] = [0, 4, 8, 12].map((o) => getF(rect + o))
+    const [left, top] = [Math.min(l, r), Math.max(b, t)]
+    const [width, height] = [Math.abs(r - l), Math.abs(t - b)].map((n) => Math.min(1000, Math.ceil(n)))
+    const edge = 3
+    if (width <= 2 * edge || height <= 2 * edge) return false
+    buffer = scratch(4 * width * height)
+    matrix = scratch(24)
+    heap().HEAPU8.fill(255, buffer, buffer + 4 * width * height)
+    new Float32Array(heap().HEAPF32.buffer, matrix, 6).set([1, 0, 0, -1, -left, top])
+    const bitmap = mod.FPDFBitmap_CreateEx(width, height, 4, buffer, 4 * width)
+    const drawn = mod.EPDF_RenderAnnotBitmap(bitmap, pagePtr, annot, AppearanceMode.Normal, matrix, 0x10)
+    mod.FPDFBitmap_Destroy(bitmap)
+    if (!drawn) return false
+    const pixels = new Uint32Array(heap().HEAPU8.buffer, buffer, width * height)
+    const first = pixels[edge * width + edge]
+    for (let y = edge; y < height - edge; y++) for (let x = edge; x < width - edge; x++) if (pixels[y * width + x] !== first) return false
+    return true
+  } finally {
+    free(rect)
+    if (buffer) free(buffer)
+    if (matrix) free(matrix)
+  }
 }
 
 function askMain(ask: Omit<FontAsk, 'ask'>): Promise<Omit<FontAnswer, 'answer'>> {

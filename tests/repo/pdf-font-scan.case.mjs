@@ -3,66 +3,19 @@
 import '../properties/ts-loader.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { deflateSync, inflateSync } from 'node:zlib'
+import { inflateSync } from 'node:zlib'
+import { classic, encryption, packed } from './pdf-build.mjs'
 
 const { scanFonts } = await import('../../src/editors/pdf/engine/fontScan.ts')
+const crypt = await import('../../src/editors/pdf/engine/crypt.ts')
+const { letterOf } = await import('../../src/editors/pdf/engine/glyphNames.ts')
+const other = await import('../../src/editors/pdf/engine/otherScripts.ts')
 const inflate = async (data, limit) => {
   const out = inflateSync(data)
   return out.length > limit ? null : new Uint8Array(out)
 }
-const scan = (pdf) => scanFonts(new Uint8Array(pdf), inflate)
-
-/** A PDF with a classic cross-reference table. `objects[i]` is object i + 1; `shift` moves every offset in it. */
-function classic(objects, { shift = 0, trailer = '' } = {}) {
-  let out = '%PDF-1.7\n'
-  const offsets = objects.map((o, i) => {
-    const at = out.length
-    out += `${i + 1} 0 obj\n${o}\nendobj\n`
-    return at
-  })
-  const xref = out.length
-  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o + shift).padStart(10, '0')} 00000 n \n`).join('')}`
-  return Buffer.from(`${out}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R ${trailer} >>\nstartxref\n${xref}\n%%EOF\n`, 'latin1')
-}
-
-/**
- * A PDF 1.5 file: objects 1 and 2 in the open, the rest packed in an object stream, and a
- * cross-reference stream with a PNG Up predictor.
- */
-function packed(objects, { trailer = '' } = {}) {
-  const loose = objects.slice(0, 2)
-  const inside = objects.slice(2)
-  let head = ''
-  let body = ''
-  inside.forEach((o, i) => {
-    head += `${i + 3} ${body.length} `
-    body += `${o}\n`
-  })
-  const data = deflateSync(Buffer.from(head + body, 'latin1'))
-  const streamNum = objects.length + 1
-  const xrefNum = objects.length + 2
-  let out = '%PDF-1.7\n'
-  const at = []
-  loose.forEach((o, i) => {
-    at[i + 1] = out.length
-    out += `${i + 1} 0 obj\n${o}\nendobj\n`
-  })
-  at[streamNum] = out.length
-  out += `${streamNum} 0 obj\n<< /Type /ObjStm /N ${inside.length} /First ${head.length} /Filter /FlateDecode /Length ${data.length} >>\nstream\n${data.toString('latin1')}\nendstream\nendobj\n`
-  at[xrefNum] = out.length
-  const rows = []
-  for (let n = 0; n <= xrefNum; n++) {
-    if (n === 0) rows.push([0, 0, 0])
-    else if (n >= 3 && n < streamNum) rows.push([2, streamNum, n - 3])
-    else rows.push([1, at[n], 0])
-  }
-  // Each row: type (1 byte), offset (4 bytes), index (2 bytes), after a PNG Up filter byte.
-  const raw = rows.map((r) => [r[0], (r[1] >>> 24) & 255, (r[1] >>> 16) & 255, (r[1] >>> 8) & 255, r[1] & 255, (r[2] >> 8) & 255, r[2] & 255])
-  const up = raw.flatMap((row, y) => [2, ...row.map((v, x) => (v - (y ? raw[y - 1][x] : 0)) & 255)])
-  const xref = deflateSync(Buffer.from(up))
-  out += `${xrefNum} 0 obj\n<< /Type /XRef /Size ${xrefNum + 1} /W [1 4 2] /Root 1 0 R ${trailer} /Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 7 >> /Length ${xref.length} >>\nstream\n${xref.toString('latin1')}\nendstream\nendobj\n`
-  return Buffer.from(`${out}startxref\n${at[xrefNum]}\n%%EOF\n`, 'latin1')
-}
+const scanAll = (pdf) => scanFonts(new Uint8Array(pdf), inflate)
+const scan = async (pdf) => (await scanAll(pdf)).wants
 
 const CATALOG = '<< /Type /Catalog /Pages 2 0 R >>'
 const PAGES = '<< /Type /Pages /Kids [3 0 R] /Count 1 >>'
@@ -120,16 +73,25 @@ test('resources a page inherits, forms it draws, and the form’s fonts are look
   assert.deepEqual(await scan(classic([acroForm, PAGES, page(''), japanese('UniGB-UCS2-H', 'GB1')])), [{ charset: 134 }])
 })
 
-test('a wrong cross-reference table, a damaged file and an encrypted one', async () => {
+test('an encrypted file with its fonts in an object stream is read', async () => {
+  const found = await scanAll(packed([CATALOG, PAGES, page('/F 4 0 R /J 6 0 R'), arial('/afii10017'), DESCRIPTOR, japanese('UniJIS-UCS2-H', 'Japan1')], { encrypt: encryption(crypt) }))
+  assert.deepEqual([found.wants, found.unread], [[{ charset: 0, face: 'Arial' }, { charset: 128 }], false])
+  assert.equal(typeof (await found.cipher()), 'function')
+})
+
+test('a wrong cross-reference table, a damaged file and one encrypted another way', async () => {
   // Every offset is off by 7: the objects are found by looking through the file.
   assert.deepEqual(await scan(classic([CATALOG, PAGES, page('/F 4 0 R'), arial('/afii10017'), DESCRIPTOR], { shift: 7 })), [{ charset: 0, face: 'Arial' }])
   const good = classic([CATALOG, PAGES, page('/F 4 0 R'), arial('/afii10017'), DESCRIPTOR]).toString('latin1')
   assert.deepEqual(await scan(Buffer.from(good.replace(/startxref\n\d+/, 'startxref\n3'), 'latin1')), [{ charset: 0, face: 'Arial' }])
   assert.deepEqual(await scan(Buffer.from('%PDF-1.7\nnot a PDF at all')), [])
   assert.deepEqual(await scan(Buffer.alloc(0)), [])
-  // An encrypted file's object streams can't be read here; its names can.
-  assert.deepEqual(await scan(packed([CATALOG, PAGES, page('/F 4 0 R'), arial('/afii10017'), DESCRIPTOR], { trailer: '/Encrypt << /Filter /Standard >>' })), [])
-  assert.deepEqual(await scan(classic([CATALOG, PAGES, page('/F 4 0 R'), japanese('90ms-RKSJ-H', 'Japan1')], { trailer: '/Encrypt << /Filter /Standard >>' })), [{ charset: 128 }])
+  // What can't be read is said, for PDFium to read instead.
+  assert.equal((await scanAll(classic([CATALOG, PAGES, page('/F 4 0 R'), arial('/afii10017'), DESCRIPTOR]))).unread, false)
+  assert.equal((await scanAll(Buffer.from('%PDF-1.7\nnot a PDF at all'))).unread, true)
+  const cut = packed([CATALOG, PAGES, page('/F 4 0 R'), arial('/afii10017'), DESCRIPTOR]).toString('latin1')
+  assert.equal((await scanAll(Buffer.from(cut.slice(0, cut.indexOf('startxref')), 'latin1'))).unread, true, 'no trailer to be found')
+  assert.equal((await scanAll(packed([CATALOG, PAGES, page('/F 4 0 R'), arial('/afii10017'), DESCRIPTOR], { trailer: '/Encrypt << /Filter /Other >>' }))).unread, true)
 })
 
 test('an object stream that needs itself ends', { timeout: 5000 }, async () => {
@@ -152,4 +114,23 @@ test('a cross-reference stream of empty rows ends', { timeout: 5000 }, async () 
 test('a page tree that loops ends', async () => {
   const loop = '<< /Type /Pages /Kids [2 0 R 3 0 R] /Count 1 >>'
   assert.deepEqual(await scan(classic([CATALOG, loop, page('/F 4 0 R'), arial('/afii10017'), DESCRIPTOR])), [{ charset: 0, face: 'Arial' }])
+})
+
+test('Arabic is told by its letters or its glyph names, also in a drawing of a note', async () => {
+  assert.deepEqual(['afii57415', 'uni0645.init', 'uniFEB3', 'meemfinalarabic', 'lamarabic', 'laminitialarabic', 'lamalefisolatedarabic', 'eacute', 'arabic'].map(letterOf), ['ا', 'م', '\ufeb3', 'م', 'ل', 'ل', 'لا', '', ''])
+  assert.equal((await scanAll(classic([CATALOG, PAGES, page('/F 4 0 R'), arial('/afii57415'), DESCRIPTOR]))).others, true)
+  const note = '<< /Type /Annot /Subtype /FreeText /Rect [0 0 9 9] /AP << /N 5 0 R >> >>'
+  const drawing = `<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << /Font << /J ${japanese('90ms-RKSJ-H', 'Japan1')} >> >> /Length 0 >>\nstream\n\nendstream`
+  assert.deepEqual(await scan(classic([CATALOG, PAGES, `<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>`, note, drawing])), [{ charset: 128 }])
+})
+
+test('an Arabic letter is joined to the letters it touches', () => {
+  const codes = new Map([['\ue000', { font: 0, code: 1 }], ['\ue001', { font: 0, code: 2 }], ['\ue002', { font: 0, code: 3 }], ['\ue003', { font: 0, code: 4 }]])
+  const fonts = [{ codes: new Map([[1, { text: 'س', width: 500 }], [2, { text: 'ل', width: 500 }], [3, { text: 'ا', width: 500 }], [4, { text: 'م', width: 500 }]]) }]
+  const at = (char, x) => ({ char, x, y: 100, dx: 1, dy: 0, em: 20 })
+  // "سلام" from the right, then a space and "م" again, away from it.
+  const sides = other.joinedSides([[at('\ue003', 100), at('\ue002', 110), at('\ue001', 120), at('\ue000', 130)]], fonts, codes)
+  assert.deepEqual([...sides], [['\ue003', [false, false]], ['\ue002', [true, false]], ['\ue001', [true, true]], ['\ue000', [false, true]]])
+  const apart = other.joinedSides([[at('\ue001', 100), at('\ue000', 118)]], fonts, codes)
+  assert.deepEqual([...apart.values()], [[false, false], [false, false]])
 })

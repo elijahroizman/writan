@@ -139,12 +139,12 @@ const isEmbedded = (p: Parsed, font: Text) => ['FontFile', 'FontFile2', 'FontFil
 
 /** The CID font under a composite one: a reference, or written out, in an array that can be an object of its own. */
 function descendant(p: Parsed, font: Text): Text | undefined {
-  const [first] = p.listOf(get(font, 'DescendantFonts'))
-  if (first) return p.dictOf(first) ?? undefined
   const v = get(font, 'DescendantFonts')
-  const bytes = ascii(refOf(v) ? objectText(p, refOf(v)) : (v?.text ?? ''))
-  const at = latin1(bytes).indexOf('<<')
-  return at < 0 ? undefined : (scanDict(bytes, at, bytes.length) ?? undefined)
+  const list = (refOf(v) ? objectText(p, refOf(v)) : (v?.text ?? '')).replace(/^\s*\[\s*/, '')
+  const num = Number(/^(\d+)\s+\d+\s+R/.exec(list)?.[1])
+  if (num) return p.dictOf(num) ?? undefined
+  const bytes = ascii(list)
+  return list.startsWith('<<') ? (scanDict(bytes, 0, bytes.length) ?? undefined) : undefined
 }
 
 /** The fonts of a file PDFium saved that aren't in it and have letters of other scripts. */

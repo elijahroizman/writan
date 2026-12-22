@@ -6,7 +6,9 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { launch, start, open, TMP } from './harness.mjs'
+import { launch, start, open, dialogText, TMP } from './harness.mjs'
+import { classic, encryption, packed } from '../../repo/pdf-build.mjs'
+import * as crypt from '../../../src/editors/pdf/engine/crypt.ts'
 
 function pdf(objects) {
   let out = '%PDF-1.7\n'
@@ -88,6 +90,28 @@ function squareFont(text) {
   return Buffer.concat([u32(0x10000), u16(names.length, 64, 2, 48), ...directory, ...body])
 }
 
+/** "سلام محمد" as a browser or Word writes it when it leaves the font out: a code for each letter's shape, from left to right, that all stand for the plain letter. */
+const shapes = [[1, 'د'], [2, 'م'], [3, 'ح'], [8, 'م'], [9, ' '], [4, 'م'], [5, 'ا'], [6, 'ل'], [7, 'س']]
+const code = (n) => n.toString(16).padStart(4, '0')
+const arabic = [
+  '<< /Type /Catalog /Pages 2 0 R >>',
+  '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /A 5 0 R /N 7 0 R >> >> >>',
+  stream(`/Span << /ActualText <FEFF0633> >> BDC BT /A 30 Tf 72 700 Td <${shapes.map(([n]) => code(n)).join('')}> Tj /N 30 Tf 0 -100 Td (ABCD) Tj ET EMC`),
+  '<< /Type /Font /Subtype /Type0 /BaseFont /ArialMT /Encoding /Identity-H /ToUnicode 6 0 R /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ArialMT /CIDToGIDMap /Identity /DW 600 /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 8 0 R >>] >>',
+  stream(`1 begincodespacerange <0000> <FFFF> endcodespacerange 9 beginbfchar ${shapes.map(([n, c]) => `<${code(n)}> <${code(c.charCodeAt(0))}>`).join(' ')} endbfchar`),
+  // "سلام" again, in a simple font that names its glyphs.
+  '<< /Type /Font /Subtype /TrueType /BaseFont /Arial /FirstChar 65 /LastChar 68 /Widths [600 600 600 600] /FontDescriptor 8 0 R /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /afii57445 /afii57415 /afii57444 /afii57427] >> >>',
+  '<< /Type /FontDescriptor /FontName /Arial /Flags 32 /FontBBox [-600 -300 2000 1000] /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 >>',
+]
+const [whole, inStreams] = [classic(arabic).toString('latin1'), packed(arabic).toString('latin1')]
+const arabicFiles = {
+  plain: whole,
+  encrypted: packed(arabic, { encrypt: encryption(crypt) }).toString('latin1'),
+  'cut off': whole.slice(0, whole.lastIndexOf('xref\n0 ')),
+  damaged: inStreams.replace(/startxref\n\d+/, 'startxref\n7'),
+}
+
 mkdirSync(TMP, { recursive: true })
 const files = { other: join(TMP, 'missing-fonts.pdf'), plain: join(TMP, 'plain-fonts.pdf'), identity: join(TMP, 'identity-fonts.pdf'), times: join(TMP, 'times-only.pdf') }
 writeFileSync(files.other, other)
@@ -107,6 +131,17 @@ const ink = (top, bottom) =>
     let dark = 0
     for (let i = 0; i < d.length; i += 4) if (d[i] < 128) dark++
     return dark
+  }, [top, bottom - top])
+/** How many separate pieces the ink between two heights is in, from left to right: joined letters are one. */
+const pieces = (top, bottom) =>
+  page.evaluate(async ([y, h]) => {
+    const bitmap = await [...window.__pdfEngines].at(-1).call('render', [3, 2, { x: 60, y, w: 300, h }])
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
+    const c = canvas.getContext('2d')
+    for (const band of bitmap.bands) c.drawImage(band.image, 0, band.y)
+    const d = c.getImageData(0, 0, bitmap.width, bitmap.height).data
+    const inked = Array.from({ length: bitmap.width }, (_, x) => Array.from({ length: bitmap.height }, (_, y) => d[4 * (y * bitmap.width + x)] < 160).some(Boolean))
+    return inked.filter((on, x) => on && !inked[x - 1]).length
   }, [top, bottom - top])
 const close = () =>
   page.evaluate(async () => {
@@ -192,6 +227,23 @@ try {
   await close()
   await page.waitForFunction(() => window.__pdfEngines.size === 0)
 
+  // Arabic, with each letter joined to the ones it touches: "محمد" is one piece, "سلا" another and "م" a
+  // third. The same when the file is encrypted with its fonts packed, or has
+  // lost its trailer, or the way to it.
+  for (const [name, bytes] of Object.entries(arabicFiles)) {
+    const file = join(TMP, `arabic-${name.replace(' ', '-')}.pdf`)
+    writeFileSync(file, bytes, 'latin1')
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas')
+    assert.equal(await pieces(65, 110), 3, `${name}: Arabic is joined`)
+    assert.equal(await pieces(165, 210), 2, `${name}: and so is Arabic in a simple font`)
+    // The font is for showing it: a save doesn't put it in the file.
+    const saved = Buffer.from(await page.evaluate(async () => [...new Uint8Array(await [...window.__pdfEngines].at(-1).call('save', []))])).toString('latin1')
+    assert.ok(!saved.includes('FontFile'), `${name}: a save leaves the fonts as they were`)
+    assert.equal(await dialogText(page), null, `${name}: nothing to tell`)
+    await close()
+  }
+
   // A file waits to open while its fonts load. Closing it meanwhile just closes it.
   await page.evaluate(() => void ((window.__answering = false), (window.__fontReady = new Promise((resolve) => (window.__letFont = resolve)))))
   writeFileSync(files.identity.replace('.pdf', '-2.pdf'), identity)
@@ -209,6 +261,12 @@ try {
   await open(page, files.identity.replace('.pdf', '-3.pdf'))
   await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas')
   assert.equal(await ink(65, 97), 0, 'without its font the Japanese is blank')
+  await page.getByRole('alertdialog').or(page.getByRole('dialog')).waitFor()
+  assert.match(await dialogText(page), /can’t be shown.*Chinese or Japanese/s, 'and the reader is told')
+  await page.getByRole('button', { name: 'OK' }).click()
+  await ink(65, 97)
+  await page.waitForTimeout(300)
+  assert.equal(await dialogText(page), null, 'once')
   assert.equal(await ink(160, 205), times, 'and the file opens as it would')
   assert.deepEqual(logs.filter((l) => /pageerror/.test(l)), [])
   console.log('Text without its font shows the first time, and plain PDFs load nothing more.')
