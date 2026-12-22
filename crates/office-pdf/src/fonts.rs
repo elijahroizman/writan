@@ -1030,13 +1030,31 @@ fn flush_batch(
 }
 
 impl ShapedText {
-    pub fn write(&self, content: &mut Content, names: &BTreeMap<usize, String>, [x, baseline]: [f64; 2], [sx, sy]: [f64; 2]) {
+    pub fn write(&self, content: &mut Content, names: &BTreeMap<usize, String>, at: [f64; 2], scale: [f64; 2]) {
+        self.write_spaced(content, names, at, scale, 0.);
+    }
+
+    /// How much wider the text is with `letter` more space after each character.
+    pub fn spacing_width(&self, letter: f64) -> f64 {
+        letter * self.clusters.len() as f64
+    }
+
+    /// [`ShapedText::write`] with `letter` more space after each character.
+    pub fn write_spaced(
+        &self,
+        content: &mut Content,
+        names: &BTreeMap<usize, String>,
+        [x, baseline]: [f64; 2],
+        [sx, sy]: [f64; 2],
+        letter: f64,
+    ) {
         let sx = if sx.is_finite() { sx.clamp(1e-6, 1e6) } else { 1. };
         let sy = if sy.is_finite() { sy.clamp(1e-6, 1e6) } else { 1. };
         content.set_horizontal_scaling((100. * sx) as f32);
         let mut active_font = None;
         let mut batch: Option<TextBatch> = None;
-        for cluster in &self.clusters {
+        for (i, cluster) in self.clusters.iter().enumerate() {
+            let x = x + letter * i as f64 * sx;
             if let Some(actual) = cluster.actual_text.as_deref() {
                 flush_batch(content, batch.take(), sy, &mut active_font, names);
                 begin_actual_text(content, actual);
