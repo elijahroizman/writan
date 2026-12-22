@@ -3051,3 +3051,35 @@ fn a_new_chart_goes_past_filled_cells_and_other_charts() {
     v.move_chart(0, 0, x, y, 100.0, 100.0);
     assert!(v.covering_charts(0).is_empty());
 }
+
+#[test]
+fn text_centered_across_a_selection_uses_the_empty_cells_after_it() {
+    let mut view = SheetsView::blank(Kind::Sheets);
+    let title = "A title wider than its own column";
+    for (at, text) in [("A1", title), ("E1", "next"), ("A2", "short"), ("C2", "stop")] {
+        view.set_input(0, CellRef::parse(at).unwrap(), text);
+    }
+    let across = FormatPatch { align: Some("centerContinuous".into()), ..Default::default() };
+    view.format(0, Range::parse("A1:F2").unwrap(), &across);
+    let mut boxes = |c0: u32, c1: u32| -> Vec<(String, f64, f64)> {
+        let paint = view.paint(&mut FixedMeasurer::default(), 0, 0, 2, c0, c1);
+        let group = |i: &Item| match i {
+            Item::Group { x, w, items, .. } => match items.as_slice() {
+                [Item::Text { x: at, w: text_w, text, .. }] => {
+                    // Its middle is the middle of the cells it has.
+                    assert!((at + text_w / 2.0 - w / 2.0).abs() < 1.0, "{text}");
+                    Some((text.clone(), *x, *w))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        paint.items.iter().filter_map(group).collect()
+    };
+    // The title has A to D, and "short" stops at C2.
+    let all = boxes(0, 6);
+    assert_eq!(all[0], (title.to_string(), 0.0, 256.0));
+    assert_eq!(all[2], ("short".to_string(), 0.0, 128.0));
+    // Scrolled so that only the title's last cell shows, it's still drawn in the same place.
+    assert!(boxes(3, 6).contains(&all[0]));
+}
