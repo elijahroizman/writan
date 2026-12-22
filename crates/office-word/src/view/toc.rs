@@ -57,12 +57,6 @@ impl Toc {
     pub fn has(&self, path: &Path) -> bool {
         (self.first..=self.within).contains(&(path.0[0] as usize))
     }
-
-    /// Its paragraphs in its markup, without one it only ends in.
-    fn own<'a>(&self, markup: &'a mut [Element]) -> &'a mut [Element] {
-        let n = markup.len() - (self.last - self.within);
-        &mut markup[..n]
-    }
 }
 
 impl Lists {
@@ -332,9 +326,10 @@ fn split_marks(p: &mut Element) {
 }
 
 /// Where a table's field is among a paragraph's children: the one it opens in, the first of its
-/// result, and the one it ends in. `inside` when the paragraph starts within it.
+/// result, and the one it ends in. `inside` when the paragraph starts within it. `None` for a mark
+/// inside something else, such as a link, which can't be parted there.
 fn table_edges(p: &Element, inside: bool) -> (Option<usize>, Option<usize>, Option<usize>) {
-    let (mut begin, mut start, mut end) = (None, None, None);
+    let (mut begin, mut start, mut end, mut done) = (None, None, None, false);
     // The fields open: where each starts, its code, and whether it's the table.
     let mut open: Vec<(usize, String, bool)> = Vec::new();
     if inside {
@@ -343,7 +338,7 @@ fn table_edges(p: &Element, inside: bool) -> (Option<usize>, Option<usize>, Opti
     for (i, n) in p.children.iter().enumerate() {
         let Node::Element(c) = n else { continue };
         field_marks(c, &mut |mark| match mark {
-            _ if end.is_some() => {}
+            _ if done => {}
             Mark::Begin => open.push((i, String::new(), false)),
             Mark::Code(code) => {
                 if let Some((_, instr, false)) = open.last_mut() {
@@ -353,13 +348,15 @@ fn table_edges(p: &Element, inside: bool) -> (Option<usize>, Option<usize>, Opti
             Mark::Separate => {
                 if let [(at, instr, table)] = &mut open[..] {
                     if !*table && Lists::parse(instr).is_some() {
-                        (begin, start, *table) = (Some(*at), Some(i + 1), true);
+                        let plain = |i: usize| matches!(&p.children[i], Node::Element(e) if e.is(ns::W, "r"));
+                        (begin, start, *table) = (Some(*at).filter(|at| plain(*at)), plain(i).then_some(i + 1), true);
                     }
                 }
             }
             Mark::End => {
                 if let Some((.., true)) = open.pop() {
-                    end = Some(i);
+                    end = c.is(ns::W, "r").then_some(i);
+                    done = true;
                 }
             }
         });
@@ -405,16 +402,33 @@ pub(super) fn set_pages(p: &mut Element, page: &dyn Fn(&str) -> Option<String>) 
     changed
 }
 
-/// The bookmarks a table's page numbers are for.
-fn page_marks(toc: &Toc, markup: &mut [Element]) -> Vec<String> {
-    let marks = std::cell::RefCell::new(Vec::new());
-    for p in toc.own(markup) {
-        set_pages(p, &|mark| {
-            marks.borrow_mut().push(mark.to_string());
-            None
-        });
+/// Runs [`set_pages`] on what a table lists, leaving what's beside its field in its first and last
+/// paragraphs. `None` when that can't be told apart.
+fn set_table_pages(markup: &mut [Element], page: &dyn Fn(&str) -> Option<String>) -> Option<bool> {
+    let spans = outer_fields(markup.iter().map(|e| e.is(ns::W, "p").then(|| vec![e])));
+    let (first, last, _) = spans.into_iter().find(|(.., instr)| Lists::parse(instr).is_some())?;
+    let (_, start, end) = table_edges(&markup[first], false);
+    let (start, end) = (start?, if first == last { end? } else { table_edges(&markup[last], true).2? });
+    let mut changed = false;
+    for (i, p) in markup.iter_mut().enumerate().take(last + 1).skip(first) {
+        let after = if i == last { p.children.split_off(end) } else { Vec::new() };
+        let inside = p.children.split_off(if i == first { start } else { 0 });
+        let before = std::mem::replace(&mut p.children, inside);
+        changed |= set_pages(p, page);
+        p.children.splice(0..0, before);
+        p.children.extend(after);
     }
-    marks.into_inner()
+    Some(changed)
+}
+
+/// The bookmarks a table's page numbers are for.
+fn page_marks(markup: &mut [Element]) -> Option<Vec<String>> {
+    let marks = std::cell::RefCell::new(Vec::new());
+    set_table_pages(markup, &|mark| {
+        marks.borrow_mut().push(mark.to_string());
+        None
+    })?;
+    Some(marks.into_inner())
 }
 
 /// An entry as it is: the bookmark it goes to, its text and that text's formatting. `before` is
@@ -740,7 +754,8 @@ impl WordView {
     fn pages_followed(&self, toc: &Toc) -> bool {
         let Some(mut markup) = self.table_markup(toc).filter(|_| toc.lists.is_some()) else { return false };
         let targets = self.targets();
-        page_marks(toc, &mut markup).iter().all(|m| targets.mark(m).is_none_or(|to| self.page_followed(to.path.0[0])))
+        let Some(marks) = page_marks(&mut markup) else { return false };
+        marks.iter().all(|m| targets.mark(m).is_none_or(|to| self.page_followed(to.path.0[0])))
     }
 
     /// Puts the right page numbers in a table; says whether any changed.
@@ -750,15 +765,13 @@ impl WordView {
         let Some(toc) = all.get(nth) else { return false };
         let Some(mut markup) = self.table_markup(toc) else { return false };
         let mut pages: Vec<(String, String)> = Vec::new();
-        for mark in page_marks(toc, &mut markup) {
+        for mark in page_marks(&mut markup).unwrap_or_default() {
             if let Some(page) = targets.mark(&mark).and_then(|to| self.page_number_of(host, to)) {
                 pages.push((mark, page));
             }
         }
-        let mut changed = false;
-        for p in toc.own(&mut markup) {
-            changed |= set_pages(p, &|mark| pages.iter().find(|(m, _)| m == mark).map(|(_, page)| page.clone()));
-        }
+        let page = |mark: &str| pages.iter().find(|(m, _)| m == mark).map(|(_, page)| page.clone());
+        let changed = set_table_pages(&mut markup, &page) == Some(true);
         if changed {
             let toc = Toc { lists: None, ..*toc };
             self.put_table(&toc, markup);
