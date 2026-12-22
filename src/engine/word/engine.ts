@@ -8,7 +8,7 @@ import { expectKind, loadEngine, timer } from '../load'
 import { loadOnDemand, loadOnDemandToOpen, sendOnDemandIfWanted, stopWaiting } from '../onDemand'
 import { BASE_FONTS } from '../preload'
 import { darkHtml } from '../pageColors'
-import { giveMathFont, sendMathFontIfWanted } from '../../math/mathFont'
+import { giveMathFont, mathFont, sendMathFontIfWanted } from '../../math/mathFont'
 import { letterPaper } from '../../lib/region'
 import type { CommentOp } from '../../editors/docx/sharedComments'
 import type { WordDoc } from '../wasm/office_word_wasm'
@@ -154,6 +154,12 @@ const EMPTY_STATE: WordState = {
   page: { current: 1, total: 1 },
 }
 
+/** Gives the module the math font, fetched meanwhile, once `code` has loaded what takes it. */
+async function sendMathFont(engine: typeof import('../wasm/office_word_wasm'), code: Promise<void> | null) {
+  await Promise.all([engine.hasMathFont() ? null : mathFont(), code])
+  if (engine.hasOnDemand()) await giveMathFont(engine)
+}
+
 export class WordEngine extends OfficeEngineBase<WordDoc> {
   /** Every page's size, in pixels. */
   sizes: [number, number][] = []
@@ -237,11 +243,8 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
       // Equations lay out with the math font, so a document with any gets it before its first
       // layout. Without it they show as text, and the next layout asks again. Code that only some
       // documents need comes the same way.
-      await Promise.all([
-        fonts.length ? preloadFonts(fonts) : null,
-        doc.hasMath() ? giveMathFont(engine).catch(() => {}) : null,
-        doc.needsOnDemand() ? loadOnDemandToOpen(engine) : null,
-      ])
+      const code = doc.needsOnDemand() ? loadOnDemandToOpen(engine) : null
+      await Promise.all([fonts.length ? preloadFonts(fonts) : null, code, doc.hasMath() ? sendMathFont(engine, code).catch(() => {}) : null])
       t('doc fonts')
       const e = track(new WordEngine(doc, release, engine))
       // Keep short documents on a single layout pass, but draw a smaller prefix before first paint.
@@ -430,7 +433,8 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
       }
     }
     // An equation came in without the math font (typed, pasted, from a collaborator): send it.
-    sendMathFontIfWanted(this.module, this.mathFontArrived)
+    // The code that takes it comes on demand, and laying out again then asks for the font.
+    if (this.module.hasOnDemand()) sendMathFontIfWanted(this.module, this.mathFontArrived)
     sendOnDemandIfWanted(this.module, this.onDemandArrived)
     this.loadOverlay()
     const state = JSON.parse(this.doc.state()) as WordState & { pages: number }

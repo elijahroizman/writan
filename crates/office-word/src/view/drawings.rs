@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use office_core::drawing::{Fill, Rgb, Rgba, Xfrm};
 use office_core::formats::docx::{read_blocks_to_show, val};
-use office_core::formats::{diagram, dml, pptx};
+use office_core::formats::{diagram, dml};
 use office_core::model::{Block, Document, Inline, Paragraph, RunProps};
 use office_core::units::Emu;
 use office_core::xml::{ns, Element, Node};
@@ -428,18 +428,12 @@ impl Shapes<'_> {
         }
         let shown = data.elements().find_map(|e| match e.local.as_str() {
             "pic" => self.picture(ctx, part, e, w, h),
-            "wsp" => self.shape(ctx, part, story, e, (w, h), kept),
+            "wsp" => on_demand::shape(self, ctx, part, story, e, (w, h), kept),
             "wgp" | "wpc" => Some(self.group(ctx, part, story, e, (w, h), kept)),
-            "chart" => self.chart(ctx, part, data, w, h),
+            "chart" => on_demand::chart(self.doc, ctx, part, data, w, h),
             _ => None,
         });
         shown.unwrap_or_else(|| placeholder(w, h))
-    }
-
-    fn chart(&mut self, ctx: &mut Ctx, part: &str, data: &Element, w: f64, h: f64) -> Option<Vec<Item>> {
-        let chart = data.elements().find(|e| e.local == "chart")?;
-        let target = pptx::chart_part(self.doc.package.as_ref()?, part, chart)?;
-        Some(vec![office_slides::view::paint_chart(self.doc, ctx, &target, false, w, h)?])
     }
 
     /// A group's shapes and pictures (`wpg:wgp`, `wpg:grpSp`), or a drawing canvas's.
@@ -462,12 +456,12 @@ impl Shapes<'_> {
             let Some(x) = xfrm else { continue };
             let (cw, ch) = (x.width.0 as f64 * sx, x.height.0 as f64 * sy);
             let shown = match child.local.as_str() {
-                "wsp" => self.shape(ctx, part, story, child, (cw, ch), kept),
+                "wsp" => on_demand::shape(self, ctx, part, story, child, (cw, ch), kept),
                 "pic" => self.picture(ctx, part, child, cw, ch),
                 "grpSp" => Some(self.group(ctx, part, story, child, (cw, ch), kept)),
                 "graphicFrame" => child
                     .path(ns::A, &["graphic", "graphicData"])
-                    .and_then(|data| self.chart(ctx, part, data, cw, ch))
+                    .and_then(|data| on_demand::chart(self.doc, ctx, part, data, cw, ch))
                     .or_else(|| Some(placeholder(cw, ch))),
                 _ => continue,
             };
@@ -496,7 +490,7 @@ impl Shapes<'_> {
         }];
         let props = pic.elements().find(|e| e.local == "spPr");
         if props.and_then(|p| p.child(ns::A, "ln")).is_some_and(|l| l.child(ns::A, "solidFill").is_some()) {
-            items.extend(self.outline(ctx, part, pic, w, h)?.items);
+            items.extend(self.outline(ctx, part, pic, w, h).map(|art| art.items).unwrap_or_default());
         }
         let (rot, flips) = turned(props);
         Some(if rot != 0.0 || flips != (false, false) { vec![group(items, w, h, rot, flips)] } else { items })
@@ -511,11 +505,19 @@ impl Shapes<'_> {
             copy.children = e.children.clone();
             slide_shape.push(copy);
         }
-        office_slides::view::paint_shape(self.doc, ctx, part, &slide_shape, w, h)
+        on_demand::outline(self.doc, ctx, part, &slide_shape, w, h)
     }
 
-    /// A shape (`wps:wsp`) and its text.
-    fn shape(&mut self, ctx: &mut Ctx, part: &str, story: &[Block], shape: &Element, (w, h): (f64, f64), kept: bool) -> Option<Vec<Item>> {
+    /// A shape (`wps:wsp`) and its text. Called through [`on_demand::shape`], and only there.
+    pub(super) fn shape(
+        &mut self,
+        ctx: &mut Ctx,
+        part: &str,
+        story: &[Block],
+        shape: &Element,
+        (w, h): (f64, f64),
+        kept: bool,
+    ) -> Option<Vec<Item>> {
         let find = |local: &str| shape.elements().find(|e| e.local == local);
         let (rot, flips) = turned(find("spPr"));
         if let Some(art) = find("wordArt") {
