@@ -18,6 +18,7 @@ import { askName, useName } from '../state/name'
 import { showJoinDialog, showSharePanel, useSharePanel } from '../state/modals'
 import { openUpdatePanel } from '../state/update'
 import { useWorkspace } from '../state/workspace'
+import { JoinWords } from './JoinWords'
 import { canShare, ShareButton } from './ShareButton'
 import { Button, IconButton, Modal, Spinner, TextField } from './ui'
 
@@ -238,6 +239,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
                   <span className="share-ask-name">
                     {r.name} <span className="faint">wants in</span>
                   </span>
+                  {r.words && <JoinWords words={r.words} name={r.name} />}
                   <Button variant="quiet" onClick={() => void letIn(tabId, r.request, false)}>
                     Deny
                   </Button>
@@ -292,6 +294,8 @@ export function JoinDialog() {
   /** Why the last try failed, when the person sharing has another version: what else to do. */
   const [other, setOther] = useState<OtherVersion | null>(null)
   const [network, setNetwork] = useState<Network>(null)
+  /** The two words to compare, while the person sharing decides. */
+  const [words, setWords] = useState<string | null>(null)
   /** Goes up when the dialog closes, so an attempt from before doesn't open anything. */
   const attempts = useRef(0)
   if (!open) return null
@@ -304,6 +308,7 @@ export function JoinDialog() {
     setError(null)
     setOther(null)
     setNetwork(null)
+    setWords(null)
     useSharePanel.setState({ joining: false })
   }
   const go = async () => {
@@ -321,10 +326,16 @@ export function JoinDialog() {
       await askForNetwork()
       const joined = await whileNetworkAllowed(
         () =>
-          join(code, who, cancelled, () => {
-            opened = true
-            useSharePanel.setState({ joining: false })
-          }).then(() => true),
+          join(
+            code,
+            who,
+            cancelled,
+            () => {
+              opened = true
+              useSharePanel.setState({ joining: false })
+            },
+            (words) => !cancelled() && setWords(words),
+          ).then(() => true),
         (on) => !cancelled() && setNetwork(on ? 'waiting' : null),
         cancelled,
       )
@@ -339,8 +350,28 @@ export function JoinDialog() {
       setError(String((err as Error)?.message ?? err))
       if (err instanceof OtherVersion) setOther(err)
     } finally {
-      if (attempts.current === attempt) setBusy(false)
+      if (attempts.current === attempt) {
+        setBusy(false)
+        setWords(null)
+      }
     }
+  }
+  if (words) {
+    return (
+      <Modal placement="top" dim="light" layer="picker" closeOnEscape onClose={close}>
+        <div className="dialog share-join" role="dialog" aria-modal="true" aria-labelledby="join-title">
+          <div className="dialog-text">
+            <h2 id="join-title">Waiting to be let in…</h2>
+          </div>
+          <div className="share-body" role="status">
+            <JoinWords words={words} name="the person sharing" />
+          </div>
+          <div className="dialog-actions">
+            <Button onClick={close}>Cancel</Button>
+          </div>
+        </div>
+      </Modal>
+    )
   }
   return (
     <Modal placement="top" dim="light" layer="picker" closeOnEscape onClose={close}>

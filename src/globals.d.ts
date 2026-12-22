@@ -21,7 +21,7 @@ declare module 'virtual:collab-wasm' {
     engine: string,
     seat: string | null,
     resume: boolean,
-    waiting: () => void,
+    waiting: (words: string) => void,
     onMessage: (frame: string | Uint8Array) => void,
     onClosed: (reason: string) => void,
   ): Promise<Guest>

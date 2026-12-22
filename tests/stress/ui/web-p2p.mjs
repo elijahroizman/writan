@@ -1,7 +1,7 @@
 // The web build joining over the internet, as from a real link: the standalone relay shares every
 // session the way the app does (--p2p), with a code in Writan's code directory and an iroh
 // endpoint, and the web page looks the code up and dials it with iroh in WebAssembly, through
-// n0's relays. Needs the internet. A Word document, a presentation and a workbook, edited both ways.
+// n0's relays. Needs the internet. Both see the same two words. A Word document, a presentation and a workbook, edited both ways.
 //
 //   (cd src-tauri && cargo build -p collab-relay)
 //   VITE_TEST_HOOKS=1 npx vite build && npx vite preview --port 4310 --outDir dist
@@ -73,6 +73,10 @@ try {
   const began = await open()
   await b.page.getByRole('heading', { name: 'Waiting to be let in…' }).waitFor({ timeout: 30_000 })
   check('the web page reaches the host over iroh and waits to be let in', true)
+  // The page's come from the exchange compiled to WebAssembly, the relay's from the app's own build.
+  const words = await b.page.locator('.join-words strong').innerText()
+  const hosts = /^letting in Bo: ([a-z]+ [a-z]+)$/m.exec(out)?.[1]
+  check('both people see the same two words', !!hosts && words === hosts, `${words} / ${hosts}`)
   if (shots) await b.page.locator('.web-card').screenshot({ path: `${shots}/p2p-waiting.png` })
   await b.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Hello from Ada.'), null, { timeout: 60_000 })
   check('the document arrives over iroh', true, `${Date.now() - began} ms from opening the link`)

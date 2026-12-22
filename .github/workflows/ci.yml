@@ -76,6 +76,7 @@ jobs:
             app:
               - '.cargo/**'
               - 'src-tauri/**'
+              - 'crates/collab-wasm/src/words.rs'
               - 'scripts/engine-id.mjs'
               - 'tests/fixtures/ocr/**'
               - '.github/workflows/ci.yml'

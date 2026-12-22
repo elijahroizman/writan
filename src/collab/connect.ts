@@ -13,6 +13,8 @@ export interface TransportEvents {
   message(data: string): void
   binary?(data: Uint8Array): void
   closed(reason: string): void
+  /** Joining with a code: the two words both people compare, once the person sharing is asked. */
+  words?(words: string): void
 }
 
 /** Leading magic byte for binary snapshot envelopes (`BINARY_MAGIC` in relay.rs). */
@@ -29,8 +31,8 @@ export function browserRelay(): string {
   return (import.meta.env.VITE_COLLAB_RELAY as string | undefined) ?? 'ws://127.0.0.1:47812'
 }
 
-/** What a connection's channel carries: each message as UTF-8 bytes, then `{ closed }` once. */
-type Frame = ArrayBuffer | ArrayBufferView | number[] | { closed: string }
+/** What a connection's channel carries: `{ words }` first when joining with a code, each message as UTF-8 bytes, then `{ closed }` once. */
+type Frame = ArrayBuffer | ArrayBufferView | number[] | { words: string } | { closed: string }
 
 const utf8 = new TextDecoder()
 const toUtf8 = new TextEncoder()
@@ -55,6 +57,7 @@ export async function native(open: (channel: unknown) => Promise<number>, events
     if (frame instanceof ArrayBuffer) bytes = new Uint8Array(frame)
     else if (ArrayBuffer.isView(frame)) bytes = new Uint8Array(frame.buffer, frame.byteOffset, frame.byteLength)
     else if (Array.isArray(frame)) bytes = new Uint8Array(frame)
+    else if ('words' in frame) return events.words?.(frame.words)
     else return end(frame.closed)
     if (bytes[0] === BINARY_MAGIC) events.binary?.(bytes)
     else events.message(utf8.decode(bytes))

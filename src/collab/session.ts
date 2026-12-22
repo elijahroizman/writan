@@ -37,7 +37,7 @@ import {
 } from './state'
 import { noteAgentEdit } from './agentEdits'
 import { BINARY_MAGIC } from './connect'
-import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, rotateCode, unhost, type Invite, type Published, type Transport } from './transport'
+import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, rotateCode, unhost, type Invite, type Published, type Transport, type TransportEvents } from './transport'
 
 export {
   colorFor,
@@ -825,9 +825,10 @@ async function startHosting(tabId: string, name: string, isPrivate: boolean): Pr
 
 /**
  * Joins a document someone shared, from its six-digit code or its link: opens it in a new tab
- * once it arrives.
+ * once it arrives. With a code, `onWords` gets the two words to compare with the person sharing,
+ * once they've been asked.
  */
-export async function join(codeOrLink: string, name: string, cancelled: () => boolean = () => false, onOpened?: () => void): Promise<void> {
+export async function join(codeOrLink: string, name: string, cancelled: () => boolean = () => false, onOpened?: () => void, onWords?: (words: string) => void): Promise<void> {
   const code = parseCode(codeOrLink)
   const found = code ? await findInvite(code) : { invite: parseInvite(codeOrLink), link: codeOrLink.trim() }
   if (cancelled()) return
@@ -841,7 +842,7 @@ export async function join(codeOrLink: string, name: string, cancelled: () => bo
     if (!id) throw new Error('Writan can’t open this kind of document.')
     onOpened?.()
     return id
-  })
+  }, {}, onWords)
   update(tabId, { invite: found.link })
 }
 
@@ -943,7 +944,7 @@ export interface Opened {
  * document, `open` makes a place for it (a tab, or an agent's copy) and returns its id. The
  * place's engine then calls `attach` with that id. Resolves once it's opened.
  */
-async function follow(invite: Invite, link: Link, open: (doc: Opened) => string, extra: Record<string, unknown> = {}): Promise<string> {
+async function follow(invite: Invite, link: Link, open: (doc: Opened) => string, extra: Record<string, unknown> = {}, onWords?: (words: string) => void): Promise<string> {
   link.invite = invite
   let first = true
   return new Promise<string>((resolve, reject) => {
@@ -958,15 +959,18 @@ async function follow(invite: Invite, link: Link, open: (doc: Opened) => string,
         return null
       }
     }
-    const events = {
+    // Whoever answers can say anything until the two words are compared, so nothing they write is
+    // shown: it could be "your words are …".
+    const events: TransportEvents = {
+      words: onWords,
       message: (data: string) => {
         if (first) {
           // Until the welcome, an error means the link didn't work.
-          const msg = JSON.parse(data) as { t: string; code?: string; message?: string }
+          const msg = JSON.parse(data) as { t: string; code?: string }
           if (msg.t === 'error') {
             link.closed = true
             link.transport?.close()
-            reject(new Error(ERRORS[msg.code ?? ''] ?? msg.message ?? 'Couldn’t join.'))
+            reject(new Error(ERRORS[msg.code ?? ''] ?? 'Couldn’t join.'))
             return
           }
           onMessage(link, data, opened)
@@ -979,7 +983,7 @@ async function follow(invite: Invite, link: Link, open: (doc: Opened) => string,
         else onBinary(link, frame)
       },
       closed: (reason: string) => {
-        if (first) reject(new Error(`Couldn’t join: ${reason}`))
+        if (first) reject(new Error(invite.p2p ? 'The person sharing closed the connection.' : `Couldn’t join: ${reason}`))
         else if (!link.closed) {
           lostTransport(link, 'Lost the connection to the person sharing.')
         }
