@@ -618,6 +618,55 @@ impl WordResolver<'_> {
         }
     }
 
+    /// Adds what `xml` shows as `items`, in parts that wrap and keep their own formatting, all but
+    /// the last, which it returns. The parts share the one character `xml` is in the text (at
+    /// `at`, inline `inline`): the last takes it up. `None` when it goes in one piece: it's a
+    /// page number worked out here, or has text running against the paragraph's direction.
+    #[allow(clippy::too_many_arguments)]
+    fn in_parts(
+        &mut self,
+        ctx: &mut Ctx,
+        p: &Paragraph,
+        xml: &Element,
+        cell: Option<&(Option<bool>, Option<Color>)>,
+        (at, inline): (u32, u32),
+        items: &mut Vec<Item>,
+    ) -> Option<ItemKind> {
+        if xml.is(ns::W, "r") {
+            return None;
+        }
+        let hide = self.specs.hide_markup;
+        let parts = super::parts::parts(xml, hide);
+        let page = xml.descendant(ns::W, "instrText").and_then(|i| page_field(&i.text(), self.fields));
+        if parts.is_empty() || page.is_some() {
+            return None;
+        }
+        let rtl = word(self.doc).map_or(p.props.rtl, |w| w.styles.resolve_para(&p.props).rtl) == Some(true);
+        if parts.iter().any(|p| p.text.split(char::is_whitespace).any(|w| para::first_strong_rtl(w) == Some(!rtl))) {
+            return None;
+        }
+        let mut kinds = parts.into_iter().map(|part| {
+            let mut props = self.run_props_with(p, &part.props, cell);
+            if props.rtl == Some(true) || part.text.chars().any(is_complex_script) {
+                props = complex_props(&props);
+            }
+            if !hide {
+                self.mark_tracked(&mut props, &part.tracked);
+            }
+            let style = self.style(ctx, &props, false);
+            match part.text.as_str() {
+                "\t" => ItemKind::Tab(style),
+                "\n" => ItemKind::Break(style),
+                _ => ItemKind::Atomic { text: part.text, style, inline },
+            }
+        });
+        let mut last = kinds.next()?;
+        for kind in kinds {
+            items.push(Item { start: at, end: at, kind: std::mem::replace(&mut last, kind) });
+        }
+        Some(last)
+    }
+
     fn build_spec(&mut self, ctx: &mut Ctx, path: &Path, p: &Paragraph) -> (ParaSpec, Keep) {
         let resolved = match word(self.doc) {
             Some(w) => w.styles.resolve_para(&p.props),
@@ -850,6 +899,8 @@ impl WordResolver<'_> {
                             };
                             if matches!(&field, Some((_, false, _))) {
                                 ItemKind::Hidden
+                            } else if let Some(last) = self.in_parts(ctx, p, xml, cell_override.as_ref(), (start, i as u32), &mut items) {
+                                last
                             } else {
                                 let rpr = xml
                                     .child(ns::W, "rPr")
@@ -866,6 +917,8 @@ impl WordResolver<'_> {
                         RawShow::Deleted(s) => {
                             if matches!(&field, Some((_, false, _))) || self.specs.hide_markup {
                                 ItemKind::Hidden
+                            } else if let Some(last) = self.in_parts(ctx, p, xml, cell_override.as_ref(), (start, i as u32), &mut items) {
+                                last
                             } else {
                                 let rpr = xml.descendant(ns::W, "rPr").map(office_core::formats::docx::read_run_props).unwrap_or_default();
                                 let mut props = self.run_props_with(p, &rpr, cell_override.as_ref());
