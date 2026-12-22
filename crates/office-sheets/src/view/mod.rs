@@ -1287,10 +1287,17 @@ impl SheetsView {
                 (at, row_ref, cell_ref)
             })
             .collect();
+        // "Center across selection": an empty cell with it carries the text of a cell before it.
+        let across = |c: &office_core::model::SheetCell| {
+            c.style.is_some_and(|style| crate::excel(doc).is_some_and(|x| x.styles.centers_across(style)))
+        };
         for row in s.rows[start..].iter().take_while(|row| row.index < r1).filter(|row| grid.height(row.index) > 0.0) {
             // Text running into the block from the cell to its left: start a column early.
             let lo = row.cells.partition_point(|c| c.col < c0);
-            let from = lo.saturating_sub(1);
+            let mut from = lo.saturating_sub(1);
+            while from > 0 && row.cells[from].value.is_empty() && across(&row.cells[from]) {
+                from -= 1;
+            }
             for c in row.cells[from..].iter().take_while(|c| c.col < c1) {
                 cells.push((CellRef::new(row.index, c.col), Some(row), Some(c)));
             }
@@ -1435,6 +1442,17 @@ impl SheetsView {
                     dash: "solid",
                     ink: false,
                 });
+            }
+            // The text of a cell centered across the empty ones after it has their room too.
+            let mut cw = cw;
+            if let (None, Some(row), Some(c)) = (merge, row_ref, cell_ref.filter(|c| !c.value.is_empty() && across(c))) {
+                let after = row.cells.partition_point(|x| x.col <= c.col);
+                for (next, x) in (c.col + 1..).zip(&row.cells[after..]) {
+                    if x.col != next || !x.value.is_empty() || !across(x) || covered(CellRef::new(at.row, next)).is_some() {
+                        break;
+                    }
+                    cw += grid.width(next);
+                }
             }
             static EMPTY_VAL: Value = Value::Empty;
             let value = cell_ref.map(|c| &c.value).unwrap_or(&EMPTY_VAL);
