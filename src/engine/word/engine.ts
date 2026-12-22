@@ -47,6 +47,8 @@ export interface WordState {
   } | null
   /** A drawing is selected: a text box, a shape, or a picture that floats. */
   drawing: boolean
+  /** The text of a box is being edited. */
+  textBox: boolean
   headerFooter: 'header' | 'footer' | null
   /** The footnote or endnote being edited, by index. */
   note: number | null
@@ -95,6 +97,8 @@ class OverlayView implements Overlay {
   rects: [number, number, number, number, number][]
   image?: [number, number, number, number, number]
   drawing?: DrawingBox
+  editing?: DrawingBox
+  turned?: [number, number, number, number, number]
   paragraph?: [number, number, number, number, number][]
   private readonly readMarks: () => OverlayMark[] | undefined
 
@@ -104,6 +108,8 @@ class OverlayView implements Overlay {
     this.rects = raw.rects
     this.image = raw.image
     this.drawing = raw.drawing
+    this.editing = raw.editing
+    this.turned = raw.turned
     this.paragraph = raw.paragraph
     this.readMarks = readMarks
   }
@@ -121,6 +127,11 @@ export interface Overlay {
   image?: [number, number, number, number, number]
   /** A selected drawing. */
   drawing?: DrawingBox
+  /** The box whose text is being edited. */
+  editing?: DrawingBox
+  /** Where its text is turned: the text's box if it weren't, and by how many degrees it is. The caret and
+   * the selection are as if it weren't. */
+  turned?: [x: number, y: number, width: number, height: number, rot: number]
   /** (page, x, y, width, height, set, id) */
   marks?: OverlayMark[]
   /** The paragraph holding the caret, one box per page: (page, x, y, width, height). */
@@ -155,6 +166,7 @@ const EMPTY_STATE: WordState = {
   table: null,
   image: null,
   drawing: false,
+  textBox: false,
   headerFooter: null,
   note: null,
   link: null,

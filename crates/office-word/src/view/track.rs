@@ -760,7 +760,10 @@ impl WordView {
     pub fn select_revision(&mut self, index: usize) -> bool {
         let Some((story, _, Some(place))) = self.revision_at(index) else { return false };
         let at = |offset| Pos::new(Path(place.path.clone()), offset);
-        self.show_in(story, Selection { anchor: at(place.from), focus: at(place.to) })
+        let shown = self.show_in(story, Selection { anchor: at(place.from), focus: at(place.to) });
+        // (One in a box's text, or of a drawing.)
+        self.pick_selected();
+        shown
     }
 
     /// Selects something in any story; `false` if no page shows the story.
@@ -769,6 +772,7 @@ impl WordView {
             StoryId::Body => true,
             StoryId::Story(i) => p.header == Some(i) || p.footer == Some(i),
             StoryId::Note(i) => p.footnotes.iter().chain(&p.endnotes).any(|s| s.note == i),
+            StoryId::Box(_) => false,
         });
         if page.is_none() && !self.pages.is_empty() && !self.stale {
             return false;

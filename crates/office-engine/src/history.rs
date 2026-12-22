@@ -208,6 +208,15 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         self.sealed = kind.is_none();
     }
 
+    /// Adds steps to the last entry: they follow from it, and are undone with it.
+    pub fn record_more(&mut self, steps: Vec<S>) {
+        if let Some(e) = self.group.as_mut().or(self.undo.back_mut()) {
+            push_steps(&mut e.steps, steps);
+            e.version = self.next_version;
+            self.next_version += 1;
+        }
+    }
+
     /// Marks the last entry as an undo of agents' changes.
     pub fn mark_undoes(&mut self, undoes: crate::trail::Undoes) {
         if let Some(e) = self.undo.back_mut() {

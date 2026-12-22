@@ -46,10 +46,10 @@ const near = (a, b) => a && b && a.every((v, i) => Math.abs(v - b[i]) <= 1)
 
 const [bx, by] = [96 + 220, 96 + 20]
 check('nothing is selected at first', (await frame()) === null)
-await page.mouse.move(...(await point(0, bx + 5, by + 40)).slice(0, 2))
+await page.mouse.move(...(await point(0, bx + 2, by + 40)).slice(0, 2))
 await page.waitForTimeout(80)
 check('the pointer says a drawing is under it', await page.locator('.docx-content-mount.over-drawing').count() === 1)
-await page.mouse.click(...(await point(0, bx + 3, by + 60)).slice(0, 2))
+await page.mouse.click(...(await point(0, bx + 2, by + 60)).slice(0, 2))
 check('a click selects the box', near(await frame(), [0, bx, by, 160, 80]), JSON.stringify(await frame()))
 check('its frame has eight handles', (await page.locator('.wp-drawing-frame [data-grip]').count()) === 8)
 
@@ -96,7 +96,7 @@ await page.keyboard.press('Control+z')
 check('undo takes both back', (await text.count()) === 1)
 
 // Dropped on the next page, and deleted there.
-await page.mouse.click(...(await point(0, bx + 3, by + 60)).slice(0, 2))
+await page.mouse.click(...(await point(0, bx + 2, by + 60)).slice(0, 2))
 await page.evaluate(() => {
   let el = document.querySelector('.docx-content-mount')
   while (el.scrollHeight <= el.clientHeight + 5) el = el.parentElement
@@ -115,4 +115,33 @@ check('Escape goes back to the text', (await frame()) === null && (await page.lo
 await page.keyboard.press('Control+a')
 await page.keyboard.press('Delete')
 check('deleting all the text leaves the box', (await text.count()) === 1)
+
+// The text inside: a click in it, typing, selecting with the mouse, and back out.
+await page.evaluate(() => window.__docxEditor.run({ cmd: 'undo' }))
+const first = page.locator('.docx-page-content span', { hasText: 'First box' })
+const word = async () => { const r = await first.boundingBox(); return [r.x, r.y + r.height / 2, r.width] }
+await first.scrollIntoViewIfNeeded()
+let [wx, wy, ww] = await word()
+await page.mouse.click(wx + ww + 2, wy)
+check('a click in the text puts the caret there', (await page.evaluate(() => window.__docxEditor.state.textBox)) && (await page.locator('.wp-caret').count()) === 1 && (await page.locator('.wp-drawing-frame.editing').count()) === 1)
+await page.keyboard.type(' here')
+check('typing goes in the box', (await page.getByText('First box here').count()) === 1)
+const caret = await page.locator('.wp-caret').boundingBox()
+const typed = await page.locator('.docx-page-content span', { hasText: 'First box here' }).boundingBox()
+check('the caret is after what was typed', Math.abs(caret.x - typed.x - typed.width) < 4, JSON.stringify([caret, typed]))
+;[wx, wy] = [typed.x, typed.y + typed.height / 2]
+await drag([wx + 1, wy], [wx + typed.width + 3, wy])
+check('dragging selects its text', (await page.evaluate(() => window.__docxEditor.run({ cmd: 'copy' }).text)) === 'First box here')
+await page.keyboard.press('Control+b')
+await page.keyboard.type('New')
+check('typing over it replaces it', (await page.getByText('First box').count()) === 0 && (await page.getByText('New', { exact: true }).count()) === 1)
+await page.keyboard.press('Escape')
+check('Escape selects the box', (await frame()) !== null)
+await page.keyboard.press('Enter')
+await page.keyboard.type('est')
+check('Enter goes back into its text', (await page.getByText('Newest').count()) === 1)
+await page.evaluate(() => { let el = document.querySelector('.docx-content-mount'); while (el.scrollHeight <= el.clientHeight + 5) el = el.parentElement; el.scrollTop = 0 })
+await page.waitForTimeout(150)
+await page.mouse.click(...(await point(0, 200, 700)).slice(0, 2))
+check('a click in the page’s text leaves the box', !(await page.evaluate(() => window.__docxEditor.state.textBox)))
 await done(browser, logs)

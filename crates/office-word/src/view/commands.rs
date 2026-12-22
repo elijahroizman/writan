@@ -214,7 +214,7 @@ impl WordView {
     }
 
     /// The selection for a picture under a point, if there is one.
-    fn image_at(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> Option<Selection> {
+    pub(super) fn image_at(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> Option<Selection> {
         let at = self.hit(host, page, x, y)?;
         if self.turn_of(host, &at.path) != 0 {
             return None;
@@ -269,6 +269,7 @@ impl WordView {
                 }
                 best
             }
+            StoryId::Box(_) => self.last_area.unwrap_or((self.story_page, 0.0, 0.0)),
         }
     }
 
@@ -307,6 +308,7 @@ impl WordView {
                 let cached = self.note_cached(host, i, width)?;
                 cached.flow.find(path).map(|(p, x, y)| (p.clone(), x, y))
             }
+            StoryId::Box(_) => self.find_in_box(host, path),
         }
     }
 
@@ -319,7 +321,7 @@ impl WordView {
         match self.story {
             StoryId::Body => self.sections.iter().find(|s| path.0[0] >= s.first && path.0[0] <= s.last).map_or(0, |s| s.flow.turn_of(path)),
             StoryId::Story(i) => self.story_flow(host, i, self.story_page).map_or(0, |f| f.turn_of(path)),
-            StoryId::Note(_) => 0,
+            StoryId::Note(_) | StoryId::Box(_) => 0,
         }
     }
 
@@ -441,17 +443,34 @@ impl WordView {
 
     // ---- applying changes ----
 
-    pub(crate) fn record(&mut self, mut splices: Vec<Splice>, selection: Option<Selection>, kind: Option<&'static str>) {
-        let before = (self.story, self.sel.clone());
-        if self.story == StoryId::Body {
-            // New paragraphs get their ids now, so undo and the others keep them (history.rs).
-            self.give_new_paragraphs_ids(&mut splices);
+    pub(crate) fn record(&mut self, splices: Vec<Splice>, selection: Option<Selection>, kind: Option<&'static str>) {
+        if let StoryId::Box(_) = self.story {
+            return if splices.is_empty() { self.sel = selection.unwrap_or(self.sel.clone()) } else { self.record_in_box(selection, kind) };
         }
+        let before = (self.story, self.sel.clone());
         if let Some(sel) = selection {
             self.sel = sel;
         }
-        let story = self.story;
+        self.record_as(self.story, splices, before, kind);
+    }
+
+    /// Records what was changed in a story, with where the caret was before.
+    pub(super) fn record_as(&mut self, story: StoryId, splices: Vec<Splice>, before: (StoryId, Selection), kind: Option<&'static str>) {
+        let steps = self.made(story, splices);
+        self.history.record(steps, before, (self.story, self.sel.clone()), kind);
+    }
+
+    /// Records it as more of the last change.
+    pub(super) fn record_more(&mut self, story: StoryId, splices: Vec<Splice>) {
+        let steps = self.made(story, splices);
+        self.history.record_more(steps);
+    }
+
+    /// Notes what was changed in a story everywhere but in the history.
+    fn made(&mut self, story: StoryId, mut splices: Vec<Splice>) -> Vec<WStep> {
         if story == StoryId::Body {
+            // New paragraphs get their ids now, so undo and the others keep them (history.rs).
+            self.give_new_paragraphs_ids(&mut splices);
             for s in &splices {
                 self.dirty.note(s, false);
                 self.spell_dirty.note(s, false);
@@ -464,10 +483,10 @@ impl WordView {
         self.revisions_unchecked = false;
         let steps: Vec<WStep> = splices.into_iter().map(|s| WStep::Text(story, s)).collect();
         self.shared_made(&steps);
-        self.history.record(steps, before, (self.story, self.sel.clone()), kind);
         self.stale = true;
         self.goal_x = None;
         self.caret_near = None;
+        steps
     }
 
     /// Removes the body's blocks `from..=to` from the list at `container` (the body, `[]`, or a
@@ -677,6 +696,7 @@ impl WordView {
         self.unrecorded = false;
         self.revisions_unchecked = false;
         self.story = to.0;
+        self.settle_box();
         self.sel = self.clamp(caret.map_or_else(|| to.1.clone(), Selection::caret));
         self.pick_selected();
         self.stale = true;
@@ -754,7 +774,7 @@ impl WordView {
 
     pub fn insert_text(&mut self, s: &str) {
         // (Nothing to type in, on a drawing.)
-        if s.is_empty() || self.selected_floating().is_some() {
+        if s.is_empty() || self.selected_floating().is_some() && !self.open_selected() {
             return;
         }
         let pending = self.pending.take();
@@ -1084,6 +1104,7 @@ impl WordView {
     /// empty list item, Enter ends the list instead.
     pub fn enter(&mut self) {
         if self.selected_floating().is_some() {
+            self.open_selected();
             return;
         }
         let blocks = self.blocks(self.story);
@@ -2802,7 +2823,8 @@ impl WordView {
 
     /// The page setup of the caret's section.
     pub fn page_setup(&self) -> crate::sections::Section {
-        let i = self.sections.iter().position(|s| self.sel.focus.path.0[0] >= s.first && self.sel.focus.path.0[0] <= s.last).unwrap_or(0);
+        let at = self.open.as_ref().map_or(&self.sel.focus.path, |o| &o.place.id.path).0[0];
+        let i = self.sections.iter().position(|s| at >= s.first && at <= s.last).unwrap_or(0);
         self.sections.get(i).map(|s| s.section.clone()).unwrap_or_default()
     }
 
@@ -2870,6 +2892,7 @@ impl WordView {
     }
 
     pub fn exit_header_footer(&mut self) {
+        self.leave_box(false);
         if self.story == StoryId::Body {
             return;
         }
@@ -2884,9 +2907,9 @@ impl WordView {
 
     /// Which kind of story is being edited, if not the body.
     pub fn editing_header_footer(&self) -> Option<StoryKind> {
-        match self.story {
+        match self.host_story() {
             StoryId::Story(i) => word(&self.doc).and_then(|w| w.headers.get(i)).map(|s| s.kind),
-            StoryId::Body | StoryId::Note(_) => None,
+            _ => None,
         }
     }
 
