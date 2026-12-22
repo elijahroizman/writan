@@ -168,14 +168,46 @@ fn embed_jpeg(pdf: &mut Pdf, next: &mut Ref, bytes: &[u8]) -> Result<Ref, String
         PixelFormat::CMYK32 => Name(b"DeviceCMYK"),
         PixelFormat::L16 => return Err("PDF JPEG requires 8-bit components".into()),
     };
+    let profile = match decoder.icc_profile().filter(|profile| changes_colors(profile, info.pixel_format)) {
+        Some(profile) => {
+            let id = next.bump();
+            let components = if matches!(info.pixel_format, PixelFormat::L8) { 1 } else { 3 };
+            pdf.icc_profile(id, &compress_pixels(&profile)?).n(components).filter(Filter::FlateDecode);
+            Some(id)
+        }
+        None => None,
+    };
     let id = next.bump();
     let mut image = pdf.image_xobject(id, bytes);
     image.filter(Filter::DctDecode);
-    image.width(info.width.into()).height(info.height.into()).bits_per_component(8).color_space_name(color_space);
+    image.width(info.width.into()).height(info.height.into()).bits_per_component(8);
+    match profile {
+        Some(profile) => image.color_space().icc_based(profile),
+        None => {
+            image.color_space_name(color_space);
+        }
+    }
     if matches!(info.pixel_format, PixelFormat::CMYK32) && adobe_jpeg(bytes) {
         image.decode([1., 0., 1., 0., 1., 0., 1., 0.]);
     }
     Ok(id)
+}
+
+/// Whether a photo's color profile has to go into the PDF for its colors to come out right: a valid
+/// RGB or grey one, other than sRGB, which is how a photo without one is shown.
+fn changes_colors(profile: &[u8], format: PixelFormat) -> bool {
+    let space: &[u8] = match format {
+        PixelFormat::RGB24 => b"RGB ",
+        PixelFormat::L8 => b"GRAY",
+        _ => return false,
+    };
+    let named = |name: &[u8]| profile.windows(name.len()).any(|w| w == name);
+    profile.len() > 128
+        && profile.get(16..20) == Some(space)
+        && profile.get(36..40) == Some(b"acsp")
+        // The profile's name is ASCII or UTF-16, depending on its version.
+        && !named(b"sRGB")
+        && !named(b"s\0R\0G\0B")
 }
 
 fn adobe_jpeg(mut bytes: &[u8]) -> bool {
@@ -685,5 +717,47 @@ mod tests {
         crc.update(&header[12..]);
         header.extend_from_slice(&crc.sum().to_be_bytes());
         assert_eq!(OpaquePng::read(&header).err().as_deref(), Some("PNG is too large for PDF export"));
+    }
+
+    /// The test photo with `profile` in it.
+    fn photo_with(profile: &[u8]) -> Vec<u8> {
+        let photo = include_bytes!("../tests/fixtures/pixels.jpg");
+        let mut bytes = photo[..2].to_vec();
+        bytes.extend([0xff, 0xe2]);
+        bytes.extend((16 + profile.len() as u16).to_be_bytes());
+        bytes.extend(b"ICC_PROFILE\0\x01\x01");
+        bytes.extend(profile);
+        bytes.extend(&photo[2..]);
+        bytes
+    }
+
+    #[test]
+    fn a_photo_keeps_a_color_profile_that_changes_its_colors() {
+        let profile = |space: &[u8], name: &[u8]| {
+            let mut profile = vec![0; 128];
+            profile[16..20].copy_from_slice(space);
+            profile[36..40].copy_from_slice(b"acsp");
+            profile.extend(name);
+            profile
+        };
+        let written = |profile: &[u8]| {
+            let mut pdf = Pdf::new();
+            let photo = photo_with(profile);
+            embed_jpeg(&mut pdf, &mut Ref::new(1), &photo).unwrap();
+            let bytes = pdf.finish();
+            assert!(bytes.windows(photo.len()).any(|w| w == photo), "the photo itself is copied as it is");
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        let wide = written(&profile(b"RGB ", b"ProPhoto RGB"));
+        assert!(wide.contains("/ICCBased 1 0 R") && wide.contains("/N 3"), "{wide}");
+        for plain in [
+            profile(b"RGB ", b"sRGB IEC61966-2.1"),
+            profile(b"RGB ", b"\0s\0R\0G\0B"),
+            profile(b"CMYK", b"Press"),
+            b"not a profile".to_vec(),
+        ] {
+            let pdf = written(&plain);
+            assert!(pdf.contains("/DeviceRGB") && !pdf.contains("/ICCBased"), "{pdf}");
+        }
     }
 }
