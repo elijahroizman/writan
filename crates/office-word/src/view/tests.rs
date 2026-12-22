@@ -3789,3 +3789,25 @@ fn raised_wide_spaced_and_outlined_text_is_drawn_so() {
     flat.layout(&mut host);
     assert!(v.sections[0].flow.height > flat.sections[0].flow.height);
 }
+
+#[test]
+fn a_tracked_change_with_no_name_to_sign_it_says_so() {
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&markup_bytes("<w:p><w:r><w:t>one</w:t></w:r></w:p>")).unwrap();
+    v.layout(&mut host);
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 3)));
+    v.insert_text(" two");
+    v.set_tracking(true);
+    assert!(!v.state().unsigned, "tracking is on, but nothing has been changed since");
+    v.insert_text("!");
+    assert!(v.state().unsigned);
+    // The untracked typing just before stays when that's undone to be signed.
+    v.undo();
+    assert!(v.state().unsigned);
+    v.set_author("Ada");
+    v.insert_text("!");
+    assert!(!v.state().unsigned);
+    let all: Vec<_> = v.revisions().into_iter().map(|r| (r.author, r.text)).collect();
+    assert_eq!(all, [("Ada".to_string(), "!".to_string())]);
+    assert_eq!(text::flat(pos::para(v.body(), &Path::top(0)).unwrap()).text, "one two!");
+}

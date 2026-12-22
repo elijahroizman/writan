@@ -260,7 +260,7 @@ Every save from the last hour is kept, then one per ten minutes for a day, one p
 
 ## Your name
 
-Writan asks for your name once, the first time something needs it: posting a comment, tracking changes in Word, or sharing or joining a document. It signs your comments and tracked changes, in the saved .docx too, and shows to the people you share with. Change it in **Settings › General › Your name**. The new name signs what you do from then on, and people you're sharing with see it straight away. A name you gave an earlier version is kept.
+Writan asks for your name once, the first time something needs it: posting a comment, making your first tracked change in a Word document, or sharing or joining a document. It signs your comments and tracked changes, in the saved .docx too, and shows to the people you share with. Change it in **Settings › General › Your name**. The new name signs what you do from then on, and people you're sharing with see it straight away. A name you gave an earlier version is kept.
 
 ## Sharing
 
