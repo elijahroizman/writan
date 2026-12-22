@@ -158,6 +158,14 @@ Two things can stop the same tab at once, such as quitting while it closes. They
 
 When the host calls it off (Cancel in the question about unsaved changes, or an update that wasn't installed), it sends `hold` with `on: false`, and the relay takes the changes it kept in the order they came.
 
+## People you've shared with
+
+`people.rs` keeps who this person has shared with, so that either can later invite the other without a code. The rest of that is [designed, not built](collaboration-todo.md), and nothing turns it on yet, so today no key is made and nothing is sent.
+
+While it's on in both apps, a person who was let in and the host each send the other `{ people, name, sig }`. It goes over the connection their two words were compared on, on a stream of its own beside the relay's, so neither the join nor the relay knows about it, and a version without it ignores it. `people` is the id of `people.key`, a key only for this. `sig` signs that id with the side it's from, both endpoint ids and the session, so it can't be used for another connection or sent back as the other's. Agents and guests in a browser don't take part.
+
+Each app keeps the other in `people.json` once it has both sent and received. If the connection drops in between, only one of them does, and it's put right the next time they meet. Both files are in `<app data>/collab/`, readable only by their owner. One that can't be read is left as it is, not started over, since it may say who is blocked.
+
 ## On the local network
 
 Without the internet, the session's code is for the local network, and starts with 0. The host's app runs a second iroh endpoint for it (`P2pHost::local` in `p2p.rs`): no relays and nothing asked of any server, on UDP port 47812 when it's free, so a firewall can allow it. Everything after the lookup is the same as over the internet: QUIC, encrypted, with iroh checking the endpoint's key; the `{ session, key, name, engine }` frame; the two words; **Let in** or **Deny** for every person and every agent; and a seat for the guest's agents.

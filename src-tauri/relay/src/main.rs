@@ -42,6 +42,7 @@ mod collab {
     pub mod directory;
     pub mod mcp;
     pub mod p2p;
+    pub mod people;
     mod random;
     pub mod relay;
     pub mod server;

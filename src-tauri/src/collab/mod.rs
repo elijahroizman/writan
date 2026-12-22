@@ -24,6 +24,7 @@ pub mod codes;
 pub mod directory;
 pub mod mcp;
 pub mod p2p;
+pub mod people;
 mod random;
 pub mod relay;
 pub mod server;
@@ -58,6 +59,12 @@ static P2P_HOST: LazyLock<tokio::sync::Mutex<Option<Arc<P2pHost>>>> =
 /// This app's `iroh` endpoint for the local network, while something is shared only there.
 static LAN_HOST: LazyLock<tokio::sync::Mutex<Option<Arc<P2pHost>>>> =
     LazyLock::new(|| tokio::sync::Mutex::new(None));
+
+/// Who this person can invite and be invited by.
+static PEOPLE: LazyLock<Option<Arc<people::People>>> = LazyLock::new(|| {
+    let dir = background::data_dir()?.join("collab");
+    Some(Arc::new(people::People::new(dir)))
+});
 
 enum Conn {
     Ws(client::Client),
@@ -216,6 +223,10 @@ impl<R: Runtime> HostEvents for AppHostEvents<R> {
             waiting,
         };
         let _ = self.app.emit("collab-join-request", event);
+    }
+
+    fn people(&self) -> Option<Arc<people::People>> {
+        PEOPLE.clone()
     }
 }
 
@@ -713,6 +724,7 @@ pub async fn collab_connect_p2p(
     let guest = p2p::Guest {
         name,
         seat: seat.unwrap_or_default(),
+        people: PEOPLE.clone().filter(|_| agent.is_none()),
         agent,
         resume: resume.unwrap_or(false),
         engine,
