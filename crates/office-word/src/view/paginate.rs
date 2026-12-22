@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 use office_core::model::{Block, Body, Document, Inline};
 use office_core::xml::{ns, Element};
-use office_engine::flow::{self, BlockBox, FlowLayout, Keep, TableBox};
+use office_engine::flow::{BlockBox, FlowLayout, Keep, TableBox};
 use office_engine::measure::Measurer;
 use office_engine::para::LineEnd;
 
@@ -458,27 +458,30 @@ impl UnitStream {
         too_wide
     }
 
-    /// Lays block `k` out across the column, or the narrower one it goes on into, and places it
-    /// under the ones before.
+    /// Lays block `k` out across the column, or the narrower one it goes on into.
     fn fit(&mut self, view: &mut WordView, host: &mut dyn Measurer, si: usize, k: usize) {
         let Some(f) = &mut self.fitting else { return };
-        let start = f.from;
         let width = f.narrowed.binary_search_by_key(&k, |n| n.0).map_or(f.width, |i| f.narrowed[i].1);
-        if view.sections[si].flow.blocks[k].across().is_some_and(|w| (w - width).abs() > 0.01) {
+        if view.sections[si].flow.blocks[k].across().is_none_or(|w| (w - width).abs() > 0.01) {
             f.before.push((k, view.lay_across(host, si, k, width)));
-        }
-        if f.kept != Some(k) {
-            view.stack_block(host, si, start, k);
         }
     }
 
     fn ensure(&mut self, idx: usize, view: &mut WordView, host: &mut dyn Measurer, si: usize, footnotes: &HashMap<String, usize>) -> bool {
         while self.units.len() <= idx && self.next_block < self.total_blocks {
             let bi = self.next_block;
-            self.fit(view, host, si, bi);
-            // (A drop cap's place is the top of the paragraph it's beside.)
-            if self.fitting.is_some() && flow::cap_beside(&view.sections[si].flow.blocks, bi) {
-                self.fit(view, host, si, bi + 1);
+            if self.fitting.is_some() {
+                self.fit(view, host, si, bi);
+                // (A drop cap's place is the top of the paragraph it's beside.)
+                let cap = matches!(&view.sections[si].flow.blocks[bi], BlockBox::Para(p) if p.spec.floats);
+                let last = if cap { (bi + 1).min(self.total_blocks - 1) } else { bi };
+                if last > bi {
+                    self.fit(view, host, si, last);
+                }
+                let (from, kept) = self.fitting.as_ref().map_or((bi, None), |f| (f.from, f.kept));
+                for k in (bi..=last).filter(|k| kept != Some(*k)) {
+                    view.stack_block(host, si, from, k);
+                }
             }
             let body: &[Block] = match &view.doc.body {
                 Body::Flow { blocks } => blocks,

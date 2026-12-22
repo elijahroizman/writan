@@ -1033,8 +1033,9 @@ fn misplaced(v: &mut WordView, host: &mut FixedMeasurer, paras: u32) -> Option<S
 fn random_documents_lay_out_the_same_after_edits_and_cover_nothing() {
     use office_engine::pos::{Path, Pos};
     // (The last ones are rare: an edit in the next section left tables where they were, and a block
-    // looked at for one column kept that column's width in the next.)
-    for seed in (1..=300u64).chain([1253, 11249, 5381, 8793]) {
+    // looked at for one column kept that column's width in the next. In 956, a continuous section with
+    // columns of two widths starts with a page break.)
+    for seed in (1..=300u64).chain([1253, 11249, 5381, 8793, 956]) {
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut next = move |n: u32| {
             state ^= state << 13;

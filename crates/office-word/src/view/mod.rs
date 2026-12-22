@@ -1273,6 +1273,15 @@ impl WordView {
                     same_pagination &= unchanged;
                     f
                 }
+                // Pagination lays each block out for the column it goes in; the first says whether
+                // the section can go on under the one before.
+                None if uneven(&section) => {
+                    same_pagination = false;
+                    let mut f = flow::layout_from(&mut ctx, &mut self.cache, &mut r, &slice[..slice.len().min(1)], &[], first, width);
+                    f.may_float = text_floats::any(&f.blocks);
+                    f.blocks.extend((1..slice.len() as u32).map(|k| BlockBox::Empty { path: Path::top(first + k), y: 0.0 }));
+                    f
+                }
                 None => {
                     same_pagination = false;
                     let mut f = flow::layout_from(&mut ctx, &mut self.cache, &mut r, slice, &[], first, width);
@@ -1377,6 +1386,8 @@ impl WordView {
         };
         let at = *first + k as u32;
         let block = flow::layout_block(&mut ctx, &mut self.cache, &mut r, &body[at as usize], Path::top(at), width);
+        // (On opening, this is the first that's known of a block.)
+        flow.may_float |= text_floats::any(std::slice::from_ref(&block));
         std::mem::replace(&mut flow.blocks[k], block)
     }
 
