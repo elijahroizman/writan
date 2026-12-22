@@ -3053,12 +3053,18 @@ fn a_simple_field_updates_too() {
     let v = contract(&CLAUSES, &["Clause !"]);
     let mut pkg = office_core::opc::Package::read(&{ v }.save().unwrap()).unwrap();
     let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
-    let field = r#"Clause </w:t></w:r><w:fldSimple w:instr=" REF Term \r "><w:r><w:t>9</w:t></w:r></w:fldSimple><w:r><w:t>"#;
+    let field = r#"Clause </w:t></w:r><w:fldSimple w:instr=" REF Term \r "><w:r><w:t>9</w:t></w:r></w:fldSimple><w:fldSimple w:instr=" REF Gone \r "><w:r><w:t>, 4</w:t></w:r></w:fldSimple><w:r><w:t>"#;
     pkg.replace("word/document.xml", xml.replacen("Clause ", field, 1).into_bytes()).unwrap();
     let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
-    assert_eq!(v.update_fields(&mut host).updated, 1);
+    let done = v.update_fields(&mut host);
+    assert_eq!((done.updated, done.missing), (1, 1));
+    // The one beside it, whose clause is gone, is what's selected.
+    let (from, to) = v.sel.ordered();
+    let Some(Block::Paragraph(p)) = v.body().last() else { panic!() };
+    let selected = office_engine::text::slice(p, from.offset, to.offset);
+    assert!(matches!(&selected[..], [Inline::Raw { xml }] if xml.is(ns::W, "fldSimple")), "{selected:?}");
     let v = WordView::open(&v.save().unwrap()).unwrap();
-    assert_eq!(last_text(&v), "Clause 2!");
+    assert_eq!(last_text(&v), "Clause 2, 4!");
 }
 
 #[test]
