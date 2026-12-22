@@ -301,7 +301,7 @@ export function ensureTabLoaded(tabId: string): Promise<void> {
   const started = openClock()
   const job = (async () => {
     try {
-      const bytes = await platform.readFile(path)
+      const bytes = await platform.readFile(path, { hold: true })
       const now = useWorkspace.getState().tabs.find((t) => t.id === tabId)
       // Recovery may have supplied newer unsaved bytes while this read was in flight.
       if (!now?.deferred || now.path !== path || now.dirty || now.recovered) return
@@ -441,7 +441,7 @@ async function saveOver(tab: DocTab, path: string, bytes: Uint8Array, opts: Save
     if (guard.expectedSha256 && !(await platform.supportsCasWrite()) && (await currentDigest(path)) !== guard.expectedSha256) {
       throw new platform.SaveConflict()
     }
-    return platform.writeFile(path, bytes, { history: opts.history, label: opts.label, ...guard })
+    return platform.writeFile(path, bytes, { hold: true, history: opts.history, label: opts.label, ...guard })
   }
   let guard: platform.WriteGuard = { expectedSha256: (await diskDigest(tab.id)) ?? undefined }
   let asked = false
@@ -488,7 +488,7 @@ async function saveBeside(path: string, bytes: Uint8Array, opts: SaveOptions): P
     const to = `${folder}${name} (my version${n > 1 ? ` ${n}` : ''})${ext}`
     if (useWorkspace.getState().tabs.some((t) => t.path === to) || (await platform.pathExists(to))) continue
     try {
-      return { path: to, digest: await platform.writeFile(to, bytes, { history: opts.history, label: opts.label, noClobber: true }) }
+      return { path: to, digest: await platform.writeFile(to, bytes, { hold: true, history: opts.history, label: opts.label, noClobber: true }) }
     } catch (err) {
       // Another file took the name in the meantime: try the next one.
       if (!(await platform.pathExists(to))) throw err
@@ -525,7 +525,7 @@ export async function reloadClean(tabId: string): Promise<void> {
   // Sharing starts everyone from the bytes it has.
   if (!tab?.path || tab.dirty || tab.deferred || collabHooks.hosting(tabId)) return
   const before = edits.get(tabId)
-  const bytes = await platform.readFile(tab.path).catch(() => null)
+  const bytes = await platform.readFile(tab.path, { hold: true }).catch(() => null)
   const now = useWorkspace.getState().tabs.find((t) => t.id === tabId)
   // Typed in meanwhile: its next save finds the conflict.
   if (!bytes || !now || now.dirty || now.path !== tab.path || now.loadId !== tab.loadId || edits.get(tabId) !== before || saving.has(tabId)) return
@@ -980,7 +980,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             return { id: newId(), kind, title, path, bytes: null, deferred: true, loadId: 0, dirty: false }
           }
           try {
-            const bytes = await platform.readFile(path)
+            const bytes = await platform.readFile(path, { hold: true })
             const id = newId()
             await remember(id, bytes, false)
             return { id, kind, title, path, bytes, loadId: 0, dirty: false }
@@ -1261,7 +1261,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
                 const ok = await platform.confirmDialog(`“${platform.basename(savePath)}” already exists. Saving replaces it.`, { title: 'Replace file?', okLabel: 'Replace', danger: true })
                 if (!ok) return false
               }
-              saved = { path: savePath, digest: await platform.writeFile(savePath, bytes, { history: how.history, label: how.label }) }
+              saved = { path: savePath, digest: await platform.writeFile(savePath, bytes, { hold: true, history: how.history, label: how.label }) }
             }
             const { path: savedPath, digest: writtenDigest } = saved
             unconfirmed.delete(tab.id)
@@ -1340,7 +1340,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         if (!ok) return
       }
       try {
-        const bytes = await platform.readFile(tab.path)
+        const bytes = await platform.readFile(tab.path, { hold: true })
         await remember(tab.id, bytes, false)
         set({
           tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, bytes, loadId: t.loadId + 1, dirty: false, recovered: false } : t)),
@@ -1431,7 +1431,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         // Unsaved edits come along (and the copy starts out unsaved too); otherwise read the file fresh.
         const fromEditor = tab.dirty || !tab.path || tab.path.startsWith('browser:')
         const editor = fromEditor ? getEditor(tab.id) : undefined
-        const bytes = fromEditor ? ((await editor?.getBytes()) ?? tab.bytes) : await platform.readFile(tab.path!)
+        const bytes = fromEditor ? ((await editor?.getBytes()) ?? tab.bytes) : await platform.readFile(tab.path!, { hold: true })
         const base = tab.title.replace(/ \(\d+\)$/, '')
         const copies = get().tabs.filter((t) => t.path === tab.path && t.path !== null).length
         const id = newId()
@@ -1450,8 +1450,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           loadId: 0,
           dirty: tab.dirty,
           group: undefined,
-          // A copy of a picture out of a document is a picture of its own.
+          // A copy of a picture out of a document is a picture of its own, but it still came from there.
           embeddedIn: undefined,
+          near: tab.path ? undefined : saveNear(tab),
         })
       } catch (err) {
         await platform.showError(String(err))

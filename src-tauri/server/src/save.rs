@@ -214,6 +214,9 @@ pub fn commit(state: &State, path: &Path, mut bytes: Bytes, save: &Save) -> Resu
     let _one = state.lock()?;
     let stamp = files::stamp_text(path);
     let now = digest_now(path)?;
+    if save.strict && save.create && now.is_some() {
+        return Err(Failure::Exists);
+    }
     if now.as_deref() != Some(&save.sha256) {
         if save.create && now.is_some() {
             return Err(Failure::Exists);
@@ -275,6 +278,10 @@ pub fn commit(state: &State, path: &Path, mut bytes: Bytes, save: &Save) -> Resu
                 files::save_error(&e)
             )));
         }
+    }
+    if let Some(who) = &save.hold {
+        // Without it, only putting back edits made after this on a later version is at risk.
+        let _ = history::hold(&root, who, path, &save.sha256);
     }
     if save.history {
         // The save itself is done: a full disk here only costs this version's entry.

@@ -59,7 +59,8 @@ export function joinPath(dir: string, rel: string): string {
   return out.join(sep)
 }
 
-export async function readFile(path: string): Promise<Uint8Array> {
+/** A file's bytes. `hold`: it's opened to be edited, so its server keeps this version for the edits (lib/serverHolds.ts). */
+export async function readFile(path: string, opts: { hold?: boolean } = {}): Promise<Uint8Array> {
   if (!isTauri) {
     const bytes = browserFiles.get(path)
     if (bytes) return bytes
@@ -68,7 +69,7 @@ export async function readFile(path: string): Promise<Uint8Array> {
     return new Uint8Array(await res.arrayBuffer())
   }
   const { invoke } = await core()
-  const data = await invoke<ArrayBuffer | number[]>('read_file', { path })
+  const data = await invoke<ArrayBuffer | number[]>('read_file', opts.hold ? { path, hold: true } : { path })
   return data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data)
 }
 
@@ -97,6 +98,8 @@ export interface WriteGuard {
   keepCurrent?: boolean
   /** Only as a new file. */
   noClobber?: boolean
+  /** A server keeps the saved version for the edits a tab makes on it (lib/serverHolds.ts). */
+  hold?: boolean
 }
 
 /**
@@ -120,6 +123,7 @@ export async function writeFile(
   if (opts.noClobber) headers['x-no-clobber'] = '1'
   if (opts.expectedSha256) headers['x-expected-sha256'] = opts.expectedSha256
   if (opts.keepCurrent) headers['x-keep-current'] = '1'
+  if (opts.hold) headers['x-hold'] = '1'
   if (opts.history) headers['x-history'] = '1'
   if (opts.history && opts.label?.trim()) headers['x-history-label'] = encodeURIComponent(opts.label.trim())
   try {

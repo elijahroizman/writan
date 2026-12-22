@@ -96,9 +96,12 @@ impl Access for Folders {
         &self.state
     }
 
-    fn still(&self, path: &str) -> bool {
-        let now = Config::load();
-        now.allows(&self.who) && now.serves(path).is_some()
+    fn open_now(&self, path: &str) -> Option<PathBuf> {
+        let config = Config::load();
+        if !config.allows(&self.who) {
+            return None;
+        }
+        Folders::now(config, self.who).ok()?.open(path)
     }
 }
 
