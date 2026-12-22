@@ -5,6 +5,7 @@ import { usePlaces } from '../../collab/state'
 import { panelWidth } from '../../components/Workbench'
 import { isMac } from '../../lib/platform'
 import { transitionLabel } from './transitions'
+import { webKit } from '../../engine/host'
 import type { SlideInfo, SlidesEngine } from '../../engine/slides/engine'
 import { SlideImage } from '../../engine/slides/SlideImage'
 
@@ -247,7 +248,7 @@ export const SlideStrip = memo(function SlideStrip({
           )}
           <PeerDots peers={peers} />
         </span>
-        <div className="slide-thumb">
+        <div className={webKit ? 'slide-thumb kept' : 'slide-thumb'}>
           <SlideImage engine={engine} index={i} revision={slide.revision} width={thumbWidth} lazy={false} />
         </div>
       </div>,

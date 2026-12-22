@@ -1219,7 +1219,8 @@ with open(os.path.join(out, "formula-markup.xlsx"), "wb") as f:
 #    text, tables, embedded PNG images, speaker notes)
 # ---------------------------------------------------------------------------
 def build_large_deck(num_slides=120, charts=False, labels=False, styled=False):
-    """`styled` is the look many company templates have: gradients, soft shadows, cropped pictures and arrows."""
+    """`styled` is the look many company templates have: gradients, in text too, soft shadows, cropped
+    pictures, one of them gray, hatched cells and arrows."""
     P = "http://schemas.openxmlformats.org/presentationml/2006/main"
     A = "http://schemas.openxmlformats.org/drawingml/2006/main"
     PRES_CT = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
@@ -1442,6 +1443,14 @@ def build_large_deck(num_slides=120, charts=False, labels=False, styled=False):
         # Every 3rd slide gets a 4x5 table
         if s % 3 == 0:
             shapes.append(slide_table(40, 457200, 4800600, 5562600, 1752600, s))
+
+        if styled:
+            stops = '<a:gs pos="0"><a:srgbClr val="FFFFFF"/></a:gs><a:gs pos="100000"><a:srgbClr val="FDE68A"/></a:gs>'
+            hatch = '<a:pattFill prst="wdUpDiag"><a:fgClr><a:srgbClr val="1F4E79"/></a:fgClr><a:bgClr><a:srgbClr val="2E6496"/></a:bgClr></a:pattFill>'
+            shapes[0] = shapes[0].replace('b="1"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>', f'b="1"><a:gradFill><a:gsLst>{stops}</a:gsLst><a:lin ang="0"/></a:gradFill>')
+            shapes = [x.replace('<a:tcPr><a:solidFill><a:srgbClr val="1F4E79"/></a:solidFill>', f"<a:tcPr>{hatch}") for x in shapes]
+            if s == 4:
+                shapes = [x.replace('<a:blip r:embed="rIdImg"/>', '<a:blip r:embed="rIdImg"><a:grayscl/></a:blip>') for x in shapes]
 
         if labels:
             shapes = [

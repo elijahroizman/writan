@@ -1,7 +1,7 @@
 // Recolored pictures, cells filled with pictures, and letters filled with a gradient look the same on the slide, in its
 // thumbnail, in the picture agents get and in an exported PDF. A shape filled with a picture has it in another deck too.
 import { ENGINE, check, done, launch, open, settled, start } from './harness.mjs'
-import { drawnColors } from './slides-drawn.mjs'
+import { drawnColors } from '../slides-drawn.mjs'
 
 const { browser, page, logs } = await launch({ scale: 1 })
 await start(page)

@@ -72,6 +72,10 @@ const PATTERNS: [(&str, [u8; 8]); 54] = [
 /// https://github.com/yukiyokotani/office-open-xml-viewer).
 const DOT: f64 = 4.0 / 3.0;
 
+/// How many patterns across and down are drawn as one, to be 32 pixels big. WebKit shows lines between
+/// tiles that don't end on a whole one.
+const TIMES: usize = 3;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pattern {
     dots: [u8; 8],
@@ -127,20 +131,20 @@ impl Pattern {
             w: r(a.w),
             h: r(a.h),
             path: Some(self.outline()),
-            tile: r(8.0 * DOT),
+            tile: (8 * TIMES) as f64 * DOT,
             items: vec![fill(0.0, 0.0, self.front)],
             ..Default::default()
         };
         vec![fill(a.x, a.y, self.back), Item::Layer(Box::new(front))]
     }
 
-    /// The dots of one pattern as an outline.
+    /// The dots of a tile as an outline.
     fn outline(&self) -> String {
         let mut out = String::new();
-        for (y, row) in self.dots.iter().enumerate() {
-            let on = |x: usize| x < 8 && row & (0x80 >> x) != 0;
+        for y in 0..8 * TIMES {
+            let on = |x: usize| x < 8 * TIMES && self.dots[y % 8] & (0x80 >> (x % 8)) != 0;
             let mut x = 0;
-            while x < 8 {
+            while x < 8 * TIMES {
                 let from = x;
                 while on(x) {
                     x += 1;
@@ -168,8 +172,9 @@ mod tests {
             let dots = PATTERNS.iter().find(|p| p.0 == name).unwrap().1;
             Pattern { dots, front: black, back: white }
         };
-        assert_eq!(at("horz").outline(), "M0 0H10.67V1.33H0Z");
-        assert_eq!(at("pct5").outline(), "M0 0H1.33V1.33H0ZM5.33 5.33H6.67V6.67H5.33Z");
+        assert_eq!(at("horz").outline(), "M0 0H32V1.33H0ZM0 10.67H32V12H0ZM0 21.33H32V22.67H0Z");
+        assert!(at("pct5").outline().starts_with("M0 0H1.33V1.33H0ZM10.67 0H12V1.33H10.67Z"));
+        assert_eq!(at("pct5").outline().matches('M').count(), 2 * 9);
         assert_eq!(at("pct50").average().rgb.0, 128);
     }
 }
