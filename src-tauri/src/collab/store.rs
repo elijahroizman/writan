@@ -912,7 +912,7 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// Makes `path`, for this person only. Fails when there's anything there already, a link included.
-fn create_private(path: &Path) -> io::Result<File> {
+pub(super) fn create_private(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create_new(true);
     #[cfg(unix)]
@@ -971,7 +971,7 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// Makes `root` and whatever is missing above it, so that a power cut doesn't take them away.
-fn create_root(root: &Path) -> io::Result<()> {
+pub(super) fn create_root(root: &Path) -> io::Result<()> {
     let above = root.parent().ok_or_else(|| invalid("not a folder"))?;
     let mut made = create_private_dir(root);
     if matches!(&made, Err(e) if e.kind() == ErrorKind::NotFound) {
@@ -994,7 +994,7 @@ fn create_root(root: &Path) -> io::Result<()> {
 
 /// Gives the synced file `from` its name for good, in place of a file already there. When this
 /// fails, it may have happened or not.
-fn publish(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn publish(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
         use windows::core::HSTRING;
@@ -1387,7 +1387,7 @@ pub(super) mod tests {
 
     thread_local! {
         /// The folders this thread synced.
-        pub(super) static SYNCED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+        pub(in crate::collab) static SYNCED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
     fn head(role: Role) -> Head {

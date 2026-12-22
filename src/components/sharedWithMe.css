@@ -1,0 +1,100 @@
+/* Home's list of documents others share with this person (SharedWithMe.tsx). */
+
+.home-shared {
+  margin-bottom: 28px;
+}
+
+.home-shared + .home-recents {
+  margin-top: 0;
+}
+
+.shared-list {
+  /* So the icons line up with the heading, and the hover reaches past them. */
+  margin: 0 -8px;
+  padding: 0;
+  list-style: none;
+}
+
+.shared-list li {
+  position: relative;
+}
+
+.shared-row {
+  width: 100%;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  /* Room for More at the end. */
+  padding: 0 40px 0 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+}
+
+.shared-list li:hover .shared-row,
+.shared-row:focus-visible {
+  background: var(--hover);
+}
+
+.shared-row svg {
+  flex: none;
+  color: var(--fg-faint);
+}
+
+.shared-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shared-name {
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-faint);
+  font-size: 12px;
+}
+
+.shared-more.icon-btn {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  opacity: 0;
+}
+
+.shared-list li:hover .shared-more,
+.shared-more:focus-visible,
+.shared-more[aria-expanded='true'] {
+  opacity: 1;
+}
+
+.shared-error {
+  margin: 0 2px 8px;
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+
+.shared-opening:focus {
+  outline: none;
+}
+
+.shared-opening .dialog-actions {
+  align-items: center;
+}
+
+.shared-opening .dialog-actions .quiet {
+  /* Its text lines up with the sentence above. */
+  margin: 0 auto 0 -11px;
+}
+
+.shared-opening h2 {
+  overflow-wrap: anywhere;
+}
