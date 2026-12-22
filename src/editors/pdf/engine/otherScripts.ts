@@ -7,11 +7,11 @@
 //
 // It reads the file as PDFium saves it, whole and unencrypted, and adds to the original.
 
-import type { StreamCipher } from './crypt'
+import type { Security } from './crypt'
 import { OTHER_SCRIPTS } from './fontScan'
 import { letterOf } from './glyphNames'
 import type { GlyphsWanted } from './protocol'
-import { drop, entries, get, parse, put, readDict, refOf, rewrite, scanDict, splice, stringBytes, type Text } from './relink'
+import { drop, entries, get, parse, put, readDict, refOf, rewrite, scanDict, mapStrings, type Text } from './relink'
 
 type Inflate = (data: Uint8Array, limit: number) => Promise<Uint8Array | null>
 type Parsed = ReturnType<typeof parse>
@@ -336,25 +336,16 @@ class Changes {
   }
 
   /**
-   * `file` with these added after its end, as an update: nothing before that changes. `cipher`
+   * `file` with these added after its end, as an update: nothing before that changes. `security`
    * encrypts them as an encrypted file's own. `trailer` stands in for one that can't be read.
    */
-  append(file: Uint8Array, trailer: Text): Uint8Array<ArrayBuffer>
-  append(file: Uint8Array, trailer: Text, cipher: StreamCipher): Promise<Uint8Array<ArrayBuffer>>
-  append(file: Uint8Array, trailer: Text, cipher?: StreamCipher): Uint8Array<ArrayBuffer> | Promise<Uint8Array<ArrayBuffer>> {
-    if (!cipher) return this.write(file, trailer, [...this.objects])
-    return (async () => {
-      const sealed: [number, { d: Text; data?: Uint8Array }][] = []
-      for (const [num, { d, data }] of this.objects) {
-        const out = { ...d }
-        for (const m of [...d.mask.matchAll(/\([^)]*\)/g)].reverse()) {
-          const s = stringBytes(d.text.slice(m.index, m.index + m[0].length))
-          if (s) splice(out, m.index, m.index + m[0].length, plain(`<${[...(await cipher(num, 0, s))].map((b) => hex(b, 2)).join('')}>`))
-        }
-        sealed.push([num, { d: out, data: data && (await cipher(num, 0, data.slice())) }])
-      }
-      return this.write(file, trailer, sealed)
-    })()
+  append(file: Uint8Array, trailer: Text, security?: Security | null): Uint8Array<ArrayBuffer> {
+    if (!security) return this.write(file, trailer, [...this.objects])
+    return this.write(
+      file,
+      trailer,
+      [...this.objects].map(([num, { d, data }]) => [num, { d: plain(latin1(mapStrings(ascii(d.text), (s) => security.encryptString(num, 0, s))!)), data: data && security.encryptStream(num, 0, data) }]),
+    )
   }
 
   private write(file: Uint8Array, fallback: Text, objects: [number, { d: Text; data?: Uint8Array }][]): Uint8Array<ArrayBuffer> {
@@ -430,9 +421,9 @@ export type Undo = { num: number; path: string[]; key: string; was: string | nul
 
 /**
  * `original` with a font for each of `fonts`, made of `made[i]`. `file` is the same document as
- * PDFium saved it, unencrypted, and `cipher` encrypts what's added when the original is encrypted.
+ * PDFium saved it, unencrypted, and `security` encrypts what's added when the original is encrypted.
  */
-export async function withFonts(original: Uint8Array, file: Uint8Array, fonts: OtherFont[], made: Uint8Array[], cipher: StreamCipher | null): Promise<{ file: Uint8Array<ArrayBuffer>; undo: Undo }> {
+export function withFonts(original: Uint8Array, file: Uint8Array, fonts: OtherFont[], made: Uint8Array[], security: Security | null | undefined): { file: Uint8Array<ArrayBuffer>; undo: Undo } {
   const p = parse(file)
   const last = lastSection(original)
   const size = Number(last && get(last.trailer, 'Size')?.mask.trim()) || 0
@@ -471,7 +462,7 @@ export async function withFonts(original: Uint8Array, file: Uint8Array, fonts: O
       put(d, 'DescendantFonts', plain(`[${num} 0 R]`))
     })
   })
-  return { file: await (cipher ? changes.append(original, p.trailer, cipher) : changes.append(original, p.trailer)), undo }
+  return { file: changes.append(original, p.trailer, security), undo }
 }
 
 /** A file PDFium saved without the fonts `withFonts` put in. The font files, which nothing uses then, go with `compact`. */

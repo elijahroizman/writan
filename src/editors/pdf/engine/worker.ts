@@ -9,11 +9,12 @@ import { AppearanceMode, PDF_FORM_FIELD_FLAG, PDF_FORM_FIELD_TYPE, PdfActionType
 import { init } from '@embedpdf/pdfium'
 import { mergeBoxes, mergeFigureRows, overlaps, unionBox } from './boxes'
 import { compact } from './compact'
+import { forgetSecurity, type Security } from './crypt'
 import { canDrawPhotos, compose, drawPhoto, forgetPhotos, jpegFacts, jpegStreams, plainImageStream, type JpegStream, type Matrix, type Photo } from './photo'
 import { repairMetadata } from './metadata'
 import { packObjects, usesObjectStreams } from './pack'
 import { pagesRemoved } from './pages'
-import { withTrailer } from './recover'
+import { recoverFile } from './recover'
 import { Priority, WESTERN } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
 import { ALIAS, dropXfa, joinFields, prepareImport } from './relink'
@@ -22,7 +23,6 @@ import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGly
 import liberationSansUrl from '../../../engine/fonts/pdf/LiberationSans-Regular.ttf?url'
 import { scanFonts, unreadable, type FontScan } from './fontScan'
 import { byCode, glyphFonts, joinedSides, otherFonts, withFonts, withoutFonts, type Placed, type Undo } from './otherScripts'
-import type { StreamCipher } from './crypt'
 import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, FontAnswer, FontAsk, FontWant, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageFont, PageTextStats, Request, Response, TextBox, TextDrawing, UndrawnText } from './protocol'
 
 type Module = Awaited<ReturnType<typeof init>>
@@ -244,7 +244,7 @@ async function getPageFonts(bytes: ArrayBuffer, password: string): Promise<Array
   lacking = ''
   // A damaged file is read as PDFium makes it out, and so is one whose letters have to be found on its pages.
   const file = scan.unread || scan.others ? asPdfiumReads(bytes, password) : null
-  if (scan.unread && file) scan = { ...(await scanFonts(file, inflate).catch(() => unreadable(file))), cipher: scan.cipher }
+  if (scan.unread && file) scan = { ...(await scanFonts(file, inflate).catch(() => unreadable(file))), security: scan.security }
   const { wants } = scan
   askForFonts(wants)
   await Promise.all(wants.map((w) => askedCharsets.get(w.charset)))
@@ -259,7 +259,7 @@ async function getPageFonts(bytes: ArrayBuffer, password: string): Promise<Array
   blankChecked.clear()
   if (!scan.others || !file) return bytes
   try {
-    return await withOtherFonts(bytes, file, await scan.cipher())
+    return await withOtherFonts(bytes, file, await scan.security())
   } catch (err) {
     console.warn('Making a font for this PDF failed', err)
     return bytes
@@ -276,15 +276,15 @@ function asPdfiumReads(bytes: ArrayBuffer, password: string): Uint8Array | null 
 }
 
 /** `bytes` with fonts for its text in Arabic and other scripts (otherScripts.ts). `file` is the same as PDFium saved it. */
-async function withOtherFonts(bytes: ArrayBuffer, file: Uint8Array, cipher: StreamCipher | null | undefined): Promise<ArrayBuffer> {
+async function withOtherFonts(bytes: ArrayBuffer, file: Uint8Array, security: Security | null | undefined): Promise<ArrayBuffer> {
   const fonts = await otherFonts(file, inflate)
   if (!fonts.length) return bytes
   const coded = await byCode(file, fonts, inflate)
   const sides = coded && joinedSides(charactersOf(coded.file), fonts, coded.codes)
   const { made } = await askMain({ charsets: [], make: glyphFonts(fonts, coded?.codes, sides ?? undefined) })
   lacking = made.length ? made.map((m) => m.missing).join('') : fonts.flatMap((f) => [...f.codes.values()].map((c) => c.text)).join('')
-  if (made.length !== fonts.length || cipher === null) return bytes
-  const out = await withFonts(new Uint8Array(bytes), file, fonts, made.map((m) => m.font), cipher ?? null)
+  if (made.length !== fonts.length || security === null) return bytes
+  const out = withFonts(new Uint8Array(bytes), file, fonts, made.map((m) => m.font), security)
   fontUndo = out.undo
   return out.file.buffer
 }
@@ -3317,8 +3317,11 @@ async function extract(keys: number[]) {
 
 // ── Open and save
 
-/** PDFium's error for a file it can't read as a PDF (FPDF_ERR_FORMAT). */
+/** PDFium's errors for a file it can't read as a PDF (FPDF_ERR_FORMAT) and for a wrong password (FPDF_ERR_PASSWORD). */
 const FORMAT_ERROR = 3
+const PASSWORD_ERROR = 4
+/** A damaged file with nothing in it that can be shown. */
+const INCOMPLETE = 1001
 
 async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   // A preview opens each new version in the same worker; the old one goes first.
@@ -3329,23 +3332,30 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   }
   forgetPhotos()
   forgetPages()
+  forgetSecurity()
   seeThroughs.clear()
   awaitingText.clear()
   notPhotos.clear()
   plainStreams.clear()
   fileJpegs = null
   packOnSave = usesObjectStreams(new Uint8Array(bytes))
+  let recovered: OpenResult['recovered']
   let content = await getPageFonts(bytes, password)
   fileLength = content.byteLength
   let opened: PdfDocumentObject
   try {
     opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content }, { password }))
   } catch (err) {
-    // A file cut off before its end may only lack its trailer (recover.ts).
-    const fixed = (err as { code?: number }).code === FORMAT_ERROR ? withTrailer(new Uint8Array(bytes)) : null
+    // A file cut off before its end, or that lost its table: open what's whole in it (recover.ts).
+    if ((err as { code?: number }).code !== FORMAT_ERROR) throw err
+    const fixed = await recoverFile(new Uint8Array(bytes), password).catch(() => null)
+    if (fixed === 'password') throw Object.assign(new Error('This PDF is password protected.'), { code: PASSWORD_ERROR })
+    if (fixed === 'no-pages') throw Object.assign(new Error('This PDF is cut off before its first whole page, so there’s nothing in it to show.'), { code: INCOMPLETE })
+    if (fixed === 'locked') throw Object.assign(new Error('This PDF is password protected and cut off before its end, without the part that unlocks it.'), { code: INCOMPLETE })
     if (!fixed) throw err
-    content = await getPageFonts(fixed.buffer, password)
+    content = await getPageFonts(fixed.bytes.buffer, password)
     fileLength = content.byteLength
+    recovered = { pages: fixed.pages, lost: fixed.lost }
     opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content }, { password })).catch(() => {
       throw err
     })
@@ -3377,7 +3387,7 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
     meta.version = `${Math.floor(v / 10)}.${v % 10}`
   }
   free(version)
-  return { pages, meta, encrypted: opened.isEncrypted, hasForm: hasForms, signed: isSigned() }
+  return { pages, meta, encrypted: opened.isEncrypted, hasForm: hasForms, signed: isSigned(), recovered }
 }
 
 /**
@@ -3401,14 +3411,14 @@ function isSigned(): boolean {
   }
 }
 
-function save(): Promise<ArrayBuffer> {
+async function save(): Promise<ArrayBuffer> {
   settleDrawings()
   let bytes = saveDocument(ctx().docPtr)
   if (fontUndo.length) bytes = withoutFonts(bytes, fontUndo)
   if (xfaStale) dropXfa(bytes)
   if (joinOnSave) bytes = joinFields(bytes)
   const pages = doc!.pages
-  if (removedPages.size || pages.length !== openedPages.length || pages.some((p, i) => p.objectNumber !== openedPages[i])) bytes = pagesRemoved(bytes, { removed: removedPages, restored: restoredPages, opened: openedPages, current: pages.map((p) => p.objectNumber) })
+  if (removedPages.size || pages.length !== openedPages.length || pages.some((p, i) => p.objectNumber !== openedPages[i])) bytes = await pagesRemoved(bytes, { removed: removedPages, restored: restoredPages, opened: openedPages, current: pages.map((p) => p.objectNumber) }, openPassword)
   return trimmed(bytes)
 }
 
@@ -3418,8 +3428,9 @@ async function trimmed(bytes: Uint8Array): Promise<ArrayBuffer> {
   const length = compact(bytes, picturesAdded ? decrypted : undefined)
   const buffer = bytes.buffer as ArrayBuffer & { transfer?: (length: number) => ArrayBuffer }
   // Shrinks the buffer without a second copy, where the browser can.
-  const repaired = await repairMetadata(length === buffer.byteLength ? buffer : (buffer.transfer?.(length) ?? buffer.slice(0, length)), openPassword)
-  return packOnSave ? packObjects(repaired) : repaired
+  const read: { parsed?: Parameters<typeof packObjects>[2] } = {}
+  const repaired = await repairMetadata(length === buffer.byteLength ? buffer : (buffer.transfer?.(length) ?? buffer.slice(0, length)), openPassword, read)
+  return packOnSave ? packObjects(repaired, openPassword, read.parsed) : repaired
 }
 
 /** Whether a field's widget has a value, its own or one of the fields above it. */

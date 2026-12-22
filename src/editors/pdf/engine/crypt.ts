@@ -1,13 +1,14 @@
-// The standard security handler of PDF (ISO 32000-2, 7.6.4), only as far as encrypting a stream
-// of a file PDFium saved: PDFium writes metadata streams without encryption (metadata.ts). The
-// file's key comes from the password the document was opened with, as a reader finds it.
+// The standard security handler of PDF (ISO 32000-2, 7.6.4): the file's key from the password the
+// document was opened with, as a reader finds it, and how each object's strings and streams are
+// encrypted with it. PDFium writes metadata streams without encryption (metadata.ts), and objects
+// packed into an object stream lose their own encryption to the stream's (pack.ts).
+//
+// RC4, AES-128 and AES-256 run here, synchronously: a form has thousands of strings, and an await
+// for each would take longer than the save. Only finding an AES-256 key uses WebCrypto, for SHA-2.
 
-import { get, refOf, stringBytes } from './relink.ts'
+import { get, refOf, stringBytes, type Text } from './relink.ts'
 
 type Bytes = Uint8Array<ArrayBuffer>
-
-/** Encrypts one stream's data the way a reader of the file decrypts it, or decrypts it. */
-export type StreamCipher = (num: number, gen: number, data: Bytes) => Promise<Bytes>
 
 const PAD = Uint8Array.from([
   0x28, 0xbf, 0x4e, 0x5e, 0x4e, 0x75, 0x8a, 0x41, 0x64, 0x00, 0x4e, 0x56, 0xff, 0xfa, 0x01, 0x08,
@@ -59,56 +60,179 @@ export function md5(data: Uint8Array): Bytes {
     d0 = (d0 + d) | 0
   }
   const out = new Uint8Array(16)
-  new DataView(out.buffer).setUint32(0, a0, true)
-  new DataView(out.buffer).setUint32(4, b0, true)
-  new DataView(out.buffer).setUint32(8, c0, true)
-  new DataView(out.buffer).setUint32(12, d0, true)
+  const view = new DataView(out.buffer)
+  ;[a0, b0, c0, d0].forEach((v, i) => view.setUint32(i * 4, v, true))
   return out
 }
 
 export function rc4(key: Uint8Array, data: Uint8Array): Bytes {
-  const s = Uint8Array.from({ length: 256 }, (_, i) => i)
+  const s = new Uint8Array(256)
+  for (let i = 0; i < 256; i++) s[i] = i
   for (let i = 0, j = 0; i < 256; i++) {
     j = (j + s[i] + key[i % key.length]) & 0xff
-    ;[s[i], s[j]] = [s[j], s[i]]
+    const t = s[i]
+    s[i] = s[j]
+    s[j] = t
   }
   const out = new Uint8Array(data.length)
   for (let n = 0, i = 0, j = 0; n < data.length; n++) {
     i = (i + 1) & 0xff
     j = (j + s[i]) & 0xff
-    ;[s[i], s[j]] = [s[j], s[i]]
+    const t = s[i]
+    s[i] = s[j]
+    s[j] = t
     out[n] = data[n] ^ s[(s[i] + s[j]) & 0xff]
   }
   return out
 }
 
-const aesKey = (key: Uint8Array, use: KeyUsage) => crypto.subtle.importKey('raw', key as Bytes, 'AES-CBC', false, [use])
+// ── AES (FIPS 197), CBC with PKCS #7 padding as PDF uses it
 
-/** AES-CBC with the padding PDF streams use, the IV first. */
-async function aesEncrypt(key: Uint8Array, data: Bytes): Promise<Bytes> {
+const SBOX = new Uint8Array(256)
+const INV = new Uint8Array(256)
+/** Multiplication in GF(2^8). */
+const mul = (a: number, b: number) => {
+  let p = 0
+  for (let i = 0; i < 8; i++) {
+    if (b & 1) p ^= a
+    const hi = a & 0x80
+    a = (a << 1) & 0xff
+    if (hi) a ^= 0x1b
+    b >>= 1
+  }
+  return p
+}
+{
+  // The S-box from multiplicative inverses (by powers of 3, which reach every other byte) and the affine map.
+  const exp = new Uint8Array(256)
+  const log = new Uint8Array(256)
+  for (let i = 0, x = 1; i < 255; i++, x = mul(x, 3)) {
+    exp[i] = x
+    log[x] = i
+  }
+  for (let x = 0; x < 256; x++) {
+    const inv = x ? exp[(255 - log[x]) % 255] : 0
+    let s = inv
+    for (let r = 1; r < 5; r++) s ^= ((inv << r) | (inv >> (8 - r))) & 0xff
+    SBOX[x] = s ^ 0x63
+    INV[s ^ 0x63] = x
+  }
+}
+/** Round tables: each S-box output times the MixColumns columns, for encrypting and decrypting. */
+const TE = new Uint32Array(256)
+const TD = new Uint32Array(256)
+for (let x = 0; x < 256; x++) {
+  const s = SBOX[x]
+  TE[x] = ((mul(s, 2) << 24) | (s << 16) | (s << 8) | mul(s, 3)) >>> 0
+  const v = INV[x]
+  TD[x] = ((mul(v, 14) << 24) | (mul(v, 9) << 16) | (mul(v, 13) << 8) | mul(v, 11)) >>> 0
+}
+const rot = (w: number, n: number) => ((w >>> n) | (w << (32 - n))) >>> 0
+
+interface AesKey {
+  enc: Uint32Array
+  dec: Uint32Array
+  rounds: number
+}
+
+function expand(key: Uint8Array): AesKey {
+  const nk = key.length / 4
+  const rounds = nk + 6
+  const enc = new Uint32Array(4 * (rounds + 1))
+  for (let i = 0; i < nk; i++) enc[i] = ((key[4 * i] << 24) | (key[4 * i + 1] << 16) | (key[4 * i + 2] << 8) | key[4 * i + 3]) >>> 0
+  let rcon = 1
+  for (let i = nk; i < enc.length; i++) {
+    let t = enc[i - 1]
+    if (i % nk === 0) {
+      t = ((SBOX[(t >>> 16) & 0xff] << 24) | (SBOX[(t >>> 8) & 0xff] << 16) | (SBOX[t & 0xff] << 8) | SBOX[t >>> 24]) ^ (rcon << 24)
+      rcon = mul(rcon, 2)
+    } else if (nk > 6 && i % nk === 4) t = (SBOX[t >>> 24] << 24) | (SBOX[(t >>> 16) & 0xff] << 16) | (SBOX[(t >>> 8) & 0xff] << 8) | SBOX[t & 0xff]
+    enc[i] = (enc[i - nk] ^ t) >>> 0
+  }
+  // The equivalent inverse cipher's round keys: reversed, InvMixColumns on the middle ones.
+  const dec = new Uint32Array(enc.length)
+  for (let r = 0; r <= rounds; r++) {
+    for (let c = 0; c < 4; c++) {
+      const w = enc[4 * (rounds - r) + c]
+      dec[4 * r + c] = r === 0 || r === rounds ? w : (TD[SBOX[w >>> 24]] ^ rot(TD[SBOX[(w >>> 16) & 0xff]], 8) ^ rot(TD[SBOX[(w >>> 8) & 0xff]], 16) ^ rot(TD[SBOX[w & 0xff]], 24)) >>> 0
+    }
+  }
+  return { enc, dec, rounds }
+}
+
+/** One 16-byte block, in place in `s` (four big-endian words). */
+function block(k: AesKey, s: Uint32Array, decrypt: boolean) {
+  const w = decrypt ? k.dec : k.enc
+  const t = decrypt ? TD : TE
+  const box = decrypt ? INV : SBOX
+  // Decrypting reads the columns the other way round.
+  const [o1, o2, o3] = decrypt ? [3, 2, 1] : [1, 2, 3]
+  let [a, b, c, d] = [s[0] ^ w[0], s[1] ^ w[1], s[2] ^ w[2], s[3] ^ w[3]]
+  for (let r = 1; r < k.rounds; r++) {
+    const x = [a, b, c, d]
+    const col = (i: number) => (t[x[i] >>> 24] ^ rot(t[(x[(i + o1) % 4] >>> 16) & 0xff], 8) ^ rot(t[(x[(i + o2) % 4] >>> 8) & 0xff], 16) ^ rot(t[x[(i + o3) % 4] & 0xff], 24) ^ w[4 * r + i]) >>> 0
+    ;[a, b, c, d] = [col(0), col(1), col(2), col(3)]
+  }
+  const x = [a, b, c, d]
+  const r = 4 * k.rounds
+  for (let i = 0; i < 4; i++) {
+    s[i] = (((box[x[i] >>> 24] << 24) | (box[(x[(i + o1) % 4] >>> 16) & 0xff] << 16) | (box[(x[(i + o2) % 4] >>> 8) & 0xff] << 8) | box[x[(i + o3) % 4] & 0xff]) ^ w[r + i]) >>> 0
+  }
+}
+
+const words = new Uint32Array(4)
+const load = (b: Uint8Array, at: number) => {
+  for (let i = 0; i < 4; i++) words[i] = ((b[at + 4 * i] << 24) | (b[at + 4 * i + 1] << 16) | (b[at + 4 * i + 2] << 8) | b[at + 4 * i + 3]) >>> 0
+}
+const store = (b: Uint8Array, at: number) => {
+  for (let i = 0; i < 4; i++) {
+    b[at + 4 * i] = words[i] >>> 24
+    b[at + 4 * i + 1] = (words[i] >>> 16) & 0xff
+    b[at + 4 * i + 2] = (words[i] >>> 8) & 0xff
+    b[at + 4 * i + 3] = words[i] & 0xff
+  }
+}
+
+/** AES-CBC of whole blocks, without padding. */
+export function aesCbc(key: Uint8Array, iv: Uint8Array, data: Uint8Array, decrypt: boolean): Bytes {
+  const k = expand(key)
+  const out = new Uint8Array(data.length)
+  const chain = Uint8Array.from(iv)
+  for (let at = 0; at + 16 <= data.length; at += 16) {
+    if (decrypt) {
+      load(data, at)
+      block(k, words, true)
+      store(out, at)
+      for (let i = 0; i < 16; i++) out[at + i] ^= chain[i]
+      chain.set(data.subarray(at, at + 16))
+    } else {
+      for (let i = 0; i < 16; i++) out[at + i] = data[at + i] ^ chain[i]
+      load(out, at)
+      block(k, words, false)
+      store(out, at)
+      chain.set(out.subarray(at, at + 16))
+    }
+  }
+  return out
+}
+
+/** AES-CBC as PDF writes it: a random IV first, then the data padded to whole blocks. */
+function aesEncrypt(key: Uint8Array, data: Uint8Array): Bytes {
   const iv = crypto.getRandomValues(new Uint8Array(16))
-  return join(iv, new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-CBC', iv }, await aesKey(key, 'encrypt'), data)))
+  const n = 16 - (data.length % 16)
+  const padded = new Uint8Array(data.length + n)
+  padded.set(data)
+  padded.fill(n, data.length)
+  return join(iv, aesCbc(key, iv, padded, false))
 }
 
-/** The other way around. */
-async function aesDecrypt(key: Uint8Array, data: Bytes): Promise<Bytes> {
-  const iv = data.subarray(0, 16)
-  return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-CBC', iv }, await aesKey(key, 'decrypt'), data.subarray(16)))
-}
-
-/** AES-CBC of whole blocks without padding: WebCrypto adds a block of it, which goes. */
-async function aesEncryptBlocks(key: Uint8Array, iv: Uint8Array, data: Bytes): Promise<Bytes> {
-  const out = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-CBC', iv: iv as Bytes }, await aesKey(key, 'encrypt'), data))
-  return out.subarray(0, data.length)
-}
-
-/** AES-256-CBC decryption of whole blocks without padding, with a zero IV. WebCrypto checks for
- *  padding, so a block of it is made to follow: its encryption chained on the last block. */
-async function aesDecryptBlocks(key: Uint8Array, data: Bytes): Promise<Bytes> {
-  const last = data.subarray(data.length - 16)
-  const tail = await aesEncryptBlocks(key, last, new Uint8Array(16).fill(16))
-  const out = await crypto.subtle.decrypt({ name: 'AES-CBC', iv: new Uint8Array(16) }, await aesKey(key, 'decrypt'), join(data, tail))
-  return new Uint8Array(out)
+/** What aesEncrypt wrote, or null when it can't be: too short, or its padding is wrong. */
+function aesDecrypt(key: Uint8Array, data: Uint8Array): Bytes | null {
+  if (data.length < 32 || data.length % 16) return data.length === 16 ? new Uint8Array() : null
+  const out = aesCbc(key, data.subarray(0, 16), data.subarray(16), true)
+  const n = out[out.length - 1]
+  if (n < 1 || n > 16 || out.subarray(out.length - n).some((b) => b !== n)) return null
+  return out.slice(0, out.length - n)
 }
 
 const sha = async (bits: 256 | 384 | 512, data: Bytes) => new Uint8Array(await crypto.subtle.digest(`SHA-${bits}`, data))
@@ -121,7 +245,7 @@ async function hash(revision: number, password: Uint8Array, salt: Uint8Array, us
     const one = join(password, k, user)
     const k1 = new Uint8Array(one.length * 64)
     for (let i = 0; i < 64; i++) k1.set(one, i * one.length)
-    const e = await aesEncryptBlocks(k.subarray(0, 16), k.subarray(16, 32), k1)
+    const e = aesCbc(k.subarray(0, 16), k.subarray(16, 32), k1, false)
     let sum = 0
     for (let i = 0; i < 16; i++) sum += e[i]
     k = await sha(([256, 384, 512] as const)[sum % 3], e)
@@ -133,11 +257,12 @@ async function hash(revision: number, password: Uint8Array, salt: Uint8Array, us
 async function keyV5(revision: number, password: string, o: Uint8Array, u: Uint8Array, oe: Uint8Array, ue: Uint8Array): Promise<Bytes | null> {
   if (o.length < 48 || u.length < 48 || oe.length < 32 || ue.length < 32) return null
   const pw = new TextEncoder().encode(password.normalize('NFKC')).subarray(0, 127)
+  const zero = new Uint8Array(16)
   if (same(await hash(revision, pw, o.subarray(32, 40), u.subarray(0, 48)), o, 32)) {
-    return aesDecryptBlocks(await hash(revision, pw, o.subarray(40, 48), u.subarray(0, 48)), oe.slice(0, 32))
+    return aesCbc(await hash(revision, pw, o.subarray(40, 48), u.subarray(0, 48)), zero, oe.subarray(0, 32), true)
   }
   if (same(await hash(revision, pw, u.subarray(32, 40), new Uint8Array()), u, 32)) {
-    return aesDecryptBlocks(await hash(revision, pw, u.subarray(40, 48), new Uint8Array()), ue.slice(0, 32))
+    return aesCbc(await hash(revision, pw, u.subarray(40, 48), new Uint8Array()), zero, ue.subarray(0, 32), true)
   }
   return null
 }
@@ -174,17 +299,51 @@ function userFromOwner(revision: number, length: number, owner: Uint8Array, o: U
   return x
 }
 
-type Text = Parameters<typeof get>[0]
+type Method = 'RC4' | 'AES128' | 'AES256' | 'none'
+
+/** How one object's strings or streams are encrypted. Each returns null for data it can't decrypt. */
+export interface Security {
+  /** Encrypt or decrypt a stream's data as object `num` `gen` holds it. */
+  encryptStream(num: number, gen: number, data: Uint8Array): Bytes
+  decryptStream(num: number, gen: number, data: Uint8Array): Bytes | null
+  /** The same for a string in the object. */
+  encryptString(num: number, gen: number, data: Uint8Array): Bytes
+  decryptString(num: number, gen: number, data: Uint8Array): Bytes | null
+  /** Whether the document's own metadata stream is encrypted too. */
+  metadata: boolean
+}
+
+/** The first string of a trailer's /ID, as bytes. */
+export function firstId(trailer: Text): Bytes | null {
+  const ids = get(trailer, 'ID')
+  const at = ids?.mask.startsWith('[') ? ids.mask.indexOf('(') : -1
+  return at < 0 ? null : stringBytes(ids!.text.slice(at, ids!.mask.indexOf(')', at) + 1))
+}
 
 /**
- * How to encrypt and decrypt the streams (and strings) of a file whose trailer is `trailer` and whose /Encrypt dictionary is
- * `dict`, opened with `password`. Null when the file uses another handler, the password doesn't
- * open it, or its streams aren't encrypted. `metadata`: whether the document's own metadata stream
- * is encrypted too.
+ * The last file's answer: the steps of a save each ask about the same file, and an AES-256 key
+ * takes 64 rounds of SHA-2 to find. One file at a time; the worker forgets it when another opens.
  */
-export async function streamCipher(trailer: Text, dict: Text, password: string): Promise<{ cipher: StreamCipher; decipher: StreamCipher; metadata: boolean } | null> {
+let last: { key: string; security: Promise<Security | null> } | null = null
+
+export function forgetSecurity() {
+  last = null
+}
+
+/**
+ * How a file whose trailer is `trailer` and whose /Encrypt dictionary is `dict` is encrypted,
+ * opened with `password` (the user's or the owner's). Null when it uses another handler or the
+ * password doesn't open it.
+ */
+export function security(trailer: Text, dict: Text, password: string): Promise<Security | null> {
+  const key = `${dict.text}\0${get(trailer, 'ID')?.text ?? ''}\0${password}`
+  if (last?.key !== key) last = { key, security: findSecurity(trailer, dict, password) }
+  return last.security
+}
+
+async function findSecurity(trailer: Text, dict: Text, password: string): Promise<Security | null> {
   const name = (key: string, d = dict) => get(d, key)?.mask.trim()
-  const number = (key: string) => Number(name(key))
+  const number = (key: string, d = dict) => Number(name(key, d))
   const bytes = (key: string) => {
     const v = get(dict, key)
     return (v && stringBytes(v.text.trim())) ?? new Uint8Array()
@@ -192,47 +351,65 @@ export async function streamCipher(trailer: Text, dict: Text, password: string):
   if (name('Filter') !== '/Standard') return null
   const [v, revision] = [number('V'), number('R')]
   const metadata = name('EncryptMetadata') !== 'false'
-  // Which method streams use: the crypt filter /StmF names, from version 4 on.
-  let method = v === 1 || v === 2 ? 'RC4' : ''
-  if (v === 4 || v === 5) {
-    const filter = name('StmF') ?? '/Identity'
-    if (filter === '/Identity') return null
+  if (refOf(get(dict, 'CF')) || refOf(get(dict, 'O')) || refOf(get(dict, 'U'))) return null
+  // Which method strings and streams use: the crypt filters /StrF and /StmF name, from version 4 on.
+  let cfLength = 0
+  const methodOf = (key: 'StrF' | 'StmF'): Method | '' => {
+    if (v === 1 || v === 2) return 'RC4'
+    if (v !== 4 && v !== 5) return ''
+    const filter = name(key) ?? '/Identity'
+    if (filter === '/Identity') return 'none'
     const filters = get(dict, 'CF')
     const own = filters?.mask.startsWith('<<') ? get(filters, filter.slice(1)) : undefined
-    const cfm = own?.mask.startsWith('<<') ? name('CFM', own) : undefined
-    method = cfm === '/V2' ? 'RC4' : cfm === '/AESV2' ? 'AES128' : cfm === '/AESV3' ? 'AES256' : ''
+    if (!own?.mask.startsWith('<<')) return ''
+    const cfm = name('CFM', own)
+    if (cfm === '/V2' && get(own, 'Length')) cfLength = number('Length', own)
+    return cfm === '/V2' ? 'RC4' : cfm === '/AESV2' ? 'AES128' : cfm === '/AESV3' ? 'AES256' : cfm === '/None' ? 'none' : ''
   }
-  if (!method || refOf(get(dict, 'CF')) || refOf(get(dict, 'O')) || refOf(get(dict, 'U'))) return null
+  const strings = methodOf('StrF')
+  const streams = methodOf('StmF')
+  if (!strings || !streams) return null
   const [o, u] = [bytes('O'), bytes('U')]
 
-  if (method === 'AES256') {
+  let key: Bytes | null
+  let length: number
+  if (strings === 'AES256' || streams === 'AES256') {
     if (v !== 5 || (revision !== 5 && revision !== 6)) return null
-    const key = await keyV5(revision, password, o, u, bytes('OE'), bytes('UE'))
-    return key && { cipher: (_num, _gen, data) => aesEncrypt(key, data), decipher: (_num, _gen, data) => aesDecrypt(key, data), metadata }
+    key = await keyV5(revision, password, o, u, bytes('OE'), bytes('UE'))
+    length = 32
+  } else {
+    if (revision < 2 || revision > 4) return null
+    const id = firstId(trailer)
+    if (!id?.length) return null
+    // The key's length in bytes. AES-128 is always 16, whatever /Length says or leaves out. A
+    // crypt filter's RC4 /Length is in bits, or in bytes as some writers put it.
+    const bits = cfLength || number('Length') || (v >= 4 ? 128 : 40)
+    length = revision === 2 ? 5 : strings === 'AES128' || streams === 'AES128' ? 16 : bits <= 16 ? bits : bits / 8
+    if (!Number.isInteger(length) || length < 5 || length > 16) return null
+    const p = number('P')
+    key = keyV4(revision, length, latin1(password), o, p, id, metadata)
+    if (!opensUser(revision, key, u, id)) {
+      key = keyV4(revision, length, userFromOwner(revision, length, latin1(password), o), o, p, id, metadata)
+      if (!opensUser(revision, key, u, id)) return null
+    }
   }
+  if (!key) return null
+  const fileKey = key
 
-  if (revision < 2 || revision > 4) return null
-  // The first string of the trailer's /ID.
-  const ids = get(trailer, 'ID')
-  const at = ids?.mask.startsWith('[') ? ids.mask.indexOf('(') : -1
-  const id = at < 0 ? null : stringBytes(ids!.text.slice(at, ids!.mask.indexOf(')', at) + 1))
-  if (!id?.length) return null
-  const length = revision === 2 ? 5 : (number('Length') || 40) / 8
-  if (!Number.isInteger(length) || length < 5 || length > 16) return null
-  const p = number('P')
-  let key = keyV4(revision, length, latin1(password), o, p, id, metadata)
-  if (!opensUser(revision, key, u, id)) {
-    key = keyV4(revision, length, userFromOwner(revision, length, latin1(password), o), o, p, id, metadata)
-    if (!opensUser(revision, key, u, id)) return null
-  }
-  const aes = method === 'AES128'
-  const objectKey = (num: number, gen: number) => {
-    const salt = aes ? [0x73, 0x41, 0x6c, 0x54] : []
-    return md5(join(key, [num & 0xff, (num >> 8) & 0xff, (num >> 16) & 0xff, gen & 0xff, (gen >> 8) & 0xff], salt)).subarray(0, Math.min(length + 5, 16))
-  }
+  /** The key for one object: the file's own for AES-256, else from it and the object's number. */
+  const objectKey = (method: Method, num: number, gen: number) =>
+    method === 'AES256'
+      ? fileKey
+      : md5(join(fileKey, [num & 0xff, (num >> 8) & 0xff, (num >> 16) & 0xff, gen & 0xff, (gen >> 8) & 0xff], method === 'AES128' ? [0x73, 0x41, 0x6c, 0x54] : [])).subarray(0, Math.min(length + 5, 16))
+  const encrypt = (method: Method) => (num: number, gen: number, data: Uint8Array): Bytes =>
+    method === 'none' ? Uint8Array.from(data) : method === 'RC4' ? rc4(objectKey(method, num, gen), data) : aesEncrypt(objectKey(method, num, gen), data)
+  const decrypt = (method: Method) => (num: number, gen: number, data: Uint8Array): Bytes | null =>
+    method === 'none' ? Uint8Array.from(data) : method === 'RC4' ? rc4(objectKey(method, num, gen), data) : aesDecrypt(objectKey(method, num, gen), data)
   return {
-    cipher: async (num, gen, data) => (aes ? aesEncrypt(objectKey(num, gen), data) : rc4(objectKey(num, gen), data)),
-    decipher: async (num, gen, data) => (aes ? aesDecrypt(objectKey(num, gen), data) : rc4(objectKey(num, gen), data)),
+    encryptStream: encrypt(streams),
+    decryptStream: decrypt(streams),
+    encryptString: encrypt(strings),
+    decryptString: decrypt(strings),
     metadata,
   }
 }

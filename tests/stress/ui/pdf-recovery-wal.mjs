@@ -212,7 +212,11 @@ const inspectActivePdf = () =>
     const pageCount = pageEls.length
     const p1Key = Number(pageEls[0]?.querySelector('.text-layer')?.getAttribute('data-key') ?? NaN)
     const annots = Number.isFinite(p1Key) && eng ? await eng.call('annotations', [p1Key]) : []
+    // Each page's turn as the engine has it, in quarter turns: in a file packed into object
+    // streams, as an encrypted one is when saved, /Rotate isn't in the bytes as text.
+    const rotations = eng ? (await eng.call('rotate', [[], 0])).map((p) => p.rotation) : []
     return {
+      rotations,
       dirty: !!tab?.dirty,
       pageCount,
       hasHighlight: annots.some((a) => a.type === 9) || /\/Subtype\s*\/Highlight\b/.test(text),
@@ -500,7 +504,7 @@ try {
   await page.waitForTimeout(250)
   const pwAfter = await inspectActivePdf()
   assert.equal(pwAfter.dirty, true, 'recovered password PDF must stay dirty after unlock')
-  assert.ok(/\/Rotate\s+90\b/.test(pwAfter.pdfText), 'password PDF WAL rotation must replay after unlock')
+  assert.equal(pwAfter.rotations[0], 1, 'password PDF WAL rotation must replay after unlock')
 
   console.log('PASS: pdf-recovery-wal')
 } finally {

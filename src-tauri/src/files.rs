@@ -222,14 +222,19 @@ pub fn path_info(path: String) -> Result<PathInfo, String> {
     Ok(info_of(&path))
 }
 
-/// Whether two paths lead to one file on this computer: through a link, a hard link, or another
-/// way of writing the name. Files on another computer, and paths that don't lead to a file, don't.
+/// Whether two paths lead to one file: through a link, a hard link, or another way of writing the
+/// name. On another computer, that computer looks; paths on two computers, or one there and one
+/// here, don't, and neither do paths that don't lead to a file.
 #[tauri::command(async)]
 pub fn same_file(a: String, b: String) -> bool {
-    if crate::remote::split(&a).is_some() || crate::remote::split(&b).is_some() {
-        return false;
+    match (crate::remote::split(&a), crate::remote::split(&b)) {
+        (None, None) => writan_server::files::same_file(&a, &b),
+        (Some((id, a)), Some((other, b))) if id == other => crate::remote::client::block(
+            crate::remote::client::same_file(id.to_owned(), a.to_owned(), b.to_owned()),
+        )
+        .unwrap_or(false),
+        _ => false,
     }
-    same_file::is_same_file(&a, &b).unwrap_or(false)
 }
 
 /// A folder's contents for the folder sidebar: subfolders first, then files, each by name
