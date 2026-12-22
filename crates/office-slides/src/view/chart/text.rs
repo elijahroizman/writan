@@ -114,16 +114,40 @@ impl<'a> Texts<'a> {
         runs
     }
 
+    /// How an axis or its gridlines are ruled, or `None` if they aren't. With no color of their own,
+    /// they're the text color's middle gray.
+    pub fn rule(&self, part: &Element) -> Option<Rule> {
+        let line = part.child(ns::C, "spPr").and_then(|p| p.child(ns::A, "ln"));
+        if line.is_some_and(|l| l.child(ns::A, "noFill").is_some()) {
+            return None;
+        }
+        self.outline(Some(part)).or_else(|| {
+            let ink = self.paint.color_with_override(&Color::scheme("tx1"), self.map).rgb;
+            let soft = |v: u8| (f64::from(v) + (255. - f64::from(v)) * 0.525).round() as u8;
+            let css = office_core::drawing::Rgba { rgb: office_core::drawing::Rgb(soft(ink.0), soft(ink.1), soft(ink.2)), alpha: 1. }.css();
+            let width = line.and_then(|l| l.attr("w")?.parse::<f64>().ok()).map_or(1., |w| w / 9525.);
+            Some(Rule(css, width.clamp(0.25, 50.), dash(line)))
+        })
+    }
+
+    /// A part's own outline, if it has one with a color.
+    pub fn outline(&self, part: Option<&Element>) -> Option<Rule> {
+        let line = part?.child(ns::C, "spPr")?.child(ns::A, "ln")?;
+        let color = self.paint.color_with_override(&solid(Some(line))?, self.map).css();
+        let width = line.attr("w").and_then(|w| w.parse::<f64>().ok()).map_or(1., |w| w / 9525.);
+        Some(Rule(color, width.clamp(0.25, 50.), dash(Some(line))))
+    }
+
     /// The fill and outline a part of the chart sits on.
-    pub fn frame(&self, part: Option<&Element>, w: f64, h: f64, out: &mut Vec<Item>) {
+    pub fn frame(&self, part: Option<&Element>, at: Boxed, out: &mut Vec<Item>) {
         let props = part.and_then(|p| p.child(ns::C, "spPr"));
         let css = |c: Color| self.paint.color_with_override(&c, self.map).css();
         let line = props.and_then(|p| p.child(ns::A, "ln"));
         let (fill, stroke) = (area(props).map(css), solid(line).map(css));
         if fill.is_some() || stroke.is_some() {
             let sw = if stroke.is_some() { line.and_then(|l| l.attr("w")?.parse::<f64>().ok()).map_or(1., |w| w / 9525.) } else { 0. };
-            let d = format!("M0 0H{0}V{1}H0Z", r(w), r(h));
-            out.push(Item::Path { x: 0., y: 0., d, fill, stroke, sw: r(sw), dash: dash(line), ink: false });
+            let d = format!("M0 0H{0}V{1}H0Z", r(at.w), r(at.h));
+            out.push(Item::Path { x: r(at.x), y: r(at.y), d, fill, stroke, sw: r(sw), dash: dash(line), ink: false });
         }
     }
 
