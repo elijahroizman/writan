@@ -76,4 +76,17 @@ try {
   await scrollToRow(0)
   await cell('merged').waitFor()
   check('scrolling back removes the outgoing row and restores the label once', await cell('below').count() === 0 && await cell('label <b> & text').count() === 1)
+
+  // Charts: a scatter chart's years fill its width, and a bar chart starts at the bottom, as in Excel.
+  await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('xlsx'))
+  for (const [r, row] of [['Year', 'Rate'], ['1990', '96'], ['2005', '98'], ['2024', '100']].entries()) for (const [c, text] of row.entries()) await input(r, c, text)
+  const table = { r0: 0, c0: 0, r1: 3, c1: 1 }
+  await run({ cmd: 'addChart', range: table, kind: 'scatter' })
+  const chart = view.locator('.sg-chart-svg svg')
+  const dots = await chart.locator('circle').evaluateAll((els) => els.map((el) => [Number(el.getAttribute('cx')), Number(el.getAttribute('cy'))]))
+  check('a scatter chart of years fills its width', dots[2][0] - dots[0][0] > 200, JSON.stringify(dots))
+  check('values close together fill its height', dots[0][1] - dots[2][1] > 60, JSON.stringify(dots))
+  await run({ cmd: 'setChart', index: 0, patch: { kind: 'bar', range: 'B2:B4' } })
+  const labelY = (text) => chart.locator('text', { hasText: new RegExp(`^${text}$`) }).first().evaluate((el) => Number(el.getAttribute('y')))
+  check('a bar chart lists its categories from the bottom up', await labelY('1') > await labelY('3'))
 } finally { await done(browser, logs) }

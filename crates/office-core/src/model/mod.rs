@@ -19,8 +19,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 pub use chart::{
-    make_ref, parse_ref, quote_sheet, ref_cells, ref_numbers, ref_texts, rename_in_ref, AnchorPoint, Chart, ChartAnchor, ChartGrouping,
-    ChartKind, ChartSeries, ChartSource, LegendPosition, SeriesCache, SheetPicture,
+    make_ref, parse_ref, quote_sheet, ref_cells, ref_numbers, ref_texts, rename_in_ref, AnchorPoint, AxisLook, Chart, ChartAnchor,
+    ChartGrouping, ChartKind, ChartLook, ChartSeries, ChartSource, GroupLook, Ink, LegendPosition, SeriesCache, SeriesLook, SheetPicture,
 };
 pub(crate) use sheet::write_number;
 pub use sheet::{format_number, CellRef, InlineFlag, Range, Sheet, SheetCell, SheetRow, Value};

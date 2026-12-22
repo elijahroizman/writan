@@ -383,9 +383,56 @@ export interface ChartView {
   w: number
   h: number
   categories: string[]
-  series: { name: string; color: string | null; values: (number | null)[]; x: (number | null)[] | null }[]
+  series: { name: string; color: string | null; values: (number | null)[]; x: (number | null)[] | null; look?: SeriesInk }[]
   palette: string[]
   range: string | null
+  /** The kinds a chart from a file holds, with their axes. Without them, it's all of `kind`. */
+  groups?: ChartGroup[]
+  /** What an empty cell is in a line. */
+  blanks?: 'gap' | 'zero' | 'span'
+  /** The series the legend lists, in its order. Without it, all of them. */
+  listed?: number[]
+}
+
+export interface ChartGroup {
+  kind: ChartKind
+  grouping: ChartGrouping
+  x: ChartAxis
+  y: ChartAxis
+  /** The space between columns, in percent of a column. */
+  gap?: number
+  overlap: number
+  /** Whether values sit between the category axis's ticks, not on them. */
+  between: boolean
+}
+
+export interface ChartAxis {
+  /** Groups with the same one share its scale. */
+  id: string
+  categories: boolean
+  min?: number
+  max?: number
+  unit?: number
+  log?: number
+  reversed: boolean
+  hidden: boolean
+  /** On the right or at the top. */
+  far: boolean
+}
+
+/** How the file draws a series: CSS colors, where `none` draws nothing. */
+export interface SeriesInk {
+  group: number
+  /** Which of the palette it takes when it has no color of its own. */
+  index: number
+  fill?: string
+  line?: string
+  width?: number
+  dash?: string
+  marker: boolean
+  markerFill?: string
+  /** The points with a fill of their own. */
+  points?: [number, string][]
 }
 
 export interface SheetState {
