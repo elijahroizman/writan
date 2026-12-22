@@ -174,7 +174,7 @@ export function put(d: Text, key: string, v: Text) {
   else splice(d, d.mask.length - 2, d.mask.length - 2, { text: `/${key} ${v.text}`, mask: `/${key} ${v.mask}` })
 }
 
-function drop(d: Text, key: string) {
+export function drop(d: Text, key: string) {
   const e = entries(d).get(key)
   if (e) splice(d, e[0], e[2], { text: '', mask: '' })
 }
@@ -197,8 +197,8 @@ function edit(d: Text, re: RegExp, fn: (m: RegExpMatchArray) => string) {
   d.mask = mask + d.mask.slice(last)
 }
 
-/** A PDF string (literal or hex) as text, or null when `text` isn't one. */
-export function decodeString(text: string): string | null {
+/** A PDF string's bytes (literal or hex), or null when `text` isn't one. */
+export function stringBytes(text: string): Uint8Array<ArrayBuffer> | null {
   const bytes: number[] = []
   if (text.startsWith('(') && text.endsWith(')')) {
     const escapes: Record<string, number> = { n: 10, r: 13, t: 9, b: 8, f: 12 }
@@ -223,13 +223,20 @@ export function decodeString(text: string): string | null {
     if (/[^0-9a-f]/i.test(hex)) return null
     for (let i = 0; i < hex.length; i += 2) bytes.push(parseInt(hex.slice(i, i + 2).padEnd(2, '0'), 16))
   } else return null
+  return Uint8Array.from(bytes)
+}
+
+/** A PDF string (literal or hex) as text, or null when `text` isn't one. */
+export function decodeString(text: string): string | null {
+  const bytes = stringBytes(text)
+  if (!bytes) return null
   if (bytes[0] === 0xfe && bytes[1] === 0xff) {
     let s = ''
     for (let i = 2; i + 1 < bytes.length; i += 2) s += String.fromCharCode((bytes[i] << 8) | bytes[i + 1])
     return s
   }
-  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return new TextDecoder().decode(new Uint8Array(bytes.slice(3)))
-  return bytes.map((b) => PDF_DOC[b] ?? String.fromCharCode(b)).join('')
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return new TextDecoder().decode(bytes.subarray(3))
+  return Array.from(bytes, (b) => PDF_DOC[b] ?? String.fromCharCode(b)).join('')
 }
 
 /** PDFDocEncoding, where it differs from Latin-1. */
@@ -337,7 +344,7 @@ export function parse(bytes: Uint8Array) {
   const nameOf = (num: number) => decodeString(direct(get(dictOf(num) ?? EMPTY, 'T')) ?? '')
   /** The /BaseFont of a font in a /DR, or '' when it has none. */
   const baseFont = (v: Text) => (get(resolve(v) ?? EMPTY, 'BaseFont')?.mask ?? '').trim()
-  return { objects, byNum, xrefAt, table, trailerAt, trailer, dictOf, resolve, listOf, catalog, pages, topFields, nameOf, direct, objectMask, baseFont, encrypted: !!get(trailer, 'Encrypt') }
+  return { bytes, objects, byNum, xrefAt, table, trailerAt, trailer, dictOf, resolve, listOf, catalog, pages, topFields, nameOf, direct, objectMask, baseFont, encrypted: !!get(trailer, 'Encrypt') }
 }
 
 /**

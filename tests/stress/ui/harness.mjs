@@ -183,6 +183,8 @@ function fakeTauri() {
     saveDialogs: [],
     destroyed: false,
     infoOverride: new Map(),
+    /** Symbolic links: each path to the path it leads to. Reading, writing and looking at one goes to its target, as on disk. */
+    links: new Map(),
     emit(event, payload) {
       for (const id of fake.listeners[event] ?? []) window[`_${id}`]?.({ event, id: 0, payload })
     },
@@ -203,7 +205,11 @@ function fakeTauri() {
     convertFileSrc: (p) => p,
     invoke: async (cmd, args, opts) => {
       fake.calls.push(cmd)
+      const real = (path) => fake.links.get(path) ?? path
+      if (args?.path) args = { ...args, path: real(args.path) }
       switch (cmd) {
+        case 'same_file':
+          return real(args.a) === real(args.b) && (fake.files.has(real(args.a)) || (await fetch(fsUrl(real(args.a), true)).then((r) => r.json())).exists)
         case 'read_file': {
           if (fake.failRead) throw fake.failRead
           if (fake.files.has(args.path)) return fake.files.get(args.path).buffer.slice(0)
@@ -217,7 +223,7 @@ function fakeTauri() {
           return (await fetch(fsUrl(args.path, true))).json()
         }
         case 'write_file': {
-          const path = decodeURIComponent(opts.headers['x-path'])
+          const path = real(decodeURIComponent(opts.headers['x-path']))
           if (fake.failWrite) throw fake.failWrite
           const bytes = new Uint8Array(args)
           if (fake.writeDelay) await new Promise((r) => setTimeout(r, fake.writeDelay))

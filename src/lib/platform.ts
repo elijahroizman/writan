@@ -298,6 +298,13 @@ export async function pathExists(path: string): Promise<boolean> {
   return info.exists
 }
 
+/** Whether two paths lead to one file on this computer, as through a link. False in the browser, and for files on another computer. */
+export async function sameFile(a: string, b: string): Promise<boolean> {
+  if (!isTauri) return false
+  const { invoke } = await core()
+  return (await invoke<boolean>('same_file', { a, b })) === true
+}
+
 /** Cheap metadata check (size + mtime) on Tauri; returns null in browser-only environments. */
 export async function pathStat(path: string): Promise<{ exists: boolean; size: number; modifiedMs: number } | null> {
   if (!isTauri) return null
