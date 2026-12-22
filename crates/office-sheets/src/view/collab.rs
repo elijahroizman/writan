@@ -2127,6 +2127,30 @@ mod tests {
         );
     }
 
+    /// An agent hides the only sheet that was there, behind one of its own.
+    #[test]
+    fn undoing_shows_the_sheet_an_agent_hid() {
+        let mut room = with_agent(&[&["1"]]);
+        room.views[1].add_sheet();
+        room.sync();
+        room.views[1].hide_sheet(0, true);
+        room.sync();
+        assert!(room.views[0].sheets()[0].hidden);
+        assert_eq!(undo_agent(&mut room), (true, 0));
+        room.agree();
+        for v in &room.views {
+            assert_eq!(v.sheets().iter().map(|s| (s.name.as_str(), s.hidden)).collect::<Vec<_>>(), [("Sheet1", false)]);
+        }
+        // One the person hid stays hidden, so the agent's has to stay.
+        let mut room = with_agent(&[&["1"]]);
+        room.views[1].add_sheet();
+        room.sync();
+        room.views[0].hide_sheet(0, true);
+        room.sync();
+        assert_eq!(undo_agent(&mut room), (false, 1));
+        assert!(room.views[1].sheets()[0].hidden && room.views[1].sheets().len() == 2);
+    }
+
     /// How many random rounds to go through: more with `ROUNDS`, to look for rare cases.
     fn rounds() -> u32 {
         std::env::var("ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(400)
@@ -2156,7 +2180,8 @@ mod tests {
                     1 => room.views[who].shift_cols(0, c, 1),
                     2 => room.views[who].format(
                         0,
-                        Range { start: CellRef::new(r, c), end: CellRef::new(r + 1, c) },
+                        // Some cells, or the whole column.
+                        Range { start: CellRef::new(r, c), end: CellRef::new(if r == 0 { crate::MAX_ROWS - 1 } else { r + 1 }, c) },
                         &FormatPatch { bold: Some(true), ..Default::default() },
                     ),
                     _ => {
@@ -2219,6 +2244,7 @@ mod tests {
                         let row = random(3) + 1;
                         v.set_input(sheet, CellRef::new(5 + step, 3), &format!("={from}!A{row}*100+{step}"));
                     }
+                    7 if step % 2 == 0 => v.hide_sheet(sheet, random(2) == 0),
                     _ => v.set_input(sheet, CellRef::new(random(3), 0), &format!("{}", 100 * who as u32 + step)),
                 }
                 room.sync();

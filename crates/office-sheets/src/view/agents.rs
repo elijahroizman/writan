@@ -702,6 +702,12 @@ impl Walk {
                     }
                 }
                 _ if agent => {}
+                CStep::HideSheet { sheet, after, .. } => {
+                    let id = id(self, *sheet)?;
+                    if let Some(at) = self.sheet(id) {
+                        self.without.sheets_mut()[at].hidden = *after;
+                    }
+                }
                 CStep::Cells { sheet, cells } => {
                     let id = id(self, *sheet)?;
                     self.cells(id, cells);
@@ -809,7 +815,7 @@ impl Walk {
                 self.adopt.insert(id);
             }
         }
-        if self.without.sheets().is_empty() {
+        if self.without.sheets().iter().all(|s| s.hidden) {
             return Err(Stays);
         }
         Ok(())
@@ -963,15 +969,25 @@ impl Walk {
             // Names that would clash on the way: the whole list at once.
             None => out.push(CStep::Book { before: live.sheets().to_vec(), after: without.to_vec(), shift: None }),
             Some(steps) => {
+                // Shown first, and hidden once the rest is back, so there's always one showing.
+                let without_of = |id: &Id| self.at(*id).map(|at| &without[at]);
+                for (sheet, (id, a)) in self.now.iter().zip(live.sheets()).enumerate() {
+                    if a.hidden && without_of(id).is_some_and(|b| !b.hidden) {
+                        out.push(CStep::HideSheet { sheet, before: true, after: false });
+                    }
+                }
                 out.extend(steps);
                 for (sheet, (b, id)) in without.iter().zip(&self.ids).enumerate() {
                     let Some(at) = self.now.iter().position(|n| n == id).filter(|_| !self.adopted.contains(id)) else { continue };
-                    // Its name is already back.
                     let a = &live.sheets()[at];
-                    if a.name == b.name {
+                    if b.hidden && !a.hidden {
+                        out.push(CStep::HideSheet { sheet, before: false, after: true });
+                    }
+                    // Its name is already back, and whether it shows.
+                    if a.name == b.name && a.hidden == b.hidden {
                         self.back_sheet(*id, sheet, a, b, &mut out);
                     } else {
-                        self.back_sheet(*id, sheet, &Sheet { name: b.name.clone(), ..a.clone() }, b, &mut out);
+                        self.back_sheet(*id, sheet, &Sheet { name: b.name.clone(), hidden: b.hidden, ..a.clone() }, b, &mut out);
                     }
                 }
             }
