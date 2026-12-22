@@ -251,6 +251,11 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     markDirty(tab.id, engine.state.dirty || !!(draft.current && draft.current.text !== draft.current.original))
   }
 
+  /** Whether the cell's validation stops what's being typed in it. */
+  const refuses = () => {
+    const d = draft.current
+    return !!d && d.text !== d.original && engine.validate(d.sheet, d.row, d.col, d.text)?.style === 'stop'
+  }
   const flushDraft = () => {
     const d = draft.current
     if (!d) return
@@ -528,6 +533,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         },
         preview: async () => (await import('../../lib/previews/draw')).sheetPreview(engine),
         busy: () => draft.current !== null,
+        refuses,
         markSaved: () => {
           engine.run({ cmd: 'markSaved' })
           engine.doc.recoveryStart()

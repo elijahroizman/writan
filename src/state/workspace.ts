@@ -173,6 +173,8 @@ export interface EditorHandle {
    * PDF form field or text box). Autosave waits for it; the Save command doesn't.
    */
   busy?(): boolean
+  /** Whether what's being typed can't go in the document: a cell's data validation stops it. `prepareSave` drops it. */
+  refuses?(): boolean
   /** Home's preview of the document, drawn from what the editor already has (see lib/previews). */
   preview?(): Promise<HTMLCanvasElement | null>
   /**
@@ -744,7 +746,7 @@ export async function savedOrDiscarded(tabId: string): Promise<boolean> {
   const { tabs, save } = useWorkspace.getState()
   const title = tabs.find((t) => t.id === tabId)?.title ?? ''
   const host = collabHooks.keeper(tabId)
-  const choice = await (host === null ? platform.askSaveChanges(title) : platform.askSaveCopy(title, host))
+  const choice = await (host === null ? platform.askSaveChanges(title) : platform.askSaveCopy(title, host, !!getEditor(tabId)?.refuses?.()))
   if (choice !== 'save') return choice === 'discard'
   if (host !== null) return save(tabId, { saveAs: true })
   return (await save(tabId)) && !useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty
