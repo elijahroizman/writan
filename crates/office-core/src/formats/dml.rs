@@ -8,7 +8,7 @@ use crate::model::{
     Strike, TextBody,
 };
 use crate::units::{parse_bool, Emu, FontSize, Percent};
-use crate::xml::{ns, Element};
+use crate::xml::{ns, Element, Node};
 
 /// Reads `p:txBody`/`a:txBody`. The body's `a:bodyPr` and `a:lstStyle` stay in its origin.
 pub fn read_text_body(el: &Element, rels: Option<&PartRels>) -> TextBody {
@@ -244,10 +244,24 @@ pub fn link_keeps_color(origin: &Element) -> bool {
     click.and_then(|c| c.descendant(ns::HLINK_COLOR, "hlinkClr")).is_some_and(|c| c.attr("val") == Some("tx"))
 }
 
-/// Whether the color of a run that was a link in `origin` was changed since, and isn't marked as its own.
-pub fn link_recolored(origin: &Element, props: &RunProps) -> bool {
-    let rpr = origin.child(ns::A, "rPr").filter(|r| r.child(ns::A, "hlinkClick").is_some());
-    rpr.is_some_and(|r| read_run_props(r).color != props.color) && !link_keeps_color(origin)
+/// Whether `rpr` has a link: one read from a file, not only the mark [`keep_link_color`] leaves for
+/// one added since.
+pub fn has_click(rpr: &Element) -> bool {
+    rpr.child(ns::A, "hlinkClick").is_some_and(|c| !c.attrs.is_empty())
+}
+
+/// Marks a linked run to show its own color from now on. Its origin holds the mark, as in a file.
+pub fn keep_link_color(run: &mut Run) {
+    let mut el = run.origin.get().filter(|o| o.is(ns::A, "r")).cloned().unwrap_or_else(|| Element::new(ns::A, "r"));
+    if (run.link.is_none() && !el.child(ns::A, "rPr").is_some_and(has_click)) || link_keeps_color(&el) {
+        return;
+    }
+    let own = Element::new(ns::HLINK_COLOR, "hlinkClr").with_attr("", "val", "tx");
+    let ext = Element::new(ns::A, "ext").with_attr("", "uri", "{A12FA001-AC4F-418D-AE19-62706E023703}").with_child(own);
+    let list = el.child_or_insert(ns::A, "rPr").child_or_insert(ns::A, "hlinkClick").child_or_insert(ns::A, "extLst");
+    list.children.retain(|n| !matches!(n, Node::Element(e) if e.descendant(ns::HLINK_COLOR, "hlinkClr").is_some()));
+    list.push(ext);
+    run.origin = crate::model::Origin::new(el);
 }
 
 fn write_run(run: &Run, ctx: &mut PartCtx, para: &mut Element) {
@@ -265,13 +279,6 @@ fn write_run(run: &Run, ctx: &mut PartCtx, para: &mut Element) {
     let mut rpr = origin.and_then(|o| o.child(ns::A, "rPr")).cloned().unwrap_or_else(|| Element::new(ns::A, "rPr"));
     patch_run_props(&run.props, &mut rpr);
     patch_link(run.link.as_deref(), &mut rpr, ctx);
-    if run.props.color.is_some() && origin.is_some_and(|o| link_recolored(o, &run.props)) {
-        if let Some(click) = rpr.child_mut(ns::A, "hlinkClick") {
-            let own = Element::new(ns::HLINK_COLOR, "hlinkClr").with_attr("", "val", "tx");
-            let ext = Element::new(ns::A, "ext").with_attr("", "uri", "{A12FA001-AC4F-418D-AE19-62706E023703}").with_child(own);
-            click.child_or_insert(ns::A, "extLst").push(ext);
-        }
-    }
     let keep_rpr = had_rpr || !rpr.attrs.is_empty() || rpr.elements().next().is_some();
     let attrs = origin.filter(|o| o.local == "r").map(|o| o.attrs.clone()).unwrap_or_default();
 
@@ -311,19 +318,24 @@ pub(crate) fn patch_link(link: Option<&Link>, rpr: &mut Element, ctx: &mut PartC
     let click = rpr.child(ns::A, "hlinkClick");
     let current = current_link(rpr, ctx);
     // Links to slides and actions aren't the model's; leave them be.
-    if current.is_none() && click.is_some() && link.is_none() {
+    if current.is_none() && has_click(rpr) && link.is_none() {
         return;
     }
     let wanted = link.filter(|l| l.url.is_some()).cloned();
-    if wanted == current {
+    if wanted == current && (wanted.is_some() || click.is_none()) {
         return;
     }
+    // Its color is the text's own, if it was.
+    let marks = click.and_then(|c| c.child(ns::A, "extLst")).cloned();
     rpr.clear(ns::A, &["hlinkClick"]);
     if let Some(l) = wanted {
         let id = ctx.link(l.url.as_deref().unwrap_or_default());
         let mut c = Element::new(ns::A, "hlinkClick").with_attr(ns::R, "id", id);
         if let Some(t) = &l.tooltip {
             c.set_attr("", "tooltip", t);
+        }
+        if let Some(marks) = marks {
+            c.push(marks);
         }
         rpr.place(c, RPR);
     }

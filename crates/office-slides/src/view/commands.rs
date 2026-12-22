@@ -4,7 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use office_core::drawing::{Color, Fill, Line, Rgb, Xfrm};
-use office_core::formats::{common::names_parts, dml::PPR, pptx, xlsx::chart::CHART_TYPE};
+use office_core::formats::{
+    common::names_parts,
+    dml::{keep_link_color, PPR},
+    pptx,
+    xlsx::chart::CHART_TYPE,
+};
 use office_core::model::{
     Align, Block, Body, Cell, Frame, FrameContent, Image, Inline, Origin, Paragraph, Row, RunProps, Slide, Strike, Table, TextBody,
 };
@@ -1245,6 +1250,9 @@ impl SlidesView {
             }
             self.edit_text(None, |blocks, sel| {
                 let mut splices = edit::format_runs(blocks, sel, &|r| p.apply(r));
+                if p.color.is_some() {
+                    splices.extend(edit::change_runs(blocks, sel, &keep_link_color));
+                }
                 if let Some(a) = align {
                     splices.extend(edit::format_paras(blocks, sel, &|q| q.props.align = Some(a)));
                 }
@@ -1261,6 +1269,9 @@ impl SlidesView {
                 for_each_paragraph(f, &mut |q| {
                     for r in q.runs_mut() {
                         p.apply(&mut r.props);
+                        if p.color.is_some() {
+                            keep_link_color(r);
+                        }
                     }
                     let mut mark = q.mark.clone().unwrap_or_default();
                     p.apply(&mut mark);
@@ -1281,6 +1292,9 @@ impl SlidesView {
                 for_each_paragraph(f, &mut |q| {
                     for r in q.runs_mut() {
                         patch.apply(&mut r.props);
+                        if patch.color.is_some() {
+                            keep_link_color(r);
+                        }
                     }
                     let mark = q.mark.get_or_insert_with(Default::default);
                     patch.apply(mark);
