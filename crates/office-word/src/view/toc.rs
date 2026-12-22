@@ -57,6 +57,12 @@ impl Toc {
     pub fn has(&self, path: &Path) -> bool {
         (self.first..=self.within).contains(&(path.0[0] as usize))
     }
+
+    /// Its paragraphs in its markup, without one it only ends in.
+    fn own<'a>(&self, markup: &'a mut [Element]) -> &'a mut [Element] {
+        let n = markup.len() - (self.last - self.within);
+        &mut markup[..n]
+    }
 }
 
 impl Lists {
@@ -113,6 +119,10 @@ impl Lists {
         Some(Some(out))
     }
 }
+
+/// What a table with nothing to list says, as Word has it.
+const NO_CONTENTS: &str = "No table of contents entries found.";
+const NO_FIGURES: &str = "No table of figures entries found.";
 
 /// One line of a table: what it points to and what it says.
 struct Entry {
@@ -305,6 +315,22 @@ fn words(local: &str, text: &str) -> Element {
     Element::new(ns::W, local).with_attr(ns::XML, "space", "preserve").with_text(text)
 }
 
+/// Gives the field marks in a paragraph runs of their own, so what shares a run with one can be
+/// told from it.
+fn split_marks(p: &mut Element) {
+    let mixed = |n: &Node| matches!(n, Node::Element(r) if r.is(ns::W, "r") && r.child(ns::W, "fldChar").is_some() && r.elements().filter(|e| !e.is(ns::W, "rPr")).count() > 1);
+    while let Some(i) = p.children.iter().position(mixed) {
+        let Node::Element(mut run) = p.children.remove(i) else { return };
+        let (props, parts): (Vec<Node>, Vec<Node>) =
+            std::mem::take(&mut run.children).into_iter().partition(|n| matches!(n, Node::Element(e) if e.is(ns::W, "rPr")));
+        let runs = parts.into_iter().map(|part| {
+            let children = props.iter().cloned().chain([part]).collect();
+            Node::Element(Element { children, ..run.clone() })
+        });
+        p.children.splice(i..i, runs);
+    }
+}
+
 /// Where a table's field is among a paragraph's children: the one it opens in, the first of its
 /// result, and the one it ends in. `inside` when the paragraph starts within it.
 fn table_edges(p: &Element, inside: bool) -> (Option<usize>, Option<usize>, Option<usize>) {
@@ -379,6 +405,18 @@ pub(super) fn set_pages(p: &mut Element, page: &dyn Fn(&str) -> Option<String>) 
     changed
 }
 
+/// The bookmarks a table's page numbers are for.
+fn page_marks(toc: &Toc, markup: &mut [Element]) -> Vec<String> {
+    let marks = std::cell::RefCell::new(Vec::new());
+    for p in toc.own(markup) {
+        set_pages(p, &|mark| {
+            marks.borrow_mut().push(mark.to_string());
+            None
+        });
+    }
+    marks.into_inner()
+}
+
 /// An entry as it is: the bookmark it goes to, its text and that text's formatting. `before` is
 /// what's between the text and the page number.
 fn read_entry(p: &Element, before: &str) -> Option<OldEntry> {
@@ -432,15 +470,8 @@ impl WordView {
             None => None,
         };
         let mut names: HashSet<&str> = HashSet::new();
-        let mut last_id = 200_000_000u32;
-        for (_, p, _) in &paras {
-            for i in &p.content {
-                if let Some(n) = toc_mark(i) {
-                    last_id = last_id.max(n[4..].parse().unwrap_or(0));
-                }
-            }
-        }
-        last_id += self.apart(last_id);
+        let taken: Vec<u32> = paras.iter().flat_map(|(_, p, _)| &p.content).filter_map(|i| toc_mark(i)?[4..].parse().ok()).collect();
+        let mut last_id = self.numbers_from(&taken, 200_000_000);
         let (mut out, mut new) = (Vec::new(), Vec::new());
         for (nth, (path, p, raw)) in paras.iter().enumerate() {
             if tables.iter().any(|t| t.has(path)) || within.is_some_and(|(a, b)| nth < a || nth > b) {
@@ -490,7 +521,7 @@ impl WordView {
                 }
                 None if *raw => return None,
                 None => {
-                    last_id += 1;
+                    last_id = next_free(&taken, last_id);
                     let name = format!("_Toc{last_id}");
                     new.push((path.clone(), name.clone()));
                     name
@@ -501,23 +532,32 @@ impl WordView {
         Some((out, new))
     }
 
+    /// The number new bookmarks count on from: the highest in use, or `least`. While shared, a
+    /// stretch only this copy is likely to use, so two copies don't give out the same ones.
+    fn numbers_from(&self, taken: &[u32], least: u32) -> u32 {
+        match self.replica {
+            Some(_) => (self.apart(taken.len()) + 1) * 1024,
+            None => taken.iter().copied().filter(|n| *n < 2_000_000_000).max().unwrap_or(0).max(least),
+        }
+    }
+
     /// Marks headings with bookmarks for a table's entries to go to.
     fn mark_headings(&mut self, marks: NewMarks) {
         if marks.is_empty() {
             return;
         }
-        let mut id = 0;
+        let mut taken = Vec::new();
         for story in self.stories() {
             for_raw(self.blocks(story), &mut |e| {
                 if e.is(ns::W, "bookmarkStart") {
-                    id = id.max(e.attr_ns(ns::W, "id").and_then(|i| i.parse::<u32>().ok()).unwrap_or(0));
+                    taken.extend(e.attr_ns(ns::W, "id").and_then(|i| i.parse::<u32>().ok()));
                 }
             });
         }
-        id += self.apart(id);
+        let mut id = self.numbers_from(&taken, 0);
         let mut splices = Vec::new();
         for (path, name) in marks {
-            id += 1;
+            id = next_free(&taken, id);
             let id = id.to_string();
             let start = el("bookmarkStart", &[("id", &id), ("name", &name)]);
             splices.extend(edit::change_para(self.blocks_mut(StoryId::Body), &path, |p| {
@@ -534,6 +574,12 @@ impl WordView {
 
     /// A table's blocks as markup: its paragraphs, or its control's.
     pub(super) fn table_markup(&self, toc: &Toc) -> Option<Vec<Element>> {
+        let mut markup = self.raw_markup(toc)?;
+        markup.iter_mut().for_each(split_marks);
+        Some(markup)
+    }
+
+    fn raw_markup(&self, toc: &Toc) -> Option<Vec<Element>> {
         let blocks = self.blocks(StoryId::Body);
         if let (true, Block::Raw { xml, .. }) = (toc.boxed, &blocks[toc.first]) {
             return Some(xml.child(ns::W, "sdtContent")?.elements().cloned().collect());
@@ -584,7 +630,8 @@ impl WordView {
         let listed: Vec<String> = markup.iter().filter_map(|p| Some(read_entry(p, "")?.mark)).collect();
         let listed = listed.iter().map(String::as_str).collect();
         let Some((entries, marks)) = self.entries(lists, &all, &listed) else { return false };
-        if !entries.iter().all(|e| self.page_followed(e.block)) {
+        let numbered = |e: &Entry| !lists.unnumbered.is_some_and(|(a, b)| (a..=b).contains(&e.level));
+        if entries.iter().any(|e| numbered(e) && !self.page_followed(e.block)) {
             return false;
         }
         // Where in the markup the field starts and ends.
@@ -636,7 +683,7 @@ impl WordView {
                 said.push_str(&shown(&p));
             }
             if !said.trim().is_empty() {
-                return said.starts_with("No table of ");
+                return said == NO_CONTENTS || said == NO_FIGURES;
             }
         }
         // The bookmarks first: a heading can be in the paragraph the table ends in.
@@ -657,9 +704,8 @@ impl WordView {
             new.push(kept.map_or_else(|| self.entry_markup(e, lists, look), |(_, p)| p));
         }
         if new.is_empty() {
-            let kind = if lists.captions.is_some() { "figures" } else { "contents" };
             let bold = el("rPr", &[]).with_child(el("b", &[])).with_child(el("noProof", &[]));
-            let says = words("t", &format!("No table of {kind} entries found."));
+            let says = words("t", if lists.captions.is_some() { NO_FIGURES } else { NO_CONTENTS });
             new.push(el("p", &[]).with_child(run(&bold, false, says)));
         }
         let at = new[0].children.iter().take_while(|n| is_ppr(n)).count();
@@ -692,10 +738,9 @@ impl WordView {
 
     /// Whether every page number in a table is one Writan works out.
     fn pages_followed(&self, toc: &Toc) -> bool {
-        let Some(markup) = self.table_markup(toc).filter(|_| toc.lists.is_some()) else { return false };
+        let Some(mut markup) = self.table_markup(toc).filter(|_| toc.lists.is_some()) else { return false };
         let targets = self.targets();
-        let mut marks = markup.iter().filter_map(|p| read_entry(p, ""));
-        marks.all(|e| targets.mark(&e.mark).is_none_or(|to| self.page_followed(to.path.0[0])))
+        page_marks(toc, &mut markup).iter().all(|m| targets.mark(m).is_none_or(|to| self.page_followed(to.path.0[0])))
     }
 
     /// Puts the right page numbers in a table; says whether any changed.
@@ -705,15 +750,13 @@ impl WordView {
         let Some(toc) = all.get(nth) else { return false };
         let Some(mut markup) = self.table_markup(toc) else { return false };
         let mut pages: Vec<(String, String)> = Vec::new();
-        for p in &markup {
-            if let Some(OldEntry { mark, .. }) = read_entry(p, "") {
-                if let Some(page) = targets.mark(&mark).and_then(|to| self.page_number_of(host, to)) {
-                    pages.push((mark, page));
-                }
+        for mark in page_marks(toc, &mut markup) {
+            if let Some(page) = targets.mark(&mark).and_then(|to| self.page_number_of(host, to)) {
+                pages.push((mark, page));
             }
         }
         let mut changed = false;
-        for p in &mut markup {
+        for p in toc.own(&mut markup) {
             changed |= set_pages(p, &|mark| pages.iter().find(|(m, _)| m == mark).map(|(_, page)| page.clone()));
         }
         if changed {
@@ -1026,6 +1069,10 @@ fn carries(old: &[(RunProps, String)], new: &[(RunProps, String)]) -> bool {
     // The heading's number comes before its text in the entry.
     let has = |(old, new): (&[bool; 4], &[bool; 4])| old.iter().zip(new).all(|(old, new)| *old || !new);
     old.len() >= new.len() && old.iter().rev().zip(new.iter().rev()).all(has)
+}
+
+fn next_free(taken: &[u32], last: u32) -> u32 {
+    (last + 1..).find(|n| !taken.contains(n)).unwrap_or(last)
 }
 
 /// The name of the contents bookmark an inline starts.

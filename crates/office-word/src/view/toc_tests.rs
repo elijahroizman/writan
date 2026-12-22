@@ -495,3 +495,16 @@ fn two_people_updating_different_tables_mark_headings_apart() {
         }
     }
 }
+
+#[test]
+fn text_in_a_run_with_a_field_mark_stays() {
+    let mut host = FixedMeasurer::default();
+    let ends = r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:rPr><w:i/></w:rPr><w:fldChar w:fldCharType="end"/><w:t>One</w:t></w:r></w:p>"#;
+    let starts = r#"<w:p><w:r><w:t>See: </w:t><w:fldChar w:fldCharType="begin"/><w:instrText> TOC \o \h </w:instrText><w:fldChar w:fldCharType="separate"/><w:t>Old</w:t></w:r></w:p>"#;
+    let mut v = doc(&[starts.to_string(), ends.to_string(), heading(1, "Two")].concat());
+    update(&mut v);
+    assert_eq!(lines(&v, 0), ["See: Two\t1", "One"]);
+    assert!(v.remove_table(&mut host, 0));
+    let text: Vec<String> = v.body().iter().map(|b| if let Block::Paragraph(p) = b { p.plain_text() } else { panic!() }).collect();
+    assert_eq!(text, ["See: ", "One", "Two"]);
+}
