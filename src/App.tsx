@@ -666,7 +666,7 @@ async function keepForRestart(): Promise<boolean> {
       .catch(() => false)
   }
   await flushAutosave()
-  const missing = new Set(await (await loadRecovery()).keepUnsaved())
+  const missing = new Set(await (await import('./lib/recoveryQuit')).keepUnsaved())
   const lost = ws().tabs.find((t) => missing.has(t.id) && collabHooks.keeper(t.id) === null)
   for (const tab of unsettled) {
     if (!ws().tabs.some((t) => t.id === tab.id)) continue
@@ -726,7 +726,7 @@ async function confirmDiscardAll(): Promise<boolean> {
       return false
     }
     // Every other unsaved tab was saved or discarded on purpose: nothing to bring back next launch.
-    await loadRecovery()
+    await import('./lib/recoveryQuit')
       .then((m) => m.discardRecovery(kept))
       .catch((err) => console.error('Failed to discard crash recovery:', err))
     leaving = true

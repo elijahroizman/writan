@@ -2,7 +2,9 @@
 // share, with the view-* shortcuts (⌘E cycles).
 
 import { BookOpen, Columns2, SquarePen } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import type { ViewMode } from '../plugins/api'
+import { useWorkspace, type DocTab } from '../state/workspace'
 import { withKeys } from '../state/shortcuts'
 import { Segmented } from './ui'
 
@@ -17,8 +19,21 @@ export function nextView(current: ViewMode, command: ViewMode | 'cycle'): ViewMo
   return command === 'cycle' ? ORDER[(ORDER.indexOf(current) + 1) % ORDER.length] : command
 }
 
-/** A document opens to read; a new one opens with its source showing. */
-export const initialView = (hasBytes: boolean): ViewMode => (hasBytes ? 'read' : 'split')
+/** What each open tab shows, for the editor that takes over when its file is loaded again. */
+const views = new Map<string, ViewMode>()
+
+/** A document opens to read, and a new one with its source showing. One loaded again stays as it was. */
+export function useView(tab: DocTab) {
+  const { id } = tab
+  const [view, setView] = useState<ViewMode>(() => views.get(id) ?? (tab.bytes ? 'read' : 'split'))
+  useEffect(() => {
+    views.set(id, view)
+    return () => {
+      if (!useWorkspace.getState().tabs.some((t) => t.id === id)) views.delete(id)
+    }
+  }, [id, view])
+  return [view, setView] as const
+}
 
 export function ViewSwitch({ mode, setMode, labels = DEFAULT_VIEW_LABELS }: { mode: ViewMode; setMode: (mode: ViewMode) => void; labels?: Record<ViewMode, string> }) {
   return (
