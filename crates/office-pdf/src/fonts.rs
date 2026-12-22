@@ -156,7 +156,7 @@ thread_local! {
 }
 
 /// The TrueType inside a WOFF2 font, decoded once per module instance. None when it can't be decoded.
-pub fn decode_woff2(raw: &[u8]) -> Option<Rc<[u8]>> {
+fn decode_woff2(raw: &[u8]) -> Option<Rc<[u8]>> {
     let mut hasher = DefaultHasher::new();
     raw.hash(&mut hasher);
     let key = (Hasher::finish(&hasher), raw.len());

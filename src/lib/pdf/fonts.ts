@@ -344,9 +344,6 @@ export async function loadFontsForOcrLayers(layers: ReadonlyArray<{ words: Reado
 
 export type FontVariantName = 'regular' | 'bold' | 'italic' | 'bold-italic'
 
-/** A bundled font as it's stored, WOFF2. */
-export const bundledFont = (key: string): Promise<Uint8Array> => fetchFont(key)
-
 /** The computer's regular face of `family`, or null. It can have CFF outlines, which PDFium draws but an export can't embed. */
 export const installedFont = (family: string): Promise<Uint8Array | null> => systemFont(family, 'regular', true)
 

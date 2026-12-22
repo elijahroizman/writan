@@ -96,10 +96,3 @@ pub fn text_box_to_pdf(box_json: &str, font_pack: &js_sys::Uint8Array) -> Result
     let (pdf, missing) = office_pdf::text_box_to_pdf(&input, &fonts).map_err(|e| JsError::new(&e))?;
     Ok(js_sys::Array::of2(&byte_array(&pdf), &JsValue::from_str(&missing)))
 }
-
-/// The TrueType font in a bundled WOFF2 one, for PDFium, which can't read WOFF2.
-#[wasm_bindgen(js_name = decodeFont)]
-pub fn decode_font(woff2: &js_sys::Uint8Array) -> Result<js_sys::Uint8Array, JsError> {
-    let font = office_pdf::decode_woff2(&woff2.to_vec()).ok_or_else(|| JsError::new("The font could not be read"))?;
-    Ok(byte_array(&font))
-}

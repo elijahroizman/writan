@@ -309,8 +309,8 @@ export interface Api {
   /** Remove an annotation; the returned token restores it (see restoreAnnotation). */
   removeAnnotation(key: number, annot: PdfAnnotationObject): number
   restoreAnnotation(token: number): string
-  setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number; selected?: boolean }): boolean
-  /** Draw a filled-in field everywhere it shows, and get the keys of those pages. Goes after setField. */
+  setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number; selected?: boolean }): false | 'drawn' | 'undrawn'
+  /** Draw a filled-in field everywhere it shows, and get the keys of those pages. Goes after a setField that says 'undrawn'. */
   drawField(key: number, annot: PdfAnnotationObject): number[]
   /** Put drawings on the annotations whose text PDFium couldn't draw. */
   drawText(drawings: TextDrawing[]): void
