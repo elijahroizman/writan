@@ -46,11 +46,11 @@ export function engineFiles(root) {
   return files.map((f) => relative(crates, f).split(sep).join('/')).sort()
 }
 
-/** The engine id of the source at `root`: 16 hex digits. */
-export function engineId(root) {
+/** The engine id of the source at `root`: 16 hex digits. `read` gets a file by its path in crates/. */
+export function engineId(root, read = (file) => readFileSync(join(root, 'crates', file))) {
   const hash = createHash('sha256')
   for (const file of engineFiles(root)) {
-    const text = readFileSync(join(root, 'crates', file), 'latin1').replaceAll('\r\n', '\n')
+    const text = read(file).toString('latin1').replaceAll('\r\n', '\n')
     hash.update(`${file}\0${text.length}\0`).update(text, 'latin1')
   }
   return hash.digest('hex').slice(0, 16)
