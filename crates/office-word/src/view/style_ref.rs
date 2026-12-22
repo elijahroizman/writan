@@ -106,7 +106,8 @@ fn named(doc: &office_core::model::Document, name: &str) -> Vec<String> {
 }
 
 /// The text in one of `styles` in a paragraph, with each stretch's offset: all of it in a
-/// paragraph style, or runs in a character style.
+/// paragraph style, or runs in a character style. Runs of only spaces count, and show nothing:
+/// Australian acts put them where a new part has no divisions, to clear the last part's.
 fn hits(p: &Paragraph, styles: &[String]) -> Vec<(u32, String)> {
     let kept = |i: &&Inline| !matches!(i, Inline::Text(r) if r.tracked.deleted.is_some());
     let tidy = |s: String| s.replace(text::OBJECT, "").split_whitespace().collect::<Vec<_>>().join(" ");
@@ -134,7 +135,7 @@ fn hits(p: &Paragraph, styles: &[String]) -> Vec<(u32, String)> {
         }
         offset += text::inline_len(inline);
     }
-    out.into_iter().map(|(at, s)| (at, tidy(s))).filter(|(_, s)| !s.is_empty()).collect()
+    out.into_iter().filter(|(_, s)| !s.is_empty()).map(|(at, s)| (at, tidy(s))).collect()
 }
 
 /// The first or last stretch in some blocks, with its paragraph's place.
@@ -201,6 +202,16 @@ impl WordView {
         fields.sort();
         fields.dedup();
         fields.into_iter().filter_map(|instr| Some((self.style_ref(&parse(&instr)?, page)?, instr))).map(|(s, instr)| (instr, s)).collect()
+    }
+
+    /// What goes before a page's number: its chapter's, when the section puts that there and the
+    /// chapter's heading has one.
+    pub(super) fn chapter(&self, page: usize) -> Option<String> {
+        let (level, between) = self.sections.get(self.pages.get(page)?.section)?.section.page_chapter?;
+        let label = self.style_ref(&StyleRef { style: level.to_string(), last: false, number: true }, page)?;
+        // The number out of a label such as "Chapter 2".
+        let number = label.split_whitespace().last()?;
+        Some(format!("{number}{between}"))
     }
 
     fn style_ref(&self, want: &StyleRef, page: usize) -> Option<String> {
