@@ -690,6 +690,14 @@ fn pieces(ctx: &mut Ctx, spec: &ParaSpec) -> Vec<Piece> {
         }
     }
     let end = text.len() as u32;
+    // A page break at the paragraph's end keeps the paragraph mark (and bookmarks after it) on its
+    // line, as Word does, so the next paragraph starts at the top of the page.
+    let shown = out.iter().rposition(|p| !matches!(p.kind, PieceKind::Hidden));
+    if let Some(i) = shown.filter(|&i| matches!(out[i].kind, PieceKind::End(LineEnd::PageBreak, _))) {
+        out.truncate(i + 1);
+        out[i].end = end;
+        return out;
+    }
     out.push(Piece { start: end, end, width: 0.0, trailing: 0.0, kind: PieceKind::End(LineEnd::Para, None), break_after: true });
     out
 }

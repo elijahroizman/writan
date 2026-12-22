@@ -601,7 +601,8 @@ impl Shared for WordView {
             }
             if let (Some(index), Some(section), Some(kind)) = (e["story"].as_u64(), e["section"].as_u64(), e["kind"].as_str()) {
                 if word(&self.doc).is_some_and(|w| w.headers.len() == index as usize) {
-                    self.add_story(section as usize, if kind == "footer" { StoryKind::Footer } else { StoryKind::Header });
+                    let mark = serde_json::from_value(e["mark"].clone()).ok().flatten();
+                    self.add_story(section as usize, if kind == "footer" { StoryKind::Footer } else { StoryKind::Header }, mark);
                     changed = true;
                 }
             }
