@@ -347,7 +347,8 @@ fn words_in(b: &Block) -> usize {
 fn random_tables_lay_out_the_same_after_edits_and_lose_nothing() {
     // (`SEEDS=1-9000` tries others.)
     let seeds = std::env::var("SEEDS").unwrap_or("1-300".into());
-    let (from, to): (u64, u64) = seeds.split_once('-').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))).expect("SEEDS is like 1-300");
+    let (from, to): (u64, u64) =
+        seeds.split_once('-').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))).expect("SEEDS is like 1-300");
     let mut bad = std::collections::BTreeMap::<String, Vec<(usize, u64)>>::new();
     let mut cuts = 0;
     for seed in from..=to {

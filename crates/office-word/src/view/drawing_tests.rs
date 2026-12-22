@@ -1097,3 +1097,27 @@ fn replacing_an_equation_does_not_wait_for_its_code() {
     };
     assert_eq!(replaced(false), replaced(true));
 }
+
+#[test]
+fn a_header_drawing_uses_its_own_sections_margins() {
+    let mut host = FixedMeasurer::default();
+    // 30 from the paper's left, 100 wide, with text on its right.
+    let float = square(anchored(OVER, &at(("page", 30), ("paragraph", 0)), (100, 60), &shape(BOX, "", "")));
+    let header = float.replacen("</w:p>", &format!("<w:r><w:t>{}</w:t></w:r></w:p>", "word ".repeat(80)), 1);
+    // The first section's text starts at 20 and the second's at 100, both 400 wide.
+    let first = r#"<w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="HEADER"/><w:pgSz w:w="9000" w:h="12000"/><w:pgMar w:top="1500" w:right="2700" w:bottom="1500" w:left="300" w:header="600" w:footer="600"/></w:sectPr></w:pPr></w:p>"#;
+    let bytes = doc(&format!("{first}{}", para("second")), &header);
+    let mut pkg = Package::read(&bytes).unwrap();
+    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let id = pkg.rels("word/document.xml").unwrap().first("header").unwrap().id.clone();
+    pkg.replace("word/document.xml", xml.replace("HEADER", &id).into_bytes()).unwrap();
+    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    v.layout(&mut host);
+    for (page, left) in [(0, 20.0), (1, 100.0)] {
+        let Some(Item::Group { items, .. }) = v.paint(&mut host, page).items.into_iter().next() else { panic!() };
+        let lines = spans(&items, "word");
+        let beside: Vec<_> = lines.iter().filter(|l| l.0 < 95.0).collect();
+        assert!(!beside.is_empty() && beside.iter().all(|l| l.1 == 130.0), "page {page}: {lines:?}");
+        assert_eq!(lines.last().unwrap().1, left, "page {page}");
+    }
+}

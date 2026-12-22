@@ -1545,8 +1545,8 @@ fn paginate_sections(
         // first page; they're the same height on nearly every page).
         let first_header = pick(&stories[0], true, false);
         let first_footer = pick(&stories[1], true, false);
-        let hh = view.story_height_cached(host, first_header, text_w);
-        let fh = view.story_height_cached(host, first_footer, text_w);
+        let hh = view.story_height_cached(host, first_header, si);
+        let fh = view.story_height_cached(host, first_footer, si);
         let top_margin = emu_px(section.margin_top).max(if hh > 0.0 { emu_px(section.header) + hh } else { 0.0 });
         let bottom_margin = emu_px(section.margin_bottom).max(if fh > 0.0 { emu_px(section.footer) + fh } else { 0.0 });
         let avail = (h - top_margin - bottom_margin).max(24.0);
@@ -1581,7 +1581,7 @@ fn paginate_sections(
             let shown = shown(pages, joins);
             let header = pick(&stories[0], n == 0, shown.is_multiple_of(2));
             let footer = pick(&stories[1], n == 0, shown.is_multiple_of(2));
-            let hh = view.story_height_cached(host, header, text_w);
+            let hh = view.story_height_cached(host, header, si);
             let repeat_h = repeat.map_or(0.0, |(_, height)| height);
             let own_y = emu_px(section.margin_top).max(if hh > 0.0 { emu_px(section.header) + hh } else { 0.0 }) + repeat_h;
             let body_y = joined.map_or(own_y, |j| j.y + repeat_h);
