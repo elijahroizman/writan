@@ -11,7 +11,7 @@ use office_core::symbols;
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::flow::{BlockBox, FlowLayout, Keep, ParaBox};
-use office_engine::para::{self, Ctx, Item, ItemKind, Label, ParaSpec, Spacing, StyleId};
+use office_engine::para::{self, Ctx, Item, ItemKind, Label, ParaSpec, Spacing, StyleId, Tab, TabKind};
 use office_engine::pos::Path;
 use office_engine::style::TextStyle;
 use office_engine::text;
@@ -682,8 +682,13 @@ fn para_spec(
         spacing,
         // Word spaces a diagram's text by its fonts, as it does the document's.
         line_em: matches!(paint.doc.body, office_core::model::Body::Slides { .. }).then_some(LINE_EM),
-        tabs: Vec::new(),
-        default_tab: 96.0,
+        tabs: levels
+            .iter()
+            .rev()
+            .find_map(|l| l.child(ns::A, "tabLst"))
+            .map(|l| tab_stops(l, decimal_mark(first_props.lang.as_deref())))
+            .unwrap_or_default(),
+        default_tab: levels.iter().rev().find_map(|l| emu_attr(l, "defTabSz")).unwrap_or(96.0),
         label,
         mark,
         line_gap: true,
@@ -725,6 +730,42 @@ fn is_symbol(c: char) -> bool {
 /// `a:rPr`'s spacing between letters (`spc`, hundredths of a point), in pixels.
 fn letter_spacing(rpr: &Element) -> Option<f64> {
     rpr.attr("spc")?.parse::<f64>().ok().map(|v| v / 75.0)
+}
+
+/// A length attribute in pixels.
+fn emu_attr(el: &Element, name: &str) -> Option<f64> {
+    el.attr(name)?.parse::<f64>().ok().map(|v| v / 9525.0)
+}
+
+/// What separates a number's decimals in `lang` (`de-DE`). PowerPoint goes by the computer's own
+/// settings, which a file doesn't say, so the text's language is the closest there is.
+fn decimal_mark(lang: Option<&str>) -> char {
+    const COMMA: [&str; 25] = [
+        "bg", "ca", "cs", "da", "de", "el", "es", "et", "fi", "fr", "hr", "hu", "id", "it", "lt", "lv", "nb", "nl", "pl", "pt", "ro", "ru",
+        "sl", "sv", "tr",
+    ];
+    let (lang, region) = lang.and_then(|l| l.split_once('-')).unwrap_or_default();
+    if COMMA.contains(&lang) && !matches!(region, "CH" | "LI" | "MX" | "US") {
+        ','
+    } else {
+        '.'
+    }
+}
+
+/// A paragraph's own tab stops (`a:tabLst`), nearest first. Decimal ones line numbers up on `mark`.
+fn tab_stops(list: &Element, mark: char) -> Vec<Tab> {
+    let stop = |t: &Element| {
+        let kind = match t.attr("algn") {
+            Some("ctr") => TabKind::Center,
+            Some("r") => TabKind::Right,
+            Some("dec") => TabKind::Decimal(mark),
+            _ => TabKind::Left,
+        };
+        Some(Tab { pos: emu_attr(t, "pos")?, kind, leader: None })
+    };
+    let mut out: Vec<Tab> = list.children_named(ns::A, "tab").filter_map(stop).collect();
+    out.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+    out
 }
 
 /// A bullet as text: a symbol font's as what it draws, one from a font not known here as the
