@@ -681,7 +681,7 @@ fn sender_frame(s: &Splice, story: StoryId, later: &[(bool, &WStep)]) -> Option<
 
 /// Moves a position past a splice: down when blocks were added above it, along when text was
 /// typed before it in its own paragraph.
-fn map_pos(p: &mut Pos, s: &Splice) {
+pub(super) fn map_pos(p: &mut Pos, s: &Splice) {
     let level = s.container.len();
     if p.path.0.len() <= level || p.path.0[..level] != s.container[..] {
         return;

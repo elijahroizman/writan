@@ -329,7 +329,7 @@ pub(crate) fn inline_diagram(run: &Element) -> Option<(&Element, Emu, Emu)> {
 }
 
 /// What a raw inline shows, if anything.
-enum RawShow {
+pub(super) enum RawShow {
     Hidden,
     Text(String),
     FieldBegin,
@@ -349,7 +349,7 @@ enum RawShow {
     Deleted(String),
 }
 
-fn raw_show(el: &Element) -> RawShow {
+pub(super) fn raw_show(el: &Element) -> RawShow {
     if el.is(ns::W, "r") {
         if let Some(f) = el.child(ns::W, "fldChar") {
             return match f.attr_ns(ns::W, "fldCharType") {

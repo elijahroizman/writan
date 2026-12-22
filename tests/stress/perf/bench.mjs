@@ -384,6 +384,38 @@ try {
     })
     const { mainThread, ...rest } = stats
     console.log(JSON.stringify({ type, file, appMs, ...rest, mainThread: summarizeMainThread({ receive: mainThread }), errors: logs, failures }, null, 2))
+  } else if (type === 'docx-clauses') {
+    // A clause put in at the top of a numbered contract, which renumbers the other 400 paragraphs,
+    // and taken out again. Then Update fields, where the build has it (printed, not compared).
+    const file = target ?? `${root}generated/numbered-contract.docx`
+    await open(page, file)
+    await page.waitForFunction(() => window.__docxEditor && !window.__docxEditor.progressive, null, { timeout: 30000 })
+    await page.waitForSelector('.docx-page-content span', { timeout: 30000 })
+    await resetProbe(page)
+    const stats = await page.evaluate(async () => {
+      const editor = window.__docxEditor
+      const runs = []
+      for (let i = 0; i < 15; i++) {
+        editor.run({ cmd: 'select', anchor: [[0], 5], focus: [[0], 5] })
+        const start = performance.now()
+        editor.run({ cmd: 'enter' })
+        editor.run({ cmd: 'undo' })
+        runs.push(performance.now() - start)
+        await new Promise((r) => requestAnimationFrame(() => setTimeout(r)))
+      }
+      runs.sort((a, b) => a - b)
+      let updateFieldsMs = null
+      try {
+        const start = performance.now()
+        editor.run({ cmd: 'updateFields' })
+        updateFieldsMs = performance.now() - start
+      } catch {
+        // An older build.
+      }
+      return { renumberMedianMs: runs[runs.length >> 1], updateFieldsMs }
+    })
+    const mainThread = summarizeMainThread({ total: await finishProbe(page) })
+    console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread, errors: logs, failures }, null, 2))
   } else if (type === 'docx-typing') {
     await open(page, target ?? `${root}generated/table-document.docx`)
     const content = page.locator('.docx-page-content').first()

@@ -2939,3 +2939,166 @@ fn a_footnote_in_one_cell_renumbers_the_mark_in_the_next() {
     }
     assert_eq!(drawn_marks(&mut v, &mut host), ["1", "2", "1", "2"]);
 }
+
+/// A contract: clauses 1. and 1.1 and (a), each with a bookmark named after what it says, then
+/// paragraphs of plain text with `{instruction|result}` for fields.
+fn contract(clauses: &[(u8, &str)], text: &[&str]) -> WordView {
+    let mut v = WordView::open(&doc_bytes(&["x"])).unwrap();
+    v.list(Some(crate::ListKind::Numbers));
+    let (num, _) = crate::list_of(&v.doc, para_at(&v, 0)).unwrap();
+    let mut pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+    let numbering = String::from_utf8(pkg.part("word/numbering.xml").unwrap().to_vec()).unwrap();
+    let mut levels = String::new();
+    for (i, (format, text)) in [("decimal", "%1."), ("decimal", "%1.%2"), ("lowerLetter", "(%3)")].iter().enumerate() {
+        levels += &format!(
+            r#"<w:lvl w:ilvl="{i}"><w:start w:val="1"/><w:numFmt w:val="{format}"/><w:lvlText w:val="{text}"/><w:lvlJc w:val="left"/></w:lvl>"#
+        );
+    }
+    let (a, b) = (numbering.find("<w:lvl ").unwrap(), numbering.rfind("</w:lvl>").unwrap() + 8);
+    pkg.replace("word/numbering.xml", format!("{}{levels}{}", &numbering[..a], &numbering[b..]).into_bytes()).unwrap();
+    let mut body = String::new();
+    for (i, (level, says)) in clauses.iter().enumerate() {
+        body += &format!(
+            r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{num}"/></w:numPr></w:pPr><w:bookmarkStart w:id="{i}" w:name="{says}"/><w:r><w:t>{says}</w:t></w:r><w:bookmarkEnd w:id="{i}"/></w:p>"#
+        );
+    }
+    for t in text {
+        let mut runs = String::new();
+        for (k, piece) in t.split(['{', '}']).enumerate() {
+            runs += &match piece.split_once('|').filter(|_| k % 2 == 1) {
+                Some((instr, result)) => format!(
+                    r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> {instr} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>{result}</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#
+                ),
+                None => format!(r#"<w:r><w:t xml:space="preserve">{piece}</w:t></w:r>"#),
+            };
+        }
+        body += &format!("<w:p>{runs}</w:p>");
+    }
+    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let (a, b) = (xml.find("<w:p ").unwrap(), xml.rfind("</w:p>").unwrap() + 6);
+    pkg.replace("word/document.xml", format!("{}{body}{}", &xml[..a], &xml[b..]).into_bytes()).unwrap();
+    WordView::open(&pkg.to_bytes().unwrap()).unwrap()
+}
+
+/// What the last paragraph says, its fields' results without their codes.
+fn last_text(v: &WordView) -> String {
+    let Some(Block::Paragraph(p)) = v.body().last() else { panic!() };
+    super::resolve::text_with_page_fields(p)
+}
+
+const CLAUSES: [(u8, &str); 6] = [(0, "Fees"), (1, "Invoices"), (2, "Late"), (2, "Early"), (0, "Term"), (1, "Renewal")];
+
+#[test]
+fn cross_references_follow_renumbered_clauses() {
+    let mut host = FixedMeasurer::default();
+    let text = r"See {REF Renewal \r \h|2.1}, {REF Early \w|1.1(b)}, {REF Early \n|(b)}, {REF Fees \r|1}, {REF Late|Late} on page {PAGEREF Term|1}.";
+    let mut v = contract(&CLAUSES, &[text]);
+    let same = "See 2.1, 1.1(b), (b), 1, Late on page 1.";
+    assert_eq!(v.update_fields(&mut host), FieldsUpdated { found: 6, ..Default::default() }, "{}", last_text(&v));
+    assert_eq!(last_text(&v), same);
+    assert!(!v.can_undo());
+
+    // A new clause before the rest, and clause (a) gone.
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+    v.enter();
+    v.delete_blocks(&[], 3, 3).unwrap();
+    let caret = v.sel.clone();
+    let done = v.update_fields(&mut host);
+    assert_eq!((done.updated, done.missing, done.skipped), (4, 1, 0));
+    assert_eq!(last_text(&v), "See 3.1, 2.1(a), (a), 2, Late on page 1.");
+    // The one whose clause is gone is selected, with its text as it was.
+    let (from, to) = v.sel.ordered();
+    let Some(Block::Paragraph(p)) = v.body().last() else { panic!() };
+    assert_eq!(&office_engine::text::flat(p).text[from.offset as usize..to.offset as usize], "Late");
+    assert!(p.runs().find(|r| r.text == "3.1").is_some_and(|r| r.props.bold == Some(true)), "it keeps its formatting");
+    v.undo();
+    assert_eq!(last_text(&v), same);
+    assert_eq!(v.sel, caret);
+    v.redo();
+    let mut again = WordView::open(&v.save().unwrap()).unwrap();
+    assert_eq!(last_text(&again), "See 3.1, 2.1(a), (a), 2, Late on page 1.");
+    assert_eq!(again.update_fields(&mut host).updated, 0);
+}
+
+#[test]
+fn a_relative_cross_reference_leaves_out_the_levels_it_is_in() {
+    let mut host = FixedMeasurer::default();
+    let mut v = contract(&CLAUSES, &[r"{REF Early \r|?}"]);
+    // The same reference from clause 1.1(a), beside the one it points to, and from clause 2.1.
+    let Some(Block::Paragraph(p)) = v.body().last().cloned() else { panic!() };
+    for i in [2, 5] {
+        v.set_selection(Selection::caret(Pos::new(Path::top(i), 0)));
+        v.paste_inline(Paragraph { content: p.content.clone(), ..Default::default() });
+    }
+    assert_eq!(v.update_fields(&mut host).updated, 3);
+    let shown = |i: usize| super::resolve::text_with_page_fields(para_at(&v, i));
+    assert_eq!((shown(2), shown(5), shown(6)), ("(b)Late".into(), "1.1(b)Renewal".into(), "1.1(b)".into()));
+}
+
+#[test]
+fn updating_cross_references_with_tracking_on_is_tracked() {
+    let mut host = FixedMeasurer::default();
+    let mut v = contract(&CLAUSES, &[r"Clause {REF Term \r|7}, {REF Term \p|above}."]);
+    v.set_tracking(true);
+    assert_eq!(v.update_fields(&mut host), FieldsUpdated { found: 2, updated: 1, missing: 0, skipped: 1 });
+    assert_eq!(v.revisions().len(), 2);
+    assert_eq!(v.update_fields(&mut host).updated, 0, "the deleted number doesn't count");
+    v.resolve_revisions(true);
+    assert_eq!(last_text(&v), "Clause 2, above.");
+}
+
+#[test]
+fn a_simple_field_updates_too() {
+    let mut host = FixedMeasurer::default();
+    let v = contract(&CLAUSES, &["Clause !"]);
+    let mut pkg = office_core::opc::Package::read(&{ v }.save().unwrap()).unwrap();
+    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let field = r#"Clause </w:t></w:r><w:fldSimple w:instr=" REF Term \r "><w:r><w:t>9</w:t></w:r></w:fldSimple><w:fldSimple w:instr=" REF Gone \r "><w:r><w:t>, 4</w:t></w:r></w:fldSimple><w:r><w:t>"#;
+    pkg.replace("word/document.xml", xml.replacen("Clause ", field, 1).into_bytes()).unwrap();
+    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    let done = v.update_fields(&mut host);
+    assert_eq!((done.updated, done.missing), (1, 1));
+    // The one beside it, whose clause is gone, is what's selected.
+    let (from, to) = v.sel.ordered();
+    let Some(Block::Paragraph(p)) = v.body().last() else { panic!() };
+    let selected = office_engine::text::slice(p, from.offset, to.offset);
+    assert!(matches!(&selected[..], [Inline::Raw { xml }] if xml.is(ns::W, "fldSimple")), "{selected:?}");
+    let v = WordView::open(&v.save().unwrap()).unwrap();
+    assert_eq!(last_text(&v), "Clause 2, 4!");
+}
+
+#[test]
+fn cross_references_that_cant_be_worked_out_are_left_and_counted() {
+    let mut host = FixedMeasurer::default();
+    let begin = r#"<w:fldChar w:fldCharType="begin"/>"#;
+    for (part, from, to) in [
+        // Locked against updating, by whoever wrote it.
+        ("word/document.xml", begin, r#"<w:fldChar w:fldCharType="begin" w:fldLock="1"/>"#),
+        // Page numbers that start again, and clause numbers all in decimals, aren't drawn yet.
+        ("word/document.xml", "<w:pgSz ", r#"<w:pgNumType w:start="7"/><w:pgSz "#),
+        ("word/numbering.xml", r#"<w:lvlText w:val="%1.%2"/>"#, r#"<w:isLgl/><w:lvlText w:val="%1.%2"/>"#),
+        // A comment on the number would go with it.
+        ("word/document.xml", "<w:t>9</w:t></w:r>", r#"<w:t>9</w:t></w:r><w:commentRangeEnd w:id="1"/>"#),
+    ] {
+        let instr = if from == "<w:pgSz " { "PAGEREF Term" } else { r"REF Renewal \r" };
+        let mut v = contract(&CLAUSES, &[&format!("See {{{instr}|9}}.")]);
+        let mut pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        let xml = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+        assert!(xml.contains(from), "{xml}");
+        pkg.replace(part, xml.replacen(from, to, 1).into_bytes()).unwrap();
+        let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+        assert_eq!(v.update_fields(&mut host), FieldsUpdated { found: 1, skipped: 1, ..Default::default() }, "{to}");
+        assert_eq!(last_text(&v), "See 9.");
+    }
+}
+
+#[test]
+fn the_first_missing_cross_reference_is_selected() {
+    let mut host = FixedMeasurer::default();
+    let mut v = contract(&CLAUSES, &[r"{REF Renewal \r|a long number}, {PAGEREF Gone|one}, {REF Lost \r|two}."]);
+    let done = v.update_fields(&mut host);
+    assert_eq!((done.updated, done.missing), (1, 2));
+    let (from, to) = v.sel.ordered();
+    let Some(Block::Paragraph(p)) = v.body().last() else { panic!() };
+    assert_eq!(&office_engine::text::flat(p).text[from.offset as usize..to.offset as usize], "one");
+}
