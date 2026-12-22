@@ -21,18 +21,20 @@ export interface PastedPicture {
 export function pastedPictures(data: DataTransfer | null): Promise<PastedPicture[]> | null {
   // Without the app there are no files to write, only downloads.
   if (!platform.isTauri || !data || data.getData('text/plain') || data.getData('text/uri-list')) return null
+  const missing = leftOut(data)
+  if (missing) return missing.then((bytes) => (bytes.length ? [{ bytes, type: 'image/png' }] : []))
   const files = Array.from(data.files).filter((f) => f.type.startsWith('image/'))
-  if (files.length) return Promise.all(files.map(async (f) => ({ bytes: new Uint8Array(await f.arrayBuffer()), type: f.type })))
-  return leftOut(data)?.then((bytes) => (bytes.length ? [{ bytes, type: 'image/png' }] : [])) ?? null
+  return files.length ? Promise.all(files.map(async (f) => ({ bytes: new Uint8Array(await f.arrayBuffer()), type: f.type }))) : null
 }
 
 /**
- * The clipboard's picture, when a paste event may have left it out, as WebKitGTK's does before
- * 2.54; null when it has something else to paste. It can leave out the text beside HTML too, so
- * HTML with words in it counts as text: cells copied in LibreOffice also hold a picture of them.
+ * The clipboard's picture, when a paste event may have left it out; null when it has something
+ * else to paste. WebKitGTK leaves out every picture before 2.54, and since then gives an empty
+ * file for any but a PNG. It can leave out the text beside HTML too, so HTML with words in it
+ * counts as text: cells copied in LibreOffice also hold a picture of them.
  */
 function leftOut(data: DataTransfer): Promise<Uint8Array> | null {
-  if (!platform.isTauri || !platform.isLinux || data.files.length) return null
+  if (!platform.isTauri || !platform.isLinux || Array.from(data.files).some((f) => f.size)) return null
   if (data.getData('text/plain') || data.getData('text/uri-list')) return null
   const html = data.getData('text/html')
   if (html && new DOMParser().parseFromString(html, 'text/html').body.textContent?.trim()) return null

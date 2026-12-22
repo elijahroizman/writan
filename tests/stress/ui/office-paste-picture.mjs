@@ -11,14 +11,15 @@ const { browser, page, logs } = await launch({
 const view = '.view[data-active="true"]'
 
 /** Pastes at the document with only `data` in the event, as WebKitGTK does. */
-const paste = (data = {}) =>
+const paste = (data = {}, emptyFile = false) =>
   page.evaluate(
-    ({ view, data }) => {
+    ({ view, data, emptyFile }) => {
       const transfer = new DataTransfer()
+      if (emptyFile) transfer.items.add(new File([], 'image.png', { type: 'image/png' }))
       for (const [type, value] of Object.entries(data)) transfer.setData(type, value)
       document.querySelector(`${view} [data-engine-input]`).dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }))
     },
-    { view, data },
+    { view, data, emptyFile },
   )
 const reads = () => page.evaluate(() => window.__fake.calls.filter((c) => c === 'clipboard_picture').length)
 const wordPictures = () => page.locator(`${view} .docx-page img`).count()
@@ -65,6 +66,10 @@ try {
     check(`${name}: a paste event without the picture still pastes it`, await becomes(pictures, had + 1), `${await pictures()} pictures`)
     if (process.env.SHOTS) await shot(page, join(process.env.SHOTS, `${kind}.png`), view)
 
+    // WebKitGTK 2.54 gives an empty file for a JPEG.
+    await paste({}, true)
+    check(`${name}: an empty file is the clipboard’s picture`, await becomes(pictures, had + 2), `${await pictures()} pictures`)
+
     const read = await reads()
     await paste({ 'text/plain': 'just text', 'text/html': '<p>just text</p><img src="x.png">' })
     // Cells copied in LibreOffice, whose text WebKitGTK leaves out.
@@ -72,13 +77,13 @@ try {
     await paste({ [own]: '[]' })
     await paste({ 'text/uri-list': 'file:///tmp/a.png' })
     await page.waitForTimeout(300)
-    check(`${name}: text, Writan’s own copy or a file never asks for the picture`, (await reads()) === read && (await pictures()) === had + 1)
+    check(`${name}: text, Writan’s own copy or a file never asks for the picture`, (await reads()) === read && (await pictures()) === had + 2)
     if (kind === 'docx') check('Word: the text is pasted', (await page.locator(`${view} .docx-page`).first().textContent()).includes('just text'))
 
     await clipboard('empty')
     await paste()
     await page.waitForTimeout(300)
-    check(`${name}: an empty clipboard adds nothing`, (await reads()) === read + 1 && (await pictures()) === had + 1)
+    check(`${name}: an empty clipboard adds nothing`, (await reads()) === read + 1 && (await pictures()) === had + 2)
 
     await clipboard('stuck')
     await paste()
