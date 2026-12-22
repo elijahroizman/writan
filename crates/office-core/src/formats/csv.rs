@@ -46,6 +46,8 @@ pub enum Encoding {
     Utf16Be,
     /// Old Excel on Windows, and anything that isn't valid UTF-8.
     Windows1252,
+    /// Old Excel on Japanese Windows (see [`super::shift_jis`]).
+    ShiftJis,
 }
 
 impl Default for Dialect {
@@ -176,7 +178,7 @@ pub fn write_with(doc: &Document, shown: &mut dyn FnMut(&SheetCell) -> Option<St
     }
     match write_rows(rows, &dialect, dialect.encoding, shown) {
         Ok(bytes) => Ok(bytes),
-        // Text that Windows-1252 can't hold (it was edited) is saved as UTF-8 with a BOM, which
+        // Text that Windows-1252 or Shift-JIS can't hold (it was edited) is saved as UTF-8 with a BOM, which
         // holds any.
         Err(Unencodable) => Ok(write_rows(rows, &dialect, Encoding::Utf8Bom, shown).unwrap_or_default()),
     }
@@ -949,7 +951,10 @@ fn decode(bytes: &[u8]) -> Result<(Cow<'_, str>, Encoding)> {
         [0xFE, 0xFF, rest @ ..] => (utf16(rest, u16::from_be_bytes)?, Encoding::Utf16Be),
         _ => match std::str::from_utf8(bytes) {
             Ok(s) => (Cow::Borrowed(s), Encoding::Utf8),
-            Err(_) => (Cow::Owned(bytes.iter().map(|&b| windows_1252(b)).collect()), Encoding::Windows1252),
+            Err(_) => match super::shift_jis::decode(bytes) {
+                Some(s) => (Cow::Owned(s), Encoding::ShiftJis),
+                None => (Cow::Owned(bytes.iter().map(|&b| windows_1252(b)).collect()), Encoding::Windows1252),
+            },
         },
     })
 }
@@ -961,6 +966,7 @@ struct Unencodable;
 struct Encoder {
     bytes: Vec<u8>,
     encoding: Encoding,
+    shift_jis: Option<super::shift_jis::Encode>,
 }
 
 impl Encoder {
@@ -970,19 +976,24 @@ impl Encoder {
             Encoding::Utf8Bom => &[0xEF, 0xBB, 0xBF],
             Encoding::Utf16Le => &[0xFF, 0xFE],
             Encoding::Utf16Be => &[0xFE, 0xFF],
-            Encoding::Utf8 | Encoding::Windows1252 => &[],
+            Encoding::Utf8 | Encoding::Windows1252 | Encoding::ShiftJis => &[],
         };
-        Encoder { bytes: bom.to_vec(), encoding }
+        let shift_jis = (encoding == Encoding::ShiftJis).then(super::shift_jis::Encode::new);
+        Encoder { bytes: bom.to_vec(), encoding, shift_jis }
     }
 
     fn push_str(&mut self, text: &str) -> std::result::Result<(), Unencodable> {
         match self.encoding {
             Encoding::Utf8 | Encoding::Utf8Bom => self.bytes.extend_from_slice(text.as_bytes()),
-            Encoding::Windows1252 if text.is_ascii() => self.bytes.extend_from_slice(text.as_bytes()),
+            Encoding::Windows1252 | Encoding::ShiftJis if text.is_ascii() => self.bytes.extend_from_slice(text.as_bytes()),
             Encoding::Windows1252 => {
                 for c in text.chars() {
                     self.bytes.push(to_windows_1252(c).ok_or(Unencodable)?);
                 }
+            }
+            Encoding::ShiftJis => {
+                let table = self.shift_jis.as_ref().ok_or(Unencodable)?;
+                text.chars().try_for_each(|c| table.push(c, &mut self.bytes)).ok_or(Unencodable)?;
             }
             Encoding::Utf16Le => text.encode_utf16().for_each(|u| self.bytes.extend_from_slice(&u.to_le_bytes())),
             Encoding::Utf16Be => text.encode_utf16().for_each(|u| self.bytes.extend_from_slice(&u.to_be_bytes())),
@@ -1507,5 +1518,20 @@ mod tests {
             let d = doc.extensions.get::<Dialect>().unwrap();
             assert_eq!((d.delimiter, d.line_ending, d.encoding), (delimiter, line_ending, encoding), "{:?}", String::from_utf8_lossy(&src));
         }
+    }
+
+    #[test]
+    fn shift_jis_reads_as_japanese_and_saves_back() {
+        // 基準日,1年 and a date in the Japanese era.
+        let src = b"\x8a\xee\x8f\x80\x93\xfa,1\x94N\r\nR8.12.1,0.944\r\n";
+        let mut doc = round_trip(src);
+        assert_eq!(doc.sheet_value(CellRef::new(0, 0)), Some(&Value::Text("基準日".into())));
+        let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
+        sheets[0].set(CellRef::new(1, 0), Value::Text("年".into()));
+        assert!(write(&doc).unwrap().ends_with(b"\r\n\x94N,0.944\r\n"));
+        // What it can't hold makes the file UTF-8.
+        let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
+        sheets[0].set(CellRef::new(1, 0), Value::Text("é".into()));
+        assert_eq!(write(&doc).unwrap(), "\u{FEFF}基準日,1年\r\né,0.944\r\n".as_bytes());
     }
 }
