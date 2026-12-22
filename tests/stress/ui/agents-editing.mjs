@@ -298,7 +298,7 @@ try {
   check('insert_table puts in a filled table', !tbl.error && /row 2, column 2\) \$12/.test(tbl.text), tbl.text)
   const cellPara = Number(/\[(\d+)\] \(in a table, row 2, column 1\)/.exec(tbl.text)?.[1])
   const brk = await codex.call('insert_page_break', { document: docId, before: 2 })
-  check('insert_page_break starts a paragraph on a new page', !brk.error && /Paragraph 2 starts a new page, page 2\./.test(brk.text), brk.text)
+  check('insert_page_break starts a paragraph on a new page', !brk.error && /starts page 2, and is paragraph 3 now/.test(brk.text) && /\[2\] \[page break\]\n\[3[^\]]*\] \S/.test(brk.text), brk.text)
   const cellBreak = await codex.call('insert_page_break', { document: docId, before: cellPara })
   check('and says why it can’t in a table', cellBreak.error && /in a table/.test(cellBreak.text), cellBreak.text)
   const footerSet = await codex.call('set_header_footer', { document: docId, which: 'footer', text: 'Menu\nPage {page} of {pages}', align: 'center' })
