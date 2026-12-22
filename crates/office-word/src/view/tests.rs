@@ -2690,3 +2690,31 @@ fn indents_and_spacing_are_set_as_words_dialog_shows_them() {
     assert_eq!((p.props.indent_start, p.props.indent_end), (Some(Emu::from_twips(720)), Some(Emu::from_twips(360))));
     assert_eq!((at(&again).left, at(&again).right), (Some(360), Some(0)));
 }
+
+#[test]
+fn increasing_the_indent_goes_on_from_the_level_a_style_gives() {
+    let mut v = WordView::open(&doc_bytes(&["Item"])).unwrap();
+    v.list(Some(crate::ListKind::Numbers));
+    let (num, _) = crate::list_of(&v.doc, para_at(&v, 0)).unwrap();
+    let mut pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+    let mut edit = |part: &str, from: &str, to: &str| {
+        let xml = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+        assert!(xml.contains(from), "{xml}");
+        pkg.replace(part, xml.replacen(from, to, 1).into_bytes()).unwrap();
+    };
+    // As a numbered heading is: the style names the list, and the list's level names the style.
+    let style = format!(
+        r#"<w:style w:type="paragraph" w:styleId="Clause"><w:name w:val="Clause"/><w:pPr><w:numPr><w:numId w:val="{num}"/></w:numPr></w:pPr></w:style></w:styles>"#
+    );
+    edit("word/styles.xml", "</w:styles>", &style);
+    edit("word/numbering.xml", r#"<w:lvl w:ilvl="1">"#, r#"<w:lvl w:ilvl="1"><w:pStyle w:val="Clause"/>"#);
+    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let (a, b) = (xml.find("<w:pPr>").unwrap(), xml.find("</w:pPr>").unwrap());
+    let own = r#"<w:pPr><w:pStyle w:val="Clause"/><w:ind w:left="1000" w:hanging="360"/>"#;
+    pkg.replace("word/document.xml", format!("{}{own}{}", &xml[..a], &xml[b..]).into_bytes()).unwrap();
+
+    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    v.indent(1);
+    assert_eq!(crate::list_of(&v.doc, para_at(&v, 0)), Some((num, 2)));
+    assert_eq!(para_at(&v, 0).props.indent_start, Some(Emu::from_twips(1720)));
+}
