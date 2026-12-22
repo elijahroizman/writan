@@ -1,0 +1,967 @@
+//! Undoing an agent's changes in a workbook (see `office_engine::trail`).
+//!
+//! A copy of the workbook is taken back to before the agent's first change, and everyone else's
+//! changes are made to it again: cells one by one, content and format apart, with their
+//! addresses and formulas moved to where they'd be without the rows, columns and sheet names the
+//! agent changed. A sheet where that can't be worked out, such as one where a person filled in rows
+//! the agent inserted, is adopted: it stays exactly as it is now, with the sheets whose
+//! references moved with it. Then what's different is changed back.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+use office_core::model::{CellRef, Chart, Document, Origin, Range, Sheet, SheetCell};
+use office_core::xml::{Element, Node};
+use office_engine::collab;
+use office_engine::merge::same;
+use office_engine::trail::Undoes;
+use serde_json::{json, Value};
+
+use super::commands::{adjust_formula_on, apply_row_origin, put_cell, rewrite_cell_sheet_rename, sheet_references_sheet, Axis};
+use super::{CStep, SheetsView, Shift};
+
+/// A sheet, told apart from the others however it's renamed or moved.
+type Id = usize;
+
+/// The whole workbook has to stay as it is.
+struct Stays;
+
+impl Shift {
+    /// The shift that takes this one back. Rows deleted come back with what was in them, which
+    /// isn't only a shift.
+    pub(crate) fn inverse(self) -> Option<Shift> {
+        (self.n > 0).then_some(Shift { n: -self.n, with: -self.with, ..self })
+    }
+
+    fn axis(&self) -> Axis {
+        if self.rows {
+            Axis::Row
+        } else {
+            Axis::Col
+        }
+    }
+
+    /// Where a row or column after this shift was before it: `None` for one it put in.
+    fn before(&self, i: u32) -> Option<u32> {
+        let (i, at, n) = (i64::from(i), i64::from(self.at), self.n);
+        let was = match n {
+            _ if i < at => i,
+            n if n > 0 && i < at + n => return None,
+            n => i - n,
+        };
+        u32::try_from(was).ok()
+    }
+
+    fn cell_before(&self, c: CellRef) -> Option<CellRef> {
+        Some(if self.rows { CellRef::new(self.before(c.row)?, c.col) } else { CellRef::new(c.row, self.before(c.col)?) })
+    }
+
+    /// `later`, made after this shift, as if it had been made before it, and this shift as it is
+    /// after that. `None` when the two touch the same rows or columns.
+    fn past(self, later: Shift) -> Option<(Shift, Shift)> {
+        if self.rows != later.rows {
+            return Some((later, self));
+        }
+        let (at, p) = (i64::from(self.at), i64::from(later.at));
+        let moved = |to: i64| u32::try_from(to).ok();
+        if later.n > 0 {
+            if p <= at {
+                return Some((later, Shift { at: moved(at + later.n)?, ..self }));
+            }
+            if self.n > 0 && p < at + self.n {
+                return None;
+            }
+            return Some((Shift { at: moved(p - self.n)?, ..later }, self));
+        }
+        let end = p - later.n;
+        if end <= at {
+            return Some((later, Shift { at: moved(at + later.n)?, ..self }));
+        }
+        let own_end = at + self.n.max(0);
+        if p >= own_end {
+            return Some((Shift { at: moved(p - self.n)?, ..later }, self));
+        }
+        // Only rows this one put in: nothing without it.
+        (p >= at && end <= own_end).then_some((Shift { n: 0, ..later }, Shift { n: self.n + later.n, ..self }))
+    }
+}
+
+fn same_origin(a: &Origin, b: &Origin) -> bool {
+    a.id() == b.id() || a.get().map(Element::to_xml_string) == b.get().map(Element::to_xml_string)
+}
+
+/// Whether two cells hold the same thing. A formula's result doesn't count: it's worked out again.
+fn same_content(a: Option<&SheetCell>, b: Option<&SheetCell>) -> bool {
+    let empty = SheetCell::default();
+    let (a, b) = (a.unwrap_or(&empty), b.unwrap_or(&empty));
+    let (fa, fb) = (crate::cell_has_formula(a), crate::cell_has_formula(b));
+    fa == fb
+        && a.formula == b.formula
+        && if fa {
+            a.formula.is_some() || same_origin(&a.origin, &b.origin)
+        } else {
+            a.value == b.value && a.inline_str.0 == b.inline_str.0
+        }
+}
+
+fn same_cell(a: Option<&SheetCell>, b: Option<&SheetCell>) -> bool {
+    same_content(a, b) && a.and_then(|c| c.style) == b.and_then(|c| c.style)
+}
+
+/// Every cell in either of two sheets that's not the same in both.
+fn different_cells(a: &Sheet, b: &Sheet) -> Vec<CellRef> {
+    let cells = |s: &Sheet| -> Vec<CellRef> { s.rows.iter().flat_map(|r| r.cells.iter().map(|c| CellRef::new(r.index, c.col))).collect() };
+    let mut all = cells(a);
+    all.extend(cells(b));
+    all.sort_unstable();
+    all.dedup();
+    all.retain(|&at| !same_cell(a.cell(at), b.cell(at)));
+    all
+}
+
+/// Each row whose own settings (its height) differ.
+fn different_rows(a: &Sheet, b: &Sheet) -> Vec<(u32, Option<Origin>, Option<Origin>)> {
+    let mut rows: BTreeMap<u32, (Option<Origin>, Option<Origin>)> = BTreeMap::new();
+    for r in &a.rows {
+        rows.entry(r.index).or_default().0 = Some(r.origin.clone());
+    }
+    for r in &b.rows {
+        rows.entry(r.index).or_default().1 = Some(r.origin.clone());
+    }
+    let none = Origin::default();
+    rows.into_iter()
+        .filter(|(_, (a, b))| !same_origin(a.as_ref().unwrap_or(&none), b.as_ref().unwrap_or(&none)))
+        .map(|(i, (a, b))| (i, a, b))
+        .collect()
+}
+
+fn same_charts(a: &[Chart], b: &[Chart]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
+}
+
+fn same_sheet(a: &Sheet, b: &Sheet) -> bool {
+    a.name == b.name
+        && a.merges == b.merges
+        && a.hidden == b.hidden
+        && a.size == b.size
+        && same_charts(&a.charts, &b.charts)
+        && same_origin(&a.origin, &b.origin)
+        && different_rows(a, b).is_empty()
+        && different_cells(a, b).is_empty()
+}
+
+/// A person's change to a sheet's markup, `base` to `theirs`, made to `ours`: column widths,
+/// conditional formatting and the like each as a whole. `kept` counts those that hold something of
+/// the agent's too.
+fn merge_markup(base: &Origin, ours: &Origin, theirs: &Origin, kept: &mut usize) -> Origin {
+    if same_origin(ours, base) || same_origin(ours, theirs) {
+        return theirs.clone();
+    }
+    let (Some(o), Some(t)) = (ours.get(), theirs.get()) else {
+        *kept += 1;
+        return theirs.clone();
+    };
+    let kinds = |e: &Element| -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for c in e.elements() {
+            if !out.iter().any(|k| **k == *c.local) {
+                out.push(c.local.to_string());
+            }
+        }
+        out
+    };
+    let of = |e: Option<&Element>, kind: &str| -> Vec<Element> {
+        e.into_iter().flat_map(Element::elements).filter(|c| *c.local == *kind).cloned().collect()
+    };
+    let text = |list: &[Element]| list.iter().map(Element::to_xml_string).collect::<Vec<_>>();
+    let mut out = o.clone();
+    out.attrs = t.attrs.clone();
+    let order = kinds(t);
+    for kind in order.iter().cloned().chain(base.get().map(kinds).unwrap_or_default()).collect::<BTreeSet<_>>() {
+        let (b, o, t) = (of(base.get(), &kind), of(Some(&out), &kind), of(Some(t), &kind));
+        if text(&b) == text(&t) || text(&o) == text(&t) {
+            continue;
+        }
+        if text(&b) != text(&o) {
+            *kept += 1;
+        }
+        let is = |n: &Node, kind: &str| matches!(n, Node::Element(e) if *e.local == *kind);
+        // Where the agent's were, or else after what comes before them in the person's.
+        let at = out.children.iter().position(|n| is(n, &kind)).unwrap_or_else(|| {
+            let before = order.iter().take_while(|k| **k != kind);
+            before.filter_map(|k| out.children.iter().rposition(|n| is(n, k))).max().map_or(0, |i| i + 1)
+        });
+        out.children.retain(|n| !is(n, &kind));
+        let at = at.min(out.children.len());
+        out.children.splice(at..at, t.into_iter().map(Node::Element));
+    }
+    Origin::new(out)
+}
+
+struct Walk {
+    /// The workbook without the agent's changes, and which sheet each of its sheets is.
+    without: SheetsView,
+    ids: Vec<Id>,
+    /// The sheets there are now, and their names.
+    now: Vec<Id>,
+    names: HashMap<Id, String>,
+    next: Id,
+    /// Rows and columns the agent's changes moved, in order.
+    shifts: HashMap<Id, Vec<Shift>>,
+    /// Sheets the agent's changes replaced whole, in a way that can't be told.
+    replaced: BTreeSet<Id>,
+    /// Which chart is which, now and without the agent's changes.
+    charts: HashMap<Id, (Vec<usize>, Vec<usize>)>,
+    chart: usize,
+    adopted: BTreeSet<Id>,
+    /// Sheets that turned out to need adopting: the walk starts over with them.
+    adopt: BTreeSet<Id>,
+    names_changed: bool,
+    parts: BTreeSet<String>,
+    kept: usize,
+}
+
+impl Walk {
+    fn at(&self, id: Id) -> Option<usize> {
+        self.ids.iter().position(|i| *i == id)
+    }
+
+    /// Where a sheet goes among those there'd be: after the nearest one before it now.
+    fn place(&self, now: usize) -> usize {
+        self.now[..now].iter().rev().find_map(|&id| self.at(id)).map_or(0, |i| i + 1)
+    }
+
+    fn shifts(&self, id: Id) -> &[Shift] {
+        self.shifts.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// The sheet a person's change goes to, or `None` if it's adopted (or has to be).
+    fn sheet(&mut self, id: Id) -> Option<usize> {
+        if self.adopted.contains(&id) {
+            return None;
+        }
+        let at = self.at(id).filter(|_| !self.replaced.contains(&id));
+        if at.is_none() {
+            self.adopt.insert(id);
+        }
+        at
+    }
+
+    fn cell_before(&self, id: Id, at: CellRef) -> Option<CellRef> {
+        self.shifts(id).iter().rev().try_fold(at, |at, s| s.cell_before(at))
+    }
+
+    /// A person's formula as it would be without the agent's shifts and sheet names. `None` when it
+    /// uses cells the agent put in, whose sheet is then adopted.
+    fn formula(&mut self, id: Id, cell: &mut SheetCell) -> Option<()> {
+        if !crate::cell_has_formula(cell) {
+            return Some(());
+        }
+        let shifted: Vec<(Id, String, Vec<Shift>)> = self
+            .shifts
+            .iter()
+            .filter(|(i, s)| !s.is_empty() && !self.adopted.contains(i))
+            .filter_map(|(i, s)| Some((*i, self.names.get(i)?.clone(), s.clone())))
+            .collect();
+        for (sheet, name, shifts) in shifted {
+            let was = cell.formula.as_deref().cloned()?;
+            let mut f = was.clone();
+            for s in shifts.iter().rev() {
+                f = adjust_formula_on(&f, &name, sheet == id, s.axis(), s.at, -s.n);
+            }
+            if f.matches("#REF!").count() > was.matches("#REF!").count() {
+                self.adopt.insert(sheet);
+                return None;
+            }
+            if f != was {
+                super::commands::drop_formula_markup(&mut cell.origin);
+                cell.formula = Some(Box::new(f));
+            }
+        }
+        for (i, now) in &self.names {
+            let Some(at) = self.at(*i).filter(|_| !self.adopted.contains(i)) else { continue };
+            let was = &self.without.sheets()[at].name;
+            if was != now {
+                rewrite_cell_sheet_rename(cell, now, was);
+            }
+        }
+        Some(())
+    }
+
+    fn cells(&mut self, id: Id, cells: &[(CellRef, Option<SheetCell>, Option<SheetCell>)]) -> Option<()> {
+        let sheet = self.sheet(id)?;
+        for (at, before, after) in cells {
+            let Some(at) = self.cell_before(id, *at) else {
+                self.adopt.insert(id);
+                return None;
+            };
+            let ours = self.without.sheets()[sheet].cell(at).cloned();
+            let (b, t) = (before.as_ref(), after.as_ref());
+            // What's in the cell and how it looks are told apart.
+            let mut cell = if same_content(b, t) {
+                ours.clone()
+            } else {
+                let mut new = after.clone();
+                if let Some(c) = &mut new {
+                    if self.formula(id, c).is_none() {
+                        self.adopt.insert(id);
+                        return None;
+                    }
+                }
+                new
+            };
+            let style = |c: Option<&SheetCell>| c.and_then(|c| c.style);
+            let look = if style(b) == style(t) { style(ours.as_ref()) } else { style(t) };
+            if cell.as_ref().and_then(|c| c.style) != look {
+                cell.get_or_insert_with(SheetCell::default).style = look;
+            }
+            if let Some(c) = &mut cell {
+                c.col = at.col;
+            }
+            put_cell(&mut self.without.sheets_mut()[sheet], at, cell);
+        }
+        Some(())
+    }
+
+    /// The ids of a sheet's charts, from how many there were before the change being followed.
+    fn charts(&mut self, id: Id, now: usize) -> &mut (Vec<usize>, Vec<usize>) {
+        let without = self.at(id).map_or(0, |i| self.without.sheets()[i].charts.len());
+        let next = &mut self.chart;
+        self.charts.entry(id).or_insert_with(|| {
+            // Nothing has changed them yet, so they're the same ones.
+            let ids: Vec<usize> = (*next..*next + now.max(without)).collect();
+            *next += ids.len();
+            (ids[..now].to_vec(), ids[..without].to_vec())
+        })
+    }
+
+    /// Notes which charts a change left: each keeps its id, in place or past one deleted.
+    fn change_charts(&mut self, id: Id, before: &[Chart], after: &[Chart]) -> Vec<usize> {
+        let mut ids = self.charts(id, before.len()).0.clone();
+        if after.len() < before.len() {
+            let mut from = 0;
+            let mut left = Vec::new();
+            for (k, a) in after.iter().enumerate() {
+                let gone = before.len() - from - (after.len() - k);
+                let i = (from..=from + gone).find(|&i| same(&before[i], a)).unwrap_or(from);
+                left.push(ids[i]);
+                from = i + 1;
+            }
+            ids = left;
+        }
+        while ids.len() < after.len() {
+            ids.push(self.chart);
+            self.chart += 1;
+        }
+        self.charts.entry(id).or_default().0 = ids.clone();
+        ids
+    }
+
+    fn persons_charts(&mut self, id: Id, before: &[Chart], after: &[Chart]) -> Option<()> {
+        let sheet = self.sheet(id)?;
+        if !self.shifts(id).is_empty() {
+            self.adopt.insert(id);
+            return None;
+        }
+        let was = self.charts(id, before.len()).0.clone();
+        let ids = self.change_charts(id, before, after);
+        let mut ours = self.charts[&id].1.clone();
+        let mut charts = self.without.sheets()[sheet].charts.clone();
+        if ours.len() != charts.len() || was.len() != before.len() {
+            self.adopt.insert(id);
+            return None;
+        }
+        for gone in was.iter().filter(|i| !ids.contains(i)) {
+            if let Some(k) = ours.iter().position(|i| i == gone) {
+                ours.remove(k);
+                charts.remove(k);
+            }
+        }
+        for (i, new) in ids.iter().zip(after) {
+            let old = was.iter().position(|w| w == i).map(|k| &before[k]);
+            if old.is_some_and(|old| same(old, new)) {
+                continue;
+            }
+            match (ours.iter().position(|o| o == i), old) {
+                (Some(k), Some(old)) => {
+                    if !same(&charts[k], old) {
+                        self.kept += 1;
+                    }
+                    charts[k] = new.clone();
+                }
+                (Some(k), None) => charts[k] = new.clone(),
+                (None, old) => {
+                    // A new one of the person's, or the agent's, which the person has changed.
+                    self.kept += usize::from(old.is_some());
+                    ours.push(*i);
+                    charts.push(new.clone());
+                }
+            }
+        }
+        self.without.sheets_mut()[sheet].charts = charts;
+        self.charts.entry(id).or_default().1 = ours;
+        Some(())
+    }
+
+    fn merges(&mut self, id: Id, before: &[Range], after: &[Range]) -> Option<()> {
+        let sheet = self.sheet(id)?;
+        let to = |w: &Walk, r: &Range| Some(Range { start: w.cell_before(id, r.start)?, end: w.cell_before(id, r.end)? });
+        for r in before.iter().filter(|r| !after.contains(r)) {
+            if let Some(r) = to(self, r) {
+                self.without.sheets_mut()[sheet].merges.retain(|m| *m != r);
+            }
+        }
+        for r in after.iter().filter(|r| !before.contains(r)) {
+            let Some(r) = to(self, r) else {
+                self.adopt.insert(id);
+                return None;
+            };
+            let merges = &mut self.without.sheets_mut()[sheet].merges;
+            merges.retain(|m| m.end.row < r.start.row || m.start.row > r.end.row || m.end.col < r.start.col || m.start.col > r.end.col);
+            merges.push(r);
+        }
+        Some(())
+    }
+
+    /// A person inserted or deleted rows or columns: so they do without the agent's changes.
+    fn shift(&mut self, id: Id, mut s: Shift) -> Option<()> {
+        let sheet = self.sheet(id)?;
+        let mut shifts = self.shifts(id).to_vec();
+        for own in shifts.iter_mut().rev() {
+            let Some((before, after)) = own.past(s) else {
+                self.adopt.insert(id);
+                return None;
+            };
+            (s, *own) = (before, after);
+        }
+        shifts.retain(|s| s.n != 0);
+        self.shifts.insert(id, shifts);
+        match s.n {
+            0 => {}
+            n if s.rows => self.without.shift_rows(sheet, s.at, n),
+            n => self.without.shift_cols(sheet, s.at, n),
+        }
+        Some(())
+    }
+
+    fn part(&mut self, name: &str, before: &[u8], after: &[u8]) -> Result<(), Stays> {
+        self.parts.insert(name.to_string());
+        let pkg = self.without.doc.package.as_mut().ok_or(Stays)?;
+        if part_bytes(pkg, name) != before {
+            return Err(Stays);
+        }
+        super::rules::put_part(pkg, name, after);
+        Ok(())
+    }
+
+    fn set_names(&mut self, step: &CStep) -> Result<(), Stays> {
+        let CStep::Names { before, .. } = step else { return Ok(()) };
+        self.names_changed = true;
+        let doc = &self.without.doc;
+        if crate::names(doc) != before.0 || !same_origin(&doc.origin, &before.1) {
+            return Err(Stays);
+        }
+        self.without.apply(step, false);
+        Ok(())
+    }
+
+    fn renamed(&self) -> bool {
+        self.ids.iter().zip(self.without.sheets()).any(|(id, s)| self.names.get(id).is_some_and(|n| *n != s.name))
+    }
+
+    /// Goes through one change, the agent's or someone else's.
+    fn change(&mut self, steps: &[CStep], agent: bool) -> Result<(), Stays> {
+        // Which steps only move references with a shift or a sheet's new name.
+        let mut with: Vec<Option<usize>> = vec![None; steps.len()];
+        for (i, s) in steps.iter().enumerate() {
+            let n = match s {
+                CStep::Sheet { shift: Some(s), .. } | CStep::Book { shift: Some(s), .. } => s.with,
+                CStep::RenameSheet { with, .. } => *with,
+                _ => 0,
+            };
+            let n = i64::from(n);
+            let (from, to) = if n < 0 { (i as i64 + n, i as i64) } else { (i as i64 + 1, i as i64 + 1 + n) };
+            for k in from.max(0)..to.min(steps.len() as i64) {
+                with[k as usize] = Some(i);
+            }
+        }
+        for (step, main) in steps.iter().zip(with) {
+            let id = |w: &Walk, sheet: usize| w.now.get(sheet).copied().ok_or(Stays);
+            if let Some(main) = main {
+                let (sheet, shift) = match &steps[main] {
+                    CStep::Sheet { sheet, .. } => (*sheet, true),
+                    CStep::Book { shift: Some(s), .. } => (s.sheet, true),
+                    CStep::RenameSheet { sheet, .. } => (*sheet, false),
+                    _ => return Err(Stays),
+                };
+                let adopted = self.adopted.contains(&id(self, sheet)?);
+                match step {
+                    // An adopted sheet keeps the agent's rows, so what refers to them does too.
+                    CStep::Names { .. } | CStep::Part { .. } if agent && adopted => {}
+                    CStep::Cells { sheet, .. } if agent && adopted && shift => {
+                        let id = id(self, *sheet)?;
+                        if !self.adopted.contains(&id) {
+                            self.adopt.insert(id);
+                        }
+                        continue;
+                    }
+                    _ if agent || !adopted => continue,
+                    _ => {}
+                }
+                match step {
+                    CStep::Names { .. } => self.set_names(step)?,
+                    CStep::Part { name, before, after } => self.part(name, before, after)?,
+                    CStep::Cells { sheet, cells } => {
+                        let id = id(self, *sheet)?;
+                        self.cells(id, cells);
+                    }
+                    _ => return Err(Stays),
+                }
+                continue;
+            }
+            match step {
+                CStep::InsertSheet { index, sheet } => {
+                    let new = self.next;
+                    self.next += 1;
+                    if *index > self.now.len() {
+                        return Err(Stays);
+                    }
+                    self.names.insert(new, sheet.name.clone());
+                    if !agent {
+                        if self.without.sheets().iter().any(|s| s.name.eq_ignore_ascii_case(&sheet.name)) {
+                            return Err(Stays);
+                        }
+                        let at = self.place(*index);
+                        self.ids.insert(at, new);
+                        self.without.sheets_mut().insert(at, (**sheet).clone());
+                    }
+                    self.now.insert(*index, new);
+                }
+                CStep::RemoveSheet { index, .. } => {
+                    let id = id(self, *index)?;
+                    self.now.remove(*index);
+                    if let Some(at) = self.at(id).filter(|_| !agent) {
+                        self.ids.remove(at);
+                        self.without.sheets_mut().remove(at);
+                    }
+                }
+                CStep::MoveSheet { from, to } => {
+                    let id = id(self, *from)?;
+                    self.now.remove(*from);
+                    self.now.insert((*to).min(self.now.len()), id);
+                    if let Some(at) = self.at(id).filter(|_| !agent) {
+                        self.ids.remove(at);
+                        let s = self.without.sheets_mut().remove(at);
+                        let to = self.place(*to);
+                        self.ids.insert(to, id);
+                        self.without.sheets_mut().insert(to, s);
+                    }
+                }
+                CStep::RenameSheet { sheet, after, .. } => {
+                    let id = id(self, *sheet)?;
+                    if !agent {
+                        if let Some(at) = self.sheet(id) {
+                            self.without.rename_sheet(at, after);
+                            if self.without.sheets()[at].name != *after {
+                                return Err(Stays);
+                            }
+                        }
+                    }
+                    self.names.insert(id, after.clone());
+                }
+                CStep::Names { .. } if agent => self.names_changed = true,
+                CStep::Names { .. } => {
+                    if self.renamed() || self.shifts.values().any(|s| !s.is_empty()) {
+                        return Err(Stays);
+                    }
+                    self.set_names(step)?;
+                }
+                CStep::Part { name, .. } if agent => {
+                    self.parts.insert(name.clone());
+                }
+                CStep::Part { name, before, after } => self.part(name, before, after)?,
+                CStep::Book { before, after, shift } => match shift {
+                    Some(s) => {
+                        let id = id(self, s.sheet)?;
+                        if self.adopted.contains(&id) {
+                            // Every sheet's references may have moved with it.
+                            return Err(Stays);
+                        }
+                        if agent {
+                            self.shifts.entry(id).or_default().push(*s);
+                        } else {
+                            self.shift(id, *s);
+                        }
+                    }
+                    None if agent => {
+                        let was = std::mem::take(&mut self.now);
+                        for s in after {
+                            let old = before.iter().position(|b| if b.part.is_some() { b.part == s.part } else { b.name == s.name });
+                            let id = old.and_then(|i| was.get(i).copied()).unwrap_or(self.next);
+                            self.next += usize::from(id == self.next);
+                            self.names.insert(id, s.name.clone());
+                            self.now.push(id);
+                            if !old.is_some_and(|i| before[i] == *s && same_sheet(&before[i], s)) {
+                                self.replaced.insert(id);
+                            }
+                        }
+                    }
+                    None => {
+                        let same = self.ids == self.now
+                            && before.len() == after.len()
+                            && before.len() == self.ids.len()
+                            && self.without.sheets().iter().zip(before).all(|(a, b)| same_sheet(a, b));
+                        if !same {
+                            return Err(Stays);
+                        }
+                        *self.without.sheets_mut() = after.clone();
+                        for (id, s) in self.now.iter().zip(after) {
+                            self.names.insert(*id, s.name.clone());
+                        }
+                    }
+                },
+                CStep::Sheet { sheet, before, after, shift } => {
+                    let id = id(self, *sheet)?;
+                    match shift {
+                        _ if self.adopted.contains(&id) => {}
+                        Some(s) if agent => self.shifts.entry(id).or_default().push(*s),
+                        Some(s) => {
+                            self.shift(id, *s);
+                        }
+                        None if agent => {
+                            self.replaced.insert(id);
+                        }
+                        None => {
+                            if let Some(at) = self.sheet(id) {
+                                if self.shifts(id).is_empty() && same_sheet(&self.without.sheets()[at], before) {
+                                    self.without.sheets_mut()[at] = (**after).clone();
+                                    self.charts.remove(&id);
+                                } else {
+                                    self.adopt.insert(id);
+                                }
+                            }
+                        }
+                    }
+                }
+                CStep::Charts { sheet, before, after } => {
+                    let id = id(self, *sheet)?;
+                    if agent {
+                        self.change_charts(id, before, after);
+                    } else {
+                        self.persons_charts(id, before, after);
+                    }
+                }
+                _ if agent => {}
+                CStep::Cells { sheet, cells } => {
+                    let id = id(self, *sheet)?;
+                    self.cells(id, cells);
+                }
+                CStep::Merges { sheet, before, after } => {
+                    let id = id(self, *sheet)?;
+                    self.merges(id, before, after);
+                }
+                CStep::RowOrigin { sheet, row, after, .. } => {
+                    let id = id(self, *sheet)?;
+                    if let Some(at) = self.sheet(id) {
+                        match self.cell_before(id, CellRef::new(*row, 0)).or_else(|| {
+                            // Columns put in at the start say nothing about the row.
+                            self.shifts(id).iter().filter(|s| s.rows).rev().try_fold(CellRef::new(*row, 0), |c, s| s.cell_before(c))
+                        }) {
+                            Some(c) => apply_row_origin(&mut self.without.sheets_mut()[at], c.row, after.as_ref()),
+                            None => {
+                                self.adopt.insert(id);
+                            }
+                        }
+                    }
+                }
+                CStep::SheetMeta { sheet, before_origin, after_origin, before_size, after_size } => {
+                    let id = id(self, *sheet)?;
+                    if !self.shifts(id).is_empty() && !self.adopted.contains(&id) {
+                        self.adopt.insert(id);
+                    } else if let Some(at) = self.sheet(id) {
+                        let mut kept = 0;
+                        let s = &mut self.without.sheets_mut()[at];
+                        s.origin = merge_markup(before_origin, &s.origin, after_origin, &mut kept);
+                        if before_size != after_size {
+                            s.size = *after_size;
+                        }
+                        self.kept += kept;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts the adopted sheets in as they are now, and finds what else has to stay with them.
+    fn finish(&mut self, live: &SheetsView) -> Result<(), Stays> {
+        for id in self.adopted.clone() {
+            // One the agent deleted after a person changed it isn't there to adopt.
+            let i = self.now.iter().position(|n| *n == id).ok_or(Stays)?;
+            let sheet = live.sheets().get(i).ok_or(Stays)?.clone();
+            match self.at(id) {
+                Some(at) => {
+                    self.without.rename_sheet(at, &sheet.name);
+                    if self.without.sheets()[at].name != sheet.name {
+                        return Err(Stays);
+                    }
+                    self.without.sheets_mut()[at] = sheet;
+                }
+                None => {
+                    if self.without.sheets().iter().any(|s| s.name.eq_ignore_ascii_case(&sheet.name)) {
+                        return Err(Stays);
+                    }
+                    let at = self.place(i);
+                    self.ids.insert(at, id);
+                    self.without.sheets_mut().insert(at, sheet);
+                }
+            }
+        }
+        for (i, id) in self.now.clone().into_iter().enumerate() {
+            let name = live.sheets().get(i).ok_or(Stays)?.name.clone();
+            match self.at(id) {
+                // A sheet the agent added that something left still uses.
+                None => {
+                    if self.without.sheets().iter().any(|s| sheet_references_sheet(s, &name)) {
+                        self.adopt.insert(id);
+                    }
+                }
+                Some(at) => {
+                    let used =
+                        self.adopted.iter().filter_map(|a| self.at(*a)).any(|a| sheet_references_sheet(&self.without.sheets()[a], &name));
+                    if used && !self.adopted.contains(&id) {
+                        if !self.shifts(id).is_empty() || self.replaced.contains(&id) {
+                            self.adopt.insert(id);
+                        } else if self.without.sheets()[at].name != name {
+                            self.without.rename_sheet(at, &name);
+                            if self.without.sheets()[at].name != name {
+                                return Err(Stays);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if self.without.sheets().is_empty() {
+            return Err(Stays);
+        }
+        Ok(())
+    }
+
+    /// The steps that put the list of sheets back: which there are, their order and names.
+    fn back_list(&self, live: &SheetsView) -> Option<Vec<CStep>> {
+        let mut out = Vec::new();
+        let without = self.without.sheets();
+        let mut now = self.now.clone();
+        let mut names: Vec<String> = live.sheets().iter().map(|s| s.name.clone()).collect();
+        let free = |names: &[String], name: &str| !names.iter().any(|n| n.eq_ignore_ascii_case(name));
+        for (i, id) in self.ids.iter().enumerate().filter(|(_, id)| !self.now.contains(id)) {
+            let index = self.ids[..i].iter().rev().find_map(|p| now.iter().position(|n| n == p)).map_or(0, |k| k + 1);
+            if !free(&names, &without[i].name) {
+                return None;
+            }
+            now.insert(index, *id);
+            names.insert(index, without[i].name.clone());
+            out.push(CStep::InsertSheet { index, sheet: Arc::new(without[i].clone()) });
+        }
+        for (i, id) in self.now.iter().enumerate().filter(|(_, id)| !self.ids.contains(id)) {
+            let index = now.iter().position(|n| n == id)?;
+            now.remove(index);
+            names.remove(index);
+            out.push(CStep::RemoveSheet { index, sheet: Arc::new(live.sheets().get(i)?.clone()) });
+        }
+        for (to, id) in self.ids.iter().enumerate() {
+            let from = now.iter().position(|n| n == id)?;
+            if from != to {
+                now.remove(from);
+                now.insert(to, *id);
+                let name = names.remove(from);
+                names.insert(to, name);
+                out.push(CStep::MoveSheet { from, to });
+            }
+        }
+        for (sheet, s) in without.iter().enumerate() {
+            if s.name == names[sheet] {
+                continue;
+            }
+            let before = std::mem::take(&mut names[sheet]);
+            if !free(&names, &s.name) {
+                return None;
+            }
+            names[sheet] = s.name.clone();
+            out.push(CStep::RenameSheet { sheet, before, after: s.name.clone(), with: 0 });
+        }
+        Some(out)
+    }
+
+    /// The steps that put sheet `id`, `a` now, back as `b`.
+    fn back_sheet(&self, id: Id, sheet: usize, a: &Sheet, b: &Sheet, out: &mut Vec<CStep>) {
+        if !self.shifts(id).is_empty() || self.replaced.contains(&id) {
+            if !same_sheet(a, b) {
+                out.push(CStep::Sheet { sheet, before: Box::new(a.clone()), after: Box::new(b.clone()), shift: None });
+            }
+            return;
+        }
+        let cells: Vec<_> = different_cells(a, b).into_iter().map(|at| (at, a.cell(at).cloned(), b.cell(at).cloned())).collect();
+        if !cells.is_empty() {
+            out.push(CStep::Cells { sheet, cells });
+        }
+        for (row, before, after) in different_rows(a, b) {
+            // The row is there while it holds cells, whether it has settings or not.
+            let holds = b.rows.iter().any(|r| r.index == row && !r.cells.is_empty());
+            let before = before.or_else(|| holds.then(Origin::default));
+            out.push(CStep::RowOrigin { sheet, row, before, after });
+        }
+        if a.merges != b.merges {
+            out.push(CStep::Merges { sheet, before: a.merges.clone(), after: b.merges.clone() });
+        }
+        if !same_origin(&a.origin, &b.origin) || a.size != b.size {
+            out.push(CStep::SheetMeta {
+                sheet,
+                before_origin: a.origin.clone(),
+                after_origin: b.origin.clone(),
+                before_size: a.size,
+                after_size: b.size,
+            });
+        }
+        if !same_charts(&a.charts, &b.charts) {
+            out.push(CStep::Charts { sheet, before: a.charts.clone(), after: b.charts.clone() });
+        }
+    }
+
+    /// The steps from the workbook as it is to what it would be.
+    fn back(&self, live: &SheetsView) -> Vec<CStep> {
+        let mut out = Vec::new();
+        let without = self.without.sheets();
+        match self.back_list(live) {
+            // Names that would clash on the way: the whole list at once.
+            None => out.push(CStep::Book { before: live.sheets().to_vec(), after: without.to_vec(), shift: None }),
+            Some(steps) => {
+                out.extend(steps);
+                for (sheet, (b, id)) in without.iter().zip(&self.ids).enumerate() {
+                    let Some(at) = self.now.iter().position(|n| n == id).filter(|_| !self.adopted.contains(id)) else { continue };
+                    // Its name is already back.
+                    let a = &live.sheets()[at];
+                    if a.name == b.name {
+                        self.back_sheet(*id, sheet, a, b, &mut out);
+                    } else {
+                        self.back_sheet(*id, sheet, &Sheet { name: b.name.clone(), ..a.clone() }, b, &mut out);
+                    }
+                }
+            }
+        }
+        let names = |doc: &Document| (crate::names(doc).to_vec(), doc.origin.clone());
+        let (a, b) = (names(&live.doc), names(&self.without.doc));
+        if self.names_changed && (a.0 != b.0 || !same_origin(&a.1, &b.1)) {
+            out.push(CStep::Names { before: Box::new(a), after: Box::new(b) });
+        }
+        for name in &self.parts {
+            if let (Some(a), Some(b)) = (&live.doc.package, &self.without.doc.package) {
+                let (before, after) = (part_bytes(a, name), part_bytes(b, name));
+                if before != after {
+                    out.push(CStep::Part { name: name.clone(), before, after });
+                }
+            }
+        }
+        out
+    }
+}
+
+fn part_bytes(pkg: &office_core::opc::Package, name: &str) -> Vec<u8> {
+    if pkg.has(name) {
+        pkg.part(name).map(<[u8]>::to_vec).unwrap_or_default()
+    } else {
+        Vec::new()
+    }
+}
+
+impl SheetsView {
+    /// Changes by copy `client`, an agent's, can be undone here from now on.
+    pub fn collab_watch(&mut self, client: &str) {
+        self.trail.get_or_insert_default().watch(client);
+    }
+
+    /// Takes back the changes agents' copies `clients` made, from the relay's number `from` on,
+    /// as one change of this copy's; everyone else's stay. With `dry`, only says what it would
+    /// do: `{ changed, kept }`, where `kept` counts the sheets and settings that stay because
+    /// someone else changed the same thing after.
+    pub fn collab_undo(&mut self, clients: &[String], from: u64, dry: bool) -> Value {
+        let trail = collab::trail_since(self, clients, from);
+        let (steps, kept) = self.without(&trail).unwrap_or_default();
+        let changed = steps.len();
+        if changed > 0 && !dry {
+            let undoes = Undoes { clients: clients.to_vec(), from };
+            self.pending_cut = None;
+            collab::undoing(self, Some(undoes.clone()), |v| {
+                let sel = v.sel;
+                for step in &steps {
+                    v.apply(step, false);
+                }
+                v.sel.sheet = v.sel.sheet.min(v.sheets().len().saturating_sub(1));
+                v.record(steps, sel);
+            });
+            self.history.mark_undoes(undoes);
+            self.calc = None;
+            self.recalculate();
+            self.changed(None);
+        }
+        json!({ "changed": changed, "kept": kept })
+    }
+
+    /// The steps from the workbook as it is to what it would be without the agent's changes in
+    /// `trail`. `None` if the workbook isn't where the changes left it.
+    fn without(&self, trail: &[(bool, Arc<Vec<CStep>>)]) -> Option<(Vec<CStep>, usize)> {
+        if trail.is_empty() {
+            return None;
+        }
+        let mut start = SheetsView::scratch(self.doc.clone(), self.kind);
+        for s in trail.iter().rev().flat_map(|(_, steps)| steps.iter().rev()) {
+            if let CStep::Cells { sheet, cells } = s {
+                let there = start.sheets().get(*sheet)?;
+                if cells.iter().any(|(at, _, new)| !same_cell(there.cell(*at), new.as_ref())) {
+                    return None;
+                }
+            }
+            start.apply(s, true);
+        }
+        let start = start.doc;
+        let mut adopted = BTreeSet::new();
+        // Each time around adopts a sheet more, so it ends.
+        loop {
+            let without = SheetsView::scratch(start.clone(), self.kind);
+            let ids: Vec<Id> = (0..without.sheets().len()).collect();
+            let mut walk = Walk {
+                names: ids.iter().map(|&i| (i, without.sheets()[i].name.clone())).collect(),
+                next: ids.len(),
+                now: ids.clone(),
+                ids,
+                without,
+                shifts: HashMap::new(),
+                replaced: BTreeSet::new(),
+                charts: HashMap::new(),
+                chart: 0,
+                adopted: std::mem::take(&mut adopted),
+                adopt: BTreeSet::new(),
+                names_changed: false,
+                parts: BTreeSet::new(),
+                kept: 0,
+            };
+            let done = trail.iter().try_for_each(|(agent, steps)| walk.change(steps, *agent)).and_then(|()| {
+                if walk.adopt.is_empty() {
+                    walk.finish(self)
+                } else {
+                    Ok(())
+                }
+            });
+            if done.is_err() {
+                return Some((Vec::new(), 1));
+            }
+            let more = walk.adopt.difference(&walk.adopted).count();
+            if more == 0 {
+                return Some((walk.back(self), walk.kept + walk.adopted.len()));
+            }
+            adopted = std::mem::take(&mut walk.adopted);
+            adopted.append(&mut walk.adopt);
+        }
+    }
+}

@@ -16,6 +16,7 @@ import { canExportMarkdown, canIncludeInPdfBundle, targetsForKind } from '../lib
 import { showSharePanel, showVersionHistory, useConvertDialog } from '../state/modals'
 import { useRenderReport } from '../state/renderReport'
 import { useAgentsView } from './AgentChat'
+import { AgentUndoButton } from './AgentUndoButton'
 import { canShare, ShareButton, ShareFaces } from './ShareButton'
 import { UpdateButton } from './UpdateButton'
 import { warmEditor } from './editorLoader'
@@ -397,6 +398,7 @@ export function TitleBar() {
       <div className="titlebar-end">
         <AutosaveChip />
         <UpdateButton />
+        <AgentUndoButton tabId={activeId} />
         <ShareFaces />
         <ShareButton />
         <PanelToggles />

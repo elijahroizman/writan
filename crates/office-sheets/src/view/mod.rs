@@ -3,6 +3,7 @@
 //! widths and row heights, number formats, fills and borders, merged cells, formulas worked out
 //! again after each change, and sheets.
 
+mod agents;
 mod autofill;
 mod charts;
 mod collab;
@@ -83,11 +84,12 @@ pub enum CStep {
     /// A sheet hidden or shown.
     HideSheet { sheet: usize, before: bool, after: bool },
     /// A sheet renamed in place (rewritten references go in companion steps).
-    RenameSheet { sheet: usize, before: String, after: String },
+    /// `with` is how many of the steps after it are those (before it, when it's negative).
+    RenameSheet { sheet: usize, before: String, after: String, with: i32 },
     /// A whole sheet (rows or columns added or removed, tables created).
-    Sheet { sheet: usize, before: Box<Sheet>, after: Box<Sheet> },
+    Sheet { sheet: usize, before: Box<Sheet>, after: Box<Sheet>, shift: Option<Shift> },
     /// The sheets themselves (cross-sheet structural edits).
-    Book { before: Vec<Sheet>, after: Vec<Sheet> },
+    Book { before: Vec<Sheet>, after: Vec<Sheet>, shift: Option<Shift> },
     /// A sheet's charts.
     Charts { sheet: usize, before: Vec<office_core::model::Chart>, after: Vec<office_core::model::Chart> },
     /// The workbook's defined names, with the workbook XML they're saved in.
@@ -97,6 +99,19 @@ pub enum CStep {
     },
     /// An imported Excel part whose references changed, outside the editable sheet model.
     Part { name: String, before: Vec<u8>, after: Vec<u8> },
+}
+
+/// The rows or columns a [`CStep::Sheet`] or [`CStep::Book`] inserted (or deleted, for a negative
+/// `n`), so other changes can be told apart from it (see `agents`).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Shift {
+    pub sheet: usize,
+    pub rows: bool,
+    pub at: u32,
+    pub n: i64,
+    /// How many of the steps after it move other sheets' references with it (before it, when
+    /// it's negative).
+    pub with: i32,
 }
 
 fn approx_element_bytes(el: &office_core::xml::Element) -> usize {
@@ -170,7 +185,7 @@ impl Step for CStep {
                 CStep::MoveSheet { .. } | CStep::HideSheet { .. } => 0,
                 CStep::RenameSheet { before, after, .. } => before.capacity() + after.capacity(),
                 CStep::Sheet { before, after, .. } => approx_sheet_bytes(before) + approx_sheet_bytes(after),
-                CStep::Book { before, after } => {
+                CStep::Book { before, after, .. } => {
                     before.iter().map(approx_sheet_bytes).sum::<usize>() + after.iter().map(approx_sheet_bytes).sum::<usize>()
                 }
                 CStep::Charts { before, after, .. } => (before.len() + after.len()) * 1024,
@@ -486,6 +501,8 @@ pub struct SheetsView {
     /// aren't in the undo history, which [`Self::is_dirty`] otherwise goes by.
     pub(crate) others_changed: bool,
     pub(crate) replica: Option<office_engine::collab::Replica<CStep>>,
+    /// The changes made since an agent's first, to undo the agent's (see `agents`).
+    pub(crate) trail: Option<office_engine::trail::Trail<CStep>>,
     pub(crate) journal: Option<office_engine::collab::Journal<CStep>>,
 }
 
@@ -603,7 +620,14 @@ impl SheetsView {
         // With the clock known at open (see set_now), the static cycle pre-check and uncached
         // formula pass share one parsed AST graph, and formula-free workbooks skip evaluation.
         let (has_formulas, circular, calc) = crate::open_evaluate_with_engine(&mut doc, now);
-        let mut view = SheetsView {
+        let mut view = SheetsView { now, circular, has_formulas, calc, ..Self::scratch(doc, kind) };
+        view.note_kept();
+        view
+    }
+
+    /// A workbook to change without showing it: its formulas aren't worked out.
+    pub(crate) fn scratch(doc: Document, kind: Kind) -> SheetsView {
+        SheetsView {
             doc,
             kind,
             measure: Measure::new(),
@@ -618,18 +642,17 @@ impl SheetsView {
             grid_revision: 1,
             cf_cache: HashMap::new(),
             pending_cut: None,
-            now,
-            circular,
-            has_formulas,
-            calc,
+            now: None,
+            circular: Vec::new(),
+            has_formulas: false,
+            calc: None,
             shared_styles: 0,
             shared_dxfs: 0,
             others_changed: false,
             replica: None,
+            trail: None,
             journal: None,
-        };
-        view.note_kept();
-        view
+        }
     }
 
     /// Whether the current values can be exported as they are: a Sheets workbook with no

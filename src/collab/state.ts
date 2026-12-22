@@ -22,6 +22,11 @@ export interface CollabDoc {
   /** Puts a lost change back over what's there now; whether the document changed. */
   collabRestore(id: number): boolean
   collabDismiss(id: number): void
+  /** Changes by copy `client`, an agent's, can be undone here from now on (agentEdits.ts). */
+  collabWatch(client: string): void
+  /** Takes back what `clients` (a JSON list) changed from the relay's number `from` on, or with
+   * `dry` says what that would do, as JSON (`Undone` in agentEdits.ts). */
+  collabUndo(clients: string, from: number, dry: boolean): string
 }
 
 /**
@@ -47,6 +52,8 @@ export interface CollabEngine {
   readonly doc: CollabDoc
   /** Set while shared: told after every change, selection included, to send it. */
   collab: { changed(): void } | null
+  /** For a tab's engine: told when undo found nothing it could take back. */
+  nothingToUndo: (() => void) | null
   refresh(): void
   /** Where the caret or selection is, as JSON, for the others to draw. */
   presence(): string

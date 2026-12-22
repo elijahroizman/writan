@@ -10,6 +10,7 @@ use office_core::model::{
 };
 use office_core::units::{Angle, Emu, FontSize};
 use office_core::xml::{ns, Element};
+use office_engine::collab;
 use office_engine::display::{self, Rect};
 use office_engine::edit::{self, Edit};
 use office_engine::flow::{self, FlowLayout};
@@ -205,7 +206,8 @@ impl SlidesView {
     pub fn undo(&mut self) -> bool {
         let Some(e) = self.history.undo() else { return false };
         if self.replica.is_some() {
-            if !self.shared_replay(e.steps.iter().rev().map(SStep::inverse).collect()) {
+            let steps = e.steps.iter().rev().map(SStep::inverse).collect();
+            if !collab::undoing(self, e.undoes, |v| v.shared_replay(steps)) {
                 return false;
             }
         } else {
@@ -213,6 +215,8 @@ impl SlidesView {
                 self.apply(step, true);
             }
             self.journal_made(e.steps.iter().rev().map(SStep::inverse));
+            let steps: Vec<SStep> = e.steps.iter().rev().flat_map(SStep::taken_back).collect();
+            collab::undoing(self, e.undoes, |v| collab::made_alone(v, steps));
         }
         self.sel = e.before;
         self.clamp_sel();
@@ -222,7 +226,7 @@ impl SlidesView {
     pub fn redo(&mut self) -> bool {
         let Some(e) = self.history.redo() else { return false };
         if self.replica.is_some() {
-            if !self.shared_replay(e.steps.clone()) {
+            if !collab::undoing(self, e.undoes, |v| v.shared_replay(e.steps.clone())) {
                 return false;
             }
         } else {
@@ -230,6 +234,7 @@ impl SlidesView {
                 self.apply(step, false);
             }
             self.journal_made(e.steps.iter().cloned());
+            collab::undoing(self, e.undoes, |v| collab::made_alone(v, e.steps.iter().cloned()));
         }
         self.sel = e.after;
         self.clamp_sel();

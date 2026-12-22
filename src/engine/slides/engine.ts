@@ -303,6 +303,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   run<T = unknown>(cmd: Record<string, unknown> & { cmd: string }): T {
     const out = JSON.parse(this.doc.command(JSON.stringify(cmd))) as T
     this.refresh()
+    this.ran(cmd.cmd, out)
     return out
   }
 

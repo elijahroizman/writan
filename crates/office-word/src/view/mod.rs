@@ -3,6 +3,7 @@
 //! engine breaks lines, lays out tables and edits text; this adds what only Word has: sections
 //! and pages, headers and footers, styles and lists, fields and page numbers.
 
+mod agents;
 mod collab;
 mod commands;
 pub mod extras;
@@ -202,6 +203,8 @@ pub struct WordView {
     /// aren't in the undo history, which [`Self::is_dirty`] otherwise goes by.
     pub(crate) others_changed: bool,
     pub(crate) replica: Option<office_engine::collab::Replica<WStep>>,
+    /// The changes made since an agent's first, to undo the agent's (see `agents`).
+    pub(crate) trail: Option<office_engine::trail::Trail<WStep>>,
     pub(crate) journal: Option<office_engine::collab::Journal<WStep>>,
     /// Changes to the layer's tables to send with the next shared change.
     pub(crate) collab_extra: Vec<serde_json::Value>,
@@ -724,6 +727,7 @@ impl WordView {
             all_plain_lists: false,
             others_changed: false,
             replica: None,
+            trail: None,
             journal: None,
             collab_extra: Vec::new(),
             external_steps: Vec::new(),
