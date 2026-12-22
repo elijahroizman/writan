@@ -1611,6 +1611,48 @@ try {
     })
     const mainThread = summarizeMainThread({ all: await finishProbe(page) })
     console.log(JSON.stringify({ type, file, appMs, firstPaintMs, picturesMs, ...stats, mainThread, errors: logs, failures }, null, 2))
+  } else if (type === 'pptx-photo-tour') {
+    // Going through a deck of camera photos, in the editor and then the slideshow: how soon each
+    // slide's photos show, and what stays in memory after.
+    const file = target ?? `${root}generated/photo-deck.pptx`
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .sc-slide .slide-surface > *', { timeout: 60000 })
+    await page.getByRole('textbox', { name: 'Slide', exact: true }).focus()
+    const stats = await page.evaluate(async () => {
+      const frame = () => new Promise(requestAnimationFrame)
+      const slides = window.__slides.slides.length
+      const turn = async (key, surface, there) => {
+        const start = performance.now()
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { ...key, bubbles: true, cancelable: true }))
+        for (;;) {
+          await frame()
+          if (performance.now() - start > 5000) throw new Error('a slide or its photos did not show')
+          if (!there()) continue
+          const root = document.querySelector(surface)
+          const pictures = [...root.querySelectorAll('.im img')]
+          if (!root.firstElementChild || !pictures.every((img) => img.src)) continue
+          await Promise.all(pictures.map((img) => img.decode().catch(() => {})))
+          return performance.now() - start
+        }
+      }
+      const median = (a) => a.sort((x, y) => x - y)[a.length >> 1]
+      const [editor, show] = [[], []]
+      for (let i = 1; i < slides; i++) {
+        editor.push(await turn({ key: 'PageDown', code: 'PageDown' }, '.view[data-active="true"] .sc-slide .slide-surface', () => window.__slides.state.active === i))
+        await new Promise((r) => setTimeout(r, 250))
+      }
+      const hud = (n) => document.querySelector('.present-hud')?.textContent.trim().startsWith(`${n} /`)
+      const stage = '.present .slide-swap-layer:last-child .slide-surface'
+      await turn({ key: 'Enter', code: 'Enter', ctrlKey: true, shiftKey: true }, stage, () => hud(1))
+      for (let i = 1; i < slides; i++) {
+        await new Promise((r) => setTimeout(r, 250))
+        show.push(await turn({ key: 'ArrowRight', code: 'ArrowRight' }, stage, () => hud(i + 1)))
+      }
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      while (document.querySelector('.present')) await frame()
+      return { slides, editorPhotoMs: median(editor), showPhotoMs: median(show) }
+    })
+    console.log(JSON.stringify({ type, file, ...stats, errors: logs, failures }, null, 2))
   } else if (type === 'pptx-navigation') {
     // Jump outside the mounted filmstrip. Timing setActive alone misses the frame when
     // the new canvas is ready but the sidebar is still showing an empty window.

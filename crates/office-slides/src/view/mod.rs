@@ -612,6 +612,15 @@ impl SlidesView {
         self.doc.package.as_ref()?.part_arc(id).ok()
     }
 
+    /// [`Self::media`] piece by piece (see [`office_core::opc::Package::read_part`]).
+    pub fn read_media(&self, id: &str, sink: &mut dyn FnMut(usize, &[u8]) -> bool) -> bool {
+        if let Some(office_core::model::Media { data: office_core::model::MediaData::Bytes(b), .. }) = self.doc.media(id) {
+            sink(b.len(), b);
+            return true;
+        }
+        self.doc.package.as_ref().is_some_and(|p| p.read_part(id, sink).is_ok())
+    }
+
     pub fn media_type(&self, id: &str) -> Option<String> {
         self.doc.media(id).map(|m| m.content_type.clone()).or_else(|| self.doc.package.as_ref()?.content_type(id).map(str::to_string))
     }

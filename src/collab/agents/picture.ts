@@ -22,8 +22,11 @@ export interface Drawing {
   media: MediaCache
 }
 
-/** Loads the pictures the items show. */
-async function pictures(items: PaintItem[], media: MediaCache): Promise<Map<string, HTMLImageElement>> {
+/** A picture with more pixels than this is a bitmap here: Chromium keeps an `<img>` decoded long after. */
+const MANY_PIXELS = 512 * 1024
+
+/** Loads the pictures the items show. Close the bitmaps among them. */
+async function pictures(items: PaintItem[], media: MediaCache): Promise<Map<string, HTMLImageElement | ImageBitmap>> {
   const ids = new Set<string>()
   const walk = (list: PaintItem[]) => {
     for (const it of list) {
@@ -32,12 +35,20 @@ async function pictures(items: PaintItem[], media: MediaCache): Promise<Map<stri
     }
   }
   walk(items)
-  const out = new Map<string, HTMLImageElement>()
+  const out = new Map<string, HTMLImageElement | ImageBitmap>()
   await Promise.all(
     [...ids].map(async (id) => {
       // A metafile, TIFF or HEIC is converted first, as the editor does.
       const url = await media.load(id)
       if (!url) return
+      const from = media.source(url)
+      if (from?.width && from.height && from.width * from.height > MANY_PIXELS) {
+        const bitmap = await createImageBitmap(from.blob).catch(() => null)
+        if (bitmap) {
+          out.set(id, bitmap)
+          return
+        }
+      }
       const img = new Image()
       img.src = url
       try {
@@ -71,6 +82,7 @@ export async function draw(d: Drawing, scale: number, marks: Mark[] = [], view?:
   ctx.textBaseline = 'alphabetic'
   ctx.textAlign = 'left'
   paint(ctx, d.items, d.styles, images)
+  for (const img of images.values()) if (img instanceof ImageBitmap) img.close()
   if (marks.length) markAll(ctx, marks, textBoxes(ctx, d.items, d.styles), 1 / scale, area)
   return canvas
 }
@@ -150,7 +162,7 @@ export function markAll(ctx: CanvasRenderingContext2D, marks: Mark[], text: Box[
   marks.forEach((m, i) => tag(ctx, m.label, tags[i], px))
 }
 
-function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: StyleSheet, images: Map<string, HTMLImageElement>) {
+function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: StyleSheet, images: Map<string, HTMLImageElement | ImageBitmap>) {
   for (const it of items) {
     switch (it.t) {
       case 'text': {
