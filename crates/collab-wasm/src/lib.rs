@@ -2,7 +2,7 @@
 //!
 //! This is the guest's side of `src-tauri/src/collab/p2p.rs`, which the host's app runs: dial the
 //! host's iroh endpoint at the address the code directory keeps, send the code's key and a name,
-//! wait for the host to let this copy in, then carry the relay's messages, one per
+//! get the two words both people compare (`words.rs`, which the app compiles too), wait for the host to let this copy in, then carry the relay's messages, one per
 //! length-prefixed frame. In a browser iroh has no UDP, so it always goes through n0's relays,
 //! which the host's endpoint is reachable through anyway. The bytes on the stream are the same as
 //! the app's, so a host needs nothing new for a guest in a browser.
@@ -15,6 +15,9 @@ use n0_future::time::timeout;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use wasm_bindgen::prelude::*;
+use words::{dial_error, refusal, GuestSide, HUNG_UP, NO_WORDS, UNEXPECTED};
+
+mod words;
 
 /// Names Writan's stream to iroh (`ALPN` in p2p.rs).
 const ALPN: &[u8] = b"writan/collab/1";
@@ -69,9 +72,17 @@ fn is_false(v: &bool) -> bool {
 struct Answer {
     ok: bool,
     waiting: bool,
+    commit: Option<words::Value>,
+    value: Option<words::Value>,
     token: String,
     seat: String,
-    message: String,
+    error: String,
+}
+
+/// The guest's second frame, once it has the host's `commit` (`Reveal` in p2p.rs).
+#[derive(Serialize)]
+struct Reveal {
+    value: words::Value,
 }
 
 async fn write_frame(send: &mut SendStream, payload: &[u8]) -> Result<(), String> {
@@ -163,8 +174,8 @@ fn error(message: impl Into<String>) -> JsError {
 }
 
 /// Joins the session `entry` (the directory's `endpointAddr`, as JSON) as `name`, with
-/// this build's `engine` (scripts/engine-id.mjs). `waiting` is
-/// called once the host has been asked; the promise resolves once they let this copy in. After
+/// this build's `engine` (scripts/engine-id.mjs). `waiting` is called with the two words once the
+/// host has been asked, unless this copy has a `seat` already; the promise resolves once they let this copy in. After
 /// that `on_message` gets each relay message (a string for JSON text, or a `Uint8Array` for a
 /// binary snapshot envelope), and `on_closed` why the connection ended, once.
 #[wasm_bindgen]
@@ -235,7 +246,24 @@ pub async fn join(
     Ok(Guest { tx, token: answer.token, seat: answer.seat })
 }
 
-/// Dials the host, asks to join, and waits for their answer.
+/// The host's next answer, within `wait`, without repeating what the host wrote or closed the
+/// connection with (`next_answer` in p2p.rs).
+async fn next_answer(recv: &mut RecvStream, wait: Duration) -> Result<Answer, String> {
+    let mut buf = Vec::new();
+    let got =
+        timeout(wait, read_frame_into(recv, MAX_JOIN_FRAME, &mut buf)).await.map_err(|_| "The person sharing didn’t answer.".to_owned())?;
+    if !got.unwrap_or(false) {
+        return Err(HUNG_UP.to_owned());
+    }
+    let a: Answer = serde_json::from_slice(&buf).map_err(|_| UNEXPECTED.to_owned())?;
+    if a.error.is_empty() {
+        Ok(a)
+    } else {
+        Err(refusal(&a.error).to_owned())
+    }
+}
+
+/// Dials the host, asks to join, and waits for their answer (`join` in p2p.rs).
 async fn admit(
     endpoint: &Endpoint,
     entry: &Entry,
@@ -246,34 +274,33 @@ async fn admit(
     waiting: &js_sys::Function,
 ) -> Result<(Connection, SendStream, RecvStream, Answer), String> {
     let unreachable = |e: String| format!("Couldn’t reach the person sharing: {e}");
-    let (conn, send, mut recv) = timeout(HANDSHAKE, async {
-        let conn = endpoint.connect(entry.addr.clone(), ALPN).await.map_err(|e| unreachable(e.to_string()))?;
-        let (mut send, recv) = conn.open_bi().await.map_err(|e| unreachable(e.to_string()))?;
+    let hung_up = |_| HUNG_UP.to_owned();
+    let (conn, mut send, mut recv) = timeout(HANDSHAKE, async {
+        let conn = endpoint.connect(entry.addr.clone(), ALPN).await.map_err(|e| unreachable(dial_error(&e.to_string()).to_owned()))?;
+        let (mut send, recv) = conn.open_bi().await.map_err(|_| HUNG_UP.to_owned())?;
         let join = Join { session: &entry.session, key: &entry.key, name, seat, resume, engine };
-        write_frame(&mut send, serde_json::to_string(&join).unwrap_or_default().as_bytes()).await?;
+        write_frame(&mut send, serde_json::to_string(&join).unwrap_or_default().as_bytes()).await.map_err(hung_up)?;
         Ok::<_, String>((conn, send, recv))
     })
     .await
     .map_err(|_| unreachable("it took too long".into()))??;
-    let mut wait = HANDSHAKE;
-    let mut buf = Vec::new();
-    loop {
-        let got = timeout(wait, read_frame_into(&mut recv, MAX_JOIN_FRAME, &mut buf))
-            .await
-            .map_err(|_| "The person sharing didn’t answer.".to_owned())??;
-        if !got {
-            return Err("The person sharing closed the connection.".to_owned());
-        }
-        let text = std::str::from_utf8(&buf).map_err(|_| "Frame isn't UTF-8.".to_owned())?;
-        let a: Answer = serde_json::from_str(text).map_err(|_| "The person sharing sent something unexpected.".to_owned())?;
-        if a.ok {
-            return Ok((conn, send, recv, a));
-        }
-        if !a.waiting {
-            conn.close(0u32.into(), b"");
-            return Err(if a.message.is_empty() { "Couldn’t join.".into() } else { a.message });
-        }
-        let _ = waiting.call0(&JsValue::NULL);
-        wait = APPROVAL;
+    let mut a = next_answer(&mut recv, HANDSHAKE).await?;
+    if seat.is_none_or(str::is_empty) {
+        let commitment = a.commit.ok_or(NO_WORDS)?;
+        let (me, host) = (endpoint.id(), conn.remote_id());
+        let side = GuestSide::new(me.as_bytes(), host.as_bytes(), &entry.session, commitment)?;
+        let reveal = Reveal { value: side.value() };
+        write_frame(&mut send, serde_json::to_string(&reveal).unwrap_or_default().as_bytes()).await.map_err(hung_up)?;
+        a = next_answer(&mut recv, HANDSHAKE).await?;
+        let value = a.value.filter(|_| a.waiting).ok_or(UNEXPECTED)?;
+        let words = side.open(&value).ok_or(UNEXPECTED)?;
+        let _ = waiting.call1(&JsValue::NULL, &JsValue::from_str(&words));
     }
+    if a.waiting {
+        a = next_answer(&mut recv, APPROVAL).await?;
+    }
+    if !a.ok {
+        return Err(UNEXPECTED.to_owned());
+    }
+    Ok((conn, send, recv, a))
 }

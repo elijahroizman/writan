@@ -2660,6 +2660,44 @@ button.section-title:hover {
   margin-left: auto;
 }
 
+/* The two words both people compare before one lets the other in (components/JoinWords.tsx):
+   a line of their own, big enough to read out. */
+.join-words {
+  flex-basis: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 12px;
+  border-radius: var(--radius);
+  background: var(--field);
+  color: var(--fg-muted);
+  font-size: 12.5px;
+  line-height: 1.35;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.join-words strong {
+  color: var(--fg);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.25;
+  word-spacing: 0.2em;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.arrival.join-request:has(.join-words) {
+  flex-wrap: wrap;
+  width: 320px;
+  padding: 12px;
+}
+
+.arrival.join-request:has(.join-words) .arrival-text {
+  flex: 1;
+}
+
 /* A change of yours that someone else's beat (collab/LostChanges.tsx): it stays until it's
    dismissed or put back, and its buttons take clicks. */
 .arrival.lost-change {

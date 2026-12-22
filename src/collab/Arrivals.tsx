@@ -1,5 +1,6 @@
 // The top right corner, under the title bar's share button: who's asking to join a document
-// shared from here, a person or someone's AI agent, to let in or not; and a note when someone
+// shared from here, a person or someone's AI agent, to let in or not, with the two words to compare
+// for a person (JoinWords.tsx); and a note when someone
 // joins or leaves. A request stays until it's answered or they stop waiting. A note's clicks go
 // through it and it takes no focus, so it never gets in the way of typing; it goes away by itself
 // (session.ts `arrive`). Changes of this person's that someone else's beat show here too, above
@@ -7,6 +8,7 @@
 
 import type { CSSProperties } from 'react'
 import { AGENTS, type AgentId } from './agents/identity'
+import { JoinWords } from '../components/JoinWords'
 import { Button } from '../components/ui'
 import { stripExtension } from '../lib/kinds'
 import { useWorkspace } from '../state/workspace'
@@ -37,7 +39,7 @@ export function Arrivals() {
         const color = r.agent && r.agent in AGENTS ? AGENTS[r.agent as AgentId].color : colorFor(r.name)
         const title = titleOf(r.tabId)
         return (
-          <div key={r.request} className="arrival join-request" role="alertdialog" aria-label={`${r.name} wants to join`} style={{ '--peer': color } as CSSProperties}>
+          <div key={r.request} className="arrival join-request" role="alertdialog" aria-label={`${r.name} wants to join`} aria-describedby={r.words ? `words-${r.request}` : undefined} style={{ '--peer': color } as CSSProperties}>
             <PeerAvatar peer={{ client: r.request, name: r.name, color, ...(r.agent ? { agent: r.agent } : {}) }} />
             <span className="arrival-text">
               <span className="arrival-who">
@@ -45,6 +47,7 @@ export function Arrivals() {
               </span>
               {title && <span className="arrival-doc">{title}</span>}
             </span>
+            {r.words && <JoinWords id={`words-${r.request}`} words={r.words} name={r.name} />}
             <span className="join-request-actions">
               <Button onClick={() => void letIn(r.tabId, r.request, false)}>Deny</Button>
               <Button variant="primary" onClick={() => void letIn(r.tabId, r.request, true)}>

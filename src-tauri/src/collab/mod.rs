@@ -151,6 +151,9 @@ struct JoinRequestEvent<'a> {
     name: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     agent: Option<&'a str>,
+    /// For a person: the two words on their screen too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    words: Option<&'a str>,
     waiting: bool,
 }
 
@@ -178,6 +181,12 @@ impl Frames {
         let _ = self.0.send(InvokeResponseBody::Raw(data.to_vec()));
     }
 
+    /// The two words the person sharing sees too, before anything else when joining with a code.
+    fn words(&self, words: String) {
+        let body = serde_json::json!({ "words": words }).to_string();
+        let _ = self.0.send(InvokeResponseBody::Json(body));
+    }
+
     fn closed(&self, reason: String) {
         let body = serde_json::json!({ "closed": reason }).to_string();
         let _ = self.0.send(InvokeResponseBody::Json(body));
@@ -195,6 +204,7 @@ impl<R: Runtime> HostEvents for AppHostEvents<R> {
         session: &str,
         name: &str,
         agent: Option<&str>,
+        words: Option<&str>,
         waiting: bool,
     ) {
         let event = JoinRequestEvent {
@@ -202,6 +212,7 @@ impl<R: Runtime> HostEvents for AppHostEvents<R> {
             session,
             name,
             agent,
+            words,
             waiting,
         };
         let _ = self.app.emit("collab-join-request", event);
@@ -668,7 +679,8 @@ pub async fn collab_connect(
 /// Joins a session found in the directory or on the network (`writan-p2p://…` from `collab_find`),
 /// as `name`, and
 /// returns the connection's id, the session's token for the hello and the seat for this person's
-/// agents. If the host lets guests in themselves, this waits for them. `attempt` goes up with each
+/// agents. The two words both people see come first (`Frames::words`), then this waits for the host
+/// to let this copy in. `attempt` goes up with each
 /// join from the Join dialog, for `collab_cancel_joins`.
 ///
 /// An AI agent in this app joins a document its person joined with their `seat` and which `agent`
@@ -691,7 +703,11 @@ pub async fn collab_connect_p2p(
         Some(attempt) => Some(start_join(conn, attempt)?),
         None => None,
     };
-    let (on_message, on_closed) = (Frames(events.clone()), Frames(events));
+    let (on_words, on_message, on_closed) = (
+        Frames(events.clone()),
+        Frames(events.clone()),
+        Frames(events),
+    );
     let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let closed_cb = closed.clone();
     let guest = p2p::Guest {
@@ -704,6 +720,7 @@ pub async fn collab_connect_p2p(
     let joined = p2p::connect(
         invite,
         guest,
+        move |words| on_words.words(words),
         move |frame| match frame {
             p2p::Frame::Text(data) => on_message.message(data),
             p2p::Frame::Binary(data) => on_message.binary(data),
