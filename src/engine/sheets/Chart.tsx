@@ -276,8 +276,8 @@ function scaleOf(data: number[], axis: ChartAxis | undefined, count: number, { f
   else {
     const near = !zero && span > 0 && span <= Math.max(Math.abs(lo), Math.abs(hi)) / 6
     const [low, high] = [lo, hi]
-    lo = low >= 0 ? (near ? low - span / 2 : 0) : low - (Math.max(high, 0) - low) / 20
-    hi = high <= 0 ? (near ? high + span / 2 : 0) : high + (high - Math.min(low, 0)) / 20
+    lo = low >= 0 ? (near ? low - span / 20 : 0) : low - (Math.max(high, 0) - low) / 20
+    hi = high <= 0 ? (near ? high + span / 20 : 0) : high + (high - Math.min(low, 0)) / 20
   }
   lo = axis?.min ?? (axis?.max !== undefined && lo >= axis.max ? axis.max - 1 : lo)
   hi = axis?.max ?? (hi <= lo ? lo + 1 : hi)
