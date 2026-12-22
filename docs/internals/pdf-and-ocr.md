@@ -20,6 +20,10 @@ The Form section counts fillable fields: text, check box, radio button, combo an
 
 PDFium writes a picture again for each stamp that shows it, and keeps objects nothing uses any more, such as drawings an edit replaced and what a deleted page drew. `compact` (`src/editors/pdf/engine/compact.ts`) takes both out of each saved, extracted and flattened file, in the same buffer. Pictures count as the same only when their bytes, settings and masks all match. In an encrypted file they're compared in a decrypted copy, made only when pictures or pages were added since it was opened and two pictures have the same size and settings. A file PDFium didn't lay out as expected is saved as PDFium wrote it, and so is one with a certificate signature whose byte range still fits. An unchanged document never gets this far: the editor saves its original bytes. `tests/properties/pdf-compact.test.mjs` checks this.
 
+## XMP metadata
+
+PDFium drops the `/Filter` of a compressed XMP stream without decompressing it, and writes the metadata of an encrypted file unencrypted, so readers can't use either. `hideMetadata` (`src/editors/pdf/engine/metadata.ts`) gives those streams another `/Type` of the same length before PDFium opens the file, so it writes them like any other stream, and `showMetadata` puts the type back in each saved, extracted and flattened file. An encrypted file that says its metadata isn't encrypted is left as it is. In a file with an uncompressed PDF attached, metadata after the attachment isn't protected, since it could be the attachment's own. `tests/properties/pdf-metadata.test.mjs` checks this.
+
 ## PDF crash recovery
 
 The editor stores annotation, form and page edits in a write-ahead log. When a PDF opens, the editor replays the log in order after any password prompt. If an edit fails, the editor keeps the changes it already applied and warns the user before it clears the pending edits from the tab.
