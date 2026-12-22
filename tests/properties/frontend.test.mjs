@@ -1115,6 +1115,7 @@ test('an equation’s paths are text on a dark page, a shape’s are a fill', ()
 })
 
 const { itemsHtml } = await load('engine/paint.ts')
+const { host } = await load('engine/host.ts')
 const { parseGradient, gradientAt } = await load('engine/gradient.ts')
 
 test('a gradient that fills a line is ink on a dark page, a shape’s is a fill', () => {
@@ -1149,11 +1150,18 @@ test('a gradient that fills a line is ink on a dark page, a shape’s is a fill'
     () => 'blob:ok',
   )
   const rust = readText(new URL('../../crates/office-engine/src/html.rs', import.meta.url), 'utf8')
-  const wanted = [.../const EFFECTS: &str = concat!\(([^]*?)\n    \);/.exec(rust)[1].matchAll(/"((?:[^"\\]|\\.)*)",/g)].map((m) => m[1].replaceAll('\\"', '"')).join('')
-  assert.equal(effects, wanted)
+  const wanted = (name) => [...new RegExp(`const ${name}: &str = concat!\\(([^]*?)\\n    \\);`).exec(rust)[1].matchAll(/"((?:[^"\\]|\\.)*)",/g)].map((m) => m[1].replaceAll('\\"', '"')).join('')
+  assert.equal(effects, wanted('EFFECTS'))
+  // For WebKit, a box's shadow is a picture too.
+  host.boxShadows = false
+  const box = { ...at, x: 2, w: 90, h: 40.5, tint: '#abcdef', blur: 1.78, alpha: 0.4, round: [0.67, 8.67, 6.67], m: [1.02, 0, 0, 1, 3, 4], items: [] }
+  assert.equal(itemsHtml([box], { prefix: 'w0_', top: () => 0 }, () => undefined), wanted('BOX_PICTURE'))
+  host.boxShadows = true
   // On a dark page a shadow is dark, as the text over it is light.
   assert.ok(darkHtml('<span class="w0_1" style="left:0px;top:0px;color:#dddddd;background:none">cast</span>', DARK).includes(`;color:${mapCss('#dddddd', 'fill', DARK)};background:none"`))
   assert.ok(darkHtml('<div class="rc" style="left:0px;box-shadow:9px 0 4px;color:#dddddd"></div>', DARK).includes(`;color:${mapCss('#dddddd', 'fill', DARK)}"`))
+  const picture = (color) => `<div class="rc" style="left:0px;background:url('data:image/svg+xml,%3Csvg%3E%3Cg color=%22%23${color}%22%3E') 0 0/9px 9px no-repeat"></div>`
+  assert.equal(darkHtml(picture('dddddd'), DARK), picture(mapCss('#dddddd', 'fill', DARK).slice(1)))
   const lineShadow = darkHtml('<path class="sh" fill="none" d="M0 0" stroke="#000000"/>', DARK)
   assert.ok(lineShadow.includes(`fill="none" d="M0 0" stroke="${mapCss('#000000', 'fill', DARK)}"`), lineShadow)
   const [white, black] = [(role) => mapCss('#ffffff', role, DARK), (role) => mapCss('#000000', role, DARK)]

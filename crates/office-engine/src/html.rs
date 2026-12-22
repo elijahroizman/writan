@@ -237,7 +237,9 @@ fn write_items<F>(
                 }
                 out.push_str("\"></div>");
             }
-            Item::Layer(l) if l.tint.is_some() && l.blur > 0.0 && l.items.iter().all(|i| matches!(i, Item::Path { .. })) => cast(out, l),
+            Item::Layer(l) if l.tint.is_some() && l.blur > 0.0 && l.items.iter().all(|i| matches!(i, Item::Path { .. })) => {
+                cast(out, l, host.box_shadows())
+            }
             Item::Layer(l) => {
                 put(out, "<div class=\"gr\" style=\"left:~px;top:~px;width:~px;height:~px", &[l.x, l.y, l.w, l.h], &[]);
                 push_layer(out, l);
@@ -269,17 +271,20 @@ fn dash_attr(dash: &str, q: &str) -> String {
 #[inline(never)]
 pub fn put(out: &mut String, text: &str, numbers: &[f64], strings: &[&str]) {
     let (mut numbers, mut strings) = (numbers.iter(), strings.iter());
-    for piece in text.split_inclusive(['~', '^']) {
-        if let Some(before) = piece.strip_suffix('~') {
-            out.push_str(before);
+    let mut from = 0;
+    for (i, b) in text.bytes().enumerate() {
+        if b != b'~' && b != b'^' {
+            continue;
+        }
+        out.push_str(&text[from..i]);
+        from = i + 1;
+        if b == b'~' {
             number(out, numbers.next().copied().unwrap_or(0.0));
-        } else if let Some(before) = piece.strip_suffix('^') {
-            out.push_str(before);
-            escaped(out, strings.next().unwrap_or(&""));
         } else {
-            out.push_str(piece);
+            escaped(out, strings.next().unwrap_or(&""));
         }
     }
+    out.push_str(&text[from..]);
 }
 
 #[inline(never)]
@@ -352,53 +357,66 @@ fn push_matrix(out: &mut String, l: &Layer, past: f64) {
     out.push(')');
 }
 
-/// A shadow or glow of outlines alone, which most are: a box's own shadow, or its color through a
-/// picture of the outlines blurred. WebKit without a graphics card takes many times as long to blur elements, and that's what the
-/// Linux app draws with on such a computer.
-fn cast(out: &mut String, l: &Layer) {
+/// A shadow or glow of outlines alone, which most are: a box's own shadow, or a picture of the
+/// outlines blurred. Chromium draws both fast, but each picture takes it memory.
+/// WebKit without a graphics card, which is how it is on some Linux computers, draws only pictures
+/// fast.
+fn cast(out: &mut String, l: &Layer, box_shadows: bool) {
+    let round = l.round.filter(|_| box_shadows);
     // Room for the blur on each side.
     let past = (l.blur * 3.0).ceil() + 1.0;
     let (w, h) = (l.w + 2.0 * past, l.h + 2.0 * past);
     // The style sheets place what's in a `gr`.
-    let class = if l.round.is_some() { "gr" } else { "rc" };
+    let class = if round.is_some() { "gr" } else { "rc" };
     put(out, "<div class=\"^\" style=\"left:~px;top:~px;width:~px;height:~px", &[l.x - past, l.y - past, w, h], &[class]);
-    if let Some(alpha) = l.alpha {
-        put(out, ";opacity:~", &[alpha], &[]);
-    }
     push_matrix(out, l, past);
-    let tint = l.tint.as_deref().unwrap_or("#000");
-    if let Some([inset, rx, ry]) = l.round {
-        // CSS leaves a shadow out where its box is, so the box is out of sight on the left.
+    let tint = l.tint.as_deref().unwrap_or("#000000");
+    let alpha = l.alpha.unwrap_or(1.0);
+    if let Some([inset, rx, ry]) = round {
+        // CSS leaves a shadow out where its box is, so the box is out of sight on the left. How solid
+        // the shadow is is in its color, as `opacity` would have it drawn apart first.
         let (at, side) = (past + inset, 2.0 * inset);
+        let a = (alpha * 255.0).round() as u8;
+        let clear: String = [a >> 4, a & 15].iter().map(|d| char::from(b"0123456789abcdef"[*d as usize])).collect();
         put(
             out,
-            ";overflow:hidden\"><div class=\"rc\" style=\"left:~px;top:~px;width:~px;height:~px;border-radius:~px/~px;box-shadow:~px 0 ~px;color:^\"></div></div>",
+            ";overflow:hidden\"><div class=\"rc\" style=\"left:~px;top:~px;width:~px;height:~px;border-radius:~px/~px;box-shadow:~px 0 ~px;color:^^\"></div></div>",
             &[at - w, at, l.w - side, l.h - side, rx, ry, w, 2.0 * l.blur],
-            &[tint],
+            &[tint, &clear],
         );
         return;
     }
-    out.push_str(";-webkit-mask:");
+    out.push_str(";background:");
     put(out, SVG, &[w, h], &[]);
     put(
         out,
-        "%3Cfilter id=%22f%22 filterUnits=%22userSpaceOnUse%22 x=%22~%22 y=%22~%22 width=%22~%22 height=%22~%22%3E%3CfeGaussianBlur stdDeviation=%22~%22/%3E%3C/filter%3E%3Cg filter=%22url(%23f)%22 transform=%22translate(~ ~)%22 stroke-linejoin=%22round%22%3E",
-        &[-past, -past, w, h, l.blur, past, past],
-        &[],
+        "%3Cfilter id=%22f%22 filterUnits=%22userSpaceOnUse%22 x=%22~%22 y=%22~%22 width=%22~%22 height=%22~%22%3E%3CfeGaussianBlur stdDeviation=%22~%22/%3E%3C/filter%3E%3Cg filter=%22url(%23f)%22 transform=%22translate(~ ~)%22 stroke-linejoin=%22round%22 ^opacity=%22~%22 fill=%22currentColor%22 color=%22%23^%22%3E",
+        &[-past, -past, w, h, l.blur, past, past, alpha],
+        // One rectangle needs no drawing apart first either.
+        &[if l.round.is_some() { "fill-" } else { "" }, tint.trim_start_matches('#')],
     );
-    for item in &l.items {
+    if let Some([inset, rx, ry]) = l.round {
+        let side = 2.0 * inset;
+        put(
+            out,
+            "%3Crect x=%22~%22 y=%22~%22 width=%22~%22 height=%22~%22 rx=%22~%22 ry=%22~%22/%3E",
+            &[inset, inset, l.w - side, l.h - side, rx, ry],
+            &[],
+        );
+    }
+    for item in l.items.iter().filter(|_| l.round.is_none()) {
         let Item::Path { x, y, d, fill, stroke, sw, dash, .. } = item else { continue };
         put(out, "%3Cpath transform=%22translate(~ ~)%22 d=%22^%22", &[*x, *y], &[d]);
         if fill.is_none() {
             out.push_str(" fill=%22none%22");
         }
         if stroke.is_some() {
-            put(out, " stroke=%22%23000%22 stroke-width=%22~%22", &[*sw], &[]);
+            put(out, " stroke=%22currentColor%22 stroke-width=%22~%22", &[*sw], &[]);
             out.push_str(&dash_attr(dash, "%22"));
         }
         out.push_str("/%3E");
     }
-    put(out, "%3C/g%3E%3C/svg%3E') 0 0/~px ~px no-repeat;background:^\"></div>", &[w, h], &[tint]);
+    put(out, "%3C/g%3E%3C/svg%3E') 0 0/~px ~px no-repeat\"></div>", &[w, h], &[]);
 }
 
 /// Escapes `&`, `<`, `>`, and `"` for HTML text and double-quoted attribute values.
@@ -451,7 +469,13 @@ fn push_num(out: &mut String, v: f64) {
     }
     let int_part = abs / 100;
     let frac = (abs % 100) as u8;
-    let _ = write!(out, "{int_part}");
+    let (mut digits, mut at, mut rest) = ([0u8; 20], 20, int_part);
+    while rest > 0 || at == 20 {
+        at -= 1;
+        digits[at] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+    }
+    digits[at..].iter().for_each(|d| out.push(char::from(*d)));
     if frac != 0 {
         out.push('.');
         let d1 = b'0' + (frac / 10);
@@ -477,6 +501,8 @@ mod tests {
         assert_eq!(fmt(0.0), "0");
         assert_eq!(fmt(-0.001), "0");
         assert_eq!(fmt(12.0), "12");
+        assert_eq!(fmt(0.5), "0.5");
+        assert_eq!(fmt(-9_007_199_254.75), "-9007199254.75");
         assert_eq!(fmt(12.3), "12.3");
         assert_eq!(fmt(12.346), "12.35");
         assert_eq!(fmt(-12.346), "-12.35");
@@ -675,19 +701,29 @@ mod tests {
         assert!(html.contains("<div class=\"gr\" style=\"left:0px;top:0px;width:3px;height:4px;opacity:0.5;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%223%22 height=%224%22%3E%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%221.5%22 stroke-dasharray=%226 4%22 d=%22M0 0L3 4%22/%3E%3C/svg%3E') 0 0/3px 4px no-repeat\"><div class=\"rc ik\" style=\"left:0px;top:0px;width:3px;height:4px;background:#123456\"></div></div>"));
         // As tests/properties/frontend.test.mjs has them from paint.ts.
         assert!(html.contains(EFFECTS), "{html}");
+        let boxed = items.iter().find_map(|i| if let Item::Layer(l) = i { l.round.map(|_| l) } else { None }).unwrap();
+        let mut picture = String::new();
+        cast(&mut picture, boxed, false);
+        assert_eq!(picture, BOX_PICTURE);
     }
+
+    const BOX_PICTURE: &str = concat!(
+        "<div class=\"rc\" style=\"left:-5px;top:-7px;width:104px;height:54.5px;transform-origin:7px 7px;transform:matrix(1.02,0,0,1,3,4);background:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22104%22 height=%2254.5%22%3E",
+        "%3Cfilter id=%22f%22 filterUnits=%22userSpaceOnUse%22 x=%22-7%22 y=%22-7%22 width=%22104%22 height=%2254.5%22%3E%3CfeGaussianBlur stdDeviation=%221.78%22/%3E%3C/filter%3E%3Cg filter=%22url(%23f)%22 transform=%22translate(7 7)%22 stroke-linejoin=%22round%22 fill-opacity=%220.4%22 fill=%22currentColor%22 color=%22%23abcdef%22%3E",
+        "%3Crect x=%220.67%22 y=%220.67%22 width=%2288.66%22 height=%2239.16%22 rx=%228.67%22 ry=%226.67%22/%3E%3C/g%3E%3C/svg%3E') 0 0/104px 54.5px no-repeat\"></div>",
+    );
 
     const EFFECTS: &str = concat!(
         "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;transform-origin:0 0;transform:matrix(1.02,0,0,1,3,4);filter:blur(2.5px)\">",
         "<svg class=\"pa\" style=\"left:0px;top:0px\"><path class=\"sh\" fill=\"#abcdef\" d=\"M0 0L9 9\" stroke=\"none\"/></svg>",
         "<span class=\"w0_1\" style=\"left:0px;top:229.86px;color:#abcdef;background:none\">cast</span>",
         "<div class=\"rc\" style=\"left:1px;top:2px;width:80px;height:50px;-webkit-mask:url('blob:ok') -20px 0px/100px 50px no-repeat;background:#abcdef\"></div></div>",
-        "<div class=\"rc\" style=\"left:-8px;top:-9px;width:27px;height:27px;opacity:0.4;transform-origin:9px 9px;transform:matrix(1,0,0,1,3,4);-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2227%22 height=%2227%22%3E",
-        "%3Cfilter id=%22f%22 filterUnits=%22userSpaceOnUse%22 x=%22-9%22 y=%22-9%22 width=%2227%22 height=%2227%22%3E%3CfeGaussianBlur stdDeviation=%222.5%22/%3E%3C/filter%3E%3Cg filter=%22url(%23f)%22 transform=%22translate(9 9)%22 stroke-linejoin=%22round%22%3E",
-        "%3Cpath transform=%22translate(0 0)%22 d=%22M0 0L9 9%22/%3E%3Cpath transform=%22translate(1 2)%22 d=%22M0 0%22 fill=%22none%22 stroke=%22%23000%22 stroke-width=%221.5%22 stroke-dasharray=%226 4%22/%3E",
-        "%3C/g%3E%3C/svg%3E') 0 0/27px 27px no-repeat;background:#abcdef\"></div>",
-        "<div class=\"gr\" style=\"left:-5px;top:-7px;width:104px;height:54.5px;opacity:0.4;transform-origin:7px 7px;transform:matrix(1.02,0,0,1,3,4);overflow:hidden\">",
-        "<div class=\"rc\" style=\"left:-96.33px;top:7.67px;width:88.66px;height:39.16px;border-radius:8.67px/6.67px;box-shadow:104px 0 3.56px;color:#abcdef\"></div></div>",
+        "<div class=\"rc\" style=\"left:-8px;top:-9px;width:27px;height:27px;transform-origin:9px 9px;transform:matrix(1,0,0,1,3,4);background:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2227%22 height=%2227%22%3E",
+        "%3Cfilter id=%22f%22 filterUnits=%22userSpaceOnUse%22 x=%22-9%22 y=%22-9%22 width=%2227%22 height=%2227%22%3E%3CfeGaussianBlur stdDeviation=%222.5%22/%3E%3C/filter%3E%3Cg filter=%22url(%23f)%22 transform=%22translate(9 9)%22 stroke-linejoin=%22round%22 opacity=%220.4%22 fill=%22currentColor%22 color=%22%23abcdef%22%3E",
+        "%3Cpath transform=%22translate(0 0)%22 d=%22M0 0L9 9%22/%3E%3Cpath transform=%22translate(1 2)%22 d=%22M0 0%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%221.5%22 stroke-dasharray=%226 4%22/%3E",
+        "%3C/g%3E%3C/svg%3E') 0 0/27px 27px no-repeat\"></div>",
+        "<div class=\"gr\" style=\"left:-5px;top:-7px;width:104px;height:54.5px;transform-origin:7px 7px;transform:matrix(1.02,0,0,1,3,4);overflow:hidden\">",
+        "<div class=\"rc\" style=\"left:-96.33px;top:7.67px;width:88.66px;height:39.16px;border-radius:8.67px/6.67px;box-shadow:104px 0 3.56px;color:#abcdef66\"></div></div>",
         "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%228%22 height=%228%22%3E%3Cpath d=%22M0 0H1V1H0Z%22/%3E%3C/svg%3E') 0 0/8px 8px\"></div>",
         "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;-webkit-mask:linear-gradient(0deg,rgba(0,0,0,0.5) 0%,rgba(0,0,0,0) 35%)\"></div>",
         "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%229%22 height=%229%22%3E",

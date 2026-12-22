@@ -416,7 +416,9 @@ fn listed(stops: impl Iterator<Item = Stop>) -> String {
     if let [only] = stops[..] {
         stops.push(only);
     }
-    stops.iter().map(|(at, c)| text(",^ ~%", &[at * 100.0], &[&c.css()])).collect()
+    let mut out = String::with_capacity(stops.len() * 15);
+    stops.iter().for_each(|(at, c)| office_engine::html::put(&mut out, ",^ ~%", &[at * 100.0], &[&c.css()]));
+    out
 }
 
 /// Between two colors: `rgb` gives how far each channel is (told whether it gets lighter).
@@ -441,7 +443,7 @@ fn ramp(stops: Vec<Stop>) -> Vec<Stop> {
         let more = if a.rgb == b.rgb {
             1
         } else if bright {
-            8
+            EIGHTHS
         } else if a.alpha != b.alpha {
             6
         } else {
@@ -451,9 +453,9 @@ fn ramp(stops: Vec<Stop>) -> Vec<Stop> {
             let t = k as f64 / more as f64;
             // Of three colors, the second half is the first the other way round.
             let c = if bright && i == 1 {
-                blend(b, a, |up| lean(1.0 - t, up), 1.0 - t)
+                blend(b, a, |up| lean(EIGHTHS - k, up), 1.0 - t)
             } else {
-                blend(a, b, |up| if bright { lean(t, up) } else { t }, t)
+                blend(a, b, |up| if bright { lean(k, up) } else { t }, t)
             };
             out.push((p + (q - p) * t, c));
         }
@@ -462,17 +464,40 @@ fn ramp(stops: Vec<Stop>) -> Vec<Stop> {
     out
 }
 
-fn lean(t: f64, lighter: bool) -> f64 {
+/// How many steps the curve between two colors is drawn in.
+const EIGHTHS: usize = 8;
+
+/// How far a channel is after `k` eighths of the way: each eighth to the power 1.875, worked out
+/// ahead because a slide's gradients ask for hundreds.
+fn lean(k: usize, lighter: bool) -> f64 {
+    const CURVE: [f64; EIGHTHS + 1] = [
+        0.0,
+        0.020263118041422026,
+        0.07432544468767006,
+        0.15896760345189917,
+        0.2726269331663144,
+        0.4142619379621124,
+        0.5830957404157936,
+        0.7785116203958615,
+        1.0,
+    ];
     if lighter {
-        1.0 - (1.0 - t).powf(1.875)
+        1.0 - CURVE[EIGHTHS - k]
     } else {
-        t.powf(1.875)
+        CURVE[k]
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_curve_is_a_power() {
+        for k in 0..=EIGHTHS {
+            assert!((lean(k, false) - (k as f64 / 8.0).powf(1.875)).abs() < 1e-12);
+        }
+    }
     use office_core::drawing::Rgb;
 
     fn solid(r: u8, g: u8, b: u8) -> Rgba {
