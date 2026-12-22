@@ -1180,6 +1180,8 @@ impl WordView {
             _ => (0..body.len() as u32).filter(|&i| paginate::block_has_note_ref(&body[i as usize])).collect(),
         });
         let edited = match dirty {
+            // Sections came or went, and with them headers and chapter numbers.
+            _ if !reusable => None,
             Dirty::Clean => Some((0..0, 0)),
             Dirty::Blocks { first, end, delta, .. } => Some((first..end, delta)),
             Dirty::Full => None,

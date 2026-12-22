@@ -201,8 +201,8 @@ pub(crate) struct ChangeIds {
     high: BTreeSet<u64>,
     author: String,
     date: Option<String>,
-    /// The ids handed out, while there's no name to sign them with.
-    unsigned: Option<Vec<String>>,
+    /// The ids handed out here so far, while there's no name to sign them with.
+    unsigned: Option<BTreeSet<String>>,
 }
 
 /// The highest id Word itself writes (a 32-bit number). Ids past it in a file don't move where
@@ -223,24 +223,30 @@ impl ChangeIds {
         }
         self.next = id.saturating_add(1);
         if let Some(unsigned) = &mut self.unsigned {
-            unsigned.push(id.to_string());
+            unsigned.insert(id.to_string());
         }
         Change { id: id.to_string(), author: self.author.clone(), date: self.date.clone() }
     }
+
+    /// Whether a change is this copy's author's. With no name yet, only the ones made here are:
+    /// Word signs changes "Author" too, when it leaves out who made them.
+    fn own(&self, author: &str, id: &str) -> bool {
+        author == self.author && self.unsigned.as_ref().is_none_or(|made| made.contains(id))
+    }
+
+    /// [`Self::own`] for a change's markup.
+    fn own_mark(&self, el: &Element) -> bool {
+        self.own(el.attr_ns(ns::W, "author").unwrap_or(""), el.attr_ns(ns::W, "id").unwrap_or(""))
+    }
 }
 
-/// Text that joins a change of `author`'s next to it takes that change; other text gets a new
-/// one for each stretch of it. `mark` is the change on a run, if it has one.
-struct Stretches<'a> {
-    author: &'a str,
+/// Text that joins a change of the author's next to it takes that change; other text gets a new
+/// one for each stretch of it.
+struct Stretches {
     current: Option<Change>,
 }
 
-impl Stretches<'_> {
-    fn mine(&self, c: Option<&Change>) -> Option<Change> {
-        c.filter(|c| c.author == self.author).cloned()
-    }
-
+impl Stretches {
     fn change(&mut self, ids: &mut ChangeIds) -> Change {
         self.current.get_or_insert_with(|| ids.take()).clone()
     }
@@ -258,10 +264,9 @@ fn insert_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) {
     }
     let i = text::boundary(p, a);
     let j = text::boundary(p, b);
-    let author = ids.author.clone();
     let inserted = |k: usize, like: usize| match (p.content.get(k), p.content.get(like)) {
         (Some(Inline::Text(r)), Some(Inline::Text(l))) if r.tracked.deleted.is_none() && r.link == l.link => {
-            r.tracked.inserted.clone().filter(|c| c.author == author)
+            r.tracked.inserted.clone().filter(|c| ids.own(&c.author, &c.id))
         }
         _ => None,
     };
@@ -273,7 +278,7 @@ fn insert_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) {
     let whole = p.content[i..j].iter().all(|x| matches!(x, Inline::Text(r) if Some(&r.link) == first_link.as_ref()));
     let before = i.checked_sub(1).and_then(|k| inserted(k, i));
     let after = if whole && j > i { inserted(j, j - 1) } else { None };
-    let mut s = Stretches { author: &author, current: before.or(after).map(|c| *c) };
+    let mut s = Stretches { current: before.or(after).map(|c| *c) };
     let mut link = None;
     for inline in &mut p.content[i..j] {
         match inline {
@@ -320,9 +325,10 @@ fn delete_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) -> u32
     }
     let i = text::boundary(p, a);
     let mut end = text::boundary(p, b);
-    let author = ids.author.clone();
     let deleted = |k: usize, like: usize| match (p.content.get(k), p.content.get(like)) {
-        (Some(Inline::Text(r)), Some(Inline::Text(l))) if r.link == l.link => r.tracked.deleted.clone().filter(|c| c.author == author),
+        (Some(Inline::Text(r)), Some(Inline::Text(l))) if r.link == l.link => {
+            r.tracked.deleted.clone().filter(|c| ids.own(&c.author, &c.id))
+        }
         _ => None,
     };
     let kept = |x: &Inline| match x {
@@ -338,7 +344,7 @@ fn delete_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) -> u32
     let whole = one_link && !p.content[i..end].iter().any(kept);
     let before = i.checked_sub(1).and_then(|k| deleted(k, i));
     let after = if whole && end > i { deleted(end, end - 1) } else { None };
-    let mut s = Stretches { author: &author, current: before.or(after).map(|c| *c) };
+    let mut s = Stretches { current: before.or(after).map(|c| *c) };
     let mut removed = 0;
     let mut k = i;
     let mut link = None;
@@ -355,7 +361,7 @@ fn delete_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) -> u32
                 s.breaks();
                 false
             }
-            Inline::Text(r) if s.mine(r.tracked.inserted.as_deref()).is_some() => true,
+            Inline::Text(r) if r.tracked.inserted.as_ref().is_some_and(|c| ids.own(&c.author, &c.id)) => true,
             Inline::Text(r) => {
                 r.tracked.deleted = Some(Box::new(s.change(ids)));
                 false
@@ -364,7 +370,7 @@ fn delete_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) -> u32
                 s.breaks();
                 false
             }
-            Inline::Raw { xml } if xml.is(ns::W, "ins") && xml.attr_ns(ns::W, "author") == Some(author.as_str()) => true,
+            Inline::Raw { xml } if xml.is(ns::W, "ins") && ids.own_mark(xml) => true,
             Inline::Raw { xml } if can_wrap(xml) => {
                 s.breaks();
                 *xml = wrap_deleted(xml, &ids.take());
@@ -426,7 +432,7 @@ fn format_in_para(old: &Paragraph, new: &mut Paragraph, ids: &mut ChangeIds, the
         let n = text::inline_len(inline);
         if let Inline::Text(r) = inline {
             let before = text::props_at(old, at + 1);
-            let own = r.tracked.inserted.as_ref().is_some_and(|c| c.author == ids.author);
+            let own = r.tracked.inserted.as_ref().is_some_and(|c| ids.own(&c.author, &c.id));
             let has = r.origin.get().and_then(|o| o.path(ns::W, &["rPr", "rPrChange"])).is_some();
             if n > 0 && before != r.props && !own && !has {
                 let mut o = r.origin.get().cloned().filter(|o| o.is(ns::W, "r")).unwrap_or_else(|| Element::new(ns::W, "r"));
@@ -648,9 +654,7 @@ impl WordView {
             }
         };
         self.history.each_step(&mut sign);
-        if let Some(trail) = &mut self.trail {
-            trail.each_step(&mut sign);
-        }
+        // The agents' trail isn't changed: the signing goes on it below, after the changes it signs.
         if steps.is_empty() {
             return;
         }
@@ -762,7 +766,14 @@ impl WordView {
             std::hash::Hash::hash(r.client(), &mut h);
             std::hash::Hasher::finish(&h) % 999 + 1
         });
-        ChangeIds { next, site, high, author: self.author_name(), date: self.now.clone(), unsigned: self.author.is_empty().then(Vec::new) }
+        ChangeIds {
+            next,
+            site,
+            high,
+            author: self.author_name(),
+            date: self.now.clone(),
+            unsigned: self.author.is_empty().then(|| self.unsigned.borrow().clone()),
+        }
     }
 
     /// Keeps where `ids` got to, for the next edit.
@@ -795,7 +806,7 @@ impl WordView {
             if props.child(ns::W, "del").is_some() {
                 return true;
             }
-            if props.child(ns::W, "ins").is_some_and(|e| e.attr_ns(ns::W, "author") == Some(&self.author_name())) {
+            if props.child(ns::W, "ins").is_some_and(|e| self.change_ids().own_mark(e)) {
                 return false;
             }
         }
@@ -815,7 +826,6 @@ impl WordView {
             return Edit { splices: Vec::new(), selection: Some(Selection::caret(from)) };
         }
         let mut ids = self.change_ids();
-        let mine = ids.author.clone();
         let root = self.blocks_mut(self.story);
         let paths = pos::paras_between(root, &from.path, &to.path);
         let mut splices = Vec::new();
@@ -834,7 +844,7 @@ impl WordView {
                 if next.is_some() {
                     match mark_changes(p) {
                         (_, Some(_)) => {}
-                        (Some(c), None) if c.author == mine => join = true,
+                        (Some(c), None) if ids.own(&c.author, &c.id) => join = true,
                         _ => delete_mark(p, &ids.take()),
                     }
                 }

@@ -3877,3 +3877,30 @@ fn tracked_changes_made_before_theres_a_name_are_signed_when_it_comes() {
     let xml = String::from_utf8(saved.part("word/document.xml").unwrap().to_vec()).unwrap();
     assert!(xml.contains(r#"w:author="Bea""#) && !xml.contains(r#"w:author="Author""#), "{xml}");
 }
+
+#[test]
+fn a_change_signed_author_in_the_file_isnt_yours_for_having_no_name() {
+    // Word signs changes "Author" when it leaves out who made them.
+    let body = r#"<w:p><w:ins w:id="5" w:author="Author"><w:r><w:t>draft</w:t></w:r></w:ins></w:p>"#;
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&markup_bytes(body)).unwrap();
+    v.layout(&mut host);
+    v.set_tracking(true);
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 5)));
+    v.insert_text(" te");
+    v.insert_text("xt");
+    assert!(v.state().unsigned);
+    // Deleting it marks it, and takes what was typed here right out.
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 7) });
+    v.backspace(false);
+    v.set_author("Ada");
+    let mark = |c: &Option<Box<office_core::model::Change>>| c.as_ref().map(|c| c.author.clone());
+    let runs: Vec<_> = (pos::para(v.body(), &Path::top(0)).unwrap().content.iter())
+        .filter_map(|i| match i {
+            office_core::model::Inline::Text(r) => Some((r.text.clone(), mark(&r.tracked.inserted), mark(&r.tracked.deleted))),
+            _ => None,
+        })
+        .collect();
+    let (author, ada) = (Some("Author".to_string()), Some("Ada".to_string()));
+    assert_eq!(runs, [("draft".to_string(), author, ada.clone()), ("ext".to_string(), ada, None)]);
+}
