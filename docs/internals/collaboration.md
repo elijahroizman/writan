@@ -155,6 +155,16 @@ While a document is shared from the app, its session is also kept in a file on t
 
 **It goes when sharing ends**, however that happens. What was still waiting then isn't sent any more, only the ending. The host never got those changes, so whoever made one is told it didn't arrive, and nobody who was just joining is given a copy that has it. After a crash the file is left, and the next launch deletes it (`clear_left`), since nothing can resume it. What the host hadn't saved is in crash recovery, as for any document. Files that another Writan has open or a later one wrote are left alone.
 
+## When a guest quits or crashes
+
+Coming back needs the guest's Writan to stay open. If it goes while something is unsent, [crash recovery](../../src/lib/recovery.ts) has their copy: the document as they had it, everyone's changes and their own unsent ones. At the next launch it opens as an unsaved document named “… (your copy)” (`guest` in `RecoveredDoc`). It isn't shared, and nothing merges it into the shared one.
+
+- **After a crash** it's there by itself, up to about a second before.
+- **When they quit**, Writan first waits up to 3 seconds for the changes to go. If they don't, it says what it keeps and what becomes of it, with **Quit** and **Cancel** (`confirmCopiesKept` in `App.tsx`). **Install and restart** does the same.
+- **In a browser** nothing is kept. Closing the page while something is unsent brings up the browser's own question, and leaving anyway loses it.
+
+Closing only the tab still asks whether to save a copy, and keeps nothing.
+
 ## Removing someone
 
 The host removes a guest from the Share panel, whether they're connected or away. What goes is their seat: the secret they got when they were let in, which their copy comes back with and their agents join with. The host keeps only its SHA-256 (`hashed` in `relay.rs`), and so does the session's file.
