@@ -12,12 +12,16 @@ pub(crate) use writan_server::files::*;
 /// Commands that touch the disk are `async`: Tauri runs plain commands on the main thread, so
 /// reading a big file there would freeze the window, and several reads would queue behind each other.
 ///
-/// A path on another computer (`remote:<id>:<path>`) is read there (`remote/`).
+/// A path on another computer (`remote:<id>:<path>`) is read there (`remote/`). With `hold`, its
+/// server keeps the version it sends, for a document someone is about to edit.
 #[tauri::command(async)]
-pub fn read_file(path: String) -> Result<Response, String> {
+pub fn read_file(path: String, hold: Option<bool>) -> Result<Response, String> {
     if let Some((id, there)) = crate::remote::split(&path) {
-        let bytes =
-            crate::remote::client::block(crate::remote::client::read(id.into(), there.into()))?;
+        let bytes = crate::remote::client::block(crate::remote::client::read(
+            id.into(),
+            there.into(),
+            hold.unwrap_or(false),
+        ))?;
         crate::remote::delta::remember(&path, &bytes);
         return Ok(Response::new(bytes));
     }
@@ -72,7 +76,8 @@ fn history_worker() -> &'static std::sync::mpsc::SyncSender<HistoryJob> {
 /// With `x-keep-current`, the file on disk goes into version history first, whether or not
 /// history is on, and nothing is saved if it can't be kept.
 /// With an `x-history` header the save is also kept in version history (see history.rs),
-/// named by the percent-encoded `x-history-label` if there is one.
+/// named by the percent-encoded `x-history-label` if there is one. With `x-hold`, a server keeps the
+/// saved version for the edits made after it.
 #[tauri::command(async)]
 pub fn write_file<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -96,6 +101,8 @@ pub fn write_file<R: tauri::Runtime>(
             history: header("x-history").is_some(),
             label: header("x-history-label").map(percent_decode).transpose()?,
             keep_current,
+            hold: (header("x-hold").is_some() && crate::remote::servers::is_server(id))
+                .then(crate::remote::client::holder),
             ..Default::default()
         };
         let saved = crate::remote::client::block(crate::remote::client::write(

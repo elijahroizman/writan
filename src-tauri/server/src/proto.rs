@@ -74,6 +74,10 @@ pub enum Request {
         offset: u64,
         #[serde(default)]
         stamp: Option<String>,
+        /// Hold the version sent for this app, as `Hold` does, before `Read` says it all went:
+        /// someone may edit it from the moment it arrives.
+        #[serde(default)]
+        hold: Option<String>,
     },
     Save(Save),
     /// A file's versions, newest first.
@@ -143,6 +147,13 @@ pub struct Save {
     /// Put what the save replaces in version history first, or don't save.
     #[serde(default)]
     pub keep_current: bool,
+    /// Hold the saved version for this app, as `Hold` does: the edits after it are made on it.
+    #[serde(default)]
+    pub hold: Option<String>,
+    /// A save as a new file fails even if the one there has the same bytes. For apps before
+    /// `PROTO` 2, which mean it that way.
+    #[serde(skip)]
+    pub strict: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

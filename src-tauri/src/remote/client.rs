@@ -50,6 +50,9 @@ const RETRY_SERVER: [u64; 5] = [1, 2, 5, 10, 30];
 /// Requests that come together with a failed connection share the failure instead of each trying.
 const JUST_FAILED: Duration = Duration::from_secs(2);
 
+/// How long to wait before watching files again when that stopped by itself.
+const REWATCH: Duration = Duration::from_secs(5);
+
 /// How long a file on its way may stand still. A server that stops answering while `ssh` stays
 /// connected isn't noticed any other way.
 const STALLED: Duration = Duration::from_secs(60);
@@ -385,7 +388,7 @@ async fn watch(id: &str, open: &writan_server::mux::Opener) {
                 return std::future::pending().await;
             }
             let Ok(mut stream) = open.open().await else {
-                return std::future::pending().await;
+                return tokio::time::sleep(REWATCH).await;
             };
             let asked = Request::Watch {
                 paths: paths.clone(),
@@ -396,8 +399,9 @@ async fn watch(id: &str, open: &writan_server::mux::Opener) {
             while let Ok(c) = proto::read_json::<Changed>(&mut stream, MAX_REQUEST).await {
                 tell(json!({ "type": "changed", "path": join(id, &c.path), "sha256": c.sha256 }));
             }
-            // The connection's end is noticed elsewhere.
-            std::future::pending::<()>().await;
+            // The connection's end is noticed elsewhere. If only this ended, start it again: what
+            // changed meanwhile is told then.
+            tokio::time::sleep(REWATCH).await;
         };
         tokio::select! {
             () = listen => {}
@@ -448,7 +452,7 @@ type Writing = Box<dyn AsyncWrite + Send + Unpin>;
 async fn stream(id: &str) -> Result<(Writing, Reading), Failure> {
     if is_server(id) {
         let link = server(id, false).await.map_err(Failure::Answer)?;
-        let stream = link.open.open().await.map_err(Failure::Connection)?;
+        let stream = step(link.open.open()).await?;
         let (recv, send) = tokio::io::split(stream);
         return Ok((Box::new(send), Box::new(recv)));
     }
@@ -547,10 +551,21 @@ fn words(f: Failure) -> String {
     }
 }
 
+/// One step of a transfer, which has to get done in `STALLED`.
+async fn step<T>(work: impl Future<Output = Result<T, String>>) -> Result<T, Failure> {
+    match tokio::time::timeout(STALLED, work).await {
+        Ok(done) => done.map_err(Failure::Connection),
+        Err(_) => Err(Failure::Connection("nothing moved for a minute".into())),
+    }
+}
+
+/// Says that this side has sent everything.
+async fn finish(send: &mut Writing) -> Result<(), Failure> {
+    step(async { send.shutdown().await.map_err(|e| e.to_string()) }).await
+}
+
 async fn send_request(send: &mut Writing, req: &Request) -> Result<(), Failure> {
-    proto::write_json(send, req)
-        .await
-        .map_err(Failure::Connection)
+    step(proto::write_json(send, req)).await
 }
 
 async fn receive(recv: &mut Reading, limit: Duration) -> Result<Value, Failure> {
@@ -570,7 +585,7 @@ async fn request(id: &str, req: &Request) -> Result<Value, String> {
     twice(id, || async move {
         let (mut send, mut recv) = stream(id).await?;
         send_request(&mut send, req).await?;
-        let _ = send.shutdown().await;
+        finish(&mut send).await?;
         receive(&mut recv, ANSWER).await
     })
     .await
@@ -584,10 +599,8 @@ async fn pieces(
     mut got: impl FnMut(usize),
 ) -> Result<(), Failure> {
     loop {
-        let piece = tokio::time::timeout(STALLED, proto::read_frame(recv, CHUNK))
-            .await
-            .map_err(|_| Failure::Connection("nothing came for a minute".into()))?
-            .map_err(Failure::Connection)?
+        let piece = step(proto::read_frame(recv, CHUNK))
+            .await?
             .ok_or_else(|| Failure::Connection("the file didn't all arrive".into()))?;
         if piece.is_empty() {
             return Ok(());
@@ -605,7 +618,7 @@ async fn request_bytes(id: &str, req: &Request) -> Result<Vec<u8>, String> {
     twice(id, || async move {
         let (mut send, mut recv) = stream(id).await?;
         send_request(&mut send, req).await?;
-        let _ = send.shutdown().await;
+        finish(&mut send).await?;
         let size = receive(&mut recv, SAVED).await?;
         let mut all = Vec::new();
         pieces(&mut recv, &mut all, |_| {}).await?;
@@ -646,12 +659,13 @@ type Download = Arc<OnceCell<Result<Arc<Vec<u8>>, String>>>;
 /// Files on their way, so asking for one again meanwhile doesn't fetch it twice.
 static DOWNLOADS: LazyLock<Mutex<HashMap<String, Download>>> = LazyLock::new(Default::default);
 
-pub async fn read(id: String, path: String) -> Result<Vec<u8>, String> {
-    let key = join(&id, &path);
+/// With `hold`, the server keeps the version it sends for this computer's edits.
+pub async fn read(id: String, path: String, hold: bool) -> Result<Vec<u8>, String> {
+    let key = format!("{hold} {}", join(&id, &path));
     let downloads = || DOWNLOADS.lock().unwrap_or_else(|e| e.into_inner());
     let cell = downloads().entry(key.clone()).or_default().clone();
     let result = cell
-        .get_or_init(|| async { download(&id, &path).await.map(Arc::new) })
+        .get_or_init(|| async { download(&id, &path, hold).await.map(Arc::new) })
         .await
         .clone();
     {
@@ -677,12 +691,12 @@ fn progress(id: &str, path: &str, total: u64) -> impl FnMut(usize) {
     }
 }
 
-async fn download(id: &str, path: &str) -> Result<Vec<u8>, String> {
+async fn download(id: &str, path: &str, hold: bool) -> Result<Vec<u8>, String> {
     if !new_proto(id).await? {
         return twice(id, || async move {
             let (mut send, mut recv) = stream(id).await?;
             send_request(&mut send, &Request::Read { path: path.into() }).await?;
-            let _ = send.shutdown().await;
+            finish(&mut send).await?;
             receive(&mut recv, ANSWER).await?;
             proto::read_frame(&mut recv, MAX_FILE)
                 .await
@@ -698,7 +712,7 @@ async fn download(id: &str, path: &str) -> Result<Vec<u8>, String> {
     let mut changes = 0;
     loop {
         let had = bytes.len();
-        match piece_of(id, path, &mut bytes, &mut stamp).await {
+        match piece_of(id, path, hold, &mut bytes, &mut stamp).await {
             Ok(true) => return Ok(bytes),
             // It was saved by something else while it was read.
             Ok(false) => {
@@ -729,6 +743,7 @@ async fn download(id: &str, path: &str) -> Result<Vec<u8>, String> {
 async fn piece_of(
     id: &str,
     path: &str,
+    hold: bool,
     bytes: &mut Vec<u8>,
     stamp: &mut Option<String>,
 ) -> Result<bool, Failure> {
@@ -737,9 +752,10 @@ async fn piece_of(
         path: path.into(),
         offset: bytes.len() as u64,
         stamp: stamp.clone(),
+        hold: (hold && is_server(id)).then(holder),
     };
     send_request(&mut send, &req).await?;
-    let _ = send.shutdown().await;
+    finish(&mut send).await?;
     let opened: Opened = parse(receive(&mut recv, ANSWER).await?).map_err(Failure::Answer)?;
     if opened.offset != bytes.len() as u64 {
         bytes.clear();
@@ -747,9 +763,7 @@ async fn piece_of(
     *stamp = Some(opened.stamp);
     bytes.reserve((opened.size.min(MAX_FILE as u64) as usize).saturating_sub(bytes.len()));
     pieces(&mut recv, bytes, progress(id, path, opened.size)).await?;
-    let end: Read = proto::read_json(&mut recv, MAX_REQUEST)
-        .await
-        .map_err(Failure::Connection)?;
+    let end: Read = step(proto::read_json(&mut recv, MAX_REQUEST)).await?;
     Ok(!end.changed && end.sha256 == sha256_hex(bytes))
 }
 
@@ -758,6 +772,9 @@ pub async fn write(id: String, mut save: Save, bytes: Vec<u8>) -> Result<String,
     save.sha256 = sha256_hex(&bytes);
     save.size = bytes.len() as u64;
     let sha256 = save.sha256.clone();
+    // Over a file whatever is in it (Save As): sent again after a lost answer, it could replace
+    // what someone saved in between.
+    let blind = save.expected.is_none() && !save.create;
     if !new_proto(&id).await? {
         if save.keep_current {
             return Err("The Writan on that computer is too old to keep the other version, so nothing was replaced. Update it, or choose Keep both.".into());
@@ -767,24 +784,25 @@ pub async fn write(id: String, mut save: Save, bytes: Vec<u8>) -> Result<String,
             expected_sha256: save.expected,
             no_clobber: save.create,
         };
-        let (id, req, bytes) = (&id, &req, &bytes);
-        return twice(id, || async move {
-            let (mut send, mut recv) = stream(id).await?;
+        let (at, req, bytes) = (&id, &req, &bytes);
+        let exchange = || async move {
+            let (mut send, mut recv) = stream(at).await?;
             send_request(&mut send, req).await?;
+            // One frame for all of it, however long that takes.
             proto::write_frame(&mut send, bytes)
                 .await
                 .map_err(Failure::Connection)?;
-            let _ = send.shutdown().await;
+            finish(&mut send).await?;
             receive(&mut recv, SAVED).await
-        })
-        .await
-        .map_err(words)
-        .and_then(parse);
+        };
+        let done = if blind {
+            once(&id, exchange).await
+        } else {
+            twice(&id, exchange).await
+        };
+        return done.map_err(words).and_then(parse);
     }
     let path = save.path.clone();
-    // Over a file whatever is in it (Save As): sent again after a lost answer, it could replace
-    // what someone saved in between.
-    let blind = save.expected.is_none() && !save.create;
     let req = Request::Save(save);
     let (at, req, path, all) = (&id, &req, &path, &bytes);
     let exchange = || async move {
@@ -792,9 +810,7 @@ pub async fn write(id: String, mut save: Save, bytes: Vec<u8>) -> Result<String,
         send_request(&mut send, req).await?;
         let mut have = 0;
         if all.len() as u64 > INLINE {
-            send.flush()
-                .await
-                .map_err(|e| Failure::Connection(e.to_string()))?;
+            step(async { send.flush().await.map_err(|e| e.to_string()) }).await?;
             let staged: Staged =
                 parse(receive(&mut recv, ANSWER).await?).map_err(Failure::Answer)?;
             have = usize::try_from(staged.have).unwrap_or(0).min(all.len());
@@ -807,7 +823,7 @@ pub async fn write(id: String, mut save: Save, bytes: Vec<u8>) -> Result<String,
         })
         .await
         .map_err(Failure::Connection)?;
-        let _ = send.shutdown().await;
+        finish(&mut send).await?;
         receive(&mut recv, SAVED).await
     };
     let done = if blind {
@@ -984,7 +1000,7 @@ pub fn server_answer(question: String, answer: Option<String>) {
 }
 
 /// A name for this computer that says nothing about it, for its holds on servers.
-fn holder() -> String {
+pub fn holder() -> String {
     let key = Config::load().client_key().public().to_string();
     sha256_hex(key.as_bytes())[..16].to_owned()
 }

@@ -180,9 +180,15 @@ fn over_ssh_files_open_save_and_survive_a_drop() {
     assert!(entries.iter().any(|e| e.path == join(&id, &path)));
 
     assert_eq!(
-        block(client::read(id.clone(), path.clone())).unwrap(),
+        block(client::read(id.clone(), path.clone(), false)).unwrap(),
         b"one"
     );
+    // Opened to edit, the version that was sent is held: saved over with history off, it's there.
+    let held = block(client::read(id.clone(), path.clone(), true)).unwrap();
+    std::fs::write(&file, b"by vi").unwrap();
+    let base = client::base(id.clone(), path.clone(), sha256_hex(&held));
+    assert_eq!(block(base).unwrap(), b"one");
+    std::fs::write(&file, b"one").unwrap();
     put(&id, &path, b"two", Some(b"one")).unwrap();
     assert_eq!(std::fs::read(&file).unwrap(), b"two");
     let refused = put(&id, &path, b"three", Some(b"one")).unwrap_err();
@@ -218,7 +224,7 @@ fn over_ssh_files_open_save_and_survive_a_drop() {
     wait_for(&events, |e| e["state"] == "online");
     put(&id, &path, &big, Some(b"by vim")).unwrap();
     assert!(std::fs::read(&file).unwrap() == big);
-    assert!(block(client::read(id.clone(), path.clone())).unwrap() == big);
+    assert!(block(client::read(id.clone(), path.clone(), false)).unwrap() == big);
 
     // A damaged helper isn't run: it's replaced.
     let bin = sshd.home().join("data/writan-server/bin");

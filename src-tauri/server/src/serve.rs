@@ -33,9 +33,9 @@ pub trait Access: Send + Sync + 'static {
     /// Why `open` said no.
     fn refusal(&self, path: &str) -> String;
     fn state(&self) -> &State;
-    /// Whether `path` may still be opened, for a request that stays open while settings change.
-    fn still(&self, path: &str) -> bool {
-        self.open(path).is_some()
+    /// `open` with the settings as they are now, for a request that stays open while they change.
+    fn open_now(&self, path: &str) -> Option<PathBuf> {
+        self.open(path)
     }
 }
 
@@ -144,7 +144,8 @@ pub async fn request<A: Access>(
             path,
             offset,
             stamp,
-        } => open(send, access, path, offset, stamp).await,
+            hold,
+        } => open(send, access, path, offset, stamp, hold).await,
         Request::Save(save) => receive(recv, send, access, save).await,
         Request::Read { path } => {
             let access = access.clone();
@@ -333,6 +334,7 @@ async fn open<A: Access>(
     path: String,
     offset: u64,
     stamp: Option<String>,
+    hold: Option<String>,
 ) -> Result<(), String> {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Piece, Failed>>(4);
     let access = access.clone();
@@ -382,10 +384,20 @@ async fn open<A: Access>(
                     return Ok(());
                 }
             }
+            let sha256 = history::format_sha256(hasher.finalize());
+            let mut moved = false;
+            if let Some(who) = hold {
+                // A server that can't keep it (a full disk) still lets the file be opened.
+                let state = access.state();
+                let held = state.lock().and_then(|_one| {
+                    history::hold(&state.history(), &who, &full, &sha256).map_err(|e| e.to_string())
+                });
+                moved = held == Ok(false);
+            }
             let end = Read {
-                sha256: history::format_sha256(hasher.finalize()),
+                sha256,
                 // By its path: a save by another program may have put a new file there.
-                changed: at != meta.len() || files::stamp_text(&full) != Some(now),
+                changed: moved || at != meta.len() || files::stamp_text(&full) != Some(now),
             };
             let _ = tx.blocking_send(Ok(Piece::End(end)));
             Ok(())
@@ -427,42 +439,36 @@ async fn watch<A: Access>(
     access: &Arc<A>,
     paths: Vec<String>,
 ) -> Result<(), String> {
-    type Seen = Vec<(String, PathBuf, Option<String>)>;
-    let start: Seen = paths
+    let mut seen: Vec<(String, Option<String>)> = paths
         .into_iter()
         .take(MAX_WATCHED)
-        .filter_map(|p| access.open(&p).map(|full| (p, full, None)))
+        .filter(|p| access.open(p).is_some())
+        .map(|p| (p, None))
         .collect();
-    let paths: Vec<String> = start.iter().map(|(path, ..)| path.clone()).collect();
-    // Looks at every file, and answers with the ones that changed since the last look. The first
-    // time that's all of them: they may have changed while nobody watched.
-    let look = |mut seen: Seen| {
-        blocking(move || {
+    answer(send, Ok(Value::Null)).await?;
+    let mut end = [0u8; 1];
+    loop {
+        let access = access.clone();
+        // Looks at every file, and says which changed since the last look. The first time that's
+        // all of them: they may have changed while nobody watched. Where a path leads, and whether
+        // it may be opened, is asked anew each time.
+        let look = blocking(move || {
             let mut changed = Vec::new();
-            for (path, full, stamp) in &mut seen {
-                let now = files::stamp_text(full);
+            for (path, stamp) in &mut seen {
+                let full = access.open_now(path).ok_or_else(|| access.refusal(path))?;
+                let now = files::stamp_text(&full);
                 if now != *stamp {
                     changed.push(Changed {
                         path: path.clone(),
-                        sha256: history::sha256_file(full).ok(),
+                        sha256: history::sha256_file(&full).ok(),
                     });
                 }
                 *stamp = now;
             }
             Ok((seen, changed))
-        })
-    };
-    let failed = |f: Failed| f.error;
-    answer(send, Ok(Value::Null)).await?;
-    let mut seen = start;
-    let mut end = [0u8; 1];
-    loop {
-        // No longer shared, or no longer with this computer.
-        if !paths.iter().all(|p| access.still(p)) {
-            return Ok(());
-        }
+        });
         let changed;
-        (seen, changed) = look(seen).await.map_err(failed)?;
+        (seen, changed) = look.await.map_err(|f| f.error)?;
         for c in &changed {
             proto::write_json(send, c).await?;
         }
@@ -582,19 +588,13 @@ async fn write<A: Access>(
     let access = access.clone();
     let result = blocking(move || {
         let full = reach(&*access, &path)?;
-        // Those apps mean it: not even a file with the same bytes counts as theirs.
-        if create && full.exists() {
-            return Err(Failed::from(format!(
-                "“{}” already exists.",
-                display_name(&path)
-            )));
-        }
         let save = Save {
             sha256: history::sha256_hex(&bytes),
             size: bytes.len() as u64,
             path,
             expected,
             create,
+            strict: true,
             ..Save::default()
         };
         commit(&*access, &full, Bytes::Memory(bytes), &save).map_err(|mut f| {
