@@ -333,10 +333,23 @@ export type Method = keyof Api
 
 export type Request = { id: number; method: Method; args: unknown[]; priority: number } | { cancel: number }
 
-export type Response = { id: number; result?: unknown; error?: { message: string; code?: number }; undrawn?: UndrawnText[] }
+export type Response = { id: number; result?: unknown; error?: { message: string; code?: number }; undrawn?: UndrawnText[]; wantsFonts?: number[] }
+
+/** A `PageFont` charset: Latin beyond Western Europe, Greek, Cyrillic and Hebrew, all in one font. */
+export const WESTERN = 0
+
+/** A font for text whose own isn't in the file. */
+export interface PageFont {
+  /** WESTERN, or PDFium's number for Japanese (128), Korean (129), simplified (134) or traditional Chinese (136). */
+  charset: number
+  name: string
+  /** TrueType. */
+  data: Uint8Array
+}
 
 export interface Boot {
   boot: true
+  fonts: PageFont[]
   module?: WebAssembly.Module
   wasmUrl: string
 }

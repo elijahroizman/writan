@@ -2,7 +2,7 @@
 // hands all of its memory back; the compiled WebAssembly module is shared between them.
 
 import wasmUrl from '@embedpdf/pdfium/pdfium.wasm?url'
-import type { Api, Bitmap, Boot, Method, OpenResult, Request, Response, UndrawnText } from './protocol'
+import type { Api, Bitmap, Boot, Method, OpenResult, Request, PageFont, Response, UndrawnText } from './protocol'
 import { Priority } from './protocol'
 
 export { Priority }
@@ -42,12 +42,12 @@ function compileOnce() {
 
 type Pending = { resolve: (v: unknown) => void; reject: (e: unknown) => void; done?: () => void }
 
-function startWorker() {
+function startWorker(fonts: PageFont[]) {
   runningWorkers++
   // The worker script loads while the WebAssembly compiles.
   const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module', name: 'pdfium' })
   void compileOnce().then((module) => {
-    const boot: Boot = { boot: true, module, wasmUrl: new URL(wasmUrl, location.href).href }
+    const boot: Boot = { boot: true, fonts, module, wasmUrl: new URL(wasmUrl, location.href).href }
     worker.postMessage(boot)
   })
   return worker
@@ -64,6 +64,9 @@ export class PdfEngine {
   /** Called once for letters someone typed that no font has, so the PDF can't show them. */
   onMissingLetters: ((letters: string) => void) | null = null
   private told = new Set<string>()
+  /** Called when fonts came for text the pages were drawn without. They count once the file is reopened: see `suspend`. */
+  onFonts: (() => void) | null = null
+  private fonts: PageFont[] = []
 
   private constructor(worker: Worker) {
     this.worker = worker
@@ -80,7 +83,7 @@ export class PdfEngine {
   }
 
   static async create(): Promise<PdfEngine> {
-    const engine = new PdfEngine(startWorker())
+    const engine = new PdfEngine(startWorker([]))
     if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) testEngines.add(engine)
     return engine
   }
@@ -102,7 +105,7 @@ export class PdfEngine {
   private resume() {
     this.resuming ??= (async () => {
       const s = this.suspended!
-      const worker = startWorker()
+      const worker = startWorker(this.fonts)
       if (this.destroyed) {
         worker.terminate()
         return workerStopped()
@@ -151,6 +154,7 @@ export class PdfEngine {
   private onResponse(res: Response) {
     const p = this.pending.get(res.id)
     this.pending.delete(res.id)
+    if (res.wantsFonts) void this.findFonts(res.wantsFonts)
     if (!p) {
       // Cancelled after the worker had started: free any bitmap it sent.
       discardBitmap(res.result as Bitmap | undefined)
@@ -161,6 +165,18 @@ export class PdfEngine {
       if (res.error.code === -1) p.reject(new Cancelled())
       else p.reject(Object.assign(new Error(res.error.message), { code: res.error.code }))
     } else p.resolve(res.undrawn ? this.drawText(res.undrawn).then(() => res.result) : res.result)
+  }
+
+  private async findFonts(charsets: number[]) {
+    if (!this.onFonts) return
+    try {
+      const found = await (await import('./missingFonts')).findPageFonts(charsets)
+      if (this.destroyed || !found.length) return
+      this.fonts.push(...found)
+      this.onFonts?.()
+    } catch (err) {
+      console.warn('No fonts for this PDF', err)
+    }
   }
 
   /** An edit is done once its text is drawn. What it wrote stays even when it can't be. */

@@ -110,6 +110,7 @@ const all = [
   'tests/stress/ui/recovery-oplog.mjs',
   'tests/stress/ui/pdf-form-summary.mjs',
   'tests/stress/ui/pdf-other-letters.mjs',
+  'tests/stress/ui/pdf-missing-fonts.mjs',
   'tests/stress/ui/pdf-recovery-wal.mjs',
   'tests/stress/ui/updater.mjs',
 ]

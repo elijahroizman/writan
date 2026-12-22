@@ -51,6 +51,14 @@ export class PdfEngineClient {
     return res
   }
 
+  /** The TrueType font in a WOFF2 one. */
+  async decodeFont(woff2: Uint8Array): Promise<Uint8Array> {
+    const font = toTransferCopy(woff2)
+    const res = await this.rpc.call({ kind: 'decodeFont', font }, [font.buffer])
+    if (res.kind !== 'bytes') throw new Error('Unexpected response from PDF worker.')
+    return res.bytes
+  }
+
   async inspectPdf(pdfBytes: Uint8Array, signal?: AbortSignal): Promise<PdfInspection> {
     const copy = toTransferCopy(pdfBytes)
     const res = await this.rpc.call({ kind: 'inspectPdf', pdfBytes: copy }, [copy.buffer], signal)
