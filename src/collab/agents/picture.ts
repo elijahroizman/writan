@@ -162,6 +162,7 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: StyleS
         ctx.fontKerning = 'normal'
         ;(ctx as CanvasRenderingContext2D & { fontVariantCaps?: string }).fontVariantCaps = style.smallCaps ? 'small-caps' : 'normal'
         ;(ctx as CanvasRenderingContext2D & { wordSpacing?: string }).wordSpacing = it.ws ? `${it.ws}px` : '0px'
+        ;(ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = `${style.letterSpacing ?? 0}px`
         ctx.direction = it.rtl ? 'rtl' : 'ltr'
         const width = ctx.measureText(it.text).width
         // With rtl, canvas measures from the right; the editor places the run's left edge at x.

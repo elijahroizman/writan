@@ -1593,6 +1593,84 @@ fn text_runs_in_columns_and_is_edited_there() {
     }
 }
 
+/// The first slide's text box with `body` in it, saved as a deck.
+fn text_box(body: &str) -> Vec<u8> {
+    use office_core::opc::Package;
+    let mut pkg = Package::read(&deck(&[&["here"], &["there"]])).unwrap();
+    let part = "ppt/slides/slide1.xml";
+    let xml = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+    let (from, to) = (xml.find("<p:txBody>").unwrap(), xml.find("</p:txBody>").unwrap());
+    let body = format!(r#"<p:txBody xmlns:a="{}" xmlns:r="{}"><a:bodyPr/><a:lstStyle/>{body}"#, ns::A, ns::R);
+    pkg.replace(part, format!("{}{body}{}", &xml[..from], &xml[to..]).into_bytes()).unwrap();
+    pkg.to_bytes().unwrap()
+}
+
+/// Each text item in the first slide's text box: its text, x, width and style.
+fn text_items(v: &mut SlidesView) -> Vec<(String, f64, f64, office_engine::style::TextStyle)> {
+    let items = v.paint(&mut FixedMeasurer::default(), 0).items;
+    let Some(Item::Group { items, .. }) = items.into_iter().find(|i| matches!(i, Item::Group { .. })) else { panic!() };
+    let text = |i| {
+        if let Item::Text { text, x, w, s, .. } = i {
+            Some((text, x, w, v.styles.get(office_engine::para::StyleId(s)).clone()))
+        } else {
+            None
+        }
+    };
+    items.into_iter().filter_map(text).collect()
+}
+
+#[test]
+fn fields_have_their_own_look_and_the_slides_number() {
+    let field = r#"<a:p><a:fld id="{X}" type="slidenum"><a:rPr sz="900"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:rPr><a:t>7</a:t></a:fld><a:endParaRPr sz="4000"/></a:p>"#;
+    let mut v = SlidesView::open(&text_box(field)).unwrap();
+    let drawn = text_items(&mut v);
+    assert_eq!((drawn[0].0.as_str(), drawn[0].3.full_px, drawn[0].3.color.css().as_str()), ("1", 12.0, "#ff0000"));
+    let before = v.revisions()[0];
+    v.move_slide(0, 1);
+    assert_eq!(v.revisions().len(), 2);
+    assert!(v.revisions()[1] != before, "the number is drawn again after a move");
+}
+
+#[test]
+fn links_symbols_and_letter_spacing() {
+    use office_core::drawing::Color;
+    use office_engine::measure::Measurer;
+    use office_engine::pos::{Path, Pos, Selection};
+    let own = r#"<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>"#;
+    let jump = r#"<a:hlinkClick r:id="" action="ppaction://hlinkshowjump?jump=nextslide"/>"#;
+    let body = format!(
+        r#"<a:p><a:r><a:rPr>{own}{jump}</a:rPr><a:t>jump</a:t></a:r><a:r><a:rPr spc="750"/><a:t>wide</a:t></a:r><a:r><a:rPr><a:sym typeface="Wingdings"/></a:rPr><a:t>{} go</a:t></a:r></a:p>"#,
+        '\u{F0E0}'
+    );
+    let bytes = text_box(&body);
+    let mut v = SlidesView::open(&bytes).unwrap();
+    let hlink = {
+        let slide = &v.slides()[0];
+        super::text::Paint::new(&v.doc, slide).color(&Color::scheme("hlink"))
+    };
+    let drawn = text_items(&mut v);
+    let words: Vec<&str> = drawn.iter().map(|t| t.0.as_str()).collect();
+    assert_eq!(words, ["jump", "wide", "→", " go"]);
+    assert_eq!((drawn[0].3.color, drawn[0].3.underline.as_deref()), (hlink, Some("single")));
+    // 7.5 pt is 10 px after each of the four letters, and the caret goes with them.
+    assert_eq!(drawn[1].2, 40.0 + FixedMeasurer::default().width(&drawn[1].3.font, "wide"));
+    // A color picked for the link shows, and is saved as the link's own.
+    v.begin_edit(&mut FixedMeasurer::default(), 2, None);
+    v.select_text(2, Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 4) });
+    v.text_style(&serde_json::from_str(r##"{"color":"#008000"}"##).unwrap());
+    for mut v in [SlidesView::open(&v.save().unwrap()).unwrap(), v] {
+        assert_eq!(text_items(&mut v)[0].3.color.css(), "#008000");
+    }
+}
+
+#[test]
+fn text_follows_a_wide_bullet() {
+    let bullet = r#"<a:pPr marL="95250" indent="-95250"><a:buFont typeface="Wingdings"/><a:buChar char="Ø"/></a:pPr>"#;
+    let drawn = text_items(&mut SlidesView::open(&text_box(&format!("<a:p>{bullet}<a:r><a:t>item</a:t></a:r></a:p>"))).unwrap());
+    // The bullet is wider than its 10 px indent.
+    assert_eq!((drawn[0].0.as_str(), (drawn[0].1 + drawn[0].2 - drawn[1].1).abs() < 0.02), ("➢", true), "{drawn:?}");
+}
+
 fn slide_xml(bytes: &[u8], index: usize) -> String {
     let v = SlidesView::open(bytes).unwrap();
     let part = v.slides()[index].part.clone().unwrap();

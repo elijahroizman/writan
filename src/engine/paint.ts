@@ -15,6 +15,8 @@ export interface PaintStyle {
   smallCaps?: boolean
   /** Baseline shift in pixels, up positive. */
   shift?: number
+  /** Extra space after each character, in pixels. */
+  letterSpacing?: number
 }
 
 export type PaintItem =
@@ -130,6 +132,7 @@ export class StyleSheet {
     if (s.decoration) rule += `;text-decoration:${s.decoration};text-decoration-skip-ink:auto`
     if (s.background) rule += `;background:${s.background}`
     if (s.smallCaps) rule += `;font-variant:small-caps`
+    if (s.letterSpacing) rule += `;letter-spacing:${s.letterSpacing}px`
     return rule + '}'
   }
 
