@@ -8,7 +8,7 @@ use office_core::model::{Document, Frame, FrameContent, Slide, Table};
 use office_core::opc::Package;
 use office_core::xml::{ns, Element};
 use office_engine::display::{self, r, Item, NoObjects, Sink};
-use office_engine::flow::{self, FlowLayout, Keep, Resolver, TableLook};
+use office_engine::flow::{self, Keep, Resolver, TableLook};
 use office_engine::geometry::{self, PathFill};
 use office_engine::para::{Ctx, ParaSpec};
 use office_engine::pos::Path;
