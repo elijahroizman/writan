@@ -115,6 +115,7 @@ const ALL_SCENARIOS = [
   { name: 'Word numbered contract, a clause put in at the top', type: 'docx-clauses', weight: 1, metrics: [ms('renumberMedianMs', 4), ...mt, ...mem] },
   { name: 'guest typing in a shared Word document, 200 ms from the relay', type: 'docx-guest', file: 'normal-document.docx', weight: 2, metrics: [ms('arriveMs', 300), ms('keyMedianMs', 1), ...mt, ...mem] },
   { name: 'Word typing above a table', type: 'docx-typing', weight: 2, metrics: [ms('medianKeyMs', 1), ms('p95KeyMs', 2), ...mem] },
+  { name: 'normal Word document from a server, typing', type: 'docx-server', weight: 2, metrics: [ms('medianKeyMs', 1), ms('p95KeyMs', 2), bytes('keptBytes', 1024, 1.1), ...mt, ...mem] },
   { name: 'Word large table, typing and scrolling', type: 'docx-large-table', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('cellKeyMedianMs', 1), ms('cellKeyP95Ms', 2, 1.35), ms('headingKeyMedianMs', 1), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },
   { name: 'long Word document', type: 'docx', weight: 3, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },
   { name: '300-page Word document with a table of contents', type: 'docx', file: 'contents-document.docx', weight: 3, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },

@@ -4,7 +4,7 @@ Writan opens the files on a computer you reach with `ssh` as if they were on thi
 
 ## Rules
 
-- **The server has the only copy.** The app holds a file in memory while its tab is open. It never writes the file, a preview or a thumbnail of it to this computer. Only unsaved edits are written here, until the server has them.
+- **The server has the only copy.** The app holds a file in memory while its tab is open. It never writes the file, a preview or a thumbnail of it to this computer. Only unsaved edits are written here, encrypted, and their key is deleted once the server has them.
 - **SSH means "my account".** `serve::Account` reaches whatever the account that signed in can, and only the helper's `main` makes one. A paired computer gets `Folders` (`remote/host.rs`), the folders someone chose. A person a document is shared with never speaks this protocol; that's `collab/`.
 - **No secrets.** Passwords and keys belong to `ssh` and its agent. The app passes an answer to `ssh`'s question on, and neither stores nor logs it.
 - **At every moment a file is either its old version or the whole new one**, and a save sent twice is one save.
@@ -22,7 +22,8 @@ Writan opens the files on a computer you reach with `ssh` as if they were on thi
 | `remote/askpass.rs` | Shows `ssh`'s questions in the app |
 | `remote/servers.rs` | The servers someone added (`servers.json`), and the hosts in `~/.ssh/config` |
 | `remote/client.rs` | Requests, over SSH or iroh, and each connection's state |
-| `remote/delta.rs`, `src/lib/recovery.ts` | Unsaved edits |
+| `remote/delta.rs`, `src/lib/recovery.ts`, `src/lib/serverEdits.ts`, `src/lib/recoveryQuit.ts` | Unsaved edits |
+| `remote/keys.rs`, `src/lib/serverKeys.ts` | The keys they're encrypted with |
 
 ## The helper
 
@@ -49,6 +50,7 @@ ssh -T -a -x -o ClearAllForwardings=yes -o RemoteCommand=none -o PermitLocalComm
 ```
 
 - **The host** is an argument after `--`, never part of a shell command. It may have only letters, digits and `._%+@:[]-`, and may not start with `-` (`servers::checked`).
+- **`ConnectTimeout`** is 0, none, for the `ssh` older than 9 that Windows 10 and the first Windows 11 came with. Those wait out all of it before they sign in, 15 seconds each time. `connect` keeps the time instead: a minute, unless `ssh` has asked something by then (`waits_out_timeout`).
 - **The script** is a constant with only the helper's digest in it (64 hex characters). The account's login shell runs it as `sh -c '…'`, so that it works from fish and csh too it has no single quotes, backslashes, `!` or line breaks. **No path or file name ever goes into a command.** Those are JSON in the protocol.
 - `XDG_DATA_HOME` counts there too. The script checks the installed helper's digest with `sha256sum`, `shasum` or `openssl` **every time before it runs it**. If it isn't right it prints `WRITAN-SERVER need <uname -s> <uname -m>`. The app answers on standard input with a line holding the packed size and then the gzipped helper. The script unpacks that to a temporary file, checks the digest, renames it into place and runs it. So installing needs no second connection, and no second password.
 - The helper prints `WRITAN-SERVER ready`. The app skips everything before a `WRITAN-SERVER` line, since a login shell may print a greeting, but keeps the last lines to show if it never comes.
@@ -108,6 +110,9 @@ Servers are in the same list as paired computers, so `remote_status` gives each 
 | `unsaved_diff` (raw body, `x-path` and `x-sha256` headers) | The document in the body as a delta on that version |
 | `unsaved_apply` (raw body, the same headers) | The document again, from a delta in the body |
 | `unsaved_forget({ path })` | The tab closed: free what `unsaved_diff` kept in memory |
+| `unsaved_key_new()` | Makes a key and writes it to the disk. Returns its id (32 characters) and then its 32 bytes |
+| `unsaved_key({ id })`, `unsaved_key_delete({ id })` | A key's bytes, or an error when it's gone. Deletes it |
+| `unsaved_keys_keep({ ids })` | At launch: deletes every key but these |
 
 ```ts
 type RemoteEvent =
@@ -134,9 +139,23 @@ The app needs the base only to make a delta. It keeps hashes of the base's block
 
 **What a delta can have of the file.** An unmatched stretch includes up to one block of unchanged text at each end: 16 bytes for up to 512 KB of text, and more for bigger files. An editor that writes a part differently than the program that made the file (its attributes in another order, a CSV's quotes) adds the stretches that differ. A picture or another compressed part that changed is in it whole. A delta has a checksum, and the digest of the document it has to make, so a damaged one is an error.
 
+**Encrypted, and the key thrown away.** The webview's database can keep a deleted row in its files for a long time: on Windows, saved edits were still there after several restarts. So the delta and each entry of the op-log are encrypted (AES-256-GCM, a random nonce each) before they're handed to the database, and it's deleting the key that makes them unreadable. The path, the title and the digests stay readable. Each key is a file of its own in `unsaved-keys/` in the app's data folder, readable by its owner only, and holds nothing but 32 random bytes. The row names its key. It gets a new one when it moves to a new version of the file, since someone who keeps typing never has a moment with nothing unsaved.
+
+- A key is on the disk before anything encrypted with it is stored. When it can't be written, nothing is stored, and the person is told once that the edits can't be kept.
+- When the edits are saved or discarded, the row is deleted first, on the disk itself, then the key, then the hold is released. A row that came back after a power cut without its key would look like lost edits.
+- At launch, keys no row names are deleted, but only once the rows have been read.
+- A key that's missing or damaged shows like a version the server no longer has: the tab says that the edits couldn't be put back, and they stay until the person discards them.
+- A write waits its turn, and the tab can be saved, moved or discarded meanwhile. So right before anything is stored it's asked again whether it's still the same round of edits (`watchLetGo`), and for a file from here, whether it still is one (`mustBeHere`).
+- When the op-log can't be read at launch, the rows that need it stay as they are and aren't opened, also for files from here. The person is told, and the next launch tries again.
+- When only part of the op-log can be put back, an entry a newer Writan wrote say, the person is told. The tab isn't autosaved and its log and key stay until they've looked and saved it themselves (`replay.ts`), also for files from here. What they type until then isn't kept.
+- A key that can't be deleted is tried again with the next one, and at the next launch.
+- Nothing decrypts a row to store it again: `adopt` moves it to its new tab's id as it is.
+
+Two limits. A deleted key file can be recovered with forensic tools, or from a backup that has both the key and the database. And a document from this computer that Save As moves to a server was stored in the clear before that, as any file here is.
+
 **When a save lands while newer edits exist**, the stored edits have to move to the new version. The order, which leaves edits next to the version they were made on wherever the app crashes, is at the top of `recovery.ts`. `serverHolds.ts` keeps a row for each hold, from before it's asked for until it's released, so one that couldn't be placed or released is once the server is back. Nothing is released before the last run's edits have been read.
 
-After a crash the app asks the server for the base by its digest, puts the edits back on it and opens the tab unsaved. A save then compares against that base, so a file that changed meanwhile is a conflict like any other. That includes the app's own save, if the app crashed right after it landed. Meanwhile the tab is `waiting` (`WaitingTab.tsx`). If the server can't be reached it says so, and opens by itself when the server is back (`state/serverTabs.ts`). If the server no longer has the version, the person chooses to keep the edits, which offers them again at the next launch, or to discard them. Either way the file opens as it is now. Stored edits are deleted when a save is confirmed or the person discards them, and then the hold is released. A hold nobody releases lasts 180 days.
+After a crash the app asks the server for the base by its digest, puts the edits back on it and opens the tab unsaved. A save then compares against that base, so a file that changed meanwhile is a conflict like any other. That includes the app's own save, if the app crashed right after it landed. Meanwhile the tab is `waiting` (`WaitingTab.tsx`). If the server can't be reached it says so, and opens by itself when the server is back (`state/serverTabs.ts`). If the server no longer has the version, the person chooses to keep the edits, which offers them again at the next launch, or to discard them. Either way the file opens as it is now. Edits that are back are saved by autosave without anyone typing, also in a tab nobody has looked at. Stored edits are deleted when a save is confirmed or the person discards them, and then their key, and then the hold is released. A hold nobody releases lasts 180 days.
 
 Restored tabs from a server never hold up the launch, and stay when it can't be reached.
 
@@ -168,4 +187,4 @@ An agent on the server (Claude Code or Codex over SSH, say) works in the documen
 
 ## Testing
 
-`cargo test -p writan-server` runs the helper over a pipe, and an agent's `writan-server mcp` next to it. `cargo test --lib over_ssh -- --ignored --test-threads=1`, after `npm run helper` and `cargo build`, runs the real `ssh` against an `sshd` of the test's own with a temporary home folder: it pulls the plug during a save, damages the helper, answers a host key and a passphrase question, and passes an agent's call to the page. `tests/stress/ui/servers.mjs` covers the page. `tests/stress/ui/server-unsaved.mjs` covers unsaved edits: what's stored on this computer, crashes at each step of a save, a server that's away or no longer has the version, closing and quitting.
+`cargo test -p writan-server` runs the helper over a pipe, and an agent's `writan-server mcp` next to it. `cargo test --lib over_ssh -- --ignored --test-threads=1`, after `npm run helper` and `cargo build`, runs the real `ssh` against an `sshd` of the test's own with a temporary home folder: it pulls the plug during a save, damages the helper, answers a host key and a passphrase question, and passes an agent's call to the page. `tests/stress/ui/servers.mjs` covers the page. `tests/stress/ui/server-unsaved.mjs` and `server-unsaved-races.mjs` cover unsaved edits: what's stored on this computer, crashes at each step of a save, a server that's away or no longer has the version, closing and quitting.

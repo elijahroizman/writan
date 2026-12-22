@@ -1,9 +1,15 @@
 //! PowerPoint charts, drawn as display items for the editor, slideshow and export.
 pub(super) mod data;
 mod extended;
+mod labels;
+mod legend;
+mod names;
 mod plots;
+mod text;
 
 use data::{groups, radial, series_order};
+use labels::{Labels, Place, Point as Labelled};
+use names::Names;
 use office_core::formats::{
     pptx,
     xlsx::chart::{group_kind, read_series},
@@ -11,6 +17,7 @@ use office_core::formats::{
 use office_core::model::ChartEdit;
 use std::f64::consts::{PI, TAU};
 use std::fmt::Write;
+use text::Texts;
 
 use office_core::drawing::{Color, Rgba};
 use office_core::formats::xlsx::{chart::read_chart, dates::DateSystem, numfmt};
@@ -24,6 +31,8 @@ use super::draw::Boxed;
 use super::text::Paint;
 
 const MAX_POINTS: usize = 100_000;
+/// How far marks may reach past the plot.
+const MARGIN: f64 = 40.0;
 
 pub(super) fn draw(
     ctx: &mut Ctx,
@@ -60,6 +69,9 @@ pub(super) fn draw(
     if chart.series.is_empty() {
         return None;
     }
+    let theme = data::theme(package, target, paint);
+    let own = theme.as_ref().map(|t| paint.on_theme(t));
+    let paint = own.as_ref().unwrap_or(paint);
     if radial(group) && chart.kind == ChartKind::Other {
         chart.kind = ChartKind::Pie;
     }
@@ -67,46 +79,50 @@ pub(super) fn draw(
     let color = |c: &Color| paint.color_with_override(c, map);
     let series = SeriesColors::new(if cx { group } else { plot }, &color, paint.theme(), radial(group) || cx);
     let mut items = Vec::new();
-    if let Some(fill) = solid(root.child(ns, "spPr")).map(|c| color(&c).css()) {
+    let texts = Texts::new(paint, root, map);
+    if let Some(fill) = area(root.child(ns, "spPr")).map(|c| color(&c).css()) {
         items.push(Item::Rect { x: 0.0, y: 0.0, w: r(b.w), h: r(b.h), fill: Some(fill) });
     }
-
-    let font = paint.body_font();
-    let padding = (b.w.min(b.h) * 0.045).clamp(5.0, 18.0);
-    let text = root.child(ns, "txPr").and_then(|t| t.descendant(ns::A, "defRPr"));
-    let label_size = text
-        .and_then(|p| p.attr("sz")?.parse::<u32>().ok())
-        .map_or((b.w.min(b.h) * 0.045).clamp(8., 18.), |s| s as f64 / 75.)
-        .clamp(6., 72.);
-    let title = root.path(ns, &["chart", "title"]);
-    let title_props = title.and_then(|t| t.descendant(ns::A, "rPr").or_else(|| t.descendant(ns::A, "defRPr")));
-    let title_size =
-        title_props.and_then(|p| p.attr("sz")?.parse::<u32>().ok()).map_or(label_size * 1.5, |s| s as f64 / 75.0).clamp(6., b.h.max(6.));
-    let text_color = solid(text).unwrap_or_else(|| Color::scheme("tx1"));
+    let blip = root.child(ns, "spPr").and_then(|p| p.child(ns::A, "blipFill")?.child(ns::A, "blip")?.attr_ns(ns::R, "embed"));
+    if let Some(media) = blip.and_then(|id| package.rels_shared(target).ok()?.get(id).and_then(|rel| package.target(target, rel))) {
+        items.push(Item::Image { x: 0.0, y: 0.0, w: r(b.w), h: r(b.h), media, crop: None, id: None });
+    }
+    if let Some(Rule(color, w, dash)) = texts.outline(Some(root)) {
+        // Half of the line would be outside the chart, which clips it.
+        let d = format!("M0 0H{0}V{1}H0Z", r(b.w - w), r(b.h - w));
+        items.push(Item::Path { x: r(w / 2.), y: r(w / 2.), d, fill: None, stroke: Some(color), sw: r(w), dash, ink: false });
+    }
+    let padding = padding(&b);
     let mut bounds = Boxed { x: padding, y: padding, w: b.w - 2.0 * padding, h: b.h - 2.0 * padding, ..Default::default() };
-    let props = RunProps { font: Some(font), color: Some(text_color.clone()), ..Default::default() };
-    let labels = ctx.styles.add(ctx.measure, TextStyle::from_props(&props, label_size, &color));
+    let labels = texts.style(ctx, None);
 
-    if let Some(title) = chart.title.as_deref().filter(|t| !t.is_empty()).filter(|_| bounds.h > title_size * 3.0) {
-        let mut tp = props.clone();
-        if let Some(rp) = title_props {
-            tp.bold = rp.attr("b").and_then(office_core::units::parse_bool);
-            tp.color = solid(Some(rp)).or(tp.color);
-            if let Some(font) = rp.child(ns::A, "latin").and_then(|e| e.attr("typeface")).filter(|f| !f.starts_with('+')) {
-                tp.font = Some(font.to_string());
+    // A title that was added and never filled in says so.
+    let unnamed = root.path(ns::C, &["chart", "title"]).filter(|_| chart.title.is_none()).map(|_| "Chart Title");
+    if let Some(title) = chart.title.as_deref().or(unnamed) {
+        let xml = root.path(ns, &["chart", "title"]);
+        if let Some(block) = texts.title(ctx, xml, title, true, bounds.w).filter(|t| t.h < bounds.h * 0.5) {
+            let place = saved_place(xml, &b);
+            let (x, y) = place.map_or((bounds.x, bounds.y), |p| (p.x - (block.width - block.w) / 2., p.y));
+            block.draw(ctx, x, y, &mut items);
+            // Moved by hand, it can be anywhere. It takes room only at the top.
+            if !xml.is_some_and(|t| yes(t, "overlay")) && y < b.h * 0.2 {
+                let used = y + block.h + padding / 2. - bounds.y;
+                bounds.y += used;
+                bounds.h -= used;
             }
-        }
-        let style = ctx.styles.add(ctx.measure, TextStyle::from_props(&tp, title_size, &color));
-        if let Some(item) = label(ctx, style, title, bounds.w) {
-            items.push(place(item, b.w / 2.0, bounds.y + title_size, 0.5));
-            bounds.y += title_size * 1.5;
-            bounds.h -= title_size * 1.5;
         }
     }
     if let Some(pos) = chart.legend {
-        legend(ctx, labels, &chart, &series, pos, &mut bounds, &mut items);
+        let xml = root.path(ns, &["chart", "legend"]);
+        let place = saved_place(xml, &b);
+        legend::draw(ctx, &texts, xml, plot, &chart, &series, pos, place, &mut bounds, &mut items);
     }
-    if let Some(fill) = solid(plot.child(ns, "spPr")) {
+    let place = saved_place(Some(plot), &b).filter(|p| p.w >= 8. && p.h >= 8.);
+    let has_axes = !cx && groups(plot).any(|g| !radial(g) && !matches!(g.local.as_str(), "radarChart" | "surfaceChart" | "surface3DChart"));
+    if !has_axes {
+        bounds = place.unwrap_or(bounds);
+    }
+    if let Some(fill) = area(plot.child(ns, "spPr")).filter(|_| !has_axes) {
         rect(&mut items, (bounds.x, bounds.y), (bounds.x + bounds.w, bounds.y + bounds.h), color(&fill).css());
     }
     if cx {
@@ -115,7 +131,6 @@ pub(super) fn draw(
         let dates = if yes(root, "date1904") { DateSystem::From1904 } else { DateSystem::From1900 };
         let blanks = root.child(ns::C, "chart").and_then(|c| val(c, "dispBlanksAs"));
         let mut layers = Vec::new();
-        let mut offset = 0;
         for g in groups(plot) {
             let (mut kind, grouping) = group_kind(g);
             match g.local.as_str() {
@@ -129,49 +144,61 @@ pub(super) fn draw(
             if xml.is_empty() {
                 continue;
             }
-            let colors = SeriesColors::new(g, &color, paint.theme(), radial(g)).offset(offset);
-            offset += xml.len();
+            let colors = SeriesColors::new(g, &color, paint.theme(), radial(g));
             let model = Chart { kind, grouping, series: xml.iter().map(|(_, s)| read_series(s)).collect(), ..Default::default() };
             let layer = Layer { group: g, xml: xml.into_iter().map(|(_, s)| s).collect(), chart: model, colors };
             match g.local.as_str() {
-                "radarChart" => plots::radar(ctx, labels, &layer, plot, bounds, &mut items),
+                "radarChart" => plots::radar(ctx, &texts, &layer, plot, bounds, &mut items),
                 "surfaceChart" | "surface3DChart" => plots::surface(&layer, plot, bounds, &mut items),
                 "ofPieChart" => plots::split_pie(&layer, bounds, &mut items),
                 _ if radial(g) => {
-                    rings(&layer.chart, g, &layer.colors, bounds, &mut items, Some((ctx, labels)));
+                    rings(&layer.chart, g, &layer.colors, bounds, &mut items, Some((ctx, &texts, dates, b)), place.is_some());
                 }
                 _ => layers.push(layer),
             }
         }
         if !layers.is_empty() {
-            let (horizontal, vertical) =
-                if chart.kind == ChartKind::Bar { (&chart.val_title, &chart.cat_title) } else { (&chart.cat_title, &chart.val_title) };
-            if let Some(text) = horizontal.as_ref().and_then(|t| label(ctx, labels, t, bounds.w)) {
-                items.push(place(text, bounds.x + bounds.w / 2., bounds.y + bounds.h, 0.5));
-                bounds.h -= label_size * 1.6;
+            let bar = chart.kind == ChartKind::Bar;
+            let first = layers[0].group;
+            let title_of = |x: bool| axis(plot, first, x).and_then(|a| a.child(ns::C, "title"));
+            let (horizontal, vertical) = if bar { (&chart.val_title, &chart.cat_title) } else { (&chart.cat_title, &chart.val_title) };
+            if let Some(t) = horizontal.as_ref().and_then(|t| texts.title(ctx, title_of(!bar), t, false, bounds.w)) {
+                let place = saved_place(title_of(!bar), &b);
+                let (x, y) = place.map_or((bounds.x, bounds.y + bounds.h - t.h), |p| (p.x - (t.width - t.w) / 2., p.y));
+                t.draw(ctx, x, y, &mut items);
+                bounds.h -= t.h;
             }
-            if let Some(text) = vertical.as_ref().and_then(|t| label(ctx, labels, t, bounds.h)) {
-                let size = label_size * 1.5;
+            if let Some(t) = vertical.as_ref().and_then(|t| texts.title(ctx, title_of(bar), t, false, bounds.h)) {
+                let mut lines = Vec::new();
+                t.draw(ctx, -(t.width - t.w) / 2., 0., &mut lines);
+                let middle = saved_place(title_of(bar), &b)
+                    .map_or((bounds.x + t.h / 2., bounds.y + bounds.h / 2.), |p| (p.x + t.h / 2., p.y + t.w / 2.));
                 items.push(Item::Group {
-                    x: bounds.x + size / 2. - bounds.h / 2.,
-                    y: bounds.y + bounds.h / 2. - size / 2.,
-                    w: bounds.h,
-                    h: size,
+                    x: r(middle.0 - t.w / 2.),
+                    y: r(middle.1 - t.h / 2.),
+                    w: r(t.w),
+                    h: r(t.h),
                     rot: 270.,
                     fh: false,
                     fv: false,
                     clip: false,
                     id: None,
-                    items: vec![place(text, bounds.h / 2., label_size, 0.5)],
+                    items: lines,
                 });
+                let size = t.h * 1.2;
                 bounds.x += size;
                 bounds.w -= size;
             }
-            axes(ctx, labels, &layers, plot, PlotOptions { blanks, dates }, bounds, &mut items)?;
+            axes(ctx, &texts, &layers, plot, PlotOptions { blanks, dates, chart: b, place }, bounds, &mut items)?;
         }
     }
     // Marked, so a dark page leaves the chart's colors as they are (src/engine/pageColors.ts).
     Some(Item::Group { x: 0.0, y: 0.0, w: r(b.w), h: r(b.h), rot: 0.0, fh: false, fv: false, clip: true, id: Some("chart".into()), items })
+}
+
+/// The space around a chart's parts.
+fn padding(chart: &Boxed) -> f64 {
+    (chart.w.min(chart.h) * 0.045).clamp(5.0, 18.0)
 }
 
 struct Layer<'a> {
@@ -250,6 +277,8 @@ struct AxisScaling {
     reverse: bool,
     log: Option<f64>,
     unit: Option<f64>,
+    /// The most steps there's room for, if fewer than ten.
+    most: Option<f64>,
 }
 
 fn axis_range(low: f64, high: f64, symmetric: bool) -> Option<(f64, f64)> {
@@ -309,6 +338,7 @@ fn scaling(axis: Option<&Element>) -> AxisScaling {
         reverse: val(s, "orientation") == Some("maxMin"),
         log: number(s, "logBase").filter(|v| *v >= 2.0),
         unit: number(ax, "majorUnit").filter(|v| *v > 0.),
+        most: None,
     }
 }
 
@@ -316,10 +346,57 @@ fn solid(props: Option<&Element>) -> Option<Color> {
     Color::in_drawingml(props?.child(ns::A, "solidFill")?)
 }
 
+/// Where the file puts a part that was moved by hand, as shares of the chart. A place with no size
+/// (a title's) leaves it at zero.
+fn saved_place(part: Option<&Element>, chart: &Boxed) -> Option<Boxed> {
+    let layout = part?.path(ns::C, &["layout", "manualLayout"])?;
+    if val(layout, "xMode") != Some("edge") || val(layout, "yMode") != Some("edge") {
+        return None;
+    }
+    let share = |name: &str| number(layout, name).map(|v| v.clamp(0., 1.5));
+    let (x, y) = (share("x")? * chart.w, share("y")? * chart.h);
+    let size = |name: &str, mode: &str, start: f64, all: f64| {
+        share(name).map_or(0., |v| if val(layout, mode) == Some("edge") { v * all - start } else { v * all })
+    };
+    Some(Boxed { x, y, w: size("w", "wMode", x, chart.w), h: size("h", "hMode", y, chart.h), ..Default::default() })
+}
+
+fn shows_marker(group: &Element, series: &Element) -> bool {
+    match val(group, "scatterStyle") {
+        Some(style) => matches!(style, "marker" | "lineMarker" | "smoothMarker"),
+        None if group.local == "scatterChart" => true,
+        None => series.child(ns::C, "marker").is_some() || yes(group, "marker") || val(group, "radarStyle") == Some("marker"),
+    }
+}
+
+/// Whether a scatter chart joins its points.
+fn connects(group: &Element) -> bool {
+    matches!(val(group, "scatterStyle"), Some("line" | "lineMarker" | "smooth" | "smoothMarker"))
+}
+
+fn stroke_width(line: Option<&Element>) -> f64 {
+    line.and_then(|l| l.attr("w")?.parse::<f64>().ok()).map_or(2.5, |w| (w / 9525.).clamp(0.1, 50.))
+}
+
+fn dash(line: Option<&Element>) -> &'static str {
+    super::draw::dash_name(line.and_then(|l| l.child(ns::A, "prstDash")?.attr("val")))
+}
+
+/// The color behind a chart or its plot: a gradient's middle one, as [`super::draw::fill_css`] draws
+/// it, so text picked to stand out from it still does.
+fn area(props: Option<&Element>) -> Option<Color> {
+    solid(props).or_else(|| {
+        let stops: Vec<_> = props?.path(ns::A, &["gradFill", "gsLst"])?.children_named(ns::A, "gs").collect();
+        Color::in_drawingml(stops.get(stops.len() / 2)?)
+    })
+}
+
 struct SeriesColors {
     series: Vec<Option<String>>,
     points: Vec<std::collections::HashMap<usize, String>>,
     palette: [String; 6],
+    /// Each series' place in the palette: its `idx`, which stays when series are reordered.
+    slots: Vec<usize>,
     vary: bool,
 }
 
@@ -349,6 +426,7 @@ impl SeriesColors {
                 .or_else(|| solid(el.path(ns, &["marker", "spPr"])))
                 .map(|c| color(&c).css())
         };
+        let slots = style.iter().map(|(i, s)| val(s, "idx").and_then(|v| v.parse().ok()).unwrap_or(*i)).collect();
         let (series, points) = style
             .into_iter()
             .map(|(_, s)| {
@@ -361,21 +439,14 @@ impl SeriesColors {
             })
             .unzip();
         let vary = val(group, "varyColors").and_then(office_core::units::parse_bool).unwrap_or(radial);
-        Self { series, points, palette, vary }
-    }
-
-    fn offset(mut self, i: usize) -> Self {
-        if !self.vary {
-            self.palette.rotate_left(i % 6);
-        }
-        self
+        Self { series, points, palette, slots, vary }
     }
 
     fn at(&self, series: usize, point: Option<usize>) -> String {
         point
             .and_then(|p| self.points[series].get(&p))
             .or(self.series[series].as_ref())
-            .unwrap_or(&self.palette[if self.vary { point.unwrap_or(series) } else { series } % self.palette.len()])
+            .unwrap_or(&self.palette[if self.vary { point.unwrap_or(series) } else { self.slots[series] } % self.palette.len()])
             .clone()
     }
 }
@@ -397,81 +468,58 @@ fn place(mut item: Item, x0: f64, y0: f64, align: f64) -> Item {
     item
 }
 
-fn legend(ctx: &mut Ctx, style: StyleId, chart: &Chart, colors: &SeriesColors, pos: LegendPosition, b: &mut Boxed, out: &mut Vec<Item>) {
-    let swatch = ctx.styles.get(style).full_px * 0.77;
-    let step = swatch * 2.0;
-    let vertical = matches!(pos, LegendPosition::Left | LegendPosition::Right);
-    let max_w = if vertical { b.w * 0.35 } else { b.w };
-    let entries: Vec<(String, String)> = if chart.kind.has_axes() {
-        chart
-            .series
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                (s.cache.name.clone().or_else(|| s.name.clone()).unwrap_or_else(|| format!("Series {}", i + 1)), colors.at(i, None))
-            })
-            .collect()
-    } else {
-        chart.series[0].cache.categories.iter().enumerate().map(|(i, s)| (s.clone(), colors.at(0, Some(i)))).collect()
-    };
-    let mut x = 0.0;
-    let mut y = swatch;
-    let mut max = 0.0_f64;
-    let mut items = Vec::new();
-    for (name, fill) in entries {
-        let Some(item @ Item::Text { w, .. }) = label(ctx, style, &name, max_w - step) else { continue };
-        if x + w + step > max_w || y + swatch > b.h * if vertical { 1.0 } else { 0.25 } {
-            break;
-        }
-        items.push(Item::Rect { x: r(x), y: r(y - swatch), w: r(swatch), h: r(swatch), fill: Some(fill) });
-        items.push(place(item, x + step, y, 0.0));
-        max = max.max(x + w + step);
-        if vertical {
-            y += step;
-        } else {
-            x += w + step + swatch;
-        }
-    }
-    if items.is_empty() {
+fn rings(
+    chart: &Chart,
+    group: &Element,
+    colors: &SeriesColors,
+    b: Boxed,
+    out: &mut Vec<Item>,
+    text: Option<(&mut Ctx, &Texts, DateSystem, Boxed)>,
+    placed: bool,
+) {
+    // A legend or title can leave a small chart no room.
+    if b.w <= 0. || b.h <= 0. {
         return;
     }
-    let w = max + swatch;
-    let h = if vertical { y } else { step };
-    let (x, y) = match pos {
-        LegendPosition::Left => (b.x, b.y + (b.h - h) / 2.0),
-        LegendPosition::Right => (b.x + b.w - w, b.y + (b.h - h) / 2.0),
-        LegendPosition::Top => (b.x + (b.w - w) / 2.0, b.y),
-        LegendPosition::Bottom => (b.x + (b.w - w) / 2.0, b.y + b.h - h),
-    };
-    out.push(Item::Group { x: r(x), y: r(y), w: r(w), h: r(h), rot: 0.0, fh: false, fv: false, clip: false, id: None, items });
-    if vertical {
-        b.w -= w;
-        if pos == LegendPosition::Left {
-            b.x += w;
-        }
-    } else {
-        b.h -= h;
-        if pos == LegendPosition::Top {
-            b.y += h;
-        }
-    }
-}
-
-fn rings(chart: &Chart, group: &Element, colors: &SeriesColors, b: Boxed, out: &mut Vec<Item>, mut text: Option<(&mut Ctx, StyleId)>) {
-    let radius = b.w.min(b.h) / 2.0;
     let hole = if chart.kind == ChartKind::Doughnut {
         f64::from(val(group, "holeSize").and_then(|v| v.parse::<u32>().ok()).unwrap_or(50).clamp(10, 90)) / 100.0
     } else {
         0.0
     };
-    let thick = radius * (1.0 - hole) / chart.series.len() as f64;
     let start = f64::from(val(group, "firstSliceAng").and_then(|v| v.parse::<i32>().ok()).unwrap_or(0) % 360).to_radians() - PI / 2.0;
-    let mut labels = Vec::new();
     let mut series: Vec<_> = group.children_named(ns::C, "ser").enumerate().collect();
     series.sort_by_key(|(i, s)| series_order(s, *i));
+    let depth = group.local == "pie3DChart";
+    let flat = if depth { 0.7 } else { 1. };
+    // A 3D pie is an ellipse, with its edge under it.
+    let mut radius = if depth { b.w.min(b.h / (flat + 0.075)) } else { b.w.min(b.h) } / 2.0;
+    // Each slice's label, laid out first: one that goes outside makes the pie smaller.
+    let mut words: std::collections::HashMap<(usize, usize), labels::Label> = Default::default();
+    let looks = text.as_ref().map(|t| t.1);
+    let mut ctx = text.map(|(ctx, texts, dates, whole)| {
+        for (i, s) in chart.series.iter().enumerate() {
+            let Some(l) = Labels::new(ctx, texts, series[i].1, group, s, dates, whole) else { continue };
+            let sum = s.cache.values.iter().flatten().map(|v| v.abs()).sum::<f64>();
+            for (j, v) in s.cache.values.iter().enumerate().filter_map(|(j, v)| Some((j, v.filter(|v| *v != 0.)?))) {
+                let category = s.cache.categories.get(j).map(String::as_str);
+                let point = Labelled { i: j, value: v, category, share: (sum > 0.).then_some(v.abs() / sum) };
+                words.extend(l.at(ctx, &point).map(|w| ((i, j), w)));
+            }
+        }
+        ctx
+    });
+    if chart.kind != ChartKind::Doughnut {
+        let outside: Vec<_> = words.values().filter(|w| w.place == Some(Place::OutsideEnd)).collect();
+        let (w, h) = outside.iter().fold((0_f64, 0_f64), |(w, h), l| (w.max(l.w), h.max(l.h)));
+        if !outside.is_empty() && !placed {
+            radius = (b.w / 2. - w - 6.).min(b.h / 2. - h - 4.).clamp(radius * 0.4, radius);
+        }
+    }
+    let thick = radius * (1.0 - hole) / chart.series.len() as f64;
+    let mut labels = Vec::new();
     for (i, s) in chart.series.iter().enumerate() {
         let source = series[i].1;
-        let data_labels = source.child(ns::C, "dLbls").or_else(|| group.child(ns::C, "dLbls"));
+        let styled = data::styled(source);
         let explosion = number(source, "explosion").unwrap_or(0.).clamp(0., 100.) * radius / 100.;
         let offsets: std::collections::HashMap<_, _> = source
             .children_named(ns::C, "dPt")
@@ -491,22 +539,16 @@ fn rings(chart: &Chart, group: &Element, colors: &SeriesColors, b: Boxed, out: &
             let offset = offsets.get(&j).copied().unwrap_or(explosion);
             let cx = b.x + b.w / 2. + offset * mid.cos();
             let cy = b.y + b.h / 2. + offset * mid.sin();
-            let depth = group.local == "pie3DChart";
-            if let Some((l, (ctx, style))) = data_labels.zip(text.as_mut()) {
-                let mut parts = Vec::new();
-                if yes(l, "showCatName") {
-                    parts.extend(s.cache.categories.get(j).cloned());
-                }
-                if yes(l, "showVal") {
-                    parts.push(tick_text(s.cache.values[j].unwrap_or_default()));
-                }
-                if yes(l, "showPercent") {
-                    parts.push(format!("{:.0}%", share / sum * 100.));
-                }
-                let dist = inner + thick * 0.66;
-                if let Some(item) = label(ctx, *style, &parts.join(" "), radius) {
-                    labels.push(place(item, cx + dist * mid.cos(), cy + dist * mid.sin() * if depth { 0.7 } else { 1. }, 0.5));
-                }
+            if let Some((word, ctx)) = words.remove(&(i, j)).zip(ctx.as_mut()) {
+                let dist = if chart.kind == ChartKind::Doughnut {
+                    inner + thick / 2.
+                } else {
+                    word.in_slice(a, end, radius, flat).unwrap_or_else(|| {
+                        // Just past the rim, wherever the label's box meets it.
+                        radius + (word.w / 2. * mid.cos()).abs() + (word.h / 2. * mid.sin()).abs() + 4.
+                    })
+                };
+                word.draw(ctx, (cx + dist * mid.cos(), cy + dist * mid.sin() * flat), &mut labels);
             }
             let mut d = String::new();
             if depth {
@@ -525,6 +567,8 @@ fn rings(chart: &Chart, group: &Element, colors: &SeriesColors, b: Boxed, out: &
                 a = end;
                 continue;
             }
+            let point = styled.get(&j).copied();
+            let edge = looks.and_then(|t| t.outline(point.or(Some(source))));
             arc(&mut d, 'M', inner + thick, a, end);
             if inner == 0.0 {
                 d.push_str("L0 0");
@@ -537,8 +581,8 @@ fn rings(chart: &Chart, group: &Element, colors: &SeriesColors, b: Boxed, out: &
                 y: r(cy),
                 d,
                 fill: Some(colors.at(i, Some(j))),
-                stroke: None,
-                sw: 0.0,
+                stroke: edge.as_ref().map(|e| e.0.clone()),
+                sw: edge.as_ref().map_or(0., |e| r(e.1)),
                 dash: "solid",
                 ink: false,
             });
@@ -569,7 +613,9 @@ fn scatter_x(series: &ChartSeries, i: usize) -> Option<f64> {
     if series.categories.is_none() && series.cache.categories.is_empty() {
         return Some((i + 1) as f64);
     }
-    series.cache.categories.get(i)?.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+    let x = series.cache.categories.get(i)?.trim();
+    // Names instead of numbers count 1, 2, 3.
+    x.parse::<f64>().ok().filter(|v| v.is_finite()).or((!x.is_empty() && x.parse::<f64>().is_err()).then_some((i + 1) as f64))
 }
 
 fn tick_text(v: f64) -> String {
@@ -629,16 +675,26 @@ impl AxisScaling {
             if hi == lo {
                 hi *= base;
             }
-        } else if include_zero {
-            lo = lo.min(0.);
-            hi = hi.max(0.);
+        } else if include_zero && lo.is_finite() {
+            // Office's rules: a twentieth of the values' spread past the furthest one, and from zero
+            // unless they're all close together.
+            let spread = hi - lo;
+            let near = spread > 0. && spread.is_finite();
+            (lo, hi) = if near && lo > 0. && spread <= hi / 6. {
+                (lo - spread / 2., hi + spread * 0.05)
+            } else if near && hi < 0. && spread <= -lo / 6. {
+                (lo - spread * 0.05, hi + spread / 2.)
+            } else {
+                let past = if near { spread * 0.05 } else { 0. };
+                (if lo < 0. { lo - past } else { 0. }, if hi > 0. { hi + past } else { 0. })
+            };
             if hi > lo && (hi - lo).is_finite() {
-                let step = self.step(lo, hi);
-                if self.max.is_none() {
-                    hi = (hi / step).ceil() * step;
-                }
-                if self.min.is_none() {
-                    lo = (lo / step).floor() * step;
+                // Rounding out can take a step more than there's room for, so settle it twice.
+                let (from, to) = (self.min.unwrap_or(lo), self.max.unwrap_or(hi));
+                for _ in 0..2 {
+                    let step = self.step(self.min.unwrap_or(lo), self.max.unwrap_or(hi));
+                    lo = (from / step + 1e-9).floor() * step;
+                    hi = (to / step - 1e-9).ceil() * step;
                 }
             }
         }
@@ -648,9 +704,9 @@ impl AxisScaling {
     fn step(self, lo: f64, hi: f64) -> f64 {
         self.unit
             .unwrap_or_else(|| {
-                let raw = (hi - lo) / 7.;
+                let raw = (hi - lo) / self.most.unwrap_or(10.).clamp(1., 10.) * (1. - 1e-9);
                 let power = 10f64.powf(raw.log10().floor());
-                [1., 2., 2.5, 5., 10.].into_iter().map(|v| v * power).find(|&v| v >= raw).unwrap_or(raw)
+                [1., 2., 5., 10.].into_iter().map(|v| v * power).find(|&v| v >= raw).unwrap_or(raw)
             })
             .max(f64::MIN_POSITIVE)
     }
@@ -671,11 +727,7 @@ impl AxisScaling {
         if step <= 0. || (hi - lo) / step > 30. {
             return vec![lo, hi];
         }
-        let mut ticks: Vec<_> = (0..=30).map(|i| lo + i as f64 * step).take_while(|&v| v <= hi + step * 1e-8).collect();
-        if ticks.last().is_none_or(|v| hi - v > step * 0.55) {
-            ticks.push(hi);
-        }
-        ticks
+        (0..=30).map(|i| lo + i as f64 * step).take_while(|&v| v <= hi + step * 1e-8).collect()
     }
 }
 
@@ -725,41 +777,233 @@ impl Layer<'_> {
 struct PlotOptions<'a> {
     blanks: Option<&'a str>,
     dates: DateSystem,
+    chart: Boxed,
+    /// Where the file puts the plot.
+    place: Option<Boxed>,
 }
 
 fn formatted(value: f64, code: Option<&str>, dates: DateSystem) -> String {
     match code.filter(|c| !c.eq_ignore_ascii_case("general") && !c.is_empty()) {
         Some(code) => numfmt::format(&office_core::model::Value::Number(value), code, dates).text,
-        None => tick_text(value),
+        // Steps add up to values like 0.30000000000000004.
+        None => numfmt::format(&office_core::model::Value::Number(format!("{value:.9e}").parse().unwrap_or(value)), "General", dates).text,
+    }
+}
+
+/// One of a chart's straight lines: its color, width and dash.
+struct Rule(String, f64, &'static str);
+
+impl Rule {
+    fn plain(ink: &str) -> Rule {
+        Rule(ink.into(), 0.9, "solid")
+    }
+
+    fn draw(&self, out: &mut Vec<Item>, a: Point, z: Point) {
+        out.push(Item::Line { x1: r(a.0), y1: r(a.1), x2: r(z.0), y2: r(z.1), color: self.0.clone(), w: r(self.1), dash: self.2 });
+    }
+}
+
+fn val_of<'a>(axis: Option<&'a Element>, name: &str) -> Option<&'a str> {
+    val(axis?, name)
+}
+
+fn width_of(item: &Item) -> f64 {
+    match item {
+        Item::Text { w, .. } => *w,
+        _ => 0.,
+    }
+}
+
+/// A value axis: its range, and where its ticks and their text go.
+struct ValueAxis {
+    scale: AxisScaling,
+    lo: f64,
+    hi: f64,
+    px: f64,
+    place: usize,
+    /// The text is at the other axis's high end, or its low one, wherever this axis is.
+    far: Option<bool>,
+    ticks: Vec<(f64, Option<Item>)>,
+}
+
+impl ValueAxis {
+    fn new(
+        ctx: &mut Ctx,
+        texts: &Texts,
+        axis: Option<&Element>,
+        percent: bool,
+        values: impl Iterator<Item = f64>,
+        (dates, flat, room): (DateSystem, bool, f64),
+    ) -> Option<ValueAxis> {
+        let style = texts.style(ctx, axis);
+        let px = ctx.styles.get(style).full_px;
+        let mut scale = scaling(axis);
+        scale.most = Some(room / px / if flat { 3.5 } else { 1.6 });
+        let values: Vec<f64> = values.collect();
+        if percent {
+            // Parts of a whole end at the whole, below zero too.
+            scale.max = scale.max.or(Some(1.));
+            scale.min = scale.min.or(values.iter().any(|v| *v < 0.).then_some(-1.));
+        }
+        let (lo, hi) = scale.range(values.into_iter(), true)?;
+        let shown = !axis.is_some_and(|a| yes(a, "delete")) && val_of(axis, "tickLblPos") != Some("none");
+        let code = axis.and_then(|a| a.child(ns::C, "numFmt")?.attr("formatCode"));
+        let ticks = scale.ticks((lo, hi)).into_iter();
+        let ticks = ticks
+            .map(|t| {
+                let text = if percent && !code.is_some_and(|c| c.contains('%')) {
+                    format!("{}%", tick_text(t * 100.))
+                } else {
+                    formatted(t, code, dates)
+                };
+                (t, if shown { label(ctx, style, &text, room) } else { None })
+            })
+            .collect();
+        let place = match (flat, val_of(axis, "axPos")) {
+            (true, Some("t")) => 1,
+            (true, _) => 3,
+            (false, Some("r")) => 2,
+            (false, _) => 0,
+        };
+        Some(ValueAxis {
+            scale,
+            lo,
+            hi,
+            px,
+            place,
+            far: val_of(axis, "tickLblPos").and_then(|p| Some(p == "high").filter(|h| *h || p == "low")),
+            ticks,
+        })
+    }
+
+    /// Which side of the plot its text goes: 0 left, 1 top, 2 right, 3 bottom. "Low" and "high" are
+    /// the ends of the other axis, whichever way that runs.
+    fn side(&self, flat: bool, turned: bool) -> usize {
+        match self.far {
+            Some(far) => match (flat, far != turned) {
+                (true, true) => 1,
+                (true, false) => 3,
+                (false, true) => 2,
+                (false, false) => 0,
+            },
+            None => self.place,
+        }
     }
 }
 
 fn axes(
     ctx: &mut Ctx,
-    style: StyleId,
+    texts: &Texts,
     layers: &[Layer],
     plot: &Element,
     options: PlotOptions<'_>,
     mut b: Boxed,
     out: &mut Vec<Item>,
 ) -> Option<()> {
-    let px = ctx.styles.get(style).full_px;
-    let ink = ctx.styles.get(style).color.css();
-    let PlotOptions { blanks, dates } = options;
+    let first = layers[0].group;
+    let PlotOptions { blanks, dates, chart, place: saved } = options;
     let bar = layers[0].chart.kind == ChartKind::Bar;
-    let margin = (px * if bar { 5. } else { 3.8 }).min(b.w * 0.25);
-    let secondary = layers.iter().any(|l| axis(plot, l.group, false).is_some_and(|a| val(a, "axPos") == Some("r")));
-    b.x += margin;
-    b.w -= margin + if secondary { margin } else { 0. };
-    b.h -= px * 1.5;
+    let n = layers.iter().map(Layer::count).max()?.max(1);
+    let stacks: Vec<_> = layers.iter().map(|l| l.stacked(blanks)).collect();
+    // The plot's saved place is the plot alone, or with the axes' text around it.
+    let inner = saved.filter(|_| plot.path(ns::C, &["layout", "manualLayout"]).is_some_and(|l| val(l, "layoutTarget") == Some("inner")));
+    if let Some(place) = saved.filter(|_| inner.is_none()) {
+        b = place;
+    }
+    let full = inner.unwrap_or(b);
+    let id = |g: &Element| axis(plot, g, false).and_then(|a| val(a, "axId"));
+    let values: Vec<_> = layers
+        .iter()
+        .map(|l| {
+            let ys = layers.iter().zip(&stacks).filter(|(o, _)| id(o.group) == id(l.group));
+            let ys = ys.flat_map(|(_, s)| s.iter().flatten().flatten().map(|p| p.1));
+            let percent = l.chart.grouping == ChartGrouping::PercentStacked;
+            ValueAxis::new(ctx, texts, axis(plot, l.group, false), percent, ys, (dates, bar, if bar { full.w } else { full.h }))
+        })
+        .collect();
+
+    // What the axes' text takes of each side of the plot: left, top, right, bottom.
+    let mut room = [0_f64; 4];
+    let x_axis = axis(plot, first, true);
+    let x_shown = !x_axis.is_some_and(|a| yes(a, "delete"));
+    let cat_style = texts.style(ctx, x_axis);
+    let cat_px = ctx.styles.get(cat_style).full_px;
+    let ink = ctx.styles.get(cat_style).color.css();
+    let turned = scaling(x_axis).reverse;
+    for v in values.iter().flatten() {
+        let (w, last) = v.ticks.iter().filter_map(|t| t.1.as_ref()).fold((0., 0.), |(m, _), t| (width_of(t).max(m), width_of(t)));
+        if w > 0. {
+            let side = v.side(bar, turned);
+            room[side] = room[side].max(if bar { v.px * 1.5 } else { w + v.px * 0.6 });
+            if bar {
+                room[2] = room[2].max(last / 2. - v.px * 0.5);
+            }
+        }
+    }
+    let scatter = layers[0].chart.kind == ChartKind::Scatter;
+    // A scatter chart's x axis has values too.
+    let across = if scatter {
+        let xs = layers.iter().zip(&stacks).flat_map(|(l, stack)| l.chart.series.iter().zip(stack));
+        let xs = xs.flat_map(|(s, values)| values.iter().enumerate().filter_map(move |(i, p)| p.and_then(|_| scatter_x(s, i))));
+        ValueAxis::new(ctx, texts, x_axis, false, xs, (dates, true, full.w))
+    } else {
+        None
+    };
+    if let Some(last) = across.as_ref().and_then(|x| x.ticks.last()?.1.as_ref()) {
+        room[2] = room[2].max(width_of(last) / 2. - cat_px * 0.5);
+    }
+    let place_of = if val_of(x_axis, "tickLblPos") == Some("high") { Some(if bar { "r" } else { "t" }) } else { val_of(x_axis, "axPos") };
+    let cat_side = match (bar, place_of) {
+        (true, Some("r")) => 2,
+        (true, _) => 0,
+        (false, Some("t")) => 1,
+        (false, _) => 3,
+    };
+    let categories = layers[0].chart.series.iter().max_by_key(|s| s.cache.categories.len())?;
+    let date = x_axis.is_some_and(|a| a.local == "dateAx");
+    let code = x_axis.and_then(|a| a.child(ns::C, "numFmt")?.attr("formatCode")).or(date.then_some("m/d/yy"));
+    let name = |j: usize| {
+        let text = categories.cache.categories.get(j).cloned().unwrap_or_else(|| (j + 1).to_string());
+        match text.parse::<f64>() {
+            Ok(v) if code.is_some() => formatted(v, code, dates),
+            _ => text,
+        }
+    };
+    // Beside a plot with a place of its own, names have the room left there.
+    let beside = match (inner, cat_side) {
+        (Some(p), 0) => p.x - (b.x - padding(&chart)),
+        (Some(p), 1) => p.y - (b.y - padding(&chart)),
+        (Some(p), 2) => (chart.w - p.x - p.w).max(names::SHARE * chart.w),
+        (Some(p), _) => chart.h - p.y - p.h,
+        (None, _) => names::SHARE * if bar { b.w } else { b.h },
+    };
+    let beside = (beside - cat_px * 0.5).max(cat_px * if bar { 3. } else { 1.2 });
+    let names = if scatter || !x_shown || val_of(x_axis, "tickLblPos") == Some("none") {
+        None
+    } else if bar {
+        let skip = x_axis.and_then(|a| number(a, "tickLblSkip")).map_or(1, |v| v as usize);
+        let height = inner.map_or(b.h - room[1] - room[3], |p| p.h);
+        Some(Names::beside(ctx, cat_style, n, name, skip, height.max(1.) / n as f64, beside))
+    } else {
+        let width = inner.map_or(b.w - room[0] - room[2], |p| p.w);
+        Some(Names::along(ctx, cat_style, x_axis, n, name, width.max(1.) / n as f64, beside))
+    };
+    if let Some(names) = &names {
+        room[cat_side] = room[cat_side].max(names.room);
+    } else if across.as_ref().is_some_and(|x| x.ticks.iter().any(|t| t.1.is_some())) {
+        room[cat_side] = cat_px * 1.5;
+    }
+    // PowerPoint moves a saved plot back when it, or the text beside it, would leave the chart.
+    let inner = inner.map(|p| Boxed { x: p.x.min(chart.w - p.w - room[2]).max(0.), ..p });
+    b = inner.unwrap_or(Boxed { x: b.x + room[0], y: b.y + room[1], w: b.w - room[0] - room[2], h: b.h - room[1] - room[3], ..b });
     if b.w <= 0. || b.h <= 0. {
         return None;
     }
-    let n = layers.iter().map(Layer::count).max()?.max(1);
-    let stacks: Vec<_> = layers.iter().map(|l| l.stacked(blanks)).collect();
+    texts.frame(Some(plot), b, out);
     let mut drawn = std::collections::HashSet::new();
     let mut marks = Vec::new();
     let mut labels = Vec::new();
+    let mut cut = false;
     let columns = layers.iter().any(|l| matches!(l.chart.kind, ChartKind::Bar | ChartKind::Column));
     for (index, (layer, stack)) in layers.iter().zip(&stacks).enumerate() {
         let g = layer.group;
@@ -767,11 +1011,8 @@ fn axes(
         let scatter = kind == ChartKind::Scatter;
         let y_axis = axis(plot, g, false);
         let x_axis = axis(plot, g, true);
-        let (x_scale, y_scale) = (scaling(x_axis), scaling(y_axis));
-        let id = |g: &Element| axis(plot, g, false).and_then(|a| val(a, "axId"));
-        let ys =
-            layers.iter().zip(&stacks).filter(|(l, _)| id(l.group) == id(g)).flat_map(|(_, s)| s.iter().flatten().flatten().map(|p| p.1));
-        let Some((lo, hi)) = y_scale.range(ys, true) else { continue };
+        let Some(ValueAxis { scale: y_scale, lo, hi, .. }) = values[index] else { continue };
+        let x_scale = across.as_ref().map_or_else(|| scaling(x_axis), |x| x.scale);
         let categories = layer.chart.series.iter().max_by_key(|s| s.cache.categories.len())?;
         let date = x_axis.is_some_and(|a| a.local == "dateAx");
         let xs = layer
@@ -780,7 +1021,11 @@ fn axes(
             .iter()
             .zip(stack)
             .flat_map(|(s, values)| values.iter().enumerate().filter_map(move |(i, p)| p.and_then(|_| scatter_x(s, i))));
-        let x_range = if scatter || date { x_scale.range(xs, false) } else { None };
+        let x_range = match &across {
+            Some(x) => Some((x.lo, x.hi)),
+            None if scatter || date => x_scale.range(xs, false),
+            None => None,
+        };
         let between = columns || n == 1 || y_axis.is_none_or(|a| val(a, "crossBetween") != Some("midCat"));
         let left = if between { 0.5 } else { 1. };
         let (mut xlo, mut xhi) = x_range.unwrap_or((x_scale.min.unwrap_or(left), x_scale.max.unwrap_or(n as f64 + 1. - left)));
@@ -810,65 +1055,55 @@ fn axes(
         };
         let global = |(x, y): Point| (x + b.x, y + b.y);
         if drawn.insert(id(g)) && !y_axis.is_some_and(|a| yes(a, "delete")) {
-            let right = y_axis.is_some_and(|a| val(a, "axPos") == Some("r"));
-            let percent = layer.chart.grouping == ChartGrouping::PercentStacked;
-            let code = y_axis.and_then(|a| a.child(ns::C, "numFmt")?.attr("formatCode"));
-            for t in y_scale.ticks((lo, hi)) {
+            let grid = y_axis.and_then(|a| texts.rule(a.child(ns::C, "majorGridlines")?));
+            for (t, px, item) in values[index].iter().flat_map(|v| v.ticks.iter().map(|t| (t.0, v.px, &t.1))) {
                 let a = global(xy(0., t));
                 let z = global(xy(1., t));
-                if y_axis.is_some_and(|a| a.child(ns::C, "majorGridlines").is_some()) {
-                    line(out, a, z, "#d9d9d9");
+                if let Some(rule) = &grid {
+                    rule.draw(out, a, z);
                 }
-                let text = if percent && !code.is_some_and(|c| c.contains('%')) {
-                    format!("{}%", tick_text(t * 100.))
-                } else {
-                    formatted(t, code, dates)
-                };
-                if let Some(item) = label(ctx, style, &text, margin - px / 3.) {
-                    labels.push(if bar {
-                        place(item, a.0, b.y + b.h + px, 0.5)
-                    } else if right {
-                        place(item, z.0 + px / 3., z.1 + px * 0.3, 0.)
-                    } else {
-                        place(item, a.0 - px / 3., a.1 + px * 0.3, 1.)
-                    });
-                }
+                let Some(item) = item.clone() else { continue };
+                labels.push(match values[index].as_ref().map_or(0, |v| v.side(bar, turned)) {
+                    1 => place(item, a.0, b.y - px * 0.5, 0.5),
+                    2 => place(item, b.x + b.w + px / 3., a.1 + px * 0.3, 0.),
+                    3 => place(item, a.0, b.y + b.h + px, 0.5),
+                    _ => place(item, b.x - px / 3., a.1 + px * 0.3, 1.),
+                });
             }
             let crossing = x_axis.and_then(|a| number(a, "crossesAt")).unwrap_or(0.).clamp(lo, hi);
-            line(out, global(xy(0., crossing)), global(xy(1., crossing)), &ink);
-        }
-        if index == 0 && !x_axis.is_some_and(|a| yes(a, "delete")) {
-            if scatter {
-                let ends = if x_scale.reverse { [xhi, xlo] } else { [xlo, xhi] };
-                for (i, t) in ends.into_iter().enumerate() {
-                    if let Some(item) = label(ctx, style, &tick_text(t), b.w / 4.) {
-                        labels.push(place(item, b.x + b.w * i as f64, b.y + b.h + px, i as f64));
-                    }
-                }
-            } else {
-                let space = if bar { b.h } else { b.w } / n as f64;
-                let step = (px * if bar { 1.3 } else { 3. } / space).ceil().max(1.) as usize;
-                for j in (0..n).step_by(step) {
-                    let Some(t) = category(categories, j).filter(|t| (0.0..=1.0).contains(t)) else { continue };
-                    let mut text = categories.cache.categories.get(j).cloned().unwrap_or_else(|| (j + 1).to_string());
-                    if let Ok(v) = text.parse::<f64>() {
-                        let code = x_axis.and_then(|a| a.child(ns::C, "numFmt")?.attr("formatCode")).or(date.then_some("m/d/yy"));
-                        if code.is_some() {
-                            text = formatted(v, code, dates);
-                        }
-                    }
-                    if let Some(item) = label(ctx, style, &text, if bar { margin - px / 3. } else { space * step as f64 - 2. }) {
-                        labels.push(if bar {
-                            place(item, b.x - px / 3., b.y + b.h * (1. - t) + px * 0.3, 1.)
-                        } else {
-                            place(item, b.x + b.w * t, b.y + b.h + px, 0.5)
-                        });
-                    }
-                }
+            if let Some(rule) = x_axis.filter(|_| x_shown).map_or(Some(Rule::plain(&ink)), |a| texts.rule(a)).filter(|_| x_shown) {
+                rule.draw(out, global(xy(0., crossing)), global(xy(1., crossing)));
             }
+            // Only an axis whose line has a color of its own is drawn beside the values.
+            if let Some(rule) =
+                y_axis.filter(|a| solid(a.path(ns::C, &["spPr"]).and_then(|p| p.child(ns::A, "ln"))).is_some()).and_then(|a| texts.rule(a))
+            {
+                let cat =
+                    if (values[index].as_ref().map_or(0, |v| v.side(bar, turned)) == if bar { 1 } else { 2 }) != turned { 1. } else { 0. };
+                rule.draw(out, global(xy(cat, lo)), global(xy(cat, hi)));
+            }
+        }
+        if let Some(x) = across.as_ref().filter(|_| index == 0 && x_shown) {
+            let grid = x_axis.and_then(|a| texts.rule(a.child(ns::C, "majorGridlines")?));
+            for (t, item) in &x.ticks {
+                let at = b.x + b.w * x_scale.position(*t, xlo, xhi);
+                if let Some(rule) = &grid {
+                    rule.draw(out, (at, b.y), (at, b.y + b.h));
+                }
+                let y = if cat_side == 1 { b.y - cat_px * 0.5 } else { b.y + b.h + cat_px };
+                labels.extend(item.clone().map(|item| place(item, at, y, 0.5)));
+            }
+        } else if let Some(names) = names.as_ref().filter(|_| index == 0) {
+            let at = |j: usize| {
+                let t = category(categories, j).filter(|t| (0.0..=1.0).contains(t))?;
+                Some(if bar { b.y + b.h * (1. - t) } else { b.x + b.w * t })
+            };
+            let edge = [b.x, b.y, b.x + b.w, b.y + b.h][cat_side];
+            names.draw(ctx, bar, edge, cat_side >= 2, at, &mut labels);
         }
         let band = if !date && columns && xhi > xlo { 1. / (xhi - xlo) } else { 1. / n as f64 };
         if g.local == "stockChart" && stack.len() >= 3 {
+            cut |= y_scale.min.is_some() || y_scale.max.is_some();
             let last = stack.len() - 1;
             for j in 0..n {
                 let value = |i: usize| stack[i].get(j).copied().flatten().map(|p| p.1);
@@ -892,8 +1127,12 @@ fn axes(
             continue;
         }
         let clustered = layer.chart.grouping == ChartGrouping::Standard;
-        let width = band / (1. + number(g, "gapWidth").unwrap_or(100.).clamp(0., 500.) / 100.);
+        // Both are shares of one bar. Bars of a group overlap, or stand apart if it's negative.
+        let gap = number(g, "gapWidth").unwrap_or(150.).clamp(0., 500.) / 100.;
         let count = if clustered { stack.len() } else { 1 } as f64;
+        let step = 1. - if clustered { number(g, "overlap").unwrap_or(0.).clamp(-100., 100.) / 100. } else { 0. };
+        let group = 1. + (count - 1.) * step;
+        let width = band / (group + gap);
         let bubble = g.local == "bubbleChart";
         let sizes: Vec<_> = layer.xml.iter().map(|s| data::sizes(s)).collect();
         let largest = sizes.iter().flatten().filter_map(|v| v.parse::<f64>().ok()).fold(0., f64::max);
@@ -903,18 +1142,16 @@ fn axes(
             let marker = xml.child(ns::C, "marker");
             let symbol = marker.and_then(|m| val(m, "symbol"));
             let scatter_style = val(g, "scatterStyle").unwrap_or("marker");
-            let show_marker = if scatter {
-                matches!(scatter_style, "marker" | "lineMarker" | "smoothMarker")
-            } else {
-                marker.is_some() || yes(g, "marker")
-            };
-            let connect = (!scatter || matches!(scatter_style, "line" | "lineMarker" | "smooth" | "smoothMarker")) && !bubble;
+            let show_marker = shows_marker(g, xml);
+            let connect = (!scatter || connects(g)) && !bubble;
             let smooth = yes(xml, "smooth") || yes(g, "smooth") || scatter_style.starts_with("smooth");
+            let data_labels = Labels::new(ctx, texts, xml, g, s, dates, chart);
+            let styled = data::styled(xml);
             let mut run = Vec::new();
             let mut bottom = Vec::new();
             let mut dots = Vec::new();
             let stroke = xml.path(ns::C, &["spPr"]).and_then(|p| p.child(ns::A, "ln"));
-            let sw = stroke.and_then(|l| l.attr("w")?.parse::<f64>().ok()).map_or(2.5, |w| (w / 9525.).clamp(0.1, 50.));
+            let sw = stroke_width(stroke);
             let flush = |points: &mut Vec<Point>, bottom: &mut Vec<Point>, marks: &mut Vec<Item>| {
                 if g.local == "area3DChart" || g.local == "line3DChart" {
                     let mut top = points.clone();
@@ -948,6 +1185,9 @@ fn axes(
                     } else {
                         polygon(marks, points, None, Some(color.clone()), sw);
                     }
+                    if let Some(Item::Path { dash: drawn, stroke: Some(_), .. }) = marks.last_mut() {
+                        *drawn = dash(stroke);
+                    }
                 }
                 points.clear();
             };
@@ -958,13 +1198,24 @@ fn axes(
                     }
                     continue;
                 };
+                cut |= !(0.0..=1.0).contains(&t) || v.max(base) > hi || v.min(base) < lo;
                 let at = xy(t, v);
+                let mut ends = None;
                 let fill = layer.colors.at(i, Some(j));
                 if matches!(kind, ChartKind::Bar | ChartKind::Column) {
-                    let start = t - width / 2. + if clustered { i as f64 * width / count } else { 0. };
+                    // On an axis turned over, the first series still comes first along it.
+                    let turned = if x_scale.reverse { count - 1. - i as f64 } else { i as f64 };
+                    let start = t - width * group / 2. + if clustered { turned * step * width } else { 0. };
                     let a = xy(start, v);
-                    let z = xy(start + width / count, base);
+                    let z = xy(start + width, base);
+                    ends = Some((z, a));
+                    let point = styled.get(&j).copied();
                     rect(&mut marks, a, z, fill.clone());
+                    if let Some(Rule(color, w, dash)) = texts.outline(point.or(Some(xml))) {
+                        let (x, y) = (a.0.min(z.0), a.1.min(z.1));
+                        let d = format!("M0 0H{0}V{1}H0Z", r((a.0 - z.0).abs()), r((a.1 - z.1).abs()));
+                        marks.push(Item::Path { x: r(x), y: r(y), d, fill: None, stroke: Some(color), sw: r(w), dash, ink: false });
+                    }
                     if g.local == "bar3DChart" {
                         plots::depth(&mut marks, a, z, fill, bar);
                     }
@@ -983,9 +1234,26 @@ fn axes(
                         dot(&mut dots, at, radius, fill);
                     }
                 }
-                if xml.child(ns::C, "dLbls").or_else(|| g.child(ns::C, "dLbls")).is_some_and(|l| yes(l, "showVal")) {
-                    if let Some(item) = label(ctx, style, &tick_text(v - base), b.w / 4.) {
-                        labels.push(place(item, b.x + at.0, b.y + at.1 - 4., 0.5));
+                // A point past the axis's ends, or a bar with no part between them, has no label. Nor has a blank.
+                let value = s.cache.values.get(j).copied().flatten();
+                if let Some((l, value)) = data_labels
+                    .as_ref()
+                    .filter(|_| (lo..=hi).contains(&v) || (ends.is_some() && v.min(base) < hi && v.max(base) > lo))
+                    .zip(value)
+                {
+                    let point = Labelled { i: j, value, category: s.cache.categories.get(j).map(String::as_str), share: None };
+                    if let Some(label) = l.at(ctx, &point) {
+                        let inside = |(x, y): Point| (x.clamp(0., b.w), y.clamp(0., b.h));
+                        let (x, y) = match ends {
+                            Some(((zx, zy), (ax, ay))) => {
+                                // `z` is the base's corner and `a` the value's, on either side of the bar.
+                                let (from, to) = if bar { ((zx, zy), (ax, ay)) } else { ((ax, zy), (zx, ay)) };
+                                label.by_bar(inside(from), inside(to), bar, !clustered)
+                            }
+                            None if kind == ChartKind::Area => (at.0, (at.1 + xy(t, base).1) / 2.),
+                            None => label.by_point(at),
+                        };
+                        label.draw(ctx, (x + b.x, y + b.y), &mut labels);
                     }
                 }
             }
@@ -993,7 +1261,24 @@ fn axes(
             marks.extend(dots);
         }
     }
-    out.push(Item::Group { x: r(b.x), y: r(b.y), w: r(b.w), h: r(b.h), rot: 0., fh: false, fv: false, clip: true, id: None, items: marks });
+    // An axis cuts off what's past its ends. With nothing to cut, markers and bubbles on the plot's
+    // edge stay whole.
+    let margin = if cut { 0. } else { MARGIN };
+    for item in &mut marks {
+        super::draw::shift(item, margin, margin);
+    }
+    out.push(Item::Group {
+        x: r(b.x - margin),
+        y: r(b.y - margin),
+        w: r(b.w + 2. * margin),
+        h: r(b.h + 2. * margin),
+        rot: 0.,
+        fh: false,
+        fv: false,
+        clip: true,
+        id: None,
+        items: marks,
+    });
     out.extend(labels);
     Some(())
 }

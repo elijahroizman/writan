@@ -444,12 +444,18 @@ impl SlidesView {
         self.elements_ver += 1;
     }
 
+    /// Whether the layout or master puts the slide's number on it.
+    fn art_has_slidenum(&self, index: usize) -> bool {
+        let (layout, master) = self.art.chain(self.slides()[index].layout.as_deref());
+        [layout, master].into_iter().flatten().any(|a| frames_have_slidenum(&a.frames))
+    }
+
     /// Bumps only slides from `from_index` onward that show a dynamic slide number (`slidenum`),
     /// avoiding full-deck thumbnail invalidation when slides are inserted, removed, or reordered.
     pub(crate) fn bump_slidenums(&mut self, from_index: usize) {
         let n = self.slides().len();
         for i in from_index..n {
-            if slide_has_slidenum(&self.slides()[i]) {
+            if slide_has_slidenum(&self.slides()[i]) || self.art_has_slidenum(i) {
                 self.touch(i);
             }
         }
@@ -546,23 +552,24 @@ impl SlidesView {
 }
 
 pub(crate) fn slide_has_slidenum(slide: &Slide) -> bool {
-    fn has_in_frames(frames: &[Frame]) -> bool {
-        frames.iter().any(|f| {
-            if f.placeholder.as_ref().is_some_and(|p| p.kind.as_deref() == Some("sldNum")) {
-                return true;
-            }
-            match &f.content {
-                FrameContent::Shape { text: Some(body), .. } => body.paragraphs.iter().any(|p| {
-                    p.content.iter().any(|i| {
-                        matches!(i, office_core::model::Inline::Raw { xml } if xml.is(office_core::xml::ns::A, "fld") && xml.attr("type") == Some("slidenum"))
-                    })
-                }),
-                FrameContent::Group { frames } => has_in_frames(frames),
-                _ => false,
-            }
-        })
-    }
-    has_in_frames(&slide.frames)
+    frames_have_slidenum(&slide.frames)
+}
+
+fn frames_have_slidenum(frames: &[Frame]) -> bool {
+    frames.iter().any(|f| {
+        if f.placeholder.as_ref().is_some_and(|p| p.kind.as_deref() == Some("sldNum")) {
+            return true;
+        }
+        match &f.content {
+            FrameContent::Shape { text: Some(body), .. } => body.paragraphs.iter().any(|p| {
+                p.content.iter().any(|i| {
+                    matches!(i, office_core::model::Inline::Raw { xml } if xml.is(office_core::xml::ns::A, "fld") && xml.attr("type") == Some("slidenum"))
+                })
+            }),
+            FrameContent::Group { frames } => frames_have_slidenum(frames),
+            _ => false,
+        }
+    })
 }
 
 pub(crate) fn slides_of(doc: &Document) -> &[Slide] {

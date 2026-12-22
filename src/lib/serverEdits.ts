@@ -4,11 +4,19 @@
 
 import { diskDigest, getEditor, useWorkspace, type DocTab, type RecoveredDoc } from '../state/workspace'
 import { COMPACT_BYTE_LIMIT, COMPACT_OP_LIMIT, MAX_WAIT, cancelCompact, enqueueStrict, forceFullSnapshot, forget, newWalGen, onServer, opLogStart, revisions, schedule, scheduleCompact, stopped, stored, storedMeta, timers, unadoptedOldIds, updateDocMetadata, walRangeFor, walState, withStore, withWal, type WalEntry } from './recovery'
-import { isServerPath } from './remote'
-import { dropHolds, holdGone, wantHold } from './serverHolds'
+import { showMessage } from './platform'
+import { isServerPath, onMachine } from './remote'
+import { dropHolds, holdGone, startHolds, syncHolds, wantHold } from './serverHolds'
+import { clearKeys, dropKey, encrypt, makeKey } from './serverKeys'
 import { forgetUnsaved, unsavedDiff } from './unsaved'
 
-export { dropHolds, moveHolds, startHolds, syncHolds, wantHold } from './serverHolds'
+export { dropHolds, moveHolds } from './serverHolds'
+
+/** At launch: `edits` are what the last run left behind. Keys and holds nothing needs any more go. */
+export async function startEdits(edits: RecoveredDoc[]) {
+  void clearKeys(edits.flatMap((d) => d.key ?? [])).catch((err) => console.warn('Crash recovery:', err))
+  await startHolds(edits)
+}
 
 /**
  * For a server's file, only after this many times that: its op-log says just what was edited, and
@@ -18,12 +26,42 @@ const SERVER_COMPACT = 16
 
 const RETRY_DIFF = MAX_WAIT
 
+/**
+ * Whether what's stored of a tab has been let go (saved or discarded) since this was called, which
+ * something that was being encrypted meanwhile mustn't undo. Forgetting a tab forgets its first edit.
+ */
+function watchLetGo(tabId: string): () => boolean {
+  const first = opLogStart.get(tabId)
+  return () => {
+    const now = opLogStart.get(tabId)
+    // The first edit after a crash, to edits that came back and weren't saved yet.
+    return now !== first && !(!first && useWorkspace.getState().tabs.find((t) => t.id === tabId)?.recovered)
+  }
+}
+
+/** Stops the write it's called in when Save As moved the tab's file while its edits were being encrypted, or Writan is quitting without them. */
+function mustBeAt(tabId: string, path: string) {
+  if (stopped() || pathOf(tabId) !== path) throw new Error('Its file moved.')
+}
+const pathOf = (tabId: string) => useWorkspace.getState().tabs.find((t) => t.id === tabId)?.path
+
 /** Appends a drained op-log delta to a server file's row, which stays on the version it's on. */
 async function appendServerOps(tabId: string, op: string) {
   const st = walState.get(tabId)
+  const row = onServer.get(tabId)
   if (!st || !op) return
-  const entry: WalEntry = { docId: tabId, seq: st.seq + 1, gen: st.gen, op }
-  await enqueueStrict(() => withWal('readwrite', (s) => s.put(entry), 'strict'))
+  if (!row) throw new Error('The stored edits have no key.')
+  const letGo = watchLetGo(tabId)
+  const entry: WalEntry = { docId: tabId, seq: st.seq + 1, gen: st.gen, op: await encrypt(row.key, op) }
+  // Saved meanwhile, and the row with it.
+  if (letGo()) return
+  await enqueueStrict(() =>
+    withWal('readwrite', (s) => {
+      if (letGo()) return
+      mustBeAt(tabId, row.path)
+      s.put(entry)
+    }, 'strict'),
+  )
   st.seq++
   st.count++
   st.bytes += op.length
@@ -33,13 +71,32 @@ async function appendServerOps(tabId: string, op: string) {
  * Puts a tab's edits to a server's file in one row on version `base`: `op` when they're all in the
  * op-log, or else as a delta. Whatever was stored before stays until this replaces it.
  */
-async function storeServerRow(tabId: string, path: string, base: string, content: { op: string } | { delta: Uint8Array }, supportsWal: boolean): Promise<boolean> {
+async function storeServerRow(tabId: string, path: string, base: string, content: { op: string } | { delta: Uint8Array }, supportsWal: boolean, letGo = watchLetGo(tabId)): Promise<boolean> {
   const { tabs } = useWorkspace.getState()
   const now = tabs.find((t) => t.id === tabId)
   if (!now?.dirty || now.path !== path || stopped()) return false
   const index = tabs.indexOf(now)
   const gen = supportsWal ? newWalGen() : undefined
   const op = 'op' in content ? content.op : ''
+  const oldId = unadoptedOldIds.get(tabId)
+  const row = onServer.get(tabId)
+  const oldKey = row?.key
+  const seal = async (key: string) => ({
+    key,
+    op: op && (await encrypt(key, op)),
+    delta: 'delta' in content ? await encrypt(key, content.delta) : undefined,
+  })
+  // A new version of the file gets a new key, so what was saved can't be read once the old one goes.
+  let sealed = oldKey && row?.path === path && row.base === base ? await seal(oldKey).catch(() => null) : null
+  if (!sealed) {
+    const made = await makeKey(now.title)
+    sealed = await seal(made).catch((err) => {
+      void dropKey(made)
+      throw err
+    })
+  }
+  const { key, delta } = sealed
+  const sealedOp = sealed.op
   const doc: RecoveredDoc = {
     id: tabId,
     kind: now.kind,
@@ -50,31 +107,50 @@ async function storeServerRow(tabId: string, path: string, base: string, content
     base,
     index,
     savedAt: Date.now(),
-    ...('delta' in content ? { delta: content.delta } : {}),
+    key,
+    ...(delta ? { delta } : {}),
     ...(gen ? { walGen: gen } : {}),
   }
-  const oldId = unadoptedOldIds.get(tabId)
-  await enqueueStrict(async () => {
-    // Another generation's ops do nothing, so the new one's can go in before the row that names it.
-    if (op) await withWal('readwrite', (s) => s.put({ docId: tabId, seq: 1, gen, op } satisfies WalEntry), 'strict')
-    await withStore('readwrite', (s) => {
-      s.put(doc)
-      if (oldId && oldId !== tabId) s.delete(oldId)
-    }, 'strict')
-    await withWal('readwrite', (s) => {
+  try {
+    await enqueueStrict(async () => {
+      if (letGo()) throw new Error('Saved while its edits were being encrypted.')
+      // Another generation's ops do nothing, so the new one's can go in before the row that names it.
+      if (sealedOp) await withWal('readwrite', (s) => s.put({ docId: tabId, seq: 1, gen, op: sealedOp } satisfies WalEntry), 'strict')
+      await withStore('readwrite', (s) => {
+        if (letGo()) throw new Error('Saved while its edits were being stored.')
+        mustBeAt(tabId, path)
+        s.put(doc)
+        if (oldId && oldId !== tabId) s.delete(oldId)
+      }, 'strict')
+    })
+  } catch (err) {
+    if (key !== oldKey) void dropKey(key)
+    throw err
+  }
+  stored.add(tabId)
+  // Nothing reads the old ones any more.
+  await enqueueStrict(() =>
+    withWal('readwrite', (s) => {
       s.delete(op ? IDBKeyRange.bound([tabId, 2], [tabId, Number.MAX_SAFE_INTEGER]) : walRangeFor(tabId))
       if (oldId && oldId !== tabId) s.delete(walRangeFor(oldId))
-    }, 'strict')
-  })
-  stored.add(tabId)
-  if (!useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty) {
-    // Saved or closed while this was being written.
-    if (!stopped()) forget(tabId)
+    }, 'strict'),
+  ).catch(() => {})
+  if (oldKey && oldKey !== key) await dropKey(oldKey)
+  const dirty = !!useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty
+  const gone = letGo()
+  onServer.set(tabId, { path, base, key })
+  if (!dirty || gone) {
+    // Saved or closed while this was being written, and maybe edited again since.
+    if (stopped()) return false
+    forget(tabId)
+    if (dirty) {
+      forceFullSnapshot.add(tabId)
+      schedule(tabId, 0)
+    }
     return false
   }
   forceFullSnapshot.delete(tabId)
   unadoptedOldIds.delete(tabId)
-  onServer.set(tabId, { path, base })
   storedMeta.set(tabId, { path, title: now.title, base, index })
   if (gen) walState.set(tabId, { gen, seq: op ? 1 : 0, count: op ? 1 : 0, bytes: op.length })
   else walState.delete(tabId)
@@ -86,6 +162,8 @@ async function storeServerRow(tabId: string, path: string, base: string, content
 
 /** Stores a tab's edits to a server's file as a delta on version `base`. */
 export async function storeServerDelta(tabId: string, path: string, base: string, editor: ReturnType<typeof getEditor>, raw: Uint8Array | null) {
+  // From before the bytes are read: they're of this round of edits.
+  const letGo = watchLetGo(tabId)
   // What the op-log has is drained rather than dropped, so it can still go to the row there is.
   const row = onServer.get(tabId)
   const canAppend = walState.has(tabId) && row?.path === path && !forceFullSnapshot.has(tabId)
@@ -97,7 +175,7 @@ export async function storeServerDelta(tabId: string, path: string, base: string
     if (!bytes) return
     const delta = await unsavedDiff(path, base, bytes)
     const title = useWorkspace.getState().tabs.find((t) => t.id === tabId)?.title
-    if (!(await storeServerRow(tabId, path, base, { delta }, !!editor?.takeRecoveryDelta))) return
+    if (!(await storeServerRow(tabId, path, base, { delta }, !!editor?.takeRecoveryDelta, letGo))) return
     if (revision !== undefined) revisions.set(tabId, JSON.stringify([revision, path, title, base]))
   } catch (err) {
     console.warn('Crash recovery:', err)
@@ -109,7 +187,8 @@ export async function storeServerDelta(tabId: string, path: string, base: string
       // The op-log has a gap now, so only a delta of the whole document will do.
       forceFullSnapshot.add(tabId)
     }
-    if (useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty) schedule(tabId, RETRY_DIFF)
+    // For where the file is now, if it moved.
+    if (useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty) schedule(tabId, pathOf(tabId) === path ? RETRY_DIFF : 0)
   }
 }
 
@@ -157,7 +236,7 @@ export async function storeServerEdits(tab: DocTab & { path: string }, editor: R
         } catch {
           revisions.delete(tabId)
           forceFullSnapshot.add(tabId)
-          schedule(tabId, MAX_WAIT)
+          schedule(tabId, pathOf(tabId) === path ? MAX_WAIT : 0)
         }
         return
       }
@@ -199,3 +278,22 @@ export function tabsChanged(now: DocTab[], before: DocTab[]) {
     if (tab?.path !== old.path && !useWorkspace.getState().tabs.some((t) => t.path === old.path)) forgetUnsaved(old.path)
   }
 }
+
+/** A tab's first edit: its server holds the version it was made on before anything is stored, or soon after. */
+export async function holdEdited(tabId: string, path: string, version: Promise<string | null>) {
+  const base = await version
+  if (base && opLogStart.get(tabId) === version && !onServer.has(tabId)) void wantHold(tabId, path, base)
+}
+
+/** A server can be reached again: hold what couldn't be held, and store what couldn't be stored. */
+export async function online(server: string) {
+  await syncHolds(server).catch((err) => console.warn('Crash recovery:', err))
+  for (const tab of useWorkspace.getState().tabs) if (tab.dirty && !tab.waiting && onMachine(tab.path, server)) schedule(tab.id, 0)
+}
+
+/** Rows of these keys are gone. */
+export const dropKeys = (rows: { key: string }[]) => Promise.all(rows.map(({ key }) => dropKey(key)))
+
+/** At launch: the op-log couldn't be read, so these documents weren't opened with their edits. */
+export const sayUnread = (docs: RecoveredDoc[]) =>
+  showMessage('They’re still kept on this computer. Writan tries again the next time it opens.', `Couldn’t read your unsaved changes to ${docs.map((d) => `“${d.title}”`).join(', ')}`)

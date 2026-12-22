@@ -51,7 +51,30 @@ impl Theme {
         if !root.is(ns::A, "theme") {
             return None;
         }
-        let elements = root.child(ns::A, "themeElements")?;
+        Some(Theme::from_elements(root.child(ns::A, "themeElements")?, root.attr("name").unwrap_or("")))
+    }
+
+    /// An `a:themeOverride` part (a chart pasted with its source's look has one): what it sets, over
+    /// this theme.
+    pub fn overridden(&self, doc: &XmlDoc) -> Option<Theme> {
+        let root = &doc.root;
+        if !root.is(ns::A, "themeOverride") {
+            return None;
+        }
+        let over = Theme::from_elements(root, &self.name);
+        let mut theme = self.clone();
+        if !over.colors.is_empty() {
+            theme.color_scheme_name = over.color_scheme_name;
+            theme.colors = over.colors;
+        }
+        if root.child(ns::A, "fontScheme").is_some() {
+            theme.fonts = over.fonts;
+        }
+        theme.format_scheme = over.format_scheme.or(theme.format_scheme);
+        Some(theme)
+    }
+
+    fn from_elements(elements: &Element, name: &str) -> Theme {
         let scheme = elements.child(ns::A, "clrScheme");
         let colors = scheme
             .map(|s| {
@@ -75,8 +98,8 @@ impl Theme {
                     .collect(),
             }
         };
-        Some(Theme {
-            name: root.attr("name").unwrap_or("").to_string(),
+        Theme {
+            name: name.to_string(),
             color_scheme_name: scheme.and_then(|s| s.attr("name")).unwrap_or("").to_string(),
             colors,
             fonts: FontScheme {
@@ -85,7 +108,7 @@ impl Theme {
                 minor: set("minorFont"),
             },
             format_scheme: elements.child(ns::A, "fmtScheme").cloned(),
-        })
+        }
     }
 
     /// The theme Office 2013–2022 gives new documents ("Office Theme": Calibri, blue accents).

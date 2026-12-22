@@ -3,8 +3,9 @@
 // a paired computer's (lib/remote.ts).
 
 import { create } from 'zustand'
+import { useFolder } from '../state/folder'
 import { retryAutosave } from './autosave'
-import { isTauri } from './platform'
+import { isMac, isTauri } from './platform'
 import { type Machine, onMachine, parseRemotePath, useRemote } from './remote'
 import { diskDigest, reloadClean, useWorkspace } from '../state/workspace'
 
@@ -56,6 +57,12 @@ export async function addServer(host: string): Promise<Machine> {
 /** Connects now, and lets ssh ask for what it needs. Rejects with what ssh said. */
 export const retryServer = (id: string) => call<void>('server_retry', { id })
 
+/** What ssh said, and what may be behind it when macOS could be the reason. The server could also just be off. */
+export const withNetworkHint = (said: string) =>
+  isMac && /no route to host/i.test(said)
+    ? `${said}\nmacOS may be keeping Writan off your local network. If it asks, choose Allow. Otherwise turn on Writan in System Settings › Privacy & Security › Local Network. Then try again.`
+    : said
+
 export function answerQuestion(question: string, answer: string | null) {
   useServers.setState((s) => ({ questions: s.questions.filter((q) => q.question !== question) }))
   void call('server_answer', { question, answer })
@@ -78,7 +85,10 @@ function progress(path: string, done: number, total: number) {
 function onEvent(e: RemoteEvent) {
   if (e.type === 'state') {
     useServers.setState((s) => ({ states: { ...s.states, [e.id]: { state: e.state, error: e.error } } }))
-    if (e.state === 'online') retryAutosave((tab) => onMachine(tab.path, e.id))
+    if (e.state !== 'online') return
+    retryAutosave((tab) => onMachine(tab.path, e.id))
+    // The sidebar couldn't read its folders, or they changed meanwhile.
+    if (onMachine(useFolder.getState().root, e.id)) useFolder.getState().refresh()
   } else if (e.type === 'question') {
     useServers.setState((s) => ({ questions: [...s.questions.filter((q) => q.question !== e.question), { question: e.question, host: e.host, text: e.text, kind: e.kind }] }))
   } else if (e.type === 'questionGone') {

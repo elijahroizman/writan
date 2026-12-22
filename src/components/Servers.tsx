@@ -6,13 +6,13 @@ import { CircleAlert, Monitor } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { basename } from '../lib/platform'
 import { machineFolders, useRemote } from '../lib/remote'
-import { addServer, answerQuestion, knownHosts, type Question, startServers, useServers } from '../lib/servers'
+import { addServer, answerQuestion, knownHosts, type Question, startServers, useServers, withNetworkHint } from '../lib/servers'
 import { useFolder } from '../state/folder'
 import { useServersOn } from '../state/servers'
 import { startServerTabs } from '../state/serverTabs'
 import { Button, Modal, Spinner, TextField } from './ui'
 
-const message = (err: unknown) => String((err as Error)?.message ?? err)
+const message = (err: unknown) => withNetworkHint(String((err as Error)?.message ?? err))
 
 /** Follows the servers for as long as it's there, and has everything of theirs that shows over the window. */
 export function Servers() {
@@ -169,7 +169,7 @@ export function ServerTrouble({ name, error, busy, onRetry }: { name: string; er
       <p>
         <CircleAlert size={13} /> Can’t reach {name}.
       </p>
-      {error && <p className="server-words faint">{error}</p>}
+      {error && <p className="server-words faint">{withNetworkHint(error)}</p>}
       <Button disabled={busy} onClick={onRetry}>
         {busy && <Spinner size={13} />} Retry
       </Button>
