@@ -189,16 +189,24 @@ function listenOnce() {
   return listening
 }
 
+/** What a copy that was let in before joins with: its person's seat. `attended`: a person waits for it and can give up (`cancelJoins`). */
+export interface Back {
+  seat: string
+  agent?: string
+  resume?: boolean
+  attended?: boolean
+}
+
 /**
  * Joins a session found with a code (`writan-p2p://…`) as `name`. Resolves once the sharer
  * has let this copy in, with the token for the hello and, for a person, the seat their agents join
  * with. An agent joins with its person's seat (`as`), and closing the Join dialog doesn't give it
  * up.
  */
-export async function connectP2p(url: string, name: string, events: TransportEvents, as?: { seat: string; agent?: string; resume?: boolean }): Promise<{ transport: Transport; token: string; seat: string }> {
+export async function connectP2p(url: string, name: string, events: TransportEvents, as?: Back): Promise<{ transport: Transport; token: string; seat: string }> {
   // Numbered before anything waits, so `cancelJoins` covers it from the start, even when Rust
   // hears the cancel first.
-  const attempt = as ? null : ++joinAttempts
+  const attempt = as && !as.attended ? null : ++joinAttempts
   if (isWeb) return (await import('./webJoin')).connectWeb(url, name, events, as)
   await resetNative()
   const { invoke } = await import('@tauri-apps/api/core')

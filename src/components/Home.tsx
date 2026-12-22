@@ -11,6 +11,7 @@ import { enabledKinds, usePlugins } from '../state/plugins'
 import type { RecentFile } from '../state/workspace'
 import { useWorkspace } from '../state/workspace'
 import { cancelWarm, scheduleWarm, warmEditor } from './editorLoader'
+import { SharedWithMe } from './SharedWithMe'
 import { EmptyState, IconButton, Kbd, KindIcon, Logo, PillTabs, PopoverMenu } from './ui'
 
 /** Recent's filters: file types grouped the way people think of them. */
@@ -116,6 +117,8 @@ export const Home = memo(function Home() {
               </button>
             ))}
         </div>
+
+        {isTauri && <SharedWithMe />}
 
         <section className="home-recents" aria-labelledby="home-recent-title">
           <div className="home-recents-header" ref={recentHeader}>

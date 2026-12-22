@@ -38,7 +38,8 @@ import {
 } from './state'
 import { noteAgentEdit } from './agentEdits'
 import { BINARY_MAGIC } from './connect'
-import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, rotateCode, unhost, type Invite, type Published, type Transport, type TransportEvents } from './transport'
+import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, rotateCode, unhost, type Invite, type Back, type Published, type Transport, type TransportEvents } from './transport'
+import { forgetShared, keepShared, OVER, reasonFor, wayBack, type SharedDocument } from './shared'
 import { BUILD } from './version'
 
 export {
@@ -201,6 +202,10 @@ interface Link {
   follows?: string
   /** For a guest through iroh: what this app's agents join the same document with. */
   seat?: string
+  /** For a guest: the document's id in Shared with me (shared.ts). */
+  shared?: string
+  /** Its sharing ended for good, or this person was removed. */
+  over?: boolean
   /** The relay's number of the last change applied here, and of the last one waiting to be. */
   seq: number
   queuedSeq: number
@@ -620,6 +625,7 @@ function handleMessage(
       finishTyping(link.tabId)
       link.engine?.doc.collabStage()
       const host = keeperOf(link.tabId) ?? 'the person sharing'
+      over(link)
       const pending = link.engine?.doc.collabPending()
       const refused = getEditor(link.tabId)?.refuses?.() ? ` What you’re typing in a cell didn’t reach ${host}, because the cell doesn’t allow it.` : ''
       finish(link, 'ended', `Sharing has stopped${pending ? `, and your last changes didn’t reach ${host}` : ''}.${refused} This copy is yours now; ${keep} a copy to keep ${pending ? 'them' : 'it'}.`)
@@ -628,6 +634,7 @@ function handleMessage(
     case 'error': {
       const code = msg.code as string
       if (code === 'bad-message' && link.welcomed) return
+      if (OVER.includes(code)) over(link)
       return finish(link, 'disconnected', ERRORS[code] ?? (msg.message as string) ?? 'Something went wrong with sharing.')
     }
   }
@@ -921,16 +928,55 @@ export async function join(codeOrLink: string, name: string, cancelled: () => bo
   if (cancelled()) return
   const invite = found.invite
   if (!invite) throw new Error('That isn’t a code or a link. A code is six digits.')
-  const tabId = await follow(invite, newLink(name), ({ bytes, name: fileName, kind }) => {
+  const link = newLink(name)
+  const tabId = await follow(invite, link, inTab(cancelled, onOpened, (doc) => void keep(link, doc)), {}, onWords)
+  update(tabId, { invite: found.link })
+}
+
+/** Opens a shared document in a new tab, for `follow`. `opened` hears once it's there. */
+function inTab(cancelled: () => boolean, onOpened: (() => void) | undefined, opened: (doc: Opened) => void) {
+  return (doc: Opened) => {
     // Given up on (the dialog closed) while connecting: leave without opening anything.
     if (cancelled()) throw new Error('Cancelled.')
-    const file = fileName.endsWith(`.${kind}`) ? fileName : `${stripExtension(fileName)}.${kind}`
+    const { bytes, name, kind } = doc
+    const file = name.endsWith(`.${kind}`) ? name : `${stripExtension(name)}.${kind}`
     const id = SHAREABLE.has(kind) ? useWorkspace.getState().openUnsaved(bytes, file) : null
     if (!id) throw new Error('Writan can’t open this kind of document.')
     onOpened?.()
+    // The share is there once this returns, with who the host is.
+    queueMicrotask(() => opened(doc))
     return id
-  }, {}, onWords)
-  update(tabId, { invite: found.link })
+  }
+}
+
+/** Puts a document this person is in on their list to come back to, or puts it first there. */
+async function keep(link: Link, doc: Opened) {
+  if (!link.invite?.p2p || !link.seat) return
+  const host = useCollab.getState()[link.tabId]?.peers.find((p) => p.host)?.name || 'Someone'
+  const id = await keepShared({ invite: link.invite.url, seat: link.seat, title: stripExtension(doc.name), kind: doc.kind, name: host })
+  if (!id) return
+  link.shared = id
+  // Sharing ended while it was being kept.
+  if (link.over) void forgetShared(id)
+}
+
+/** The sharing this copy follows is over for good, so there's nothing to come back to. */
+function over(link: Link) {
+  link.over = true
+  if (link.shared) void forgetShared(link.shared)
+}
+
+/**
+ * Comes back to a document from Shared with me, in a new tab or the one it's in already. Its host
+ * isn't asked again. Fails with the host's reason (`reasonFor`), or without one when it can't be reached.
+ */
+export async function openShared(document: SharedDocument, name: string, cancelled: () => boolean): Promise<void> {
+  const here = [...links.values()].find((l) => l.shared === document.id && !l.closed)
+  if (here) return useWorkspace.getState().activate(here.tabId)
+  const { invite, seat } = await wayBack(document.id)
+  if (cancelled()) return
+  const link = newLink(name)
+  await follow({ url: invite, token: '', p2p: true }, link, inTab(cancelled, undefined, (doc) => void keep(link, doc)), {}, undefined, { seat, resume: true, attended: true })
 }
 
 /** Whether this copy can pick the session back up itself. A person's can; an agent joins again. */
@@ -973,7 +1019,7 @@ function scheduleReconnect(link: Link) {
 
 /** Whether another try can't help: the host answered that this copy or document is gone. */
 function reconnectFatal(message: string): boolean {
-  return /know this copy|isn.t shared|not shared any more|didn.t let you in|expired|different version/i.test(message)
+  return /know this copy|isn.t shared|not shared any more|didn.t let you in|removed you|expired|different version/i.test(message)
 }
 
 /** One reconnect attempt. The same client id goes in the hello, so the relay takes the old connection's place and answers with the whole log; `start` applies only what this copy hasn't seen and replays what the relay never took. */
@@ -1012,6 +1058,8 @@ async function reconnect(link: Link) {
   } catch (err) {
     if (!current()) return
     const message = String((err as Error)?.message ?? err)
+    const reason = reasonFor(err)
+    if (reason && OVER.includes(reason)) over(link)
     if (reconnectFatal(message)) {
       finish(link, 'disconnected', 'Couldn’t reconnect to the person sharing. Your copy is still here; save a copy to keep your changes.')
       return
@@ -1032,7 +1080,7 @@ export interface Opened {
  * document, `open` makes a place for it (a tab, or an agent's copy) and returns its id. The
  * place's engine then calls `attach` with that id. Resolves once it's opened.
  */
-async function follow(invite: Invite, link: Link, open: (doc: Opened) => string, extra: Record<string, unknown> = {}, onWords?: (words: string) => void): Promise<string> {
+async function follow(invite: Invite, link: Link, open: (doc: Opened) => string, extra: Record<string, unknown> = {}, onWords?: (words: string) => void, back?: Back): Promise<string> {
   link.invite = invite
   let first = true
   return new Promise<string>((resolve, reject) => {
@@ -1060,7 +1108,7 @@ async function follow(invite: Invite, link: Link, open: (doc: Opened) => string,
           if (msg.t === 'error' || msg.t === 'end') {
             link.closed = true
             link.transport?.close()
-            reject(new Error(ERRORS[msg.code ?? ''] ?? 'Couldn’t join.'))
+            reject(Object.assign(new Error(ERRORS[msg.code ?? ''] ?? 'Couldn’t join.'), { code: msg.code }))
             return
           }
           onMessage(link, data, opened)
@@ -1080,8 +1128,8 @@ async function follow(invite: Invite, link: Link, open: (doc: Opened) => string,
       },
     }
     // Through iroh, the token comes once the host has let this copy in. An agent asks with its
-    // person's seat.
-    const as = link.agent && invite.seat ? { seat: invite.seat, agent: link.agent } : undefined
+    // person's seat, and someone who was let in before comes `back` with their own.
+    const as = link.agent && invite.seat ? { seat: invite.seat, agent: link.agent } : back
     const opening = invite.p2p ? connectP2p(invite.url, link.name, events, as) : connect(invite.url, events).then((transport) => ({ transport, token: invite.token, seat: '' }))
     link.abort = (reason) => {
       if (first) reject(new Error(reason))
