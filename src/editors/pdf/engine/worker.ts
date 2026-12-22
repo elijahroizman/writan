@@ -3298,13 +3298,13 @@ interface PageMark extends MarkRef {
   removed: boolean
 }
 
-/** PDFium makes the annotations kept in a page's list itself objects, with numbers, once a form is shown the page. */
-function numberMarks(index: number, docPtr = ctx().docPtr) {
+/** PDFium makes the annotations kept in a page's list itself objects, with numbers, once a form is shown the page. With `onlyFields`, when a field with one above it is among them. */
+function numberMarks(index: number, docPtr = ctx().docPtr, onlyFields = false) {
   let found = false
   for (let i = mod.EPDFPage_GetAnnotCountRaw(docPtr, index) - 1; i >= 0 && !found; i--) {
     const annot = mod.EPDFPage_GetAnnotRaw(docPtr, index, i)
     if (!annot) continue
-    found = !mod.EPDFAnnot_GetObjectNumber(annot)
+    found = !mod.EPDFAnnot_GetObjectNumber(annot) && (!onlyFields || (mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.WIDGET && mod.FPDFAnnot_HasKey(annot, 'Parent')))
     mod.FPDFPage_CloseAnnot(annot)
   }
   if (!found) return
@@ -3971,13 +3971,24 @@ function duplicate(key: number, names?: Record<string, string>): { pages: PageIn
     // PDFium can't copy a field above its boxes, so the page comes in as an inserted one does.
     const bytes = ownNames(() => plainCopy(docPtr))
     if (marksRemoved) dropRemoved(bytes)
-    const added = importPages(docPtr, bytes, '', index + 1, { indices: [index], saved: true, join: true, dest: bytes, names })
-    return { pages: readPages(), names: added.names }
+    const fixed = prepareImport(bytes, new Set([mod.EPDFDoc_GetPageObjectNumberByIndex(docPtr, index)]), () => bytes, { names, used: fieldNames })
+    if (!fixed) throw new Error('Couldn’t duplicate the page')
+    for (const name of fixed.fields) newFieldNames.add(name)
+    if (fixed.joined) joinOnSave = true
+    // Little more than the page (see prepareImport), not the whole document a second time.
+    const src = openSource(fixed.bytes, '')
+    try {
+      if (!withIndices([index], (ptr) => mod.FPDF_ImportPagesByIndex(docPtr, src.docPtr, ptr, 1, index + 1))) throw new Error('Couldn’t duplicate the page')
+      restoreParents(docPtr, index + 1, 1)
+    } finally {
+      src.close()
+    }
+    return { pages: readPages(), names: fixed.names }
   }
   if (!ownNames(() => withIndices([index], (ptr) => mod.FPDF_ImportPagesByIndex(docPtr, docPtr, ptr, 1, index + 1)))) throw new Error('Couldn’t duplicate the page')
   ownPopups(index + 1)
-  const given = fields ? renameFields(index + 1, names) : {}
-  return { pages: readPages(), names: given }
+  const pages = readPages()
+  return { pages, names: fields ? renameFields(index + 1, names) : {} }
 }
 
 /**
@@ -3996,7 +4007,9 @@ function renameFields(index: number, names: Record<string, string> = {}): Record
   const { docPtr } = ctx()
   /** Calls `fn` with each field on a page, while a form that knows the page is open. */
   const eachField = (i: number, shown: boolean, fn: (annot: number, form: number) => void) => {
-    const pagePtr = shown ? mod.FPDF_LoadPage(docPtr, i) : 0
+    // Through acquirePage, which notes what has no drawing before the form makes PDFium draw it.
+    const pc = shown ? ctx().acquirePage(i) : null
+    const pagePtr = pc?.pagePtr ?? 0
     const info = mod.PDFiumExt_OpenFormFillInfo()
     const form = mod.PDFiumExt_InitFormFillEnvironment(docPtr, info)
     if (pagePtr) mod.FORM_OnAfterLoadPage(pagePtr, form)
@@ -4011,7 +4024,7 @@ function renameFields(index: number, names: Record<string, string> = {}): Record
       if (pagePtr) mod.FORM_OnBeforeClosePage(pagePtr, form)
       mod.PDFiumExt_ExitFormFillEnvironment(form)
       mod.PDFiumExt_CloseFormFillInfo(info)
-      if (pagePtr) mod.FPDF_ClosePage(pagePtr)
+      pc?.release()
     }
   }
   const used = new Set(fieldNames)
@@ -4201,13 +4214,11 @@ const removedPages = new Map<number, number[]>()
 const restoredPages = new Map<number, number>()
 
 /**
- * Copy pages (all, or `indices`) of the PDF in `bytes` into `destPtr` at `at`; returns how many, and
- * the new names fields were given.
+ * Copy pages (all, or `indices`) of the PDF in `bytes` into `destPtr` at `at`; returns how many.
  * `saved`: the bytes are PDFium's own output already. `join`: the fields join the form of
- * `destPtr`, which is the open document, under names it doesn't use yet, or `names`. `dest` is that
- * document as PDFium saves it, when the caller has it.
+ * `destPtr`, which is the open document, under names it doesn't use yet.
  */
-function importPages(destPtr: number, bytes: Uint8Array, password: string, at: number, { indices, saved = false, join = false, dest, names }: { indices?: number[]; saved?: boolean; join?: boolean; dest?: Uint8Array; names?: Record<string, string> } = {}) {
+function importPages(destPtr: number, bytes: Uint8Array, password: string, at: number, { indices, saved = false, join = false }: { indices?: number[]; saved?: boolean; join?: boolean } = {}): number {
   if (join) picturesAdded = true
   let src = openSource(bytes, password)
   try {
@@ -4215,17 +4226,15 @@ function importPages(destPtr: number, bytes: Uint8Array, password: string, at: n
     const picked = indices ?? Array.from({ length: all }, (_, i) => i)
     // Only annotations (form fields, popups) have a /Parent the import would break.
     let relinked = false
-    let given: Record<string, string> = {}
     if (picked.some((i) => mod.EPDFPage_GetAnnotCountRaw(src.docPtr, i) > 0)) {
       // Some of the pages: their numbers in `bytes`, so parent fields keep only kids on them.
       const docPtr = src.docPtr
       const pages = saved ? new Set(picked.map((i) => mod.EPDFDoc_GetPageObjectNumberByIndex(docPtr, i))) : undefined
       // Renamed fields get new strings, which an encrypted copy would need to encrypt.
       if (join && mod.EPDF_IsEncrypted(docPtr)) mod.EPDF_RemoveEncryption(docPtr)
-      // A popup or field in a page's list itself would keep pointing into this document, which closes.
-      if (!saved) for (const i of picked) numberMarks(i, docPtr)
-      const fixed = prepareImport(saved ? bytes : saveDocument(docPtr), pages, join ? () => dest ?? plainCopy(destPtr) : undefined, { names, used: fieldNames })
-      given = fixed?.names ?? {}
+      // restoreParents tells the fields on a page apart by number.
+      if (!saved) for (const i of picked) numberMarks(i, docPtr, true)
+      const fixed = prepareImport(saved ? bytes : saveDocument(docPtr), pages, join ? () => plainCopy(destPtr) : undefined, { used: fieldNames })
       if (join) for (const name of fixed?.fields ?? []) newFieldNames.add(name)
       if (fixed) {
         const relinkedSrc = openSource(fixed.bytes, password)
@@ -4237,14 +4246,14 @@ function importPages(destPtr: number, bytes: Uint8Array, password: string, at: n
     }
     if (!withIndices(picked, (ptr) => mod.FPDF_ImportPagesByIndex(destPtr, src.docPtr, ptr, picked.length, at))) throw new Error('Couldn’t insert the pages')
     if (relinked) restoreParents(destPtr, at, picked.length)
-    return { count: picked.length, names: given }
+    return picked.length
   } finally {
     src.close()
   }
 }
 
 function insertPdf(at: number, bytes: ArrayBuffer, password = '') {
-  const { count } = importPages(ctx().docPtr, new Uint8Array(bytes), password, at, { join: true })
+  const count = importPages(ctx().docPtr, new Uint8Array(bytes), password, at, { join: true })
   return { pages: readPages(), count }
 }
 

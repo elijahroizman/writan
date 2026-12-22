@@ -81,7 +81,7 @@ Fields that came in with inserted pages join the form only when a save writes th
 **Duplicated pages.** PDFium copies a page's fields without telling the form, where the first field of that name then gets their answers. So the copies get names the form doesn't use (`Name_2`), join the form at the next save, and are answered on their own, starting with the same answers.
 
 - When each field is one object with its box, PDFium copies the page in place and `renameFields` gives the copies their names.
-- PDFium can't reach a field above its boxes. A page with such fields comes in as an inserted one does, from what PDFium saves of the document, of which only the page tree and what that page uses is opened again.
+- PDFium can't reach a field above its boxes. A page with such fields comes in as an inserted one does, from what PDFium saves of the document, of which only the page tree and what that page uses is opened again. That takes about as long as a save.
 - The journal of edits keeps the names given, so a recovered document has the same ones. A name a save may have put in the file isn't given again (`fieldNames`).
 
 `tests/stress/ui/pdf-duplicate-form.mjs` checks this.
