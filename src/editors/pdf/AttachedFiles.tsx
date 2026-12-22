@@ -57,24 +57,22 @@ export async function saveAttached(store: DocStore, file: AttachedFile, tab: Doc
   }
 }
 
-/**
- * The attached files: the document's, then those on marks, in page order. `keys` are the pages
- * with marks that hold one; `pageOf` gives a page's number from its key.
- */
-export function AttachedFiles({ store, keys, pageOf, tab }: { store: DocStore; keys: number[]; pageOf: (key: number) => number; tab: DocTab }) {
-  const [files, setFiles] = useState<AttachedFile[] | null>(null)
-  const keyList = keys.join(',')
+/** The attached files: the document's own (`own` is how many), then those on `marks`, in page order. `pageOf` gives a page's number from its key. */
+export function AttachedFiles({ store, own, marks, pageOf, tab }: { store: DocStore; own: number; marks: AttachedFile[]; pageOf: (key: number) => number; tab: DocTab }) {
+  const [ownFiles, setOwnFiles] = useState<AttachedFile[] | null>(null)
   useEffect(() => {
+    if (!own) return
     let live = true
     store.engine
-      .call('attachments', [keyList ? keyList.split(',').map(Number) : []], { priority: Priority.text })
-      .then((f) => live && setFiles(f))
-      .catch(() => live && setFiles([]))
+      .call('attachments', [], { priority: Priority.text })
+      .then((f) => live && setOwnFiles(f))
+      .catch(() => live && setOwnFiles([]))
     return () => {
       live = false
     }
-  }, [store, keyList])
+  }, [store, own])
 
+  const files = own ? ownFiles && [...ownFiles, ...marks] : marks
   if (!files) return null
   if (!files.length) return <p className="ed-empty">No attached files</p>
   return (

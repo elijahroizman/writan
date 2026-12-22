@@ -1313,25 +1313,13 @@ function statsForIndex(index: number, searchKey?: number, checkLayout = false): 
     if (searchKey !== undefined) rememberForSearch(searchKey, pc, tp, count)
     const stats: PageTextStats = { index, charCount: count, nonWhitespaceCount, imageCoverage, textCoverage }
     if (checkLayout) checkWordLayout(pc.pagePtr, stats)
-    // While the page is open: what the Attached files and Layers sections list.
-    const fileMarks = countFileMarks(pc.pagePtr)
-    if (fileMarks) stats.fileMarks = fileMarks
+    // While the page is open: what the Attached files section lists.
+    const files = markedFiles(info(doc!.pages[index]).key, pc.pagePtr)
+    if (files.length) stats.files = files
     return stats
   } finally {
     pc.release()
   }
-}
-
-/** How many of a page's annotations hold an attached file. */
-function countFileMarks(pagePtr: number): number {
-  let n = 0
-  for (let i = mod.FPDFPage_GetAnnotCount(pagePtr) - 1; i >= 0; i--) {
-    const annot = mod.FPDFPage_GetAnnot(pagePtr, i)
-    if (!annot) continue
-    if (mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.FILEATTACHMENT) n++
-    mod.FPDFPage_CloseAnnot(annot)
-  }
-  return n
 }
 
 /** Share of the page (0–1) covered by the boxes of its characters. */
@@ -2255,10 +2243,15 @@ async function annotations(key: number): Promise<Annot[]> {
   const marks = out.filter((a) => a.type === PdfAnnotationSubtype.FILEATTACHMENT)
   if (marks.length) {
     const byId = new Map(marks.map((a) => [a.id, a]))
-    eachFileMark(page(key).index, (annot, att, nth) => {
-      const a = byId.get(annotString(annot, 'NM'))
-      if (a) a.file = { key, nth, num: mod.EPDFAnnot_GetObjectNumber(annot), ...fileFacts(att) }
-    })
+    const pc = ctx().acquirePage(page(key).index)
+    try {
+      eachFileMark(pc.pagePtr, (annot, att, nth) => {
+        const a = byId.get(annotString(annot, 'NM'))
+        if (a) a.file = { key, nth, num: mod.EPDFAnnot_GetObjectNumber(annot), ...fileFacts(att) }
+      })
+    } finally {
+      pc.release()
+    }
   }
   return out
 }
@@ -3094,40 +3087,37 @@ function fileFacts(att: number): Pick<AttachedFile, 'name' | 'size' | 'descripti
 }
 
 /** Calls `fn` with each annotation on a page that holds a file, the file, and its place among them, until it returns true. */
-function eachFileMark(index: number, fn: (annot: number, att: number, nth: number) => boolean | void) {
-  const pc = ctx().acquirePage(index)
+function eachFileMark(pagePtr: number, fn: (annot: number, att: number, nth: number) => boolean | void) {
   let nth = 0
-  try {
-    for (let i = 0, n = mod.FPDFPage_GetAnnotCount(pc.pagePtr); i < n; i++) {
-      const annot = mod.FPDFPage_GetAnnot(pc.pagePtr, i)
-      if (!annot) continue
-      try {
-        if (mod.FPDFAnnot_GetSubtype(annot) !== PdfAnnotationSubtype.FILEATTACHMENT) continue
-        const att = mod.FPDFAnnot_GetFileAttachment(annot)
-        if (att && fn(annot, att, nth++)) return
-      } finally {
-        mod.FPDFPage_CloseAnnot(annot)
-      }
+  for (let i = 0, n = mod.FPDFPage_GetAnnotCount(pagePtr); i < n; i++) {
+    const annot = mod.FPDFPage_GetAnnot(pagePtr, i)
+    if (!annot) continue
+    try {
+      if (mod.FPDFAnnot_GetSubtype(annot) !== PdfAnnotationSubtype.FILEATTACHMENT) continue
+      const att = mod.FPDFAnnot_GetFileAttachment(annot)
+      if (att && fn(annot, att, nth++)) return
+    } finally {
+      mod.FPDFPage_CloseAnnot(annot)
     }
-  } finally {
-    pc.release()
   }
 }
 
-function attachments(keys: number[]): AttachedFile[] {
+/** The files that marks on a page hold. */
+function markedFiles(key: number, pagePtr: number): AttachedFile[] {
+  const out: AttachedFile[] = []
+  eachFileMark(pagePtr, (annot, att, nth) => {
+    const facts = fileFacts(att)
+    out.push({ key, nth, num: mod.EPDFAnnot_GetObjectNumber(annot), ...facts, description: annotString(annot, 'Contents').trim() || facts.description })
+  })
+  return out
+}
+
+function attachments(): AttachedFile[] {
   const { docPtr } = ctx()
   const out: AttachedFile[] = []
   for (let i = 0, n = mod.FPDFDoc_GetAttachmentCount(docPtr); i < n; i++) {
     const att = mod.FPDFDoc_GetAttachment(docPtr, i)
     if (att) out.push({ index: i, ...fileFacts(att) })
-  }
-  for (const key of keys) {
-    const index = byKey.get(key)
-    if (index === undefined) continue
-    eachFileMark(index, (annot, att, nth) => {
-      const facts = fileFacts(att)
-      out.push({ key, nth, num: mod.EPDFAnnot_GetObjectNumber(annot), ...facts, description: annotString(annot, 'Contents').trim() || facts.description })
-    })
   }
   return out
 }
@@ -3155,11 +3145,16 @@ function attachment(file: AttachedFile): ArrayBuffer {
   const index = file.key === undefined ? undefined : byKey.get(file.key)
   let bytes: ArrayBuffer | null = null
   if (index !== undefined) {
-    eachFileMark(index, (_, att, nth) => {
-      if (nth !== file.nth) return false
-      bytes = fileBytes(att)
-      return true
-    })
+    const pc = ctx().acquirePage(index)
+    try {
+      eachFileMark(pc.pagePtr, (_, att, nth) => {
+        if (nth !== file.nth) return false
+        bytes = fileBytes(att)
+        return true
+      })
+    } finally {
+      pc.release()
+    }
   }
   if (!bytes) throw new Error('That attached file is no longer in the PDF.')
   return bytes

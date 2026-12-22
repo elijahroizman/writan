@@ -41,7 +41,7 @@ import { usePdfToWord } from '../../state/pdfToWord'
 import { isOwnFile, registerEditor, saveNear, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady, documentWaiting } from '../../lib/analytics/documents'
 import { isCancelled, PdfEngine, Priority } from './engine/client'
-import { fieldFilled, fillable, matchIds, type Annot, type Box, type DocMeta, type Layers, type Match, type OutlineItem, type PageInfo } from './engine/protocol'
+import { fieldFilled, fillable, matchIds, type Annot, type AttachedFile, type Box, type DocMeta, type Layers, type Match, type OutlineItem, type PageInfo } from './engine/protocol'
 import { DocStore, drawBitmap } from './engine/store'
 import { History } from './history'
 import { encodeWalImage, locatorForAnnot, PdfRecoveryJournal, replayPdfWal, uniqueAnnotMatch } from './recoveryWal'
@@ -270,8 +270,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const [ocrKick, setOcrKick] = useState(0)
   const [ocrProgress, setOcrProgress] = useState<OcrProgress | null>(null)
 
-  /** How many marks on each page hold a file, by page key, as the page check found: only pages with some, and gone with the store. */
-  const fileMarksRef = useRef(new Map<number, number>())
+  /** The files that marks on each page hold, by page key, as the page check found: only pages with some, and gone with the store. */
+  const fileMarksRef = useRef(new Map<number, AttachedFile[]>())
   const [fileMarksVersion, setFileMarksVersion] = useState(0)
 
   useEffect(() => {
@@ -317,9 +317,9 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           for (let j = 0; j < stats.length; j++) {
             const p = currentPages[stats[j].index]
             if (!p) continue
-            const { fileMarks = 0 } = stats[j]
-            if (fileMarks !== (fileMarksRef.current.get(p.key) ?? 0)) {
-              if (fileMarks) fileMarksRef.current.set(p.key, fileMarks)
+            const { files } = stats[j]
+            if (files || fileMarksRef.current.has(p.key)) {
+              if (files) fileMarksRef.current.set(p.key, files)
               else fileMarksRef.current.delete(p.key)
               found = true
             }
@@ -1593,12 +1593,12 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   )
 
   const numPages = pages.length
-  const fileKeys = useMemo(
-    () => pages.flatMap((p) => (fileMarksRef.current.has(p.key) ? [p.key] : [])),
+  const markFiles = useMemo(
+    () => pages.flatMap((p) => fileMarksRef.current.get(p.key) ?? []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [pages, fileMarksVersion],
   )
-  const fileCount = fileKeys.reduce((n, key) => n + fileMarksRef.current.get(key)!, docFiles)
+  const fileCount = docFiles + markFiles.length
   // One switch at a time, each on what the last one left. The switches and the pages change together, once the engine has.
   const switching = useRef(Promise.resolve())
   const switchLayers = (change: (from: Layers) => Layers) => {
@@ -1733,7 +1733,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         ),
         attachments: store && fileCount > 0 && (
           <Section title="Attached files" actions={<Count n={fileCount} />}>
-            <AttachedFiles store={store} keys={fileKeys} pageOf={(key) => pages.findIndex((p) => p.key === key)} tab={tab} />
+            <AttachedFiles store={store} own={docFiles} marks={markFiles} pageOf={(key) => pages.findIndex((p) => p.key === key)} tab={tab} />
           </Section>
         ),
         layers: store && hasLayers && (

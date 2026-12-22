@@ -195,8 +195,8 @@ export interface PageTextStats {
   imageCoverage: number
   /** Share of the page (0–1) covered by its characters; measured only on pages that are mostly a picture. */
   textCoverage: number
-  /** How many marks on the page hold an attached file. */
-  fileMarks?: number
+  /** The files that marks on the page hold, when any. */
+  files?: AttachedFile[]
 }
 
 /** A run of characters in one format, for rebuilding the page as a Word document. */
@@ -369,8 +369,8 @@ export interface Api {
   deletePages(keys: number[]): { pages: PageInfo[]; token: number }
   restorePages(token: number): PageInfo[]
   extract(keys: number[]): ArrayBuffer
-  /** The files attached to the document, and those on marks on the pages of `keys`. */
-  attachments(keys: number[]): AttachedFile[]
+  /** The files attached to the document itself. Those on marks come with each page's PageTextStats. */
+  attachments(): AttachedFile[]
   /** An attached file's bytes. */
   attachment(file: AttachedFile): ArrayBuffer
   /** Look for layers in the file's packed objects, from `from` (0 to start), for a short time: whether there are any, or where to go on from. */
