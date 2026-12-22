@@ -2640,7 +2640,7 @@ fn a_page_break_that_ends_a_document_still_makes_a_page() {
 #[test]
 fn indents_and_spacing_are_set_as_words_dialog_shows_them() {
     let at = |v: &WordView| v.state_now().indents;
-    let set = |start, first_line, before, after| ParaIndents { start, first_line, before, after, end: None };
+    let set = |left, first_line, before, after| ParaIndents { left, first_line, before, after, right: None };
     let mut host = FixedMeasurer::default();
     let mut v = WordView::open(&doc_bytes(&["Works cited entry", "Body", "Item"])).unwrap();
     v.layout(&mut host);
@@ -2649,7 +2649,7 @@ fn indents_and_spacing_are_set_as_words_dialog_shows_them() {
     v.set_indents(set(None, Some(-720), Some(0), Some(0)));
     let p = para_at(&v, 0);
     assert_eq!((p.props.indent_start, p.props.indent_first_line), (Some(Emu::from_twips(720)), Some(Emu::from_twips(-720))));
-    assert_eq!(at(&v), ParaIndents { start: Some(0), end: Some(0), first_line: Some(-720), before: Some(0), after: Some(0) });
+    assert_eq!(at(&v), ParaIndents { left: Some(0), right: Some(0), first_line: Some(-720), before: Some(0), after: Some(0) });
     v.layout(&mut host);
     // Moving it keeps the hang; taking the hang away leaves the edge.
     v.set_indents(set(Some(360), None, None, None));
@@ -2657,26 +2657,36 @@ fn indents_and_spacing_are_set_as_words_dialog_shows_them() {
     v.set_indents(set(None, Some(0), None, None));
     assert_eq!(para_at(&v, 0).props.indent_start, Some(Emu::from_twips(360)));
     v.undo();
-    assert_eq!((at(&v).start, at(&v).first_line), (Some(360), Some(-720)));
+    assert_eq!((at(&v).left, at(&v).first_line), (Some(360), Some(-720)));
 
     // Over several paragraphs, only what they share shows.
     v.sel = Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(1), 1) };
-    assert_eq!((at(&v).start, at(&v).first_line, at(&v).end), (None, None, Some(0)));
+    assert_eq!((at(&v).left, at(&v).first_line, at(&v).right), (None, None, Some(0)));
     v.set_indents(set(None, None, None, Some(240)));
-    assert_eq!((at(&v).after, at(&v).start), (Some(240), None));
+    assert_eq!((at(&v).after, at(&v).left), (Some(240), None));
 
     // A list item's own indents are its list's until they're set.
     v.sel = Selection::caret(Pos::new(Path::top(2), 0));
     v.list(Some(crate::ListKind::Numbers));
-    assert_eq!((at(&v).start, at(&v).first_line), (Some(360), Some(-360)));
+    assert_eq!((at(&v).left, at(&v).first_line), (Some(360), Some(-360)));
     v.set_indents(set(Some(0), None, None, None));
+    v.indent(1);
+    assert_eq!(at(&v).left, Some(720), "a level deeper moves an item with an indent of its own too");
+    v.indent(-1);
     let mut again = WordView::open(&v.save().unwrap()).unwrap();
     again.sel = v.sel.clone();
-    assert_eq!((at(&again).start, at(&again).first_line), (Some(0), Some(-360)));
+    assert_eq!((at(&again).left, at(&again).first_line), (Some(0), Some(-360)));
     again.sel = Selection::caret(Pos::new(Path::top(0), 0));
-    assert_eq!(at(&again), ParaIndents { start: Some(360), end: Some(0), first_line: Some(-720), before: Some(0), after: Some(240) });
+    assert_eq!(at(&again), ParaIndents { left: Some(360), right: Some(0), first_line: Some(-720), before: Some(0), after: Some(240) });
 
     // The indent buttons go on from where the paragraph's edge is.
     again.indent(-1);
-    assert_eq!((at(&again).start, at(&again).first_line), (Some(0), Some(-720)));
+    assert_eq!((at(&again).left, at(&again).first_line), (Some(0), Some(-720)));
+
+    // Left is the left of the page in a right-to-left paragraph too.
+    again.set_direction(true);
+    again.set_indents(set(Some(360), None, None, None));
+    let p = para_at(&again, 0);
+    assert_eq!((p.props.indent_start, p.props.indent_end), (Some(Emu::from_twips(720)), Some(Emu::from_twips(360))));
+    assert_eq!((at(&again).left, at(&again).right), (Some(360), Some(0)));
 }

@@ -984,12 +984,12 @@ const HALF_INCH = TWIPS_PER_INCH / 2
 /** Indents in inches and spacing in points, as in Word's Paragraph dialog. */
 function IndentFields() {
   const editor = useDocxEditor()
-  const { value, rtl, set } = useParaIndents()
+  const { value, set } = useParaIndents()
   const enabled = !!editor && !!value
   const first = value?.firstLine ?? null
   const kind = first === null ? null : first > 0 ? 'first' : first < 0 ? 'hanging' : 'none'
   const back = () => editor?.focus()
-  const side = (label: string, key: 'start' | 'end') => {
+  const side = (label: string, key: 'left' | 'right') => {
     const at = value?.[key] ?? null
     return (
       <NumberField
@@ -1025,8 +1025,8 @@ function IndentFields() {
     <>
       <span className="field-caption">Indents, inches</span>
       <div className="grid-2">
-        {side('Left', rtl ? 'end' : 'start')}
-        {side('Right', rtl ? 'start' : 'end')}
+        {side('Left', 'left')}
+        {side('Right', 'right')}
       </div>
       <div className="ed-font-row">
         <SelectField

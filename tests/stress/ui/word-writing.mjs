@@ -112,7 +112,7 @@ try {
     const left = (first) => Math.min(...all.filter((b) => b.top < top + 5 === first).map((b) => b.left))
     return left(false) - left(true)
   })
-  check('a hanging indent moves the second line in', lines > 20, String(lines))
+  check('a hanging indent moves the second line in', Number.isFinite(lines) && lines > 20, String(lines))
   check('Left still reads 0 and the special indent half an inch', (await field('Left').inputValue()) === '0' && (await field('Special indent by').inputValue()) === '0.5')
   xml = await savedXml()
   check('the file has the hanging indent and no space after', /<w:ind w:left="720" w:hanging="720"\/>/.test(xml) && /w:after="0"/.test(xml), xml.slice(-900))
@@ -121,7 +121,7 @@ try {
   await paragraph.locator('select').nth(1).selectOption({ label: 'First line' })
   await page.keyboard.type('Body')
   s = await state()
-  check('First line indents the first line instead', s.indents.firstLine === 720 && s.indents.start === 0, JSON.stringify(s.indents))
+  check('First line indents the first line instead', s.indents.firstLine === 720 && s.indents.left === 0, JSON.stringify(s.indents))
   await run({ cmd: 'selectAll' })
   check('fields are empty where the paragraphs differ', (await field('Special indent by').inputValue()) === '' && (await field('After').inputValue()) === '0')
 } finally {
