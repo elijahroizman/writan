@@ -353,11 +353,57 @@ fn outline(wrap: &Element, w: f64, h: f64) -> Option<Vec<Band>> {
     Some(bands)
 }
 
-/// The boxes a paragraph's text goes around: its drawings with text wrapping, where they are placed
-/// from the paragraph. One placed from the page only finds its place once pages are cut, and text
-/// goes on under it.
-pub(super) fn floats(p: &Paragraph, in_cell: bool, width: f64, page: Option<PageRoom>) -> Vec<Float> {
-    let mut out = Vec::new();
+/// Whether a drawing's place is only known with its page: it's placed down the page, or across it from
+/// text in columns, which can be any of them.
+fn needs_page(d: &Element, wrap: &Element, columns: bool) -> bool {
+    let from = |axis: &str, default: &'static str| {
+        let el = position(d, axis);
+        (el.and_then(|e| e.attr("relativeFrom")).unwrap_or(default), el.is_some_and(|e| e.child(ns::WP, "align").is_some()))
+    };
+    let (down, aligned) = from("positionV", "paragraph");
+    let across = from("positionH", "column").0;
+    aligned
+        || !matches!(down, "paragraph" | "line")
+        || columns && wrap.local != "wrapTopAndBottom" && !matches!(across, "column" | "character")
+}
+
+/// What a drawing anchored at `at` puts in the way of text, from where `place` measures from. `None`
+/// when a damaged file places it nowhere.
+fn in_the_way(d: &Element, wrap: &Element, at: u32, place: &Place) -> Option<Float> {
+    let (w, h) = extent(d);
+    let (w, h) = (emu_px(w), emu_px(h));
+    let (x, y) = (place.along(position(d, "positionH"), true, w), place.along(position(d, "positionV"), false, h));
+    let gap = |k: &str| d.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 9525.0;
+    // Damaged files can say anything; nothing real is past Word's biggest page.
+    if ![x, y, w, h, gap("distT"), gap("distB"), gap("distL"), gap("distR")].iter().all(|v| v.abs() < MAX_REACH) {
+        return None;
+    }
+    // Text can go on both sides, on one of them, or on the wider one.
+    let (left, right) = (x - gap("distL"), x + w + gap("distR"));
+    let (at_left, at_right) = (left - place.column.x, place.column.x + place.column.w - right);
+    let (no_left, no_right) = match wrap.attr("wrapText") {
+        _ if wrap.local == "wrapTopAndBottom" => (true, true),
+        Some("left") => (false, true),
+        Some("right") => (true, false),
+        Some("largest") => (at_left < at_right, at_left >= at_right),
+        _ => (false, false),
+    };
+    let beside = |x: (f64, f64)| (if no_left { f64::MIN } else { x.0 }, if no_right { f64::MAX } else { x.1 });
+    let outline = matches!(wrap.local.as_str(), "wrapTight" | "wrapThrough").then(|| outline(wrap, w, h)).flatten();
+    let (left, right) = beside((left, right));
+    let float = Float { at, top: y - gap("distT"), bottom: y + h + gap("distB"), left, right, from_line: false, outline: None };
+    Some(match outline {
+        // (The shape's own edges count from top to bottom, without room above and below.)
+        Some(bands) => {
+            let bands = bands.into_iter().map(|b| Band { x: beside((x + b.x.0 - gap("distL"), x + b.x.1 + gap("distR"))), ..b });
+            Float { top: y, bottom: y + h, outline: Some(bands.collect()), ..float }
+        }
+        None => float,
+    })
+}
+
+/// Calls `f` with each drawing in a paragraph that text goes around, and where in the text it's anchored.
+fn each_wrapped(p: &Paragraph, f: &mut dyn FnMut(&Element, &Element, u32)) {
     let mut offset = 0;
     for inline in &p.content {
         let at = offset;
@@ -366,57 +412,82 @@ pub(super) fn floats(p: &Paragraph, in_cell: bool, width: f64, page: Option<Page
         let mut found = Vec::new();
         collect(xml, &mut found);
         for d in found.iter().filter(|d| d.is(ns::WP, "anchor")) {
-            let Some(wrap) = wrapping(d) else { continue };
-            let vertical = position(d, "positionV");
-            let from = vertical.and_then(|v| v.attr("relativeFrom")).unwrap_or("paragraph");
-            if !matches!(from, "paragraph" | "line") || vertical.is_some_and(|v| v.child(ns::WP, "align").is_some()) {
-                continue;
+            if let Some(wrap) = wrapping(d) {
+                f(d, wrap, at);
             }
-            let (w, h) = extent(d);
-            let (w, h) = (emu_px(w), emu_px(h));
-            let column = Area { x: 0.0, y: 0.0, w: width, h: 0.0 };
-            let across = wrap.local == "wrapTopAndBottom";
-            let edges = match page.filter(|_| !in_cell) {
-                // Which column it's in isn't known yet, nor then where the page's edges are from it.
-                Some(p) if p.columns && !across => {
-                    let from = position(d, "positionH").and_then(|h| h.attr("relativeFrom")).unwrap_or("column");
-                    if !matches!(from, "column" | "character") {
-                        continue;
-                    }
-                    column
-                }
-                Some(p) => Area { x: -p.left, y: 0.0, w: p.width, h: 0.0 },
-                None => column,
-            };
-            let place = Place { odd: true, page: edges, margin: column, column, para_y: 0.0, line_y: 0.0, char_x: 0.0 };
-            let (x, y) = (place.along(position(d, "positionH"), true, w), place.along(vertical, false, h));
-            let gap = |k: &str| d.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 9525.0;
-            // Damaged files can say anything; nothing real is past Word's biggest page.
-            if ![x, y, w, h, gap("distT"), gap("distB"), gap("distL"), gap("distR")].iter().all(|v| v.abs() < MAX_REACH) {
-                continue;
-            }
-            // Text can go on both sides, on one of them, or on the wider one.
-            let (left, right) = (x - gap("distL"), x + w + gap("distR"));
-            let (no_left, no_right) = match wrap.attr("wrapText") {
-                _ if across => (true, true),
-                Some("left") => (false, true),
-                Some("right") => (true, false),
-                Some("largest") => (left < width - right, left >= width - right),
-                _ => (false, false),
-            };
-            let beside = |x: (f64, f64)| (if no_left { f64::MIN } else { x.0 }, if no_right { f64::MAX } else { x.1 });
-            let outline = matches!(wrap.local.as_str(), "wrapTight" | "wrapThrough").then(|| outline(wrap, w, h)).flatten();
-            let ((left, right), from_line) = (beside((left, right)), from == "line");
-            out.push(match outline {
-                // (The shape's own edges count from top to bottom, without room above and below.)
-                Some(bands) => {
-                    let bands = bands.into_iter().map(|b| Band { x: beside((x + b.x.0 - gap("distL"), x + b.x.1 + gap("distR"))), ..b });
-                    Float { at, top: y, bottom: y + h, left, right, from_line, outline: Some(bands.collect()) }
-                }
-                None => Float { at, top: y - gap("distT"), bottom: y + h + gap("distB"), left, right, from_line, outline: None },
-            });
         }
     }
+}
+
+/// The boxes a paragraph's text goes around: its drawings with text wrapping. The first are placed from
+/// the paragraph. The others are placed on the page, which only [`on_paper`] can do for sure once that's
+/// known: here on a page with its margins as the section has them, and in its first column.
+pub(super) fn floats(p: &Paragraph, in_cell: bool, width: f64, page: Option<PageRoom>) -> (Vec<Float>, Vec<Float>) {
+    let mut out = (Vec::new(), Vec::new());
+    let page = page.filter(|_| !in_cell);
+    each_wrapped(p, &mut |d, wrap, at| {
+        let column = Area { x: 0.0, y: 0.0, w: width, h: 0.0 };
+        if needs_page(d, wrap, page.is_some_and(|p| p.columns)) {
+            if let Some(page) = page {
+                let on = Paper {
+                    odd: true,
+                    size: (page.width, page.height),
+                    margins: (page.left, page.top, width, page.text_height),
+                    column: (page.left, width),
+                    text: (page.top, page.top),
+                };
+                out.1.extend(in_the_way(d, wrap, at, &on.place(page.left)));
+            }
+            return;
+        }
+        let edges = page.map_or(column, |p| Area { x: -p.left, y: 0.0, w: p.width, h: 0.0 });
+        let place = Place { odd: true, page: edges, margin: column, column, para_y: 0.0, line_y: 0.0, char_x: 0.0 };
+        let from_line = position(d, "positionV").and_then(|v| v.attr("relativeFrom")) == Some("line");
+        out.0.extend(in_the_way(d, wrap, at, &place).map(|f| Float { from_line, ..f }));
+    });
+    out
+}
+
+/// A page, for the drawings placed on it: everything from the paper's top left.
+#[derive(Copy, Clone, Debug)]
+pub(super) struct Paper {
+    /// It shows an odd number.
+    pub odd: bool,
+    pub size: (f64, f64),
+    /// What's inside its margins, as a tall header leaves it: left, top, width and height.
+    pub margins: (f64, f64, f64, f64),
+    /// The column of text the anchor is in: left and width.
+    pub column: (f64, f64),
+    /// The top of the anchor's paragraph (of the page's text, when that goes on from the page before),
+    /// and of the line it's on.
+    pub text: (f64, f64),
+}
+
+impl Paper {
+    fn place(&self, char_x: f64) -> Place {
+        let (x, y, w, h) = self.margins;
+        Place {
+            odd: self.odd,
+            page: Area { x: 0.0, y: 0.0, w: self.size.0, h: self.size.1 },
+            margin: Area { x, y, w, h },
+            column: Area { x: self.column.0, y, w: self.column.1, h },
+            para_y: self.text.0,
+            line_y: self.text.1,
+            char_x,
+        }
+    }
+}
+
+/// Where the drawings in [`office_engine::para::ParaSpec::on_paper`] go on the page their anchor is on, in the
+/// same order. `columns` says whether its section has columns, as [`PageRoom::columns`] does.
+#[allow(dead_code)] // For cutting pages, which will put them in the way of the text there.
+pub(super) fn on_paper(p: &Paragraph, columns: bool, paper: &Paper) -> Vec<Float> {
+    let mut out = Vec::new();
+    each_wrapped(p, &mut |d, wrap, at| {
+        if needs_page(d, wrap, columns) {
+            out.extend(in_the_way(d, wrap, at, &paper.place(paper.column.0)));
+        }
+    });
     out
 }
 

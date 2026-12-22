@@ -1428,6 +1428,7 @@ impl WordResolver<'_> {
         });
         let rtl = resolved.rtl == Some(true);
         let display_math = display_math.filter(|_| !items.iter().any(|it| matches!(it.kind, ItemKind::Text(_) | ItemKind::Atomic { .. })));
+        let (drawings, on_paper) = super::drawings::floats(p, path.cell().is_some(), width, self.page);
         let mut spec = ParaSpec {
             text: flat.text,
             items,
@@ -1452,7 +1453,8 @@ impl WordResolver<'_> {
             label,
             mark,
             line_gap: true,
-            drawings: super::drawings::floats(p, path.cell().is_some(), width, self.page),
+            drawings,
+            on_paper,
             nowrap: self.specs.nowrap,
             frame: self.para_frame(path, p, &extras),
             grid: self.grid.filter(|_| extras.snap_to_grid != Some(false) && (self.extras.grid_in_tables || path.cell().is_none())),
