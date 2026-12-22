@@ -582,6 +582,42 @@ export async function askSaveChanges(name: string): Promise<'save' | 'discard' |
   return answer as 'save' | 'discard' | 'cancel'
 }
 
+/**
+ * Asks before closing a tab whose edits its server doesn't have, because it can't be reached.
+ * `loaded`: the document is open, so a copy of it can be saved.
+ */
+export async function askServerLacksEdits(name: string, server: string, loaded: boolean): Promise<'wait' | 'copy' | 'discard' | 'cancel'> {
+  const answer = await showDialog({
+    kind: 'warning',
+    title: `${server} doesn’t have your changes to “${name}” yet`,
+    message: `It can’t be reached right now. If you wait, the tab stays open and closes once ${server} has saved them.`,
+    buttons: [
+      { label: 'Discard', value: 'discard', danger: true },
+      { label: 'Cancel', value: 'cancel' },
+      ...(loaded ? [{ label: 'Save a copy…', value: 'copy' }] : []),
+      { label: `Wait for ${server}`, value: 'wait', primary: true },
+    ],
+    cancelValue: 'cancel',
+  })
+  return answer as 'wait' | 'copy' | 'discard' | 'cancel'
+}
+
+/** Asks before closing a tab whose kept edits can't be put back (components/WaitingTab.tsx). */
+export async function askStrandedEdits(name: string): Promise<'keep' | 'discard' | 'cancel'> {
+  const answer = await showDialog({
+    kind: 'warning',
+    title: `Keep your unsaved edits to “${name}”?`,
+    message: 'They couldn’t be put back. If you keep them, they stay on this computer and Writan tries again the next time it opens.',
+    buttons: [
+      { label: 'Discard edits', value: 'discard', danger: true },
+      { label: 'Cancel', value: 'cancel' },
+      { label: 'Keep edits', value: 'keep', primary: true },
+    ],
+    cancelValue: 'cancel',
+  })
+  return answer as 'keep' | 'discard' | 'cancel'
+}
+
 /** Asks what to do with a save when the file changed since it was opened. `again`: it changed once more while they chose. */
 export async function askSaveConflict(name: string, again: boolean): Promise<'compare' | 'both' | 'replace' | 'cancel'> {
   const answer = await showDialog({
