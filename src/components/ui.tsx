@@ -250,6 +250,7 @@ export function NumberField({
   label,
   value,
   onCommit,
+  onEnter,
   suffix,
   step = 1,
   precision = 0,
@@ -260,6 +261,8 @@ export function NumberField({
   label: ReactNode
   value: number | null
   onCommit: (value: number) => void
+  /** After Enter takes the value, to hand the keyboard back to the document. */
+  onEnter?: () => void
   suffix?: string
   step?: number
   precision?: number
@@ -312,6 +315,7 @@ export function NumberField({
             cancelled.current = true
             setDraft(null)
             e.currentTarget.blur()
+            onEnter?.()
           } else if (e.key === 'Escape') {
             dirty.current = false
             cancelled.current = true

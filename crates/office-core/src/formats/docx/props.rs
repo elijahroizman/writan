@@ -480,10 +480,13 @@ pub fn patch_para_props(props: &ParaProps, ppr: &mut Element) {
         let mut sp = ppr.child(ns::W, "spacing").cloned().unwrap_or_else(|| Element::new(ns::W, "spacing"));
         if props.space_before != old.space_before {
             sp.remove_attr(ns::W, "beforeAutospacing");
+            // Spacing in lines and indents in characters win over the exact ones in Word.
+            sp.remove_attr(ns::W, "beforeLines");
             set_w(&mut sp, "before", twips(props.space_before));
         }
         if props.space_after != old.space_after {
             sp.remove_attr(ns::W, "afterAutospacing");
+            sp.remove_attr(ns::W, "afterLines");
             set_w(&mut sp, "after", twips(props.space_after));
         }
         if props.line_spacing != old.line_spacing {
@@ -505,16 +508,21 @@ pub fn patch_para_props(props: &ParaProps, ppr: &mut Element) {
     if (props.indent_start, props.indent_end, props.indent_first_line) != (old.indent_start, old.indent_end, old.indent_first_line) {
         let mut ind = ppr.child(ns::W, "ind").cloned().unwrap_or_else(|| Element::new(ns::W, "ind"));
         if props.indent_start != old.indent_start {
-            ind.remove_attr(ns::W, "start");
+            for name in ["start", "startChars", "leftChars"] {
+                ind.remove_attr(ns::W, name);
+            }
             set_w(&mut ind, "left", twips(props.indent_start));
         }
         if props.indent_end != old.indent_end {
-            ind.remove_attr(ns::W, "end");
+            for name in ["end", "endChars", "rightChars"] {
+                ind.remove_attr(ns::W, name);
+            }
             set_w(&mut ind, "right", twips(props.indent_end));
         }
         if props.indent_first_line != old.indent_first_line {
-            ind.remove_attr(ns::W, "firstLine");
-            ind.remove_attr(ns::W, "hanging");
+            for name in ["firstLine", "firstLineChars", "hanging", "hangingChars"] {
+                ind.remove_attr(ns::W, name);
+            }
             match props.indent_first_line {
                 Some(e) if e.0 < 0 => ind.set_attr(ns::W, "hanging", Emu(e.0.saturating_neg()).twips().to_string()),
                 Some(e) => ind.set_attr(ns::W, "firstLine", e.twips().to_string()),
@@ -666,5 +674,23 @@ mod write_tests {
         let names: Vec<&str> = rpr.elements().map(|e| e.local.as_str()).collect();
         assert_eq!(names, ["b", "bCs", "noProof", "sz", "szCs"]);
         assert_eq!(rpr.child(ns::W, "szCs").and_then(val), Some("18"), "size didn't change, so szCs is as it was");
+    }
+
+    #[test]
+    fn exact_indents_replace_the_ones_in_characters_and_lines() {
+        // As Word saves a Chinese document: the units that depend on the text win in Word.
+        let mut ppr = parse_element(&format!(
+            r#"<w:pPr xmlns:w="{}"><w:spacing w:beforeLines="50" w:before="156" w:afterLines="50" w:after="156"/><w:ind w:leftChars="200" w:left="480" w:firstLineChars="200" w:firstLine="480"/></w:pPr>"#,
+            ns::W
+        ))
+        .unwrap();
+        let mut props = read_para_props(&ppr);
+        props.space_after = Some(Emu(0));
+        props.indent_first_line = Some(Emu::from_twips(720));
+        patch_para_props(&props, &mut ppr);
+        let xml = ppr.to_xml_string();
+        assert!(xml.contains("beforeLines") && xml.contains("leftChars"), "the rest stays as it was: {xml}");
+        assert!(!xml.contains("afterLines") && !xml.contains("firstLineChars"), "{xml}");
+        assert_eq!(read_para_props(&ppr), props);
     }
 }

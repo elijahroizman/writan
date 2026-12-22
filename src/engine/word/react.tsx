@@ -7,7 +7,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef,
 import { CenterState } from '../../components/ui'
 import { pickImages } from '../../lib/platform'
 import { useEngineSelector } from '../selector'
-import type { WordEngine, WordState } from './engine'
+import type { ParaIndents, WordEngine, WordState } from './engine'
 import { WordEngine as Engine } from './engine'
 import { insertImageFile, Pages } from './Pages'
 import './pages.css'
@@ -626,6 +626,14 @@ export function useParagraphStyle() {
   const style = useWordSelector((e) => e.state.style, null)
   const options = useMemo(() => (engine ? (JSON.parse(engine.doc.styleOptions()) as { styleId: string; name: string }[]) : []), [engine])
   return { value: style, options, isEnabled: !!engine, setValue: (id: string) => engine?.run({ cmd: 'style', id }) }
+}
+
+/** The selected paragraphs' indents and spacing, and a way to set some of them. */
+export function useParaIndents() {
+  const engine = useDocxEditor()
+  const packed = useWordSelector((e) => JSON.stringify(e.state.indents), '')
+  const value = useMemo(() => (packed ? (JSON.parse(packed) as ParaIndents) : null), [packed])
+  return { value, set: (set: Partial<ParaIndents>) => void engine?.run({ cmd: 'indents', set }) }
 }
 
 /** Fonts every Mac and Windows computer has, or the app brings an equivalent of. */
