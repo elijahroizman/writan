@@ -230,10 +230,11 @@ fn push_block_units(
             }
             let n = p.layout.lines.len();
             let start = out.len();
-            // A line's page has room for the floats text goes around that are anchored in it.
-            let reach = |l: &office_engine::para::Line, last: bool| {
-                let here = p.spec.placed_floats(&p.layout.anchor_lines).filter(|f| f.at >= l.start && (f.at < l.end || last));
-                y + p.y + here.map(|f| f.bottom).fold(l.top, f64::max)
+            // A line's page has room for the floats text goes around that are placed from it.
+            let reach = |i: usize| {
+                let placed = p.spec.floats.iter().zip(p.spec.placed_floats(&p.layout.anchor_lines));
+                let here = placed.filter(|(f, _)| p.layout.float_line(f) == i);
+                y + p.y + here.map(|(_, f)| f.bottom).fold(p.layout.lines[i].top, f64::max)
             };
             for (i, l) in p.layout.lines.iter().enumerate() {
                 let last = i + 1 == n;
@@ -249,7 +250,7 @@ fn push_block_units(
                     sub: 0,
                     notes,
                     top: y + p.y + p.layout.anchor_top(&p.spec, i),
-                    bottom: reach(l, last).max(y + p.y + l.top + l.height),
+                    bottom: reach(i).max(y + p.y + l.top + l.height),
                     line: 0,
                     lines: 0,
                     keep: p.keep,
@@ -258,7 +259,7 @@ fn push_block_units(
                 // Text below its own floats can go on the page after them when it has to.
                 let text_top = y + p.y + l.top;
                 if text_top > unit.top + 0.01 && !l.frags.is_empty() {
-                    out.push(Unit { bottom: reach(l, last), notes: Vec::new(), break_after: false, ..unit.clone() });
+                    out.push(Unit { bottom: reach(i), notes: Vec::new(), break_after: false, ..unit.clone() });
                     unit.top = text_top;
                     unit.bottom = text_top + l.height;
                 }

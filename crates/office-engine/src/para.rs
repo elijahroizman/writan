@@ -556,12 +556,20 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
 }
 
 impl ParaLayout {
+    /// The line float `f` goes on a page with: the one it's placed from.
+    pub fn float_line(&self, f: &Float) -> usize {
+        if f.from_line {
+            self.line_of(f.at, false)
+        } else {
+            0
+        }
+    }
+
     /// Where the anchor of the floats in line `i` is: above the space the line moved down past, so
     /// they go on the page they were placed on, whichever one the text goes on.
     pub fn anchor_top(&self, spec: &ParaSpec, i: usize) -> f64 {
         let l = &self.lines[i];
-        let last = i + 1 == self.lines.len();
-        if !spec.floats.iter().any(|f| f.at >= l.start && (f.at < l.end || last)) {
+        if !spec.floats.iter().any(|f| self.float_line(f) == i) {
             return l.top;
         }
         i.checked_sub(1).map_or(0.0, |k| self.lines[k].top + self.lines[k].height)
