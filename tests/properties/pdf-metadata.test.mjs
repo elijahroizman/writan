@@ -1,5 +1,5 @@
 // XMP metadata in files PDFium saves (src/editors/pdf/engine/metadata.ts), with the PDFium Writan
-// ships: compressed metadata stays readable, and an encrypted file's stays encrypted.
+// ships: compressed metadata stays readable.
 //
 //   node --test tests/properties/pdf-metadata.test.mjs
 
@@ -8,20 +8,19 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { deflateSync, inflateSync } from 'node:zlib'
 import { init } from '@embedpdf/pdfium'
-import { hideMetadata, restoreFilter, showMetadata } from '../../src/editors/pdf/engine/metadata.ts'
+import { restoreFilter } from '../../src/editors/pdf/engine/metadata.ts'
 
 const pdfium = await init()
 pdfium.PDFiumExt_Init()
 const { malloc, free } = pdfium.pdfium.wasmExports
 const XMP = `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>${'<rdf:li>PDF/A</rdf:li>'.repeat(20)}<?xpacket end="w"?>`
 
-/** Open a file as the worker does, change it with `edit`, and save it as the worker does. */
-async function resave(file, password = '', edit = () => {}) {
-  const bytes = file.slice()
-  const hidden = await hideMetadata(bytes)
+/** Open a file, change it with `edit`, and save it as the worker does, or without `repair`, as PDFium does. */
+async function resave(file, edit = () => {}, repair = true) {
+  const bytes = file
   const src = malloc(bytes.length)
   pdfium.pdfium.HEAPU8.set(bytes, src)
-  const doc = pdfium.FPDF_LoadMemDocument(src, bytes.length, password)
+  const doc = pdfium.FPDF_LoadMemDocument(src, bytes.length, '')
   assert.ok(doc, 'PDFium couldn’t open the file')
   edit(doc)
   const writer = pdfium.PDFiumExt_OpenFileWriter()
@@ -34,8 +33,7 @@ async function resave(file, password = '', edit = () => {}) {
   pdfium.PDFiumExt_CloseFileWriter(writer)
   pdfium.FPDF_CloseDocument(doc)
   free(src)
-  if (hidden) await showMetadata(out)
-  return new Uint8Array(await restoreFilter(out.buffer))
+  return repair ? new Uint8Array(await restoreFilter(out.buffer)) : out
 }
 
 const latin1 = (bytes) => Buffer.from(bytes).toString('latin1')
@@ -74,15 +72,6 @@ const streams = (bytes, type) =>
 
 const Z = deflateSync(XMP).toString('latin1')
 const compressed = () => pdf('/Filter /FlateDecode', Z)
-/** Encrypted with a password, its metadata too: PDFium only does that with the type hidden from it. */
-async function lock(file) {
-  const bytes = file.slice()
-  bytes.set(Buffer.from('/WritanMD'), latin1(bytes).lastIndexOf('/Metadata'))
-  const out = await resave(bytes, '', (doc) => assert.ok(pdfium.EPDF_SetEncryption(doc, 'pw', 'owner', -1)))
-  await showMetadata(out)
-  return out
-}
-const unlock = (file) => resave(file, 'pw', (doc) => pdfium.EPDF_RemoveEncryption(doc))
 
 test('compressed metadata can still be read after a save', async () => {
   const out = await resave(compressed())
@@ -90,6 +79,7 @@ test('compressed metadata can still be read after a save', async () => {
   // The objects after it moved: the table must still lead to each one.
   assert.deepEqual(streams(await resave(out), '/Metadata'), [XMP])
   const at = Number(/startxref\s+(\d+)/.exec(latin1(out))[1])
+  assert.ok(latin1(out).startsWith('xref', at))
   const rows = [...latin1(out).slice(at).matchAll(/(\d{10}) 00000 n/g)].map((m) => latin1(out).slice(Number(m[1])))
   assert.ok(rows.length >= 4 && rows.every((o) => /^\d+ 0 obj/.test(o)), 'the table points between objects')
 })
@@ -98,45 +88,22 @@ test('metadata that isn’t compressed stays that way, as PDF/A-1 asks', async (
   assert.ok(latin1(await resave(pdf('', XMP))).includes(XMP))
 })
 
-test('an encrypted file’s metadata stays encrypted', async () => {
-  const locked = await lock(compressed())
-  const out = await resave(locked, 'pw')
-  assert.ok(latin1(out).includes('/Encrypt'))
-  assert.ok(!latin1(out).includes('xpacket'), 'the metadata is readable without the password')
-  assert.throws(() => streams(out, '/Metadata'), 'the metadata is only compressed, not encrypted')
-  assert.deepEqual(streams(await unlock(out), '/Metadata'), [XMP])
-})
-
 test('attachments keep their bytes, and the metadata after them is still repaired', async () => {
-  // A PDF, an encrypted one, and text with the names the repair uses.
-  const files = [latin1(compressed()), latin1(await lock(compressed())), '1 0 obj << /Type /WritanMD /Subtype /XML >> stream /EncryptMetadata false']
-  for (const file of [pdf('/Filter /FlateDecode', Z, files), await lock(pdf('/Filter /FlateDecode', Z, files))]) {
-    const out = await unlock(await resave(file, 'pw'))
-    assert.deepEqual(streams(out, '/EmbeddedFile'), files)
-    assert.deepEqual(streams(out, '/Metadata'), [XMP])
-  }
+  // A PDF, and text with the names the repair uses. Looked at in the first save: a second one could hide what it broke.
+  const files = [latin1(compressed()), '1 0 obj << /Type /Metadata /Subtype /XML >> stream']
+  const out = await resave(pdf('/Filter /FlateDecode', Z, files))
+  assert.deepEqual(streams(out, '/EmbeddedFile'), files)
+  assert.deepEqual(streams(out, '/Metadata').at(-1), XMP)
 })
 
-/** A PDF whose /Encrypt dictionary has `extra` in it. Its password data is made up: only the metadata is looked at. */
-const withEncrypt = (extra, attached = []) => {
-  const file = latin1(pdf('', XMP, attached))
-  const dict = `<< /Filter /Standard /V 4 /R 4 /Length 128 /CF << /StdCF << /CFM /AESV2 >> >> /StmF /StdCF /StrF /StdCF ${extra} >>`
-  return new Uint8Array(Buffer.from(file.replace('/Root 1 0 R', `/Root 1 0 R /Encrypt ${dict}`), 'latin1'))
-}
-
-test('whether metadata is encrypted comes from the encryption dictionary', async () => {
-  assert.equal(await hideMetadata(withEncrypt('')), true)
-  assert.equal(await hideMetadata(withEncrypt('/EncryptMetadata true')), true)
-  assert.equal(await hideMetadata(withEncrypt('', ['/EncryptMetadata false'])), true, 'an attachment’s text')
-  for (const no of ['/EncryptMetadata false', '/EncryptMetadata\n%c\nfalse', '/EncryptMetadata 9 0 R']) {
-    const file = withEncrypt(no)
-    const before = file.slice()
-    assert.equal(await hideMetadata(file), false, no)
-    assert.deepEqual(file, before, no)
+test('what can’t be repaired for sure is saved as PDFium writes it', async () => {
+  const same = async (file, edit) => {
+    const raw = await resave(file, edit, false)
+    assert.deepEqual(new Uint8Array(await restoreFilter(raw.slice().buffer)), raw)
   }
-})
-
-test('a file whose table can’t be read is left alone', async () => {
-  const file = new Uint8Array(Buffer.from(latin1(withEncrypt('')).replace(/startxref\n\d+/, 'startxref\n7'), 'latin1'))
-  assert.equal(await hideMetadata(file), false)
+  await same(pdf('/Filter /FlateDecode', Z.slice(0, -1) + '\0'))
+  await same(pdf('/Filter /FlateDecode', Z.slice(0, 40)))
+  await same(compressed(), (doc) => assert.ok(pdfium.EPDF_SetEncryption(doc, 'pw', 'owner', -1)))
+  const bomb = deflateSync(Buffer.alloc((16 << 20) + 1)).toString('latin1')
+  await same(pdf('/Filter /FlateDecode', bomb))
 })

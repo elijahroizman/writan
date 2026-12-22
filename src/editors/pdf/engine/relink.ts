@@ -39,13 +39,13 @@ const refs = (text: string) => [...text.matchAll(REF)].map((m) => Number(m[1]))
 /** Some PDF text, and the same with each string's content and each comment blanked out, so keys
  *  are found by pattern without matching what a field's value says. Strings keep their brackets
  *  in the mask as ( ), hex strings too. */
-export interface Text {
+interface Text {
   text: string
   mask: string
 }
 
 /** An object's dictionary, where it sits in the file. */
-export interface Dict extends Text {
+interface Dict extends Text {
   start: number
   end: number
   stream: boolean
@@ -252,7 +252,7 @@ export function encodeString(s: string): Text {
 }
 
 /** A file PDFium saved (whole objects and one classic cross-reference table), read for editing. */
-function parse(bytes: Uint8Array) {
+export function parse(bytes: Uint8Array) {
   const unreadable = () => new Error('Couldn’t copy the form fields of that PDF.')
   const tail = latin1(bytes.subarray(Math.max(0, bytes.length - 64)))
   const xrefAt = Number(/startxref\s+(\d+)\s+%%EOF\s*$/.exec(tail)?.[1])
