@@ -296,10 +296,14 @@ export async function shot(page, path, target) {
   await (el ?? page).screenshot({ path, animations: 'disabled' })
 }
 
-/** Which of these CSS color variables read at less than 4.5:1 (WCAG's ratio for text) on the variable `surface`. */
-export const lowContrast = (page, names, surface) =>
-  page.evaluate(([names, surface]) => {
+/**
+ * Which of these CSS color variables read at less than 4.5:1 (WCAG's ratio for text) on the
+ * variable `surface`, as an element with the class `inside` has them.
+ */
+export const lowContrast = (page, names, surface, inside = '') =>
+  page.evaluate(([names, surface, inside]) => {
     const probe = document.body.appendChild(document.createElement('i'))
+    probe.className = inside
     const luminance = (name) => {
       probe.style.color = `var(${name})`
       const [r, g, b] = getComputedStyle(probe).color.match(/[\d.]+/g).slice(0, 3).map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4))
@@ -313,7 +317,7 @@ export const lowContrast = (page, names, surface) =>
     })
     probe.remove()
     return low
-  }, [names, surface])
+  }, [names, surface, inside])
 
 export const tabs = (page) =>
   page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.map((t) => ({ id: t.id, kind: t.kind, title: t.title, path: t.path, dirty: t.dirty })))
