@@ -6,6 +6,7 @@
 mod agents;
 mod collab;
 mod commands;
+mod comments;
 pub mod extras;
 mod fields;
 mod fingerprint;
@@ -15,6 +16,7 @@ pub(crate) mod notes;
 mod paginate;
 pub mod resolve;
 mod state;
+mod toc;
 mod track;
 
 use std::collections::HashMap;
@@ -36,6 +38,7 @@ use crate::sections::Section;
 use crate::{word, StoryKind, Words};
 pub(crate) use commands::same_block;
 pub use commands::{image_size, BorderScope, LinkedCell, Move, TableOp, Toggle, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
+pub(crate) use comments::unmark;
 use extras::Extras;
 pub use fields::FieldsUpdated;
 use resolve::{emu_px, PageFields, WordResolver};
@@ -224,6 +227,8 @@ pub struct WordView {
     pub(crate) recovery_marked: Option<Vec<String>>,
     /// Changes to the layer's tables to send with the next shared change.
     pub(crate) collab_extra: Vec<serde_json::Value>,
+    /// The document's comments, from when it's first shared. Until then the page keeps them.
+    pub(crate) comments: Option<Box<comments::Comments>>,
     /// Host-owned steps returned by the latest undo/redo, in the order the host should apply them.
     pub(crate) external_steps: Vec<String>,
     /// Whose edits these are, for the tracked changes they make (see `track`).
@@ -749,6 +754,7 @@ impl WordView {
             journal: None,
             recovery_marked: None,
             collab_extra: Vec::new(),
+            comments: None,
             external_steps: Vec::new(),
             author: String::new(),
             now: None,
@@ -772,7 +778,10 @@ impl WordView {
         // Each paragraph keeps an id from save to save, for version history (history.rs).
         self.assign_para_ids();
         self.order_note_ids();
-        Compiler::new().with_layer(Words).write_as::<Docx>(&self.doc)
+        let unmarked = self.mark_comments();
+        let bytes = Compiler::new().with_layer(Words).write_as::<Docx>(&self.doc);
+        self.unmark_comments(unmarked);
+        bytes
     }
 
     pub fn mark_saved(&mut self) {
@@ -1408,7 +1417,7 @@ impl WordView {
             story: blocks,
             labels: &labels,
             label_prefix: &[],
-            fields: Some(PageFields { page: 1, pages: 1 }),
+            fields: Some(PageFields { page: 1, pages: 1, format: "decimal" }),
             note: None,
             specs,
         };
@@ -1419,12 +1428,26 @@ impl WordView {
         height
     }
 
+    /// The number a page shows and how it's written: counted through the document, except where a
+    /// section starts its own.
+    pub(crate) fn page_shown(&self, page: usize) -> (u32, &'static str) {
+        let (mut number, mut section) = (0, usize::MAX);
+        for p in &self.pages[..=page.min(self.pages.len() - 1)] {
+            let start = if p.section == section { None } else { self.sections[p.section].section.page_start };
+            number = start.unwrap_or(number + 1);
+            section = p.section;
+        }
+        let format = self.sections[section].section.page_format.as_deref().unwrap_or("decimal");
+        (number, crate::numbering::FORMATS.into_iter().find(|f| *f == format).unwrap_or("decimal"))
+    }
+
     /// A header or footer laid out for a page (its fields show that page's number).
     /// Static headers/footers (no page fields) reuse the cached `FlowLayout` across all pages.
     pub(crate) fn story_flow(&mut self, host: &mut dyn Measurer, story: usize, page: usize) -> Option<std::sync::Arc<FlowLayout>> {
         let p = self.pages.get(page)?;
         let width = emu_px(self.sections[p.section].section.text_width()).max(24.0);
-        let fields = PageFields { page: p.number, pages: self.pages.len() as u32 };
+        let (number, format) = self.page_shown(page);
+        let fields = PageFields { page: number, pages: self.pages.len() as u32, format };
         let key = (story, width.to_bits());
         let tick = self.story_cache.next_tick();
         if let Some(entry) = self.story_cache.headers.get_mut(&key) {
@@ -2336,10 +2359,14 @@ pub(crate) use office_engine::flow::hit as hit_flow;
 
 /// The link on the text at `offset` of the paragraph at `path`.
 fn link_at(blocks: &[Block], path: &Path, offset: u32) -> Option<String> {
+    if let Some(Block::Raw { preview, .. }) = path.0.first().and_then(|&i| blocks.get(i as usize)) {
+        return link_at(preview, &Path(path.0[1..].to_vec()), offset);
+    }
     let p = pos::para(blocks, path)?;
     let (i, _) = text::inline_at(p, offset)?;
     match &p.content[i] {
         Inline::Text(r) => r.link.as_ref().and_then(|l| l.url.clone().or_else(|| l.anchor.as_ref().map(|a| format!("#{a}")))),
+        Inline::Raw { xml } if xml.is(ns::W, "hyperlink") => xml.attr_ns(ns::W, "anchor").map(|a| format!("#{a}")),
         _ => None,
     }
 }
@@ -2719,6 +2746,8 @@ mod timing {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod toc_tests;
 #[cfg(test)]
 mod track_tests;
 

@@ -199,6 +199,7 @@ fn qualified(prefix: Option<&str>, local: &str) -> String {
     }
 }
 
+#[inline(never)]
 fn ns_matches(have: Option<&Arc<str>>, want: &str) -> bool {
     match have {
         Some(uri) => ns::same(uri, want),
@@ -223,7 +224,11 @@ impl Element {
         bytes
     }
 
+    // The functions that build elements stay calls: they're used in so many places that copies of
+    // them were a good part of the engines' download.
+
     /// An element in `ns` (or no namespace, for ""), with Office's usual prefix for it.
+    #[inline(never)]
     pub fn new(ns: &str, local: &str) -> Element {
         Element {
             prefix: ns::prefix_for(ns).map(Name::from),
@@ -252,18 +257,24 @@ impl Element {
 
     /// An attribute without a namespace, such as `x` in `<a:off x="0"/>`. Word's `w:val` is
     /// namespaced: use [`Element::attr_ns`] for it.
+    #[inline(never)]
     pub fn attr(&self, local: &str) -> Option<&str> {
         self.attrs.iter().find(|a| a.ns.is_none() && !a.is_ns_decl() && a.local == local).map(|a| a.value.as_str())
     }
 
     /// A namespaced attribute, `r:id` or `w:val`.
+    #[inline(never)]
     pub fn attr_ns(&self, ns: &str, local: &str) -> Option<&str> {
         self.attrs.iter().find(|a| !a.is_ns_decl() && a.local == local && ns_matches(a.ns.as_ref(), ns)).map(|a| a.value.as_str())
     }
 
     /// Sets an attribute (no namespace for ""), keeping its place if it's already there.
     pub fn set_attr(&mut self, ns: &str, local: &str, value: impl Into<String>) {
-        let value = value.into();
+        self.put_attr(ns, local, value.into());
+    }
+
+    #[inline(never)]
+    fn put_attr(&mut self, ns: &str, local: &str, value: String) {
         if let Some(a) = self.attrs.iter_mut().find(|a| !a.is_ns_decl() && a.local == local && ns_matches(a.ns.as_ref(), ns)) {
             a.value = value;
             return;
@@ -276,6 +287,7 @@ impl Element {
         });
     }
 
+    #[inline(never)]
     pub fn remove_attr(&mut self, ns: &str, local: &str) -> Option<String> {
         let i = self.attrs.iter().position(|a| !a.is_ns_decl() && a.local == local && ns_matches(a.ns.as_ref(), ns))?;
         Some(self.attrs.remove(i).value)
@@ -311,10 +323,12 @@ impl Element {
         })
     }
 
+    #[inline(never)]
     pub fn child(&self, ns: &str, local: &str) -> Option<&Element> {
         self.elements().find(|e| e.is(ns, local))
     }
 
+    #[inline(never)]
     pub fn child_mut(&mut self, ns: &str, local: &str) -> Option<&mut Element> {
         self.elements_mut().find(|e| e.is(ns, local))
     }
@@ -324,11 +338,13 @@ impl Element {
     }
 
     /// Follows a path of children in one namespace: `el.path(ns::A, &["bodyPr", "normAutofit"])`.
+    #[inline(never)]
     pub fn path(&self, ns: &str, names: &[&str]) -> Option<&Element> {
         names.iter().try_fold(self, |el, name| el.child(ns, name))
     }
 
     /// The first descendant (depth first) named `local` in `ns`.
+    #[inline(never)]
     pub fn descendant(&self, ns: &str, local: &str) -> Option<&Element> {
         for el in self.elements() {
             if el.is(ns, local) {
@@ -341,6 +357,7 @@ impl Element {
         None
     }
 
+    #[inline(never)]
     pub fn push(&mut self, el: Element) -> &mut Element {
         self.children.push(Node::Element(el));
         match self.children.last_mut() {
@@ -350,6 +367,7 @@ impl Element {
     }
 
     /// The child named `local` in `ns`, made (and appended) if there isn't one.
+    #[inline(never)]
     pub fn child_or_insert(&mut self, ns: &str, local: &str) -> &mut Element {
         match self.children.iter().position(|n| matches!(n, Node::Element(e) if e.is(ns, local))) {
             Some(i) => match &mut self.children[i] {
@@ -371,6 +389,7 @@ impl Element {
     /// order, each slot the names that can fill it (a fill is one of `noFill`, `solidFill`…).
     /// Whatever fills `child`'s slot now is replaced; otherwise `child` goes before the first child
     /// in a later slot. Children in no slot (extensions, unknown markup) stay where they are.
+    #[inline(never)]
     pub fn place(&mut self, child: Element, order: &[&[&str]]) {
         let slot_of = |e: &Element| order.iter().position(|names| names.contains(&e.local.as_str()));
         let Some(slot) = slot_of(&child) else {
@@ -434,6 +453,7 @@ impl Element {
     }
 
     /// The element's text and its descendants', concatenated.
+    #[inline(never)]
     pub fn text(&self) -> String {
         let mut out = String::new();
         collect_text(self, &mut out);
@@ -443,10 +463,11 @@ impl Element {
     // ---- building ----
 
     pub fn with_attr(mut self, ns: &str, local: &str, value: impl Into<String>) -> Element {
-        self.set_attr(ns, local, value);
+        self.put_attr(ns, local, value.into());
         self
     }
 
+    #[inline(never)]
     pub fn with_child(mut self, child: Element) -> Element {
         self.children.push(Node::Element(child));
         self
@@ -559,6 +580,14 @@ impl XmlDoc {
     pub fn to_bytes(&self) -> Vec<u8> {
         write::doc_to_bytes(self)
     }
+}
+
+/// One element of Word's markup from its text, where `w:` is Word's namespace. For markup written
+/// out in the code, which is smaller there as text than built up element by element.
+pub fn word_markup(source: &str) -> Element {
+    let mut scope = Element::new(ns::W, "p");
+    scope.declare(Some("w"), ns::W);
+    stream::parse_in(source, &scope.attrs).unwrap_or_else(|e| unreachable!("{e}: {source}"))
 }
 
 /// Parses one element from a string, as [`Element::to_xml_string`] writes it.

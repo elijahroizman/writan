@@ -361,6 +361,43 @@ with open(os.path.join(out, "numbered-contract.docx"), "wb") as f:
     f.write(build_numbered_contract())
 
 
+def build_contents_document():
+    """A 300-page report with a contents entry, linked and with its page number, for each of its
+    360 headings."""
+    char = lambda kind: f'<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>'
+    code = lambda text: f'<w:r><w:instrText xml:space="preserve"> {text} </w:instrText></w:r>'
+    words = "The committee reviewed the figures for the period and agreed the next steps with each of the teams involved. "
+    entries, body = [], []
+    for i in range(360):
+        level = 1 if i % 6 == 0 else 2
+        title = f"Section {i + 1} of the report"
+        start = char("begin") + code('TOC \\o "1-3" \\h \\z \\u') + char("separate") if i == 0 else ""
+        page = f'{char("begin")}{code(f"PAGEREF _Toc{1000 + i} " + chr(92) + "h")}{char("separate")}<w:r><w:t>{i}</w:t></w:r>{char("end")}'
+        entries.append(
+            f'<w:p><w:pPr><w:pStyle w:val="TOC{level}"/><w:tabs><w:tab w:val="right" w:leader="dot" w:pos="9016"/></w:tabs></w:pPr>{start}<w:hyperlink w:anchor="_Toc{1000 + i}" w:history="1"><w:r><w:t>{title}</w:t></w:r><w:r><w:tab/></w:r>{page}</w:hyperlink></w:p>'
+        )
+        body.append(
+            f'<w:p><w:pPr><w:pStyle w:val="Heading{level}"/></w:pPr><w:bookmarkStart w:id="{i}" w:name="_Toc{1000 + i}"/><w:r><w:t>{title}</w:t></w:r><w:bookmarkEnd w:id="{i}"/></w:p>'
+        )
+        body += [f'<w:p><w:r><w:t xml:space="preserve">{words * 6}</w:t></w:r></w:p>' for _ in range(6)]
+    styles = '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:spacing w:after="160"/></w:pPr><w:rPr><w:sz w:val="22"/></w:rPr></w:style>'
+    for n in (1, 2):
+        styles += f'<w:style w:type="paragraph" w:styleId="Heading{n}"><w:name w:val="heading {n}"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:outlineLvl w:val="{n - 1}"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>'
+        styles += f'<w:style w:type="paragraph" w:styleId="TOC{n}"><w:name w:val="toc {n}"/><w:basedOn w:val="Normal"/><w:pPr><w:ind w:left="{220 * (n - 1)}"/></w:pPr></w:style>'
+    part = "application/vnd.openxmlformats-officedocument.wordprocessingml"
+    return zipped([
+        ("[Content_Types].xml", types([("/word/document.xml", f"{part}.document.main+xml"), ("/word/styles.xml", f"{part}.styles+xml")])),
+        ("_rels/.rels", rels([("rId1", OD, "word/document.xml")])),
+        ("word/_rels/document.xml.rels", rels([("rId1", f"{R}/styles", "styles.xml")])),
+        ("word/styles.xml", f'{DECL}<w:styles xmlns:w="{W}">{styles}</w:styles>'),
+        ("word/document.xml", f'{DECL}<w:document xmlns:w="{W}"><w:body>{"".join(entries)}<w:p>{char("end")}</w:p>{"".join(body)}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>'),
+    ])
+
+
+with open(os.path.join(out, "contents-document.docx"), "wb") as f:
+    f.write(build_contents_document())
+
+
 def build_annotated_report():
     """A ~60-page Word report with headers (PAGE/NUMPAGES), footers, 25 footnotes, 25 endnotes,
     80 comment threads, and repeated searchable terms for exercising windowed marks, cached
