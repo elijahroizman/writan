@@ -6,6 +6,7 @@ import {
   ArrowRight,
   ArrowRightLeft,
   ArrowUp,
+  Asterisk,
   BookOpen,
   Bold,
   Bot,
@@ -180,6 +181,7 @@ const COMMAND_ICONS: Record<string, LucideIcon> = {
   'docx.comment': MessageSquarePlus,
   'docx.header': PanelTop,
   'docx.footer': PanelBottom,
+  'docx.footnote': Asterisk,
   'docx.track-changes': FileDiff,
   'docx.markup': Eye,
   'pptx.new-slide': SquarePlus,
@@ -210,6 +212,7 @@ const HIDDEN = new Set(['command-palette', 'tab-number', 'fullscreen-mac', 'open
 const COMMAND_KEYWORDS: Record<string, string> = {
   open: 'file folder',
   'zoom-reset': 'zoom actual size',
+  'docx.footnote': 'note citation reference',
   'docx.track-changes': 'review revisions redline suggest edits',
   'docx.markup': 'review revisions redline no markup simple',
   'toggle-theme': 'dark light theme appearance',

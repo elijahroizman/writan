@@ -388,6 +388,11 @@ pub fn builtin(id: &str) -> Option<Element> {
                     .with_child(Element::new(ns::W, "iCs"))
                     .with_child(w("color", &[("val", "404040"), ("themeColor", "text1"), ("themeTint", "BF")])),
             ),
+        "FootnoteText" => style("paragraph", "footnote text")
+            .with_child(Element::new(ns::W, "pPr").with_child(w("spacing", &[("after", "0"), ("line", "240"), ("lineRule", "auto")])))
+            .with_child(Element::new(ns::W, "rPr").with_child(w("sz", &[("val", "20")])).with_child(w("szCs", &[("val", "20")]))),
+        "FootnoteReference" => style("character", "footnote reference")
+            .with_child(Element::new(ns::W, "rPr").with_child(w("vertAlign", &[("val", "superscript")]))),
         "Hyperlink" => style("character", "Hyperlink").with_child(
             Element::new(ns::W, "rPr")
                 .with_child(w("color", &[("val", "0563C1"), ("themeColor", "hyperlink")]))

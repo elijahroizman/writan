@@ -165,6 +165,7 @@ enum Cmd {
         left: Option<i64>,
         right: Option<i64>,
     },
+    InsertFootnote,
     EditNote {
         page: usize,
         x: f64,
@@ -905,6 +906,7 @@ impl WordDoc {
                     }
                 });
             }
+            Cmd::InsertFootnote => out = serde_json::json!(v.insert_footnote(&mut m)),
             Cmd::EditNote { page, x, y } => out = serde_json::json!(v.edit_note(&mut m, page, x, y)),
             Cmd::EditHeaderFooter { page, which } => {
                 let kind = if which == "footer" { StoryKind::Footer } else { StoryKind::Header };

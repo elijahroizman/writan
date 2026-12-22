@@ -339,6 +339,8 @@ enum RawShow {
     Simple(String, String),
     /// A footnote or endnote reference mark, by note id.
     NoteRef(String, crate::NoteKind),
+    /// One in a tracked change, and whether that deleted it.
+    TrackedNoteRef(String, crate::NoteKind, bool),
     /// An equation, as text.
     Math(String),
     /// A note's own mark, at the start of its text.
@@ -359,10 +361,12 @@ fn raw_show(el: &Element) -> RawShow {
         if let Some(i) = el.child(ns::W, "instrText") {
             return RawShow::FieldInstr(i.text());
         }
-        for (local, kind) in [("footnoteReference", crate::NoteKind::Footnote), ("endnoteReference", crate::NoteKind::Endnote)] {
-            if let Some(n) = el.child(ns::W, local) {
-                return RawShow::NoteRef(n.attr_ns(ns::W, "id").unwrap_or("").to_string(), kind);
+        if let Some((kind, n)) = super::notes::note_ref(el) {
+            // A mark of the author's own is text after it.
+            if super::notes::custom_mark(n) {
+                return RawShow::Hidden;
             }
+            return RawShow::NoteRef(n.attr_ns(ns::W, "id").unwrap_or("").to_string(), kind);
         }
         if el.child(ns::W, "footnoteRef").is_some() || el.child(ns::W, "endnoteRef").is_some() {
             return RawShow::OwnNoteRef;
@@ -395,6 +399,13 @@ fn raw_show(el: &Element) -> RawShow {
     if el.is(ns::W, "fldSimple") {
         let instr = el.attr_ns(ns::W, "instr").unwrap_or("").to_string();
         return RawShow::Simple(instr, el.text());
+    }
+    let deleted = el.is(ns::W, "del") || el.is(ns::W, "moveFrom");
+    if deleted || el.is(ns::W, "ins") || el.is(ns::W, "moveTo") {
+        if let Some((kind, n)) = super::notes::note_ref(el).filter(|(_, n)| !super::notes::custom_mark(n)) {
+            let deleted = deleted || el.child(ns::W, "del").is_some();
+            return RawShow::TrackedNoteRef(n.attr_ns(ns::W, "id").unwrap_or("").to_string(), kind, deleted);
+        }
     }
     // Deleted and moved-away text, shown struck through while markup shows.
     if el.is(ns::W, "del") || el.is(ns::W, "moveFrom") {
@@ -518,7 +529,14 @@ impl WordResolver<'_> {
             self.sibling(path, delta).map(|q| (&q.props.style, q.origin.id())).hash(&mut h);
         }
         self.fields.map(|f| (f.page, f.pages)).hash(&mut h);
-        self.note.hash(&mut h);
+        self.note.map(|(id, kind)| (id, kind, self.extras.note_label(kind, id))).hash(&mut h);
+        for inline in &p.content {
+            if let Inline::Raw { xml } = inline {
+                if let Some((kind, el)) = super::notes::note_ref(xml) {
+                    self.extras.note_label(kind, el.attr_ns(ns::W, "id").unwrap_or("")).hash(&mut h);
+                }
+            }
+        }
         self.specs.hide_markup.hash(&mut h);
         if let Some((table_path, _, _)) = path.cell() {
             if let Some(Block::Table(t)) = blocks_at(self.story, table_path.container()).and_then(|b| b.get(table_path.block() as usize)) {
@@ -809,10 +827,15 @@ impl WordResolver<'_> {
                             }
                         }
                         RawShow::OwnNoteRef => ItemKind::Hidden,
-                        RawShow::NoteRef(id, kind) => {
-                            let rpr = xml.child(ns::W, "rPr").map(office_core::formats::docx::read_run_props).unwrap_or_default();
+                        RawShow::TrackedNoteRef(_, _, true) if self.specs.hide_markup => ItemKind::Hidden,
+                        RawShow::NoteRef(id, kind) | RawShow::TrackedNoteRef(id, kind, _) => {
+                            let rpr = xml.descendant(ns::W, "rPr").map(office_core::formats::docx::read_run_props).unwrap_or_default();
                             let mut props = self.run_props_with(p, &rpr, cell_override.as_ref());
                             props.baseline = Some(office_core::model::Baseline::Superscript);
+                            if !self.specs.hide_markup && !xml.is(ns::W, "r") {
+                                let deleted = xml.is(ns::W, "del") || xml.is(ns::W, "moveFrom") || xml.child(ns::W, "del").is_some();
+                                self.mark_tracked(&mut props, &raw_change(xml, deleted));
+                            }
                             ItemKind::Atomic {
                                 text: self.extras.note_label(kind, &id),
                                 style: self.style(ctx, &props, false),

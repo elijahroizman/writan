@@ -157,25 +157,107 @@ fn non_empty(blocks: &[Block]) -> Vec<Block> {
     }
 }
 
-/// Writes notes whose blocks changed back into their parts.
+fn notes_part(kind: NoteKind) -> (&'static str, &'static str) {
+    match kind {
+        NoteKind::Footnote => (FOOTNOTES, "footnote"),
+        NoteKind::Endnote => (ENDNOTES, "endnote"),
+    }
+}
+
+/// The highest id in the file's footnotes or endnotes part, the separators' included.
+pub(crate) fn last_note_id(doc: &Document, kind: NoteKind) -> i64 {
+    let (rel, local) = notes_part(kind);
+    let part = related_part(doc, rel).ok().flatten();
+    let Some(xml) = part.and_then(|p| doc.package.as_ref()?.xml_shared(&p).ok()) else { return 0 };
+    let mut last = 0;
+    for n in xml.root.children_named(ns::W, local) {
+        last = last.max(n.attr_ns(ns::W, "id").and_then(|id| id.parse().ok()).unwrap_or(0));
+    }
+    last
+}
+
+/// A new notes part holding what Word needs before the first note: the line above a page's
+/// notes, and the one above a note that goes on from the page before. The settings name both.
+fn new_notes(pkg: &mut Package, main: &str, kind: NoteKind) -> Result<String> {
+    let (rel, local) = notes_part(kind);
+    let mut root = Element::new(ns::W, rel);
+    root.declare(Some("w"), ns::W);
+    root.declare(Some("r"), ns::R);
+    let mut pr = Element::new(ns::W, &format!("{local}Pr"));
+    for (id, name) in [("-1", "separator"), ("0", "continuationSeparator")] {
+        let spacing = Element::new(ns::W, "spacing").with_attr(ns::W, "after", "0").with_attr(ns::W, "line", "240");
+        let ppr = Element::new(ns::W, "pPr").with_child(spacing.with_attr(ns::W, "lineRule", "auto"));
+        let run = Element::new(ns::W, "r").with_child(Element::new(ns::W, name));
+        root.push(
+            Element::new(ns::W, local)
+                .with_attr(ns::W, "type", name)
+                .with_attr(ns::W, "id", id)
+                .with_child(Element::new(ns::W, "p").with_child(ppr).with_child(run)),
+        );
+        pr.push(Element::new(ns::W, local).with_attr(ns::W, "id", id));
+    }
+    let part = format!("word/{rel}.xml");
+    let media = format!("application/vnd.openxmlformats-officedocument.wordprocessingml.{rel}+xml");
+    pkg.put_xml(&part, &XmlDoc::new(root), &media);
+    pkg.relate(main, rel, &part)?;
+    crate::edit_settings(pkg, main, &mut |settings| {
+        // Number formats the document sets stay.
+        if let Some(set) = settings.child(ns::W, &pr.local) {
+            let mut kept = set.clone();
+            kept.remove_children(ns::W, local);
+            kept.children.append(&mut pr.children);
+            pr.children = kept.children;
+        }
+        crate::place_setting(settings, pr.clone());
+    })?;
+    Ok(part)
+}
+
+/// Writes notes whose text or id changed back into their parts, in the order of their ids. A
+/// note made here is written once the text references it. `notes` starts with those `before`
+/// has, in the same order.
 pub fn write_notes(doc: &Document, pkg: &mut Package, notes: &[Note], before: &[Note]) -> Result<()> {
     let main = pkg.main_part()?;
-    for (kind, rel, local) in [(NoteKind::Footnote, FOOTNOTES, "footnote"), (NoteKind::Endnote, ENDNOTES, "endnote")] {
-        let changed: Vec<&Note> = notes
-            .iter()
-            .filter(|n| n.kind == kind && !before.iter().any(|b| b.kind == kind && b.id == n.id && unchanged(&b.blocks, &n.blocks)))
-            .collect();
-        if changed.is_empty() {
+    for kind in [NoteKind::Footnote, NoteKind::Endnote] {
+        let (rel, local) = notes_part(kind);
+        let made_here = notes.iter().skip(before.len()).any(|n| n.kind == kind);
+        let referenced = if made_here { crate::view::notes::referenced(crate::blocks(doc), kind) } else { Vec::new() };
+        // Each with the note it was read as, in the order of their ids.
+        let mut mine: Vec<(&Note, Option<&Note>)> = Vec::new();
+        let mut same = true;
+        for (i, n) in notes.iter().enumerate() {
+            let was = before.get(i);
+            if n.kind != kind || was.is_none() && !referenced.contains(&n.id) {
+                continue;
+            }
+            same &= was.is_some_and(|b| b.id == n.id && unchanged(&b.blocks, &n.blocks));
+            let rank = crate::view::notes::id_rank(&n.id);
+            mine.insert(mine.partition_point(|(m, _)| crate::view::notes::id_rank(&m.id) <= rank), (n, was));
+        }
+        if same {
             continue;
         }
-        let Some((_, part)) = pkg.related(&main, rel)?.into_iter().next() else { continue };
+        let part = match pkg.related(&main, rel)?.into_iter().next() {
+            Some((_, part)) if pkg.has(&part) => part,
+            _ => new_notes(pkg, &main, kind)?,
+        };
         let mut xml = pkg.xml(&part)?;
-        for note in changed {
-            let els = write_blocks(doc, pkg, &part, &non_empty(&note.blocks))?;
-            if let Some(el) = xml.root.elements_mut().find(|e| e.is(ns::W, local) && e.attr_ns(ns::W, "id") == Some(note.id.as_str())) {
-                el.children = els.into_iter().map(Node::Element).collect();
+        // Out of the part under the ids they were read with, and back in under their own.
+        let mut written = Vec::with_capacity(mine.len());
+        for (note, was) in mine {
+            let is_it =
+                |n: &Node| matches!((n, was), (Node::Element(e), Some(b)) if e.is(ns::W, local) && e.attr_ns(ns::W, "id") == Some(&b.id));
+            let mut el = match xml.root.children.iter().position(is_it).map(|i| xml.root.children.remove(i)) {
+                Some(Node::Element(e)) => e,
+                _ => Element::new(ns::W, local),
+            };
+            el.set_attr(ns::W, "id", &note.id);
+            if !was.is_some_and(|b| unchanged(&b.blocks, &note.blocks)) {
+                el.children = write_blocks(doc, pkg, &part, &non_empty(&note.blocks))?.into_iter().map(Node::Element).collect();
             }
+            written.push(Node::Element(el));
         }
+        xml.root.children.append(&mut written);
         crate::revisions::unique_ids(&mut xml.root);
         let media = pkg.content_type(&part).unwrap_or(types::XML).to_string();
         pkg.put_xml(&part, &xml, &media);

@@ -77,6 +77,13 @@ impl<S: Step> Trail<S> {
         self.agents.insert(client.to_string());
     }
 
+    /// Changes every step kept, as [`crate::history::History::each_step`] does.
+    pub fn each_step(&mut self, f: &mut dyn FnMut(&mut S)) {
+        for m in &mut self.entries {
+            Arc::make_mut(&mut m.steps).iter_mut().for_each(&mut *f);
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

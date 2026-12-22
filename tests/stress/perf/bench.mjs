@@ -680,6 +680,22 @@ try {
         return runs.sort((a, b) => a - b)
       })
 
+      // Deleting the first footnote's mark and undoing it: every later footnote gets a new number.
+      const noted = JSON.parse(e.doc.paragraphs()).find((p) => p.text.endsWith('\uFFFC'))
+      const markAt = noted.text.length - 1
+      const notePhase = await probe.measure(async () => {
+        const runs = []
+        for (let i = 0; i < 12; i++) {
+          e.run({ cmd: 'select', anchor: [noted.path, markAt], focus: [noted.path, markAt + 1] })
+          const t = performance.now()
+          e.run({ cmd: 'delete', word: false })
+          e.run({ cmd: 'undo' })
+          runs.push(performance.now() - t)
+          await nextTick()
+        }
+        return runs.sort((a, b) => a - b)
+      })
+
       // Re-run Find with a new query to measure mark update and windowed rendering.
       const findPhase = await probe.measure(async () => {
         const res = e.run({ cmd: 'find', query: 'metric', matchCase: false, wholeWord: false })
@@ -724,6 +740,7 @@ try {
         typingP95Ms: typeRuns[Math.min(typeRuns.length - 1, Math.floor(typeRuns.length * 0.95))],
         enterMedianMs: enterRuns[Math.floor(enterRuns.length / 2)],
         enterP95Ms: enterRuns[Math.min(enterRuns.length - 1, Math.floor(enterRuns.length * 0.95))],
+        noteMarkMedianMs: notePhase.result[Math.floor(notePhase.result.length / 2)],
         findMs: findPhase.ms,
         scrollMs: scrollPhase.result,
         heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
@@ -735,6 +752,7 @@ try {
           caret: caretPhase.mainThread,
           typing: typingPhase.mainThread,
           enter: enterPhase.mainThread,
+          note: notePhase.mainThread,
           find: findPhase.mainThread,
           scroll: scrollPhase.mainThread,
         },

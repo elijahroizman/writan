@@ -387,7 +387,7 @@ pub(super) fn block_has_note_ref(block: &Block) -> bool {
     match block {
         Block::Paragraph(p) => p.content.iter().any(|i| matches!(i, Inline::Raw { xml } if has_note_ref(xml))),
         Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.blocks).any(block_has_note_ref),
-        Block::Raw { .. } => false,
+        Block::Raw { xml, .. } => has_note_ref(xml),
     }
 }
 
@@ -1996,7 +1996,7 @@ mod tests {
             .expect("block with endnote ref 2");
         view.delete_blocks(&[], block_with_ref2 as u32, block_with_ref2 as u32).unwrap();
         verify_incremental_matches_full(&mut view, &mut host, "endnote-ref-removed");
-        assert_eq!(view.story_cache.note_misses, note_misses_init);
+        assert_eq!(view.story_cache.note_misses, note_misses_init + 1, "only the endnote that got a new number is laid out again");
 
         // 7. Undo restoring the endnote reference -> matches full.
         assert!(view.undo());
