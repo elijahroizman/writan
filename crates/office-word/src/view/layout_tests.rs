@@ -547,6 +547,29 @@ fn a_table_placed_past_the_papers_edge_moves_up_onto_the_page() {
 }
 
 #[test]
+fn a_table_floats_when_the_one_in_its_way_ends_up_on_another_page() {
+    // Until the first takes its room, both are on one page.
+    let wide = |t: String| t.replace("3000", "9360");
+    for between in [14, 18, 24] {
+        let body =
+            wide(placed("a", "page", 9000, 24)) + &para("text").repeat(between) + &wide(placed("b", "page", 11000, 14)) + &para("After");
+        let (mut v, mut host) = laid_out(&markup(&body, Some(LETTER)));
+        assert_eq!(misplaced(&mut v, &mut host, 0), None, "{between}");
+        assert!(v.sections[0].flow.floats.contains(&(between + 1)), "{between}: {:?}", v.sections[0].flow.floats);
+    }
+}
+
+#[test]
+fn a_table_that_moves_up_onto_the_page_stays_above_its_footnotes() {
+    let body = placed("a", "page", 9000, 24) + &noted_para("After", "1");
+    let (mut v, mut host) = laid_out(&with_notes(&body, &[("1", &"note words ".repeat(60))], LETTER));
+    assert_eq!(misplaced(&mut v, &mut host, 0), None);
+    let notes = super::note_places(&v.pages[0]).iter().map(|n| n.y + n.slice.top).fold(f64::MAX, f64::min);
+    let (t, part) = (body_table(&v, 0), v.pages[0].part());
+    assert!(t.floating().is_some() && part.body_y + t.y - part.top + t.height <= notes, "{notes}");
+}
+
+#[test]
 fn a_table_that_leaves_no_room_for_the_row_after_it_sits_in_the_text() {
     // It can't go on the next page without the row it's anchored to, nor can the row without it.
     let row = |lines: usize| table("", &[4000], &para("in the row").repeat(lines));
