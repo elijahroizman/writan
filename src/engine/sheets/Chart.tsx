@@ -6,6 +6,7 @@
 import { memo, useMemo, useState } from 'react'
 import type { DarkPage } from '../pageColorMap'
 import { mapCss } from '../pageColorMap'
+import { contrast, parseColor } from '../../lib/themeRuntime'
 import type { ChartAxis, ChartGroup, ChartKind, ChartView, SeriesInk } from './engine'
 
 interface Inks {
@@ -51,6 +52,31 @@ function compact(v: number, percent = false) {
   if (a >= 1000) return v.toLocaleString(undefined, { maximumFractionDigits: 0 })
   return String(Number(v.toPrecision(6)))
 }
+
+/** Shows an axis's numbers by its format code, or null for one more involved than digits and signs. */
+function formatter(code: string | undefined): ((v: number) => string) | null {
+  // Quoted text and escaped characters stand for themselves, out of the way of the digits.
+  const said: string[] = []
+  const keep = (text: string) => String.fromCharCode(0xe000 + said.push(text) - 1)
+  const plain = (code ?? '')
+    .replace(/"([^"]*)"|\\(.)/g, (_, quoted, one) => keep(quoted ?? one))
+    .replace(/\[\$([^\]-]*)[^\]]*\]/g, (_, sign) => keep(sign))
+    .replace(/_.|\*.|\[(black|blue|cyan|green|magenta|red|white|yellow)\]/gi, '')
+  const sections = plain.split(';').map((s) => /^([^#0?.]*)([#0?,]*)(\.[0#?]+)?(,*)([^#0?]*)$/.exec(s))
+  if (!sections[0]?.[2] || sections.some((s) => !s) || /[a-df-z@/\[\]]|e[+-]/i.test(plain)) return null
+  return (v) => {
+    const own = v < 0 && sections.length > 1 ? 1 : v === 0 && sections.length > 2 ? 2 : 0
+    const [, before, whole, decimals = '', scale, after] = sections[own]!
+    const text = whole ? Math.abs((v * (after.includes('%') ? 100 : 1)) / 1000 ** (scale.length + (/,+$/.exec(whole)?.[0].length ?? 0))).toLocaleString('en-US', {
+      useGrouping: /,[#0?]/.test(whole), minimumIntegerDigits: Math.max(1, whole.replace(/[^0]/g, '').length),
+      minimumFractionDigits: decimals.replace(/[^0]/g, '').length, maximumFractionDigits: Math.max(0, decimals.length - 1),
+    }) : ''
+    return (v < 0 && own === 0 && /[1-9]/.test(text) ? '-' : '') + (before + text + after).replace(/[\ue000-\uf8ff]/g, (c) => said[c.charCodeAt(0) - 0xe000])
+  }
+}
+
+/** How an axis shows its numbers: by its format, or shortened. */
+const shownOn = (axis: ChartAxis | undefined, percent = false) => formatter(axis?.format) ?? ((v: number) => compact(v, percent))
 
 const full = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits: 6 })
 
@@ -204,10 +230,23 @@ function PiePlot({ inks, chart, box, show, hide }: PlotProps) {
   const total = values.reduce((a, b) => a + b, 0)
   const cx = (box.left + box.right) / 2
   const cy = (box.top + box.bottom) / 2
-  const r = Math.max(4, Math.min(box.right - box.left, box.bottom - box.top) / 2 - 2)
+  const outside = s.look?.labels?.some(([, , place]) => place === 'outEnd')
+  const r = Math.max(4, Math.min(box.right - box.left, box.bottom - box.top) / 2 - (outside ? 20 : 2))
   const hole = chart.kind === 'doughnut' ? r * 0.55 : 0
   if (!total) return <circle cx={cx} cy={cy} r={r} fill="none" stroke={inks.grid} />
   let a = -Math.PI / 2
+  const labels = (s.look?.labels ?? []).flatMap(([i, text, place]) => {
+    if (!values[i]) return []
+    const mid = -Math.PI / 2 + ((values.slice(0, i).reduce((x, y) => x + y, 0) + values[i] / 2) / total) * Math.PI * 2
+    const far = place === 'outEnd' ? r + 10 : hole ? (r + hole) / 2 : r * 0.65
+    const fill = parseColor(sliceColor(chart, i))
+    const light = place !== 'outEnd' && fill && contrast([fill[0], fill[1], fill[2]], [255, 255, 255]) > 3
+    return [
+      <text key={`t${i}`} x={cx + far * Math.cos(mid)} y={cy + far * Math.sin(mid) + 4} textAnchor="middle" fill={place === 'outEnd' ? inks.ink : light ? '#ffffff' : '#262626'} pointerEvents="none">
+        {text}
+      </text>,
+    ]
+  })
   return (
     <g>
       {values.map((v, i) => {
@@ -237,6 +276,7 @@ function PiePlot({ inks, chart, box, show, hide }: PlotProps) {
           />
         )
       })}
+      {labels}
     </g>
   )
 }
@@ -384,11 +424,12 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
   const labelled = [...scales.values()].filter((s) => !s.look.hidden)
   const near = labelled.find((s) => !s.look.far)
   const far = labelled.find((s) => s.look.far && s !== near)
-  const widest = (s: Scale & { percent: boolean } | undefined) => (s ? Math.max(...s.ticks.map((t) => textWidth(compact(t, s.percent)))) + 6 : 0)
+  const widest = (s: (Scale & { percent: boolean; look: ChartAxis }) | undefined) => (s ? Math.max(...s.ticks.map((t) => textWidth(shownOn(s.look, s.percent)(t)))) + 6 : 0)
   const catAxis = (flat[0] ?? first).x
   const catW = horizontal && !catAxis.hidden ? Math.min(Math.max(...catLabels.map((c) => textWidth(c)), 10), (box.right - box.left) * 0.3) + 6 : 0
   const sideW = horizontal ? catW : widest(near)
-  const under = horizontal ? (labelled.length ? FONT + 6 : 0) : FONT + 8
+  const above = horizontal || catAxis.hidden ? [] : (chart.above ?? [])
+  const under = horizontal ? (labelled.length ? FONT + 6 : 0) : FONT + 8 + (above.length ? FONT + 4 : 0)
   // Axis titles sit where the axes are: along the bottom, turned on the side — when the
   // plot still fits with them. A tight chart keeps its plot and drops the titles.
   const xTitle = (horizontal ? chart.valTitle : chart.catTitle)?.trim()
@@ -408,9 +449,10 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
   for (const s of new Set([near ?? far, far, labelled.length ? undefined : scales.get(first.y.id)])) {
     if (!s) continue
     const lines = s !== far || !near
+    const shown = shownOn(s.look, s.percent)
     for (const t of s.ticks) {
       const p = horizontal ? left + s.at(t) * w : bottom - s.at(t) * h
-      const label = !s.look.hidden && compact(t, s.percent)
+      const label = !s.look.hidden && shown(t)
       els.push(
         <g key={`g${s === far ? 'f' : ''}${t}`}>
           {lines && (horizontal ? <line x1={p} x2={p} y1={top} y2={bottom} stroke={inks.grid} /> : <line x1={left} x2={right} y1={p} y2={p} stroke={inks.grid} />)}
@@ -448,13 +490,27 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
         ),
       )
     })
+    // The level over them: its name under the ones it covers, and a line between.
+    for (const [name, from, to] of above) {
+      const [a, b] = [catPos(from), catPos(to - 1)]
+      const edge = Math.min(a, b) - band / 2
+      els.push(
+        <g key={`o${from}`}>
+          {from > 0 && <line x1={catAxis.reversed ? Math.max(a, b) + band / 2 : edge} x2={catAxis.reversed ? Math.max(a, b) + band / 2 : edge} y1={bottom} y2={bottom + 2 * FONT + 8} stroke={inks.axis} />}
+          <text x={(a + b) / 2} y={bottom + 2 * FONT + 10} textAnchor="middle" fill={inks.muted}>
+            {clip(name, band * (to - from) - 4)}
+          </text>
+        </g>,
+      )
+    }
   } else if (!horizontal) {
     // A scatter chart's x axis is numbers too.
     const g = dots.find((g) => !g.x.hidden && !g.x.categories)
+    const shown = formatter(g?.x.format) ?? ((t: number) => (Math.abs(t) < 1e4 ? String(t) : compact(t)))
     for (const t of (g && xScales.get(g.x.id)?.ticks) || [])
       els.push(
         <text key={`x${t}`} x={left + xScales.get(g!.x.id)!.at(t) * w} y={bottom + FONT + 4} textAnchor="middle" fill={inks.muted}>
-          {Math.abs(t) < 1e4 ? String(t) : compact(t)}
+          {shown(t)}
         </text>,
       )
   }
@@ -477,6 +533,31 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
     lines: listed.map(({ s, index }) => ({ color: seriesColor(chart, index), label: s.name, value: s.values[i] == null ? '—' : full(s.values[i]!) })),
   })
   const marks: React.ReactNode[] = []
+  const labels: React.ReactNode[] = []
+  // A point's label: over a line or dot, past a column's end, or where the file puts it.
+  const label = (s: SeriesInk | undefined, key: string, i: number, [x, y]: Point, column?: { size: number; along: 1 | -1; bar: boolean; stacked: boolean; fill: string }) => {
+    const found = s?.labels?.find(([p]) => p === i)
+    if (!found || x < left - 1 || x > right + 1 || y < top - 1 || y > bottom + 1) return
+    const [, text, asked] = found
+    const place = asked ?? (column ? (column.stacked ? 'ctr' : 'outEnd') : 't')
+    let [dx, dy] = place === 't' ? [0, -9] : place === 'b' ? [0, 9] : place === 'l' ? [-7, 0] : place === 'r' ? [7, 0] : [0, 0]
+    let anchor: 'start' | 'middle' | 'end' = place === 'r' ? 'start' : place === 'l' ? 'end' : 'middle'
+    if (column) {
+      // How far from the column's end, back towards its foot.
+      const back = place === 'ctr' ? column.size / 2 : place === 'inEnd' ? 8 : place === 'inBase' ? column.size - 8 : -8
+      if (column.bar) {
+        dx = -column.along * back
+        anchor = place === 'outEnd' ? (column.along > 0 ? 'start' : 'end') : 'middle'
+      } else dy = column.along * back
+    }
+    const inside = column && place !== 'outEnd' && column.fill !== 'none'
+    const color = inside ? parseColor(column.fill) : null
+    labels.push(
+      <text key={key} x={x + dx} y={y + dy + 4} textAnchor={anchor} fill={color ? (contrast([color[0], color[1], color[2]], [255, 255, 255]) > 3 ? '#ffffff' : '#262626') : inks.ink} pointerEvents="none">
+        {text}
+      </text>,
+    )
+  }
   const inOrder = [...layers].sort((a, b) => Number(a.y.id !== first.y.id) - Number(b.y.id !== first.y.id) || DEPTH[a.kind]! - DEPTH[b.kind]!)
   for (const g of inOrder) {
     const y = scales.get(g.y.id)!
@@ -508,6 +589,8 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
           const gap = !g.stacked && !s.look && count > 1 && thick > 6 ? 1 : 0
           const from = Math.min(a, b) + inset
           const rect = g.kind === 'bar' ? { x: from, y: c + gap, width: size - 2 * inset, height: thick - 2 * gap } : { x: c + gap, y: from, width: thick - 2 * gap, height: size - 2 * inset }
+          const middle = c + thick / 2
+          label(s.look, `b${s.index}-${i}`, i, g.kind === 'bar' ? [b, middle] : [middle, b], { size, along: (g.kind === 'bar') === b > a ? 1 : -1, bar: g.kind === 'bar', stacked: g.stacked, fill })
           marks.push(
             <rect key={`b${s.index}-${i}`} {...rect} fill={fill} shapeRendering={g.gap === 0 ? 'crispEdges' : undefined} stroke={edge} strokeWidth={edge && edge !== 'none' ? (s.look?.width ?? 1) : undefined} onMouseMove={(e) => show(e, tipFor(i))} onMouseLeave={hide} />,
           )
@@ -544,6 +627,7 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
         if (p) points.push({ p, i })
         if (p || blanks !== 'span') last = p
       }
+      if (g.kind !== 'area' && s.look?.labels) for (const { p, i } of points) label(s.look, `l${s.index}-${i}`, i, p)
       const out = ([x, y]: Point) => x < left - 1 || x > right + 1 || y < top - 1 || y > bottom + 1
       if (g.kind === 'area') {
         if (!points.length) continue
@@ -596,6 +680,7 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
     <g>
       {els}
       {marks}
+      {labels}
     </g>
   )
 }

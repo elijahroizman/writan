@@ -390,6 +390,8 @@ export interface ChartView {
   groups?: ChartGroup[]
   /** What an empty cell is in a line. */
   blanks?: 'gap' | 'zero' | 'span'
+  /** The level over the categories: a name, and the first and last place it covers. */
+  above?: [string, number, number][]
   /** The series the legend lists, in its order. Without it, all of them. */
   listed?: number[]
 }
@@ -418,6 +420,8 @@ export interface ChartAxis {
   hidden: boolean
   /** On the right or at the top. */
   far: boolean
+  /** Its labels' number format, when that isn't General. */
+  format?: string
 }
 
 /** How the file draws a series: CSS colors, where `none` draws nothing. */
@@ -433,6 +437,8 @@ export interface SeriesInk {
   markerFill?: string
   /** The points with a fill of their own. */
   points?: [number, string][]
+  /** The points with a label: what it says, and where the file puts it (`ctr`, `outEnd`…). */
+  labels?: [number, string, string | null][]
 }
 
 export interface SheetState {
