@@ -1786,7 +1786,9 @@ try {
   } else if (type === 'pdf-form') {
     // Opens an 80-page form whose pages also hold links, highlights, notes and ink, and times the
     // Form section's "filled" count, Next empty, and the recount after filling fields in. Counts
-    // the requests the PDF worker gets for them.
+    // the requests the PDF worker gets for them. The worker answers formFields for as many pages
+    // as it reads in 10 ms, so a slow machine takes more requests for the same pages. A request for
+    // exactly the pages an answer left out therefore isn't counted again.
     const file = target ?? `${root}generated/form-document.pdf`
     const count = (filled) => `${filled} of 751 filled`
     await page.evaluate(() => {
@@ -1796,15 +1798,30 @@ try {
       // Requests the worker hasn't answered, and when it last answered one.
       const pending = new Set()
       let answeredAt = performance.now()
+      // Each formFields request's pages, and how many of them its answer covered.
+      const forms = []
+      // The first `sent` of them, without those that only ask for what an earlier answer left out.
+      const formPasses = (sent) => {
+        const left = []
+        for (const { keys, got } of forms) if (got && got < keys.length) left.push(keys.slice(got).join())
+        return forms.slice(0, sent).filter(({ keys }) => {
+          const at = left.indexOf(keys.join())
+          if (at !== -1) left.splice(at, 1)
+          return at === -1
+        }).length
+      }
       const post = Worker.prototype.postMessage
       Worker.prototype.postMessage = function (msg, ...rest) {
         if (msg && typeof msg === 'object' && typeof msg.method === 'string') {
           requests[msg.method] = (requests[msg.method] ?? 0) + 1
+          if (msg.method === 'formFields') forms.push({ id: msg.id, keys: msg.args[0], got: 0 })
           pending.add(msg.id)
           if (!this.__perfWatched) {
             this.__perfWatched = true
             this.addEventListener('message', (e) => {
               if (pending.delete(e.data?.id)) answeredAt = performance.now()
+              const form = forms.find((f) => f.id === e.data?.id)
+              if (form) form.got = e.data.result?.length ?? 0
             })
           }
         }
@@ -1819,7 +1836,7 @@ try {
       }
       new MutationObserver(watch).observe(document, { childList: true, subtree: true, characterData: true })
       document.addEventListener('blur', (e) => { if (e.target?.classList?.contains('form-field')) window.__fieldLeftAt = performance.now() }, true)
-      window.__pdfForm = { requests, seen, idleMs: () => (pending.size ? 0 : performance.now() - answeredAt) }
+      window.__pdfForm = { requests, seen, formPasses, idleMs: () => (pending.size ? 0 : performance.now() - answeredAt) }
     })
     await resetProbe(page)
     const opened = await page.evaluate((path) => {
@@ -1830,9 +1847,12 @@ try {
     await page.waitForSelector('.view[data-active="true"] .page[data-page-number="1"][data-loaded="true"] canvas.page-base', { timeout: 60000 })
     const firstPaintMs = await page.evaluate((t) => performance.now() - t, opened)
     await page.waitForFunction((text) => window.__pdfForm.seen[text], count(451), { timeout: 60000 })
-    const ready = await page.evaluate((text) => window.__pdfForm.seen[text], count(451))
+    const ready = await page.evaluate((text) => {
+      const seen = window.__pdfForm.seen[text]
+      return { ...seen, formPasses: window.__pdfForm.formPasses(seen.requests.formFields) }
+    }, count(451))
     const formReadyMs = ready.at - opened
-    const formRequests = (ready.requests.annotations ?? 0) + (ready.requests.formFields ?? 0)
+    const formRequests = (ready.requests.annotations ?? 0) + ready.formPasses
     const openMT = await finishProbe(page)
 
     await resetProbe(page)
