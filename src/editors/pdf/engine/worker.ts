@@ -12,7 +12,7 @@ import { compact } from './compact'
 import { canDrawPhotos, compose, drawPhoto, forgetPhotos, jpegFacts, jpegStreams, plainImageStream, type JpegStream, type Matrix, type Photo } from './photo'
 import { Priority } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
-import { ALIAS, joinFields, prepareImport } from './relink'
+import { ALIAS, dropXfa, joinFields, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
 import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageTextStats, Request, Response } from './protocol'
@@ -1959,6 +1959,7 @@ async function setField(key: number, annot: PdfAnnotationObject, value: { text: 
   forgetPage(key)
   const v = 'text' in value ? { kind: 'text' as const, text: value.text } : 'checked' in value ? { kind: 'checked' as const, checked: value.checked } : { kind: 'selection' as const, index: value.option, isSelected: true }
   await task(engine.setFormFieldValue(doc!, page(key), annot as PdfWidgetAnnoObject, v))
+  if (mod.FPDF_GetFormType(ctx().docPtr) === FORM_WITH_XFA) xfaStale = true
 }
 
 // ── Search and outline
@@ -2323,6 +2324,10 @@ function decrypted(bytes: Uint8Array): Uint8Array {
 
 /** Whether pages inserted into the open document brought form fields: each save adds the ones still on its pages to its form (joinFields). */
 let joinOnSave = false
+/** Whether a field was filled in, in a form that also has its answers as XFA: those are out of date, so each save leaves them out (dropXfa). */
+let xfaStale = false
+/** FPDF_GetFormType's answer for a form that has both XFA and ordinary fields. A form that's only XFA (2) keeps it. */
+const FORM_WITH_XFA = 3
 /** Whether pictures or pages were added to the open document, so a picture may be in it twice. */
 let picturesAdded = false
 
@@ -2455,6 +2460,7 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   setPages(opened.pages)
   hasForms = mod.FPDF_GetFormType(ctx().docPtr) !== 0
   joinOnSave = false
+  xfaStale = false
   picturesAdded = false
   const pages = opened.pages.map(info)
   const meta: DocMeta = {}
@@ -2477,6 +2483,7 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
 
 function save(): ArrayBuffer {
   const bytes = saveDocument(ctx().docPtr)
+  if (xfaStale) dropXfa(bytes)
   return trimmed(joinOnSave ? joinFields(bytes) : bytes)
 }
 
