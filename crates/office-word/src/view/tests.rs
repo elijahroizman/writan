@@ -3102,3 +3102,33 @@ fn the_first_missing_cross_reference_is_selected() {
     let Some(Block::Paragraph(p)) = v.body().last() else { panic!() };
     assert_eq!(&office_engine::text::flat(p).text[from.offset as usize..to.offset as usize], "one");
 }
+
+/// Where each of the body's top-level paragraphs starts in its section's flow.
+fn paragraph_tops(v: &WordView) -> Vec<f64> {
+    v.sections.iter().flat_map(|s| &s.flow.blocks).map(BlockBox::top_y).collect()
+}
+
+#[test]
+fn paragraphs_are_apart_by_the_larger_of_their_spacings() {
+    let para = |before: u32, after: u32| {
+        format!(r#"<w:p><w:pPr><w:spacing w:before="{before}" w:after="{after}"/></w:pPr><w:r><w:t>Text</w:t></w:r></w:p>"#)
+    };
+    let bytes = markup_bytes(&(para(0, 120) + &para(240, 240) + &para(120, 0)));
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&bytes).unwrap();
+    v.layout(&mut host);
+    let line = v.sections[0].flow.blocks[0].bottom_y();
+    // 120 twips after and 240 before: 240 twips, 16 px.
+    assert_eq!(paragraph_tops(&v)[..3], [0.0, line + 16.0, 2.0 * line + 32.0]);
+    // The same after an edit laid out in place.
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 4)));
+    v.enter();
+    v.undo();
+    v.layout(&mut host);
+    assert_eq!(paragraph_tops(&v)[..3], [0.0, line + 16.0, 2.0 * line + 32.0]);
+
+    v.extras.adds_spacing = true;
+    v.fonts_changed();
+    v.layout(&mut host);
+    assert_eq!(paragraph_tops(&v)[..3], [0.0, line + 24.0, 2.0 * line + 48.0]);
+}
