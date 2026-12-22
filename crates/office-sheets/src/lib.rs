@@ -257,6 +257,7 @@ impl Layer for Sheets {
             excel.styles.write(package)?;
         }
         write_sizes(doc, package)?;
+        write_filter_names(doc, package)?;
         if excel(doc).is_some_and(|x| x.recalc_on_open) {
             write_full_calc(package)?;
         }
@@ -361,6 +362,22 @@ fn write_sizes(doc: &Document, pkg: &mut Package) -> Result<()> {
     }
     let media = pkg.content_type(&main).unwrap_or("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml").to_string();
     pkg.put_xml(&main, &workbook, &media);
+    Ok(())
+}
+
+/// Names each sheet's filter range in the workbook, for filters made or moved here.
+fn write_filter_names(doc: &Document, pkg: &mut Package) -> Result<()> {
+    let Body::Workbook { sheets } = &doc.body else { return Ok(()) };
+    if !sheets.iter().any(|s| s.origin.get().is_some_and(|r| r.child(ns::X, "autoFilter").is_some())) {
+        return Ok(());
+    }
+    let main = pkg.main_part()?;
+    let mut workbook = pkg.xml(&main)?;
+    if view::filter::write_names(doc, &mut workbook.root) {
+        let media =
+            pkg.content_type(&main).unwrap_or("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml").to_string();
+        pkg.put_xml(&main, &workbook, &media);
+    }
     Ok(())
 }
 

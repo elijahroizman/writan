@@ -43,6 +43,8 @@ interface Props {
   refBoxes?: { r0: number; c0: number; r1: number; c1: number; color: string }[]
   /** Hooks for the box typed into on the cell (suggestions, the caret). */
   editorHooks?: EditorHooks
+  /** Opens the filter menu for a header cell, under its button. Without it no buttons show. */
+  onFilter?: (row: number, col: number, button: DOMRect) => void
   charts?: ChartView[]
   selectedChart?: number | null
   onSelectChart?: (index: number | null) => void
@@ -148,6 +150,7 @@ function usePaintedCells(
   engine: SheetsEngine,
   sheet: number,
   dark: Dark,
+  g: Geometry,
   end: { r: number; c: number },
   view: (first: boolean) => CellRange,
 ) {
@@ -161,8 +164,14 @@ function usePaintedCells(
     const key = `${engine.styles.prefix}:${sheet}:${engine.revision}:${dark?.key ?? ''}`
     if (block && block.key === key && v.r0 >= block.r0 && v.r1 <= block.r1 && v.c0 >= block.c0 && v.c1 <= block.c1) return
     // Pad once around the viewport so small scrolls reuse the painted DOM block.
-    const r0 = Math.max(0, v.r0 - MARGIN_ROWS)
-    const r1 = Math.min(end.r, v.r1 + MARGIN_ROWS)
+    let r0 = Math.max(0, v.r0 - MARGIN_ROWS)
+    let r1 = Math.min(end.r, v.r1 + MARGIN_ROWS)
+    if (g.hiddenRows) {
+      // Hidden rows don't count towards the buffer.
+      const pad = MARGIN_ROWS * g.info.defaultHeight
+      r0 = Math.min(r0, g.rowAt(Math.max(0, g.y(v.r0) - pad)))
+      r1 = Math.min(end.r, Math.max(r1, g.rowAt(g.y(v.r1) + pad)))
+    }
     const c0 = Math.max(0, v.c0 - MARGIN_COLS)
     const c1 = Math.min(end.c, v.c1 + MARGIN_COLS)
     const nodes = patchGrid(el, engine, engine.paint(sheet, r0, r1, c0, c1), block, dark)
@@ -173,7 +182,7 @@ function usePaintedCells(
 /** The cells of a frozen part of the grid, in the same coordinates as the rest. */
 function PinnedCells({ engine, sheet, g, z, dark, end, view }: { engine: SheetsEngine; sheet: number; g: Geometry; z: number; dark: Dark; end: { r: number; c: number }; view: CellRange }) {
   const ref = useRef<HTMLDivElement>(null)
-  usePaintedCells(ref, engine, sheet, dark, end, () => view)
+  usePaintedCells(ref, engine, sheet, dark, g, end, () => view)
   return <div className="sg-cells" ref={ref} style={{ width: g.width, height: g.height, transform: `scale(${z})` }} />
 }
 
@@ -220,6 +229,7 @@ export const Grid = memo(function Grid({
   onPoint,
   refBoxes = [],
   editorHooks,
+  onFilter,
   charts = [],
   selectedChart = null,
   onSelectChart,
@@ -320,7 +330,7 @@ export const Grid = memo(function Grid({
   const c1 = Math.min(g.info.cols, g.colAt((view.left + view.w) / z))
   // Dark pages in dark mode: the cells are drawn again in their colors when they change.
   const dark = useDarkPage()
-  usePaintedCells(cellsRef, engine, sheet, dark, { r: g.info.rows, c: g.info.cols }, (first) => {
+  usePaintedCells(cellsRef, engine, sheet, dark, g, { r: g.info.rows, c: g.info.cols }, (first) => {
     // On the initial commit, measure() above has queued a state update for the real scroller size;
     // use the live dimensions directly so wide windows paint once instead of twice.
     const sc = first ? scroller.current : null
@@ -681,7 +691,8 @@ export const Grid = memo(function Grid({
         const nc = dc ? (dc > 0 ? g.info.content[1] - 1 : 0) : c
         return e.shiftKey ? select(st.anchor, [Math.max(nr, 0), Math.max(nc, 0)]) : select([Math.max(nr, 0), Math.max(nc, 0)], [Math.max(nr, 0), Math.max(nc, 0)])
       }
-      const next: [number, number] = [r + dr, c + dc]
+      // Past hidden rows and columns.
+      const next: [number, number] = [dr ? (g.shownRow(Math.max(0, Math.min(g.info.rows - 1, r + dr)), dr > 0 ? 1 : -1) ?? r) : r, dc ? (g.shownCol(Math.max(0, Math.min(g.info.cols - 1, c + dc)), dc > 0 ? 1 : -1) ?? c) : c]
       if (e.shiftKey) select(st.anchor, next)
       else select(next, next)
     }
@@ -690,6 +701,11 @@ export const Grid = memo(function Grid({
         step(-1, 0)
         break
       case 'ArrowDown':
+        if (e.altKey && !mod && onFilter && g.filterAt(r, c)) {
+          const button = scroller.current?.querySelector(`[data-filter="${r},${c}"]`)
+          if (button) onFilter(r, c, button.getBoundingClientRect())
+          break
+        }
         step(1, 0)
         break
       case 'ArrowLeft':
@@ -715,7 +731,7 @@ export const Grid = memo(function Grid({
         break
       case 'Delete':
       case 'Backspace':
-        engine.run({ cmd: 'clear', sheet, range: engine.range })
+        engine.run({ cmd: 'clear', sheet, range: engine.range, visible: true })
         break
       case 'F2':
         onEdit(engine.cell?.input ?? '')
@@ -726,9 +742,9 @@ export const Grid = memo(function Grid({
         if (k === 'z') engine.run({ cmd: e.shiftKey ? 'redo' : 'undo' })
         else if (k === 'y' && !isMac) engine.run({ cmd: 'redo' })
         else if (k === 'a') select([0, 0], [g.info.rows - 1, g.info.cols - 1])
-        else if (k === 'b') engine.run({ cmd: 'format', sheet, range: engine.range, patch: { bold: !engine.cell?.bold } })
-        else if (k === 'i') engine.run({ cmd: 'format', sheet, range: engine.range, patch: { italic: !engine.cell?.italic } })
-        else if (k === 'u') engine.run({ cmd: 'format', sheet, range: engine.range, patch: { underline: !engine.cell?.underline } })
+        else if (k === 'b') engine.run({ cmd: 'format', sheet, range: engine.range, visible: true, patch: { bold: !engine.cell?.bold } })
+        else if (k === 'i') engine.run({ cmd: 'format', sheet, range: engine.range, visible: true, patch: { italic: !engine.cell?.italic } })
+        else if (k === 'u') engine.run({ cmd: 'format', sheet, range: engine.range, visible: true, patch: { underline: !engine.cell?.underline } })
         else return
       }
     }
@@ -844,8 +860,7 @@ export const Grid = memo(function Grid({
   // ── Headers in view
   const cols: number[] = []
   for (let c = c0; c < c1; c++) cols.push(c)
-  const rows: number[] = []
-  for (let r = r0; r < r1; r++) rows.push(r)
+  const rows = g.hiddenRows ? g.rowsShown(r0, r1) : Array.from({ length: Math.max(0, r1 - r0) }, (_, i) => r0 + i)
   const inSel = (k: number, lo: number, hi: number) => k >= lo && k <= hi
   // Right-click on a header: keep a selection it is already part of, else select what it
   // stands for — all without revealing, so the menu opens where the click happened.
@@ -874,8 +889,10 @@ export const Grid = memo(function Grid({
       <span className="sg-edge" data-edge={c} />
     </div>
   )
+  const filters = g.info.filters ?? []
+  const filtered = (r: number) => filters.some((f) => f.active.length > 0 && r > f.row && r <= f.r1)
   const rowHead = (r: number) => (
-    <div key={r} className={`sg-rowhead ${inSel(r, range.r0, range.r1) ? 'on' : ''}`} style={{ top: g.y(r) * z, height: (g.y(r + 1) - g.y(r)) * z }} onMouseDown={(e) => onRowHeadDown(e, r)} onContextMenu={(e) => onRowHeadMenu(e, r)}>
+    <div key={r} className={`sg-rowhead ${inSel(r, range.r0, range.r1) ? 'on' : ''} ${filters.length && filtered(r) ? 'filtered' : ''}`} style={{ top: g.y(r) * z, height: (g.y(r + 1) - g.y(r)) * z }} onMouseDown={(e) => onRowHeadDown(e, r)} onContextMenu={(e) => onRowHeadMenu(e, r)}>
       {r + 1}
       <span className="sg-edge" data-edge={r} />
     </div>
@@ -888,8 +905,41 @@ export const Grid = memo(function Grid({
   const partOf = (r: number, c: number): Part => `${r < pinR ? 'top' : ''}${c < pinC ? 'left' : ''}`
   const reaches = (b: { x: number; y: number }, part: Part) => (!part.includes('top') || b.y * z < pinH) && (!part.includes('left') || b.x * z < pinW)
   const pictures = engine.picturesOf(sheet)
-  const marks = (part: Part) => (
+  const filterButtons = (view: CellRange) =>
+    onFilter &&
+    filters.map((f) => {
+      const size = Math.min(17 * z, (g.y(f.row + 1) - g.y(f.row)) * z - 2)
+      if (f.row < view.r0 || f.row >= view.r1 || size < 6) return null
+      const shown: number[] = []
+      for (let c = Math.max(f.c0, view.c0); c <= Math.min(f.c1, view.c1 - 1); c++) if (!f.noButton?.includes(c) && g.x(c + 1) > g.x(c)) shown.push(c)
+      return shown.map((c) => {
+        const on = f.active.includes(c)
+        const sorted = f.sorted?.[0] === c ? (f.sorted[1] ? 'down' : 'up') : null
+        return (
+          <button
+            key={`${f.row},${c}`}
+            type="button"
+            tabIndex={-1}
+            className={`sg-filter ${on ? 'on' : ''}`}
+            data-filter={`${f.row},${c}`}
+            aria-label={`Filter column ${columnName(c)}${on ? ', filtered' : ''}${sorted ? `, sorted ${sorted === 'up' ? 'ascending' : 'descending'}` : ''}`}
+            style={{ left: g.x(c + 1) * z - size - 1, top: g.y(f.row + 1) * z - size - 1, width: size, height: size }}
+            onMouseDown={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+            }}
+            onClick={(e) => onFilter(f.row, c, e.currentTarget.getBoundingClientRect())}
+          >
+            <svg viewBox="0 0 12 12" aria-hidden="true">
+              {on ? <path d="M1.5 2h9L7 6.3V10L5 8.8V6.3Z" /> : sorted ? <path d={sorted === 'up' ? 'M6 2l3.5 4H7v4H5V6H2.5Z' : 'M6 10l3.5-4H7V2H5v4H2.5Z'} /> : <path d="M2.5 4.5h7L6 8.5Z" />}
+            </svg>
+          </button>
+        )
+      })
+    })
+  const marks = (part: Part, view: CellRange) => (
     <>
+      {filters.length > 0 && filterButtons(view)}
       <div className="sg-sel" style={{ left: selX, top: selY, width: selW, height: selH }} />
       <div className="sg-cur" style={{ left: curX, top: curY, width: curW, height: curH }} />
       {fillTarget && (
@@ -1027,7 +1077,7 @@ export const Grid = memo(function Grid({
     <div className={`sg-pane ${part}`} data-page-colors={dark ? '' : undefined} style={{ width, height }} onMouseDown={onCellsDown}>
       <div className="sg-pane-clip">
         <PinnedCells engine={engine} sheet={sheet} g={g} z={z} dark={dark} end={{ r: part.includes('top') ? pinR : g.info.rows, c: part.includes('left') ? pinC : g.info.cols }} view={view} />
-        {marks(part)}
+        {marks(part, view)}
       </div>
       {cellTools(part)}
     </div>
@@ -1052,7 +1102,7 @@ export const Grid = memo(function Grid({
         <div className="sg-rowheads" style={{ height: g.height * z }}>{rows.map(rowHead)}</div>
         <div className={`sg-body${filling ? ' filling' : ''}`} data-page-colors={dark ? '' : undefined} style={{ width: g.width * z, height: g.height * z }} onMouseDown={onCellsDown}>
           <div className="sg-cells" ref={cellsRef} style={{ width: g.width, height: g.height, transform: `scale(${z})` }} />
-          {marks('')}
+          {marks('', { r0, r1, c0, c1 })}
           {cellTools('')}
         </div>
         {(pinR > 0 || pinC > 0) && (
