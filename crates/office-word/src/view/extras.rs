@@ -5,7 +5,8 @@
 use std::collections::HashMap;
 
 use office_core::drawing::{Color, ColorBase};
-use office_core::formats::docx::{read_shading, toggle, val};
+use office_core::formats::docx::{read_para_props, read_shading, toggle, val};
+use office_core::model::ParaProps;
 use office_core::units::{parse_bool, Emu};
 use office_core::xml::{ns, Element, XmlDoc};
 use office_engine::para::{Tab, TabKind};
@@ -207,6 +208,8 @@ pub struct TableLookStyle {
     pub shading: Option<String>,
     /// Cell margins: top, left, bottom, right (pixels).
     pub margins: [Option<f64>; 4],
+    /// The paragraph settings the cells' text starts from.
+    pub para: ParaProps,
     /// Conditional parts: `firstRow`, `lastRow`, `firstCol`, `lastCol`, `band1Horz`, `band1Vert`…
     pub parts: HashMap<String, PartLook>,
 }
@@ -215,6 +218,7 @@ pub struct TableLookStyle {
 pub struct PartLook {
     pub shading: Option<String>,
     pub borders: Borders,
+    pub para: ParaProps,
     pub bold: Option<bool>,
     /// `RRGGBB`, or a theme color left to the resolver.
     pub color: Option<office_core::drawing::Color>,
@@ -253,6 +257,7 @@ impl TableLookStyle {
             if let Some(tc) = style.child(ns::W, "tcPr") {
                 out.shading = shading(tc.child(ns::W, "shd")).or(out.shading.take());
             }
+            out.para = style.child(ns::W, "pPr").map(read_para_props).unwrap_or_default();
             for part in style.children_named(ns::W, "tblStylePr") {
                 let Some(kind) = part.attr_ns(ns::W, "type") else { continue };
                 let tc = part.child(ns::W, "tcPr");
@@ -262,6 +267,7 @@ impl TableLookStyle {
                     PartLook {
                         shading: shading(tc.and_then(|t| t.child(ns::W, "shd"))),
                         borders: tc.and_then(|t| t.child(ns::W, "tcBorders")).map(Borders::read).unwrap_or_default(),
+                        para: part.child(ns::W, "pPr").map(read_para_props).unwrap_or_default(),
                         bold: rpr.and_then(|r| r.child(ns::W, "b")).map(|b| b.attr_ns(ns::W, "val").and_then(parse_bool).unwrap_or(true)),
                         color: rpr.and_then(|r| r.child(ns::W, "color")).and_then(word_color),
                     },
@@ -297,6 +303,7 @@ impl TableLookStyle {
                 *a = b;
             }
         }
+        self.para.overlay(&over.para);
         for (k, v) in &over.parts {
             self.parts.insert(k.clone(), v.clone());
         }
