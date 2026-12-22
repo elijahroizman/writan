@@ -153,25 +153,40 @@ fn hits(p: &Paragraph, styles: &[String]) -> Vec<(u32, String)> {
     out.into_iter().filter(|(_, s)| !s.is_empty()).map(|(at, s)| (at, tidy(s))).collect()
 }
 
-/// Each stretch in some blocks, with its paragraph's place.
-fn each(blocks: &[Block], styles: &[String], at: &mut Vec<u32>, f: &mut dyn FnMut(&[u32], String)) {
-    for (i, b) in blocks.iter().enumerate() {
+/// Each stretch in some blocks, with its paragraph's place, from the end with `back`, until `f` says
+/// to stop. Says whether it went all the way.
+fn each(blocks: &[Block], styles: &[String], back: bool, at: &mut Vec<u32>, f: &mut dyn FnMut(&[u32], String) -> bool) -> bool {
+    let nth = |k: usize, n: usize| if back { n - 1 - k } else { k };
+    for k in 0..blocks.len() {
+        let i = nth(k, blocks.len());
         at.push(i as u32);
-        match b {
-            Block::Paragraph(p) => hits(p, styles).into_iter().for_each(|(_, s)| f(at, s)),
-            Block::Table(t) => {
-                for (r, row) in t.rows.iter().enumerate() {
-                    for (c, cell) in row.cells.iter().enumerate() {
-                        at.extend([r as u32, c as u32]);
-                        each(&cell.blocks, styles, at, f);
-                        at.truncate(at.len() - 2);
-                    }
+        let on = match &blocks[i] {
+            Block::Paragraph(p) => {
+                let mut found = hits(p, styles);
+                if back {
+                    found.reverse();
                 }
+                found.into_iter().all(|(_, s)| f(at, s))
             }
-            Block::Raw { preview, .. } => each(preview, styles, at, f),
-        }
+            Block::Table(t) => (0..t.rows.len()).all(|k| {
+                let r = nth(k, t.rows.len());
+                let cells = &t.rows[r].cells;
+                (0..cells.len()).all(|k| {
+                    let c = nth(k, cells.len());
+                    at.extend([r as u32, c as u32]);
+                    let on = each(&cells[c].blocks, styles, back, at, f);
+                    at.truncate(at.len() - 2);
+                    on
+                })
+            }),
+            Block::Raw { preview, .. } => each(preview, styles, back, at, f),
+        };
         at.pop();
+        if !on {
+            return false;
+        }
     }
+    true
 }
 
 /// Each stretch in a laid-out block, with its line's top in the flow.
@@ -227,11 +242,11 @@ impl Styled {
 }
 
 impl StyleRefs {
-    /// Every style's longest text, a line each, to tell when one changes.
+    /// Every style's longest text, a line each, to tell when one changes: a null for none at all.
     fn all_longest(&self) -> String {
         let mut out = String::new();
         for s in &self.styles {
-            out.push_str(s.longest().map_or("", String::as_str));
+            out.push_str(s.longest().map_or("\0", String::as_str));
             out.push('\n');
         }
         out
@@ -251,10 +266,11 @@ impl StyleRefs {
 /// The longest text in one of `styles` in a block.
 fn longest(block: &Block, styles: &[String]) -> Option<String> {
     let mut best: Option<String> = None;
-    each(std::slice::from_ref(block), styles, &mut Vec::new(), &mut |_, s| {
+    each(std::slice::from_ref(block), styles, false, &mut Vec::new(), &mut |_, s| {
         if best.as_ref().is_none_or(|b| s.len() > b.len()) {
             best = Some(s);
         }
+        true
     });
     best
 }
@@ -396,10 +412,9 @@ impl WordView {
             let earlier = known.partition_point(|b| (b.0 as usize) < before);
             let (at, _) = known.get(earlier.saturating_sub(1))?;
             let mut found = None;
-            each(body.get(*at as usize..)?.get(..1)?, styles, &mut Vec::new(), &mut |path, s| {
-                if earlier > 0 || found.is_none() {
-                    found = Some((Path(path.to_vec()), s));
-                }
+            each(body.get(*at as usize..)?.get(..1)?, styles, earlier > 0, &mut Vec::new(), &mut |path, s| {
+                found = Some((Path(path.to_vec()), s));
+                false
             });
             let (mut path, shown) = found?;
             path.0[0] += at;
