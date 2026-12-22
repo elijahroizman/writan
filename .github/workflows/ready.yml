@@ -35,12 +35,16 @@ jobs:
             read -r id status <<< "$run"
             gate="$(gh api "$api/actions/runs/$id/jobs?per_page=100" --jq '
               .jobs[] | select(.name == "Performance check gate") |
-              "\(.id) \(.status) \(any(.steps[]; .name == "Not measured while a draft" and .conclusion == "success"))"')"
-            read -r job gate_status skipped <<< "${gate:-none none none}"
-            if [ "$gate_status" = completed ] && [ "$skipped" != true ]; then echo "The check already runs on $sha."; exit 0; fi
+              "\(.id) \(if any(.steps[]; .name == "Not measured while a draft" and .conclusion == "success") then "draft" else .conclusion end)"')"
+            read -r job result <<< "${gate:-none none}"
+            if [ "$result" = success ]; then echo "The check already runs on $sha."; exit 0; fi
+            if [ "$result" = skipped ]; then echo "The check doesn't apply to $sha."; exit 0; fi
             if [ "$status" = completed ]; then
-              if [ "$job" = none ]; then echo "The check doesn't apply to $sha."; exit 0; fi
-              gh api -X POST "$api/actions/jobs/$job/rerun" --silent
+              if [ "$job" = none ]; then echo "CI didn't get as far as the check on $sha."; exit 0; fi
+              if ! gh api -X POST "$api/actions/jobs/$job/rerun" --silent; then
+                echo "::error::GitHub wouldn't rerun CI on $sha. Push again to start the performance check."
+                exit 1
+              fi
               echo "Started the check on $sha."
               exit 0
             fi

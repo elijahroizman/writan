@@ -1276,6 +1276,8 @@ jobs:
     needs: [changes, repo, engine-wasm, engine-lint, engine-test, engine-samples, collab-wasm, app-lint, app-test, app-macos-lint, app-macos-test, app-windows-lint, app-windows-test, windows-hooks, frontend, perf-gate, perf-builds, perf-compare, perf-compare-webkit, web, workers, packaging, release, properties]
     if: always()
     runs-on: ubuntu-24.04
+    permissions:
+      actions: read
     steps:
       - name: Check component results
         env:
@@ -1283,13 +1285,19 @@ jobs:
         run: |
           echo "$RESULTS"
           jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<< "$RESULTS"
-      # A skipped job passes above, so a pull request that needs measuring is checked by name.
+      # Skipped jobs pass above, and GitHub can call a matrix successful when one of its jobs was
+      # cancelled before it started. So this counts the shards that passed.
       - name: Check that performance was measured
         if: github.event_name == 'pull_request' && needs.changes.outputs.frontend == 'true' && needs.perf-gate.outputs.draft != 'true'
         env:
-          RESULTS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
+          SHARDS: 11
         run: |
-          jq -e 'all(."perf-gate", ."perf-builds", ."perf-compare", ."perf-compare-webkit"; .result == "success")' <<< "$RESULTS" || {
+          set -euo pipefail
+          passed="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[] | select((.name | startswith("Performance against main (")) and .conclusion == "success") | .name' | sort -u | wc -l)"
+          echo "$passed of $SHARDS performance shards passed"
+          if [ "$passed" -ne "$SHARDS" ]; then
             echo "::error title=Performance not measured::The performance check has to pass on this commit before it can merge. Rerun this workflow's failed jobs, or push again."
             exit 1
-          }
+          fi
