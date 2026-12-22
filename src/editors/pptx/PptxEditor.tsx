@@ -18,6 +18,7 @@ import {
   Sigma,
   StickyNote,
   Trash2,
+  TriangleAlert,
   Ungroup,
   History,
 } from 'lucide-react'
@@ -810,6 +811,16 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       leftFooter={hasSlides ? <DeckFooterCount engine={engine} /> : undefined}
       right={<DeckInspector engine={engine} tabId={tab.id} picked={picked} excelLinks={excelLinks} callbacks={inspectorCb} />}
     >
+      {/* Recovered edits come back as .pptx bytes, still in the .ppt file's tab. */}
+      {(engine.fromPpt || tab.recovered) && /\.ppt$/i.test(tab.path ?? '') && (
+        <div className="deck-notice" role="note">
+          <TriangleAlert size={15} />
+          <span>
+            <b>This old .ppt file doesn’t look here as it does in PowerPoint.</b> Writan reads its text and pictures, but not its backgrounds, layout, shapes or tables, and some text can be missing. Saving makes a
+            new .pptx that looks like this one. Your .ppt file stays as it is.
+          </span>
+        </div>
+      )}
       <div className={`deck-stage ${crop ? 'cropping' : ''}`} ref={stageRef}>
         <SlideCanvas
           engine={engine}
