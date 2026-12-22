@@ -4,10 +4,9 @@ name: Ready for review
 # CI's `perf-gate` job on the latest commit. GitHub reruns the jobs that depend on it as well (the
 # performance check and `ci`), and keeps every other result.
 #
-# pull_request_target gives pull requests from forks a token that may rerun jobs. Never check out
-# or run a pull request's code here.
+# A pull request from a fork gets a read-only token, so there this fails and says to push again.
 on:
-  pull_request_target:
+  pull_request:
     types: [ready_for_review]
 
 permissions:
@@ -42,7 +41,7 @@ jobs:
             if [ "$status" = completed ]; then
               if [ "$job" = none ]; then echo "CI didn't get as far as the check on $sha."; exit 0; fi
               if ! gh api -X POST "$api/actions/jobs/$job/rerun" --silent; then
-                echo "::error::GitHub wouldn't rerun CI on $sha. Push again to start the performance check."
+                echo "::error::GitHub wouldn't rerun CI on $sha. Push again to start the performance check, or ask a maintainer to rerun CI's 'Performance check gate' job."
                 exit 1
               fi
               echo "Started the check on $sha."
