@@ -62,7 +62,6 @@ use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
 use super::relay::{decode_binary_envelope, encode_binary_envelope, MAX_FRAME};
-use crate::history::format_sha256;
 
 /// The format, in the head. A log from a later one is left alone.
 pub const VERSION: u32 = 1;
@@ -118,6 +117,10 @@ pub struct Head {
     /// The host's: the document's file, what it held when sharing started, and the relay's host key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// `None` when the opening had anything that file didn't, as when agents joined a document
+    /// with unsaved edits, or when there was no file. The document then counts as unsaved until
+    /// it's saved, and [`Contents::on_disk`] says `Changed` for any file: whoever resumes the
+    /// session has to tell "never had a saved version" from "changed" by this being `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,7 +190,53 @@ pub fn chain(before: &str, entry: &str) -> String {
         .chain_update(before)
         .chain_update(entry)
         .finalize();
-    format_sha256(&digest[..8])
+    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The names of the changes in a log ([`chain`]), to tell what goes on from them and what builds
+/// on them. That's 8 bytes a change, which the log's own limit keeps to a few MB.
+struct History {
+    epoch: String,
+    /// The change the opening has, whose name is the epoch, and the names of those after it.
+    first: u64,
+    names: Vec<u64>,
+}
+
+impl History {
+    fn new(head: &Head) -> History {
+        History {
+            epoch: head.epoch.clone(),
+            first: head.seq,
+            names: Vec::new(),
+        }
+    }
+
+    fn last(&self) -> u64 {
+        self.first + self.names.len() as u64
+    }
+
+    /// The name of change `seq`, if it's in the log or the last in the opening.
+    fn name(&self, seq: u64) -> Option<String> {
+        match usize::try_from(seq.checked_sub(self.first)?).ok()? {
+            0 => Some(self.epoch.clone()),
+            n => self.names.get(n - 1).map(|name| format!("{name:016x}")),
+        }
+    }
+
+    /// Adds a change, unless it doesn't go on from the last.
+    fn add(&mut self, op: &Op) -> bool {
+        let last = self.last();
+        let goes_on = last.checked_add(1) == Some(op.seq)
+            && self
+                .name(last)
+                .is_some_and(|h| chain(&h, &op.entry) == op.h);
+        let name = u64::from_str_radix(&op.h, 16);
+        if let (true, Ok(name)) = (goes_on, name) {
+            self.names.push(name);
+            return true;
+        }
+        false
+    }
 }
 
 /// What happened, after the head.
@@ -321,59 +370,73 @@ impl Contents {
     /// that was in the log. Not when some of the log was cut off, since that could have been
     /// anything.
     pub fn all_saved(&self, now: Option<&str>) -> bool {
-        // A save that worked counts, noted or not.
-        let (saved, unnoted) = match self.on_disk(now) {
-            OnDisk::Holds(seq) => (seq, None),
-            OnDisk::Unnoted(seq, note) => (seq, Some(Record::Note(note))),
-            OnDisk::Changed => return false,
-        };
-        // How often comments were kept so far, and how many of those the file has.
-        let (mut kept, mut has) = (0, 0);
-        // The saves begun since the last that was noted, with the comments each had.
-        let mut begun: Vec<(u64, &str, u32)> = Vec::new();
-        for r in self.records.iter().chain(&unnoted) {
-            match r {
-                Record::Note(Note::Local { .. }) => kept += 1,
-                Record::Note(Note::Save { seq, sha, .. }) => begun.push((*seq, sha, kept)),
-                Record::Note(Note::Saved { seq, sha }) => {
-                    // Not always the last one begun. Of two alike, the first, which can only have
-                    // had fewer comments.
-                    let own = begun.iter().find(|(s, h, _)| (s, *h) == (seq, sha));
-                    has = own.map_or(has, |&(_, _, comments)| comments);
-                    begun.clear();
-                }
-                _ => {}
-            }
-        }
+        let comments = |r: &&Record| matches!(r, Record::Note(Note::Local { .. }));
+        let kept = self.records.iter().filter(comments).count();
         // A document that never had a file is as it was when it opened, but nowhere else.
-        now.is_some() && self.cut == 0 && saved >= self.last_seq() && has == kept
+        now.is_some()
+            && self.cut == 0
+            && self
+                .save_of(now)
+                .is_some_and(|(save, _)| save.seq >= self.last_seq() && save.comments == kept)
     }
 
     /// Compares the document's file, whose SHA-256 is `now` (`None`: there's none), with the saves
     /// in the log.
     pub fn on_disk(&self, now: Option<&str>) -> OnDisk {
-        let mut last = (self.head.seq, self.head.sha.as_deref());
-        // The saves begun since the last that was noted. Each may have happened or not.
-        let mut begun: Vec<(u64, &str)> = Vec::new();
+        match self.save_of(now) {
+            Some((save, true)) => OnDisk::Holds(save.seq),
+            Some((Save { seq, sha, .. }, false)) => {
+                let sha = sha.unwrap_or_default().to_owned();
+                OnDisk::Unnoted(seq, Note::Saved { seq, sha })
+            }
+            None => OnDisk::Changed,
+        }
+    }
+
+    /// The save that left the document's file as `now`, and whether it was noted. The opening
+    /// counts as one.
+    fn save_of(&self, now: Option<&str>) -> Option<(Save<'_>, bool)> {
+        let mut comments = 0;
+        let mut last = Save {
+            seq: self.head.seq,
+            sha: self.head.sha.as_deref(),
+            comments,
+        };
+        // Those begun since the last that was noted. Each may have happened or not. Of several
+        // alike it's the first that counts, which can only have had less in it.
+        let mut begun: Vec<Save> = Vec::new();
         for r in &self.records {
             match r {
-                Record::Note(Note::Save { seq, sha, .. }) => begun.push((*seq, sha)),
+                Record::Note(Note::Local { .. }) => comments += 1,
+                Record::Note(Note::Save { seq, sha, .. }) => begun.push(Save {
+                    seq: *seq,
+                    sha: Some(sha),
+                    comments,
+                }),
                 Record::Note(Note::Saved { seq, sha }) => {
-                    last = (*seq, Some(sha));
-                    begun.clear();
+                    // One that was never begun says nothing about the file.
+                    let own = |b: &&Save| (b.seq, b.sha) == (*seq, Some(sha));
+                    if let Some(own) = begun.iter().find(own) {
+                        last = *own;
+                        begun.clear();
+                    }
                 }
                 _ => {}
             }
         }
-        if let Some(&(seq, sha)) = begun.iter().rev().find(|(_, sha)| Some(*sha) == now) {
-            let sha = sha.to_owned();
-            return OnDisk::Unnoted(seq, Note::Saved { seq, sha });
-        }
-        if last.1 == now {
-            return OnDisk::Holds(last.0);
-        }
-        OnDisk::Changed
+        let unnoted = begun.into_iter().find(|b| b.sha == now);
+        let unnoted = unnoted.map(|save| (save, false));
+        unnoted.or((last.sha == now).then_some((last, true)))
     }
+}
+
+/// A save of the document's file.
+#[derive(Clone, Copy)]
+struct Save<'a> {
+    seq: u64,
+    sha: Option<&'a str>,
+    /// How often comments had been kept by then.
+    comments: usize,
 }
 
 /// Why a session can't be opened.
@@ -438,34 +501,34 @@ fn read_head(payload: &[u8]) -> Result<(Head, Vec<u8>), OpenError> {
 }
 
 /// Reads a log of `size` bytes, up to where it stops making sense.
-fn read_log(from: &mut impl Read, size: u64) -> Result<Contents, OpenError> {
+fn read_log(from: &mut impl Read, size: u64) -> Result<(Contents, History), OpenError> {
     // Nothing writes more than this.
     let end = size.min(MAX_LOG + RESERVE);
     let first = read_record(from, end)?.ok_or(OpenError::Unreadable)?;
     let mut at = (PREFIX + first.len()) as u64;
     let (head, opening) = read_head(&first)?;
     drop(first);
-    let (mut seq, mut h) = (head.seq, head.epoch.clone());
+    let mut history = History::new(&head);
     let mut records = Vec::new();
     while let Some(payload) = read_record(from, end - at)? {
         let Some(record) = Record::decode(&payload) else {
             break;
         };
         if let Record::Op(op) = &record {
-            if Some(op.seq) != seq.checked_add(1) || op.h != chain(&h, &op.entry) {
+            if !history.add(op) {
                 break;
             }
-            (seq, h) = (op.seq, op.h.clone());
         }
         at += (PREFIX + payload.len()) as u64;
         records.push(record);
     }
-    Ok(Contents {
+    let contents = Contents {
         head,
         opening,
         records,
         cut: size - at,
-    })
+    };
+    Ok((contents, history))
 }
 
 // ── Writing ──
@@ -533,9 +596,8 @@ struct Queue {
     bytes: usize,
     /// The log's size once everything waiting is written.
     size: u64,
-    /// The last change appended, for the next to go on from.
-    seq: u64,
-    h: String,
+    /// The changes, those waiting too.
+    history: History,
     failed: Option<StoreError>,
     /// Why the last unsent changes that were tried aren't known to be on disk, and why the last
     /// that were given weren't even taken.
@@ -563,22 +625,20 @@ struct Writer {
 }
 
 impl Writer {
-    /// Writes to `disk`, which holds `size` bytes that are synced, up to change `seq`, named `h`.
+    /// Writes to `disk`, which holds `size` bytes that are synced, with the changes in `history`.
     /// Keeps `lock` until the last of it is written.
     fn start(
         disk: impl Disk,
         lock: Option<Arc<File>>,
         size: u64,
-        seq: u64,
-        h: &str,
+        history: History,
     ) -> io::Result<Writer> {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue {
                 waiting: VecDeque::new(),
                 bytes: 0,
                 size,
-                seq,
-                h: h.to_owned(),
+                history,
                 failed: None,
                 unsaved: None,
                 refused: None,
@@ -619,34 +679,39 @@ impl Writer {
         }
         if let Record::Op(op) = record {
             // The reader would cut the log off at one that doesn't, and lose what's after it.
-            if Some(op.seq) != q.seq.checked_add(1) || op.h != chain(&q.h, &op.entry) {
+            if !q.history.add(op) {
                 return Err(StoreError::OutOfOrder);
             }
-            (q.seq, q.h) = (op.seq, op.h.clone());
         }
         q.size = size;
         self.push(q, payload, None, done);
         Ok(())
     }
 
-    /// Replaces the unsent changes in `dir` once every record before this is synced. They build
-    /// on change `seq`, named `h`.
-    fn put_pending(
-        &self,
-        dir: &Path,
-        payload: Vec<u8>,
-        (seq, h): (u64, &str),
-        done: Done,
-    ) -> Result<(), StoreError> {
-        let q = self.shared.queue();
-        if let Some(e) = &q.failed {
-            return Err(e.clone());
-        }
-        if seq > q.seq || (seq == q.seq && h != q.h) {
-            return Err(StoreError::OutOfOrder);
-        }
-        if q.bytes + payload.len() > MAX_QUEUED {
-            return Err(StoreError::Slow);
+    /// Replaces the unsent changes in `dir` once every record before this is synced.
+    fn put_pending(&self, dir: &Path, pending: &Pending, done: Done) -> Result<(), StoreError> {
+        let payload = serde_json::to_vec(pending).expect("unsent changes always serialize");
+        let mut q = self.shared.queue();
+        // An older change than the last is fine, since what a guest saves may be a few behind.
+        let known = pending.epoch == q.history.epoch
+            && q.history.name(pending.seq).as_ref() == Some(&pending.h);
+        let refused = if let Some(e) = &q.failed {
+            Some(e.clone())
+        } else if pending.v != VERSION {
+            Some(StoreError::from(&invalid("another version's changes")))
+        } else if !known {
+            Some(StoreError::OutOfOrder)
+        } else if payload.len() > MAX_PENDING {
+            Some(StoreError::TooBig)
+        } else if q.bytes + payload.len() > MAX_QUEUED {
+            Some(StoreError::Slow)
+        } else {
+            None
+        };
+        // Before the queue is let go of, so before `done` can run and give others.
+        q.refused.clone_from(&refused);
+        if let Some(e) = refused {
+            return Err(e);
         }
         self.push(q, payload, Some(dir.to_owned()), Some(done));
         Ok(())
@@ -805,9 +870,6 @@ pub struct Store {
     dir: PathBuf,
     /// The session's lock, which the writer's thread holds too.
     lock: Arc<File>,
-    /// The head's, which unsent changes have to go with.
-    epoch: String,
-    first: u64,
 }
 
 /// A session that's closing: what was waiting is still being written. Wait for it before opening
@@ -1032,7 +1094,7 @@ impl Store {
             sync_dir(root)?;
             let file = open_private(&dir.join("log"), false)?;
             let size = (PREFIX + payload.len()) as u64;
-            Self::writing(&dir, lock, file, size, head, head.seq, &head.epoch)
+            Self::writing(&dir, lock, file, size, History::new(head))
         })();
         if made.is_err() {
             let _ = fs::remove_dir_all(&dir);
@@ -1060,7 +1122,8 @@ impl Store {
             opened => opened.map_err(none)?,
         };
         let size = file.metadata()?.len();
-        let contents = read_log(&mut BufReader::with_capacity(64 << 10, &mut file), size)?;
+        let (contents, history) =
+            read_log(&mut BufReader::with_capacity(64 << 10, &mut file), size)?;
         // It could be the folder of another session, copied.
         if contents.head.role != role || contents.head.session != session {
             return Err(OpenError::Unreadable);
@@ -1075,8 +1138,7 @@ impl Store {
         sync_dir(&dir)?;
         sync_dir(root)?;
         root.parent().map_or(Ok(()), sync_dir)?;
-        let (seq, h) = (contents.last_seq(), contents.last_h());
-        let store = Self::writing(&dir, lock, file, good, &contents.head, seq, h)?;
+        let store = Self::writing(&dir, lock, file, good, history)?;
         Ok((store, contents))
     }
 
@@ -1085,18 +1147,14 @@ impl Store {
         lock: File,
         mut log: File,
         size: u64,
-        head: &Head,
-        seq: u64,
-        h: &str,
+        history: History,
     ) -> Result<Store, OpenError> {
         let lock = Arc::new(lock);
         log.seek(SeekFrom::Start(size))?;
         Ok(Store {
-            writer: Writer::start(log, Some(lock.clone()), size, seq, h)?,
+            writer: Writer::start(log, Some(lock.clone()), size, history)?,
             dir: dir.to_owned(),
             lock,
-            epoch: head.epoch.clone(),
-            first: head.seq,
         })
     }
 
@@ -1137,28 +1195,7 @@ impl Store {
         pending: &Pending,
         done: impl FnOnce(Result<(), StoreError>) + Send + 'static,
     ) -> Result<(), StoreError> {
-        let put = self.put_pending(pending, Box::new(done));
-        self.writer.shared.queue().refused = put.clone().err();
-        put
-    }
-
-    fn put_pending(&self, pending: &Pending, done: Done) -> Result<(), StoreError> {
-        if pending.v != VERSION {
-            return Err(StoreError::from(&invalid("another version's changes")));
-        }
-        // An older change than the last is fine, since what a guest saves may be a few behind.
-        // Its name can't be checked, but any number from the head's to the last is in the log,
-        // and one epoch has one history.
-        if pending.epoch != self.epoch || pending.seq < self.first {
-            return Err(StoreError::OutOfOrder);
-        }
-        let json = serde_json::to_vec(pending)
-            .map_err(|e| StoreError::Io(ErrorKind::InvalidData, e.to_string()))?;
-        if json.len() > MAX_PENDING {
-            return Err(StoreError::TooBig);
-        }
-        let base = (pending.seq, pending.h.as_str());
-        self.writer.put_pending(&self.dir, json, base, done)
+        self.writer.put_pending(&self.dir, pending, Box::new(done))
     }
 
     /// A guest's unsent changes, if there are any. `Err` when they're there and can't be read.
@@ -1215,7 +1252,6 @@ impl Closing {
             mut writer,
             dir,
             lock,
-            ..
         } = self.0;
         writer.join()?;
         let _root = lock_root(dir.parent().ok_or_else(|| invalid("not a folder"))?)?;
@@ -1429,7 +1465,7 @@ mod tests {
     }
 
     fn read(log: &[u8]) -> Result<Contents, OpenError> {
-        read_log(&mut &log[..], log.len() as u64)
+        read_log(&mut &log[..], log.len() as u64).map(|(contents, _)| contents)
     }
 
     /// `log`, damaged from byte `at` on, reads as exactly the records that end before that.
@@ -1629,7 +1665,7 @@ mod tests {
     }
 
     fn writer(disk: &Fake) -> Writer {
-        Writer::start(disk.clone(), None, 0, 0, &head(Role::Host).epoch).unwrap()
+        Writer::start(disk.clone(), None, 0, History::new(&head(Role::Host))).unwrap()
     }
 
     /// Appends each and says, in order, how it went, and whether its bytes were synced by then.
@@ -1809,8 +1845,8 @@ mod tests {
     #[test]
     fn a_full_log_still_takes_that_it_ended() {
         let disk = Fake::default();
-        let h = head(Role::Host).epoch;
-        let w = Writer::start(disk, None, MAX_LOG - 10, 0, &h).unwrap();
+        let history = History::new(&head(Role::Host));
+        let w = Writer::start(disk, None, MAX_LOG - 10, history).unwrap();
         let change = Record::Op(ops(1, "x").remove(0));
         assert_eq!(w.put(&change, None), Err(StoreError::TooBig));
         assert_eq!(w.put(&local(), None), Err(StoreError::TooBig));
@@ -1918,7 +1954,7 @@ mod tests {
                 }
             };
         }
-        assert_eq!(store.writer.shared.queue().seq, 2);
+        assert_eq!(store.writer.shared.queue().history.last(), 2);
     }
 
     #[test]
@@ -2215,27 +2251,34 @@ mod tests {
         }
         let w = writer(&disk);
         let (tx, rx) = channel();
-        let put = |json: &[u8], base: (u64, &str)| {
+        let put = |count, seq, h: &str| {
             let tx = tx.clone();
             let done = Box::new(move |r| tx.send(r).unwrap());
-            w.put_pending(tmp.path(), json.to_vec(), base, done)
+            let h = h.into();
+            let pending = Pending {
+                count,
+                seq,
+                h,
+                ..pending()
+            };
+            w.put_pending(tmp.path(), &pending, done)
         };
-        // Not on a change the log doesn't have, or has another history of.
-        for base in [(1, all[0].h()), (0, "other")] {
-            assert_eq!(put(b"no", base), Err(StoreError::OutOfOrder));
-        }
+        let there = || {
+            let json = fs::read(&path).unwrap();
+            serde_json::from_slice::<Pending>(&json).unwrap().count
+        };
         w.put(&Record::Op(all[0].clone()), None).unwrap();
-        put(b"one", (1, all[0].h())).unwrap();
+        put(1, 1, all[0].h()).unwrap();
         std::thread::sleep(Duration::from_millis(50));
         assert!(!path.exists(), "before its change was synced");
         disk.0.lock().unwrap().stuck = false;
         assert_eq!(rx.recv().unwrap(), Ok(()));
-        assert_eq!(fs::read(&path).unwrap(), b"one");
+        assert_eq!(there(), 1);
         // The next sync fails, so the ones from before stay.
         w.put(&Record::Op(all[1].clone()), None).unwrap();
-        put(b"two", (2, all[1].h())).unwrap();
+        put(2, 2, all[1].h()).unwrap();
         assert!(matches!(rx.recv().unwrap(), Err(StoreError::Io(..))));
-        assert_eq!(fs::read(&path).unwrap(), b"one");
+        assert_eq!(there(), 1);
     }
 
     #[cfg(unix)]
@@ -2265,29 +2308,83 @@ mod tests {
         let mut head = head(Role::Guest);
         head.seq = 5;
         let store = Store::create(&root, &head, b"").unwrap();
-        let mut h = head.epoch.clone();
+        let epoch = head.epoch.as_str();
+        let mut names = vec![epoch.to_owned()];
         for seq in 6..=8 {
-            let op = op(&h, seq, "x");
-            h = op.h().into();
+            let op = op(&names[names.len() - 1], seq, "x");
+            names.push(op.h().into());
             store.write(&Record::Op(op)).unwrap();
         }
-        let on = |epoch: &str, seq, h: &str| Pending {
-            epoch: epoch.into(),
-            seq,
-            h: h.into(),
+        let check = |store: &Store| {
+            let put = |epoch: &str, seq, h: &str| {
+                let (epoch, h) = (epoch.into(), h.into());
+                let pending = Pending {
+                    epoch,
+                    seq,
+                    h,
+                    ..pending()
+                };
+                set_pending_wait(store, &pending)
+            };
+            // The last change, those before it, and the opening.
+            for (seq, h) in (5..).zip(&names) {
+                assert_eq!(put(epoch, seq, h), Ok(()), "{seq}");
+                // Another epoch's, and another change's name.
+                assert_eq!(put("other", seq, h), Err(StoreError::OutOfOrder), "{seq}");
+                for other in names.iter().filter(|other| *other != h) {
+                    assert_eq!(put(epoch, seq, other), Err(StoreError::OutOfOrder), "{seq}");
+                }
+            }
+            // From before the opening, and one that hasn't come.
+            for seq in [0, 4, 9, u64::MAX] {
+                assert_eq!(put(epoch, seq, epoch), Err(StoreError::OutOfOrder), "{seq}");
+            }
+        };
+        check(&store);
+        assert_eq!(
+            store.close().wait(),
+            Err(StoreError::OutOfOrder),
+            "the last"
+        );
+        check(&Store::open(&root, Role::Guest, "abc-_123").unwrap().0);
+    }
+
+    #[test]
+    fn a_refusal_isnt_forgotten_by_the_ones_before_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = writer(&Fake::default());
+        let refused = Pending {
+            epoch: "other".into(),
             ..pending()
         };
-        let epoch = head.epoch.as_str();
-        // The last change, one a little behind it, and the opening.
-        for (seq, h) in [(8, h.as_str()), (6, "its name"), (5, epoch)] {
-            assert_eq!(set_pending_wait(&store, &on(epoch, seq, h)), Ok(()));
-        }
-        // Another epoch's, one from before the opening, and one that hasn't come.
-        for (epoch, seq) in [("other", 8), (epoch, 4), (epoch, 9)] {
-            let told = set_pending_wait(&store, &on(epoch, seq, &h));
-            assert_eq!(told, Err(StoreError::OutOfOrder), "{epoch} {seq}");
-        }
-        assert_eq!(store.pending().unwrap().unwrap().seq, 5);
+        let (tx, rx) = channel();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let relaxed = std::sync::atomic::Ordering::Relaxed;
+        std::thread::scope(|s| {
+            // So that whoever wants the queue twice may have to wait in between.
+            for _ in 0..3 {
+                s.spawn(|| {
+                    while !stop.load(relaxed) {
+                        let _q = w.shared.queue();
+                        std::thread::yield_now();
+                    }
+                });
+            }
+            let mut wrong = 0;
+            for _ in 0..500 {
+                assert!(w
+                    .put_pending(tmp.path(), &refused, Box::new(|_| {}))
+                    .is_err());
+                // By the time these are kept, it's settled that they were taken.
+                let (tx, shared) = (tx.clone(), w.shared.clone());
+                let done = move |_| tx.send(shared.queue().refused.clone()).unwrap();
+                w.put_pending(tmp.path(), &pending(), Box::new(done))
+                    .unwrap();
+                wrong += usize::from(rx.recv().unwrap().is_some());
+            }
+            stop.store(true, relaxed);
+            assert_eq!(wrong, 0);
+        });
     }
 
     #[test]
@@ -2378,6 +2475,17 @@ mod tests {
         let again = save(1, "b", "s0");
         assert!(!all(&[&one, &begin, &local(), &again, &end]).all_saved(Some("a")));
         assert!(all(&[&one, &begin, &local(), &again, &saved(1, "b")]).all_saved(Some("b")));
+        // Nor does it when nothing tells the two apart.
+        assert!(!all(&[&one, &begin, &local(), &begin, &end]).all_saved(Some("a")));
+        // One without its own save says nothing about the file, whatever is in it.
+        for unbegun in [
+            all(&[&one, &end]),
+            all(&[&one, &save(1, "b", "s0"), &end]),
+            all(&[&one, &save(0, "a", "s0"), &end]),
+        ] {
+            assert!(!unbegun.all_saved(Some("a")));
+            assert_ne!(unbegun.on_disk(Some("a")), OnDisk::Holds(1));
+        }
         // Something was cut off.
         let mut c = contents(vec![one.clone(), begin, end]);
         assert!(c.all_saved(Some("a")));
