@@ -2,10 +2,13 @@
 // hands all of its memory back; the compiled WebAssembly module is shared between them.
 
 import wasmUrl from '@embedpdf/pdfium/pdfium.wasm?url'
-import type { Api, Bitmap, Boot, Method, OpenResult, Request, Response, UndrawnText } from './protocol'
+import type { Api, Bitmap, Boot, FontAnswer, FontAsk, Method, OpenResult, PageFont, Request, Response, UndrawnText } from './protocol'
 import { Priority } from './protocol'
 
 export { Priority }
+
+/** How long a PDF waits to open for the fonts its text needs: past this, it opens without them. */
+const FONT_WAIT_MS = 10_000
 
 export class Cancelled extends Error {
   constructor() {
@@ -76,7 +79,10 @@ export class PdfEngine {
   }
 
   private attach(worker: Worker) {
-    worker.onmessage = (e: MessageEvent<Response>) => this.onResponse(e.data)
+    worker.onmessage = (e: MessageEvent<Response | FontAsk>) => {
+      if ('ask' in e.data) void this.giveFonts(worker, e.data)
+      else this.onResponse(e.data)
+    }
     worker.onerror = (e) => {
       const err = new Error(e.message || 'The PDF engine stopped unexpectedly.')
       for (const p of this.pending.values()) p.reject(err)
@@ -174,6 +180,22 @@ export class PdfEngine {
       }
       p.resolve(res.result)
     }
+  }
+
+  /** Answers the worker, which waits to open a file until it has the fonts its text needs, or none. */
+  private async giveFonts(worker: Worker, { ask, wants }: FontAsk) {
+    let fonts: PageFont[] = []
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const { findPageFonts } = await import('./missingFonts')
+      const late = new Promise<PageFont[]>((resolve) => (timer = setTimeout(() => resolve([]), FONT_WAIT_MS)))
+      fonts = await Promise.race([findPageFonts(wants), late])
+    } catch (err) {
+      console.warn('No fonts for this PDF', err)
+    } finally {
+      clearTimeout(timer)
+    }
+    if (this.worker === worker) worker.postMessage({ answer: ask, fonts } satisfies FontAnswer)
   }
 
   /** Draw what edits wrote. It stays written even when it can't be drawn. */

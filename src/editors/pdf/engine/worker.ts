@@ -16,7 +16,8 @@ import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
 import { ALIAS, dropXfa, joinFields, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
-import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageTextStats, Request, Response, TextBox, TextDrawing, UndrawnText } from './protocol'
+import { scanFonts } from './fontScan'
+import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, FontAnswer, FontAsk, FontWant, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageFont, PageTextStats, Request, Response, TextBox, TextDrawing, UndrawnText } from './protocol'
 
 type Module = Awaited<ReturnType<typeof init>>
 
@@ -139,6 +140,134 @@ function openForm(pagePtr: number) {
       mod.PDFiumExt_CloseFormFillInfo(info)
     },
   }
+}
+
+// ── Text whose font isn't in the file
+
+/**
+ * Fonts for text whose own isn't in the file, by charset (FontWant). PDFium keeps the first font it
+ * picks for a document, so `open` finds out which the file needs and has them before PDFium reads a
+ * page. At most one for each of the five charsets; they go with the worker.
+ */
+const pageFonts = new Map<number, PageFont>()
+/** The charsets asked of the main thread already, found or not. */
+const askedCharsets = new Set<number>()
+/** The file's fonts that need one of those, by `faceKey`, for the open file. */
+const fontFaces = new Map<string, number>()
+const MAX_FACES = 64
+/** What `scanFonts` makes of a file, started as soon as it arrives. */
+const fontScans = new WeakMap<ArrayBuffer, Promise<FontWant[]>>()
+const fontAnswers = new Map<number, (fonts: PageFont[]) => void>()
+let fontAsks = 0
+/** PDFium's form code guesses a script from what's typed (Chinese for curly quotes): it gets none while filling in. */
+let fillingForm = false
+
+const isEastAsian = (charset: number) => charset === 128 || charset === 129 || charset === 134 || charset === 136
+
+/** A font's name as PDFium asks for it: without its style, and Arial as Helvetica. */
+function faceKey(name: string): string {
+  let key = name.replace(/^[A-Z]{6}\+/, '').toLowerCase().replace(/[^a-z0-9]/g, '')
+  for (let before = ''; before !== key; ) {
+    before = key
+    key = key.replace(/(bold|italic|oblique|regular|roman|medium|light|mt|ps)$/, '')
+  }
+  return { arial: 'helvetica', timesnew: 'times', couriernew: 'courier' }[key] ?? key
+}
+
+function inflate(data: Uint8Array, limit: number): Promise<Uint8Array | null> {
+  return readAll(new Blob([data as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream('deflate')), limit)
+}
+
+async function readAll(stream: ReadableStream<Uint8Array>, limit: number): Promise<Uint8Array | null> {
+  const reader = stream.getReader()
+  const parts: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      parts.push(value)
+      total += value.length
+      if (total > limit) {
+        void reader.cancel().catch(() => {})
+        return null
+      }
+    }
+  } catch {
+    // A stream cut short: what came out of it.
+    if (!total) return null
+  }
+  const out = new Uint8Array(total)
+  let at = 0
+  for (const part of parts) {
+    out.set(part, at)
+    at += part.length
+  }
+  return out
+}
+
+function scanFor(bytes: ArrayBuffer): Promise<FontWant[]> {
+  let scan = fontScans.get(bytes)
+  if (!scan) {
+    scan = scanFonts(new Uint8Array(bytes), inflate).catch((err) => {
+      console.warn('Reading the fonts of this PDF failed', err)
+      return []
+    })
+    fontScans.set(bytes, scan)
+  }
+  return scan
+}
+
+/** Before PDFium reads a page of `bytes`: get the fonts its text needs from outside it. */
+async function getPageFonts(bytes: ArrayBuffer) {
+  const wants = await scanFor(bytes)
+  fontScans.delete(bytes)
+  fontFaces.clear()
+  for (const { charset, face } of wants) if (face && fontFaces.size < MAX_FACES) fontFaces.set(faceKey(face), charset)
+  const asking = wants.filter((w, i) => !askedCharsets.has(w.charset) && wants.findIndex((x) => x.charset === w.charset) === i)
+  if (!asking.length) return
+  for (const { charset } of asking) askedCharsets.add(charset)
+  const ask = ++fontAsks
+  const found = new Promise<PageFont[]>((resolve) => fontAnswers.set(ask, resolve))
+  self.postMessage({ ask, wants: asking } satisfies FontAsk)
+  for (const font of await found) if (asking.some((w) => w.charset === font.charset)) pageFonts.set(font.charset, font)
+}
+
+/** Has PDFium ask `pageFonts` for a font a file doesn't have, as the system's fonts. */
+function watchFonts() {
+  const { addFunction, setValue, stringToUTF8, UTF8ToString } = mod.pdfium
+  const map = (_: number, _weight: number, _italic: number, charset: number, _pitch: number, facePtr: number, exact: number) => {
+    if (exact) setValue(exact, 0, 'i32')
+    if (fillingForm) return 0
+    if (isEastAsian(charset)) return pageFonts.has(charset) ? charset + 1 : 0
+    const wanted = fontFaces.size ? fontFaces.get(faceKey(UTF8ToString(facePtr))) : undefined
+    return wanted !== undefined && pageFonts.has(wanted) ? wanted + 1 : 0
+  }
+  const data = (_: number, handle: number, table: number, buffer: number, size: number) => {
+    const font = pageFonts.get(handle - 1)?.data
+    if (!font || table) return 0
+    if (buffer && size >= font.length) heap().HEAPU8.set(font, buffer)
+    return font.length
+  }
+  const name = (_: number, handle: number, buffer: number, size: number) => {
+    const text = pageFonts.get(handle - 1)?.name ?? ''
+    if (buffer && size > text.length) stringToUTF8(text, buffer, size)
+    return text.length + 1
+  }
+  // FPDF_SYSFONTINFO: a version, then Release, EnumFonts, MapFont, GetFont, GetFontData, GetFaceName, GetFontCharset, DeleteFont.
+  const info = mod.pdfium.wasmExports.malloc(36)
+  const calls = [
+    addFunction(() => {}, 'vi'),
+    addFunction(() => {}, 'vii'),
+    addFunction(map, 'iiiiiiii'),
+    addFunction(() => 0, 'iii'),
+    addFunction(data, 'iiiiii'),
+    addFunction(name, 'iiiii'),
+    addFunction((_: number, handle: number) => handle - 1, 'iii'),
+    addFunction(() => {}, 'vii'),
+  ]
+  ;[1, ...calls].forEach((value, i) => setValue(info + 4 * i, value, 'i32'))
+  mod.FPDF_SetSystemFontInfo(info)
 }
 
 // ── Drawings PDFium makes
@@ -2336,7 +2465,8 @@ async function setField(key: number, annot: PdfAnnotationObject, value: { text: 
   const before = fieldState(key, annot.id)
   // PDFium draws the button again even when it's already so, over the form's own drawing.
   if ('checked' in value && before.startsWith(value.checked ? '1' : '0')) return false
-  await task(engine.setFormFieldValue(doc!, page(key), annot as PdfWidgetAnnoObject, v))
+  fillingForm = true
+  await task(engine.setFormFieldValue(doc!, page(key), annot as PdfWidgetAnnoObject, v)).finally(() => (fillingForm = false))
   awaitingText.delete(annot.id)
   if ('text' in value && /[\u{10000}-\u{10ffff}]/u.test(value.text)) {
     const { field } = annot as PdfWidgetAnnoObject
@@ -2844,6 +2974,7 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   notPhotos.clear()
   plainStreams.clear()
   fileJpegs = null
+  await getPageFonts(bytes)
   fileLength = bytes.byteLength
   const opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content: bytes }, { password }))
   doc = opened
@@ -3103,10 +3234,15 @@ async function runNext() {
   if (queue.length) tick.port2.postMessage(0)
 }
 
-self.onmessage = (e: MessageEvent<Request | Boot>) => {
+self.onmessage = (e: MessageEvent<Request | Boot | FontAnswer>) => {
   const msg = e.data
   if ('boot' in msg) {
     startBoot(msg)
+    return
+  }
+  if ('answer' in msg) {
+    fontAnswers.get(msg.answer)?.(msg.fonts)
+    fontAnswers.delete(msg.answer)
     return
   }
   if ('cancel' in msg) {
@@ -3118,6 +3254,8 @@ self.onmessage = (e: MessageEvent<Request | Boot>) => {
     return
   }
   queue.push(msg)
+  // Reading its fonts can go on while PDFium starts and other requests run.
+  if (msg.method === 'open' && msg.args[0] instanceof ArrayBuffer) void scanFor(msg.args[0])
   if (msg.method === 'render' && msg.priority < Priority.thumbnails) lastDrawing = performance.now()
   tick.port2.postMessage(0)
 }
@@ -3134,6 +3272,7 @@ async function boot({ module, wasmUrl }: Boot) {
   }
   mod = await init(overrides)
   engine = new PdfiumNative(mod, { fontFallback: null })
+  watchFonts()
   internals = engine as unknown as NativeInternals
   // Open pages keep their decoded images; let them go soon after use. Six cover the pages on screen
   // and one either side at the usual zooms.

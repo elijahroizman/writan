@@ -2051,6 +2051,61 @@ try {
     const mainThread = summarizeMainThread({ actions: actionsMT })
     console.log(JSON.stringify({ type, file, appMs, pages: count, saveMs, ...output, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'pdf-fonts') {
+    // Opens a 20-page PDF whose Cyrillic, Greek and Czech text is in a font the file doesn't have.
+    // Its fonts are read before the file opens, and a bundled font is loaded for those letters.
+    const file = '/tmp/perf-missing-fonts.pdf'
+    await page.evaluate((file) => {
+      const pages = 20
+      const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '']
+      const font = (names) =>
+        `<< /Type /Font /Subtype /TrueType /BaseFont /Arial /FirstChar 65 /LastChar 69 /Widths [700 700 700 700 700] /FontDescriptor 3 0 R /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [65 ${names}] >> >>`
+      objects.push('<< /Type /FontDescriptor /FontName /Arial /Flags 32 /FontBBox [-600 -300 2000 1000] /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 >>')
+      objects.push(font('/afii10017 /afii10018 /afii10019 /afii10020 /afii10021'), font('/Alpha /Beta /Gamma /Delta /Omega'), font('/Ccaron /scaron /zcaron /ecaron /rcaron'))
+      objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>')
+      const kids = []
+      for (let i = 0; i < pages; i++) {
+        const lines = Array.from({ length: 30 }, (_, l) => `/${['C', 'G', 'Z', 'H'][l % 4]} 12 Tf 0 -22 Td (${l % 4 === 3 ? `Page ${i + 1} line ${l}` : 'ABCDE ABCDE ABCDE'}) Tj`).join(' ')
+        const content = `BT 72 760 Td ${lines} ET`
+        objects.push(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`)
+        objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${objects.length} 0 R /Resources << /Font << /C 4 0 R /G 5 0 R /Z 6 0 R /H 7 0 R >> >> >>`)
+        kids.push(objects.length)
+      }
+      objects[1] = `<< /Type /Pages /Kids [${kids.map((n) => `${n} 0 R`).join(' ')}] /Count ${pages} >>`
+      let out = '%PDF-1.7\n'
+      const offsets = objects.map((o, i) => {
+        const at = out.length
+        out += `${i + 1} 0 obj\n${o}\nendobj\n`
+        return at
+      })
+      const xref = out.length
+      out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`
+      out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+      window.__fake.files.set(file, Object.assign(new TextEncoder().encode(out), { mtime: 1 }))
+    }, file)
+    await resetProbe(page)
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas.page-base', { timeout: 60000 })
+    const firstPaintMs = performance.now() - tOpen
+    const openMT = await finishProbe(page)
+    // The first line is Cyrillic. Main's build leaves it blank, so this is only reported.
+    const cyrillicInk = await page.evaluate(async () => {
+      const engine = [...window.__pdfEngines].at(-1)
+      const [first] = await engine.call('rotate', [[], 0])
+      const bitmap = await engine.call('render', [first.key, 1, { x: 70, y: 40, w: 120, h: 20 }])
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
+      const c = canvas.getContext('2d')
+      for (const band of bitmap.bands) c.drawImage(band.image, 0, band.y)
+      const d = c.getImageData(0, 0, bitmap.width, bitmap.height).data
+      let n = 0
+      for (let i = 0; i < d.length; i += 4) if (d[i] < 128) n++
+      return n
+    })
+    const memory = await page.evaluate(() => [...window.__pdfEngines].at(-1).call('memory', []))
+    const mainThread = summarizeMainThread({ open: openMT })
+    console.log(JSON.stringify({ type, file, appMs, firstPaintMs, cyrillicInk, memory, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
   } else if (type === 'pdf-grid') {
     const file = `${root}generated/dense-grid.pdf`
     const start = performance.now()

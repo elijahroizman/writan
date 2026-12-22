@@ -343,6 +343,37 @@ export type Request = { id: number; method: Method; args: unknown[]; priority: n
 
 export type Response = { id: number; result?: unknown; error?: { message: string; code?: number }; undrawn?: UndrawnText[] }
 
+/** A `PageFont` charset: Latin beyond Western Europe, Greek, Cyrillic and Hebrew, all in one font. */
+export const WESTERN = 0
+
+/** A font the text of a PDF needs from outside the file. */
+export interface FontWant {
+  /** WESTERN, or PDFium's number for Japanese (128), Korean (129), simplified (134) or traditional Chinese (136). */
+  charset: number
+  /** The PDF font whose text needs it, when the file doesn't say what script that is in. */
+  face?: string
+}
+
+/** A font for text whose own isn't in the file. */
+export interface PageFont {
+  /** As in `FontWant`. */
+  charset: number
+  name: string
+  /** TrueType or OpenType. */
+  data: Uint8Array
+}
+
+/** The worker asks for fonts while it opens a file; `FontAnswer` gives them. */
+export interface FontAsk {
+  ask: number
+  wants: FontWant[]
+}
+
+export interface FontAnswer {
+  answer: number
+  fonts: PageFont[]
+}
+
 export interface Boot {
   boot: true
   module?: WebAssembly.Module

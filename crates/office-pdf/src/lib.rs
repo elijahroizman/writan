@@ -6,6 +6,7 @@ mod ocr_layer;
 mod svg_path;
 mod writer;
 
+pub use fonts::decode_woff2;
 pub use image_pdf::{images_to_pdf, images_to_pdf_slices};
 pub use model::*;
 pub use ocr_layer::{inject_ocr_text_layer, inject_ocr_text_layer_slices, inspect_pdf};

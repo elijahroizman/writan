@@ -43,6 +43,10 @@ Hebrew, Arabic and other right-to-left text runs right to left in Word documents
 
 Misspelled words get a red wavy underline wherever you type: Word documents, PowerPoint slides and speaker notes, Excel cells, PDF form fields, Markdown, text files and LaTeX source. In LaTeX, commands, math, comments and names such as labels, citations and file names are left alone. An Excel cell is checked while you type in it, and a formula isn't checked. Right-click a word for corrections, **Ignore Spelling** (until Writan quits) or **Learn Spelling** (adds it to your dictionary). Writan uses your computer's spell checker in the language you've set: a Mac's (sharing the words you've taught other apps), Windows', or on Linux the Hunspell dictionaries installed (such as `hunspell-en-au`). On Windows and Linux, words in the Hebrew or Arabic alphabet are checked only when that's the language you've set. In Word the word you're typing is checked once you've moved on from it.
 
+## PDF text without its font
+
+A PDF's text shows even when the PDF doesn't include its font: Writan uses one of its own for Cyrillic, Greek and letters such as Č, and in the app, one from your computer for Chinese, Japanese and Korean.
+
 ## Editing a PDF as a Word document
 
 To change a PDF's text, click **Edit as Word document** at the top of its inspector, or choose **File › Edit PDF as Word Document**. As in Word, Writan rebuilds the PDF as a Word document in a new tab: the text in its fonts, sizes, colours and links, joined back into paragraphs; headings, bulleted and numbered lists, tables, pictures and charts; and the PDF's page size and margins. Text set in two columns reads one column after the other. Page numbers and headers repeated on every page are left out. Scanned pages are read with the offline text recognition below.

@@ -7,10 +7,10 @@ import { hasInstalledFont, loadFontsForText, type FontVariantName } from '../../
 import { isTauri } from '../../../lib/platform'
 import type { TextBox, TextDrawing, UndrawnText } from './protocol'
 
-const JAPANESE = ['Yu Gothic', 'Meiryo', 'MS Gothic', 'IPAexGothic', 'IPAGothic', 'TakaoGothic', 'VL Gothic']
-const SIMPLIFIED = ['Microsoft YaHei', 'DengXian', 'SimHei', 'SimSun', 'Heiti SC', 'STHeiti', 'WenQuanYi Zen Hei', 'WenQuanYi Micro Hei', 'Droid Sans Fallback']
-const TRADITIONAL = ['Microsoft JhengHei', 'PMingLiU', 'MingLiU', 'Heiti TC', 'AR PL UMing TW']
-const KOREAN = ['Malgun Gothic', 'Gulim', 'AppleGothic', 'NanumGothic', 'Nanum Gothic', 'UnDotum']
+export const JAPANESE = ['Yu Gothic', 'Meiryo', 'MS Gothic', 'IPAexGothic', 'IPAGothic', 'TakaoGothic', 'VL Gothic']
+export const SIMPLIFIED = ['Microsoft YaHei', 'DengXian', 'SimHei', 'SimSun', 'Heiti SC', 'STHeiti', 'WenQuanYi Zen Hei', 'WenQuanYi Micro Hei', 'Droid Sans Fallback']
+export const TRADITIONAL = ['Microsoft JhengHei', 'PMingLiU', 'MingLiU', 'Heiti TC', 'AR PL UMing TW']
+export const KOREAN = ['Malgun Gothic', 'Gulim', 'AppleGothic', 'NanumGothic', 'Nanum Gothic', 'UnDotum']
 /** Fonts with letters of many scripts, or symbols. */
 const BROAD = ['Arial Unicode MS', 'Segoe UI', 'Nirmala UI', 'Leelawadee UI', 'Ebrima', 'Segoe UI Symbol', 'Segoe UI Emoji', 'DejaVu Sans', 'FreeSerif', 'FreeSans']
 /** Scripts with a Noto font of their own, as Linux installs them. */

@@ -1,0 +1,707 @@
+// Which fonts from outside a PDF its text needs, read from the file's bytes before PDFium opens it.
+// PDFium keeps the first font it picks for a document, so they have to be there before it reads a
+// page (see "Text whose font isn't in the file" in docs/internals/pdf-and-ocr.md). This follows the
+// cross-reference table from the pages to their fonts, and never reads a page's content.
+
+import { WESTERN, type FontWant } from './protocol'
+
+type Value = number | boolean | null | string | Str | Ref | Value[] | Dict
+/** Names are kept as strings with their slash, other words without one; strings as this. */
+interface Str {
+  s: string
+}
+interface Ref {
+  r: number
+}
+type Dict = Map<string, Value>
+
+const isDict = (v: Value | undefined): v is Dict => v instanceof Map
+const isRef = (v: Value | undefined): v is Ref => typeof v === 'object' && v !== null && 'r' in v
+const isStr = (v: Value | undefined): v is Str => typeof v === 'object' && v !== null && 's' in v
+
+const WHITE = new Uint8Array(256)
+for (const c of [0, 9, 10, 12, 13, 32]) WHITE[c] = 1
+const DELIM = new Uint8Array(256)
+for (const c of '()<>[]{}/%') DELIM[c.charCodeAt(0)] = 1
+const isDigit = (c: number) => c >= 0x30 && c <= 0x39
+const ESCAPES: Record<number, string> = { 110: '\n', 114: '\r', 116: '\t', 98: '\b', 102: '\f' }
+
+function latin1(b: Uint8Array, from: number, to: number): string {
+  let s = ''
+  if (to - from < 64) {
+    for (let i = from; i < to; i++) s += String.fromCharCode(b[i])
+    return s
+  }
+  for (let i = from; i < to; i += 8192) s += String.fromCharCode.apply(null, b.subarray(i, Math.min(to, i + 8192)) as unknown as number[])
+  return s
+}
+
+function startsWith(b: Uint8Array, at: number, word: string): boolean {
+  for (let i = 0; i < word.length; i++) if (b[at + i] !== word.charCodeAt(i)) return false
+  return true
+}
+
+function find(b: Uint8Array, needle: string, from = 0, to = b.length): number {
+  const first = needle.charCodeAt(0)
+  for (let i = b.indexOf(first, from); i >= 0 && i + needle.length <= to; i = b.indexOf(first, i + 1)) {
+    if (startsWith(b, i, needle)) return i
+  }
+  return -1
+}
+
+/** The dictionary entries read: what leads from the pages to their fonts, and what says how a stream or the file is stored. */
+const KEEP = new Set(
+  'Type Subtype BaseFont Encoding BaseEncoding Differences DescendantFonts FontDescriptor FontFile FontFile2 FontFile3 CIDSystemInfo Ordering ToUnicode Resources Font XObject Kids Pages Root AcroForm DR Length Filter DecodeParms Predictor Columns N First W Index Size Prev XRefStm Encrypt'.split(' '),
+)
+/** Dictionaries whose every entry is read: their keys are the file's own names. */
+const ALL = new Set(['Font', 'XObject'])
+
+/** Reads PDF objects out of `b` from `at`. Bad input ends a value early rather than throwing. */
+class Reader {
+  readonly b: Uint8Array
+  at: number
+  constructor(b: Uint8Array, at: number) {
+    this.b = b
+    this.at = at
+  }
+
+  skip() {
+    const { b } = this
+    while (this.at < b.length) {
+      const c = b[this.at]
+      if (WHITE[c]) this.at++
+      else if (c === 0x25) while (this.at < b.length && b[this.at] !== 10 && b[this.at] !== 13) this.at++
+      else break
+    }
+  }
+
+  private word(): string {
+    const { b } = this
+    const from = this.at
+    while (this.at < b.length && !WHITE[b[this.at]] && !DELIM[b[this.at]]) this.at++
+    return latin1(b, from, this.at)
+  }
+
+  /** A whole number, or -1. */
+  int(): number {
+    this.skip()
+    const { b } = this
+    let n = 0
+    const from = this.at
+    while (this.at < b.length && isDigit(b[this.at]) && this.at - from < 15) n = n * 10 + b[this.at++] - 0x30
+    return this.at === from ? -1 : n
+  }
+
+  /** Moves past a value without making it. */
+  pass() {
+    this.skip()
+    const { b } = this
+    let depth = 0
+    do {
+      if (this.at >= b.length) return
+      const c = b[this.at]
+      if (c === 0x28) {
+        this.literal()
+        continue
+      }
+      if (c === 0x3c && b[this.at + 1] !== 0x3c) {
+        const end = b.indexOf(0x3e, this.at)
+        this.at = end < 0 ? b.length : end + 1
+        continue
+      }
+      if (c === 0x3c || c === 0x3e) {
+        depth += c === 0x3c ? 1 : -1
+        this.at += 2
+      } else if (c === 0x5b || c === 0x5d) {
+        depth += c === 0x5b ? 1 : -1
+        this.at++
+      } else if (c === 0x25) this.skip()
+      else if (c === 0x2f) {
+        this.at++
+        this.word()
+      } else if (WHITE[c]) this.at++
+      else if (DELIM[c]) this.at++
+      else this.word()
+      if (depth === 0) {
+        // A reference: "N G R".
+        const back = this.at
+        this.skip()
+        if (isDigit(b[this.at])) {
+          this.int()
+          this.skip()
+          if (b[this.at] === 0x52) {
+            this.at++
+            return
+          }
+        }
+        this.at = back
+      }
+    } while (depth > 0)
+  }
+
+  /**
+   * The value from here. Of a dictionary, only the entries `KEEP` names are read, and every entry of
+   * one under a key in `ALL`: the rest are passed over.
+   */
+  value(depth = 0, all = false): Value | undefined {
+    this.skip()
+    const { b } = this
+    if (this.at >= b.length || depth > 32) return undefined
+    const c = b[this.at]
+    if (c === 0x2f) {
+      this.at++
+      const name = this.word()
+      return `/${name.includes('#') ? name.replace(/#([0-9a-f]{2})/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16))) : name}`
+    }
+    if (c === 0x3c && b[this.at + 1] === 0x3c) {
+      this.at += 2
+      const dict: Dict = new Map()
+      for (;;) {
+        this.skip()
+        if (this.at >= b.length) return dict
+        if (b[this.at] === 0x3e && b[this.at + 1] === 0x3e) {
+          this.at += 2
+          return dict
+        }
+        const key = this.value(depth + 1)
+        if (typeof key !== 'string' || !key.startsWith('/')) return dict
+        const name = key.slice(1)
+        if (!all && !KEEP.has(name)) {
+          this.pass()
+          continue
+        }
+        const v = this.value(depth + 1, ALL.has(name))
+        if (v === undefined) return dict
+        dict.set(name, v)
+      }
+    }
+    if (c === 0x5b) {
+      this.at++
+      const list: Value[] = []
+      for (;;) {
+        this.skip()
+        if (this.at >= b.length) return list
+        if (b[this.at] === 0x5d) {
+          this.at++
+          return list
+        }
+        const v = this.value(depth + 1, false)
+        if (v === undefined) return list
+        list.push(v)
+      }
+    }
+    if (c === 0x28) return { s: this.literal() }
+    if (c === 0x3c) {
+      const end = b.indexOf(0x3e, this.at)
+      const hex = latin1(b, this.at + 1, end < 0 ? b.length : end).replace(/[^0-9a-f]/gi, '')
+      this.at = end < 0 ? b.length : end + 1
+      let s = ''
+      for (let i = 0; i < hex.length; i += 2) s += String.fromCharCode(parseInt(hex.slice(i, i + 2).padEnd(2, '0'), 16))
+      return { s }
+    }
+    if (isDigit(c)) {
+      const n = this.int()
+      if (b[this.at] === 0x2e) {
+        this.at++
+        this.int()
+        return n
+      }
+      // An object number followed by "G R" is a reference.
+      const back = this.at
+      if (this.int() >= 0) {
+        this.skip()
+        if (b[this.at] === 0x52 && (this.at + 1 >= b.length || WHITE[b[this.at + 1]] || DELIM[b[this.at + 1]])) {
+          this.at++
+          return { r: n }
+        }
+      }
+      this.at = back
+      return n
+    }
+    if (DELIM[c]) {
+      this.at++
+      return null
+    }
+    const w = this.word()
+    if (!w) {
+      this.at++
+      return null
+    }
+    if (w === 'true' || w === 'false') return w === 'true'
+    if (w === 'null') return null
+    const n = Number(w)
+    return Number.isNaN(n) ? w : n
+  }
+
+  private literal(): string {
+    const { b } = this
+    let depth = 0
+    let s = ''
+    for (this.at++; this.at < b.length; this.at++) {
+      const c = b[this.at]
+      if (c === 0x5c) {
+        const n = b[++this.at]
+        if (n >= 0x30 && n <= 0x37) {
+          let oct = 0
+          for (let digits = 0; digits < 3 && b[this.at] >= 0x30 && b[this.at] <= 0x37; digits++) oct = oct * 8 + b[this.at++] - 0x30
+          this.at--
+          s += String.fromCharCode(oct & 255)
+        } else if (n !== 10 && n !== 13) s += ESCAPES[n] ?? String.fromCharCode(n)
+        continue
+      }
+      if (c === 0x28) depth++
+      else if (c === 0x29 && depth-- === 0) {
+        this.at++
+        break
+      }
+      s += String.fromCharCode(c)
+    }
+    return s
+  }
+}
+
+/** The most bytes a stream is decompressed to, and all of them together, so a hostile file can't take the memory. */
+const MAX_STREAM = 4 << 20
+const MAX_INFLATED = 32 << 20
+/** At most this many objects are read, pages looked at, and letters of each font. */
+const MAX_OBJECTS = 100_000
+const MAX_PAGES = 20_000
+const MAX_LETTERS = 400
+/** How deep forms drawn in forms are looked into. */
+const MAX_DEPTH = 4
+
+type Inflate = (data: Uint8Array, limit: number) => Promise<Uint8Array | null>
+/** Where an object is: at an offset of the file, or the `index`th of an object stream. */
+type Entry = { at: number } | { stream: number; index: number } | null
+
+class Pdf {
+  readonly b: Uint8Array
+  private readonly inflate: Inflate
+  readonly entries = new Map<number, Entry>()
+  trailer: Dict = new Map()
+  private encrypted = false
+  private inflated = 0
+  private reads = 0
+  private readonly cache = new Map<number, Promise<Value | undefined>>()
+  private readonly streams = new Map<number, Promise<{ data: Uint8Array; offsets: number[] } | null>>()
+  /** Found by looking through the whole file, when its cross-reference table is wrong. */
+  private scanned = false
+
+  constructor(b: Uint8Array, inflate: Inflate) {
+    this.b = b
+    this.inflate = inflate
+  }
+
+  /** Reads the cross-reference sections, newest first. False when there's none to read. */
+  async load(): Promise<boolean> {
+    const { b } = this
+    const tail = latin1(b, Math.max(0, b.length - 2048), b.length)
+    const at = tail.lastIndexOf('startxref')
+    let next: number | undefined = at < 0 ? undefined : new Reader(b, b.length - tail.length + at + 9).int()
+    const visited = new Set<number>()
+    while (next !== undefined && next > 0 && next < b.length && !visited.has(next) && visited.size < 256) {
+      visited.add(next)
+      const r = new Reader(b, next)
+      r.skip()
+      let trailer: Value | undefined
+      if (startsWith(b, r.at, 'xref')) {
+        r.at += 4
+        this.table(r)
+        r.skip()
+        if (!startsWith(b, r.at, 'trailer')) return false
+        r.at += 7
+        trailer = r.value()
+        if (!isDict(trailer)) return false
+        const hybrid = trailer.get('XRefStm')
+        if (typeof hybrid === 'number') await this.xrefStream(hybrid)
+      } else {
+        trailer = await this.xrefStream(r.at)
+        if (!trailer) return false
+      }
+      for (const [k, v] of trailer) if (!this.trailer.has(k)) this.trailer.set(k, v)
+      const prev = trailer.get('Prev')
+      next = typeof prev === 'number' ? prev : undefined
+    }
+    this.encrypted = this.trailer.has('Encrypt')
+    return this.trailer.has('Root')
+  }
+
+  private table(r: Reader) {
+    const { b } = this
+    for (;;) {
+      const first = r.int()
+      const count = r.int()
+      if (first < 0 || count < 0) return
+      for (let i = 0; i < count; i++) {
+        const offset = r.int()
+        r.int()
+        r.skip()
+        const kind = b[r.at++]
+        if (offset < 0 || (kind !== 0x6e && kind !== 0x66)) return
+        if (!this.entries.has(first + i)) this.entries.set(first + i, kind === 0x6e ? { at: offset } : null)
+      }
+    }
+  }
+
+  /** Reads a cross-reference stream at `at` and returns its dictionary. */
+  private async xrefStream(at: number): Promise<Dict | undefined> {
+    const found = await this.streamAt(at, false)
+    if (!found || found.dict.get('Type') !== '/XRef') return undefined
+    const { dict, data } = found
+    const w = dict.get('W')
+    if (!Array.isArray(w) || w.length !== 3 || !w.every((n) => typeof n === 'number')) return undefined
+    const [w0, w1, w2] = w as number[]
+    const size = dict.get('Size')
+    const index = dict.get('Index')
+    const ranges = (Array.isArray(index) ? index : [0, size]).filter((n): n is number => typeof n === 'number')
+    const row = w0 + w1 + w2
+    let pos = 0
+    const field = (width: number, fallback: number) => {
+      if (!width) return fallback
+      let n = 0
+      for (let i = 0; i < width; i++) n = n * 256 + data[pos++]
+      return n
+    }
+    for (let k = 0; k + 1 < ranges.length; k += 2) {
+      for (let i = 0; i < ranges[k + 1] && pos + row <= data.length; i++) {
+        const kind = field(w0, 1)
+        const a = field(w1, 0)
+        const c = field(w2, 0)
+        const num = ranges[k] + i
+        if (this.entries.has(num)) continue
+        this.entries.set(num, kind === 1 ? { at: a } : kind === 2 ? { stream: a, index: c } : null)
+      }
+    }
+    return dict
+  }
+
+  /** The dictionary and decoded data of the stream object at `at`. */
+  private async streamAt(at: number, encrypted = this.encrypted): Promise<{ dict: Dict; data: Uint8Array } | null> {
+    const { b } = this
+    const r = new Reader(b, at)
+    if (r.int() < 0 || r.int() < 0) return null
+    r.skip()
+    if (!startsWith(b, r.at, 'obj')) return null
+    r.at += 3
+    const dict = r.value()
+    if (!isDict(dict)) return null
+    r.skip()
+    if (!startsWith(b, r.at, 'stream')) return null
+    let start = r.at + 6
+    if (b[start] === 13) start++
+    if (b[start] === 10) start++
+    const length = await this.get(dict.get('Length'))
+    const end = typeof length === 'number' && length >= 0 && start + length <= b.length ? start + length : find(b, 'endstream', start)
+    if (end < 0 || encrypted) return null
+    const filter = dict.get('Filter')
+    const filters = Array.isArray(filter) ? filter : filter === undefined ? [] : [filter]
+    if (!filters.length) return { dict, data: b.subarray(start, end) }
+    if (filters.length > 1 || (filters[0] !== '/FlateDecode' && filters[0] !== '/Fl') || this.inflated >= MAX_INFLATED) return null
+    const out = await this.inflate(b.subarray(start, end), Math.min(MAX_STREAM, MAX_INFLATED - this.inflated)).catch(() => null)
+    if (!out) return null
+    this.inflated += out.length
+    const parms = await this.get(dict.get('DecodeParms'))
+    if (!isDict(parms)) return { dict, data: out }
+    const predictor = parms.get('Predictor')
+    const columns = parms.get('Columns')
+    if (typeof predictor !== 'number' || predictor < 10) return predictor === undefined || predictor === 1 ? { dict, data: out } : null
+    return { dict, data: unpredict(out, typeof columns === 'number' ? columns : 1) }
+  }
+
+  /** A stream's data, from a reference to it. */
+  async stream(v: Value | undefined): Promise<Uint8Array | null> {
+    if (!isRef(v)) return null
+    const entry = await this.entry(v.r)
+    return entry && 'at' in entry ? ((await this.streamAt(entry.at))?.data ?? null) : null
+  }
+
+  private async entry(num: number): Promise<Entry | undefined> {
+    const entry = this.entries.get(num)
+    if (entry && 'at' in entry && !this.isObject(entry.at, num) && !this.scanned) {
+      this.scan()
+      return this.entries.get(num)
+    }
+    return entry
+  }
+
+  private isObject(at: number, num: number): boolean {
+    const r = new Reader(this.b, at)
+    if (r.int() !== num || r.int() < 0) return false
+    r.skip()
+    return startsWith(this.b, r.at, 'obj')
+  }
+
+  /** Finds each "N G obj" in the file, the last of a number winning, as a reader does with a damaged file. */
+  private scan() {
+    this.scanned = true
+    const { b } = this
+    for (let i = find(b, 'obj'); i >= 0; i = find(b, 'obj', i + 3)) {
+      if (i < 4 || !WHITE[b[i - 1]] || (i + 3 < b.length && !WHITE[b[i + 3]] && !DELIM[b[i + 3]])) continue
+      let j = i - 1
+      while (j > 0 && WHITE[b[j]]) j--
+      while (j > 0 && isDigit(b[j])) j--
+      while (j > 0 && WHITE[b[j]]) j--
+      while (j > 0 && isDigit(b[j])) j--
+      const r = new Reader(b, j)
+      const num = r.int()
+      if (num >= 0 && r.int() >= 0) {
+        const old = this.entries.get(num)
+        if (!old || 'at' in old) this.entries.set(num, { at: j + (WHITE[b[j]] ? 1 : 0) })
+      }
+    }
+  }
+
+  /** What a value is, following references. `all`: every entry of the dictionary it leads to, as Reader.value. */
+  async get(v: Value | undefined, all = false): Promise<Value | undefined> {
+    for (let hops = 0; isRef(v) && hops < 8; hops++) {
+      const key = v.r * 2 + (all ? 1 : 0)
+      let pending = this.cache.get(key)
+      if (!pending) {
+        pending = this.read(v.r, all)
+        this.cache.set(key, pending)
+      }
+      v = await pending
+    }
+    return v
+  }
+
+  private async read(num: number, all: boolean): Promise<Value | undefined> {
+    if (++this.reads > MAX_OBJECTS) return undefined
+    const entry = await this.entry(num)
+    if (!entry) return undefined
+    if ('at' in entry) {
+      const r = new Reader(this.b, entry.at)
+      r.int()
+      r.int()
+      r.skip()
+      r.at += 3
+      return r.value(0, all)
+    }
+    const packed = await this.objectStream(entry.stream)
+    const at = packed?.offsets[entry.index]
+    return packed && at !== undefined ? new Reader(packed.data, at).value(0, all) : undefined
+  }
+
+  private objectStream(num: number) {
+    let pending = this.streams.get(num)
+    if (!pending) {
+      pending = (async () => {
+        const entry = await this.entry(num)
+        const found = entry && 'at' in entry ? await this.streamAt(entry.at) : null
+        if (!found) return null
+        const n = found.dict.get('N')
+        const first = found.dict.get('First')
+        if (typeof n !== 'number' || typeof first !== 'number') return null
+        const head = new Reader(found.data, 0)
+        const offsets: number[] = []
+        for (let i = 0; i < n && i < 100_000; i++) {
+          head.int()
+          const offset = head.int()
+          if (offset < 0) break
+          offsets.push(first + offset)
+        }
+        return { data: found.data, offsets }
+      })()
+      this.streams.set(num, pending)
+    }
+    return pending
+  }
+}
+
+/** Undoes a PNG predictor, as cross-reference streams use. */
+function unpredict(data: Uint8Array, columns: number): Uint8Array {
+  const rows = Math.floor(data.length / (columns + 1))
+  const out = new Uint8Array(rows * columns)
+  for (let y = 0; y < rows; y++) {
+    const kind = data[y * (columns + 1)]
+    const row = y * columns
+    for (let x = 0; x < columns; x++) {
+      const v = data[y * (columns + 1) + 1 + x]
+      const left = x ? out[row + x - 1] : 0
+      const up = y ? out[row - columns + x] : 0
+      const corner = x && y ? out[row - columns + x - 1] : 0
+      let p = v
+      if (kind === 1) p = v + left
+      else if (kind === 2) p = v + up
+      else if (kind === 3) p = v + ((left + up) >> 1)
+      else if (kind === 4) {
+        const e = left + up - corner
+        const [a, b, c] = [Math.abs(e - left), Math.abs(e - up), Math.abs(e - corner)]
+        p = v + (a <= b && a <= c ? left : b <= c ? up : corner)
+      }
+      out[row + x] = p & 255
+    }
+  }
+  return out
+}
+
+/**
+ * Reads the fonts a PDF's pages and form use, and returns those PDFium would draw with a font from
+ * outside the file for letters its own fonts don't have. `inflate` decompresses a FlateDecode stream.
+ */
+export async function scanFonts(b: Uint8Array, inflate: Inflate): Promise<FontWant[]> {
+  const pdf = new Pdf(b, inflate)
+  if (!(await pdf.load())) return []
+  const root = await pdf.get(pdf.trailer.get('Root'))
+  if (!isDict(root)) return []
+  const wants = new Map<string, FontWant>()
+  const want = (charset: number, face?: string) => {
+    const key = `${charset} ${face ?? ''}`
+    if (!wants.has(key)) wants.set(key, face ? { charset, face } : { charset })
+  }
+
+  const seen = new Set<number>()
+  /** True the first time a reference is seen; a direct value is never seen before. */
+  const first = (v: Value | undefined) => !isRef(v) || (!seen.has(v.r) && !!seen.add(v.r))
+
+  const font = async (dict: Dict) => {
+    const subtype = dict.get('Subtype')
+    const base = await pdf.get(dict.get('BaseFont'))
+    const name = typeof base === 'string' ? base.slice(1).replace(/^[A-Z]{6}\+/, '') : ''
+    if (subtype === '/Type0') {
+      const kids = await pdf.get(dict.get('DescendantFonts'))
+      const cid = await pdf.get(Array.isArray(kids) ? kids[0] : undefined)
+      if (!isDict(cid) || (await embedded(pdf, cid))) return
+      const encoding = await pdf.get(dict.get('Encoding'))
+      const info = await pdf.get(cid.get('CIDSystemInfo'))
+      const ordering = isDict(info) ? await pdf.get(info.get('Ordering')) : undefined
+      const charset = cmapCharset(typeof encoding === 'string' ? encoding : '') ?? orderingCharset(isStr(ordering) ? ordering.s : '')
+      if (charset !== undefined) return want(charset)
+      // An identity encoding: what its text is, its ToUnicode says.
+      const cmap = await pdf.stream(dict.get('ToUnicode'))
+      const letters = cmap ? unicodeOf(cmap) : ''
+      if (EAST_ASIAN.test(letters)) want(eastAsianScript(letters, name), name)
+      else if (WESTERN_EXTRA.test(letters)) want(WESTERN, name)
+      return
+    }
+    if (subtype !== '/Type1' && subtype !== '/TrueType' && subtype !== '/MMType1') return
+    if (/^(Symbol|ZapfDingbats|Wingdings|Webdings)/i.test(name) || (await embedded(pdf, dict))) return
+    // A font that isn't in the file draws what its encoding names, and PDFium's fonts have the Western European letters.
+    const encoding = await pdf.get(dict.get('Encoding'))
+    const differences = isDict(encoding) ? await pdf.get(encoding.get('Differences')) : undefined
+    if (Array.isArray(differences) && differences.some((n) => typeof n === 'string' && needsFont(n.slice(1)))) want(WESTERN, name)
+  }
+
+  const resources = async (v: Value | undefined, depth: number) => {
+    if (!first(v)) return
+    const res = await pdf.get(v)
+    if (!isDict(res)) return
+    const fonts = await pdf.get(res.get('Font'), true)
+    if (isDict(fonts)) {
+      for (const f of fonts.values()) {
+        if (!first(f)) continue
+        const dict = await pdf.get(f)
+        if (isDict(dict)) await font(dict)
+      }
+    }
+    // Forms drawn on the page have resources of their own.
+    const objects = depth < MAX_DEPTH ? await pdf.get(res.get('XObject'), true) : undefined
+    if (!isDict(objects)) return
+    for (const x of objects.values()) {
+      if (!isRef(x) || !first(x)) continue
+      const dict = await pdf.get(x)
+      if (isDict(dict) && dict.get('Subtype') === '/Form') await resources(dict.get('Resources'), depth + 1)
+    }
+  }
+
+  // The fonts a form's answers are drawn in.
+  const form = await pdf.get(root.get('AcroForm'))
+  if (isDict(form)) await resources(form.get('DR'), 0)
+  // Each page, with the resources it inherits.
+  const stack: [Value | undefined, Value | undefined][] = [[root.get('Pages'), undefined]]
+  for (let pages = 0; stack.length && pages < MAX_PAGES; pages++) {
+    const [ref, inherited] = stack.pop()!
+    if (!first(ref)) continue
+    const node = await pdf.get(ref)
+    if (!isDict(node)) continue
+    const res = node.get('Resources') ?? inherited
+    const kids = await pdf.get(node.get('Kids'))
+    if (Array.isArray(kids)) for (let i = kids.length - 1; i >= 0; i--) stack.push([kids[i], res])
+    else await resources(res, 0)
+  }
+  return [...wants.values()]
+}
+
+async function embedded(pdf: Pdf, font: Dict): Promise<boolean> {
+  const descriptor = await pdf.get(font.get('FontDescriptor'))
+  return isDict(descriptor) && ['FontFile', 'FontFile2', 'FontFile3'].some((k) => descriptor.has(k))
+}
+
+/** PDFium's number for the script (FontCharset) of a predefined CMap, from its name. */
+function cmapCharset(name: string): number | undefined {
+  if (/^\/(Uni)?(GB|GBK|GBpc|GBT)/.test(name)) return 134
+  if (/^\/(Uni)?(CNS|B5|ETen|ETHK|HKscs|HKdla|HKdlb|HKgccs|HKm)/.test(name)) return 136
+  if (/^\/(Uni)?(KSC|KS)/.test(name)) return 129
+  if (/^\/(Uni)?(JIS|90m|90p|83pv|Add-|EUC-|Ext-|Hankaku|Hiragana|Katakana|Roman|WP-Symbol|NWP-|RKSJ)|^\/[HV]$/.test(name)) return 128
+  return undefined
+}
+
+function orderingCharset(ordering: string): number | undefined {
+  return ({ Japan1: 128, Japan2: 128, GB1: 134, CNS1: 136, Korea1: 129 } as Record<string, number>)[ordering]
+}
+
+/** Some of the letters a ToUnicode CMap maps to. */
+function unicodeOf(cmap: Uint8Array): string {
+  const text = latin1(cmap, 0, Math.min(cmap.length, 256 * 1024))
+  let out = ''
+  const add = (hex: string) => {
+    for (let i = 0; i + 4 <= hex.length && out.length < MAX_LETTERS; i += 4) {
+      const unit = parseInt(hex.slice(i, i + 4), 16)
+      if (unit >= 0xd800 && unit < 0xdc00 && i + 8 <= hex.length) {
+        out += String.fromCharCode(unit, parseInt(hex.slice(i + 4, i + 8), 16))
+        i += 4
+      } else out += String.fromCharCode(unit)
+    }
+  }
+  for (const block of text.matchAll(/beginbf(char|range)([^]*?)endbf\1/g)) {
+    // Each entry ends in the letters it maps to: <hex>, or [<hex> ...] for a range, after one code, or two for a range.
+    const entry = block[1] === 'char' ? /<[0-9a-f\s]*>\s*(<[0-9a-f\s]*>)/gi : /<[0-9a-f\s]*>\s*<[0-9a-f\s]*>\s*(<[0-9a-f\s]*>|\[[^\]]*\])/gi
+    for (const m of block[2].matchAll(entry)) {
+      for (const hex of m[1].matchAll(/<([0-9a-f\s]*)>/gi)) add(hex[1].replace(/\s/g, ''))
+      if (out.length >= MAX_LETTERS) return out
+    }
+  }
+  return out
+}
+
+const EAST_ASIAN = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Han}]/u
+/** Latin beyond Western Europe, Greek, Cyrillic and Hebrew: what the bundled font adds to PDFium's. */
+const WESTERN_EXTRA = /[\u0100-\u024f\u0370-\u03ff\u0400-\u052f\u0590-\u05ff]/u
+
+/** The script of East Asian text: by its letters, or for Chinese characters alone, by its font's name or the person's language. */
+export function eastAsianScript(letters: string, font: string): number {
+  if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(letters)) return 128
+  if (/\p{Script=Hangul}/u.test(letters)) return 129
+  if (/gothic|mincho|meiryo|heisei|ryumin|koz(min|go)|hiragino|ipa|japan/i.test(font)) return 128
+  if (/batang|gulim|dotum|malgun|myeongjo|korea/i.test(font)) return 129
+  if (/mingliu|jhenghei|dfkai|big5|msung|mhei|heiti ?tc|songti ?tc/i.test(font)) return 136
+  if (/simsun|simhei|yahei|dengxian|fangsong|kaiti|stsong|stheiti|gb2312|heiti ?sc|songti ?sc/i.test(font)) return 134
+  const language = (typeof navigator === 'undefined' ? '' : navigator.language).toLowerCase()
+  if (language.startsWith('ja')) return 128
+  if (language.startsWith('ko')) return 129
+  return /^zh-(tw|hk|mo|hant)/.test(language) ? 136 : 134
+}
+
+const GREEK = 'Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda Mu Nu Xi Omicron Pi Rho Sigma Tau Upsilon Phi Chi Psi Omega'.split(' ')
+// Not mu: it's also the micro sign, which PDFium's fonts have.
+const GREEK_NAMES = new Set([...GREEK, ...GREEK.map((n) => n.toLowerCase()).filter((n) => n !== 'mu'), 'sigma1', 'theta1', 'phi1', 'omega1', 'Upsilon1'])
+/** Accented letters of Western Europe, which PDFium's fonts have. */
+const WESTERN_NAMES = new Set(
+  'Aacute Acircumflex Adieresis Agrave Aring Atilde Ccedilla Eacute Ecircumflex Edieresis Egrave Iacute Icircumflex Idieresis Igrave Ntilde Oacute Ocircumflex Odieresis Ograve Otilde Scaron Uacute Ucircumflex Udieresis Ugrave Yacute Ydieresis Zcaron'
+    .split(' ')
+    .flatMap((n) => [n, n.toLowerCase()]),
+)
+/** Latin letters beyond those, such as Č and Ő. Ł and ı are in PDFium's fonts. */
+const LATIN_EXTRA =
+  /^[A-Za-z](acute|caron|breve|macron|ogonek|dotaccent|commaaccent|cedilla|hungarumlaut|ring|croat|circumflex|tilde|dieresis|grave|dot|stroke)$|^(Eng|eng|kgreenlandic|napostrophe|IJ|ij|Ldot|ldot|longs|Hbar|hbar|Tbar|tbar|Dcroat|dcroat)$/
+
+/** Whether a glyph name, as in an encoding's /Differences, is a letter PDFium's own fonts don't have. */
+function needsFont(glyph: string): boolean {
+  if (WESTERN_NAMES.has(glyph)) return false
+  if (GREEK_NAMES.has(glyph) || /tonos$/.test(glyph) || LATIN_EXTRA.test(glyph)) return true
+  // afii10017 to afii10110 are Cyrillic, afii57664 to afii57690 Hebrew.
+  const afii = /^afii(\d+)$/.exec(glyph)
+  if (afii) return (+afii[1] >= 10017 && +afii[1] <= 10110) || (+afii[1] >= 57664 && +afii[1] <= 57690)
+  const uni = /^uni([0-9A-F]{4})$|^u([0-9A-F]{4,6})$/.exec(glyph)
+  return !!uni && WESTERN_EXTRA.test(String.fromCodePoint(parseInt(uni[1] ?? uni[2], 16)))
+}

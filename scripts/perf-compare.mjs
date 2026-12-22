@@ -182,6 +182,7 @@ const ALL_SCENARIOS = [
   { name: 'long PDF, highlight, save and flatten', type: 'pdf-edit', file: 'large-document.pdf', weight: 3, metrics: [ms('firstPaintMs', 25), ...(webkit ? [] : [ms('searchMs', 30), ms('repeatSearchMs', 15)]), ms('editMs', 20), ms('saveMs', 15), ms('exportMs', 25), ...mt, ...mem] },
   { name: 'PDF form, fill 39 fields and save', type: 'pdf-fill', weight: 2, metrics: [ms('firstPaintMs', 20), ms('fillMs', 60), ms('saveMs', 15), bytes('outputBytes', 4096), ...mt, ...mem] },
   { name: 'normal PDF, initial every page and save', type: 'pdf-sign', file: 'normal-paper.pdf', weight: 2, metrics: [ms('saveMs', 15), bytes('outputBytes', 4096), ...mt, ...mem] },
+  { name: 'PDF with fonts it doesn’t include', type: 'pdf-fonts', weight: 1, metrics: [ms('firstPaintMs', 20), ...mt, ...mem] },
   { name: 'dense PDF grid, selectable text', type: 'pdf-grid', weight: 1, metrics: [ms('textMs', 25), ...mem] },
   { name: 'JPEG album thumbnails', type: 'pdf-jpeg', weight: 1, metrics: [ms('thumbnailsMs', 25), ...mem] },
   { name: 'photo-heavy PDF scrolling', type: 'photo-pdf', weight: 3, metrics: [ms('firstPaintMs', 25), ms('scrollMedianMs', 25, 1.35), ms('scrollMaxMs', 35, 1.35), ...mt, ...mem] },
