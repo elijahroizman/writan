@@ -40,11 +40,6 @@ Usage:
   writan [file or folder]...   open files in tabs and a folder in the sidebar
   writan mcp                   run the MCP server for AI agents in the foreground
   writan status [--json]       show whether Writan and its MCP server are running, and where
-  writan serve [folder]...     share your home folder with your paired computers, or only
-                               these folders, in the foreground, on a computer without the
-                               app (a server, say). --all shares the home folder again.
-  writan pair <code>           pair with the computer showing this code in
-                               Settings › Other computers › Add a computer
   writan check <file> [--json] list a PowerPoint, Word or Excel file's layout problems
   writan render <file> [--out <folder>] [--width <pixels>]
                                write each slide, page or sheet as a PNG picture
@@ -101,13 +96,15 @@ pub fn run() -> Option<i32> {
             attach_console();
             Some(status(args.iter().skip(2).any(|a| a == "--json")))
         }
+        // For servers paired with a nightly before 1.2, whose service still runs this.
         Some("serve") => {
             attach_console();
-            Some(serve_files(&args[2..]))
+            Some(serve_files())
         }
         Some("pair") => {
             attach_console();
-            Some(pair(&args[2..]))
+            fail(MOVED);
+            Some(1)
         }
         Some("-h" | "--help") => {
             attach_console();
@@ -327,9 +324,6 @@ fn announce(config: &background::Config) {
     }
     let remote = crate::remote::Config::load();
     print_shared(&remote, "Sharing with your paired computers:");
-    if remote.machines.is_empty() {
-        println!("No computer is paired yet. In Writan on another computer, open Settings › Other computers › Add a computer, then run `writan pair <code>` here.");
-    }
     let _ = std::io::stdout().flush();
 }
 
@@ -349,32 +343,16 @@ fn print_shared(remote: &crate::remote::Config, title: &str) {
     }
 }
 
-/// `writan serve [folder]...`: shares all folders, or only the ones named, and runs the server in
-/// the foreground on a computer without the app. Where a server already runs, it tells that one
-/// instead.
-fn serve_files(args: &[String]) -> i32 {
-    let mut remote = crate::remote::Config::load();
-    let all = args.iter().any(|a| a == "--all");
-    let folders: Vec<PathBuf> = args
-        .iter()
-        .filter(|a| *a != "--all")
-        .map(PathBuf::from)
-        .collect();
-    if all && !folders.is_empty() {
-        fail("give --all or folders, not both");
-        return 2;
-    }
-    if all {
-        remote.share_all(true);
-    }
-    if let Err(e) = remote.share(&folders).and_then(|()| remote.save()) {
-        fail(&e);
+const MOVED: &str = "a server doesn't need Writan installed any more. In Writan on your own computer, open Settings › Other computers › Add a server, and type what you'd type after `ssh`.";
+
+/// `writan serve`: goes on sharing with the computers paired before servers were added over SSH.
+fn serve_files() -> i32 {
+    let remote = crate::remote::Config::load();
+    if !remote.sharing() {
+        fail(MOVED);
         return 1;
     }
-    if remote.shared().is_empty() {
-        fail("no folder is shared. Run `writan serve --all`, or name a folder, like `writan serve ~/reports`");
-        return 2;
-    }
+    println!("Sharing goes on for the computers already paired. Add this one again to stop needing this: {MOVED}");
     // Agents on this computer get an MCP server, unless the app turned them off here.
     let config = match background::Config::load() {
         Some(c) => c,
@@ -388,7 +366,6 @@ fn serve_files(args: &[String]) -> i32 {
     };
     if background::running(&config).is_some() {
         if background::reload_if_running() {
-            print_shared(&remote, "Writan's server on this computer now shares:");
             return 0;
         }
         fail("the server running here didn't answer");
@@ -400,35 +377,6 @@ fn serve_files(args: &[String]) -> i32 {
         fail(&format!("couldn't listen on 127.0.0.1:{}", config.port));
     }
     code
-}
-
-/// `writan pair <code>`: pairs with the computer showing the code.
-fn pair(args: &[String]) -> i32 {
-    let Some(code) = args.first() else {
-        fail("give the code the other computer shows, like `writan pair 123456`");
-        return 2;
-    };
-    println!("Waiting for the other computer to allow it…");
-    let _ = std::io::stdout().flush();
-    let joined = crate::remote::client::block(crate::remote::pair::join(Some(code.clone()), None));
-    match joined {
-        Ok(machine) => {
-            println!("Paired with {}.", machine.name);
-            if !background::reload_if_running() {
-                let all = if crate::remote::Config::load().shared().is_empty() {
-                    " --all"
-                } else {
-                    ""
-                };
-                println!("Run `writan serve{all}` to share your folders with it, or `writan serve <folder>` to share chosen folders instead.");
-            }
-            0
-        }
-        Err(e) => {
-            fail(&e);
-            1
-        }
-    }
 }
 
 // ── writan status

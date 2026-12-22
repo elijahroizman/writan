@@ -1,22 +1,19 @@
-//! Opening files on the person's other computers, as if they were on this one.
+//! Opening files on other computers, as if they were on this one: a server over SSH (`ssh.rs`), or
+//! a computer added with a code.
 //!
-//! A computer shares its home folder, or only the folders it chooses, with the computers it has
-//! paired with. The server process
-//! (`writan mcp`, or `writan serve` on a computer without the app; `collab/background.rs`) answers
-//! them over `iroh` (`host.rs`): QUIC, direct when it can be and through n0's relays when it can't,
-//! encrypted either way. iroh checks that each side holds the key its id names, so a computer lets
-//! in only the ids it paired with, and only to paths inside the folders it shares.
+//! A computer with files to share shows a code, and the one that enters it may open the folders the
+//! first one chose (`pair.rs`). It goes one way: entering a code lets nobody into this computer.
+//! The server process (`collab/background.rs`) answers over `iroh` (`host.rs`): QUIC, direct when
+//! it can be and through n0's relays when it can't, encrypted either way. iroh checks that each
+//! side holds the key its id names, so a computer lets in only the ids it paired with, and only to
+//! paths inside the folders it shares.
 //!
 //! The app reaches another computer's files through the same commands it reads and writes this
-//! computer's with (`files.rs`): a path `remote:<id>:<path there>` goes to the computer whose id
-//! starts with `<id>` (`client.rs`). So a tab, the folder sidebar and autosave work on those files
-//! unchanged, and the other computer writes each save to its own disk.
+//! computer's with (`files.rs`): a path `remote:<id>:<path there>` goes to that computer
+//! (`client.rs`). So a tab, the folder sidebar and autosave work on those files unchanged, and the
+//! other computer writes each save to its own disk.
 //!
-//! Pairing (`pair.rs`) happens once per computer: one shows a code, the other enters it (or runs
-//! `writan pair <code>`, or picks it from the computers on the tailnet), and the first one's person
-//! allows it. Each side keeps the other's ids in `remote.json`, in Writan's data folder.
-//!
-//! Agents on a computer that serves files use its MCP server as usual. While its own Writan isn't
+//! Agents on a computer that shares files use its MCP server as usual. While its own Writan isn't
 //! open, the server passes their calls to a Writan that has its files open (`client.rs` opens that
 //! bridge), which runs them on the open documents from that computer only.
 
@@ -57,6 +54,19 @@ pub struct Machine {
     /// Where it was when it paired. iroh finds it by its id when this is out of date.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub addr: Option<EndpointAddr>,
+    /// This computer opens its files.
+    #[serde(default = "both_ways")]
+    pub opens: bool,
+    /// It opens this computer's files.
+    #[serde(default = "both_ways")]
+    pub let_in: bool,
+    /// From before a pairing went one way: it goes both ways, until the computer is added again.
+    #[serde(default = "both_ways")]
+    pub old: bool,
+}
+
+fn both_ways() -> bool {
+    true
 }
 
 impl Machine {
@@ -84,10 +94,12 @@ pub struct Config {
     /// and the app online with one id at once.
     #[serde(default)]
     client_key: String,
-    /// Share the whole home folder rather than only `folders`. Missing in a `remote.json` from
-    /// before this choice, where `load` keeps what that computer already shared.
+    /// Share the whole home folder rather than only `folders`. Nobody's does unless they chose it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     all_folders: Option<bool>,
+    /// Someone set `all_folders`. Before it was a choice, everyone's was on.
+    #[serde(default)]
+    chose_folders: bool,
     /// The folders it shares when it doesn't share them all.
     #[serde(default)]
     pub folders: Vec<String>,
@@ -166,16 +178,21 @@ impl Config {
             config.client_key = new_key();
             changed = true;
         }
-        if config.all_folders.is_none() {
-            // A computer that already chose folders, or already let another one in while sharing
-            // nothing, keeps that. Anyone else shares all folders.
-            config.all_folders = Some(config.folders.is_empty() && config.machines.is_empty());
-            changed = true;
-        }
+        changed |= config.settle_sharing();
         if changed {
             let _ = config.save();
         }
         config
+    }
+
+    /// Shares everything only when someone chose that. It used to be the default, so with nobody let
+    /// in yet it's off until they do. Whether that changed anything.
+    fn settle_sharing(&mut self) -> bool {
+        let chose = self.chose_folders || self.machines.iter().any(|m| m.let_in);
+        let all = self.all_folders() && chose;
+        let changed = self.all_folders != Some(all);
+        self.all_folders = Some(all);
+        changed
     }
 
     /// Writes it whole. A new temporary file is readable only by its owner, and so is the config,
@@ -202,14 +219,15 @@ impl Config {
         key_from(&self.client_key).expect("loaded with a key")
     }
 
-    /// Whether it shares all folders, which is the default.
+    /// Whether it shares all folders.
     pub fn all_folders(&self) -> bool {
-        self.all_folders.unwrap_or(true)
+        self.all_folders.unwrap_or(false)
     }
 
     /// Shares all folders, or only `folders`.
     pub fn share_all(&mut self, all: bool) {
         self.all_folders = Some(all);
+        self.chose_folders = true;
     }
 
     /// The folders paired computers can open: the home folder when it shares them all.
@@ -252,23 +270,28 @@ impl Config {
 
     /// Whether this computer's server has anything to serve.
     pub fn sharing(&self) -> bool {
-        !self.shared().is_empty() && !self.machines.is_empty()
+        !self.shared().is_empty() && self.machines.iter().any(|m| m.let_in)
     }
 
     /// Whether `id` may reach this computer's server.
     pub fn allows(&self, id: &EndpointId) -> bool {
         self.machines
             .iter()
-            .any(|m| &m.client == id || &m.host == id)
+            .any(|m| m.let_in && (&m.client == id || &m.host == id))
     }
 
     /// The paired computer whose paths start with `short`.
     pub fn machine(&self, short: &str) -> Option<&Machine> {
-        self.machines.iter().find(|m| m.id() == short)
+        self.machines.iter().find(|m| m.opens && m.id() == short)
     }
 
-    /// Adds `machine`, or replaces the one with the same server id.
-    pub fn remember(&mut self, machine: Machine) {
+    /// Adds `machine`, or replaces the one with the same server id, keeping what goes the other way.
+    pub fn remember(&mut self, mut machine: Machine) {
+        if let Some(old) = self.machines.iter().find(|m| m.host == machine.host) {
+            // One added each way keeps the other way. An old one becomes the way it was added now.
+            machine.opens |= old.opens && !old.old;
+            machine.let_in |= old.let_in && !old.old;
+        }
         self.machines.retain(|m| m.host != machine.host);
         self.machines.push(machine);
     }
@@ -366,7 +389,10 @@ pub struct Status {
     /// It shares the home folder, and not only `folders`.
     all_folders: bool,
     folders: Vec<String>,
+    /// The computers this one opens files on.
     machines: Vec<MachineInfo>,
+    /// The computers that open this one's.
+    let_in: Vec<MachineInfo>,
 }
 
 #[derive(Serialize, Clone)]
@@ -376,6 +402,8 @@ pub struct MachineInfo {
     pub name: String,
     /// `ssh` for a server, `paired` for a computer added with a code.
     pub kind: &'static str,
+    /// Added before pairings went one way: each opens the other's files.
+    pub both_ways: bool,
 }
 
 impl From<&servers::Server> for MachineInfo {
@@ -384,6 +412,7 @@ impl From<&servers::Server> for MachineInfo {
             id: s.id(),
             name: s.name(),
             kind: "ssh",
+            both_ways: false,
         }
     }
 }
@@ -394,6 +423,7 @@ impl From<&Machine> for MachineInfo {
             id: m.id(),
             name: m.name.clone(),
             kind: "paired",
+            both_ways: m.old,
         }
     }
 }
@@ -406,7 +436,19 @@ fn status_of(config: &Config) -> Status {
         machines: servers::list()
             .iter()
             .map(MachineInfo::from)
-            .chain(config.machines.iter().map(MachineInfo::from))
+            .chain(
+                config
+                    .machines
+                    .iter()
+                    .filter(|m| m.opens)
+                    .map(MachineInfo::from),
+            )
+            .collect(),
+        let_in: config
+            .machines
+            .iter()
+            .filter(|m| m.let_in)
+            .map(MachineInfo::from)
             .collect(),
     }
 }
@@ -543,23 +585,61 @@ mod tests {
     }
 
     #[test]
-    fn all_folders_is_the_default_for_new_sharing_only() {
+    fn nothing_is_shared_until_someone_chooses() {
         let fresh: Config = serde_json::from_str("{}").unwrap();
-        assert!(fresh.all_folders());
-        let mut chosen = Config {
-            all_folders: Some(false),
-            folders: vec!["/home/e/reports".into()],
-            ..Config::default()
-        };
-        assert_eq!(chosen.shared(), ["/home/e/reports"]);
+        assert!(!fresh.all_folders() && fresh.shared().is_empty());
+        let mut chosen = Config::default();
+        let dir = tempfile::tempdir().unwrap();
+        chosen.share(&[dir.path().to_path_buf()]).unwrap();
+        assert_eq!(chosen.shared().len(), 1);
+        assert!(!chosen.sharing(), "nobody is let in yet");
         chosen.share_all(true);
         assert_eq!(chosen.shared().len(), 1);
-        assert_ne!(chosen.shared(), ["/home/e/reports"]);
-        let dir = tempfile::tempdir().unwrap();
-        let mut all = Config::default();
-        all.share(&[dir.path().to_path_buf()]).unwrap();
-        assert!(!all.all_folders(), "naming a folder shares only that one");
-        assert_eq!(all.shared().len(), 1);
+        assert_ne!(chosen.shared(), [dir.path().to_string_lossy()]);
+        // It stays chosen when the settings are read again, before anyone is let in.
+        assert!(!chosen.settle_sharing() && chosen.all_folders());
+
+        let mut old: Config = serde_json::from_str(r#"{ "allFolders": true }"#).unwrap();
+        assert!(old.settle_sharing() && !old.all_folders());
+    }
+
+    #[test]
+    fn a_pairing_goes_one_way_and_an_old_one_both() {
+        let id = |n: u8| SecretKey::from_bytes(&[n; 32]).public();
+        let machine = |n: u8, opens, let_in| Machine {
+            name: "x".into(),
+            host: id(n),
+            client: id(n + 1),
+            addr: None,
+            opens,
+            let_in,
+            old: false,
+        };
+        let mut c = Config {
+            folders: vec!["/x".into()],
+            ..Config::default()
+        };
+        c.remember(machine(1, true, false));
+        assert!(!c.allows(&id(1)) && !c.allows(&id(2)) && !c.sharing());
+        assert!(c.machine(&short(&id(1))).is_some());
+        c.remember(machine(3, false, true));
+        assert!(c.allows(&id(4)) && c.sharing());
+        assert!(c.machine(&short(&id(3))).is_none());
+        // The other way too, once that's added as well.
+        c.remember(machine(1, false, true));
+        assert!(c.allows(&id(2)) && c.machine(&short(&id(1))).is_some());
+
+        let old = format!(r#"{{"name":"x","host":"{}","client":"{}"}}"#, id(5), id(6));
+        c.machines.push(serde_json::from_str(&old).unwrap());
+        assert!(c.allows(&id(6)) && c.machine(&short(&id(5))).is_some());
+        // Added again, it's one way.
+        c.remember(machine(5, true, false));
+        assert!(!c.allows(&id(6)));
+        // One added each way stays both when it's added again, and when it's read again.
+        let kept = serde_json::to_string(c.machines.iter().find(|m| m.host == id(1)).unwrap());
+        c.machines = vec![serde_json::from_str(&kept.unwrap()).unwrap()];
+        c.remember(machine(1, true, false));
+        assert!(c.allows(&id(2)) && c.machine(&short(&id(1))).is_some());
     }
 
     #[test]

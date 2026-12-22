@@ -1,20 +1,20 @@
-//! Plays the app's side of opening files on another computer, without a window, to test the real
-//! flow between two computers (docs/internals/remote-files.md):
+//! Plays both sides of opening files on a computer added with a code, without a window, to test the
+//! real flow between two computers (docs/internals/remote-files.md):
 //!
 //! ```sh
-//! # The computer with the app's side: shows a code and allows whoever uses it.
-//! cargo run --example remote_peer
+//! # The computer with the files: shares a folder, shows a code and allows whoever enters it.
+//! cargo run --example remote_peer -- share ~/reports
+//! writan serve
 //! # The other computer:
-//! writan serve ~/reports
-//! writan pair <code>
+//! cargo run --example remote_peer -- open <code>
 //! ```
 //!
-//! Once paired, it lists the other computer's folders, reads the first Markdown file it finds,
-//! writes it back with a line added (checked against the digest it read), reads it again, and
-//! answers the other computer's agents: `tools/list` with one tool, and each call with a line
-//! naming the call. It keeps answering until stopped. With `--paired` it skips pairing and uses the
-//! first computer it already paired with. Set `XDG_DATA_HOME` (Linux) to give it a data
-//! folder of its own, so it doesn't use the app's pairings.
+//! `open` lists the other computer's folders, reads the first Markdown file it finds, writes it
+//! back with a line added (checked against the digest it read), reads it again, and answers the
+//! other computer's agents: `tools/list` with one tool, and each call with a line naming the call.
+//! It keeps answering until stopped. Without a code it uses the first computer already added. Set
+//! `HOME` and `XDG_DATA_HOME` (Linux) to give each side a data folder of its own, so it doesn't use
+//! the app's.
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -37,46 +37,51 @@ fn channel(tx: mpsc::Sender<Value>) -> Channel<Value> {
 }
 
 fn main() {
-    // Already paired: use the first computer.
-    let machine = match remote::Config::load().machines.first() {
-        Some(m) if std::env::args().any(|a| a == "--paired") => {
-            json!({ "id": m.id(), "name": m.name })
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["share", folder] => share(folder),
+        ["open", code] => {
+            let machine = tauri::async_runtime::block_on(pair::remote_pair_join(code.into()))
+                .expect("enter the code");
+            run(json!(machine));
         }
-        _ => pair_now(),
-    };
-    run(machine);
+        ["open"] => {
+            let machines = remote::Config::load().machines;
+            let m = machines.iter().find(|m| m.opens).expect("no computer yet");
+            run(json!({ "id": m.id(), "name": m.name }));
+        }
+        _ => eprintln!("usage: remote_peer share <folder> | open [code]"),
+    }
 }
 
-fn pair_now() -> Value {
+fn share(folder: &str) {
+    let mut config = remote::Config::load();
+    config.share(&[folder.into()]).expect("share the folder");
+    config.save().expect("save");
     let (tx, rx) = mpsc::channel();
     let shown =
         tauri::async_runtime::block_on(pair::remote_pair_show(channel(tx))).expect("show a code");
-    let code = serde_json::to_value(&shown).unwrap()["code"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    println!("code {code}");
-    println!("On the other computer: writan pair {code}");
-    let machine = loop {
+    let code = serde_json::to_value(&shown).unwrap()["code"].clone();
+    println!("code {}", code.as_str().unwrap());
+    loop {
         let msg = rx
             .recv_timeout(Duration::from_secs(600))
-            .expect("nobody paired");
+            .expect("nobody entered it");
         match msg["type"].as_str() {
             Some("request") => {
-                println!("{} asks to pair: allowing", msg["name"]);
+                println!("{} asks: allowing", msg["name"]);
                 pair::remote_pair_answer(msg["request"].as_str().unwrap().into(), true);
             }
-            Some("paired") => break msg["machine"].clone(),
-            Some("error") => panic!("pairing failed: {}", msg["message"]),
+            Some("paired") => return println!("let in {}", msg["machine"]["name"]),
+            Some("error") => panic!("it failed: {}", msg["message"]),
             _ => {}
         }
-    };
-    machine
+    }
 }
 
 fn run(machine: Value) {
     let id = machine["id"].as_str().unwrap().to_owned();
-    println!("paired with {} as {id}", machine["name"]);
+    println!("added {} as {id}", machine["name"]);
 
     let hello = client::block(client::hello(id.clone())).expect("hello");
     println!("{} shares {:?}", hello.name, hello.folders);
