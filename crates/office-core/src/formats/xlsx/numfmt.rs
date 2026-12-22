@@ -163,11 +163,23 @@ fn number_section(parsed: &[Vec<Token>], n: f64) -> (&[Token], f64) {
         parsed.iter().map(|t| t.iter().find_map(|t| if let Token::Condition(c) = t { Some(*c) } else { None })).collect();
     // Which section, and whether it shows the sign itself.
     let (index, abs) = if conditions.iter().any(Option::is_some) {
-        let i = conditions.iter().take(parsed.len().min(3)).position(|c| c.is_some_and(|c| c.holds(n))).unwrap_or_else(|| {
-            // Without a match, the first section without a condition, else the last one.
-            conditions.iter().position(Option::is_none).unwrap_or(parsed.len() - 1)
-        });
-        (i, i > 0 && n < 0.0)
+        let section = |n: f64| {
+            conditions.iter().take(parsed.len().min(3)).position(|c| c.is_some_and(|c| c.holds(n))).unwrap_or_else(|| {
+                // Without a match, the first section without a condition, else the last one.
+                conditions.iter().position(Option::is_none).unwrap_or(parsed.len() - 1)
+            })
+        };
+        let i = section(n);
+        // A section no positive number gets writes the minus itself, as in `[<0]\-0.00;0.00`. One
+        // that takes both (the 0 in `[>=1000]0,"K";0`) doesn't. Sections only change at a condition's
+        // number, so trying the numbers around each one tries them all.
+        let positive = || {
+            let edges = conditions.iter().flatten().flat_map(|c| [c.value.next_down(), c.value, c.value.next_up()]);
+            edges.chain([f64::MIN_POSITIVE, f64::MAX]).any(|p| p > 0.0 && section(p) == i)
+        };
+        // The second of three without a condition is the one for negative numbers, as usual.
+        let negatives = i == 1 && parsed.len() > 2 && conditions[1].is_none();
+        (i, n < 0.0 && (negatives || !positive()))
     } else {
         match (parsed.len(), n) {
             (1, _) => (0, false),
@@ -931,6 +943,22 @@ mod tests {
         assert_eq!(f(-1234.5, builtin(7).unwrap()), "($1,234.50)");
         assert_eq!(f(9.99, "[$€-407] #,##0.00"), "€ 9.99");
         assert_eq!(f(-0.001, "0.00"), "0.00", "no minus on what rounds to zero");
+    }
+
+    #[test]
+    fn one_minus_sign_in_sections_with_conditions() {
+        // A central bank's rate changes: the section for cuts has a minus of its own.
+        let rate = r"[<0]\-0.00;[>0]\+0.00;General";
+        assert_eq!((f(-0.5, rate), f(0.25, rate), f(0.0, rate)), ("-0.50".into(), "+0.25".into(), "0".into()));
+        let both = r#"[<=-1000]\-0.0,"K";[>=1000]0.0,"K";0"#;
+        assert_eq!((f(-1500.0, both), f(1500.0, both), f(-3.0, both)), ("-1.5K".into(), "1.5K".into(), "-3".into()));
+        // The last section takes small numbers of either sign, so it can't leave the minus out.
+        assert_eq!(f(-3.0, r#"[>=1000000]0.0,,"M";[>=1000]0.0,"K";0"#), "-3");
+        assert_eq!(f(-3.0, r#"[=1]0" day";0" days""#), "-3 days");
+        assert_eq!(f(-3.0, "[<1000]0;0.0,"), "-3");
+        // What's left for the second one is below zero.
+        assert_eq!(f(-3.0, "[>=0]0;(0)"), "(3)");
+        assert_eq!(f(-3.0, "[>5]0.0;(0);0.000"), "(3)");
     }
 
     #[test]
