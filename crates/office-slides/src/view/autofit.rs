@@ -22,9 +22,11 @@ impl Drawer<'_, '_, '_> {
     /// The box a frame that fits its text needs, now that it's in `b`.
     fn fitted(&mut self, slide: &Slide, f: &Frame, b: Boxed) -> Option<Boxed> {
         let FrameContent::Shape { text: Some(body), connector: false } = &f.content else { return None };
-        // How PowerPoint sizes a box with columns isn't known here: it keeps its size.
-        let settings = text::cascade(self.doc, self.art, slide, f).body();
-        if !settings.fits || settings.columns > 1 || frame_math_tag(f).is_some() {
+        // How PowerPoint sizes a box with columns isn't known here: it keeps its size. WordArt's text
+        // takes the box's size instead.
+        let c = text::cascade(self.doc, self.art, slide, f);
+        let settings = c.body();
+        if !settings.fits || settings.columns > 1 || super::wordart::of(&c.bodies).is_some() || frame_math_tag(f).is_some() {
             return None;
         }
         let look = self.look(slide, f);

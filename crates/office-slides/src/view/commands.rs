@@ -662,8 +662,8 @@ impl SlidesView {
         {
             let Some(slide) = self.slides().get(self.sel.active) else { return false };
             let Some(f) = slide.frames.iter().find(|f| f.id == id) else { return false };
-            // An equation is a drawing.
-            if !has_text(f) || frame_math_tag(f).is_some() {
+            // An equation is a drawing, and so is WordArt.
+            if !has_text(f) || frame_math_tag(f).is_some() || self.is_bent(self.sel.active, id) {
                 return false;
             }
         }
@@ -2550,7 +2550,8 @@ impl SlidesView {
             }
             Some(Pos::new(path, offset))
         };
-        if let (Some(anchor), Some(focus)) = (end(&e["a"]), end(&e["f"])) {
+        // WordArt is bent here while someone else edits it: only its box shows them.
+        if let (Some(anchor), Some(focus), false) = (end(&e["a"]), end(&e["f"]), self.is_bent(active, frame)) {
             out.text = self.text_overlay_in(host, frame, &blocks, &Selection { anchor, focus });
         }
         out
@@ -2600,6 +2601,9 @@ impl SlidesView {
         ids.dedup();
         let mut out = Vec::new();
         for id in ids {
+            if self.is_bent(self.sel.active, id) {
+                continue;
+            }
             let Some((flow, ox, oy, b)) = self.edit_flow(host, id) else { continue };
             let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
             let mut boxes = RangeBoxes { frame: id.to_string(), x: b.x, y: b.y, w: b.w, h: b.h, rot: b.rot, rects: Vec::new() };

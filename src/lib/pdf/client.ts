@@ -43,6 +43,14 @@ export class PdfEngineClient {
     return res.bytes
   }
 
+  /** The outlines of texts, `[{ font, text, rtl }]` as JSON, as `[{ width, d } | null]`, for WordArt. */
+  async textOutlines(requests: string, fontPack: Uint8Array): Promise<string> {
+    const f = toTransferOwned(fontPack)
+    const res = await this.rpc.call({ kind: 'textOutlines', requests, fontPack: f }, [f.buffer])
+    if (res.kind !== 'json') throw new Error('Unexpected response from PDF worker.')
+    return res.json
+  }
+
   async inspectPdf(pdfBytes: Uint8Array, signal?: AbortSignal): Promise<PdfInspection> {
     const copy = toTransferCopy(pdfBytes)
     const res = await this.rpc.call({ kind: 'inspectPdf', pdfBytes: copy }, [copy.buffer], signal)

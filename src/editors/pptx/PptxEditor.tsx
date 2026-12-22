@@ -625,7 +625,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         // Notes typed a moment ago, which aren't in the deck yet.
         prepareSave: () => finishNotes.current(),
         getRevision: () => engine.slidesVersion,
-        slidesPdfSnapshot: () => slidesPdfSnapshot(engine),
+        // WordArt changed a moment ago is bent once its new letters are read.
+        slidesPdfSnapshot: () => engine.outlined()?.then(() => slidesPdfSnapshot(engine)) ?? slidesPdfSnapshot(engine),
         getBytes: async () => excelLinksRef.current.writeToBytes(engine.save()),
         preview: async () => (await import('../../lib/previews/draw')).slidesPreview(engine),
         markSaved: () => {
@@ -1092,6 +1093,8 @@ async function loadImage(file: File, deck: { width: number; height: number }) {
 /** Render every visible slide into the print root at landscape page size, then print. */
 async function printSlides(engine: SlidesEngine) {
   endTextEditing(engine)
+  await engine.outlined()
+  if (engine.disposed) return
   // Snapshot every visible slide once, preload media for that exact snapshot, and render the
   // preloaded snapshot directly (caching back into `engine` only for unchanged slides).
   const painted: { id: string; revision: number; items: PaintItem[] }[] = []

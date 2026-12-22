@@ -321,7 +321,7 @@ impl Drawer<'_, '_, '_> {
                 } else {
                     let tr = self.outline(f, &b, &look, *connector, &mut items);
                     if let Some(body) = text {
-                        self.text_with_rect(sctx, f, body, &b, &look, &c, tr, &mut items);
+                        self.text_with_rect::<DIAGRAM>(sctx, f, body, &b, &look, &c, tr, &mut items);
                     }
                 }
             }
@@ -488,7 +488,7 @@ impl Drawer<'_, '_, '_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn text_with_rect(
+    fn text_with_rect<const DIAGRAM: bool>(
         &mut self,
         sctx: &SlideCtx<'_>,
         f: &Frame,
@@ -503,7 +503,36 @@ impl Drawer<'_, '_, '_> {
         let space = b.for_text(settings.vertical);
         let mut items = Vec::new();
         let links = |_: &Path, _: u32| None;
-        if sctx.animated_text.contains(&f.id) {
+        // WordArt fills the whole box. The one being edited shows flat, but its outlines are asked for.
+        let warp = if DIAGRAM { None } else { super::wordart::of(&c.bodies) };
+        let bent = warp
+            .and_then(|w| super::wordart::draw(self.ctx, &flow, &w, space.w, space.h, &mut self.graphics.outlines))
+            .filter(|_| self.caret.is_none_or(|(id, _)| id != f.id));
+        if let Some(paths) = bent {
+            let animated = sctx.animated_text.contains(&f.id);
+            for (para, path) in paths {
+                if !animated {
+                    items.push(path);
+                    continue;
+                }
+                let id = Some(format!("p{para}"));
+                match items.last_mut() {
+                    Some(Item::Group { id: last, items, .. }) if *last == id => items.push(path),
+                    _ => items.push(Item::Group {
+                        x: 0.0,
+                        y: 0.0,
+                        w: r(space.w),
+                        h: r(space.h),
+                        rot: 0.0,
+                        fh: false,
+                        fv: false,
+                        clip: false,
+                        id,
+                        items: vec![path],
+                    }),
+                }
+            }
+        } else if sctx.animated_text.contains(&f.id) {
             // Each paragraph in a group of its own, for the slideshow to build one at a time.
             for (i, block) in flow.flow.blocks.iter().enumerate() {
                 let office_engine::flow::BlockBox::Para(p) = block else { continue };
