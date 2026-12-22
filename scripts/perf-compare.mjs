@@ -4,7 +4,8 @@
 // Each scenario runs as pairs: one run on each build, in alternating order so neither build
 // always gets the warmer machine. Every scenario gets 3 pairs. One where a metric crosses the
 // primary threshold in any pair, or crosses the tighter subtle threshold in at least 2 of 3 pairs,
-// gets 5 more pairs (8 total, 4 in each order). A metric fails when:
+// gets up to 5 more pairs (8 total, 4 in each order), and stops once none of its metrics can still
+// fail. A metric fails when:
 //   - it crosses the primary threshold in at least 2 of every 3 attempted pairs (6 of 8), or
 //   - across at least 6 attempted pairs, it crosses the subtle threshold in all but at most one
 //     pair (7 of 8) and the medians also cross the subtle threshold.
@@ -25,6 +26,7 @@ import { appendFileSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { descendants, pageMemoryMb, withEnv } from '../tests/stress/perf/pss.mjs'
+import { compare, settled } from './perf-verdict.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const args = process.argv.slice(2)
@@ -357,60 +359,6 @@ async function bench(url, scenario, isHead) {
   }
 }
 
-const value = (json, key) => {
-  const v = key.split('.').reduce((o, k) => o?.[k], json)
-  return typeof v === 'number' && Number.isFinite(v) ? v : null
-}
-const median = (xs) => {
-  const s = [...xs].sort((a, b) => a - b)
-  if (!s.length) return null
-  const mid = s.length >> 1
-  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2
-}
-
-/**
- * Per metric: the medians, the median change across pairs, and how many pairs were past the
- * primary and subtle thresholds. Votes only when at least 2 of every 3 attempted pairs have
- * the metric.
- */
-function compare(r) {
-  return r.metrics.map((m) => {
-    const pairs = r.pairs.map(([b, h]) => [value(b, m.key), value(h, m.key)]).filter(([b, h]) => b !== null && h !== null)
-    const worsePairs = pairs.filter(([b, h]) => h > b * m.ratio && h - b > m.floor).length
-    const betterPairs = pairs.filter(([b, h]) => b > h * m.ratio && b - h > m.floor).length
-    const subtleWorsePairs = pairs.filter(([b, h]) => h > b * m.subtleRatio && h - b > m.subtleFloor).length
-    const base = median(pairs.map(([b]) => b))
-    const head = median(pairs.map(([, h]) => h))
-    const change = pairs.every(([b]) => b > 0) ? median(pairs.map(([b, h]) => (h - b) / b)) : null
-    const diff = median(pairs.map(([b, h]) => h - b))
-    // A WebKit run of this build that failed once was replaced, so it isn't an attempt.
-    const attempts = r.runs - r.replaced
-    const enough = pairs.length > 0 && pairs.length * 3 >= attempts * 2
-    const vote = (n) => enough && n * 3 >= attempts * 2
-    const primaryWorse = vote(worsePairs)
-    // Across the full expanded run (6+ attempts), catch consistent smaller regressions that stay
-    // above the subtle threshold in all but at most one pair (e.g. 7 of 8) and in the medians.
-    const medianPastSubtle = base !== null && head !== null && head > base * m.subtleRatio && head - base > m.subtleFloor
-    const subtleWorse = !primaryWorse && enough && attempts >= 6 && subtleWorsePairs >= attempts - 1 && medianPastSubtle
-    const suspect = worsePairs > 0 || subtleWorsePairs >= 2
-    return {
-      ...m,
-      base,
-      head,
-      change,
-      diff,
-      pairs: pairs.length,
-      worsePairs,
-      subtleWorsePairs,
-      missing: !enough,
-      worse: primaryWorse || subtleWorse,
-      subtleWorse,
-      suspect,
-      better: vote(betterPairs),
-    }
-  })
-}
-
 process.on('exit', stopAll)
 try {
   const generated = spawnSync('python3', ['tests/stress/perf/generate.py'], { cwd: root, stdio: 'inherit' })
@@ -469,8 +417,13 @@ try {
     for (let i = 0; i < FIRST_PAIRS; i++) await measure(r)
   }
   for (const r of results.filter((r) => r.problems.length <= allowed && compare(r).some((m) => m.suspect))) {
-    console.log(`Measuring ${r.name} ${MORE_PAIRS} more times`)
-    for (let i = 0; i < MORE_PAIRS; i++) await measure(r)
+    console.log(`Measuring ${r.name} up to ${MORE_PAIRS} more times`)
+    let left = MORE_PAIRS
+    while (left && !settled(r, left)) {
+      await measure(r)
+      left--
+    }
+    if (left) console.log(`Stopped ${left} pairs early: no metric can still fail`)
   }
 
   const fmt = (v, unit) => (v === null ? 'n/a' : unit === 'calls' ? String(v) : unit === 'B' ? `${Math.round(v / 1024)} KB` : unit === 'MB' ? `${Math.round(v)} MB` : `${Math.round(v * 10) / 10} ms`)
