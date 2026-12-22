@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 
+use super::chart_look::read_look;
 use crate::formats::common::{rel_attr, PartRels};
 use crate::model::{
     format_number, ref_numbers, ref_texts, AnchorPoint, Chart, ChartAnchor, ChartGrouping, ChartKind, ChartSeries, ChartSource,
@@ -38,7 +39,12 @@ pub(super) fn read_charts(pkg: &Package, sheet_part: &str) -> Result<Vec<Chart>>
             let Ok(xml) = pkg.xml(&part) else { continue };
             let Some(mut chart) = read_chart(&xml.root) else { continue };
             chart.anchor = at;
-            chart.source = Some(ChartSource { drawing: drawing.clone(), part, read_as: Box::new(chart.clone()) });
+            chart.source = Some(ChartSource {
+                drawing: drawing.clone(),
+                part,
+                read_as: Box::new(chart.clone()),
+                look: read_look(&xml.root).map(Box::new),
+            });
             out.push(chart);
         }
     }
@@ -112,7 +118,7 @@ fn read_anchor(anchor: &Element) -> Option<ChartAnchor> {
     }
 }
 
-fn val<'a>(el: &'a Element, local: &str) -> Option<&'a str> {
+pub(super) fn val<'a>(el: &'a Element, local: &str) -> Option<&'a str> {
     el.child(ns::C, local)?.attr("val")
 }
 

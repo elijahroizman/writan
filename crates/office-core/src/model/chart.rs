@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{CellRef, Range, Sheet, Value};
+use crate::drawing::Color;
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -154,9 +155,117 @@ pub struct ChartSource {
     pub drawing: String,
     pub part: String,
     pub read_as: Box<Chart>,
+    /// How the file draws it, which only a chart that's as it was read keeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<Box<ChartLook>>,
+}
+
+/// How a chart's part says to draw it, beyond what [`Chart`] holds. It's only drawn: a chart that
+/// changes is written without it, and drawn that way too.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChartLook {
+    /// The kinds a combination chart holds, or a plain chart's one.
+    pub groups: Vec<GroupLook>,
+    /// One for each of the chart's series.
+    pub series: Vec<SeriesLook>,
+    /// What an empty cell is in a line: `gap`, `zero` or `span`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blanks: Option<String>,
+    /// The series the legend lists, in its order. A pie's legend lists its slices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legend: Option<Vec<usize>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupLook {
+    pub kind: ChartKind,
+    pub grouping: ChartGrouping,
+    /// The category axis, or a scatter chart's x axis.
+    pub x: AxisLook,
+    /// The value axis. Groups with the same one share its scale.
+    pub y: AxisLook,
+    /// The space between columns, in percent of a column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap: Option<f64>,
+    /// How far a category's columns lie over each other, in percent of a column.
+    pub overlap: f64,
+    /// Whether values sit between the category axis's ticks, not on them.
+    pub between: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AxisLook {
+    pub id: String,
+    /// It names categories or dates, not numbers.
+    pub categories: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    /// Between labels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<f64>,
+    /// The base of a logarithmic axis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<f64>,
+    pub reversed: bool,
+    /// Its labels don't show.
+    pub hidden: bool,
+    /// On the right or at the top.
+    pub far: bool,
+}
+
+/// What a series, point or line is drawn with, when the file says.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Ink {
+    None,
+    Color(Color),
+}
+
+impl Ink {
+    pub fn color(&self) -> Option<&Color> {
+        match self {
+            Ink::Color(c) => Some(c),
+            Ink::None => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesLook {
+    /// Its place in [`ChartLook::groups`].
+    pub group: usize,
+    /// Which of the theme's colors it takes when it has none of its own.
+    pub index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<Ink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<Ink>,
+    /// The line's, in pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    /// A preset dash: `dash`, `sysDot`…
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dash: Option<String>,
+    pub marker: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marker_fill: Option<Ink>,
+    /// The points with a fill of their own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<(usize, Ink)>,
 }
 
 impl Chart {
+    /// How the file it came from draws it, while it's as it was read.
+    pub fn look(&self) -> Option<&ChartLook> {
+        self.source.as_ref().filter(|_| self.content_untouched())?.look.as_deref().filter(|l| l.series.len() == self.series.len())
+    }
+
     /// Whether what it plots and how is as read (where it sits may have changed).
     pub fn content_untouched(&self) -> bool {
         self.source.as_ref().is_some_and(|s| {
