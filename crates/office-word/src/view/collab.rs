@@ -224,15 +224,9 @@ impl WordView {
     }
 
     fn changes_marked(&self, steps: &[WStep]) -> bool {
-        fn has_id(b: &Block, ids: &[String]) -> bool {
-            match b {
-                Block::Paragraph(p) => para_id(p).is_some_and(|id| ids.iter().any(|x| x == id)),
-                Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.blocks).any(|b| has_id(b, ids)),
-                Block::Raw { .. } => false,
-            }
-        }
         let Some(ids) = &self.recovery_marked else { return false };
-        let marked = |b: &Block| has_id(b, ids) || super::comments::has_marker(b, &|_| true);
+        let known = |p: &Paragraph| para_id(p).is_some_and(|id| ids.iter().any(|x| x == id));
+        let marked = |b: &Block| super::comments::any_in(b, &known, &super::comments::has_a_marker);
         // In a note, a header or a footer too: deleting a comment there takes its markers out.
         steps.iter().any(|s| matches!(s, WStep::Text(_, s) if s.removed.iter().any(marked)))
     }
@@ -612,8 +606,8 @@ impl Shared for WordView {
         s
     }
 
-    fn follow(&mut self, extra: &Value, steps: &[WStep], settled: bool) {
-        self.comments_follow(extra, steps, settled);
+    fn follow(&mut self, extra: &Value, back: &[WStep], steps: &[WStep], settled: bool) {
+        self.comments_follow(extra, back, steps, settled);
     }
 
     fn inverse(&self, step: &WStep) -> WStep {

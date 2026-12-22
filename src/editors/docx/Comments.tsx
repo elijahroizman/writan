@@ -257,7 +257,7 @@ export class CommentStore {
   private share(editor: Editor, op: CommentOp, undo: (id: string) => CommentOp, redo: (id: string) => CommentOp) {
     const id = editor.comment(op)
     if (id === null) return
-    if (op.do === 'post') this.active = id
+    if (op.do === 'add' && 'at' in op) this.active = id
     this.record({ kind: 'shared', undo: undo(id), redo: redo(id) })
     this.showShared(editor)
   }
@@ -729,7 +729,7 @@ export class CommentStore {
       this.draft = null
       this.share(
         editor,
-        { do: 'post', path, start, end: start + on.length, author, date: now(), text: text.trim() },
+        { do: 'add', at: { path, start, end: start + on.length }, author, date: now(), text: text.trim() },
         (id) => ({ do: 'delete', id, undo: true }),
         (id) => ({ do: 'restore', id }),
       )
@@ -751,7 +751,7 @@ export class CommentStore {
     if (editor?.sharedVersion()) {
       this.share(
         editor,
-        { do: 'reply', thread: id, author, date: now(), text: text.trim() },
+        { do: 'add', root: id, author, date: now(), text: text.trim() },
         (id) => ({ do: 'delete', id, undo: true }),
         (id) => ({ do: 'restore', id }),
       )

@@ -2,7 +2,7 @@
 // paragraphs, finding text in them, highlighting ranges, selecting text, and the saved file.
 // Offsets here are JavaScript string offsets into each paragraph's text.
 
-import type { CommentOp, SharedComments } from '../../editors/docx/sharedComments'
+import { sorted, type CommentOp, type EngineComment, type SharedComments } from '../../editors/docx/sharedComments'
 import type { WordEngine } from './engine'
 
 export interface ParagraphInfo {
@@ -141,9 +141,9 @@ export function commentEditor(engine: WordEngine): CommentEditor {
     },
     shared: () => {
       const json = engine.doc.comments()
-      return json === undefined ? null : (JSON.parse(json) as SharedComments)
+      return json === undefined ? null : sorted(JSON.parse(json) as EngineComment[])
     },
-    comment: (op) => engine.run<string | null>({ cmd: 'comment', op }),
+    comment: (op) => engine.comment(op),
     focus: () => engine.focus(),
     selectionRect: () => {
       const r = engine.overlay.rects[0]

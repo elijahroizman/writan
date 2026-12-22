@@ -5,6 +5,10 @@ use office_core::{Compiler, Kind};
 use office_engine::collab::{TestPeer, TestRoom};
 use office_engine::pos::Selection;
 
+use std::collections::BTreeMap;
+
+use serde_json::json;
+
 use super::*;
 use crate::Words;
 
@@ -21,6 +25,66 @@ impl TestPeer for Copy {
 }
 
 struct Copy(WordView);
+
+/// What the page asks for ([`WordView::comment`]).
+enum CommentCmd {
+    Post { path: Vec<u32>, start: u32, end: u32, author: String, date: String, text: String },
+    Reply { thread: String, author: String, date: String, text: String },
+    Resolve { id: String, on: bool },
+    Delete { id: String, undo: bool },
+    Restore { id: String },
+}
+
+impl WordView {
+    fn run(&mut self, cmd: CommentCmd) -> Option<String> {
+        let said = |author, date, text| json!({ "do": "add", "author": author, "date": date, "text": text });
+        let op = match cmd {
+            CommentCmd::Post { path, start, end, author, date, text } => {
+                let mut op = said(author, date, text);
+                op["at"] = json!({ "path": path, "start": start, "end": end });
+                op
+            }
+            CommentCmd::Reply { thread, author, date, text } => {
+                let mut op = said(author, date, text);
+                op["root"] = json!(thread);
+                op
+            }
+            CommentCmd::Resolve { id, on } => json!({ "do": "resolve", "id": id, "on": on }),
+            CommentCmd::Delete { id, undo } => json!({ "do": "delete", "id": id, "undo": undo }),
+            CommentCmd::Restore { id } => json!({ "do": "restore", "id": id }),
+        };
+        self.comment(op)
+    }
+
+    /// The comments sorted out as the page does (`sorted` in `sharedComments.ts`).
+    fn all_comments(&self) -> Option<Value> {
+        let mut all = json!({ "notes": [], "deleted": [], "resolved": {}, "places": {} });
+        for i in self.comments()?.as_array()? {
+            let id = i["id"].as_str()?;
+            if i["resolved"].is_boolean() {
+                all["resolved"][id] = i["resolved"].clone();
+            }
+            if i["deleted"] == true {
+                all["deleted"].as_array_mut()?.push(json!(id));
+                continue;
+            }
+            if i["at"].is_array() {
+                all["places"][id] = json!({ "at": i["at"], "text": i["text"], "lost": i["lost"] });
+            }
+            let n = &i["note"];
+            if n.is_object() {
+                let note = json!({ "id": id, "number": i["number"], "thread": n["root"], "paraId": n["para"], "author": n["author"], "date": n["date"], "text": n["text"] });
+                all["notes"].as_array_mut()?.push(note);
+            }
+        }
+        Some(all)
+    }
+}
+
+/// The comments that have markers in a document's body, by id.
+fn marks(v: &WordView) -> BTreeMap<String, Marked> {
+    marked(v.blocks(StoryId::Body)).into_iter().map(|m| (m.id.clone(), m)).collect()
+}
 
 struct Room {
     room: TestRoom<Copy>,
@@ -90,11 +154,11 @@ impl Room {
         for op in &self.log {
             late.0.collab_receive(op);
         }
-        let first = self.v(0).comments().unwrap();
+        let first = self.v(0).all_comments().unwrap();
         let said = texts(self.v(0));
         for v in self.room.views.iter().chain([&late]) {
             assert_eq!(texts(&v.0), said);
-            assert_eq!(v.0.comments().unwrap(), first);
+            assert_eq!(v.0.all_comments().unwrap(), first);
             let c = v.0.comments.as_ref().unwrap();
             assert_eq!(c.now, c.settled, "nothing is waiting");
         }
@@ -127,23 +191,23 @@ fn post(v: &mut WordView, block: u32, what: &str, author: &str, text: &str) -> S
     let units = |s: &str| s.encode_utf16().count() as u32;
     let (start, end) = (units(&said[..start]), units(&said[..start + what.len()]));
     let cmd = CommentCmd::Post { path: vec![block], start, end, author: author.into(), date: DATE.into(), text: text.into() };
-    v.comment(cmd).unwrap()
+    v.run(cmd).unwrap()
 }
 
 fn reply(v: &mut WordView, thread: &str, author: &str, text: &str) -> Option<String> {
-    v.comment(CommentCmd::Reply { thread: thread.into(), author: author.into(), date: DATE.into(), text: text.into() })
+    v.run(CommentCmd::Reply { thread: thread.into(), author: author.into(), date: DATE.into(), text: text.into() })
 }
 
 fn resolve(v: &mut WordView, id: &str, on: bool) -> Option<String> {
-    v.comment(CommentCmd::Resolve { id: id.into(), on })
+    v.run(CommentCmd::Resolve { id: id.into(), on })
 }
 
 fn delete(v: &mut WordView, id: &str) -> Option<String> {
-    v.comment(CommentCmd::Delete { id: id.into(), undo: false })
+    v.run(CommentCmd::Delete { id: id.into(), undo: false })
 }
 
 fn restore(v: &mut WordView, id: &str) -> Option<String> {
-    v.comment(CommentCmd::Restore { id: id.into() })
+    v.run(CommentCmd::Restore { id: id.into() })
 }
 
 fn said(all: &Value) -> Vec<&str> {
@@ -393,7 +457,7 @@ fn undoing_a_comment_someone_answered_leaves_it() {
     room.sync();
     reply(room.v(1), &id, "Bo", "Me");
     room.sync();
-    room.v(0).comment(CommentCmd::Delete { id: id.clone(), undo: true });
+    room.v(0).run(CommentCmd::Delete { id: id.clone(), undo: true });
     room.sync();
     assert_eq!(said(&room.agree()), ["Hm", "Me"]);
 }
@@ -408,10 +472,10 @@ fn comments_go_on_after_sharing_stops() {
     caret(v, 0, 0);
     v.insert_text("Oh! ");
     assert!(reply(v, &id, "Ada", "Yes").is_some());
-    let all = v.comments().unwrap();
+    let all = v.all_comments().unwrap();
     assert_eq!((said(&all), on(&all, &id).2), (vec!["Hm", "Yes"], "[[[0],8,13]]".into()));
     assert!(v.undo());
-    assert_eq!(on(&v.comments().unwrap(), &id).2, "[[[0],4,9]]");
+    assert_eq!(on(&v.all_comments().unwrap(), &id).2, "[[[0],4,9]]");
 }
 
 /// A file with a comment on "quick", as Word writes it.
@@ -457,11 +521,11 @@ fn saving_puts_the_markers_around_the_text() {
     let saved = room.v(0).save().unwrap();
     assert_eq!(texts(room.v(0)), before, "saving leaves the document as it was");
     let back = WordView::open(&saved).unwrap();
-    let places = marked(back.blocks(StoryId::Body));
+    let places = marks(&back);
     let place = |id: &str| (&*places[id].place.quote, places[id].whole);
     // Every comment is still in the text: those whose text is gone at the point where it was.
     assert_eq!(place("0"), ("", true));
-    let numbers: BTreeMap<String, String> = room.v(0).comments().unwrap()["notes"]
+    let numbers: BTreeMap<String, String> = room.v(0).all_comments().unwrap()["notes"]
         .as_array()
         .unwrap()
         .iter()
@@ -494,7 +558,7 @@ fn a_comment_in_a_table_and_past_characters_of_other_lengths() {
     room.v(0).set_selection(Selection::caret(Pos::new(cell.clone(), 0)));
     room.v(0).insert_text("in a cell");
     let cmd = CommentCmd::Post { path: cell.0.clone(), start: 5, end: 9, author: "Ada".into(), date: DATE.into(), text: "Cell".into() };
-    let id = room.v(0).comment(cmd).unwrap();
+    let id = room.v(0).run(cmd).unwrap();
     room.sync();
     room.v(1).set_selection(Selection::caret(Pos::new(Path(vec![table, 0, 0, 0]), 0)));
     room.v(1).table_op(super::super::TableOp::InsertRow { below: false });
@@ -690,7 +754,7 @@ fn recovery_after_sharing_takes_a_new_copy_when_a_comments_paragraph_changes() {
                 assert!(!new_copy, "{what} needs a new copy");
                 let mut back = WordView::open(&copy).unwrap();
                 assert!(back.recovery_apply(&op), "{what} is lost");
-                assert!(marked(back.blocks(StoryId::Body))["0"].whole);
+                assert!(marks(&back)["0"].whole);
             }
             office_engine::collab::JournalTake::Empty => panic!("{what} isn't kept"),
         }
@@ -737,7 +801,7 @@ fn a_new_comment_never_has_an_old_ones_id() {
     }
     let new = post(&mut again, 0, "fox", "Ada", "New");
     assert_eq!((old.as_str(), new.as_str()), ("c0-1", "c0-3"));
-    assert_eq!(said(&again.comments().unwrap()), ["Hm", "Hm?", "New"]);
+    assert_eq!(said(&again.all_comments().unwrap()), ["Hm", "Hm?", "New"]);
 }
 
 /// `RANGE` with an answer to it, comment 1.
@@ -920,7 +984,7 @@ fn random_edits_and_comments_converge() {
                         date: DATE.into(),
                         text: step.to_string(),
                     };
-                    let id = v.comment(cmd).unwrap();
+                    let id = v.run(cmd).unwrap();
                     undos[i].push(CommentCmd::Delete { id: id.clone(), undo: true });
                     made.push(id);
                 }
@@ -944,7 +1008,7 @@ fn random_edits_and_comments_converge() {
                                 if let CommentCmd::Delete { id, .. } = &cmd {
                                     deleted.push(id.clone());
                                 }
-                                v.comment(cmd);
+                                v.run(cmd);
                             }
                         }
                     }
@@ -960,7 +1024,8 @@ fn random_edits_and_comments_converge() {
         }
         // Each says what's at its place, unless that's gone.
         let blocks = room.v(0).blocks(StoryId::Body).to_vec();
-        for (id, p) in &room.v(0).comments.as_ref().unwrap().now.places {
+        for Item { id, place, .. } in &room.v(0).comments.as_ref().unwrap().now.items {
+            let Some(p) = place else { continue };
             assert!(pos::para(&blocks, &p.from.path).is_some() && pos::para(&blocks, &p.to.path).is_some(), "round {round}: {id}");
             if !p.lost {
                 assert_eq!(without_objects(&text_between(&blocks, &p.from, &p.to)), *p.quote, "round {round}: {id}");
@@ -969,7 +1034,7 @@ fn random_edits_and_comments_converge() {
         // And the file has every one of them, once.
         let saved = room.v(0).save().unwrap();
         let back = WordView::open(&saved).unwrap();
-        let there = marked(back.blocks(StoryId::Body));
+        let there = marks(&back);
         for (id, p) in all["places"].as_object().unwrap() {
             let number =
                 all["notes"].as_array().unwrap().iter().find(|n| n["id"] == *id).map_or(id.as_str(), |n| n["number"].as_str().unwrap());

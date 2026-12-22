@@ -70,11 +70,12 @@ pub trait Shared {
         Value::Null
     }
     fn take_extra(&mut self, _extra: &Value) {}
-    /// Follows a change once its steps are in the document, for what a layer keeps beside it (a
+    /// Follows a change once its steps are in the document (`back`, those that bring back what an
+    /// undo took, then `steps`), for what a layer keeps beside it (a
     /// Word document's comments). `extra` is as sent. `settled` is a change of the relay's, or
     /// one that's dropped, which has no steps: it's put on what the changes before it came to,
     /// which every copy has. This copy's pending ones then follow in turn, not settled.
-    fn follow(&mut self, _extra: &Value, _steps: &[Self::Step], _settled: bool) {}
+    fn follow(&mut self, _extra: &Value, _back: &[Self::Step], _steps: &[Self::Step], _settled: bool) {}
     /// Whether an undo of an agent's changes, just applied as `steps`, took away something that
     /// one of `others`, changes its copy hadn't seen, needs: notes on a slide it removes, or a
     /// formula that reads a sheet it removes. Then the undo is dropped, not their change.
@@ -765,8 +766,8 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 Some((back, steps)) => back.iter().chain(steps).cloned().collect(),
                 None => Vec::new(),
             };
-            let all = applied.as_ref().map(|(back, steps)| back.iter().chain(steps).cloned().collect::<Vec<_>>());
-            v.follow(&op["steps"]["extra"], all.as_deref().unwrap_or_default(), true);
+            let (brought, own) = applied.as_ref().map_or((&[][..], &[][..]), |(back, steps)| (back, steps));
+            v.follow(&op["steps"]["extra"], brought, own, true);
             if let Some((back, steps)) = applied {
                 r.others |= !mine && !steps.is_empty();
                 let steps = Arc::new(steps);
@@ -857,8 +858,7 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                     }
                 }
                 let extra = p.sent.as_ref().map_or(&p.extra, |sent| &sent["extra"]);
-                v.follow(&Value::Null, first.as_deref().unwrap_or_default(), false);
-                v.follow(extra, p.applied.as_deref().unwrap_or_default(), false);
+                v.follow(extra, first.as_deref().unwrap_or_default(), p.applied.as_deref().unwrap_or_default(), false);
                 now.extend(p.applied.iter().flatten().cloned());
                 if (p.undoes.is_none() && !p.back) || p.applied.is_some() {
                     earlier.extend(old.into_iter().flatten());
