@@ -1801,7 +1801,8 @@ impl SheetsView {
             let layout = cache.layout(&mut ctx, &spec, layout_w);
             let flow = FlowLayout {
                 height: layout.height,
-                blocks: vec![BlockBox::Para(ParaBox { path: Path::top(0), spec, layout, keep: Keep::default(), y: 0.0 })],
+                floats: Vec::new(),
+                blocks: vec![BlockBox::Para(ParaBox { path: Path::top(0), spec, layout, keep: Keep::default(), y: 0.0, wrapped: false })],
             };
             let dy = match f.alignment.vertical.as_deref() {
                 Some("top") => 1.0,

@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 use office_core::model::{Block, Body, Document, Inline};
 use office_core::xml::{ns, Element};
-use office_engine::flow::{BlockBox, FlowLayout, Keep};
+use office_engine::flow::{BlockBox, FlowLayout, Keep, TableBox};
 use office_engine::measure::Measurer;
 use office_engine::para::LineEnd;
 
@@ -284,6 +284,28 @@ fn push_block_units(
                 *sub += 1;
             }
         }
+        BlockBox::Table(TableBox { float: Some((float, at)), y: top, height, path, .. }) => {
+            // One that floats is all on the page with the block it's anchored to.
+            let mut notes = Vec::new();
+            if let Some(t) = office_engine::pos::blocks_at(body, path.container()).and_then(|b| b.get(path.block() as usize)) {
+                block_notes(std::slice::from_ref(t), FOOTNOTE, ids, &mut notes);
+            }
+            let bottom = if float.on_page { *at } else { top + height };
+            let keep = Keep { with_next: true, ..Keep::default() };
+            out.push(Unit {
+                block: block_idx,
+                sub: *sub,
+                notes,
+                top: y + at,
+                bottom: y + bottom,
+                line: 0,
+                lines: 1,
+                keep,
+                break_after: false,
+                col_break: false,
+            });
+            *sub += 1;
+        }
         BlockBox::Table(t) => {
             let table = if ids.is_empty() {
                 None
@@ -334,11 +356,13 @@ struct UnitStream {
     units: Vec<Unit>,
     next_block: usize,
     total_blocks: usize,
+    /// How far down the last table that floats goes.
+    reach: f64,
 }
 
 impl UnitStream {
     fn new(start_block: usize, total_blocks: usize) -> Self {
-        Self { units: Vec::new(), next_block: start_block.min(total_blocks), total_blocks }
+        Self { units: Vec::new(), next_block: start_block.min(total_blocks), total_blocks, reach: f64::MIN }
     }
 
     fn ensure(&mut self, idx: usize, view: &WordView, si: usize, footnotes: &HashMap<String, usize>) -> bool {
@@ -353,7 +377,15 @@ impl UnitStream {
         while self.units.len() <= idx && self.next_block < self.total_blocks {
             let bi = self.next_block;
             let mut sub = 0;
+            let from = self.units.len();
             push_block_units(&blocks[bi], bi, &mut sub, 0.0, body, footnotes, &mut self.units);
+            // Lines beside a table that floats end no higher than it does, for what's under them.
+            for u in &mut self.units[from..] {
+                u.bottom = u.bottom.max(self.reach);
+            }
+            if let (BlockBox::Table(TableBox { float: Some(_), .. }), Some(u)) = (&blocks[bi], self.units.last()) {
+                self.reach = u.bottom;
+            }
             self.next_block += 1;
         }
         idx < self.units.len()
@@ -459,7 +491,7 @@ fn keep_back(units: &[Unit], i: usize, first: usize) -> usize {
 fn repeated_rows(view: &mut WordView, host: &mut dyn Measurer, si: usize, first: &Unit, avail: f64, width: f64) -> Option<(f64, f64)> {
     let BlockBox::Table(t) = view.sections[si].flow.blocks.get(first.block)? else { return None };
     let headers = t.rows.iter().take_while(|r| r.header).count();
-    if headers == 0 || first.sub < headers {
+    if headers == 0 || t.float.is_some() || first.sub < headers {
         return None;
     }
     let (y, height) = (t.y, t.rows[..headers].iter().map(|r| r.height).sum::<f64>());

@@ -374,7 +374,7 @@ impl WordView {
         if !sections[si].section.pages_followed() {
             return None;
         }
-        let page = to_page(pages, si, x, y).0;
+        let page = to_page(pages, sections, &mark.path, si, x, y).0;
         let (number, format) = self.page_shown(page);
         Some(crate::numbering::format_number(number, format))
     }

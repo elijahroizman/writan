@@ -171,6 +171,12 @@ pub fn paint_flow(ctx: &mut Ctx, flow: &FlowLayout, x: f64, y: f64, rows: (f64, 
     if let Some(BlockBox::Para(p)) = start.checked_sub(1).map(|i| &flow.blocks[i]) {
         paint_frame(p, flow.blocks.get(start), x, y, rows, sink.out);
     }
+    for &i in &flow.floats {
+        let BlockBox::Table(t) = &flow.blocks[i] else { continue };
+        if t.float.is_some_and(|(_, at)| at >= rows.0 - 0.01 && at < rows.1 - 0.01) {
+            paint_table(ctx, t, x, y, (f64::MIN, f64::MAX), sink);
+        }
+    }
     for (i, b) in flow.blocks.iter().enumerate().skip(start) {
         if rows.1 < f64::MAX / 2.0 && b.top_y() >= rows.1 + 0.01 {
             break;
@@ -180,7 +186,8 @@ pub fn paint_flow(ctx: &mut Ctx, flow: &FlowLayout, x: f64, y: f64, rows: (f64, 
                 paint_frame(p, flow.blocks.get(i + 1), x, y, rows, sink.out);
                 paint_para(ctx, p, x, y, rows, sink)
             }
-            BlockBox::Table(t) => paint_table(ctx, t, x, y, rows, sink),
+            BlockBox::Table(t) if t.float.is_none() => paint_table(ctx, t, x, y, rows, sink),
+            BlockBox::Table(_) => {}
             BlockBox::Preview { path, y: top, flow, blocks } if *top < rows.1 && *top + flow.height > rows.0 => {
                 let mut objects = PreviewObjects { blocks, objects: sink.objects };
                 // Paths in it start from its own blocks.

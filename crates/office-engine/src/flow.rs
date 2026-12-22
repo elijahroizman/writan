@@ -11,6 +11,7 @@ use std::sync::Arc;
 use office_core::model::{Block, Paragraph, Table};
 
 use crate::display::Rect;
+use crate::floats::TableFloat;
 use crate::para::{self, Ctx, ParaLayout, ParaSpec};
 use crate::pos::Path;
 use crate::FxHashMap;
@@ -53,6 +54,8 @@ pub struct TableLook {
     /// The first column is at the right (Word's `w:bidiVisual`). Each cell's look is mirrored
     /// with it: its start margin and border go on the right.
     pub rtl: bool,
+    /// It floats, with text around it ([`crate::floats`]), rather than sitting in the text.
+    pub float: Option<TableFloat>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -254,6 +257,8 @@ pub struct ParaBox {
     pub keep: Keep,
     /// From the flow's top to the first line's top (the space before is above it).
     pub y: f64,
+    /// Laid out around a table that floats, so `layout` isn't what `spec` alone gives.
+    pub wrapped: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -273,8 +278,11 @@ pub struct TableBox {
     /// Prefix maximum of `cells[ci].row + cells[ci].row_span` across `spanning_cells`, enabling
     /// O(log S) pruning of vertically merged cells that end before a visible row range.
     pub(crate) spanning_max_end: Vec<u32>,
-    /// A cell has turned text, whose layout depends on its rows' heights.
-    pub(crate) turned: bool,
+    /// Laid out whole after a change: it has turned text, whose layout depends on its rows'
+    /// heights, or floats, which depends on its own.
+    pub(crate) whole: bool,
+    /// How it floats, if it does, and where in the flow it's anchored: the top of the block after it.
+    pub float: Option<(TableFloat, f64)>,
     pub width: f64,
     pub height: f64,
 }
@@ -497,6 +505,8 @@ impl TableBox {
 pub struct FlowLayout {
     pub blocks: Vec<BlockBox>,
     pub height: f64,
+    /// The blocks that float, by index. Each is drawn whole, on the page it's anchored on.
+    pub floats: Vec<usize>,
 }
 
 /// Lays out `blocks` (at `container` in the story) across `width`.
@@ -528,7 +538,7 @@ pub fn layout_from(
         out.push(layout_block(ctx, cache, resolver, block, Path(path), width));
     }
     let height = restack(&mut out, resolver.larger_spacing());
-    FlowLayout { blocks: out, height }
+    FlowLayout { blocks: out, height, ..Default::default() }
 }
 
 /// Lays out a single borrowed [`Table`] at `path` (e.g. `Path::top(0)`) without cloning it into
@@ -537,7 +547,7 @@ pub fn layout_table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolve
     let look = resolver.table(&path, t, width);
     let boxed = table(ctx, cache, resolver, t, &look, &path, 0.0);
     let height = boxed.height;
-    FlowLayout { blocks: vec![BlockBox::Table(boxed)], height }
+    FlowLayout { blocks: vec![BlockBox::Table(boxed)], height, ..Default::default() }
 }
 
 /// Lays out one block at `path`, at the top of the flow (see [`restack`] for placing it).
@@ -546,7 +556,7 @@ pub fn layout_block(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolve
         Block::Paragraph(p) => {
             let (spec, keep) = resolver.para(ctx, &path, p, width);
             let layout = if resolver.ephemeral_specs() { cache.layout_by_key(ctx, &spec, width) } else { cache.layout(ctx, &spec, width) };
-            BlockBox::Para(ParaBox { path, spec, layout, keep, y: 0.0 })
+            BlockBox::Para(ParaBox { path, spec, layout, keep, y: 0.0, wrapped: false })
         }
         Block::Table(t) => {
             let look = resolver.table(&path, t, width);
@@ -622,10 +632,11 @@ impl BlockBox {
     }
 
     /// Top y of this block within its flow. Monotonically non-decreasing across [`FlowLayout::blocks`].
+    /// A table that floats counts as a point where it's anchored.
     pub fn top_y(&self) -> f64 {
         match self {
             BlockBox::Para(p) => p.y,
-            BlockBox::Table(t) => t.y,
+            BlockBox::Table(t) => t.float.map_or(t.y, |(_, at)| at),
             BlockBox::Preview { y, .. } | BlockBox::Empty { y, .. } => *y,
         }
     }
@@ -634,7 +645,7 @@ impl BlockBox {
     pub fn bottom_y(&self) -> f64 {
         match self {
             BlockBox::Para(p) => p.y + p.layout.height,
-            BlockBox::Table(t) => t.y + t.height,
+            BlockBox::Table(t) => t.float.map_or(t.y + t.height, |(_, at)| at),
             BlockBox::Preview { y, flow, .. } => *y + flow.height,
             BlockBox::Empty { y, .. } => *y,
         }
@@ -644,7 +655,7 @@ impl BlockBox {
     pub fn hit_bottom(&self) -> f64 {
         match self {
             BlockBox::Para(p) => p.y + p.layout.height + p.spec.space_after,
-            BlockBox::Table(t) => t.y + t.height,
+            BlockBox::Table(t) => t.float.map_or(t.y + t.height, |(_, at)| at),
             BlockBox::Preview { y, flow, .. } => *y + flow.height,
             BlockBox::Empty { y, .. } => *y,
         }
@@ -824,7 +835,8 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
         row_cell_starts,
         spanning_cells,
         spanning_max_end,
-        turned,
+        whole: turned || look.float.is_some(),
+        float: look.float.filter(|f| ry <= f.most).map(|f| (f, y)),
         height: ry,
     }
 }
@@ -846,7 +858,7 @@ pub fn update_table_cell(
     col: u32,
     inner_dirty: Option<(u32, u32)>,
 ) -> Option<bool> {
-    if tbox.rows.len() != t.rows.len() || tbox.turned {
+    if tbox.rows.len() != t.rows.len() || tbox.whole {
         return None;
     }
     let r = row as usize;
@@ -1068,6 +1080,27 @@ impl FlowLayout {
         Some((t, t.cell(*path.0.get(depth + 1)?, *path.0.get(depth + 2)?)?))
     }
 
+    /// The position at (`x`, `y`) in a table that floats, of those anchored between `rows`.
+    pub fn hit_float(&self, ctx: &mut Ctx, x: f64, y: f64, rows: (f64, f64)) -> Option<crate::pos::Pos> {
+        let on = |t: &&TableBox| {
+            t.float.is_some_and(|(_, at)| at >= rows.0 - 0.01 && at < rows.1 - 0.01)
+                && (t.x..t.x + t.width).contains(&x)
+                && (t.y..t.y + t.height).contains(&y)
+        };
+        let tables = self.floats.iter().rev().filter_map(|&i| if let BlockBox::Table(t) = &self.blocks[i] { Some(t) } else { None });
+        tables.into_iter().find(on).and_then(|t| hit_table(ctx, t, x, y))
+    }
+
+    /// The place in the flow that says which page `y` of the block holding `path` is on: `y`, or
+    /// where the block is anchored if it floats.
+    pub fn page_y(&self, path: &Path, y: f64) -> f64 {
+        let block = || self.blocks.get((*path.0.get(self.depth())? as usize).checked_sub(self.first_index())?);
+        match if self.floats.is_empty() { None } else { block() } {
+            Some(BlockBox::Table(TableBox { float: Some((_, at)), .. })) => *at,
+            _ => y,
+        }
+    }
+
     /// The story index of this flow's first block.
     fn first_index(&self) -> usize {
         let depth = self.depth();
@@ -1099,10 +1132,8 @@ pub fn hit(ctx: &mut Ctx, flow: &FlowLayout, x: f64, y: f64) -> Option<crate::po
         }
     }
     // Skip any Empty blocks forward, or fall back backward to the nearest non-Empty block.
-    let best = flow.blocks[idx..]
-        .iter()
-        .find(|b| !matches!(b, BlockBox::Empty { .. }))
-        .or_else(|| flow.blocks[..idx].iter().rev().find(|b| !matches!(b, BlockBox::Empty { .. })))?;
+    let in_text = |b: &BlockBox| !matches!(b, BlockBox::Empty { .. }) && !matches!(b, BlockBox::Table(t) if t.float.is_some());
+    let best = flow.blocks[idx..].iter().find(|b| in_text(b)).or_else(|| flow.blocks[..idx].iter().rev().find(|b| in_text(b)))?;
     match best {
         BlockBox::Para(p) => {
             let ly = y - p.y;
@@ -1110,41 +1141,44 @@ pub fn hit(ctx: &mut Ctx, flow: &FlowLayout, x: f64, y: f64) -> Option<crate::po
             let off = p.layout.offset_at(ctx, &p.spec, li, x);
             Some(crate::pos::Pos::new(p.path.clone(), off))
         }
-        BlockBox::Table(t) => {
-            let tx = x - t.x;
-            let ty = y - t.y;
-            let mut exact: Option<&CellBox> = None;
-            let mut nearest: Option<(&CellBox, f64)> = None;
-            if ty >= 0.0 && ty < t.height && !t.rows.is_empty() {
-                let r = t.rows.partition_point(|row| row.y + row.height <= ty);
-                if r < t.rows.len() {
-                    t.for_each_cell_at_row(r, |c| {
-                        if exact.is_some() {
-                            return;
-                        }
-                        if ty >= c.y && ty < c.y + c.height {
-                            if tx >= c.x && tx < c.x + c.width {
-                                exact = Some(c);
-                            } else {
-                                let dist = (c.x - tx).abs();
-                                if nearest.is_none_or(|(_, best)| dist < best) {
-                                    nearest = Some((c, dist));
-                                }
-                            }
-                        }
-                    });
-                }
-            }
-            let cell = exact.or_else(|| nearest.map(|(c, _)| c)).or_else(|| t.cells.last())?;
-            if cell.look.turn != 0 {
-                let ((fx, fy), (cx, cy)) = cell.turned_frame();
-                let (ux, uy) = Turn { cx, cy, quarter: cell.look.turn }.back(tx, ty);
-                return hit(ctx, &cell.content, ux - fx, uy - fy);
-            }
-            hit(ctx, &cell.content, tx - cell.x - cell.look.margins[3], ty - cell.y - cell.content_y)
-        }
+        BlockBox::Table(t) => hit_table(ctx, t, x, y),
         BlockBox::Preview { .. } | BlockBox::Empty { .. } => None,
     }
+}
+
+/// The position nearest (`x`, `y`) of a flow in a table of it.
+fn hit_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64) -> Option<crate::pos::Pos> {
+    let tx = x - t.x;
+    let ty = y - t.y;
+    let mut exact: Option<&CellBox> = None;
+    let mut nearest: Option<(&CellBox, f64)> = None;
+    if ty >= 0.0 && ty < t.height && !t.rows.is_empty() {
+        let r = t.rows.partition_point(|row| row.y + row.height <= ty);
+        if r < t.rows.len() {
+            t.for_each_cell_at_row(r, |c| {
+                if exact.is_some() {
+                    return;
+                }
+                if ty >= c.y && ty < c.y + c.height {
+                    if tx >= c.x && tx < c.x + c.width {
+                        exact = Some(c);
+                    } else {
+                        let dist = (c.x - tx).abs();
+                        if nearest.is_none_or(|(_, best)| dist < best) {
+                            nearest = Some((c, dist));
+                        }
+                    }
+                }
+            });
+        }
+    }
+    let cell = exact.or_else(|| nearest.map(|(c, _)| c)).or_else(|| t.cells.last())?;
+    if cell.look.turn != 0 {
+        let ((fx, fy), (cx, cy)) = cell.turned_frame();
+        let (ux, uy) = Turn { cx, cy, quarter: cell.look.turn }.back(tx, ty);
+        return hit(ctx, &cell.content, ux - fx, uy - fy);
+    }
+    hit(ctx, &cell.content, tx - cell.x - cell.look.margins[3], ty - cell.y - cell.content_y)
 }
 
 #[cfg(test)]

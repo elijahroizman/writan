@@ -66,6 +66,8 @@ pub struct WordResolver<'a> {
     pub note: Option<(&'a str, crate::NoteKind)>,
     /// The section's line grid, in pixels.
     pub grid: Option<f64>,
+    /// The page the body is on, for the tables the file places on it. Elsewhere they sit in the text.
+    pub page: Option<super::floats::PageRoom>,
     /// Specs worked out before, by what they were worked out from (see [`spec_key`]).
     pub specs: &'a mut SpecCache,
 }
@@ -851,6 +853,7 @@ impl Resolver for WordResolver<'_> {
             fields: self.fields,
             note: self.note,
             grid: self.grid,
+            page: self.page.map(|p| super::floats::PageRoom { floats: false, ..p }),
             specs: self.specs,
         };
         flow::layout(ctx, cache, &mut resolver, blocks, &[], width)
@@ -882,6 +885,7 @@ impl Resolver for WordResolver<'_> {
         // A table looks the same while its shape, style, markup and cells' markup and fills do.
         let mut h = super::fingerprint::Fnv::default();
         (t.origin.id(), &t.style, t.columns.iter().map(|c| c.0).collect::<Vec<_>>(), width.to_bits()).hash(&mut h);
+        self.page.map(|p| p.key()).hash(&mut h);
         for row in &t.rows {
             (row.origin.id(), row.height.map(|e| e.0), row.cells.len()).hash(&mut h);
             for c in &row.cells {
@@ -1348,6 +1352,7 @@ impl WordResolver<'_> {
             grid: self.grid.filter(|_| extras.snap_to_grid != Some(false) && (self.extras.grid_in_tables || path.cell().is_none())),
             beside: None,
             floats: false,
+            around: Vec::new(),
         };
         let mut keep = Keep {
             with_next: extras.keep_next.unwrap_or(false),
@@ -1401,9 +1406,10 @@ impl WordResolver<'_> {
         } else if let Some(share) = share {
             let k = width * share / total;
             columns.iter_mut().for_each(|c| *c *= k);
-        } else if in_cell && total > room + 0.5 {
-            // Wider than the cell it's in: shrink every column alike, as Word's autofit does. A
-            // table in the body keeps its widths and sticks out past the margin, as in Word.
+        } else if (in_cell || self.page.is_some_and(|p| p.columns)) && total > room + 0.5 {
+            // Wider than the cell or the column of text it's in: shrink every column alike, as Word's
+            // autofit does, so it doesn't cover what's beside it. Elsewhere a table keeps its widths
+            // and sticks out past the margin, as in Word.
             let k = room / total;
             columns.iter_mut().for_each(|c| *c *= k);
         }
@@ -1527,7 +1533,9 @@ impl WordResolver<'_> {
         } else {
             indent
         };
-        TableLook { columns, indent, cells, heights, rtl }
+        let placed = self.page.filter(|_| !in_cell).and_then(|p| super::floats::of_table(t, columns.iter().sum(), width, p));
+        let (indent, float) = placed.unwrap_or((indent, None));
+        TableLook { columns, indent, cells, heights, rtl, float }
     }
 }
 

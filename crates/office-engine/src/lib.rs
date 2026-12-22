@@ -14,6 +14,7 @@
 pub mod collab;
 pub mod display;
 pub mod edit;
+pub mod floats;
 pub mod flow;
 pub mod geometry;
 pub mod history;
