@@ -10,6 +10,7 @@ import { test } from 'node:test'
 import { init } from '@embedpdf/pdfium'
 import { compact } from '../../src/editors/pdf/engine/compact.ts'
 import { pagesRemoved } from '../../src/editors/pdf/engine/pages.ts'
+import { dropXfa, parse } from '../../src/editors/pdf/engine/relink.ts'
 import { encryptedPdf } from './pdf-encrypt.mjs'
 
 const pdfium = await init()
@@ -241,6 +242,31 @@ for (const security of [{ r: 3 }, { r: 4, aes: true }]) {
     assert.deepEqual(read(back.out), { labels: ['i', 'ii', 'A-1', 'A-2', 'A-3'], marks: all })
   })
 }
+
+test('a form’s outdated XFA and a deleted page’s fields both go, in one reading of the file', async () => {
+  // As a save does it after a field changed and a page was deleted: dropXfa first, on the same parse.
+  const file = latin1(pdf()).replace('/AcroForm << /Fields', '/NeedsRendering true /AcroForm << /XFA [(datasets) 8 0 R] /Fields')
+  const { doc, close } = load(Uint8Array.from(file, (c) => c.charCodeAt(0)))
+  const opened = pageNums(doc)
+  const annots = []
+  for (let k = pdfium.EPDFPage_GetAnnotCountRaw(doc, 1) - 1; k >= 0; k--) {
+    const a = pdfium.EPDFPage_GetAnnotRaw(doc, 1, k)
+    annots.push(pdfium.EPDFAnnot_GetObjectNumber(a))
+    pdfium.FPDFPage_CloseAnnot(a)
+  }
+  pdfium.FPDFPage_Delete(doc, 1)
+  const raw = save(doc)
+  const current = pageNums(doc)
+  close()
+  assert.match(latin1(raw), /\/XFA/)
+  const parsed = parse(raw)
+  dropXfa(raw, parsed)
+  const out = await pagesRemoved(raw, { removed: new Map([[opened[1], annots]]), restored: new Map(), opened, current }, '', parsed)
+  const text = latin1(out.subarray(0, compact(out)))
+  assert.doesNotMatch(text, /\/XFA|\/NeedsRendering|\(Gone\)/)
+  assert.match(text, /\(Stays\)/)
+  assert.deepEqual(read(out.subarray(0, compact(out))).labels, ['i', 'A-1', 'A-2', 'A-3'])
+})
 
 test('nothing changes without deleted or moved pages', async () => {
   const file = pdf()

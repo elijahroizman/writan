@@ -83,6 +83,8 @@ export class PdfEngine {
    * The edits themselves are in by then, so more can be made: only what COPIES the text waits for this.
    */
   drawing: Promise<void> | null = null
+  /** The pages that text is on, by key. */
+  private undrawnOn = new Set<number>()
 
   private constructor(worker: Worker) {
     this.worker = worker
@@ -147,6 +149,11 @@ export class PdfEngine {
     return this.send(method, args, opts)
   }
 
+  /** What to wait for before showing any of these pages again, if some text on them isn't drawn yet. */
+  drawingOn(keys: number[]): Promise<void> | null {
+    return keys.some((key) => this.undrawnOn.has(key)) ? this.drawing : null
+  }
+
   private send<M extends Method>(method: M, args: Parameters<Api[M]>, opts: { priority?: number; signal?: AbortSignal }): Promise<Awaited<ReturnType<Api[M]>>> {
     const worker = this.worker
     if (this.destroyed || !worker) return Promise.reject(new Cancelled())
@@ -191,8 +198,11 @@ export class PdfEngine {
     } else {
       if (res.undrawn) {
         const all = Promise.all([this.drawing, this.drawText(res.undrawn)]).then(() => {
-          if (this.drawing === all) this.drawing = null
+          if (this.drawing !== all) return
+          this.drawing = null
+          this.undrawnOn.clear()
         })
+        for (const { key } of res.undrawn) this.undrawnOn.add(key)
         this.drawing = all
       }
       p.resolve(res.result)
