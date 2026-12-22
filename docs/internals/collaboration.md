@@ -155,6 +155,18 @@ While a document is shared from the app, its session is also kept in a file on t
 
 **It goes when sharing ends**, however that happens. What was still waiting then isn't sent any more, only the ending. The host never got those changes, so whoever made one is told it didn't arrive, and nobody who was just joining is given a copy that has it. After a crash the file is left, and the next launch deletes it (`clear_left`), since nothing can resume it. What the host hadn't saved is in crash recovery, as for any document. Files that another Writan has open or a later one wrote are left alone.
 
+## Removing someone
+
+The host removes a guest from the Share panel, whether they're connected or away. What goes is their seat: the secret they got when they were let in, which their copy comes back with and their agents join with. The host keeps only its SHA-256 (`hashed` in `relay.rs`), and so does the session's file.
+
+**The relay decides, under its one lock.** It has every seat of a session, and which connection and client id came with which. `Relay::remove` marks the seat as removed, tells everyone connected with it (`{"t":"end","reason":"removed"}`), the guest's agents too, and closes them. The seat is checked again with each hello, so someone who was let through just before doesn't get in. A second removal does nothing. The host's page hears `removed` with the client ids, and takes them off its list.
+
+The app calls `collab_remove`, which also turns away the guest's agents that still wait to be let in (`end_seat` in `mod.rs`), and changes the code: they know it. Its key stops working at once. When the directory can't give a new code, the old one stays dead and the panel says so. Everyone else's seats go on working.
+
+A guest who dials with a removed seat gets the error `removed`, not `no-seat`. Their tab stays, as an unsaved copy with everything they typed, and the bar says whether some of it wasn't sent. To come back they need the new code and to be let in, which gives them another seat.
+
+A client id is the guest's own choice, and so are the name and agent it shows. So the host's list says who someone says they are, and removing goes by the seat behind it.
+
 ## When sharing stops
 
 The others' last changes are usually still on their way: a copy sends one at a time. So before the host stops sharing, closes the tab, quits or installs an update, its page gets them first (`collect` in `session.ts`):
