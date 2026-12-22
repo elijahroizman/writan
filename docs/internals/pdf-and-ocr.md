@@ -78,7 +78,13 @@ To show a page, PDFium draws each form field and mark that has no drawing (`/AP`
 
 Fields that came in with inserted pages join the form only when a save writes them into the `/AcroForm` (`joinFields`), and until then PDFium's form finds one only on a page it has been shown, and can't draw it elsewhere: its fonts are in the `/AcroForm` to be. So `restoreParents` notes each inserted widget that's part of a bigger field, with its parent and its page, and a field like that is filled in a form that's shown every page it's on (`fillEverywhere`), which draws the answer on each of them.
 
-A duplicated page with fields comes in the same way, from a copy of the document (`duplicate`): its fields start with the same answers, get names the form doesn't use (`Name_2`), and are answered on their own. PDFium's own copy of the page leaves its fields out of the form, where the first field of that name gets their answers. `tests/stress/ui/pdf-duplicate-form.mjs` checks this.
+**Duplicated pages.** PDFium copies a page's fields without telling the form, where the first field of that name then gets their answers. So the copies get names the form doesn't use (`Name_2`), join the form at the next save, and are answered on their own, starting with the same answers.
+
+- When each field is one object with its box, PDFium copies the page in place and `renameFields` gives the copies their names.
+- PDFium can't reach a field above its boxes. A page with such fields comes in as an inserted one does, from what PDFium saves of the document, of which only the page tree and what that page uses is opened again.
+- The journal of edits keeps the names given, so a recovered document has the same ones. A name a save may have put in the file isn't given again (`fieldNames`).
+
+`tests/stress/ui/pdf-duplicate-form.mjs` checks this.
 
 PDFium also adds an overlay (`/RO`) to marks to redact when it draws them, which `settleDrawings` takes out too. An annotation kept in the page's list itself, not as an object of its own, has no number until PDFium makes it an object, so those are noted by their place in the list.
 

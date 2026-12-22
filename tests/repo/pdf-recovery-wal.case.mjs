@@ -298,6 +298,17 @@ test('session annotation identity survives a journal drain but never crosses pag
   assert.equal(journal.createdHere(10, 'note'), false)
 })
 
+test('a duplicated page gets the names its fields had', async () => {
+  const calls = []
+  const pages = [{ key: 1 }]
+  const engine = { async call(method, args) { calls.push([method, ...args]); return { pages: [{ key: 1 }, { key: 2 }], names: {} } } }
+  const replay = (op) => replayPdfWal(engine, pages, [JSON.stringify({ v: 1, ops: [op] })])
+  assert.equal((await replay({ t: 'duplicatePage', page: 0, names: { Name: 'Name_2' } })).pages.length, 2)
+  assert.equal((await replay({ t: 'duplicatePage', page: 0 })).failed, false)
+  assert.deepEqual(calls, [['duplicate', 1, { Name: 'Name_2' }], ['duplicate', 1, undefined]])
+  assert.equal((await replay({ t: 'duplicatePage', page: 0, names: { Name: 2 } })).failed, true)
+})
+
 test('comment edits replay on the marks they were made on, and only put back what was taken away', async () => {
   const annot = (id, num, contents, x) => ({ id, num, type: 1, box: { x, y: 0, w: 20, h: 20 }, raw: { id, type: 1, contents, rect: { origin: { x, y: 0 }, size: { width: 20, height: 20 } } } })
   // Names given when the file was opened again, so the journal's are found by what the marks say.

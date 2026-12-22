@@ -34,7 +34,8 @@ export type PdfWalOp =
   | { t: 'setField'; page: number; target: AnnotLocator; value: PdfFieldValue }
   | { t: 'rotate'; pages: number[]; turns: number }
   | { t: 'movePage'; from: number; to: number }
-  | { t: 'duplicatePage'; page: number }
+  /** `names`: what the copy's form fields are called, by the ones they're copied from. */
+  | { t: 'duplicatePage'; page: number; names?: Record<string, string> }
   | { t: 'insertBlank'; at: number; width: number; height: number }
   | { t: 'deletePages'; indices: number[] }
 
@@ -267,7 +268,7 @@ function validOp(op: unknown): op is PdfWalOp {
     case 'movePage':
       return isIndex(op.from) && isIndex(op.to)
     case 'duplicatePage':
-      return isIndex(op.page)
+      return isIndex(op.page) && (op.names === undefined || (isRecord(op.names) && Object.values(op.names).every((x) => typeof x === 'string')))
     case 'insertBlank':
       return isIndex(op.at) && positive(op.width) && positive(op.height)
     case 'deletePages':
@@ -408,7 +409,7 @@ export async function replayPdfWal(
           case 'duplicatePage': {
             const key = keyAt(op.page)
             if (key === null) throw new Error(`duplicatePage ${op.page} out of range`)
-            pages = await engine.call('duplicate', [key], { priority: Priority.action })
+            pages = (await engine.call('duplicate', [key, op.names], { priority: Priority.action })).pages
             applied++
             break
           }

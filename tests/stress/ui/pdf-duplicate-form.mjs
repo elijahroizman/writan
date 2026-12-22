@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { makePdf, mark, marksIn } from '../gen/comments-pdf.mjs'
 import { launch, start, open, done, TMP } from './harness.mjs'
 
-const { decodeString, get, parse, refOf } = await import('../../../src/editors/pdf/engine/relink.ts')
+const { decodeString, entries, get, parse, refOf } = await import('../../../src/editors/pdf/engine/relink.ts')
 
 const widget = (y, body) => `<< /Type /Annot /Subtype /Widget /F 4 /P 3 0 R /Rect [72 ${y} 300 ${y + 20}] ${body} >>`
 const on = '<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Length 14 >>\nstream\n0 0 20 20 re f\nendstream'
@@ -37,6 +37,55 @@ const pdf = makePdf([
 mkdirSync(TMP, { recursive: true })
 const file = join(TMP, 'duplicate-form.pdf')
 writeFileSync(file, pdf, 'latin1')
+
+/** Two pages: `Both` on each of them, its list of boxes an object of its own, and a note whose popup is in page 1's list itself. */
+const across = makePdf([
+  '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 9 0 R] /DR << /Font << /H 10 0 R >> >> /DA (/H 12 Tf 0 g) >> >>',
+  '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [6 0 R 11 0 R << /Type /Annot /Subtype /Popup /Rect [612 600 792 720] /Parent 11 0 R >>] >>',
+  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [7 0 R 9 0 R] >>',
+  '<< /FT /Tx /T (Both) /DA (/H 12 Tf 0 g) /Kids 8 0 R >>',
+  widget(700, '/Parent 5 0 R'),
+  widget(700, '/Parent 5 0 R'),
+  '[6 0 R 7 0 R]',
+  widget(600, '/FT /Tx /T (Second page) /V (a secret) /DA (/H 12 Tf 0 g)'),
+  '<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>',
+  mark('Text', [500, 700, 520, 720], '/F 28 /T (Ada) /Contents (Popup in the list)'),
+])
+/** One page whose field is one object with its box, which PDFium copies by itself. */
+const simple = makePdf([
+  '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DR << /Font << /H 5 0 R >> >> /DA (/H 12 Tf 0 g) >> >>',
+  '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>',
+  widget(700, '/FT /Tx /T (Name) /DA (/H 12 Tf 0 g)'),
+  '<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>',
+])
+/** The same, but its form also has a `Name_2` that's on no page. */
+const ghost = makePdf([
+  '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 6 0 R] /DR << /Font << /H 5 0 R >> >> /DA (/H 12 Tf 0 g) >> >>',
+  '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>',
+  widget(700, '/FT /Tx /T (Name) /DA (/H 12 Tf 0 g)'),
+  '<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>',
+  widget(700, '/FT /Tx /T (Name_2) /V (on no page) /DA (/H 12 Tf 0 g)'),
+])
+const plain = makePdf(['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>'])
+const simpleFile = join(TMP, 'duplicate-simple.pdf')
+writeFileSync(simpleFile, simple, 'latin1')
+
+/** The form's fields by name, with their answers and how many boxes each has, and whether a page has every box. */
+function formOf(bytes) {
+  const p = parse(bytes)
+  const form = p.resolve(get(p.catalog, 'AcroForm'))
+  const onPages = new Set(p.pages().flatMap((n) => p.listOf(get(p.dictOf(n), 'Annots'))))
+  const out = {}
+  for (const n of p.listOf(get(form, 'Fields'))) {
+    const d = p.dictOf(n)
+    const kids = get(d, 'Kids') ? p.listOf(get(d, 'Kids')) : [n]
+    out[p.nameOf(n)] = [decodeString(get(d, 'V')?.text.trim() ?? '()'), kids.length, kids.every((k) => onPages.has(k))]
+  }
+  return { fields: out, fonts: [...entries(p.resolve(get(p.resolve(get(form, 'DR')) ?? { text: '<<>>', mask: '<<>>' }, 'Font')) ?? { text: '<<>>', mask: '<<>>' }).keys()] }
+}
 
 const { browser, page, logs } = await launch({
   scale: 1,
@@ -155,6 +204,71 @@ try {
     const [note, mine] = [...marks].find(([, m]) => m.Subtype === '/Text')
     assert.equal(parseInt(marks.get(parseInt(mine.Popup)).Parent), note, `page ${i + 1}: the popup is this note’s`)
   }
+  // Straight through the engine: each step on a freshly opened file, and what's saved at the end.
+  const run = async (file, steps) =>
+    Uint8Array.from(
+      await page.evaluate(
+        async ([file, others, steps]) => {
+          const engine = [...window.__pdfEngines].at(-1)
+          const bytes = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0)).buffer
+          let { pages } = await engine.call('open', [bytes(file), ''])
+          for (const [method, at, extra] of steps) {
+            const key = pages[at]?.key
+            if (method === 'duplicate') pages = (await engine.call('duplicate', [key])).pages
+            else if (method === 'delete') pages = (await engine.call('deletePages', [[key]])).pages
+            else if (method === 'insert') pages = (await engine.call('insertPdfs', [at, [{ name: 'other.pdf', bytes: bytes(others[extra]) }]])).pages
+            else if (method === 'type') {
+              const field = (await engine.call('annotations', [key])).find((a) => a.field)
+              await engine.call('setField', [key, field.raw, { text: extra }])
+            }
+          }
+          return [...new Uint8Array(await engine.call('save', []))]
+        },
+        [file, { across, simple }, steps],
+      ),
+    )
+  // Only the copied page's box comes along, and a popup in the list itself doesn't break the file.
+  let saved = formOf(await run(across, [['duplicate', 0], ['type', 1, 'copy']]))
+  assert.deepEqual(saved.fields, { Both: ['', 2, true], 'Second page': ['a secret', 1, true], Both_2: ['copy', 1, true] })
+  saved = formOf(await run(plain, [['insert', 1, 'across']]))
+  assert.deepEqual(saved.fields.Both, ['', 2, true])
+  // A name the form has for a field that's on no page isn't used either.
+  saved = formOf(await run(ghost, [['duplicate', 0], ['type', 1, 'copy'], ['duplicate', 0]]))
+  assert.deepEqual(saved.fields, { Name: ['', 1, true], Name_2: ['on no page', 1, false], Name_3: ['copy', 1, true], Name_4: ['', 1, true] })
+  // A deleted page's answers stay out of the file.
+  const kept = await run(across, [['type', 1, 'gone too'], ['delete', 1], ['duplicate', 0]])
+  assert.deepEqual(Object.keys(formOf(kept).fields).sort(), ['Both', 'Both_2'])
+  assert.ok(formOf(kept).fields.Both_2[2] && !Buffer.from(kept).includes('a secret'))
+  // A copy of an inserted page keeps its form's fonts once the page it's from is gone.
+  for (const from of ['simple', 'across']) {
+    saved = formOf(await run(plain, [['insert', 1, from], ['duplicate', 1], ['delete', 1]]))
+    assert.deepEqual(saved.fonts, ['H'], `${from}: its fonts are in the form`)
+  }
+
+  // After a crash the copy's fields have the names they had, also when a save knew them before.
+  await open(page, simpleFile)
+  await on1(1).locator('.form-field').first().waitFor()
+  await duplicate(1, 2)
+  await page.evaluate(() => {
+    const s = window.__workspace.useWorkspace.getState()
+    return s.save(s.activeId)
+  })
+  await view.getByLabel('Page number').fill('2')
+  await page.keyboard.press('Enter')
+  await view.locator('.block, section', { hasText: 'Page 2' }).first().waitFor()
+  await view.getByRole('button', { name: 'Delete', exact: true }).click()
+  await view.locator('.canvas-bar').getByText('/ 1', { exact: true }).waitFor()
+  await duplicate(1, 2)
+  await on1(2).locator('.form-field').first().waitFor()
+  await type(2, 0, 'typed on the copy')
+  // Not Name_2, which the saved file's form still has.
+  await until(2, { Name_3: ['typed on the copy', true] })
+  await page.waitForTimeout(1500)
+  await page.reload()
+  await on1(2).locator('.form-field').first().waitFor()
+  assert.equal(await page.getByText('PDF recovery was incomplete').count(), 0)
+  await until(2, { Name_3: ['typed on the copy', true] }, 'the answer is back after a crash')
+  await until(1, { Name: ['', false] })
   console.log('Fields on a duplicated page show and keep their own answers.')
 } finally {
   await done(browser, logs)
