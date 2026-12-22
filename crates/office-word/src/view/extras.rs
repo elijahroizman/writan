@@ -339,6 +339,8 @@ pub struct Extras {
     /// Two paragraphs are apart by the space after the first and the space before the second
     /// together, not by the larger of them (`w:doNotUseHTMLParagraphAutoSpacing`).
     pub adds_spacing: bool,
+    /// Even pages have headers and footers of their own (`w:evenAndOddHeaders`).
+    pub even_headers: bool,
     /// The notes' numbers, in the order the text references them (notes.rs).
     pub note_numbers: super::notes::NoteNumbers,
     /// The document's number formats for footnote and endnote marks (`w:numFmt`), when set.
@@ -371,6 +373,7 @@ impl Extras {
                 }
             }
             out.adds_spacing = s.root.child(ns::W, "compat").and_then(|c| toggle(c, "doNotUseHTMLParagraphAutoSpacing")).unwrap_or(false);
+            out.even_headers = toggle(&s.root, "evenAndOddHeaders").unwrap_or(false);
             let format = |pr: &str| s.root.path(ns::W, &[pr, "numFmt"]).and_then(val).map(str::to_string);
             out.footnote_format = format("footnotePr");
             out.endnote_format = format("endnotePr");

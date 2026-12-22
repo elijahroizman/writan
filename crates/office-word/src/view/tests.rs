@@ -3552,3 +3552,45 @@ fn a_table_styles_spacing_counts_over_the_documents_and_under_the_paragraphs() {
     v.set_selection(Selection::caret(Pos::new(Path(vec![0, 1, 0, 0]), 0)));
     assert_eq!(v.state_now().indents.after, Some(0));
 }
+
+#[test]
+fn even_pages_have_their_own_header_only_when_the_document_says_so() {
+    // Three pages, with a header for even pages and one for the others.
+    let page = |t: &str| format!(r#"<w:p><w:r><w:t>{t}</w:t></w:r><w:r><w:br w:type="page"/></w:r></w:p>"#);
+    let mut pkg = office_core::opc::Package::read(&markup_bytes(&(page("One") + &page("Two")))).unwrap();
+    let main = "word/document.xml";
+    let mut rels = pkg.rels(main).unwrap();
+    let mut refs = String::new();
+    for kind in ["default", "even"] {
+        let part = format!("header_{kind}.xml");
+        let xml = format!(r#"<w:hdr xmlns:w="{}"><w:p><w:r><w:t>{kind}</w:t></w:r></w:p></w:hdr>"#, ns::W);
+        pkg.put(&format!("word/{part}"), xml.into_bytes(), "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml");
+        let id = rels.add("http://schemas.openxmlformats.org/officeDocument/2006/relationships/header", &part, false);
+        refs += &format!(r#"<w:headerReference xmlns:r="{}" w:type="{kind}" r:id="{id}"/>"#, ns::R);
+    }
+    pkg.put_rels(main, &rels);
+    let text = String::from_utf8(pkg.part(main).unwrap().to_vec()).unwrap();
+    let at = text.rfind("<w:sectPr").and_then(|i| Some(i + text[i..].find('>')? + 1)).unwrap();
+    pkg.replace(main, format!("{}{refs}{}", &text[..at], &text[at..]).into_bytes()).unwrap();
+
+    let headers = |pkg: &office_core::opc::Package| -> Vec<Option<String>> {
+        let mut host = FixedMeasurer::default();
+        let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+        v.layout(&mut host);
+        v.pages
+            .iter()
+            .map(|p| {
+                Some(match &v.blocks(StoryId::Story(p.header?))[0] {
+                    Block::Paragraph(p) => p.plain_text(),
+                    _ => unreachable!(),
+                })
+            })
+            .collect()
+    };
+    let shown = |kinds: [&str; 3]| kinds.map(|k| Some(k.to_string())).to_vec();
+    assert_eq!(headers(&pkg), shown(["default"; 3]));
+    let settings = format!(r#"<w:settings xmlns:w="{}"><w:evenAndOddHeaders/></w:settings>"#, ns::W);
+    pkg.put("word/settings.xml", settings.into_bytes(), "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml");
+    pkg.relate(main, "settings", "word/settings.xml").unwrap();
+    assert_eq!(headers(&pkg), shown(["default", "even", "default"]));
+}
