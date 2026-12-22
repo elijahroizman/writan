@@ -544,8 +544,9 @@ export const collabHooks = {
   keeper: (_tabId: string): string | null => null,
   /** Whether such a tab has lost its connection to them, so its changes wait here. */
   offline: (_tabId: string): boolean => false,
-  /** For such a tab, waits a moment for what was done here to reach them; true once it has. */
-  settled: async (_tabId: string): Promise<boolean> => false,
+  /** For such a tab, waits a moment (3 seconds, or `within` ms) for what was done here to reach them;
+   * true once it has. */
+  settled: async (_tabId: string, _within?: number): Promise<boolean> => false,
   /** For a tab that shares its document: gets what the others haven't sent yet, for a few seconds
    * at most, and takes no more of their changes, so that what's saved next has all that count.
    * Returns how to call it off: the tab goes on sharing, and their changes count again. */

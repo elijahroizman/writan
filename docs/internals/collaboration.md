@@ -201,7 +201,7 @@ While a document is shared from the app, its session is also kept in a file on t
 Coming back needs the guest's Writan to stay open. If it goes while something is unsent, [crash recovery](../../src/lib/recovery.ts) has their copy: the document as they had it, everyone's changes and their own unsent ones. At the next launch it opens as an unsaved document named “… (your copy)” (`guest` in `RecoveredDoc`). It isn't shared, and nothing merges it into the shared one.
 
 - **After a crash** it's there by itself, up to about a second before.
-- **When they quit**, Writan first waits up to 3 seconds for the changes to go. If they don't, it says what it keeps and what becomes of it, with **Quit** and **Cancel** (`confirmCopiesKept` in `App.tsx`). **Install and restart** does the same.
+- **When they quit**, Writan first waits up to 3 seconds for the changes to go. If they don't, it says what it keeps and what becomes of it, with **Quit** and **Cancel** (`guestCopies` in `App.tsx`). It looks again after the answer, and keeps nothing that has gone meanwhile. **Install and restart** does the same, and keeps no copy of a shared document that the person sharing has everything of (`leaveOut` in `recoveryQuit.ts`).
 - **In a browser** nothing is kept. Closing the page while something is unsent brings up the browser's own question, and leaving anyway loses it.
 
 Closing only the tab still asks whether to save a copy, and keeps nothing.
