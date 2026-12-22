@@ -43,6 +43,8 @@ export interface Thread extends Note {
   replies: Note[]
   resolved: boolean
   anchor: Anchor
+  /** While shared, where its text is in each paragraph it's in, as the engine says. */
+  at?: { blockId: string; start: number; end: number }[]
 }
 
 const parse = (xml: string) => new DOMParser().parseFromString(xml, 'application/xml')

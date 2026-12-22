@@ -123,6 +123,7 @@ const sharing = [
   'tests/stress/ui/agents-undo.mjs',
   'tests/stress/ui/collab-conflicts.mjs',
   'tests/stress/ui/collab-stop.mjs',
+  'tests/stress/ui/collab-comments.mjs',
   'tests/stress/ui/collab.mjs',
   'tests/stress/ui/agents-ask.mjs',
   'tests/stress/ui/agents.mjs',
