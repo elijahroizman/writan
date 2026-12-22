@@ -168,9 +168,13 @@ Once a person is in, their app and the host's can swap ids over the connection t
 2. The host's app answers with `{ people, name, sig }`, only if it has invitations on too. Otherwise it closes the stream without a word.
 3. The guest's app sends its own.
 
-So neither gives its id or name to someone who doesn't want to swap. **What does show is that invitations are on**: whoever is let in, or lets someone in, can find that out by asking or being asked. Either side may start a swap later, for when someone turns invitations on while they're connected. A swap gets 10 seconds, and one that fails or stalls leaves the document's connection alone.
+So neither gives its id or name to someone who doesn't want to swap. **What does show is that invitations are on**: whoever is let in, or lets someone in, can find that out by asking or being asked. Either side starts one later, when its person turns invitations on while they're connected. A swap gets 10 seconds, and one that fails or stalls leaves the document's connection alone.
 
 `people` is the id of `people.key`, a key only for this. `sig` signs that id with the side it's from, both endpoint ids and the session, so it can't be used for another connection or sent back as the other's. Agents and guests in a browser don't take part.
+
+**One person, one id.** Each side holds the other to the first id it proves, until Writan quits (`People::said`). It can't be one per connection: a guest comes back with its seat, and a guest's app finds its host again, without anyone being asked. Someone could then bring a new made-up id each time and fill the list. So a guest is known by the seat its host gave it, and a host by the endpoint and session its guest dialed, which are what the other side can't change.
+
+**At most 500 people** (`MAX_PEOPLE`), blocked ones included. Nobody is dropped to make room. Whoever comes next isn't added, and `People` says so by name, for the page to tell the person.
 
 Each app keeps the other in `people.json` once it has both sent and received. If the connection drops in between, only one of them does, and it's put right the next time they meet. Both files are in `<app data>/collab/`, readable only by their owner, and written so that a power cut leaves the old one or the new one (`store.rs` has the same rules). One that can't be read is left as it is, not started over, since it may say who is blocked.
 
