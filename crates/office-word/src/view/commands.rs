@@ -853,7 +853,7 @@ impl WordView {
 
     /// Deletes `sel` with [`Self::delete_sel`], then runs `op` on the story's blocks at the
     /// resulting caret and folds its edit in.
-    fn replace_sel(&mut self, sel: &Selection, op: impl FnOnce(&mut Vec<Block>, &Selection) -> Edit) -> Edit {
+    pub(super) fn replace_sel(&mut self, sel: &Selection, op: impl FnOnce(&mut Vec<Block>, &Selection) -> Edit) -> Edit {
         let mut e = self.delete_sel(sel);
         let at = e.selection.as_ref().map(|s| s.focus.clone()).unwrap_or_else(|| sel.focus.clone());
         let mut e2 = op(self.blocks_mut(self.story), &Selection::caret(at.clone()));

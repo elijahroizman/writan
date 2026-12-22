@@ -7,6 +7,7 @@ mod agents;
 mod collab;
 mod commands;
 pub mod extras;
+mod fields;
 mod fingerprint;
 pub mod history;
 pub mod math;
@@ -36,6 +37,7 @@ use crate::{word, StoryKind, Words};
 pub(crate) use commands::same_block;
 pub use commands::{image_size, BorderScope, LinkedCell, Move, TableOp, Toggle, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
 use extras::Extras;
+pub use fields::FieldsUpdated;
 use resolve::{emu_px, PageFields, WordResolver};
 pub use state::*;
 
