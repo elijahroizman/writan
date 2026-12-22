@@ -6,6 +6,7 @@
 mod agents;
 mod collab;
 mod commands;
+mod comments;
 pub mod extras;
 mod fields;
 mod fingerprint;
@@ -36,6 +37,7 @@ use crate::sections::Section;
 use crate::{word, StoryKind, Words};
 pub(crate) use commands::same_block;
 pub use commands::{image_size, BorderScope, LinkedCell, Move, TableOp, Toggle, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
+pub(crate) use comments::unmark;
 use extras::Extras;
 pub use fields::FieldsUpdated;
 use resolve::{emu_px, PageFields, WordResolver};
@@ -224,6 +226,8 @@ pub struct WordView {
     pub(crate) recovery_marked: Option<Vec<String>>,
     /// Changes to the layer's tables to send with the next shared change.
     pub(crate) collab_extra: Vec<serde_json::Value>,
+    /// The document's comments, from when it's first shared. Until then the page keeps them.
+    pub(crate) comments: Option<Box<comments::Comments>>,
     /// Host-owned steps returned by the latest undo/redo, in the order the host should apply them.
     pub(crate) external_steps: Vec<String>,
     /// Whose edits these are, for the tracked changes they make (see `track`).
@@ -749,6 +753,7 @@ impl WordView {
             journal: None,
             recovery_marked: None,
             collab_extra: Vec::new(),
+            comments: None,
             external_steps: Vec::new(),
             author: String::new(),
             now: None,
@@ -772,7 +777,10 @@ impl WordView {
         // Each paragraph keeps an id from save to save, for version history (history.rs).
         self.assign_para_ids();
         self.order_note_ids();
-        Compiler::new().with_layer(Words).write_as::<Docx>(&self.doc)
+        let unmarked = self.mark_comments();
+        let bytes = Compiler::new().with_layer(Words).write_as::<Docx>(&self.doc);
+        self.unmark_comments(unmarked);
+        bytes
     }
 
     pub fn mark_saved(&mut self) {

@@ -1,6 +1,8 @@
 //! Word documents in the app, as WebAssembly: `WordDoc` opens bytes, draws pages as display
 //! lists (JSON), takes editing commands and saves. Only Word's reader and writer are linked.
 
+mod command;
+
 use office_engine::pos::{Path, Pos, Selection};
 use office_word::view::{BorderScope, Move, ParaIndents, SpellDelta, TableOp, Toggle, WordView};
 use office_word::{ListKind, NoteKind, StoryKind};
@@ -23,16 +25,35 @@ pub struct WordDoc {
 
 /// A paragraph for `insertParagraphs`: its text, and its style id if it has one of its own.
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Debug))]
 struct NewPara {
     text: String,
     #[serde(default)]
     style: Option<String>,
 }
 
-/// A command from the editor.
-#[derive(Deserialize)]
-#[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
-enum Cmd {
+/// The commands, and for the tests the same ones as serde reads them with a tag (see `command`).
+macro_rules! commands {
+    ($($commands:tt)*) => {
+        #[derive(Deserialize)]
+        #[cfg_attr(test, derive(Debug))]
+        #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+        enum Cmd { $($commands)* }
+
+        #[cfg(test)]
+        mod tagged {
+            use super::*;
+
+            #[derive(Debug, Deserialize)]
+            #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
+            #[allow(dead_code)]
+            pub enum Cmd { $($commands)* }
+        }
+    };
+}
+
+// The commands from the editor: `{ "cmd": "find", "query": … }`.
+commands! {
     Click {
         page: usize,
         x: f64,
@@ -732,6 +753,24 @@ impl WordDoc {
         self.view.recovery_marked(ids);
     }
 
+    /// The comments (see the view's `comments`), from when the document is first shared; until then
+    /// the page keeps them.
+    pub fn comments(&self) -> Option<String> {
+        self.view.comments().map(|c| json(&c))
+    }
+
+    /// Does something to a comment, once `comments` keeps them (the view's `comment`): `op` is JSON.
+    /// Returns the comment's id, or nothing when it isn't there any more.
+    pub fn comment(&mut self, op: &str) -> Option<String> {
+        self.view.comment(serde_json::from_str(op).ok()?)
+    }
+
+    /// Two numbers that go up when a comment changes, and when one changes or moves.
+    #[wasm_bindgen(js_name = commentsVersion)]
+    pub fn comments_version(&self) -> Option<Vec<f64>> {
+        self.view.comments_version().map(|(said, moved)| vec![said as f64, moved as f64])
+    }
+
     /// Goes up whenever `revisions` may give a different list, so the host can keep the one it has.
     #[wasm_bindgen(js_name = revisionsVersion)]
     pub fn revisions_version(&mut self) -> f64 {
@@ -778,7 +817,7 @@ impl WordDoc {
 
     /// Runs an editing command (JSON); returns its result as JSON (`null` for most).
     pub fn command(&mut self, cmd: &str) -> Result<String, JsError> {
-        let cmd: Cmd = serde_json::from_str(cmd).map_err(err)?;
+        let cmd: Cmd = command::read(cmd).map_err(err)?;
         // Overlay-only marks do not move text and must not force a progressively opened
         // document through a complete layout just to underline spelling or comments.
         if !matches!(cmd, Cmd::SetMarks { .. } | Cmd::PatchMarks { .. }) {

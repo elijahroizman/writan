@@ -2,6 +2,7 @@
 // paragraphs, finding text in them, highlighting ranges, selecting text, and the saved file.
 // Offsets here are JavaScript string offsets into each paragraph's text.
 
+import { sorted, type CommentOp, type EngineComment, type SharedComments } from '../../editors/docx/sharedComments'
 import type { WordEngine } from './engine'
 
 export interface ParagraphInfo {
@@ -44,8 +45,13 @@ export interface CommentEditor {
   setHighlights(name: string, ranges: HighlightRange[], opts: HighlightOptions): void
   clearHighlights(name: string): void
   getHighlightsAt(x: number, y: number): { name: string; index: number; rect: { left: number; top: number; width: number; height: number } }[]
-  selectMatch(m: TextMatch): { ok: boolean }
+  selectMatch(m: Omit<TextMatch, 'paragraphIndex'>): { ok: boolean }
   scrollToAnchor(a: { paraId: string }): void
+  /** Two numbers that go up when a comment changes, and when one changes or moves. Null until the document is first shared: the engine keeps the comments from then on. */
+  sharedVersion(): [number, number] | null
+  shared(): SharedComments | null
+  /** Does something to a comment the engine keeps. Answers its id, or null when it isn't there any more. */
+  comment(op: CommentOp): string | null
   /** Puts the keyboard back in the document. */
   focus(): void
   /** The selection's first line on screen. */
@@ -129,6 +135,15 @@ export function commentEditor(engine: WordEngine): CommentEditor {
       engine.runAndReveal({ cmd: 'select', anchor: [pathOf(m.blockId), m.start], focus: [pathOf(m.blockId), m.end] })
       return { ok: true }
     },
+    sharedVersion: () => {
+      const v = engine.doc.commentsVersion()
+      return v ? [v[0], v[1]] : null
+    },
+    shared: () => {
+      const json = engine.doc.comments()
+      return json === undefined ? null : sorted(JSON.parse(json) as EngineComment[])
+    },
+    comment: (op) => engine.comment(op),
     focus: () => engine.focus(),
     selectionRect: () => {
       const r = engine.overlay.rects[0]

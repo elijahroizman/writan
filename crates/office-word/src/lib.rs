@@ -555,23 +555,17 @@ pub fn add_comment(
 /// Removes a comment and its marks in the text.
 pub fn remove_comment(doc: &mut Document, id: &str) {
     word_mut(doc).comments.retain(|c| c.id != id);
-    let mine = |el: &Element| {
-        let is_mark =
-            el.in_ns(ns::W) && matches!(el.local.as_str(), "commentRangeStart" | "commentRangeEnd") && el.attr_ns(ns::W, "id") == Some(id);
-        let is_ref = el.is(ns::W, "r") && el.child(ns::W, "commentReference").is_some_and(|r| r.attr_ns(ns::W, "id") == Some(id));
-        is_mark || is_ref
-    };
-    fn walk(blocks: &mut [Block], mine: &dyn Fn(&Element) -> bool) {
+    fn walk(blocks: &mut [Block], gone: &dyn Fn(&str) -> bool) {
         for b in blocks {
             match b {
-                Block::Paragraph(p) => p.content.retain(|i| !matches!(i, Inline::Raw { xml } if mine(xml))),
-                Block::Table(t) => t.rows.iter_mut().flat_map(|r| &mut r.cells).for_each(|c| walk(&mut c.blocks, mine)),
+                Block::Paragraph(p) => p.content.retain_mut(|i| if let Inline::Raw { xml } = i { !view::unmark(xml, gone) } else { true }),
+                Block::Table(t) => t.rows.iter_mut().flat_map(|r| &mut r.cells).for_each(|c| walk(&mut c.blocks, gone)),
                 Block::Raw { .. } => {}
             }
         }
     }
     if let Body::Flow { blocks } = &mut doc.body {
-        walk(blocks, &mine);
+        walk(blocks, &|x| x == id);
     }
 }
 
