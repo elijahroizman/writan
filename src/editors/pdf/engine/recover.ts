@@ -17,11 +17,15 @@ export interface Recovered {
   /** The whole pages it opens with, and how many others it found that weren't. */
   pages: number
   lost: number
+  /** Whether the file ends before its "%%EOF", as one cut off does; else it was damaged some other way. */
+  cut: boolean
 }
 
 /** Why a file can't be recovered: no whole page in it, encrypted and missing the /ID its key is
- *  made from (revisions 2 to 4), or encrypted with another password than the one given. */
-export type Unrecoverable = 'no-pages' | 'locked' | 'password'
+ *  made from (revisions 2 to 4), encrypted with another password than the one given, or nothing
+ *  this can help with (no objects at all, as in a file that isn't a PDF, or another security
+ *  handler than the password one), where the reader's own error says more. */
+export type Unrecoverable = 'no-pages' | 'locked' | 'password' | 'not-mine'
 
 const isSpace = (c: number) => c === 0x20 || c === 0x0a || c === 0x0d || c === 0x09 || c === 0x0c || c === 0x00
 const isDigit = (c: number) => c >= 0x30 && c <= 0x39
@@ -85,6 +89,9 @@ function plainObjects(b: Uint8Array): Map<number, Plain> {
   heads.forEach((h, k) => {
     const next = heads[k + 1]?.at ?? b.length
     const endobj = lastIndex(b, 'endobj', h.body, next)
+    // A later copy that's cut off doesn't hide an earlier one that's whole, as from an update cut short.
+    const earlier = out.get(h.num)
+    if (endobj < 0 && earlier?.whole) return
     out.set(h.num, { ...h, end: endobj >= 0 ? endobj : next, whole: endobj >= 0 })
   })
   return out
@@ -119,7 +126,7 @@ interface Value {
 export async function recoverFile(bytes: Uint8Array, password = ''): Promise<Recovered | Unrecoverable> {
   const b = bytes
   const plain = plainObjects(b)
-  if (!plain.size) return 'no-pages'
+  if (!plain.size) return 'not-mine'
   const values = new Map<number, Value>()
   const read = (o: Plain): Value => {
     let v = values.get(o.num)
@@ -194,12 +201,15 @@ export async function recoverFile(bytes: Uint8Array, password = ''): Promise<Rec
   if (!encryptNum) {
     for (const o of plain.values()) {
       const d = isWhole(o) ? read(o).dict : null
-      if (d && get(d, 'Filter')?.mask.trim() === '/Standard' && get(d, 'O') && get(d, 'U')) encryptNum = o.num
+      // An encryption dictionary: the password handler's, or another one (certificates).
+      if (d && get(d, 'Filter') && ((get(d, 'O') && get(d, 'U')) || get(d, 'Recipients') || get(d, 'SubFilter')) && (get(d, 'V') || get(d, 'R'))) encryptNum = o.num
     }
   }
   if (encryptNum) {
     const d = plain.get(encryptNum) && read(plain.get(encryptNum)!).dict
     if (!d) return 'locked'
+    // Certificates and other handlers aren't a password's to open.
+    if (get(d, 'Filter')?.mask.trim() !== '/Standard') return 'not-mine'
     const trailer = { text: `<</ID ${said.get('ID')?.text ?? '[]'}>>`, mask: `<</ID ${said.get('ID')?.mask ?? '[]'}>>` }
     // Revisions 2 to 4 make the key from the /ID, which is only in the trailer.
     if (Number(get(d, 'R')?.mask.trim()) < 5 && !said.get('ID')) return 'locked'
@@ -367,5 +377,7 @@ export async function recoverFile(bytes: Uint8Array, password = ''): Promise<Rec
     out.set(part, at)
     at += part.length
   }
-  return { bytes: out, pages: whole.length, lost: pages.length - whole.length }
+  let end = ''
+  for (let i = Math.max(0, b.length - 32); i < b.length; i++) end += String.fromCharCode(b[i])
+  return { bytes: out, pages: whole.length, lost: pages.length - whole.length, cut: !/%%EOF\s*$/.test(end) }
 }

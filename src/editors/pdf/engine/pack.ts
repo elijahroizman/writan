@@ -5,7 +5,7 @@
 // had them, so a save keeps it about as small as it was.
 
 import { security, type Security } from './crypt.ts'
-import { entries, get, mapStrings, parse, refOf } from './relink.ts'
+import { entries, get, mapStrings, parse, refOf, scanDict } from './relink.ts'
 
 /** Objects per object stream, and its size: big enough to compress well and to take few streams to
  *  write, small enough to read one quickly. */
@@ -41,7 +41,13 @@ export function usesObjectStreams(b: Uint8Array): boolean {
     if (from >= b.length) continue
     let text = ''
     for (let k = from; k < Math.min(b.length, from + 1024); k++) text += String.fromCharCode(b[k])
-    if (/^\s*\d+\s+\d+\s+obj\s*<<[^]*?\/Type\s*\/XRef(?![^\s/<>[\](){}%])/.test(text)) return true
+    // A cross-reference stream: its whole dictionary, which Acrobat writes with a long /Index before /Type.
+    const head = /^\s*\d+\s+\d+\s+obj\s*/.exec(text)
+    if (head) {
+      const d = scanDict(b, from + head[0].length, Math.min(b.length, from + head[0].length + (1 << 20)))
+      if (d && get(d, 'Type')?.mask.trim() === '/XRef') return true
+      continue
+    }
     if (!/^\s*xref/.test(text)) continue
     let trailer = text
     for (let k = from + 1024; k < Math.min(b.length, from + (1 << 20)); k++) trailer += String.fromCharCode(b[k])
