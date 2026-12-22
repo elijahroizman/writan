@@ -192,6 +192,22 @@ try {
   const refused = await agent('read_document', { document: localId })
   check('it can’t read this computer’s document by id', /No document/.test(refused), refused)
 
+  // A folder that was empty isn't known to be, once the server's away.
+  await page.evaluate(() => {
+    window.__kept = [...window.__ssh.files]
+    window.__ssh.files.clear()
+  })
+  const listing = page.locator('.explorer-tree').first()
+  const refresh = async () => {
+    await page.getByRole('button', { name: 'Folder options' }).click()
+    await page.getByRole('menuitem', { name: 'Refresh' }).click()
+  }
+  await refresh()
+  await listing.getByText('No documents in this folder.').waitFor()
+  await page.evaluate(() => (window.__ssh.offline = true))
+  await refresh()
+  check('an empty folder isn’t called empty when it can’t be read again', await listing.getByText('Can’t reach bbb').waitFor({ timeout: 3000 }).then(() => true, () => false), await listing.textContent())
+
   // Started while the server is away, the sidebar doesn't call its folder empty, and fills once it's back.
   await page.evaluate(() => localStorage.setItem('test.away', '1'))
   await page.reload()
