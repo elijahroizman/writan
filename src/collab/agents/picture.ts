@@ -126,7 +126,10 @@ export function placeTags(marks: Mark[], sizes: { w: number; h: number }[], text
       [m.x - w, m.y], [right, m.y], [m.x - w, bottom - h], [right, bottom - h], // beside
       [right - w, m.y], [m.x, bottom - h], [right - w, bottom - h], [m.x, m.y], // inside
       // Then along its edges, where the corners are taken.
-      ...[0.25, 0.5, 0.75].flatMap((k) => [m.y - h, bottom, m.y, bottom - h].map((y) => [m.x + (m.w - w) * k, y])),
+      ...[0.25, 0.5, 0.75].flatMap((k) => [
+        ...[m.y - h, bottom, m.y, bottom - h].map((y) => [m.x + (m.w - w) * k, y]),
+        ...[m.x - w, right, m.x, right - w].map((x) => [x, m.y + (m.h - h) * k]),
+      ]),
     ].map(([x, y]) => ({ x, y, w, h }))
     let best = places[0]
     let least = Infinity
