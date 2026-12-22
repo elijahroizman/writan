@@ -177,6 +177,7 @@ const ALL_SCENARIOS = [
   { name: 'long PDF, copying all text', type: 'pdf-copy', weight: 2, metrics: [ms('copyMs', 30), ...mem] },
   { name: 'normal PDF, selecting text', type: 'pdf-select', file: 'normal-paper.pdf', weight: 2, metrics: [ms('firstPaintMs', 20), ms('textMs', 20), ms('scrollMs', 25, 1.35), ms('selectMs', 30), ...mt, ...mem] },
   { name: 'normal tagged PDF with notes and attached files', type: 'pdf-reviewed', file: 'reviewed-paper.pdf', weight: 2, metrics: [ms('firstPaintMs', 20), ms('checkedMs', 25), ms('pickMs', 20), ...mt, ...mem] },
+  { name: 'normal PDF with comments, delete one, undo and save', type: 'pdf-comment', file: 'reviewed-paper.pdf', weight: 2, metrics: [ms('deleteMs', 20), ms('undoMs', 20), ms('saveMs', 15), bytes('outputBytes', 4096), ...mt, ...mem] },
   { name: 'normal PDF, zoom to sharp text', type: 'pdf-zoom', file: 'normal-paper.pdf', weight: 2, metrics: [ms('zoomMs', 25), ...mem] },
   { name: 'long PDF, zoom to sharp text', type: 'pdf-zoom', file: 'large-document.pdf', weight: 2, metrics: [ms('zoomMs', 25), ...mem] },
   { name: 'normal PDF, highlight, save and flatten', type: 'pdf-edit', file: 'normal-paper.pdf', weight: 3, metrics: [ms('firstPaintMs', 20), ...(webkit ? [] : [ms('searchMs', 25), ms('repeatSearchMs', 15)]), ms('editMs', 20), ms('saveMs', 15), ms('exportMs', 18), ...mt, ...mem] },

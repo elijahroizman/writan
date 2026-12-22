@@ -22,6 +22,8 @@ const MARKS = {
   14: mark('Text', [200, 600, 220, 620], '/F 540 /T (Ada) /Contents (Locked words)'),
   15: mark('Text', [300, 600, 320, 620], '/F 92 /T (Ada) /Contents (Only to read)'),
   16: mark('Text', [400, 600, 420, 620], '/F 28 /T (Ada) /Contents (Leave me)'),
+  // Nobody can change this one in Writan, and showing it mustn't either.
+  18: mark('Redact', [100, 300, 200, 320], '/F 4 /Contents (Hide this) /IC [0 0 0]'),
   17: mark('Text', [500, 60, 520, 80], '/F 28 /T (Ada) /Contents (At the bottom)'),
 }
 export const nums = Object.keys(MARKS).map(Number)

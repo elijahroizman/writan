@@ -2566,6 +2566,79 @@ try {
     })
     const mainThread = summarizeMainThread({ open: await finishProbe(page) })
     console.log(JSON.stringify({ type, file, firstPaintMs, checkedMs, pickMs, mainThread, errors: logs, failures }, null, 2))
+  } else if (type === 'pdf-comment') {
+    // A normal paper with comments on every page: read it through, so every page's comments have
+    // been looked at, delete a highlight, undo that, delete it for good, and save. Then edit a comment
+    // and save again. Only builds that can do that report editMs.
+    const file = target ?? `${root}generated/reviewed-paper.pdf`
+    await watchPdfWorker(page)
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas.page-base', { timeout: 60000 })
+    const pages = await page.evaluate(async () => {
+      const scroller = document.querySelector('.view[data-active="true"] .pdf-container')
+      const all = [...document.querySelectorAll('.view[data-active="true"] .canvas-bar .faint')].map((el) => Number(/^\/ (\d+)$/.exec(el.textContent.trim())?.[1])).find(Boolean)
+      for (let n = 1; n <= all; n++) {
+        // Only pages near the window are there.
+        scroller.scrollTop = ((n - 1) / all) * scroller.scrollHeight
+        const start = performance.now()
+        while (!scroller.querySelector(`.page[data-page-number="${n}"] .annot-hit`)) {
+          if (performance.now() - start > 10000) throw Error(`The comments on page ${n} didn’t show`)
+          await new Promise(requestAnimationFrame)
+        }
+      }
+      scroller.scrollTop = 0
+      return all
+    })
+    await pdfWorkerIdle(page)
+    await resetProbe(page)
+    /** Do something, and time it until the worker has answered everything it led to. */
+    const timed = async (act) => {
+      const start = await page.evaluate(() => performance.now())
+      await act()
+      await pdfWorkerIdle(page)
+      return (await page.evaluate(() => window.__pdfWorker.answeredAt())) - start
+    }
+    /** Click a highlight on page 1 whose comment has no replies: every build deletes those the same way. */
+    const pick = async () => {
+      const paper = await page.locator('.view[data-active="true"] .page[data-page-number="1"]').boundingBox()
+      const unit = paper.width / 612
+      await page.mouse.click(paper.x + 170 * unit, paper.y + (792 - 506) * unit)
+      await page.waitForSelector('.view[data-active="true"] .page[data-page-number="1"] .annot-selection', { timeout: 10000 })
+    }
+    const middle = (xs) => [...xs].sort((a, b) => a - b)[xs.length >> 1]
+    const deletes = []
+    const undos = []
+    for (let i = 0; i < 3; i++) {
+      await pick()
+      deletes.push(await timed(() => page.keyboard.press('Delete')))
+      undos.push(await timed(() => page.keyboard.press('Control+z')))
+    }
+    await pick()
+    await timed(() => page.keyboard.press('Delete'))
+    const save = () =>
+      page.evaluate(async () => {
+        const start = performance.now()
+        const ok = await window.__workspace.useWorkspace.getState().save()
+        const { files, writes } = window.__fake
+        if (!ok || !writes.length) throw Error('PDF save failed')
+        return { saveMs: performance.now() - start, outputBytes: files.get(writes.at(-1).path).length }
+      })
+    const { saveMs, outputBytes } = await save()
+    const actionsMT = await finishProbe(page)
+    const extra = {}
+    const card = page.locator('.view[data-active="true"] .annot-note')
+    const note = page.locator('.view[data-active="true"] .page[data-page-number="2"] .annot-hit').first()
+    await note.waitFor()
+    await note.dispatchEvent('pointerdown')
+    await card.waitFor()
+    if (await card.locator('[data-opens]').count()) {
+      await card.getByRole('button', { name: 'Edit comment' }).click()
+      await card.locator('textarea').fill('Changed by the benchmark')
+      extra.editMs = await timed(() => page.keyboard.press('Control+Enter'))
+      extra.savedAgainMs = (await save()).saveMs
+    }
+    const mainThread = summarizeMainThread({ actions: actionsMT })
+    console.log(JSON.stringify({ type, file, pages, deleteMs: middle(deletes), undoMs: middle(undos), saveMs, outputBytes, ...extra, mainThread, errors: logs, failures }, null, 2))
   } else if (type === 'pdf-select') {
     // A normal paper: open it, wait for its text, scroll to the middle, and drag a selection down
     // a column and into the next. Works with any build: the old text layer or the new one.
