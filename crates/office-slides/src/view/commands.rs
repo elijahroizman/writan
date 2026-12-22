@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::draw::{Boxed, Drawer, Map};
+use super::placeholder;
 use super::{find_frame, find_frame_mut, from_blocks, new_frame_id, text_blocks, Editing, SStep, Sel, SlidesView};
 
 fn px_emu(v: f64) -> Emu {
@@ -813,36 +814,19 @@ impl SlidesView {
     pub fn duplicate_frames(&mut self) {
         let ids = self.sel.frames.clone();
         let active = self.sel.active;
-        let resolved: BTreeMap<u32, Xfrm> = self
-            .slides()
-            .get(active)
-            .map(|s| {
-                s.frames
-                    .iter()
-                    .filter(|f| ids.contains(&f.id) && f.shape.xfrm.is_none())
-                    .filter_map(|f| crate::resolve_xfrm(&self.doc, s, f).map(|x| (f.id, x)))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let copies = self.copies(active, &ids);
         let mut new_ids = Vec::new();
         let seed = self.frame_seed();
         self.change_slide(active, None, |s| {
             let mut ids_alloc = IdAlloc::from_frames(&s.frames, seed);
-            let copies: Vec<Frame> = s
-                .frames
-                .iter()
-                .filter(|f| ids.contains(&f.id))
-                .cloned()
+            let copies: Vec<Frame> = copies
+                .into_iter()
                 .map(|mut f| {
-                    if f.shape.xfrm.is_none() {
-                        f.shape.xfrm = resolved.get(&f.id).cloned();
-                    }
                     renumber(&mut f, &mut ids_alloc);
                     if let Some(x) = &mut f.shape.xfrm {
                         x.x = Emu(x.x.0.saturating_add(182_880));
                         x.y = Emu(x.y.0.saturating_add(182_880));
                     }
-                    f.placeholder = None;
                     new_ids.push(f.id);
                     f
                 })
@@ -855,10 +839,22 @@ impl SlidesView {
         }
     }
 
+    /// Copies of a slide's frames `ids`, looking as they do there: a copy of a placeholder isn't one,
+    /// so it has what it inherits written out.
+    fn copies(&self, slide: usize, ids: &[u32]) -> Vec<Frame> {
+        let Some(s) = self.slides().get(slide) else { return Vec::new() };
+        let mut frames: Vec<Frame> = s.frames.iter().filter(|f| ids.contains(&f.id)).cloned().collect();
+        for f in &mut frames {
+            placeholder::write_out(&self.doc, &self.art, s, f);
+            placeholder::write_out_members(&self.doc, &self.art, s, f);
+        }
+        frames
+    }
+
     /// The selected frames, for the clipboard (JSON).
     pub fn copy_frames(&self) -> String {
         let Some(s) = self.slides().get(self.sel.active) else { return "[]".into() };
-        let mut frames: Vec<Frame> = s.frames.iter().filter(|f| self.sel.frames.contains(&f.id)).cloned().collect();
+        let mut frames = self.copies(self.sel.active, &self.sel.frames);
         let charts = (|| {
             let mut parts = Vec::new();
             visit_clipboard_charts(&mut frames, &mut |xml, chart_part| {
@@ -914,9 +910,6 @@ impl SlidesView {
         let Some(media) = media else { return "[]".into() };
         let mut origins = Vec::new();
         for f in &mut frames {
-            if f.shape.xfrm.is_none() && f.placeholder.is_some() {
-                f.shape.xfrm = crate::resolve_xfrm(&self.doc, s, f);
-            }
             strip_raw_rel_attrs(f);
             for_each_origin(f, &mut |o| {
                 origins.push(o.get().filter(|el| !names_parts(el)).map(Element::to_xml_string));
@@ -1153,7 +1146,6 @@ impl SlidesView {
                     x.height = px_emu(b.h);
                     f.shape.xfrm = Some(x);
                 }
-                f.placeholder = None;
                 members.push(f.clone());
             }
             s.frames.retain(|f| !ids.contains(&f.id));
@@ -1181,6 +1173,17 @@ impl SlidesView {
     pub fn ungroup(&mut self) {
         let Some(&id) = self.sel.frames.first() else { return };
         let active = self.sel.active;
+        // Where a placeholder's layout puts it, so one that's still there follows its layout again.
+        let mut places = BTreeMap::new();
+        if let Some(s) = self.slides().get(active) {
+            if let Some(FrameContent::Group { frames }) = s.frames.iter().find(|f| f.id == id).map(|f| &f.content) {
+                for f in frames.iter().filter(|f| f.placeholder.is_some()) {
+                    let mut bare = f.clone();
+                    bare.shape.xfrm = None;
+                    places.extend(crate::resolve_xfrm(&self.doc, s, &bare).map(|x| (f.id, x)));
+                }
+            }
+        }
         let mut out_ids = Vec::new();
         self.change_slide(active, None, |s| {
             let Some(i) = s.frames.iter().position(|f| f.id == id) else { return };
@@ -1214,7 +1217,7 @@ impl SlidesView {
                         nx.rotation = Angle::from_degrees(rot.rem_euclid(360.0));
                         nx.flip_h = b.flip_h ^ gx.flip_h;
                         nx.flip_v = b.flip_v ^ gx.flip_v;
-                        f.shape.xfrm = Some(nx);
+                        f.shape.xfrm = (places.get(&f.id) != Some(&nx)).then_some(nx);
                     }
                     out_ids.push(f.id);
                     f
