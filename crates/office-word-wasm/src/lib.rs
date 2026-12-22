@@ -565,7 +565,7 @@ impl WordDoc {
                 let para_id = p.origin.get().and_then(|o| o.attrs.iter().find(|a| a.local == "paraId").map(|a| a.value.clone()));
                 // Its style's name (none for Normal), and what Enter after it gives, for agents.
                 let (style, next) = self.view.para_style(p);
-                out.push(serde_json::json!({ "path": path.0, "text": office_engine::text::flat(p).text, "paraId": para_id, "style": style, "next": next }));
+                out.push(serde_json::json!({ "path": path.0, "text": office_engine::text::flat(p).text, "paraId": para_id, "style": style, "next": next, "startsPage": self.view.starts_page(p) }));
             }
             at = office_engine::pos::next_para(blocks, &path);
         }

@@ -2753,21 +2753,7 @@ impl WordView {
         fn read(blocks: &[Block], out: &mut Vec<String>) {
             for b in blocks {
                 match b {
-                    Block::Paragraph(p) => out.push(
-                        p.content
-                            .iter()
-                            .map(|i| match i {
-                                Inline::Text(r) => r.text.clone(),
-                                Inline::Raw { xml } if xml.is(ns::W, "fldSimple") => match xml.attr_ns(ns::W, "instr").map(str::trim) {
-                                    Some(i) if i.starts_with("PAGE") => "{page}".into(),
-                                    Some(i) if i.starts_with("NUMPAGES") => "{pages}".into(),
-                                    _ => text::OBJECT.to_string(),
-                                },
-                                Inline::Break { .. } => " ".into(),
-                                _ => text::OBJECT.to_string(),
-                            })
-                            .collect(),
-                    ),
+                    Block::Paragraph(p) => out.push(super::resolve::text_with_page_fields(p)),
                     Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).for_each(|c| read(&c.blocks, out)),
                     _ => {}
                 }

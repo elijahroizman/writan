@@ -171,11 +171,13 @@ try {
     return shot?.text ?? null
   })
   const pageBox = await page.locator('.view[data-active=true] .docx-page').first().boundingBox()
-  check('Word: a page taller than the window is left to the drawing', pageBox.height > 1000 && (await pageShot()) === null, `${pageBox.height} ${await pageShot()}`)
+  const tall = await pageShot()
+  check('Word: a page taller than the window is left to the drawing', pageBox.height > 1000 && tall === null, `${pageBox.height} ${tall}`)
   await page.setViewportSize({ width: 1400, height: 1400 })
   await page.locator('.view[data-active=true] .docx-viewport').evaluate((el) => (el.scrollTop = 0))
   await page.waitForTimeout(300)
-  check('Word: a page all on screen is a screenshot', /Page 1 of \d+, .*A screenshot/.test((await pageShot()) ?? ''), JSON.stringify({ shot: await pageShot(), box: await page.locator('.view[data-active=true] .docx-page').first().boundingBox() }))
+  const whole = await pageShot()
+  check('Word: a page all on screen is a screenshot', /Page 1 of \d+, .*A screenshot/.test(whole ?? ''), String(whole))
   await page.setViewportSize({ width: 1400, height: 1000 })
 
   // A workbook.

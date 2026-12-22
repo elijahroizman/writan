@@ -326,6 +326,14 @@ impl WordView {
         (if s.default { None } else { Some(display_name(&s.name)) }, next)
     }
 
+    /// Whether a paragraph starts a new page by its own or its style's settings ("Page break before").
+    pub fn starts_page(&self, p: &office_core::model::Paragraph) -> bool {
+        let default = || word(&self.doc).and_then(|w| w.styles.styles.iter().find(|s| s.default && s.kind == StyleKind::Paragraph));
+        let style = p.props.style.as_deref().or_else(|| default().map(|s| s.id.as_str()));
+        let own = p.origin.get().and_then(|o| o.child(office_core::xml::ns::W, "pPr"));
+        self.extras.para(style, own).page_break_before == Some(true)
+    }
+
     /// Paragraph styles to offer: the document's quick styles and the ones in use, with Word's
     /// common built-in styles.
     pub fn style_options(&self) -> Vec<StyleOption> {

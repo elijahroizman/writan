@@ -166,6 +166,8 @@ interface Para {
   style?: string | null
   /** The style id Enter gives the paragraph after it, when that's another. */
   next?: string | null
+  /** It starts a new page by its settings, rather than a break in its text. */
+  startsPage?: boolean
 }
 
 const paragraphsOf = (e: WordEngine) => JSON.parse(e.doc.paragraphs()) as Para[]
@@ -194,7 +196,7 @@ function lines(e: WordEngine, from: number, to: number, history?: History, notes
     // A table cell's paragraph says which cell: (in a table, row 2, column 3).
     const where = p.path.length >= 4 ? ` (in a table, row ${p.path[p.path.length - 3] + 1}, column ${p.path[p.path.length - 2] + 1})` : p.path.length > 1 ? ' (in a table)' : ''
     const by = p.text.trim() ? history?.label(i) : null
-    out.push(`${label(i, ids[i - 1])}${style ? ` (${style})` : ''}${where}${by ? ` {by ${by}}` : ''} ${shown(p.text)}`)
+    out.push(`${label(i, ids[i - 1])}${style ? ` (${style})` : ''}${where}${by ? ` {by ${by}}` : ''} ${p.startsPage ? '[page break]' : ''}${shown(p.text)}`)
     for (const n of notes?.get(i) ?? []) out.push(`    ↳ ${n}`)
   }
   return out
@@ -215,6 +217,22 @@ export interface ReadContext {
 function headerFooter(e: WordEngine, page: number, which: string): string | null {
   const text = e.doc.headerFooterText(page - 1, which)
   return text === undefined ? null : shown(text).trim()
+}
+
+/** Each header and footer in the document, once, with the pages it's on. */
+function headersFooters(e: WordEngine): string[] {
+  return ['Header', 'Footer'].flatMap((name) => {
+    const pages = new Map<string, number[]>()
+    for (let n = 1; n <= e.state.page.total; n++) {
+      const text = headerFooter(e, n, name.toLowerCase())
+      if (text) pages.set(text, [...(pages.get(text) ?? []), n])
+    }
+    return [...pages].map(([text, on]) => {
+      const [first, last] = [on[0], on[on.length - 1]]
+      const where = on.length === e.state.page.total ? '' : on.length === 1 ? ` on page ${first}` : on.length === last - first + 1 ? ` on pages ${first}–${last}` : ` on ${plural(on.length, 'page')}, first page ${first}`
+      return `${name}${where}: “${text}”`
+    })
+  })
 }
 
 export function readWord(e: WordEngine, args: Args, ctx: ReadContext = {}): string {
@@ -243,10 +261,7 @@ export function readWord(e: WordEngine, args: Args, ctx: ReadContext = {}): stri
   const to = Math.min(paras.length, at('to') ?? paras.length)
   const whole = from === 1 && to === paras.length
   const who = whole && history ? history.summary() : ''
-  const around = whole ? ['header', 'footer'].flatMap((which) => {
-    const text = headerFooter(e, 1, which)
-    return text ? [`The first page’s ${which}: “${text}”`] : []
-  }) : []
+  const around = whole ? headersFooters(e) : []
   return [...notes, head, ...around, ...(who ? [who] : []), ...lines(e, from, to, history, said)].join('\n')
 }
 
@@ -994,6 +1009,9 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       if (page < 1 || page > total) throw new ToolError(`There’s no page ${page}; the document has ${plural(total, 'page')}.`)
       const was = headerFooter(e, page, which)
       if (!text && was === null) return { text: `There’s no ${which} to empty.` }
+      // A page without one where others have one is a cover: setting it there would replace theirs.
+      const other = was === null ? Array.from({ length: total }, (_, i) => i + 1).find((n) => headerFooter(e, n, which) !== null) : undefined
+      if (other) throw new ToolError(`Page ${page} has no ${which} of its own, and page ${other} does. Give page: ${other} to change that one.`)
       try {
         if (e.run({ cmd: 'editHeaderFooter', page: page - 1, which }) !== true) throw new ToolError(`This document can’t have a ${which}.`)
         grouped(e, () => {
@@ -1012,7 +1030,9 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
         // The other tools work in the body.
         e.run({ cmd: 'exitHeaderFooter' })
       }
-      return { text: `${text ? `Set the ${which}` : `Emptied the ${which}`}${was ? `, which said “${clip(was)}”` : ''}. view_document shows it.` }
+      const from = text ? Array.from({ length: e.state.page.total }, (_, i) => i + 1).find((n) => headerFooter(e, n, which) !== null) : undefined
+      const hidden = from !== undefined && from > page ? ` It shows from page ${from} on: this document’s first page has none.` : ''
+      return { text: `${text ? `Set the ${which}` : `Emptied the ${which}`}${was ? `, which said “${clip(was)}”` : ''}.${hidden} view_document shows it.` }
     }
     case 'edit_picture': {
       const n = need(at('paragraph'), 'paragraph')
