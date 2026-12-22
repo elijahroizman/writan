@@ -54,7 +54,7 @@ function find(b: Uint8Array, needle: string, from = 0, to = b.length): number {
 
 /** The dictionary entries read: what leads from the pages to their fonts, and what says how a stream or the file is stored. */
 const KEEP = new Set(
-  'Type Subtype BaseFont Encoding BaseEncoding Differences DescendantFonts FontDescriptor FontFile FontFile2 FontFile3 CIDSystemInfo Ordering ToUnicode Resources Font XObject Kids Pages Root AcroForm DR Length Filter DecodeParms Predictor Columns N First W Index Size Prev XRefStm Encrypt Annots AP'.split(' '),
+  'Type Subtype BaseFont Encoding BaseEncoding Differences DescendantFonts FontDescriptor FontFile FontFile2 FontFile3 CIDSystemInfo Ordering ToUnicode Resources Font XObject Kids Pages Root AcroForm DR Length Filter DecodeParms Predictor Columns N First W Index Size Prev XRefStm Encrypt Annots AP Fields V'.split(' '),
 )
 /** Dictionaries whose every entry is read: their keys are the file's own names. */
 const ALL = new Set(['Font', 'XObject', 'N'])
@@ -708,9 +708,25 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = ''):
     }
   }
 
-  // The fonts a form's answers are drawn in.
-  const form = await pdf.get(root.get('AcroForm'))
-  if (isDict(form)) await resources(form.get('DR'), 0)
+  /** Whether an answer in the form has letters PDFium's fonts don't: they decide whether its shared fonts are used. */
+  const answersNeedFonts = async (form: Dict) => {
+    const todo: Value[] = [form.get('Fields') ?? null]
+    const read = new Set<number>()
+    for (let n = 0; todo.length && n < MAX_OBJECTS; n++) {
+      const v = todo.pop()!
+      if (isRef(v) && read.has(v.r)) continue
+      if (isRef(v)) read.add(v.r)
+      const field = await pdf.get(v)
+      if (Array.isArray(field)) todo.push(...field)
+      if (!isDict(field)) continue
+      todo.push(field.get('Kids') ?? null)
+      const answer = await pdf.string(await pdf.get(field.get('V')), isRef(v) ? v.r : 0)
+      // UTF-16, with a letter outside Latin-1. An answer in other bytes has only those.
+      if (answer.startsWith('\xfe\xff') && /^(?:..)*[^\0]./s.test(answer.slice(2))) return true
+    }
+    return false
+  }
+
   // Each page, with the resources it inherits.
   const stack: [Value | undefined, Value | undefined][] = [[root.get('Pages'), undefined]]
   let read = false
@@ -730,6 +746,17 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = ''):
       const annots = await pdf.get(node.get('Annots'))
       if (Array.isArray(annots)) for (const annot of annots.slice(0, Math.max(0, left))) await drawing(annot)
       left -= Array.isArray(annots) ? annots.length : 0
+    }
+  }
+  // The fonts a form's answers are drawn in. Many list East Asian ones that nothing uses.
+  const form = await pdf.get(root.get('AcroForm'))
+  if (isDict(form)) {
+    const before = { wants: new Map(wants), others, unknown }
+    await resources(form.get('DR'), 0)
+    if ((wants.size > before.wants.size || others !== before.others || unknown !== before.unknown) && !(await answersNeedFonts(form))) {
+      wants.clear()
+      for (const [key, w] of before.wants) wants.set(key, w)
+      ;({ others, unknown } = before)
     }
   }
   // Without a page, what PDFium makes of the file is something else.

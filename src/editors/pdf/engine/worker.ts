@@ -377,12 +377,12 @@ function findBlanks(key: number, pc: PageCtx) {
     if (!outside.has(font)) outside.set(font, mod.FPDFFont_GetIsEmbedded(font) === 0 && !/symbol|dingbats/i.test(fontName((buf, len) => mod.FPDFFont_GetBaseFontName(font, buf, len))))
     if (outside.get(font) && (unknown || !hasCharacter(code))) found.add(unknown ? '\ufffd' : char)
   }
-  for (const char of blankAnnotations(pc)) found.add(char)
+  for (const char of blankAnnotations(page(key), pc)) found.add(char)
   blankNow += [...found].join('')
 }
 
 /** Letters no font here has, in a form field's answer or a text box whose drawing shows nothing. */
-function blankAnnotations(pc: PageCtx): string[] {
+function blankAnnotations(p: PdfPageObject, pc: PageCtx): string[] {
   const form = hasForms ? openForm(pc.pagePtr) : null
   const out: string[] = []
   try {
@@ -394,7 +394,7 @@ function blankAnnotations(pc: PageCtx): string[] {
       if (type === PdfAnnotationSubtype.FREETEXT) text = annotString(annot, 'Contents')
       else if (type === PdfAnnotationSubtype.WIDGET && form) text = wide((buf, len) => mod.EPDFAnnot_GetFormFieldRawValue(form.handle, annot, buf, len))
       const letters = [...text].filter((c) => NEEDS_FONT.test(c) && /[\p{L}\p{N}]/u.test(c) && !hasCharacter(c.codePointAt(0)!))
-      if (letters.length && drawsNothing(pc.pagePtr, annot)) out.push(...letters)
+      if (letters.length && drawsNothing(p, pc.pagePtr, annot)) out.push(...letters)
       mod.FPDFPage_CloseAnnot(annot)
     }
   } finally {
@@ -404,21 +404,23 @@ function blankAnnotations(pc: PageCtx): string[] {
 }
 
 /** Whether an annotation's drawing is all one color inside its border. */
-function drawsNothing(pagePtr: number, annot: number): boolean {
+function drawsNothing(p: PdfPageObject, pagePtr: number, annot: number): boolean {
   const rect = scratch(16)
   let buffer = 0
   let matrix = 0
   try {
     if (!mod.EPDFAnnot_GetRect(annot, rect)) return false
     const [l, b, r, t] = [0, 4, 8, 12].map((o) => getF(rect + o))
-    const [left, top] = [Math.min(l, r), Math.max(b, t)]
-    const [width, height] = [Math.abs(r - l), Math.abs(t - b)].map((n) => Math.min(1000, Math.ceil(n)))
+    // Its box as the page is shown, from the top left.
+    const [one, two] = [{ x: l, y: b }, { x: r, y: t }].map((point) => internals.convertPagePointToDevicePoint(doc!, p, point))
+    const [left, top] = [Math.min(one.x, two.x), Math.min(one.y, two.y)]
+    const [width, height] = [Math.abs(two.x - one.x), Math.abs(two.y - one.y)].map((n) => Math.min(1000, Math.ceil(n)))
     const edge = 3
     if (width <= 2 * edge || height <= 2 * edge) return false
     buffer = scratch(4 * width * height)
     matrix = scratch(24)
     heap().HEAPU8.fill(255, buffer, buffer + 4 * width * height)
-    new Float32Array(heap().HEAPF32.buffer, matrix, 6).set([1, 0, 0, -1, -left, top])
+    new Float32Array(heap().HEAPF32.buffer, matrix, 6).set([1, 0, 0, 1, -left, -top])
     const bitmap = mod.FPDFBitmap_CreateEx(width, height, 4, buffer, 4 * width)
     const drawn = mod.EPDF_RenderAnnotBitmap(bitmap, pagePtr, annot, AppearanceMode.Normal, matrix, 0x10)
     mod.FPDFBitmap_Destroy(bitmap)
@@ -3317,8 +3319,7 @@ async function extract(keys: number[]) {
 
 // ── Open and save
 
-/** PDFium's errors for a file it can't read as a PDF (FPDF_ERR_FORMAT) and for a wrong password (FPDF_ERR_PASSWORD). */
-const FORMAT_ERROR = 3
+/** PDFium's error for a wrong password (FPDF_ERR_PASSWORD). */
 const PASSWORD_ERROR = 4
 /** A damaged file with nothing in it that can be shown. */
 const INCOMPLETE = 1001
@@ -3347,7 +3348,9 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
     opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content }, { password }))
   } catch (err) {
     // A file cut off before its end, or that lost its table: open what's whole in it (recover.ts).
-    if ((err as { code?: number }).code !== FORMAT_ERROR) throw err
+    // PDFium can also "repair" a damaged file itself and then fail on a page, so any error but a
+    // wrong password is worth a try; if nothing comes of it, the error stays the first one.
+    if ((err as { code?: number }).code === PASSWORD_ERROR) throw err
     const fixed = await recoverFile(new Uint8Array(bytes), password).catch(() => null)
     if (fixed === 'password') throw Object.assign(new Error('This PDF is password protected.'), { code: PASSWORD_ERROR })
     if (fixed === 'no-pages') throw Object.assign(new Error('This PDF is cut off before its first whole page, so there’s nothing in it to show.'), { code: INCOMPLETE })
