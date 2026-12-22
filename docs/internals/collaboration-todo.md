@@ -124,7 +124,7 @@ If Writan was updated in between, the log's engine isn't this one. The host appl
 |---|---|
 | Drops for a moment | Reconnecting. Editing goes on. |
 | Sleeps, or has no network (nothing for 30 s) | "Sam's computer is offline or asleep. Keep editing. 3 changes will go when it's back." |
-| Quits (`{"t":"pause"}`) | "Sam closed Writan. Keep editing; your changes will go when Sam opens it again." |
+| Quits, or closes the document's tab (`{"t":"pause"}`) | "Sam closed the document. Keep editing; your changes will go when Sam opens it again." |
 | Stops sharing | Today's bar, and how many changes didn't arrive. |
 | Removed the guest (`removed`) | "Sam removed you from this document. This copy is yours now." |
 
@@ -205,18 +205,18 @@ Writan checks only when someone opens an entry. The list doesn't show who's onli
 2. It dials that person's people id from its own, and sends `{ invite: { host, relay, session, seat, title, kind, engine, version } }`. iroh proves both ids, so nothing needs a signature or two words.
 3. The other app looks the caller's id up in `people.json`. If it isn't there, or is blocked, it closes the connection without reading anything.
 4. It answers `{ asked: true }` and shows **Sam invites you to "Budget"** in the corner, with **Open** and **Not now**. The host sees "Asked Lee".
-5. **Open** dials the host with the ticket, which becomes Lee's seat. The host isn't asked again, since they did the inviting. A ticket works only from the people id it was made for, which signs the join as above.
+5. **Open** dials the host with the ticket, which becomes Lee's seat. The host isn't asked again, since they did the inviting. A ticket works only from the people id it was made for, which signs the join as above. When it's used, the host's app checks again that the ticket wasn't cancelled, and that Lee is still in `people.json` and not blocked. All of that happens under the same lock that removing takes, so there's no moment between the check and the seat.
 
 The version check comes first, as for a code. One invitation per person can wait at a time, and it goes away after 10 minutes or when sharing stops. If the other app can't be reached within 15 seconds, the host sees "Lee isn't in Writan right now. Send them the code instead." with the code beside it. Nothing is kept to be delivered later: nobody would be holding it.
 
 **Removing and blocking.**
 
-- *The host removes someone from a document:* their seat stops working at once, also while they're away. They need a new invitation or code.
-- *Either one removes a person:* the entry goes from `people.json`, along with every seat they have here. Their invitations are refused from then on.
-- *Blocking* also keeps the id, so letting them in with a code later doesn't add them back. It can't stop someone who makes a new identity: a code and **Let in** treat them as a stranger.
+- *The host removes someone from a document:* three things end at once. Their seat stops working, also while they're away. An invitation to it they haven't opened is cancelled. Their open connections close, their agents' too, and they're told `removed`. They need a new invitation or code.
+- *Either one removes a person:* the entry goes from `people.json`, and all of the above happens in every document this person shares, paused ones too. Their own invitations waiting here go away, and new ones are refused.
+- *Blocking* does all of that and keeps the id, so letting them in with a code later doesn't add them back. It can't stop someone who makes a new identity: a code and **Let in** treat them as a stranger.
 - *Turning invitations off* closes the endpoint. Nobody can invite this person, and the list and seats still work.
 
-None of these tell the other person. Their app shows "isn't in Writan right now" whether the call was refused or never answered. A removed person still knows the id, so they can still see when this person is online. **New identity** in Settings makes a new `people.key`, and everyone has to meet again with a code.
+Someone removed is told so in the documents they're in, and when they next try one from their list. Blocking looks the same there. Nothing tells them their invitations are refused: their app shows "isn't in Writan right now" whether the call was refused or never answered. A removed person still knows the id, so they can still see when this person is online. **New identity** in Settings makes a new `people.key`, and everyone has to meet again with a code.
 
 ### What listening costs, and what it shows
 
@@ -228,7 +228,7 @@ An invitation can only reach an app that's connected, so with invitations on, Wr
 - **People you've met** can tell the same.
 - Today a copy of Writan that shares nothing and joins nothing has no such connection.
 
-**Off until the person allows it, and asked once.** The first time someone is let in or lets someone in, a note asks: "Let Sam invite you by name next time? Writan stays connected while it's open, so people you share with can see when you're online." with **Allow** and **No thanks**. **Settings › Sharing** changes it later. Shared with me needs no listening, so it's always there. The endpoint runs in the app only, never in the background MCP server, so closing Writan ends it.
+**Off until the person allows it, and asked once.** The first time someone is let in or lets someone in, a note asks: "Invite each other by name next time? This is for everyone you share with from now on, not only Sam. They can see when Writan is open." with **Allow** and **No thanks**. Allowing it covers everyone let in later, without asking again, so the question says so. **Settings › Sharing** changes it later. Shared with me needs no listening, so it's always there. The endpoint runs in the app only, never in the background MCP server, so closing Writan ends it.
 
 ### If a record is stolen or copied
 
@@ -248,10 +248,10 @@ Each is a small PR that leaves main working.
 
 | | PR | Needs sessions that survive restarts? |
 |---|---|---|
-| 1 | Remove a person from a document (`removed`), and seats kept as hashes | No |
+| 1 | Remove a person from a document (`removed`): their seat, their open connections and their agents', with seats kept as hashes | No |
 | 2 | `people.key` and `people.json`, exchanged after **Let in** when invitations are on. Nothing turns them on yet, so nothing shows. | No |
 | 3 | The invitations endpoint, its setting, the note that asks, and the list in Settings that removes and blocks | No |
-| 4 | Click a name in the Share panel to invite; the note with **Open** and **Not now** | No |
+| 4 | Click a name in the Share panel to invite; the note with **Open** and **Not now**; cancelling a ticket, and checking it again when it's used | No |
 | 5 | Shared with me on Home, for as long as the host's app runs | App guests that reconnect (step 1 [above](#in-what-order)) |
 | 6 | Shared with me across restarts: `endpoint.key`, `paused`, dialing by id | Yes, steps 3 to 6 |
 | 7 | Opening the guest's own copy from the list while the host is away | Yes, step 7 |
