@@ -170,7 +170,13 @@ pub fn read_all<'a>(records: impl Iterator<Item = Record<'a>>) -> Vec<Text<'a>> 
     for r in records {
         if r.kind == kind::TEXT_HEADER {
             out.push(Text::new(&r));
-        } else if let Some(text) = out.last_mut() {
+            continue;
+        }
+        if out.is_empty() && matches!(r.kind, kind::TEXT_CHARS | kind::TEXT_BYTES) {
+            // Its header is lost.
+            out.push(Text::of(role::OTHER, Vec::new()));
+        }
+        if let Some(text) = out.last_mut() {
             text.add(&r);
         }
     }
@@ -254,7 +260,8 @@ impl Footers {
         let (format, flags) = (u16_at(atom.data, 0)?, u16_at(atom.data, 2)?);
         let text = |instance: u16| {
             let found = record.children().find(|r| r.kind == kind::STRING && r.instance == instance);
-            found.map(|r| super::records::utf16(r.data)).unwrap_or_default()
+            // The format allows 255 characters. Each slide gets a copy.
+            found.map(|r| super::records::utf16(&r.data[..r.data.len().min(0x2000)])).unwrap_or_default()
         };
         Some(Footers {
             date: flags & 1 != 0,

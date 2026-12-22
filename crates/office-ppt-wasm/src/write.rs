@@ -17,7 +17,7 @@ use super::part::{Holder, Part};
 use super::picture::Store;
 use super::shape::{Rect, Shape};
 use super::style::{write_levels, Levels};
-use super::text::{role, Footers, Now};
+use super::text::{role, Footers, Mark, Now};
 use super::xml::{emu, escape};
 
 /// Placeholders with a place of their own on one slide. PowerPoint's layouts have eight.
@@ -139,6 +139,7 @@ pub fn write(deck: &mut Deck, pictures: &[u8], now: Now) -> Result<Vec<u8>> {
             part.relations.to("notesMaster", "../notesMasters/notesMaster1.xml");
             part.relations.to("slide", &format!("../slides/slide{}.xml", i + 1));
             part.number = Some(deck.first_number as i64 + i as i64);
+            part.footers = deck.notes_footers.clone().unwrap_or_default();
             let xml = notes_xml(deck, &mut part, &page);
             let relations = std::mem::take(&mut part.relations);
             package.part(
@@ -376,17 +377,17 @@ fn write_footers<'a>(deck: &Deck<'a>, part: &mut Part<'_, '_, 'a>, out: &mut Str
         return;
     }
     for (id, ..) in FOOTERS {
-        let shown = match id {
-            place::DATE => part.footers.date,
-            place::NUMBER => part.footers.number,
-            _ => part.footers.footer.as_ref().is_some_and(|f| !f.is_empty()),
+        let (shown, mark) = match id {
+            place::DATE => (part.footers.date, Mark::FooterDate),
+            place::NUMBER => (part.footers.number, Mark::SlideNumber),
+            _ => (part.footers.footer.as_ref().is_some_and(|f| !f.is_empty()), Mark::Footer),
         };
         // From PowerPoint 2007 on, the slide has them itself.
         if !shown || page.drawing.shapes.iter().any(|s| s.footer() == Some(id) || s.placeholder().is_some_and(|p| p.0 == id)) {
             continue;
         }
         let (Some(shape), Some(holder)) = (footer_shape(deck, master, id), footer_holder(deck, master, id)) else { continue };
-        part.write_placed(out, shape, &holder);
+        part.write_placed(out, shape, &holder, mark);
     }
 }
 

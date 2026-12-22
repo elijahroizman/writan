@@ -110,6 +110,7 @@ pub struct Deck<'a> {
     pub slides: Vec<Slide<'a>>,
     pub notes: HashMap<u32, Record<'a>>,
     pub footers: Option<Footers>,
+    pub notes_footers: Option<Footers>,
     /// Text that belongs to no placeholder, on a slide without a master.
     pub plain: Box<[Levels; 9]>,
     pub picture_list: Option<Record<'a>>,
@@ -219,6 +220,7 @@ impl<'a> Deck<'a> {
             slides: Vec::new(),
             notes: HashMap::new(),
             footers: footers(3),
+            notes_footers: footers(4),
             plain: Box::new(document_styles(environment)),
             picture_list: drawings.and_then(|d| d.child(kind::PICTURES)),
             bullets: newer.and_then(|t| t.child(kind::BULLET_PICTURES)).map(bullet_pictures).unwrap_or_default(),
@@ -409,6 +411,10 @@ fn targets(document: &Record) -> HashMap<u32, Target> {
         let text = |instance: u16| {
             r.children().find(|r| r.kind == kind::STRING && r.instance == instance).map(|r| utf16(r.data)).unwrap_or_default()
         };
+        // No address is this long, and each text with the link would get a copy.
+        if r.data.len() > 0x8000 {
+            return None;
+        }
         let target = Target { file: text(1), place: text(3) };
         // Some have only a name, which is the address.
         Some((id, if target.file.is_empty() && target.place.is_empty() { Target { file: text(0), ..target } } else { target }))

@@ -17,27 +17,28 @@ pub type Margins = Vec<Option<(i16, i16)>>;
 pub fn margins(zipped: &[u8], units: &[u16], budget: &mut u64) -> Option<Margins> {
     let mut zip = zip::ZipArchive::new(Cursor::new(zipped)).ok()?;
     let part = zip.by_name("drs/shapexml.xml").ok()?;
-    let mut xml = String::new();
+    let mut xml = Vec::new();
     let limit = LARGEST.min(*budget);
-    let read = part.take(limit).read_to_string(&mut xml);
-    *budget -= (xml.len() as u64).min(*budget);
+    let read = part.take(limit).read_to_end(&mut xml);
+    *budget -= xml.len() as u64;
     read.ok().filter(|&n| (n as u64) < limit)?;
+    let xml = String::from_utf8(xml).ok()?;
 
     let mut out = Vec::new();
     let mut lengths = units.split(|&u| u == 13).map(|p| String::from_utf16_lossy(p).chars().count());
     for (_, p) in elements(elements(&xml, "p:txBody").next()?.1, "a:p") {
         // Each entity is one character, and so is a line's end.
         let len: usize = elements(p, "a:t")
-            .map(|(_, t)| t.chars().count() - t.split('&').skip(1).filter_map(|e| e.find(';')).sum::<usize>())
+            .map(|(_, t)| t.chars().count().saturating_sub(t.split('&').skip(1).filter_map(|e| e.find(';')).sum()))
             .chain(elements(p, "a:br").map(|_| 1))
             .sum();
         if lengths.next() != Some(len) {
             return None;
         }
         let tag = elements(p, "a:pPr").next().map_or("", |e| e.0);
-        let attr = |name: &str| tag.split_once(&format!(" {name}=\""))?.1.split_once('"')?.0.parse::<i64>().ok();
+        let attr = |name: &str| tag.split_once(&format!(" {name}=\""))?.1.split_once('"')?.0.parse::<i32>().ok();
         // Rounded: a unit is 1587.5 of DrawingML's.
-        let units = |emu: i64| i16::try_from((emu * 2 + 1587).div_euclid(3175)).ok();
+        let units = |emu: i32| i16::try_from((emu as i64 * 2 + 1587).div_euclid(3175)).ok();
         out.push(attr("marL").zip(attr("indent")).and_then(|(m, i)| Some((units(m)?, units(m.checked_add(i)?)?))));
     }
     lengths.next().is_none().then_some(out)
