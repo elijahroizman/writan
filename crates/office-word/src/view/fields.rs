@@ -72,11 +72,22 @@ struct Field {
     /// Where its result is, in the paragraph's flat text. A `w:fldSimple`'s is the whole field.
     from: u32,
     to: u32,
-    /// What the result says, tracked deletions left out. `None` when it holds more than text.
+    /// What the result says, tracked deletions left out. `None` when it can't be replaced: it
+    /// holds more than text, or the field is locked.
     text: Option<String>,
     props: RunProps,
     /// The inline it is, for a `w:fldSimple`.
     simple: Option<usize>,
+}
+
+/// Whether a field is locked against updating (`w:fldLock`).
+fn locked(field: &Element) -> bool {
+    field.attr_ns(ns::W, "fldLock").is_some_and(|v| !matches!(v, "0" | "false" | "off"))
+}
+
+/// Whether a `w:fldSimple` holds runs of text and nothing else.
+fn only_text(field: &Element) -> bool {
+    field.elements().all(|r| r.is(ns::W, "r") && r.elements().all(|e| e.is(ns::W, "rPr") || e.is(ns::W, "t")))
 }
 
 fn fields(p: &Paragraph) -> Vec<Field> {
@@ -117,6 +128,9 @@ fn fields(p: &Paragraph) -> Vec<Field> {
                 depth += 1;
                 if depth == 1 {
                     (field, in_result) = (blank(end), false);
+                    if matches!(inline, Inline::Raw { xml } if xml.child(ns::W, "fldChar").is_some_and(locked)) {
+                        field.text = None;
+                    }
                 } else {
                     field.text = None;
                 }
@@ -134,9 +148,12 @@ fn fields(p: &Paragraph) -> Vec<Field> {
             RawShow::Simple(instr, shown) if depth == 0 => {
                 let Inline::Raw { xml } = inline else { continue };
                 let props = xml.descendant(ns::W, "rPr").map(office_core::formats::docx::read_run_props).unwrap_or_default();
-                out.push(Field { instr, from: start, to: end, text: Some(shown), props, simple: Some(i) });
+                let text = (!locked(xml) && only_text(xml)).then_some(shown);
+                out.push(Field { instr, from: start, to: end, text, props, simple: Some(i) });
             }
-            RawShow::Hidden | RawShow::Deleted(_) => {}
+            RawShow::Deleted(_) => {}
+            // Spelling marks can go with the text. Bookmarks and comments in it can't.
+            RawShow::Hidden if matches!(inline, Inline::Raw { xml } if xml.is(ns::W, "proofErr") || xml.is(ns::W, "del")) => {}
             _ => field.text = None,
         }
     }
@@ -240,13 +257,29 @@ impl WordView {
         pages.get(page).map(|p| p.number)
     }
 
+    /// Whether a section numbers its pages in its own way (`w:pgNumType`), which the page numbers
+    /// drawn here don't follow.
+    fn own_page_numbers(&self) -> bool {
+        let own = |sect: &Element| {
+            let Some(pages) = sect.child(ns::W, "pgNumType") else { return false };
+            pages.attr_ns(ns::W, "start").is_some()
+                || pages.attr_ns(ns::W, "chapStyle").is_some()
+                || pages.attr_ns(ns::W, "fmt").is_some_and(|f| f != "decimal")
+        };
+        self.doc.origin.get().and_then(|o| o.path(ns::W, &["body", "sectPr"])).is_some_and(own)
+            || self.blocks(StoryId::Body).iter().any(
+                |b| matches!(b, Block::Paragraph(p) if p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "sectPr"])).is_some_and(own)),
+            )
+    }
+
     /// Brings every cross-reference up to date, in the text, headers, footers and notes, as one
     /// change. One that points to something gone keeps its text, and the first is selected.
     pub fn update_fields(&mut self, host: &mut dyn Measurer) -> FieldsUpdated {
-        self.layout(host);
         let mut out = FieldsUpdated::default();
         let mut kept = (self.story, self.sel.clone());
-        let mut gone: Option<(StoryId, Selection)> = None;
+        // The first in the document that points to something gone, by its story and place.
+        let mut gone: Option<(usize, StoryId, Selection)> = None;
+        let own_page_numbers = self.own_page_numbers();
         self.pending = None;
         self.history.seal();
         self.begin_group();
@@ -256,7 +289,7 @@ impl WordView {
                 self.layout(host);
             }
             let targets = self.targets();
-            for story in self.stories().collect::<Vec<_>>() {
+            for (nth, story) in self.stories().collect::<Vec<_>>().into_iter().enumerate() {
                 let mut at = pos::story_start(self.blocks(story)).map(|p| p.path);
                 while let Some(path) = at {
                     let found = pos::para(self.blocks(story), &path).map(fields).unwrap_or_default();
@@ -274,12 +307,16 @@ impl WordView {
                         let Some(target) = targets.marks.get(&mark) else {
                             out.missing += 1;
                             let end = |o| Pos::new(path.clone(), o);
-                            gone.get_or_insert((story, Selection { anchor: end(field.from), focus: end(field.to) }));
+                            let sel = Selection { anchor: end(field.from), focus: end(field.to) };
+                            if gone.as_ref().is_none_or(|(n, _, first)| (nth, &sel.anchor) < (*n, &first.anchor)) {
+                                gone = Some((nth, story, sel));
+                            }
                             continue;
                         };
                         let from = targets.places.get(&path).filter(|_| story == StoryId::Body);
                         let new = match shows {
                             Shows::Text => target.text.clone(),
+                            Shows::Page if own_page_numbers => None,
                             Shows::Page => self.page_number_of(host, target).map(|n| n.to_string()),
                             _ => targets.places.get(&target.path).and_then(|to| self.number_shown(to, from, shows)),
                         };
@@ -289,9 +326,10 @@ impl WordView {
                             Some(new) => {
                                 out.updated += 1;
                                 for s in self.set_result(story, &path, &field, &new) {
-                                    if kept.0 == story {
-                                        super::collab::map_pos(&mut kept.1.anchor, &s);
-                                        super::collab::map_pos(&mut kept.1.focus, &s);
+                                    let there = gone.iter_mut().map(|(_, at, sel)| (*at, sel)).chain([(kept.0, &mut kept.1)]);
+                                    for (_, sel) in there.filter(|(at, _)| *at == story) {
+                                        super::collab::map_pos(&mut sel.anchor, &s);
+                                        super::collab::map_pos(&mut sel.focus, &s);
                                     }
                                 }
                             }
@@ -304,7 +342,7 @@ impl WordView {
         (self.story, self.sel) = kept;
         self.end_group();
         self.stale = true;
-        if let Some((story, sel)) = gone {
+        if let Some((_, story, sel)) = gone {
             self.show_in(story, sel);
         }
         out
@@ -312,7 +350,7 @@ impl WordView {
 
     /// A clause's number as a cross-reference in the paragraph at `from` shows it.
     fn number_shown(&self, to: &Place, from: Option<&Place>, shows: Shows) -> Option<String> {
-        let parts = word(&self.doc)?.numbering.parts(to);
+        let parts = word(&self.doc)?.numbering.parts(to)?;
         let skip = match shows {
             Shows::Number => parts.len().saturating_sub(1),
             // The levels the reference is in itself go without saying.
