@@ -11,10 +11,11 @@
 
 use office_core::model::{Block, Body, Origin, Paragraph};
 use office_core::xml::parse_element;
-use office_engine::collab::{self, fingerprint, send_content, take_content, Replica, Shared};
+use office_engine::collab::{self, fingerprint, send_content, take_content, Back, Replica, Shared, Stays};
 use office_engine::display;
 use office_engine::edit::Splice;
 use office_engine::measure::Measurer;
+use office_engine::merge;
 use office_engine::para::Ctx;
 use office_engine::pos::{self, Path, Pos, Selection};
 use office_engine::text;
@@ -329,16 +330,36 @@ impl WordView {
         collab::add_media(&mut self.doc, self.replica.as_ref(), content_type, bytes)
     }
 
-    /// Undoes or redoes an entry's steps where the document is now; `false` if someone else's
-    /// change is in the way.
-    pub(crate) fn shared_replay(&mut self, steps: Vec<WStep>) -> bool {
-        match collab::replay(self, &steps) {
-            Some(done) => {
-                self.shared_made(&done);
-                true
-            }
-            None => false,
+    /// Undoes or redoes an entry's steps where the document is now, and returns them as applied:
+    /// none when nothing of the entry is left to take back. What stays because someone else
+    /// changed it since is noted (`undo_stays`).
+    pub(crate) fn shared_replay(&mut self, steps: Vec<WStep>, whole: bool) -> Vec<WStep> {
+        let collab::Replayed { done, stays } = collab::replay(self, &steps, whole);
+        if stays {
+            self.undo_stays = self.undo_stays.max(if done.is_empty() { Stays::All } else { Stays::Some });
         }
+        self.shared_made(&done);
+        done
+    }
+
+    /// Where the blocks a step replaced are now: their list, and the range from the first to the
+    /// last of them. They're found by the paragraphs' Word ids.
+    fn blocks_now(&self, step: &Splice) -> Option<(Vec<u32>, std::ops::Range<usize>)> {
+        let ids: Vec<&str> = step.removed.iter().filter_map(block_id).collect();
+        let first = ids.iter().find_map(|id| self.para_path(id))?;
+        let container = first.container().to_vec();
+        let list = pos::blocks_at(self.blocks(StoryId::Body), &container)?;
+        let there = |b: &Block| block_id(b).is_some_and(|id| ids.contains(&id));
+        let from = list.iter().position(there)?;
+        // Enter at the start of a paragraph leaves its id on the empty one above.
+        if let ([Block::Paragraph(was)], Block::Paragraph(p), Some(Block::Paragraph(next))) =
+            (&step.removed[..], &list[from], list.get(from + 1))
+        {
+            if text::len(p) == 0 && text::len(was) > 0 && merge::shares_text(was, next) {
+                return Some((container, from + 1..from + 2));
+            }
+        }
+        Some((container, from..list.iter().rposition(there)? + 1))
     }
 
     fn has_story(&self, story: StoryId) -> bool {
@@ -451,6 +472,37 @@ impl WordView {
         let list = pos::blocks_at_mut(root, &container)?;
         let removed: Vec<Block> = list.splice(index..index + n, inserted.iter().cloned()).collect();
         let s = Splice { container, index: index as u32, removed, inserted };
+        self.noted(story, s)
+    }
+
+    /// Undoes or redoes with `s` in the body, whose blocks someone changed since: the two changes
+    /// merge ([`merge_blocks`]).
+    fn merge_back(&mut self, s: &Splice, container: Vec<u32>, at: std::ops::Range<usize>) -> Back<WStep> {
+        // A change to tracked changes that leaves the text alone, such as accepting one, may have
+        // been someone else's to make since: it's only undone just as it was.
+        let text = |b: &[Block]| {
+            b.iter().map(|b| if let Block::Paragraph(p) = b { text::flat(p).text } else { String::new() }).collect::<Vec<_>>()
+        };
+        let marks = |b: &[Block]| crate::revisions::list_in(b).into_iter().map(|r| r.id).collect::<Vec<_>>();
+        if text(&s.removed) == text(&s.inserted) && marks(&s.removed) != marks(&s.inserted) {
+            return Back::Stays;
+        }
+        let Some(list) = pos::blocks_at(self.blocks(StoryId::Body), &container) else { return Back::Stays };
+        let now = &list[at.clone()];
+        let Some(merged) = merge_blocks(&s.removed, now, &s.inserted) else { return Back::Stays };
+        if merge::same(now, &merged[..]) {
+            return Back::Gone;
+        }
+        if merged.is_empty() && at.len() == list.len() {
+            return Back::Stays;
+        }
+        let splice = Splice { container, index: at.start as u32, removed: now.to_vec(), inserted: merged };
+        splice.apply(self.blocks_mut(StoryId::Body));
+        self.noted(StoryId::Body, splice).map_or(Back::Stays, Back::Done)
+    }
+
+    /// Notes a splice just applied, as a step.
+    fn noted(&mut self, story: StoryId, s: Splice) -> Option<WStep> {
         if story == StoryId::Body {
             self.dirty.note(&s, false);
             self.spell_dirty.note(&s, false);
@@ -458,6 +510,7 @@ impl WordView {
         self.unrecorded = false;
         self.note_revisions(&s);
         self.revisions_unchecked = false;
+        self.stale = true;
         Some(WStep::Text(story, s))
     }
 
@@ -476,14 +529,7 @@ impl WordView {
         let list = pos::blocks_at_mut(root, &container)?;
         let removed: Vec<Block> = list.splice(index..index + 1, [Block::Paragraph(merged.clone())]).collect();
         let s = Splice { container, index: index as u32, removed, inserted: vec![Block::Paragraph(merged)] };
-        if story == StoryId::Body {
-            self.dirty.note(&s, false);
-            self.spell_dirty.note(&s, false);
-        }
-        self.unrecorded = false;
-        self.note_revisions(&s);
-        self.revisions_unchecked = false;
-        Some(WStep::Text(story, s))
+        self.noted(story, s)
     }
 
     fn take_origin(&mut self, step: &Value) -> Option<WStep> {
@@ -571,6 +617,54 @@ impl Shared for WordView {
         step.inverse()
     }
 
+    fn take_back(&mut self, step: &WStep) -> Back<WStep> {
+        if let WStep::Text(StoryId::Body, s) = step {
+            // What it puts back is there already when the change that took it out was lost.
+            let new = s.inserted.iter().filter_map(block_id).filter(|id| !s.removed.iter().any(|b| block_id(b) == Some(id)));
+            if new.into_iter().any(|id| self.para_path(id).is_some()) {
+                return if s.removed.is_empty() { Back::Gone } else { Back::Stays };
+            }
+            if let Some((container, at)) = self.blocks_now(s) {
+                // Just as it was, wherever it is now, or merged.
+                let mut exact = self.send_step(step);
+                exact["at"] = json!(container);
+                exact["index"] = json!(at.start);
+                return match self.take_text(&exact, Some(&[])) {
+                    Some(done) => Back::Done(done),
+                    None => self.merge_back(s, container, at),
+                };
+            }
+        }
+        let step = self.send_step(step);
+        self.take_step(&step, None).map_or(Back::Stays, Back::Done)
+    }
+
+    fn apart(&self, a: &WStep, b: &WStep) -> bool {
+        let (WStep::Text(sa, a), WStep::Text(sb, b)) = (a, b) else { return false };
+        let ids = |s: &Splice| s.removed.iter().chain(&s.inserted).map(|b| block_id(b).map(str::to_string)).collect::<Option<Vec<_>>>();
+        sa != sb || matches!((ids(a), ids(b)), (Some(a), Some(b)) if !a.iter().any(|id| b.contains(id)))
+    }
+
+    fn history_past(&mut self, others: &[WStep], own: &[WStep]) {
+        self.history.others_changed();
+        for (i, step) in others.iter().enumerate() {
+            let WStep::Text(story, s) = step else { continue };
+            let delta = s.inserted.len() as i64 - s.removed.len() as i64;
+            if delta == 0 {
+                continue;
+            }
+            let mut by = Moved { story: *story, container: s.container.clone(), start: s.index as i64, len: s.removed.len() as i64, delta };
+            // Past the rest of the change, and what's made here after it.
+            for later in others[i + 1..].iter().chain(own) {
+                by = by.past(later, false);
+            }
+            self.history.past(by, |step, by, done| {
+                by.shift(step);
+                Some(by.past(step, done))
+            });
+        }
+    }
+
     fn revert_step(&mut self, step: &WStep) {
         self.undo_step(step);
         self.note_step(step, true);
@@ -656,6 +750,100 @@ impl Shared for WordView {
     }
 }
 
+fn block_id(b: &Block) -> Option<&str> {
+    if let Block::Paragraph(p) = b {
+        para_id(p)
+    } else {
+        None
+    }
+}
+
+/// Merges two changes to neighboring blocks, for undo: `ours` is what `base` became since, and
+/// `theirs` what undoing makes of `base`. Each paragraph is told by its Word id, and one that's in
+/// all three merges as two changes at once do. `None` when someone changed what undoing takes
+/// away, or the same words.
+fn merge_blocks(base: &[Block], ours: &[Block], theirs: &[Block]) -> Option<Vec<Block>> {
+    let one = |b: &Block, o: &Block, t: &Block| match (b, o, t) {
+        (Block::Paragraph(b), Block::Paragraph(o), Block::Paragraph(t)) => merge::paragraph(b, o, t).map(Block::Paragraph),
+        _ => merge::pick(b, o, t, false),
+    };
+    if let ([b], [o], [t]) = (base, ours, theirs) {
+        return Some(vec![one(b, o, t)?]);
+    }
+    // A table or other block has no id: it's told by what it is.
+    let mut rest: Vec<&Block> = Vec::new();
+    for b in base.iter().chain(ours).chain(theirs).filter(|b| block_id(b).is_none()) {
+        if !rest.iter().any(|r| merge::same(*r, b)) {
+            rest.push(b);
+        }
+    }
+    let key = |b: &Block| match block_id(b) {
+        Some(id) => id.to_string(),
+        None => rest.iter().position(|r| merge::same(*r, b)).map_or_else(String::new, |i| format!("#{i}")),
+    };
+    // Undoing that moves text between paragraphs, splitting or joining them, needs just those: with
+    // one gone its text may be elsewhere already, and another between them leaves no place for it.
+    let has = |list: &[Block], b: &Block| list.iter().any(|x| key(x) == key(b));
+    let others = ours.iter().any(|b| !has(base, b)) || base.iter().any(|b| !has(ours, b));
+    let moves = base.iter().any(|b| theirs.iter().any(|t| key(t) == key(b) && !merge::same(t, b)));
+    if others && moves {
+        return None;
+    }
+    merge::keyed(base, ours, theirs, key, one, false)
+}
+
+/// Blocks someone else added or took out, for moving where this copy's history says its steps are.
+#[derive(Clone)]
+struct Moved {
+    story: StoryId,
+    container: Vec<u32>,
+    start: i64,
+    len: i64,
+    delta: i64,
+}
+
+impl Moved {
+    /// Moves a step in the history down or up past these blocks when they're above it.
+    fn shift(&self, step: &mut WStep) {
+        let WStep::Text(story, s) = step else { return };
+        let level = self.container.len();
+        if *story != self.story || !s.container.starts_with(&self.container) {
+            return;
+        }
+        let there = if s.container.len() == level { &mut s.index } else { &mut s.container[level] };
+        if i64::from(*there) >= self.start + self.len {
+            *there = (i64::from(*there) + self.delta).max(0) as u32;
+        }
+    }
+
+    /// Where these blocks are on the other side of a step: before one that's `done`, or after one
+    /// that isn't.
+    fn past(mut self, step: &WStep, done: bool) -> Moved {
+        let WStep::Text(story, s) = step else { return self };
+        let level = s.container.len();
+        if *story != self.story || !self.container.starts_with(&s.container) {
+            return self;
+        }
+        // How many blocks the step has on this side, and on the other.
+        let (was, is) = (s.removed.len() as i64, s.inserted.len() as i64);
+        let (here, there) = if done { (is, was) } else { (was, is) };
+        let (from, to) = (i64::from(s.index), i64::from(s.index) + here);
+        if self.container.len() > level {
+            let at = &mut self.container[level];
+            if i64::from(*at) >= to {
+                *at = (i64::from(*at) + there - here).max(0) as u32;
+            }
+        } else if self.start >= to {
+            self.start += there - here;
+        } else if self.start + self.len > from {
+            // The step's own blocks: it's only roughly there.
+            self.start = self.start.min(from);
+            self.len = 0;
+        }
+        self
+    }
+}
+
 /// Where another copy's splice `s` replaced blocks (`start..end`), in the frame this copy's
 /// own steps in `later` (`true` in `since`) were made in. Those were made one after another,
 /// starting from the document `s` was applied to, so `s` moves past each in turn. `None` when one
@@ -677,6 +865,22 @@ fn sender_frame(s: &Splice, story: StoryId, later: &[(bool, &WStep)]) -> Option<
         }
     }
     Some((start, end))
+}
+
+/// Where the caret goes after `step`: the end of what it put in, in its last paragraph.
+pub(crate) fn caret_after(step: &WStep) -> Option<Pos> {
+    let WStep::Text(StoryId::Body, s) = step else { return None };
+    let last = s.inserted.len().checked_sub(1)?;
+    let Block::Paragraph(p) = &s.inserted[last] else { return None };
+    let now = text::flat(p).text;
+    let was = match s.removed.last() {
+        Some(Block::Paragraph(p)) => text::flat(p).text,
+        _ => String::new(),
+    };
+    let same = was.chars().rev().zip(now.chars().rev()).take_while(|(a, b)| a == b).map(|(c, _)| c.len_utf8()).sum::<usize>();
+    let mut path = s.container.clone();
+    path.push(s.index + last as u32);
+    Some(Pos::new(Path(path), (now.len() - same) as u32))
 }
 
 /// Moves a position past a splice: down when blocks were added above it, along when text was
@@ -2108,5 +2312,286 @@ mod tests {
         assert_eq!(shown(v), ["mine"]);
         assert!(v.undo());
         assert_eq!(shown(v), ["mine", "agent's"]);
+    }
+
+    /// Types `s` at `offset` of `block`, as one change.
+    fn type_at(v: &mut WordView, block: u32, offset: u32, s: &str) {
+        caret(v, block, offset);
+        v.insert_text(s);
+    }
+
+    #[test]
+    fn undo_works_in_a_paragraph_someone_typed_in_since() {
+        // Before the change came back from the relay, and after.
+        for back in [false, true] {
+            let mut room = Room::new(&["One two", "Other"], 2);
+            type_at(&mut room.views[1], 0, 7, " mine");
+            if back {
+                room.sync();
+            }
+            type_at(&mut room.views[0], 0, 0, "Theirs ");
+            room.send(0);
+            room.sync();
+            assert_eq!(room.agree()[0], "Theirs One two mine");
+            assert!(room.views[1].undo());
+            assert_eq!(room.views[1].undo_stays(), Stays::Nothing);
+            room.sync();
+            assert_eq!(room.agree()[0], "Theirs One two");
+            // Redo puts it back where it belongs, though they've typed more.
+            type_at(&mut room.views[0], 0, 0, "Oh ");
+            room.sync();
+            assert!(room.views[1].redo());
+            room.sync();
+            assert_eq!(room.agree()[0], "Oh Theirs One two mine");
+            assert!(room.views[1].undo());
+            assert!(!room.views[1].can_undo());
+            room.sync();
+            assert_eq!(room.agree()[0], "Oh Theirs One two");
+        }
+    }
+
+    #[test]
+    fn undo_goes_on_to_the_last_change_that_can_be_and_says_so() {
+        let mut room = Room::new(&["Base", "Other"], 2);
+        type_at(&mut room.views[1], 1, 5, " first");
+        type_at(&mut room.views[1], 0, 4, " second");
+        room.sync();
+        // Someone rewrites part of the second.
+        room.views[0].set_selection(Selection { anchor: Pos::new(Path::top(0), 6), focus: Pos::new(Path::top(0), 11) });
+        room.views[0].insert_text("ECON");
+        room.sync();
+        assert_eq!(room.agree(), ["Base sECON", "Other first"]);
+        assert!(room.views[1].undo());
+        assert_eq!(room.views[1].undo_stays(), Stays::All);
+        room.sync();
+        assert_eq!(room.agree(), ["Base sECON", "Other"]);
+        // With nothing left, it says no, and that nothing's in the way.
+        assert!(!room.views[1].undo());
+        assert_eq!(room.views[1].undo_stays(), Stays::Nothing);
+        // What it let go isn't offered to redo either.
+        assert!(room.views[1].redo());
+        assert!(!room.views[1].can_redo());
+        room.sync();
+        assert_eq!(room.agree(), ["Base sECON", "Other first"]);
+    }
+
+    #[test]
+    fn a_lost_change_doesnt_use_up_an_undo() {
+        let mut room = Room::new(&["One two three", "Other"], 2);
+        type_at(&mut room.views[1], 1, 5, " mine");
+        room.sync();
+        for (i, word) in [(0, "TWO"), (1, "2")] {
+            room.views[i].set_selection(Selection { anchor: Pos::new(Path::top(0), 4), focus: Pos::new(Path::top(0), 7) });
+            room.views[i].insert_text(word);
+        }
+        room.send(0);
+        room.send(1);
+        room.sync();
+        assert_eq!(room.agree(), ["One TWO three", "Other mine"]);
+        assert!(room.views[1].undo());
+        room.sync();
+        assert_eq!(room.agree(), ["One TWO three", "Other"]);
+    }
+
+    #[test]
+    fn undoing_a_split_joins_what_someone_typed_in_since() {
+        let mut room = Room::new(&["One two", "Other"], 2);
+        caret(&mut room.views[1], 0, 3);
+        room.views[1].enter();
+        room.sync();
+        type_at(&mut room.views[0], 0, 0, "Theirs ");
+        // And a paragraph above it all.
+        insert(&mut room.views[0], 0, &["Above"]);
+        room.sync();
+        assert_eq!(room.agree(), ["Above", "Theirs One", " two", "Other"]);
+        assert!(room.views[1].undo());
+        room.sync();
+        assert_eq!(room.agree(), ["Above", "Theirs One two", "Other"]);
+        assert!(room.views[1].redo());
+        room.sync();
+        assert_eq!(room.agree(), ["Above", "Theirs One", " two", "Other"]);
+        // Typing in the second half can't be told from the join: it stays, and the person hears.
+        type_at(&mut room.views[0], 2, 4, " theirs");
+        room.sync();
+        assert!(!room.views[1].undo());
+        assert_eq!(room.views[1].undo_stays(), Stays::All);
+        room.sync();
+        assert_eq!(room.agree(), ["Above", "Theirs One", " two theirs", "Other"]);
+    }
+
+    #[test]
+    fn undo_finds_a_paragraph_someone_moved_down_or_put_another_into() {
+        let mut room = Room::new(&["One", "Two three"], 2);
+        type_at(&mut room.views[1], 0, 3, " mine");
+        caret(&mut room.views[1], 1, 3);
+        room.views[1].enter();
+        room.sync();
+        // Enter at the start of the first, and a paragraph between the halves of the second.
+        caret(&mut room.views[0], 0, 0);
+        room.views[0].enter();
+        type_at(&mut room.views[0], 1, 8, " theirs");
+        insert(&mut room.views[0], 3, &["Between"]);
+        room.sync();
+        assert_eq!(room.agree(), ["", "One mine theirs", "Two", "Between", " three"]);
+        // The split can't be undone around it, and what was typed before it can.
+        assert!(room.views[1].undo());
+        assert_eq!(room.views[1].undo_stays(), Stays::All);
+        room.sync();
+        assert_eq!(room.agree(), ["", "One theirs", "Two", "Between", " three"]);
+    }
+
+    #[test]
+    fn undoing_a_deletion_or_split_that_was_lost_puts_nothing_in_twice() {
+        let mut room = Room::new(&["A", "B words", "C", "D words"], 2);
+        room.views[1].delete_blocks(&[], 1, 1).unwrap();
+        caret(&mut room.views[1], 2, 1);
+        room.views[1].enter();
+        type_at(&mut room.views[0], 1, 7, " theirs");
+        type_at(&mut room.views[0], 3, 1, " theirs");
+        room.send(0);
+        room.send(1);
+        room.sync();
+        assert_eq!(room.agree(), ["A", "B words theirs", "C", "D theirs words"]);
+        assert!(!room.views[1].undo());
+        room.sync();
+        assert_eq!(room.agree(), ["A", "B words theirs", "C", "D theirs words"]);
+    }
+
+    #[test]
+    fn undo_puts_deleted_paragraphs_back_where_they_were() {
+        for back in [false, true] {
+            let mut room = Room::new(&["A", "B", "C", "D"], 2);
+            room.views[1].delete_blocks(&[], 2, 2).unwrap();
+            if back {
+                room.sync();
+            }
+            insert(&mut room.views[0], 1, &["x", "y"]);
+            room.sync();
+            assert_eq!(room.agree(), ["A", "x", "y", "B", "D"]);
+            assert!(room.views[1].undo());
+            room.sync();
+            assert_eq!(room.agree(), ["A", "x", "y", "B", "C", "D"], "back {back}");
+        }
+    }
+
+    #[test]
+    fn undo_takes_back_the_parts_of_a_change_that_it_can() {
+        let mut room = Room::new(&["cat", "cat", "cat"], 2);
+        room.views[1].begin_group();
+        for i in 0..3 {
+            type_at(&mut room.views[1], i, 3, "alog");
+        }
+        room.views[1].end_group();
+        room.sync();
+        room.views[0].set_selection(Selection { anchor: Pos::new(Path::top(1), 3), focus: Pos::new(Path::top(1), 5) });
+        room.views[0].insert_text("ch");
+        room.sync();
+        assert_eq!(room.agree(), ["catalog", "catchog", "catalog"]);
+        assert!(room.views[1].undo());
+        assert_eq!(room.views[1].undo_stays(), Stays::Some);
+        room.sync();
+        assert_eq!(room.agree(), ["cat", "catchog", "cat"]);
+        assert!(room.views[1].redo());
+        room.sync();
+        assert_eq!(room.agree(), ["catalog", "catchog", "catalog"]);
+    }
+
+    #[test]
+    fn undo_after_sharing_stops_finds_what_it_undoes() {
+        let mut room = Room::new(&["One", "Two"], 2);
+        type_at(&mut room.views[1], 1, 3, " mine");
+        room.sync();
+        insert(&mut room.views[0], 0, &["Above", "it"]);
+        type_at(&mut room.views[0], 3, 0, "Their ");
+        room.sync();
+        let v = &mut room.views[1];
+        v.collab_stop();
+        type_at(v, 2, 3, " alone");
+        assert_eq!(texts(v), ["Above", "it", "One alone", "Their Two mine"]);
+        assert!(v.undo());
+        assert_eq!(texts(v), ["Above", "it", "One", "Their Two mine"]);
+        assert!(v.undo());
+        assert_eq!(texts(v), ["Above", "it", "One", "Their Two"]);
+        assert!(v.redo() && v.redo());
+        assert_eq!(texts(v), ["Above", "it", "One alone", "Their Two mine"]);
+    }
+
+    /// Whatever two people do at once, undoing everything one of them did leaves every word the
+    /// other typed, takes all of theirs unless it says something stays, and redoing it converges.
+    #[test]
+    fn random_undo_leaves_what_others_typed() {
+        let first = std::env::var("FIRST").ok().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
+        for round in first..first + u64::from(rounds()) {
+            let mut seed = (round + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            let mut next = |n: u64| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed % n.max(1)) as u32
+            };
+            let mut room = Room::new(&["alpha beta gamma", "delta epsilon", "zeta eta theta iota"], 2);
+            let mut edit = |v: &mut WordView, who: usize, step: usize| {
+                let block = next(v.blocks(StoryId::Body).len() as u64);
+                let text = texts(v)[block as usize].clone();
+                let spaces: Vec<u32> = text.match_indices(' ').map(|(i, _)| i as u32).chain([0, text.len() as u32]).collect();
+                caret(v, block, spaces[next(spaces.len() as u64) as usize]);
+                match next(8) {
+                    0 => insert(v, block + 1, &[&format!(" w{who}-{step}a. "), &format!(" w{who}-{step}b. ")]),
+                    1 | 2 => v.enter(),
+                    3 => {
+                        let end = text.len() as u32;
+                        v.set_selection(Selection { anchor: Pos::new(Path::top(block), end), focus: Pos::new(Path::top(block), end) });
+                        v.insert_text(&format!(" w{who}-{step}."));
+                    }
+                    _ => v.insert_text(&format!(" w{who}-{step}. ")),
+                }
+                next(3)
+            };
+            for step in 0..12 {
+                let who = step % 2;
+                let v = &mut room.views[who];
+                match edit(v, who, step) {
+                    0 => {}
+                    1 => room.send(who),
+                    _ => room.sync(),
+                }
+            }
+            room.sync();
+            let before = room.agree().join("\n");
+            // Two words typed over the same one at once can merge into one nobody typed.
+            let typed =
+                |w: &String| w[3..].trim_end_matches(['.', 'a', 'b']).parse::<usize>().is_ok_and(|n| n < 12 || n < 40 && n % 3 == 0);
+            let words = |text: &str, who: &str| -> Vec<String> {
+                text.split_inclusive('.').filter_map(|w| w.find(who).map(|i| w[i..].to_string())).filter(typed).collect()
+            };
+            // Undoing, with the other person typing on meanwhile.
+            let (mut stays, mut n) = (false, 12);
+            while room.views[1].undo() {
+                stays |= room.views[1].undo_stays() != Stays::Nothing;
+                n += 1;
+                if n % 3 == 0 {
+                    edit(&mut room.views[0], 0, n);
+                    room.send(0);
+                }
+                if n % 2 == 0 {
+                    room.sync();
+                }
+            }
+            stays |= room.views[1].undo_stays() != Stays::Nothing;
+            room.sync();
+            let after = room.agree().join("\n");
+            for w in words(&before, "w0-") {
+                assert!(after.matches(&w).count() == before.matches(&w).count(), "round {round}: {w}\n{before}\n--\n{after}");
+            }
+            let left = words(&after, "w1-");
+            assert!(stays || left.is_empty() || room.views[1].collab_lost() != json!([]), "round {round}: {left:?}\n{before}\n--\n{after}");
+            while room.views[1].redo() {}
+            room.sync();
+            let again = room.agree().join("\n");
+            // Those as they were before: two that had merged come apart, and together again.
+            for w in words(&before, "w0-") {
+                assert!(again.matches(&w).count() == before.matches(&w).count(), "round {round}: {w}\n{after}\n--\n{again}");
+            }
+        }
     }
 }

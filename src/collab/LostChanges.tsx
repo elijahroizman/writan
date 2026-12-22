@@ -8,7 +8,7 @@ import { Button } from '../components/ui'
 import { stripExtension } from '../lib/kinds'
 import { useWorkspace } from '../state/workspace'
 import { dismissLost, restoreLost, useLost } from './session'
-import { lostDetail } from './state'
+import { lostDetail, useUndoLeft } from './state'
 
 /** The notes for every shared tab's lost changes, or one tab's. */
 export function LostNotes({ tabId }: { tabId?: string }) {
@@ -60,13 +60,37 @@ export function LostNotes({ tabId }: { tabId?: string }) {
   )
 }
 
+/** Says so when undo or redo leaves a change as it is, since someone else changed the same thing
+ * after, in every tab or one. */
+export function UndoNotes({ tabId }: { tabId?: string }) {
+  const notes = useUndoLeft()
+  return (
+    <div className="arrivals-notes" role="status" aria-live="polite">
+      {Object.entries(notes)
+        .filter(([id]) => !tabId || id === tabId)
+        .map(([, n]) => (
+          <div key={n.id} className="arrival undo-left">
+            <span className="arrival-text">
+              <span className="arrival-who">
+                <strong>{n.title}</strong>
+              </span>
+              <span className="lost-detail">{n.detail}</span>
+            </span>
+          </div>
+        ))}
+    </div>
+  )
+}
+
 /** The corner with one tab's lost changes, for the web build, which has no other corner notes. */
 export function LostChanges({ tabId }: { tabId: string }) {
   const has = useLost((s) => (s[tabId]?.length ?? 0) > 0)
-  if (!has) return null
+  const undoLeft = useUndoLeft((s) => !!s[tabId])
+  if (!has && !undoLeft) return null
   return (
     <div className="arrivals">
       <LostNotes tabId={tabId} />
+      <UndoNotes tabId={tabId} />
     </div>
   )
 }

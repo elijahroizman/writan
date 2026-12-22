@@ -84,6 +84,14 @@ macro_rules! impl_wasm_doc_common {
                 self.view.collab_dismiss(u64::from(id));
             }
 
+            /// What the last undo or redo left as it is, since someone else changed the same thing
+            /// after: 0 for nothing, 1 for some of the change it undid, 2 for all of one, so it went
+            /// on to the one before.
+            #[wasm_bindgen(js_name = undoStays)]
+            pub fn undo_stays(&self) -> u32 {
+                self.view.undo_stays() as u32
+            }
+
             /// Changes by copy `client`, an agent's, can be undone here from now on (see
             /// `office_engine::trail`).
             #[wasm_bindgen(js_name = collabWatch)]

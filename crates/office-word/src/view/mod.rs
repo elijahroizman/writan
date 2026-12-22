@@ -206,6 +206,8 @@ pub struct WordView {
     pub(crate) replica: Option<office_engine::collab::Replica<WStep>>,
     /// The changes made since an agent's first, to undo the agent's (see `agents`).
     pub(crate) trail: Option<office_engine::trail::Trail<WStep>>,
+    /// What the last undo or redo left as it is, since someone else changed it after.
+    pub(crate) undo_stays: office_engine::collab::Stays,
     pub(crate) journal: Option<office_engine::collab::Journal<WStep>>,
     /// Changes to the layer's tables to send with the next shared change.
     pub(crate) collab_extra: Vec<serde_json::Value>,
@@ -729,6 +731,7 @@ impl WordView {
             others_changed: false,
             replica: None,
             trail: None,
+            undo_stays: Default::default(),
             journal: None,
             collab_extra: Vec::new(),
             external_steps: Vec::new(),

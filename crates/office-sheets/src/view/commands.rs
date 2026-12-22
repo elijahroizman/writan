@@ -9,7 +9,7 @@ use std::sync::Arc;
 use office_core::drawing::{Color, Rgb};
 use office_core::model::{quote_sheet, Body, CellRef, Origin, Range, Sheet, SheetCell, SheetRow, Value};
 use office_core::xml::{ns, Element, Node};
-use office_engine::collab;
+use office_engine::collab::{self, Stays};
 use serde::{Deserialize, Serialize};
 
 use super::{CStep, SheetSel, SheetsView};
@@ -467,61 +467,89 @@ impl SheetsView {
         self.record(steps, sel);
     }
 
+    /// Undoes the last change made here that can be. One that can't, since someone else changed
+    /// the same thing after it, is let go for the one before it (see [`Self::undo_stays`]).
     pub fn undo(&mut self) -> bool {
-        let Some(e) = self.history.undo() else { return false };
+        self.undo_stays = Stays::Nothing;
+        loop {
+            match self.step_back(true) {
+                Some(false) => {}
+                done => return done.is_some(),
+            }
+        }
+    }
+
+    /// Redoes the last change undone that can be, as [`Self::undo`] undoes.
+    pub fn redo(&mut self) -> bool {
+        self.undo_stays = Stays::Nothing;
+        loop {
+            match self.step_back(false) {
+                Some(false) => {}
+                done => return done.is_some(),
+            }
+        }
+    }
+
+    /// What the last undo or redo left as it is, since someone else changed it after.
+    pub fn undo_stays(&self) -> Stays {
+        self.undo_stays
+    }
+
+    /// Undoes (or redoes) the last entry: `None` when there's none, `Some(false)` when nothing of
+    /// it could be.
+    fn step_back(&mut self, undo: bool) -> Option<bool> {
+        let e = if undo { self.history.undo() } else { self.history.redo() }?;
         self.pending_cut = None;
         let mut plan = CalcPlan::default();
-        if self.replica.is_some() {
-            let steps = e.steps.iter().rev().map(CStep::inverse).collect();
-            if !collab::undoing(self, e.undoes, |v| v.shared_replay(steps)) {
-                return false;
-            }
+        let mut sel = if undo { e.before } else { e.after };
+        let mixed = self.history.is_mixed(&e);
+        if self.replica.is_some() || mixed {
+            let steps = if undo { e.steps.iter().rev().map(CStep::inverse).collect() } else { e.steps.clone() };
+            let whole = e.undoes.is_some();
+            let done = collab::undoing(self, e.undoes.clone(), |v| v.shared_replay(steps, if undo { &e.steps } else { &[] }, whole));
             self.calc = None;
-            if e.steps.iter().any(|s| matches!(s, CStep::Cells { .. }) || step_changes_values(s)) {
-                plan.full = true;
+            plan.full = e.steps.iter().any(|s| matches!(s, CStep::Cells { .. }) || step_changes_values(s));
+            // Others may have moved the cells since.
+            if let (true, Some((sheet, at))) = (mixed, done.iter().find_map(first_cell)) {
+                sel = SheetSel { sheet, anchor: at, focus: at };
+            }
+            let nothing = done.is_empty();
+            // What puts the workbook back as it is now.
+            if undo {
+                self.history.undone(done.iter().rev().map(CStep::inverse).collect());
+            } else {
+                self.history.redone(done);
+            }
+            if nothing {
+                self.finish_calc(plan);
+                return Some(false);
             }
         } else {
-            for s in e.steps.iter().rev() {
-                self.apply(s, true);
-                self.update_calc_for_step(s, true, true, &mut plan);
+            let mut steps: Vec<CStep> = Vec::with_capacity(e.steps.len());
+            if undo {
+                for s in e.steps.iter().rev() {
+                    self.apply(s, true);
+                    self.update_calc_for_step(s, true, true, &mut plan);
+                }
+                steps.extend(e.steps.iter().rev().map(CStep::inverse));
+            } else {
+                for s in &e.steps {
+                    self.apply(s, false);
+                    self.update_calc_for_step(s, false, true, &mut plan);
+                }
+                steps.extend(e.steps);
             }
-            let undone: Vec<CStep> = e.steps.iter().rev().map(CStep::inverse).collect();
-            self.journal_made(undone.iter().cloned());
-            collab::undoing(self, e.undoes, |v| collab::made_alone(v, &undone));
+            self.journal_made(steps.iter().cloned());
+            collab::undoing(self, e.undoes, |v| collab::made_alone(v, &steps));
         }
-        self.sel = e.before;
+        sel.sheet = sel.sheet.min(self.sheets().len().saturating_sub(1));
+        self.sel = sel;
         // Cell/structural steps always work formulas out again: history keeps cells with the
         // results they had then, which a volatile formula (RAND, NOW) may have since changed.
         // Presentation-only steps leave `self.calc` intact and skip recalculation.
         self.finish_calc(plan);
         self.changed(None);
-        true
-    }
-
-    pub fn redo(&mut self) -> bool {
-        let Some(e) = self.history.redo() else { return false };
-        self.pending_cut = None;
-        let mut plan = CalcPlan::default();
-        if self.replica.is_some() {
-            if !collab::undoing(self, e.undoes, |v| v.shared_replay(e.steps.clone())) {
-                return false;
-            }
-            self.calc = None;
-            if e.steps.iter().any(|s| matches!(s, CStep::Cells { .. }) || step_changes_values(s)) {
-                plan.full = true;
-            }
-        } else {
-            for s in &e.steps {
-                self.apply(s, false);
-                self.update_calc_for_step(s, false, true, &mut plan);
-            }
-            self.journal_made(e.steps.iter().cloned());
-            collab::undoing(self, e.undoes, |v| collab::made_alone(v, &e.steps));
-        }
-        self.sel = e.after;
-        self.finish_calc(plan);
-        self.changed(None);
-        true
+        Some(true)
     }
 
     pub(crate) fn apply(&mut self, step: &CStep, undo: bool) {
@@ -938,42 +966,54 @@ impl SheetsView {
                 return;
             }
         }
-        self.change_for_shift(sheet, Axis::Col, at, n, |v| {
-            let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
-            let name = s.name.clone();
-            prepare_shift(s, &name, Axis::Col, at, n);
-            super::charts::shift_charts(s, false, at, n, |f| adjust_formula(f, &name, Axis::Col, at, n));
-            shift_rules(s, &name, true, Axis::Col, at, n);
-            super::charts::shift_other_chart_refs(v.sheets_mut(), sheet, |f| adjust_formula(f, &name, Axis::Col, at, n));
-            let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
-            for r in &mut s.rows {
-                if n < 0 {
-                    let end = i64::from(at).saturating_sub(n);
-                    r.cells.retain(|c| i64::from(c.col) < i64::from(at) || i64::from(c.col) >= end);
-                } else if n > 0 {
-                    r.cells.retain(|c| c.col < at || i64::from(c.col).saturating_add(n) < i64::from(crate::MAX_COLS));
-                }
-                for c in &mut r.cells {
-                    if c.col >= at {
-                        c.col = i64::from(c.col).saturating_add(n).clamp(0, i64::from(crate::MAX_COLS - 1)) as u32;
-                        c.origin = Default::default();
-                    }
-                }
-                r.origin = clear_attr(&r.origin, "spans");
+        self.change_for_shift(sheet, Axis::Col, at, n, |v| v.shift_col_cells(sheet, at, n));
+    }
+
+    /// Moves a sheet's own rows or columns, and nothing that refers to them from elsewhere.
+    pub(super) fn shift_cells(&mut self, sheet: usize, rows: bool, at: u32, n: i64) {
+        if rows {
+            self.shift_row_cells(sheet, at, n);
+        } else {
+            self.shift_col_cells(sheet, at, n);
+        }
+    }
+
+    /// Moves a sheet's own columns for [`Self::shift_cols`].
+    fn shift_col_cells(&mut self, sheet: usize, at: u32, n: i64) {
+        let Some(s) = self.sheets_mut().get_mut(sheet) else { return };
+        let name = s.name.clone();
+        prepare_shift(s, &name, Axis::Col, at, n);
+        super::charts::shift_charts(s, false, at, n, |f| adjust_formula(f, &name, Axis::Col, at, n));
+        shift_rules(s, &name, true, Axis::Col, at, n);
+        super::charts::shift_other_chart_refs(self.sheets_mut(), sheet, |f| adjust_formula(f, &name, Axis::Col, at, n));
+        let Some(s) = self.sheets_mut().get_mut(sheet) else { return };
+        for r in &mut s.rows {
+            if n < 0 {
+                let end = i64::from(at).saturating_sub(n);
+                r.cells.retain(|c| i64::from(c.col) < i64::from(at) || i64::from(c.col) >= end);
+            } else if n > 0 {
+                r.cells.retain(|c| c.col < at || i64::from(c.col).saturating_add(n) < i64::from(crate::MAX_COLS));
             }
-            s.merges.retain_mut(|m| {
-                let Some((a, b)) = shift_span(m.start.col, m.end.col, at, n, crate::MAX_COLS) else {
-                    return false;
-                };
-                m.start.col = a;
-                m.end.col = b;
-                m.start != m.end
-            });
-            if let Some((r, c)) = s.size {
-                s.size = Some((r, (c as i64 + n).clamp(1, crate::MAX_COLS as i64) as u32));
+            for c in &mut r.cells {
+                if c.col >= at {
+                    c.col = i64::from(c.col).saturating_add(n).clamp(0, i64::from(crate::MAX_COLS - 1)) as u32;
+                    c.origin = Default::default();
+                }
             }
-            v.shift_filter(sheet, false, at, n);
+            r.origin = clear_attr(&r.origin, "spans");
+        }
+        s.merges.retain_mut(|m| {
+            let Some((a, b)) = shift_span(m.start.col, m.end.col, at, n, crate::MAX_COLS) else {
+                return false;
+            };
+            m.start.col = a;
+            m.end.col = b;
+            m.start != m.end
         });
+        if let Some((r, c)) = s.size {
+            s.size = Some((r, (c as i64 + n).clamp(1, crate::MAX_COLS as i64) as u32));
+        }
+        self.shift_filter(sheet, false, at, n);
     }
 
     /// Sets how many rows and columns a sheet shows. It never shows fewer than it has in use.
@@ -1518,6 +1558,14 @@ struct CalcPlan {
 /// Steps that only change presentation (styles, number formats, column widths, row heights, a
 /// sheet's shown size, merges, charts, or tab order) leave every calculated value as it was, so
 /// the workbook isn't worked out again.
+/// The first cell a step changed, and its sheet.
+fn first_cell(step: &CStep) -> Option<(usize, (u32, u32))> {
+    match step {
+        CStep::Cells { sheet, cells } => cells.first().map(|c| (*sheet, (c.0.row, c.0.col))),
+        _ => None,
+    }
+}
+
 fn step_changes_values(step: &CStep) -> bool {
     match step {
         CStep::Cells { cells, .. } => cells.iter().any(|(_, old, new)| cell_changes_values(old.as_ref(), new.as_ref())),

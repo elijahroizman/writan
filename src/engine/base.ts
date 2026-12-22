@@ -9,6 +9,9 @@ export interface WasmDocBase {
   media(id: string): Uint8Array | undefined
   mediaType(id: string): string | undefined
   fontsChanged(): void
+  /** What the last undo or redo left as it is, since someone else changed the same thing after:
+   * 0 for nothing, 1 for some of the change it undid, 2 for all of one, so it went on to the next. */
+  undoStays(): number
   save(): Uint8Array
   free(): void
 }
@@ -31,6 +34,9 @@ export abstract class OfficeEngineBase<TDoc extends WasmDocBase> {
   collab: { changed(): void } | null = null
   /** Set for a tab's document (collab/useShared.ts): hears when undo found nothing to take back. */
   nothingToUndo: (() => void) | null = null
+  /** Set with it: hears when undo or redo left a change as it is (`all` of one, or some), since
+   * someone else changed the same thing after, and whether it did something else (`done`). */
+  undoLeft: ((cmd: 'undo' | 'redo', all: boolean, done: boolean) => void) | null = null
   readonly doc: TDoc
   readonly styles: StyleSheet
   readonly media: MediaCache
@@ -83,8 +89,12 @@ export abstract class OfficeEngineBase<TDoc extends WasmDocBase> {
     if (emitCollab) this.collab?.changed()
   }
 
-  /** A command `cmd` answered `out`: an undo that took nothing back is told on. */
+  /** A command `cmd` answered `out`: an undo that took nothing back, or not all, is told on. */
   protected ran(cmd: string, out: unknown) {
+    if (cmd === 'undo' || cmd === 'redo') {
+      const stays = this.doc.undoStays()
+      if (stays) this.undoLeft?.(cmd, stays > 1, out === true)
+    }
     if (cmd === 'undo' && out !== true) this.nothingToUndo?.()
   }
 
