@@ -2618,6 +2618,8 @@ async function annotations(key: number): Promise<Annot[]> {
       const mark = marks[at++]
       if (mark?.removed) continue
       a.num = mark?.num
+      // Names are only unique on a page: one that a mark on another page has could be this page's too.
+      if (raw.inReplyToId) raw.inReplyToId = marks.find((m) => m.num && m.num === mark?.to)?.id
       // The engine reads every date as UTC.
       if (mark?.modified) raw.modified = mark.modified
     }
@@ -3118,7 +3120,14 @@ async function updateAnnotation(key: number, annot: PdfAnnotationObject) {
   forgetPage(key)
   // The engine writes the whole mark as the editor last read it. Its comment may have changed since.
   const words = annot.type === PdfAnnotationSubtype.FREETEXT ? null : markWords(key, annot.id)
-  await task(engine.updatePageAnnotation(doc!, p, clean(annot, p.index)))
+  // It also looks for what a reply answers on this page only, and takes the link out without it.
+  const parent = withMarks(key, (marks) => mod.FPDFAnnot_GetLinkedAnnot(marks.find((m) => m.id === annot.id)?.annot ?? 0, 'IRT'))
+  try {
+    await task(engine.updatePageAnnotation(doc!, p, clean({ ...annot, inReplyToId: undefined }, p.index)))
+    if (parent) withMarks(key, (marks) => mod.EPDFAnnot_SetLinkedAnnot(findMark(marks, { id: annot.id }).annot, 'IRT', parent))
+  } finally {
+    if (parent) mod.FPDFPage_CloseAnnot(parent)
+  }
   if (words) markWords(key, annot.id, words)
   keepDrawing(key, annot.id)
   noteFreeText(key, annot, annot.id)
@@ -3207,30 +3216,32 @@ function nameMarks(key: number) {
 function ownNames<T>(copy: () => T): T {
   if (!givenNames.size) return copy()
   const { docPtr } = ctx()
-  /** Where each name was taken off: a page, a place on it, and whether it's from what the mark there replies to. */
-  const taken: [index: number, place: number, parent: boolean, name: string][] = []
-  const takeOff = (annot: number, index: number, place: number, parent: boolean) => {
+  /** The annotations whose names are off, kept open: a copy can put pages in, so where they are can change. */
+  const taken: [annot: number, name: string][] = []
+  /** Whether the name came off, so `annot` stays open. */
+  const takeOff = (annot: number) => {
     const name = annotString(annot, 'NM')
-    if (!givenNames.has(name)) return
+    if (!givenNames.has(name)) return false
     setAnnotString(annot, 'NM', givenNames.get(name))
-    taken.push([index, place, parent, name])
-  }
-  for (const key of namedPages) {
-    const index = byKey.get(key)
-    if (index === undefined) continue
-    eachAnnot(index, (annot, _, place) => {
-      takeOff(annot, index, place, false)
-      withParent(annot, (parent) => takeOff(parent, index, place, true))
-    })
+    taken.push([annot, name])
+    return true
   }
   try {
+    for (const key of namedPages) {
+      const index = byKey.get(key)
+      if (index === undefined) continue
+      for (let i = mod.EPDFPage_GetAnnotCountRaw(docPtr, index) - 1; i >= 0; i--) {
+        const annot = mod.EPDFPage_GetAnnotRaw(docPtr, index, i)
+        if (!annot) continue
+        const parent = mod.FPDFAnnot_HasKey(annot, 'IRT') ? mod.FPDFAnnot_GetLinkedAnnot(annot, 'IRT') : 0
+        if (parent && !takeOff(parent)) mod.FPDFPage_CloseAnnot(parent)
+        if (!takeOff(annot)) mod.FPDFPage_CloseAnnot(annot)
+      }
+    }
     return copy()
   } finally {
-    for (const [index, place, parent, name] of taken) {
-      const annot = mod.EPDFPage_GetAnnotRaw(docPtr, index, place)
-      if (!annot) continue
-      if (parent) withParent(annot, (a) => setAnnotString(a, 'NM', name))
-      else setAnnotString(annot, 'NM', name)
+    for (const [annot, name] of taken) {
+      setAnnotString(annot, 'NM', name)
       mod.FPDFPage_CloseAnnot(annot)
     }
   }
@@ -3305,7 +3316,7 @@ function withMarks<T>(key: number, fn: (marks: PageMark[], pagePtr: number) => T
 }
 
 const pageMarks = (key: number) =>
-  withMarks(key, (marks) => marks.map(({ id, num, removed, annot }) => ({ id, num, removed, modified: readPdfDate(annotString(annot, 'M')) })))
+  withMarks(key, (marks) => marks.map(({ id, num, removed, annot }) => ({ id, num, removed, to: mod.FPDFAnnot_HasKey(annot, 'IRT') ? linkedNum(annot, 'IRT') : 0, modified: readPdfDate(annotString(annot, 'M')) })))
 
 function findMark(marks: PageMark[], ref: MarkRef, removed = false): PageMark {
   const same = marks.filter((m) => m.id === ref.id && m.removed === removed)
@@ -3400,12 +3411,14 @@ function removeMarks(key: number, refs: MarkRef[]): RemovedMarks {
   return withMarks(key, (marks) => {
     const gone = new Set(refs.map((ref) => findMark(marks, ref)))
     const nums = new Set([...gone].map((m) => m.num).filter(Boolean))
+    // Some files link a mark and its popup only one way.
+    const popups = new Set([...gone].map((m) => linkedNum(m.annot, 'Popup')).filter(Boolean))
     const byNum = new Map(marks.filter((m) => m.num).map((m) => [m.num, m]))
     const moved: RemovedMarks['moved'] = []
     for (const m of marks) {
       if (m.removed || gone.has(m)) continue
       if (m.type === PdfAnnotationSubtype.POPUP) {
-        if (nums.has(linkedNum(m.annot, 'Parent'))) gone.add(m)
+        if (popups.has(m.num) || nums.has(linkedNum(m.annot, 'Parent'))) gone.add(m)
         continue
       }
       const was = byNum.get(linkedNum(m.annot, 'IRT'))

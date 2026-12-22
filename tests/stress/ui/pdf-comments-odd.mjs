@@ -12,8 +12,8 @@ const text = (x, y, body) => mark('Text', [x, y, x + 20, y + 20], `/F 28 /T (Ada
 const pdf = makePdf([
   '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [16 0 R] /DR << /Font << /H 17 0 R >> >> /DA (/H 12 Tf 0 g) >> >>',
   '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
-  `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Rotate 90 /Annots [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R 13 0 R 18 0 R ${link}] >>`,
-  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [14 0 R 15 0 R 19 0 R] >>',
+  `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Rotate 90 /Annots [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R 13 0 R 18 0 R 21 0 R 22 0 R 23 0 R ${link}] >>`,
+  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [14 0 R 15 0 R 19 0 R 20 0 R] >>',
   // 5 and 6 have the same name, and 7 replies to the second.
   text(100, 700, '/NM (same) /Contents (First)'),
   text(200, 700, '/NM (same) /Contents (Second)'),
@@ -31,6 +31,12 @@ const pdf = makePdf([
   '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
   '<< /Type /Annot /Subtype /Widget /Parent 16 0 R /Rect [300 200 500 220] /F 4 /P 3 0 R >>',
   '<< /Type /Annot /Subtype /Widget /Parent 16 0 R /Rect [300 200 500 220] /F 4 /P 4 0 R >>',
+  // One on page 2 has a name that page 1 uses as well, and page 1 has a reply to it.
+  text(100, 600, '/NM (same) /Contents (Same name, other page)'),
+  text(400, 600, '/Contents (To the other page) /IRT 20 0 R'),
+  // Its popup doesn't say whose it is.
+  text(400, 500, '/Contents (Popped) /Popup 23 0 R'),
+  mark('Popup', [612, 400, 792, 520], '/Contents (Popped)'),
 ])
 mkdirSync(TMP, { recursive: true })
 const file = join(TMP, 'comments-odd.pdf')
@@ -56,9 +62,12 @@ const pick = async (name) => {
   await card.waitFor()
 }
 const texts = () => card.locator('.annot-note-text').allTextContents()
+/** Page 1's marks, as last saved. */
+let lastSaved
 const saved = async () => {
   const bytes = Uint8Array.from(await page.evaluate(async () => [...new Uint8Array(await [...window.__pdfEngines].at(-1).call('save', []))]))
-  return [marksIn(bytes), marksIn(bytes, 1)]
+  lastSaved = marksIn(bytes)
+  return [lastSaved, marksIn(bytes, 1)]
 }
 /** Every mark in the file but `touched` is as it was, on both pages. */
 const untouched = (now, touched) => {
@@ -81,6 +90,14 @@ try {
   await view.locator('.page[data-page-number="1"][data-loaded="true"]').waitFor()
   await marked('Note by Ada: First').waitFor()
   untouched(await saved(), [])
+
+  // A mark goes with its popup, also when only one of them names the other.
+  await pick('Note by Ada: Popped')
+  await card.getByRole('button', { name: 'Delete comment' }).click()
+  await card.waitFor({ state: 'detached' })
+  untouched(await saved(), [22, 23])
+  assert.ok(![22, 23].some((n) => lastSaved.has(n)))
+  await undo()
 
   // Two with one name are two comments, each with its own replies.
   await pick('Note by Ada: First')
@@ -155,6 +172,34 @@ try {
   const reply = [...now[0].values()].find((m) => m.Contents === 'On its side')
   assert.equal(reply.Rect, was[0].get(5).Rect)
   assert.equal(parseInt(reply.IRT), 5)
+  // A reply to another page moves without losing what it answers.
+  await page.evaluate(async (key) => {
+    const engine = [...window.__pdfEngines].at(-1)
+    const far = (await engine.call('annotations', [key])).find((a) => a.raw.contents === 'To the other page')
+    await engine.call('updateAnnotation', [key, { ...far.raw, rect: { ...far.raw.rect, origin: { x: 10, y: 10 } } }])
+  }, key)
+  now = await saved()
+  assert.equal(parseInt(now[0].get(21).IRT), 20)
+  assert.notEqual(now[0].get(21).Rect, was[0].get(21).Rect)
+
+  // A page put in before another leaves the names there where they were, in the file and for undo.
+  const second = () => page.evaluate(async () => {
+    const engine = [...window.__pdfEngines].at(-1)
+    const keys = [...document.querySelectorAll('.view[data-active="true"] .text-layer')].map((el) => Number(el.dataset.key))
+    for (const key of keys) {
+      const list = await engine.call('annotations', [key])
+      if (list.some((a) => a.raw.contents === 'Nobody touches this')) return { key, marks: list.map((a) => [a.id, a.raw.contents]) }
+    }
+  })
+  await view.locator('.page[data-page-number="2"] .text-layer').scrollIntoViewIfNeeded()
+  const before = await second()
+  await page.evaluate((key) => [...window.__pdfEngines].at(-1).call('duplicate', [key]), key)
+  const after = await page.evaluate(async (key) => (await [...window.__pdfEngines].at(-1).call('annotations', [key])).map((a) => [a.id, a.raw.contents]), before.key)
+  assert.deepEqual(after, before.marks, 'the marks after the new page are the same ones')
+  const bytes = Uint8Array.from(await page.evaluate(async () => [...new Uint8Array(await [...window.__pdfEngines].at(-1).call('save', []))]))
+  const last = marksIn(bytes, 2)
+  for (const [n, m] of was[1]) if (n !== 19) assert.deepEqual(last.get(n), m, `mark ${n} changed after a page was put in`)
+  assert.ok([...marksIn(bytes, 1).values()].every((m) => !/^[0-9a-f]{8}-/.test(m.NM ?? '') || m.Contents === 'On its side' || m.Subtype === '/Popup'), 'the new page has the names the marks came with')
   console.log('Comments in unusual PDFs change where they should, and nowhere else.')
 } finally {
   await done(browser, logs)
