@@ -9,6 +9,7 @@ import { itemsHtml } from '../paint'
 import { darkHtml, darkPage, slidePaper } from '../pageColors'
 import { BASE_FONTS } from '../preload'
 import { isLegacyPpt, legacyPptToPptx } from '../ppt/load'
+import { SmallPictures } from './thumbs'
 import { giveMathFont, sendMathFontIfWanted } from '../../math/mathFont'
 import type { SlidesDoc } from '../wasm/office_slides_wasm'
 
@@ -213,6 +214,8 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   private lastVersions = [-1, -1, -1, -1, -1]
   private drawn = new Map<string, { revision: number; html: string; mediaIds: Set<string>; screen?: ScreenSlide & { key: string; from: string } }>()
   private mediaListeners = new Set<() => void>()
+  /** Smaller copies of its pictures, for the thumbnails. */
+  readonly small = new SmallPictures(this.media)
   private themeChoice = 0
   /** Under way while WordArt's letters are read. */
   private outlining: Promise<void> | null = null
@@ -271,6 +274,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
 
   protected override beforeDispose() {
     this.inspectedChart = undefined
+    this.small.dispose()
     this.mediaListeners.clear()
   }
 
