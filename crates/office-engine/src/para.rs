@@ -1304,8 +1304,9 @@ impl Builder<'_, '_, '_> {
         // The line gap goes above the text, as Word puts it.
         let natural = ascent + descent + if self.spec.line_gap { gap } else { 0.0 };
         let (height, baseline) = match self.spec.spacing {
-            // PowerPoint puts the baseline of a line that's been set apart three quarters down it.
-            Spacing::Multiple(m) if self.spec.line_em.is_some() && m > 1.0 => (natural * m, natural * m * 0.75),
+            // PowerPoint puts the baseline of a line that's been set apart three quarters down it,
+            // once that's lower than where the font puts it.
+            Spacing::Multiple(m) if self.spec.line_em.is_some() && m > 1.0 => (natural * m, (natural * m * 0.75).max(ascent)),
             Spacing::Exactly(h) if self.spec.line_em.is_some() => (h, h * 0.75),
             Spacing::Multiple(m) => {
                 let h = natural * m;
@@ -1785,6 +1786,10 @@ mod tests {
         spec.spacing = Spacing::Multiple(0.5);
         let l = layout(&mut ctx, &spec, 100.0);
         assert!((l.lines[1].top - 6.0).abs() < 1e-9 && (l.lines[1].baseline - 3.6).abs() < 1e-9, "{:?}", l.lines[1]);
+        // A little wider leaves the first baseline where it was (10 px text: 9.6), not above it.
+        spec.spacing = Spacing::Multiple(1.01);
+        let l = layout(&mut ctx, &spec, 100.0);
+        assert!((l.lines[0].baseline - 9.6).abs() < 1e-9, "{:?}", l.lines[0]);
         // Wider or exact spacing puts the baseline three quarters down the line.
         for (spacing, height) in [(Spacing::Multiple(1.5), 18.0), (Spacing::Exactly(20.0), 20.0)] {
             spec.spacing = spacing;

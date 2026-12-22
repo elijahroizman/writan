@@ -1795,6 +1795,8 @@ fn text_runs_in_columns_and_is_edited_there() {
         assert!(rows > 1 && rows < 5, "{at:?}");
         assert_eq!(lefts[rows..], vec![second; 5 - rows], "{at:?}");
         assert_eq!(at[0].2, at[rows].2, "both columns start at the top");
+        // Below the first column's text nothing is picked, though the text goes on in the next.
+        assert_eq!(v.frame_at(&mut host, gx + first + 2.0, gy + 140.0), None);
         // A click on the second column's first line puts the caret there.
         v.begin_edit(&mut host, 2, Some((gx + second + 1.0, gy + at[rows].2 - 4.0)));
         let caret = v.text_overlay(&mut host).unwrap().caret.unwrap();
@@ -1806,6 +1808,60 @@ fn text_runs_in_columns_and_is_edited_there() {
         assert_eq!(rects.iter().filter(|r| r.0 == first).count(), rows, "{rects:?}");
         assert_eq!(rects.len(), 5);
     }
+}
+
+/// `bytes` with `from` in slide 1 replaced by `to`.
+fn slide_with(bytes: &[u8], swaps: &[(&str, &str)]) -> Vec<u8> {
+    use office_core::opc::Package;
+    let mut pkg = Package::read(bytes).unwrap();
+    let part = "ppt/slides/slide1.xml";
+    let mut xml = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+    for (from, to) in swaps {
+        assert!(xml.contains(from), "{from}");
+        xml = xml.replace(from, to);
+    }
+    pkg.replace(part, xml.into_bytes()).unwrap();
+    pkg.to_bytes().unwrap()
+}
+
+#[test]
+fn an_animated_paragraphs_group_holds_its_lines_in_a_later_column() {
+    let bytes = deck(&[&["one\ntwo\nthree\nfour\nfive"]]);
+    let timing = r#"</p:cSld><p:timing><p:tnLst><p:spTgt spid="2"><p:txEl/></p:spTgt></p:tnLst></p:timing>"#;
+    let bytes = slide_with(&bytes, &[("<a:bodyPr", r#"<a:bodyPr numCol="2""#), ("</p:cSld>", timing)]);
+    let items = SlidesView::open(&bytes).unwrap().paint(&mut FixedMeasurer::default(), 0).items;
+    fn groups<'a>(items: &'a [Item], out: &mut Vec<(&'a [Item], f64)>) {
+        for i in items {
+            if let Item::Group { id, items, h, .. } = i {
+                if id.as_deref().is_some_and(|i| i.starts_with('p')) {
+                    out.push((items, *h));
+                }
+                groups(items, out);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    groups(&items, &mut found);
+    assert!(!found.is_empty());
+    for (lines, h) in found {
+        assert!(lines.iter().all(|i| matches!(i, Item::Text { y, .. } if *y > 0.0 && *y <= h)), "{h} {lines:?}");
+    }
+}
+
+#[test]
+fn a_new_tables_frame_holds_its_rows() {
+    let mut v = SlidesView::blank();
+    let id = v.insert_table(3, 2);
+    let items = v.paint(&mut FixedMeasurer::default(), 0).items;
+    let (h, items) = items
+        .iter()
+        .find_map(|i| match i {
+            Item::Group { id: Some(i), h, items, .. } if *i == id.to_string() => Some((*h, items)),
+            _ => None,
+        })
+        .unwrap();
+    let bottom = items.iter().filter_map(|i| if let Item::Line { y2, .. } = i { Some(*y2) } else { None }).fold(0.0, f64::max);
+    assert!((bottom - h).abs() < 0.1, "drawn to {bottom} in a frame {h} high");
 }
 
 /// The first slide's text box with `body` in it, saved as a deck.
