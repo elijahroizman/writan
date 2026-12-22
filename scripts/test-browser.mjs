@@ -120,6 +120,7 @@ const all = [
   'tests/stress/ui/pdf-xfa.mjs',
   'tests/stress/ui/pdf-signed.mjs',
   'tests/stress/ui/pdf-form-save.mjs',
+  'tests/stress/ui/pdf-duplicate-form.mjs',
   'tests/stress/ui/pdf-undrawn-page.mjs',
   'tests/stress/ui/pdf-notes-files-layers.mjs',
   'tests/stress/ui/pdf-comments.mjs',

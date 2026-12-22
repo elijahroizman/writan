@@ -3929,8 +3929,41 @@ function duplicate(key: number) {
   const docPtr = ctx().docPtr
   picturesAdded = true
   settleDrawings()
-  if (!ownNames(() => withIndices([index], (ptr) => mod.FPDF_ImportPagesByIndex(docPtr, docPtr, ptr, 1, index + 1)))) throw new Error('Couldn’t duplicate the page')
+  let fields = false
+  eachAnnot(index, (annot) => {
+    if (mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.WIDGET) fields = true
+  })
+  if (fields) {
+    // PDFium copies a field without telling the form, which then knows two of one name as the first.
+    // The copy comes in as an inserted page does, whose fields get names of their own and join the form.
+    const bytes = ownNames(() => plainCopy(docPtr))
+    if (marksRemoved) dropRemoved(bytes)
+    importPages(docPtr, bytes, '', index + 1, { indices: [index], saved: true, join: true, dest: bytes })
+  } else {
+    if (!ownNames(() => withIndices([index], (ptr) => mod.FPDF_ImportPagesByIndex(docPtr, docPtr, ptr, 1, index + 1)))) throw new Error('Couldn’t duplicate the page')
+    ownPopups(index + 1)
+  }
   return readPages()
+}
+
+/** PDFium's copy of a popup still belongs to the mark on the page before, which it was copied from: give it to that mark's copy, which has the same place. */
+function ownPopups(index: number) {
+  const { docPtr } = ctx()
+  const places = new Map<number, number>()
+  const popups: [place: number, parent: number][] = []
+  eachAnnot(index - 1, (annot, num, place) => {
+    if (num) places.set(num, place)
+    if (mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.POPUP) popups.push([place, linkedNum(annot, 'Parent')])
+  })
+  for (const [place, parent] of popups) {
+    const at = places.get(parent)
+    if (at === undefined) continue
+    const popup = mod.EPDFPage_GetAnnotRaw(docPtr, index, place)
+    const mark = mod.EPDFPage_GetAnnotRaw(docPtr, index, at)
+    if (popup && mark) mod.EPDFAnnot_SetLinkedAnnot(popup, 'Parent', mark)
+    if (popup) mod.FPDFPage_CloseAnnot(popup)
+    if (mark) mod.FPDFPage_CloseAnnot(mark)
+  }
 }
 
 function insertBlank(at: number, width: number, height: number) {
@@ -4059,7 +4092,7 @@ const restoredPages = new Map<number, number>()
  * `saved`: the bytes are PDFium's own output already. `join`: the fields join the form of
  * `destPtr`, which is the open document, under names it doesn't use yet.
  */
-function importPages(destPtr: number, bytes: Uint8Array, password: string, at: number, { indices, saved = false, join = false }: { indices?: number[]; saved?: boolean; join?: boolean } = {}) {
+function importPages(destPtr: number, bytes: Uint8Array, password: string, at: number, { indices, saved = false, join = false, dest }: { indices?: number[]; saved?: boolean; join?: boolean; dest?: Uint8Array } = {}) {
   if (join) picturesAdded = true
   let src = openSource(bytes, password)
   try {
@@ -4073,7 +4106,7 @@ function importPages(destPtr: number, bytes: Uint8Array, password: string, at: n
       const pages = saved && picked.length < all ? new Set(picked.map((i) => mod.EPDFDoc_GetPageObjectNumberByIndex(docPtr, i))) : undefined
       // Renamed fields get new strings, which an encrypted copy would need to encrypt.
       if (join && mod.EPDF_IsEncrypted(docPtr)) mod.EPDF_RemoveEncryption(docPtr)
-      const fixed = prepareImport(saved ? bytes : saveDocument(docPtr), pages, join ? () => plainCopy(destPtr) : undefined)
+      const fixed = prepareImport(saved ? bytes : saveDocument(docPtr), pages, join ? () => dest ?? plainCopy(destPtr) : undefined)
       if (fixed) {
         const relinkedSrc = openSource(fixed.bytes, password)
         src.close()

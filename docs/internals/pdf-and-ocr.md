@@ -78,6 +78,8 @@ To show a page, PDFium draws each form field and mark that has no drawing (`/AP`
 
 Fields that came in with inserted pages join the form only when a save writes them into the `/AcroForm` (`joinFields`), and until then PDFium's form finds one only on a page it has been shown, and can't draw it elsewhere: its fonts are in the `/AcroForm` to be. So `restoreParents` notes each inserted widget that's part of a bigger field, with its parent and its page, and a field like that is filled in a form that's shown every page it's on (`fillEverywhere`), which draws the answer on each of them.
 
+A duplicated page with fields comes in the same way, from a copy of the document (`duplicate`): its fields start with the same answers, get names the form doesn't use (`Name_2`), and are answered on their own. PDFium's own copy of the page leaves its fields out of the form, where the first field of that name gets their answers. `tests/stress/ui/pdf-duplicate-form.mjs` checks this.
+
 PDFium also adds an overlay (`/RO`) to marks to redact when it draws them, which `settleDrawings` takes out too. An annotation kept in the page's list itself, not as an object of its own, has no number until PDFium makes it an object, so those are noted by their place in the list.
 
 The editor knows an annotation by its name (`/NM`), which many files leave out or use twice on a page. `nameMarks` gives those a name in the open document before a page's annotations are read, and `ownNames` puts the old ones back in every copy the worker writes. So looking at a page changes none of its annotations in the file.
