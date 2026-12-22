@@ -1,13 +1,11 @@
-// A Word paragraph's id, for agents to name it by (word.ts) and people to find it from the chat
-// (AgentChat.tsx).
+// A Word paragraph's id, for agents to name it by (word.ts).
 //
 // A paragraph's id comes from its text, so every copy of the document gives it the same one with
 // nothing to agree on, and it stays while others add or delete paragraphs around it. So an id
 // means the paragraph with that text: an empty paragraph, or one whose text another paragraph has
 // too, has none (the tools take its number), since which of them an id meant couldn't be told.
 // When a paragraph's text changes its id does too, and each agent's copy remembers what the old
-// one became (`History` in word.ts), so an id an agent read or saw in the chat still finds its
-// paragraph.
+// one became (`History` in word.ts), so an id an agent read before still finds its paragraph.
 
 /** Six characters from a paragraph's text, starting with a letter (FNV-1a). */
 function hashOf(text: string): string {
@@ -31,6 +29,3 @@ export function idsOf(texts: string[]): (string | null)[] {
 
 /** An id as an agent may write it: "#k3f9x2" or "k3f9x2". */
 export const ID = /^#?([a-z][0-9a-z]{5})$/
-
-/** Ids in a message. */
-export const IDS_IN = /#[a-z][0-9a-z]{5}(?![0-9a-z-])/g

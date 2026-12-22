@@ -20,10 +20,8 @@ import {
   collabRuntime,
   engineTabs,
   keeperOf,
-  seenChat,
   SHAREABLE,
   useArrivals,
-  useChat,
   useLost,
   useCollab,
   usePlaces,
@@ -35,7 +33,6 @@ import {
   type Lost,
   type Peer,
   type Place,
-  type Said,
   type Share,
 } from './state'
 import { noteAgentEdit } from './agentEdits'
@@ -45,10 +42,8 @@ import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parse
 export {
   colorFor,
   keeperOf,
-  seenChat,
   SHAREABLE,
   useArrivals,
-  useChat,
   useLost,
   useCollab,
   usePlaces,
@@ -60,12 +55,8 @@ export {
   type Lost,
   type Peer,
   type Place,
-  type Said,
   type Share,
 }
-
-/** A tab's chat keeps at most this many messages. */
-const CHAT_KEPT = 200
 
 let arrivals = 0
 
@@ -155,9 +146,6 @@ function newLink(name: string): Link {
     reconnectTimer: null,
     reconnectTries: 0,
     connection: 0,
-    features: [],
-    inbox: [],
-    chat: [],
     comings: [],
     gone: new Map(),
     seq: 0,
@@ -205,16 +193,9 @@ interface Link {
   follows?: string
   /** For a guest through iroh: what this app's agents join the same document with. */
   seat?: string
-  /** What the relay does beyond version 1 (`say`), from its welcome. */
-  features: string[]
   /** The relay's number of the last change applied here, and of the last one waiting to be. */
   seq: number
   queuedSeq: number
-  /** For an agent's copy: whether it gets other agents' messages, and the ones it hasn't read. */
-  listens?: boolean
-  inbox: Said[]
-  /** For an agent's copy: the chat it has seen and said, oldest first, for the notes on paragraphs. */
-  chat: Said[]
   /** For an agent's copy: who came or went since it last heard. */
   comings: Coming[]
   /** Who was here and left, by client, so their changes can be put to names. */
@@ -242,7 +223,7 @@ function hello(link: Link, token: string, extra: Record<string, unknown> = {}) {
   // The color asked for, from the name so a person tends to keep theirs from one document to
   // the next; the relay gives another if someone has it. An agent asks for its own.
   const color = link.agent ? (extra.color as string) : colorFor(link.name || link.client)
-  link.transport?.send(JSON.stringify({ t: 'hello', v: 1, binary: true, token, client: link.client, clientKey: link.clientKey, name: link.name, ...extra, color, ...(link.agent ? { agent: link.agent, owner: link.owner, listens: !!link.listens } : {}) }))
+  link.transport?.send(JSON.stringify({ t: 'hello', v: 1, binary: true, token, client: link.client, clientKey: link.clientKey, name: link.name, ...extra, color, ...(link.agent ? { agent: link.agent, owner: link.owner } : {}) }))
 }
 
 /** Sends what changed here, then where the caret is if that changed. */
@@ -342,7 +323,7 @@ function peerOf(p: Record<string, unknown>): Peer {
   const agent = typeof p.agent === 'string' ? p.agent : undefined
   const owner = agent && typeof p.owner === 'string' && p.owner ? p.owner : undefined
   const name = owner && !ownAgents.has(client) ? `${owner}’s ${p.name as string}` : (p.name as string)
-  return { client, name, color: p.color as string, host: !!p.host, ...(agent ? { agent } : {}), ...(owner ? { owner } : {}), ...(agent && p.listens === true ? { listens: true } : {}) }
+  return { client, name, color: p.color as string, host: !!p.host, ...(agent ? { agent } : {}), ...(owner ? { owner } : {}) }
 }
 
 /** Someone's place, from a presence message or a welcome's peer. */
@@ -486,12 +467,6 @@ function handleMessage(
         update(link.tabId, { peers, you })
       }
       raw.forEach((p, i) => p.presence != null && place(link.tabId, peers[i], p.presence))
-      link.features = Array.isArray(msg.features) ? (msg.features as unknown[]).filter((f): f is string => typeof f === 'string') : []
-      // The chat so far: an agent's copy reads it as messages from before it joined; a person's
-      // tab starts its chat again from it.
-      if (!link.agent) useChat.setState({ [link.tabId]: { said: [], seen: 0 } })
-      if (Array.isArray(msg.said)) for (const m of msg.said as Record<string, unknown>[]) heard(link, m, true)
-      seenChat(link.tabId)
       // Who left before this copy came, for the changes they made (Writan after 0.15.3).
       if (Array.isArray(msg.gone)) for (const g of msg.gone as Record<string, unknown>[]) if (typeof g.client === 'string' && typeof g.name === 'string') link.gone.set(g.client, peerOf({ ...g, color: '' }))
       // On a reconnect the welcome carries only ops past what this copy already applied or queued.
@@ -564,9 +539,6 @@ function handleMessage(
       if (peer) place(link.tabId, peer, msg.data)
       return
     }
-    case 'say':
-      heard(link, msg, false)
-      return
     case 'end': {
       // The tab stays, with a bar that says so and offers to save it (App.tsx, web/WebApp.tsx).
       finish(link, 'ended', 'Sharing has stopped. This copy is yours now; save a copy to keep it.')
@@ -577,53 +549,6 @@ function handleMessage(
       if (code === 'bad-message' && link.welcomed) return
       return finish(link, 'disconnected', ERRORS[code] ?? (msg.message as string) ?? 'Something went wrong with sharing.')
     }
-  }
-}
-
-/** An agent's copy keeps at most this many unread messages; the oldest go first. */
-const INBOX = 200
-
-/** A chat message, from the relay's `say` or its welcome's `said`: for an agent's copy that
- * listens, to read; for a person's tab, to show. */
-function heard(link: Link, msg: Record<string, unknown>, earlier: boolean) {
-  if (typeof msg.text !== 'string' || typeof msg.client !== 'string' || msg.client === link.client) return
-  if (link.agent && !link.listens) return
-  const from = useCollab.getState()[link.tabId]?.peers.find((p) => p.client === msg.client)
-  // A relay before 0.15.3 doesn't say who sent it; then it's whoever is here with that client.
-  const sender = typeof msg.name === 'string' ? peerOf({ ...msg, agent: typeof msg.agent === 'string' ? msg.agent : 'ai' }) : null
-  const said: Said = {
-    client: msg.client,
-    name: from?.name ?? sender?.name ?? 'An agent that has left',
-    agent: from?.agent ?? sender?.agent ?? 'ai',
-    text: msg.text,
-    at: Date.now(),
-    ...(earlier ? { earlier } : {}),
-  }
-  if (!link.agent) {
-    const chat = useChat.getState()[link.tabId] ?? { said: [], seen: 0 }
-    const all = [...chat.said, said]
-    const drop = Math.max(0, all.length - CHAT_KEPT)
-    useChat.setState({ [link.tabId]: { said: all.slice(drop), seen: Math.max(0, chat.seen - drop) } })
-    return
-  }
-  link.inbox.push(said)
-  if (link.inbox.length > INBOX) link.inbox.splice(0, link.inbox.length - INBOX)
-  link.chat.push(said)
-  if (link.chat.length > INBOX) link.chat.splice(0, link.chat.length - INBOX)
-  for (const f of saidListeners.get(link.tabId) ?? []) f(said)
-}
-
-/** Heard when an agent's copy gets a message, by the copy's id. */
-const saidListeners = new Map<string, Set<(m: Said) => void>>()
-
-/** Calls `f` each time the agent's copy `id` gets a message. Returns the undo. */
-export function onSaid(id: string, f: (m: Said) => void): () => void {
-  const set = saidListeners.get(id) ?? new Set()
-  set.add(f)
-  saidListeners.set(id, set)
-  return () => {
-    set.delete(f)
-    if (!set.size) saidListeners.delete(id)
   }
 }
 
@@ -667,11 +592,6 @@ export function comings(id: string, take = false): Coming[] {
   return out
 }
 
-/** The chat an agent's copy has seen and said, oldest first. */
-export function chatOf(id: string): Said[] {
-  return links.get(id)?.chat ?? []
-}
-
 /** The name of whoever has client id `client` in shared document `id`, here or gone; null if nobody knows. */
 export function nameOf(id: string, client: string): string | null {
   const link = links.get(id)
@@ -697,24 +617,6 @@ export function onApplied(id: string, f: (client: string, seq: number, left: num
   }
 }
 
-/** The messages an agent's copy hasn't read; `take` marks them read. */
-export function unread(id: string, take = false): Said[] {
-  const link = links.get(id)
-  if (!link) return []
-  const out = link.inbox
-  if (take) link.inbox = []
-  return out
-}
-
-/**
- * Whether an agent's copy can send messages: it's live and the relay passes them on. A relay in
- * Writan before 0.15.2 doesn't.
- */
-export function canSay(id: string): boolean {
-  const link = links.get(id)
-  return !!link && link.live && !link.closed && link.features.includes('say')
-}
-
 /** The engine of a shared tab or agent's copy, once it's open. */
 export function engineOf(id: string): CollabEngine | null {
   return links.get(id)?.engine ?? null
@@ -728,32 +630,6 @@ export function clientOf(id: string): string | null {
 /** The relay's number of the last change a shared tab or agent's copy has applied; -1 if it isn't shared. */
 export function appliedSeq(id: string): number {
   return links.get(id)?.seq ?? -1
-}
-
-/** Sends a message from an agent's copy to the document's chat. */
-export function say(id: string, text: string): boolean {
-  const link = links.get(id)
-  if (!link || !canSay(id) || !link.transport) return false
-  link.transport.send(JSON.stringify({ t: 'say', text }))
-  link.chat.push({ client: link.client, name: link.name, agent: link.agent ?? 'ai', text, at: Date.now(), mine: true })
-  if (link.chat.length > INBOX) link.chat.splice(0, link.chat.length - INBOX)
-  return true
-}
-
-/** Whether the relay puts agents' messages in one chat that people see too (Writan 0.15.3 on). */
-export function chatShown(id: string): boolean {
-  return !!links.get(id)?.features.includes('chat')
-}
-
-/** This app's agents get other agents' messages from now on, or stop: the others are told. */
-export function setAgentsListen(on: boolean) {
-  for (const link of agentLinks) {
-    if (link.closed || link.listens === on) continue
-    link.listens = on
-    if (!on) link.inbox = []
-    // Once its hello is out (it goes as soon as there's a connection); before that, the hello says it.
-    link.transport?.send(JSON.stringify({ t: 'listen', on }))
-  }
 }
 
 /** The tab sharing `session`. */
@@ -1161,13 +1037,12 @@ export function inviteOf(tabId: string): Invite | null {
  * other computers as the tab's person's (“Eli’s Claude”). Resolves to the copy's id, which
  * `useCollab` and `usePresence` use like a tab's.
  */
-export async function followAsAgent(tabId: string, who: { name: string; color: string; agent: string; listens?: boolean }, open: (id: string, doc: Opened) => void): Promise<string> {
+export async function followAsAgent(tabId: string, who: { name: string; color: string; agent: string }, open: (id: string, doc: Opened) => void): Promise<string> {
   const invite = inviteOf(tabId)
   const owner = links.get(tabId)
   if (!invite || !owner) throw new Error('This document isn’t open to agents.')
   const link = newLink(who.name)
   link.agent = who.agent
-  link.listens = !!who.listens
   link.owner = owner.name
   link.follows = tabId
   const id = `agent:${link.client}`
@@ -1208,10 +1083,6 @@ export function leaveAsAgent(id: string) {
 
 /** Stops sharing (the host) or leaves (a guest). The tab stays open. */
 export function stop(tabId: string) {
-  useChat.setState((s) => {
-    const { [tabId]: _gone, ...rest } = s
-    return rest
-  }, true)
   const link = links.get(tabId)
   if (!link) {
     useCollab.setState((s) => {

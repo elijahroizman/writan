@@ -12,7 +12,7 @@ Consented [rendering reports](render-reports.md) are a separate path; never loos
 
 ## Rules and adding an event
 
-- Never send file names or paths, document text or titles, URLs, search terms, chat or agent prompts, person names, error messages or stacks, or location data. Add events to `Events` in `src/lib/analytics/events.ts` using numbers, booleans, or narrow string unions — never widen a property to bare `string`.
+- Never send file names or paths, document text or titles, URLs, search terms, agent prompts, person names, error messages or stacks, or location data. Add events to `Events` in `src/lib/analytics/events.ts` using numbers, booleans, or narrow string unions — never widen a property to bare `string`.
 - Call `track()` at the shared store action rather than individual button `onClick` handlers so menus, command palette, and shortcuts all count.
 - Count noisy or automatic actions once per document or session.
 - Update [PRIVACY.md](../../PRIVACY.md) in plain words whenever `Events` or `Feature` changes.

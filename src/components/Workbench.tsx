@@ -10,7 +10,6 @@ import { useAppearance } from '../state/appearance'
 import { withKeys } from '../state/shortcuts'
 import { keyLabel } from '../lib/keys'
 import { fitPanels, useTileFit } from '../state/tileFit'
-import { AgentsPanel, useAgentsShown } from './AgentChat'
 import { usePartHistoryShown } from '../state/partHistory'
 import { Button, IconButton, KindIcon } from './ui'
 
@@ -123,12 +122,10 @@ export function Workbench({
   const split = useWorkspace((s) => (s.split?.includes(tab.id) ? (s.splitPanels[tab.id] ?? NO_PANELS) : null))
   const leftShown = useWorkspace((s) => s.leftOpen[tab.kind])
   const rightShown = useWorkspace((s) => s.rightOpen[tab.kind])
-  // The agents in a shared document and their chat take the inspector's place while they're shown.
-  const agents = useAgentsShown(tab.id)
-  // So does the history of a paragraph, slide or range the person asked for.
+  // The history of a paragraph, slide or range the person asked for takes the inspector's place.
   const history = usePartHistoryShown(tab.id)
   const wantLeft = left != null && (split ? split.left : leftShown)
-  const wantRight = history || agents || (right != null && (split ? split.right : rightShown))
+  const wantRight = history || (right != null && (split ? split.right : rightShown))
   // In a narrow window, a panel gives way to the document (state/tileFit.ts). The room is the
   // workbench's own width, which leaves out an open folder's sidebar. A split view's panes follow
   // their own settings.
@@ -188,15 +185,11 @@ export function Workbench({
         </footer>
       </main>
       {rightOpen && (
-        <aside className="pane right" aria-label={history ? 'History' : agents ? 'Agents' : 'Inspector'}>
+        <aside className="pane right" aria-label={history ? 'History' : 'Inspector'}>
           <div className="sidebar-scroll">
             {history ? (
               <Suspense fallback={null}>
                 <PartHistory tab={tab} />
-              </Suspense>
-            ) : agents ? (
-              <Suspense fallback={null}>
-                <AgentsPanel tabId={tab.id} />
               </Suspense>
             ) : (
               right
