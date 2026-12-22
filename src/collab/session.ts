@@ -598,6 +598,8 @@ function handleMessage(
       return
     }
     case 'end': {
+      // An agent's copy that just left can still hear it, and its document is freed by then.
+      if (link.closed) return
       // The tab stays, with a bar that says so and offers to save it (App.tsx, web/WebApp.tsx).
       const keep = isWeb ? 'download' : 'save'
       finishTyping(link.tabId)
