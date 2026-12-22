@@ -84,6 +84,7 @@ const all = [
   'tests/stress/ui/sheets-sort-filter.mjs',
   'tests/stress/ui/sheets-basics.mjs',
   'tests/stress/ui/sheets-kept-results.mjs',
+  'tests/stress/ui/sheets-viewport.mjs',
   'tests/stress/ui/reload.mjs',
   'tests/stress/ui/hidden-sheets.mjs',
   'tests/stress/ui/row-header-menu.mjs',
