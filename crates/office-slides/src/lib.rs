@@ -322,6 +322,15 @@ pub(crate) fn resolve_with_templates(doc: &Document, layout: Option<&Template>, 
         stack_len += 1;
     }
     let stack = &stack[..stack_len];
+    // A shape's style has its text color (white on a fill, usually), which wins over the
+    // presentation's default for text. Left out here, it's the color of text that sets none.
+    let styled = ph.is_none()
+        && frame
+            .origin
+            .get()
+            .and_then(|o| o.child(ns::P, "style"))
+            .and_then(|s| s.child(ns::A, "fontRef"))
+            .is_some_and(|r| office_core::drawing::Color::in_drawingml(r).is_some());
     let paragraphs = frame
         .paragraphs()
         .into_iter()
@@ -329,10 +338,13 @@ pub(crate) fn resolve_with_templates(doc: &Document, layout: Option<&Template>, 
             let level = p.props.level.unwrap_or(0).min(8) as usize;
             let mut para = ParaProps::default();
             let mut run = RunProps::default();
-            for l in stack {
+            for (i, l) in stack.iter().enumerate() {
                 if let Some((pp, rp)) = l.get(level) {
                     para.overlay(pp);
                     run.overlay(rp);
+                }
+                if i == 0 && styled {
+                    run.color = None;
                 }
             }
             para.overlay(&p.props);

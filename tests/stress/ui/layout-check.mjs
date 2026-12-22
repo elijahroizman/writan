@@ -72,6 +72,61 @@ try {
   await page.waitForFunction(() => [...document.querySelectorAll('.view[data-active=true] .check-item')].some((el) => /past the bottom/.test(el.textContent)))
   check('undo takes a fix back in one step, and the list follows', true)
 
+  // A deck on a theme whose layouts draw panels beside and behind the text.
+  await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('pptx'))
+  await page.waitForFunction(() => window.__slides?.slides.length === 2)
+  const wrong = []
+  for (const theme of ['Grove', 'Harbor', 'Summit', 'Meridian', 'Graphite', 'Dune', 'Copper', 'Gallery', 'Standard']) {
+    await page.evaluate(async (name) => {
+      const e = window.__slides
+      await e.applyTheme(name)
+      e.run({ cmd: 'deleteSlides', indexes: e.slides.map((_, i) => i).slice(1) })
+      for (const l of e.layouts) {
+        e.run({ cmd: 'addSlide', after: e.slides.length - 1, layout: l.path })
+        for (const el of e.elements.filter((x) => x.placeholder)) {
+          e.run({ cmd: 'beginEdit', id: Number(el.id), x: null, y: null })
+          e.run({ cmd: 'insertText', text: 'Some words' })
+          e.run({ cmd: 'endEdit' })
+        }
+      }
+    }, theme)
+    if (!(await block().locator('.check-list, .ed-empty').count())) await checkLayout()
+    await page.waitForTimeout(600)
+    wrong.push(...(await texts()).filter((t) => /hard to read|title is|lining up/.test(t)).map((t) => `${theme}: ${t}`))
+  }
+  check('nothing is wrong with the themes’ own layouts', wrong.length === 0, wrong.join('\n'))
+
+  // Text the person made hard to read is still listed, and its fix makes it easier.
+  const contrastOf = () => page.evaluate(() => window.__slides.elements.find((x) => x.placeholder === 'body')?.textStyle.color)
+  await page.evaluate(async () => {
+    const e = window.__slides
+    await e.applyTheme('Grove')
+    e.run({ cmd: 'setActive', index: e.slides.findIndex((s) => s.layoutName === 'Title and Content') })
+    const body = e.elements.find((x) => x.placeholder === 'body')
+    e.run({ cmd: 'selectFrames', ids: [Number(body.id)] })
+    e.run({ cmd: 'textStyle', patch: { color: '#e8efe9' } })
+  })
+  const pale = items().filter({ hasText: /hard to read/ })
+  await pale.waitFor()
+  check('pale text on the light panel gets black, not white', /Make the text black/.test(await pale.innerText()), await pale.innerText())
+  await pale.locator('.check-fix').click()
+  await pale.waitFor({ state: 'detached' })
+  check('and the fix makes it easy to read', (await contrastOf()) === '#000000', await contrastOf())
+
+  // With a thin dark strip behind part of it, black would read worse there: listed, without a fix.
+  await page.evaluate(() => {
+    const e = window.__slides
+    const body = e.elements.find((x) => x.placeholder === 'body')
+    e.run({ cmd: 'textStyle', patch: { color: '#e8efe9' } })
+    const id = Number(e.run({ cmd: 'insertShape', preset: 'rect' }))
+    e.run({ cmd: 'line', hex: null, width: 0 })
+    e.run({ cmd: 'fill', hex: '101010' })
+    e.run({ cmd: 'setBox', id, x: body.x + 41, y: body.y, w: 3, h: body.height, rot: 0 })
+    e.run({ cmd: 'restack', how: 'back' })
+  })
+  await pale.waitFor()
+  check('no fix that lowers the contrast of any of the text', (await pale.locator('.check-fix').count()) === 0, await pale.innerText())
+
   // A Word document.
   await open(page, `${samples}/L1-layout-check.docx`)
   await page.locator('.view[data-active=true] .docx-page').first().waitFor()

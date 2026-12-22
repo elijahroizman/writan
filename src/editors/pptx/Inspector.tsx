@@ -418,8 +418,8 @@ const PresentSection = memo(function PresentSection({ hasSlides, onPresent }: { 
   return (
     <Section title="Present">
       <ActGrid columns={1}>
-        <Act icon={<Play size={15} />} label="Play from this slide" disabled={!hasSlides} onClick={() => onPresent(false)} />
-        <Act icon={<Play size={15} />} label="Play from start" disabled={!hasSlides} onClick={() => onPresent(true)} />
+        <Act icon={<Play size={15} />} label="Play from this slide" title={withKeys('Play from this slide', 'pptx.present')} disabled={!hasSlides} onClick={() => onPresent(false)} />
+        <Act icon={<Play size={15} />} label="Play from start" title={withKeys('Play from start', 'pptx.present-start')} disabled={!hasSlides} onClick={() => onPresent(true)} />
       </ActGrid>
     </Section>
   )
@@ -633,14 +633,16 @@ function ArrangeSection({
   onEdit: (id: string) => void
 }) {
   const { engine } = deck
+  // A picture keeps its proportions, as dragging its handles does.
+  const picture = el.type === 'image' && el.width > 0 && el.height > 0
   const kind = el.type === 'text' ? 'Text box' : el.type === 'image' ? 'Image' : el.type[0].toUpperCase() + el.type.slice(1)
   return (
     <Section title={el.type === 'chart' ? 'Position and size' : kind}>
       <div className="grid-2">
         <NumberField label="X" value={el.x} onCommit={(x) => update({ x })} />
         <NumberField label="Y" value={el.y} onCommit={(y) => update({ y })} />
-        <NumberField label="W" value={el.width} min={1} onCommit={(width) => update({ width })} />
-        <NumberField label="H" value={el.height} min={1} onCommit={(height) => update({ height })} />
+        <NumberField label="W" value={el.width} min={1} onCommit={(width) => update(picture ? { width, height: Math.max(1, (el.height * width) / el.width) } : { width })} />
+        <NumberField label="H" value={el.height} min={1} onCommit={(height) => update(picture ? { height, width: Math.max(1, (el.width * height) / el.height) } : { height })} />
         <NumberField label="∠" value={el.rotation ?? 0} suffix="°" onCommit={(r) => update({ rotation: ((r % 360) + 360) % 360 })} />
         <div className="block-tools">
           <IconButton label="Flip horizontally" onClick={() => engine.run({ cmd: 'flip', horizontal: true })}>
@@ -651,6 +653,7 @@ function ArrangeSection({
           </IconButton>
         </div>
       </div>
+      <AlignButtons engine={engine} toSlide />
       <LayerButtons onArrange={onArrange} canArrange={canArrange} />
       <ActGrid>
         {el.type === 'image' && <Act icon={<Crop size={15} />} label="Crop" disabled={!onCrop} title={onCrop ? 'Crop' : 'A rotated or flipped picture can’t be cropped here'} onClick={() => onCrop?.()} />}
@@ -660,6 +663,36 @@ function ArrangeSection({
         <Act icon={<Trash2 size={15} />} label="Delete" onClick={() => engine.run({ cmd: 'delete' })} />
       </ActGrid>
     </Section>
+  )
+}
+
+const ALIGN: { how: string; label: string; icon: ReactNode }[] = [
+  { how: 'left', label: 'Align left', icon: <AlignStartVertical size={15} /> },
+  { how: 'center', label: 'Align centers', icon: <AlignCenterVertical size={15} /> },
+  { how: 'right', label: 'Align right', icon: <AlignEndVertical size={15} /> },
+  { how: 'top', label: 'Align top', icon: <AlignStartHorizontal size={15} /> },
+  { how: 'middle', label: 'Align middles', icon: <AlignCenterHorizontal size={15} /> },
+  { how: 'bottom', label: 'Align bottom', icon: <AlignEndHorizontal size={15} /> },
+]
+const ALIGN_TO_SLIDE: Record<string, string> = {
+  left: 'Align to the slide’s left',
+  center: 'Center across the slide',
+  right: 'Align to the slide’s right',
+  top: 'Align to the slide’s top',
+  middle: 'Center down the slide',
+  bottom: 'Align to the slide’s bottom',
+}
+
+/** Lines the selected objects up with each other, or with the slide. */
+function AlignButtons({ engine, toSlide }: { engine: SlidesEngine; toSlide: boolean }) {
+  return (
+    <div className="block-tools">
+      {ALIGN.map(({ how, label, icon }) => (
+        <IconButton key={how} label={toSlide ? ALIGN_TO_SLIDE[how] : label} onClick={() => engine.run({ cmd: 'align', how, toSlide })}>
+          {icon}
+        </IconButton>
+      ))}
+    </div>
   )
 }
 
@@ -706,6 +739,7 @@ const LinkSection = memo(function LinkSection({ engine, elId, url, onPlayVideo }
 
 function MultiObjectsSection({ deck, count, onArrange, canArrange }: { deck: Deck; count: number; onArrange: (how: Restack) => void; canArrange: (how: Restack) => boolean }) {
   const { engine } = deck
+  const [toSlide, setToSlide] = useState(false)
   return (
     <Section title="Objects" actions={<Count n={count} />}>
       <div className="grid-2">
@@ -716,26 +750,15 @@ function MultiObjectsSection({ deck, count, onArrange, canArrange }: { deck: Dec
           <Trash2 size={14} /> Delete
         </Button>
       </div>
-      <div className="block-tools">
-        <IconButton label="Align left" onClick={() => engine.run({ cmd: 'align', how: 'left' })}>
-          <AlignStartVertical size={15} />
-        </IconButton>
-        <IconButton label="Align centers" onClick={() => engine.run({ cmd: 'align', how: 'center' })}>
-          <AlignCenterVertical size={15} />
-        </IconButton>
-        <IconButton label="Align right" onClick={() => engine.run({ cmd: 'align', how: 'right' })}>
-          <AlignEndVertical size={15} />
-        </IconButton>
-        <IconButton label="Align top" onClick={() => engine.run({ cmd: 'align', how: 'top' })}>
-          <AlignStartHorizontal size={15} />
-        </IconButton>
-        <IconButton label="Align middles" onClick={() => engine.run({ cmd: 'align', how: 'middle' })}>
-          <AlignCenterHorizontal size={15} />
-        </IconButton>
-        <IconButton label="Align bottom" onClick={() => engine.run({ cmd: 'align', how: 'bottom' })}>
-          <AlignEndHorizontal size={15} />
-        </IconButton>
-      </div>
+      <Segmented
+        value={toSlide ? 'slide' : 'each'}
+        onChange={(v) => setToSlide(v === 'slide')}
+        options={[
+          { value: 'each', label: 'To each other', title: 'Line the objects up with each other' },
+          { value: 'slide', label: 'To slide', title: 'Line the objects up with the slide' },
+        ]}
+      />
+      <AlignButtons engine={engine} toSlide={toSlide} />
       <div className="grid-2">
         <Button disabled={count < 3} onClick={() => engine.run({ cmd: 'distribute', horizontal: true })}>
           Space across

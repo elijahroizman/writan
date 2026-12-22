@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 import Root from 'virtual:app-shell'
 import { startAppIcon } from './lib/app-icon'
 import { startFrontendReload } from './lib/frontend'
+import { stopWebMenu } from './lib/webMenu'
 import { startAppearance } from './state/appearance'
 import { getEditor, useWorkspace } from './state/workspace'
 import { useChat, useCollab } from './collab/state'
@@ -22,6 +23,8 @@ import './styles/app.css'
 startAppearance()
 startAppIcon()
 startFrontendReload()
+// A browser's menu is the browser's, and development needs Inspect.
+if (isTauri && !import.meta.env.DEV) stopWebMenu()
 // Windows and Linux hide the webview's scrollbars and draw ones like a Mac's (src/lib/scrollbars.ts),
 // loaded on the first scroll or pointer movement. Firefox can't hide them per box, so keeps its own.
 if (!isMac && CSS.supports('selector(::-webkit-scrollbar)')) {

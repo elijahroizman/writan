@@ -474,6 +474,11 @@ fn patch_graphic_xfrm(el: &mut Element, frame: &Frame) {
 /// Puts the frame's id, name, description, visibility and placeholder into its non-visual properties.
 fn patch_nv(el: &mut Element, nv: &str, frame: &Frame, id: u32) {
     let nv = el.child_or_insert(ns::P, nv);
+    // cNvPr comes first: PowerPoint refuses children out of schema order.
+    match nv.children.iter().position(|n| matches!(n, crate::xml::Node::Element(e) if e.is(ns::P, "cNvPr"))) {
+        Some(i) => nv.children[..=i].rotate_right(1),
+        None => nv.children.insert(0, crate::xml::Node::Element(Element::new(ns::P, "cNvPr"))),
+    }
     let c = nv.child_or_insert(ns::P, "cNvPr");
     let id = id.to_string();
     if c.attr("id") != Some(id.as_str()) {
