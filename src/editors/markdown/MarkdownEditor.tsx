@@ -58,11 +58,11 @@ const highlight = HighlightStyle.define([
   { tag: tags.monospace, fontFamily: 'var(--font-mono)', color: 'var(--md-code)' },
   { tag: [tags.processingInstruction, tags.meta, tags.contentSeparator], color: 'var(--fg-faint)' },
   { tag: tags.quote, color: 'var(--fg-muted)', fontStyle: 'italic' },
-  { tag: [tags.keyword, tags.operator], color: '#c678dd' },
-  { tag: [tags.string, tags.special(tags.string)], color: '#98c379' },
-  { tag: [tags.number, tags.bool, tags.atom], color: '#d19a66' },
+  { tag: [tags.keyword, tags.operator], color: 'var(--md-code-keyword)' },
+  { tag: [tags.string, tags.special(tags.string)], color: 'var(--md-code-string)' },
+  { tag: [tags.number, tags.bool, tags.atom], color: 'var(--md-code-number)' },
   { tag: tags.comment, color: 'var(--fg-faint)', fontStyle: 'italic' },
-  { tag: [tags.function(tags.variableName), tags.propertyName], color: '#61afef' },
+  { tag: [tags.function(tags.variableName), tags.propertyName], color: 'var(--md-code-name)' },
 ])
 
 interface ImageCacheEntry {

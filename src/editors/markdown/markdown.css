@@ -1,11 +1,21 @@
+/* The --md-code-* names are the colors of code in a note's source. The light ones are darker
+   shades of the same hues, 4.5:1 or more on the page. */
 :root[data-theme='dark'] {
   --md-code: #e4e4e4;
   --md-code-bg: #1f1f1f;
+  --md-code-keyword: #c678dd;
+  --md-code-string: #98c379;
+  --md-code-number: #d19a66;
+  --md-code-name: #61afef;
 }
 
 :root[data-theme='light'] {
   --md-code: #24292f;
   --md-code-bg: #f1f1f1;
+  --md-code-keyword: #a626a4;
+  --md-code-string: #2f7530;
+  --md-code-number: #8f5a00;
+  --md-code-name: #2a5fd0;
 }
 
 /* Source and preview sit in soft blocks, side by side when editing with the preview. */
