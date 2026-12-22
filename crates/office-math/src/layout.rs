@@ -18,13 +18,16 @@ pub enum Prim {
     Line { x1: f64, y1: f64, x2: f64, y2: f64, width: f64, color: Option<u32> },
     /// An ellipse's outline `width` thick.
     Ellipse { cx: f64, cy: f64, rx: f64, ry: f64, width: f64, color: Option<u32> },
+    /// A character the math font lacks, for the host to draw in a text font `size` pixels big, on a
+    /// baseline starting at (`x`, `y`) and `w` wide.
+    Text { x: f64, y: f64, w: f64, ch: char, size: f64, color: Option<u32> },
 }
 
 impl Prim {
     #[inline]
     fn shift(&mut self, dx: f64, dy: f64) {
         match self {
-            Prim::Glyph { x, y, .. } | Prim::Rect { x, y, .. } => {
+            Prim::Glyph { x, y, .. } | Prim::Rect { x, y, .. } | Prim::Text { x, y, .. } => {
                 *x += dx;
                 *y += dy;
             }
@@ -211,6 +214,7 @@ impl Lay<'_> {
                     }
                 }
                 Prim::Rect { x, y, w, h, .. } => add(x, y, x + w, y + h),
+                Prim::Text { x, y, w, size, .. } => add(x, y - TEXT_ASCENT * size, x + w, y + TEXT_DESCENT * size),
                 Prim::Line { x1, y1, x2, y2, width, .. } => {
                     add(x1.min(x2) - width, y1.min(y2) - width, x1.max(x2) + width, y1.max(y2) + width)
                 }
@@ -430,8 +434,28 @@ impl Lay<'_> {
     fn char_glyph(&mut self, ch: char, variant: Variant, ctx: Ctx) -> MBox {
         match glyph_for(self.f, ch, variant) {
             Some(gid) => self.glyph_box(gid, ctx, ctx.u(self.f)),
-            None => MBox::space(ctx.em(self.f) * 0.5, self.prims.len()),
+            None => self.missing(ch, ctx),
         }
+    }
+
+    /// A character the font lacks: a raised or lowered digit from the digit it has, and anything
+    /// else (Chinese, Cyrillic) as text for the host to draw.
+    fn missing(&mut self, ch: char, ctx: Ctx) -> MBox {
+        let em = ctx.em(self.f);
+        if let Some((gid, up)) = script_char(ch).and_then(|(c, up)| Some((self.f.glyph(c)?, up))) {
+            let mut b = self.glyph_box(gid, ctx, ctx.u(self.f) * self.f.c.script_scale);
+            let dy = if up { -0.36 } else { 0.15 } * em;
+            self.shift(b, 0.0, dy);
+            (b.h, b.d, b.glyph) = ((b.h - dy).max(0.0), (b.d + dy).max(0.0), None);
+            return b;
+        }
+        let start = self.prims.len();
+        if ch.is_whitespace() || ch.is_control() {
+            return MBox::space(em * 0.5, start);
+        }
+        let w = em * text_width(ch);
+        self.prims.push(Prim::Text { x: 0.0, y: 0.0, w, ch, size: em, color: ctx.color });
+        MBox { w, h: TEXT_ASCENT * em, d: TEXT_DESCENT * em, start, end: start + 1, ..MBox::default() }
     }
 
     fn text_str(&mut self, text: &str, variant: Variant, ctx: Ctx) -> MBox {
@@ -443,7 +467,17 @@ impl Lay<'_> {
         let mut last = MBox::default();
         for ch in text.chars() {
             let Some(gid) = glyph_for(self.f, ch, variant) else {
-                out.w += if ch == ' ' { em / 3.0 } else { em * 0.5 };
+                if ch == ' ' {
+                    out.w += em / 3.0;
+                    continue;
+                }
+                let b = self.missing(ch, ctx);
+                self.shift(b, out.w, 0.0);
+                out.w += b.w;
+                out.h = out.h.max(b.h);
+                out.d = out.d.max(b.d);
+                last = b;
+                count += 1;
                 continue;
             };
             let slot = self.cache.slot(self.f, gid);
@@ -1247,6 +1281,37 @@ fn fallback_char(ch: char) -> char {
         '\u{2223}' => '|',
         _ => ch,
     }
+}
+
+/// How far text the host draws reaches above and below its baseline, in ems.
+const TEXT_ASCENT: f64 = 0.85;
+const TEXT_DESCENT: f64 = 0.2;
+
+/// About how wide a text font draws `ch`, in ems: the host lays nothing out, so the room is a guess
+/// (exact for Chinese, Japanese and Korean, which fill a square).
+fn text_width(ch: char) -> f64 {
+    match ch as u32 {
+        0x1100..=0x115F | 0x2E80..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0x1F300.. => 1.0,
+        _ if ch.is_uppercase() => 0.7,
+        _ => 0.55,
+    }
+}
+
+/// The character a superscript or subscript one is a small form of, and whether it's raised.
+fn script_char(ch: char) -> Option<(char, bool)> {
+    let digit = |n: u32| char::from_digit(n, 10);
+    Some(match ch {
+        '¹' => ('1', true),
+        '²' => ('2', true),
+        '³' => ('3', true),
+        'ⁿ' => ('n', true),
+        'ⁱ' => ('i', true),
+        '⁰' | '⁴'..='⁹' => (digit(ch as u32 - 0x2070)?, true),
+        '₀'..='₉' => (digit(ch as u32 - 0x2080)?, false),
+        '⁺'..='⁾' => (['+', '\u{2212}', '=', '(', ')'][(ch as usize) - 0x207A], true),
+        '₊'..='₎' => (['+', '\u{2212}', '=', '(', ')'][(ch as usize) - 0x208A], false),
+        _ => return None,
+    })
 }
 
 /// Whether a base takes limits above and below in display style.
