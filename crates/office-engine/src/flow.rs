@@ -589,7 +589,7 @@ pub fn layout_block(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolve
 }
 
 /// Whether block `i` is a drop cap that sits beside the next one: a paragraph on the same page.
-pub fn cap_beside(blocks: &[BlockBox], i: usize) -> bool {
+pub(crate) fn cap_beside(blocks: &[BlockBox], i: usize) -> bool {
     matches!(&blocks[i], BlockBox::Para(p) if p.spec.floats)
         && matches!(blocks.get(i + 1), Some(BlockBox::Para(p)) if !p.spec.floats && !p.keep.page_break_before)
 }

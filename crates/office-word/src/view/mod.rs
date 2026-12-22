@@ -1250,6 +1250,14 @@ impl WordView {
                     same_pagination &= unchanged;
                     f
                 }
+                // Pagination lays each block out for the column it goes in; the first says whether
+                // the section can go on under the one before.
+                None if uneven(&section) => {
+                    same_pagination = false;
+                    let mut f = flow::layout_from(&mut ctx, &mut self.cache, &mut r, &slice[..slice.len().min(1)], &[], first, width);
+                    f.blocks.extend((1..slice.len() as u32).map(|k| BlockBox::Empty { path: Path::top(first + k), y: 0.0 }));
+                    f
+                }
                 None => {
                     same_pagination = false;
                     let mut f = flow::layout_from(&mut ctx, &mut self.cache, &mut r, slice, &[], first, width);
