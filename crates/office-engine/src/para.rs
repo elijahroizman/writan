@@ -183,6 +183,21 @@ pub struct ParaFrame {
     /// The line that closes a box where a page ends inside it.
     pub closing: Option<BorderLine>,
 }
+/// A box text keeps out of (a floating picture or text box), measured from the top of the
+/// paragraph's first line and the left of its column. Text goes beside it where there's room, and
+/// below it where there isn't.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Float {
+    /// Where in the text it's anchored.
+    pub at: u32,
+    pub top: f64,
+    pub bottom: f64,
+    pub left: f64,
+    pub right: f64,
+}
+
+/// The least room Word puts text in beside a float: an inch.
+const BESIDE_FLOAT: f64 = 96.0;
 
 /// A paragraph to lay out. Lengths in pixels.
 #[derive(Clone, Debug, PartialEq)]
@@ -214,6 +229,9 @@ pub struct ParaSpec {
     pub mark: StyleId,
     /// Single spacing includes the font's line gap (Word's does; PowerPoint's doesn't).
     pub line_gap: bool,
+    /// The floats anchored here. While text is placed around them (`flow::settle`), also the ones
+    /// from paragraphs above that reach down to this one.
+    pub floats: Vec<Float>,
     /// Lines end only at breaks. One wider than the paragraph hangs over the side its alignment
     /// leaves free: both when centered, the left when right-aligned (PowerPoint's "wrap text" off).
     pub nowrap: bool,
@@ -261,6 +279,7 @@ impl ParaSpec {
             label: None,
             mark: style,
             line_gap: true,
+            floats: Vec::new(),
             nowrap: false,
             frame: None,
             grid: None,
@@ -303,6 +322,9 @@ impl ParaSpec {
             (t.pos.to_bits(), t.kind as u8, t.leader).hash(&mut h);
         }
         self.label.as_ref().map(|l| (&l.text, l.style)).hash(&mut h);
+        for f in &self.floats {
+            (f.at, f.top.to_bits(), f.bottom.to_bits(), f.left.to_bits(), f.right.to_bits()).hash(&mut h);
+        }
         (self.mark, self.line_gap, self.rtl, self.nowrap, self.grid.map(f64::to_bits)).hash(&mut h);
         let (above, below) = self.frame_room();
         (above.to_bits(), below.to_bits()).hash(&mut h);
@@ -422,6 +444,8 @@ pub struct ParaLayout {
     pub space_after: f64,
     /// The lines' height, without the space before and after.
     pub height: f64,
+    /// Laid out with floats to keep out of.
+    pub avoids_floats: bool,
 }
 
 /// What laying out needs: the host's measurer, the engine's cache in front of it, and the styles.
@@ -507,6 +531,8 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
         top: 0.0,
         pending_tabs: Vec::new(),
         levels,
+        skipped: 0.0,
+        room: (0.0, width),
     };
     b.start_line(true);
     let mut i = 0;
@@ -568,7 +594,14 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
         make_room(&mut b.lines, above, below);
     }
     let height = b.lines.last().map(|l| l.top + l.height).unwrap_or(0.0);
-    ParaLayout { width, lines: b.lines, space_before: spec.space_before, space_after: spec.space_after, height }
+    ParaLayout {
+        width,
+        lines: b.lines,
+        space_before: spec.space_before,
+        space_after: spec.space_after,
+        height,
+        avoids_floats: !spec.floats.is_empty(),
+    }
 }
 
 /// Makes the first line taller by `above` and the last by `below`, for the paragraph's borders. As
@@ -831,6 +864,10 @@ struct Builder<'a, 'b, 'c> {
     /// Each byte's bidi embedding level, when the paragraph has any right-to-left text or
     /// direction (`None` for plain left-to-right text, which needs no reordering).
     levels: Option<Vec<u8>>,
+    /// How far this line moved down to clear floats, and the stretch it has between them, from
+    /// the start edge.
+    skipped: f64,
+    room: (f64, f64),
 }
 
 /// The text as Word orders it. In a right-to-left run Word takes two numbers joined by a slash or a
@@ -923,7 +960,56 @@ impl Builder<'_, '_, '_> {
         if self.spec.nowrap {
             return f64::INFINITY;
         }
-        (self.width - self.spec.indent_end).max(self.x.min(self.width))
+        self.edge().max(self.x.min(self.width))
+    }
+
+    /// Where this line's text ends: the end indent, or the float before it.
+    fn edge(&self) -> f64 {
+        (self.width - self.spec.indent_end).min(self.room.1)
+    }
+
+    /// Finds the line about to start a place clear of the floats: the widest stretch beside them,
+    /// or below them.
+    fn clear_floats(&mut self, first: bool) {
+        (self.skipped, self.room) = (0.0, (0.0, self.width));
+        if self.spec.floats.is_empty() {
+            return;
+        }
+        let (m, _) = self.ctx.metrics(self.spec.mark);
+        let height = m.ascent + m.descent;
+        let (start, end) = (self.left(first), self.width - self.spec.indent_end);
+        loop {
+            let y = self.top + self.skipped;
+            // From the start edge, the right one in a right-to-left paragraph.
+            let mut beside: Vec<(f64, f64, f64)> = self
+                .spec
+                .floats
+                .iter()
+                .filter(|f| f.top < y + height - 0.01 && f.bottom > y + 0.01)
+                .map(|f| if self.spec.rtl { (self.width - f.right, self.width - f.left, f.bottom) } else { (f.left, f.right, f.bottom) })
+                .filter(|f| f.0 < end && f.1 > start)
+                .collect();
+            if beside.is_empty() {
+                return;
+            }
+            beside.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut widest = (start, start);
+            let mut from = start;
+            for f in &beside {
+                if f.0 - from > widest.1 - widest.0 {
+                    widest = (from, f.0);
+                }
+                from = from.max(f.1);
+            }
+            if end - from > widest.1 - widest.0 {
+                widest = (from, end);
+            }
+            if widest.1 - widest.0 >= BESIDE_FLOAT {
+                self.room = widest;
+                return;
+            }
+            self.skipped = beside.iter().map(|f| f.2).fold(f64::MAX, f64::min) - self.top;
+        }
     }
 
     fn has_content(&self) -> bool {
@@ -933,7 +1019,8 @@ impl Builder<'_, '_, '_> {
     fn start_line(&mut self, first: bool) {
         self.frags.clear();
         self.pending_tabs.clear();
-        self.x = self.left(first);
+        self.clear_floats(first);
+        self.x = self.left(first).max(self.room.0);
         if first {
             if let Some(label) = &self.spec.label {
                 // The label hangs at the first line's indent; the text starts at the paragraph's
@@ -1321,7 +1408,7 @@ impl Builder<'_, '_, '_> {
             }
         }
         let left = self.left(first);
-        let free = self.width - self.spec.indent_end - content_end;
+        let free = self.edge() - content_end;
         let free = if self.spec.nowrap { free } else { free.max(0.0) };
         // Lines are laid out from the start edge; a right-to-left paragraph is mirrored after,
         // so its right alignment is no shift at all.
@@ -1464,6 +1551,15 @@ impl Builder<'_, '_, '_> {
             origin = self.width - origin;
         }
         let filled = picture_sets_height.then(|| ((baseline - ascent).clamp(0.0, height), (baseline + text_descent).clamp(0.0, height)));
+        // The space it moved down past is part of the line, so it goes to the next page with it.
+        let skipped = self.skipped;
+        let filled = if skipped > 0.0 {
+            let (top, bottom) = filled.unwrap_or((0.0, height));
+            Some((top + skipped, bottom + skipped))
+        } else {
+            filled
+        };
+        let (height, baseline) = (height + skipped, baseline + skipped);
         self.lines.push(Line { top: self.top, height, baseline, start, end, text_end: end_start, frags, ends, origin, bidi, filled });
         self.top += height;
         self.line_start = end;

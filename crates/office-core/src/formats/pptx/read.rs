@@ -88,6 +88,11 @@ pub fn diagram_frames(pkg: &Package, part: &str, graphic_data: &Element, size: (
     shapes.iter().map(|e| read_frame(e, &rels, &mut scratch)).collect()
 }
 
+/// A shape on its own (`p:sp`, `p:cxnSp`), for drawing one that isn't in a presentation.
+pub fn shape_frame(pkg: &Package, part: &str, shape: &Element) -> Option<Frame> {
+    Some(read_frame(shape, &PartRels::new(pkg, part).ok()?, &mut Document::new(Kind::Slides)))
+}
+
 fn read_slide(pkg: &Package, part: &str, doc: &mut Document) -> Result<Slide> {
     let xml = pkg.xml(part)?;
     let rels = PartRels::new(pkg, part)?;

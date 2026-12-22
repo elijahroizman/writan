@@ -6,7 +6,7 @@ pub mod chart;
 mod read;
 mod write;
 
-pub use read::{diagram_frames, read, read_part_frames, read_single_slide};
+pub use read::{diagram_frames, read, read_part_frames, read_single_slide, shape_frame};
 pub use write::write;
 
 use crate::opc::{rels::kind, Package};
@@ -43,11 +43,15 @@ pub fn chart_element_mut(frame: &mut Element) -> Option<&mut Element> {
 
 /// Resolves a chart's slide-local id without following an external relationship.
 pub fn chart_target(pkg: &Package, slide_part: &str, frame: &Element) -> Option<String> {
-    let el = chart_element(frame)?;
+    chart_part(pkg, slide_part, chart_element(frame)?)
+}
+
+/// The part a chart reference (`c:chart`, `cx:chart`) in `source` points at.
+pub fn chart_part(pkg: &Package, source: &str, el: &Element) -> Option<String> {
     let rid = el.attr_ns(ns::R, "id")?;
-    let rels = pkg.rels_shared(slide_part).ok()?;
+    let rels = pkg.rels_shared(source).ok()?;
     let kind = if el.in_ns(ns::CX) { "chartEx" } else { kind::CHART };
-    pkg.target(slide_part, rels.get(rid).filter(|rel| rel.is(kind))?).filter(|part| pkg.has(part))
+    pkg.target(source, rels.get(rid).filter(|rel| rel.is(kind))?).filter(|part| pkg.has(part))
 }
 
 /// What `p:spTree` holds besides shapes.

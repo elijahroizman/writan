@@ -414,7 +414,7 @@ pub fn layout_from(
         path.push(first + i as u32);
         out.push(layout_block(ctx, cache, resolver, block, Path(path), width));
     }
-    let height = restack(&mut out, resolver.larger_spacing());
+    let height = settle(ctx, cache, &mut out, width, resolver.larger_spacing());
     FlowLayout { blocks: out, height }
 }
 
@@ -447,9 +447,59 @@ pub fn layout_block(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolve
     }
 }
 
+/// [`restack`], with the text of paragraphs placed around the floats anchored in them and the ones
+/// before them. A table goes below a float that reaches it.
+pub fn settle(ctx: &mut Ctx, cache: &mut Cache, blocks: &mut [BlockBox], width: f64, larger_spacing: bool) -> f64 {
+    if !has_floats(blocks) {
+        return restack(blocks, larger_spacing);
+    }
+    let mut floats: Vec<para::Float> = Vec::new();
+    stack(blocks, larger_spacing, &mut |block, y| {
+        floats.retain(|f| f.bottom > y + 0.01);
+        match block {
+            Placing::Para(p) => {
+                if !floats.is_empty() {
+                    let mut spec = (*p.spec).clone();
+                    spec.floats.extend(floats.iter().map(|f| para::Float { top: f.top - y, bottom: f.bottom - y, ..*f }));
+                    p.layout = cache.layout_by_key(ctx, &spec, width);
+                } else if p.layout.avoids_floats {
+                    p.layout = cache.layout(ctx, &p.spec, width);
+                }
+                floats.extend(p.spec.floats.iter().map(|f| para::Float { top: f.top + y, bottom: f.bottom + y, ..*f }));
+                y
+            }
+            Placing::Table(t) => {
+                let mut y = y;
+                while let Some(f) =
+                    floats.iter().find(|f| f.top < y + t.height && f.bottom > y + 0.01 && f.left < t.x + t.width && f.right > t.x)
+                {
+                    y = f.bottom;
+                }
+                y
+            }
+        }
+    })
+}
+
+/// Whether any of these blocks has a float, or was placed around one.
+pub fn has_floats(blocks: &[BlockBox]) -> bool {
+    blocks.iter().any(|b| matches!(b, BlockBox::Para(p) if !p.spec.floats.is_empty() || p.layout.avoids_floats))
+}
+
+/// A block about to be placed.
+enum Placing<'a> {
+    Para(&'a mut ParaBox),
+    Table(&'a mut TableBox),
+}
+
 /// Places laid-out blocks one under another, with the space between two paragraphs as
 /// [`Resolver::larger_spacing`] says, and answers the flow's height.
 pub fn restack(blocks: &mut [BlockBox], larger_spacing: bool) -> f64 {
+    stack(blocks, larger_spacing, &mut |_, y| y)
+}
+
+/// [`restack`], asking `place` where a block that would go at a y goes instead.
+fn stack(blocks: &mut [BlockBox], larger_spacing: bool, place: &mut dyn FnMut(Placing, f64) -> f64) -> f64 {
     let mut y = 0.0;
     let mut prev_after: f64 = 0.0;
     for b in blocks {
@@ -458,12 +508,14 @@ pub fn restack(blocks: &mut [BlockBox], larger_spacing: bool) -> f64 {
                 let before = p.spec.space_before;
                 y += if larger_spacing { prev_after.max(before) } else { prev_after + before };
                 prev_after = p.spec.space_after;
+                y = place(Placing::Para(p), y);
                 p.y = y;
                 y += p.layout.height;
             }
             BlockBox::Table(t) => {
                 y += prev_after;
                 prev_after = 0.0;
+                y = place(Placing::Table(t), y);
                 t.y = y;
                 y += t.height;
             }
@@ -730,8 +782,8 @@ pub fn update_table_cell(
                 }
                 *prev = new_box;
             }
-            if !same_inner {
-                cell.content.height = restack(&mut cell.content.blocks, resolver.larger_spacing());
+            if !same_inner || has_floats(&cell.content.blocks) {
+                cell.content.height = settle(ctx, cache, &mut cell.content.blocks, inner_width, resolver.larger_spacing());
             }
         } else {
             cell.content = layout(ctx, cache, resolver, &cell_model.blocks, &container, inner_width);

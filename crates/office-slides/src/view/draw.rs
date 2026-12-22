@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use office_core::drawing::{Color, Fill, Line, Xfrm};
+use office_core::drawing::{Color, Fill, Line, Rgba, Xfrm};
 use office_core::model::{Document, Frame, FrameContent, Slide, Table};
 use office_core::opc::Package;
 use office_core::xml::{ns, Element};
@@ -646,6 +646,47 @@ pub fn paint_diagram(
     let mut d = Drawer { doc, art: &art, tables: &tables, ctx, cache: &mut cache, graphics: &mut Default::default(), caret: None };
     d.diagram(&sctx, Some(part), &frames, size, &Boxed { w, h, ..Default::default() }, &mut out);
     out
+}
+
+/// Draws the chart in `target`, a part of `doc`'s package, `w` by `h` pixels big at the origin.
+/// `has_picture` says the document has a picture of it to fall back on. For documents other than
+/// presentations.
+pub fn paint_chart(doc: &Document, ctx: &mut Ctx, target: &str, has_picture: bool, w: f64, h: f64) -> Option<Item> {
+    let (art, slide) = (ArtSet { parts: Default::default() }, Slide::default());
+    let sctx = SlideCtx::new(doc, &art, &slide);
+    super::chart::draw(ctx, doc, &sctx.paint, target, &[], has_picture, Boxed { w, h, ..Default::default() })
+}
+
+/// A shape drawn on its own: its outline and fill at the origin, and what its text needs.
+pub struct ShapeArt {
+    pub items: Vec<Item>,
+    /// Where text goes: left, top, right, bottom, before the text's own insets.
+    pub text_rect: (f64, f64, f64, f64),
+    /// The color the shape's style gives text that has none of its own.
+    pub text_color: Option<Rgba>,
+    /// The outline's, in pixels: 0 without one.
+    pub line_width: f64,
+}
+
+/// Draws `shape` (a `p:sp` or `p:cxnSp` in `part` of `doc`'s package), `w` by `h` pixels big, without its text. For documents
+/// other than presentations, whose shapes say how they look the way a slide's do.
+pub fn paint_shape(doc: &Document, ctx: &mut Ctx, part: &str, shape: &Element, w: f64, h: f64) -> Option<ShapeArt> {
+    let frame = office_core::formats::pptx::shape_frame(doc.package.as_ref()?, part, shape)?;
+    let (art, tables, mut cache) = (ArtSet { parts: Default::default() }, TableStyles::default(), flow::Cache::new());
+    let slide = Slide::default();
+    let sctx = SlideCtx::new(doc, &art, &slide);
+    let d = Drawer { doc, art: &art, tables: &tables, ctx, cache: &mut cache, graphics: &mut Default::default(), caret: None };
+    let b = Boxed { w, h, ..Default::default() };
+    let look = d.look_with(&sctx.paint, &frame, &text::cascade_with(doc, None, None, &frame));
+    let mut items = Vec::new();
+    let connector = matches!(frame.content, FrameContent::Shape { connector: true, .. });
+    let rect = d.outline(&frame, &b, &look, connector, &mut items);
+    Some(ShapeArt {
+        items,
+        text_rect: rect.unwrap_or_else(|| d.text_rect(&frame, &b)),
+        text_color: look.text_color.map(|c| sctx.paint.color(&c)),
+        line_width: look.line.map_or(0.0, |l| l.1),
+    })
 }
 
 /// Moves a drawn item (and, for a group, nothing inside it: children are relative).
