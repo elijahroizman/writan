@@ -71,7 +71,7 @@ export async function draw(d: Drawing, scale: number, marks: Mark[] = [], view?:
   ctx.textBaseline = 'alphabetic'
   ctx.textAlign = 'left'
   paint(ctx, d.items, d.styles, images)
-  markAll(ctx, marks, textBoxes(ctx, d.items, d.styles), 1 / scale, area)
+  if (marks.length) markAll(ctx, marks, textBoxes(ctx, d.items, d.styles), 1 / scale, area)
   return canvas
 }
 
@@ -125,6 +125,8 @@ export function placeTags(marks: Mark[], sizes: { w: number; h: number }[], text
       [m.x, m.y - h], [right - w, m.y - h], [m.x, bottom], [right - w, bottom], // above and below
       [m.x - w, m.y], [right, m.y], [m.x - w, bottom - h], [right, bottom - h], // beside
       [right - w, m.y], [m.x, bottom - h], [right - w, bottom - h], [m.x, m.y], // inside
+      // Then along its edges, where the corners are taken.
+      ...[0.25, 0.5, 0.75].flatMap((k) => [m.y - h, bottom, m.y, bottom - h].map((y) => [m.x + (m.w - w) * k, y])),
     ].map(([x, y]) => ({ x, y, w, h }))
     let best = places[0]
     let least = Infinity

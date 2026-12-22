@@ -39,6 +39,8 @@ export interface Ask {
   anchor: Anchor
   /** What the person typed, to ask again if it fails. */
   instruction: string
+  /** What was selected, in the words an agent's tools use. */
+  selection: string
   state: 'starting' | 'working' | 'done' | 'failed' | 'stopped'
   /** The agent's copy in the document once it joined, as its peer's `client`. */
   client: string | null
@@ -49,7 +51,7 @@ export interface Ask {
 interface AskState {
   /** The box, while it's open, and what had the focus before it. `text` and `agent` are a
    * failed ask's, to change or send again. */
-  asking: { tab: string; anchor: Anchor; focus: HTMLElement | null; text?: string; agent?: AskAgent } | null
+  asking: { tab: string; anchor: Anchor; focus: HTMLElement | null; text?: string; agent?: AskAgent; selection?: string } | null
   asks: Record<string, Ask>
 }
 
@@ -81,23 +83,24 @@ export function canAsk(): boolean {
 }
 
 /** Opens the box at the selection in the tab in front, or closes it. After an ask that failed there,
- * it opens with what was asked. */
+ * it opens with what was asked, about what's selected now. */
 export function toggleAsk() {
   if (useAsk.getState().asking) return closeAsk()
   if (!canAsk()) return
   const tab = useWorkspace.getState().activeId
   const failed = Object.values(useAsk.getState().asks).findLast((a) => a.tab === tab && a.state === 'failed')
-  if (failed) return askAgain(failed.id)
   const focus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  useAsk.setState({ asking: { tab, anchor: anchorIn(tab), focus } })
+  useAsk.setState({ asking: { tab, anchor: anchorIn(tab), focus, ...(failed ? { text: failed.instruction, agent: failed.agent } : {}) } })
+  if (failed) dismissAsk(failed.id)
 }
 
-/** Opens the box again with what a failed ask said, to change or send again, in place of its note. */
+/** Opens the box again with what a failed ask said, to change or send again about what was selected
+ * then, in place of its note. */
 export function askAgain(id: string) {
   const a = useAsk.getState().asks[id]
   if (!a) return
   const focus = document.activeElement instanceof HTMLElement && !document.activeElement.closest('.ask-note') ? document.activeElement : null
-  useAsk.setState({ asking: { tab: a.tab, anchor: a.anchor, focus, text: a.instruction, agent: a.agent } })
+  useAsk.setState({ asking: { tab: a.tab, anchor: a.anchor, focus, text: a.instruction, agent: a.agent, selection: a.selection } })
   dismissAsk(id)
 }
 
@@ -159,8 +162,8 @@ export async function connectedAgents(): Promise<AskAgent[]> {
   return ASK_AGENTS.filter((_, i) => found[i])
 }
 
-/** Asks `agent` to do `instruction` at the selection in `tab`. Resolves once the ask is under way. */
-export async function ask(tab: string, agent: AskAgent, instruction: string, anchor: Anchor): Promise<void> {
+/** Asks `agent` to do `instruction` at the selection in `tab`, or `about` an earlier one. Resolves once the ask is under way. */
+export async function ask(tab: string, agent: AskAgent, instruction: string, anchor: Anchor, about?: string): Promise<void> {
   const local = useAgentsStatus.getState().local
   if (!useAi.getState().agents || useAgentsStatus.getState().state !== 'on' || !local) throw new Error('Turn on Let agents into your documents in Settings › AI agents.')
   const { documents } = await import('./tools')
@@ -168,7 +171,8 @@ export async function ask(tab: string, agent: AskAgent, instruction: string, anc
   if (!doc) throw new Error('Agents can’t work in this document.')
   remember(agent)
   const id = crypto.randomUUID()
-  const prompt = promptFor(doc.document, doc.title, instruction, await selectionIn(tab, doc.kind))
+  const selection = about ?? (await selectionIn(tab, doc.kind))
+  const prompt = promptFor(doc.document, doc.title, instruction, selection)
   const url = `${local}?agent=${agent}&ask=${id}`
   const path = useWorkspace.getState().tabs.find((t) => t.id === tab)?.path
   // The document's folder, so "the numbers from Q3.xlsx next to it" means something.
@@ -179,7 +183,7 @@ export async function ask(tab: string, agent: AskAgent, instruction: string, anc
     // The agents' names and logos load with the first agent, not with Writan.
     throw new Error(`${(await import('./identity')).AGENTS[agent].name} is still starting here. Ask again once it’s in the document.`)
   }
-  useAsk.setState((s) => ({ asks: { ...s.asks, [id]: { id, agent, tab, anchor, instruction, state: 'starting', client: null, note: null } } }))
+  useAsk.setState((s) => ({ asks: { ...s.asks, [id]: { id, agent, tab, anchor, instruction, selection, state: 'starting', client: null, note: null } } }))
   await listening()
   // Finding the command can take a few seconds (a login shell): the note shows meanwhile, with Stop.
   void native()

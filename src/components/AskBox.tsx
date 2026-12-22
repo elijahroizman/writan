@@ -49,7 +49,7 @@ export default function AskLayer() {
   }, [asking, active])
   return (
     <>
-      {asking && <AskBox key={asking.tab} tab={asking.tab} anchor={asking.anchor} text={asking.text} agent={asking.agent} />}
+      {asking && <AskBox key={asking.tab} tab={asking.tab} anchor={asking.anchor} text={asking.text} agent={asking.agent} selection={asking.selection} />}
       {Object.values(asks)
         .filter((a) => a.tab === active)
         .map((a) => (
@@ -59,8 +59,8 @@ export default function AskLayer() {
   )
 }
 
-/** `text` and `agent` are a failed ask's, to change or send again. */
-function AskBox({ tab, anchor, text: before = '', agent: asked }: { tab: string; anchor: Anchor; text?: string; agent?: AskAgent }) {
+/** `text`, `agent` and `selection` are a failed ask's, to change or send again. */
+function AskBox({ tab, anchor, text: before = '', agent: asked, selection }: { tab: string; anchor: Anchor; text?: string; agent?: AskAgent; selection?: string }) {
   const [agents, setAgents] = useState<AskAgent[] | null>(null)
   const [agent, setAgent] = useState<AskAgent | null>(null)
   const [text, setText] = useState(before)
@@ -124,7 +124,7 @@ function AskBox({ tab, anchor, text: before = '', agent: asked }: { tab: string;
     setSending(true)
     setError(null)
     try {
-      await ask(tab, agent, text, anchor)
+      await ask(tab, agent, text, anchor, selection)
       closeAsk()
     } catch (err) {
       setError(String((err as Error)?.message ?? err))
