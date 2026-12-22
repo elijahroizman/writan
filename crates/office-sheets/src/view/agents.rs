@@ -25,6 +25,9 @@ use super::{CStep, SheetsView, Shift};
 /// A sheet, told apart from the others however it's renamed or moved.
 type Id = usize;
 
+/// The rows and columns an agent put in or took out, by sheet.
+type Shifts = HashMap<usize, Vec<Shift>>;
+
 /// The whole workbook has to stay as it is.
 struct Stays;
 
@@ -56,6 +59,11 @@ impl Shift {
 
     fn cell_before(&self, c: CellRef) -> Option<CellRef> {
         Some(if self.rows { CellRef::new(self.before(c.row)?, c.col) } else { CellRef::new(c.row, self.before(c.col)?) })
+    }
+
+    /// Where a cell from before this shift is after it: `None` for one it took out.
+    pub(super) fn cell_after(&self, c: CellRef) -> Option<CellRef> {
+        Shift { n: -self.n, ..*self }.cell_before(c)
     }
 
     /// `later`, made after this shift, as if it had been made before it, and this shift as it is
@@ -93,7 +101,7 @@ fn same_origin(a: &Origin, b: &Origin) -> bool {
 }
 
 /// Whether two cells hold the same thing. A formula's result doesn't count: it's worked out again.
-pub(super) fn same_content(a: Option<&SheetCell>, b: Option<&SheetCell>) -> bool {
+fn same_content(a: Option<&SheetCell>, b: Option<&SheetCell>) -> bool {
     let empty = SheetCell::default();
     let (a, b) = (a.unwrap_or(&empty), b.unwrap_or(&empty));
     let (fa, fb) = (crate::cell_has_formula(a), crate::cell_has_formula(b));
@@ -110,7 +118,7 @@ fn same_cell(a: Option<&SheetCell>, b: Option<&SheetCell>) -> bool {
     same_content(a, b) && a.and_then(|c| c.style) == b.and_then(|c| c.style)
 }
 
-pub(super) fn every_cell(s: &Sheet) -> Vec<CellRef> {
+fn every_cell(s: &Sheet) -> Vec<CellRef> {
     s.rows.iter().flat_map(|r| r.cells.iter().map(|c| CellRef::new(r.index, c.col))).collect()
 }
 
@@ -1029,9 +1037,18 @@ impl SheetsView {
     /// someone else changed the same thing after.
     pub fn collab_undo(&mut self, clients: &str, from: u64, dry: bool) -> Undone {
         let trail = collab::trail_since(self, clients, from);
-        let (steps, kept) = self.without(&trail).unwrap_or_default();
+        let (steps, kept, shifts) = self.without(&trail).unwrap_or_default();
         let changed = steps.len();
         if changed > 0 && !dry {
+            // For where what's typed next goes, if this undo is dropped.
+            for step in &steps {
+                if let CStep::Sheet { sheet, before, after, .. } = step {
+                    if let Some(shifts) = shifts.get(sheet) {
+                        self.undone.truncate(7);
+                        self.undone.insert(0, (self.undone_key(after, before), shifts.clone()));
+                    }
+                }
+            }
             let undoes = Undoes { clients: clients.to_string(), from };
             self.pending_cut = None;
             collab::undoing(self, Some(undoes.clone()), |v| {
@@ -1051,8 +1068,9 @@ impl SheetsView {
     }
 
     /// The steps from the workbook as it is to what it would be without the agent's changes in
-    /// `trail`. `None` if the workbook isn't where the changes left it.
-    fn without(&self, trail: &[(bool, Arc<Vec<CStep>>)]) -> Option<(Vec<CStep>, usize)> {
+    /// `trail`, how much stays, and the agent's shifts it takes back, by sheet. `None` if the
+    /// workbook isn't where the changes left it.
+    fn without(&self, trail: &[(bool, Arc<Vec<CStep>>)]) -> Option<(Vec<CStep>, usize, Shifts)> {
         if trail.is_empty() {
             return None;
         }
@@ -1097,16 +1115,18 @@ impl SheetsView {
                 }
             });
             if done.is_err() {
-                return Some((Vec::new(), 1));
+                return Some((Vec::new(), 1, HashMap::new()));
             }
             if walk.adopt.is_subset(&walk.adopted) {
                 match walk.losing(self, trail) {
                     Ok(sheets) => walk.adopt.extend(sheets),
-                    Err(Stays) => return Some((Vec::new(), 1)),
+                    Err(Stays) => return Some((Vec::new(), 1, HashMap::new())),
                 }
             }
             if walk.adopt.is_subset(&walk.adopted) {
-                return Some((walk.back(self), walk.kept + walk.adopted.len()));
+                let moved = walk.ids.iter().enumerate().filter(|(_, id)| !walk.replaced.contains(id));
+                let shifts = moved.filter_map(|(i, id)| Some((i, walk.shifts.get(id)?.clone()))).collect();
+                return Some((walk.back(self), walk.kept + walk.adopted.len(), shifts));
             }
             adopted = std::mem::take(&mut walk.adopted);
             adopted.append(&mut walk.adopt);
