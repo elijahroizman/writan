@@ -19,6 +19,7 @@ mod table_style;
 mod templates;
 mod text;
 mod upright;
+mod wordart;
 
 use office_core::model::{Block, Body, Document, Frame, FrameContent, Kind, Paragraph, RunProps, Slide, SlideSize, TextBody};
 use office_core::{Compiler, Pptx};
@@ -36,6 +37,7 @@ pub use chart::data::ChartInfo;
 pub use commands::{LinkedCell, RangeBoxes, TextOverlay, TextPatch, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
 pub use draw::{paint_diagram, Boxed};
 pub use elements::{Element, SlideInfo};
+pub use wordart::{Answer as OutlineAnswer, Request as OutlineRequest};
 
 /// Text being edited in a frame: which frame (and table cell), and the selection in its text.
 #[derive(Clone, Debug, PartialEq)]
@@ -272,6 +274,8 @@ pub struct SlidesView {
     /// The empty paragraph whose bullet shows because the caret is in it (slide, frame,
     /// paragraph), as last drawn.
     pub(crate) caret_shown: Option<(usize, u32, u32)>,
+    /// The WordArt being edited (slide, frame), which shows flat, as last drawn.
+    pub(crate) flat_shown: Option<(usize, u32)>,
     /// Where the up and down arrows aim while editing text.
     pub(crate) goal_x: Option<f64>,
     /// Formatting picked with a caret while editing, for the next text typed.
@@ -350,6 +354,7 @@ impl SlidesView {
             elements_ver: 1,
             slides_rev_ver: 1,
             caret_shown: None,
+            flat_shown: None,
             goal_x: None,
             pending: None,
             chart_clipboard_scope: Default::default(),
@@ -447,7 +452,8 @@ impl SlidesView {
     pub(crate) fn touch_all(&mut self) {
         // Cached items refer to this view's append-only styles and measured text.
         // A theme, package or font change starts a fresh generation.
-        self.graphics = Default::default();
+        // Letters' outlines are by font and text, so they stay.
+        self.graphics.outlines = std::mem::take(&mut self.graphics).outlines;
         let n = self.slides().len();
         self.revisions = (0..n as u64).map(|i| self.next_revision + i).collect();
         self.next_revision += n as u64;
@@ -482,10 +488,57 @@ impl SlidesView {
         e.sel.focus.path.container().is_empty().then(|| (e.frame, e.sel.focus.path.block()))
     }
 
+    /// Whether a frame's text is WordArt that shows bent: not the one being edited here.
+    pub(crate) fn is_bent(&self, slide: usize, id: u32) -> bool {
+        self.sel.editing.as_ref().is_none_or(|e| e.frame != id || slide != self.sel.active) && self.is_word_art(slide, id)
+    }
+
+    fn is_word_art(&self, slide: usize, id: u32) -> bool {
+        let found = self.slides().get(slide).and_then(|s| Some((s, find_frame(&s.frames, id)?)));
+        found.is_some_and(|(s, f)| wordart::of(&text::cascade(&self.doc, &self.art, s, f).bodies).is_some())
+    }
+
+    /// The texts whose outlines the slides drawn so far still need, for the host to give.
+    pub fn take_wanted_outlines(&mut self) -> Vec<wordart::Request> {
+        self.graphics.outlines.take_wanted()
+    }
+
+    /// Outlines from the host, in the order they were asked for. The slides that show them have to be
+    /// drawn again.
+    pub fn give_outlines(&mut self, requests: Vec<wordart::Request>, answers: Vec<Option<wordart::Answer>>) {
+        self.graphics.outlines.give(requests, answers);
+    }
+
+    /// Asks for the outlines of all the deck's WordArt, by drawing the slides that have any.
+    pub fn want_outlines(&mut self, host: &mut dyn Measurer) {
+        fn any(frames: &[Frame], bent: &dyn Fn(&Frame) -> bool) -> bool {
+            frames.iter().any(|f| match &f.content {
+                FrameContent::Group { frames } => any(frames, bent),
+                _ => bent(f),
+            })
+        }
+        for i in 0..self.slides().len() {
+            let slide = &self.slides()[i];
+            let (layout, master) = self.art.chain(slide.layout.as_deref());
+            let bent = |f: &Frame| wordart::of(&text::cascade_with(&self.doc, layout, master, f).bodies).is_some();
+            let art = [layout, master].into_iter().flatten().any(|a| any(&a.frames, &bent));
+            if art || any(&slide.frames, &bent) {
+                self.paint_standalone(host, i);
+            }
+        }
+    }
+
     /// After a command: redraws the slide where an empty paragraph's bullet shows or goes as the
-    /// caret moves into or out of it.
+    /// caret moves into or out of it, and WordArt as editing it starts or ends.
     pub fn sync_caret(&mut self) {
         let active = self.sel.active;
+        let flat = self.sel.editing.as_ref().map(|e| (active, e.frame)).filter(|&(slide, id)| self.is_word_art(slide, id));
+        if flat != self.flat_shown {
+            for (slide, _) in [self.flat_shown, flat].into_iter().flatten() {
+                self.touch(slide);
+            }
+            self.flat_shown = flat;
+        }
         let now = self.caret_para(active).filter(|&(id, i)| {
             self.slides().get(active).and_then(|s| find_frame(&s.frames, id)).is_some_and(|f| match &f.content {
                 FrameContent::Shape { text: Some(body), .. } => {

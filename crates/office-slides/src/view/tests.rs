@@ -2079,6 +2079,78 @@ fn a_box_keeps_its_size_until_its_text_changes() {
     assert_eq!(saved.frame(2).unwrap().shape.xfrm, v.frame(2).unwrap().shape.xfrm);
 }
 
+/// Answers for the outlines a view asks for: each letter a square an em wide and 0.7 em tall.
+fn give_square_letters(v: &mut SlidesView) -> usize {
+    let wanted = v.take_wanted_outlines();
+    let answers = wanted.iter().map(|r| {
+        let text = serde_json::to_value(r).unwrap()["text"].as_str().unwrap().to_string();
+        let square = |i: usize| {
+            let x = i * 1000;
+            format!("G {} M {x} 0L {x} -700L {1} -700L {1} 0Z", x + 500, x + 1000)
+        };
+        let d: String = (0..text.chars().count()).map(square).collect();
+        serde_json::from_value(serde_json::json!({ "width": text.chars().count() * 1000, "d": d })).unwrap()
+    });
+    let (n, answers) = (wanted.len(), answers.map(Some).collect());
+    v.give_outlines(wanted, answers);
+    n
+}
+
+/// The points of the first slide's first path drawn as text.
+fn ink_points(v: &mut SlidesView) -> Vec<(f64, f64)> {
+    fn find(items: &[Item]) -> Option<String> {
+        items.iter().find_map(|i| match i {
+            Item::Path { d, ink: true, .. } => Some(d.clone()),
+            Item::Group { items, .. } => find(items),
+            _ => None,
+        })
+    }
+    let d = find(&v.paint(&mut FixedMeasurer::default(), 0).items).unwrap_or_default();
+    let numbers: Vec<f64> = d.split(|c: char| c.is_ascii_alphabetic() || c == ' ').filter_map(|n| n.parse().ok()).collect();
+    numbers.chunks(2).map(|p| (p[0], p[1])).collect()
+}
+
+#[test]
+fn word_art_is_bent_into_its_shape() {
+    let mut host = FixedMeasurer::default();
+    let art = |name: &str, more: &str| {
+        let body = format!(r#"<a:bodyPr wrap="none"{more}><a:prstTxWarp prst="{name}"><a:avLst/></a:prstTxWarp><a:spAutoFit/></a:bodyPr>"#);
+        let (mut v, _) = typed_in(&body, "", r#"<a:pPr algn="ctr"/>"#, "");
+        v.end_edit();
+        v.want_outlines(&mut FixedMeasurer::default());
+        assert_eq!((give_square_letters(&mut v), v.take_wanted_outlines().len()), (1, 0));
+        v
+    };
+    // The box is 480 by 240. Text between curves fills it, up to them.
+    let near = |p: &[(f64, f64)], x: f64, y: f64| p.iter().any(|q| (q.0 - x).abs() < 0.1 && (q.1 - y).abs() < 0.1);
+    let mut v = art("textPlain", "");
+    let plain = ink_points(&mut v);
+    assert!([(0.0, 0.0), (480.0, 0.0), (0.0, 240.0), (480.0, 240.0)].iter().all(|c| near(&plain, c.0, c.1)), "{plain:?}");
+    let slant = ink_points(&mut art("textSlantUp", ""));
+    assert!(near(&slant, 480.0, 0.0) && near(&slant, 0.0, 240.0) && !near(&slant, 0.0, 0.0), "{slant:?}");
+    // Along an arch, letters keep their size, from its middle at the top. Older WordArt's fill it.
+    let across = |p: &[(f64, f64)]| (p.iter().map(|p| p.0).fold(f64::MAX, f64::min), p.iter().map(|p| p.0).fold(f64::MIN, f64::max));
+    let (l, r) = across(&ink_points(&mut art("textArchUp", "")));
+    assert!((l + r - 480.0).abs() < 0.1 && (20.0..60.0).contains(&(r - l)), "{l} {r}");
+    let (l, r) = across(&ink_points(&mut art("textArchUp", r#" fromWordArt="1""#)));
+    assert!(r - l > 470.0, "{l} {r}");
+
+    // It's flat while it's edited, bent again after, and its box stays as it is.
+    v.begin_edit(&mut host, 2, None);
+    v.move_caret(&mut host, "end", false);
+    v.insert_text("c");
+    v.fit_text(&mut host);
+    v.sync_caret();
+    assert!(ink_points(&mut v).is_empty() && v.text_overlay(&mut host).unwrap().caret.is_some());
+    let edited = v.revisions()[0];
+    v.end_edit();
+    v.sync_caret();
+    assert!(v.revisions()[0] != edited);
+    assert_eq!(give_square_letters(&mut v), 1, "the new text's letters were asked for");
+    assert!(near(&ink_points(&mut v), 480.0, 240.0));
+    assert_eq!(v.frame(2).unwrap().shape.xfrm.as_ref().unwrap().height.0, 2_286_000);
+}
+
 /// Where on the slide the first text item in `items` starts, through the groups it's in.
 fn drawn_at(items: &[Item]) -> Option<(f64, f64)> {
     items.iter().find_map(|i| match i {
