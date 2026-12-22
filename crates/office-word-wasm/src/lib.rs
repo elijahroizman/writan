@@ -565,7 +565,7 @@ impl WordDoc {
                 let para_id = p.origin.get().and_then(|o| o.attrs.iter().find(|a| a.local == "paraId").map(|a| a.value.clone()));
                 // Its style's name (none for Normal), and what Enter after it gives, for agents.
                 let (style, next) = self.view.para_style(p);
-                out.push(serde_json::json!({ "path": path.0, "text": office_engine::text::flat(p).text, "paraId": para_id, "style": style, "next": next }));
+                out.push(serde_json::json!({ "path": path.0, "text": office_engine::text::flat(p).text, "paraId": para_id, "style": style, "next": next, "startsPage": self.view.starts_page(p) }));
             }
             at = office_engine::pos::next_para(blocks, &path);
         }
@@ -641,6 +641,12 @@ impl WordDoc {
     #[wasm_bindgen(js_name = hasHeaderFooter)]
     pub fn has_header_footer(&self, page: usize, which: &str) -> bool {
         self.view.page_has_story(page, if which == "footer" { StoryKind::Footer } else { StoryKind::Header })
+    }
+
+    /// What the header or footer on `page` says, with `{page}` and `{pages}` for page numbers.
+    #[wasm_bindgen(js_name = headerFooterText)]
+    pub fn header_footer_text(&self, page: usize, which: &str) -> Option<String> {
+        self.view.header_footer_text(page, if which == "footer" { StoryKind::Footer } else { StoryKind::Header })
     }
 
     /// Puts a picture in at the selection, `width` by `height` pixels (shrunk to fit the page).

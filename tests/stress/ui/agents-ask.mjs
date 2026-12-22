@@ -188,7 +188,21 @@ try {
   await page.locator('.ask-note.failed').waitFor()
   check('a launch that fails says why', (await page.locator('.ask-note.failed').innerText()).includes('Couldn’t find the codex command'))
   if (shots) await shot(page, `${shots}/ask-failed.png`, page.locator('.view[data-active="true"]'))
-  await page.getByRole('button', { name: 'Close', exact: true }).click()
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await box.waitFor()
+  const field = box.getByRole('textbox', { name: 'What should the agent do?' })
+  check('Try again opens the box with what was asked', (await field.inputValue()) === 'Shorten this' && (await box.getByRole('radio', { name: 'Codex' }).getAttribute('aria-checked')) === 'true')
+  check('and the note goes', (await page.locator('.ask-note').count()) === 0)
+  await page.keyboard.press('Enter')
+  await page.locator('.ask-note.failed').waitFor()
+  await page.keyboard.press('Control+J')
+  await box.waitFor()
+  check('so does Ctrl+J after a failure', (await field.inputValue()) === 'Shorten this')
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Control+J')
+  await box.waitFor()
+  check('a box closed without sending starts empty again', (await field.inputValue()) === '')
+  await page.keyboard.press('Escape')
 
   // Stop pressed while Writan is still finding the command: the run is stopped once it starts.
   await page.evaluate(() => {

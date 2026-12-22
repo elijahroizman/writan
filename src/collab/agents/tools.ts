@@ -305,7 +305,7 @@ const SHARED_TOOLS: Tool[] = [
   {
     name: 'view_document',
     description:
-      'Shows a Word page, PowerPoint slide or Excel cells as people see them: a screenshot of Writan’s window when that part is on screen, or else drawn by Writan’s layout engine with the real fonts. Shape ids are labeled. Look after each change: text can run out of its box, and a column too narrow shows ####.',
+      'Shows a Word page, PowerPoint slide or Excel cells as people see them: a screenshot of Writan’s window when all of that part is on screen, or else drawn by Writan’s layout engine with the real fonts. Shape ids are labeled. Look after each change: text can run out of its box, and a column too narrow shows ####.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -555,7 +555,7 @@ async function runOn(session: AgentSession, copy: Copy, engine: Engine, name: st
         if (shot) return shot
       }
       const drawn = await (copy.kind === 'pptx' ? viewSlide(engine as SlidesEngine, args) : copy.kind === 'xlsx' ? viewSheet(engine as SheetsEngine, args) : viewPage(engine as WordEngine, args))
-      return { ...drawn, text: `${drawn.text}\nDrawn by Writan’s layout engine. When it’s on screen in the desktop app, this is a screenshot.` }
+      return { ...drawn, text: `${drawn.text}\nDrawn by Writan’s layout engine. When all of it is on screen in the desktop app, this is a screenshot.` }
     }
     case 'check_document':
       return runCheckTool(name, copy.kind, engine, args)

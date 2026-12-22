@@ -2718,3 +2718,26 @@ fn increasing_the_indent_goes_on_from_the_level_a_style_gives() {
     assert_eq!(crate::list_of(&v.doc, para_at(&v, 0)), Some((num, 2)));
     assert_eq!(para_at(&v, 0).props.indent_start, Some(Emu::from_twips(1720)));
 }
+
+#[test]
+fn a_headers_text_names_its_page_fields_however_they_are_written() {
+    let xml =
+        |s: &str| Inline::Raw { xml: office_core::xml::parse_element(&s.replacen('>', &format!(" xmlns:w=\"{}\">", ns::W), 1)).unwrap() };
+    let run = |inner: &str| xml(&format!("<w:r>{inner}</w:r>"));
+    let field = |instr: &str, shows: &str| {
+        vec![
+            run(r#"<w:fldChar w:fldCharType="begin"/>"#),
+            run(&format!("<w:instrText> {instr} </w:instrText>")),
+            run(r#"<w:fldChar w:fldCharType="separate"/>"#),
+            Inline::Text(office_core::model::Run { text: shows.into(), ..Default::default() }),
+            run(r#"<w:fldChar w:fldCharType="end"/>"#),
+        ]
+    };
+    let mut p = Paragraph::text("Page ");
+    p.content.extend(field("PAGE \\* MERGEFORMAT", "7"));
+    p.content.push(Inline::Text(office_core::model::Run { text: " of ".into(), ..Default::default() }));
+    p.content.push(xml(r#"<w:fldSimple w:instr=" NUMPAGES "><w:r><w:t>9</w:t></w:r></w:fldSimple>"#));
+    p.content.push(Inline::Text(office_core::model::Run { text: ", see ".into(), ..Default::default() }));
+    p.content.extend(field("PAGEREF intro", "3"));
+    assert_eq!(super::resolve::text_with_page_fields(&p), "Page {page} of {pages}, see 3");
+}

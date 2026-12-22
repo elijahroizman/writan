@@ -4,7 +4,7 @@
 
 import { ArrowUp, Square, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
-import { ask, closeAsk, connectedAgents, dismissAsk, lastAgent, stopAsk, useAsk, type Anchor, type Ask, type AskAgent } from '../collab/agents/ask'
+import { ask, askAgain, closeAsk, connectedAgents, dismissAsk, lastAgent, stopAsk, useAsk, type Anchor, type Ask, type AskAgent } from '../collab/agents/ask'
 import { AGENTS } from '../collab/agents/identity'
 import { useAgentsStatus } from '../collab/agents/status'
 import { useAi } from '../state/ai'
@@ -49,7 +49,7 @@ export default function AskLayer() {
   }, [asking, active])
   return (
     <>
-      {asking && <AskBox key={asking.tab} tab={asking.tab} anchor={asking.anchor} />}
+      {asking && <AskBox key={`${asking.tab} ${asking.id}`} tab={asking.tab} anchor={asking.anchor} text={asking.text} agent={asking.agent} selection={asking.selection} />}
       {Object.values(asks)
         .filter((a) => a.tab === active)
         .map((a) => (
@@ -59,10 +59,11 @@ export default function AskLayer() {
   )
 }
 
-function AskBox({ tab, anchor }: { tab: string; anchor: Anchor }) {
+/** `text`, `agent` and `selection` are a failed ask's, to change or send again. */
+function AskBox({ tab, anchor, text: before = '', agent: asked, selection }: { tab: string; anchor: Anchor; text?: string; agent?: AskAgent; selection?: string }) {
   const [agents, setAgents] = useState<AskAgent[] | null>(null)
   const [agent, setAgent] = useState<AskAgent | null>(null)
-  const [text, setText] = useState('')
+  const [text, setText] = useState(before)
   const [error, setError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -76,7 +77,7 @@ function AskBox({ tab, anchor }: { tab: string; anchor: Anchor }) {
     void connectedAgents().then((found) => {
       if (!live) return
       setAgents(found)
-      const last = lastAgent()
+      const last = asked ?? lastAgent()
       setAgent(last && found.includes(last) ? last : (found[0] ?? null))
     })
     return () => {
@@ -123,7 +124,7 @@ function AskBox({ tab, anchor }: { tab: string; anchor: Anchor }) {
     setSending(true)
     setError(null)
     try {
-      await ask(tab, agent, text, anchor)
+      await ask(tab, agent, text, anchor, selection)
       closeAsk()
     } catch (err) {
       setError(String((err as Error)?.message ?? err))
@@ -241,9 +242,16 @@ function AskNote({ ask: a }: { ask: Ask }) {
           <Square size={10} fill="currentColor" />
         </button>
       ) : (
-        <button type="button" className="ask-note-button" onClick={() => dismissAsk(a.id)} aria-label="Close" title="Close">
-          <X size={13} />
-        </button>
+        <>
+          {a.state === 'failed' && (
+            <button type="button" className="ask-link" onClick={() => askAgain(a.id)}>
+              Try again
+            </button>
+          )}
+          <button type="button" className="ask-note-button" onClick={() => dismissAsk(a.id)} aria-label="Close" title="Close">
+            <X size={13} />
+          </button>
+        </>
       )}
     </div>
   )

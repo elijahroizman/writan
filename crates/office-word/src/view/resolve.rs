@@ -449,6 +449,51 @@ fn collect_text(el: &Element, out: &mut String) {
     }
 }
 
+/// A paragraph's text as it shows, with `{page}` and `{pages}` for the fields that number pages
+/// (see [`page_field`]) instead of what they came to.
+pub(crate) fn text_with_page_fields(p: &Paragraph) -> String {
+    let placeholder = |instr: &str| match instr.split_whitespace().next()?.to_ascii_uppercase().as_str() {
+        "PAGE" => Some("{page}"),
+        "NUMPAGES" | "SECTIONPAGES" => Some("{pages}"),
+        _ => None,
+    };
+    let mut out = String::new();
+    // Each open field: its instruction, and whether what it came to shows (once past that).
+    let mut fields: Vec<(String, bool)> = Vec::new();
+    for inline in &p.content {
+        let show = match inline {
+            Inline::Text(r) => RawShow::Text(r.text.clone()),
+            Inline::Break { .. } => RawShow::Text(" ".into()),
+            Inline::Image(_) => RawShow::Text(text::OBJECT.to_string()),
+            Inline::Raw { xml } => raw_show(xml),
+        };
+        match show {
+            RawShow::FieldBegin => fields.push((String::new(), false)),
+            RawShow::FieldInstr(s) => {
+                if let Some((instr, _)) = fields.last_mut() {
+                    instr.push_str(&s);
+                }
+            }
+            RawShow::FieldSeparate => {
+                if let Some((instr, shows)) = fields.last_mut() {
+                    *shows = placeholder(instr).is_none();
+                }
+            }
+            RawShow::FieldEnd => {
+                let field = fields.pop().and_then(|(instr, _)| placeholder(&instr));
+                if fields.iter().all(|(_, shows)| *shows) {
+                    out.push_str(field.unwrap_or_default());
+                }
+            }
+            _ if fields.iter().any(|(_, shows)| !shows) => {}
+            RawShow::Simple(instr, s) => out.push_str(placeholder(&instr).unwrap_or(&s)),
+            RawShow::Text(s) | RawShow::Math(s) => out.push_str(&s),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// What a field instruction computes on a page, if it's one the view keeps current.
 fn page_field(instr: &str, fields: Option<PageFields>) -> Option<String> {
     let f = fields?;
