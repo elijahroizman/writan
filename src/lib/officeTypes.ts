@@ -80,8 +80,8 @@ export async function saveExtensions(path: string | null, bytes: Uint8Array | nu
 /**
  * An Office file's bytes as the type `path`'s extension names, every other part as it was. The same
  * bytes when they already are, which costs reading one small part. Refuses to put macros in a type
- * that can't hold them, or to give a file a type it can't check, unless this only saves the file at
- * `path` again (`replaces`).
+ * that can't hold them, to give a file a type it can't check, or to give one app's file another
+ * app's type, unless this only saves the file at `path` again (`replaces`).
  */
 export async function asFileType(bytes: Uint8Array, path: string, replaces = false): Promise<Uint8Array> {
   const ext = extensionOf(path)
@@ -93,7 +93,11 @@ export async function asFileType(bytes: Uint8Array, path: string, replaces = fal
     if (replaces) return bytes
     throw new Error(`Writan couldn’t check what type of file this is, so it wasn’t saved as .${ext}.`)
   }
-  if (found === ext || TYPES[found].kind !== wanted.kind) return bytes
+  if (found === ext) return bytes
+  if (TYPES[found].kind !== wanted.kind) {
+    if (replaces) return bytes
+    throw new Error(`This is a .${found} file, so it can’t be saved as .${ext}. Save it as .${choices(TYPES[found].makes ?? found)[0]}.`)
+  }
   if (!wanted.macros && MACROS.test(types)) {
     if (replaces) return bytes
     throw new Error(`This file has macros, and a .${ext} file can’t hold them. Save it as .${choices(TYPES[found].makes ?? found)[0]} to keep them.`)
