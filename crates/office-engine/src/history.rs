@@ -319,15 +319,27 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
     /// one step past it, and it past the step: to before the step when the step is done (`true`),
     /// or to after when it's undone. `None` ends it there.
     pub fn past<M: Clone>(&mut self, by: M, f: impl Fn(&mut S, M, bool) -> Option<M>) {
-        let mut at = Some(by.clone());
-        for s in self.undo.iter_mut().rev().flat_map(|e| e.steps.iter_mut().rev()) {
-            let Some(by) = at else { break };
-            at = f(s, by, true);
-        }
-        let mut at = Some(by);
-        for s in self.redo.iter_mut().rev().flat_map(|e| e.steps.iter_mut()) {
-            let Some(by) = at else { break };
-            at = f(s, by, false);
+        self.entries_past(by, |steps, by, done| {
+            if done {
+                steps.iter_mut().rev().try_fold(by, |by, s| f(s, by, true))
+            } else {
+                steps.iter_mut().try_fold(by, |by, s| f(s, by, false))
+            }
+        });
+    }
+
+    /// [`Self::past`] with an entry's steps at once, for a layer whose steps go with one another.
+    pub fn entries_past<M: Clone>(&mut self, by: M, f: impl Fn(&mut [S], M, bool) -> Option<M>) {
+        self.left_past(true, by.clone(), &f);
+        self.left_past(false, by, &f);
+    }
+
+    /// [`Self::entries_past`] for what's left to undo, or to redo, only.
+    pub fn left_past<M>(&mut self, undo: bool, by: M, f: impl Fn(&mut [S], M, bool) -> Option<M>) {
+        if undo {
+            self.undo.iter_mut().rev().try_fold(by, |by, e| f(&mut e.steps, by, true));
+        } else {
+            self.redo.iter_mut().rev().try_fold(by, |by, e| f(&mut e.steps, by, false));
         }
     }
 

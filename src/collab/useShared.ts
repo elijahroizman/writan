@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { forgetAgentEdits, offerAgentUndo } from './agentEdits'
-import { collabRuntime, forgetUndoLeft, noteUndoLeft, tabEngines, type CollabEngine } from './state'
+import { collabRuntime, forgetKept, forgetUndoLeft, noteUndoLeft, tabEngines, type CollabEngine } from './state'
 
 /** Connects an editor's engine to its tab's sharing, while both last. */
 export function useShared(tabId: string, engine: CollabEngine | null) {
@@ -15,6 +15,7 @@ export function useShared(tabId: string, engine: CollabEngine | null) {
       engine.nothingToUndo = null
       engine.undoLeft = null
       forgetUndoLeft(tabId)
+      forgetKept(tabId)
       forgetAgentEdits(tabId)
       detach()
     }

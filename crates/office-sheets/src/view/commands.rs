@@ -371,11 +371,12 @@ impl SheetsView {
         let before = if book { self.sheets().to_vec() } else { vec![self.sheets()[sheet].clone()] };
         let mut steps = self.shift_all(sheet, &name, axis, at, n, !book, f);
         let shift = Some(super::Shift { sheet, rows: matches!(axis, Axis::Row), at, n, with: steps.len() as i32 });
+        let moved = shift.map(|s| vec![s]);
         let main = if book {
-            CStep::Book { before, after: self.sheets().to_vec(), shift }
+            CStep::Book { before, after: self.sheets().to_vec(), shift, moved }
         } else {
             let before = before.into_iter().next().unwrap();
-            CStep::Sheet { sheet, before: Box::new(before), after: Box::new(self.sheets()[sheet].clone()), shift }
+            CStep::Sheet { sheet, before: Box::new(before), after: Box::new(self.sheets()[sheet].clone()), shift, moved }
         };
         steps.insert(0, main);
         self.changed(if book || steps.len() > 1 { None } else { Some(sheet) });
@@ -451,9 +452,36 @@ impl SheetsView {
         out
     }
 
+    /// Inserts or deletes rows or columns as [`Self::shift_rows`] does, without noting it: the step for
+    /// the sheet, or the whole workbook when other sheets' charts or rules move too, and those for what
+    /// isn't in the sheets.
+    pub(super) fn shift_now_steps(&mut self, s: super::Shift, book: bool) -> Option<(CStep, Vec<CStep>)> {
+        let name = self.sheets().get(s.sheet)?.name.clone();
+        let book = book || self.sheets().iter().enumerate().any(|(i, o)| i != s.sheet && (!o.charts.is_empty() || has_rules(o)));
+        let before = self.sheets().to_vec();
+        let companions = self.shift_all(s.sheet, &name, s.axis(), s.at, s.n, !book, |v| v.shift_cells(s.sheet, s.rows, s.at, s.n));
+        let (shift, moved) = (Some(s), Some(vec![s]));
+        let main = if book {
+            CStep::Book { before, after: self.sheets().to_vec(), shift, moved }
+        } else {
+            let (before, after) = (Box::new(before[s.sheet].clone()), Box::new(self.sheets()[s.sheet].clone()));
+            CStep::Sheet { sheet: s.sheet, before, after, shift, moved }
+        };
+        Some((main, companions))
+    }
+
+    /// Moves other sheets' formulas and rules for rows or columns inserted in or deleted from one.
+    pub(super) fn shift_other_sheets(&mut self, s: super::Shift) {
+        let Some(name) = self.sheets().get(s.sheet).map(|s| s.name.clone()) else { return };
+        for (_, sheet) in self.sheets_mut().iter_mut().enumerate().filter(|(i, _)| *i != s.sheet) {
+            prepare_shift(sheet, &name, s.axis(), s.at, s.n);
+            shift_rules(sheet, &name, false, s.axis(), s.at, s.n);
+        }
+    }
+
     /// Moves defined names' references to `target` for a row or column insert or delete, in the
     /// names the formulas use and in the workbook XML they're saved in.
-    fn shift_names(&mut self, target: &str, axis: Axis, at: u32, n: i64) -> Option<CStep> {
+    pub(super) fn shift_names(&mut self, target: &str, axis: Axis, at: u32, n: i64) -> Option<CStep> {
         self.rewrite_names(|name, f| {
             if name.eq_ignore_ascii_case(crate::SIZE_NAME) {
                 f.to_string()
@@ -487,14 +515,16 @@ impl SheetsView {
         Some(CStep::Names { before: Box::new((before, old_origin)), after: Box::new((after, self.doc.origin.clone())) })
     }
 
-    pub(super) fn change_book_with_steps(&mut self, f: impl FnOnce(&mut SheetsView) -> Vec<CStep>) {
+    /// Changes the whole workbook through `f`, which gives the steps for what isn't in the sheets.
+    /// `moved` is the rows and columns it inserts and deletes.
+    pub(super) fn change_book_with_steps(&mut self, moved: Vec<super::Shift>, f: impl FnOnce(&mut SheetsView) -> Vec<CStep>) {
         let before = self.sheets().to_vec();
         let sel = self.sel;
         let mut steps = f(self);
         let after = self.sheets().to_vec();
         self.changed(None);
         self.sel.sheet = self.sel.sheet.min(after.len().saturating_sub(1));
-        steps.insert(0, CStep::Book { before, after, shift: None });
+        steps.insert(0, CStep::Book { before, after, shift: None, moved: Some(moved) });
         self.record(steps, sel);
     }
 
@@ -552,6 +582,7 @@ impl SheetsView {
                 self.history.redone(done);
             }
             if nothing {
+                self.history_without(&e.steps, undo);
                 self.finish_calc(plan);
                 return Some(false);
             }
@@ -905,13 +936,11 @@ impl SheetsView {
         // The runs go one by one, but the workbook is kept once before and once after them all.
         self.cancel_cut_on_sheet(sheet);
         let Some(name) = self.sheets().get(sheet).map(|s| s.name.clone()) else { return };
-        self.change_book_with_steps(|v| {
-            let mut steps = Vec::new();
-            for (a, b) in runs.into_iter().rev() {
-                let n = -(i64::from(b - a) + 1);
-                steps.extend(v.shift_all(sheet, &name, Axis::Row, a, n, false, |v| v.shift_row_cells(sheet, a, n)));
-            }
-            steps
+        let moved: Vec<super::Shift> =
+            runs.into_iter().rev().map(|(a, b)| super::Shift { sheet, rows: true, at: a, n: -(i64::from(b - a) + 1), with: 0 }).collect();
+        self.change_book_with_steps(moved.clone(), |v| {
+            let run = |s: super::Shift| v.shift_all(sheet, &name, Axis::Row, s.at, s.n, false, |v| v.shift_row_cells(sheet, s.at, s.n));
+            moved.into_iter().flat_map(run).collect()
         });
     }
 
@@ -1033,6 +1062,8 @@ impl SheetsView {
             }
             r.origin = clear_attr(&r.origin, "spans");
         }
+        // A row left with nothing goes, as it does when its last cell is taken out (`put_cell`).
+        s.rows.retain(|r| !r.cells.is_empty() || r.origin.get().is_some());
         s.merges.retain_mut(|m| {
             let Some((a, b)) = shift_span(m.start.col, m.end.col, at, n, crate::MAX_COLS) else {
                 return false;
@@ -1671,7 +1702,7 @@ fn sheet_changes_values(before: &Sheet, after: &Sheet) -> bool {
 pub(super) type CellChange = (CellRef, Option<SheetCell>, Option<SheetCell>);
 
 /// Replay in row order. For repeated addresses the last target wins, as in sequential replay.
-fn put_cells_batch(s: &mut Sheet, cells: &[CellChange], undo: bool) {
+pub(super) fn put_cells_batch(s: &mut Sheet, cells: &[CellChange], undo: bool) {
     if let [(at, old, new)] = cells {
         return put_cell(s, *at, if undo { old } else { new }.clone());
     }
@@ -1857,7 +1888,7 @@ fn overlaps(a: &Range, b: &Range) -> bool {
     a.start.row <= b.end.row && b.start.row <= a.end.row && a.start.col <= b.end.col && b.start.col <= a.end.col
 }
 
-fn clear_attr(o: &office_core::model::Origin, k: &str) -> office_core::model::Origin {
+pub(super) fn clear_attr(o: &office_core::model::Origin, k: &str) -> office_core::model::Origin {
     match o.get() {
         Some(el) => {
             let mut el = el.clone();
