@@ -4,7 +4,7 @@
 // Shares through a relay of its own with MCP on (startRelay in harness.mjs), built first with:
 //   cd src-tauri && cargo build -p collab-relay
 // SHOTS=dir saves screenshots.
-import { launch, start, check, done, giveName, startRelay, AGENTS } from './harness.mjs'
+import { launch, start, check, done, giveName, startRelay, AGENTS, settled } from './harness.mjs'
 
 const relay = await startRelay(AGENTS)
 const MCP = relay.mcp
@@ -173,8 +173,8 @@ try {
     e.run({ cmd: 'insertText', text: 'Before the table.' })
     e.run({ cmd: 'insertTable', rows: 2, cols: 2 })
   })
-  await new Promise((r) => setTimeout(r, 1000))
-  const withTable = await codex.call('read_document', { document: docId })
+  // Three changes, one after another: each goes once the last is back.
+  const withTable = await settled(() => codex.call('read_document', { document: docId }), (read) => /\(in a table/.test(read.text))
   const beforeTable = /\[(\d+)\] Before the table\./.exec(withTable.text)?.[1]
   const del = await codex.call('delete_paragraphs', { document: docId, from: Number(beforeTable) })
   await a.page.waitForFunction(() => !document.querySelector('.docx-pages')?.textContent?.includes('Before the table.'))
