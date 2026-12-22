@@ -130,7 +130,8 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| Failed::from(e.to_string()))?
 }
 
-/// Answers one request, already read from `recv`. `Bridge` isn't one of them.
+/// Answers one request, already read from `recv`. `Bridge` isn't one of them: it
+/// has nothing to do with files.
 pub async fn request<A: Access>(
     req: Request,
     recv: &mut (impl AsyncRead + Unpin),
