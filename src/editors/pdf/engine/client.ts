@@ -2,7 +2,7 @@
 // hands all of its memory back; the compiled WebAssembly module is shared between them.
 
 import wasmUrl from '@embedpdf/pdfium/pdfium.wasm?url'
-import type { Api, Bitmap, Boot, Method, OpenResult, Request, Response } from './protocol'
+import type { Api, Bitmap, Boot, Method, OpenResult, Request, Response, UndrawnText } from './protocol'
 import { Priority } from './protocol'
 
 export { Priority }
@@ -61,6 +61,14 @@ export class PdfEngine {
   /** While suspended there's no worker; the next call starts one and reopens these bytes. */
   private suspended: { bytes: Uint8Array; password: string; onResume: (r: OpenResult) => void } | null = null
   private resuming: Promise<void> | null = null
+  /** Called once for letters someone typed that no font has, so the PDF can't show them. */
+  onMissingLetters: ((letters: string) => void) | null = null
+  private told = new Set<string>()
+  /**
+   * Settles once the text of the edits so far is drawn, which can take a font from the computer.
+   * The edits themselves are in by then, so they're recorded first and only drawing waits for this.
+   */
+  drawing: Promise<void> | null = null
 
   private constructor(worker: Worker) {
     this.worker = worker
@@ -157,7 +165,33 @@ export class PdfEngine {
     if (res.error) {
       if (res.error.code === -1) p.reject(new Cancelled())
       else p.reject(Object.assign(new Error(res.error.message), { code: res.error.code }))
-    } else p.resolve(res.result)
+    } else {
+      if (res.undrawn) {
+        const all = Promise.all([this.drawing, this.drawText(res.undrawn)]).then(() => {
+          if (this.drawing === all) this.drawing = null
+        })
+        this.drawing = all
+      }
+      p.resolve(res.result)
+    }
+  }
+
+  /** Draw what edits wrote. It stays written even when it can't be drawn. */
+  private async drawText(texts: UndrawnText[]) {
+    let missing: string
+    try {
+      const { drawTexts } = await import('./textDrawing')
+      const made = await drawTexts(texts)
+      await this.call('drawText', [made.drawings])
+      missing = made.missing
+    } catch (err) {
+      if (err instanceof Cancelled) return
+      console.error('Drawing text failed', err)
+      missing = texts.map((t) => t.box.text.replace(/[\0-\xff]/g, '')).join('')
+    }
+    const letters = [...new Set(missing)].filter((c) => !this.told.has(c))
+    for (const c of letters) this.told.add(c)
+    if (letters.length) this.onMissingLetters?.(letters.join(''))
   }
 
   destroy() {

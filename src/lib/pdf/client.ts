@@ -43,6 +43,14 @@ export class PdfEngineClient {
     return res.bytes
   }
 
+  /** A form field's or text box's text (office-pdf's `TextBoxInput`), and the letters no font in the pack has. */
+  async textBox(boxJson: string, fontPack: Uint8Array): Promise<{ pdf: Uint8Array; missing: string }> {
+    const f = toTransferOwned(fontPack)
+    const res = await this.rpc.call({ kind: 'textBox', boxJson, fontPack: f }, [f.buffer])
+    if (res.kind !== 'textBox') throw new Error('Unexpected response from PDF worker.')
+    return res
+  }
+
   async inspectPdf(pdfBytes: Uint8Array, signal?: AbortSignal): Promise<PdfInspection> {
     const copy = toTransferCopy(pdfBytes)
     const res = await this.rpc.call({ kind: 'inspectPdf', pdfBytes: copy }, [copy.buffer], signal)

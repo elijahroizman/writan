@@ -55,7 +55,7 @@ Pick **Sign** in a PDF's inspector. The first time, make a signature: draw it wi
 
 Pick one and click on the page to place it; it's selected afterwards, so you can drag it into place or resize it from the corner. **Date** adds today's date as text, and the check mark and cross are for boxes that aren't real form fields. A PDF's own signature fields show **Sign here**: click one and your signature fills it.
 
-PDFs with a form get a **Form** section: how many fields are filled, **Next empty** to jump to the next field you haven't filled in, and **Show fields** to tint every field. In a list that takes several answers, pick one to add it and pick it again to take it off. **Save flattened copy…** writes a copy where the form's answers, your signature and any marks are part of the page, so whoever gets it can't change them. The PDF you're editing stays as it was.
+PDFs with a form get a **Form** section: how many fields are filled, **Next empty** to jump to the next field you haven't filled in, and **Show fields** to tint every field. In a list that takes several answers, pick one to add it and pick it again to take it off. Names and answers in any alphabet show in the saved PDF, with the letters' font included; when your computer has no font for a letter, Writan tells you. **Save flattened copy…** writes a copy where the form's answers, your signature and any marks are part of the page, so whoever gets it can't change them. The PDF you're editing stays as it was.
 
 Placing a signature puts a picture of it on the page. It isn't a cryptographic (certificate) signature.
 
