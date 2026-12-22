@@ -293,6 +293,9 @@ enum Act {
     EmptyPath,
     Header,
     Note,
+    AddNote,
+    /// Copies the selection and pastes it at its end.
+    Double,
     Exit,
     Marks,
 }
@@ -320,6 +323,8 @@ fn act() -> impl Strategy<Value = Act> {
         1 => Just(Act::EmptyPath),
         1 => Just(Act::Header),
         1 => Just(Act::Note),
+        2 => Just(Act::AddNote),
+        1 => Just(Act::Double),
         1 => Just(Act::Exit),
         1 => Just(Act::Marks),
     ]
@@ -362,6 +367,14 @@ fn apply(v: &mut WordView, a: &Act) {
         Act::Tracking(on) => v.set_tracking(*on),
         Act::Resolve(accept) => {
             v.resolve_revisions(*accept);
+        }
+        Act::AddNote => {
+            v.insert_footnote(&mut host);
+        }
+        Act::Double => {
+            let (text, json) = v.copy();
+            v.set_selection(Selection::caret(v.selection().end().clone()));
+            v.paste(&text, Some(&json));
         }
         Act::Undo => {
             v.undo();

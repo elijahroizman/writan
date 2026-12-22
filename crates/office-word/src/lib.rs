@@ -220,18 +220,12 @@ impl Layer for Words {
             }
         }
         if word.track_changed {
-            let part = pkg.related(&main, kind::SETTINGS)?.into_iter().next().map(|(_, p)| p).filter(|p| pkg.has(p));
-            let mut xml = match &part {
-                Some(p) => pkg.xml(p)?,
-                None => XmlDoc::new(Element::new(ns::W, "settings")),
-            };
-            xml.root.clear(ns::W, &["trackRevisions"]);
-            if word.track_revisions {
-                xml.root.place(Element::new(ns::W, "trackRevisions"), SETTINGS_ORDER);
-            }
-            let part = part.unwrap_or_else(|| "word/settings.xml".to_string());
-            pkg.put_xml(&part, &xml, SETTINGS_TYPE);
-            pkg.relate(&main, kind::SETTINGS, &part)?;
+            edit_settings(pkg, &main, &mut |settings| {
+                settings.clear(ns::W, &["trackRevisions"]);
+                if word.track_revisions {
+                    settings.place(Element::new(ns::W, "trackRevisions"), SETTINGS_ORDER);
+                }
+            })?;
         }
         // Word wants each revision element's id to be its own. Copies sharing a document can
         // happen on the same id, and text and links split one change in two elements.
@@ -247,6 +241,28 @@ impl Layer for Words {
         stories::write_comments(doc, pkg, &word.comments, &word.read.2)?;
         Ok(())
     }
+}
+
+/// Changes the document's settings, making the part if there's none.
+pub(crate) fn edit_settings(pkg: &mut Package, main: &str, f: &mut dyn FnMut(&mut Element)) -> Result<()> {
+    let part = pkg.related(main, kind::SETTINGS)?.into_iter().next().map(|(_, p)| p).filter(|p| pkg.has(p));
+    let mut xml = match &part {
+        Some(p) => pkg.xml(p)?,
+        None => XmlDoc::new(Element::new(ns::W, "settings")),
+    };
+    f(&mut xml.root);
+    let part = part.unwrap_or_else(|| "word/settings.xml".to_string());
+    pkg.put_xml(&part, &xml, SETTINGS_TYPE);
+    pkg.relate(main, kind::SETTINGS, &part)?;
+    Ok(())
+}
+
+/// Puts a setting in its place among the others.
+pub(crate) fn place_setting(settings: &mut Element, el: Element) {
+    let names: Vec<&str> = SETTINGS_ORDER.concat();
+    let at = names.iter().position(|n| *n == el.local).expect("a setting in the order");
+    let name = [names[at]];
+    settings.place(el, &[&names[..at], &name, &names[at + 1..]]);
 }
 
 /// An on/off setting: on unless its `w:val` says off.

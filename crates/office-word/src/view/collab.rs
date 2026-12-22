@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 
 use super::history::para_id;
 use super::{to_page, Dirty, Overlay, StoryId, WStep, WordView};
-use crate::{word, ListKind, StoryKind};
+use crate::{word, ListKind, NoteKind, StoryKind};
 
 /// How far undo looks for a splice's blocks around where they were, when they aren't there.
 const NEAR: i64 = 32;
@@ -41,22 +41,30 @@ impl WStep {
     }
 }
 
-fn story_name(s: StoryId) -> String {
+/// A story as sent. Notes go by id (`nf12`, `ne3`): two copies adding notes at once have them in
+/// different orders.
+fn story_name(doc: &office_core::model::Document, s: StoryId) -> String {
     match s {
         StoryId::Body => "b".into(),
         StoryId::Story(i) => format!("s{i}"),
-        StoryId::Note(i) => format!("n{i}"),
+        StoryId::Note(i) => match word(doc).and_then(|w| w.notes.get(i)) {
+            Some(n) => format!("n{}{}", if n.kind == NoteKind::Footnote { 'f' } else { 'e' }, n.id),
+            None => format!("n{i}"),
+        },
     }
 }
 
-fn story_from(s: &str) -> Option<StoryId> {
+fn story_from(doc: &office_core::model::Document, s: &str) -> Option<StoryId> {
     if s == "b" {
         return Some(StoryId::Body);
     }
-    let n = s.get(1..)?.parse().ok()?;
-    match s.as_bytes()[0] {
-        b's' => Some(StoryId::Story(n)),
-        b'n' => Some(StoryId::Note(n)),
+    let note = |kind, id: &str| word(doc)?.notes.iter().position(|n| n.kind == kind && n.id == id).map(StoryId::Note);
+    match (s.get(..2), s.get(..1), s.get(1..)?) {
+        (Some("nf"), ..) => note(NoteKind::Footnote, &s[2..]),
+        (Some("ne"), ..) => note(NoteKind::Endnote, &s[2..]),
+        (_, Some("s"), n) => n.parse().ok().map(StoryId::Story),
+        // A recovery journal from before notes went by id.
+        (_, Some("n"), n) => n.parse().ok().map(StoryId::Note),
         _ => None,
     }
 }
@@ -220,7 +228,7 @@ impl WordView {
     /// `[path, byte offset]`.
     pub fn collab_presence(&self) -> Value {
         let end = |p: &Pos| json!([p.path.0, p.offset]);
-        json!({ "s": story_name(self.story), "a": end(&self.sel.anchor), "f": end(&self.sel.focus) })
+        json!({ "s": story_name(&self.doc, self.story), "a": end(&self.sel.anchor), "f": end(&self.sel.focus) })
     }
 
     /// Where another copy's caret and selection (its `collab_presence`) show on the pages, when
@@ -342,7 +350,7 @@ impl WordView {
     }
 
     fn take_text(&mut self, step: &Value, since: Option<&[(bool, &WStep)]>) -> Option<WStep> {
-        let story = story_from(step["story"].as_str()?)?;
+        let story = story_from(&self.doc, step["story"].as_str()?)?;
         if !self.has_story(story) {
             return None;
         }
@@ -529,7 +537,7 @@ impl Shared for WordView {
         match step {
             WStep::Text(story, s) => json!({
                 "k": "text",
-                "story": story_name(*story),
+                "story": story_name(&self.doc, *story),
                 "at": s.container,
                 "index": s.index,
                 "n": s.removed.len(),
@@ -606,6 +614,16 @@ impl Shared for WordView {
                     changed = true;
                 }
             }
+            if let (Some(id), Ok(kind), Ok(blocks)) = (
+                e["note"].as_str(),
+                serde_json::from_value::<NoteKind>(e["kind"].clone()),
+                serde_json::from_value::<Vec<Block>>(e["blocks"].clone()),
+            ) {
+                if self.note_index(kind, id).is_none() {
+                    self.take_note(kind, id, blocks);
+                    changed = true;
+                }
+            }
             if let Some(id) = e["style"].as_str() {
                 changed |= crate::ensure_style(&mut self.doc, id);
             }
@@ -629,7 +647,7 @@ impl Shared for WordView {
             // Only another copy's change does anything here: this copy's own was done already.
             self.others_changed = true;
             self.revisions_changed();
-            self.extras = super::read_extras(&self.doc);
+            self.reread_extras();
             self.specs.clear();
             self.story_cache.clear();
             self.dirty = Dirty::Full;
@@ -2006,5 +2024,89 @@ mod tests {
                 assert_eq!(room.agree(), before, "round {round}");
             }
         }
+    }
+
+    #[test]
+    fn two_people_adding_footnotes_at_once_keep_their_own_text() {
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        let mut room = Room::new(&["one", "two"], 2);
+        for (i, text) in [(0usize, "first note"), (1, "second note")] {
+            let v = &mut room.views[i];
+            v.set_selection(Selection::caret(Pos::new(Path::top(i as u32), 3)));
+            assert!(v.insert_footnote(&mut host));
+            v.insert_text(text);
+        }
+        room.sync();
+        room.agree();
+        for v in &mut room.views {
+            v.layout(&mut host);
+            let notes: Vec<String> = v.pages[0]
+                .footnotes
+                .iter()
+                .map(|s| office_core::model::blocks_text(&word(&v.doc).unwrap().notes[s.note].blocks).replace('\u{fffc}', ""))
+                .collect();
+            assert_eq!(notes, [" first note", " second note"]);
+        }
+    }
+
+    #[test]
+    fn a_footnote_comes_back_from_the_recovery_journal() {
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        let b = bytes(&["one"]);
+        let mut v = WordView::open(&b).unwrap();
+        v.recovery_start();
+        assert!(v.insert_footnote(&mut host));
+        v.insert_text("kept");
+        let collab::JournalTake::Delta(delta) = v.recovery_take() else { panic!("a delta") };
+        let mut back = WordView::open(&b).unwrap();
+        assert!(back.recovery_apply(&delta));
+        assert_eq!(office_core::model::blocks_text(&word(&back.doc).unwrap().notes[0].blocks).replace('\u{fffc}', ""), " kept");
+        back.layout(&mut host);
+        assert_eq!(back.pages[0].footnotes.len(), 1);
+    }
+
+    #[test]
+    fn recovery_starts_over_when_a_footnote_the_saved_file_lacks_comes_back() {
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        let mut v = WordView::open(&bytes(&["one"])).unwrap();
+        assert!(v.insert_footnote(&mut host));
+        v.insert_text("kept");
+        v.exit_header_footer();
+        v.backspace(false);
+        // Saved without the note, which nothing references now.
+        v.save().unwrap();
+        v.recovery_start();
+        assert!(v.undo());
+        assert!(matches!(v.recovery_take(), collab::JournalTake::Invalidated));
+    }
+
+    #[test]
+    fn an_agents_footnote_can_be_undone_after_saving_gave_the_ids_out_again() {
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        let mut room = with_agent(&["One", "Two"]);
+        let add = |v: &mut WordView, block: u32, text: &str| {
+            let mut host = office_engine::measure::FixedMeasurer::default();
+            caret(v, block, 3);
+            assert!(v.insert_footnote(&mut host));
+            v.insert_text(text);
+            v.exit_header_footer();
+        };
+        add(&mut room.views[1], 1, "agent's");
+        room.sync();
+        let v = &mut room.views[0];
+        v.collab_stop();
+        add(v, 0, "mine");
+        v.save().unwrap();
+        let mut shown = |v: &mut WordView| -> Vec<String> {
+            v.layout(&mut host);
+            let notes = &word(&v.doc).unwrap().notes;
+            let text = |n: usize| office_core::model::blocks_text(&notes[n].blocks).replace('\u{fffc}', "").trim().to_string();
+            v.pages[0].footnotes.iter().map(|s| text(s.note)).collect()
+        };
+        assert_eq!(shown(v), ["mine", "agent's"]);
+        assert!(v.collab_undo("c1", 0, false).changed > 0);
+        assert_eq!(shown(v), ["mine"]);
+        assert!(v.undo());
+        assert_eq!(shown(v), ["mine", "agent's"]);
     }
 }

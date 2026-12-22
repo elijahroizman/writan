@@ -10,6 +10,7 @@ pub mod extras;
 mod fingerprint;
 pub mod history;
 pub mod math;
+pub(crate) mod notes;
 mod paginate;
 pub mod resolve;
 mod state;
@@ -752,6 +753,7 @@ impl WordView {
     pub fn save(&mut self) -> office_core::Result<Vec<u8>> {
         // Each paragraph keeps an id from save to save, for version history (history.rs).
         self.assign_para_ids();
+        self.order_note_ids();
         Compiler::new().with_layer(Words).write_as::<Docx>(&self.doc)
     }
 
@@ -850,6 +852,7 @@ impl WordView {
         #[cfg(test)]
         self.check_revisions_version();
         let t0 = timing::now();
+        self.number_notes();
         self.cache.next_pass();
         self.specs.next_pass();
         if self.list_memo.len() > 100_000 {
