@@ -184,8 +184,8 @@ pub struct ParaFrame {
     pub closing: Option<BorderLine>,
 }
 /// A box text keeps out of (a floating picture or text box), measured from the top of the
-/// paragraph's first line and the left of its column. Text goes beside it where there's room, and
-/// below it where there isn't.
+/// paragraph's first line, or of the line it's anchored on, and the left of its column. Text goes
+/// beside it where there's room, and below it where there isn't.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Float {
     /// Where in the text it's anchored.
@@ -194,6 +194,15 @@ pub struct Float {
     pub bottom: f64,
     pub left: f64,
     pub right: f64,
+    /// Placed from the top of the line it's anchored on, not the paragraph's.
+    pub from_line: bool,
+}
+
+impl Float {
+    /// Moved down by `dy`.
+    pub fn down(self, dy: f64) -> Float {
+        Float { top: self.top + dy, bottom: self.bottom + dy, ..self }
+    }
 }
 
 /// The least room Word puts text in beside a float: an inch.
@@ -323,7 +332,7 @@ impl ParaSpec {
         }
         self.label.as_ref().map(|l| (&l.text, l.style)).hash(&mut h);
         for f in &self.floats {
-            (f.at, f.top.to_bits(), f.bottom.to_bits(), f.left.to_bits(), f.right.to_bits()).hash(&mut h);
+            (f.at, f.top.to_bits(), f.bottom.to_bits(), f.left.to_bits(), f.right.to_bits(), f.from_line).hash(&mut h);
         }
         (self.mark, self.line_gap, self.rtl, self.nowrap, self.grid.map(f64::to_bits)).hash(&mut h);
         let (above, below) = self.frame_room();
@@ -446,6 +455,9 @@ pub struct ParaLayout {
     pub height: f64,
     /// Laid out with floats to keep out of.
     pub avoids_floats: bool,
+    /// Where the floats placed from their line (see [`Float::from_line`]) have that line's top,
+    /// by where they're anchored: the line as it was before text moved out of their way.
+    pub anchor_lines: Vec<(u32, f64)>,
 }
 
 /// What laying out needs: the host's measurer, the engine's cache in front of it, and the styles.
@@ -518,6 +530,42 @@ enum PieceKind {
 
 /// Lays `spec` out across `width` pixels.
 pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
+    if !spec.floats.iter().any(|f| f.from_line) {
+        return lay_out(ctx, spec, width);
+    }
+    // Where the lines the floats are anchored on are, before text moves out of their way. Text
+    // above them doesn't, unless one reaches up over it, which then moves them down.
+    let mut first = spec.clone();
+    first.floats.retain(|f| !f.from_line);
+    let before = lay_out(ctx, &first, width);
+    let anchor_lines: Vec<(u32, f64)> = spec
+        .floats
+        .iter()
+        .filter(|f| f.from_line)
+        .map(|f| {
+            let line = &before.lines[before.line_of(f.at, false)];
+            (f.at, line.top + line.bar().0)
+        })
+        .collect();
+    let mut placed = first;
+    placed.floats = spec.placed_floats(&anchor_lines).collect();
+    let mut out = lay_out(ctx, &placed, width);
+    out.anchor_lines = anchor_lines;
+    out
+}
+
+impl ParaSpec {
+    /// The floats where they go, with those placed from their line placed from where `lines`
+    /// ([`ParaLayout::anchor_lines`]) has it.
+    pub fn placed_floats<'a>(&'a self, lines: &'a [(u32, f64)]) -> impl Iterator<Item = Float> + 'a {
+        self.floats.iter().map(move |f| match lines.iter().find(|l| l.0 == f.at).filter(|_| f.from_line) {
+            Some(&(_, top)) => Float { from_line: false, ..f.down(top) },
+            None => *f,
+        })
+    }
+}
+
+fn lay_out(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
     let pieces = pieces(ctx, spec);
     let levels = bidi_levels(&bidi_text(ctx, spec), spec.rtl);
     let mut b = Builder {
@@ -601,6 +649,7 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
         space_after: spec.space_after,
         height,
         avoids_floats: !spec.floats.is_empty(),
+        anchor_lines: Vec::new(),
     }
 }
 

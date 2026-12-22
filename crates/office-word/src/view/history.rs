@@ -412,11 +412,12 @@ impl WordView {
         if !text_same {
             let sel = Selection { anchor: Pos::new(path.clone(), now_from), focus: Pos::new(path.clone(), now_to) };
             self.sel = sel.clone();
+            // The version's text has its own floating drawings: the ones here aren't kept.
             if middle.content.is_empty() {
-                let e = self.delete_sel(&sel);
+                let e = if self.tracking() { self.delete_sel(&sel) } else { self.delete_exactly(&sel) };
                 self.apply_restore_edit(e);
             } else {
-                self.paste_inline(middle);
+                self.put_inline(middle, false);
             }
         }
         if !props_same {

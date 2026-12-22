@@ -842,6 +842,44 @@ impl WordView {
         if self.tracking() {
             return self.tracked_delete(sel, to_end);
         }
+        let e = self.delete_exactly(sel);
+        self.keep_floating(e)
+    }
+
+    /// Puts back where `e` leaves the caret the floating drawings it took out with their text.
+    /// Their anchors don't show, so deleting or typing over text mustn't take a box or picture
+    /// with it. They can't be deleted here, like the drawings themselves can't be edited.
+    fn keep_floating(&mut self, mut e: Edit) -> Edit {
+        let mut lost = Vec::new();
+        for s in &e.splices {
+            let (mut gone, mut kept) = (Vec::new(), Vec::new());
+            super::drawings::floating_runs(&s.removed, &mut gone);
+            super::drawings::floating_runs(&s.inserted, &mut kept);
+            for k in &kept {
+                if let Some(i) = gone.iter().position(|g| g == k) {
+                    gone.remove(i);
+                }
+            }
+            lost.append(&mut gone);
+        }
+        let Some(at) = e.selection.as_ref().map(|s| s.focus.clone()).filter(|_| !lost.is_empty()) else { return e };
+        let root = self.blocks_mut(self.story);
+        if let Some(s) = edit::change_para(root, &at.path, |p| {
+            let mut offset = at.offset;
+            for inline in lost {
+                let n = text::inline_len(&inline);
+                text::insert_inline(p, offset, inline);
+                offset += n;
+            }
+        }) {
+            edit::push(&mut e.splices, s);
+        }
+        e
+    }
+
+    /// Deletes `sel` in the current story as it is, floating drawings anchored in it too, but not
+    /// a note's own mark. Not tracked.
+    pub(super) fn delete_exactly(&mut self, sel: &Selection) -> Edit {
         let marks = self.own_marks();
         if marks.is_empty() || sel.is_collapsed() {
             let root = self.blocks_mut(self.story);
@@ -1624,6 +1662,8 @@ impl WordView {
     pub fn copy(&self) -> (String, String) {
         let mut blocks = edit::copy(self.blocks(self.story), &self.sel);
         Self::without_changes(&mut blocks);
+        // Cutting leaves them where they are: a paste would have them twice.
+        super::drawings::drop_floating(&mut blocks);
         self.copy_notes(&mut blocks);
         let text = office_core::model::blocks_text(&blocks);
         let json = serde_json::to_string(&blocks).unwrap_or_default();
@@ -1679,8 +1719,14 @@ impl WordView {
 
     /// Replaces the selection with a paragraph's content, in the text: tracked with tracking on.
     pub(super) fn paste_inline(&mut self, p: Paragraph) {
+        self.put_inline(p, true);
+    }
+
+    /// [`Self::paste_inline`]; `keep` keeps the floating drawings in what it replaces, which
+    /// putting back a version's text, floating drawings and all, doesn't.
+    pub(super) fn put_inline(&mut self, p: Paragraph, keep: bool) {
         let sel = self.sel.clone();
-        let mut e = self.delete_sel(&sel);
+        let mut e = if keep || self.tracking() { self.delete_sel(&sel) } else { self.delete_exactly(&sel) };
         let at = e.selection.clone().map(|s| s.focus).unwrap_or(sel.focus);
         let root = self.blocks_mut(self.story);
         let n = text::len(&p);

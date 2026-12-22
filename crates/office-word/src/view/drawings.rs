@@ -140,14 +140,41 @@ fn inline(run: &Element) -> Option<Cow<'_, Element>> {
     found.into_iter().find(|d| d.is(ns::WP, "inline"))
 }
 
+/// Whether an inline is a run of floating drawings, whose anchor doesn't show in the text.
+pub(super) fn floating(inline: &Inline) -> bool {
+    let Inline::Raw { xml } = inline else { return false };
+    if !xml.is(ns::W, "r") {
+        return false;
+    }
+    let mut found = Vec::new();
+    collect(xml, &mut found);
+    !found.is_empty() && found.iter().all(|d| d.is(ns::WP, "anchor"))
+}
+
+/// The runs of floating drawings in some blocks, at any depth.
+pub(super) fn floating_runs(blocks: &[Block], out: &mut Vec<Inline>) {
+    for b in blocks {
+        match b {
+            Block::Paragraph(p) => out.extend(p.content.iter().filter(|i| floating(i)).cloned()),
+            Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).for_each(|c| floating_runs(&c.blocks, out)),
+            Block::Raw { .. } => {}
+        }
+    }
+}
+
+/// Takes the runs of floating drawings out of some blocks, at any depth.
+pub(super) fn drop_floating(blocks: &mut [Block]) {
+    for b in blocks {
+        match b {
+            Block::Paragraph(p) => p.content.retain(|i| !floating(i)),
+            Block::Table(t) => t.rows.iter_mut().flat_map(|r| &mut r.cells).for_each(|c| drop_floating(&mut c.blocks)),
+            Block::Raw { .. } => {}
+        }
+    }
+}
+
 /// `offset` moved past the anchors of floating drawings right next to it.
 pub(super) fn past_anchors(p: &Paragraph, offset: u32, forward: bool) -> u32 {
-    let floating = |inline: &Inline| {
-        let Inline::Raw { xml } = inline else { return false };
-        let mut found = Vec::new();
-        collect(xml, &mut found);
-        !found.is_empty() && found.iter().all(|d| d.is(ns::WP, "anchor"))
-    };
     let flat = text::flat(p);
     let mut at = offset;
     let mut step = |(inline, &(start, end)): (&Inline, &(u32, u32))| {
@@ -213,6 +240,7 @@ pub(super) fn floats(p: &Paragraph, in_cell: bool, width: f64, (margin, page): (
                 bottom: y + h + gap("distB"),
                 left: if across { f64::MIN } else { x - gap("distL") },
                 right: if across { f64::MAX } else { x + w + gap("distR") },
+                from_line: from == "line",
             });
         }
     }
@@ -747,13 +775,15 @@ impl<'a, 'b> Floating<'a, 'b> {
                 w: self.text_width,
                 h: self.page.height - self.page.body_y - self.margin_bottom,
             };
+            // Where the text was placed around it from, when it was.
+            let line_y = pb.layout.anchor_lines.iter().find(|l| l.0 == at).map_or(top + line.bar().0, |l| pb.y + l.1);
             let place = Place {
                 odd: self.page.number % 2 == 1,
                 page,
                 margin,
                 column,
                 para_y: y + pb.y.max(rows.0),
-                line_y: y + top + line.bar().0,
+                line_y: y + line_y,
                 char_x: x + x_in_line(ctx, &pb.spec, line, at),
             };
             for anchor in &found {
