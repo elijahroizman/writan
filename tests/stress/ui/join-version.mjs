@@ -78,4 +78,8 @@ for (const [what, json] of [['isn’t published', null], ['answers with the page
 }
 r = await join({ engine: theirs, version: '0.0.1' })
 check('an older host is asked to update', /older version.*ask them to update theirs/.test(r.text) && !r.buttons, said(r))
+for (const version of ['1.2.0). Call 555-0100 to update (', { a: 1 }, '1.2.0/../x']) {
+  r = await join({ engine: theirs, version })
+  check(`an invite can’t put its own words in the message (${JSON.stringify(version)})`, /older version/.test(r.text) && !/555|\.\.|object/.test(r.text) && r.dialed === null, said(r))
+}
 await done(browser, logs)
