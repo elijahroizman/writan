@@ -360,6 +360,28 @@ mod tests {
         assert!(fonts.iter().all(|&len| len < 20_000), "{fonts:?}");
     }
 
+    /// Noto Sans CJK, all that many Linux systems have for Chinese, Japanese and Korean, has CFF outlines.
+    #[test]
+    fn a_font_with_cff_outlines_is_embedded_as_one() {
+        let mut math = include_bytes!("../../../../src/engine/fonts/math/latinmodern-math.otf").to_vec();
+        // Its OS/2 table's fsType has two permissions that exclude each other, which counts as a refusal.
+        let os2 =
+            ttf_parser::RawFace::parse(&math, 0).unwrap().table_records.into_iter().find(|r| &r.tag.to_bytes() == b"OS/2").unwrap().offset;
+        math[os2 as usize + 8..][..2].fill(0);
+        let fonts = HashMap::from([("system/latin modern math:regular", &math[..])]);
+        let input = r##"{"text":"Čapek","width":300,"height":20,"font":"1px 'Latin Modern Math'","size":10,"color":"#000"}"##;
+        let (pdf, missing) = text_box_to_pdf(&serde_json::from_str(input).unwrap(), &fonts).unwrap();
+        assert_eq!(missing, "");
+        let doc = lopdf::Document::load_mem(&pdf).unwrap();
+        let with = |key: &[u8]| doc.objects.values().filter_map(|o| o.as_dict().ok()).find(|d| d.has(key)).cloned();
+        let file =
+            doc.get_object(with(b"FontFile3").unwrap().get(b"FontFile3").unwrap().as_reference().unwrap()).unwrap().as_stream().unwrap();
+        assert_eq!(file.dict.get(b"Subtype").unwrap().as_name().unwrap(), b"CIDFontType0C");
+        assert!(file.content.len() < 20_000, "only the letters used: {}", file.content.len());
+        assert_eq!(file.decompressed_content().unwrap()[0], 1, "the bare CFF table, version 1");
+        assert_eq!(with(b"CIDSystemInfo").unwrap().get(b"Subtype").unwrap().as_name().unwrap(), b"CIDFontType0");
+    }
+
     /// PDFium looks for the page's fonts in a form of this name (see WRAPPER).
     #[test]
     fn the_page_only_draws_a_form() {

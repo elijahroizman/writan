@@ -9,6 +9,8 @@ import { test } from 'node:test'
 import { inflateSync } from 'node:zlib'
 import { init } from '@embedpdf/pdfium'
 import { packObjects, usesObjectStreams } from '../../src/editors/pdf/engine/pack.ts'
+import { mapStrings } from '../../src/editors/pdf/engine/relink.ts'
+import { encryptedPdf } from './pdf-encrypt.mjs'
 
 const pdfium = await init()
 pdfium.PDFiumExt_Init()
@@ -92,9 +94,51 @@ test('a packed file is smaller and reads as it was', async () => {
   }
 })
 
-test('encrypted files, signed ones and those it wouldn’t shrink stay as they are', async () => {
+/** What PDFium reads in a file: each object as it writes it once the file is decrypted, every string in hex. */
+function decrypted(bytes) {
+  const plain = resave(bytes, (doc) => pdfium.EPDF_RemoveEncryption(doc))
+  return new Map(
+    [...latin1(plain).matchAll(/(\d+) 0 obj\r\n([^]*?)endobj/g)]
+      .filter(([, , body]) => !body.includes('/Type/XRef') && !body.includes('/Type/ObjStm'))
+      .map(([, n, body]) => {
+        const at = body.indexOf('stream')
+        const head = at < 0 ? body : body.slice(0, at)
+        return [Number(n), latin1(mapStrings(Buffer.from(head, 'latin1'), (d) => d)) + (at < 0 ? '' : body.slice(at))]
+      }),
+  )
+}
+
+test('an encrypted file is packed too: its strings decrypted, each object stream encrypted', async () => {
+  const objects = (n = 40) => [
+    `<< /Type /Catalog /Pages 2 0 R /Lang (en-GB) /AcroForm << /Fields [${Array.from({ length: n }, (_, i) => `${4 + i} 0 R`).join(' ')}] >> >>`,
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [${Array.from({ length: n }, (_, i) => `${4 + i} 0 R`).join(' ')}] >>`,
+    ...Array.from({ length: n }, (_, i) => `<< /Type /Annot /Subtype /Widget /FT /Tx /T (field ${i}) /V (an answer with \\(brackets\\) and \\\\ ${i}) /TU <FEFF00C9> /Rect [72 ${700 - i * 15} 300 ${712 - i * 15}] /P 3 0 R >>`),
+  ]
+  const kinds = [{ r: 2 }, { r: 3 }, { r: 4 }, { r: 4, aes: true }, { r: 4, aes: true, length: false }, { r: 4, aes: true, encryptMetadata: false }]
+  for (const security of kinds) {
+    const what = JSON.stringify(security)
+    const saved = resave(encryptedPdf(objects(), security).bytes)
+    const packed = new Uint8Array(await packObjects(saved.slice().buffer))
+    assert.ok(packed.length < saved.length, `${what}: ${saved.length} → ${packed.length}`)
+    assert.match(latin1(packed), /\/Type\/ObjStm/, what)
+    // The answers aren't readable in the file without the key.
+    assert.doesNotMatch(latin1(packed), /an answer|field 1/, what)
+    assert.deepEqual(decrypted(packed), decrypted(saved), what)
+  }
+  // AES-256, as PDFium encrypts a file itself, with the owner's password too.
+  const aes256 = resave(form(), (doc) => assert.ok(pdfium.EPDF_SetEncryption(doc, '', 'owner', -4)))
+  for (const password of ['', 'owner']) {
+    const packed = new Uint8Array(await packObjects(aes256.slice().buffer, password))
+    assert.ok(packed.length < aes256.length * 0.6, `AES-256: ${aes256.length} → ${packed.length}`)
+    assert.deepEqual(decrypted(packed), decrypted(aes256))
+  }
+  // A password that doesn't open it leaves it as it is.
+  assert.deepEqual(new Uint8Array(await packObjects(aes256.slice().buffer, 'wrong')), aes256)
+})
+
+test('signed files and those it wouldn’t shrink stay as they are', async () => {
   const same = async (bytes) => assert.deepEqual(new Uint8Array(await packObjects(bytes.slice().buffer)), bytes)
-  await same(resave(form(), (doc) => assert.ok(pdfium.EPDF_SetEncryption(doc, '', 'owner', -4))))
   // A signature whose byte range fits the file as it is, around its /Contents.
   const signedFile = latin1(form(2, '/Sig << /Type /Sig /ByteRange [0 0000000000 0000000000 0000000000] /Contents <00> >> '))
   const before = signedFile.indexOf('/Contents <') + 10
@@ -114,4 +158,9 @@ test('only a file that had object streams gets them back', async () => {
   // A classic table that names a cross-reference stream as well.
   const hybrid = latin1(classic).replace('/Root 1 0 R', '/Root 1 0 R /XRefStm 9')
   assert.equal(usesObjectStreams(bytesOf(hybrid)), true)
+  // An offset that's off doesn't make a classic file look like one with streams.
+  assert.equal(usesObjectStreams(bytesOf(latin1(classic).replace(/startxref\n\d+/, 'startxref\n12'))), false)
+  // Something before the header shifts every offset: the table is found from the header.
+  assert.equal(usesObjectStreams(bytesOf('junk before the header\n' + latin1(packed))), true)
+  assert.equal(usesObjectStreams(bytesOf('junk before the header\n' + latin1(classic))), false)
 })

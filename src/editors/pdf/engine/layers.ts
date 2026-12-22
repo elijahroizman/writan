@@ -5,8 +5,7 @@
 // document is never changed, so neither is a save. A flattened copy keeps the states on screen
 // (keepLayers), and a conversion leaves out what they hide (hideLayers).
 
-import { streamCipher } from './crypt.ts'
-import { isDict, isRef, isStr, Pdf, valueOf, type Decrypt, type Dict, type Inflate, type Value } from './fontScan.ts'
+import { isDict, isRef, Pdf, valueOf, type Dict, type Inflate, type Value } from './fontScan.ts'
 import type { Layer, Layers } from './protocol'
 import { decodeString, entries, get, parse, put, readDict, refOf, rewrite, scanDict, type Text } from './relink.ts'
 
@@ -25,24 +24,12 @@ const text = (s: string): Text => ({ text: s, mask: s })
 const num = (v: Value | undefined) => (isRef(v) ? v.r : 0)
 const nums = (v: Value | undefined) => (Array.isArray(v) ? v.map(num).filter((n) => n > 0) : [])
 
-/** A reader of a PDF's objects, for its layers. `password` opens an encrypted one's streams and strings. */
+/** A reader of a PDF's objects, for its layers. `password` opens an encrypted one. */
 export async function openReader(file: Uint8Array, inflate: Inflate, password: string): Promise<Pdf | null> {
   const before = Math.max(0, latin1(file.subarray(0, 1024)).indexOf('%PDF-'))
-  const bytes = file.subarray(before)
-  const load = async (decrypt?: Decrypt) => {
-    const pdf = new Pdf(bytes, inflate, { keys: LAYER_KEYS, decrypt })
-    pdf.before = before
-    return (await pdf.load()) || pdf.repair() ? pdf : null
-  }
-  const plain = await load()
-  if (!plain?.trailer.has('Encrypt')) return plain
-  const dictAt = (at: number) => (bytes[at] >= 0x30 && bytes[at] <= 0x39 ? readDict(bytes, at, bytes.length) : scanDict(bytes, bytes.indexOf(0x3c, at), bytes.length))
-  const trailer = dictAt(plain.trailerAt)
-  const encrypt = trailer ? get(trailer, 'Encrypt') : undefined
-  const at = plain.entries.get(refOf(encrypt))
-  const dict = at && 'at' in at ? dictAt(at.at) : encrypt?.mask.startsWith('<<') ? encrypt : null
-  const crypt = trailer && dict ? await streamCipher(trailer, dict, password).catch(() => null) : null
-  return crypt ? load((num, gen, data) => crypt.decipher(num, gen, data as Uint8Array<ArrayBuffer>)) : plain
+  const pdf = new Pdf(file.subarray(before), inflate, password, LAYER_KEYS)
+  pdf.before = before
+  return (await pdf.load()) || pdf.repair() ? pdf : null
 }
 
 /** Which layers show, worked out as PDFium does (CPDF_OCContext), with `changes` on top. */
@@ -198,7 +185,7 @@ export async function readLayers(pdf: Pdf): Promise<Layer[]> {
     const d = await pdf.get({ r: id })
     if (!isDict(d)) continue
     const name = await pdf.get(d.get('Name'))
-    const bytes = isStr(name) ? await pdf.stringOf(id, name) : ''
+    const bytes = await pdf.string(name, id)
     const rest = [...(others.get(id) ?? [])].filter((other) => other !== id)
     out.push({ id, ...(rest.length && { others: rest }), ...(locked.has(id) && { locked: true }), name: (decodeString(`<${Array.from(bytes, (c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('')}>`) ?? '').trim(), shown: await states.layer(id) })
   }

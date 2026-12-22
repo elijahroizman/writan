@@ -41,6 +41,7 @@ import { usePdfToWord } from '../../state/pdfToWord'
 import { isOwnFile, registerEditor, saveNear, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady, documentWaiting } from '../../lib/analytics/documents'
 import { isCancelled, PdfEngine, Priority } from './engine/client'
+import { scriptsOf } from './scripts'
 import { fieldFilled, fillable, matchIds, type Annot, type AttachedFile, type Box, type DocMeta, type Layers, type Match, type OutlineItem, type PageInfo } from './engine/protocol'
 import { DocStore, drawBitmap } from './engine/store'
 import { History } from './history'
@@ -416,6 +417,12 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         setPages(openedPages)
         setStore(s)
         documentReady(tab.id)
+        const r = result.recovered
+        if (r) {
+          const pages = `${r.pages} page${r.pages === 1 ? '' : 's'}`
+          const lost = r.lost ? ` ${r.lost === 1 ? 'One page' : `${r.lost} pages`} couldn’t be read.` : ''
+          void platform.showMessage(`Part of “${tab.title}” is missing, as when a download stops before it’s done. Writan opened the ${pages} that were whole.${lost} Save a copy to keep what’s here.`, 'This PDF is incomplete')
+        }
       } catch (err) {
         if (isCancelled(err)) return
         const code = (err as { code?: number }).code
@@ -438,6 +445,13 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         void platform.showMessage(
           `What you typed is saved, but ${some.length > 1 ? 'these letters don’t' : 'this letter doesn’t'} show in the PDF. ${platform.isTauri ? 'Install a font that has them, then type the text again.' : 'The Writan app can use the fonts on your computer.'}`,
           `Writan has no font for “${some.slice(0, 12).join('')}${some.length > 12 ? '…' : ''}”`,
+        )
+      }
+      engine.onBlankText = (letters) => {
+        const scripts = scriptsOf(letters)
+        void platform.showMessage(
+          `The PDF doesn’t include the font for ${scripts ? `its ${scripts} text` : 'some of its text'}, and this computer has no font that can show it. ${scripts ? 'Install one' : 'Install the PDF’s fonts'}, then open the PDF again.`,
+          'Some text in this PDF can’t be shown',
         )
       }
       s = new DocStore(engine)

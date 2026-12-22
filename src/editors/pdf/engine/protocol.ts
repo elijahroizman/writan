@@ -4,6 +4,7 @@
 import type { PdfAnnotationObject } from '@embedpdf/models'
 import type { DarkPage } from '../../../engine/pageColorMap'
 import type { PageGlyphs } from '../text/model'
+import type { GlyphFontInput } from '../../../lib/pdf/client'
 
 /** Lower runs first. */
 export const Priority = {
@@ -57,6 +58,8 @@ export interface OpenResult {
   attachments: number
   /** The file has layers. `maybe`: it has packed objects they could be in (see Api.hasLayers). */
   layered: 'yes' | 'maybe' | 'no'
+  /** The file was damaged, as by being cut off: it opened with the pages that were whole, and this many others were lost. */
+  recovered?: { pages: number; lost: number }
 }
 
 export interface GrayBitmap {
@@ -394,7 +397,7 @@ export type Method = keyof Api
 
 export type Request = { id: number; method: Method; args: unknown[]; priority: number } | { cancel: number }
 
-export type Response = { id: number; result?: unknown; error?: { message: string; code?: number }; undrawn?: UndrawnText[] }
+export type Response = { id: number; result?: unknown; error?: { message: string; code?: number }; undrawn?: UndrawnText[]; blank?: string }
 
 /** A `PageFont` charset: Latin beyond Western Europe, Greek, Cyrillic and Hebrew, all in one font. */
 export const WESTERN = 0
@@ -416,16 +419,23 @@ export interface PageFont {
   data: Uint8Array
 }
 
+/** A font to have made, and the bundled font its letters are drawn in when that has them. */
+export type GlyphsWanted = Omit<GlyphFontInput, 'font'> & { family: TextBox['family'] }
+
 /** The worker asks for the computer's fonts while it opens a file; `FontAnswer` gives them. */
 export interface FontAsk {
   ask: number
   /** As in `FontWant`, without WESTERN: the worker has that font's address. */
   charsets: number[]
+  /** Fonts to have made, for text in other scripts (otherScripts.ts). */
+  make: GlyphsWanted[]
 }
 
 export interface FontAnswer {
   answer: number
   fonts: PageFont[]
+  /** Each font of `make`, and the letters it lacks because no font has them. Empty when they couldn't be made. */
+  made: { font: Uint8Array; missing: string }[]
 }
 
 export interface Boot {

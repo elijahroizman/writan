@@ -257,6 +257,10 @@ fn small(access: &impl Access, req: Request) -> Answer {
             .open(&path)
             .map(files::info_of)
             .unwrap_or_default())),
+        Request::SameFile { a, b } => Ok(json!(match (access.open(&a), access.open(&b)) {
+            (Some(a), Some(b)) => files::same_file(a, b),
+            _ => false,
+        })),
         Request::History { path } => {
             let full = reach(access, &path)?;
             Ok(json!(history::list(&root, &full.to_string_lossy())))

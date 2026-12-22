@@ -866,6 +866,22 @@ pub async fn info(id: String, path: String) -> Result<PathInfo, String> {
     }
 }
 
+/// Whether two paths on computer `id` lead to one file there. A paired computer whose Writan is
+/// older than `SameFile` can't tell, which reads as no.
+pub async fn same_file(id: String, a: String, b: String) -> Result<bool, String> {
+    if !is_server(&id) {
+        let known = state().protos.get(&id).copied();
+        let proto = match known {
+            Some(proto) => proto,
+            None => hello(id.clone()).await?.proto,
+        };
+        if proto < 3 {
+            return Ok(false);
+        }
+    }
+    parse(request(&id, &Request::SameFile { a, b }).await?)
+}
+
 /// A folder's entries, with paths this app opens.
 pub async fn list(id: String, path: String) -> Result<Vec<DirEntry>, String> {
     let mut entries: Vec<DirEntry> = parse(request(&id, &Request::List { path }).await?)?;

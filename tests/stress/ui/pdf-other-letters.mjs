@@ -123,6 +123,11 @@ try {
     const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
     const answer = (el, text) => (el.focus(), (el.value = text), el.blur())
     const seen = []
+    // The other page in view shows a new answer promptly.
+    answer(one, 'Zdeňka')
+    const from = performance.now()
+    while (two.value !== 'Zdeňka' && performance.now() - from < 5000) await wait(10)
+    seen.push(performance.now() - from < 900)
     for (const pause of [0, 2000]) {
       answer(two, 'Růžena')
       await wait(2000)
@@ -136,7 +141,7 @@ try {
     }
     return seen
   })
-  assert.deepEqual(bothPages, ['Żaneta', 'Żaneta', 'Żaneta', 'Żaneta'], 'looking at a field on another page doesn’t undo its answer')
+  assert.deepEqual(bothPages, [true, 'Żaneta', 'Żaneta', 'Żaneta', 'Żaneta'], 'looking at a field on another page doesn’t undo its answer')
   await type('Shared', 'Žofie')
   await page.locator('.page[data-page-number="1"]').evaluate((el) => el.scrollIntoView({ block: 'start' }))
   await page.waitForTimeout(1500)

@@ -1,4 +1,4 @@
-use office_pdf::{unpack_blob_slices, ImagePdfPageInput, OcrPageLayer, PdfDocumentInput, TextBoxInput};
+use office_pdf::{unpack_blob_slices, GlyphFontInput, ImagePdfPageInput, OcrPageLayer, PdfDocumentInput, TextBoxInput};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
@@ -95,4 +95,15 @@ pub fn text_box_to_pdf(box_json: &str, font_pack: &js_sys::Uint8Array) -> Result
     let fonts = unpack_blob_slices(&font_buf).map_err(|e| JsError::new(&e))?;
     let (pdf, missing) = office_pdf::text_box_to_pdf(&input, &fonts).map_err(|e| JsError::new(&e))?;
     Ok(js_sys::Array::of2(&byte_array(&pdf), &JsValue::from_str(&missing)))
+}
+
+/// One TrueType font made of chosen letters from the pack's fonts (`office-pdf`'s `glyph_font`):
+/// `[font, letters no font in the pack has]`.
+#[wasm_bindgen(js_name = glyphFont)]
+pub fn glyph_font(input_json: &str, font_pack: &js_sys::Uint8Array) -> Result<js_sys::Array, JsError> {
+    let input: GlyphFontInput = serde_json::from_str(input_json)?;
+    let font_buf = font_pack.to_vec();
+    let fonts = unpack_blob_slices(&font_buf).map_err(|e| JsError::new(&e))?;
+    let (font, missing) = office_pdf::glyph_font(&input, &fonts).map_err(|e| JsError::new(&e))?;
+    Ok(js_sys::Array::of2(&byte_array(&font), &JsValue::from_str(&missing)))
 }

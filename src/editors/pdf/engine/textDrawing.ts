@@ -7,10 +7,11 @@ import { hasInstalledFont, loadFontsForText, type FontVariantName } from '../../
 import { isTauri } from '../../../lib/platform'
 import type { TextBox, TextDrawing, UndrawnText } from './protocol'
 
-export const JAPANESE = ['Yu Gothic', 'Meiryo', 'MS Gothic', 'IPAexGothic', 'IPAGothic', 'TakaoGothic', 'VL Gothic']
-export const SIMPLIFIED = ['Microsoft YaHei', 'DengXian', 'SimHei', 'SimSun', 'Heiti SC', 'STHeiti', 'WenQuanYi Zen Hei', 'WenQuanYi Micro Hei', 'Droid Sans Fallback']
-export const TRADITIONAL = ['Microsoft JhengHei', 'PMingLiU', 'MingLiU', 'Heiti TC', 'AR PL UMing TW']
-export const KOREAN = ['Malgun Gothic', 'Gulim', 'AppleGothic', 'NanumGothic', 'Nanum Gothic', 'UnDotum']
+/** Families for each script, likeliest first. Noto Sans CJK and Source Han Sans are what most Linux systems have. */
+export const JAPANESE = ['Yu Gothic', 'Meiryo', 'MS Gothic', 'IPAexGothic', 'IPAGothic', 'TakaoGothic', 'VL Gothic', 'Noto Sans CJK JP', 'Noto Sans JP', 'Source Han Sans JP']
+export const SIMPLIFIED = ['Microsoft YaHei', 'DengXian', 'SimHei', 'SimSun', 'Heiti SC', 'STHeiti', 'WenQuanYi Zen Hei', 'WenQuanYi Micro Hei', 'Droid Sans Fallback', 'Noto Sans CJK SC', 'Noto Sans SC', 'Source Han Sans CN']
+export const TRADITIONAL = ['Microsoft JhengHei', 'PMingLiU', 'MingLiU', 'Heiti TC', 'AR PL UMing TW', 'Noto Sans CJK TC', 'Noto Sans TC', 'Source Han Sans TW']
+export const KOREAN = ['Malgun Gothic', 'Gulim', 'AppleGothic', 'NanumGothic', 'Nanum Gothic', 'UnDotum', 'Noto Sans CJK KR', 'Noto Sans KR', 'Source Han Sans KR']
 /** Fonts with letters of many scripts, or symbols. */
 const BROAD = ['Arial Unicode MS', 'Segoe UI', 'Nirmala UI', 'Leelawadee UI', 'Ebrima', 'Segoe UI Symbol', 'Segoe UI Emoji', 'DejaVu Sans', 'FreeSerif', 'FreeSans']
 /** Scripts with a Noto font of their own, as Linux installs them. */
@@ -35,26 +36,32 @@ function familiesFor(letters: string): string[] {
   return [...new Set(out)]
 }
 
+/** Tries `attempt` with more and more of the computer's fonts, until none of its letters is missing or no font helps. */
+export async function withInstalledFonts<T extends { missing: string }>(variant: FontVariantName, attempt: (installed: string[]) => Promise<T>): Promise<T> {
+  let best = await attempt([])
+  if (!isTauri || !best.missing) return best
+  const installed: string[] = []
+  for (const name of familiesFor(best.missing)) {
+    if (!(await hasInstalledFont(name, variant))) continue
+    const next = await attempt([...installed, name])
+    if (next.missing.length >= best.missing.length) continue
+    installed.push(name)
+    best = next
+    if (!best.missing) break
+  }
+  return best
+}
+
+export const cssFamilies = (families: string[]) => families.map((name) => `"${name}"`).join(', ')
+
 async function draw(box: TextBox): Promise<{ pdf: ArrayBuffer; missing: string }> {
   const { family, bold, italic, ...rest } = box
   const variant: FontVariantName = bold && italic ? 'bold-italic' : bold ? 'bold' : italic ? 'italic' : 'regular'
-  const attempt = async (installed: string[]) => {
-    const font = `${bold ? 'bold ' : ''}${italic ? 'italic ' : ''}1px ${[family, ...installed].map((name) => `"${name}"`).join(', ')}`
+  const { pdf, missing } = await withInstalledFonts(variant, async (installed) => {
+    const font = `${bold ? 'bold ' : ''}${italic ? 'italic ' : ''}1px ${cssFamilies([family, ...installed])}`
     return pdfEngineClient.textBox(JSON.stringify({ ...rest, font }), await loadFontsForText(box.text, family, variant, installed))
-  }
-  let best = await attempt([])
-  if (isTauri && best.missing) {
-    const installed: string[] = []
-    for (const name of familiesFor(best.missing)) {
-      if (!(await hasInstalledFont(name, variant))) continue
-      const next = await attempt([...installed, name])
-      if (next.missing.length >= best.missing.length) continue
-      installed.push(name)
-      best = next
-      if (!best.missing) break
-    }
-  }
-  return { pdf: best.pdf.slice().buffer, missing: best.missing }
+  })
+  return { pdf: pdf.slice().buffer, missing }
 }
 
 /** Each text's drawing, and the letters no font on this computer has. */
