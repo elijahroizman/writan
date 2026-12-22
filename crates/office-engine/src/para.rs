@@ -1165,8 +1165,15 @@ impl Builder<'_, '_, '_> {
         let line = self.lines.len();
         let height = self.taller.iter().filter(|t| t.0 == line).map(|t| t.1).fold(m.ascent + m.descent, f64::max);
         self.cleared = height;
-        let (start, end) = (self.left(first), self.width - self.spec.indent_end);
+        // (`left` adds a first line's indent and a drop cap's room after what's in the way.)
+        let start = self.spec.indent_start + if first { self.spec.first_line.min(0.0) } else { 0.0 };
+        let end = self.width - self.spec.indent_end;
         let mut y = self.top;
+        if self.lines.last().is_some_and(|l| matches!(l.ends, LineEnd::PageBreak | LineEnd::ColumnBreak)) {
+            // What floats above the break isn't on the page or in the column after it.
+            y = self.gaps.iter().filter(|g| !g.table && g.y.0 < y - 0.01).map(|g| g.y.1).fold(y, f64::max);
+            self.page_from = y;
+        }
         loop {
             self.skipped = y - self.top;
             let gaps = self.gaps.iter().filter(|g| g.y.0 < y + height - 0.01 && g.y.1 > y + 0.01);
@@ -2155,6 +2162,20 @@ mod tests {
         let spec = ParaSpec { drawings: vec![float], ..ParaSpec::plain("aaaa bbbb cccc dddd eeee ffff gggg hhhh", s) };
         let l = layout(&mut ctx, &spec, 200.0);
         assert_eq!(l.lines[0].frags[0].x, 10.0);
+    }
+
+    #[test]
+    fn an_indent_and_a_drop_cap_count_once_beside_a_gap() {
+        let (mut host, mut measure, mut styles, s) = setup();
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        let gap = |x| vec![Gap { x, y: (0.0, 15.0), table: false }];
+        for (around, from) in [(Vec::new(), 0.0), (gap((250.0, 300.0)), 0.0), (gap((0.0, 50.0)), 50.0)] {
+            let words = "aaaa ".repeat(40);
+            let first = ParaSpec { first_line: 20.0, around: around.clone(), ..ParaSpec::plain(&words, s) };
+            assert_eq!(layout(&mut ctx, &first, 300.0).lines[0].frags[0].x, from + 20.0);
+            let cap = ParaSpec { beside: Some((1, 30.0)), around, ..ParaSpec::plain(&words, s) };
+            assert_eq!(layout(&mut ctx, &cap, 300.0).lines[0].frags[0].x, from + 30.0);
+        }
     }
 
     #[test]

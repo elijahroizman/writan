@@ -139,8 +139,14 @@ pub fn place(
                 p.y = y;
                 y += p.layout.height;
                 drawn = drawn.max(push_drawings(p, &mut gaps));
-                if lowest.max(drawn) > y && p.layout.lines.last().is_some_and(|l| l.ends == LineEnd::PageBreak) {
-                    (y, prev_after) = (lowest.max(drawn), 0.0);
+                let to = match p.layout.lines.last().map(|l| l.ends) {
+                    Some(LineEnd::PageBreak) => lowest.max(drawn),
+                    // (A table's stretch of the flow ends with its column: see [`Fixed::page`].)
+                    Some(LineEnd::ColumnBreak) => drawn,
+                    _ => y,
+                };
+                if to > y {
+                    (y, prev_after) = (to, 0.0);
                 }
                 p.y
             }
