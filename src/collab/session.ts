@@ -798,7 +798,6 @@ export async function share(tabId: string, name: string): Promise<void> {
           void unhost(link.session!)
           throw new Error('Sharing was stopped.')
         }
-        if (link.name !== name) rename(link, name)
         update(tabId, { ...shown(p), private: false, waiting: [], message: null })
       } finally {
         link.publishing = undefined
