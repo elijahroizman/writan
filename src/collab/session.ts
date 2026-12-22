@@ -14,7 +14,7 @@
 import { stripExtension } from '../lib/kinds'
 import { confirmDialog, isTauri, isWeb, showMessage } from '../lib/platform'
 import { personName, useName } from '../state/name'
-import { collabHooks, getEditor, useWorkspace, wakeTab } from '../state/workspace'
+import { collabHooks, digest, diskDigest, getEditor, useWorkspace, wakeTab } from '../state/workspace'
 import {
   colorFor,
   collabRuntime,
@@ -39,6 +39,7 @@ import {
 import { noteAgentEdit } from './agentEdits'
 import { BINARY_MAGIC } from './connect'
 import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, rotateCode, unhost, type Invite, type Published, type Transport, type TransportEvents } from './transport'
+import { BUILD } from './version'
 
 export {
   colorFor,
@@ -152,6 +153,7 @@ function newLink(name: string): Link {
     gone: new Map(),
     seq: 0,
     queuedSeq: 0,
+    noting: new Map(),
   }
 }
 
@@ -206,6 +208,9 @@ interface Link {
   gone: Map<string, Peer>
   /** For a host sharing what only its agents were in: getting its code, once. */
   publishing?: Promise<void>
+  /** For a host: what waits for the relay to note a save, by the digest of what's saved. `null`
+   * once it took too long to, and then saves don't wait any more. */
+  noting: Map<string, () => void> | null
   /** Until the welcome: gives up joining, for `finish`. */
   abort?: (reason: string) => void
 }
@@ -597,6 +602,12 @@ function handleMessage(
       else c.left.delete(msg.client as string)
       return
     }
+    case 'noted':
+      link.noting?.get(msg.sha as string)?.()
+      return
+    case 'unkept':
+      update(link.tabId, { unkept: msg.why as Share['unkept'] })
+      return
     case 'end': {
       // An agent's copy that just left can still hear it, and its document is freed by then.
       if (link.closed) return
@@ -828,6 +839,7 @@ async function startHosting(tabId: string, name: string, isPrivate: boolean): Pr
     // written (Word adds its comments asynchronously), so nothing typed is lost.
     let bytes: Uint8Array | null = null
     let unsaved = false
+    let file: Record<string, unknown> = {}
     for (let tries = 0; !bytes; tries++) {
       const editor = getEditor(tabId)
       if (link.closed || !editor) throw new Error('The tab closed before sharing started.')
@@ -840,6 +852,10 @@ async function startHosting(tabId: string, name: string, isPrivate: boolean): Pr
       else if (now?.path && now.dirty && !((await useWorkspace.getState().save(tabId)) && !useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty)) {
         throw new Error('Save the document to share it. Everyone edits the saved file with you.')
       }
+      // For the session's file (src-tauri/src/collab/store.rs): where the document is saved, and
+      // what's there, unless this copy has more than that.
+      const path = useWorkspace.getState().tabs.find((t) => t.id === tabId)?.path
+      if (path) file = { path, sha: unsaved ? null : await diskDigest(tabId) }
       editor.prepareSave?.()
       const revision = editor.getRevision?.()
       const written = await editor.getBytes()
@@ -872,14 +888,14 @@ async function startHosting(tabId: string, name: string, isPrivate: boolean): Pr
             name: link.name,
             color,
             hostKey: hosting.hostKey,
-            snapshot: { name: title, kind: tab.kind },
+            snapshot: { name: title, kind: tab.kind, file: { ...file, ...BUILD } },
           },
           bytes,
         ),
       )
     } else {
       // Browser dev/test hosts may connect to an external or legacy relay that only accepts text hellos.
-      hello(link, hosting.local.token, { hostKey: hosting.hostKey, snapshot: { name: title, kind: tab.kind, bytes: toBase64(bytes) } })
+      hello(link, hosting.local.token, { hostKey: hosting.hostKey, snapshot: { name: title, kind: tab.kind, bytes: toBase64(bytes), file: { ...file, ...BUILD } } })
     }
   } catch (err) {
     if (link.session) void unhost(link.session)
@@ -1333,6 +1349,47 @@ async function collecting(link: Link, c: Stopping) {
 
 /** Tabs that are being stopped or left, so that clicking twice does it once. */
 const leaving = new Set<string>()
+
+/** Saving waits for the relay at most this long, for each of the two things it waits for. */
+const NOTE_WITHIN = 1000
+
+/**
+ * A tab that shares its document is about to be saved. The session's file on this computer
+ * (src-tauri/src/collab/store.rs) notes it before the document's own is replaced, and once it has
+ * been, so that it can tell after a crash how far that got.
+ *
+ * Resolves once every change made here is in that file, so that what's saved next has none that
+ * isn't. Call the result with what will be saved, before writing it, and what that gives once
+ * it's written.
+ */
+async function saving(tabId: string): Promise<((bytes: Uint8Array) => Promise<() => void>) | null> {
+  const link = links.get(tabId)
+  if (link?.role !== 'host' || !link.live || !link.noting) return null
+  flush(link)
+  for (const until = Date.now() + NOTE_WITHIN; link.live && link.engine?.doc.collabPending() && Date.now() < until; ) await new Promise((r) => setTimeout(r, 5))
+  const seq = link.seq
+  const old = await diskDigest(tabId)
+  return async (bytes) => {
+    const sha = await digest(bytes)
+    const send = (t: 'save' | 'saved') => link.transport?.send(JSON.stringify({ t, seq, sha, ...(t === 'save' ? { old } : {}) }))
+    await new Promise<void>((resolve) => {
+      if (!link.live || !link.noting) return resolve()
+      const timer = window.setTimeout(() => {
+        // A disk this slow, or a relay that doesn't know this, holds up no other save.
+        link.noting = null
+        resolve()
+      }, NOTE_WITHIN)
+      link.noting.set(sha, () => {
+        window.clearTimeout(timer)
+        link.noting?.delete(sha)
+        resolve()
+      })
+      send('save')
+    })
+    return () => send('saved')
+  }
+}
+collabHooks.saving = saving
 
 /** Stops sharing, or leaves, once the changes on their way have arrived. */
 export async function stopOnceDone(tabId: string): Promise<void> {
