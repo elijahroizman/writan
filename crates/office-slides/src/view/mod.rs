@@ -13,6 +13,7 @@ mod draw;
 mod elements;
 mod fills;
 mod graphics;
+mod heads;
 pub mod history;
 mod outline;
 mod placeholder;
