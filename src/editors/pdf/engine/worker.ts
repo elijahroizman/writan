@@ -4164,8 +4164,9 @@ async function extract(keys: number[]) {
 
 // ── Open and save
 
-/** PDFium's error for a wrong password (FPDF_ERR_PASSWORD). */
+/** PDFium's errors for a wrong password (FPDF_ERR_PASSWORD) and an unsupported security handler (FPDF_ERR_SECURITY). */
 const PASSWORD_ERROR = 4
+const SECURITY_ERROR = 5
 /** A damaged file with nothing in it that can be shown. */
 const INCOMPLETE = 1001
 /** The permission to add and change annotations (ISO 32000-2, table 22, bit 6). Whoever has the owner password has them all. */
@@ -4201,15 +4202,16 @@ async function open(bytes: ArrayBuffer, password: string, shown?: Layers): Promi
     // A file cut off before its end, or that lost its table: open what's whole in it (recover.ts).
     // PDFium can also "repair" a damaged file itself and then fail on a page, so any error but a
     // wrong password is worth a try; if nothing comes of it, the error stays the first one.
-    if ((err as { code?: number }).code === PASSWORD_ERROR) throw err
+    if ((err as { code?: number }).code === PASSWORD_ERROR || (err as { code?: number }).code === SECURITY_ERROR) throw err
     const fixed = await recoverFile(new Uint8Array(bytes), password).catch(() => null)
+    if (fixed === 'not-mine') throw err
     if (fixed === 'password') throw Object.assign(new Error('This PDF is password protected.'), { code: PASSWORD_ERROR })
     if (fixed === 'no-pages') throw Object.assign(new Error('This PDF is cut off before its first whole page, so there’s nothing in it to show.'), { code: INCOMPLETE })
     if (fixed === 'locked') throw Object.assign(new Error('This PDF is password protected and cut off before its end, without the part that unlocks it.'), { code: INCOMPLETE })
     if (!fixed) throw err
     content = await getPageFonts(fixed.bytes.buffer, password)
     fileLength = content.byteLength
-    recovered = { pages: fixed.pages, lost: fixed.lost }
+    recovered = { pages: fixed.pages, lost: fixed.lost, cut: fixed.cut }
     opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content }, { password })).catch(() => {
       throw err
     })

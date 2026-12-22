@@ -130,6 +130,7 @@ const all = [
   'tests/stress/ui/pdf-other-letters.mjs',
   'tests/stress/ui/pdf-missing-fonts.mjs',
   'tests/stress/ui/pdf-recovery-wal.mjs',
+  'tests/stress/ui/pdf-damaged.mjs',
   'tests/stress/ui/updater.mjs',
 ]
 // Tests of shared documents, longest first. Each starts its own relay (startRelay in ui/harness.mjs),
