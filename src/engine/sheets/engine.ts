@@ -499,6 +499,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     }
     const out = JSON.parse(this.doc.command(JSON.stringify(cmd))) as T
     this.refresh()
+    this.ran(cmd.cmd, out)
     return out
   }
 

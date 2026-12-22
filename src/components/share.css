@@ -360,3 +360,20 @@
 body:has(.share-panel) .join-request {
   display: none;
 }
+
+/* Undoing AI agents' edits (components/AgentUndoPanel.tsx). */
+.agent-undo {
+  display: inline-flex;
+}
+
+.agent-undo-note {
+  margin: 0;
+  padding: 2px 8px 6px;
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.agent-undo-note:empty {
+  display: none;
+}

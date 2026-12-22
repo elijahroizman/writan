@@ -38,6 +38,7 @@ import {
   type Said,
   type Share,
 } from './state'
+import { noteAgentEdit } from './agentEdits'
 import { BINARY_MAGIC } from './connect'
 import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, rotateCode, unhost, type Invite, type Published, type Transport } from './transport'
 
@@ -349,6 +350,14 @@ function place(tabId: string, peer: Peer, at: unknown) {
   setPlaces(tabId, (now) => ({ ...now, [peer.client]: { peer, at, moves: (now[peer.client]?.moves ?? 0) + 1 } }))
 }
 
+/** For a person's tab: whoever `client` is, here or gone, when it's an agent, whose edits the
+ * person can undo (agentEdits.ts). */
+function agentBehind(link: Link, client: string | null): Peer | null {
+  if (link.agent || !client || client === link.client) return null
+  const peer = useCollab.getState()[link.tabId]?.peers.find((p) => p.client === client) ?? link.gone.get(client)
+  return peer?.agent ? peer : null
+}
+
 /** Goes live once the relay has welcomed this copy and its engine is open. */
 function start(link: Link) {
   const engine = link.engine
@@ -357,8 +366,11 @@ function start(link: Link) {
   // Applied one after another as the relay ordered them; whoever keeps track of whose changes
   // are whose hears after each.
   const heard = appliedListeners.get(link.tabId)
+  for (const client of new Set(link.queue.map((op) => op.client))) if (agentBehind(link, client)) engine.doc.collabWatch(client!)
   link.queue.forEach((op, i) => {
     engine.doc.collabReceive(op.data)
+    const agent = agentBehind(link, op.client)
+    if (agent) noteAgentEdit(link.tabId, agent, op.seq)
     if (heard && op.client && op.client !== link.client) for (const f of heard) f(op.client, op.seq, link.queue.length - 1 - i)
   })
   link.queue = []
@@ -506,8 +518,11 @@ function handleMessage(
         link.queuedSeq = Number(msg.seq) || link.queuedSeq
         return
       }
+      const agent = agentBehind(link, typeof msg.client === 'string' ? msg.client : null)
+      if (agent) link.engine.doc.collabWatch(agent.client)
       if (link.engine.doc.collabReceive(rawData)) link.engine.refresh()
       link.seq = Number(msg.seq) || link.seq
+      if (agent) noteAgentEdit(link.tabId, agent, link.seq)
       if (msg.client !== link.client) for (const f of appliedListeners.get(link.tabId) ?? []) f(msg.client as string, link.seq, 0)
       // The next change made here goes once the last one is back.
       flush(link)

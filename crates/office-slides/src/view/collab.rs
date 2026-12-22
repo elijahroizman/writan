@@ -19,6 +19,7 @@ use std::collections::{HashMap, HashSet};
 use office_core::model::{Document, Frame, FrameContent, Paragraph, Slide};
 use office_engine::collab::{self, fingerprint, send_content, take_content, Lost, Replica, Shared};
 use office_engine::merge;
+use office_engine::trail::Trail;
 use serde_json::{json, Value};
 
 use super::{SStep, Sel, SlidesView};
@@ -54,10 +55,11 @@ impl SlidesView {
         self.replica = Some(Replica::new(client, &self.doc));
         self.journal = None;
         self.history = Default::default();
+        self.trail = Some(Default::default());
     }
 
     pub fn collab_stop(&mut self) {
-        self.replica = None;
+        collab::stop(self);
         self.collab_extra.clear();
     }
 
@@ -217,6 +219,7 @@ impl SlidesView {
         if let Some(r) = &mut self.replica {
             r.made(steps.iter().cloned());
         }
+        collab::made_alone(self, steps.iter().cloned());
         if let Some(j) = &mut self.journal {
             j.made(steps.iter().cloned());
         }
@@ -510,6 +513,10 @@ impl Shared for SlidesView {
 
     fn journal(&mut self) -> &mut Option<collab::Journal<SStep>> {
         &mut self.journal
+    }
+
+    fn trail(&mut self) -> &mut Option<Trail<SStep>> {
+        &mut self.trail
     }
 
     fn doc(&mut self) -> &mut Document {
@@ -1266,5 +1273,181 @@ mod tests {
         assert_eq!(texts, ["One!", "Two"]);
         assert_eq!(room.views[0].slides()[1].frames.len(), 1);
         assert_eq!(room.views[1].collab_lost().as_array().unwrap().len(), 1);
+    }
+
+    /// Copy 0 is a person's and copy 1 an agent's.
+    fn with_agent(texts: &[&[&str]]) -> Room {
+        let mut room = Room::new(texts, 2);
+        room.views[0].collab_watch("c1");
+        room
+    }
+
+    fn undo_agent(room: &mut Room) -> (u64, u64) {
+        let r = room.views[0].collab_undo(&["c1".to_string()], 0, false);
+        room.sync();
+        room.agree();
+        (r["changed"].as_u64().unwrap(), r["kept"].as_u64().unwrap())
+    }
+
+    fn write(v: &mut SlidesView, slide: usize, frame: usize, text: &str) {
+        v.change_slide(slide, None, |s| {
+            if let FrameContent::Shape { text: Some(t), .. } = &mut s.frames[frame].content {
+                t.paragraphs = text.lines().map(Paragraph::text).collect();
+            }
+        });
+    }
+
+    #[test]
+    fn undoing_an_agents_changes_keeps_the_persons() {
+        let mut room = with_agent(&[&["Title", "Body"], &["Second", "More"]]);
+        write(&mut room.views[1], 0, 0, "Agent title");
+        room.sync();
+        room.views[1].add_slide(0, None);
+        room.sync();
+        // The person changes another shape on the same slide, and moves the one the agent wrote in.
+        write(&mut room.views[0], 0, 1, "My body");
+        room.sync();
+        room.views[0].change_slide(0, None, |s| {
+            if let FrameContent::Shape { .. } = &s.frames[0].content {
+                s.frames[0].name = "Mine".into();
+            }
+        });
+        room.sync();
+        write(&mut room.views[0], 2, 0, "My second");
+        room.sync();
+        assert_eq!(room.agree().len(), 3);
+        assert_eq!(undo_agent(&mut room), (1, 0));
+        assert_eq!(room.agree(), ["Title\nMy body", "My second\nMore"]);
+        assert_eq!(room.views[0].slides()[0].frames[0].name, "Mine");
+        assert_eq!(undo_agent(&mut room), (0, 0));
+        assert!(room.views[0].undo());
+        room.sync();
+        assert_eq!(room.agree().len(), 3);
+        undo_agent(&mut room);
+        assert_eq!(room.agree(), ["Title\nMy body", "My second\nMore"]);
+    }
+
+    #[test]
+    fn an_agents_slide_the_person_changed_stays() {
+        let mut room = with_agent(&[&["Title"]]);
+        room.views[1].duplicate_slides(&[0]);
+        room.sync();
+        room.views[1].duplicate_slides(&[0]);
+        room.sync();
+        write(&mut room.views[0], 1, 0, "Mine");
+        room.sync();
+        assert_eq!(undo_agent(&mut room), (1, 1));
+        assert_eq!(room.agree(), ["Title", "Mine"]);
+    }
+
+    #[test]
+    fn slides_an_agent_deleted_come_back() {
+        let mut room = with_agent(&[&["One"], &["Two"], &["Three"]]);
+        room.views[1].delete_slides(&[1]);
+        room.sync();
+        write(&mut room.views[0], 1, 0, "Mine");
+        room.sync();
+        assert_eq!(undo_agent(&mut room), (1, 0));
+        assert_eq!(room.agree(), ["One", "Two", "Mine"]);
+    }
+
+    #[test]
+    fn an_agents_changes_can_be_undone_after_it_left() {
+        let mut room = with_agent(&[&["One"], &["Two"], &["Three"]]);
+        write(&mut room.views[1], 1, 0, "Agent");
+        room.sync();
+        let v = &mut room.views[0];
+        v.collab_stop();
+        // Every kind of change to the list of slides a person can make alone, some undone.
+        v.add_slide(0, None);
+        v.move_slide(3, 0);
+        v.delete_slides(&[1]);
+        assert!(v.undo());
+        v.toggle_hidden(&[1]);
+        v.duplicate_slides(&[1]);
+        assert!(v.undo());
+        assert_eq!(texts(v)[0], "Three");
+        let before = texts(v);
+        let agent = ["c1".to_string()];
+        assert_eq!(v.collab_undo(&agent, 0, false), json!({ "changed": 1, "kept": 0 }));
+        let after: Vec<String> = before.iter().map(|t| t.replace("Agent", "Two")).collect();
+        assert_ne!(before, after);
+        assert_eq!(texts(v), after);
+        assert!(v.undo());
+        assert_eq!(texts(v), before);
+    }
+
+    #[test]
+    fn an_agents_notes_go_and_the_persons_stay() {
+        let mut room = with_agent(&[&["One"], &["Two"]]);
+        room.views[1].set_notes(0, "Agent notes");
+        room.sync();
+        room.views[0].set_notes(1, "My notes");
+        room.sync();
+        assert_eq!(undo_agent(&mut room).0, 1);
+        let notes = |i| crate::notes(&room.views[0].doc, i).iter().map(|p| p.plain_text()).collect::<String>();
+        assert_eq!((notes(0), notes(1)), (String::new(), "My notes".to_string()));
+    }
+
+    /// How many random rounds to go through: more with `ROUNDS`, to look for rare cases.
+    fn rounds() -> u32 {
+        std::env::var("ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(100)
+    }
+
+    /// Whatever people and an agent do, undoing the agent's changes leaves what people wrote,
+    /// and undoing that brings everything back.
+    #[test]
+    fn random_changes_keep_the_persons() {
+        let mut seed = 5u32;
+        let mut random = |n: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            ((seed >> 16) % n) as usize
+        };
+        for round in 0..rounds() {
+            let mut room = with_agent(&[&["One", "Body"], &["Two", "Body"], &["Three", "Body"]]);
+            let mut copied = [false; 2];
+            for step in 0..12 {
+                let who = random(2);
+                let v = &mut room.views[who];
+                let n = v.slides().len();
+                let slide = random(n as u32);
+                match random(8) {
+                    0 => {
+                        // A copy is whoever's made it, whatever is on it.
+                        copied[who] = true;
+                        v.duplicate_slides(&[slide]);
+                    }
+                    1 if n > 1 => v.delete_slides(&[slide]),
+                    2 => v.move_slide(slide, random(n as u32)),
+                    3 => v.toggle_hidden(&[slide]),
+                    4 => v.set_notes(slide, &format!("n{who}-{step}.")),
+                    _ if !v.slides()[slide].frames.is_empty() => write(v, slide, random(2), &format!("w{who}-{step}.")),
+                    _ => {}
+                }
+                if random(3) > 0 {
+                    room.sync();
+                }
+            }
+            room.sync();
+            room.agree();
+            let before = state(&room.views[0]);
+            // Two texts typed over the same one at once can merge into one nobody typed.
+            let typed = |w: &&str| (0..12).any(|n| *w == format!("w0-{n}.") || *w == format!("n0-{n}."));
+            let words = |t: &[String]| -> HashSet<String> {
+                t.iter().flat_map(|t| t.split(['|', '\n'])).filter(typed).map(str::to_string).collect()
+            };
+            let (changed, kept) = undo_agent(&mut room);
+            let after = state(&room.views[0]);
+            assert!(copied[1] || words(&before).is_subset(&words(&after)), "round {round}\n{before:#?}\n{after:#?}");
+            if kept == 0 && !copied[0] {
+                assert!(!after.iter().any(|t| t.contains("w1-") || t.contains("n1-")), "round {round}\n{before:#?}\n{after:#?}");
+            }
+            if changed > 0 {
+                assert!(room.views[0].undo());
+                room.sync();
+                room.agree();
+                assert_eq!(state(&room.views[0]), before, "round {round}");
+            }
+        }
     }
 }

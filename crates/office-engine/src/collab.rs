@@ -25,12 +25,14 @@
 //! told and can put it back: the layer makes a new change of it, over what's there now.
 
 use std::collections::{HashSet, VecDeque};
+use std::sync::Arc;
 
 use office_core::model::{Document, MediaData};
 use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::history::Step;
+use crate::trail::{Trail, Undoes};
 
 /// How many applied changes are kept for moving steps that were made without them.
 const RECENT: usize = 512;
@@ -46,6 +48,8 @@ pub trait Shared {
 
     fn replica(&mut self) -> &mut Option<Replica<Self::Step>>;
     fn journal(&mut self) -> &mut Option<Journal<Self::Step>>;
+    /// The changes made since an agent's first, kept to undo the agent's (see [`crate::trail`]).
+    fn trail(&mut self) -> &mut Option<Trail<Self::Step>>;
     /// A step as sent: where it applies, the fingerprint of what it replaced, the new content.
     fn send_step(&self, step: &Self::Step) -> Value;
     /// Applies a sent step if what it replaced is still there, moved past `since` in order:
@@ -90,6 +94,8 @@ struct Pending<S> {
     ahead: Vec<u64>,
     /// Which of this copy's changes it is, for [`Lost::ahead`].
     serial: u64,
+    /// The agents' changes it takes back, when it's an undo of theirs.
+    undoes: Option<Undoes>,
 }
 
 /// A change made here that was dropped because another copy changed the same thing first: its
@@ -108,7 +114,7 @@ pub struct Lost<S> {
 struct Applied<S> {
     seq: u64,
     client: String,
-    steps: Vec<S>,
+    steps: Arc<Vec<S>>,
     /// For this copy's own change, which (`Pending::serial`).
     serial: Option<u64>,
 }
@@ -304,6 +310,66 @@ pub fn stage<V: Shared>(v: &mut V) {
     *v.replica() = Some(r);
 }
 
+/// Stops sharing: the copy goes on as an ordinary document. What's kept to undo agents' changes
+/// stays, and goes on with the changes made here alone ([`made_alone`]).
+pub fn stop<V: Shared>(v: &mut V) {
+    stage(v);
+    let Some(r) = v.replica().take() else { return };
+    let Some(mut trail) = v.trail().take() else { return };
+    for p in r.pending {
+        trail.push(None, r.seq, &Arc::new(p.applied.unwrap_or_default()), p.undoes);
+    }
+    trail.undoing = None;
+    *v.trail() = (!trail.is_empty()).then_some(trail);
+}
+
+/// Notes steps made in a copy that isn't shared any more, so agents' changes from when it was
+/// can still be undone.
+pub fn made_alone<V: Shared>(v: &mut V, steps: impl IntoIterator<Item = V::Step>) {
+    if v.replica().is_some() {
+        return;
+    }
+    if let Some(t) = v.trail().as_mut().filter(|t| !t.is_empty()) {
+        let undoes = t.undoing.clone();
+        t.push(None, u64::MAX, &Arc::new(steps.into_iter().collect()), undoes);
+    }
+}
+
+/// Runs `f`, whose change takes back the agents' changes `undoes` names (or puts them on again,
+/// for an undo of that): it's kept apart from the changes around it and marked with them.
+pub fn undoing<V: Shared, T>(v: &mut V, undoes: Option<Undoes>, f: impl FnOnce(&mut V) -> T) -> T {
+    if undoes.is_none() {
+        return f(v);
+    }
+    stage(v);
+    if let Some(t) = v.trail() {
+        t.undoing = undoes;
+    }
+    let out = f(v);
+    stage(v);
+    if let Some(t) = v.trail() {
+        t.undoing = None;
+    }
+    out
+}
+
+/// The changes from `clients`' first one numbered `from` or later up to the document as it is
+/// here now, in order: whether each is one of theirs to take back, and its steps.
+pub fn trail_since<V: Shared>(v: &mut V, clients: &[String], from: u64) -> Vec<(bool, Arc<Vec<V::Step>>)> {
+    stage(v);
+    let Some(trail) = v.trail().take() else { return Vec::new() };
+    let mut out = trail.since(clients, from);
+    *v.trail() = Some(trail);
+    if let Some(r) = v.replica().as_ref().filter(|_| !out.is_empty()) {
+        for p in &r.pending {
+            if let Some(steps) = p.applied.as_ref().filter(|s| !s.is_empty()) {
+                out.push((p.undoes.as_ref().is_some_and(|u| u.within(clients, from)), Arc::new(steps.clone())));
+            }
+        }
+    }
+    out
+}
+
 /// Makes the steps in the outbox one pending change, to send in its turn.
 fn stage_outbox<V: Shared>(v: &mut V, r: &mut Replica<V::Step>) {
     // A change to the layer's own tables (a new header) can come before any step does.
@@ -312,6 +378,7 @@ fn stage_outbox<V: Shared>(v: &mut V, r: &mut Replica<V::Step>) {
         return;
     }
     let steps = std::mem::take(&mut r.outbox);
+    let undoes = v.trail().as_mut().and_then(|t| t.undoing.clone()).filter(|_| !steps.is_empty());
     r.staged += 1;
     let serial = r.staged;
     r.pending.push_back(Pending {
@@ -324,6 +391,7 @@ fn stage_outbox<V: Shared>(v: &mut V, r: &mut Replica<V::Step>) {
         last_seq: 0,
         ahead: Vec::new(),
         serial,
+        undoes,
     });
 }
 
@@ -352,9 +420,11 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
         // This copy's own change, back from the relay: what it held here if it doesn't apply.
         let mut back = None;
         let mut serial = None;
+        let mut undoes = None;
         if mine && r.pending.front().is_some_and(|p| p.sent.is_some() && p.id == id) {
             let p = r.pending.pop_front().expect("a pending change");
             serial = Some(p.serial);
+            undoes = p.undoes;
             back = Some(match before.remove(0) {
                 Some(steps) => (steps, prev, Vec::new()),
                 None => (p.last, p.last_seq, p.ahead),
@@ -370,6 +440,10 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
         let moved = if mine { Vec::new() } else { applied.clone().unwrap_or_default() };
         if let Some(steps) = applied {
             r.others |= !mine && !steps.is_empty();
+            let steps = Arc::new(steps);
+            if let Some(t) = v.trail() {
+                t.push((!mine).then_some(client.as_str()), seq, &steps, undoes);
+            }
             r.recent.push_back(Applied { seq, client, steps, serial });
             if r.recent.len() > RECENT {
                 if let Some(gone) = r.recent.pop_front() {

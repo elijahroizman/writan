@@ -20,7 +20,7 @@ pub use js_sys as __js_sys;
 pub use serde_json as __serde_json;
 
 /// Generates the shared `collabStart`/`collabStop`/`collabTake`/`collabStage`/`collabReceive`/`collabPending`,
-/// `collabLost`/`collabRestore`/`collabDismiss` and `save` bindings (and, with `presence`, the `collabPresence`/`remoteOverlay` bindings) for
+/// `collabLost`/`collabRestore`/`collabDismiss`, `collabWatch`/`collabUndo` and `save` bindings (and, with `presence`, the `collabPresence`/`remoteOverlay` bindings) for
 /// a WebAssembly document class: a struct with a `view` and a `host`.
 ///
 /// The bindings are exported by the crate that uses the macro, which must depend on
@@ -82,6 +82,22 @@ macro_rules! impl_wasm_doc_common {
             #[wasm_bindgen(js_name = collabDismiss)]
             pub fn collab_dismiss(&mut self, id: u32) {
                 self.view.collab_dismiss(u64::from(id));
+            }
+
+            /// Changes by copy `client`, an agent's, can be undone here from now on (see
+            /// `office_engine::trail`).
+            #[wasm_bindgen(js_name = collabWatch)]
+            pub fn collab_watch(&mut self, client: &str) {
+                self.view.collab_watch(client);
+            }
+
+            /// Takes back the changes agents' copies `clients` (a JSON list) made from the relay's
+            /// number `from` on, and no one else's; with `dry`, only says what it would do, as
+            /// JSON (see the view's `collab_undo`).
+            #[wasm_bindgen(js_name = collabUndo)]
+            pub fn collab_undo(&mut self, clients: &str, from: f64, dry: bool) -> ::std::string::String {
+                let clients: ::std::vec::Vec<::std::string::String> = $crate::__serde_json::from_str(clients).unwrap_or_default();
+                self.view.collab_undo(&clients, from as u64, dry).to_string()
             }
 
             /// Starts or resets the local crash-recovery op journal at the current document state.

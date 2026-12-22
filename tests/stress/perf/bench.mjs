@@ -331,6 +331,59 @@ try {
     })
     const mainThread = summarizeMainThread({ total: await finishProbe(page) })
     console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread, errors: logs, failures }, null, 2))
+  } else if (type === 'docx-agent') {
+    // An AI agent working in a shared document the person also types in: its changes as the
+    // relay sends them, applied to the person's copy, which keeps them to undo.
+    const file = target ?? `${root}generated/normal-document.docx`
+    await open(page, file)
+    await page.waitForFunction(() => window.__docxEditor && !window.__docxEditor.progressive)
+    const stats = await page.evaluate(async () => {
+      const editor = window.__docxEditor
+      const { doc } = editor
+      // The agent's changes, made here as its copy would, then taken back.
+      const ops = []
+      let seq = 0
+      doc.collabStart('agent')
+      const words = 'The agent wrote this sentence to see how long a paragraph takes to arrive.'
+      for (let i = 0; i < 300; i++) {
+        editor.run({ cmd: 'insertParagraphs', container: [], index: 1 + i, like: [0], paras: [{ text: `${i} ${words}` }] })
+        for (let op = doc.collabTake(); op; op = doc.collabTake()) {
+          const change = JSON.stringify({ ...JSON.parse(op), seq: ++seq, client: 'agent' })
+          ops.push(change)
+          doc.collabReceive(change)
+        }
+      }
+      if (ops.length < 300) throw Error('The agent made too few changes')
+      while (editor.run({ cmd: 'undo' }) === true);
+      doc.collabStop()
+      doc.collabStart('person')
+      doc.collabWatch?.('agent')
+      const length = () => JSON.parse(doc.paragraphs()).length
+      const before = length()
+      const times = []
+      const phase = await window.__perfProbe.measure(() => {
+        for (const op of ops) {
+          const start = performance.now()
+          doc.collabReceive(op)
+          editor.refresh()
+          times.push(performance.now() - start)
+        }
+      })
+      if (length() < before + 300) throw Error('The agent’s changes did not apply')
+      // What undoing them all takes; main has none of this to compare with before it's in.
+      let undoMs = null
+      if (doc.collabUndo) {
+        const start = performance.now()
+        const { changed } = JSON.parse(doc.collabUndo('["agent"]', 0, false))
+        editor.refresh()
+        undoMs = performance.now() - start
+        if (!changed || length() !== before) throw Error('The agent’s changes were not undone')
+      }
+      times.sort((a, b) => a - b)
+      return { receiveMs: phase.ms, receiveMedianMs: times[times.length >> 1], receiveP90Ms: times[Math.floor(times.length * 0.9)], undoMs, mainThread: phase.mainThread }
+    })
+    const { mainThread, ...rest } = stats
+    console.log(JSON.stringify({ type, file, appMs, ...rest, mainThread: summarizeMainThread({ receive: mainThread }), errors: logs, failures }, null, 2))
   } else if (type === 'docx-typing') {
     await open(page, target ?? `${root}generated/table-document.docx`)
     const content = page.locator('.docx-page-content').first()

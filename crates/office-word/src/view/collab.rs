@@ -18,6 +18,7 @@ use office_engine::measure::Measurer;
 use office_engine::para::Ctx;
 use office_engine::pos::{self, Path, Pos, Selection};
 use office_engine::text;
+use office_engine::trail::Trail;
 use serde_json::{json, Value};
 
 use super::history::para_id;
@@ -82,10 +83,11 @@ impl WordView {
         self.replica = Some(Replica::new(client, &self.doc));
         self.journal = None;
         self.history = Default::default();
+        self.trail = Some(Default::default());
     }
 
     pub fn collab_stop(&mut self) {
-        self.replica = None;
+        collab::stop(self);
         self.collab_extra.clear();
     }
 
@@ -280,6 +282,7 @@ impl WordView {
             // Host-owned steps (comments) are local to this copy: they are not document content.
             r.made(steps.iter().filter(|s| !matches!(s, WStep::External(_))).cloned());
         }
+        collab::made_alone(self, steps.iter().filter(|s| !matches!(s, WStep::External(_))).cloned());
         if let Some(j) = &mut self.journal {
             if steps.iter().any(|s| matches!(s, WStep::External(_))) {
                 j.invalidate();
@@ -289,9 +292,11 @@ impl WordView {
         }
     }
 
-    pub(crate) fn journal_made(&mut self, steps: impl IntoIterator<Item = WStep>) {
+    /// Notes steps undone or redone while not shared.
+    pub(crate) fn replayed_alone(&mut self, steps: &[WStep]) {
+        collab::made_alone(self, steps.iter().cloned());
         if let Some(j) = &mut self.journal {
-            j.made(steps);
+            j.made(steps.iter().cloned());
         }
     }
 
@@ -510,6 +515,10 @@ impl Shared for WordView {
 
     fn journal(&mut self) -> &mut Option<collab::Journal<WStep>> {
         &mut self.journal
+    }
+
+    fn trail(&mut self) -> &mut Option<Trail<WStep>> {
+        &mut self.trail
     }
 
     fn doc(&mut self) -> &mut office_core::model::Document {
@@ -1644,5 +1653,268 @@ mod tests {
         assert_eq!(room.views[0].revisions(), room.views[1].revisions());
         room.views[0].check_revisions_version();
         room.views[1].check_revisions_version();
+    }
+
+    /// Copy 0 is a person's and copy 1 an agent's.
+    fn with_agent(paras: &[&str]) -> Room {
+        let mut room = Room::new(paras, 2);
+        room.views[0].collab_watch("c1");
+        room
+    }
+
+    fn undo_agent(room: &mut Room) -> (u64, u64) {
+        let r = room.views[0].collab_undo(&["c1".to_string()], 0, false);
+        room.sync();
+        room.agree();
+        (r["changed"].as_u64().unwrap(), r["kept"].as_u64().unwrap())
+    }
+
+    fn insert(v: &mut WordView, at: u32, paras: &[&str]) {
+        let like = [at.saturating_sub(1)];
+        let paras: Vec<(String, Option<String>)> = paras.iter().map(|t| (t.to_string(), None)).collect();
+        v.insert_paragraphs(&[], at, &like, &paras).unwrap();
+    }
+
+    #[test]
+    fn undoing_an_agents_changes_keeps_the_persons() {
+        let mut room = with_agent(&["One", "Two", "Three"]);
+        caret(&mut room.views[0], 0, 3);
+        room.views[0].insert_text("!");
+        room.sync();
+        // The agent adds paragraphs, changes one and deletes one.
+        insert(&mut room.views[1], 1, &["Agent A", "Agent B"]);
+        room.sync();
+        caret(&mut room.views[1], 3, 0);
+        room.views[1].insert_text("Really ");
+        room.sync();
+        room.views[1].delete_blocks(&[], 4, 4).unwrap();
+        room.sync();
+        assert_eq!(room.agree(), ["One!", "Agent A", "Agent B", "Really Two"]);
+        // The person goes on: in a paragraph the agent changed, and with one of their own.
+        caret(&mut room.views[0], 3, 10);
+        room.views[0].insert_text(" and a half");
+        room.sync();
+        insert(&mut room.views[0], 2, &["Mine"]);
+        room.sync();
+        assert_eq!(room.agree(), ["One!", "Agent A", "Mine", "Agent B", "Really Two and a half"]);
+
+        assert_eq!(undo_agent(&mut room).1, 0);
+        assert_eq!(room.agree(), ["One!", "Mine", "Two and a half", "Three"]);
+        assert_eq!(undo_agent(&mut room), (0, 0));
+
+        // It's the person's own change, which undo takes back, and then it can be done again.
+        assert!(room.views[0].undo());
+        room.sync();
+        assert_eq!(room.agree(), ["One!", "Agent A", "Mine", "Agent B", "Really Two and a half"]);
+        undo_agent(&mut room);
+        assert_eq!(room.agree(), ["One!", "Mine", "Two and a half", "Three"]);
+    }
+
+    #[test]
+    fn an_agents_paragraph_the_person_changed_stays() {
+        let mut room = with_agent(&["One"]);
+        insert(&mut room.views[1], 1, &["Agent A", "Agent B", "Agent C"]);
+        room.sync();
+        caret(&mut room.views[0], 2, 7);
+        room.views[0].insert_text(", edited");
+        room.sync();
+        assert_eq!(undo_agent(&mut room), (2, 1));
+        assert_eq!(room.agree(), ["One", "Agent B, edited"]);
+    }
+
+    #[test]
+    fn a_persons_fix_inside_an_agents_rewrite_stays() {
+        let mut room = with_agent(&["The first draft"]);
+        room.views[1].set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 15) });
+        room.views[1].insert_text("A new sentence");
+        room.sync();
+        caret(&mut room.views[0], 0, 5);
+        room.views[0].insert_text("er");
+        room.sync();
+        assert_eq!(undo_agent(&mut room), (0, 1));
+        assert_eq!(room.agree(), ["A newer sentence"]);
+    }
+
+    #[test]
+    fn a_change_the_relay_hasnt_sent_back_stays() {
+        let mut room = with_agent(&["One", "Two"]);
+        caret(&mut room.views[1], 1, 3);
+        room.views[1].insert_text(" by the agent");
+        room.sync();
+        // Typed here and not back from the relay when the undo is made.
+        caret(&mut room.views[0], 1, 0);
+        room.views[0].insert_text("Number ");
+        assert_eq!(undo_agent(&mut room), (1, 0));
+        assert_eq!(room.agree(), ["One", "Number Two"]);
+    }
+
+    #[test]
+    fn only_the_agents_later_changes_go() {
+        let mut room = with_agent(&["One", "Two"]);
+        caret(&mut room.views[1], 0, 3);
+        room.views[1].insert_text(" first");
+        room.sync();
+        let from = room.seq + 1;
+        caret(&mut room.views[1], 1, 3);
+        room.views[1].insert_text(" second");
+        room.sync();
+        let agent = ["c1".to_string()];
+        assert_eq!(room.views[0].collab_undo(&agent, from, true)["changed"], 1);
+        assert_eq!(room.agree(), ["One first", "Two second"], "asking changes nothing");
+        room.views[0].collab_undo(&agent, from, false);
+        room.sync();
+        assert_eq!(room.agree(), ["One first", "Two"]);
+        assert_eq!(room.views[0].collab_undo(&agent, from, true)["changed"], 0);
+        undo_agent(&mut room);
+        assert_eq!(room.agree(), ["One", "Two"]);
+    }
+
+    #[test]
+    fn an_agents_changes_can_be_undone_after_it_left() {
+        let mut room = with_agent(&["One", "Two"]);
+        insert(&mut room.views[1], 1, &["Agent"]);
+        room.sync();
+        let v = &mut room.views[0];
+        v.collab_stop();
+        insert(v, 0, &["Mine"]);
+        caret(v, 3, 3);
+        v.insert_text("!");
+        caret(v, 0, 0);
+        v.insert_text("x");
+        assert!(v.undo());
+        let agent = ["c1".to_string()];
+        assert_eq!(v.collab_undo(&agent, 0, false), json!({ "changed": 1, "kept": 0 }));
+        assert_eq!(texts(v), ["Mine", "One", "Two!"]);
+        assert!(v.undo());
+        assert_eq!(texts(v), ["Mine", "One", "Agent", "Two!"]);
+        assert!(v.redo());
+        assert_eq!(texts(v), ["Mine", "One", "Two!"]);
+    }
+
+    #[test]
+    fn another_persons_changes_stay_too() {
+        let mut room = Room::new(&["One", "Two"], 3);
+        room.views[0].collab_watch("c1");
+        caret(&mut room.views[1], 0, 3);
+        room.views[1].insert_text(" agent");
+        room.sync();
+        caret(&mut room.views[2], 0, 0);
+        room.views[2].insert_text("Guest ");
+        room.sync();
+        undo_agent(&mut room);
+        assert_eq!(room.agree(), ["Guest One", "Two"]);
+    }
+
+    #[test]
+    fn a_new_document_an_agent_filled_is_empty_again() {
+        let mut room = with_agent(&[""]);
+        room.views[1].insert_text("Title");
+        room.sync();
+        insert(&mut room.views[1], 1, &["Body"]);
+        room.sync();
+        room.views[1].delete_blocks(&[], 0, 0).unwrap();
+        room.sync();
+        undo_agent(&mut room);
+        assert_eq!(room.agree(), [""]);
+    }
+
+    #[test]
+    fn an_agents_cells_go_and_the_persons_stay() {
+        let mut room = with_agent(&["Before"]);
+        caret(&mut room.views[0], 0, 6);
+        room.views[0].insert_table(2, 2);
+        room.sync();
+        let table = room.views[0].blocks(StoryId::Body).iter().position(|b| matches!(b, Block::Table(_))).unwrap() as u32;
+        let cell = |v: &mut WordView, r: u32, c: u32, t: &str| {
+            v.set_selection(Selection::caret(Pos::new(Path(vec![table, r, c, 0]), 0)));
+            v.insert_text(t);
+        };
+        let read = |v: &WordView| -> Vec<String> {
+            let Block::Table(t) = &v.blocks(StoryId::Body)[table as usize] else { panic!("a table") };
+            t.rows
+                .iter()
+                .flat_map(|r| r.cells.iter())
+                .map(|c| c.blocks.iter().map(|b| if let Block::Paragraph(p) = b { text::flat(p).text } else { "?".into() }).collect())
+                .collect()
+        };
+        cell(&mut room.views[1], 0, 0, "agent");
+        room.sync();
+        cell(&mut room.views[0], 1, 1, "mine");
+        room.sync();
+        cell(&mut room.views[1], 0, 1, "agent too");
+        room.sync();
+        assert_eq!(undo_agent(&mut room), (1, 0));
+        assert_eq!(read(&room.views[0]), ["", "", "", "mine"]);
+    }
+
+    /// How many random rounds to go through: more with `ROUNDS`, to look for rare cases.
+    fn rounds() -> u32 {
+        std::env::var("ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(400)
+    }
+
+    /// Whatever people and an agent do, undoing the agent's changes leaves the words people
+    /// typed, and undoing that brings everything back.
+    #[test]
+    fn random_changes_keep_the_persons() {
+        let mut seed = 11u32;
+        let mut random = |n: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 16) % n
+        };
+        for round in 0..rounds() {
+            let mut room = with_agent(&["alpha beta gamma", "delta epsilon", "zeta eta theta iota"]);
+            for step in 0..14 {
+                let who = random(2) as usize;
+                let v = &mut room.views[who];
+                let n = v.blocks(StoryId::Body).len() as u32;
+                let block = random(n);
+                let text = texts(v)[block as usize].clone();
+                // Between words, so none is typed into another.
+                let spaces: Vec<u32> = text.match_indices(' ').map(|(i, _)| i as u32).chain([0, text.len() as u32]).collect();
+                let at = spaces[random(spaces.len() as u32) as usize];
+                caret(v, block, at);
+                match random(8) {
+                    0 => insert(v, block + 1, &[&format!(" w{who}-{step}a. "), &format!(" w{who}-{step}b. ")]),
+                    1 if n > 1 => drop(v.delete_blocks(&[], block, block)),
+                    2 => v.enter(),
+                    3 => {
+                        v.set_selection(Selection {
+                            anchor: Pos::new(Path::top(block), 0),
+                            focus: Pos::new(Path::top(block), text.len() as u32),
+                        });
+                        v.insert_text(&format!(" w{who}-{step}. "));
+                    }
+                    4 if block > 0 => {
+                        let end = texts(v)[block as usize - 1].len() as u32;
+                        v.set_selection(Selection { anchor: Pos::new(Path::top(block - 1), end), focus: Pos::new(Path::top(block), 0) });
+                        v.insert_text(" ");
+                    }
+                    _ => v.insert_text(&format!(" w{who}-{step}. ")),
+                }
+                if random(3) > 0 {
+                    room.sync();
+                }
+            }
+            room.sync();
+            let before = room.agree();
+            // Two words typed over the same one at once can merge into one nobody typed.
+            let typed = |w: &String| (0..14).any(|n| ["", "a", "b"].iter().any(|x| *w == format!("w0-{n}{x}.")));
+            let words = |t: &[String], who: &str| -> Vec<String> {
+                t.iter().flat_map(|t| t.split_inclusive('.')).map(str::trim).filter(|w| w.starts_with(who)).map(str::to_string).collect()
+            };
+            let (changed, kept) = undo_agent(&mut room);
+            let after = room.agree();
+            for w in words(&before, "w0-").into_iter().filter(typed) {
+                assert!(after.iter().any(|t| t.contains(&w)), "round {round}: {w}\n{before:#?}\n{after:#?}");
+            }
+            if kept == 0 {
+                assert!(changed > 0 || before == after);
+            }
+            if changed > 0 {
+                assert!(room.views[0].undo());
+                room.sync();
+                assert_eq!(room.agree(), before, "round {round}");
+            }
+        }
     }
 }

@@ -5,6 +5,7 @@ use office_core::drawing::{Color, ColorBase, Rgb};
 use office_core::model::{Block, Body, Cell, Image, Inline, Link, Origin, Paragraph, Row, RunProps, Strike, Table};
 use office_core::units::{Emu, FontSize, Percent};
 use office_core::xml::{ns, Element};
+use office_engine::collab;
 use office_engine::edit::{self, Edit, Splice};
 use office_engine::flow::ParaBox;
 use office_engine::measure::Measurer;
@@ -560,7 +561,7 @@ impl WordView {
         }
         if self.replica.is_some() {
             let replay: Vec<WStep> = steps.iter().map(WStep::inverse).collect();
-            if !replay.is_empty() && !self.shared_replay(replay) {
+            if !replay.is_empty() && !collab::undoing(self, e.undoes, |v| v.shared_replay(replay)) {
                 return false;
             }
         } else {
@@ -568,10 +569,10 @@ impl WordView {
                 self.undo_step(step);
                 self.note_step(step, true);
             }
+            let undone: Vec<WStep> = steps.iter().map(WStep::inverse).collect();
+            collab::undoing(self, e.undoes, |v| v.replayed_alone(&undone));
             if !external.is_empty() {
                 self.journal_invalidate();
-            } else {
-                self.journal_made(steps.iter().map(WStep::inverse));
             }
         }
         self.external_steps = external;
@@ -595,7 +596,7 @@ impl WordView {
             }
         }
         if self.replica.is_some() {
-            if !steps.is_empty() && !self.shared_replay(steps) {
+            if !steps.is_empty() && !collab::undoing(self, e.undoes, |v| v.shared_replay(steps)) {
                 return false;
             }
         } else {
@@ -603,10 +604,9 @@ impl WordView {
                 self.redo_step(step);
                 self.note_step(step, false);
             }
+            collab::undoing(self, e.undoes, |v| v.replayed_alone(&steps));
             if !external.is_empty() {
                 self.journal_invalidate();
-            } else {
-                self.journal_made(steps);
             }
         }
         self.external_steps = external;
