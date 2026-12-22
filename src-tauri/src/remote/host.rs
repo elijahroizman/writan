@@ -114,27 +114,12 @@ impl Host {
     /// Starts answering on this computer's server id. `mcp` is the server's MCP state, for bridges.
     pub async fn start(mcp: SharedMcp) -> Result<Host, String> {
         let config = Config::load();
-        let builder = || {
-            Endpoint::builder(presets::N0)
-                .secret_key(config.host_key())
-                .alpns(vec![ALPN.to_vec()])
-        };
-        // On the port paired computers were told, when it's free; iroh finds it by its id anyway.
-        let fixed = builder()
-            .clear_ip_transports()
-            .bind_addr(format!("0.0.0.0:{}", super::pair::HOST_PORT).as_str())
-            .and_then(|b| b.bind_addr(format!("[::]:{}", super::pair::HOST_PORT).as_str()));
-        let bound = match fixed {
-            Ok(b) => b.bind().await.ok(),
-            Err(_) => None,
-        };
-        let endpoint = match bound {
-            Some(ep) => ep,
-            None => builder()
-                .bind()
-                .await
-                .map_err(|e| format!("Couldn't start sharing folders: {e}"))?,
-        };
+        let endpoint = Endpoint::builder(presets::N0)
+            .secret_key(config.host_key())
+            .alpns(vec![ALPN.to_vec()])
+            .bind()
+            .await
+            .map_err(|e| format!("Couldn't start sharing folders: {e}"))?;
         let ep = endpoint.clone();
         let accept = tokio::spawn(async move {
             while let Some(incoming) = ep.accept().await {

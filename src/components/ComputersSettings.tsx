@@ -1,26 +1,11 @@
-// Settings › Other computers: what this computer lets paired computers open (all folders by
-// default, or chosen ones), and pairing
-// with another computer by a code, a tailnet, or `writan pair` on a server (lib/remote.ts).
+// Settings › Other computers: the servers and computers whose files open here (lib/servers.ts,
+// lib/remote.ts), and the computers that may open this one's.
 
 import './share.css'
 import { Monitor, Plus, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { pickFolder, showError, tildify } from '../lib/platform'
-import {
-  answerPairing,
-  forgetMachine,
-  joinPairing,
-  type Machine,
-  type PairEvent,
-  setComputerName,
-  setSharedFolders,
-  shareAllFolders,
-  showPairing,
-  stopPairing,
-  type TailnetOffer,
-  tailnetOffers,
-  useRemote,
-} from '../lib/remote'
+import { answerPairing, forgetMachine, joinPairing, type Machine, type PairEvent, setComputerName, setSharedFolders, shareAllFolders, showPairing, stopPairing, useRemote } from '../lib/remote'
 import { showAddServer } from './Servers'
 import { Button, IconButton, Modal, Segmented, SettingsRow, SettingsSection, Spinner, TextField } from './ui'
 
@@ -28,7 +13,7 @@ const message = (err: unknown) => String((err as Error)?.message ?? err)
 
 export function ComputersPage() {
   const status = useRemote((s) => s.status)
-  const [adding, setAdding] = useState(false)
+  const [dialog, setDialog] = useState<'enter' | 'show' | null>(null)
   const [name, setName] = useState<string | null>(null)
   useEffect(() => {
     void useRemote.getState().load()
@@ -36,6 +21,7 @@ export function ComputersPage() {
   if (!status) return <Spinner />
   const folders = status.folders
   const all = status.allFolders
+  const letIn = status.letIn ?? []
   const change = (next: string[]) => void setSharedFolders(next).catch((err) => showError(message(err), 'Couldn’t change the folders'))
   const shareAll = (next: boolean) => void shareAllFolders(next).catch((err) => showError(message(err), 'Couldn’t change the folders'))
   const addFolder = async () => {
@@ -47,44 +33,67 @@ export function ComputersPage() {
     setName(null)
     if (next && next !== status.name) void setComputerName(next).catch((err) => showError(message(err), 'Couldn’t rename this computer'))
   }
-  const forget = (m: Machine) => void forgetMachine(m.id).catch((err) => showError(message(err), `Couldn’t forget ${m.name}`))
-  const servers = status.machines.filter((m) => m.kind === 'ssh')
-  const paired = status.machines.filter((m) => m.kind !== 'ssh')
+  const remove = (m: Machine) => void forgetMachine(m.id).catch((err) => showError(message(err), `Couldn’t remove ${m.name}`))
+  const row = (m: Machine) => (
+    <SettingsRow key={m.id} label={m.name} hint={m.bothWays ? 'You can open each other’s files. To make it one way, remove it and add it again.' : undefined}>
+      <Button variant="quiet" onClick={() => remove(m)}>
+        Remove
+      </Button>
+    </SettingsRow>
+  )
   return (
     <>
       <SettingsSection
-        title="Servers"
-        hint="Open and edit files on a Linux computer you reach with ssh. They stay there."
+        title="Open files from"
+        hint="Their files stay where they are. Adding one doesn’t let it open yours."
         actions={
-          <Button variant="quiet" onClick={showAddServer}>
-            <Plus size={14} /> Add a server
+          <>
+            <Button variant="quiet" onClick={() => setDialog('enter')}>
+              Enter a code
+            </Button>
+            <Button variant="quiet" onClick={showAddServer}>
+              <Plus size={14} /> Add a server
+            </Button>
+          </>
+        }
+      >
+        {status.machines.length ? status.machines.map(row) : <SettingsRow label="No computers yet" hint="Add a Linux server you reach with ssh, or enter a code from another computer." />}
+      </SettingsSection>
+      <SettingsSection
+        title="Let others open this computer’s files"
+        hint={all ? 'Computers you let in can open every folder in your home folder, except hidden ones.' : 'Computers you let in can open only these folders.'}
+        actions={
+          <Button variant="quiet" disabled={!all && !folders.length} onClick={() => setDialog('show')}>
+            Show a code
           </Button>
         }
       >
-        {servers.length ? (
-          servers.map((m) => (
-            <SettingsRow key={m.id} label={m.name}>
-              <Button variant="quiet" onClick={() => forget(m)}>
-                Remove
-              </Button>
+        <SettingsRow label="Share">
+          <Segmented
+            value={all ? 'all' : 'chosen'}
+            options={[
+              { value: 'chosen', label: 'Chosen folders' },
+              { value: 'all', label: 'All folders' },
+            ]}
+            onChange={(v) => shareAll(v === 'all')}
+          />
+        </SettingsRow>
+        {!all &&
+          folders.map((f) => (
+            <SettingsRow key={f} label={tildify(f)}>
+              <IconButton label="Stop sharing this folder" size="sm" onClick={() => change(folders.filter((x) => x !== f))}>
+                <X size={14} />
+              </IconButton>
             </SettingsRow>
-          ))
-        ) : (
-          <SettingsRow label="No servers yet" hint="Add one to see its files in the sidebar." />
-        )}
-      </SettingsSection>
-      <SettingsSection
-        title="This computer"
-        hint={all ? 'Computers you pair with can open every folder in your home folder, except hidden ones.' : 'Computers you pair with can open these folders.'}
-        actions={
-          !all && (
+          ))}
+        {!all && (
+          <SettingsRow label={folders.length ? 'Another folder' : 'No folders yet'} hint={folders.length ? undefined : 'Nothing is shared until you add one.'}>
             <Button variant="quiet" onClick={() => void addFolder()}>
               <Plus size={14} /> Add folder…
             </Button>
-          )
-        }
-      >
-        <SettingsRow label="Name">
+          </SettingsRow>
+        )}
+        <SettingsRow label="This computer’s name">
           <TextField
             aria-label="This computer’s name"
             value={name ?? status.name}
@@ -93,102 +102,39 @@ export function ComputersPage() {
             onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
           />
         </SettingsRow>
-        <SettingsRow label="Share">
-          <Segmented
-            value={all ? 'all' : 'chosen'}
-            options={[
-              { value: 'all', label: 'All folders' },
-              { value: 'chosen', label: 'Chosen folders' },
-            ]}
-            onChange={(v) => shareAll(v === 'all')}
-          />
-        </SettingsRow>
-        {!all && !folders.length && <SettingsRow label="No folders yet" hint="Add one to share it." />}
-        {!all && folders.map((f) => (
-          <SettingsRow key={f} label={tildify(f)}>
-            <IconButton label="Stop sharing this folder" size="sm" onClick={() => change(folders.filter((x) => x !== f))}>
-              <X size={14} />
-            </IconButton>
-          </SettingsRow>
-        ))}
+        {letIn.filter((m) => !m.bothWays).map(row)}
       </SettingsSection>
-      <SettingsSection
-        title="Computers"
-        actions={
-          <Button variant="quiet" onClick={() => setAdding(true)}>
-            <Plus size={14} /> Add a computer
-          </Button>
-        }
-      >
-        {paired.length ? (
-          paired.map((m) => (
-            <SettingsRow key={m.id} label={m.name}>
-              <Button variant="quiet" onClick={() => forget(m)}>
-                Forget
-              </Button>
-            </SettingsRow>
-          ))
-        ) : (
-          <SettingsRow label="No computers yet" hint="Pair one to open its files here." />
-        )}
-      </SettingsSection>
-      {adding && <AddComputer onClose={() => setAdding(false)} />}
+      {dialog === 'enter' && <EnterCode onClose={() => setDialog(null)} />}
+      {dialog === 'show' && <ShowCode onClose={() => setDialog(null)} />}
     </>
   )
 }
 
-/** Pairing: this computer's code, someone else's code, or a computer on the tailnet. */
-function AddComputer({ onClose }: { onClose: () => void }) {
-  const [code, setCode] = useState<string | null>(null)
-  const [asks, setAsks] = useState<{ request: string; name: string }[]>([])
+/** Adds the computer that shows a code. */
+function EnterCode({ onClose }: { onClose: () => void }) {
   const [typed, setTyped] = useState('')
-  const [offers, setOffers] = useState<TailnetOffer[]>([])
   const [busy, setBusy] = useState(false)
-  const [paired, setPaired] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const closed = useRef(false)
-
   useEffect(() => {
     closed.current = false
-    const onEvent = (e: PairEvent) => {
-      if (closed.current) return
-      if (e.type === 'request') setAsks((a) => [...a.filter((x) => x.request !== e.request), { request: e.request, name: e.name }])
-      else if (e.type === 'paired') setPaired(e.machine.name)
-      else setError(e.message)
-    }
-    showPairing(onEvent).then(
-      (c) => !closed.current && setCode(c),
-      (err) => !closed.current && setError(message(err)),
-    )
-    // Writans on the tailnet that show a code too: pairing with one needs no typing.
-    const look = () => void tailnetOffers().then((o) => !closed.current && setOffers(o), () => {})
-    look()
-    const timer = window.setInterval(look, 3000)
     return () => {
       closed.current = true
-      window.clearInterval(timer)
-      void stopPairing().catch(() => {})
     }
   }, [])
-
-  const answer = (request: string, allow: boolean) => {
-    setAsks((a) => a.filter((x) => x.request !== request))
-    void answerPairing(request, allow).catch((err) => setError(message(err)))
-  }
-  const join = async (by: { code: string } | { invite: string }) => {
+  const digits = typed.replace(/\D/g, '')
+  const add = async () => {
     setBusy(true)
     setError(null)
     try {
-      const machine = await joinPairing(by)
-      if (!closed.current) setPaired(machine.name)
+      await joinPairing(digits)
+      if (!closed.current) onClose()
     } catch (err) {
       if (!closed.current) setError(message(err))
     } finally {
       if (!closed.current) setBusy(false)
     }
   }
-  const digits = typed.replace(/\D/g, '')
-
   return (
     <Modal placement="top" dim="light" layer="dialog" closeOnEscape onClose={onClose}>
       <form
@@ -198,38 +144,81 @@ function AddComputer({ onClose }: { onClose: () => void }) {
         aria-labelledby="pair-title"
         onSubmit={(e) => {
           e.preventDefault()
-          if (digits.length === 6) void join({ code: digits })
+          if (digits.length === 6 && !busy) void add()
         }}
       >
         <div className="dialog-text">
-          <h2 id="pair-title">{paired ? `Paired with ${paired}` : 'Add a computer'}</h2>
-          {!paired && <p>Enter this code on the other computer, or its code here.</p>}
+          <h2 id="pair-title">Enter a code</h2>
+          <p>On the computer with the files, open Settings › Other computers and click Show a code.</p>
         </div>
-        {!paired && (
+        <div className="share-body">
+          <TextField label="Code" value={typed} placeholder="123 456" autoFocus autoComplete="off" inputMode="numeric" className="share-code-field" onChange={(e) => setTyped(e.currentTarget.value)} />
+          {busy && <p className="share-note">Waiting for the other computer to allow it…</p>}
+          {error && <p className="share-error">{error}</p>}
+        </div>
+        <div className="dialog-actions">
+          <Button onClick={onClose}>Cancel</Button>
+          <button type="submit" className="btn primary" disabled={busy || digits.length !== 6}>
+            {busy ? <Spinner size={14} /> : null} Add
+          </button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+/** Shows a code that lets one computer open this one's files. */
+function ShowCode({ onClose }: { onClose: () => void }) {
+  const [code, setCode] = useState<string | null>(null)
+  const [asks, setAsks] = useState<{ request: string; name: string }[]>([])
+  const [added, setAdded] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    let closed = false
+    const onEvent = (e: PairEvent) => {
+      if (closed) return
+      if (e.type === 'request') setAsks((a) => [...a.filter((x) => x.request !== e.request), { request: e.request, name: e.name }])
+      else if (e.type === 'paired') setAdded(e.machine.name)
+      else setError(e.message)
+    }
+    showPairing(onEvent).then(
+      (c) => !closed && setCode(c),
+      (err) => !closed && setError(message(err)),
+    )
+    return () => {
+      closed = true
+      void stopPairing().catch(() => {})
+    }
+  }, [])
+  const answer = (request: string, allow: boolean) => {
+    setAsks((a) => a.filter((x) => x.request !== request))
+    void answerPairing(request, allow).catch((err) => setError(message(err)))
+  }
+  return (
+    <Modal placement="top" dim="light" layer="dialog" closeOnEscape onClose={onClose}>
+      <div className="dialog share-join pair-dialog" role="dialog" aria-modal="true" aria-labelledby="show-title">
+        <div className="dialog-text">
+          <h2 id="show-title">{added ? `${added} can open your files` : 'Let another computer in'}</h2>
+          {!added && <p>On the other computer, open Settings › Other computers, click Enter a code and type this.</p>}
+        </div>
+        {!added && (
           <div className="share-body">
-            <div className="share-sec">
-              <div className="share-code">
-                {code ? (
-                  <span className="share-code-digits" aria-label={`Code ${code.split('').join(' ')}`}>
-                    {code.slice(0, 3)}
-                    <span className="share-code-gap" />
-                    {code.slice(3)}
-                  </span>
-                ) : (
-                  <Spinner size={16} />
-                )}
-              </div>
-              {code && (
-                <p className="share-note">
-                  On a server, run <code>writan pair {code}</code>
-                </p>
+            <div className="share-code">
+              {code ? (
+                <span className="share-code-digits" aria-label={`Code ${code.split('').join(' ')}`}>
+                  {code.slice(0, 3)}
+                  <span className="share-code-gap" />
+                  {code.slice(3)}
+                </span>
+              ) : (
+                !error && <Spinner size={16} />
               )}
             </div>
             {asks.map((a) => (
               <div key={a.request} className="share-ask">
                 <Monitor size={14} />
                 <span className="share-ask-name">
-                  {a.name} <span className="faint">wants to pair</span>
+                  {a.name} <span className="faint">wants to open your files</span>
                 </span>
                 <Button variant="quiet" onClick={() => answer(a.request, false)}>
                   Deny
@@ -239,40 +228,13 @@ function AddComputer({ onClose }: { onClose: () => void }) {
                 </Button>
               </div>
             ))}
-            <div className="share-sec">
-              <TextField
-                label="Enter a code"
-                value={typed}
-                placeholder="123 456"
-                autoComplete="off"
-                inputMode="numeric"
-                className="share-code-field"
-                onChange={(e) => setTyped(e.currentTarget.value)}
-              />
-              {offers.map((o) => (
-                <div key={o.invite} className="share-ask">
-                  <Monitor size={14} />
-                  <span className="share-ask-name">
-                    {o.name} <span className="faint">on your tailnet</span>
-                  </span>
-                  <Button disabled={busy} onClick={() => void join({ invite: o.invite })}>
-                    Pair
-                  </Button>
-                </div>
-              ))}
-            </div>
             {error && <p className="share-error">{error}</p>}
           </div>
         )}
         <div className="dialog-actions">
-          <Button onClick={onClose}>{paired ? 'Done' : 'Cancel'}</Button>
-          {!paired && (
-            <button type="submit" className="btn primary" disabled={busy || digits.length !== 6}>
-              {busy ? <Spinner size={14} /> : null} Pair
-            </button>
-          )}
+          <Button onClick={onClose}>{added ? 'Done' : 'Cancel'}</Button>
         </div>
-      </form>
+      </div>
     </Modal>
   )
 }

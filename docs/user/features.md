@@ -172,26 +172,19 @@ The server needs Linux on an x86-64 or ARM64 processor. Your computer needs `ssh
 
 ## Files on your other computers
 
-For a computer you can't reach with `ssh`, such as another Mac or a Windows PC, use a code instead. Both computers run Writan, or the other one runs `writan serve`.
+For a computer you can't reach with `ssh`, such as another Mac or a Windows PC, use a code. Both computers need Writan, and it goes one way: the computer that enters the code can open the other one's files, and not the other way round.
 
-1. Click **Add a computer** on either computer. It shows a six-digit code. Enter it on the other computer, or click **Pair** next to a computer listed as on your tailnet. The computer that showed the code asks once whether to allow it.
+1. On the computer with the files, open **Settings › Other computers**. Under **Let others open this computer's files**, click **Add folder…** and pick what to share, or choose **All folders** for your home folder without hidden folders like `~/.ssh` and the ones apps keep their settings in.
+2. Click **Show a code**.
+3. On the other computer, open **Settings › Other computers**, click **Enter a code** and type the six digits. The first computer asks once whether to allow it.
 
-A paired computer can open every folder in your home folder, except hidden ones like `~/.ssh` and the folders apps keep their settings in. To share less, open **Settings › Other computers** on the computer with the files, choose **Chosen folders** next to **Share**, and click **Add folder…**. Then only the folders listed there are visible to other computers.
-
-Your paired computers then appear under **Computers** in the folder sidebar, each with the folders it shares. Click a folder to open it in the sidebar. Its files open in tabs, autosave works as usual, and the other computer saves each change to its own disk. If someone changed the file there since you opened it, Writan [asks what to keep](#when-the-file-changed-somewhere-else). **Replace** needs a Writan on that computer that's as new as yours, to keep the other version there. **Forget** in **Settings › Other computers** removes a computer, and the **×** next to a folder stops sharing it. Either takes effect at once. Version history works for files on this computer and on servers, and **Show in Finder** only for files on this one.
+The computer then appears under **Computers** in the folder sidebar, with the folders it shares. Click a folder to open it in the sidebar. Its files open in tabs, autosave works as usual, and the other computer saves each change to its own disk. If someone changed the file there since you opened it, Writan [asks what to keep](#when-the-file-changed-somewhere-else). **Replace** needs a Writan on that computer that's as new as yours, to keep the other version there. **Remove** in **Settings › Other computers**, on either computer, ends it at once, and so does the **×** next to a folder. Version history works for files on this computer and on servers, and **Show in Finder** only for files on this one.
 
 The connection is encrypted end to end. It goes straight between the computers when it can, and otherwise through a relay that can't read it. The computer with the files keeps serving them after Writan quits and after a restart, even with background MCP turned off.
 
-On a computer without the desktop app, such as a server, install Writan with one command. It installs the Linux package with apt, dnf or pacman, which puts `writan` on the PATH and keeps it updated. `--systemd` also adds `writan.service`, which runs `writan serve` as you from boot. `writan serve` needs Writan 1.2 or later, so until 1.2 is released, `--nightly` installs the newest nightly build. Drop it after that.
+If you paired computers with a nightly build before 1.2, they can still open each other's files. Settings marks them. To make it one way, remove the computer and add it again. If you installed Writan on a server for this, [add the server](#files-on-a-server) instead. Then you can remove Writan there: `sudo systemctl disable --now writan`, delete `/etc/systemd/system/writan.service`, and uninstall the `writan` package.
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/elijahroizman/writan/main/install.sh | sh -s -- --nightly --systemd
-writan pair 482913       # pair with the computer showing this code
-```
-
-Without `--systemd`, run `writan serve` to share your home folder and serve it in the foreground, under tmux for example. `writan pair` waits until the other computer allows it. `journalctl -u writan` shows the service's log, and `sudo systemctl disable --now writan` stops it. `writan serve ~/reports` shares only that folder, and naming more folders later adds them. `writan serve --all` shares the whole home folder again. To stop sharing a folder or forget a computer there, edit `remote.json` in Writan's data folder (`~/.local/share/com.eliroizman.workspace` on Linux). `writan status` lists the shared folders and paired computers.
-
-Agents on the computer with the files use its MCP server as usual. With **Run MCP in the background** on or `writan serve` running, their calls while Writan is closed go to a Writan on another computer that has a folder from it open, and they can work only on documents opened from their own computer. A path an agent gives is a path on its own computer, inside the shared folders.
+Agents on the computer with the files use its MCP server as usual. With **Run MCP in the background** on, their calls while Writan is closed go to a Writan on another computer that has a folder from it open, and they can work only on documents opened from their own computer. A path an agent gives is a path on its own computer, inside the shared folders.
 
 ## Split view
 
@@ -374,9 +367,6 @@ writan a.pdf b.docx   # several files, each in a tab
 writan mcp            # the MCP server for AI agents, in the foreground
 writan status         # whether Writan and its MCP server are running, and the server's address
 writan status --json  # the same, for scripts and agents
-writan serve          # share your home folder with your other computers (see Files on your other computers)
-writan serve <folder> # share only this folder
-writan pair <code>    # pair with the computer showing this code
 writan check deck.pptx         # the layout check's problems, one a line
 writan check deck.pptx --json  # the same, for scripts and agents
 writan render deck.pptx        # each slide as deck-1.png, deck-2.png… in this folder
