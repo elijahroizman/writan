@@ -3366,13 +3366,14 @@ fn parse_date_text(s: &str, sys: DateSystem) -> Option<f64> {
 
 /// Parse ISO, numeric (in `order`) and English month-name dates without a platform locale.
 /// DATEVALUE ignores a time suffix and returns only the date. Numbers alone make a date only
-/// with `/` or `-` between them: `5 1 2026` isn't one.
+/// with `/` or `-` between them: `5 1 2026` isn't one. A month and a year with four digits
+/// (`December 2026`, `12/2026`) are the first of that month, as in Excel.
 fn parse_date_text_in(s: &str, sys: DateSystem, order: DateOrder) -> Option<f64> {
     let s = s.trim();
     let s = if s.as_bytes().get(10) == Some(&b'T') { &s[..10] } else { s };
     let normalized = s.replace(['-', '/', ','], " ");
     let parts: Vec<&str> = normalized.split_whitespace().take(3).collect();
-    if parts.len() != 3 {
+    if !(2..=3).contains(&parts.len()) {
         return None;
     }
     let month = |word: &str| -> Option<i32> {
@@ -3389,7 +3390,14 @@ fn parse_date_text_in(s: &str, sys: DateSystem, order: DateOrder) -> Option<f64>
     if !parts.iter().any(|p| alpha(p)) && !s.contains(['/', '-']) {
         return None;
     }
-    let (y, m, d) = if parts[0].len() == 4 && parts[0].chars().all(|c| c.is_ascii_digit()) {
+    let year = |p: &str| p.len() == 4 && p.bytes().all(|b| b.is_ascii_digit());
+    let (y, m, d) = if parts.len() == 2 {
+        match (year(parts[0]), year(parts[1])) {
+            (false, true) => (parts[1].parse().ok()?, month(parts[0])?, 1),
+            (true, false) if !alpha(parts[1]) => (parts[0].parse().ok()?, month(parts[1])?, 1),
+            _ => return None,
+        }
+    } else if year(parts[0]) {
         (parts[0].parse().ok()?, month(parts[1])?, parts[2].parse().ok()?)
     } else if alpha(parts[1]) {
         (parts[2].parse().ok()?, month(parts[1])?, parts[0].parse().ok()?)
@@ -3860,6 +3868,11 @@ mod tests {
             ("DATEVALUE(\"February 29, 2024\")", ev("DATE(2024,2,29)")),
             ("TIMEVALUE(\"12 PM\")", V::Num(0.5)),
             ("DATEVALUE(\"2/29/2024 12:30\")", ev("DATE(2024,2,29)")),
+            // A month and a year are the first of the month.
+            ("DATEVALUE(\"December 2026\")", ev("DATE(2026,12,1)")),
+            ("YEAR(\"Dec-2026\")", V::Num(2026.0)),
+            ("DATEVALUE(\"12/2026\")", ev("DATE(2026,12,1)")),
+            ("DATEVALUE(\"2026-12\")", ev("DATE(2026,12,1)")),
             ("TIMEVALUE(\"12:00 PM\")", V::Num(0.5)),
             ("TIMEVALUE(\"12:00 AM\")", V::Num(0.0)),
             ("TIMEVALUE(\"2024-02-29 12:00:00\")", V::Num(0.5)),
@@ -3876,6 +3889,9 @@ mod tests {
             ("WORKDAY(0,-1)", "#NUM!"),
             ("WEEKNUM(1,3)", "#NUM!"),
             ("DATEVALUE(\"2023-02-29\")", "#VALUE!"),
+            ("DATEVALUE(\"12 2026\")", "#VALUE!"),
+            ("DATEVALUE(\"13/2026\")", "#VALUE!"),
+            ("DATEVALUE(\"Room 2026\")", "#VALUE!"),
             ("TIMEVALUE(\"25:00\")", "#VALUE!"),
         ] {
             assert_eq!(ev(f), V::Err(error), "{f}");
