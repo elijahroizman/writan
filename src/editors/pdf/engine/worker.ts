@@ -13,7 +13,7 @@ import { canDrawPhotos, compose, drawPhoto, forgetPhotos, jpegFacts, jpegStreams
 import { restoreFilter } from './metadata'
 import { Priority } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
-import { readLayers, switchLayers as switchLayersIn } from './layers'
+import { find, findPacked, readLayers, switchLayers as switchLayersIn } from './layers'
 import { ALIAS, dropXfa, joinFields, markFile, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
@@ -559,42 +559,33 @@ function pictureBoxes(pagePtr: number, p: PdfPageObject, key: number, docPtr = c
 /** How deep drawings inside drawings are followed. */
 const MAX_NESTING = 16
 
-/** Calls `fn` with each object on a page and inside its drawings (form XObjects), until it returns true. */
-function someObject(pagePtr: number, fn: (obj: number) => boolean | void): boolean {
-  const visit = (obj: number, depth: number): boolean => {
-    if (fn(obj)) return true
-    if (depth >= MAX_NESTING || mod.FPDFPageObj_GetType(obj) !== 5 /* FPDF_PAGEOBJ_FORM */) return false
-    for (let i = 0, n = mod.FPDFFormObj_CountObjects(obj); i < n; i++) if (visit(mod.FPDFFormObj_GetObject(obj, i), depth + 1)) return true
-    return false
-  }
-  for (let i = 0, n = mod.FPDFPage_CountObjects(pagePtr); i < n; i++) if (visit(mod.FPDFPage_GetObject(pagePtr, i), 0)) return true
-  return false
-}
-
 /**
- * Whether the open document has layers: seen in the file itself, or found on a page by the page
- * check. `maybe` until one is found, when the file has packed objects its layers could be in.
+ * Calls `fn` with each picture on a page and inside its drawings (form XObjects), and the matrix
+ * from the picture's surroundings to the page.
  */
-let layered: 'yes' | 'maybe' | 'no' = 'no'
-
-/** Whether a file has `word` (ASCII) in it. */
-function fileHas(file: Uint8Array, word: string): boolean {
-  const codes = Array.from(word, (c) => c.charCodeAt(0))
-  for (let i = file.indexOf(codes[1], 1); i !== -1; i = file.indexOf(codes[1], i + 1)) {
-    if (codes.every((c, k) => file[i - 1 + k] === c)) return true
+function eachPicture(pagePtr: number, fn: (obj: number, toPage: Matrix) => void) {
+  const m = scratch(24)
+  const visit = (obj: number, toPage: Matrix, depth: number) => {
+    const type = mod.FPDFPageObj_GetType(obj)
+    if (type === 3 /* FPDF_PAGEOBJ_IMAGE */) return fn(obj, toPage)
+    if (type !== 5 /* FPDF_PAGEOBJ_FORM */ || depth >= MAX_NESTING || !mod.FPDFPageObj_GetMatrix(obj, m)) return
+    const inner = compose(toPage, [0, 4, 8, 12, 16, 20].map((o) => getF(m + o)) as Matrix)
+    for (let i = 0, n = mod.FPDFFormObj_CountObjects(obj); i < n; i++) visit(mod.FPDFFormObj_GetObject(obj, i), inner, depth + 1)
   }
-  return false
+  try {
+    for (let i = 0, n = mod.FPDFPage_CountObjects(pagePtr); i < n; i++) visit(mod.FPDFPage_GetObject(pagePtr, i), [1, 0, 0, 1, 0, 0], 0)
+  } finally {
+    free(m)
+  }
 }
 
-/** Whether a page draws in a layer. Marks are read into the 68 bytes at `buf`. */
-function drawsInLayer(pagePtr: number, buf: number): boolean {
-  return someObject(pagePtr, (obj) => {
-    for (let i = mod.FPDFPageObj_CountMarks(obj) - 1; i >= 0; i--) {
-      const mark = mod.FPDFPageObj_GetMark(obj, i)
-      // Most marks are a tagged PDF's (P, Span): the length alone, in bytes with the closing zero, rules them out.
-      if (mark && mod.FPDFPageObjMark_GetName(mark, buf + 4, 64, buf) && mod.pdfium.getValue(buf, 'i32') === 6 && mod.pdfium.UTF16ToString(buf + 4) === 'OC') return true
-    }
-  })
+/** An encrypted file up to this size is looked at in a copy PDFium saves, which leaves names readable. */
+const ENCRYPTED_LAYERS_BYTES = 32 * 1024 * 1024
+
+async function packedLayers(from: number): Promise<boolean | number> {
+  const { filePtr } = ctx() as DocCtx & { filePtr?: number }
+  if (doc?.isEncrypted) return fileLength <= ENCRYPTED_LAYERS_BYTES && find(saveDocument(ctx().docPtr), '/OCProperties') !== -1
+  return !!filePtr && findPacked(heap().HEAPU8.subarray(filePtr, filePtr + fileLength), from, BATCH_BUDGET_MS)
 }
 
 /** The open document as PDFium saves it, without encryption, for reading and changing its objects. */
@@ -706,21 +697,22 @@ function jpxLevels(obj: number): number {
 
 /**
  * The largest scale a page can be drawn at, or Infinity: one where each JPEG 2000 picture on it
- * is decoded at JPX_MAX_PIXELS or fewer.
+ * is decoded at JPX_MAX_PIXELS or fewer. `turned`: the page is shown a quarter turn round.
  */
-function decodableScale(pagePtr: number): number {
+function decodableScale(pagePtr: number, turned: boolean): number {
   let out = Infinity
   const rect = scratch(16)
   try {
-    someObject(pagePtr, (obj) => {
-      if (mod.FPDFPageObj_GetType(obj) !== 3 /* FPDF_PAGEOBJ_IMAGE */) return
+    eachPicture(pagePtr, (obj, [a, b, c, d]) => {
       const size = hugeJpx(obj)
-      if (!size) return
+      if (!size || !mod.FPDFPageObj_GetBounds(obj, rect, rect + 4, rect + 8, rect + 12)) return
       const { w, h } = size
-      // Its size on the page, in points (a picture inside a drawing is measured in the drawing's own space, near enough).
-      if (!mod.FPDFPageObj_GetBounds(obj, rect, rect + 4, rect + 8, rect + 12)) return
-      const bw = Math.abs(getF(rect + 8) - getF(rect))
-      const bh = Math.abs(getF(rect + 12) - getF(rect + 4))
+      // Its size on the page as shown, in points.
+      const width = Math.abs(getF(rect + 8) - getF(rect))
+      const height = Math.abs(getF(rect + 12) - getF(rect + 4))
+      const across = Math.abs(a) * width + Math.abs(c) * height
+      const down = Math.abs(b) * width + Math.abs(d) * height
+      const [bw, bh] = turned ? [down, across] : [across, down]
       if (!(bw > 0 && bh > 0)) return
       // PDFium skips floor(log2(min(w / drawn width, h / drawn height))) levels.
       let skip = 0
@@ -736,14 +728,14 @@ function decodableScale(pagePtr: number): number {
   return out
 }
 
-/** decodableScale's answer for each page used so far, by key. Cleared with the document. */
+/** decodableScale's answer for each page used so far, by key, until the pages change or turn. */
 const decodable = new Map<number, number>()
 const DECODABLE_PAGES = 4096
 
 function maxScale(key: number, pagePtr: number): number {
   let known = decodable.get(key)
   if (known === undefined) {
-    known = decodableScale(pagePtr)
+    known = decodableScale(pagePtr, page(key).rotation % 2 === 1)
     if (decodable.size >= DECODABLE_PAGES) decodable.clear()
     decodable.set(key, known)
   }
@@ -786,8 +778,9 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
   if (photo) return { width, height, photo: true, bands: [{ y: 0, height, image: photo.transferToImageBitmap() }] }
   const pc = switched ? viewPage(switched, p.index) : ownPage(p.index)
   // A picture too big to decode at this size: the page is drawn smaller, and its bands share one
-  // decoding of it (PDFium's limited image cache would decode it again for each).
-  const most = maxScale(key, pc.pagePtr)
+  // decoding of it (PDFium's limited image cache would decode it again for each). For part of a
+  // page (a tile), PDFium decodes only that part.
+  const most = rect ? Infinity : maxScale(key, pc.pagePtr)
   let flags = 0x01 | 0x10 | 0x200
   if (scale > most) {
     width = Math.max(1, Math.round(r.w * most))
@@ -864,7 +857,7 @@ async function renderGrayscale(key: number, scale: number, rect: Box | null): Pr
   }
   const pc = ctx().acquirePage(p.index)
   // Smaller when a picture on the page is too big to decode at this size, as in render.
-  const most = maxScale(key, pc.pagePtr)
+  const most = rect ? Infinity : maxScale(key, pc.pagePtr)
   let flags = 0x01 | 0x10 | 0x200
   if (scale > most) {
     width = Math.max(1, Math.round(r.w * most))
@@ -1124,12 +1117,6 @@ function statsForIndex(index: number, searchKey?: number, checkLayout = false): 
     // While the page is open: what the Attached files and Layers sections list.
     const fileMarks = countFileMarks(pc.pagePtr)
     if (fileMarks) stats.fileMarks = fileMarks
-    if (layered === 'maybe') {
-      const buf = scratch(68)
-      if (drawsInLayer(pc.pagePtr, buf)) layered = 'yes'
-      free(buf)
-    }
-    if (layered === 'yes') stats.layered = true
     return stats
   } finally {
     pc.release()
@@ -2069,9 +2056,9 @@ async function annotations(key: number): Promise<Annot[]> {
   const marks = out.filter((a) => a.type === PdfAnnotationSubtype.FILEATTACHMENT)
   if (marks.length) {
     const byId = new Map(marks.map((a) => [a.id, a]))
-    eachFileMark(page(key).index, (annot, att) => {
+    eachFileMark(page(key).index, (annot, att, nth) => {
       const a = byId.get(annotString(annot, 'NM'))
-      if (a) a.file = { key, num: mod.EPDFAnnot_GetObjectNumber(annot), ...fileFacts(att) }
+      if (a) a.file = { key, nth, num: mod.EPDFAnnot_GetObjectNumber(annot), ...fileFacts(att) }
     })
   }
   return out
@@ -2582,6 +2569,7 @@ function forgetPage(key: number) {
 
 /** Forget what's remembered about every page: the pages changed, or another document opened. */
 function forgetPages() {
+  decodable.clear()
   searchTexts.clear()
   modelPages.clear()
   searchTextBytes = 0
@@ -2604,9 +2592,10 @@ function fileFacts(att: number): Pick<AttachedFile, 'name' | 'size' | 'descripti
   }
 }
 
-/** Calls `fn` with each annotation on a page that holds a file, and the file, until it returns true. */
-function eachFileMark(index: number, fn: (annot: number, att: number) => boolean | void) {
+/** Calls `fn` with each annotation on a page that holds a file, the file, and its place among them, until it returns true. */
+function eachFileMark(index: number, fn: (annot: number, att: number, nth: number) => boolean | void) {
   const pc = ctx().acquirePage(index)
+  let nth = 0
   try {
     for (let i = 0, n = mod.FPDFPage_GetAnnotCount(pc.pagePtr); i < n; i++) {
       const annot = mod.FPDFPage_GetAnnot(pc.pagePtr, i)
@@ -2614,7 +2603,7 @@ function eachFileMark(index: number, fn: (annot: number, att: number) => boolean
       try {
         if (mod.FPDFAnnot_GetSubtype(annot) !== PdfAnnotationSubtype.FILEATTACHMENT) continue
         const att = mod.FPDFAnnot_GetFileAttachment(annot)
-        if (att && fn(annot, att)) return
+        if (att && fn(annot, att, nth++)) return
       } finally {
         mod.FPDFPage_CloseAnnot(annot)
       }
@@ -2634,9 +2623,9 @@ function attachments(keys: number[]): AttachedFile[] {
   for (const key of keys) {
     const index = byKey.get(key)
     if (index === undefined) continue
-    eachFileMark(index, (annot, att) => {
+    eachFileMark(index, (annot, att, nth) => {
       const facts = fileFacts(att)
-      out.push({ key, num: mod.EPDFAnnot_GetObjectNumber(annot), ...facts, description: annotString(annot, 'Contents').trim() || facts.description })
+      out.push({ key, nth, num: mod.EPDFAnnot_GetObjectNumber(annot), ...facts, description: annotString(annot, 'Contents').trim() || facts.description })
     })
   }
   return out
@@ -2665,8 +2654,8 @@ function attachment(file: AttachedFile): ArrayBuffer {
   const index = file.key === undefined ? undefined : byKey.get(file.key)
   let bytes: ArrayBuffer | null = null
   if (index !== undefined) {
-    eachFileMark(index, (annot, att) => {
-      if (mod.EPDFAnnot_GetObjectNumber(annot) !== file.num) return false
+    eachFileMark(index, (_, att, nth) => {
+      if (nth !== file.nth) return false
       bytes = fileBytes(att)
       return true
     })
@@ -2974,13 +2963,12 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   forgetPages()
   seeThroughs.clear()
   closeView()
-  decodable.clear()
   notPhotos.clear()
   plainStreams.clear()
   fileJpegs = null
   fileLength = bytes.byteLength
   const file = new Uint8Array(bytes)
-  layered = fileHas(file, '/OCProperties') ? 'yes' : fileHas(file, '/ObjStm') ? 'maybe' : 'no'
+  const layered = find(file, '/OCProperties') !== -1 ? 'yes' : find(file, '/ObjStm') !== -1 ? 'maybe' : 'no'
   const opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content: bytes }, { password }))
   doc = opened
   openPassword = password
@@ -3006,7 +2994,7 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
     meta.version = `${Math.floor(v / 10)}.${v % 10}`
   }
   free(version)
-  return { pages, meta, encrypted: opened.isEncrypted, hasForm: hasForms, signed: isSigned(), attachments: Math.max(0, mod.FPDFDoc_GetAttachmentCount(ctx().docPtr)), layered: layered === 'yes' }
+  return { pages, meta, encrypted: opened.isEncrypted, hasForm: hasForms, signed: isSigned(), attachments: Math.max(0, mod.FPDFDoc_GetAttachmentCount(ctx().docPtr)), layered }
 }
 
 /**
@@ -3152,6 +3140,7 @@ const api: { [M in Method]: (...args: never[]) => unknown } = {
   extract,
   attachments,
   attachment: readAttachment,
+  packedLayers,
   layers,
   switchLayers,
   save,

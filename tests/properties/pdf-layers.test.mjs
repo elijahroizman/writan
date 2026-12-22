@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { deflateSync, inflateSync } from 'node:zlib'
 import { init } from '@embedpdf/pdfium'
-import { readLayers, switchLayers } from '../../src/editors/pdf/engine/layers.ts'
+import { findPacked, readLayers, switchLayers } from '../../src/editors/pdf/engine/layers.ts'
 import { markFile } from '../../src/editors/pdf/engine/relink.ts'
 
 const pdfium = await init()
@@ -123,6 +123,25 @@ test('a PDF without layers lists none, and an id that isn’t a layer changes no
   assert.deepEqual(readLayers(plain), [])
   const file = layered(CONFIGS['all shown'])
   assert.deepEqual(drawn(switchLayers(file, { 3: false, 99: false })), drawn(file))
+})
+
+test('layers in packed objects are found, also after going on from where the time ran out', async () => {
+  const pack = (text) => {
+    const data = deflateSync(Buffer.from(text))
+    return `<< /Type /ObjStm /N 1 /First 4 /Filter /FlateDecode /Length ${data.length} >>\nstream\n${data.toString('latin1')}\nendstream`
+  }
+  const none = pdf([pack('9 0 << /Type /Page >>'), pack('8 0 << /Type /Font >>')])
+  const some = pdf([pack('9 0 << /Type /Page >>'), pack('8 0 << /Type /Catalog /OCProperties << >> >>')])
+  assert.equal(await findPacked(none, 0, Infinity), false)
+  assert.equal(await findPacked(some, 0, Infinity), true)
+  let at = 0
+  let calls = 0
+  while (typeof at === 'number') {
+    at = await findPacked(some, at, -1)
+    calls++
+  }
+  assert.equal(at, true)
+  assert.equal(calls, 3)
 })
 
 test('a mark’s file is found under a key its name isn’t under, stored plain or with Flate', () => {

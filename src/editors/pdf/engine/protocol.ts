@@ -55,8 +55,8 @@ export interface OpenResult {
   signed: boolean
   /** How many files are attached to the document itself (not to a mark on a page). */
   attachments: number
-  /** The file has layer settings that can be seen without unpacking it. Otherwise PageTextStats.layered says so. */
-  layered: boolean
+  /** The file has layers. `maybe`: it has packed objects they could be in (see Api.packedLayers). */
+  layered: 'yes' | 'maybe' | 'no'
 }
 
 export interface GrayBitmap {
@@ -113,11 +113,13 @@ export interface Field {
 
 /**
  * A file attached to the PDF: to the document itself (`index`, its place in the document's
- * list), or to a mark on a page (`key`, the page's key, and `num`, the mark's object number).
+ * list), or to a mark on a page (`key`, the page's key, `nth`, its place among the page's marks that
+ * hold files, and `num`, the mark's object number, 0 when it has none).
  */
 export interface AttachedFile {
   index?: number
   key?: number
+  nth?: number
   num?: number
   name: string
   /** In bytes, when the PDF says. */
@@ -195,8 +197,6 @@ export interface PageTextStats {
   textCoverage: number
   /** How many marks on the page hold an attached file. */
   fileMarks?: number
-  /** The page draws in a layer. */
-  layered?: boolean
 }
 
 /** A run of characters in one format, for rebuilding the page as a Word document. */
@@ -275,7 +275,7 @@ export interface Api {
    * Render `rect` (display points; whole page when omitted) at `scale` device pixels per point.
    * With `dark`, for a dark page: every color but the pictures' turned over (engine/pageColors.ts).
    * `layers` shows (true) or hides (false) layers, unlike the file does when it opens.
-   * A page with a picture too big to decode at `scale` comes back smaller (see Bitmap).
+   * A whole page with a picture too big to decode at `scale` comes back smaller (see Bitmap).
    */
   render(key: number, scale: number, rect: Box | null, dark?: DarkPage | null, highlight?: Box | null, layers?: Layers | null): Bitmap
   /** Render a single-channel luminance buffer for OCR without main-thread canvas readback. */
@@ -328,6 +328,8 @@ export interface Api {
   attachments(keys: number[]): AttachedFile[]
   /** An attached file's bytes. */
   attachment(file: AttachedFile): ArrayBuffer
+  /** Look for layers in the file's packed objects, from `from` (0 to start), for a short time: whether there are any, or where to go on from. */
+  packedLayers(from: number): boolean | number
   /** The document's layers, read from a copy of it. */
   layers(): Layer[]
   /** Get drawings with these layers switched ready (see render), or say why that can't be done. With none switched, let go of what they needed. */
