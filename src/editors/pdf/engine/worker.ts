@@ -10,6 +10,7 @@ import { init } from '@embedpdf/pdfium'
 import { mergeBoxes, mergeFigureRows, overlaps, unionBox } from './boxes'
 import { compact } from './compact'
 import { canDrawPhotos, compose, drawPhoto, forgetPhotos, jpegFacts, jpegStreams, plainImageStream, type JpegStream, type Matrix, type Photo } from './photo'
+import { restoreFilter } from './metadata'
 import { Priority } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
 import { ALIAS, dropXfa, joinFields, prepareImport } from './relink'
@@ -2656,21 +2657,20 @@ function isSigned(): boolean {
   }
 }
 
-function save(): ArrayBuffer {
+function save(): Promise<ArrayBuffer> {
   settleDrawings()
   const bytes = saveDocument(ctx().docPtr)
   if (xfaStale) dropXfa(bytes)
   return trimmed(joinOnSave ? joinFields(bytes) : bytes)
 }
 
-/** The bytes of a file PDFium saved, without what nothing in it uses. They're changed in place. */
-function trimmed(bytes: Uint8Array): ArrayBuffer {
+/** The bytes of a file PDFium saved, ready to hand out: without what nothing in it uses, and with readable metadata. They're changed in place. */
+async function trimmed(bytes: Uint8Array): Promise<ArrayBuffer> {
   // Comparing an encrypted file's pictures takes a decrypted copy, so only when there may be repeats.
   const length = compact(bytes, picturesAdded ? decrypted : undefined)
   const buffer = bytes.buffer as ArrayBuffer & { transfer?: (length: number) => ArrayBuffer }
-  if (length === buffer.byteLength) return buffer
   // Shrinks the buffer without a second copy, where the browser can.
-  return buffer.transfer?.(length) ?? buffer.slice(0, length)
+  return restoreFilter(length === buffer.byteLength ? buffer : (buffer.transfer?.(length) ?? buffer.slice(0, length)))
 }
 
 /** Whether a field's widget has a value, its own or one of the fields above it. */
@@ -2723,7 +2723,7 @@ function printShownMarks(pagePtr: number) {
  * The open document is untouched.
  */
 async function flatten(saved?: ArrayBuffer): Promise<ArrayBuffer> {
-  const bytes = saved ?? save()
+  const bytes = saved ?? (await save())
   const copy = await task(engine.openDocumentBuffer({ id: FLAT_ID, content: bytes }, { password: openPassword }))
   try {
     const c = internals.cache.getContext(FLAT_ID)
