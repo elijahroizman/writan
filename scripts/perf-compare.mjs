@@ -137,6 +137,7 @@ const ALL_SCENARIOS = [
   { name: 'sparse sheet, conditional formatting and bulk styles', type: 'xlsx-sparse-cf-styles', weight: 2, metrics: [ms('firstPaintMs', 20), ms('sparseResizeMedianMs', 2), ms('cfEditPaintMedianMs', 2), ms('bulkStyleMs', 10), ms('saveMs', 12), ...mt, ...mem] },
   { name: 'formula workbook', type: 'formula-xlsx', weight: 3, metrics: [ms('firstPaintMs', 20), ms('switchMedianMs', 2), ms('localEditMedianMs', 2), ms('localEditP90Ms', 4, 1.35), ms('globalEditMedianMs', 6), ms('globalEditMaxMs', 12, 1.35), ms('saveMs', 12), ...mt, ...mem] },
   { name: 'model workbook', type: 'model-xlsx', weight: 2, metrics: [ms('firstPaintMs', 20), ms('unrelatedEditMedianMs', 2), ms('inputEditMedianMs', 6), ms('dataEditMedianMs', 6), ms('saveMs', 12), ...mt, ...mem] },
+  { name: 'formula-heavy workbook, opened and closed', type: 'xlsx-close', weight: 2, metrics: [ms('firstPaintMs', 20), ...(linux ? [{ key: 'closedMb', unit: 'MB', ratio: 1.12, floor: 30, subtleRatio: 1.06, subtleFloor: 20 }] : []), ...mt, ...mem] },
   { name: 'edited workbook to PDF', type: 'xlsx-pdf', weight: 2, metrics: [ms('exportMs', 20), ...mt, ...mem] },
   { name: 'resized rows to PDF', type: 'xlsx-pdf-heights', weight: 2, metrics: [ms('exportMs', 20), bytes('outputBytes', 4096), ...mt, ...mem] },
   { name: '2,000-row workbook to PDF', type: 'xlsx-pdf', file: 'print-sheet.xlsx', weight: 3, metrics: [ms('exportMs', 30), ...mt, ...mem] },
