@@ -99,7 +99,7 @@ const Preview = forwardRef<HostPdfView, { onPoint?: (point: PdfPoint) => void }>
         if (hit) click.current = window.setTimeout(() => onPoint({ page: hit.index + 1, x: hit.x, y: hit.y }), 300)
       }}
     >
-      {store && <Viewer ref={viewer} store={store} pages={pages} awake onPageChange={noop} onZoomChange={noop} renderPage={renderPage} />}
+      {store && <Viewer ref={viewer} store={store} pages={pages} awake rebuilt onPageChange={noop} onZoomChange={noop} renderPage={renderPage} />}
     </div>
   )
 })

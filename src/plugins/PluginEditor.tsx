@@ -5,7 +5,7 @@ import type { ViewMode } from '../components/ViewSwitch'
 import { initialView, nextView, ViewSwitch } from '../components/ViewSwitch'
 import { CanvasBar, Workbench } from '../components/Workbench'
 import { KINDS } from '../lib/kinds'
-import { isTauri, openExternal, saveBytesAs, showError } from '../lib/platform'
+import { isTauri, openExternal, readFile, saveBytesAs, showError } from '../lib/platform'
 import { keyLabel } from '../lib/keys'
 import { fromMacKeys } from '../state/shortcuts'
 import { schedulePrintCleanup } from '../lib/print'
@@ -17,7 +17,7 @@ import { previewHooks, registerEditor, useWorkspace } from '../state/workspace'
 import { documentFailed, documentReady } from '../lib/analytics/documents'
 import { spellingAvailable, spellingService } from '../lib/spelling'
 import type { PluginEditor as Instance, PluginModule, TexService } from './api'
-import { setTexBuild, showInPdf, showSource, useTexJump, type PdfPoint } from './synctex'
+import { inputPath, openInput, setTexBuild, showInPdf, showSource, useTexJump, type PdfPoint } from './synctex'
 import type { HostPdfView } from './PdfPreview'
 import { PLUGIN_API_VERSION } from './api'
 import { pluginForKind } from './catalog'
@@ -82,6 +82,14 @@ function compiledPreview(tabId: string, tex: TexService) {
     tex: {
       ...tex,
       showInPdf: (line) => showInPdf(tabId, line),
+      openInput: async (file, line) => {
+        const path = currentPath(tabId)
+        return !!path && openInput(tabId, folderOf(path), file, line)
+      },
+      readInput: async (file) => {
+        const path = currentPath(tabId)
+        return path && new TextDecoder().decode(await readFile(inputPath(folderOf(path), file)))
+      },
       compile: async (source, options) => {
         setTexBuild(tabId, null)
         const path = currentPath(tabId)

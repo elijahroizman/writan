@@ -97,6 +97,13 @@ export interface TexService {
   compile(source: string, options: { engine: string }): Promise<TexResult>
   /** Reveal this one-based source line in the compiled document, including an open parent document. */
   showInPdf?(line: number): Promise<boolean>
+  /**
+   * Opens a file the compile read, named as the log names it, at a one-based line. Resolves false
+   * for one Writan can't open, or that belongs to TeX rather than the document.
+   */
+  openInput?(file: string, line: number): Promise<boolean>
+  /** The text of a file the compile read, named as the log names it. */
+  readInput?(file: string): Promise<string | null>
   /** Cancels any in-flight or queued compile for this tab. */
   cancel?(): void
   /** Offers to install TeX (Writan's own dialog). Resolves with the status afterwards. */
