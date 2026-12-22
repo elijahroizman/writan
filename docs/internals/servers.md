@@ -1,0 +1,136 @@
+# Files on a server, over SSH
+
+Writan opens the files on a computer you reach with `ssh` as if they were on this one. Nothing is set up on the server: the app signs in with the system's own `ssh`, puts a small helper in the account's home folder, and talks to it over that connection. [Files on other computers](remote-files.md) is the older way in, a code, for computers without SSH.
+
+**Being built.** The helper, its protocol and its build are in. Adding a server, and unsaved edits, come next, and nothing shows in the app until then.
+
+## Rules
+
+- **The server has the only copy.** The app holds a file in memory while its tab is open. It never writes the file, a preview or a thumbnail of it to this computer. Only unsaved edits are written here, until the server has them.
+- **SSH means "my account".** `serve::Account` reaches whatever the account that signed in can, and only the helper's `main` makes one. A paired computer gets `Folders` (`remote/host.rs`), the folders someone chose. A person a document is shared with never speaks this protocol; that's `collab/`.
+- **No secrets.** Passwords and keys belong to `ssh` and its agent. The app passes an answer to `ssh`'s question on, and neither stores nor logs it.
+- **At every moment a file is either its old version or the whole new one**, and a save sent twice is one save.
+
+## Pieces
+
+| Where (`remote/` is in `src-tauri/src`) | What |
+| --- | --- |
+| `src-tauri/server` (`writan_server`) | What the app and the helper share: files, version history, the protocol, saving, answering requests |
+| `src-tauri/server/src/main.rs` (`writan-server`) | The helper |
+| `scripts/helper.mjs`, `src-tauri/build.rs` | Builds the helper and puts it inside the app |
+| `remote/ssh.rs` | Runs `ssh`, installs and starts the helper |
+| `remote/askpass.rs` | Shows `ssh`'s questions in the app |
+| `remote/servers.rs` | The servers someone added (`servers.json`), and the hosts in `~/.ssh/config` |
+| `remote/client.rs` | Requests, over SSH or iroh, and each connection's state |
+| `remote/delta.rs`, `src/lib/recovery.ts` | Unsaved edits |
+
+## The helper
+
+A static binary for Linux on x86_64 and ARM64, about 1 MB, built once per release and embedded in every platform's app. It's linked with musl and is pure Rust, so it runs on any distribution and needs no C compiler to build. It opens no port, installs no service, reads no settings, and ends with the connection, or after five minutes without a request.
+
+There's no version to compare. The app installs the helper it carries at `~/.local/share/writan-server/bin/<the binary's SHA-256>/writan-server` (or under `$XDG_DATA_HOME`), so an updated app finds its own missing and installs it, and two laptops with different versions each use theirs. What different versions do share is the folder's data, so `history/`, `uploads/` and `lock` have to stay readable by older helpers.
+
+`writan-server/` holds:
+
+- `bin/<sha256>/writan-server`
+- `history/`: versions, in the app's own format (`history.rs`) but compressed with deflate, and `history/holds/`
+- `uploads/<sha256>-<size>`: saves still arriving, thrown away after a week
+- `lock`: held for each save and each change to history, since each connection has a helper of its own
+
+## Starting it
+
+One `ssh` process per server, used for everything:
+
+```
+ssh -T -a -x -o ClearAllForwardings=yes -o RemoteCommand=none -o PermitLocalCommand=no
+    -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o ConnectTimeout=15 -- <host> <script>
+```
+
+- **The host** is an argument after `--`, never part of a shell command. It must match `[A-Za-z0-9._%+@:\[\]-]+` and not start with `-`.
+- **The script** is a constant with only the helper's digest in it (64 hex characters). The account's login shell runs it as `sh -c '…'`, so that it works from fish and csh too it has no single quotes, backslashes, `!` or line breaks. **No path or file name ever goes into a command.** Those are JSON in the protocol.
+- The script checks the installed helper's digest with `sha256sum`, `shasum` or `openssl` **every time before it runs it**. If it isn't right it prints `WRITAN-SERVER need <uname -s> <uname -m>`. The app answers on standard input with a line holding the packed size and then the gzipped helper. The script unpacks that to a temporary file, checks the digest, renames it into place and runs it. So installing needs no second connection, and no second password.
+- The helper prints `WRITAN-SERVER ready`. The app skips everything before a `WRITAN-SERVER` line, since a login shell may print a greeting, but keeps the last lines to show if it never comes.
+- `ssh`'s standard error is kept (the last 4 KB) and is what the person sees when it fails, with **Retry**.
+
+`ssh` asks its questions (a password, a passphrase, a code, whether to trust a new host) through `SSH_ASKPASS`, with `SSH_ASKPASS_REQUIRE=force`. That's Writan's own binary, which passes the question to the running app over a loopback socket, with a one-time token from its environment, and prints the answer. Reconnecting by itself runs with `BatchMode=yes`, so nobody gets a password prompt out of nowhere: a server that needs one waits for **Retry**.
+
+## Protocol
+
+After `ready`, standard input and output carry [yamux](https://github.com/hashicorp/yamux/blob/master/spec.md) (`mux.rs`). Each request gets a stream, as over iroh. A frame is a 4-byte big-endian length and that many bytes. A request and its answer are a JSON frame each (`proto.rs` has every one), and a file's bytes are frames of up to 256 KB ended by an empty one.
+
+- **`open`** answers the size and a stamp, sends the bytes, and ends with the whole file's digest and whether it changed meanwhile. After a dropped connection the app asks again from the byte it got to, with the stamp. A file that changed starts over. Requests for a file already on its way share it.
+- **`save`** carries the new bytes' digest and the digest the file had when it was opened. Up to 1 MB goes along with the request. A bigger one is staged on the server and goes on from where it stopped. `save.rs` lists the steps. A file that already has the new digest counts as saved, which is what makes sending it again safe.
+- **`conflict`** is the answer when the file isn't what the app last saw, with its digest now. Replacing sends that digest as the expected one, with `keepCurrent`, so what's replaced is in the history first, or nothing is.
+- **`hold`** keeps the version unsaved edits were made on, and **`base`** reads it back.
+- **`watch`** stays open and says when one of the named files is saved, replaced or deleted, with its digest now. The page names the files its tabs have. A tab with no unsaved edits loads the new version, and one with some hears of it before its next save does.
+- **`ping`** goes every minute.
+
+`PROTO` in `Hello` matters only for paired computers, which may run an older Writan. Without it, the app uses `read` and `write`.
+
+## Paths
+
+`remote:<id>:<path there>`, as for paired computers. A server's id is `s` and the first nine hex characters of the SHA-256 of the host as typed, so removing a server and adding it again finds its recent files.
+
+## Connection state
+
+`client.rs` keeps one state per server and tells the page on each change:
+
+```ts
+type ServerState = { id: string; state: 'connecting' | 'online' | 'offline' | 'signIn'; error?: string }
+```
+
+`offline` means it tries again after 1, 2, 5, 10 and then every 30 seconds while something from that server is open or unsaved, and at once when the window is focused or the network returns. `signIn` waits for the person. Going `online` runs waiting autosaves at once.
+
+A read error says the server can't be reached. It never says the file is missing: a tab from a server that's asleep stays.
+
+## What the page calls
+
+Servers are in the same list as paired computers, so `remote_status` gives each machine as `{ id, name, kind: 'ssh' | 'paired' }`, and `remote_folders`, `remote_forget`, `read_file`, `write_file`, `list_dir`, `walk_dir` and the `history_*` commands take a server's paths too. Besides those:
+
+| Command | |
+| --- | --- |
+| `server_hosts()` | The hosts named in `~/.ssh/config`, without patterns |
+| `server_add({ host })` | Signs in, installs the helper, and remembers the server once that worked. Returns its machine |
+| `server_retry({ id })` | Connects now, and lets `ssh` ask |
+| `server_answer({ question, answer })` | Answers one of `ssh`'s questions. `null` cancels |
+| `remote_events({ events })` | A channel with the events below |
+| `remote_watch({ paths })` | The files to hear changes of, replacing the last list |
+| `unsaved_hold({ path, sha256 })`, `unsaved_release({ path, sha256 })` | Hold the version edits are made on, and let it go |
+| `unsaved_base({ path, sha256 })` | That version's bytes, or an error starting `__WRITAN_GONE__` |
+| `unsaved_diff` (raw body, `x-path` and `x-sha256` headers) | The document in the body as a delta on that version |
+| `unsaved_apply` (raw body, the same headers) | The document again, from a delta in the body |
+| `unsaved_forget({ path })` | The tab closed: free what `unsaved_diff` kept in memory |
+
+```ts
+type RemoteEvent =
+  | { type: 'state'; id: string; state: 'connecting' | 'online' | 'offline' | 'signIn'; error?: string }
+  | { type: 'question'; question: string; host: string; text: string; kind: 'secret' | 'yesNo' | 'text' }
+  | { type: 'questionGone'; question: string }
+  | { type: 'progress'; path: string; done: number; total: number }
+  | { type: 'changed'; path: string; sha256: string | null }
+```
+
+A command that fails because the server can't be reached rejects with `__WRITAN_OFFLINE__` and then what `ssh` said, so the page can tell that from a file that isn't there. `path_info` rejects like that too, for a server, instead of answering that nothing exists.
+
+`write_file` with `x-keep-current` replaces the file with what's there now kept in history first. A conflict rejects with `__WRITAN_CONFLICT__` and, for a server, the digest of the file now (`__WRITAN_CONFLICT__:<sha256>`).
+
+## Unsaved edits
+
+Crash recovery (`src/lib/recovery.ts`) normally keeps a copy of the file as a base and the edits since. For a file on a server the base would be a copy of the file, so it keeps only:
+
+- the path, and the digest of the version the edits were made on, which the server `hold`s for this computer
+- the editor's own list of edits, for Word, Excel, PowerPoint and PDF
+- otherwise a delta (`delta.rs`): which stretches of the base to copy, and the new bytes between them. For an Office file it's made over the unpacked parts, since a small edit changes a whole compressed part.
+
+The app needs the base only to make a delta, and keeps block hashes of it in memory for that, not the base. They're freed when the tab closes.
+
+After a crash the app asks the server for the base by its digest, puts the edits back on it and opens the tab unsaved. A save then compares against that base, so a file that changed meanwhile is a conflict like any other. While the server can't be reached the tab says so and the edits stay where they are. They're deleted when a save is confirmed or the person discards them, and then the hold is released. A hold nobody releases lasts 180 days.
+
+Closing a tab with edits the server doesn't have asks: wait for the server, save a copy somewhere else, or discard.
+
+## Not done
+
+- Servers other than Linux on x86_64 and ARM64. Those can be paired with a code.
+- Access control lists and extended attributes aren't copied to the new file. The owner, group and mode are, as far as the account may.
+- Two programs saving within the same instant: the helper looks at the file again right before the rename, which leaves a gap of microseconds.
+- A server's files can't be searched by their content, as local ones can't.
