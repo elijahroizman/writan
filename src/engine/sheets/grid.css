@@ -198,7 +198,7 @@
 }
 
 /* Dark pages in dark mode (src/engine/pageColors.ts): the cells' own colors are mapped where
-   they're drawn. Charts keep theirs, on their white. */
+   they're drawn, and a chart's in Chart.tsx. */
 .sg-body[data-page-colors],
 .sg-pane[data-page-colors] {
   background: var(--page);

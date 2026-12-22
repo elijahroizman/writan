@@ -12,9 +12,11 @@ export type Rgb = [number, number, number]
 
 /**
  * What a color paints. `ink` is text, lines and outlines, which go light; `fill` is what they sit
- * on (shading, highlights, shapes), which goes dark.
+ * on (shading, highlights, shapes), which goes dark. A `border` is a cell's or paragraph's edge: ink,
+ * but one drawn white or nearly so, to hide on paper, hides on the dark page too. A `mark` is a
+ * chart's bar, line or slice, which keeps its color unless it would be lost on the page.
  */
-export type PageRole = 'ink' | 'fill'
+export type PageRole = 'ink' | 'fill' | 'border' | 'mark'
 
 export interface DarkPage {
   /** The page. */
@@ -29,6 +31,8 @@ const BLACK: Rgb = [0, 0, 0]
 const PALE = 1.15
 /** Text reads at 4.5:1; colors that read better than that on paper keep that much on the page. */
 const READS = 4.5
+/** A bar or line stands out from the page at this ratio. */
+const SHOWS = 2
 
 const hexOf = (c: Rgb) => `#${c.map((v) => Math.round(Math.min(255, Math.max(0, v))).toString(16).padStart(2, '0')).join('')}`
 
@@ -54,9 +58,10 @@ function shade(c: Rgb, ok: (c: Rgb) => boolean, up: boolean): Rgb {
 
 /** One color as the dark page shows it. */
 export function mapRgb(c: Rgb, role: PageRole, dark: DarkPage): Rgb {
-  if (role === 'ink') {
+  if (role === 'mark') return contrast(c, dark.page) >= SHOWS ? c : shade(c, (x) => contrast(x, dark.page) >= SHOWS, true)
+  if (role !== 'fill') {
     const onPaper = contrast(c, WHITE)
-    if (onPaper < PALE) return c
+    if (onPaper < PALE) return role === 'border' ? turn(c, dark) : c
     const need = Math.min(onPaper, READS)
     return shade(turn(c, dark), (x) => contrast(x, dark.page) >= need, true)
   }
@@ -66,8 +71,15 @@ export function mapRgb(c: Rgb, role: PageRole, dark: DarkPage): Rgb {
   return shade(turn(c, dark), (x) => contrast(x, dark.ink) >= need, false)
 }
 
-/** A CSS color as the dark page shows it; anything that isn't a color it can read stays as it is. */
+/** The colors in a CSS gradient. */
+const STOPS = /#[0-9a-f]{3,8}\b|rgba?\([^)]*\)/gi
+
+/**
+ * A CSS color, or each color of a gradient, as the dark page shows it; anything that isn't a color
+ * it can read stays as it is.
+ */
 export function mapCss(css: string, role: PageRole, dark: DarkPage): string {
+  if (css.includes('gradient(')) return css.replace(STOPS, (stop) => mapCss(stop, role, dark))
   const c = parseColor(css)
   if (!c || c[3] === 0) return css
   const out = mapRgb([c[0], c[1], c[2]], role, dark)

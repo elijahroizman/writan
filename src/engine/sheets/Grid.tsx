@@ -1027,7 +1027,7 @@ export const Grid = memo(function Grid({
             }}
           >
             <div className="sg-chart-scale" style={{ width: box.w, height: box.h, transform: `scale(${z})` }}>
-              <MemoChartSvg chart={c} width={box.w} height={box.h} />
+              <MemoChartSvg chart={c} width={box.w} height={box.h} dark={dark} />
             </div>
             {on &&
               ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].map((h) => (
