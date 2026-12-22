@@ -23,9 +23,33 @@ export function pastedPictures(data: DataTransfer | null): Promise<PastedPicture
   if (!platform.isTauri || !data || data.getData('text/plain') || data.getData('text/uri-list')) return null
   const files = Array.from(data.files).filter((f) => f.type.startsWith('image/'))
   if (files.length) return Promise.all(files.map(async (f) => ({ bytes: new Uint8Array(await f.arrayBuffer()), type: f.type })))
-  if (!platform.isLinux) return null
-  return platform.clipboardPicture().then((bytes) => (bytes.length ? [{ bytes, type: 'image/png' }] : []))
+  return leftOut(data)?.then((bytes) => (bytes.length ? [{ bytes, type: 'image/png' }] : [])) ?? null
 }
+
+/**
+ * The clipboard's picture, when a paste event may have left it out, as WebKitGTK's does before
+ * 2.54; null when it has something else to paste. It can leave out the text beside HTML too, so
+ * HTML with words in it counts as text: cells copied in LibreOffice also hold a picture of them.
+ */
+function leftOut(data: DataTransfer): Promise<Uint8Array> | null {
+  if (!platform.isTauri || !platform.isLinux || data.files.length) return null
+  if (data.getData('text/plain') || data.getData('text/uri-list')) return null
+  const html = data.getData('text/html')
+  if (html && new DOMParser().parseFromString(html, 'text/html').body.textContent?.trim()) return null
+  return platform.clipboardPicture()
+}
+
+/**
+ * The picture a paste into Word or PowerPoint left out, or null when there's something else to
+ * paste. What Writan copied is under `own`.
+ */
+export function missingPicture(data: DataTransfer | null, own: string): Promise<File | null> | null {
+  if (!data || data.getData(own)) return null
+  return leftOut(data)?.then((bytes) => (bytes.length ? new File([bytes.slice()], 'image.png', { type: 'image/png' }) : null)) ?? null
+}
+
+/** Says why a picture couldn't be pasted. */
+export const pasteFailed = (err: unknown) => platform.showError(err instanceof Error ? err.message : String(err), 'Couldn’t paste the picture')
 
 /**
  * The folder for a new picture, and how the note's links write it: the one the note's pictures are
