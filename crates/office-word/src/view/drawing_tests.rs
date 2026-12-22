@@ -605,3 +605,111 @@ fn a_repeated_header_row_repeats_its_floating_picture() {
     assert_eq!(first.len(), 1);
     assert_eq!(pictures(&v.paint(&mut host, 1).items), first);
 }
+
+/// A table placed at the left of the text, 100 by about 60 pixels.
+const FLOATING_TABLE: &str = r#"<w:tbl><w:tblPr><w:tblpPr w:horzAnchor="text" w:vertAnchor="text" w:tblpX="1" w:tblpY="1"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0"/><w:right w:w="0"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="1500"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="900"/></w:trPr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+
+/// Every line of `text` on a page: its left and right.
+fn spans(items: &[Item], word: &str) -> Vec<(f64, f64, f64)> {
+    items
+        .iter()
+        .filter_map(|i| if let Item::Text { x, y, w, text, .. } = i { text.contains(word).then_some((*y, *x, x + w)) } else { None })
+        .collect()
+}
+
+#[test]
+fn text_goes_between_a_floating_table_and_a_box() {
+    let mut host = FixedMeasurer::default();
+    // The table at 100 to 200, the box at 400 to 500.
+    let float = square(anchored(OVER, &at(("column", 300), ("paragraph", 0)), (100, 60), &shape(BOX, "", "")));
+    let words = "word ".repeat(60);
+    let body = format!("{FLOATING_TABLE}{}", float.replacen("<w:p>", &format!("<w:p><w:r><w:t>{words}</w:t></w:r>"), 1));
+    let mut v = WordView::open(&doc(&body, "<w:p/>")).unwrap();
+    let items = v.paint(&mut host, 0).items;
+    let lines = spans(&items, "word");
+    let beside: Vec<_> = lines.iter().filter(|l| l.0 < 155.0).collect();
+    assert!(beside.len() >= 3 && beside.iter().all(|l| l.1 >= 200.0 && l.2 <= 403.0), "{lines:?}");
+    assert!(lines.iter().any(|l| l.1 == 100.0 && l.2 > 450.0), "under both it's as wide as the page: {lines:?}");
+
+    // Typing lays it out as opening it does, and the box is still there.
+    v.set_selection(Selection::caret(Pos::new(Path::top(1), 0)));
+    v.insert_text("word ");
+    let typed = v.paint(&mut host, 0).items;
+    let mut fresh = WordView::open(&v.save().unwrap()).unwrap();
+    assert_eq!(drawn_text(&typed, (0.0, 0.0)), drawn_text(&fresh.paint(&mut host, 0).items, (0.0, 0.0)));
+}
+
+#[test]
+fn a_drop_cap_and_its_text_go_beside_a_box() {
+    let mut host = FixedMeasurer::default();
+    let float = square(anchored(OVER, &at(("column", 0), ("paragraph", 0)), (120, 100), &shape(BOX, "", "")));
+    let cap = r#"<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/></w:pPr><w:r><w:rPr><w:sz w:val="80"/></w:rPr><w:t>D</w:t></w:r></w:p>"#;
+    let mut v = WordView::open(&doc(&(float + cap + &para(&"word ".repeat(60))), "<w:p/>")).unwrap();
+    let items = v.paint(&mut host, 0).items;
+    let letter = spans(&items, "D")[0];
+    let lines = spans(&items, "word");
+    assert!(letter.1 >= 220.0, "{letter:?}");
+    assert!(lines[0].1 >= letter.2 - 0.01, "the text starts after the letter: {letter:?} {lines:?}");
+    assert_eq!(lines.last().unwrap().1, 100.0);
+}
+
+#[test]
+fn boxes_in_columns_are_placed_from_their_own_column() {
+    let mut host = FixedMeasurer::default();
+    let float = square(anchored(OVER, &at(("column", 0), ("paragraph", 0)), (80, 60), &shape(BOX, "", "")));
+    let words = "word ".repeat(30);
+    let two = r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="9000" w:h="12000"/><w:pgMar w:top="1500" w:right="1500" w:bottom="1500" w:left="1500" w:header="600" w:footer="600"/><w:cols w:num="2" w:space="300"/></w:sectPr></w:pPr></w:p>"#;
+    let second = float.replacen("<w:p>", &format!(r#"<w:p><w:r><w:br w:type="column"/></w:r><w:r><w:t>{words}</w:t></w:r>"#), 1);
+    let mut v = WordView::open(&doc(&(para(&words) + &second + two), "<w:p/>")).unwrap();
+    let items = v.paint(&mut host, 0).items;
+    // Columns 190 pixels wide, the second at 310.
+    let boxes: Vec<f64> =
+        items.iter().filter_map(|i| if let Item::Group { x, w, .. } = i { (*w == 80.0).then_some(*x) } else { None }).collect();
+    assert_eq!(boxes, [310.0], "drawn once, in its own column");
+    let right: Vec<_> = spans(&items, "word").into_iter().filter(|l| l.1 >= 300.0).collect();
+    assert!(right.iter().filter(|l| l.0 < 155.0).all(|l| l.1 >= 390.0), "beside the box: {right:?}");
+    assert!(right.iter().any(|l| l.1 == 310.0), "and under it: {right:?}");
+}
+
+#[test]
+fn a_box_in_a_header_names_the_pages_heading() {
+    let mut host = FixedMeasurer::default();
+    let mark = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+    let field = format!(
+        "<w:p>{}<w:r><w:instrText> STYLEREF Normal </w:instrText></w:r>{}<w:r><w:t>old</w:t></w:r>{}</w:p>",
+        mark("begin"),
+        mark("separate"),
+        mark("end")
+    );
+    let header = anchored(OVER, &at(("column", 0), ("paragraph", 0)), (200, 40), &shape(BOX, &boxed(&field), ""));
+    let heading = |t: &str| format!(r#"<w:p><w:pPr><w:pStyle w:val="Normal"/><w:pageBreakBefore/></w:pPr><w:r><w:t>{t}</w:t></w:r></w:p>"#);
+    let mut v = WordView::open(&doc(&(heading("One") + &heading("Two")), &header)).unwrap();
+    v.layout(&mut host);
+    let named: Vec<bool> = [("One", 0), ("Two", 1)]
+        .map(|(t, page)| {
+            let items = v.paint(&mut host, page).items;
+            let Some(Item::Group { items, .. }) = items.first() else { return false };
+            drawn_text(items, (0.0, 0.0)).iter().any(|x| x.2 == t)
+        })
+        .to_vec();
+    assert_eq!(named, [true, true], "{:?}", drawn_text(&v.paint(&mut host, 1).items, (0.0, 0.0)));
+}
+
+#[test]
+fn a_box_after_a_page_break_in_its_paragraph_is_on_the_next_page() {
+    let mut host = FixedMeasurer::default();
+    let float = square(anchored(OVER, &at(("column", 0), ("paragraph", 0)), (400, 100), &shape(BOX, "", "")));
+    let body = float.replacen("<w:p>", r#"<w:p><w:r><w:t>before</w:t><w:br w:type="page"/></w:r>"#, 1).replacen(
+        "</w:p>",
+        "<w:r><w:t>after</w:t></w:r></w:p>",
+        1,
+    );
+    let mut v = WordView::open(&doc(&body, "<w:p/>")).unwrap();
+    let boxes = |items: &[Item]| {
+        items.iter().filter_map(|i| if let Item::Group { y, h, .. } = i { (*h == 100.0).then_some(*y) } else { None }).collect::<Vec<_>>()
+    };
+    let first = v.paint(&mut host, 0).items;
+    let second = v.paint(&mut host, 1).items;
+    assert_eq!((boxes(&first), boxes(&second)), (vec![], vec![100.0]));
+    assert!(spans(&first, "before")[0].0 < 120.0 && spans(&second, "after")[0].0 > 200.0);
+}

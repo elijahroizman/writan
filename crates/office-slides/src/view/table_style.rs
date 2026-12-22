@@ -531,6 +531,7 @@ pub fn look(paint: &Paint, t: &Table, style: &TableStyle, width: f64) -> TableLo
                         borders: [None, None, None, None],
                         margins: [4.8, 9.6, 4.8, 9.6],
                         valign: 0,
+                        turn: 0,
                     };
                     let last_row = r + cell.row_span.max(1) as usize >= rows;
                     let last_col = c + cell.col_span.max(1) as usize >= ncols;
@@ -585,7 +586,7 @@ pub fn look(paint: &Paint, t: &Table, style: &TableStyle, width: f64) -> TableLo
         })
         .collect();
     let heights = t.rows.iter().map(|row| row.height.map(|h| (emu_px(h), false))).collect();
-    TableLook { columns, indent: 0.0, cells, heights, rtl: false }
+    TableLook { columns, indent: 0.0, cells, heights, rtl: false, float: None }
 }
 
 #[cfg(test)]

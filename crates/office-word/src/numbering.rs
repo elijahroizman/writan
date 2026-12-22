@@ -187,8 +187,10 @@ pub(crate) fn definition<'a>(root: &'a Element, list: &'a Element) -> &'a Elemen
 
 type Counted<'a> = (&'a str, &'a str, &'a [Level], usize, &'a [u32; 9]);
 
-/// The number formats [`format_number`] writes as Word does. It gives others as decimals.
-pub(crate) const FORMATS: [&str; 37] = [
+/// The number formats [`format_number`] writes as Word does. It gives others as decimals: Hindi
+/// letters and number words (`hindiVowels`, `hindiConsonants`, `hindiCounting`), `thaiLetters`,
+/// `vietnameseCounting`, `koreanDigital2`, `bahtText`, `dollarText` and `custom`.
+pub(crate) const FORMATS: [&str; 54] = [
     "decimal",
     "lowerLetter",
     "upperLetter",
@@ -196,14 +198,20 @@ pub(crate) const FORMATS: [&str; 37] = [
     "upperRoman",
     "decimalZero",
     "ordinal",
+    "cardinalText",
+    "ordinalText",
+    "hex",
     "ideographTraditional",
     "ideographZodiac",
+    "ideographZodiacTraditional",
     "hebrew2",
     "none",
     "bullet",
     "decimalEnclosedCircle",
+    "decimalEnclosedCircleChinese",
     "decimalEnclosedParen",
     "decimalEnclosedFullstop",
+    "ideographEnclosedCircle",
     "decimalFullWidth",
     "decimalFullWidth2",
     "decimalHalfWidth",
@@ -212,9 +220,16 @@ pub(crate) const FORMATS: [&str; 37] = [
     "chineseCounting",
     "chineseCountingThousand",
     "chineseLegalSimplified",
+    "ideographLegalTraditional",
+    "taiwaneseCounting",
+    "taiwaneseCountingThousand",
+    "taiwaneseDigital",
     "japaneseCounting",
+    "japaneseLegal",
+    "japaneseDigitalTenThousand",
     "koreanDigital",
     "koreanCounting",
+    "koreanLegal",
     "aiueo",
     "aiueoFullWidth",
     "iroha",
@@ -223,9 +238,13 @@ pub(crate) const FORMATS: [&str; 37] = [
     "chosung",
     "arabicAlpha",
     "arabicAbjad",
+    "hindiNumbers",
     "hebrew1",
     "chicago",
     "russianLower",
+    "russianUpper",
+    "thaiNumbers",
+    "thaiCounting",
 ];
 
 /// Where a paragraph stands in its list.
@@ -266,7 +285,7 @@ fn shown_format<'a>(own: &Level, level: &'a Level) -> &'a str {
 /// Whether [`format_number`] writes `n` as Word does, not in digits because the format has no more
 /// letters.
 fn writes(n: u32, format: &str) -> bool {
-    let digits = matches!(format, "decimal" | "decimalZero" | "decimalHalfWidth");
+    let digits = matches!(format, "decimal" | "decimalZero" | "decimalHalfWidth" | "hex");
     FORMATS.contains(&format) && (digits || format_number(n, format) != n.to_string())
 }
 
@@ -357,22 +376,37 @@ pub fn format_number(n: u32, format: &str) -> String {
         "upperRoman" => roman(n),
         "decimalZero" => format!("{n:02}"),
         "ordinal" => format!("{n}{}", ordinal_suffix(n)),
-        "ideographTraditional" => ideograph(n, "甲乙丙丁戊己庚辛壬癸"),
-        "ideographZodiac" => ideograph(n, "子丑寅卯辰巳午未申酉戌亥"),
+        "cardinalText" => spelled(n, false),
+        "ordinalText" => spelled(n, true),
+        "hex" => format!("{n:X}"),
+        "ideographTraditional" => ideograph(n, STEMS),
+        "ideographZodiac" => ideograph(n, BRANCHES),
+        // 甲子, 乙丑, … 癸亥: a stem and a branch together, sixty years round.
+        "ideographZodiacTraditional" if (1..=60).contains(&n) => {
+            let i = n as usize - 1;
+            STEMS.chars().nth(i % 10).into_iter().chain(BRANCHES.chars().nth(i % 12)).collect()
+        }
         "hebrew2" => hebrew_alphabet(n),
         "hebrew1" => hebrew_numeral(n),
-        "decimalEnclosedCircle" => sequence(n, "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳".chars()),
+        "decimalEnclosedCircle" | "decimalEnclosedCircleChinese" => sequence(n, "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳".chars()),
         "decimalEnclosedParen" => sequence(n, '⑴'..='⒇'),
         "decimalEnclosedFullstop" => sequence(n, '⒈'..='⒛'),
+        "ideographEnclosedCircle" => sequence(n, '㈠'..='㈩'),
         "decimalFullWidth" | "decimalFullWidth2" => digits(n, "０１２３４５６７８９"),
         "numberInDash" => format!("- {n} -"),
-        "ideographDigital" => digits(n, "〇一二三四五六七八九"),
-        "chineseCounting" if n >= 100 => digits(n, "〇一二三四五六七八九"),
-        "chineseCounting" | "chineseCountingThousand" => counting(n, "零一二三四五六七八九", "十百千", Ones::NotBeforeTen),
-        "chineseLegalSimplified" => counting(n, "零壹贰叁肆伍陆柒捌玖", "拾佰仟", Ones::Always),
-        "japaneseCounting" => counting(n, "〇一二三四五六七八九", "十百千", Ones::Never),
+        "ideographDigital" | "taiwaneseDigital" => digits(n, "〇一二三四五六七八九"),
+        "japaneseDigitalTenThousand" if n < 10000 => digits(n, "〇一二三四五六七八九"),
+        "chineseCounting" | "taiwaneseCounting" if n >= 100 => digits(n, "〇一二三四五六七八九"),
+        "chineseCounting" | "chineseCountingThousand" | "taiwaneseCounting" | "taiwaneseCountingThousand" => {
+            counting(n, "零一二三四五六七八九", "十百千", Ones::NotBeforeTen, true)
+        }
+        "chineseLegalSimplified" => counting(n, "零壹贰叁肆伍陆柒捌玖", "拾佰仟", Ones::Always, true),
+        "ideographLegalTraditional" => counting(n, "零壹貳參肆伍陸柒捌玖", "拾佰仟", Ones::Always, true),
+        "japaneseCounting" => counting(n, "〇一二三四五六七八九", "十百千", Ones::Never, false),
+        "japaneseLegal" => counting(n, "〇壱弐参四伍六七八九", "拾百阡", Ones::Always, false),
         "koreanDigital" => digits(n, "영일이삼사오육칠팔구"),
-        "koreanCounting" => counting(n, "영일이삼사오육칠팔구", "십백천", Ones::Never),
+        "koreanCounting" => counting(n, "영일이삼사오육칠팔구", "십백천", Ones::Never, false),
+        "koreanLegal" => korean_native(n),
         "aiueo" => sequence(n, "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜｦﾝ".chars()),
         "aiueoFullWidth" => {
             sequence(n, "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲン".chars())
@@ -384,13 +418,110 @@ pub fn format_number(n: u32, format: &str) -> String {
         "ganada" => sequence(n, "가나다라마바사아자차카타파하".chars()),
         "chosung" => sequence(n, "ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ".chars()),
         "russianLower" => sequence(n, "абвгдежзиклмнопрстуфхцчшщыэюя".chars()),
+        "russianUpper" => sequence(n, "АБВГДЕЖЗИКЛМНОПРСТУФХЦЧШЩЫЭЮЯ".chars()),
         "arabicAlpha" => arabic(n, "أبتثجحخدذرزسشصضطظعغفقكلمنهوي"),
         "arabicAbjad" => arabic(n, "أبجدهوزحطيكلمنسعفصقرشتثخذضظغ"),
+        // Word's "Hindi" digits are the ones Arabic is written with.
+        "hindiNumbers" => digits(n, "٠١٢٣٤٥٦٧٨٩"),
+        "thaiNumbers" => digits(n, "๐๑๒๓๔๕๖๗๘๙"),
+        "thaiCounting" => thai_counting(n),
         // Footnotes: *, †, ‡, §, then each twice.
         "chicago" if (1..=40).contains(&n) => sequence((n - 1) % 4 + 1, "*†‡§".chars()).repeat((n as usize - 1) / 4 + 1),
         "none" => String::new(),
         _ => n.to_string(),
     }
+}
+
+/// The ten heavenly stems and the twelve earthly branches.
+const STEMS: &str = "甲乙丙丁戊己庚辛壬癸";
+const BRANCHES: &str = "子丑寅卯辰巳午未申酉戌亥";
+
+/// `n` in English words as Word writes list numbers: "Twenty-One", "Twenty-First", up to
+/// 999,999. Word writes American English, with no "and": One Hundred One, as its `CardText` field
+/// writes "one hundred one".
+fn spelled(n: u32, ordinal: bool) -> String {
+    const ONES: &str = "Zero One Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve Thirteen Fourteen Fifteen Sixteen \
+                        Seventeen Eighteen Nineteen";
+    const TENS: &str = "_ _ Twenty Thirty Forty Fifty Sixty Seventy Eighty Ninety";
+    if n > 999_999 {
+        return n.to_string();
+    }
+    let word = |words: &'static str, i: u32| words.split(' ').nth(i as usize).unwrap_or_default();
+    let under_100 = |n: u32| match n {
+        0..=19 => word(ONES, n).to_string(),
+        _ if n.is_multiple_of(10) => word(TENS, n / 10).to_string(),
+        _ => format!("{}-{}", word(TENS, n / 10), word(ONES, n % 10)),
+    };
+    let under_1000 = |n: u32| {
+        let hundreds = (n >= 100).then(|| format!("{} Hundred", word(ONES, n / 100)));
+        let rest = (!n.is_multiple_of(100) || n == 0).then(|| under_100(n % 100));
+        hundreds.into_iter().chain(rest).collect::<Vec<_>>().join(" ")
+    };
+    let mut words = match (n / 1000, n % 1000) {
+        (0, low) => under_1000(low),
+        (high, 0) => format!("{} Thousand", under_1000(high)),
+        (high, low) => format!("{} Thousand {}", under_1000(high), under_1000(low)),
+    };
+    if ordinal {
+        let at = words.rfind([' ', '-']).map_or(0, |i| i + 1);
+        let last = match &words[at..] {
+            "One" => "First".to_string(),
+            "Two" => "Second".into(),
+            "Three" => "Third".into(),
+            "Five" => "Fifth".into(),
+            "Eight" => "Eighth".into(),
+            "Nine" => "Ninth".into(),
+            "Twelve" => "Twelfth".into(),
+            word if word.ends_with('y') => format!("{}ieth", &word[..word.len() - 1]),
+            word => format!("{word}th"),
+        };
+        words.replace_range(at.., &last);
+    }
+    words
+}
+
+/// `n` counted in Korean's own words, as Korean legal numbering does: 하나, 둘, … 열, 열하나, …
+/// 아흔아홉. There are no such words past 99.
+fn korean_native(n: u32) -> String {
+    const ONES: [&str; 10] = ["", "하나", "둘", "셋", "넷", "다섯", "여섯", "일곱", "여덟", "아홉"];
+    const TENS: [&str; 10] = ["", "열", "스물", "서른", "마흔", "쉰", "예순", "일흔", "여든", "아흔"];
+    if n == 0 || n > 99 {
+        return n.to_string();
+    }
+    format!("{}{}", TENS[(n / 10) as usize], ONES[(n % 10) as usize])
+}
+
+/// `n` in Thai words, up to 9999: หนึ่ง, สิบ, สิบเอ็ด, ยี่สิบ, ยี่สิบเอ็ด, หนึ่งร้อย.
+fn thai_counting(n: u32) -> String {
+    const DIGITS: [&str; 10] = ["ศูนย์", "หนึ่ง", "สอง", "สาม", "สี่", "ห้า", "หก", "เจ็ด", "แปด", "เก้า"];
+    if n == 0 || n > 9999 {
+        return n.to_string();
+    }
+    let mut out = String::new();
+    for (place, unit) in [(1000, "พัน"), (100, "ร้อย")] {
+        let digit = n / place % 10;
+        if digit > 0 {
+            out.push_str(DIGITS[digit as usize]);
+            out.push_str(unit);
+        }
+    }
+    let (tens, ones) = (n / 10 % 10, n % 10);
+    match tens {
+        0 => {}
+        1 => out.push_str("สิบ"),
+        2 => out.push_str("ยี่สิบ"),
+        _ => {
+            out.push_str(DIGITS[tens as usize]);
+            out.push_str("สิบ");
+        }
+    }
+    // A one after tens (or hundreds) is เอ็ด: สิบเอ็ด, หนึ่งร้อยเอ็ด.
+    match ones {
+        0 => {}
+        1 if n > 10 => out.push_str("เอ็ด"),
+        _ => out.push_str(DIGITS[ones as usize]),
+    }
+    out
 }
 
 fn hebrew_alphabet(n: u32) -> String {
@@ -428,8 +559,8 @@ enum Ones {
 }
 
 /// `n` as it's counted in Chinese, Japanese or Korean, up to 9999: 二百三十一. Chinese says the zero
-/// of 一百零一; Japanese (`〇`) and Korean don't.
-fn counting(n: u32, ten: &str, units: &str, ones: Ones) -> String {
+/// of 一百零一 (`zero`); Japanese and Korean don't.
+fn counting(n: u32, ten: &str, units: &str, ones: Ones, zero: bool) -> String {
     if n == 0 || n > 9999 {
         return n.to_string();
     }
@@ -442,7 +573,7 @@ fn counting(n: u32, ten: &str, units: &str, ones: Ones) -> String {
             skipped = !out.is_empty();
             continue;
         }
-        if skipped && ones != Ones::Never {
+        if skipped && zero {
             out.push(ten[0]);
         }
         skipped = false;
@@ -602,9 +733,46 @@ mod tests {
         assert_eq!(row("irohaFullWidth", &[1, 47]), "イ ス");
         assert_eq!(row("hebrew1", &[1, 15, 16, 30, 115, 500]), "א טו טז ל קטו תק");
         assert_eq!(row("chicago", &[1, 2, 4, 5]), "* † § **");
+        assert_eq!(row("russianUpper", &[1, 29, 30]), "А Я 30");
+        assert_eq!(row("hex", &[9, 10, 255]), "9 A FF");
+        assert_eq!(row("ideographZodiacTraditional", &[1, 2, 11, 60, 61]), "甲子 乙丑 甲戌 癸亥 61");
+        assert_eq!(row("ideographEnclosedCircle", &[1, 10, 11]), "㈠ ㈩ 11");
+        assert_eq!(row("decimalEnclosedCircleChinese", &[3]), "③");
+        assert_eq!(row("taiwaneseCountingThousand", &[11, 101]), "十一 一百零一");
+        assert_eq!(row("taiwaneseDigital", &[205]), "二〇五");
+        assert_eq!(row("ideographLegalTraditional", &[1, 10, 101]), "壹 壹拾 壹佰零壹");
+        assert_eq!(row("japaneseLegal", &[1, 10, 101, 2000]), "壱 壱拾 壱百壱 弐阡");
+        assert_eq!(row("japaneseDigitalTenThousand", &[12]), "一二");
+        assert_eq!(row("koreanLegal", &[1, 5, 10, 11, 20, 99, 100]), "하나 다섯 열 열하나 스물 아흔아홉 100");
+        assert_eq!(row("hindiNumbers", &[1, 20]), "١ ٢٠");
+        assert_eq!(row("thaiNumbers", &[1, 10]), "๑ ๑๐");
+        assert_eq!(
+            row("thaiCounting", &[1, 10, 11, 20, 21, 35, 100, 101, 1250]),
+            "หนึ่ง สิบ สิบเอ็ด ยี่สิบ ยี่สิบเอ็ด สามสิบห้า หนึ่งร้อย หนึ่งร้อยเอ็ด หนึ่งพันสองร้อยห้าสิบ"
+        );
         for format in FORMATS.iter().filter(|f| !matches!(**f, "none" | "bullet")) {
             assert!([0, 1, 1000, u32::MAX].iter().all(|n| (1..40).contains(&format_number(*n, format).chars().count())), "{format}");
         }
+    }
+
+    #[test]
+    fn numbers_in_english_words() {
+        let row = |format: &str, ns: &[u32]| ns.iter().map(|n| format_number(*n, format)).collect::<Vec<_>>().join(", ");
+        assert_eq!(
+            row("cardinalText", &[1, 2, 11, 20, 21, 99, 100, 101, 115, 1000, 1001, 21_000, 999_999, 1_000_000]),
+            "One, Two, Eleven, Twenty, Twenty-One, Ninety-Nine, One Hundred, One Hundred One, One Hundred Fifteen, One Thousand, \
+             One Thousand One, Twenty-One Thousand, Nine Hundred Ninety-Nine Thousand Nine Hundred Ninety-Nine, 1000000"
+        );
+        assert_eq!(
+            row("ordinalText", &[1, 2, 3, 4, 5, 8, 9, 12, 20, 21, 40, 100, 101, 1000, 1_000_000]),
+            "First, Second, Third, Fourth, Fifth, Eighth, Ninth, Twelfth, Twentieth, Twenty-First, Fortieth, One Hundredth, \
+             One Hundred First, One Thousandth, 1000000"
+        );
+        assert_eq!(
+            row("ordinal", &[1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 101, 111, 112]),
+            "1st, 2nd, 3rd, 4th, 11th, 12th, 13th, 21st, 22nd, 23rd, 101st, 111th, 112th"
+        );
+        assert_eq!(row("cardinalText", &[0]), "Zero");
     }
 
     #[test]

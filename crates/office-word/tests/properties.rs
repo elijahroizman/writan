@@ -249,7 +249,7 @@ fn enter_note(v: &mut WordView) -> bool {
         let (_, h) = v.page_size(page);
         let mut y = h - 1.0;
         while y > 0.0 {
-            if v.note_at(page, y).is_some() {
+            if v.note_at(page, 100.0, y).is_some() {
                 return v.edit_note(&mut host, page, 100.0, y);
             }
             y -= 2.0;
@@ -850,6 +850,9 @@ const FORMATS: &[&str] = &[
     "chineseCounting",
     "japaneseCounting",
     "koreanDigital",
+    "cardinalText",
+    "ordinalText",
+    "thaiCounting",
 ];
 
 proptest! {

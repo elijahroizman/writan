@@ -74,6 +74,7 @@ fn style_hash(s: &TextStyle) -> u64 {
     (s.color.rgb, s.color.alpha.to_bits(), s.highlight.map(|c| (c.rgb, c.alpha.to_bits()))).hash(&mut h);
     (&s.underline, s.strike.map(|x| x as u8), s.baseline.map(|x| x as u8), s.caps, s.small_caps, s.link, s.letter_spacing.to_bits())
         .hash(&mut h);
+    (s.raise.to_bits(), s.scale.to_bits(), s.outline).hash(&mut h);
     s.frame.as_ref().map(|f| (f.width.to_bits(), &f.color, f.style)).hash(&mut h);
     h.finish()
 }
@@ -107,6 +108,27 @@ pub enum ItemKind {
     },
     /// Kept in the text but not drawn (markup with nothing to show: a bookmark).
     Hidden,
+}
+
+impl ItemKind {
+    /// The style it's drawn in, for what's drawn as text.
+    pub fn style(&self) -> Option<StyleId> {
+        match self {
+            ItemKind::Text(s) | ItemKind::Tab(s) | ItemKind::Atomic { style: s, .. } => Some(*s),
+            _ => None,
+        }
+    }
+}
+
+/// Small text over other text (Word's phonetic guides, `w:ruby`), centered over it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ruby {
+    /// The [`ItemKind::Atomic`] it's over, by its `inline`.
+    pub inline: u32,
+    pub text: String,
+    pub style: StyleId,
+    /// From the baseline of the text under it up to its own.
+    pub raise: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -205,8 +227,28 @@ impl Float {
     }
 }
 
-/// The least room Word puts text in beside a float: an inch.
-const BESIDE_FLOAT: f64 = 96.0;
+/// Something in the way of text, a float or a table that floats: left and right, top and bottom.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Gap {
+    pub x: (f64, f64),
+    pub y: (f64, f64),
+    /// A table: it's on the page with the text it's anchored to, wherever that goes. A float has
+    /// its place on a page already, and text it moves down can go on to the next.
+    pub table: bool,
+}
+
+impl Gap {
+    fn of(f: &Float) -> Gap {
+        Gap { x: (f.left, f.right), y: (f.top, f.bottom), table: false }
+    }
+
+    pub fn down(self, dy: f64) -> Gap {
+        Gap { y: (self.y.0 + dy, self.y.1 + dy), ..self }
+    }
+}
+
+/// The least room Word puts text in beside something: an inch.
+const LEAST_BESIDE: f64 = 96.0;
 
 /// A paragraph to lay out. Lengths in pixels.
 #[derive(Clone, Debug, PartialEq)]
@@ -238,9 +280,8 @@ pub struct ParaSpec {
     pub mark: StyleId,
     /// Single spacing includes the font's line gap (Word's does; PowerPoint's doesn't).
     pub line_gap: bool,
-    /// The floats anchored here. While text is placed around them (`flow::settle`), also the ones
-    /// from paragraphs above that reach down to this one.
-    pub floats: Vec<Float>,
+    /// The drawings anchored here that text goes around, this paragraph's and the ones after.
+    pub drawings: Vec<Float>,
     /// Lines end only at breaks. One wider than the paragraph hangs over the side its alignment
     /// leaves free: both when centered, the left when right-aligned (PowerPoint's "wrap text" off).
     pub nowrap: bool,
@@ -249,6 +290,15 @@ pub struct ParaSpec {
     /// The page's line grid: each line takes a whole number of these heights, with its text in
     /// the middle, unless its height is set exactly.
     pub grid: Option<f64>,
+    /// The first this many lines leave this much room at their start, for a drop cap beside them.
+    pub beside: Option<(u32, f64)>,
+    /// Takes no room in the flow: it's drawn beside the start of the block after it (a drop cap).
+    pub floats: bool,
+    /// What else its lines go around, from the paragraphs before it and the tables that float: from
+    /// its box's left and its first line's top (see [`crate::floats`]).
+    pub around: Vec<Gap>,
+    /// Small text over some of the [`ItemKind::Atomic`] items.
+    pub rubies: Vec<Ruby>,
 }
 
 impl ParaSpec {
@@ -288,10 +338,14 @@ impl ParaSpec {
             label: None,
             mark: style,
             line_gap: true,
-            floats: Vec::new(),
+            drawings: Vec::new(),
             nowrap: false,
             frame: None,
             grid: None,
+            beside: None,
+            floats: false,
+            around: Vec::new(),
+            rubies: Vec::new(),
         }
     }
 
@@ -331,12 +385,19 @@ impl ParaSpec {
             (t.pos.to_bits(), t.kind as u8, t.leader).hash(&mut h);
         }
         self.label.as_ref().map(|l| (&l.text, l.style)).hash(&mut h);
-        for f in &self.floats {
+        for f in &self.drawings {
             (f.at, f.top.to_bits(), f.bottom.to_bits(), f.left.to_bits(), f.right.to_bits(), f.from_line).hash(&mut h);
         }
         (self.mark, self.line_gap, self.rtl, self.nowrap, self.grid.map(f64::to_bits)).hash(&mut h);
+        (self.beside.map(|(n, w)| (n, w.to_bits())), self.floats).hash(&mut h);
+        for g in &self.around {
+            ([g.x.0, g.x.1, g.y.0, g.y.1].map(f64::to_bits), g.table).hash(&mut h);
+        }
         let (above, below) = self.frame_room();
         (above.to_bits(), below.to_bits()).hash(&mut h);
+        for r in &self.rubies {
+            (r.inline, &r.text, r.style, r.raise.to_bits()).hash(&mut h);
+        }
         h.finish()
     }
 }
@@ -413,8 +474,10 @@ impl Frag {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     /// From the top of the paragraph (space before isn't counted). Below the line before, or
-    /// further down when the line moved past floats.
+    /// further down when it moved past what was in its way.
     pub top: f64,
+    /// Its top, or above it where it moved down past a table: the two go on the same page.
+    pub page_from: f64,
     pub height: f64,
     /// From the line's top.
     pub baseline: f64,
@@ -454,11 +517,9 @@ pub struct ParaLayout {
     pub space_after: f64,
     /// The lines' height, without the space before and after.
     pub height: f64,
-    /// Laid out with floats to keep out of.
-    pub avoids_floats: bool,
-    /// Where the floats placed from their line (see [`Float::from_line`]) have that line's top,
-    /// by where they're anchored: the line as it was before text moved out of their way.
-    pub anchor_lines: Vec<(u32, f64)>,
+    /// The tops of the lines floats are placed from, by the float's index, for those that aren't
+    /// placed from the paragraph's top: the lines as they were before text moved out of their way.
+    pub anchor_lines: Vec<(usize, f64)>,
 }
 
 /// What laying out needs: the host's measurer, the engine's cache in front of it, and the styles.
@@ -473,13 +534,15 @@ impl Ctx<'_> {
         let s = self.styles.get(style);
         let font = self.styles.font(style);
         let spacing = if s.letter_spacing != 0.0 { s.letter_spacing * text.chars().count() as f64 } else { 0.0 };
+        let scale = s.scale;
         spacing
-            + if s.caps || s.small_caps || s.symbols.is_some() {
-                let upper = s.transform(text).into_owned();
-                self.measure.width(self.host, font, &upper)
-            } else {
-                self.measure.width(self.host, font, text)
-            }
+            + scale
+                * if s.caps || s.small_caps || s.symbols.is_some() {
+                    let upper = s.transform(text).into_owned();
+                    self.measure.width(self.host, font, &upper)
+                } else {
+                    self.measure.width(self.host, font, text)
+                }
     }
 
     pub fn metrics(&mut self, style: StyleId) -> (Metrics, f64) {
@@ -493,6 +556,9 @@ impl Ctx<'_> {
             let full = Metrics { ascent: m.ascent * scale, descent: m.descent * scale, gap: m.gap * scale };
             let lifted = Metrics { ascent: m.ascent + shift, descent: m.descent - shift, gap: m.gap };
             (Metrics { ascent: full.ascent.max(lifted.ascent), descent: full.descent.max(lifted.descent), gap: m.gap * scale }, shift)
+        } else if shift != 0.0 {
+            // Raised or lowered text makes room for itself, as in Word.
+            (Metrics { ascent: m.ascent.max(m.ascent + shift), descent: m.descent.max(m.descent - shift), gap: m.gap }, shift)
         } else {
             (m, 0.0)
         }
@@ -531,56 +597,57 @@ enum PieceKind {
 
 /// Lays `spec` out across `width` pixels.
 pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
-    if !spec.floats.iter().any(|f| f.from_line) {
-        return lay_out(ctx, spec, width);
+    // Where it's placed from is known once there are lines: one after a page or column break in its
+    // paragraph is placed from the top of what comes after the break.
+    let bytes = spec.text.as_bytes();
+    let broken =
+        |f: &Float| bytes.iter().take(f.at as usize).any(|b| [crate::text::PAGE_BREAK, crate::text::COLUMN_BREAK].contains(&(*b as char)));
+    let waits: Vec<bool> = spec.drawings.iter().map(|f| f.from_line || broken(f)).collect();
+    let mut gaps = spec.around.clone();
+    gaps.extend(spec.drawings.iter().zip(&waits).filter(|(_, waits)| !**waits).map(|(f, _)| Gap::of(f)));
+    if !waits.contains(&true) {
+        return lay_out(ctx, spec, width, &gaps);
     }
     // Where the lines the floats are anchored on are, before text moves out of their way. Text
     // above them doesn't, unless one reaches up over it, which then moves them down.
-    let mut first = spec.clone();
-    first.floats.retain(|f| !f.from_line);
-    let before = lay_out(ctx, &first, width);
-    let anchor_lines: Vec<(u32, f64)> = spec
-        .floats
-        .iter()
-        .filter(|f| f.from_line)
-        .map(|f| {
-            let line = &before.lines[before.line_of(f.at, false)];
-            (f.at, line.top + line.bar().0)
-        })
-        .collect();
-    let mut placed = first;
-    placed.floats = spec.placed_floats(&anchor_lines).collect();
-    let mut out = lay_out(ctx, &placed, width);
-    out.anchor_lines = anchor_lines;
-    out
+    let before = lay_out(ctx, spec, width, &gaps);
+    let mut anchor_lines = Vec::new();
+    for (i, f) in spec.drawings.iter().enumerate().filter(|(i, _)| waits[*i]) {
+        let line = &before.lines[before.float_line(f)];
+        let top = line.top + if f.from_line { line.bar().0 } else { 0.0 };
+        anchor_lines.push((i, top));
+        gaps.push(Gap::of(f).down(top));
+    }
+    ParaLayout { anchor_lines, ..lay_out(ctx, spec, width, &gaps) }
 }
 
 impl ParaLayout {
     /// The line float `f` goes on a page with: the one it's placed from.
     pub fn float_line(&self, f: &Float) -> usize {
+        let line = self.line_of(f.at, false);
         if f.from_line {
-            self.line_of(f.at, false)
-        } else {
-            0
+            return line;
         }
+        // (Not one on another page or in another column.)
+        let breaks = |l: &Line| matches!(l.ends, LineEnd::PageBreak | LineEnd::ColumnBreak);
+        self.lines[..line].iter().rposition(breaks).map_or(0, |k| k + 1)
     }
 
-    /// Where the anchor of the floats in line `i` is: above the space the line moved down past, so
+    /// Where line `i` counts from for the page it goes on: above its floats, when it has any, so
     /// they go on the page they were placed on, whichever one the text goes on.
     pub fn anchor_top(&self, spec: &ParaSpec, i: usize) -> f64 {
-        let l = &self.lines[i];
-        if !spec.floats.iter().any(|f| self.float_line(f) == i) {
-            return l.top;
+        if !spec.drawings.iter().any(|f| self.float_line(f) == i) {
+            return self.lines[i].page_from;
         }
         i.checked_sub(1).map_or(0.0, |k| self.lines[k].top + self.lines[k].height)
     }
 }
 
 impl ParaSpec {
-    /// The floats where they go, with those placed from their line placed from where `lines`
+    /// The floats where they go, with those placed from a line placed from where `lines`
     /// ([`ParaLayout::anchor_lines`]) has it.
-    pub fn placed_floats<'a>(&'a self, lines: &'a [(u32, f64)]) -> impl Iterator<Item = Float> + 'a {
-        self.floats.iter().map(move |f| match lines.iter().find(|l| l.0 == f.at).filter(|_| f.from_line) {
+    pub fn placed_floats<'a>(&'a self, lines: &'a [(usize, f64)]) -> impl Iterator<Item = Float> + 'a {
+        self.drawings.iter().enumerate().map(move |(i, f)| match lines.iter().find(|l| l.0 == i) {
             Some(&(_, top)) => Float { from_line: false, ..f.down(top) },
             None => *f,
         })
@@ -590,13 +657,13 @@ impl ParaSpec {
 /// How many lines of a paragraph can turn out too tall for the place they were given beside floats.
 const MAX_TALLER: usize = 32;
 
-/// [`layout`], with every float placed from the paragraph's top.
-fn lay_out(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
+/// [`layout`], clear of `gaps`, measured from the paragraph's top.
+fn lay_out(ctx: &mut Ctx, spec: &ParaSpec, width: f64, gaps: &[Gap]) -> ParaLayout {
     // A line's height isn't known until what's on it is. One that reaches down into a float it
     // was thought to end above is laid out again as tall as it was.
     let mut taller = Vec::new();
     loop {
-        let (out, reaches) = lay_out_lines(ctx, spec, width, &taller);
+        let (out, reaches) = lay_out_lines(ctx, spec, width, gaps, &taller);
         match reaches {
             Some(line) if taller.len() < MAX_TALLER => taller.push(line),
             _ => return out,
@@ -606,7 +673,7 @@ fn lay_out(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
 
 /// Lays out the lines, taking the ones in `taller` (by index) to be that tall. Answers the first
 /// line that reaches into a float, and its height.
-fn lay_out_lines(ctx: &mut Ctx, spec: &ParaSpec, width: f64, taller: &[(usize, f64)]) -> (ParaLayout, Option<(usize, f64)>) {
+fn lay_out_lines(ctx: &mut Ctx, spec: &ParaSpec, width: f64, gaps: &[Gap], taller: &[(usize, f64)]) -> (ParaLayout, Option<(usize, f64)>) {
     let pieces = pieces(ctx, spec);
     let levels = bidi_levels(&bidi_text(ctx, spec), spec.rtl);
     let mut b = Builder {
@@ -621,7 +688,9 @@ fn lay_out_lines(ctx: &mut Ctx, spec: &ParaSpec, width: f64, taller: &[(usize, f
         pending_tabs: Vec::new(),
         levels,
         skipped: 0.0,
+        page_from: 0.0,
         room: (f64::NEG_INFINITY, f64::INFINITY),
+        gaps,
         taller,
         cleared: 0.0,
         reaches: None,
@@ -693,7 +762,6 @@ fn lay_out_lines(ctx: &mut Ctx, spec: &ParaSpec, width: f64, taller: &[(usize, f
         space_before: spec.space_before,
         space_after: spec.space_after,
         height,
-        avoids_floats: !spec.floats.is_empty(),
         anchor_lines: Vec::new(),
     };
     (out, reaches)
@@ -711,6 +779,7 @@ fn make_room(lines: &mut [Line], above: f64, below: f64) {
             l.height += above;
         } else {
             l.top += above;
+            l.page_from += above;
         }
         if i == last {
             l.filled = l.filled.or(Some((top, bottom)));
@@ -959,13 +1028,17 @@ struct Builder<'a, 'b, 'c> {
     /// Each byte's bidi embedding level, when the paragraph has any right-to-left text or
     /// direction (`None` for plain left-to-right text, which needs no reordering).
     levels: Option<Vec<u8>>,
-    /// How far this line moved down to clear floats, and the stretch it has between them, from
-    /// the start edge: no limit when there are none, as an indent can reach past the column.
+    /// How far this line moved down to clear what's in its way, and the stretch it has beside that,
+    /// from the start edge: no limit when nothing is, as an indent can reach past the column.
     skipped: f64,
     room: (f64, f64),
+    /// See [`Line::page_from`].
+    page_from: f64,
+    /// All that's in the paragraph's way.
+    gaps: &'a [Gap],
     /// See [`lay_out_lines`].
     taller: &'a [(usize, f64)],
-    /// How tall a line has a place clear of the floats here.
+    /// How tall a line has a clear place here.
     cleared: f64,
     reaches: Option<(usize, f64)>,
 }
@@ -1053,7 +1126,11 @@ fn visual_order(levels: &[u8]) -> Vec<usize> {
 
 impl Builder<'_, '_, '_> {
     fn left(&self, first: bool) -> f64 {
-        self.spec.indent_start + if first { self.spec.first_line } else { 0.0 }
+        let beside = self.spec.beside.filter(|(n, _)| self.lines.len() < *n as usize).map_or(0.0, |(_, w)| w);
+        let more = if first { self.spec.first_line } else { 0.0 };
+        // An indent counts from what's in the way when that reaches further. What hangs (a list
+        // number) doesn't go back over it.
+        (self.spec.indent_start + more.min(0.0)).max(self.room.0) + more.max(0.0) + beside
     }
 
     fn right(&self) -> f64 {
@@ -1063,16 +1140,25 @@ impl Builder<'_, '_, '_> {
         self.edge().max(self.x.min(self.width))
     }
 
-    /// Where this line's text ends: the end indent, or the float before it.
+    /// Where this line's text ends: the end indent, or what's in its way before it.
     fn edge(&self) -> f64 {
         (self.width - self.spec.indent_end).min(self.room.1)
     }
 
-    /// Finds the line about to start a place clear of the floats: the widest stretch beside them,
-    /// or below them.
-    fn clear_floats(&mut self, first: bool) {
-        (self.skipped, self.room) = (0.0, (f64::NEG_INFINITY, f64::INFINITY));
-        if self.spec.floats.is_empty() {
+    /// Where a gap is from the start edge, the right one in a right-to-left paragraph.
+    fn across(&self, g: &Gap) -> (f64, f64) {
+        if self.spec.rtl {
+            (self.width - g.x.1, self.width - g.x.0)
+        } else {
+            g.x
+        }
+    }
+
+    /// Finds the line about to start a place clear of what's in its way: the widest stretch beside
+    /// it, or below it.
+    fn clear_gaps(&mut self, first: bool) {
+        (self.skipped, self.room, self.page_from) = (0.0, (f64::NEG_INFINITY, f64::INFINITY), self.top);
+        if self.gaps.is_empty() {
             return;
         }
         let (m, _) = self.ctx.metrics(self.spec.mark);
@@ -1083,35 +1169,29 @@ impl Builder<'_, '_, '_> {
         let mut y = self.top;
         loop {
             self.skipped = y - self.top;
-            // From the start edge, the right one in a right-to-left paragraph.
-            let mut beside: Vec<(f64, f64, f64)> = self
-                .spec
-                .floats
-                .iter()
-                .filter(|f| f.top < y + height - 0.01 && f.bottom > y + 0.01)
-                .map(|f| if self.spec.rtl { (self.width - f.right, self.width - f.left, f.bottom) } else { (f.left, f.right, f.bottom) })
-                .filter(|f| f.0 < end && f.1 > start)
-                .collect();
-            if beside.is_empty() {
-                return;
-            }
-            beside.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let gaps = self.gaps.iter().filter(|g| g.y.0 < y + height - 0.01 && g.y.1 > y + 0.01);
+            let mut beside: Vec<((f64, f64), &Gap)> = gaps.map(|g| (self.across(g), g)).filter(|(x, _)| x.0 < end && x.1 > start).collect();
+            beside.sort_by(|a, b| a.0 .0.total_cmp(&b.0 .0));
+            let Some(&(_, next)) = beside.iter().min_by(|a, b| a.1.y.1.total_cmp(&b.1.y.1)) else { return };
             let mut widest = (start, start);
             let mut from = start;
-            for f in &beside {
-                if f.0 - from > widest.1 - widest.0 {
-                    widest = (from, f.0);
+            for &((left, right), _) in &beside {
+                if left - from > widest.1 - widest.0 {
+                    widest = (from, left);
                 }
-                from = from.max(f.1);
+                from = from.max(right);
             }
             if end - from > widest.1 - widest.0 {
                 widest = (from, end);
             }
-            if widest.1 - widest.0 >= BESIDE_FLOAT {
+            if widest.1 - widest.0 >= LEAST_BESIDE.min(end - start) - 0.01 {
                 self.room = widest;
                 return;
             }
-            y = beside.iter().map(|f| f.2).fold(f64::MAX, f64::min);
+            if !next.table && self.page_from == y {
+                self.page_from = next.y.1;
+            }
+            y = next.y.1;
         }
     }
 
@@ -1122,13 +1202,12 @@ impl Builder<'_, '_, '_> {
     fn start_line(&mut self, first: bool) {
         self.frags.clear();
         self.pending_tabs.clear();
-        self.clear_floats(first);
-        self.x = self.left(first).max(self.room.0);
+        self.clear_gaps(first);
+        self.x = self.left(first);
         if first {
             if let Some(label) = &self.spec.label {
-                // The label hangs at the first line's indent; the text starts at the paragraph's
-                // indent, or the next tab stop if the label runs past it (Word's tab after the
-                // number).
+                // The label hangs at the first line's indent; the text starts at the next stop after
+                // it, the paragraph's indent or a tab stop (Word's tab after the number).
                 let w = self.ctx.width(label.style, &label.text);
                 let at = self.x;
                 self.frags.push(Frag {
@@ -1140,8 +1219,7 @@ impl Builder<'_, '_, '_> {
                     space: 0.0,
                     rtl: false,
                 });
-                let after = at + w;
-                self.x = if after < self.spec.indent_start - 0.5 { self.spec.indent_start } else { self.next_stop(after).pos };
+                self.x = self.next_stop(at + w).pos;
             }
             if let (Some(label), Some(_)) = (self.frags.first(), self.spec.line_em) {
                 // PowerPoint has no tab after a label: text follows one that's wider than its indent.
@@ -1324,6 +1402,9 @@ impl Builder<'_, '_, '_> {
     }
 
     fn place_tab(&mut self, p: &Piece, style: StyleId) {
+        // Text after a center or right tab moves back from its stop, so the next stop counts from
+        // where that text really ends.
+        self.resolve_tabs();
         let Tab { pos: stop, kind, leader } = self.next_stop(self.x);
         // A stop that's set can be past the right indent, up to the margin: a contents entry's page
         // number, with the text kept clear of the numbers.
@@ -1335,7 +1416,6 @@ impl Builder<'_, '_, '_> {
             self.start_line(false);
             return self.place_tab(p, style);
         }
-        self.resolve_tabs();
         let width = if kind == TabKind::Left { (stop - self.x).max(0.0) } else { 0.0 };
         if kind != TabKind::Left {
             self.pending_tabs.push((self.frags.len(), stop, kind));
@@ -1584,6 +1664,13 @@ impl Builder<'_, '_, '_> {
                     descent = descent.max(m.descent);
                     gap = gap.max(m.gap);
                     any = true;
+                    // A phonetic guide makes room for itself above the line.
+                    if let FragKind::Atomic { inline, .. } = &f.kind {
+                        if let Some(r) = self.spec.rubies.iter().find(|r| r.inline == *inline) {
+                            let (m, _) = self.ctx.metrics(r.style);
+                            ascent = ascent.max(r.raise + m.ascent);
+                        }
+                    }
                 }
                 FragKind::Object { height, depth, .. } => {
                     object = object.max(*height);
@@ -1656,16 +1743,29 @@ impl Builder<'_, '_, '_> {
         let filled = picture_sets_height.then(|| ((baseline - ascent).clamp(0.0, height), (baseline + text_descent).clamp(0.0, height)));
         let top = self.top + self.skipped;
         if self.reaches.is_none() && height > self.cleared + 0.01 {
-            let (from, to) = (self.left(first).max(self.room.0), self.edge());
-            let hit = |f: &Float| {
-                let (left, right) = if self.spec.rtl { (self.width - f.right, self.width - f.left) } else { (f.left, f.right) };
-                f.top < top + height - 0.01 && f.bottom > top + 0.01 && left < to && right > from
+            let (from, to) = (self.left(first), self.edge());
+            let hit = |g: &Gap| {
+                let (left, right) = self.across(g);
+                g.y.0 < top + height - 0.01 && g.y.1 > top + 0.01 && left < to && right > from
             };
-            if self.spec.floats.iter().any(hit) {
+            if self.gaps.iter().any(hit) {
                 self.reaches = Some((self.lines.len(), height));
             }
         }
-        self.lines.push(Line { top, height, baseline, start, end, text_end: end_start, frags, ends, origin, bidi, filled });
+        self.lines.push(Line {
+            top,
+            page_from: self.page_from,
+            height,
+            baseline,
+            start,
+            end,
+            text_end: end_start,
+            frags,
+            ends,
+            origin,
+            bidi,
+            filled,
+        });
         self.top = top + height;
         self.line_start = end;
     }
@@ -2052,10 +2152,9 @@ mod tests {
         assert_eq!(lines_text(&spec, &l), vec!["aaaa bbbb cccc ", "dddd"]);
         // A float over the left of the first line moves it right; the second line is clear.
         let float = Float { at: 0, top: 0.0, bottom: 5.0, left: -10.0, right: 10.0, from_line: false };
-        let spec = ParaSpec { floats: vec![float], ..ParaSpec::plain("aaaa bbbb cccc dddd eeee ffff gggg hhhh", s) };
+        let spec = ParaSpec { drawings: vec![float], ..ParaSpec::plain("aaaa bbbb cccc dddd eeee ffff gggg hhhh", s) };
         let l = layout(&mut ctx, &spec, 200.0);
         assert_eq!(l.lines[0].frags[0].x, 10.0);
-        assert!(l.avoids_floats);
     }
 
     #[test]
@@ -2064,9 +2163,9 @@ mod tests {
         let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
         // Two words a line; anchored at "cccc", on the second line, and as wide as the text.
         let float = Float { at: 10, top: 0.0, bottom: 30.0, left: f64::MIN, right: f64::MAX, from_line: true };
-        let spec = ParaSpec { floats: vec![float], ..ParaSpec::plain("aaaa bbbb cccc dddd eeee ffff", s) };
+        let spec = ParaSpec { drawings: vec![float], ..ParaSpec::plain("aaaa bbbb cccc dddd eeee ffff", s) };
         let l = layout(&mut ctx, &spec, 45.0);
-        assert_eq!(l.anchor_lines, vec![(10, 10.0)]);
+        assert_eq!(l.anchor_lines, vec![(0, 10.0)]);
         // The first line stays; the second goes below the float.
         assert_eq!((l.lines[0].top, l.lines[1].top), (0.0, 40.0));
         assert_eq!((l.anchor_top(&spec, 0), l.anchor_top(&spec, 1)), (0.0, 10.0));
@@ -2112,6 +2211,17 @@ mod tests {
         let l = layout(&mut ctx, &spec, 500.0);
         assert_eq!(l.lines[0].frags[0].x, 0.0);
         assert_eq!(l.lines[0].frags[1].x, 24.0);
+
+        // A stop between the label and the indent comes first.
+        spec.tabs = vec![Tab { pos: 18.0, kind: TabKind::Left, leader: None }];
+        assert_eq!(layout(&mut ctx, &spec, 500.0).lines[0].frags[1].x, 18.0);
+
+        // Left, center and right, as headers and footers have them.
+        let mut spec = ParaSpec::plain("a\tbb\tccc", s);
+        spec.tabs = vec![Tab { pos: 200.0, kind: TabKind::Center, leader: None }, Tab { pos: 400.0, kind: TabKind::Right, leader: None }];
+        let l = layout(&mut ctx, &spec, 400.0);
+        let (b, c) = (&l.lines[0].frags[2], &l.lines[0].frags[4]);
+        assert_eq!((l.lines.len(), b.x + b.width / 2.0, c.x + c.width), (1, 200.0, 400.0));
     }
 
     /// Contents entries as Word sets them: a number, a tab to the hanging indent, the text kept
@@ -2215,7 +2325,7 @@ mod tests {
         spec.spacing = Spacing::Multiple(1.5);
         let l = layout(&mut ctx, &spec, 500.0);
         assert_eq!((l.lines[0].height, l.lines[0].baseline), (63.0, 61.0));
-        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0 };
+        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0, wrapped: false };
         assert_eq!(caret_rect(&mut ctx, &p, 0.0, 0.0, 0, false), (0.0, 21.0, 40.0));
         assert_eq!(selection_rects(&mut ctx, &p, 0.0, 0.0, 0, 3, false), vec![(0.0, 21.0, 50.0, 40.0)]);
         // Text beside it: down to the bottom of the text.
@@ -2226,7 +2336,7 @@ mod tests {
         ];
         spec.spacing = Spacing::Multiple(1.5);
         let l = layout(&mut ctx, &spec, 500.0);
-        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0 };
+        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0, wrapped: false };
         assert_eq!(caret_rect(&mut ctx, &p, 0.0, 0.0, 4, false), (55.0, 21.0, 42.0));
         // Text taller than a small picture: the whole line, as before.
         let mut spec = ParaSpec::plain("a\u{FFFC}", s);
@@ -2237,7 +2347,7 @@ mod tests {
         spec.spacing = Spacing::Multiple(1.5);
         let l = layout(&mut ctx, &spec, 500.0);
         assert_eq!(l.lines[0].filled, None);
-        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0 };
+        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0, wrapped: false };
         assert_eq!(caret_rect(&mut ctx, &p, 0.0, 0.0, 0, false), (0.0, 0.0, 15.0));
     }
 
@@ -2282,6 +2392,7 @@ mod tests {
                         layout: Arc::new(l.clone()),
                         keep: Keep::default(),
                         y: 3.0,
+                        wrapped: false,
                     };
                     for (li, line) in l.lines.iter().enumerate().filter(|(_, line)| line.frags.is_empty()) {
                         let base = indent_start + if li == 0 { first_line } else { 0.0 };
@@ -2550,7 +2661,14 @@ mod tests {
         spec.rtl = true;
         spec.align = Align::Right;
         let l = layout(&mut ctx, &spec, 100.0);
-        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec.clone()), layout: Arc::new(l), keep: Keep::default(), y: 0.0 };
+        let p = ParaBox {
+            path: Path::top(0),
+            spec: Arc::new(spec.clone()),
+            layout: Arc::new(l),
+            keep: Keep::default(),
+            y: 0.0,
+            wrapped: false,
+        };
         // From the second Hebrew letter to the middle of the English: two pieces apart.
         let from = 2;
         let to = "אבג a".len() as u32;
