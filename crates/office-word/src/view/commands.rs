@@ -5,7 +5,7 @@ use office_core::drawing::{Color, ColorBase, Rgb};
 use office_core::model::{Block, Body, Cell, Image, Inline, Link, Origin, Paragraph, Row, RunProps, Strike, Table};
 use office_core::units::{Emu, FontSize, Percent};
 use office_core::xml::{ns, Element};
-use office_engine::collab;
+use office_engine::collab::{self, Stays};
 use office_engine::edit::{self, Edit, Splice};
 use office_engine::flow::ParaBox;
 use office_engine::measure::Measurer;
@@ -548,74 +548,91 @@ impl WordView {
         std::mem::take(&mut self.external_steps)
     }
 
+    /// Undoes the last change made here that can be. One that can't, since someone else changed
+    /// the same thing after it, is let go for the one before it (see [`Self::undo_stays`]).
     pub fn undo(&mut self) -> bool {
-        self.caret_near = None;
-        let Some(e) = self.history.undo() else { return false };
-        let mut external = Vec::new();
-        let mut steps = Vec::new();
-        for step in e.steps.iter().rev() {
-            match step {
-                WStep::External(payload) => external.push(payload.clone()),
-                _ => steps.push(step.clone()),
+        self.undo_stays = Stays::Nothing;
+        loop {
+            match self.step_back(true) {
+                Some(false) => {}
+                done => return done.is_some(),
             }
         }
-        if self.replica.is_some() {
-            let replay: Vec<WStep> = steps.iter().map(WStep::inverse).collect();
-            if !replay.is_empty() && !collab::undoing(self, e.undoes, |v| v.shared_replay(replay)) {
-                return false;
-            }
-        } else {
-            for step in &steps {
-                self.undo_step(step);
-                self.note_step(step, true);
-            }
-            let undone: Vec<WStep> = steps.iter().map(WStep::inverse).collect();
-            collab::undoing(self, e.undoes, |v| v.replayed_alone(&undone));
-            if !external.is_empty() || steps.iter().any(|s| self.restores_note(s, true)) {
-                self.journal_invalidate();
-            }
-        }
-        self.external_steps = external;
-        self.unrecorded = false;
-        self.revisions_unchecked = false;
-        self.story = e.before.0;
-        self.sel = self.clamp(e.before.1);
-        self.stale = true;
-        true
     }
 
+    /// Redoes the last change undone that can be, as [`Self::undo`] undoes.
     pub fn redo(&mut self) -> bool {
-        self.caret_near = None;
-        let Some(e) = self.history.redo() else { return false };
-        let mut external = Vec::new();
-        let mut steps = Vec::new();
-        for step in &e.steps {
-            match step {
-                WStep::External(payload) => external.push(payload.clone()),
-                _ => steps.push(step.clone()),
+        self.undo_stays = Stays::Nothing;
+        loop {
+            match self.step_back(false) {
+                Some(false) => {}
+                done => return done.is_some(),
             }
         }
-        if self.replica.is_some() {
-            if !steps.is_empty() && !collab::undoing(self, e.undoes, |v| v.shared_replay(steps)) {
-                return false;
+    }
+
+    /// What the last undo or redo left as it is, since someone else changed it after.
+    pub fn undo_stays(&self) -> Stays {
+        self.undo_stays
+    }
+
+    /// Undoes (or redoes) the last entry: `None` when there's none, `Some(false)` when nothing of
+    /// it could be.
+    fn step_back(&mut self, undo: bool) -> Option<bool> {
+        self.caret_near = None;
+        let e = if undo { self.history.undo() } else { self.history.redo() }?;
+        let (outside, mut steps): (Vec<WStep>, Vec<WStep>) = e.steps.iter().cloned().partition(|s| matches!(s, WStep::External(_)));
+        if undo {
+            steps = steps.iter().rev().map(WStep::inverse).collect();
+        }
+        let to = if undo { &e.before } else { &e.after };
+        let mut caret = None;
+        if self.replica.is_some() || self.history.is_mixed(&e) {
+            if !steps.is_empty() {
+                let whole = e.undoes.is_some();
+                let done = collab::undoing(self, e.undoes.clone(), |v| v.shared_replay(steps.clone(), whole));
+                let same = |(a, b): (&WStep, &WStep)| matches!((a, b), (WStep::Text(_, a), WStep::Text(_, b)) if a.container == b.container && a.index == b.index && a.inserted == b.inserted);
+                if done.len() != steps.len() || !done.iter().zip(&steps).all(same) {
+                    caret = done.last().and_then(super::collab::caret_after);
+                }
+                // What puts the document back as it is now, wherever that is.
+                let mut kept = if undo { done.iter().rev().map(WStep::inverse).collect() } else { done.clone() };
+                if !done.is_empty() {
+                    kept.extend(outside.iter().cloned());
+                }
+                if undo {
+                    self.history.undone(kept);
+                } else {
+                    self.history.redone(kept);
+                }
+                if done.is_empty() {
+                    return Some(false);
+                }
             }
         } else {
             for step in &steps {
                 self.redo_step(step);
                 self.note_step(step, false);
             }
-            collab::undoing(self, e.undoes, |v| v.replayed_alone(&steps));
-            if !external.is_empty() || steps.iter().any(|s| self.restores_note(s, false)) {
+            collab::undoing(self, e.undoes.clone(), |v| v.replayed_alone(&steps));
+            if steps.iter().any(|s| self.restores_note(s, false)) {
                 self.journal_invalidate();
             }
         }
-        self.external_steps = external;
+        if !outside.is_empty() {
+            self.journal_invalidate();
+        }
+        let payload = |s: WStep| if let WStep::External(p) = s { Some(p) } else { None };
+        self.external_steps = outside.into_iter().filter_map(payload).collect();
+        if undo {
+            self.external_steps.reverse();
+        }
         self.unrecorded = false;
         self.revisions_unchecked = false;
-        self.story = e.after.0;
-        self.sel = self.clamp(e.after.1);
+        self.story = to.0;
+        self.sel = self.clamp(caret.map_or_else(|| to.1.clone(), Selection::caret));
         self.stale = true;
-        true
+        Some(true)
     }
 
     pub(crate) fn undo_step(&mut self, step: &WStep) {

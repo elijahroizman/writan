@@ -503,6 +503,8 @@ pub struct SheetsView {
     pub(crate) replica: Option<office_engine::collab::Replica<CStep>>,
     /// The changes made since an agent's first, to undo the agent's (see `agents`).
     pub(crate) trail: Option<office_engine::trail::Trail<CStep>>,
+    /// What the last undo or redo left as it is, since someone else changed it after.
+    pub(crate) undo_stays: office_engine::collab::Stays,
     /// The agents' rows and columns the last few undos took back, by the change to the sheet
     /// (`undone_key`), to find where what was typed on one goes if it's dropped.
     undone: Vec<(String, Vec<Shift>)>,
@@ -654,6 +656,7 @@ impl SheetsView {
             others_changed: false,
             replica: None,
             trail: None,
+            undo_stays: Default::default(),
             undone: Vec::new(),
             journal: None,
         }

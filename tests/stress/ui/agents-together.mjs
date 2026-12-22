@@ -234,20 +234,36 @@ try {
   check('redo puts the change back', !redo.error && redo.text.startsWith('Redone'), redo.text)
   await b.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Introduction'))
   check('everyone gets the redone change', true)
-  // Someone else changes what the agent wrote: its undo leaves their change and says so.
+  // Someone else adds to what the agent wrote: its undo takes back its own words and leaves theirs.
   await codex.call('replace_paragraphs', { document: docA, from: 2, text: 'Budget line' })
   await b.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Budget line'))
-  await b.page.evaluate(() => {
-    const e = window.__docxEditor
-    const p = JSON.parse(e.doc.paragraphs())[1]
-    e.run({ cmd: 'select', anchor: [p.path, p.text.length], focus: [p.path, p.text.length] })
-    e.run({ cmd: 'insertText', text: ' by Bo' })
-  })
+  // Bo types over `from` to `to` of the second paragraph, from its end when they're left out.
+  const boTypes = async (text, from, to) => {
+    await b.page.evaluate(([text, from, to]) => {
+      const e = window.__docxEditor
+      const p = JSON.parse(e.doc.paragraphs())[1]
+      e.run({ cmd: 'select', anchor: [p.path, from ?? p.text.length], focus: [p.path, to ?? p.text.length] })
+      e.run({ cmd: 'insertText', text })
+    }, [text, from, to])
+    await a.page.waitForFunction((t) => document.querySelector('.docx-pages')?.textContent?.includes(t), text)
+    await new Promise((r) => setTimeout(r, 1000))
+  }
+  await boTypes(' by Bo')
+  const second = async () => /^\[2[^\]]*\] (.*)$/m.exec((await codex.call('read_document', { document: docA })).text)?.[1]
+  check('what Bo added stays his', (await second()) === '{by Bo} Budget line by Bo', await second())
+  const apart = await codex.call('undo', { document: docA })
+  check('undo takes back the agent’s words around someone else’s', apart.text.startsWith('Undone.') && (await second())?.endsWith('Budget for the budget review. by Bo'), `${apart.text} ${await second()}`)
+  const again = await codex.call('redo', { document: docA })
+  check('and redo puts them back', !again.error && (await second())?.endsWith('Budget line by Bo'), `${again.text} ${await second()}`)
+  // Someone else changes the agent's own words: that change stays, and undo says so.
+  await boTypes('row', 7, 11)
+  const refused = await codex.call('undo', { document: docA })
+  check('undo over someone else’s change says it stays', refused.text.includes('Your last change stays, since someone else has changed that part'), refused.text)
+  check('and Bo’s change stays, as his', (await second()) === '{by Bo} Budget row by Bo', await second())
+  await codex.call('redo', { document: docA })
+  await b.page.evaluate(() => window.__docxEditor.run({ cmd: 'undo' }))
   await a.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Budget line by Bo'))
   await new Promise((r) => setTimeout(r, 1000))
-  const refused = await codex.call('undo', { document: docA })
-  check('undo over someone else’s change says it couldn’t', refused.text.startsWith('Couldn’t undo'), refused.text)
-  check('and Bo’s change stays, as his', (await codex.call('read_document', { document: docA })).text.includes('[2] {by Bo} Budget line by Bo'))
   // ── Paragraph ids, who wrote what before an agent came, catching up, and who comes and goes
   const idOf = (text, line) => new RegExp(`\\[(\\d+) (#[a-z0-9-]+)\\][^\\n]*${line}`).exec(text)
   const readA = (await codex.call('read_document', { document: docA })).raw

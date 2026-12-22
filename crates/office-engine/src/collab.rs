@@ -59,6 +59,21 @@ pub trait Shared {
     /// changed since isn't known: the layer may look for the content nearby. Returns the step
     /// as applied here. Neither records nor sends it.
     fn take_step(&mut self, step: &Value, since: Option<&[(bool, &Self::Step)]>) -> Option<Self::Step>;
+    /// Undoes or redoes with `step`, which this copy's history kept, where what it changes is now.
+    /// Someone may have changed that since: then the two merge, as two changes at once do, or with
+    /// `whole` it stays.
+    fn take_back(&mut self, step: &Self::Step, _whole: bool) -> Back<Self::Step> {
+        let step = self.send_step(step);
+        self.take_step(&step, None).map_or(Back::Stays, Back::Done)
+    }
+    /// Whether two steps of one entry in the history change different things, so that one can be
+    /// undone where the other can't.
+    fn apart(&self, _a: &Self::Step, _b: &Self::Step) -> bool {
+        false
+    }
+    /// Moves where this copy's history says its steps are past `others`, steps just applied from
+    /// another copy under `own`, those made here that are still on their way.
+    fn history_past(&mut self, _others: &[Self::Step], _own: &[Self::Step]) {}
     /// Takes back a step this copy applied, without recording or sending it.
     fn revert_step(&mut self, step: &Self::Step);
     fn doc(&mut self) -> &mut Document;
@@ -88,6 +103,37 @@ pub trait Shared {
     fn shifts(&self, _step: &Self::Step) -> bool {
         false
     }
+}
+
+/// What came of undoing or redoing one step (see [`Shared::take_back`]).
+pub enum Back<S> {
+    /// It's taken back, as this step.
+    Done(S),
+    /// Some of it is, as this step, and the rest stays.
+    Part(S),
+    /// Nothing of it was left.
+    Gone,
+    /// It stays, since someone changed the same thing after it.
+    Stays,
+}
+
+/// What the last undo or redo left as it is, since someone else changed the same thing after.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stays {
+    #[default]
+    Nothing,
+    /// Some of the change it undid.
+    Some,
+    /// All of a change, so it went on to the one before.
+    All,
+}
+
+/// What came of undoing or redoing an entry of the history.
+pub struct Replayed<S> {
+    /// The steps as applied, to send.
+    pub done: Vec<S>,
+    /// Some of it stays, since someone changed the same thing after it.
+    pub stays: bool,
 }
 
 /// A change made here that the relay hasn't sent back yet. Only the first is ever out with the
@@ -877,6 +923,9 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 r.pending.push_back(p);
             }
             v.restore(mark, &moved);
+            if !moved.is_empty() {
+                v.history_past(&moved, &now);
+            }
             true
         };
     *v.replica() = Some(r);
@@ -923,23 +972,45 @@ fn apply<V: Shared>(v: &mut V, body: &Value, media: &mut HashSet<String>, since:
 }
 
 /// Undoes or redoes `steps` (already reversed for undo) where the document is now, which other
-/// copies may have changed: each goes through the same check as a step from another copy, and
-/// none applies unless all do. Returns the steps as applied, to send.
-pub fn replay<V: Shared>(v: &mut V, steps: &[V::Step]) -> Option<Vec<V::Step>> {
-    let sent: Vec<Value> = steps.iter().map(|s| v.send_step(s)).collect();
-    let mut done = Vec::new();
-    for s in &sent {
-        match v.take_step(s, None) {
-            Some(step) => done.push(step),
-            None => {
-                for s in done.iter().rev() {
-                    v.revert_step(s);
+/// copies may have changed. What someone changed since stays, with the steps that aren't
+/// [apart](Shared::apart) from it. With `whole`, each step has to find what it changes just as it
+/// was, and none applies unless all do.
+pub fn replay<V: Shared>(v: &mut V, steps: &[V::Step], whole: bool) -> Replayed<V::Step> {
+    let mut left: Vec<&V::Step> = steps.iter().collect();
+    let mut stays = false;
+    loop {
+        let (mut done, mut stuck) = (Vec::new(), Vec::new());
+        for (i, step) in left.iter().enumerate() {
+            match v.take_back(step, whole) {
+                Back::Done(step) => done.push(step),
+                Back::Part(step) => {
+                    stays = true;
+                    done.push(step);
+                    if left.iter().enumerate().any(|(k, other)| k != i && !v.apart(left[i], other)) {
+                        stuck.push(i);
+                    }
                 }
-                return None;
+                Back::Gone => {}
+                Back::Stays => stuck.push(i),
             }
         }
+        if stuck.is_empty() {
+            return Replayed { done, stays };
+        }
+        stays = true;
+        done.iter().rev().for_each(|s| v.revert_step(s));
+        if whole {
+            return Replayed { done: Vec::new(), stays };
+        }
+        // Again without what's stuck, and what goes with it.
+        let mut at = 0;
+        while let Some(&i) = stuck.get(at) {
+            let with = (0..left.len()).filter(|k| !stuck.contains(k) && !v.apart(left[i], left[*k])).collect::<Vec<_>>();
+            stuck.extend(with);
+            at += 1;
+        }
+        left = left.into_iter().enumerate().filter(|(i, _)| !stuck.contains(i)).map(|(_, s)| s).collect();
     }
-    Some(done)
 }
 
 /// Local crash-recovery op journal, independent of live collaboration's [`Replica`].

@@ -10,7 +10,7 @@ use office_core::model::{
 };
 use office_core::units::{Angle, Emu, FontSize};
 use office_core::xml::{ns, Element};
-use office_engine::collab;
+use office_engine::collab::{self, Stays};
 use office_engine::display::{self, Rect};
 use office_engine::edit::{self, Edit};
 use office_engine::flow::{self, FlowLayout};
@@ -204,32 +204,60 @@ impl SlidesView {
         self.record(vec![step], sel, None);
     }
 
+    /// Undoes the last change made here that can be. One that can't, since someone else changed
+    /// the same thing after it, is let go for the one before it (see [`Self::undo_stays`]).
     pub fn undo(&mut self) -> bool {
-        let Some(e) = self.history.undo() else { return false };
-        if self.replica.is_some() {
-            let steps = e.steps.iter().rev().map(SStep::inverse).collect();
-            if !collab::undoing(self, e.undoes, |v| v.shared_replay(steps)) {
-                return false;
+        self.undo_stays = Stays::Nothing;
+        loop {
+            match self.step_back(true) {
+                Some(false) => {}
+                done => return done.is_some(),
             }
-        } else {
+        }
+    }
+
+    /// Redoes the last change undone that can be, as [`Self::undo`] undoes.
+    pub fn redo(&mut self) -> bool {
+        self.undo_stays = Stays::Nothing;
+        loop {
+            match self.step_back(false) {
+                Some(false) => {}
+                done => return done.is_some(),
+            }
+        }
+    }
+
+    /// What the last undo or redo left as it is, since someone else changed it after.
+    pub fn undo_stays(&self) -> Stays {
+        self.undo_stays
+    }
+
+    /// Undoes (or redoes) the last entry: `None` when there's none, `Some(false)` when nothing of
+    /// it could be.
+    fn step_back(&mut self, undo: bool) -> Option<bool> {
+        let e = if undo { self.history.undo() } else { self.history.redo() }?;
+        if self.replica.is_some() || self.history.is_mixed(&e) {
+            let steps = if undo { e.steps.iter().rev().map(SStep::inverse).collect() } else { e.steps.clone() };
+            let whole = e.undoes.is_some();
+            let mixed = self.history.is_mixed(&e);
+            let done = collab::undoing(self, e.undoes.clone(), |v| v.shared_replay(steps, whole, mixed));
+            let nothing = done.is_empty();
+            // What puts the slides back as they are now.
+            if undo {
+                self.history.undone(done.iter().rev().map(SStep::inverse).collect());
+            } else {
+                self.history.redone(done);
+            }
+            if nothing {
+                return Some(false);
+            }
+        } else if undo {
             for step in e.steps.iter().rev() {
                 self.apply(step, true);
             }
             self.journal_made(e.steps.iter().rev().map(SStep::inverse));
             let steps: Vec<SStep> = e.steps.iter().rev().flat_map(SStep::taken_back).collect();
             collab::undoing(self, e.undoes, |v| collab::made_alone(v, &steps));
-        }
-        self.sel = e.before;
-        self.clamp_sel();
-        true
-    }
-
-    pub fn redo(&mut self) -> bool {
-        let Some(e) = self.history.redo() else { return false };
-        if self.replica.is_some() {
-            if !collab::undoing(self, e.undoes, |v| v.shared_replay(e.steps.clone())) {
-                return false;
-            }
         } else {
             for step in &e.steps {
                 self.apply(step, false);
@@ -237,9 +265,9 @@ impl SlidesView {
             self.journal_made(e.steps.iter().cloned());
             collab::undoing(self, e.undoes, |v| collab::made_alone(v, &e.steps));
         }
-        self.sel = e.after;
+        self.sel = if undo { e.before } else { e.after };
         self.clamp_sel();
-        true
+        Some(true)
     }
 
     pub(crate) fn apply(&mut self, step: &SStep, undo: bool) {

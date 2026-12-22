@@ -61,11 +61,14 @@ fn id_text(p: &Paragraph) -> Cow<'_, str> {
 }
 
 /// A new paragraph id, made from where the paragraph is and what it says, so the copies of a
-/// shared document make the same one, and none of `taken`.
-fn new_id(place: &[u32], text: &str, taken: &mut Ids) -> String {
+/// shared document make the same one, and none of `taken`. `copy` is for one only that copy makes, or 0.
+fn new_id(place: &[u32], copy: u32, text: &str, taken: &mut Ids) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for n in place {
         fnv(&mut h, &n.to_le_bytes());
+    }
+    if copy != 0 {
+        fnv(&mut h, &copy.to_le_bytes());
     }
     fnv(&mut h, text.as_bytes());
     loop {
@@ -88,6 +91,55 @@ fn fnv(h: &mut u64, bytes: &[u8]) {
     for b in bytes {
         *h ^= *b as u64;
         *h = h.wrapping_mul(0x100_0000_01b3);
+    }
+}
+
+/// Enter in front of a paragraph's text puts an empty one above it: the id stays with the text, so
+/// undo, comments and AI agents find what they mean.
+fn keep_id_with_text(s: &mut office_engine::edit::Splice, blocks: &mut Vec<Block>) {
+    let ([Block::Paragraph(was)], [Block::Paragraph(above), Block::Paragraph(text)]) = (&s.removed[..], &mut s.inserted[..]) else {
+        return;
+    };
+    let Some(id) = para_id(was).filter(|id| para_id(above) == Some(*id)).map(str::to_string) else { return };
+    if text::len(above) > 0 || text::len(text) == 0 || para_id(text).is_some() {
+        return;
+    }
+    set_id(text, &id);
+    if let Some(mut el) = above.origin.get().cloned() {
+        el.remove_attr(ns::W14, "paraId");
+        above.origin = Origin::new(el);
+    }
+    // The document may be past this splice already: only the ids move.
+    let list = office_engine::pos::blocks_at_mut(blocks, &s.container);
+    for (b, new) in list.into_iter().flat_map(|l| l.iter_mut().skip(s.index as usize)).zip([&*above, &*text]) {
+        let Block::Paragraph(p) = b else { continue };
+        match (para_id(new), p.origin.get().cloned()) {
+            (Some(id), _) => set_id(p, id),
+            (None, Some(mut el)) => {
+                el.remove_attr(ns::W14, "paraId");
+                p.origin = Origin::new(el);
+            }
+            (None, None) => {}
+        }
+    }
+}
+
+/// A paragraph a splice before it in the same edit put in and gave an id goes by that id in this
+/// one too: undo finds it by its id.
+fn known_ids(before: &[office_engine::edit::Splice], s: &mut office_engine::edit::Splice) {
+    for (i, b) in s.removed.iter_mut().enumerate() {
+        let Block::Paragraph(p) = b else { continue };
+        if para_id(p).is_some() {
+            continue;
+        }
+        let at = s.index as usize + i;
+        let made =
+            before.iter().rev().filter(|e| e.container == s.container).find_map(|e| e.inserted.get(at.checked_sub(e.index as usize)?));
+        if let Some(Block::Paragraph(made)) = made {
+            if let Some(id) = para_id(made).filter(|_| id_text(made) == id_text(p)) {
+                set_id(p, id);
+            }
+        }
     }
 }
 
@@ -238,7 +290,7 @@ impl WordView {
         for_each_para(blocks, &mut |p| {
             index += 1;
             if repair.next_if_eq(&index).is_some() {
-                let id = new_id(&[index], &id_text(p), &mut taken);
+                let id = new_id(&[index], 0, &id_text(p), &mut taken);
                 set_id(p, &id);
             }
         });
@@ -261,11 +313,22 @@ impl WordView {
                 taken.insert(id);
             }
         });
-        for s in splices.iter_mut() {
+        // While shared, each copy makes ids of its own: two people can put paragraphs that say the
+        // same in one place at once.
+        let copy = self.replica.as_ref().map_or(0, |r| {
+            let mut h = 0xcbf2_9ce4_8422_2325;
+            fnv(&mut h, r.client().as_bytes());
+            h as u32
+        });
+        for i in 0..splices.len() {
+            let (before, rest) = splices.split_at_mut(i);
+            let s = &mut rest[0];
+            known_ids(before, s);
+            keep_id_with_text(s, blocks);
             for (i, b) in s.inserted.iter_mut().enumerate() {
                 let mut path = s.container.clone();
                 path.push(s.index + i as u32);
-                give_ids(b, path, blocks, &mut taken);
+                give_ids(b, path, blocks, copy, &mut taken);
             }
         }
     }
@@ -391,7 +454,7 @@ impl WordView {
 
 /// Gives paragraphs in `b`, put in at `path` of the body `blocks`, ids: the one the body's
 /// paragraph there already has, or a new one, set on both.
-fn give_ids(b: &mut Block, path: Vec<u32>, blocks: &mut Vec<Block>, taken: &mut Ids) {
+fn give_ids(b: &mut Block, path: Vec<u32>, blocks: &mut Vec<Block>, copy: u32, taken: &mut Ids) {
     match b {
         Block::Paragraph(p) if para_id(p).is_none() => {
             let path = Path(path);
@@ -401,7 +464,7 @@ fn give_ids(b: &mut Block, path: Vec<u32>, blocks: &mut Vec<Block>, taken: &mut 
                 set_id(p, id);
                 return;
             }
-            let id = new_id(&path.0, &text, taken);
+            let id = new_id(&path.0, copy, &text, taken);
             if let Some(d) = there {
                 set_id(d, &id);
             }
@@ -413,7 +476,7 @@ fn give_ids(b: &mut Block, path: Vec<u32>, blocks: &mut Vec<Block>, taken: &mut 
                     for (k, inner) in cell.blocks.iter_mut().enumerate() {
                         let mut at = path.clone();
                         at.extend([r as u32, c as u32, k as u32]);
-                        give_ids(inner, at, blocks, taken);
+                        give_ids(inner, at, blocks, copy, taken);
                     }
                 }
             }
