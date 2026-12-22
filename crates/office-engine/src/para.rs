@@ -95,7 +95,8 @@ pub enum ItemKind {
         depth: f64,
         inline: u32,
     },
-    /// Something drawn as text but edited as one character: a field's result.
+    /// Something drawn as text but edited as one character: a field's result. One that wraps is
+    /// several of these, all but the last taking up no text (`start` is `end`).
     Atomic {
         text: String,
         style: StyleId,
@@ -322,6 +323,9 @@ pub struct Line {
     pub baseline: f64,
     pub start: u32,
     pub end: u32,
+    /// Where the line's text stops: before the break that ends it, if one does. A break inside an
+    /// object drawn over several lines takes up no text, so this can be `end`.
+    pub text_end: u32,
     pub frags: Vec<Frag>,
     pub ends: LineEnd,
     /// Caret x when the line has no text, after indents, a list label and alignment.
@@ -606,7 +610,7 @@ fn pieces(ctx: &mut Ctx, spec: &ParaSpec) -> Vec<Piece> {
         .collect();
     let can_break = |at: u32| breaks.binary_search(&at).is_ok();
     let mut out = Vec::with_capacity(spec.items.len() * 4);
-    for item in &spec.items {
+    for (i, item) in spec.items.iter().enumerate() {
         match &item.kind {
             ItemKind::Text(style) => {
                 let lo = breaks.partition_point(|&b| b <= item.start);
@@ -673,14 +677,23 @@ fn pieces(ctx: &mut Ctx, spec: &ParaSpec) -> Vec<Piece> {
                 break_after: true,
             }),
             ItemKind::Atomic { text: shown, style, inline } => {
-                let width = ctx.width(*style, shown);
+                let body = shown.trim_end_matches(' ');
+                let spaces = shown.len() - body.len();
+                let break_after = match spec.items.get(i + 1).map(|next| &next.kind) {
+                    // Between two parts of one object, the words decide.
+                    Some(ItemKind::Atomic { text: next, .. }) if item.start == item.end => {
+                        let pair: String = shown.chars().next_back().into_iter().chain(next.chars().next()).collect();
+                        break_offsets(&pair).first().is_some_and(|&b| b < pair.len())
+                    }
+                    _ => can_break(item.end),
+                };
                 out.push(Piece {
                     start: item.start,
                     end: item.end,
-                    width,
-                    trailing: 0.0,
+                    width: ctx.width(*style, body),
+                    trailing: if spaces > 0 { space_width(ctx, *style) * spaces as f64 } else { 0.0 },
                     kind: PieceKind::Atomic { text: shown.clone(), style: *style, inline: *inline },
-                    break_after: can_break(item.end),
+                    break_after,
                 })
             }
             ItemKind::Hidden => out.push(Piece {
@@ -704,6 +717,11 @@ fn pieces(ctx: &mut Ctx, spec: &ParaSpec) -> Vec<Piece> {
     }
     out.push(Piece { start: end, end, width: 0.0, trailing: 0.0, kind: PieceKind::End(LineEnd::Para, None), break_after: true });
     out
+}
+
+/// Where a line may break in `text`, its end included.
+pub fn break_offsets(text: &str) -> Vec<usize> {
+    linebreaks(text).map(|(i, _)| i).collect()
 }
 
 struct Builder<'a, 'b, 'c> {
@@ -829,7 +847,9 @@ impl Builder<'_, '_, '_> {
         let (kind, width) = match &p.kind {
             PieceKind::Text(s) => (FragKind::Text(*s), p.width + p.trailing),
             PieceKind::Object { inline, height, depth } => (FragKind::Object { inline: *inline, height: *height, depth: *depth }, p.width),
-            PieceKind::Atomic { text, style, inline } => (FragKind::Atomic { text: text.clone(), style: *style, inline: *inline }, p.width),
+            PieceKind::Atomic { text, style, inline } => {
+                (FragKind::Atomic { text: text.clone(), style: *style, inline: *inline }, p.width + p.trailing)
+            }
             PieceKind::Hidden => return,
             PieceKind::Tab(_) | PieceKind::End(..) => unreachable!(),
         };
@@ -1152,8 +1172,12 @@ impl Builder<'_, '_, '_> {
         // Trailing spaces hang past the end: they don't count for alignment.
         let mut content_end = self.x;
         if let Some(last) = frags.iter().rev().find(|f| !matches!(f.kind, FragKind::Label { .. })) {
-            if let FragKind::Text(s) = last.kind {
-                let text = &self.spec.text[last.start as usize..last.end as usize];
+            let shown = match &last.kind {
+                FragKind::Text(s) => Some((*s, &self.spec.text[last.start as usize..last.end as usize])),
+                FragKind::Atomic { text, style, .. } => Some((*style, text.as_str())),
+                _ => None,
+            };
+            if let Some((s, text)) = shown {
                 let spaces = text.len() - text.trim_end_matches(' ').len();
                 if spaces > 0 {
                     content_end = last.x + last.width - self.ctx.width(s, " ") * spaces as f64;
@@ -1176,13 +1200,18 @@ impl Builder<'_, '_, '_> {
                 let text = &self.spec.text[f.start as usize..f.end as usize];
                 match f.kind {
                     FragKind::Text(_) => text.matches(' ').count(),
+                    // It's drawn as it is: only the room after it can stretch.
+                    FragKind::Atomic { text: ref shown, .. } => shown.len() - shown.trim_end_matches(' ').len(),
                     _ => 0,
                 }
             };
             let last_index = frags.len().saturating_sub(1);
             let mut spaces: usize = frags[stretch_from..].iter().map(count).sum();
             if let Some(last) = frags.get(last_index) {
-                let text = &self.spec.text[last.start as usize..last.end as usize];
+                let text = match &last.kind {
+                    FragKind::Atomic { text, .. } => text,
+                    _ => &self.spec.text[last.start as usize..last.end as usize],
+                };
                 spaces -= text.len() - text.trim_end_matches(' ').len();
             }
             if spaces > 0 {
@@ -1199,6 +1228,10 @@ impl Builder<'_, '_, '_> {
                         f.space = each;
                         f.width += each * n as f64;
                         add += each * n as f64;
+                    } else if i != last_index {
+                        let n = count(f) as f64;
+                        f.width += each * n;
+                        add += each * n;
                     }
                 }
             }
@@ -1260,7 +1293,6 @@ impl Builder<'_, '_, '_> {
         };
         let start = self.line_start;
         let end = if ends == LineEnd::Wrap { end_start } else { end_end };
-        let _ = end_start;
         // `self.x` is where the next glyph would be placed, before the alignment shift.
         // An empty line has no fragment to move, so the caret has to remember it.
         let mut origin = self.x + shift;
@@ -1268,13 +1300,25 @@ impl Builder<'_, '_, '_> {
             origin = self.width - origin;
         }
         let filled = picture_sets_height.then(|| ((baseline - ascent).clamp(0.0, height), (baseline + text_descent).clamp(0.0, height)));
-        self.lines.push(Line { top: self.top, height, baseline, start, end, frags, ends, origin, bidi, filled });
+        self.lines.push(Line { top: self.top, height, baseline, start, end, text_end: end_start, frags, ends, origin, bidi, filled });
         self.top += height;
         self.line_start = end;
     }
 }
 
 // ---- positions in a laid-out paragraph ----
+
+impl Line {
+    /// The left and right of what the line shows of objects that start in `from..=to` and go on to
+    /// the next line, which take up no text here.
+    pub fn parts_in(&self, from: u32, to: u32) -> Option<(f64, f64)> {
+        let part = |f: &&Frag| matches!(f.kind, FragKind::Atomic { .. }) && f.start == f.end && from <= f.start && f.start <= to;
+        self.frags.iter().filter(part).fold(None, |span, f| {
+            let (l, r) = span.unwrap_or((f.x, f.x + f.width));
+            Some((l.min(f.x), r.max(f.x + f.width)))
+        })
+    }
+}
 
 impl ParaLayout {
     /// The line an offset is on. An offset where a line wraps belongs to the next line, unless
@@ -1283,10 +1327,14 @@ impl ParaLayout {
         for (i, l) in self.lines.iter().enumerate() {
             let last = i + 1 == self.lines.len();
             if offset < l.end || last || (offset == l.end && (before || l.ends != LineEnd::Wrap)) {
-                if offset == l.end && l.ends != LineEnd::Wrap && l.ends != LineEnd::Para && !before && !last {
+                if offset == l.end && l.ends != LineEnd::Wrap && l.ends != LineEnd::Para && l.text_end < l.end && !before && !last {
                     // Right after a line break: the next line.
                     return i + 1;
                 }
+                return i;
+            }
+            // An object that starts here and wraps: the caret before it is where it starts.
+            if offset == l.end && l.parts_in(offset, offset).is_some() {
                 return i;
             }
         }

@@ -338,7 +338,7 @@ impl WordView {
                     if line.ends == LineEnd::Wrap {
                         pb.layout.offset_at(&mut ctx, &pb.spec, li, f64::MAX)
                     } else {
-                        line.end.saturating_sub(if line.ends == LineEnd::Para { 0 } else { 1 })
+                        line.text_end
                     }
                 };
                 Pos::new(focus.path.clone(), off)
@@ -375,10 +375,14 @@ impl WordView {
         let (cx, li) = pb.layout.caret(&mut ctx, &pb.spec, at.offset, false);
         let x = goal.unwrap_or(dx + cx);
         self.goal_x = Some(x);
-        let next_line = if down { li + 1 } else { li.wrapping_sub(1) };
-        if next_line < pb.layout.lines.len() {
+        let mut next_line = if down { li + 1 } else { li.wrapping_sub(1) };
+        while next_line < pb.layout.lines.len() {
             let off = pb.layout.offset_at(&mut ctx, &pb.spec, next_line, x - dx);
-            return Some(Pos::new(at.path.clone(), off));
+            // A content control can go over lines without a place for the caret in it.
+            if !down || off > at.offset {
+                return Some(Pos::new(at.path.clone(), off));
+            }
+            next_line += 1;
         }
         let blocks = self.blocks(self.story);
         let other = if down { pos::next_para(blocks, &at.path) } else { pos::prev_para(blocks, &at.path) };
