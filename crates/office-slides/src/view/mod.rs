@@ -294,8 +294,9 @@ pub struct SlidesView {
     /// Someone else has changed something since the change being undone (`collab`).
     pub(crate) mixed: bool,
     pub(crate) journal: Option<office_engine::collab::Journal<SStep>>,
-    /// Frames (slide, id) whose text or size changed since [`Self::fit_text`] last ran.
-    pub(crate) to_fit: Vec<(usize, u32)>,
+    /// Frames whose text or size changed since [`Self::fit_text`] last ran: the slide, and the ids of
+    /// the groups each is in and its own.
+    pub(crate) to_fit: Vec<(usize, Vec<u32>)>,
     /// Changes to the layer's own tables (copied notes) to send with the next shared change.
     pub(crate) collab_extra: Vec<serde_json::Value>,
 }
