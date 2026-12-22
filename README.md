@@ -15,8 +15,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/hero-dark.webp" />
-    <img src="./.github/readme/hero-light.webp" width="100%" alt="Writan with a Word document and a signed PDF lease side by side in split view" />
+    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/report-dark.webp" />
+    <img src="./.github/readme/report-light.webp" width="100%" alt="A design report open in Writan, with a picture of a library at dusk. Claude is editing it too: its named caret is at the end of a sentence it has just added." />
   </picture>
 </p>
 
