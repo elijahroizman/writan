@@ -10,9 +10,10 @@ import { init } from '@embedpdf/pdfium'
 import { mergeBoxes, mergeFigureRows, overlaps, unionBox } from './boxes'
 import { compact } from './compact'
 import { canDrawPhotos, compose, drawPhoto, forgetPhotos, jpegFacts, jpegStreams, plainImageStream, type JpegStream, type Matrix, type Photo } from './photo'
+import { restoreFilter } from './metadata'
 import { Priority } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
-import { ALIAS, joinFields, prepareImport } from './relink'
+import { ALIAS, dropXfa, joinFields, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
 import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageTextStats, Request, Response } from './protocol'
@@ -21,6 +22,7 @@ type Module = Awaited<ReturnType<typeof init>>
 
 interface PageCtx {
   pagePtr: number
+  withFormHandle<T>(fn: (form: number) => T): T
   getTextPage(): number
   release(): void
 }
@@ -34,6 +36,7 @@ interface NativeInternals {
   cache: { getContext(id: string): DocCtx | undefined; updateConfig(config: { maxPagesPerDocument: number; pageTtl: number }): void }
   readPageBoxes(docPtr: number, index: number, boxPtr: number): PdfPageObject['boxes']
   convertPagePointToDevicePoint(doc: PdfDocumentObject, page: PdfPageObject, p: { x: number; y: number }): { x: number; y: number }
+  getAnnotationByName(pagePtr: number, id: string): number
   exportAnnotationAppearanceAsPdf(doc: PdfDocumentObject, page: PdfPageObject, annot: PdfAnnotationObject): { toPromise(): Promise<ArrayBuffer> }
 }
 
@@ -134,6 +137,129 @@ function openForm(pagePtr: number) {
       mod.PDFiumExt_ExitFormFillEnvironment(handle)
       mod.PDFiumExt_CloseFormFillInfo(info)
     },
+  }
+}
+
+// ── Drawings PDFium makes
+
+/**
+ * Showing a page makes PDFium draw each form field and mark on it that has no drawing (/AP) of
+ * its own, into the document. Those are for the screen: settleDrawings takes them out again
+ * before the document is copied or saved, so only looking at a page doesn't change it. This is
+ * which annotations had none, by object number, for each page used so far, by its key. One with
+ * only a rollover or down drawing isn't here: taking the normal one out would take those too.
+ */
+const undrawn = new Map<number, Set<number>>()
+/** The fields filled in since the file was opened, by object number: their drawings stay, on every page. */
+const filledFields = new Set<number>()
+/** Of those, the ones filled in since the last save or copy: PDFium drew the answer only where it was filled in. */
+const toRedraw = new Set<number>()
+/** The bit for a normal drawing in EPDFAnnot_GetAvailableAppearanceModes. It counts a check box whose state has none too. */
+const HAS_NORMAL = 1
+const MADE_KEY = 'PDFIUM_HasGeneratedAP'
+
+/** Calls `fn` with each annotation on a page and its object number, without loading the page. */
+function eachAnnot(index: number, fn: (annot: number, num: number) => void) {
+  const { docPtr } = ctx()
+  for (let i = mod.EPDFPage_GetAnnotCountRaw(docPtr, index) - 1; i >= 0; i--) {
+    const annot = mod.EPDFPage_GetAnnotRaw(docPtr, index, i)
+    if (!annot) continue
+    try {
+      fn(annot, mod.EPDFAnnot_GetObjectNumber(annot))
+    } finally {
+      mod.FPDFPage_CloseAnnot(annot)
+    }
+  }
+}
+
+/** Have every page looked at for annotations without a drawing before PDFium first uses it. */
+function watchPages() {
+  undrawn.clear()
+  filledFields.clear()
+  toRedraw.clear()
+  const c = ctx()
+  const acquire = c.acquirePage.bind(c)
+  c.acquirePage = (index) => {
+    const p = doc?.pages[index]
+    const key = p && info(p).key
+    if (key !== undefined && !undrawn.has(key)) {
+      const nums = new Set<number>()
+      eachAnnot(index, (annot, num) => {
+        if (num && !mod.EPDFAnnot_GetAvailableAppearanceModes(annot)) nums.add(num)
+      })
+      undrawn.set(key, nums)
+    }
+    return acquire(index)
+  }
+}
+
+/** Draw the answer on every page a filled-in field is on. A button keeps its own drawings, which it only switches between. */
+function redrawFilled(form: number) {
+  for (let i = mod.FPDF_GetPageCount(ctx().docPtr) - 1; i >= 0; i--) {
+    eachAnnot(i, (annot) => {
+      if (mod.FPDFAnnot_GetSubtype(annot) !== PdfAnnotationSubtype.WIDGET || !toRedraw.has(mod.EPDFAnnot_GetFormFieldObjectNumber(form, annot))) return
+      const kind = fieldKind[mod.FPDFAnnot_GetFormFieldType(form, annot)]
+      if (kind === 'text' || kind === 'combo' || kind === 'list' || !(mod.EPDFAnnot_GetAvailableAppearanceModes(annot) & HAS_NORMAL)) mod.EPDFAnnot_GenerateFormFieldAP(annot)
+    })
+  }
+  toRedraw.clear()
+}
+
+/** Get the drawings ready to copy or save: filled-in fields show their answer everywhere, and the
+ *  ones PDFium made only to show a page go. It makes those again the next time it shows it. */
+function settleDrawings() {
+  const formInfo = filledFields.size ? mod.PDFiumExt_OpenFormFillInfo() : 0
+  const form = formInfo && mod.PDFiumExt_InitFormFillEnvironment(ctx().docPtr, formInfo)
+  try {
+    if (toRedraw.size) redrawFilled(form)
+    for (const [key, nums] of undrawn) {
+      const index = byKey.get(key)
+      if (index === undefined || !nums.size) continue
+      eachAnnot(index, (annot, num) => {
+        if (!nums.has(num)) return
+        if (mod.EPDFAnnot_GetAvailableAppearanceModes(annot)) {
+          if (form && mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.WIDGET && filledFields.has(mod.EPDFAnnot_GetFormFieldObjectNumber(form, annot))) return
+          mod.FPDFAnnot_SetAP(annot, AppearanceMode.Normal, 0)
+        }
+        // PDFium marks a link too, though it draws nothing for it.
+        if (mod.FPDFAnnot_HasKey(annot, MADE_KEY)) mod.EPDFAnnot_SetLinkedAnnot(annot, MADE_KEY, 0)
+      })
+    }
+  } finally {
+    if (formInfo) {
+      mod.PDFiumExt_ExitFormFillEnvironment(form)
+      mod.PDFiumExt_CloseFormFillInfo(formInfo)
+    }
+  }
+}
+
+/** Remember that the user changed an annotation (`id` is its /NM), so its drawing stays. */
+function keepDrawing(key: number, id: string) {
+  const pc = ctx().acquirePage(indexOf(key))
+  try {
+    for (let i = mod.FPDFPage_GetAnnotCount(pc.pagePtr) - 1; i >= 0; i--) {
+      const annot = mod.FPDFPage_GetAnnot(pc.pagePtr, i)
+      if (!annot) continue
+      try {
+        if (annotString(annot, 'NM') !== id) continue
+        if (mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.WIDGET) {
+          const form = openForm(pc.pagePtr)
+          try {
+            const field = mod.EPDFAnnot_GetFormFieldObjectNumber(form.handle, annot)
+            filledFields.add(field)
+            toRedraw.add(field)
+          } finally {
+            form.close()
+          }
+        }
+        undrawn.get(key)?.delete(mod.EPDFAnnot_GetObjectNumber(annot))
+        return
+      } finally {
+        mod.FPDFPage_CloseAnnot(annot)
+      }
+    }
+  } finally {
+    pc.release()
   }
 }
 
@@ -1682,6 +1808,8 @@ async function annotations(key: number): Promise<Annot[]> {
         readOnly: !!(f.flag & PDF_FORM_FIELD_FLAG.READONLY) || !!w.flags?.includes('readOnly'),
         multiline: !!(f.flag & PDF_FORM_FIELD_FLAG.TEXT_MULTIPLINE),
         password: !!(f.flag & PDF_FORM_FIELD_FLAG.TEXT_PASSWORD),
+        maxLength: 'maxLen' in f && f.maxLen ? f.maxLen : undefined,
+        multiple: f.type === PDF_FORM_FIELD_TYPE.LISTBOX && !!(f.flag & PDF_FORM_FIELD_FLAG.CHOICE_MULTL_SELECT),
         fontSize: w.fontSize,
         options: options.map((o) => ({ label: o.label, selected: o.isSelected })),
       }
@@ -1926,6 +2054,7 @@ async function updateAnnotation(key: number, annot: PdfAnnotationObject) {
   const p = page(key)
   forgetPage(key)
   await task(engine.updatePageAnnotation(doc!, p, clean(annot, p.index)))
+  keepDrawing(key, annot.id)
 }
 
 async function removeAnnotation(key: number, annot: PdfAnnotationObject) {
@@ -1955,10 +2084,37 @@ async function restoreAnnotation(token: number) {
   return task(engine.createPageAnnotation(doc!, p, printable(clean(saved.annot, p.index)), (saved.appearance ? { appearance: saved.appearance } : undefined) as never))
 }
 
-async function setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number }) {
+/** What a form field holds, to tell whether an edit changed it: its value, and which of its buttons or options is picked. */
+function fieldState(key: number, id: string): string {
+  const pc = ctx().acquirePage(indexOf(key))
+  const annot = internals.getAnnotationByName(pc.pagePtr, id)
+  try {
+    if (!annot) return ''
+    return pc.withFormHandle((form) => {
+      const picked = [mod.FPDFAnnot_IsChecked(form, annot)]
+      for (let i = mod.FPDFAnnot_GetOptionCount(form, annot) - 1; i >= 0; i--) picked.push(mod.FPDFAnnot_IsOptionSelected(form, annot, i))
+      return `${picked.map(Number)} ${wide((buf, len) => mod.EPDFAnnot_GetFormFieldRawValue(form, annot, buf, len))}`
+    })
+  } finally {
+    if (annot) mod.FPDFPage_CloseAnnot(annot)
+    pc.release()
+  }
+}
+
+/** Fill in a form field. Returns whether that changed it: picking a radio button again doesn't. */
+async function setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number; selected?: boolean }): Promise<boolean> {
   forgetPage(key)
-  const v = 'text' in value ? { kind: 'text' as const, text: value.text } : 'checked' in value ? { kind: 'checked' as const, checked: value.checked } : { kind: 'selection' as const, index: value.option, isSelected: true }
+  const v = 'text' in value ? { kind: 'text' as const, text: value.text } : 'checked' in value ? { kind: 'checked' as const, checked: value.checked } : { kind: 'selection' as const, index: value.option, isSelected: value.selected ?? true }
+  const before = fieldState(key, annot.id)
+  // PDFium draws the button again even when it's already so, over the form's own drawing.
+  if ('checked' in value && before.startsWith(value.checked ? '1' : '0')) return false
   await task(engine.setFormFieldValue(doc!, page(key), annot as PdfWidgetAnnoObject, v))
+  const changed = fieldState(key, annot.id) !== before
+  if (changed) {
+    xfaStale = true
+    keepDrawing(key, annot.id)
+  }
+  return changed
 }
 
 // ── Search and outline
@@ -2218,6 +2374,7 @@ function duplicate(key: number) {
   const index = indexOf(key)
   const docPtr = ctx().docPtr
   picturesAdded = true
+  settleDrawings()
   if (!withIndices([index], (ptr) => mod.FPDF_ImportPagesByIndex(docPtr, docPtr, ptr, 1, index + 1))) throw new Error('Couldn’t duplicate the page')
   return readPages()
 }
@@ -2323,6 +2480,8 @@ function decrypted(bytes: Uint8Array): Uint8Array {
 
 /** Whether pages inserted into the open document brought form fields: each save adds the ones still on its pages to its form (joinFields). */
 let joinOnSave = false
+/** Whether a field's answer changed. If the form also has its answers as XFA, those are out of date, so each save leaves them out (dropXfa). */
+let xfaStale = false
 /** Whether pictures or pages were added to the open document, so a picture may be in it twice. */
 let picturesAdded = false
 
@@ -2398,6 +2557,7 @@ function deletePages(keys: number[]) {
   const c = ctx()
   const sorted = [...new Set(keys.map(indexOf))].sort((a, b) => a - b)
   if (sorted.length >= mod.FPDF_GetPageCount(c.docPtr)) throw new Error('A PDF needs at least one page.')
+  settleDrawings()
   // Keep a copy for undo.
   trashDoc ||= mod.FPDF_CreateNewDocument()
   const base = mod.FPDF_GetPageCount(trashDoc)
@@ -2422,6 +2582,7 @@ function restorePages(token: number) {
 async function extract(keys: number[]) {
   const indices = keys.map(indexOf)
   const docPtr = ctx().docPtr
+  settleDrawings()
   if (!indices.some((i) => mod.EPDFPage_GetAnnotCountRaw(docPtr, i) > 0)) return trimmed(new Uint8Array(await task(engine.extractPages(doc!, indices))))
   // Pages with form fields or popups go through importPages, so their links come along.
   const out = mod.FPDF_CreateNewDocument()
@@ -2453,8 +2614,10 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   doc = opened
   openPassword = password
   setPages(opened.pages)
+  watchPages()
   hasForms = mod.FPDF_GetFormType(ctx().docPtr) !== 0
   joinOnSave = false
+  xfaStale = false
   picturesAdded = false
   const pages = opened.pages.map(info)
   const meta: DocMeta = {}
@@ -2472,22 +2635,60 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
     meta.version = `${Math.floor(v / 10)}.${v % 10}`
   }
   free(version)
-  return { pages, meta, encrypted: opened.isEncrypted, hasForm: hasForms }
+  return { pages, meta, encrypted: opened.isEncrypted, hasForm: hasForms, signed: isSigned() }
 }
 
-function save(): ArrayBuffer {
+/**
+ * Whether a certificate signature's byte range still fits around its contents in the open file.
+ * Empty signature fields don't count, and neither do signatures an earlier save already broke.
+ */
+function isSigned(): boolean {
+  const { docPtr, filePtr } = ctx() as DocCtx & { filePtr?: number }
+  if (!filePtr) return false
+  const range = scratch(16)
+  try {
+    for (let i = mod.FPDF_GetSignatureCount(docPtr) - 1; i >= 0; i--) {
+      if (mod.FPDFSignatureObj_GetByteRange(mod.FPDF_GetSignatureObject(docPtr, i), range, 4) !== 4) continue
+      const [from, before, after, length] = [0, 4, 8, 12].map((o) => mod.pdfium.getValue(range + o, 'i32'))
+      const at = (n: number) => heap().HEAPU8[filePtr + n]
+      if (from === 0 && before > 0 && after > before && length >= 0 && after + length <= fileLength && at(before) === 0x3c && at(after - 1) === 0x3e) return true
+    }
+    return false
+  } finally {
+    free(range)
+  }
+}
+
+function save(): Promise<ArrayBuffer> {
+  settleDrawings()
   const bytes = saveDocument(ctx().docPtr)
+  if (xfaStale) dropXfa(bytes)
   return trimmed(joinOnSave ? joinFields(bytes) : bytes)
 }
 
-/** The bytes of a file PDFium saved, without what nothing in it uses. They're changed in place. */
-function trimmed(bytes: Uint8Array): ArrayBuffer {
+/** The bytes of a file PDFium saved, ready to hand out: without what nothing in it uses, and with readable metadata. They're changed in place. */
+async function trimmed(bytes: Uint8Array): Promise<ArrayBuffer> {
   // Comparing an encrypted file's pictures takes a decrypted copy, so only when there may be repeats.
   const length = compact(bytes, picturesAdded ? decrypted : undefined)
   const buffer = bytes.buffer as ArrayBuffer & { transfer?: (length: number) => ArrayBuffer }
-  if (length === buffer.byteLength) return buffer
   // Shrinks the buffer without a second copy, where the browser can.
-  return buffer.transfer?.(length) ?? buffer.slice(0, length)
+  return restoreFilter(length === buffer.byteLength ? buffer : (buffer.transfer?.(length) ?? buffer.slice(0, length)))
+}
+
+/** Whether a field's widget has a value, its own or one of the fields above it. */
+function hasAnswer(widget: number): boolean {
+  let annot = widget
+  try {
+    for (let depth = 0; annot && depth < 32; depth++) {
+      if (mod.FPDFAnnot_HasKey(annot, 'V')) return mod.FPDFAnnot_GetValueType(annot, 'V') !== 3 /* a string */ || !!annotString(annot, 'V')
+      const parent = mod.FPDFAnnot_GetLinkedAnnot(annot, 'Parent')
+      if (annot !== widget) mod.FPDFPage_CloseAnnot(annot)
+      annot = parent
+    }
+    return false
+  } finally {
+    if (annot && annot !== widget) mod.FPDFPage_CloseAnnot(annot)
+  }
 }
 
 /**
@@ -2502,7 +2703,8 @@ function printShownMarks(pagePtr: number) {
     if (!annot) continue
     try {
       const subtype = mod.FPDFAnnot_GetSubtype(annot)
-      // Form fields are flattened as they print; links and popups have nothing to draw.
+      // Form fields are flattened as they print, and an answer with no drawing gets one. Links and popups have nothing to draw.
+      if (subtype === PdfAnnotationSubtype.WIDGET && !(mod.EPDFAnnot_GetAvailableAppearanceModes(annot) & HAS_NORMAL) && hasAnswer(annot)) mod.EPDFAnnot_GenerateFormFieldAP(annot)
       if (subtype === PdfAnnotationSubtype.WIDGET || subtype === PdfAnnotationSubtype.LINK || subtype === PdfAnnotationSubtype.POPUP) continue
       let flags = mod.FPDFAnnot_GetFlags(annot)
       if (flags & PdfAnnotationFlags.HIDDEN) continue
@@ -2523,7 +2725,7 @@ function printShownMarks(pagePtr: number) {
  * The open document is untouched.
  */
 async function flatten(saved?: ArrayBuffer): Promise<ArrayBuffer> {
-  const bytes = saved ?? save()
+  const bytes = saved ?? (await save())
   const copy = await task(engine.openDocumentBuffer({ id: FLAT_ID, content: bytes }, { password: openPassword }))
   try {
     const c = internals.cache.getContext(FLAT_ID)

@@ -98,7 +98,7 @@ export function scanDict(bytes: Uint8Array, start: number, to: number): (Text & 
 }
 
 /** The dictionary that opens the object at `from` (before `to`), or null when it isn't one. */
-function readDict(bytes: Uint8Array, from: number, to: number): Dict | null {
+export function readDict(bytes: Uint8Array, from: number, to: number): Dict | null {
   let i = from
   while (i < to && !startsWith(bytes, i, 'obj')) i++
   i += 3
@@ -180,7 +180,7 @@ function drop(d: Text, key: string) {
 }
 
 /** The object number a value refers to, or 0. */
-const refOf = (v: Text | undefined) => Number(/^\s*(\d+)\s+\d+\s+R\s*$/.exec(v?.mask ?? '')?.[1] ?? 0)
+export const refOf = (v: Text | undefined) => Number(/^\s*(\d+)\s+\d+\s+R\s*$/.exec(v?.mask ?? '')?.[1] ?? 0)
 
 /** Replace what `re` (global) finds in the dictionary, outside its strings. */
 function edit(d: Text, re: RegExp, fn: (m: RegExpMatchArray) => string) {
@@ -252,7 +252,7 @@ export function encodeString(s: string): Text {
 }
 
 /** A file PDFium saved (whole objects and one classic cross-reference table), read for editing. */
-function parse(bytes: Uint8Array) {
+export function parse(bytes: Uint8Array) {
   const unreadable = () => new Error('Couldn’t copy the form fields of that PDF.')
   const tail = latin1(bytes.subarray(Math.max(0, bytes.length - 64)))
   const xrefAt = Number(/startxref\s+(\d+)\s+%%EOF\s*$/.exec(tail)?.[1])
@@ -551,6 +551,30 @@ export function joinFields(bytes: Uint8Array): Uint8Array {
     return joinParsed(bytes, parse(bytes))
   } catch {
     return bytes
+  }
+}
+
+/**
+ * In a file PDFium saved, take the /XFA out of the form, in place: spaces where it was, so nothing
+ * moves. It holds the form a second time, with its own copy of the answers, which PDFium doesn't
+ * update, and a reader that uses it would show the old ones. /NeedsRendering goes too: it tells
+ * readers to draw the pages from the XFA. A form with no fields of its own is only XFA and keeps
+ * it, and a file that can't be read stays as it is.
+ */
+export function dropXfa(bytes: Uint8Array): void {
+  try {
+    const { catalog, dictOf, listOf } = parse(bytes)
+    const at = catalog && entries(catalog).get('AcroForm')
+    if (!at) return
+    const value = get(catalog, 'AcroForm')!
+    const form = refOf(value) ? dictOf(refOf(value)) : { ...value, start: catalog.start + at[1] }
+    const xfa = form && entries(form).get('XFA')
+    if (!xfa || !listOf(get(form, 'Fields')).length) return
+    bytes.fill(0x20, form.start + xfa[0], form.start + xfa[2])
+    const rendering = entries(catalog).get('NeedsRendering')
+    if (rendering) bytes.fill(0x20, catalog.start + rendering[0], catalog.start + rendering[2])
+  } catch {
+    // Left as PDFium wrote it.
   }
 }
 

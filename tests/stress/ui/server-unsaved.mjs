@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { join, resolve } from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 import JSZip from 'jszip'
-import { launch, start, check, done, shot } from './harness.mjs'
+import { launch, start, check, done, shot, signedPdf } from './harness.mjs'
 
 const ID = 's123456789'
 const at = (path) => `remote:${ID}:${path}`
@@ -252,6 +252,7 @@ const activate = (path) => page.evaluate((path) => {
   const ws = window.__workspace.useWorkspace.getState()
   ws.activate(ws.tabs.find((t) => t.path === path).id)
 }, at(path))
+const activateHome = () => page.evaluate(() => window.__workspace.useWorkspace.getState().activate('home'))
 const typeMd = async (text) => {
   await page.evaluate(() => window.__workspace.getEditor(window.__workspace.useWorkspace.getState().activeId)?.viewMode?.('write'))
   const cm = page.locator('.view[data-active="true"] .cm-content')
@@ -723,6 +724,28 @@ try {
     await reachable(true)
     await page.waitForFunction((p) => !window.__workspace.useWorkspace.getState().tabs.some((t) => t.path === p), at(MD), { timeout: 20_000 })
     check('it opens, saves and closes when the server is back', server.files.get(MD).toString().includes('CLOSEEDIT'))
+
+    // Only the person can say whether a signature may become invalid, so that tab doesn't close by itself.
+    const PDF = '/home/eli/signed.pdf'
+    server.files.set(PDF, Buffer.from(signedPdf(), 'latin1'))
+    await openFile(PDF)
+    await page.locator('.view[data-active="true"]').getByRole('button', { name: 'Rotate right', exact: true }).click()
+    await page.waitForFunction((p) => window.__workspace.useWorkspace.getState().tabs.find((t) => t.path === p).dirty, at(PDF))
+    await reachable(false)
+    await close()
+    await dialog().waitFor()
+    await click('Wait for bbb')
+    await activateHome()
+    await reachable(true)
+    await dialog().waitFor()
+    const question = await dialog().textContent()
+    const front = await page.evaluate((p) => { const s = window.__workspace.useWorkspace.getState(); return s.tabs.find((t) => t.path === p)?.id === s.activeId }, at(PDF))
+    check('a signed PDF that waits comes to the front and asks', question.includes('signature') && front, question)
+    check('and isn’t saved before the answer', server.files.get(PDF).toString('latin1') === signedPdf())
+    await click('Save anyway')
+    await page.waitForFunction((p) => !window.__workspace.useWorkspace.getState().tabs.find((t) => t.path === p)?.dirty, at(PDF))
+    check('then it’s saved', server.files.get(PDF).toString('latin1') !== signedPdf())
+    await close()
   })
 
   await part('quit', async () => {

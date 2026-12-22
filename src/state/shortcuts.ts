@@ -123,7 +123,8 @@ const DEFAULTS: ShortcutDef[] = [
   { id: 'docx.footer', label: 'Edit footer', group: 'Document', scope: 'docx', keys: '' },
   { id: 'docx.footnote', label: 'Insert footnote', group: 'Document', scope: 'docx', keys: '' },
   { id: 'docx.endnote', label: 'Insert endnote', group: 'Document', scope: 'docx', keys: '' },
-  { id: 'docx.update-fields', label: 'Update fields (cross-references)', group: 'Document', scope: 'docx', keys: '' },
+  { id: 'docx.contents', label: 'Insert table of contents', group: 'Document', scope: 'docx', keys: '' },
+  { id: 'docx.update-fields', label: 'Update fields (table of contents, cross-references, captions)', group: 'Document', scope: 'docx', keys: '' },
   { id: 'docx.math', label: 'Insert LaTeX math', group: 'Document', scope: 'docx', keys: 'Alt+=' },
   // Word's ⇧⌘E is Show or hide the folder here.
   { id: 'docx.track-changes', label: 'Track changes', group: 'Document', scope: 'docx', keys: '' },
