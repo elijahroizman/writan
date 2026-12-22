@@ -1,17 +1,19 @@
 // Servers reached with ssh (src/lib/servers.ts, src/components/Servers.tsx): adding one from the
-// ssh settings, ssh's questions, a failure with Retry, the sidebar, and a file another program
-// saves. The app's commands are faked here; `cargo test over_ssh` runs the real ssh.
+// ssh settings, ssh's questions, a failure with Retry, the sidebar, a file another program saves,
+// and an agent on the server. The app's commands are faked here; `cargo test over_ssh` runs the real ssh.
+import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { launch, start, check, done, shot } from './harness.mjs'
 
 const ID = 's123456789'
 const HOME = '/home/eli'
-const init = ({ id, home }) => {
+const DOCX = fileURLToPath(new URL('../samples/table-content-controls.docx', import.meta.url))
+const init = ({ id, home, docx }) => {
   localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: true, delay: 1, kinds: {} } }))
   const real = window.__TAURI_INTERNALS__.invoke
   const text = (s) => new TextEncoder().encode(s)
   const files = new Map([[`${home}/notes.md`, text('# Notes\n\nFirst version\n')]])
-  const f = (window.__ssh = { files, machines: [], answers: [], watched: [], events: null, index: 0, add: null, offline: false, hosts: ['bbb', 'nas'] })
+  const f = (window.__ssh = { files, machines: [], answers: [], watched: [], events: null, index: 0, add: null, offline: false, hosts: ['bbb', 'nas'], bridge: null, told: [], sent: [] })
   f.emit = (message) => window[`_${f.events.id}`]?.({ message, index: f.index++ })
   const sha = async (b) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].map((x) => x.toString(16).padStart(2, '0')).join('')
   f.saveElsewhere = async (path, s) => {
@@ -25,7 +27,8 @@ const init = ({ id, home }) => {
     if (path) {
       if (/^(list_dir|path_info|read_file)$/.test(cmd)) down()
       if (cmd === 'list_dir') return [...files.keys()].map((p) => ({ name: p.split('/').pop(), path: `remote:${id}:${p}`, isDir: false }))
-      if (cmd === 'path_info') return { exists: files.has(path) || path === home, isDir: path === home, size: 1, modifiedMs: 1 }
+      if (cmd === 'path_info') return { exists: files.has(path) || path === home || path === `${home}/plan.docx`, isDir: path === home, size: 1, modifiedMs: 1 }
+      if (cmd === 'read_file' && path.endsWith('.docx')) return (await fetch(window.__fake.fsUrl(docx))).arrayBuffer()
       if (cmd === 'read_file') return files.get(path).buffer.slice(0)
       if (cmd === 'history_list') return [{ id: 'v1', hash: 'x', time: Date.now(), size: 5, source: 'save' }]
     }
@@ -47,19 +50,22 @@ const init = ({ id, home }) => {
       case 'server_hosts': return f.hosts
       case 'server_answer': f.answers.push(args); return null
       case 'server_retry': return new Promise((resolve, reject) => (f.retry = { resolve, reject }))
+      case 'remote_bridge': f.bridge = args.events; return null
+      case 'remote_bridge_machines': f.told.push(args.machines); return null
+      case 'remote_bridge_send': f.sent.push({ machine: args.machine, data: JSON.parse(args.data) }); return null
       case 'server_add':
         await new Promise((resolve, reject) => (f.add = { host: args.host, resolve, reject }))
         f.machines = [{ id, name: 'bbb', kind: 'ssh' }]
         return f.machines[0]
     }
-    if (/^(unsaved_|remote_bridge)/.test(cmd)) return cmd === 'unsaved_hold' ? true : null
+    if (/^unsaved_/.test(cmd)) return cmd === 'unsaved_hold' ? true : null
     return real(cmd, args, opts)
   }
 }
 
 const { browser, page, logs } = await launch({ viewport: { width: 1280, height: 900 } })
 const picture = (name, target) => (process.env.SHOTS ? shot(page, join(process.env.SHOTS, `${name}.png`), target) : null)
-await page.addInitScript(init, { id: ID, home: HOME })
+await page.addInitScript(init, { id: ID, home: HOME, docx: DOCX })
 const text = (selector) => page.locator(selector).first().textContent()
 
 try {
@@ -144,6 +150,34 @@ try {
   check('a big file shows how far it is', (await text('.server-transfers')).includes('big.pdf'))
   await page.evaluate((p) => window.__ssh.emit({ type: 'progress', path: p, done: 2e7, total: 2e7 }), `remote:${ID}:${HOME}/big.pdf`)
   await page.locator('.server-transfers').waitFor({ state: 'detached' })
+
+  // An agent on the server works in the documents opened from it, and in no others.
+  await page.evaluate(() => (window.__ssh.offline = false))
+  await page.waitForFunction((id) => window.__ssh.bridge && window.__ssh.told.at(-1)?.join() === id, ID)
+  check('agents on a server can reach the page while it has a file from there', true)
+  let calls = 0
+  const agent = async (name, args = {}) => {
+    const call = ++calls
+    // It says it's on another computer, which only the connection can say.
+    const data = JSON.stringify({ t: 'call', id: call, session: 's1', agent: null, client: 'claude-code', local: true, machine: 'other', method: 'tools/call', params: { name, arguments: args } })
+    await page.evaluate(({ id, data }) => { const f = window.__ssh; f.calls ??= 0; window[`_${f.bridge.id}`]({ message: { machine: id, data }, index: f.calls++ }) }, { id: ID, data })
+    const answered = await page.waitForFunction((call) => window.__ssh.sent.find((s) => s.data.t === 'result' && s.data.id === call), call, { timeout: 20000 })
+    const { machine, data: { result } } = await answered.jsonValue()
+    return machine === ID ? result.content[0].text : `answered ${machine}`
+  }
+  await page.evaluate((docx) => window.__workspace.useWorkspace.getState().openPaths([docx]), DOCX)
+  await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs.some((t) => t.kind === 'docx'))
+  const none = await agent('list_documents')
+  check('it doesn’t see this computer’s documents', !none.includes('table-content-controls'), none)
+  const opened = await agent('open_document', { path: `${HOME}/plan.docx` })
+  check('it opens a document by its path on the server', /Opened “plan/.test(opened), opened)
+  const paths = await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.map((t) => t.path))
+  check('which opens from the server', paths.includes(`remote:${ID}:${HOME}/plan.docx`), paths.join())
+  const listed = await agent('list_documents')
+  check('and then lists it', listed.includes('plan') && !listed.includes('table-content-controls'), listed)
+  const localId = await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.find((t) => t.path?.endsWith('table-content-controls.docx')).id)
+  const refused = await agent('read_document', { document: localId })
+  check('it can’t read this computer’s document by id', /No document/.test(refused), refused)
 } catch (err) {
   check('run finished', false, String(err?.stack ?? err))
 } finally {

@@ -1,6 +1,6 @@
 //! The app's side: reads, writes and lists files on servers and paired computers for `files.rs`,
-//! tells the page how each server's connection is, and opens the bridge that lets a paired
-//! computer's agents reach this app's page.
+//! tells the page how each server's connection is, and opens the bridges that let the agents on
+//! those computers reach this app's page.
 //!
 //! A server is reached with `ssh` (`ssh.rs`) and a paired computer over iroh, dialed with this
 //! computer's client id (`Config::client_key`). Either way there's one connection to each, made on
@@ -198,7 +198,7 @@ async fn connection(id: &str) -> Result<Connection, String> {
         state.used.contains(id)
     };
     if used {
-        tokio::spawn(open_bridge(id.to_owned(), conn.clone()));
+        tokio::spawn(open_bridge(id.to_owned()));
     }
     Ok(conn)
 }
@@ -281,8 +281,15 @@ async fn sign_in(id: &str, server: &Server, ask: bool) -> Result<Arc<Link>, Stri
                 s.error = None;
                 s.failed = None;
             });
-            if self::state().servers.contains_key(id) {
+            let (known, used) = {
+                let state = self::state();
+                (state.servers.contains_key(id), state.used.contains(id))
+            };
+            if known {
                 tokio::spawn(look_after(id.to_owned(), Arc::downgrade(&link)));
+            }
+            if used {
+                tokio::spawn(open_bridge(id.to_owned()));
             }
             Ok(link)
         }
@@ -1037,22 +1044,32 @@ pub fn forget(id: &str) {
     state.used.remove(id);
 }
 
-// ── Agents on paired computers
+// ── Agents on servers and paired computers
 
-/// Opens the bridge on `conn`, if the page wants agents' calls and there's none to `id` yet.
-async fn open_bridge(id: String, conn: Connection) {
-    {
-        let state = self::state();
-        if state.page.is_none() || state.bridges.contains_key(&id) {
-            return;
-        }
+/// A new stream to computer `id` over the connection there is, if there is one.
+async fn open_stream(id: &str) -> Option<(Writing, Reading)> {
+    if is_server(id) {
+        let stream = live(id)?.open.open().await.ok()?;
+        let (recv, send) = tokio::io::split(stream);
+        return Some((Box::new(send), Box::new(recv)));
     }
-    let Ok((mut send, mut recv)) = conn.open_bi().await else {
+    let (send, recv) = cached(id)?.open_bi().await.ok()?;
+    Some((Box::new(send), Box::new(recv)))
+}
+
+/// Opens the bridge to computer `id` on the connection there is, if the page wants agents' calls.
+/// It takes the place of an older one, whose connection may be gone without anyone having noticed.
+async fn open_bridge(id: String) {
+    if state().page.is_none() {
+        return;
+    }
+    let Some((mut send, mut recv)) = open_stream(&id).await else {
         return;
     };
     if proto::write_json(&mut send, &Request::Bridge)
         .await
         .is_err()
+        || send.flush().await.is_err()
     {
         return;
     }
@@ -1068,28 +1085,34 @@ async fn open_bridge(id: String, conn: Connection) {
     {
         let mut state = self::state();
         // The page may have closed its last tab from that computer while this one opened.
-        if state.bridges.contains_key(&id) || !state.used.contains(&id) {
+        if !state.used.contains(&id) {
             return;
         }
-        state.bridges.insert(id.clone(), tx.clone());
+        if let Some(old) = state.bridges.insert(id.clone(), tx.clone()) {
+            let _ = old.send(Vec::new());
+        }
     }
     let writer = async {
         while let Some(data) = rx.recv().await {
-            // Empty: the page has no tab from that computer any more.
-            if data.is_empty() || proto::write_frame(&mut send, &data).await.is_err() {
+            // Empty: the page has no tab from that computer any more, or there's a newer bridge.
+            if data.is_empty()
+                || proto::write_frame(&mut send, &data).await.is_err()
+                || send.flush().await.is_err()
+            {
                 break;
             }
         }
     };
     let reader = async {
         while let Ok(Some(frame)) = proto::read_frame(&mut recv, MAX_BRIDGE).await {
-            let Ok(mut msg) = serde_json::from_slice::<Value>(&frame) else {
+            let Ok(Value::Object(mut msg)) = serde_json::from_slice(&frame) else {
                 continue;
             };
-            msg["machine"] = json!(id);
+            // Whatever the message says: which computer it's from is the connection's to say.
+            msg.insert("machine".into(), json!(id));
             let page = state().page.clone();
             if let Some(page) = page {
-                let _ = page.send(json!({ "machine": id, "data": msg.to_string() }));
+                let _ = page.send(json!({ "machine": id, "data": Value::Object(msg).to_string() }));
             }
         }
     };
@@ -1103,31 +1126,30 @@ async fn open_bridge(id: String, conn: Connection) {
     }
 }
 
-/// Connects to each computer the page has tabs from that has no bridge now, so its
-/// agents reach this page.
+/// Opens the missing bridges to the computers the page has tabs from, so their agents reach this
+/// page. A server that isn't connected gets its bridge once it is (`sign_in`).
 async fn connect_all() {
-    let used = state().used.clone();
-    let ids: Vec<String> = Config::load().machines.iter().map(Machine::id).collect();
-    for id in ids.into_iter().filter(|id| used.contains(id)) {
-        let has = state().bridges.contains_key(&id);
-        if has {
-            continue;
-        }
-        match cached(&id) {
-            Some(conn) => {
-                tokio::spawn(open_bridge(id, conn));
-            }
-            None => {
-                tokio::spawn(async move {
-                    let _ = connection(&id).await;
-                });
-            }
+    let used: Vec<String> = {
+        let state = self::state();
+        let missing = state
+            .used
+            .iter()
+            .filter(|id| !state.bridges.contains_key(*id));
+        missing.cloned().collect()
+    };
+    for id in used {
+        if is_server(&id) || cached(&id).is_some() {
+            tokio::spawn(open_bridge(id));
+        } else if machine(&id).is_ok() {
+            tokio::spawn(async move {
+                let _ = connection(&id).await;
+            });
         }
     }
 }
 
-/// The page asks for paired computers' agents' calls on `events`: `{ machine, data }`, where data
-/// is the server's bridge message with `machine` added.
+/// The page asks for the calls of agents on servers and paired computers, on `events`:
+/// `{ machine, data }`, where data is that computer's bridge message with `machine` added.
 #[tauri::command]
 pub fn remote_bridge(events: Channel<Value>) {
     let start_retry = {

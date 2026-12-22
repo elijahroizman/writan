@@ -115,7 +115,7 @@ pub enum Request {
     Watch {
         paths: Vec<String>,
     },
-    /// Agents' calls, for as long as the stream stays open. Paired computers only.
+    /// Agents' calls, for as long as the stream stays open.
     Bridge,
 }
 
