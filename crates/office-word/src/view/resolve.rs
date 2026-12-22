@@ -1309,7 +1309,6 @@ impl WordResolver<'_> {
     }
 
     fn table_look(&mut self, path: &Path, t: &Table, width: f64) -> TableLook {
-        let _ = path;
         let style = self.table_style(t);
         let ncols = t.columns.len().max(t.rows.iter().map(|r| r.cells.len()).max().unwrap_or(0)).max(1);
         let tbl_pr = t.origin.get().and_then(|o| o.child(ns::W, "tblPr"));
@@ -1322,10 +1321,24 @@ impl WordResolver<'_> {
         let mut columns: Vec<f64> = (0..ncols).map(|c| t.columns.get(c).map(|e| emu_px(*e)).unwrap_or(0.0)).collect();
         let total: f64 = columns.iter().sum();
         let room = (width - indent).max(24.0);
+        // A share of the text's width (`w:tblW w:type="pct"`, in fiftieths of a percent or as "80%").
+        let share = tbl_pr.and_then(|p| p.child(ns::W, "tblW")).filter(|w| w.attr_ns(ns::W, "type") == Some("pct")).and_then(|w| {
+            let v = w.attr_ns(ns::W, "w")?;
+            let pct = match v.strip_suffix('%') {
+                Some(p) => p.trim().parse::<f64>().ok()?,
+                None => v.parse::<f64>().ok()? / 50.0,
+            };
+            (pct > 0.0).then_some(pct / 100.0)
+        });
+        let in_cell = path.cell().is_some();
         if total <= 1.0 {
             columns = vec![room / ncols as f64; ncols];
-        } else if total > room + 0.5 {
-            // Wider than the page: shrink every column alike, as Word's autofit does.
+        } else if let Some(share) = share {
+            let k = width * share / total;
+            columns.iter_mut().for_each(|c| *c *= k);
+        } else if in_cell && total > room + 0.5 {
+            // Wider than the cell it's in: shrink every column alike, as Word's autofit does. A
+            // table in the body keeps its widths and sticks out past the margin, as in Word.
             let k = room / total;
             columns.iter_mut().for_each(|c| *c *= k);
         }
@@ -1433,7 +1446,16 @@ impl WordResolver<'_> {
             .collect();
         // A right-to-left table starts at the right, its indent from the right edge.
         let rtl = tbl_pr.and_then(|p| office_core::formats::docx::toggle(p, "bidiVisual")).unwrap_or(false);
-        let indent = if rtl { (width - indent - columns.iter().sum::<f64>()).max(0.0) } else { indent };
+        let indent = if rtl {
+            let from_right = width - indent - columns.iter().sum::<f64>();
+            if in_cell {
+                from_right.max(0.0)
+            } else {
+                from_right
+            }
+        } else {
+            indent
+        };
         TableLook { columns, indent, cells, heights, rtl }
     }
 }
