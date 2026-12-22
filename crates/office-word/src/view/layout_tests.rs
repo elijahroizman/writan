@@ -696,6 +696,51 @@ fn a_table_with_no_place_it_can_keep_sits_in_the_text() {
 }
 
 #[test]
+fn one_table_with_no_place_doesnt_take_the_ones_after_it_along() {
+    // (Down the page, width, rows, and how much text follows.) The third has no place it can keep.
+    let tables = [(2800, 4200, 9, 39), (7300, 4900, 7, 33), (2900, 3200, 8, 34), (2600, 4600, 4, 12), (9500, 4000, 9, 12)];
+    let one = |&(y, w, rows, text): &(u32, u32, usize, usize)| {
+        let tblp = format!(
+            r#"w:leftFromText="180" w:rightFromText="180" w:vertAnchor="page" w:horzAnchor="margin" w:tblpXSpec="right" w:tblpY="{y}""#
+        );
+        floating(&tblp, w, rows, "Inside") + &para(&PROSE.repeat(text))
+    };
+    let (v, _) = laid_out(&markup(&tables.iter().map(one).collect::<String>(), Some(LETTER)));
+    assert_eq!(v.sections[0].flow.floats, [0, 2, 6, 8]);
+}
+
+#[test]
+fn lines_in_a_content_control_are_numbered_too() {
+    let control = format!("<w:sdt><w:sdtContent>{}{}</w:sdtContent></w:sdt>", para("Two"), para("Three"));
+    let sect = LETTER.replace("</w:sectPr>", r#"<w:lnNumType w:countBy="1"/></w:sectPr>"#);
+    let (mut v, mut host) = laid_out(&markup(&(para("One") + &control + &para("Four")), Some(&sect)));
+    let mut baseline = |word: &str| body_lines(&mut v, &mut host, word)[0].3;
+    for (number, word) in [("1", "One"), ("2", "Two"), ("3", "Three"), ("4", "Four")] {
+        assert_eq!(baseline(number), baseline(word), "{number}");
+    }
+}
+
+#[test]
+fn inserting_columns_keeps_a_table_as_wide_as_it_can_be() {
+    use office_engine::pos::{Path, Pos};
+    // One that fits the text goes on fitting it; one that sticks out doesn't stick out further.
+    for (widths, most) in [([4680, 4680], 624.0), ([1000, 1000], 624.0), ([6000, 6000], 800.0)] {
+        let body = table("", &widths, &para("Cell")) + &para("After");
+        let (mut v, mut host) = laid_out(&markup(&body, Some(LETTER)));
+        v.set_selection(Selection::caret(Pos::new(Path(vec![0, 0, 0, 0]), 0)));
+        let mut last = body_table(&v, 0).width;
+        for _ in 0..6 {
+            v.table_op(TableOp::InsertColumn { right: true });
+            v.layout(&mut host);
+            let now = body_table(&v, 0).width;
+            assert!(now <= most + 0.5 && now >= last - 0.5, "{widths:?}: {last} then {now}");
+            last = now;
+        }
+        assert_eq!(body_table(&v, 0).cols.len(), 9);
+    }
+}
+
+#[test]
 fn editing_a_cell_places_the_floating_tables_of_other_sections_afresh() {
     use office_engine::pos::{Path, Pos};
     // The second section goes on under the first. With little room there its table can't keep its

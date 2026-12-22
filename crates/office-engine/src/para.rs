@@ -614,6 +614,9 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
             b.finish_line(at, at, LineEnd::Wrap, None);
             b.start_line(false);
         }
+        if !spec.around.is_empty() {
+            b.fit_picture(word, word_width);
+        }
         if b.x + word_width > b.right() + 0.01 && !b.has_content() {
             // Longer than a whole line: break it between characters.
             for p in word {
@@ -999,12 +1002,12 @@ impl Builder<'_, '_, '_> {
     }
 
     /// Finds the next line's place beside what it goes around: on the side with more room, or
-    /// under it when neither has an inch.
-    fn go_around(&mut self) {
+    /// under it when neither has an inch, or room for a picture this size (width, height).
+    fn go_around(&mut self, picture: (f64, f64)) {
         let (start, end) = (self.spec.indent_start, self.spec.indent_end);
         let (left, right) = if self.spec.rtl { (end, self.width - start) } else { (start, self.width - end) };
-        let least = (right - left).min(96.0);
-        let height = self.line_height.max(1.0);
+        let least = (right - left).min(picture.0.max(96.0));
+        let height = self.line_height.max(picture.1).max(1.0);
         loop {
             let (mut a, mut b, mut under) = (left, right, f64::MAX);
             for &[l, r, top, bottom] in &self.spec.around {
@@ -1026,9 +1029,42 @@ impl Builder<'_, '_, '_> {
         }
     }
 
+    /// Before placing a word with a picture in it: that makes the line taller, so it can meet what
+    /// the text alone went past. The line gets the room beside that, or the picture a line below.
+    fn fit_picture(&mut self, word: &[Piece], width: f64) {
+        let line_height = self.line_height;
+        let tall = |height: f64, depth: f64| height + depth.max(line_height * 0.3);
+        let pictures =
+            word.iter().filter_map(|p| if let PieceKind::Object { height, depth, .. } = p.kind { Some(tall(height, depth)) } else { None });
+        let height = pictures.fold(0.0, f64::max);
+        if height <= line_height {
+            return;
+        }
+        let on_line = self.frags.iter().filter_map(|f| {
+            if let FragKind::Object { height, depth, .. } = f.kind {
+                Some(tall(height, depth))
+            } else {
+                None
+            }
+        });
+        let on_line = on_line.fold(height, f64::max);
+        let (top, mut inset) = (self.top, self.inset);
+        self.go_around((self.x - self.spec.indent_start - inset.0 + width, on_line));
+        if self.has_content() && (self.top > top || self.inset.0 != inset.0) {
+            (self.top, self.inset) = (top, inset);
+            self.finish_line(word[0].start, word[0].start, LineEnd::Wrap, None);
+            self.start_line(false);
+            inset = self.inset;
+            self.go_around((width, height));
+        }
+        let by = self.inset.0 - inset.0;
+        self.x += by;
+        self.frags.iter_mut().for_each(|f| f.x += by);
+    }
+
     fn start_line(&mut self, first: bool) {
         if !self.spec.around.is_empty() {
-            self.go_around();
+            self.go_around((0.0, 0.0));
         }
         self.frags.clear();
         self.pending_tabs.clear();
@@ -2590,5 +2626,41 @@ mod tests {
         let l_single = layout(&mut ctx, &single, 1.0);
         assert_eq!(l_single.lines.len(), 1);
         assert_eq!((l_single.lines[0].start, l_single.lines[0].end), (0, 1));
+    }
+
+    #[test]
+    fn a_picture_doesnt_go_over_what_the_text_goes_around() {
+        let (mut host, mut measure, mut styles, s) = setup();
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        // 60 px of room above the gap at the right, 300 px beside it.
+        let gap = [300.0, 500.0, 60.0, 160.0];
+        for (before, (w, h)) in [
+            ("", (400.0, 120.0)),
+            ("", (200.0, 120.0)),
+            ("", (400.0, 40.0)),
+            ("some text ", (400.0, 120.0)),
+            ("some text ", (200.0, 120.0)),
+        ] {
+            for align in [Align::Left, Align::Right] {
+                for rtl in [false, true] {
+                    let mut spec = ParaSpec::plain(&format!("{before}\u{fffc} and more text after it"), s);
+                    let (a, b) = (before.len() as u32, before.len() as u32 + 3);
+                    let end = spec.text.len() as u32;
+                    let text = |start, end| Item { start, end, kind: ItemKind::Text(s) };
+                    let picture = Item { start: a, end: b, kind: ItemKind::Object { width: w, height: h, depth: 0.0, inline: 1 } };
+                    spec.items = [text(0, a), picture, text(b, end)].into_iter().filter(|i| i.start < i.end).collect();
+                    (spec.align, spec.rtl, spec.around) = (align, rtl, vec![gap]);
+                    let l = layout(&mut ctx, &spec, 500.0);
+                    for line in &l.lines {
+                        for f in &line.frags {
+                            let top = if matches!(f.kind, FragKind::Object { .. }) { line.top + line.baseline - h } else { line.top };
+                            // (A space at a line's end hangs past it.)
+                            let clear = f.x + f.width <= 303.0 || top + 0.5 >= gap[3] || line.top + line.height <= gap[2] + 0.5;
+                            assert!(clear, "{before:?} {w}x{h} {align:?} rtl {rtl}: {f:?} on a line at {}", line.top);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
