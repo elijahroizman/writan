@@ -219,6 +219,8 @@ fn over_ssh_files_open_save_and_survive_a_drop() {
     assert_eq!(std::fs::read(&file).unwrap(), b"by vim");
     let missing = block(client::info(id.clone(), path.clone()));
     assert!(missing.is_err(), "an unreachable file isn't a missing one");
+    // It may have been back for a moment as its processes ended one by one. That's over now.
+    while events.try_recv().is_ok() {}
     sshd.start();
     client::remote_wake();
     wait_for(&events, |e| e["state"] == "online");
