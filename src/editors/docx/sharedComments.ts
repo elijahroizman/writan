@@ -4,7 +4,19 @@
 
 import type { Note, Thread } from './commentXml'
 
-/** What the engine says of the comments (`WordDoc.comments`). */
+/** A comment as the engine says it (`WordDoc.comments`), the file's or one made while shared, which has its `note`. */
+export interface EngineComment {
+  id: string
+  deleted: boolean
+  resolved: boolean | null
+  note: { root?: unknown; para?: unknown; author?: unknown; date?: unknown; text?: unknown } | null
+  number: string | null
+  at: [number[], number, number][] | null
+  text: string | null
+  lost: boolean | null
+}
+
+/** What was made and done while shared, sorted out. */
 export interface SharedComments {
   /** Those made while shared. `number` is the id each has in the saved file; `thread` the comment a reply answers. */
   notes: { id: string; number: string; thread: string | null; paraId: string; author: string; date: string; text: string }[]
@@ -16,10 +28,28 @@ export interface SharedComments {
   places: Record<string, { at: [number[], number, number][]; text: string; lost: boolean }>
 }
 
-/** What to do to a comment (`CommentCmd` in the engine). */
+/** Sorts out what the engine says. A note is as another copy sent it, so its words are only taken as words. */
+export function sorted(comments: readonly EngineComment[]): SharedComments {
+  const out: SharedComments = { notes: [], deleted: [], resolved: {}, places: {} }
+  const word = (v: unknown) => (typeof v === 'string' ? v : '')
+  for (const { id, deleted, resolved, note, number, at, text, lost } of comments) {
+    if (resolved !== null) out.resolved[id] = resolved
+    if (deleted) {
+      out.deleted.push(id)
+      continue
+    }
+    if (at) out.places[id] = { at, text: text ?? '', lost: !!lost }
+    if (!note) continue
+    const thread = typeof note.root === 'string' ? note.root : null
+    out.notes.push({ id, number: number ?? id, thread, paraId: word(note.para), author: word(note.author), date: word(note.date), text: word(note.text) })
+  }
+  return out
+}
+
+/** What to do to a comment (`comment` in the engine): a new one `at` a stretch of a paragraph, or an answer to `root`. */
 export type CommentOp =
-  | { do: 'post'; path: number[]; start: number; end: number; author: string; date: string; text: string }
-  | { do: 'reply'; thread: string; author: string; date: string; text: string }
+  | { do: 'add'; at: { path: number[]; start: number; end: number }; author: string; date: string; text: string }
+  | { do: 'add'; root: string; author: string; date: string; text: string }
   | { do: 'resolve'; id: string; on: boolean }
   | { do: 'delete'; id: string; undo?: boolean }
   | { do: 'restore'; id: string }

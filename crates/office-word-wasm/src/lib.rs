@@ -232,11 +232,6 @@ enum Cmd {
     RecordExternal {
         payload: String,
     },
-    /// Writes, answers, resolves, deletes or brings back a comment, once `comments` keeps them;
-    /// answers its id, or `null` when there's nothing to do it to.
-    Comment {
-        op: office_word::view::CommentCmd,
-    },
     /// Turns recording tracked changes on or off (the document's setting).
     SetTracking {
         on: bool,
@@ -743,6 +738,12 @@ impl WordDoc {
         self.view.comments().map(|c| json(&c))
     }
 
+    /// Does something to a comment, once `comments` keeps them (the view's `comment`): `op` is JSON.
+    /// Returns the comment's id, or nothing when it isn't there any more.
+    pub fn comment(&mut self, op: &str) -> Option<String> {
+        self.view.comment(serde_json::from_str(op).ok()?)
+    }
+
     /// Two numbers that go up when a comment changes, and when one changes or moves.
     #[wasm_bindgen(js_name = commentsVersion)]
     pub fn comments_version(&self) -> Option<Vec<f64>> {
@@ -955,7 +956,6 @@ impl WordDoc {
             Cmd::ResolveRevisions { accept } => out = serde_json::json!(v.resolve_revisions(accept)),
             Cmd::ResolveRevision { index, accept } => out = serde_json::json!(v.resolve_revision(index, accept)),
             Cmd::RecordExternal { payload } => v.record_external(payload),
-            Cmd::Comment { op } => out = serde_json::json!(v.comment(op)),
             Cmd::SetTracking { on } => v.set_tracking(on),
             Cmd::ShowMarkup { show } => v.show_markup(show),
             Cmd::SetAuthor { name } => v.set_author(&name),

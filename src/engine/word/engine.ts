@@ -9,6 +9,7 @@ import { BASE_FONTS } from '../preload'
 import { darkHtml } from '../pageColors'
 import { giveMathFont, sendMathFontIfWanted } from '../../math/mathFont'
 import { letterPaper } from '../../lib/region'
+import type { CommentOp } from '../../editors/docx/sharedComments'
 import type { WordDoc } from '../wasm/office_word_wasm'
 
 export interface WordState {
@@ -269,6 +270,14 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     if (external.length) this.externalSteps?.(external, cmd.cmd as 'undo' | 'redo')
     this.ran(cmd.cmd, out)
     return out
+  }
+
+  /** Does something to a comment the engine keeps. Answers its id, or null when it isn't there any more. */
+  comment(op: CommentOp): string | null {
+    this.finishProgressive()
+    const id = this.doc.comment(JSON.stringify(op)) ?? null
+    this.refresh()
+    return id
   }
 
   /** Runs a command from outside the page (the inspector, the outline) and scrolls to where the caret goes. */

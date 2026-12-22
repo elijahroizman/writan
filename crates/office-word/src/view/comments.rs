@@ -13,7 +13,6 @@
 //! The file's own comments are read by the page. Here they're only a place in the text, and what
 //! was done to them since.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use office_core::model::{Block, Body, Inline, Paragraph};
@@ -22,45 +21,40 @@ use office_engine::collab;
 use office_engine::edit::Splice;
 use office_engine::pos::{self, Path, Pos};
 use office_engine::text::{self, OBJECT};
-use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Map, Value};
 
 use super::history::para_id;
 use super::{StoryId, WStep, WordView};
-use crate::{word, word_mut};
+use crate::{word, word_mut, Word};
 
-/// A comment or reply made while shared.
-#[derive(Clone, Debug, PartialEq)]
-struct Note {
-    /// Names the copy that made it, so two copies can't pick the same.
-    id: String,
-    /// The comment it answers.
-    root: Option<String>,
-    /// The Word id of its paragraph, which a file ties replies and resolved comments together by.
-    para: String,
-    author: String,
-    date: String,
-    text: String,
-}
+// This is in every copy of the engine, so it's written to compile small: one list of one type,
+// JSON read and built by hand, and no sorting or maps of its own.
 
-/// What was done to a comment, the file's or one made here.
+/// A comment, the file's or one made while shared, and what was done to it.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct State {
+struct Item {
+    /// The file's, or one that names the copy that made it, so two copies can't pick the same.
+    id: String,
+    /// The change that made it while shared, which says what it says: `author`, `date` and `text`,
+    /// the comment it answers (`root`), and `para`, the Word id of its paragraph, which a file ties
+    /// replies and resolved comments together by. `None` for the file's, which the page reads.
+    note: Option<Arc<Value>>,
     deleted: bool,
     resolved: Option<bool>,
+    /// Where its text is. Replies made while shared have none.
+    place: Option<Place>,
+    /// The file had no marker in the text for it when sharing started.
+    unmarked: bool,
 }
 
 /// The comments of a shared document.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Table {
-    /// Those made while shared, in the order the relay put them.
-    notes: Arc<Vec<Note>>,
-    state: BTreeMap<String, State>,
-    /// Where each comment's text is, by the comment's id. Replies made while shared have none.
-    places: BTreeMap<String, Place>,
+    /// The file's, then those made while shared, in the order the relay put them.
+    items: Vec<Item>,
     /// The latest paragraphs split off another, by id, each with the one it was split off: where
     /// a comment made before the split arrives ([`place_of`]).
-    splits: Arc<VecDeque<(String, String)>>,
+    splits: Vec<(String, String)>,
 }
 
 /// How many splits are kept. A comment is seldom more than a few changes behind.
@@ -82,8 +76,6 @@ struct Place {
 pub(crate) struct Comments {
     settled: Arc<Table>,
     now: Arc<Table>,
-    /// The file's comments that had no marker in the text when sharing started.
-    unmarked: BTreeSet<String>,
     tag: String,
     /// The number of the last comment this copy made.
     count: u64,
@@ -91,41 +83,46 @@ pub(crate) struct Comments {
     version: (u64, u64),
 }
 
-/// A comment command from the page. Offsets are in UTF-16 units.
-#[derive(Deserialize)]
-#[serde(tag = "do", rename_all = "camelCase")]
-pub enum CommentCmd {
-    Post {
-        path: Vec<u32>,
-        start: u32,
-        end: u32,
-        author: String,
-        date: String,
-        text: String,
-    },
-    Reply {
-        thread: String,
-        author: String,
-        date: String,
-        text: String,
-    },
-    Resolve {
-        id: String,
-        on: bool,
-    },
-    /// `undo` takes back a comment just made here: it stays if someone has answered it.
-    Delete {
-        id: String,
-        #[serde(default)]
-        undo: bool,
-    },
-    Restore {
-        id: String,
-    },
+/// An object of `fields`.
+fn object(fields: &mut [(&str, Value)]) -> Value {
+    let mut map = Map::new();
+    for (k, v) in fields {
+        map.insert(k.to_string(), v.take());
+    }
+    Value::Object(map)
+}
+
+fn string(s: &str) -> Value {
+    Value::String(s.to_string())
+}
+
+fn path_json(path: &Path) -> Value {
+    Value::Array(path.0.iter().map(|n| Value::from(*n)).collect())
+}
+
+fn path_from(v: &Value) -> Path {
+    let mut path = Vec::new();
+    for n in v.as_array().into_iter().flatten() {
+        path.push(n.as_u64().unwrap_or(0) as u32);
+    }
+    Path(path)
 }
 
 fn without_objects(s: &str) -> String {
-    s.chars().filter(|c| *c != OBJECT).collect()
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c != OBJECT {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Where `what` is next in `text`, from `from` on.
+#[inline(never)]
+fn find_text(text: &str, what: &str, from: usize) -> Option<usize> {
+    let (text, what) = (text.as_bytes(), what.as_bytes());
+    (from..(text.len() + 1).saturating_sub(what.len())).find(|&i| text[i..i + what.len()] == *what)
 }
 
 /// Some neighboring blocks' text, a line feed between paragraphs, and where each paragraph is.
@@ -295,20 +292,29 @@ impl<'a> Cut<'a> {
         // Each byte's place once objects are left out.
         let mut plain = String::with_capacity(self.now.text.len());
         let mut at = Vec::with_capacity(self.now.text.len() + 1);
-        for (i, c) in self.now.text.char_indices().filter(|(_, c)| *c != OBJECT) {
-            plain.push(c);
-            at.resize(plain.len(), i);
+        for (i, c) in self.now.text.char_indices() {
+            if c != OBJECT {
+                plain.push(c);
+                at.resize(plain.len(), i);
+            }
         }
-        let far = |(from, to): &(usize, usize)| near.map_or(0, |(a, _)| from.abs_diff(a).min(to.abs_diff(a)));
-        plain
-            .match_indices(quote)
-            .map(|(i, q)| {
-                let last = q.chars().next_back().map_or(1, char::len_utf8);
-                (at[i], at[i + q.len() - 1] + last)
-            })
-            .filter(|&(from, to)| from < self.now_end && to > self.head)
-            .filter(|&(from, to)| near.is_none_or(|(a, b)| from <= b && to >= a))
-            .min_by_key(far)
+        let mut best: Option<(usize, usize)> = None;
+        let mut least = usize::MAX;
+        let mut i = 0;
+        while let Some(found) = find_text(&plain, quote, i) {
+            i = found + quote.len();
+            let mut to = at[i - 1] + 1;
+            while !self.now.text.is_char_boundary(to) {
+                to += 1;
+            }
+            let from = at[found];
+            let (a, b) = near.unwrap_or((from, to));
+            let far = from.abs_diff(a).min(to.abs_diff(a));
+            if from < self.now_end && to > self.head && from <= b && to >= a && far < least {
+                (best, least) = (Some((from, to)), far);
+            }
+        }
+        best
     }
 
     /// Whether what was put in is enough to say that `quote` in it is a comment's text put
@@ -467,39 +473,55 @@ fn pieces(blocks: &[Block], from: &Pos, to: &Pos) -> Vec<(Path, String, usize, u
 }
 
 fn text_between(blocks: &[Block], from: &Pos, to: &Pos) -> String {
-    let parts: Vec<String> = pieces(blocks, from, to).into_iter().map(|(_, text, a, b)| text.get(a..b).unwrap_or("").to_string()).collect();
-    parts.join("\n")
+    let mut out = String::new();
+    for (i, (_, text, a, b)) in pieces(blocks, from, to).iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str(text.get(*a..*b).unwrap_or(""));
+    }
+    out
+}
+
+/// Whether two places are on the same text of the same paragraphs, whatever objects are at the
+/// ends.
+fn same_text(blocks: &[Block], a: &Place, b: &Place) -> bool {
+    let same_paras = a.from.path == b.from.path && a.to.path == b.to.path;
+    let said = |p: &Place| without_objects(&text_between(blocks, &p.from, &p.to));
+    same_paras && said(a) == said(b)
 }
 
 /// Moves every comment past a change's steps, which are in `blocks` already. Returns whether they
 /// changed a paragraph with a comment's marker, or that saving would put one in.
-fn follow_steps(table: &mut Arc<Table>, steps: &[WStep], blocks: &[Block]) -> bool {
-    for s in steps {
+fn follow_steps(table: &mut Arc<Table>, parts: &[&[WStep]], blocks: &[Block]) -> bool {
+    for s in parts.iter().copied().flatten() {
         let WStep::Text(StoryId::Body, s) = s else { continue };
         let splits = if !s.removed.is_empty() && s.inserted.len() > s.removed.len() { Cut::new(s).splits() } else { Vec::new() };
         if !splits.is_empty() {
-            let all = Arc::make_mut(&mut Arc::make_mut(table).splits);
+            let all = &mut Arc::make_mut(table).splits;
             all.extend(splits);
-            all.drain(..all.len().saturating_sub(SPLITS));
+            while all.len() > SPLITS {
+                all.remove(0);
+            }
         }
     }
-    if table.places.is_empty() {
+    if table.items.iter().all(|i| i.place.is_none()) {
         return false;
     }
-    // In any story: a note's or a header's comments have their markers there.
-    let mut any =
-        steps.iter().any(|s| matches!(s, WStep::Text(_, s) if s.removed.iter().chain(&s.inserted).any(|b| has_marker(b, &|_| true))));
-    let cuts: Vec<Cut> = steps
-        .iter()
-        .filter_map(|s| match s {
-            WStep::Text(StoryId::Body, s) => Some(Cut::new(s)),
-            _ => None,
-        })
-        .collect();
+    let mut any = false;
+    let mut cuts = Vec::new();
+    for s in parts.iter().copied().flatten() {
+        let WStep::Text(story, s) = s else { continue };
+        // In any story: a note's or a header's comments have their markers there.
+        any |= s.removed.iter().chain(&s.inserted).any(|b| any_in(b, &|_| false, &has_a_marker));
+        if *story == StoryId::Body {
+            cuts.push(Cut::new(s));
+        }
+    }
     if cuts.is_empty() {
         return any;
     }
-    for place in Arc::make_mut(table).places.values_mut() {
+    for place in Arc::make_mut(table).items.iter_mut().filter_map(|i| i.place.as_mut()) {
         let was_lost = place.lost;
         let mut touched = false;
         for cut in &cuts {
@@ -528,65 +550,76 @@ fn follow_steps(table: &mut Arc<Table>, steps: &[WStep], blocks: &[Block]) -> bo
 }
 
 impl Table {
-    fn note(&self, id: &str) -> Option<&Note> {
-        self.notes.iter().find(|n| n.id == id)
+    fn find(&self, id: &str) -> Option<&Item> {
+        self.items.iter().find(|i| i.id == id)
     }
 
     fn is_deleted(&self, id: &str) -> bool {
-        self.state.get(id).is_some_and(|s| s.deleted)
+        self.find(id).is_some_and(|i| i.deleted)
     }
 
-    /// The replies to `id` made while shared that aren't deleted.
-    fn replies<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {
-        self.notes.iter().filter(move |n| n.root.as_deref() == Some(id)).map(|n| n.id.as_str()).filter(|r| !self.is_deleted(r))
+    fn item(&mut self, id: &str) -> &mut Item {
+        let at = self.items.iter().position(|i| i.id == id).unwrap_or(self.items.len());
+        if at == self.items.len() {
+            self.items.push(Item { id: id.to_string(), ..Default::default() });
+        }
+        &mut self.items[at]
     }
 
-    fn state(&mut self, id: &str) -> &mut State {
-        self.state.entry(id.to_string()).or_default()
+    /// The comment `id` answers, if it's a reply made while shared.
+    fn root(&self, id: &str) -> Option<&str> {
+        self.find(id)?.note.as_ref()?["root"].as_str()
+    }
+
+    /// The replies to `id` made while shared that aren't deleted, each with how many of those
+    /// made while shared are before it.
+    fn replies(&self, id: &str) -> Vec<(&str, u32)> {
+        let mut out = Vec::new();
+        let mut n = 0;
+        for i in &self.items {
+            let Some(note) = &i.note else { continue };
+            if note["root"].as_str() == Some(id) && !i.deleted {
+                out.push((i.id.as_str(), n));
+            }
+            n += 1;
+        }
+        out
     }
 
     /// Does what a change says to a comment. Doing it twice comes to the same.
     fn apply(&mut self, op: &Value, blocks: &[Block]) {
         let Some(id) = op["id"].as_str() else { return };
-        let root = self.note(id).and_then(|n| n.root.clone());
-        match op["do"].as_str() {
-            Some("add") => {
-                let word = |k: &str| op[k].as_str().unwrap_or("").to_string();
-                let root = op["root"].as_str().map(str::to_string);
-                if self.note(id).is_none() {
-                    if root.is_none() {
-                        self.places.insert(id.to_string(), place_of(&op["at"], blocks, &self.splits));
-                    }
-                    let note = Note {
-                        id: id.to_string(),
-                        root: root.clone(),
-                        para: word("para"),
-                        author: word("author"),
-                        date: word("date"),
-                        text: word("text"),
-                    };
-                    Arc::make_mut(&mut self.notes).push(note);
-                }
-                // An answer to a comment its author hadn't seen deleted brings the comment back.
-                if let Some(root) = root {
-                    self.state(&root).deleted = false;
+        let mut root = self.root(id).map(str::to_string);
+        match op["do"].as_str().unwrap_or("") {
+            "add" => {
+                root = op["root"].as_str().map(str::to_string);
+                if !self.find(id).is_some_and(|i| i.note.is_some()) {
+                    let place = root.is_none().then(|| place_of(&op["at"], blocks, &self.splits));
+                    let mut note = op.clone();
+                    note["at"] = Value::Null;
+                    let item = self.item(id);
+                    item.place = place;
+                    item.note = Some(Arc::new(note));
                 }
             }
-            Some("resolve") => self.state(id).resolved = op["on"].as_bool(),
-            Some("delete") => {
-                // Nor does deleting a comment take away an answer its author hadn't seen.
+            "resolve" => {
+                self.item(id).resolved = op["on"].as_bool();
+                return;
+            }
+            "delete" => {
+                // It doesn't take away an answer its author hadn't seen.
                 let seen = op["seen"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
-                if self.replies(id).all(|r| seen.iter().any(|s| s == r)) {
-                    self.state(id).deleted = true;
+                if self.replies(id).iter().all(|(r, _)| seen.iter().any(|s| s.as_str() == Some(*r))) {
+                    self.item(id).deleted = true;
                 }
+                return;
             }
-            Some("restore") => {
-                self.state(id).deleted = false;
-                if let Some(root) = root {
-                    self.state(&root).deleted = false;
-                }
-            }
-            _ => {}
+            "restore" => self.item(id).deleted = false,
+            _ => return,
+        }
+        // An answer to a comment its author hadn't seen deleted brings the comment back.
+        if let Some(root) = root {
+            self.item(&root).deleted = false;
         }
     }
 }
@@ -595,27 +628,53 @@ impl Table {
 fn first_id(b: &Block) -> Option<&str> {
     match b {
         Block::Paragraph(p) => para_id(p),
-        Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.blocks).find_map(first_id),
+        Block::Table(t) => {
+            for row in &t.rows {
+                for cell in &row.cells {
+                    if let Some(id) = cell.blocks.iter().find_map(first_id) {
+                        return Some(id);
+                    }
+                }
+            }
+            None
+        }
         Block::Raw { .. } => None,
     }
 }
 
-/// Where a comment made in a paragraph is, as sent: the paragraph with what it says, and which one
-/// comes after it, so what's between them elsewhere was split off it.
-fn sent_place(blocks: &[Block], path: &Path, (from, to): (usize, usize)) -> Option<Value> {
-    let p = pos::para(blocks, path)?;
-    let next = pos::blocks_at(blocks, path.container())?.get(path.block() as usize + 1).and_then(first_id);
-    Some(json!({ "para": para_id(p), "next": next, "path": path.0, "from": from, "to": to, "text": text::flat(p).text }))
+/// Fills in where a new comment is, `path` and `start` to `end` in UTF-16 units, for sending: the
+/// paragraph with what it says, and which one comes after it, so what's between them elsewhere was
+/// split off it.
+fn send_place(blocks: &[Block], at: &mut Value) -> Option<()> {
+    let path = path_from(&at["path"]);
+    let p = pos::para(blocks, &path)?;
+    let text = text::flat(p).text;
+    for (units, byte) in [("start", "from"), ("end", "to")] {
+        let mut left = at[units].as_u64()? as usize;
+        let mut i = 0;
+        for c in text.chars() {
+            if left == 0 {
+                break;
+            }
+            left = left.saturating_sub(c.len_utf16());
+            i += c.len_utf8();
+        }
+        at[byte] = i.into();
+    }
+    at["para"] = para_id(p).into();
+    at["next"] = pos::blocks_at(blocks, path.container())?.get(path.block() as usize + 1).and_then(first_id).into();
+    at["text"] = text.into();
+    Some(())
 }
 
-/// Where a new comment's text is here ([`sent_place`]): its paragraph may have changed, moved or
+/// Where a new comment's text is here ([`send_place`]): its paragraph may have changed, moved or
 /// gone since the copy that made it sent it.
-fn place_of(at: &Value, blocks: &[Block], splits: &VecDeque<(String, String)>) -> Place {
+fn place_of(at: &Value, blocks: &[Block], splits: &[(String, String)]) -> Place {
     let said = at["text"].as_str().unwrap_or("");
     let offset = |k: &str| (at[k].as_u64().unwrap_or(0) as usize).min(said.len());
     let (a, b) = (offset("from"), offset("to"));
     let quote: Arc<str> = without_objects(said.get(a..b).unwrap_or("")).into();
-    let path = Path(serde_json::from_value(at["path"].clone()).unwrap_or_default());
+    let path = path_from(&at["path"]);
     let paras: Vec<Path> = Stream::of(blocks).paras.into_iter().map(|(p, ..)| Path(p)).collect();
     let para = |p: &Path| pos::para(blocks, p);
     // The paragraph, and those split off it or off one that was.
@@ -708,27 +767,45 @@ pub(crate) fn unmark(xml: &mut Element, gone: &dyn Fn(&str) -> bool) -> bool {
     holder && xml.children.len() < before && xml.elements().all(|e| e.is(ns::W, "rPr"))
 }
 
-pub(super) fn has_marker(b: &Block, of: &dyn Fn(&str) -> bool) -> bool {
-    let has = |xml: &Element| {
-        let mut found = Vec::new();
-        markers(xml, false, &mut found);
-        found.iter().any(|(_, id, _)| of(id))
-    };
+/// Whether a paragraph in `b` is `para`, or markup in it that's kept as it is `raw`.
+pub(super) fn any_in(b: &Block, para: &dyn Fn(&Paragraph) -> bool, raw: &dyn Fn(&Element) -> bool) -> bool {
     match b {
-        Block::Paragraph(p) => p.content.iter().any(|i| matches!(i, Inline::Raw { xml } if has(xml))),
-        Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.blocks).any(|b| has_marker(b, of)),
-        Block::Raw { xml, .. } => has(xml),
+        Block::Paragraph(p) => para(p) || p.content.iter().any(|i| matches!(i, Inline::Raw { xml } if raw(xml))),
+        Block::Table(t) => {
+            for row in &t.rows {
+                for cell in &row.cells {
+                    if cell.blocks.iter().any(|b| any_in(b, para, raw)) {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        Block::Raw { xml, .. } => raw(xml),
     }
+}
+
+/// Whether a comment's marker is anywhere in `xml`.
+pub(super) fn has_a_marker(xml: &Element) -> bool {
+    marker(xml).is_some() || xml.elements().any(has_a_marker)
+}
+
+/// Whether `b` has a marker of a comment that's one `of` those asked for.
+fn has_marker(b: &Block, of: &dyn Fn(&str) -> bool) -> bool {
+    fn has(xml: &Element, of: &dyn Fn(&str) -> bool) -> bool {
+        marker(xml).is_some_and(|(_, id)| of(id)) || xml.elements().any(|e| has(e, of))
+    }
+    any_in(b, &|_| false, &|xml| has(xml, of))
 }
 
 /// The markers of the answers `to` each comment, to go right after `xml` when that's one of the
 /// comment's, or a run with one. Those of markers further in are put there.
-fn answer(xml: &mut Element, to: &BTreeMap<String, Vec<String>>) -> Vec<Element> {
+fn answer(xml: &mut Element, to: &[(String, Vec<String>)]) -> Vec<Element> {
     let run = xml.is(ns::W, "r");
     let mut after = Vec::new();
     for el in [&*xml].into_iter().filter(|_| !run).chain(xml.elements().filter(|_| run)) {
         let Some((local, id)) = marker(el) else { continue };
-        for reply in to.get(id).into_iter().flatten() {
+        for reply in to.iter().filter(|(t, _)| t == id).flat_map(|(_, replies)| replies) {
             let Inline::Raw { xml } = marker_xml(local, reply) else { continue };
             after.push(xml);
         }
@@ -746,7 +823,7 @@ fn answer(xml: &mut Element, to: &BTreeMap<String, Vec<String>>) -> Vec<Element>
     after
 }
 
-fn answer_in(blocks: &mut [Block], to: &BTreeMap<String, Vec<String>>) {
+fn answer_in(blocks: &mut [Block], to: &[(String, Vec<String>)]) {
     for b in blocks {
         match b {
             Block::Paragraph(p) => {
@@ -770,6 +847,7 @@ fn marker_xml(local: &str, id: &str) -> Inline {
 
 /// A comment as the document's markers have it.
 struct Marked {
+    id: String,
     place: Place,
     /// It has the reference that Word goes by.
     whole: bool,
@@ -784,9 +862,13 @@ struct Marked {
 pub(super) struct Unmarked {
     /// The body's blocks as they were, and whether each was taken out.
     body: Vec<(usize, Block, bool)>,
-    /// The footnotes and endnotes, and the headers and footers.
-    notes: Vec<(usize, Vec<Block>)>,
-    headers: Vec<(usize, Vec<Block>)>,
+    /// The [`other_stories`] as they were.
+    stories: Vec<(usize, Vec<Block>)>,
+}
+
+/// The footnotes and endnotes, then the headers and footers.
+fn other_stories(w: &mut Word) -> impl Iterator<Item = &mut Vec<Block>> {
+    w.notes.iter_mut().map(|n| &mut n.blocks).chain(w.headers.iter_mut().map(|h| &mut h.blocks))
 }
 
 /// Each piece of markup in `blocks` that's kept as it is: where it is, and its length.
@@ -819,63 +901,93 @@ fn each_raw<'a>(blocks: &'a [Block], at: &mut Vec<u32>, f: &mut dyn FnMut(Pos, u
     }
 }
 
+/// Where the markers of a comment are: its start, its end and its reference.
+struct Ends {
+    id: String,
+    at: [Option<Pos>; 3],
+    inside: bool,
+    between: bool,
+}
+
 /// The comments that have markers in `blocks`.
-fn marked(blocks: &[Block]) -> BTreeMap<String, Marked> {
+fn marked(blocks: &[Block]) -> Vec<Marked> {
     // The first of each marker counts.
-    let mut ends: BTreeMap<String, ([Option<Pos>; 3], bool, bool)> = BTreeMap::new();
+    let mut all: Vec<Ends> = Vec::new();
     each_raw(blocks, &mut Vec::new(), &mut |at, len, xml| {
         let mut found = Vec::new();
         markers(xml, false, &mut found);
+        // The marker itself, not something it's in, and between paragraphs.
+        let bare = marker(xml).is_some();
+        let between = pos::para(blocks, &at.path).is_none();
         for (local, id, inside) in found {
-            let after = Pos::new(at.path.clone(), at.offset + len);
-            // One between paragraphs ends at the one before it.
-            let before = || {
-                let p = pos::last_para_upto(blocks, at.path.container(), at.path.block())?;
-                let end = pos::para(blocks, &p).map_or(0, text::len);
-                Some(Pos::new(p, end))
+            // A comment's markers are mostly close together.
+            let known = all.iter().rposition(|e| e.id == id).unwrap_or(all.len());
+            if known == all.len() {
+                all.push(Ends { id: id.to_string(), at: Default::default(), inside: true, between: false });
+            }
+            let ends = &mut all[known];
+            ends.inside &= inside;
+            ends.between |= bare && between;
+            let slot = match local {
+                "commentRangeStart" => 0,
+                "commentRangeEnd" => 1,
+                _ => 2,
             };
-            let (slot, pos) = match local {
-                "commentRangeEnd" if !inside && pos::para(blocks, &at.path).is_none() => (1, before().unwrap_or_else(|| at.clone())),
-                "commentRangeStart" if !inside && marker(xml).is_some() => (0, after),
-                "commentRangeStart" => (0, at.clone()),
-                "commentRangeEnd" if !inside && marker(xml).is_none() => (1, after),
-                "commentRangeEnd" => (1, at.clone()),
-                _ => (2, at.clone()),
-            };
-            let (slots, all_inside, between) = ends.entry(id.to_string()).or_insert_with(|| (Default::default(), true, false));
-            slots[slot].get_or_insert(pos);
-            *all_inside &= inside;
-            *between |= marker(xml).is_some() && pos::para(blocks, &at.path).is_none();
+            if ends.at[slot].is_some() {
+                continue;
+            }
+            let mut pos = at.clone();
+            if slot == 1 && !inside && between {
+                // It ends at the paragraph before it.
+                if let Some(p) = pos::last_para_upto(blocks, at.path.container(), at.path.block()) {
+                    pos = end_of(blocks, p);
+                }
+            } else if !inside && (slot == 0 && bare || slot == 1 && !bare) {
+                pos.offset += len;
+            }
+            ends.at[slot] = Some(pos);
         }
     });
-    let place = |([start, end, mark], inside, between): ([Option<Pos>; 3], bool, bool)| {
+    let mut out = Vec::new();
+    for Ends { id, at: [start, end, mark], inside, between } in all {
         let whole = mark.is_some();
-        let from = start.clone().or(mark).or(end.clone())?;
+        let Some(from) = start.clone().or(mark).or(end.clone()) else { continue };
         let to = match (start, end) {
-            (Some(_), Some(end)) => end,
-            (Some(_), None) => Pos::new(from.path.clone(), pos::para(blocks, &from.path).map_or(0, text::len)),
+            (Some(_), Some(end)) if end > from => end,
+            (Some(_), None) => end_of(blocks, from.path.clone()),
             _ => from.clone(),
         };
-        let to = to.max(from.clone());
         let quote = without_objects(&text_between(blocks, &from, &to)).into();
         let mut place = Place { from, to, quote, before: None, lost: false };
         place.settle(blocks, false);
-        Some(Marked { place, whole, inside, between })
-    };
-    ends.into_iter().filter_map(|(id, e)| Some((id, place(e)?))).collect()
+        out.push(Marked { id, place, whole, inside, between });
+    }
+    out
+}
+
+fn end_of(blocks: &[Block], path: Path) -> Pos {
+    let end = pos::para(blocks, &path).map_or(0, text::len);
+    Pos::new(path, end)
 }
 
 impl Comments {
-    fn new(tag: String, blocks: &[Block], ids: &[String]) -> Comments {
-        let mut places: BTreeMap<String, Place> = marked(blocks).into_iter().map(|(id, m)| (id, m.place)).collect();
+    fn new(tag: String, view: &WordView) -> Comments {
+        let blocks = view.blocks(StoryId::Body);
+        let mut table = Table::default();
+        for m in marked(blocks) {
+            table.items.push(Item { id: m.id, place: Some(m.place), ..Default::default() });
+        }
         // One whose text went before sharing started, or that's in a footnote: at the start.
         let start = pos::story_start(blocks).unwrap_or_else(Pos::start);
-        let unmarked: BTreeSet<String> = ids.iter().filter(|id| !places.contains_key(*id)).cloned().collect();
-        for id in &unmarked {
-            places.insert(id.clone(), Place { from: start.clone(), to: start.clone(), quote: "".into(), before: None, lost: false });
+        for c in word(&view.doc).map(|w| w.comments.as_slice()).unwrap_or(&[]) {
+            let item = table.item(&c.id);
+            if item.place.is_none() {
+                item.place = Some(Place { from: start.clone(), to: start.clone(), quote: "".into(), before: None, lost: false });
+                item.unmarked = true;
+            }
         }
-        let settled = Arc::new(Table { places, ..Default::default() });
-        Comments { now: settled.clone(), settled, unmarked, tag, count: 0, version: (1, 1) }
+        let settled = Arc::new(table);
+        Comments { now: settled.clone(), settled, tag, count: 0, version: (1, 1) }
     }
 
     /// Goes past the number of a comment this copy made, whenever it was: a new one with the id of
@@ -890,13 +1002,12 @@ impl WordView {
     /// Starts keeping the comments, from where the document's markers are.
     pub(super) fn comments_start(&mut self) {
         let tag = self.replica.as_ref().map(|r| r.tag()).unwrap_or_default();
-        let ids: Vec<String> = word(&self.doc).map(|w| w.comments.iter().map(|c| c.id.clone()).collect()).unwrap_or_default();
-        self.comments = Some(Box::new(Comments::new(tag, self.blocks(StoryId::Body), &ids)));
+        self.comments = Some(Box::new(Comments::new(tag, self)));
     }
 
     /// Follows a change of the relay's (`settled`), or one of this copy's put on again after it.
     /// Returns whether it changed a paragraph that a comment has a marker in once it's saved.
-    pub(super) fn comments_follow(&mut self, extra: &Value, steps: &[WStep], settled: bool) -> bool {
+    pub(super) fn comments_follow(&mut self, extra: &Value, back: &[WStep], steps: &[WStep], settled: bool) -> bool {
         let Some(mut c) = self.comments.take() else { return false };
         if settled {
             c.now = c.settled.clone();
@@ -906,7 +1017,7 @@ impl WordView {
             // Let go of the other, so it's changed where it is.
             c.settled = Default::default();
         }
-        let touched = follow_steps(&mut c.now, steps, blocks);
+        let touched = follow_steps(&mut c.now, &[back, steps], blocks);
         for op in extra.as_array().into_iter().flatten().map(|e| &e["comment"]).filter(|op| op.is_object()) {
             Arc::make_mut(&mut c.now).apply(op, blocks);
             c.counted(op["id"].as_str().unwrap_or(""));
@@ -921,7 +1032,7 @@ impl WordView {
     /// Follows an edit made here.
     pub(super) fn comments_made(&mut self, steps: &[WStep]) {
         let was = self.comments_now();
-        let touched = self.comments_follow(&Value::Null, steps, false);
+        let touched = self.comments_follow(&Value::Null, &[], steps, false);
         self.comments_changed(was);
         // The copy crash recovery starts from is a saved one, with the comments' markers in it.
         // An edit to a paragraph that has one there doesn't fit it, so it takes a new copy.
@@ -937,9 +1048,15 @@ impl WordView {
     /// Notes what changed since `was`; returns whether a comment itself did.
     pub(super) fn comments_changed(&mut self, was: Option<Arc<Table>>) -> bool {
         let (Some(c), Some(was)) = (&mut self.comments, was) else { return false };
-        let said = c.now.notes != was.notes || c.now.state != was.state;
+        // Comments are only ever added.
+        let mut said = c.now.items.len() != was.items.len();
+        let mut moved = said;
+        for (a, b) in c.now.items.iter().zip(&was.items) {
+            said |= a.id != b.id || a.note.is_some() != b.note.is_some() || a.deleted != b.deleted || a.resolved != b.resolved;
+            moved |= a.place != b.place;
+        }
         c.version.0 += said as u64;
-        c.version.1 += (said || c.now.places != was.places) as u64;
+        c.version.1 += (said || moved) as u64;
         said
     }
 
@@ -948,187 +1065,199 @@ impl WordView {
         self.comments.as_ref().map(|c| c.version)
     }
 
-    /// Writes, answers, resolves, deletes or brings back a comment. Returns the id of the
-    /// comment, or `None` when there's nothing to do it to.
-    pub fn comment(&mut self, cmd: CommentCmd) -> Option<String> {
+    /// Does what the page asks to a comment, and returns the comment's id, or `None` when there's
+    /// nothing to do it to. `op` is the change to send (`CommentOp` in `sharedComments.ts`), less
+    /// what only the engine knows: `add` a comment `at` a `path`, `start` to `end`, or an answer to
+    /// `root`; or `resolve` (`on`), `delete` or `restore` an `id`. A `delete` that's an `undo`
+    /// takes back a comment just made here: it stays if someone has answered it.
+    pub fn comment(&mut self, mut op: Value) -> Option<String> {
         let c = self.comments.as_ref()?;
-        let there = |id: &str| !c.now.is_deleted(id);
-        let id = format!("{}-{}", c.tag, c.count + 1);
-        let op = match cmd {
-            CommentCmd::Post { path, start, end, author, date, text } => {
-                let path = Path(path);
-                let blocks = self.blocks(StoryId::Body);
-                let said = text::flat(pos::para(blocks, &path)?).text;
-                let byte = |units: u32| {
-                    let mut n = 0;
-                    said.char_indices().find(|(_, c)| {
-                        let here = n >= units;
-                        n += c.len_utf16() as u32;
-                        here
-                    })
-                };
-                let at = |units: u32| byte(units).map_or(said.len(), |(i, _)| i);
-                let at = sent_place(blocks, &path, (at(start), at(end)))?;
-                json!({ "do": "add", "para": self.new_comment_para(&id), "id": id, "author": author, "date": date, "text": text, "at": at })
+        let mut id = op["id"].as_str().unwrap_or("").to_string();
+        let there = !c.now.is_deleted(&id);
+        let ok = match op["do"].as_str()? {
+            "resolve" => {
+                let on = Some(op["on"].as_bool()?);
+                there && c.now.find(&id).and_then(|i| i.resolved) != on
             }
-            CommentCmd::Reply { thread, author, date, text } => {
-                there(&thread).then_some(())?;
-                json!({ "do": "add", "para": self.new_comment_para(&id), "id": id, "author": author, "date": date, "text": text, "root": thread })
+            "delete" => {
+                let mut seen = Vec::new();
+                if op["undo"] != true {
+                    c.now.replies(&id).iter().for_each(|(r, _)| seen.push(string(r)));
+                }
+                op["seen"] = Value::Array(seen);
+                there
             }
-            CommentCmd::Resolve { id, on } => {
-                (there(&id) && c.now.state.get(&id).and_then(|s| s.resolved) != Some(on)).then_some(())?;
-                json!({ "do": "resolve", "id": id, "on": on })
+            "restore" => !there && !c.now.root(&id).is_some_and(|r| c.now.is_deleted(r)),
+            "add" => {
+                id = format!("{}-{}", c.tag, c.count + 1);
+                op["id"] = string(&id);
+                // A Word paragraph id that no other comment here has.
+                let mut n = 0u32;
+                for b in id.bytes() {
+                    n = n.wrapping_mul(0x0100_0193) ^ u32::from(b);
+                }
+                let mut para = String::new();
+                while para.is_empty() || self.has_comment_para(&para) {
+                    n = n % 0x7fff_fffe + 1;
+                    para = format!("{n:08X}");
+                }
+                op["para"] = para.into();
+                match op["root"].as_str() {
+                    Some(root) => !c.now.is_deleted(root),
+                    None => send_place(self.blocks(StoryId::Body), &mut op["at"]).is_some(),
+                }
             }
-            CommentCmd::Delete { id, undo } => {
-                let seen: Vec<&str> = if undo { Vec::new() } else { c.now.replies(&id).collect() };
-                there(&id).then_some(())?;
-                json!({ "do": "delete", "id": id, "seen": seen })
-            }
-            CommentCmd::Restore { id } => {
-                let root = c.now.note(&id).and_then(|n| n.root.as_deref());
-                (c.now.is_deleted(&id) && !root.is_some_and(|r| c.now.is_deleted(r))).then_some(())?;
-                json!({ "do": "restore", "id": id })
-            }
+            _ => false,
         };
-        let id = op["id"].as_str()?.to_string();
-        let extra = json!([{ "comment": op }]);
+        if !ok {
+            return None;
+        }
         // A change of its own: where its text is, is in the document as it is now.
         collab::stage(self);
         let was = self.comments_now();
-        self.comments_follow(&extra, &[], false);
+        let extra = Value::Array(vec![object(&mut [("comment", op)])]);
+        self.comments_follow(&extra, &[], &[], false);
         self.comments_changed(was);
         if self.replica.is_some() {
-            self.collab_extra.push(json!({ "comment": op }));
+            if let Value::Array(extra) = extra {
+                self.collab_extra.extend(extra);
+            }
             collab::stage(self);
         }
         self.stale = true;
         Some(id)
     }
 
-    /// A Word paragraph id for a new comment, which no other comment here has.
-    fn new_comment_para(&self, id: &str) -> String {
-        let taken = |x: &str| {
-            let made = self.comments.as_ref().is_some_and(|c| c.now.notes.iter().any(|n| n.para == x));
-            made || word(&self.doc).is_some_and(|w| {
-                w.comments.iter().flat_map(|c| &c.blocks).any(|b| matches!(b, Block::Paragraph(p) if para_id(p) == Some(x)))
-            })
-        };
-        (0u32..)
-            .map(|n| u64::from_str_radix(&collab::fingerprint(&(id, n)), 16).unwrap_or(0) % 0x7fff_fffe + 1)
-            .map(|n| format!("{n:08X}"))
-            .find(|x| !taken(x))
-            .unwrap_or_default()
+    fn has_comment_para(&self, para: &str) -> bool {
+        let made = self.comments.as_ref().map(|c| c.now.items.as_slice()).unwrap_or(&[]);
+        made.iter().any(|i| i.note.as_ref().is_some_and(|n| n["para"] == *para))
+            || word(&self.doc).is_some_and(|w| w.comments.iter().any(|c| c.blocks.iter().any(|b| first_id(b) == Some(para))))
     }
 
-    /// The number each comment made while shared has in the saved file: past every one there.
-    fn comment_numbers(&self) -> impl Fn(usize) -> String {
-        let used = word(&self.doc).map(|w| w.comments.iter().filter_map(|c| c.id.parse::<u32>().ok()).max());
-        let first = used.flatten().map_or(0, |n| n.saturating_add(1));
-        move |i| (first + i as u32).to_string()
+    /// The number the first comment made while shared has in the saved file, past every one
+    /// there. The rest follow.
+    fn first_number(&self) -> u32 {
+        let mut first = 0;
+        for c in word(&self.doc).into_iter().flat_map(|w| &w.comments) {
+            first = first.max(c.id.parse::<u32>().map_or(0, |n| n.saturating_add(1)));
+        }
+        first
     }
 
-    /// The comments for the page: `notes`, those made while shared (`number` is the id each has
-    /// in the saved file), `deleted` and `resolved`, what was done to those and the file's, and
-    /// `places`, where each is: its paragraphs' `[path, start, end]` in UTF-16 units, what it
-    /// says, and whether that's gone. `None` while the page keeps the comments.
+    /// The comments for the page, `None` while it keeps them. One made while shared has its `note`,
+    /// and the `number` that's its id in the saved file; the file's own have what was done to them
+    /// (`deleted`, `resolved`). `at` is where each is: its paragraphs' `[path, start, end]` in
+    /// UTF-16 units, with the `text` there, or what it said before it was `lost`.
     pub fn comments(&self) -> Option<Value> {
         let c = self.comments.as_ref()?;
         let blocks = self.blocks(StoryId::Body);
-        let number = self.comment_numbers();
-        let live = |id: &str| !c.now.is_deleted(id);
-        let notes: Vec<Value> = (c.now.notes.iter().enumerate())
-            .filter(|(_, n)| live(&n.id))
-            .map(|(i, n)| json!({ "id": n.id, "number": number(i), "thread": n.root, "paraId": n.para, "author": n.author, "date": n.date, "text": n.text }))
-            .collect();
-        let deleted: Vec<&String> = c.now.state.iter().filter(|(_, s)| s.deleted).map(|(id, _)| id).collect();
-        let resolved: BTreeMap<&String, bool> = c.now.state.iter().filter_map(|(id, s)| Some((id, s.resolved?))).collect();
-        let units = |text: &str, at: usize| text.get(..at).unwrap_or(text).encode_utf16().count();
-        let places: BTreeMap<&String, Value> = (c.now.places.iter())
-            .filter(|(id, _)| live(id))
-            .map(|(id, p)| {
-                let parts: Vec<Value> = pieces(blocks, &p.from, &p.to)
-                    .iter()
-                    .map(|(path, text, a, b)| json!([path.0, units(text, *a), units(text, *b)]))
-                    .collect();
-                (id, json!({ "at": parts, "text": &*p.quote, "lost": p.lost }))
-            })
-            .collect();
-        Some(json!({ "notes": notes, "deleted": deleted, "resolved": resolved, "places": places }))
+        let mut number = self.first_number();
+        let mut out = Vec::new();
+        for i in &c.now.items {
+            let mut fields = [
+                ("id", string(&i.id)),
+                ("deleted", i.deleted.into()),
+                ("resolved", i.resolved.into()),
+                ("note", Value::Null),
+                ("number", Value::Null),
+                ("at", Value::Null),
+                ("text", Value::Null),
+                ("lost", Value::Null),
+            ];
+            if let Some(note) = &i.note {
+                fields[3].1 = Value::clone(note);
+                fields[4].1 = number.to_string().into();
+                number += 1;
+            }
+            if let Some(p) = &i.place {
+                let mut parts = Vec::new();
+                for (path, text, a, b) in pieces(blocks, &p.from, &p.to) {
+                    let units = |at: usize| Value::from(text.get(..at).unwrap_or(&text).encode_utf16().count());
+                    parts.push(Value::Array(vec![path_json(&path), units(a), units(b)]));
+                }
+                fields[5].1 = Value::Array(parts);
+                fields[6].1 = string(&p.quote);
+                fields[7].1 = p.lost.into();
+            }
+            out.push(object(&mut fields));
+        }
+        Some(Value::Array(out))
     }
 
     /// Puts the comments' markers into the document for saving, where they're missing or not
     /// around their text. Returns what to put back once it's written.
     pub(super) fn mark_comments(&mut self) -> Unmarked {
         let Some(c) = &self.comments else { return Unmarked::default() };
-        let number = self.comment_numbers();
         let blocks = self.blocks(StoryId::Body);
         let there = marked(blocks);
-        let here = |p: &Place| {
-            (pieces(blocks, &p.from, &p.to).into_iter().map(|(path, text, a, b)| (path, without_objects(&text[a..b])))).collect::<Vec<_>>()
-        };
         // In a footnote, say.
         let elsewhere = |id: &str| {
             let has = |blocks: &[Block]| blocks.iter().any(|b| has_marker(b, &|x| x == id));
             word(&self.doc).is_some_and(|w| w.notes.iter().any(|n| has(&n.blocks)) || w.headers.iter().any(|h| has(&h.blocks)))
         };
-        // Each comment to mark: its ids in the file (its replies' too), and where. And the replies
-        // to those that are marked, wherever that is.
-        let mut add: Vec<(Vec<String>, Place)> = Vec::new();
-        let mut to: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for (id, place) in &c.now.places {
-            if c.now.is_deleted(id) {
+        // What goes in at each place, in the order it's there: ends first, then comments on no
+        // text, then starts. And the replies to those that are marked already, wherever that is.
+        let mut puts: Vec<(Pos, usize, Inline)> = Vec::new();
+        let mut stray: Vec<String> = Vec::new();
+        let mut to: Vec<(String, Vec<String>)> = Vec::new();
+        let first = self.first_number();
+        let mut next = first;
+        for i in &c.now.items {
+            let own = i.note.as_ref().map(|_| next);
+            next += own.is_some() as u32;
+            let Some(place) = i.place.as_ref().filter(|_| !i.deleted) else { continue };
+            let mut ids = Vec::new();
+            for (_, n) in c.now.replies(&i.id) {
+                ids.push((first + n).to_string());
+            }
+            let fits = own.is_none()
+                && match there.iter().find(|m| m.id == i.id) {
+                    Some(m) => m.whole && (m.inside || same_text(blocks, &m.place, place)) && !(m.between && !ids.is_empty()),
+                    // One the file has no marker for stays that way until it's answered.
+                    None => elsewhere(&i.id) || i.unmarked && ids.is_empty(),
+                };
+            if fits {
+                if !ids.is_empty() {
+                    to.push((i.id.clone(), ids));
+                }
                 continue;
             }
-            let replies = (c.now.notes.iter().enumerate())
-                .filter(|(_, n)| n.root.as_deref() == Some(id) && !c.now.is_deleted(&n.id))
-                .map(|(i, _)| number(i));
-            let own = c.now.notes.iter().position(|n| n.id == *id).map(&number);
-            let replies: Vec<String> = replies.collect();
-            let fits = own.is_none()
-                && match there.get(id) {
-                    Some(m) => m.whole && (m.inside || here(&m.place) == here(place)) && !(m.between && !replies.is_empty()),
-                    // One the file has no marker for stays that way until it's answered.
-                    None => elsewhere(id) || c.unmarked.contains(id) && replies.is_empty(),
-                };
-            if !fits {
-                add.push(([own.unwrap_or_else(|| id.clone())].into_iter().chain(replies).collect(), place.clone()));
-            } else if !replies.is_empty() {
-                to.insert(id.clone(), replies);
-            }
-        }
-        if add.is_empty() && to.is_empty() {
-            return Unmarked::default();
-        }
-        // What goes in at each place, in order: ends first, then comments on no text, then starts.
-        let mut puts: BTreeMap<(Path, u32), [Vec<Inline>; 3]> = BTreeMap::new();
-        let mut stray: Vec<String> = Vec::new();
-        for (ids, place) in add {
+            ids.insert(0, own.map_or_else(|| i.id.clone(), |n| n.to_string()));
+            let point = place.is_point() as usize;
             let mut put = |p: &Pos, slot: usize, local: &str, id: &str| {
-                puts.entry((p.path.clone(), p.offset)).or_default()[slot].push(marker_xml(local, &format!("+{id}")));
+                let at = puts.partition_point(|(q, s, _)| (q, *s) <= (p, slot));
+                puts.insert(at, (p.clone(), slot, marker_xml(local, &format!("+{id}"))));
             };
-            let point = place.is_point();
             for id in &ids {
-                put(&place.from, if point { 1 } else { 2 }, "commentRangeStart", id);
+                put(&place.from, 2 - point, "commentRangeStart", id);
             }
             for id in &ids {
-                put(&place.to, point as usize, "commentRangeEnd", id);
-                put(&place.to, point as usize, "commentReference", id);
+                put(&place.to, point, "commentRangeEnd", id);
+                put(&place.to, point, "commentReference", id);
             }
-            stray.extend(ids);
+            stray.append(&mut ids);
         }
-        let Body::Flow { blocks } = &mut self.doc.body else { return Unmarked::default() };
+        let mut was = Unmarked::default();
+        if puts.is_empty() && to.is_empty() {
+            return was;
+        }
+        let Body::Flow { blocks } = &mut self.doc.body else { return was };
         let is_stray = |id: &str| stray.iter().any(|s| s == id);
-        let gets: BTreeSet<usize> = puts.keys().filter_map(|(p, _)| p.0.first().map(|b| *b as usize)).collect();
-        let is_answered = |id: &str| to.contains_key(id);
-        let changes = |(i, b): &(usize, &Block)| gets.contains(i) || has_marker(b, &|id| is_stray(id) || is_answered(id));
-        let mut was = Unmarked {
-            body: blocks.iter().enumerate().filter(changes).map(|(i, b)| (i, b.clone(), false)).collect(),
-            ..Default::default()
-        };
-        for ((path, offset), put) in puts.into_iter().rev() {
-            let Some(p) = pos::para_mut(blocks, &path) else { continue };
-            for inline in put.into_iter().flatten().rev() {
-                text::insert_inline(p, offset, inline);
+        let is_answered = |id: &str| to.iter().any(|(t, _)| t == id);
+        // They're in order, as the blocks are.
+        let mut next = 0;
+        for (i, b) in blocks.iter().enumerate() {
+            let block = |p: usize| puts.get(p).and_then(|(p, ..)| p.path.0.first()).map(|b| *b as usize);
+            while block(next).is_some_and(|b| b < i) {
+                next += 1;
+            }
+            if block(next) == Some(i) || has_marker(b, &|id| is_stray(id) || is_answered(id)) {
+                was.body.push((i, b.clone(), false));
+            }
+        }
+        while let Some((at, _, inline)) = puts.pop() {
+            if let Some(p) = pos::para_mut(blocks, &at.path) {
+                text::insert_inline(p, at.offset, inline);
             }
         }
         // The new markers have a "+" until the old ones, which have the same id, are gone. Returns
@@ -1162,15 +1291,12 @@ impl WordView {
             }
         }
         if !to.is_empty() {
-            let answer_story = |i: usize, story: &mut Vec<Block>, was: &mut Vec<(usize, Vec<Block>)>| {
+            for (i, story) in other_stories(word_mut(&mut self.doc)).enumerate() {
                 if story.iter().any(|b| has_marker(b, &is_answered)) {
-                    was.push((i, story.clone()));
+                    was.stories.push((i, story.clone()));
                     answer_in(story, &to);
                 }
-            };
-            let w = word_mut(&mut self.doc);
-            w.notes.iter_mut().enumerate().for_each(|(i, n)| answer_story(i, &mut n.blocks, &mut was.notes));
-            w.headers.iter_mut().enumerate().for_each(|(i, h)| answer_story(i, &mut h.blocks, &mut was.headers));
+            }
         }
         was
     }
@@ -1185,10 +1311,10 @@ impl WordView {
                 }
             }
         }
-        if !was.notes.is_empty() || !was.headers.is_empty() {
-            let w = word_mut(&mut self.doc);
-            was.notes.into_iter().for_each(|(i, b)| w.notes[i].blocks = b);
-            was.headers.into_iter().for_each(|(i, b)| w.headers[i].blocks = b);
+        for (i, b) in was.stories {
+            if let Some(story) = other_stories(word_mut(&mut self.doc)).nth(i) {
+                *story = b;
+            }
         }
     }
 }

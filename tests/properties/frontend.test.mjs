@@ -1172,7 +1172,28 @@ property('LaTeX spelling keeps every offset and reads from where it is asked', s
 
 // ── editors/docx/sharedComments.ts
 
-const { sharedThreads, numbered } = await load('editors/docx/sharedComments.ts')
+const { sharedThreads, numbered, sorted } = await load('editors/docx/sharedComments.ts')
+
+test('shared comments: what the engine says, sorted out', () => {
+  const none = { note: null, number: null, at: null, text: null, lost: null }
+  const note = (more) => ({ do: 'add', para: 'P', author: 'Bo', date: 'D', text: 'Hm', ...more })
+  const got = sorted([
+    { ...none, id: '0', deleted: false, resolved: true, at: [[[1], 0, 2]], text: 'on', lost: false },
+    { ...none, id: '1', deleted: true, resolved: false },
+    { ...none, id: 'b-1', deleted: false, resolved: null, note: note({ root: '0' }), number: '2' },
+    // Sent by another copy, so it could be anything.
+    { ...none, id: 'b-2', deleted: false, resolved: null, note: note({ root: 5, author: { a: 1 }, text: null }), number: '3', at: [[[2], 1, 1]], text: '', lost: true },
+  ])
+  assert.deepEqual(got, {
+    notes: [
+      { id: 'b-1', number: '2', thread: '0', paraId: 'P', author: 'Bo', date: 'D', text: 'Hm' },
+      { id: 'b-2', number: '3', thread: null, paraId: 'P', author: '', date: 'D', text: '' },
+    ],
+    deleted: ['1'],
+    resolved: { 0: true, 1: false },
+    places: { 0: { at: [[[1], 0, 2]], text: 'on', lost: false }, 'b-2': { at: [[[2], 1, 1]], text: '', lost: true } },
+  })
+})
 
 test('shared comments: the file’s and the new ones, in the order of their text', () => {
   const note = (id, extra) => ({ id, author: 'Wes', date: '', text: id, paraId: `P${id}`, inFile: true, ...extra })
