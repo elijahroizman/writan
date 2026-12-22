@@ -1,6 +1,7 @@
 //! PowerPoint charts, drawn as display items for the editor, slideshow and export.
 pub(super) mod data;
 mod extended;
+mod legend;
 mod names;
 mod plots;
 mod text;
@@ -92,8 +93,9 @@ pub(super) fn draw(
         }
     }
     if let Some(pos) = chart.legend {
-        let style = texts.style(ctx, root.path(ns, &["chart", "legend"]));
-        legend(ctx, style, &chart, &series, pos, &mut bounds, &mut items);
+        let xml = root.path(ns, &["chart", "legend"]);
+        let place = saved_place(xml, &b);
+        legend::draw(ctx, &texts, xml, plot, &chart, &series, pos, place, &mut bounds, &mut items);
     }
     if let Some(fill) = area(plot.child(ns, "spPr")) {
         rect(&mut items, (bounds.x, bounds.y), (bounds.x + bounds.w, bounds.y + bounds.h), color(&fill).css());
@@ -104,7 +106,6 @@ pub(super) fn draw(
         let dates = if yes(root, "date1904") { DateSystem::From1904 } else { DateSystem::From1900 };
         let blanks = root.child(ns::C, "chart").and_then(|c| val(c, "dispBlanksAs"));
         let mut layers = Vec::new();
-        let mut offset = 0;
         for g in groups(plot) {
             let (mut kind, grouping) = group_kind(g);
             match g.local.as_str() {
@@ -118,8 +119,7 @@ pub(super) fn draw(
             if xml.is_empty() {
                 continue;
             }
-            let colors = SeriesColors::new(g, &color, paint.theme(), radial(g)).offset(offset);
-            offset += xml.len();
+            let colors = SeriesColors::new(g, &color, paint.theme(), radial(g));
             let model = Chart { kind, grouping, series: xml.iter().map(|(_, s)| read_series(s)).collect(), ..Default::default() };
             let layer = Layer { group: g, xml: xml.into_iter().map(|(_, s)| s).collect(), chart: model, colors };
             match g.local.as_str() {
@@ -309,6 +309,42 @@ fn solid(props: Option<&Element>) -> Option<Color> {
     Color::in_drawingml(props?.child(ns::A, "solidFill")?)
 }
 
+/// Where the file puts a part that was moved by hand, as shares of the chart. A place with no size
+/// (a title's) leaves it at zero.
+fn saved_place(part: Option<&Element>, chart: &Boxed) -> Option<Boxed> {
+    let layout = part?.path(ns::C, &["layout", "manualLayout"])?;
+    if val(layout, "xMode") != Some("edge") || val(layout, "yMode") != Some("edge") {
+        return None;
+    }
+    let share = |name: &str| number(layout, name).map(|v| v.clamp(0., 1.));
+    let (x, y) = (share("x")? * chart.w, share("y")? * chart.h);
+    let size = |name: &str, mode: &str, start: f64, all: f64| {
+        share(name).map_or(0., |v| if val(layout, mode) == Some("edge") { v * all - start } else { v * all }).clamp(0., all - start)
+    };
+    Some(Boxed { x, y, w: size("w", "wMode", x, chart.w), h: size("h", "hMode", y, chart.h), ..Default::default() })
+}
+
+fn shows_marker(group: &Element, series: &Element) -> bool {
+    match val(group, "scatterStyle") {
+        Some(style) => matches!(style, "marker" | "lineMarker" | "smoothMarker"),
+        None if group.local == "scatterChart" => true,
+        None => series.child(ns::C, "marker").is_some() || yes(group, "marker") || val(group, "radarStyle") == Some("marker"),
+    }
+}
+
+/// Whether a scatter chart joins its points.
+fn connects(group: &Element) -> bool {
+    matches!(val(group, "scatterStyle"), Some("line" | "lineMarker" | "smooth" | "smoothMarker"))
+}
+
+fn stroke_width(line: Option<&Element>) -> f64 {
+    line.and_then(|l| l.attr("w")?.parse::<f64>().ok()).map_or(2.5, |w| (w / 9525.).clamp(0.1, 50.))
+}
+
+fn dash(line: Option<&Element>) -> &'static str {
+    super::draw::dash_name(line.and_then(|l| l.child(ns::A, "prstDash")?.attr("val")))
+}
+
 /// The color behind a chart or its plot: a gradient's middle one, as [`super::draw::fill_css`] draws
 /// it, so text picked to stand out from it still does.
 fn area(props: Option<&Element>) -> Option<Color> {
@@ -322,6 +358,8 @@ struct SeriesColors {
     series: Vec<Option<String>>,
     points: Vec<std::collections::HashMap<usize, String>>,
     palette: [String; 6],
+    /// Each series' place in the palette: its `idx`, which stays when series are reordered.
+    slots: Vec<usize>,
     vary: bool,
 }
 
@@ -351,6 +389,7 @@ impl SeriesColors {
                 .or_else(|| solid(el.path(ns, &["marker", "spPr"])))
                 .map(|c| color(&c).css())
         };
+        let slots = style.iter().map(|(i, s)| val(s, "idx").and_then(|v| v.parse().ok()).unwrap_or(*i)).collect();
         let (series, points) = style
             .into_iter()
             .map(|(_, s)| {
@@ -363,21 +402,14 @@ impl SeriesColors {
             })
             .unzip();
         let vary = val(group, "varyColors").and_then(office_core::units::parse_bool).unwrap_or(radial);
-        Self { series, points, palette, vary }
-    }
-
-    fn offset(mut self, i: usize) -> Self {
-        if !self.vary {
-            self.palette.rotate_left(i % 6);
-        }
-        self
+        Self { series, points, palette, slots, vary }
     }
 
     fn at(&self, series: usize, point: Option<usize>) -> String {
         point
             .and_then(|p| self.points[series].get(&p))
             .or(self.series[series].as_ref())
-            .unwrap_or(&self.palette[if self.vary { point.unwrap_or(series) } else { series } % self.palette.len()])
+            .unwrap_or(&self.palette[if self.vary { point.unwrap_or(series) } else { self.slots[series] } % self.palette.len()])
             .clone()
     }
 }
@@ -397,66 +429,6 @@ fn place(mut item: Item, x0: f64, y0: f64, align: f64) -> Item {
         *y = r(y0);
     }
     item
-}
-
-fn legend(ctx: &mut Ctx, style: StyleId, chart: &Chart, colors: &SeriesColors, pos: LegendPosition, b: &mut Boxed, out: &mut Vec<Item>) {
-    let swatch = ctx.styles.get(style).full_px * 0.77;
-    let step = swatch * 2.0;
-    let vertical = matches!(pos, LegendPosition::Left | LegendPosition::Right);
-    let max_w = if vertical { b.w * 0.35 } else { b.w };
-    let entries: Vec<(String, String)> = if chart.kind.has_axes() {
-        chart
-            .series
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                (s.cache.name.clone().or_else(|| s.name.clone()).unwrap_or_else(|| format!("Series {}", i + 1)), colors.at(i, None))
-            })
-            .collect()
-    } else {
-        chart.series[0].cache.categories.iter().enumerate().map(|(i, s)| (s.clone(), colors.at(0, Some(i)))).collect()
-    };
-    let mut x = 0.0;
-    let mut y = swatch;
-    let mut max = 0.0_f64;
-    let mut items = Vec::new();
-    for (name, fill) in entries {
-        let Some(item @ Item::Text { w, .. }) = label(ctx, style, &name, max_w - step) else { continue };
-        if x + w + step > max_w || y + swatch > b.h * if vertical { 1.0 } else { 0.25 } {
-            break;
-        }
-        items.push(Item::Rect { x: r(x), y: r(y - swatch), w: r(swatch), h: r(swatch), fill: Some(fill) });
-        items.push(place(item, x + step, y, 0.0));
-        max = max.max(x + w + step);
-        if vertical {
-            y += step;
-        } else {
-            x += w + step + swatch;
-        }
-    }
-    if items.is_empty() {
-        return;
-    }
-    let w = max + swatch;
-    let h = if vertical { y } else { step };
-    let (x, y) = match pos {
-        LegendPosition::Left => (b.x, b.y + (b.h - h) / 2.0),
-        LegendPosition::Right => (b.x + b.w - w, b.y + (b.h - h) / 2.0),
-        LegendPosition::Top => (b.x + (b.w - w) / 2.0, b.y),
-        LegendPosition::Bottom => (b.x + (b.w - w) / 2.0, b.y + b.h - h),
-    };
-    out.push(Item::Group { x: r(x), y: r(y), w: r(w), h: r(h), rot: 0.0, fh: false, fv: false, clip: false, id: None, items });
-    if vertical {
-        b.w -= w;
-        if pos == LegendPosition::Left {
-            b.x += w;
-        }
-    } else {
-        b.h -= h;
-        if pos == LegendPosition::Top {
-            b.y += h;
-        }
-    }
 }
 
 fn rings(chart: &Chart, group: &Element, colors: &SeriesColors, b: Boxed, out: &mut Vec<Item>, mut text: Option<(&mut Ctx, &Texts)>) {
@@ -1003,12 +975,8 @@ fn axes(
             let marker = xml.child(ns::C, "marker");
             let symbol = marker.and_then(|m| val(m, "symbol"));
             let scatter_style = val(g, "scatterStyle").unwrap_or("marker");
-            let show_marker = if scatter {
-                matches!(scatter_style, "marker" | "lineMarker" | "smoothMarker")
-            } else {
-                marker.is_some() || yes(g, "marker")
-            };
-            let connect = (!scatter || matches!(scatter_style, "line" | "lineMarker" | "smooth" | "smoothMarker")) && !bubble;
+            let show_marker = shows_marker(g, xml);
+            let connect = (!scatter || connects(g)) && !bubble;
             let smooth = yes(xml, "smooth") || yes(g, "smooth") || scatter_style.starts_with("smooth");
             let data_labels = xml.child(ns::C, "dLbls").or_else(|| g.child(ns::C, "dLbls")).filter(|l| yes(l, "showVal"));
             let label_style = data_labels.map(|l| texts.style(ctx, Some(l)));
@@ -1016,7 +984,7 @@ fn axes(
             let mut bottom = Vec::new();
             let mut dots = Vec::new();
             let stroke = xml.path(ns::C, &["spPr"]).and_then(|p| p.child(ns::A, "ln"));
-            let sw = stroke.and_then(|l| l.attr("w")?.parse::<f64>().ok()).map_or(2.5, |w| (w / 9525.).clamp(0.1, 50.));
+            let sw = stroke_width(stroke);
             let flush = |points: &mut Vec<Point>, bottom: &mut Vec<Point>, marks: &mut Vec<Item>| {
                 if g.local == "area3DChart" || g.local == "line3DChart" {
                     let mut top = points.clone();
@@ -1050,6 +1018,9 @@ fn axes(
                     } else {
                         polygon(marks, points, None, Some(color.clone()), sw);
                     }
+                    if let Some(Item::Path { dash: drawn, stroke: Some(_), .. }) = marks.last_mut() {
+                        *drawn = dash(stroke);
+                    }
                 }
                 points.clear();
             };
@@ -1063,7 +1034,9 @@ fn axes(
                 let at = xy(t, v);
                 let fill = layer.colors.at(i, Some(j));
                 if matches!(kind, ChartKind::Bar | ChartKind::Column) {
-                    let start = t - width / 2. + if clustered { i as f64 * width / count } else { 0. };
+                    // On an axis turned over, the first series still comes first along it.
+                    let turned = if x_scale.reverse { count - 1. - i as f64 } else { i as f64 };
+                    let start = t - width / 2. + if clustered { turned * width / count } else { 0. };
                     let a = xy(start, v);
                     let z = xy(start + width / count, base);
                     rect(&mut marks, a, z, fill.clone());

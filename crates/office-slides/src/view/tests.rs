@@ -458,6 +458,50 @@ fn chart_parts_keep_their_own_text_look() {
     assert!(rain.2 == fell.2 && twice.2 > rain.2, "a title keeps its lines");
 }
 
+/// A legend shows every entry, wrapped if it's long, in the order the plot stacks them, and an
+/// automatic color goes by the series' index rather than its place.
+#[test]
+fn chart_legend_keeps_every_entry() {
+    let names = ["Colleagues whose work changed because somebody was away", "Understanding of family leave", "Neither of them"];
+    let sers: String = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            format!(
+                r#"<c:ser><c:idx val="{}"/><c:order val="{i}"/><c:tx><c:v>{name}</c:v></c:tx><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>4</c:v></c:pt></c:numLit></c:val></c:ser>"#,
+                2 - i
+            )
+        })
+        .collect();
+    let legend = r#"<c:legend><c:legendPos val="r"/></c:legend>"#;
+    let draw = |grouping: &str| {
+        let groups = format!(r#"<c:barChart><c:barDir val="col"/><c:grouping val="{grouping}"/>{sers}</c:barChart>"#);
+        let mut view = SlidesView::open(&chart_deck_with_properties(&groups, false, legend)).unwrap();
+        let items = chart_items(&view.paint(&mut FixedMeasurer::default(), 0));
+        let legend = items.iter().find_map(|i| match i {
+            Item::Group { items, .. } => Some(items.clone()),
+            _ => None,
+        });
+        legend.expect("a legend")
+    };
+    let clustered = draw("clustered");
+    let words = texts(&clustered).join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(words, names.join(" "));
+    let stacked = texts(&draw("stacked")).join(" ");
+    assert!(stacked.find("Neither") < stacked.find("Colleagues"), "{stacked}");
+    let fills: Vec<_> = clustered
+        .iter()
+        .filter_map(|i| match i {
+            Item::Rect { fill: Some(f), .. } => Some(f.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut theme = office_core::drawing::Theme::office();
+    theme.colors.retain(|(n, _)| n.starts_with("accent"));
+    let accent = |n: usize| theme.scheme_color(&format!("accent{n}")).map(|c| format!("#{:02X}{:02X}{:02X}", c.0, c.1, c.2)).unwrap();
+    assert!(fills.iter().zip([3, 2, 1]).all(|(f, n)| f.eq_ignore_ascii_case(&accent(n))), "{fills:?}");
+}
+
 /// Long category names wrap or tilt. None is left out while the axis has room for it.
 #[test]
 fn long_category_names_are_kept() {
