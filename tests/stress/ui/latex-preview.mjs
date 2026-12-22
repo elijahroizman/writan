@@ -266,6 +266,79 @@ try {
   await page.getByRole('button', { name: 'Install', exact: true }).click()
   await active.locator('.tex-missing').waitFor({ state: 'detached' })
   check('a yes installs the package and compiles again', await page.evaluate(() => JSON.stringify(window.__installs) === '[["siunitx.sty"]]'))
+
+  // A chapter compiles the document it's part of, and says which of the two an error is in.
+  const sums = join(dir, 'chapters/sums.tex')
+  await page.evaluate(({ notes, pdf }) => {
+    const inner = window.__TAURI_INTERNALS__.invoke
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
+      if (cmd === 'tex_project') return args.path.endsWith('sums.tex') ? { root: notes, files: [notes, args.path] } : { root: null, files: [] }
+      // The chapter is on the second page.
+      if (cmd === 'tex_sync') return args.query.path?.endsWith('sums.tex') ? { page: 2, x: 100, y: 100 } : null
+      if (cmd === 'tex_symbols') return { labels: ['eq:far'], cites: [{ key: 'knuth', title: 'The TeXbook' }] }
+      if (cmd === 'tex_stale') return !!window.__stale
+      return inner(cmd, args, opts)
+    }
+    window.__sources = []
+    window.__texFake.compile = async (source) => {
+      window.__sources.push(source)
+      await new Promise((r) => setTimeout(r, 400))
+      const log = '(/build/Notes.tex (./chapters/sums.tex\n./chapters/sums.tex:3: Undefined control sequence.\nl.3 \\oops\n three.\n)\n/build/Notes.tex:4: Extra }.\nl.4 }\n\n)'
+      return { pdf: Uint8Array.from(atob(pdf), (c) => c.charCodeAt(0)), file: '/build/Notes.tex', log }
+    }
+  }, { notes, pdf: blankPdf(2) })
+  await page.evaluate((path) => {
+    const ws = window.__workspace.useWorkspace.getState()
+    const tab = ws.tabs.find((t) => t.path === path)
+    return tab && ws.closeTab(tab.id)
+  }, sums)
+  // Its first compile ends while another tab is in front.
+  const before = await page.evaluate(() => window.__sources.length)
+  await open(page, sums)
+  await page.waitForFunction((n) => window.__sources.length > n, before)
+  await page.evaluate((path) => {
+    const ws = window.__workspace.useWorkspace.getState()
+    ws.activate(ws.tabs.find((t) => t.path === path).id)
+  }, notes)
+  await page.waitForTimeout(1500)
+  await page.evaluate((path) => {
+    const ws = window.__workspace.useWorkspace.getState()
+    ws.activate(ws.tabs.find((t) => t.path === path).id)
+  }, sums)
+  await page.waitForFunction(() => document.querySelector('.view[data-active=true] .pdf-container')?.scrollTop > 300)
+  check('a chapter opens at its own pages, though its tab was away while it compiled', true)
+  await active.locator('.tex-root').filter({ hasText: 'Part of Notes.tex.' }).waitFor()
+  check('a chapter compiles its document', (await page.evaluate(() => window.__sources.at(-1))).includes('\\input{chapters/sums}'))
+  const details = await active.locator('.sp-side-detail').allInnerTexts()
+  check('each error says which file it is in', details.join('|') === 'Line 3|Notes.tex, line 4', details.join('|'))
+  await page.evaluate(() => {
+    const w = window.__workspace
+    w.getEditor(w.useWorkspace.getState().activeId).viewMode('split')
+  })
+  await active.locator('.cm-line').first().click()
+  await page.keyboard.press('End')
+  await page.keyboard.type(' \\cite{')
+  await page.locator('.tex-complete li').filter({ hasText: 'The TeXbook' }).waitFor()
+  check('\\cite lists the bibliography', true)
+  await page.keyboard.press('Escape')
+
+  // A tab compiles again when it's shown after another file of its document changed, and only then.
+  const show = (path) => page.evaluate((path) => {
+    const ws = window.__workspace.useWorkspace.getState()
+    ws.activate(ws.tabs.find((t) => t.path === path).id)
+  }, path)
+  await show(notes)
+  await page.waitForTimeout(1500)
+  const count = await page.evaluate(() => window.__sources.length)
+  await show(join(dir, 'refs.bib'))
+  await show(notes)
+  await page.waitForTimeout(500)
+  check('going back to an up-to-date document doesn’t compile it', (await page.evaluate(() => window.__sources.length)) === count)
+  await show(join(dir, 'refs.bib'))
+  await page.evaluate(() => (window.__stale = true))
+  await show(notes)
+  await page.waitForFunction((n) => window.__sources.length > n, count)
+  check('going back after a file changed compiles it', true)
 } catch (err) {
   check('latex previews', false, err.message)
 } finally {
