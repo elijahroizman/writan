@@ -76,6 +76,36 @@ fn block_content_control_shows_cached_toc_without_rewriting_xml() {
     assert_eq!(original_xml.root.path(ns::W, &["body", "sdt"]), saved_xml.root.path(ns::W, &["body", "sdt"]));
 }
 
+/// A document with `body` as its text.
+fn doc_with(body: &str) -> Vec<u8> {
+    let mut pkg = office_core::opc::Package::read(&doc_bytes(&["Before"])).unwrap();
+    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let (from, to) = (xml.find("<w:p>").unwrap(), xml.find("</w:p>").unwrap() + "</w:p>".len());
+    pkg.replace("word/document.xml", format!("{}{body}{}", &xml[..from], &xml[to..]).into_bytes()).unwrap();
+    pkg.to_bytes().unwrap()
+}
+
+/// The text drawn on the first page, joined.
+fn drawn(v: &mut WordView) -> String {
+    let items = v.paint(&mut FixedMeasurer::default(), 0).items;
+    items.into_iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text) } else { None }).collect()
+}
+
+#[test]
+fn letters_in_symbol_fonts_show_what_the_font_draws() {
+    let bytes = doc_with(
+        r#"<w:p><w:r><w:sym w:font="Symbol" w:char="F067"/></w:r><w:r><w:t>, </w:t></w:r><w:r><w:t>D</w:t><w:sym w:font="Symbol" w:char="0067"/></w:r><w:r><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr><w:t>&#xF061;q</w:t></w:r><w:r><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr><w:sym w:font="Symbol" w:char="F0B4"/></w:r></w:p>"#,
+    );
+    let mut v = WordView::open(&bytes).unwrap();
+    assert_eq!(drawn(&mut v), "γ, Dγαθ×");
+    v.insert_text("Hi ");
+    let saved = office_core::opc::Package::read(&v.save().unwrap()).unwrap().xml("word/document.xml").unwrap();
+    assert_eq!(
+        (saved.root.text().as_str(), saved.root.descendant(ns::W, "sym").unwrap().attr_ns(ns::W, "char")),
+        ("Hi , D\u{F061}q", Some("F067"))
+    );
+}
+
 #[test]
 fn block_content_control_flows_across_pages() {
     let content: String = (0..140).map(|i| format!("<w:p><w:r><w:t>Entry {i:03}</w:t></w:r></w:p>")).collect();

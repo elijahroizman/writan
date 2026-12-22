@@ -83,7 +83,7 @@ try {
   const table = { r0: 0, c0: 0, r1: 3, c1: 1 }
   await run({ cmd: 'addChart', range: table, kind: 'scatter' })
   const chart = view.locator('.sg-chart-svg svg')
-  const dots = await chart.locator('circle').evaluateAll((els) => els.map((el) => [Number(el.getAttribute('cx')), Number(el.getAttribute('cy'))]))
+  const dots = await chart.locator('path').evaluateAll((els) => els.map((el) => el.getBBox()).map((b) => [b.x, b.y]))
   check('a scatter chart of years fills its width', dots[2][0] - dots[0][0] > 200, JSON.stringify(dots))
   check('values close together fill its height', dots[0][1] - dots[2][1] > 60, JSON.stringify(dots))
   await run({ cmd: 'setChart', index: 0, patch: { kind: 'bar', range: 'B2:B4' } })

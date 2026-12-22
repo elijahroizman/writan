@@ -14,7 +14,7 @@
 import { stripExtension } from '../lib/kinds'
 import { confirmDialog, isTauri, isWeb, showMessage } from '../lib/platform'
 import { personName, useName } from '../state/name'
-import { collabHooks, getEditor, useWorkspace, wakeTab } from '../state/workspace'
+import { collabHooks, digest, diskDigest, getEditor, useWorkspace, wakeTab } from '../state/workspace'
 import {
   colorFor,
   collabRuntime,
@@ -39,6 +39,7 @@ import {
 import { noteAgentEdit } from './agentEdits'
 import { BINARY_MAGIC } from './connect'
 import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, rotateCode, unhost, type Invite, type Published, type Transport, type TransportEvents } from './transport'
+import { BUILD } from './version'
 
 export {
   colorFor,
@@ -152,6 +153,9 @@ function newLink(name: string): Link {
     gone: new Map(),
     seq: 0,
     queuedSeq: 0,
+    path: null,
+    saves: 0,
+    noting: new Map(),
   }
 }
 
@@ -206,6 +210,11 @@ interface Link {
   gone: Map<string, Peer>
   /** For a host sharing what only its agents were in: getting its code, once. */
   publishing?: Promise<void>
+  /** For a host: the document's file when sharing started, which is the one the session's file is
+   * about; how many saves it noted; and what waits for the relay to note one, by its number. */
+  path: string | null
+  saves: number
+  noting: Map<number, () => void>
   /** Until the welcome: gives up joining, for `finish`. */
   abort?: (reason: string) => void
 }
@@ -597,6 +606,12 @@ function handleMessage(
       else c.left.delete(msg.client as string)
       return
     }
+    case 'noted':
+      link.noting.get(msg.id as number)?.()
+      return
+    case 'unkept':
+      update(link.tabId, { unkept: msg.why as Share['unkept'] })
+      return
     case 'end': {
       // An agent's copy that just left can still hear it, and its document is freed by then.
       if (link.closed) return
@@ -828,6 +843,7 @@ async function startHosting(tabId: string, name: string, isPrivate: boolean): Pr
     // written (Word adds its comments asynchronously), so nothing typed is lost.
     let bytes: Uint8Array | null = null
     let unsaved = false
+    let file: Record<string, unknown> = {}
     for (let tries = 0; !bytes; tries++) {
       const editor = getEditor(tabId)
       if (link.closed || !editor) throw new Error('The tab closed before sharing started.')
@@ -840,6 +856,11 @@ async function startHosting(tabId: string, name: string, isPrivate: boolean): Pr
       else if (now?.path && now.dirty && !((await useWorkspace.getState().save(tabId)) && !useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty)) {
         throw new Error('Save the document to share it. Everyone edits the saved file with you.')
       }
+      // For the session's file (src-tauri/src/collab/store.rs): where the document is saved, and
+      // what's there, unless this copy has more than that.
+      const path = useWorkspace.getState().tabs.find((t) => t.id === tabId)?.path
+      link.path = path ?? null
+      if (path) file = { path, sha: unsaved ? null : await diskDigest(tabId) }
       editor.prepareSave?.()
       const revision = editor.getRevision?.()
       const written = await editor.getBytes()
@@ -872,14 +893,14 @@ async function startHosting(tabId: string, name: string, isPrivate: boolean): Pr
             name: link.name,
             color,
             hostKey: hosting.hostKey,
-            snapshot: { name: title, kind: tab.kind },
+            snapshot: { name: title, kind: tab.kind, file: { ...file, ...BUILD } },
           },
           bytes,
         ),
       )
     } else {
       // Browser dev/test hosts may connect to an external or legacy relay that only accepts text hellos.
-      hello(link, hosting.local.token, { hostKey: hosting.hostKey, snapshot: { name: title, kind: tab.kind, bytes: toBase64(bytes) } })
+      hello(link, hosting.local.token, { hostKey: hosting.hostKey, snapshot: { name: title, kind: tab.kind, bytes: toBase64(bytes), file: { ...file, ...BUILD } } })
     }
   } catch (err) {
     if (link.session) void unhost(link.session)
@@ -1034,7 +1055,9 @@ async function follow(invite: Invite, link: Link, open: (doc: Opened) => string,
         if (first) {
           // Until the welcome, an error means the link didn't work.
           const msg = JSON.parse(data) as { t: string; code?: string }
-          if (msg.t === 'error') {
+          // It can end before the document has come.
+          if (msg.t === 'end') msg.code = 'no-session'
+          if (msg.t === 'error' || msg.t === 'end') {
             link.closed = true
             link.transport?.close()
             reject(new Error(ERRORS[msg.code ?? ''] ?? 'Couldn’t join.'))
@@ -1333,6 +1356,53 @@ async function collecting(link: Link, c: Stopping) {
 
 /** Tabs that are being stopped or left, so that clicking twice does it once. */
 const leaving = new Set<string>()
+
+/** Saving waits for the relay at most this long, for each of the two things it waits for. */
+const NOTE_WITHIN = 1000
+
+/** A tab that shares its document is about to be saved: waits a moment for what was done here to
+ * be in the session's file (below), so that what's saved has nothing that isn't. */
+async function beforeSaving(tabId: string): Promise<void> {
+  const link = links.get(tabId)
+  if (link?.role !== 'host' || !link.live) return
+  flush(link)
+  for (const until = Date.now() + NOTE_WITHIN; link.live && link.engine?.doc.collabPending() && Date.now() < until; ) await new Promise((r) => setTimeout(r, 5))
+}
+collabHooks.beforeSaving = beforeSaving
+
+/**
+ * A shared document's own file at `path` is about to be replaced. The session's file on this
+ * computer (src-tauri/src/collab/store.rs) notes it before, and once it has been, so that it can
+ * tell after a crash how far that got.
+ *
+ * Call this at the moment the bytes are taken, since it says how many changes they have. Null when
+ * there's nothing to note: another file is written, or the bytes have a change the relay hasn't
+ * taken, which the session's file couldn't name. Otherwise call the result right before each write,
+ * with the bytes and the digest of what they replace, and what that gives once they're written.
+ */
+function saving(tabId: string, path: string): ((bytes: Uint8Array, old: string | null) => Promise<() => void>) | null {
+  const link = links.get(tabId)
+  if (link?.role !== 'host' || !link.live || link.path !== path) return null
+  if (!link.engine || link.engine.doc.collabPending()) return null
+  const seq = link.seq
+  return async (bytes, old) => {
+    const sha = await digest(bytes)
+    const id = ++link.saves
+    const send = (msg: Record<string, unknown>) => link.transport?.send(JSON.stringify({ ...msg, seq, sha }))
+    await new Promise<void>((resolve) => {
+      // A slow disk holds up only this save, and only this long.
+      const timer = window.setTimeout(() => link.noting.get(id)?.(), NOTE_WITHIN)
+      link.noting.set(id, () => {
+        window.clearTimeout(timer)
+        link.noting.delete(id)
+        resolve()
+      })
+      send({ t: 'save', id, old })
+    })
+    return () => send({ t: 'saved' })
+  }
+}
+collabHooks.saving = saving
 
 /** Stops sharing, or leaves, once the changes on their way have arrived. */
 export async function stopOnceDone(tabId: string): Promise<void> {

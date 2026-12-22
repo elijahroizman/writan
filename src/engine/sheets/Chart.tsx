@@ -86,6 +86,18 @@ function clip(s: string, room: number, size = FONT) {
   return s.length > n ? `${s.slice(0, n)}…` : s
 }
 
+/** A label on as many lines, up to three, as it takes to fit in `room`. */
+function wrap(s: string, room: number): string[] {
+  const lines = ['']
+  for (const word of s.split(/\s+/)) {
+    const last = lines[lines.length - 1]
+    if (!last) lines[lines.length - 1] = word
+    else if (textWidth(`${last} ${word}`) <= room || lines.length === 3) lines[lines.length - 1] = `${last} ${word}`
+    else lines.push(word)
+  }
+  return lines.map((l) => clip(l, room))
+}
+
 interface Tip {
   x: number
   y: number
@@ -112,7 +124,7 @@ const sliceColor = (c: ChartView, i: number) => c.series[0]?.look?.points?.find(
 export const ChartSvg = memo(function ChartSvg({ chart: real, width, height, dark = null }: { chart: ChartView; width: number; height: number; dark?: DarkPage | null }) {
   const inks = useMemo(() => (dark ? inksOn(dark) : PAPER), [dark])
   const chart = useMemo(
-    () => (dark ? { ...real, palette: real.palette.map((c) => markOn(c, dark)), series: real.series.map((s) => ({ ...s, color: s.color && markOn(s.color, dark), look: s.look && inkOn(s.look, dark, isLines(real, s.look)) })) } : real),
+    () => (dark ? { ...real, frame: real.frame && { ...real.frame, fill: real.frame.fill && mapCss(real.frame.fill, 'fill', dark), line: real.frame.line && mapCss(real.frame.line, 'border', dark) }, palette: real.palette.map((c) => markOn(c, dark)), series: real.series.map((s) => ({ ...s, color: s.color && markOn(s.color, dark), look: s.look && inkOn(s.look, dark, isLines(real, s.look)) })) } : real),
     [real, dark],
   )
   const [tip, setTip] = useState<Tip | null>(null)
@@ -134,7 +146,19 @@ export const ChartSvg = memo(function ChartSvg({ chart: real, width, height, dar
   if (title) top += TITLE + 10
   const legend = chart.legend && legendItems.length > 0 ? chart.legend : null
   const legendRows: { label: string; color: string; x: number; y: number }[] = []
-  if (legend === 'bottom' || legend === 'top') {
+  const frame = chart.frame
+  const placed = legend && frame?.legend
+  if (placed) {
+    // Where the author put it: in as many columns as fit.
+    const [x, y, w, h] = placed
+    const each = Math.max(...legendItems.map((it) => textWidth(it.label))) + 28
+    const rows = Math.max(1, Math.floor((h * height) / (FONT + 1)))
+    const columns = Math.min(legendItems.length, Math.max(1, Math.floor((w * width) / each), Math.ceil(legendItems.length / rows)))
+    const step = Math.min(18, Math.max(FONT + 1, (h * height) / Math.ceil(legendItems.length / columns)))
+    legendItems.forEach((it, i) =>
+      legendRows.push({ ...it, label: clip(it.label, (w * width) / columns - 16), x: x * width + 4 + (i % columns) * ((w * width) / columns), y: y * height + step * (Math.floor(i / columns) + 0.5) + 4 }),
+    )
+  } else if (legend === 'bottom' || legend === 'top') {
     // Rows of swatches, centered.
     const items = legendItems.map((it) => ({ ...it, w: 14 + Math.min(textWidth(it.label), 140) + 14 }))
     const rows: (typeof items)[] = [[]]
@@ -175,15 +199,17 @@ export const ChartSvg = memo(function ChartSvg({ chart: real, width, height, dar
   }
   const hide = () => setTip(null)
 
+  const at = frame?.plot && { left: frame.plot[0] * width, top: frame.plot[1] * height, right: (frame.plot[0] + frame.plot[2]) * width, bottom: (frame.plot[1] + frame.plot[3]) * height }
+  const box = at ?? { left, top, right, bottom }
   let plot: React.ReactNode
-  if (pie) plot = <PiePlot inks={inks} chart={chart} box={{ left, top, right, bottom }} show={show} hide={hide} />
+  if (pie) plot = <PiePlot inks={inks} chart={chart} box={box} show={show} hide={hide} />
   else if (chart.kind === 'other' && !chart.groups?.some((g) => DEPTH[g.kind] !== undefined)) plot = <text x={width / 2} y={(top + bottom) / 2} textAnchor="middle" fill={inks.muted} fontSize={12}>This kind of chart isn’t shown here</text>
-  else plot = <AxisPlot inks={inks} chart={chart} box={{ left, top, right, bottom }} show={show} hide={hide} />
+  else plot = <AxisPlot inks={inks} chart={chart} box={box} exact={!!at && frame?.inner} edge={{ width, height }} show={show} hide={hide} />
 
   return (
     <div className="sg-chart-svg" onMouseLeave={hide}>
       <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} fontFamily="Calibri, Carlito, 'Segoe UI', sans-serif" fontSize={FONT}>
-        <rect x={0.5} y={0.5} width={width - 1} height={height - 1} fill={inks.paper} stroke={inks.edge} />
+        <rect x={0.5} y={0.5} width={width - 1} height={height - 1} fill={frame?.fill ?? inks.paper} stroke={frame?.line ?? inks.edge} />
         {title && (
           <text x={width / 2} y={pad + TITLE} textAnchor="middle" fill={inks.ink} fontSize={TITLE}>
             {clip(title, width - 2 * pad, TITLE)}
@@ -361,7 +387,20 @@ const DEPTH: Partial<Record<ChartKind, number>> = { area: 0, column: 1, bar: 1, 
 
 const PLAIN_AXIS: ChartAxis = { id: '', categories: false, reversed: false, hidden: false, far: false }
 
-function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
+/** A point's mark: Excel's dash and dot are short lines, and the rest are shapes. */
+function Marker({ symbol, x, y, r, ...props }: { symbol?: string; x: number; y: number; r: number } & React.SVGProps<SVGPathElement>) {
+  const shapes: Record<string, string> = {
+    dash: `M ${x - r - 2} ${y - 1.5} h ${2 * r + 4} v 3 h ${-2 * r - 4} Z`,
+    dot: `M ${x - r} ${y - 1.5} h ${2 * r} v 3 h ${-2 * r} Z`,
+    square: `M ${x - r} ${y - r} h ${2 * r} v ${2 * r} h ${-2 * r} Z`,
+    diamond: `M ${x} ${y - r - 1} L ${x + r + 1} ${y} L ${x} ${y + r + 1} L ${x - r - 1} ${y} Z`,
+    triangle: `M ${x} ${y - r - 1} L ${x + r + 1} ${y + r} L ${x - r - 1} ${y + r} Z`,
+  }
+  const d = shapes[symbol ?? '']
+  return <path d={d ?? `M ${x - r} ${y} a ${r} ${r} 0 1 0 ${2 * r} 0 a ${r} ${r} 0 1 0 ${-2 * r} 0 Z`} {...props} />
+}
+
+function AxisPlot({ inks, chart, box, exact, edge, show, hide }: PlotProps & { exact?: boolean; edge: { width: number; height: number } }) {
   const groups: ChartGroup[] = chart.groups ?? [{ kind: chart.kind, grouping: chart.grouping, x: PLAIN_AXIS, y: PLAIN_AXIS, overlap: chart.grouping === 'standard' ? 0 : 100, between: true }]
   const blanks = chart.blanks ?? 'gap'
   const layers = groups
@@ -428,18 +467,23 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
   const catAxis = (flat[0] ?? first).x
   const catW = horizontal && !catAxis.hidden ? Math.min(Math.max(...catLabels.map((c) => textWidth(c)), 10), (box.right - box.left) * 0.3) + 6 : 0
   const sideW = horizontal ? catW : widest(near)
+  // A few long names wrap, as there's room for each.
+  const slot = (box.right - box.left - (exact ? 0 : sideW + widest(far))) / Math.max(1, n)
+  const names = !horizontal && n <= 12 && !catAxis.hidden && catLabels.some((c) => textWidth(c) > slot - 8) && catLabels.every((c) => c.split(/\s+/).every((word) => textWidth(word) <= slot - 6)) ? catLabels.map((c) => wrap(c, slot - 6)) : null
+  const wrapped = names ? (Math.max(...names.map((l) => l.length)) - 1) * (FONT + 1) : 0
   const above = horizontal || catAxis.hidden ? [] : (chart.above ?? [])
-  const under = horizontal ? (labelled.length ? FONT + 6 : 0) : FONT + 8 + (above.length ? FONT + 4 : 0)
+  const under = horizontal ? (labelled.length ? FONT + 6 : 0) : FONT + 8 + wrapped + (above.length ? FONT + 4 : 0)
   // Axis titles sit where the axes are: along the bottom, turned on the side — when the
   // plot still fits with them. A tight chart keeps its plot and drops the titles.
   const xTitle = (horizontal ? chart.valTitle : chart.catTitle)?.trim()
   const yTitle = (horizontal ? chart.catTitle : chart.valTitle)?.trim()
-  const right = box.right - 4 - (horizontal ? 0 : widest(far))
-  const top = box.top + 4
+  // The author's own box is the plot itself, and labels go around it.
+  const right = exact ? box.right : box.right - 4 - (horizontal ? 0 : widest(far))
+  const top = exact ? box.top : box.top + 4
   const showX = !!xTitle && box.bottom - under - (FONT + 8) - top >= 10
   const showY = !!yTitle && right - box.left - sideW - (FONT + 6) >= 10
-  const left = box.left + sideW + (showY ? FONT + 6 : 0)
-  const bottom = box.bottom - under - (showX ? FONT + 8 : 0)
+  const left = exact ? box.left : box.left + sideW + (showY ? FONT + 6 : 0)
+  const bottom = exact ? box.bottom : box.bottom - under - (showX ? FONT + 8 : 0)
   const w = right - left
   const h = bottom - top
   if (w < 10 || h < 10) return null
@@ -475,7 +519,7 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
   if (flat.length && !catAxis.hidden) {
     // Category labels, skipping some when they'd overlap.
     const each = horizontal ? FONT + 2 : Math.max(...catLabels.map((c) => Math.min(textWidth(c), 120))) + 8
-    const step = everyFit(n, each, n * band)
+    const step = names ? 1 : everyFit(n, each, n * band)
     catLabels.forEach((c, i) => {
       if (i % step) return
       els.push(
@@ -484,9 +528,13 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
             {clip(c, catW - 6)}
           </text>
         ) : (
-          <text key={`c${i}`} x={catPos(i)} y={bottom + FONT + 6} textAnchor="middle" fill={inks.muted}>
-            {clip(c, band * step - 4)}
-          </text>
+          <g key={`c${i}`}>
+            {(names?.[i] ?? [clip(c, band * step - 4)]).map((line, k) => (
+              <text key={k} x={catPos(i)} y={bottom + FONT + 6 + k * (FONT + 1)} textAnchor="middle" fill={inks.muted}>
+                {line}
+              </text>
+            ))}
+          </g>
         ),
       )
     })
@@ -496,8 +544,8 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
       const edge = Math.min(a, b) - band / 2
       els.push(
         <g key={`o${from}`}>
-          {from > 0 && <line x1={catAxis.reversed ? Math.max(a, b) + band / 2 : edge} x2={catAxis.reversed ? Math.max(a, b) + band / 2 : edge} y1={bottom} y2={bottom + 2 * FONT + 8} stroke={inks.axis} />}
-          <text x={(a + b) / 2} y={bottom + 2 * FONT + 10} textAnchor="middle" fill={inks.muted}>
+          {from > 0 && <line x1={catAxis.reversed ? Math.max(a, b) + band / 2 : edge} x2={catAxis.reversed ? Math.max(a, b) + band / 2 : edge} y1={bottom} y2={bottom + 2 * FONT + 8 + wrapped} stroke={inks.axis} />}
+          <text x={(a + b) / 2} y={bottom + 2 * FONT + 10 + wrapped} textAnchor="middle" fill={inks.muted}>
             {clip(name, band * (to - from) - 4)}
           </text>
         </g>,
@@ -516,13 +564,13 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
   }
   if (showX && xTitle)
     els.push(
-      <text key="xt" x={(left + right) / 2} y={box.bottom - 4} textAnchor="middle" fill={inks.muted}>
+      <text key="xt" x={(left + right) / 2} y={exact ? Math.min(edge.height - 4, bottom + under + FONT + 4) : box.bottom - 4} textAnchor="middle" fill={inks.muted}>
         {clip(xTitle, w)}
       </text>,
     )
   if (showY && yTitle)
     els.push(
-      <text key="yt" transform={`translate(${box.left + FONT} ${(top + bottom) / 2}) rotate(-90)`} textAnchor="middle" fill={inks.muted}>
+      <text key="yt" transform={`translate(${exact ? Math.max(FONT + 2, left - sideW - 6) : box.left + FONT} ${(top + bottom) / 2}) rotate(-90)`} textAnchor="middle" fill={inks.muted}>
         {clip(yTitle, h)}
       </text>,
     )
@@ -639,7 +687,7 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
       const joined = g.kind === 'line' || !!s.look
       if (joined && line !== 'none' && d) marks.push(<path key={`l${s.index}`} d={d} fill="none" {...stroke} strokeLinecap={s.look?.dash ? undefined : 'round'} pointerEvents="none" />)
       if (g.kind === 'line' && (s.look ? s.look.marker : points.length <= 40))
-        for (const { p, i } of points) if (!out(p)) marks.push(<circle key={`p${s.index}-${i}`} cx={p[0]} cy={p[1]} r={3} fill={s.look?.markerFill ?? color} stroke={inks.paper} strokeWidth={s.look?.markerFill ? 0 : 1.5} />)
+        for (const { p, i } of points) if (!out(p)) marks.push(<Marker key={`p${s.index}-${i}`} symbol={s.look?.symbol} x={p[0]} y={p[1]} r={3} fill={s.look?.markerFill ?? color} stroke={inks.paper} strokeWidth={s.look?.markerFill ? 0 : 1.5} />)
     }
   }
   // The baseline, over the columns' ends.
@@ -661,14 +709,15 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
         const [tx, ty] = [x.at(v), y.at(value)]
         if (tx < 0 || tx > 1 || ty < 0 || ty > 1) return
         marks.push(
-          <circle
+          <Marker
             key={`s${s.index}-${i}`}
-            cx={left + tx * w}
-            cy={bottom - ty * h}
+            symbol={s.look?.symbol}
+            x={left + tx * w}
+            y={bottom - ty * h}
             r={4}
             fill={marked && color !== 'none' ? color : 'transparent'}
             stroke={!marked ? 'none' : color === 'none' ? seriesColor(chart, s.index) : inks.paper}
-            strokeWidth={color === 'none' ? 1 : 2}
+            strokeWidth={color === 'none' ? 1 : s.look?.symbol ? 0 : 2}
             onMouseMove={(e) => show(e, { title: s.name, lines: [{ color, label: '', value: `${full(v)}, ${full(value)}` }] })}
             onMouseLeave={hide}
           />,

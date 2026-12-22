@@ -98,6 +98,24 @@ try {
   check('two people typing in one paragraph both keep their text', typeof typed === 'string' && typed.trim() === 'Oh, Hello world from Bo', JSON.stringify(typed))
   check('nobody is told anything was lost', (await note(a.page).count()) === 0 && (await note(b.page).count()) === 0)
 
+  // The guest deletes what the host changes a word of: the note says what wasn't deleted.
+  const selectText = (page, from, to) => page.evaluate(([f, t]) => window.__docxEditor.run({ cmd: 'select', anchor: [[0], f], focus: [[0], t] }), [from, to])
+  hold = true
+  await selectText(b.page, 4, 21)
+  await b.page.evaluate(() => window.__docxEditor.run({ cmd: 'backspace', word: false }))
+  await selectText(a.page, 10, 15)
+  await a.page.evaluate(() => window.__docxEditor.run({ cmd: 'insertText', text: 'there' }))
+  await b.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('there'))
+  release()
+  await note(b.page).waitFor()
+  check('a deletion that lost says what wasn’t deleted', /Your deletion of “Hello world from” didn’t go through/.test(await note(b.page).innerText()), await note(b.page).innerText())
+  if (shots) await note(b.page).screenshot({ path: `${shots}/word-not-deleted.png` })
+  await note(b.page).getByRole('button', { name: 'Dismiss' }).click()
+  await a.page.evaluate(() => window.__docxEditor.run({ cmd: 'undo' }))
+  check('and the text is as it was', (await agree(bodyText)).trim() === 'Oh, Hello world from Bo')
+  // The button had the focus.
+  await b.page.locator('.docx-content-mount').click({ position: { x: 200, y: 120 } })
+
   // The same word, changed two ways: the guest's goes second and can't merge.
   hold = true
   await b.page.keyboard.press('Control+End')

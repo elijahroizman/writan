@@ -24,10 +24,30 @@ pub fn convert_ppt_bytes(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     if doc.format() != office_oxide::DocumentFormat::Ppt {
         return Err("this isn't a PowerPoint file".into());
     }
+    // A PowerPoint 95 file has a stream of the same name in another format, which reads as no slides.
+    if doc.as_ppt().is_none_or(|p| p.slides.is_empty()) {
+        return Err("Writan can't read any slides in this file. It may be from PowerPoint 95 or older. \
+                    Open it in PowerPoint or LibreOffice and save it as .pptx, and Writan can open that."
+            .into());
+    }
     let ir = doc.to_ir();
     drop(doc);
     let mut out = std::io::Cursor::new(Vec::new());
     office_oxide::create::create_from_ir_to_writer(&ir, office_oxide::DocumentFormat::Pptx, &mut out)
         .map_err(|e| format!("couldn't convert this PowerPoint file to .pptx: {e}"))?;
     Ok(out.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LEGACY: &[u8] = include_bytes!("../../../tests/stress/samples/legacy.ppt");
+    const NO_SLIDES: &[u8] = include_bytes!("../../../tests/stress/samples/legacy-no-slides.ppt");
+
+    #[test]
+    fn a_file_with_no_slides_is_refused() {
+        assert!(convert_ppt_bytes(LEGACY.to_vec()).is_ok());
+        assert!(convert_ppt_bytes(NO_SLIDES.to_vec()).unwrap_err().contains("PowerPoint 95"));
+    }
 }

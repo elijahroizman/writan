@@ -8,6 +8,7 @@ use std::sync::Arc;
 use office_core::drawing::{Color, Rgb, Rgba, Theme};
 use office_core::formats::docx::val;
 use office_core::model::{Align, Block, Document, Inline, LineSpacing, Paragraph, RunProps, Table};
+use office_core::symbols;
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::flow::{self, BorderLine, Cache, CellLook, FlowLayout, Keep, Resolver, TableLook};
@@ -384,11 +385,11 @@ pub(super) fn raw_show(el: &Element) -> RawShow {
                 "softHyphen" => {}
                 "sym" => {
                     if let Some(ch) = c.attr_ns(ns::W, "char").and_then(|h| u32::from_str_radix(h, 16).ok()).and_then(char::from_u32) {
-                        s.push(match ch {
-                            '\u{F0B7}' | '\u{F06C}' => '•',
+                        s.push(symbols::unicode(c.attr_ns(ns::W, "font").unwrap_or(""), ch).unwrap_or(match ch {
+                            '\u{F0B7}' => '•',
                             c if ('\u{F000}'..='\u{F0FF}').contains(&c) => char::from_u32(c as u32 - 0xF000).unwrap_or(c),
                             c => c,
-                        });
+                        }));
                     }
                 }
                 _ => {}
@@ -857,6 +858,11 @@ impl WordResolver<'_> {
                                     .map(office_core::formats::docx::read_run_props)
                                     .unwrap_or_default();
                                 let mut props = self.run_props_with(p, &rpr, cell_override.as_ref());
+                                // `w:sym` letters are Unicode by now, whatever font the run names.
+                                if xml.descendant(ns::W, "sym").is_some() {
+                                    let drawn = props.font.as_deref().and_then(symbols::text_font);
+                                    props.font = drawn.map(str::to_string).or(props.font);
+                                }
                                 if (xml.is(ns::W, "ins") || xml.is(ns::W, "moveTo")) && !self.specs.hide_markup {
                                     self.mark_tracked(&mut props, &raw_change(xml, false));
                                 }
@@ -921,7 +927,7 @@ impl WordResolver<'_> {
             if let Some(l) = level {
                 props.overlay(&l.run);
                 // Bullets drawn from symbol fonts were turned into plain characters.
-                if props.font.as_deref().is_some_and(|f| matches!(f, "Symbol" | "Wingdings" | "Courier New")) {
+                if props.font.as_deref().is_some_and(|f| symbols::text_font(f).is_some() || f == "Courier New") {
                     props.font = base_props.font;
                 }
             }
@@ -953,6 +959,7 @@ impl WordResolver<'_> {
             label,
             mark,
             line_gap: true,
+            nowrap: false,
         };
         let keep = Keep {
             with_next: extras.keep_next.unwrap_or(false),

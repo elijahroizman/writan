@@ -539,3 +539,34 @@ fn charts_in_a_group_each_show_and_move_together() {
     assert_eq!(v.charts(0)[0].kind, ChartKind::Line);
     near(v.charts(0)[0].x, moved[1].x);
 }
+
+#[test]
+fn labels_formats_and_two_level_categories_come_from_the_file() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    let rows = [["Year", "Quarter", "Sales"], ["2025", "Q1", "1000"], ["", "Q2", "1200"], ["2026", "Q1", "900"], ["", "Q2", "1500"]];
+    for (r, row) in rows.iter().enumerate() {
+        for (c, text) in row.iter().enumerate() {
+            v.set_input(0, CellRef::new(r as u32, c as u32), text);
+        }
+    }
+    v.add_chart(0, range("B1:C5"), ChartKind::Column).unwrap();
+    let bytes = v.save().unwrap();
+    let name = "xl/charts/chart1.xml";
+    let labels = "<c:dLbls><c:dLbl><c:idx val=\"1\"/><c:delete val=\"1\"/></c:dLbl><c:numFmt formatCode=\"&quot;$&quot;#,##0\" sourceLinked=\"0\"/><c:dLblPos val=\"inEnd\"/><c:showVal val=\"1\"/><c:showCatName val=\"0\"/></c:dLbls><c:cat>";
+    let xml = part(&bytes, name).unwrap().replacen("<c:cat>", labels, 1).replace("Sheet1!$B$2:$B$5", "Sheet1!$A$2:$B$5").replacen(
+        "<c:majorTickMark val=\"none\"/>",
+        "",
+        1,
+    );
+    let axis = xml.rfind("formatCode=\"General\"").unwrap();
+    let xml = format!("{}formatCode=\"0.0\"{}", &xml[..axis], &xml[axis + "formatCode=\"General\"".len()..]);
+    let mut pkg = Package::read(&bytes).unwrap();
+    pkg.replace(name, xml.into_bytes()).unwrap();
+    let c = &SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap().charts(0)[0];
+    assert_eq!(c.categories, ["Q1", "Q2", "Q1", "Q2"]);
+    assert_eq!(c.above, [("2025".to_string(), 0, 2), ("2026".to_string(), 2, 4)]);
+    assert_eq!(c.groups.as_ref().unwrap()[0].y.format.as_deref(), Some("0.0"));
+    let end = Some("inEnd".to_string());
+    let look = c.series[0].look.as_ref().unwrap();
+    assert_eq!(look.labels, [(0, "$1,000".into(), end.clone()), (2, "$900".into(), end.clone()), (3, "$1,500".into(), end)]);
+}
