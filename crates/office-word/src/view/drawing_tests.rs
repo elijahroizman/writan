@@ -883,3 +883,70 @@ fn a_box_after_a_break_stays_below_the_top_of_its_page() {
     let p = pages(&(float("paragraph", 55, 214, "") + &float("paragraph", 138, 252, brk) + &para("after")));
     assert_eq!((tall(&p[0], 252.0).len(), spans(&p[1], "after").len()), (1, 1));
 }
+
+#[test]
+fn text_goes_on_the_sides_the_file_says() {
+    let mut host = FixedMeasurer::default();
+    // In the middle of the text, which goes from 100 to 500, a little to the left.
+    let float = |side: &str| {
+        let float = anchored(OVER, &at(("column", 130), ("paragraph", 0)), (100, 60), &shape(BOX, "", ""));
+        let float = square(float).replace("bothSides", side);
+        float.replacen("</w:p>", &format!("<w:r><w:t>{}</w:t></w:r></w:p>", "word ".repeat(60)), 1)
+    };
+    for (side, left, right) in [("bothSides", true, true), ("left", true, false), ("right", false, true), ("largest", false, true)] {
+        let items = WordView::open(&doc(&float(side), "<w:p/>")).unwrap().paint(&mut host, 0).items;
+        let (beside, under): (Vec<_>, Vec<_>) = spans(&items, "word").into_iter().partition(|l| l.0 < 160.0);
+        assert!(beside.iter().all(|l| l.2 <= 233.0 || l.1 >= 330.0), "{side}: {beside:?}");
+        let (at_left, at_right) = (beside.iter().filter(|l| l.1 == 100.0).count(), beside.iter().filter(|l| l.1 == 330.0).count());
+        assert_eq!((at_left > 2, at_right > 2), (left, right), "{side}: {beside:?}");
+        assert!(under.iter().any(|l| l.1 == 100.0 && l.2 > 480.0), "{side}");
+        if side == "bothSides" {
+            assert_eq!((at_left, beside[0].0), (at_right, beside[1].0), "a line goes on past the box: {beside:?}");
+        }
+    }
+}
+
+#[test]
+fn text_follows_the_outline_of_a_shape() {
+    let mut host = FixedMeasurer::default();
+    // A diamond 200 wide and 200 tall at the left of the text, with 10 to spare beside it.
+    let wrapped = |wrap: &str| {
+        let float = anchored(
+            r#"distL="95250" distR="95250" distT="952500""#,
+            &at(("column", 0), ("paragraph", 0)),
+            (200, 200),
+            &shape(BOX, "", ""),
+        );
+        let float = float.replace("<wp:wrapNone/>", wrap);
+        float.replacen("</w:p>", &format!("<w:r><w:t>{}</w:t></w:r></w:p>", "word ".repeat(120)), 1)
+    };
+    let polygon = |points: &[(i32, i32)]| {
+        let points: String = points.iter().map(|(x, y)| format!(r#"<wp:lineTo x="{x}" y="{y}"/>"#)).collect();
+        format!("<wp:wrapPolygon>{points}</wp:wrapPolygon>")
+    };
+    let diamond = polygon(&[(10800, 0), (21600, 10800), (10800, 21600), (0, 10800)]);
+    let tight = wrapped(&format!(r#"<wp:wrapTight wrapText="bothSides">{diamond}</wp:wrapTight>"#));
+    let lines = spans(&WordView::open(&doc(&tight, "<w:p/>")).unwrap().paint(&mut host, 0).items, "word");
+    let from: Vec<f64> = lines.iter().take_while(|l| l.0 < 300.0).map(|l| l.1).collect();
+    let widest = from.iter().copied().fold(0.0, f64::max);
+    assert!((from[0] - 210.0).abs() < 25.0 && (widest - 310.0).abs() < 1.0, "{from:?}");
+    let turn = from.iter().position(|x| *x == widest).unwrap();
+    assert!(from[..turn].is_sorted() && from[turn..].is_sorted_by(|a, b| a >= b), "out to the corner and back: {from:?}");
+
+    // An arch 400 wide: text goes under it only for a wrap that goes through.
+    let arch = polygon(&[(0, 0), (21600, 0), (21600, 21600), (16200, 21600), (16200, 5400), (5400, 5400), (5400, 21600), (0, 21600)]);
+    for (wrap, inside) in [("wrapTight", false), ("wrapThrough", true)] {
+        let body = wrapped(&format!("<wp:{wrap}>{arch}</wp:{wrap}>")).replace(r#"cx="1905000""#, r#"cx="3810000""#);
+        let lines = spans(&WordView::open(&doc(&body, "<w:p/>")).unwrap().paint(&mut host, 0).items, "word");
+        assert_eq!(lines[0].0 < 300.0, inside, "{wrap}: {lines:?}");
+        let under: Vec<_> = lines.iter().take_while(|l| l.0 < 300.0).collect();
+        assert!(under.iter().all(|l| l.0 > 150.0 && l.1 >= 210.0 && l.2 <= 393.0), "{under:?}");
+    }
+
+    // The same in older markup.
+    let old = r##"<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w10="urn:schemas-microsoft-com:office:word"><v:rect style="position:absolute;margin-left:0;margin-top:0;width:150pt;height:150pt;mso-wrap-distance-right:7.5pt" wrapcoords="10800 0 21600 10800 10800 21600 0 10800"><w10:wrap type="tight"/></v:rect></w:pict></w:r></w:p>"##;
+    let old = old.replacen("</w:p>", &format!("<w:r><w:t>{}</w:t></w:r></w:p>", "word ".repeat(120)), 1);
+    assert_eq!(spans(&WordView::open(&doc(&old, "<w:p/>")).unwrap().paint(&mut host, 0).items, "word"), {
+        spans(&WordView::open(&doc(&tight, "<w:p/>")).unwrap().paint(&mut host, 0).items, "word")
+    });
+}

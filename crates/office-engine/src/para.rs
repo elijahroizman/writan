@@ -8,6 +8,7 @@
 //! address the paragraph.
 
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Level};
 use unicode_linebreak::{linebreaks, BreakOpportunity};
@@ -208,7 +209,7 @@ pub struct ParaFrame {
 /// A box text keeps out of (a floating picture or text box), measured from the top of the
 /// paragraph's first line, or of the line it's anchored on, and the left of its column. Text goes
 /// beside it where there's room, and below it where there isn't.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Float {
     /// Where in the text it's anchored.
     pub at: u32,
@@ -218,12 +219,30 @@ pub struct Float {
     pub right: f64,
     /// Placed from the top of the line it's anchored on, not the paragraph's.
     pub from_line: bool,
+    /// Its shape, when text goes around that and not the box.
+    pub outline: Option<Arc<[Band]>>,
+}
+
+/// A stretch of a float's outline: its top and bottom, from the float's top, and its left and right.
+/// There can be more than one beside each other.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Band {
+    pub y: (f64, f64),
+    pub x: (f64, f64),
 }
 
 impl Float {
     /// Moved down by `dy`.
-    pub fn down(self, dy: f64) -> Float {
-        Float { top: self.top + dy, bottom: self.bottom + dy, ..self }
+    pub fn down(&self, dy: f64) -> Float {
+        Float { top: self.top + dy, bottom: self.bottom + dy, ..self.clone() }
+    }
+
+    /// What it puts in the way of text.
+    pub fn gaps(&self) -> impl Iterator<Item = Gap> + '_ {
+        let gap = |x, y| Gap { x, y, table: false, at: None, after: 0 };
+        let whole = self.outline.is_none().then(|| gap((self.left, self.right), (self.top, self.bottom)));
+        let bands = self.outline.iter().flat_map(|o| o.iter());
+        whole.into_iter().chain(bands.map(move |b| gap(b.x, (self.top + b.y.0, self.top + b.y.1))))
     }
 }
 
@@ -242,10 +261,6 @@ pub struct Gap {
 }
 
 impl Gap {
-    fn of(f: &Float) -> Gap {
-        Gap { x: (f.left, f.right), y: (f.top, f.bottom), table: false, at: Some(f.at), after: 0 }
-    }
-
     pub fn down(self, dy: f64) -> Gap {
         Gap { y: (self.y.0 + dy, self.y.1 + dy), ..self }
     }
@@ -391,6 +406,9 @@ impl ParaSpec {
         self.label.as_ref().map(|l| (&l.text, l.style)).hash(&mut h);
         for f in &self.drawings {
             (f.at, f.top.to_bits(), f.bottom.to_bits(), f.left.to_bits(), f.right.to_bits(), f.from_line).hash(&mut h);
+            for b in f.outline.iter().flat_map(|o| o.iter()) {
+                [b.x.0, b.x.1, b.y.0, b.y.1].map(f64::to_bits).hash(&mut h);
+            }
         }
         (self.mark, self.line_gap, self.rtl, self.nowrap, self.grid.map(f64::to_bits)).hash(&mut h);
         (self.beside.map(|(n, w)| (n, w.to_bits())), self.floats).hash(&mut h);
@@ -498,6 +516,8 @@ pub struct Line {
     pub origin: f64,
     /// Frags are in text order. With mixed directions their x order differs; this says so.
     pub bidi: bool,
+    /// Where the line goes on past something in its way: the first frag on each further side.
+    pub splits: Vec<usize>,
     /// The part of the line its content fills, as (top, bottom) from the line's top, where that
     /// isn't all of it: with a picture as the tallest thing on it, line spacing scales the
     /// picture's height too, which leaves a gap above it, and a paragraph's borders take room in
@@ -617,7 +637,10 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
         |f: &Float| bytes.iter().take(f.at as usize).any(|b| [crate::text::PAGE_BREAK, crate::text::COLUMN_BREAK].contains(&(*b as char)));
     let waits: Vec<bool> = spec.drawings.iter().map(|f| f.from_line || broken(f)).collect();
     let mut gaps = spec.around.clone();
-    gaps.extend(spec.drawings.iter().zip(&waits).filter(|(_, waits)| !**waits).map(|(f, _)| Gap::of(f)));
+    let own = |f: &Float, after: u32| f.gaps().map(|g| Gap { at: Some(f.at), after, ..g }).collect::<Vec<_>>();
+    for (f, _) in spec.drawings.iter().zip(&waits).filter(|(_, waits)| !**waits) {
+        gaps.extend(own(f, 0));
+    }
     if !waits.contains(&true) {
         return lay_out(ctx, spec, width, &gaps);
     }
@@ -633,7 +656,7 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
         anchor_lines.push((i, top));
         page_tops.push(if f.from_line { line.page_from } else { top });
         let after = before.part_start(on).checked_sub(1).map_or(0, |k| before.lines[k].end);
-        gaps.push(Gap { after, ..Gap::of(f).down(top) });
+        gaps.extend(own(&f.down(top), after));
     }
     ParaLayout { anchor_lines, page_tops, ..lay_out(ctx, spec, width, &gaps) }
 }
@@ -682,7 +705,7 @@ impl ParaSpec {
     pub fn placed_floats<'a>(&'a self, lines: &'a [(usize, f64)]) -> impl Iterator<Item = Float> + 'a {
         self.drawings.iter().enumerate().map(move |(i, f)| match lines.iter().find(|l| l.0 == i) {
             Some(&(_, top)) => Float { from_line: false, ..f.down(top) },
-            None => *f,
+            None => f.clone(),
         })
     }
 }
@@ -733,10 +756,18 @@ fn lay_out_lines(ctx: &mut Ctx, spec: &ParaSpec, width: f64, gaps: &[Gap], talle
         page_from: 0.0,
         from: 0.0,
         room: (f64::NEG_INFINITY, f64::INFINITY),
+        rooms: Vec::new(),
+        room_at: 0,
+        room_start: 0,
+        done: Vec::new(),
+        splits: Vec::new(),
+        bidi: false,
+        origin: 0.0,
         gaps,
         taller,
         cleared: (0.0, 0.0),
         picture: 0.0,
+        narrow: None,
         reaches: None,
     };
     b.start_line(true);
@@ -777,10 +808,8 @@ fn lay_out_lines(ctx: &mut Ctx, spec: &ParaSpec, width: f64, gaps: &[Gap], talle
         let limit = b.pending_tabs.last().map_or(0.0, |(_, stop, _)| *stop).max(b.right());
         // Nothing to show (a bookmark, spaces) never wraps: it stays with the line it ends,
         // even when that line's trailing spaces hang past the edge.
-        if word_width > 0.0 && b.x + word_width > limit + 0.01 && b.has_content() {
-            let at = word[0].start;
-            b.finish_line(at, at, LineEnd::Wrap, None);
-            b.start_line(false);
+        if word_width > 0.0 && b.x + word_width > limit + 0.01 {
+            b.wrap_word(word[0].start, word_width);
         }
         if b.x + word_width > b.right() + 0.01 && !b.has_content() {
             // Longer than a whole line: break it between characters.
@@ -1078,6 +1107,17 @@ struct Builder<'a, 'b, 'c> {
     /// from the start edge: no limit when nothing is, as an indent can reach past the column.
     skipped: f64,
     room: (f64, f64),
+    /// Every such stretch from the start edge on, with something in the way between each two, which
+    /// one the line has got to, and where in the text that starts.
+    rooms: Vec<(f64, f64)>,
+    room_at: usize,
+    room_start: u32,
+    /// The frags in the stretches before it, and where each of those but the first starts.
+    done: Vec<Frag>,
+    splits: Vec<usize>,
+    /// See [`Line`]'s fields.
+    bidi: bool,
+    origin: f64,
     /// See [`Line::page_from`].
     page_from: f64,
     /// See [`Line::from`].
@@ -1088,8 +1128,10 @@ struct Builder<'a, 'b, 'c> {
     taller: &'a [Need],
     /// How tall a line, and how wide a picture, has a clear place here.
     cleared: (f64, f64),
-    /// From where the line starts to the end of its last picture.
+    /// From where the stretch the line has got to starts to the end of its last picture there.
     picture: f64,
+    /// How wide a picture is that's wider than the room it has.
+    narrow: Option<f64>,
     reaches: Option<Need>,
 }
 
@@ -1176,6 +1218,9 @@ fn visual_order(levels: &[u8]) -> Vec<usize> {
 
 impl Builder<'_, '_, '_> {
     fn left(&self, first: bool) -> f64 {
+        if self.room_at > 0 {
+            return self.spec.indent_start.max(self.room.0);
+        }
         let beside = self.spec.beside.filter(|(n, _)| self.lines.len() < *n as usize).map_or(0.0, |(_, w)| w);
         let more = if first { self.spec.first_line } else { 0.0 };
         // An indent counts from what's in the way when that reaches further. What hangs (a list
@@ -1204,11 +1249,12 @@ impl Builder<'_, '_, '_> {
         }
     }
 
-    /// Finds the line about to start a place clear of what's in its way: the widest stretch beside
-    /// it, or below it.
+    /// Finds the line about to start a place clear of what's in its way: every stretch beside it with
+    /// room for text, or below it.
     fn clear_gaps(&mut self, first: bool) {
         (self.skipped, self.room, self.page_from) = (0.0, (f64::NEG_INFINITY, f64::INFINITY), self.top);
-        self.from = self.top;
+        (self.from, self.room_at, self.room_start) = (self.top, 0, self.line_start);
+        self.rooms.clear();
         if self.gaps.is_empty() {
             return;
         }
@@ -1235,19 +1281,21 @@ impl Builder<'_, '_, '_> {
             let mut beside: Vec<((f64, f64), &Gap)> = gaps.map(|g| (self.across(g), g)).filter(|(x, _)| x.0 < end && x.1 > start).collect();
             beside.sort_by(|a, b| a.0 .0.total_cmp(&b.0 .0));
             let Some(&(_, next)) = beside.iter().min_by(|a, b| a.1.y.1.total_cmp(&b.1.y.1)) else { return };
-            let mut widest = (start, start);
+            // (An indent and a drop cap take their room from the first.)
+            let most = end - start - more;
+            let mut rooms: Vec<(f64, f64)> = Vec::new();
             let mut from = start;
-            for &((left, right), _) in &beside {
-                if left - from > widest.1 - widest.0 {
-                    widest = (from, left);
+            for (left, right) in beside.iter().map(|b| b.0).chain([(end, end)]) {
+                let taken = if rooms.is_empty() { more } else { 0.0 };
+                if left - from - taken >= LEAST_BESIDE.min(most) - 0.01 {
+                    rooms.push((from, left));
                 }
                 from = from.max(right);
             }
-            if end - from > widest.1 - widest.0 {
-                widest = (from, end);
-            }
-            if widest.1 - widest.0 - more >= wide.max(LEAST_BESIDE).min(end - start - more) - 0.01 {
-                self.room = widest;
+            let fits = |(k, r): (usize, &(f64, f64))| r.1 - r.0 - if k == 0 { more } else { 0.0 } >= wide.min(most) - 0.01;
+            if rooms.iter().enumerate().any(fits) {
+                self.room = rooms[0];
+                self.rooms = rooms;
                 return;
             }
             if !next.table && self.page_from == y {
@@ -1257,6 +1305,40 @@ impl Builder<'_, '_, '_> {
         }
     }
 
+    /// Goes on past what's in the line's way, or on the next line, from `at` in the text.
+    fn wrap(&mut self, at: u32) {
+        if self.room_at + 1 < self.rooms.len() {
+            self.finish_room(at, LineEnd::Wrap);
+            self.splits.push(self.done.len());
+            self.room_at += 1;
+            (self.room, self.room_start, self.picture) = (self.rooms[self.room_at], at, 0.0);
+            self.x = self.left(false);
+        } else {
+            self.finish_line(at, at, LineEnd::Wrap, None);
+            self.start_line(false);
+        }
+    }
+
+    /// Finds a word `width` wide that starts at `at` a place, when it doesn't fit where the line has
+    /// got to: the next stretch or line it fits in, or a line of its own to be broken on.
+    fn wrap_word(&mut self, at: u32, width: f64) {
+        let fits = |b: &Self| b.x + width <= b.right() + 0.01;
+        while !fits(self) {
+            let further = self.rooms.iter().skip(self.room_at + 1);
+            let further = further.map(|r| r.1 - r.0.max(self.spec.indent_start)).any(|w| w >= width - 0.01);
+            if further || self.has_content() {
+                self.wrap(at);
+            } else if self.done.is_empty() {
+                return;
+            } else {
+                // None of the line's other stretches has room either.
+                self.room_at = self.rooms.len() - 1;
+                self.wrap(at);
+            }
+        }
+    }
+
+    /// Whether there's something in the stretch the line has got to.
     fn has_content(&self) -> bool {
         self.frags.iter().any(|f| !matches!(f.kind, FragKind::Label { .. }))
     }
@@ -1265,7 +1347,7 @@ impl Builder<'_, '_, '_> {
         self.frags.clear();
         self.pending_tabs.clear();
         self.clear_gaps(first);
-        self.picture = 0.0;
+        (self.picture, self.narrow) = (0.0, None);
         self.x = self.left(first);
         if first {
             if let Some(label) = &self.spec.label {
@@ -1339,8 +1421,7 @@ impl Builder<'_, '_, '_> {
     fn place_split(&mut self, p: &Piece) {
         let PieceKind::Text(style) = p.kind else {
             if self.x + p.width > self.right() && self.has_content() {
-                self.finish_line(p.start, p.start, LineEnd::Wrap, None);
-                self.start_line(false);
+                self.wrap(p.start);
             }
             return self.place(p);
         };
@@ -1379,8 +1460,7 @@ impl Builder<'_, '_, '_> {
                 }
                 if fit_hi == lo_idx {
                     if self.has_content() {
-                        self.finish_line(seg_start, seg_start, LineEnd::Wrap, None);
-                        self.start_line(false);
+                        self.wrap(seg_start);
                         continue;
                     }
                     if lo_idx + 1 == len {
@@ -1398,8 +1478,7 @@ impl Builder<'_, '_, '_> {
                         kind: PieceKind::Text(style),
                         break_after: false,
                     });
-                    self.finish_line(at, at, LineEnd::Wrap, None);
-                    self.start_line(false);
+                    self.wrap(at);
                     lo_idx += 1;
                     continue;
                 }
@@ -1427,8 +1506,7 @@ impl Builder<'_, '_, '_> {
                     kind: PieceKind::Text(style),
                     break_after: false,
                 });
-                self.finish_line(at, at, LineEnd::Wrap, None);
-                self.start_line(false);
+                self.wrap(at);
                 lo_idx = lo;
             }
             seg_start = p.start + lo_idx as u32;
@@ -1454,8 +1532,7 @@ impl Builder<'_, '_, '_> {
                             break_after: false,
                         });
                     }
-                    self.finish_line(at, at, LineEnd::Wrap, None);
-                    self.start_line(false);
+                    self.wrap(at);
                     seg_start = at;
                 }
             }
@@ -1474,12 +1551,11 @@ impl Builder<'_, '_, '_> {
         let Tab { pos: stop, kind, leader } = self.next_stop(self.x);
         // A stop that's set can be past the right indent, up to the margin: a contents entry's page
         // number, with the text kept clear of the numbers.
-        let set = self.spec.tabs.iter().any(|t| t.pos == stop);
+        let set = self.spec.tabs.iter().any(|t| t.pos == stop) && self.room.1 >= self.width - self.spec.indent_end;
         let edge = if set { self.right().max(self.width) } else { self.right() };
         if stop > edge + 0.5 && self.has_content() {
             // No stop left on the line: the tab moves to the next line, like a word.
-            self.finish_line(p.start, p.start, LineEnd::Wrap, None);
-            self.start_line(false);
+            self.wrap(p.start);
             return self.place_tab(p, style);
         }
         let width = if kind == TabKind::Left { (stop - self.x).max(0.0) } else { 0.0 };
@@ -1637,9 +1713,10 @@ impl Builder<'_, '_, '_> {
         mixed
     }
 
-    fn finish_line(&mut self, end_start: u32, end_end: u32, ends: LineEnd, break_style: Option<StyleId>) {
+    /// Aligns what's in the stretch the line has got to, up to `to` in the text, and puts it with
+    /// what's before it on the line.
+    fn finish_room(&mut self, to: u32, ends: LineEnd) {
         self.resolve_tabs();
-        let first = self.lines.is_empty();
         let mut frags = std::mem::take(&mut self.frags);
         // Trailing spaces hang past the end: they don't count for alignment.
         let mut content_end = self.x;
@@ -1656,7 +1733,6 @@ impl Builder<'_, '_, '_> {
                 }
             }
         }
-        let left = self.left(first);
         let free = self.edge() - content_end;
         let free = if self.spec.nowrap { free } else { free.max(0.0) };
         // Lines are laid out from the start edge; a right-to-left paragraph is mirrored after,
@@ -1712,8 +1788,27 @@ impl Builder<'_, '_, '_> {
                 f.x += shift;
             }
         }
-        let _ = left;
-        let bidi = self.reorder(&mut frags, self.line_start, if ends == LineEnd::Wrap { end_start } else { end_end });
+        self.bidi |= self.reorder(&mut frags, self.room_start, to);
+        if self.room_at == 0 {
+            // `self.x` is where the next glyph would be placed, before the alignment shift.
+            // An empty line has no fragment to move, so the caret has to remember it.
+            let origin = self.x + shift;
+            self.origin = if self.spec.rtl { self.width - origin } else { origin };
+        }
+        let room = self.edge() - self.left(self.lines.is_empty());
+        if self.room.0 > f64::NEG_INFINITY && self.picture > room.max(self.cleared.1) + 0.01 {
+            self.narrow = Some(self.narrow.map_or(self.picture, |n| n.max(self.picture)));
+        }
+        self.done.append(&mut frags);
+    }
+
+    fn finish_line(&mut self, end_start: u32, end_end: u32, ends: LineEnd, break_style: Option<StyleId>) {
+        self.finish_room(if ends == LineEnd::Wrap { end_start } else { end_end }, ends);
+        let frags = std::mem::take(&mut self.done);
+        let mut splits = std::mem::take(&mut self.splits);
+        splits.retain(|&k| 0 < k && k < frags.len());
+        splits.dedup();
+        let bidi = std::mem::take(&mut self.bidi);
 
         // Height: the tallest text and objects on the line, then line spacing.
         let mut ascent: f64 = 0.0;
@@ -1800,24 +1895,21 @@ impl Builder<'_, '_, '_> {
         };
         let start = self.line_start;
         let end = if ends == LineEnd::Wrap { end_start } else { end_end };
-        // `self.x` is where the next glyph would be placed, before the alignment shift.
-        // An empty line has no fragment to move, so the caret has to remember it.
-        let mut origin = self.x + shift;
-        if self.spec.rtl {
-            origin = self.width - origin;
-        }
         let filled = picture_sets_height.then(|| ((baseline - ascent).clamp(0.0, height), (baseline + text_descent).clamp(0.0, height)));
         let top = self.top + self.skipped;
         if self.reaches.is_none() && !self.gaps.is_empty() {
-            let (from, to) = (self.left(first), self.edge());
+            let all = [(f64::NEG_INFINITY, f64::INFINITY)];
+            let rooms = if self.rooms.is_empty() { &all[..] } else { &self.rooms[..=self.room_at] };
             let hit = |g: &Gap| {
                 let (left, right) = self.across(g);
-                g.after <= self.line_start && g.y.0 < top + height - 0.01 && g.y.1 > top + 0.01 && left < to && right > from
+                let (from, to) = (self.spec.indent_start + self.spec.first_line.min(0.0), self.width - self.spec.indent_end);
+                g.after <= self.line_start
+                    && g.y.0 < top + height - 0.01
+                    && g.y.1 > top + 0.01
+                    && rooms.iter().any(|r| left < r.1.min(to) && right > r.0.max(from))
             };
-            let width = self.picture;
-            let narrow = self.room.0 > f64::NEG_INFINITY && width > (to - from).max(self.cleared.1) + 0.01;
-            if narrow || height > self.cleared.0 + 0.01 && self.gaps.iter().any(hit) {
-                self.reaches = Some(Need { line: self.lines.len(), height, width: if narrow { width } else { self.cleared.1 } });
+            if self.narrow.is_some() || height > self.cleared.0 + 0.01 && self.gaps.iter().any(hit) {
+                self.reaches = Some(Need { line: self.lines.len(), height, width: self.narrow.unwrap_or(self.cleared.1) });
             }
         }
         self.lines.push(Line {
@@ -1831,8 +1923,9 @@ impl Builder<'_, '_, '_> {
             text_end: end_start,
             frags,
             ends,
-            origin,
+            origin: self.origin,
             bidi,
+            splits,
             filled,
         });
         self.top = top + height;
@@ -1904,9 +1997,19 @@ impl ParaLayout {
             if x <= first.x {
                 return first.start;
             }
-            for f in &frags {
+            let labels = line.frags.len() - frags.len();
+            for (k, f) in frags.iter().enumerate() {
                 if x >= f.x + f.width {
                     continue;
+                }
+                if let Some(before) = k.checked_sub(1).map(|k| frags[k]).filter(|_| line.splits.contains(&(k + labels))) {
+                    // In what the line goes around: the end of the text at this side of it, or
+                    // the start of the text at that one.
+                    let end = before.x + before.width;
+                    if x < (end + f.x) / 2.0 {
+                        let text = &spec.text[before.start as usize..before.end as usize];
+                        return before.start + text.trim_end_matches(' ').len() as u32;
+                    }
                 }
                 return match f.kind {
                     FragKind::Text(_) => {
@@ -2027,9 +2130,13 @@ pub fn other_x_in_line(ctx: &mut Ctx, spec: &ParaSpec, line: &Line, offset: u32)
 /// before it, as Word puts it.
 pub fn x_in_line(ctx: &mut Ctx, spec: &ParaSpec, line: &Line, offset: u32) -> f64 {
     let mut last_x = None;
-    for f in &line.frags {
+    for (k, f) in line.frags.iter().enumerate() {
         if matches!(f.kind, FragKind::Label { .. }) {
             continue;
+        }
+        // Where the text goes on past what's in its way, it's past it, as on the next line.
+        if offset == f.end && line.splits.contains(&(k + 1)) {
+            return line.frags[k + 1].start_x();
         }
         if offset < f.start {
             return last_x.unwrap_or(f.start_x());
@@ -2220,7 +2327,7 @@ mod tests {
         assert_eq!(l.lines[0].frags[0].x, -10.0);
         assert_eq!(lines_text(&spec, &l), vec!["aaaa bbbb cccc ", "dddd"]);
         // A float over the left of the first line moves it right; the second line is clear.
-        let float = Float { at: 0, top: 0.0, bottom: 5.0, left: -10.0, right: 10.0, from_line: false };
+        let float = Float { at: 0, top: 0.0, bottom: 5.0, left: -10.0, right: 10.0, from_line: false, outline: None };
         let spec = ParaSpec { drawings: vec![float], ..ParaSpec::plain("aaaa bbbb cccc dddd eeee ffff gggg hhhh", s) };
         let l = layout(&mut ctx, &spec, 200.0);
         assert_eq!(l.lines[0].frags[0].x, 10.0);
@@ -2248,7 +2355,7 @@ mod tests {
         let (mut host, mut measure, mut styles, s) = setup();
         let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
         // Two words a line; anchored at "cccc", on the second line, and as wide as the text.
-        let float = Float { at: 10, top: 0.0, bottom: 30.0, left: f64::MIN, right: f64::MAX, from_line: true };
+        let float = Float { at: 10, top: 0.0, bottom: 30.0, left: f64::MIN, right: f64::MAX, from_line: true, outline: None };
         let spec = ParaSpec { drawings: vec![float], ..ParaSpec::plain("aaaa bbbb cccc dddd eeee ffff", s) };
         let l = layout(&mut ctx, &spec, 45.0);
         assert_eq!(l.anchor_lines, vec![(0, 10.0)]);
@@ -2947,6 +3054,110 @@ mod tests {
             let x = if rtl { (0.0, 200.0) } else { (300.0, 500.0) };
             (spec.rtl, spec.around) = (rtl, vec![Gap { x, y: (0.0, 100.0), table: false, at: None, after: 0 }]);
             assert_eq!(layout(&mut ctx, &spec, 500.0).lines[0].top, 100.0, "rtl {rtl}");
+        }
+    }
+
+    #[test]
+    fn a_line_goes_on_past_what_is_in_the_middle_of_it() {
+        let (mut host, mut measure, mut styles, s) = setup();
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        let around = |x| vec![Gap { x, y: (0.0, 15.0), table: false, at: None, after: 0 }];
+        // "aaaa " is 22.5 px wide: four fit in the 100 on each side of the gap.
+        let words = "aaaa ".repeat(30);
+        for align in [Align::Left, Align::Right, Align::Center, Align::Justify] {
+            let spec = ParaSpec { align, around: around((100.0, 200.0)), ..ParaSpec::plain(&words, s) };
+            let l = layout(&mut ctx, &spec, 300.0);
+            let line = &l.lines[0];
+            let [a, b] = &line.frags[..] else { panic!("{line:?}") };
+            assert_eq!((line.splits.as_slice(), a.start, a.end, b.start, b.end), (&[1][..], 0, 20, 20, 40));
+            // (Without the space each ends with.)
+            let (left, right) = match align {
+                Align::Left => (0.0, 200.0),
+                Align::Right => (12.5, 212.5),
+                Align::Center => (6.25, 206.25),
+                _ => (0.0, 200.0),
+            };
+            assert_eq!((a.x, b.x), (left, right), "{align:?}");
+            assert_eq!((l.lines[1].top, l.lines[2].top, l.lines[2].splits.len()), (10.0, 20.0, 0));
+            // The caret and clicks on either side of it.
+            assert_eq!(l.caret(&mut ctx, &spec, 20, false), (b.x, 0));
+            assert_eq!(l.offset_at(&mut ctx, &spec, 0, 120.0), 19);
+            assert_eq!(l.offset_at(&mut ctx, &spec, 0, 185.0), 20);
+            assert_eq!(l.offset_at(&mut ctx, &spec, 0, b.x + 1.0), 20);
+        }
+        // Not where one side has less than an inch, and an indent only counts for the side it's on.
+        for (x, from) in [((60.0, 150.0), 150.0), ((200.0, 260.0), 40.0)] {
+            let spec = ParaSpec { indent_start: 40.0, around: around(x), ..ParaSpec::plain(&words, s) };
+            let l = layout(&mut ctx, &spec, 300.0);
+            assert_eq!((l.lines[0].splits.len(), l.lines[0].frags[0].x), (0, from));
+        }
+        // A word too long for one side goes in the other, and one too long for both is broken.
+        let text = format!("aaaa {} bbbb", "c".repeat(26));
+        let spec = ParaSpec { around: around((110.0, 160.0)), ..ParaSpec::plain(&text, s) };
+        let l = layout(&mut ctx, &spec, 300.0);
+        assert_eq!((l.lines[0].frags[1].start, l.lines[0].frags[1].x), (5, 160.0));
+        let spec = ParaSpec { around: around((110.0, 200.0)), ..ParaSpec::plain(&"c".repeat(50), s) };
+        assert_eq!(layout(&mut ctx, &spec, 300.0).lines[0].frags.len(), 2);
+    }
+
+    #[test]
+    fn text_is_whole_and_clear_of_whatever_is_in_its_way() {
+        let (mut host, mut measure, mut styles, s) = setup();
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        for seed in 1..=3000u64 {
+            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut next = |n: u64| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 11) % n
+            };
+            let around: Vec<Gap> = (0..1 + next(4))
+                .map(|_| {
+                    let (x, y) = (next(500) as f64 - 50.0, next(80) as f64 - 10.0);
+                    Gap { x: (x, x + 10.0 + next(200) as f64), y: (y, y + 1.0 + next(60) as f64), table: next(2) == 0, at: None, after: 0 }
+                })
+                .collect();
+            let mut text = String::new();
+            for _ in 0..1 + next(60) {
+                let kinds = if next(4) == 0 { 6 } else { 4 };
+                let word = ["a", "word", "אבגד", "longerwords", "\t", "\n"][next(kinds) as usize];
+                text += &word.repeat(if next(30) == 0 { 12 } else { 1 });
+                text += " ";
+            }
+            let mut spec = ParaSpec::plain(&text, s);
+            spec.align = [Align::Left, Align::Center, Align::Right, Align::Justify][next(4) as usize];
+            (spec.rtl, spec.first_line, spec.indent_start) = (next(3) == 0, next(60) as f64 - 30.0, next(50) as f64);
+            spec.around = around;
+            let l = layout(&mut ctx, &spec, 400.0);
+            let mut at = 0;
+            for line in &l.lines {
+                assert_eq!(line.start, at, "seed {seed}");
+                let mut seen = at;
+                for f in line.frags.iter().filter(|_| !line.bidi) {
+                    assert_eq!(f.start, seen, "seed {seed}");
+                    seen = f.end;
+                }
+                at = line.end;
+                for (k, f) in line.frags.iter().enumerate() {
+                    if matches!(f.kind, FragKind::Tab(..)) || f.width > 390.0 {
+                        continue;
+                    }
+                    // (Spaces hang past the end of a line, on its end side.)
+                    let shown = spec.text[f.start as usize..f.end as usize].trim_end_matches(' ');
+                    let hangs = f.width - ctx.width(s, shown) - f.space * shown.matches(' ').count() as f64;
+                    let (x0, x1) = if spec.rtl { (f.x + hangs, f.x + f.width) } else { (f.x, f.x + f.width - hangs) };
+                    let hit =
+                        |g: &&Gap| g.x.0 < x1 - 0.1 && g.x.1 > x0 + 0.1 && g.y.0 < line.top + line.height - 0.1 && g.y.1 > line.top + 0.1;
+                    let tabbed = line.frags[..k].iter().any(|f| matches!(f.kind, FragKind::Tab(..)));
+                    assert!(
+                        shown.is_empty() || tabbed || spec.around.iter().find(hit).is_none(),
+                        "seed {seed}: {f:?} on {line:?} {:?}",
+                        spec.around
+                    );
+                }
+            }
+            assert_eq!(at as usize, text.len(), "seed {seed}");
         }
     }
 }

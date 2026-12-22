@@ -18,7 +18,7 @@ use office_core::units::Emu;
 use office_core::xml::{ns, Element, Node};
 use office_engine::display::{self, Item};
 use office_engine::flow::{self, BlockBox, FlowLayout, ParaBox};
-use office_engine::para::{x_in_line, Ctx, Float};
+use office_engine::para::{x_in_line, Band, Ctx, Float};
 use office_engine::pos::Path;
 use office_engine::style::TextStyle;
 use office_engine::{pos, text};
@@ -279,6 +279,15 @@ pub(super) fn inline_size(run: &Element) -> Option<(f64, f64, f64)> {
     Some((emu_px(w), emu_px(h) - depth, depth))
 }
 
+/// Where a drawing is placed along one axis (`positionH`, `positionV`). Word 2010 wraps one placed by
+/// a share of the page, with another for its older selves.
+fn position<'a>(drawing: &'a Element, axis: &str) -> Option<&'a Element> {
+    drawing.child(ns::WP, axis).or_else(|| {
+        let versions = drawing.elements().filter(|e| e.local == "AlternateContent").flat_map(Element::elements);
+        versions.flat_map(Element::elements).find(|e| e.is(ns::WP, axis))
+    })
+}
+
 /// How text goes around a drawing, if it does.
 fn wrapping(drawing: &Element) -> Option<&Element> {
     drawing.elements().find(|e| e.local.starts_with("wrap") && e.local != "wrapNone")
@@ -287,6 +296,62 @@ fn wrapping(drawing: &Element) -> Option<&Element> {
 /// The furthest or biggest a float can be for text to go around it, in pixels: Word's biggest page
 /// is 22 inches.
 const MAX_REACH: f64 = 10_000.0;
+
+/// How finely an outline is followed, in pixels: much less than a line of text.
+const FINE: f64 = 3.0;
+
+/// The outline text goes around closely (`wp:wrapPolygon`), in a drawing `w` by `h`: what's inside it
+/// from the top down. Text goes into the gaps in it for `wrapThrough` only. `None` without one.
+fn outline(wrap: &Element, w: f64, h: f64) -> Option<Vec<Band>> {
+    // Its points are in shares of the drawing: 21600 across, and 21600 down.
+    let number = |e: &Element, k: &str| e.attr(k).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.abs() < 1e6);
+    let point = |e: &Element| Some((number(e, "x")? / 21_600.0 * w, number(e, "y")? / 21_600.0 * h));
+    let points: Vec<(f64, f64)> = wrap.child(ns::WP, "wrapPolygon")?.elements().filter_map(point).collect();
+    if points.len() < 3 || h <= 0.0 {
+        return None;
+    }
+    let edges = || points.iter().zip(points.iter().cycle().skip(1));
+    let (top, bottom) = points.iter().fold((f64::MAX, f64::MIN), |y, p| (y.0.min(p.1), y.1.max(p.1)));
+    let count = ((bottom - top) / FINE).ceil().clamp(1.0, 1000.0);
+    let step = (bottom - top) / count;
+    let mut bands: Vec<Band> = Vec::new();
+    // How many of them are beside each other, at the end.
+    let mut row = 0;
+    for k in 0..count as usize {
+        let y = (top + step * k as f64, top + step * (k + 1) as f64);
+        // Where the edges cross its middle, and how far they reach in all of it.
+        let (mut crossings, mut reach) = (Vec::new(), (f64::MAX, f64::MIN));
+        for (a, b) in edges() {
+            let at = |y: f64| a.0 + (b.0 - a.0) * ((y - a.1) / (b.1 - a.1)).clamp(0.0, 1.0);
+            if a.1.max(b.1) < y.0 || a.1.min(b.1) > y.1 {
+                continue;
+            }
+            let ends = if a.1 == b.1 { (a.0, b.0) } else { (at(y.0), at(y.1)) };
+            reach = (reach.0.min(ends.0.min(ends.1)), reach.1.max(ends.0.max(ends.1)));
+            let middle = (y.0 + y.1) / 2.0;
+            if (a.1 <= middle) != (b.1 <= middle) {
+                crossings.push(at(middle));
+            }
+        }
+        crossings.sort_by(f64::total_cmp);
+        let spans: Vec<(f64, f64)> = if wrap.local == "wrapThrough" && crossings.len() > 2 {
+            crossings.as_chunks::<2>().0.iter().map(|x| (x[0], x[1])).collect()
+        } else {
+            vec![reach]
+        };
+        let before = &mut bands[..];
+        let from = before.len() - row;
+        let same = before[from..].len() == spans.len()
+            && before[from..].iter().zip(&spans).all(|(b, s)| (b.x.0 - s.0).abs() < 0.01 && (b.x.1 - s.1).abs() < 0.01);
+        if same {
+            before[from..].iter_mut().for_each(|b| b.y.1 = y.1);
+        } else {
+            row = spans.len();
+            bands.extend(spans.into_iter().map(|x| Band { y, x }));
+        }
+    }
+    Some(bands)
+}
 
 /// The boxes a paragraph's text goes around: its drawings with text wrapping, where they are placed
 /// from the paragraph. One placed from the page only finds its place once pages are cut, and text
@@ -302,7 +367,7 @@ pub(super) fn floats(p: &Paragraph, in_cell: bool, width: f64, page: Option<Page
         collect(xml, &mut found);
         for d in found.iter().filter(|d| d.is(ns::WP, "anchor")) {
             let Some(wrap) = wrapping(d) else { continue };
-            let vertical = d.child(ns::WP, "positionV");
+            let vertical = position(d, "positionV");
             let from = vertical.and_then(|v| v.attr("relativeFrom")).unwrap_or("paragraph");
             if !matches!(from, "paragraph" | "line") || vertical.is_some_and(|v| v.child(ns::WP, "align").is_some()) {
                 continue;
@@ -314,7 +379,7 @@ pub(super) fn floats(p: &Paragraph, in_cell: bool, width: f64, page: Option<Page
             let edges = match page.filter(|_| !in_cell) {
                 // Which column it's in isn't known yet, nor then where the page's edges are from it.
                 Some(p) if p.columns && !across => {
-                    let from = d.child(ns::WP, "positionH").and_then(|h| h.attr("relativeFrom")).unwrap_or("column");
+                    let from = position(d, "positionH").and_then(|h| h.attr("relativeFrom")).unwrap_or("column");
                     if !matches!(from, "column" | "character") {
                         continue;
                     }
@@ -324,19 +389,31 @@ pub(super) fn floats(p: &Paragraph, in_cell: bool, width: f64, page: Option<Page
                 None => column,
             };
             let place = Place { odd: true, page: edges, margin: column, column, para_y: 0.0, line_y: 0.0, char_x: 0.0 };
-            let (x, y) = (place.along(d.child(ns::WP, "positionH"), true, w), place.along(vertical, false, h));
+            let (x, y) = (place.along(position(d, "positionH"), true, w), place.along(vertical, false, h));
             let gap = |k: &str| d.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 9525.0;
             // Damaged files can say anything; nothing real is past Word's biggest page.
             if ![x, y, w, h, gap("distT"), gap("distB"), gap("distL"), gap("distR")].iter().all(|v| v.abs() < MAX_REACH) {
                 continue;
             }
-            out.push(Float {
-                at,
-                top: y - gap("distT"),
-                bottom: y + h + gap("distB"),
-                left: if across { f64::MIN } else { x - gap("distL") },
-                right: if across { f64::MAX } else { x + w + gap("distR") },
-                from_line: from == "line",
+            // Text can go on both sides, on one of them, or on the wider one.
+            let (left, right) = (x - gap("distL"), x + w + gap("distR"));
+            let (no_left, no_right) = match wrap.attr("wrapText") {
+                _ if across => (true, true),
+                Some("left") => (false, true),
+                Some("right") => (true, false),
+                Some("largest") => (left < width - right, left >= width - right),
+                _ => (false, false),
+            };
+            let beside = |x: (f64, f64)| (if no_left { f64::MIN } else { x.0 }, if no_right { f64::MAX } else { x.1 });
+            let outline = matches!(wrap.local.as_str(), "wrapTight" | "wrapThrough").then(|| outline(wrap, w, h)).flatten();
+            let ((left, right), from_line) = (beside((left, right)), from == "line");
+            out.push(match outline {
+                // (The shape's own edges count from top to bottom, without room above and below.)
+                Some(bands) => {
+                    let bands = bands.into_iter().map(|b| Band { x: beside((x + b.x.0 - gap("distL"), x + b.x.1 + gap("distR"))), ..b });
+                    Float { at, top: y, bottom: y + h, left, right, from_line, outline: Some(bands.collect()) }
+                }
+                None => Float { at, top: y - gap("distT"), bottom: y + h + gap("distB"), left, right, from_line, outline: None },
             });
         }
     }
@@ -891,7 +968,7 @@ impl<'a, 'b> Floating<'a, 'b> {
             };
             for anchor in &found {
                 // Drawn on the page with the line its anchor is on, or that text went around it from.
-                let from_line = anchor.child(ns::WP, "positionV").and_then(|v| v.attr("relativeFrom")) == Some("line");
+                let from_line = position(anchor, "positionV").and_then(|v| v.attr("relativeFrom")) == Some("line");
                 let own =
                     pb.spec.drawings.iter().position(|f| f.at == at && f.from_line == from_line).filter(|_| wrapping(anchor).is_some());
                 let i = own.map_or(on, |k| pb.layout.float_line(k, &pb.spec.drawings[k]));
@@ -916,8 +993,8 @@ impl<'a, 'b> Floating<'a, 'b> {
     fn anchor(&mut self, ctx: &mut Ctx, src: &Source, anchor: &Element, kept: bool, at: &Place) {
         let size = extent(anchor);
         let (w, h) = (emu_px(size.0), emu_px(size.1));
-        let x = display::r(at.along(anchor.child(ns::WP, "positionH"), true, w));
-        let y = display::r(at.along(anchor.child(ns::WP, "positionV"), false, h));
+        let x = display::r(at.along(position(anchor, "positionH"), true, w));
+        let y = display::r(at.along(position(anchor, "positionV"), false, h));
         let items = self.shapes.drawing(ctx, &src.part, src.story, anchor, kept);
         let mut placed = Vec::new();
         place(items, (x, y), (w, h), &mut placed);
