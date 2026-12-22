@@ -1799,22 +1799,13 @@ pub(super) fn rename_sheet_references(sheet_index: usize, sheet: &mut Sheet, ren
     if !changed_cells.is_empty() {
         steps.push(CStep::Cells { sheet: sheet_index, cells: changed_cells });
     }
-    let charts_need_rename = sheet.charts.iter().any(|chart| {
-        chart.series.iter().any(|series| {
-            [series.name_ref.as_deref(), series.categories.as_deref(), Some(series.values.as_str())]
-                .into_iter()
-                .flatten()
-                .any(|f| rename.formula(f).is_some())
-        })
-    });
+    let charts_need_rename = sheet.charts.iter().any(|chart| chart.refs().any(|f| rename.formula(f).is_some()));
     if charts_need_rename {
         let before = sheet.charts.clone();
         for chart in &mut sheet.charts {
-            for series in &mut chart.series {
-                for formula in [series.name_ref.as_mut(), series.categories.as_mut(), Some(&mut series.values)].into_iter().flatten() {
-                    if let Some(next) = rename.formula(formula) {
-                        *formula = next;
-                    }
+            for formula in chart.refs_mut() {
+                if let Some(next) = rename.formula(formula) {
+                    *formula = next;
                 }
             }
         }
@@ -1904,14 +1895,7 @@ pub(super) fn cell_references_sheet(cell: &SheetCell, sheet_name: &str) -> bool 
 }
 
 pub(super) fn charts_reference_sheet(charts: &[office_core::model::Chart], sheet_name: &str) -> bool {
-    charts.iter().any(|chart| {
-        chart.series.iter().any(|series| {
-            [series.name_ref.as_deref(), series.categories.as_deref(), Some(series.values.as_str())]
-                .into_iter()
-                .flatten()
-                .any(|f| formula_references_sheet(f, sheet_name))
-        })
-    })
+    charts.iter().any(|chart| chart.refs().any(|f| formula_references_sheet(f, sheet_name)))
 }
 
 pub(super) fn sheet_origin_references_sheet(origin: &Origin, sheet_name: &str) -> bool {

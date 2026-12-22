@@ -662,11 +662,7 @@ pub(super) fn shift_other_chart_refs(sheets: &mut [Sheet], skip: usize, adjust: 
             continue;
         }
         for c in &mut s.charts {
-            for ser in &mut c.series {
-                for f in [ser.name_ref.as_mut(), ser.categories.as_mut(), Some(&mut ser.values)].into_iter().flatten() {
-                    *f = adjust(f);
-                }
-            }
+            c.refs_mut().for_each(|f| *f = adjust(f));
         }
     }
 }
@@ -697,10 +693,6 @@ pub(super) fn shift_charts(s: &mut Sheet, rows: bool, at: u32, n: i64, adjust: i
     }
     for c in &mut s.charts {
         move_anchor(&mut c.anchor);
-        for ser in &mut c.series {
-            for f in [ser.name_ref.as_mut(), ser.categories.as_mut(), Some(&mut ser.values)].into_iter().flatten() {
-                *f = adjust(f);
-            }
-        }
+        c.refs_mut().for_each(|f| *f = adjust(f));
     }
 }

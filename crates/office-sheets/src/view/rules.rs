@@ -372,11 +372,9 @@ impl SheetsView {
                     }
                 }
                 for chart in &mut s.charts {
-                    for series in &mut chart.series {
-                        for f in [series.name_ref.as_mut(), series.categories.as_mut(), Some(&mut series.values)].into_iter().flatten() {
-                            if let Some(next) = rewrite(f) {
-                                *f = next;
-                            }
+                    for f in chart.refs_mut() {
+                        if let Some(next) = rewrite(f) {
+                            *f = next;
                         }
                     }
                 }

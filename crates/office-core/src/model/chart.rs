@@ -158,6 +158,10 @@ pub struct ChartSource {
     /// How the file draws it, which only a chart that's as it was read keeps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<Box<ChartLook>>,
+    /// Every reference in the part, in its order, as read and as they are now that rows moved or a
+    /// sheet was renamed. They include ones the model doesn't hold, such as the title's cell.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<(String, String)>,
 }
 
 /// How a chart's part says to draw it, beyond what [`Chart`] holds. It's only drawn: a chart that
@@ -263,7 +267,12 @@ pub struct SeriesLook {
 impl Chart {
     /// How the file it came from draws it, while it's as it was read.
     pub fn look(&self) -> Option<&ChartLook> {
-        self.source.as_ref().filter(|_| self.content_untouched())?.look.as_deref().filter(|l| l.series.len() == self.series.len())
+        self.source
+            .as_ref()
+            .filter(|_| self.content_untouched() || self.only_refs_moved())?
+            .look
+            .as_deref()
+            .filter(|l| l.series.len() == self.series.len())
     }
 
     /// Whether what it plots and how is as read (where it sits may have changed).
@@ -278,6 +287,47 @@ impl Chart {
                 && r.legend == self.legend
                 && r.series == self.series
         })
+    }
+
+    /// Whether it's as read but for references that followed their cells, so writing them into its
+    /// part keeps everything else there.
+    pub fn only_refs_moved(&self) -> bool {
+        let Some(source) = &self.source else { return false };
+        let read = &source.read_as;
+        let followed = |was: Option<&str>, now: Option<&str>| match (was, now) {
+            (Some(was), Some(now)) => was == now || source.refs.iter().find(|(r, _)| r == was).is_some_and(|(_, n)| n == now),
+            (was, now) => was == now,
+        };
+        if self.content_untouched() || source.refs.is_empty() || read.series.len() != self.series.len() {
+            return false;
+        }
+        let mut back = Chart { series: read.series.clone(), ..self.clone() };
+        for ((b, now), was) in back.series.iter_mut().zip(&self.series).zip(&read.series) {
+            if !followed(was.name_ref.as_deref(), now.name_ref.as_deref())
+                || !followed(was.categories.as_deref(), now.categories.as_deref())
+                || !followed(Some(&was.values), Some(&now.values))
+            {
+                return false;
+            }
+            *b = ChartSeries {
+                name_ref: was.name_ref.clone(),
+                categories: was.categories.clone(),
+                values: was.values.clone(),
+                ..now.clone()
+            };
+        }
+        back.content_untouched()
+    }
+
+    /// Its series' references, and its part's.
+    pub fn refs(&self) -> impl Iterator<Item = &str> {
+        let part = self.source.iter().flat_map(|s| s.refs.iter().map(|(_, now)| now.as_str()));
+        self.series.iter().flat_map(|s| [s.name_ref.as_deref(), s.categories.as_deref(), Some(s.values.as_str())]).flatten().chain(part)
+    }
+
+    pub fn refs_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        let part = self.source.iter_mut().flat_map(|s| s.refs.iter_mut().map(|(_, now)| now));
+        self.series.iter_mut().flat_map(|s| [s.name_ref.as_mut(), s.categories.as_mut(), Some(&mut s.values)]).flatten().chain(part)
     }
 
     /// Whether it's exactly as read.
