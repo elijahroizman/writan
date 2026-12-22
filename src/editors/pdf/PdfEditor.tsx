@@ -365,6 +365,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         s.setPages(openedPages)
         setMeta(result.meta)
         setHasForm(result.hasForm)
+        // With the store, so the form fields aren't counted once without pages and again with them.
+        setPages(openedPages)
         setStore(s)
         documentReady(tab.id)
       } catch (err) {
