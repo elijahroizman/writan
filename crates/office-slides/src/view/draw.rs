@@ -15,6 +15,7 @@ use office_engine::pos::Path;
 
 use super::art::{Art, ArtSet};
 use super::fills::{self, Area, Gradient, Outline, Rich};
+use super::heads::{self, Heads};
 use super::outline;
 use super::table_style::{self, TableStyles};
 use super::text::{self, emu_px, Body, Cascade, Paint, TextFlow};
@@ -114,6 +115,8 @@ pub struct Look {
     /// What they're drawn with when that isn't one color.
     pub(super) rich_fill: Option<Rich>,
     pub(super) rich_line: Option<Rich>,
+    /// The line's arrowheads.
+    pub(super) heads: Heads,
     pub text_color: Option<Color>,
 }
 
@@ -234,7 +237,10 @@ impl Drawer<'_, '_, '_> {
         let inherited_line = || inherited("lnRef").find_map(|s| s.child(ns::A, "ln")).map(Line::parse);
         // The theme's line the style names: what the shape's own line doesn't say comes from it.
         let line_ref = style.and_then(|s| s.child(ns::A, "lnRef")).filter(|e| e.attr("idx").is_some_and(|i| i != "0"));
-        let theme_line = line_ref.and_then(|e| fills::theme_look(paint, "lnStyleLst", e.attr("idx")?.parse().ok()?)).map(Line::parse);
+        let theme_ln = line_ref.and_then(|e| fills::theme_look(paint, "lnStyleLst", e.attr("idx")?.parse().ok()?));
+        let theme_line = theme_ln.map(Line::parse);
+        let own_ln = f.origin.get().and_then(|o| o.child(ns::P, "spPr")?.child(ns::A, "ln"));
+        let heads = Heads::of(own_ln.into_iter().chain(inherited("lnRef").filter_map(|s| s.child(ns::A, "ln"))).chain(theme_ln));
         let mut rich_line = None;
         let line = match f.shape.line.clone().or_else(inherited_line) {
             Some(l) => {
@@ -257,7 +263,7 @@ impl Drawer<'_, '_, '_> {
             }),
         };
         let text_color = style.and_then(|s| s.child(ns::A, "fontRef")).and_then(Color::in_drawingml);
-        Look { fill, line, rich_fill, rich_line, text_color }
+        Look { fill, line, rich_fill, rich_line, heads, text_color }
     }
 
     /// Draws a frame. `id` is the top-level frame it belongs to (for selecting it), if any.
@@ -389,9 +395,13 @@ impl Drawer<'_, '_, '_> {
         let has_adjust = sp_pr.and_then(|s| s.path(ns::A, &["prstGeom", "avLst"])).is_some();
         let fill = if connector { None } else { look.fill.clone() };
         let rich = look.rich_fill.as_ref().filter(|_| !connector);
+        let headed = look.heads.any() && look.line.is_some();
         // A gradient covers the box around what's filled, which can be more than the shape's.
-        let runs: Vec<_> =
-            if rich.is_some() || look.rich_line.is_some() { g.paths.iter().map(|p| outline::parse(&p.d)).collect() } else { Vec::new() };
+        let runs: Vec<_> = if rich.is_some() || look.rich_line.is_some() || headed {
+            g.paths.iter().map(|p| outline::parse(&p.d)).collect()
+        } else {
+            Vec::new()
+        };
         let filled = rich.and_then(|_| {
             let filled = g.paths.iter().zip(&runs).filter(|(p, _)| p.fill != PathFill::None);
             outline::bounds(&filled.flat_map(|(_, runs)| runs).cloned().collect::<Vec<_>>())
@@ -413,10 +423,11 @@ impl Drawer<'_, '_, '_> {
                     out.extend(items);
                 }
             }
-            if let (Some(rich), Some((_, w, dash))) = (look.rich_line.as_ref().filter(|_| p.stroke), &look.line) {
-                out.extend(rich_stroke(&runs[i], *w, dash, |at| rich.items(&area(at), kind).0));
-                continue;
-            }
+            // The line, shortened to make room for its arrowheads.
+            let mut line = if headed && p.stroke { runs[i].clone() } else { Vec::new() };
+            let ends: Vec<_> =
+                look.line.iter().flat_map(|l| line.iter_mut().flat_map(|run| look.heads.put(run, l.1)).collect::<Vec<_>>()).collect();
+            line.retain(heads::left);
             let path_fill = match (p.fill, &fill) {
                 _ if rich.is_some() => None,
                 (PathFill::None, _) | (_, None) => None,
@@ -424,19 +435,36 @@ impl Drawer<'_, '_, '_> {
                 (mode, Some(f)) => Some(shade(f, mode)),
             };
             let stroke = if p.stroke { look.line.as_ref() } else { None };
-            if path_fill.is_none() && stroke.is_none() {
-                continue;
+            let mut path = |d: String, fill: Option<String>, stroke: Option<&(String, f64, &'static str)>, ink: bool| {
+                if fill.is_some() || stroke.is_some() {
+                    out.push(Item::Path {
+                        x: 0.0,
+                        y: 0.0,
+                        d,
+                        fill,
+                        stroke: stroke.map(|s| s.0.clone()),
+                        sw: stroke.map(|s| r(s.1)).unwrap_or(0.0),
+                        dash: stroke.map(|s| s.2).unwrap_or("solid"),
+                        ink,
+                    });
+                }
+            };
+            match (stroke, &look.rich_line) {
+                (Some((_, w, dash)), Some(rich)) => {
+                    path(p.d.clone(), path_fill, None, false);
+                    let line = if ends.is_empty() { &runs[i] } else { &line };
+                    out.extend(rich_stroke(&runs[i], line, *w, dash, &ends, |at| rich.items(&area(at), kind).0));
+                }
+                (Some(l), None) if !ends.is_empty() => {
+                    path(p.d.clone(), path_fill, None, false);
+                    if !line.is_empty() {
+                        path(outline::write(&line, 0.0, 0.0), None, stroke, false);
+                    }
+                    // Lines are ink on a dark page, and so are their ends.
+                    path(ends.iter().map(|e| e.0.as_str()).collect(), Some(l.0.clone()), None, true);
+                }
+                _ => path(p.d.clone(), path_fill, stroke, false),
             }
-            out.push(Item::Path {
-                x: 0.0,
-                y: 0.0,
-                d: p.d.clone(),
-                fill: path_fill,
-                stroke: stroke.map(|s| s.0.clone()),
-                sw: stroke.map(|s| r(s.1)).unwrap_or(0.0),
-                dash: stroke.map(|s| s.2).unwrap_or("solid"),
-                ink: false,
-            });
         }
         (!connector && !has_adjust).then_some(g.text_rect)
     }
@@ -714,37 +742,58 @@ fn is_box(runs: &[outline::Run], b: [f64; 4]) -> bool {
         && points.into_iter().all(corner)
 }
 
-/// A line that isn't one color, `w` wide along `runs`: what `fill` draws over a box, showing only
-/// where the line is.
-fn rich_stroke(runs: &[outline::Run], w: f64, dash: &'static str, fill: impl FnOnce([f64; 4]) -> Vec<Item>) -> Option<Item> {
-    let [x0, y0, x1, y1] = outline::bounds(runs)?;
-    // Sharp corners reach further than half the line.
-    let reach = w * 2.0;
+/// A line that isn't one color, `w` wide along `runs` (all of it is along `whole`, and `ends` are its
+/// arrowheads): what `fill` draws over a box, showing only where the line is.
+fn rich_stroke(
+    whole: &[outline::Run],
+    runs: &[outline::Run],
+    w: f64,
+    dash: &'static str,
+    ends: &[(String, outline::Pt, f64)],
+    fill: impl FnOnce([f64; 4]) -> Vec<Item>,
+) -> Vec<Item> {
+    let Some([x0, y0, x1, y1]) = outline::bounds(whole) else { return Vec::new() };
     let half = w / 2.0;
-    let (left, top) = (x0 - reach, y0 - reach);
-    let mut items = fill([x0 - half, y0 - half, x1 + half, y1 + half]);
+    let mut over = [x0 - half, y0 - half, x1 + half, y1 + half];
+    for (_, [x, y], reach) in ends {
+        over = [over[0].min(x - reach), over[1].min(y - reach), over[2].max(x + reach), over[3].max(y + reach)];
+    }
+    // Sharp corners reach further than half the line.
+    let past = w * 2.0;
+    let (left, top) = (over[0] - past, over[1] - past);
+    let mut items = fill(over);
     for item in &mut items {
         shift(item, -left, -top);
     }
     let at =
-        Layer { x: r(left), y: r(top), w: r(x1 - x0 + 2.0 * reach), h: r(y1 - y0 + 2.0 * reach), line: true, items, ..Default::default() };
-    // A straight line is an outline itself.
-    if let ([outline::Run { start, segs, closed: false }], "solid") = (runs, dash) {
-        if let [outline::Seg::Line(end)] = segs[..] {
+        Layer { x: r(left), y: r(top), w: r(over[2] - left + past), h: r(over[3] - top + past), line: true, items, ..Default::default() };
+    let mut out = Vec::new();
+    match (runs, dash) {
+        ([], _) => {}
+        // A straight line is an outline itself.
+        ([outline::Run { start, segs, closed: false }], "solid") if matches!(segs[..], [outline::Seg::Line(_)]) => {
+            let end = segs[0].end();
             let long = outline::dist(*start, end);
-            if long < 1e-6 {
-                return None;
+            if long > 1e-6 {
+                let (nx, ny) = (-(end[1] - start[1]) / long * half, (end[0] - start[0]) / long * half);
+                let [a, b, c, d] = [
+                    [start[0] + nx, start[1] + ny],
+                    [end[0] + nx, end[1] + ny],
+                    [end[0] - nx, end[1] - ny],
+                    [start[0] - nx, start[1] - ny],
+                ];
+                let sides = vec![outline::Seg::Line(b), outline::Seg::Line(c), outline::Seg::Line(d)];
+                let path = outline::write(&[outline::Run { start: a, segs: sides, closed: true }], -left, -top);
+                out.push(Item::Layer(Box::new(Layer { path: Some(path), ..at.clone() })));
             }
-            let (nx, ny) = (-(end[1] - start[1]) / long * half, (end[0] - start[0]) / long * half);
-            let corners =
-                [[start[0] + nx, start[1] + ny], [end[0] + nx, end[1] + ny], [end[0] - nx, end[1] - ny], [start[0] - nx, start[1] - ny]];
-            let [a, b, c, d] = corners;
-            let sides = vec![outline::Seg::Line(b), outline::Seg::Line(c), outline::Seg::Line(d)];
-            let path = outline::write(&[outline::Run { start: a, segs: sides, closed: true }], -left, -top);
-            return Some(Item::Layer(Box::new(Layer { path: Some(path), ..at })));
         }
+        _ => out.push(Item::Layer(Box::new(Layer { path: Some(outline::write(runs, -left, -top)), sw: r(w), dash, ..at.clone() }))),
     }
-    Some(Item::Layer(Box::new(Layer { path: Some(outline::write(runs, -left, -top)), sw: r(w), dash, ..at })))
+    if !ends.is_empty() {
+        let heads: Vec<_> = ends.iter().flat_map(|e| outline::parse(&e.0)).collect();
+        out.push(Item::Layer(Box::new(Layer { path: Some(outline::write(&heads, -left, -top)), ..at })));
+    }
+    out
 }
 
 /// Moves a drawn item (and, for a group, nothing inside it: children are relative).

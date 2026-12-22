@@ -152,3 +152,39 @@ fn a_table_cell_can_be_a_gradient() {
     );
     assert_eq!(css(&frame(&deck("", &table))[0]), DOWN);
 }
+
+#[test]
+fn a_line_ends_in_its_arrowheads() {
+    let line = |look: &str| format!(r#"<a:ln w="28575"><a:solidFill><a:srgbClr val="C00000"/></a:solidFill>{look}</a:ln>"#);
+    let items = frame(&deck("", &shape("line", &line(r#"<a:headEnd type="none"/><a:tailEnd type="triangle" w="lg" len="sm"/>"#), "")));
+    let [Item::Path { d: along, stroke: Some(ink), fill: None, sw, .. }, Item::Path { d: head, fill: Some(fill), stroke: None, ink: true, .. }] =
+        &items[..]
+    else {
+        panic!("{items:?}")
+    };
+    assert_eq!((ink.as_str(), fill.as_str(), *sw), ("#c00000", "#c00000", 3.0));
+    assert!(head.starts_with("M200 100L"), "it points at the line's end: {head}");
+    let end = super::outline::parse(along)[0].end();
+    assert!((super::outline::dist(end, [200.0, 100.0]) - 4.5).abs() < 0.02, "the line stops inside it: {along}");
+    // A closed outline has no ends, and neither does a line that says it hasn't.
+    for (preset, ends) in [("rect", r#"<a:tailEnd type="triangle"/>"#), ("line", r#"<a:tailEnd type="none"/>"#)] {
+        let items = frame(&deck("", &shape(preset, &line(ends), "")));
+        assert!(items.iter().all(|i| !matches!(i, Item::Path { ink: true, .. })), "{items:?}");
+    }
+    // Filled with a gradient, the head is too.
+    let rich = format!(r#"<a:ln w="28575">{RED_TO_BLUE}<a:headEnd type="oval"/></a:ln>"#);
+    let items = frame(&deck("", &shape("line", &rich, "")));
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert!(items.iter().all(|i| layer(i).line && layer(i).items == layer(&items[0]).items), "{items:?}");
+}
+
+#[test]
+fn a_connector_takes_its_line_from_its_style() {
+    let connector = r#"<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="20" name="c"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1905000" cy="0"/></a:xfrm><a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom><a:ln><a:tailEnd type="arrow"/></a:ln></p:spPr><p:style><a:lnRef idx="2"><a:srgbClr val="00FF00"/></a:lnRef><a:fillRef idx="0"/><a:effectRef idx="0"/></p:style></p:cxnSp>"#;
+    let mut pkg = deck("", connector);
+    set_theme(&mut pkg, "lnStyleLst", r#"<a:ln w="9525"/><a:ln w="38100"/><a:ln w="9525"/>"#);
+    let items = frame(&pkg);
+    let Item::Path { stroke: Some(color), sw, .. } = &items[0] else { panic!("{items:?}") };
+    assert_eq!((color.as_str(), *sw), ("#00ff00", 4.0), "the width is the theme's");
+    assert!(matches!(&items[1], Item::Path { ink: true, .. }));
+}
