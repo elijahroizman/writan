@@ -1677,6 +1677,38 @@ fn pasting_an_imported_shape_keeps_its_outline_and_text_anchor() {
     }
 }
 
+#[test]
+fn an_embedded_object_shows_its_picture_from_the_vml_drawing() {
+    use office_core::opc::Package;
+
+    let slide = "ppt/slides/slide1.xml";
+    let mut pkg = Package::read(&deck(&[&["Title"]])).unwrap();
+    let vml = r##"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"><v:shape id="_x0000_s1027" type="#_x0000_t75"><v:imagedata o:relid="rId9" o:title=""/></v:shape><v:shape id="Named" o:spid="_x0000_s1026" type="#_x0000_t75"><v:imagedata o:relid="rId1" o:title=""/></v:shape></xml>"##;
+    let drawing = "ppt/drawings/vmlDrawing1.vml";
+    pkg.put(drawing, vml.as_bytes().to_vec(), "application/vnd.openxmlformats-officedocument.vmlDrawing");
+    pkg.put("ppt/media/preview.png", b"png".to_vec(), "image/png");
+    assert_eq!(pkg.relate(drawing, "image", "ppt/media/preview.png").unwrap(), "rId1");
+    pkg.relate(slide, "vmlDrawing", drawing).unwrap();
+    let frame = |id: u32, spid: &str| {
+        format!(
+            r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{id}" name="Object"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="914400" y="2286000"/><a:ext cx="952500" cy="952500"/></p:xfrm><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole"><p:oleObj spid="{spid}" name="Worksheet" progId="Excel.Sheet.8"><p:embed/></p:oleObj></a:graphicData></a:graphic></p:graphicFrame>"#
+        )
+    };
+    let xml = String::from_utf8(pkg.part(slide).unwrap().to_vec()).unwrap();
+    let frames = frame(8, "_x0000_s1026") + &frame(9, "_x0000_s9999") + "</p:spTree>";
+    pkg.replace(slide, xml.replacen("</p:spTree>", &frames, 1).into_bytes()).unwrap();
+
+    let mut v = SlidesView::open(&pkg.to_bytes().unwrap()).unwrap();
+    let painted = v.paint(&mut FixedMeasurer::default(), 0);
+    let inside = |frame: &str| match painted.items.iter().find(|i| matches!(i, Item::Group { id: Some(id), .. } if id == frame)) {
+        Some(Item::Group { items, .. }) => &items[0],
+        _ => panic!("{:?}", painted.items),
+    };
+    assert!(matches!(inside("8"), Item::Image { media, .. } if media == "ppt/media/preview.png"));
+    // One whose shape isn't there still shows where it is.
+    assert!(matches!(inside("9"), Item::Path { .. }));
+}
+
 fn deck_with_diagram(cached: bool) -> Vec<u8> {
     office_core::formats::diagram::test_diagram(&deck(&[&["Title"]]), "ppt/slides/slide1.xml", cached, |xml, data| {
         let frame = format!(
