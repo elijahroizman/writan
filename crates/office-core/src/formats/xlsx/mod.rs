@@ -4,6 +4,7 @@
 
 pub mod chart;
 pub mod dates;
+mod names;
 pub mod numfmt;
 mod props;
 mod read;
