@@ -2366,7 +2366,7 @@ impl Objects for PageObjects<'_> {
         if let Some(Inline::Raw { xml }) = p.content.get(inline as usize) {
             if let Some((key, l)) = math::layout_keyed(xml) {
                 let id = format!("{}:{}", para.0.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("."), inline);
-                out.push(math::paint(key, &l, &math::color(xml), (x, y, w, h), Some(id)));
+                out.push(math::paint(ctx, key, &l, &math::color(xml), (x, y, w, h), Some(id)));
                 return;
             }
             self.diagram(ctx, xml, (x, y, w, h), out);
@@ -2383,7 +2383,7 @@ impl Objects for PageObjects<'_> {
 
     fn preview_raw(&mut self, ctx: &mut Ctx, xml: &office_core::xml::Element, rect: display::Rect, out: &mut Vec<Item>) {
         if let Some((key, l)) = math::layout_keyed(xml) {
-            out.push(math::paint(key, &l, &math::color(xml), rect, None));
+            out.push(math::paint(ctx, key, &l, &math::color(xml), rect, None));
             return;
         }
         self.diagram(ctx, xml, rect, out);
@@ -2415,22 +2415,22 @@ struct NoteObjects<'a> {
 }
 
 impl Objects for NoteObjects<'_> {
-    fn object(&mut self, _: &mut Ctx, para: &Path, inline: u32, rect: display::Rect, out: &mut Vec<Item>) {
-        paint_image(self.blocks, para, inline, rect, out);
+    fn object(&mut self, ctx: &mut Ctx, para: &Path, inline: u32, rect: display::Rect, out: &mut Vec<Item>) {
+        paint_image(ctx, self.blocks, para, inline, rect, out);
     }
 
     fn preview_image(&mut self, img: &office_core::model::Image, (x, y, w, h): display::Rect, out: &mut Vec<Item>) {
         out.push(Item::Image { x, y, w, h, media: img.media.clone(), crop: image_crop(img), id: None });
     }
 
-    fn preview_raw(&mut self, _: &mut Ctx, xml: &office_core::xml::Element, rect: display::Rect, out: &mut Vec<Item>) {
+    fn preview_raw(&mut self, ctx: &mut Ctx, xml: &office_core::xml::Element, rect: display::Rect, out: &mut Vec<Item>) {
         if let Some((key, l)) = math::layout_keyed(xml) {
-            out.push(math::paint(key, &l, &math::color(xml), rect, None));
+            out.push(math::paint(ctx, key, &l, &math::color(xml), rect, None));
         }
     }
 }
 
-fn paint_image(blocks: &[Block], para: &Path, inline: u32, (x, y, w, h): display::Rect, out: &mut Vec<Item>) {
+fn paint_image(ctx: &mut Ctx, blocks: &[Block], para: &Path, inline: u32, (x, y, w, h): display::Rect, out: &mut Vec<Item>) {
     let Some(p) = pos::para(blocks, para) else { return };
     let id = format!("{}:{}", para.0.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("."), inline);
     match p.content.get(inline as usize) {
@@ -2439,7 +2439,7 @@ fn paint_image(blocks: &[Block], para: &Path, inline: u32, (x, y, w, h): display
         }
         Some(Inline::Raw { xml }) => {
             if let Some((key, l)) = math::layout_keyed(xml) {
-                out.push(math::paint(key, &l, &math::color(xml), (x, y, w, h), Some(id)));
+                out.push(math::paint(ctx, key, &l, &math::color(xml), (x, y, w, h), Some(id)));
             }
         }
         _ => {}
