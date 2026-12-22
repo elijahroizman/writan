@@ -98,6 +98,7 @@ const all = [
   'tests/stress/ui/markdown-preview.mjs',
   'tests/stress/ui/markdown-read-only.mjs',
   'tests/stress/ui/markdown-paste-picture.mjs',
+  'tests/stress/ui/office-paste-picture.mjs',
   'tests/stress/ui/edit-picture.mjs',
   'tests/stress/ui/recovery-oplog.mjs',
   'tests/stress/ui/pdf-form-summary.mjs',

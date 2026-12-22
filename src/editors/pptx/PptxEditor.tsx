@@ -38,6 +38,7 @@ import { SlideCanvas, SLIDES_CLIPBOARD, toggleText } from '../../engine/slides/S
 import { shrinkPicture } from '../../lib/pictures'
 import { editPicture } from '../../lib/editPicture'
 import { usePinchZoom } from '../../lib/pinch'
+import { missingPicture, pasteFailed } from '../../lib/pastePicture'
 import * as platform from '../../lib/platform'
 import { keysFor, withKeys } from '../../state/shortcuts'
 import { SHORT_WINDOW, useTileFit } from '../../state/tileFit'
@@ -372,10 +373,13 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     const onPaste = (e: ClipboardEvent) => {
       if (isTextTarget(e.target) || document.querySelector('.present')) return
       const files = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'))
-      if (!files.length) return
+      const missing = missingPicture(e.clipboardData, SLIDES_CLIPBOARD)
+      if (!files.length && !missing) return
       e.preventDefault()
       e.stopImmediatePropagation()
-      void addImagesRef.current(files)
+      if (!missing) return void addImagesRef.current(files)
+      // The deck may have closed while the other app sent the picture.
+      void missing.then((file) => (file && !engine.disposed ? addImagesRef.current([file]) : undefined)).catch(pasteFailed)
     }
     window.addEventListener('paste', onPaste, true)
     return () => window.removeEventListener('paste', onPaste, true)

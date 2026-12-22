@@ -6,6 +6,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import type { MenuEntry } from '../../components/ui'
 import { PopoverMenu } from '../../components/ui'
 import { shrinkPicture } from '../../lib/pictures'
+import { missingPicture, pasteFailed } from '../../lib/pastePicture'
 import { isMac, openExternal } from '../../lib/platform'
 import { keyLabel } from '../../lib/keys'
 import { spellingMenu } from '../../lib/spelling'
@@ -620,13 +621,25 @@ export function Pages({ engine, zoom, scroller }: Props) {
   }
   const onPaste = async (e: React.ClipboardEvent) => {
     e.preventDefault()
+    const missing = missingPicture(e.clipboardData, WORD_CLIPBOARD)
     const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'))
-    if (files.length) {
+    if (files.length && !missing) {
       for (const f of files) await insertImageFile(engine, f)
       return
     }
     const json = e.clipboardData.getData(WORD_CLIPBOARD) || null
-    run({ cmd: 'paste', text: e.clipboardData.getData('text/plain'), json })
+    const text = e.clipboardData.getData('text/plain')
+    if (missing) {
+      try {
+        const file = await missing
+        // The document may have closed while the other app sent the picture.
+        if (!inputRef.current) return
+        if (file) return await insertImageFile(engine, file)
+      } catch (err) {
+        return void pasteFailed(err)
+      }
+    }
+    run({ cmd: 'paste', text, json })
   }
 
   // ── Overlay: caret, selection, marks and the picture frame, in one layer over the pages.
