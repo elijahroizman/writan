@@ -49,6 +49,8 @@ A copy's undo history holds its own changes as it made them. `step_back` in each
 - **PowerPoint** finds a slide by its part. A new slide has none while shared, so it's found by what's on it, and left alone when two slides are alike.
 - **Excel** undoes the cells of a change that are still as it made them, a cell's content and format each on its own. Inserted rows or columns go only while nobody has done anything to them, down to a style or a row's height, and nothing elsewhere refers to them (`left_behind`: formulas on other sheets, names, tables, charts, rules). Whatever others changed around them is kept. Deleted ones come back if only cells have changed since.
 
+In Excel an entry also keeps the results of formulas Writan can't work out (`CStep::Results`), which are never sent. They stay with the entry when it's undone or redone while sharing, and go back in the cells once it's undone alone.
+
 When others change something, the history's own places move with it (`Shared::history_past`): blocks down past paragraphs added above, cells past rows, columns and sheets.
 
 What someone changed since stays. An entry none of which can go back is dropped from the history, and the same press goes on to the one before it. `undoStays` tells the page, which says so in the corner (`UndoNotes`). Undoing the undo of an agent's changes still needs everything just as it was. All this also holds once sharing stops, for changes made before someone else's last one (`History::is_mixed`).

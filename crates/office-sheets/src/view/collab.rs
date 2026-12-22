@@ -75,6 +75,9 @@ impl CStep {
             CStep::Charts { sheet, before, after } => CStep::Charts { sheet: *sheet, before: after.clone(), after: before.clone() },
             CStep::Names { before, after } => CStep::Names { before: after.clone(), after: before.clone() },
             CStep::Part { name, before, after } => CStep::Part { name: name.clone(), before: after.clone(), after: before.clone() },
+            CStep::Results(results) => {
+                CStep::Results(results.iter().map(|(key, before, after)| (*key, after.clone(), before.clone())).collect())
+            }
         }
     }
 }
@@ -201,6 +204,7 @@ fn step_references_sheet(step: &CStep, sheet_name: &str) -> bool {
         | CStep::RemoveSheet { .. }
         | CStep::MoveSheet { .. }
         | CStep::HideSheet { .. }
+        | CStep::Results(_)
         | CStep::RenameSheet { .. } => false,
     }
 }
@@ -1962,6 +1966,16 @@ impl Moved {
                 self.each_sheet(|i| crate::calc::remap_moved_sheet(i, was, now));
                 (*from, *to) = (f, t);
             }
+            CStep::Results(results) => results.retain_mut(|((sheet, row, col), ..)| {
+                if let Moved::Cells(s, _) = &self {
+                    if s.sheet == *sheet {
+                        let Some(to) = s.cell_after(CellRef::new(*row, *col)) else { return false };
+                        (*row, *col) = (to.row, to.col);
+                    }
+                }
+                *sheet = self.sheet(*sheet);
+                *sheet != usize::MAX
+            }),
             CStep::Part { .. } => {}
         }
         Some(self)
@@ -2135,6 +2149,8 @@ impl Shared for SheetsView {
                 "before": fingerprint(&collab::base64(before)),
                 "after": collab::base64(after),
             }),
+            // Never sent: see its description.
+            CStep::Results(_) => Value::Null,
         }
     }
 
@@ -3852,6 +3868,82 @@ mod tests {
         assert_eq!((misplaced(v), on_items(v).iter().filter(|o| o.0 == "rule").count()), (Vec::new(), 1));
         room.sync();
         room.agree();
+    }
+
+    /// What formulas came to that Writan can't work out isn't sent, and stays with the change that
+    /// replaced it: undoing that alone, after sharing, puts it back where the formula is now.
+    #[test]
+    fn results_writan_cant_work_out_come_back_after_sharing() {
+        // Each reads the other, so it's the file's result that counts.
+        let rows = r#"<row r="1"><c r="A1"><f>A2+1</f><v>10</v></c></row><row r="2"><c r="A2"><f>A1*0.9</f><v>9</v></c></row>"#;
+        let bytes = crate::view::tests::iterating(&[rows]);
+        let number = |v: &SheetsView, cell: &str| v.sheets()[0].value(at(cell)).clone();
+        let results = |v: &SheetsView, a: &str, b: &str| (number(v, a), number(v, b));
+        let file = (Value::Number(10.0), Value::Number(9.0));
+        for (above, theirs) in [(0, false), (2, false), (0, true), (2, true)] {
+            let mut room = Room::new(&bytes, 2);
+            room.views[1].set_input(0, at("A1"), "100");
+            assert_eq!(number(&room.views[1], "A2"), Value::Number(90.0));
+            room.sync();
+            // Undone and redone while shared, once with rows above it.
+            assert!(room.views[1].undo());
+            room.sync();
+            if above > 0 {
+                room.views[0].shift_rows(0, 0, above);
+                room.sync();
+            }
+            assert!(room.views[1].redo());
+            room.sync();
+            room.agree();
+            let (a, b) = if above > 0 { ("A3", "A4") } else { ("A1", "A2") };
+            assert_eq!(results(&room.views[1], a, b), (Value::Number(100.0), Value::Number(90.0)));
+            if theirs {
+                // It stays, and so does what came of it.
+                room.views[0].set_input(0, at(a), "7");
+                room.sync();
+            }
+            let v = &mut room.views[1];
+            v.collab_stop();
+            let before = results(v, a, b);
+            assert_eq!(v.undo(), !theirs);
+            assert_eq!(results(v, a, b), if theirs { before } else { file.clone() }, "{above} rows, theirs {theirs}");
+            if !theirs {
+                assert!(v.redo());
+                assert_eq!(results(v, a, b), (Value::Number(100.0), Value::Number(90.0)));
+                assert!(v.undo());
+                assert_eq!(results(v, a, b), file);
+            }
+        }
+    }
+
+    /// A chart as the file has it knows its references by more than the model does: they all move.
+    #[test]
+    fn a_files_own_chart_stays_as_it_was_read_past_someones_rows() {
+        let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
+        for r in 0..6 {
+            v.set_input(0, CellRef::new(r, 0), &format!("{}", r + 1));
+        }
+        v.add_chart(0, Range::parse("A2:A5").unwrap(), office_core::model::ChartKind::Column).unwrap();
+        let bytes = v.save().unwrap();
+        for first in [0, 1] {
+            let mut room = Room::new(&bytes, 2);
+            assert!(room.views[0].sheets()[0].charts[0].look().is_some());
+            room.views[0].shift_rows(0, 0, 1);
+            room.views[1].move_chart(0, 0, 300.0, 200.0, 400.0, 250.0);
+            room.send(first);
+            room.send(1 - first);
+            room.sync();
+            room.agree();
+            for v in &room.views {
+                let chart = &v.sheets()[0].charts[0];
+                assert!(chart.series[0].values.contains("$A$3:$A$6"), "{:?}", chart.series[0].values);
+                assert!(chart.look().is_some() && v.collab_lost() == json!([]), "copy {first} first");
+            }
+            assert!(room.views[1].undo());
+            room.sync();
+            room.agree();
+            assert!(room.views.iter().all(|v| v.sheets()[0].charts[0].look().is_some()));
+        }
     }
 
     /// Rows that say the same, or nothing, don't show which of them came back: the step does.

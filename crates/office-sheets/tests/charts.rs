@@ -427,3 +427,115 @@ fn one_cell_anchors_move_with_rows() {
     assert_eq!(back.sheets()[0].charts[0].anchor.from.row, row + 3);
     assert_eq!(back.sheets()[0].charts[0].anchor.size, Some((4572000, 2743200)));
 }
+
+#[test]
+fn a_combination_chart_from_a_file_keeps_each_kind_and_its_look() {
+    let mut v = book();
+    v.add_chart(0, range("A1:C4"), ChartKind::Column).unwrap();
+    let bytes = v.save().unwrap();
+    let name = "xl/charts/chart1.xml";
+    // Costs as a dashed line on an axis from 2 to 8, and Sales as outlined columns.
+    let xml = part(&bytes, name).unwrap();
+    let costs = xml.rfind("<c:ser>").unwrap();
+    let end = xml.rfind("</c:ser>").unwrap() + "</c:ser>".len();
+    let line = "<c:spPr><a:ln w=\"19050\"><a:solidFill><a:schemeClr val=\"accent1\"><a:lumMod val=\"50000\"/></a:schemeClr></a:solidFill><a:prstDash val=\"dash\"/></a:ln></c:spPr><c:cat>";
+    let axes = "<c:axId val=\"500000001\"/><c:axId val=\"500000002\"/>";
+    let outline = "<c:spPr><a:noFill/><a:ln><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></a:ln></c:spPr><c:cat>";
+    let columns = xml[..costs].replacen("<c:cat>", outline, 1) + &xml[end..];
+    let line = xml[costs..end].replacen("<c:cat>", line, 1);
+    let combined = columns
+        .replacen("</c:barChart>", &format!("</c:barChart><c:lineChart><c:grouping val=\"standard\"/>{line}{axes}</c:lineChart>"), 1)
+        .replace("<c:axId val=\"500000002\"/><c:scaling>", "<c:axId val=\"500000002\"/><c:scaling><c:max val=\"8\"/><c:min val=\"2\"/>");
+    let mut pkg = Package::read(&bytes).unwrap();
+    pkg.replace(name, combined.clone().into_bytes()).unwrap();
+
+    let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
+    let c = &v.charts(0)[0];
+    let groups = c.groups.as_ref().unwrap();
+    assert_eq!(groups.iter().map(|g| g.kind).collect::<Vec<_>>(), [ChartKind::Column, ChartKind::Line]);
+    assert_eq!((groups[1].y.min, groups[1].y.max), (Some(2.0), Some(8.0)));
+    let look = |i: usize| c.series[i].look.as_ref().unwrap();
+    assert_eq!((look(0).group, look(0).fill.as_deref(), look(0).line.as_deref()), (0, Some("none"), Some("#ff0000")));
+    assert_eq!((look(1).group, look(1).dash.as_deref(), look(1).width), (1, Some("dash"), Some(2.0)));
+    assert!(look(1).line.as_ref().is_some_and(|l| *l != c.palette[0]), "its shade of the accent");
+
+    // References follow their cells, and the rest of the part stays: here, after a row above and a new sheet name.
+    let bytes = pkg.to_bytes().unwrap();
+    let mut moved = SheetsView::open(&bytes, "book.xlsx").unwrap();
+    moved.shift_rows(0, 0, 1);
+    moved.rename_sheet(0, "Data");
+    assert_eq!(moved.charts(0)[0].groups.as_ref().map(Vec::len), Some(2), "still drawn as a combination");
+    let mut expected = combined.clone();
+    for (was, now) in [("$1", "$2"), ("$2:$A$4", "$3:$A$5"), ("$2:$B$4", "$3:$B$5"), ("$2:$C$4", "$3:$C$5")] {
+        for col in ["A", "B", "C"] {
+            expected = expected.replace(&format!("<c:f>Sheet1!${col}{was}</c:f>"), &format!("<c:f>Data!${col}{now}</c:f>"));
+        }
+    }
+    assert_ne!(expected, combined);
+    assert_eq!(part(&moved.save().unwrap(), name), Some(expected));
+
+    // Drawing it changes nothing in the file. A chart someone changes is saved plain, so it's drawn plain.
+    let saved = v.save().unwrap();
+    assert_eq!(part(&saved, name), Some(combined));
+    v.set_chart(0, 0, &ChartPatch { title: Some("Money".into()), ..Default::default() });
+    assert!(v.charts(0)[0].groups.is_none());
+}
+
+#[test]
+fn charts_in_a_group_each_show_and_move_together() {
+    let mut v = book();
+    v.add_chart(0, range("A1:B4"), ChartKind::Column).unwrap();
+    v.add_chart(0, range("A1:C4"), ChartKind::Line).unwrap();
+    let bytes = v.save().unwrap();
+    // The two frames side by side in one group, with a box between them.
+    let drawing = "xl/drawings/drawing1.xml";
+    let xml = part(&bytes, drawing).unwrap();
+    let frame = |i: usize, x: u32| {
+        let start = xml.match_indices("<xdr:graphicFrame").nth(i).unwrap().0;
+        let end = start + xml[start..].find("</xdr:graphicFrame>").unwrap() + "</xdr:graphicFrame>".len();
+        let place = format!("<a:off x=\"{x}\" y=\"100\"/><a:ext cx=\"400\" cy=\"200\"/>");
+        xml[start..end].replacen("<a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/>", &place, 1)
+    };
+    let start = xml.find("<xdr:graphicFrame").unwrap();
+    let end = xml.find("</xdr:graphicFrame>").unwrap() + "</xdr:graphicFrame>".len();
+    let anchor_end = xml.find("</xdr:twoCellAnchor>").unwrap() + "</xdr:twoCellAnchor>".len();
+    let group = format!(
+        "<xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr id=\"90\" name=\"Group\"/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"2000\" cy=\"400\"/><a:chOff x=\"100\" y=\"100\"/><a:chExt cx=\"1000\" cy=\"200\"/></a:xfrm></xdr:grpSpPr>{}<xdr:sp macro=\"\" textlink=\"\"/>{}</xdr:grpSp>",
+        frame(0, 100),
+        frame(1, 700)
+    );
+    let grouped = format!("{}{group}{}</xdr:wsDr>", &xml[..start], &xml[end..anchor_end]);
+    let mut pkg = Package::read(&bytes).unwrap();
+    pkg.replace(drawing, grouped.clone().into_bytes()).unwrap();
+
+    let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
+    let c = v.charts(0);
+    assert_eq!(c.len(), 2);
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 0.01, "{a} {b}");
+    near(c[0].w, 480.0 * 0.4);
+    near(c[1].x - c[0].x, 480.0 * 0.6);
+    near(c[1].h, 288.0);
+    assert_eq!(part(&v.save().unwrap(), drawing), Some(grouped), "untouched, it's saved as it was");
+
+    // Moving one takes the other along, and keeps the group and what's in it.
+    v.move_chart(0, 1, c[1].x + 50.0, c[1].y, c[1].w, c[1].h);
+    let moved = v.charts(0);
+    near(moved[0].x, c[0].x + 50.0);
+    near(moved[1].x, c[1].x + 50.0);
+    near(moved[1].w, c[1].w);
+    let saved = v.save().unwrap();
+    let xml = part(&saved, drawing).unwrap();
+    assert_eq!((xml.matches("<xdr:grpSp>").count(), xml.matches("<xdr:graphicFrame").count()), (1, 2));
+    let mut v = SheetsView::open(&saved, "book.xlsx").unwrap();
+    near(v.charts(0)[1].x, moved[1].x);
+
+    // Deleting one leaves the other and the box.
+    v.delete_chart(0, 0);
+    let saved = v.save().unwrap();
+    let xml = part(&saved, drawing).unwrap();
+    assert_eq!((xml.matches("<xdr:sp ").count(), xml.matches("<xdr:graphicFrame").count()), (1, 1));
+    assert!(part(&saved, "xl/charts/chart1.xml").is_none() && part(&saved, "xl/charts/chart2.xml").is_some());
+    let mut v = SheetsView::open(&saved, "book.xlsx").unwrap();
+    assert_eq!(v.charts(0)[0].kind, ChartKind::Line);
+    near(v.charts(0)[0].x, moved[1].x);
+}
