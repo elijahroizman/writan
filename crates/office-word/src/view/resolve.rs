@@ -85,6 +85,7 @@ pub struct SpecCache {
     table_styles: HashMap<(usize, Option<String>), TableLookStyle>,
     /// Per-pass cache of the default run style (no direct props, outside table cells) for each
     /// paragraph style id, avoiding repeated style-chain resolution and CSS family formatting.
+    #[allow(clippy::type_complexity)]
     base_styles: HashMap<(Option<String>, bool), (StyleId, Option<StyleId>, bool)>,
     pass: u32,
     /// Tracked changes show as the text would be with them all accepted, without their marks
