@@ -168,6 +168,15 @@ impl Grid {
         };
         (x0, y0, (x1 - x0).max(8.0), (y1 - y0).max(8.0))
     }
+
+    /// Where a chart is, in pixels: its anchor's box, or its part of its group's.
+    fn chart_box(&self, c: &Chart) -> (f64, f64, f64, f64) {
+        let (x, y, w, h) = self.chart_rect(&c.anchor);
+        match c.source.as_ref().and_then(|s| s.within) {
+            Some([left, top, width, height]) => (x + left * w, y + top * h, (width * w).max(8.0), (height * h).max(8.0)),
+            None => (x, y, w, h),
+        }
+    }
 }
 
 /// A chart on top of filled cells.
@@ -249,7 +258,7 @@ impl SheetsView {
         s.charts
             .iter()
             .map(|c| {
-                let (x, y, w, h) = grid.chart_rect(&c.anchor);
+                let (x, y, w, h) = grid.chart_box(c);
                 let look = c.look();
                 let mut categories = Vec::new();
                 let mut shown_dates = None;
@@ -355,8 +364,7 @@ impl SheetsView {
         let grid = &self.grids[&sheet];
         let Some(s) = self.sheets().get(sheet) else { return x };
         let gap = grid.default_width.min(64.0) / 2.0;
-        let others: Vec<_> =
-            s.charts.iter().enumerate().filter(|(i, _)| Some(*i) != skip).map(|(_, c)| grid.chart_rect(&c.anchor)).collect();
+        let others: Vec<_> = s.charts.iter().enumerate().filter(|(i, _)| Some(*i) != skip).map(|(_, c)| grid.chart_box(c)).collect();
         let start = x;
         // Each step passes a column or a chart; a sheet this full keeps the chart where it was.
         for _ in 0..1000 {
@@ -379,7 +387,7 @@ impl SheetsView {
     pub fn covering_charts(&mut self, sheet: usize) -> Vec<CoveringChart> {
         self.grid(sheet);
         let grid = &self.grids[&sheet];
-        let boxes: Vec<_> = self.sheets().get(sheet).into_iter().flat_map(|s| &s.charts).map(|c| grid.chart_rect(&c.anchor)).collect();
+        let boxes: Vec<_> = self.sheets().get(sheet).into_iter().flat_map(|s| &s.charts).map(|c| grid.chart_box(c)).collect();
         let mut out = Vec::new();
         for (i, b) in boxes.into_iter().enumerate() {
             let Some(cells) = self.filled_under(sheet, b) else { continue };
@@ -507,13 +515,21 @@ impl SheetsView {
         }
         self.grid(sheet);
         let grid = &self.grids[&sheet];
-        let x0 = x.max(0.0);
-        let y0 = y.max(0.0);
+        let Some(chart) = self.sheets().get(sheet).and_then(|s| s.charts.get(index)) else { return };
+        // A chart in a group takes the group with it.
+        let [left, top, width, height] = chart.source.as_ref().and_then(|s| s.within).unwrap_or([0.0, 0.0, 1.0, 1.0]);
+        let (w, h) = (w / width, h / height);
+        let x0 = (x - left * w).max(0.0);
+        let y0 = (y - top * h).max(0.0);
         let anchor = ChartAnchor { from: grid.point_at(x0, y0), to: Some(grid.point_at(x0 + w.max(24.0), y0 + h.max(24.0))), size: None };
-        if self.sheets().get(sheet).and_then(|s| s.charts.get(index)).is_none_or(|c| c.anchor == anchor) {
+        if chart.anchor == anchor {
             return;
         }
-        self.change_charts(sheet, |charts| charts[index].anchor = anchor);
+        let moved = chart.clone();
+        self.change_charts(sheet, |charts| {
+            charts[index].anchor = anchor;
+            charts.iter_mut().filter(|c| c.grouped_with(&moved)).for_each(|c| c.anchor = anchor);
+        });
     }
 
     pub fn delete_chart(&mut self, sheet: usize, index: usize) {
