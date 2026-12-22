@@ -21,8 +21,10 @@ pub struct ParaExtras {
     pub contextual_spacing: Option<bool>,
     /// Lines sit on the section's line grid, if it has one.
     pub snap_to_grid: Option<bool>,
+    /// Its level in the document's outline, from 0. 9 is body text.
+    pub outline: Option<u8>,
     /// Tab stops set (positive) and cleared (`clear`).
-    pub tabs: Vec<(f64, TabKind, bool)>,
+    pub tabs: Vec<(Tab, bool)>,
     /// The color behind the paragraph; `Some(None)` takes a style's away.
     pub shading: Option<Option<Color>>,
     /// Top, right, bottom, left, and between paragraphs in the same box (`w:pBdr`).
@@ -71,10 +73,17 @@ impl ParaExtras {
                             "center" => TabKind::Center,
                             "right" | "end" => TabKind::Right,
                             "decimal" => TabKind::Decimal,
-                            "clear" => return Some((twips_px(pos), TabKind::Left, true)),
+                            "clear" => return Some((Tab { pos: twips_px(pos), kind: TabKind::Left, leader: None }, true)),
                             _ => TabKind::Left,
                         };
-                        Some((twips_px(pos), kind, false))
+                        let leader = match tab.attr_ns(ns::W, "leader") {
+                            Some("dot") => Some('.'),
+                            Some("hyphen") => Some('-'),
+                            Some("underscore" | "heavy") => Some('_'),
+                            Some("middleDot") => Some('·'),
+                            _ => None,
+                        };
+                        Some((Tab { pos: twips_px(pos), kind, leader }, false))
                     })
                     .collect()
             })
@@ -94,6 +103,7 @@ impl ParaExtras {
             widow_control: flag("widowControl"),
             contextual_spacing: flag("contextualSpacing"),
             snap_to_grid: flag("snapToGrid"),
+            outline: ppr.child(ns::W, "outlineLvl").and_then(val).and_then(|l| l.parse().ok()),
             tabs,
         }
     }
@@ -103,7 +113,7 @@ impl ParaExtras {
         macro_rules! take {
             ($($f:ident),*) => { $( if over.$f.is_some() { self.$f = over.$f; } )* };
         }
-        take!(keep_next, keep_lines, page_break_before, widow_control, contextual_spacing, snap_to_grid);
+        take!(keep_next, keep_lines, page_break_before, widow_control, contextual_spacing, snap_to_grid, outline);
         if over.shading.is_some() {
             self.shading = over.shading.clone();
         }
@@ -112,17 +122,17 @@ impl ParaExtras {
                 *side = over.clone();
             }
         }
-        for (pos, kind, clear) in &over.tabs {
-            self.tabs.retain(|(p, _, _)| (p - pos).abs() > 0.5);
+        for (tab, clear) in &over.tabs {
+            self.tabs.retain(|(t, _)| (t.pos - tab.pos).abs() > 0.5);
             if !clear {
-                self.tabs.push((*pos, *kind, false));
+                self.tabs.push((*tab, false));
             }
         }
-        self.tabs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        self.tabs.sort_by(|(a, _), (b, _)| a.pos.total_cmp(&b.pos));
     }
 
     pub fn tab_stops(&self) -> Vec<Tab> {
-        self.tabs.iter().filter(|(_, _, c)| !c).map(|(pos, kind, _)| Tab { pos: *pos, kind: *kind }).collect()
+        self.tabs.iter().filter(|(_, clear)| !clear).map(|(tab, _)| *tab).collect()
     }
 }
 
@@ -318,7 +328,7 @@ impl TableLookStyle {
 pub struct LevelLook {
     pub indent_start: Option<Emu>,
     pub first_line: Option<Emu>,
-    pub tabs: Vec<(f64, TabKind, bool)>,
+    pub tabs: Vec<(Tab, bool)>,
     pub run: office_core::model::RunProps,
 }
 
@@ -459,7 +469,7 @@ impl Extras {
             for a in root.children_named(ns::W, "abstractNum") {
                 let Some(id) = a.attr_ns(ns::W, "abstractNumId") else { continue };
                 let mut levels = vec![LevelLook::default(); 9];
-                for l in a.children_named(ns::W, "lvl") {
+                for l in crate::numbering::definition(root, a).children_named(ns::W, "lvl") {
                     if let Some(i) = l.attr_ns(ns::W, "ilvl").and_then(|v| v.parse::<usize>().ok()).filter(|i| *i < 9) {
                         levels[i] = read_level(l);
                     }
@@ -531,7 +541,7 @@ mod tests {
         let e = Extras::read(Some(&XmlDoc::new(styles)), None, None);
         let h1 = e.para(Some("Heading1"), None);
         assert_eq!(h1.keep_next, Some(true));
-        assert_eq!(h1.tab_stops(), vec![Tab { pos: 600.0, kind: TabKind::Right }]);
+        assert_eq!(h1.tab_stops(), vec![Tab { pos: 600.0, kind: TabKind::Right, leader: None }]);
         assert_eq!(e.para(Some("Heading2"), None).keep_next, Some(false));
         let grid = &e.table_styles["TableGrid"];
         assert_eq!(grid.borders.inside_h.as_ref().unwrap().color.as_deref(), Some("FF0000"));
@@ -542,14 +552,19 @@ mod tests {
     fn list_level_indents() {
         let numbering = parse_element(&format!(
             r#"<w:numbering {W}>
-              <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum>
+              <w:abstractNum w:abstractNumId="1"><w:numStyleLink w:val="Terms"/></w:abstractNum>
+              <w:abstractNum w:abstractNumId="0"><w:styleLink w:val="Terms"/><w:lvl w:ilvl="0"><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum>
               <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+              <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
             </w:numbering>"#
         ))
         .unwrap();
         let e = Extras::read(None, Some(&XmlDoc::new(numbering)), None);
-        let l = &e.levels["1"][0];
-        assert_eq!(l.indent_start, Some(Emu::from_twips(720)));
-        assert_eq!(l.first_line, Some(Emu::from_twips(-360)));
+        // The second list has its levels from the first, through a list style.
+        for list in ["1", "2"] {
+            let l = &e.levels[list][0];
+            assert_eq!(l.indent_start, Some(Emu::from_twips(720)));
+            assert_eq!(l.first_line, Some(Emu::from_twips(-360)));
+        }
     }
 }

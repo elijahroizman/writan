@@ -1,6 +1,8 @@
 //! Word documents in the app, as WebAssembly: `WordDoc` opens bytes, draws pages as display
 //! lists (JSON), takes editing commands and saves. Only Word's reader and writer are linked.
 
+mod command;
+
 use office_engine::pos::{Path, Pos, Selection};
 use office_word::view::{BorderScope, Move, ParaIndents, SpellDelta, TableOp, Toggle, WordView};
 use office_word::{ListKind, NoteKind, StoryKind};
@@ -23,16 +25,35 @@ pub struct WordDoc {
 
 /// A paragraph for `insertParagraphs`: its text, and its style id if it has one of its own.
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Debug))]
 struct NewPara {
     text: String,
     #[serde(default)]
     style: Option<String>,
 }
 
-/// A command from the editor.
-#[derive(Deserialize)]
-#[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
-enum Cmd {
+/// The commands, and for the tests the same ones as serde reads them with a tag (see `command`).
+macro_rules! commands {
+    ($($commands:tt)*) => {
+        #[derive(Deserialize)]
+        #[cfg_attr(test, derive(Debug))]
+        #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+        enum Cmd { $($commands)* }
+
+        #[cfg(test)]
+        mod tagged {
+            use super::*;
+
+            #[derive(Debug, Deserialize)]
+            #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
+            #[allow(dead_code)]
+            pub enum Cmd { $($commands)* }
+        }
+    };
+}
+
+// The commands from the editor: `{ "cmd": "find", "query": … }`.
+commands! {
     Click {
         page: usize,
         x: f64,
@@ -169,6 +190,18 @@ enum Cmd {
         kind: NoteKind,
     },
     UpdateFields,
+    InsertContents,
+    /// The table of contents in this block of the body: all of it, or only its page numbers.
+    UpdateContents {
+        block: usize,
+        pages_only: bool,
+    },
+    RemoveContents {
+        block: usize,
+    },
+    GoToBookmark {
+        name: String,
+    },
     EditNote {
         page: usize,
         x: f64,
@@ -550,6 +583,12 @@ impl WordDoc {
         self.view.note_at(page, y)
     }
 
+    /// The table of contents or of figures at a point on a page, by the block of the body it's in.
+    #[wasm_bindgen(js_name = contentsAt)]
+    pub fn contents_at(&self, page: usize, y: f64) -> Option<usize> {
+        self.view.table_at(page, y)
+    }
+
     /// Whether a point on a page is in its header (`header`) or footer (`footer`) area.
     #[wasm_bindgen(js_name = headerFooterAt)]
     pub fn header_footer_at(&self, page: usize, y: f64) -> Option<String> {
@@ -732,6 +771,24 @@ impl WordDoc {
         self.view.recovery_marked(ids);
     }
 
+    /// The comments (see the view's `comments`), from when the document is first shared; until then
+    /// the page keeps them.
+    pub fn comments(&self) -> Option<String> {
+        self.view.comments().map(|c| json(&c))
+    }
+
+    /// Does something to a comment, once `comments` keeps them (the view's `comment`): `op` is JSON.
+    /// Returns the comment's id, or nothing when it isn't there any more.
+    pub fn comment(&mut self, op: &str) -> Option<String> {
+        self.view.comment(serde_json::from_str(op).ok()?)
+    }
+
+    /// Two numbers that go up when a comment changes, and when one changes or moves.
+    #[wasm_bindgen(js_name = commentsVersion)]
+    pub fn comments_version(&self) -> Option<Vec<f64>> {
+        self.view.comments_version().map(|(said, moved)| vec![said as f64, moved as f64])
+    }
+
     /// Goes up whenever `revisions` may give a different list, so the host can keep the one it has.
     #[wasm_bindgen(js_name = revisionsVersion)]
     pub fn revisions_version(&mut self) -> f64 {
@@ -778,7 +835,7 @@ impl WordDoc {
 
     /// Runs an editing command (JSON); returns its result as JSON (`null` for most).
     pub fn command(&mut self, cmd: &str) -> Result<String, JsError> {
-        let cmd: Cmd = serde_json::from_str(cmd).map_err(err)?;
+        let cmd: Cmd = command::read(cmd).map_err(err)?;
         // Overlay-only marks do not move text and must not force a progressively opened
         // document through a complete layout just to underline spelling or comments.
         if !matches!(cmd, Cmd::SetMarks { .. } | Cmd::PatchMarks { .. }) {
@@ -919,6 +976,10 @@ impl WordDoc {
             }
             Cmd::UpdateFields => out = serde_json::json!(v.update_fields(&mut m)),
             Cmd::InsertNote { kind } => out = serde_json::json!(v.insert_note(&mut m, kind)),
+            Cmd::InsertContents => out = serde_json::json!(v.insert_table_of_contents(&mut m)),
+            Cmd::UpdateContents { block, pages_only } => out = serde_json::json!(v.update_table(&mut m, block, pages_only)),
+            Cmd::RemoveContents { block } => out = serde_json::json!(v.remove_table(&mut m, block)),
+            Cmd::GoToBookmark { name } => out = serde_json::json!(v.go_to_mark(&name)),
             Cmd::EditNote { page, x, y } => out = serde_json::json!(v.edit_note(&mut m, page, x, y)),
             Cmd::EditHeaderFooter { page, which } => {
                 let kind = if which == "footer" { StoryKind::Footer } else { StoryKind::Header };

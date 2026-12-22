@@ -197,14 +197,6 @@
   text-decoration: line-through;
 }
 
-/* While sharing: comments stay on this copy. */
-.comments-note {
-  margin: 0 6px;
-  color: var(--fg-muted);
-  font-size: 12px;
-  line-height: 17px;
-}
-
 .comment-text {
   color: var(--fg-muted);
   font-size: 13px;

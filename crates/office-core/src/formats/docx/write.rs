@@ -703,54 +703,19 @@ fn scaffold(theme: &Theme) -> Result<Package> {
 /// The style sheet a new document gets: Word's defaults (Calibri 11 from the theme, 8 pt after
 /// each paragraph, 1.08 line spacing) and the styles every document has.
 pub fn default_styles() -> XmlDoc {
-    let w = |local: &str, attrs: &[(&str, &str)]| attrs.iter().fold(Element::new(ns::W, local), |el, (k, v)| el.with_attr(ns::W, k, *v));
-    let fonts = w(
-        "rFonts",
-        &[("asciiTheme", "minorHAnsi"), ("hAnsiTheme", "minorHAnsi"), ("eastAsiaTheme", "minorEastAsia"), ("cstheme", "minorBidi")],
-    );
-    let defaults =
-        Element::new(ns::W, "docDefaults")
-            .with_child(
-                Element::new(ns::W, "rPrDefault").with_child(
-                    Element::new(ns::W, "rPr")
-                        .with_child(fonts)
-                        .with_child(w("sz", &[("val", "22")]))
-                        .with_child(w("szCs", &[("val", "22")]))
-                        .with_child(w("lang", &[("val", "en-US"), ("eastAsia", "en-US"), ("bidi", "ar-SA")])),
-                ),
-            )
-            .with_child(Element::new(ns::W, "pPrDefault").with_child(
-                Element::new(ns::W, "pPr").with_child(w("spacing", &[("after", "160"), ("line", "259"), ("lineRule", "auto")])),
-            ));
-    let style = |kind: &str, id: &str, name: &str, default: bool| {
-        let mut s = w("style", &[("type", kind), ("styleId", id)]);
-        if default {
-            s.set_attr(ns::W, "default", "1");
-        }
-        s.with_child(w("name", &[("val", name)]))
-    };
-    let mut styles = Element::new(ns::W, "styles");
+    let mut styles = crate::xml::word_markup(DEFAULT_STYLES);
     styles.declare(Some("w"), ns::W);
-    let table_normal = style("table", "TableNormal", "Normal Table", true).with_child(
-        Element::new(ns::W, "tblPr").with_child(w("tblInd", &[("w", "0"), ("type", "dxa")])).with_child(
-            Element::new(ns::W, "tblCellMar")
-                .with_child(w("top", &[("w", "0"), ("type", "dxa")]))
-                .with_child(w("left", &[("w", "108"), ("type", "dxa")]))
-                .with_child(w("bottom", &[("w", "0"), ("type", "dxa")]))
-                .with_child(w("right", &[("w", "108"), ("type", "dxa")])),
-        ),
-    );
-    let hyperlink =
-        style("character", "Hyperlink", "Hyperlink", false).with_child(w("basedOn", &[("val", "DefaultParagraphFont")])).with_child(
-            Element::new(ns::W, "rPr")
-                .with_child(w("color", &[("val", "0563C1"), ("themeColor", "hyperlink")]))
-                .with_child(w("u", &[("val", "single")])),
-        );
-    styles = styles
-        .with_child(defaults)
-        .with_child(style("paragraph", "Normal", "Normal", true).with_child(Element::new(ns::W, "qFormat")))
-        .with_child(style("character", "DefaultParagraphFont", "Default Paragraph Font", true))
-        .with_child(table_normal)
-        .with_child(hyperlink);
     XmlDoc::new(styles)
 }
+
+const DEFAULT_STYLES: &str = concat!(
+    r##"<w:styles>"##,
+    r##"<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi" w:eastAsiaTheme="minorEastAsia" w:cstheme="minorBidi"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="en-US" w:eastAsia="en-US" w:bidi="ar-SA"/></w:rPr></w:rPrDefault>"##,
+    r##"<w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>"##,
+    r##"<w:style w:type="paragraph" w:styleId="Normal" w:default="1"><w:name w:val="Normal"/><w:qFormat/></w:style>"##,
+    r##"<w:style w:type="character" w:styleId="DefaultParagraphFont" w:default="1"><w:name w:val="Default Paragraph Font"/></w:style>"##,
+    r##"<w:style w:type="table" w:styleId="TableNormal" w:default="1"><w:name w:val="Normal Table"/>"##,
+    r##"<w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>"##,
+    r##"<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:basedOn w:val="DefaultParagraphFont"/><w:rPr><w:color w:val="0563C1" w:themeColor="hyperlink"/><w:u w:val="single"/></w:rPr></w:style>"##,
+    r##"</w:styles>"##,
+);

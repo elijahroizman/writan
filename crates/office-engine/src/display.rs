@@ -181,15 +181,18 @@ pub fn paint_flow(ctx: &mut Ctx, flow: &FlowLayout, x: f64, y: f64, rows: (f64, 
                 paint_para(ctx, p, x, y, rows, sink)
             }
             BlockBox::Table(t) => paint_table(ctx, t, x, y, rows, sink),
-            BlockBox::Preview { y: top, flow, blocks, .. } if *top < rows.1 && *top + flow.height > rows.0 => {
+            BlockBox::Preview { path, y: top, flow, blocks } if *top < rows.1 && *top + flow.height > rows.0 => {
                 let mut objects = PreviewObjects { blocks, objects: sink.objects };
+                // Paths in it start from its own blocks.
+                let outer = sink.links;
+                let links = |inner: &crate::pos::Path, offset: u32| outer(&crate::pos::Path([&path.0[..], &inner.0[..]].concat()), offset);
                 paint_flow(
                     ctx,
                     flow,
                     x,
                     y + top,
                     (rows.0 - top, rows.1 - top),
-                    &mut Sink { objects: &mut objects, links: &|_, _| None, out: sink.out },
+                    &mut Sink { objects: &mut objects, links: &links, out: sink.out },
                 );
             }
             BlockBox::Preview { .. } => {}
@@ -262,7 +265,7 @@ fn paint_frame(p: &ParaBox, next: Option<&BlockBox>, x: f64, y: f64, rows: (f64,
 /// box shares it.
 fn paint_text_frames(ctx: &mut Ctx, line: &crate::para::Line, x: f64, baseline: f64, out: &mut Vec<Item>) {
     let framed = |f: &para::Frag| match &f.kind {
-        FragKind::Text(s) | FragKind::Tab(s) | FragKind::Atomic { style: s, .. } => Some(*s),
+        FragKind::Text(s) | FragKind::Tab(s, _) | FragKind::Atomic { style: s, .. } => Some(*s),
         _ => None,
     };
     if !line.frags.iter().any(|f| framed(f).is_some_and(|s| ctx.styles.get(s).frame.is_some())) {
@@ -361,14 +364,32 @@ pub fn paint_line(ctx: &mut Ctx, p: &ParaBox, line: &crate::para::Line, x: f64, 
                     s: style.0,
                     text: text.clone(),
                     ws: 0.0,
-                    link: None,
+                    link: if ctx.styles.get(*style).link { links(&p.path, f.end) } else { None },
                     rtl: f.rtl && !text.is_ascii(),
                 });
             }
             FragKind::Object { inline, height, depth } => {
                 objects.object(ctx, &p.path, *inline, (r(x + f.x), r(baseline - height), r(f.width), r(height + depth)), out)
             }
-            FragKind::Tab(s) => {
+            FragKind::Tab(s, leader) => {
+                // On one grid, so the dots of one line are under those of the line before.
+                let step = leader.map_or(0.0, |c| ctx.width(*s, c.encode_utf8(&mut [0; 4])));
+                if step > 0.5 {
+                    let from = (f.x / step).ceil() * step;
+                    let n = ((f.x + f.width - from) / step + 0.01).floor();
+                    if n >= 1.0 {
+                        out.push(Item::Text {
+                            x: r(x + from),
+                            y: r(baseline),
+                            w: r(n * step),
+                            s: s.0,
+                            text: leader.map(String::from).unwrap_or_default().repeat(n as usize),
+                            ws: 0.0,
+                            link: None,
+                            rtl: false,
+                        });
+                    }
+                }
                 // Underlined or highlighted tabs show their line or color.
                 let style = ctx.styles.get(*s);
                 if style.underline.is_some() || style.highlight.is_some() {

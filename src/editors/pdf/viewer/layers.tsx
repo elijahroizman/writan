@@ -86,7 +86,7 @@ export interface AnnotationActions {
   select(sel: { key: number; id: string } | null): void
   update(index: number, before: PdfAnnotationObject, after: PdfAnnotationObject): void
   remove(index: number, annot: Annot): void
-  setField(index: number, annot: Annot, value: { text: string } | { checked: boolean } | { option: number }): void
+  setField(index: number, annot: Annot, value: { text: string } | { checked: boolean } | { option: number; selected?: boolean }): void
   /** A signature field was clicked. */
   signField(index: number, annot: Annot): void
   openLink(link: NonNullable<Annot['link']>): void
@@ -320,7 +320,7 @@ function FormField({
 }: {
   annot: Annot
   unit: number
-  onChange(value: { text: string } | { checked: boolean } | { option: number }): void
+  onChange(value: { text: string } | { checked: boolean } | { option: number; selected?: boolean }): void
   onSign(): void
 }) {
   const f = annot.field!
@@ -349,6 +349,29 @@ function FormField({
       />
     )
   }
+  if (f.multiple) {
+    // Picking an option turns it on or off. The page shows which ones are on, and so do the check marks.
+    return (
+      <select
+        className="form-field choice"
+        style={style}
+        data-annot={annot.id}
+        aria-label={f.name}
+        value={-1}
+        onChange={(e) => {
+          const option = Number(e.currentTarget.value)
+          onChange({ option, selected: !f.options[option].selected })
+        }}
+      >
+        <option value={-1} hidden />
+        {f.options.map((o, i) => (
+          <option key={i} value={i}>
+            {o.selected ? `✓ ${o.label}` : o.label}
+          </option>
+        ))}
+      </select>
+    )
+  }
   if (f.kind === 'combo' || f.kind === 'list') {
     const selected = f.options.findIndex((o) => o.selected)
     return (
@@ -369,6 +392,7 @@ function FormField({
     style: { ...style, fontSize },
     'aria-label': f.name,
     defaultValue: f.value,
+    maxLength: f.maxLength,
     ref: text,
     spellCheck: nativeSpelling && !f.password,
     onFocus: () => setFocused(true),

@@ -43,6 +43,8 @@ export interface Thread extends Note {
   replies: Note[]
   resolved: boolean
   anchor: Anchor
+  /** While shared, where its text is in each paragraph it's in, as the engine says. */
+  at?: { blockId: string; start: number; end: number }[]
 }
 
 const parse = (xml: string) => new DOMParser().parseFromString(xml, 'application/xml')
@@ -136,9 +138,18 @@ function attrLocal(el: Element, localName: string) {
 /** The package path of the part a relationship of `type` from the main document points at. */
 function partPath(rels: Document | null, type: string, fallback: string) {
   const rel = rels && els(rels, 'Relationship', REL).find((r) => r.getAttribute('Type') === type)
-  const target = rel?.getAttribute('Target')
-  if (!target) return fallback
-  return target.startsWith('/') ? target.slice(1) : `word/${target}`
+  return rel ? targetPath(rel) || fallback : fallback
+}
+
+/** A relationship's target as a path in the package: it's from `word/`, unless it starts with a slash. */
+function targetPath(rel: Element) {
+  const target = rel.getAttribute('Target') ?? ''
+  const path: string[] = target.startsWith('/') ? [] : ['word']
+  for (const part of target.split('/')) {
+    if (part === '..') path.pop()
+    else if (part && part !== '.') path.push(part)
+  }
+  return target && path.join('/')
 }
 
 type Zip = import('jszip')
@@ -412,6 +423,9 @@ function placeReply(doc: Document, markers: MarkerIndex, threadId: string, reply
   }
 }
 
+/** The parts besides document.xml that a comment can be in: notes, headers and footers. */
+const storyPaths = (rels: Document) => els(rels, 'Relationship', REL).filter((r) => /\/(footnotes|endnotes|header|footer)$/.test(r.getAttribute('Type') ?? '')).map(targetPath)
+
 function removeMarkers(doc: Document, ids: ReadonlySet<string>) {
   for (const name of ['commentRangeStart', 'commentRangeEnd']) for (const m of els(doc, name)) if (ids.has(attr(m, 'id'))) m.remove()
   for (const ref of els(doc, 'commentReference')) {
@@ -453,7 +467,7 @@ const EMPTY_COMMENTS = `<w:comments xmlns:w="${W}" xmlns:w14="${W14}" xmlns:mc="
 const EMPTY_COMMENTS_EX = `<w15:commentsEx xmlns:w15="${W15}" xmlns:mc="${MC}" mc:Ignorable="w15"/>`
 
 /** Add a relationship and content type for a part, unless the package already has them. */
-function ensurePart(rels: Document, types: Document, type: string, target: string, contentType: string) {
+function ensurePart(rels: Document, types: Document, type: string, path: string, contentType: string) {
   if (!els(rels, 'Relationship', REL).some((r) => r.getAttribute('Type') === type)) {
     const taken = new Set(els(rels, 'Relationship', REL).map((r) => r.getAttribute('Id')))
     let n = 1
@@ -461,10 +475,10 @@ function ensurePart(rels: Document, types: Document, type: string, target: strin
     const rel = rels.createElementNS(REL, 'Relationship')
     rel.setAttribute('Id', `rIdWs${n}`)
     rel.setAttribute('Type', type)
-    rel.setAttribute('Target', target)
+    rel.setAttribute('Target', path.replace(/^word\//, ''))
     rels.documentElement.appendChild(rel)
   }
-  const partName = `/word/${target}`
+  const partName = `/${path}`
   if (!els(types, 'Override', CT).some((o) => o.getAttribute('PartName') === partName)) {
     const o = types.createElementNS(CT, 'Override')
     o.setAttribute('PartName', partName)
@@ -515,6 +529,17 @@ export async function writeComments(bytes: Uint8Array, threads: readonly Thread[
       for (const t of threads) for (const r of t.replies) if (!r.inFile) placeReply(doc, markers, t.id, r)
     }
     zip.file('word/document.xml', serialize(doc))
+  }
+
+  // Nor in a note, a header or a footer, whose markers would point at a comment that's gone.
+  if (deleted.size > 0) {
+    for (const path of new Set(storyPaths(rels))) {
+      const xml = await zip.file(path)?.async('string')
+      if (!xml || !/comment(Range|Reference)/.test(xml)) continue
+      const story = parse(xml)
+      removeMarkers(story, deleted)
+      zip.file(path, serialize(story))
+    }
   }
 
   // comments.xml: drop deleted comments, add new ones. Comments from the file stay as they were.
@@ -581,8 +606,8 @@ export async function writeComments(bytes: Uint8Array, threads: readonly Thread[
     }
   }
 
-  ensurePart(rels, types, COMMENTS_TYPE, commentsPath.replace(/^word\//, ''), COMMENTS_CT)
-  ensurePart(rels, types, COMMENTS_EX_TYPE, exPath.replace(/^word\//, ''), COMMENTS_EX_CT)
+  ensurePart(rels, types, COMMENTS_TYPE, commentsPath, COMMENTS_CT)
+  ensurePart(rels, types, COMMENTS_EX_TYPE, exPath, COMMENTS_EX_CT)
   zip.file(commentsPath, serialize(comments))
   zip.file(exPath, serialize(ex))
   zip.file('word/_rels/document.xml.rels', serialize(rels))
