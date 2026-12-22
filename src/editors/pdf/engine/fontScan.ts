@@ -3,6 +3,9 @@
 // page (see "Text whose font isn't in the file" in docs/internals/pdf-and-ocr.md). This follows the
 // cross-reference table from the pages to their fonts, and never reads a page's content.
 
+import { letterOf } from './glyphNames'
+import { streamCipher, type StreamCipher } from './crypt'
+import { get, readDict, refOf, scanDict } from './relink'
 import { WESTERN, type FontWant } from './protocol'
 
 type Value = number | boolean | null | string | Str | Ref | Value[] | Dict
@@ -279,6 +282,7 @@ type Entry = { at: number } | { stream: number; index: number } | null
 class Pdf {
   readonly b: Uint8Array
   private readonly inflate: Inflate
+  private readonly password: string
   readonly entries = new Map<number, Entry>()
   trailer: Dict = new Map()
   private encrypted = false
@@ -291,9 +295,17 @@ class Pdf {
   /** Found by looking through the whole file, when its cross-reference table is wrong. */
   private scanned = false
 
-  constructor(b: Uint8Array, inflate: Inflate) {
+  /** Whether something the fonts are read from couldn't be: a stream packed or encrypted in a way this doesn't know. */
+  unread = false
+  /** Where the newest trailer's dictionary starts, as text for streamCipher. */
+  private trailerAt = -1
+  private decipher: StreamCipher | null = null
+  cipher: StreamCipher | null | undefined
+
+  constructor(b: Uint8Array, inflate: Inflate, password: string) {
     this.b = b
     this.inflate = inflate
+    this.password = password
   }
 
   /** Reads the cross-reference sections, newest first. False when there's none to read. */
@@ -314,6 +326,8 @@ class Pdf {
         r.skip()
         if (!startsWith(b, r.at, 'trailer')) return false
         r.at += 7
+        r.skip()
+        if (this.trailerAt < 0) this.trailerAt = r.at
         trailer = r.value()
         if (!isDict(trailer)) return false
         const hybrid = trailer.get('XRefStm')
@@ -321,12 +335,13 @@ class Pdf {
       } else {
         trailer = await this.xrefStream(r.at)
         if (!trailer) return false
+        if (this.trailerAt < 0) this.trailerAt = find(b, '<<', r.at)
       }
       for (const [k, v] of trailer) if (!this.trailer.has(k)) this.trailer.set(k, v)
       const prev = trailer.get('Prev')
       next = typeof prev === 'number' ? prev : undefined
     }
-    this.encrypted = this.trailer.has('Encrypt')
+    await this.unlock()
     return this.trailer.has('Root')
   }
 
@@ -336,15 +351,31 @@ class Pdf {
   }
 
   /** For a file whose cross-reference table can't be read: its last trailer, and every object found by looking for it. */
-  repair(): boolean {
+  async repair(): Promise<boolean> {
     let at = -1
     for (let i = find(this.b, 'trailer'); i >= 0; i = find(this.b, 'trailer', i + 7)) at = i
+    this.trailerAt = at < 0 ? -1 : find(this.b, '<<', at)
     const trailer = at < 0 ? undefined : new Reader(this.b, at + 7).value()
     if (!isDict(trailer) || !trailer.has('Root')) return false
     this.trailer = trailer
-    this.encrypted = trailer.has('Encrypt')
     this.scan()
+    await this.unlock()
     return true
+  }
+
+  /** Finds out how to decrypt an encrypted file (crypt.ts). */
+  private async unlock() {
+    const encrypt = this.trailer.get('Encrypt')
+    this.encrypted = encrypt !== undefined
+    if (!this.encrypted) return
+    const { b } = this
+    const trailer = scanDict(b, this.trailerAt, b.length)
+    // It's never in an object stream, since those are encrypted by it.
+    const entry = isRef(encrypt) ? await this.entry(encrypt.r) : undefined
+    const dict = entry && 'at' in entry ? readDict(b, entry.at, b.length) : trailer && !refOf(get(trailer, 'Encrypt')) ? get(trailer, 'Encrypt') : null
+    const found = trailer && dict ? await streamCipher(trailer, dict, this.password).catch(() => null) : null
+    this.decipher = found?.decipher ?? null
+    this.cipher = found?.cipher ?? null
   }
 
   private table(r: Reader) {
@@ -399,7 +430,8 @@ class Pdf {
   private async streamAt(at: number, encrypted = this.encrypted): Promise<{ dict: Dict; data: Uint8Array } | null> {
     const { b } = this
     const r = new Reader(b, at)
-    if (r.int() < 0 || r.int() < 0) return null
+    const [num, gen] = [r.int(), r.int()]
+    if (num < 0 || gen < 0) return null
     r.skip()
     if (!startsWith(b, r.at, 'obj')) return null
     r.at += 3
@@ -412,19 +444,27 @@ class Pdf {
     if (b[start] === 10) start++
     const length = await this.get(dict.get('Length'))
     const end = typeof length === 'number' && length >= 0 && start + length <= b.length ? start + length : find(b, 'endstream', start)
-    if (end < 0 || encrypted) return null
+    if (end < 0) return null
+    // What the caller wants is in here, so not reading it counts.
+    const unread = () => ((this.unread = true), null)
+    let packed = b.subarray(start, end)
+    if (encrypted) {
+      const plain = await this.decipher?.(num, gen, packed.slice()).catch(() => null)
+      if (!plain) return unread()
+      packed = plain
+    }
     const filter = dict.get('Filter')
     const filters = Array.isArray(filter) ? filter : filter === undefined ? [] : [filter]
-    if (!filters.length) return { dict, data: b.subarray(start, end) }
-    if (filters.length > 1 || (filters[0] !== '/FlateDecode' && filters[0] !== '/Fl') || this.inflated >= MAX_INFLATED) return null
-    const out = await this.inflate(b.subarray(start, end), Math.min(MAX_STREAM, MAX_INFLATED - this.inflated)).catch(() => null)
-    if (!out) return null
+    if (!filters.length) return { dict, data: packed }
+    if (filters.length > 1 || (filters[0] !== '/FlateDecode' && filters[0] !== '/Fl') || this.inflated >= MAX_INFLATED) return unread()
+    const out = await this.inflate(packed, Math.min(MAX_STREAM, MAX_INFLATED - this.inflated)).catch(() => null)
+    if (!out) return unread()
     this.inflated += out.length
     const parms = await this.get(dict.get('DecodeParms'))
     if (!isDict(parms)) return { dict, data: out }
     const predictor = parms.get('Predictor')
     const columns = parms.get('Columns')
-    if (typeof predictor !== 'number' || predictor < 10) return predictor === undefined || predictor === 1 ? { dict, data: out } : null
+    if (typeof predictor !== 'number' || predictor < 10) return predictor === undefined || predictor === 1 ? { dict, data: out } : unread()
     return { dict, data: unpredict(out, typeof columns === 'number' ? columns : 1) }
   }
 
@@ -491,14 +531,24 @@ class Pdf {
     if ('at' in entry) {
       const r = new Reader(this.b, entry.at)
       r.int()
-      r.int()
+      const gen = r.int()
       r.skip()
       r.at += 3
-      return r.value(0, all)
+      const value = r.value(0, all)
+      if (this.decipher) await this.decrypt(value, num, gen)
+      return value
     }
     const packed = await this.objectStream(entry.stream)
     const at = packed?.offsets[entry.index]
     return packed && at !== undefined ? new Reader(packed.data, at).value(0, all) : undefined
+  }
+
+  /** Decrypts a value's strings in place. Those in an object stream are only encrypted with it. */
+  private async decrypt(v: Value | undefined, num: number, gen: number) {
+    if (isStr(v)) {
+      const plain = await this.decipher!(num, gen, Uint8Array.from(v.s, (c) => c.charCodeAt(0))).catch(() => null)
+      if (plain) v.s = latin1(plain, 0, plain.length)
+    } else if (isDict(v) || Array.isArray(v)) for (const x of v.values()) await this.decrypt(x, num, gen)
   }
 
   private async objectStream(num: number) {
@@ -554,15 +604,34 @@ function unpredict(data: Uint8Array, columns: number): Uint8Array {
   return out
 }
 
+export interface FontScan {
+  /** The fonts from outside the file that PDFium draws its text with, a glyph for each letter. */
+  wants: FontWant[]
+  /** Whether a font that isn't in the file has letters in other scripts, such as Arabic (otherScripts.ts). */
+  others: boolean
+  /** Whether a font that isn't in the file doesn't say what its codes stand for, so nobody can tell what it shows. */
+  unknown: boolean
+  /** Whether some of the file couldn't be read, so there may be more. */
+  unread: boolean
+  /** How to encrypt what's added to an encrypted file, or null when this doesn't know. */
+  cipher?: StreamCipher | null
+}
+
+/** What a file is taken for when it can't be read at all. */
+export const UNREAD: FontScan = { wants: [], others: false, unknown: false, unread: true }
+
 /**
- * Reads the fonts a PDF's pages and form use, and returns those PDFium would draw with a font from
- * outside the file for letters its own fonts don't have. `inflate` decompresses a FlateDecode stream.
+ * Reads the fonts a PDF's pages and form use, and returns what those that aren't in the file need, for
+ * letters PDFium's own fonts don't have. `inflate` decompresses a FlateDecode stream.
  */
-export async function scanFonts(b: Uint8Array, inflate: Inflate): Promise<FontWant[]> {
-  const pdf = new Pdf(b, inflate)
-  if (!(await pdf.load()) && !pdf.repair()) return []
+export async function scanFonts(b: Uint8Array, inflate: Inflate, password = ''): Promise<FontScan> {
+  const pdf = new Pdf(b, inflate, password)
+  if (!(await pdf.load()) && !(await pdf.repair())) return UNREAD
+  pdf.unread = false
   const root = await pdf.get(pdf.trailer.get('Root'))
-  if (!isDict(root)) return []
+  if (!isDict(root)) return UNREAD
+  let others = false
+  let unknown = false
   const wants = new Map<string, FontWant>()
   const want = (charset: number, face?: string) => {
     const key = `${charset} ${face ?? ''}`
@@ -588,8 +657,10 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate): Promise<FontWa
       if (charset !== undefined) return want(charset)
       // An identity encoding: what its text is, its ToUnicode says.
       const cmap = await pdf.stream(dict.get('ToUnicode'))
+      if (!cmap) unknown = true
       const letters = cmap ? unicodeOf(cmap) : ''
-      if (EAST_ASIAN.test(letters)) want(eastAsianScript(letters, name), name)
+      if (OTHER_SCRIPTS.test(letters)) others = true
+      else if (EAST_ASIAN.test(letters)) want(eastAsianScript(letters, name), name)
       else if (WESTERN_EXTRA.test(letters)) want(WESTERN, name)
       return
     }
@@ -598,7 +669,10 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate): Promise<FontWa
     // A font that isn't in the file draws what its encoding names, and PDFium's fonts have the Western European letters.
     const encoding = await pdf.get(dict.get('Encoding'))
     const differences = isDict(encoding) ? await pdf.get(encoding.get('Differences')) : undefined
-    if (Array.isArray(differences) && differences.some((n) => typeof n === 'string' && needsFont(n.slice(1)))) want(WESTERN, name)
+    if (!Array.isArray(differences)) return
+    const glyphs = differences.filter((n) => typeof n === 'string').map((n) => n.slice(1))
+    if (glyphs.some((n) => OTHER_SCRIPTS.test(letterOf(n)))) others = true
+    else if (glyphs.some(needsFont)) want(WESTERN, name)
   }
 
   const resources = async (v: Value | undefined, depth: number) => {
@@ -628,6 +702,7 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate): Promise<FontWa
   if (isDict(form)) await resources(form.get('DR'), 0)
   // Each page, with the resources it inherits.
   const stack: [Value | undefined, Value | undefined][] = [[root.get('Pages'), undefined]]
+  let read = false
   for (let pages = 0; stack.length && pages < MAX_PAGES; pages++) {
     const [ref, inherited] = stack.pop()!
     if (!first(ref)) continue
@@ -636,9 +711,13 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate): Promise<FontWa
     const res = node.get('Resources') ?? inherited
     const kids = await pdf.get(node.get('Kids'))
     if (Array.isArray(kids)) for (let i = kids.length - 1; i >= 0; i--) stack.push([kids[i], res])
-    else await resources(res, 0)
+    else {
+      read = true
+      await resources(res, 0)
+    }
   }
-  return [...wants.values()]
+  // Without a page, what PDFium makes of the file is something else.
+  return { wants: [...wants.values()], others, unknown, unread: pdf.unread || !read, cipher: pdf.cipher }
 }
 
 async function embedded(pdf: Pdf, font: Dict): Promise<boolean> {
@@ -669,7 +748,7 @@ function unicodeOf(cmap: Uint8Array): string {
       if (unit >= 0xd800 && unit < 0xdc00 && i + 8 <= hex.length) {
         out += String.fromCharCode(unit, parseInt(hex.slice(i + 4, i + 8), 16))
         i += 4
-      } else out += String.fromCharCode(unit)
+      } else if (unit > 0xff) out += String.fromCharCode(unit)
     }
   }
   for (const block of text.matchAll(/beginbf(char|range)([^]*?)endbf\1/g)) {
@@ -684,6 +763,8 @@ function unicodeOf(cmap: Uint8Array): string {
 }
 
 const EAST_ASIAN = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Han}]/u
+/** Letters of other scripts than those two, such as Arabic, Thai or Hindi. */
+export const OTHER_SCRIPTS = /(?![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Hebrew}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Han}\p{Script=Common}\p{Script=Inherited}])[\p{L}\p{M}\p{N}]/u
 /** Latin beyond Western Europe, Greek, Cyrillic and Hebrew: what the bundled font adds to PDFium's. */
 const WESTERN_EXTRA = /[\u0100-\u024f\u0370-\u03ff\u0400-\u052f\u0590-\u05ff]/u
 

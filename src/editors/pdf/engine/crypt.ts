@@ -6,7 +6,7 @@ import { get, refOf, stringBytes } from './relink.ts'
 
 type Bytes = Uint8Array<ArrayBuffer>
 
-/** Encrypts one stream's data the way a reader of the file decrypts it. */
+/** Encrypts one stream's data the way a reader of the file decrypts it, or decrypts it. */
 export type StreamCipher = (num: number, gen: number, data: Bytes) => Promise<Bytes>
 
 const PAD = Uint8Array.from([
@@ -90,6 +90,12 @@ async function aesEncrypt(key: Uint8Array, data: Bytes): Promise<Bytes> {
   return join(iv, new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-CBC', iv }, await aesKey(key, 'encrypt'), data)))
 }
 
+/** The other way around. */
+async function aesDecrypt(key: Uint8Array, data: Bytes): Promise<Bytes> {
+  const iv = data.subarray(0, 16)
+  return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-CBC', iv }, await aesKey(key, 'decrypt'), data.subarray(16)))
+}
+
 /** AES-CBC of whole blocks without padding: WebCrypto adds a block of it, which goes. */
 async function aesEncryptBlocks(key: Uint8Array, iv: Uint8Array, data: Bytes): Promise<Bytes> {
   const out = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-CBC', iv: iv as Bytes }, await aesKey(key, 'encrypt'), data))
@@ -171,12 +177,12 @@ function userFromOwner(revision: number, length: number, owner: Uint8Array, o: U
 type Text = Parameters<typeof get>[0]
 
 /**
- * How to encrypt the streams of a file whose trailer is `trailer` and whose /Encrypt dictionary is
+ * How to encrypt and decrypt the streams (and strings) of a file whose trailer is `trailer` and whose /Encrypt dictionary is
  * `dict`, opened with `password`. Null when the file uses another handler, the password doesn't
  * open it, or its streams aren't encrypted. `metadata`: whether the document's own metadata stream
  * is encrypted too.
  */
-export async function streamCipher(trailer: Text, dict: Text, password: string): Promise<{ cipher: StreamCipher; metadata: boolean } | null> {
+export async function streamCipher(trailer: Text, dict: Text, password: string): Promise<{ cipher: StreamCipher; decipher: StreamCipher; metadata: boolean } | null> {
   const name = (key: string, d = dict) => get(d, key)?.mask.trim()
   const number = (key: string) => Number(name(key))
   const bytes = (key: string) => {
@@ -202,7 +208,7 @@ export async function streamCipher(trailer: Text, dict: Text, password: string):
   if (method === 'AES256') {
     if (v !== 5 || (revision !== 5 && revision !== 6)) return null
     const key = await keyV5(revision, password, o, u, bytes('OE'), bytes('UE'))
-    return key && { cipher: (_num, _gen, data) => aesEncrypt(key, data), metadata }
+    return key && { cipher: (_num, _gen, data) => aesEncrypt(key, data), decipher: (_num, _gen, data) => aesDecrypt(key, data), metadata }
   }
 
   if (revision < 2 || revision > 4) return null
@@ -220,10 +226,13 @@ export async function streamCipher(trailer: Text, dict: Text, password: string):
     if (!opensUser(revision, key, u, id)) return null
   }
   const aes = method === 'AES128'
-  const cipher: StreamCipher = async (num, gen, data) => {
+  const objectKey = (num: number, gen: number) => {
     const salt = aes ? [0x73, 0x41, 0x6c, 0x54] : []
-    const objectKey = md5(join(key, [num & 0xff, (num >> 8) & 0xff, (num >> 16) & 0xff, gen & 0xff, (gen >> 8) & 0xff], salt)).subarray(0, Math.min(length + 5, 16))
-    return aes ? aesEncrypt(objectKey, data) : rc4(objectKey, data)
+    return md5(join(key, [num & 0xff, (num >> 8) & 0xff, (num >> 16) & 0xff, gen & 0xff, (gen >> 8) & 0xff], salt)).subarray(0, Math.min(length + 5, 16))
   }
-  return { cipher, metadata }
+  return {
+    cipher: async (num, gen, data) => (aes ? aesEncrypt(objectKey(num, gen), data) : rc4(objectKey(num, gen), data)),
+    decipher: async (num, gen, data) => (aes ? aesDecrypt(objectKey(num, gen), data) : rc4(objectKey(num, gen), data)),
+    metadata,
+  }
 }

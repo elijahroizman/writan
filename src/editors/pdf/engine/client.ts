@@ -76,6 +76,8 @@ export class PdfEngine {
   /** Called once for letters someone typed that no font has, so the PDF can't show them. */
   onMissingLetters: ((letters: string) => void) | null = null
   private told = new Set<string>()
+  /** Called once, with some of the letters, when a page has text that can't be drawn: its font isn't in the file, and none here has it. */
+  onBlankText: ((letters: string) => void) | null = null
   /**
    * Settles once the text of the edits so far is drawn, which can take a font from the computer.
    * The edits themselves are in by then, so more can be made: only what COPIES the text waits for this.
@@ -172,6 +174,11 @@ export class PdfEngine {
   private onResponse(res: Response) {
     const p = this.pending.get(res.id)
     this.pending.delete(res.id)
+    if (res.blank) {
+      const tell = this.onBlankText
+      this.onBlankText = null
+      tell?.(res.blank)
+    }
     if (!p) {
       // Cancelled after the worker had started: free any bitmap it sent.
       discardBitmap(res.result as Bitmap | undefined)
@@ -193,14 +200,15 @@ export class PdfEngine {
   }
 
   /** Answers the worker, which waits to open a file until it has the fonts its text needs, or none. */
-  private async giveFonts(worker: Worker, { ask, charsets }: FontAsk) {
+  private async giveFonts(worker: Worker, { ask, charsets, make }: FontAsk) {
     let fonts: PageFont[] = []
+    let made: FontAnswer['made'] = []
     try {
-      fonts = await inTime(import('./missingFonts').then((m) => m.findPageFonts(charsets)))
+      ;[fonts, made] = await inTime(import('./missingFonts').then((m) => Promise.all([m.findPageFonts(charsets), m.makeFonts(make)])))
     } catch (err) {
       console.warn('No fonts for this PDF', err)
     }
-    if (this.worker === worker) worker.postMessage({ answer: ask, fonts } satisfies FontAnswer)
+    if (this.worker === worker) worker.postMessage({ answer: ask, fonts, made } satisfies FontAnswer)
   }
 
   /** Draw what edits wrote. It stays written even when it can't be drawn. */
