@@ -134,6 +134,16 @@ impl WordView {
         self.history.seal();
     }
 
+    /// `pos`, or an edge of the form field it's inside: the marks that make up the field aren't
+    /// places to edit.
+    fn off_field(&self, pos: Pos, forward: bool) -> Pos {
+        let Some(p) = pos::para(self.blocks(self.story), &pos.path) else { return pos };
+        match super::resolve::form_fields(p).iter().find(|f| f.start < pos.offset && pos.offset < f.end) {
+            Some(f) => Pos::new(pos.path, if forward { f.end } else { f.start }),
+            None => pos,
+        }
+    }
+
     /// A selection with both ends on paragraphs that exist, at offsets they have.
     pub(crate) fn clamp(&self, sel: Selection) -> Selection {
         let blocks = self.blocks(self.story);
@@ -231,8 +241,7 @@ impl WordView {
         match self.story {
             StoryId::Body => {
                 let si = self.sections.iter().position(|s| path.0[0] >= s.first && path.0[0] <= s.last).unwrap_or(0);
-                let page = self.page_at(si, y);
-                let p = &self.pages[page];
+                let (page, p) = self.part_at(si, y);
                 (page, p.body_y - p.top)
             }
             StoryId::Story(_) => (self.story_page, 0.0),
@@ -338,7 +347,7 @@ impl WordView {
                     if line.ends == LineEnd::Wrap {
                         pb.layout.offset_at(&mut ctx, &pb.spec, li, f64::MAX)
                     } else {
-                        line.end.saturating_sub(if line.ends == LineEnd::Para { 0 } else { 1 })
+                        line.text_end
                     }
                 };
                 Pos::new(focus.path.clone(), off)
@@ -360,6 +369,8 @@ impl WordView {
     }
 
     fn apply_move(&mut self, target: Pos, extend: bool) {
+        let forward = target > self.sel.focus;
+        let target = self.off_field(target, forward);
         let anchor = if extend { self.sel.anchor.clone() } else { target.clone() };
         self.sel = Selection { anchor, focus: target };
         self.pending = None;
@@ -375,10 +386,14 @@ impl WordView {
         let (cx, li) = pb.layout.caret(&mut ctx, &pb.spec, at.offset, false);
         let x = goal.unwrap_or(dx + cx);
         self.goal_x = Some(x);
-        let next_line = if down { li + 1 } else { li.wrapping_sub(1) };
-        if next_line < pb.layout.lines.len() {
+        let mut next_line = if down { li + 1 } else { li.wrapping_sub(1) };
+        while next_line < pb.layout.lines.len() {
             let off = pb.layout.offset_at(&mut ctx, &pb.spec, next_line, x - dx);
-            return Some(Pos::new(at.path.clone(), off));
+            // A content control can go over lines without a place for the caret in it.
+            if !down || off > at.offset {
+                return Some(Pos::new(at.path.clone(), off));
+            }
+            next_line += 1;
         }
         let blocks = self.blocks(self.story);
         let other = if down { pos::next_para(blocks, &at.path) } else { pos::prev_para(blocks, &at.path) };
@@ -955,6 +970,7 @@ impl WordView {
         match plan {
             Plan::Unlist => self.list(None),
             Plan::Range(other) if other != at => {
+                let other = self.off_field(other, forward);
                 let range = Selection { anchor: at, focus: other };
                 let e = self.delete_sel_to(&range, forward);
                 self.apply_nonempty(e, if word { None } else { Some("deleting") });
@@ -1421,7 +1437,7 @@ impl WordView {
         let within = |v: Option<i64>, least: i64| v.map(|v| v.clamp(least, MOST));
         let (left, right, first_line) = (within(set.left, -MOST), within(set.right, -MOST), within(set.first_line, -MOST));
         self.change_props(&|view, p| {
-            let now = view.indents_of(p);
+            let now = view.indents_of(None, p);
             let (start, end, now_start) = if view.is_rtl(&p.props) { (right, left, now.right) } else { (left, right, now.left) };
             let mut props = p.props.clone();
             if start.is_some() || first_line.is_some() {
@@ -1568,7 +1584,7 @@ impl WordView {
         } else {
             let step = Emu::from_inches(0.5).0;
             self.change_props(&|view, p| {
-                let now = view.indents_of(p);
+                let now = view.indents_of(None, p);
                 let start = Emu::from_twips(if view.is_rtl(&p.props) { now.right } else { now.left }).0;
                 // Not into the margin, unless it's there already.
                 let edge = (start + step * delta as i64).max(start.min(0));

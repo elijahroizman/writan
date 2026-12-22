@@ -57,6 +57,8 @@ pub struct CellLook {
     pub fill: Option<String>,
     /// Top, right, bottom, left.
     pub borders: [Option<BorderLine>; 4],
+    /// Lines across the cell: from its top left corner, and from its top right.
+    pub diagonals: [Option<BorderLine>; 2],
     /// Top, right, bottom, left padding.
     pub margins: [f64; 4],
     /// 0 top, 1 middle, 2 bottom.
@@ -77,6 +79,11 @@ pub trait Resolver {
     /// Layout for preserved markup with a read-only preview. Its paths are local to the preview.
     fn preview(&mut self, _ctx: &mut Ctx, _cache: &mut Cache, _path: &Path, _blocks: &[Block], _width: f64) -> FlowLayout {
         FlowLayout::default()
+    }
+    /// Between two paragraphs, the larger of the space after the first and the space before the
+    /// second (Word), rather than both (PowerPoint).
+    fn larger_spacing(&self) -> bool {
+        false
     }
     /// Whether `para()` constructs a fresh transient `Arc<ParaSpec>` on every call instead of
     /// reusing shared specs across passes. When true, [`Cache`] skips pointer-keyed `by_spec`
@@ -407,7 +414,7 @@ pub fn layout_from(
         path.push(first + i as u32);
         out.push(layout_block(ctx, cache, resolver, block, Path(path), width));
     }
-    let height = restack(&mut out);
+    let height = restack(&mut out, resolver.larger_spacing());
     FlowLayout { blocks: out, height }
 }
 
@@ -440,15 +447,16 @@ pub fn layout_block(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolve
     }
 }
 
-/// Places laid-out blocks one under another (Word adds the space after one paragraph and the
-/// space before the next) and answers the flow's height.
-pub fn restack(blocks: &mut [BlockBox]) -> f64 {
+/// Places laid-out blocks one under another, with the space between two paragraphs as
+/// [`Resolver::larger_spacing`] says, and answers the flow's height.
+pub fn restack(blocks: &mut [BlockBox], larger_spacing: bool) -> f64 {
     let mut y = 0.0;
-    let mut prev_after = 0.0;
+    let mut prev_after: f64 = 0.0;
     for b in blocks {
         match b {
             BlockBox::Para(p) => {
-                y += prev_after + p.spec.space_before;
+                let before = p.spec.space_before;
+                y += if larger_spacing { prev_after.max(before) } else { prev_after + before };
                 prev_after = p.spec.space_after;
                 p.y = y;
                 y += p.layout.height;
@@ -723,7 +731,7 @@ pub fn update_table_cell(
                 *prev = new_box;
             }
             if !same_inner {
-                cell.content.height = restack(&mut cell.content.blocks);
+                cell.content.height = restack(&mut cell.content.blocks, resolver.larger_spacing());
             }
         } else {
             cell.content = layout(ctx, cache, resolver, &cell_model.blocks, &container, inner_width);

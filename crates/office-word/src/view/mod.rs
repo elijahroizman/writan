@@ -14,7 +14,8 @@ pub mod history;
 pub mod math;
 pub(crate) mod notes;
 mod paginate;
-pub mod resolve;
+pub mod parts;
+mod resolve;
 mod state;
 mod toc;
 mod track;
@@ -26,7 +27,7 @@ use office_core::xml::ns;
 use office_core::{Compiler, Docx};
 use office_engine::display::{self, Item, Objects};
 use office_engine::edit::Splice;
-use office_engine::flow::{self, BlockBox, Cache, FlowLayout};
+use office_engine::flow::{self, BlockBox, Cache, FlowLayout, Resolver};
 use office_engine::history::{History, Step};
 use office_engine::measure::{Measure, Measurer};
 use office_engine::para::{Ctx, Styles};
@@ -128,6 +129,8 @@ pub struct Page {
     /// Where the body's text starts on the page.
     pub body_x: f64,
     pub body_y: f64,
+    /// The table header rows shown again above the body's text, as (flow y, height).
+    pub repeat: Option<(f64, f64)>,
     pub header: Option<usize>,
     pub footer: Option<usize>,
     /// The footnotes on this page, in order: those continuing from the page before, then those
@@ -141,6 +144,43 @@ pub struct Page {
     /// on the page the first one starts.
     pub endnotes: Vec<NoteSlice>,
     pub endnotes_y: f64,
+    /// The sections that go on under this one on the same page (Word's continuous breaks).
+    pub more: Vec<PagePart>,
+    /// While paginating: this one goes on under the page before it.
+    pub(crate) joins: bool,
+}
+
+/// A stretch of a section on a page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PagePart {
+    pub section: usize,
+    pub top: f64,
+    pub bottom: f64,
+    pub body_x: f64,
+    pub body_y: f64,
+    pub content_bottom: f64,
+}
+
+impl Page {
+    /// The page's own section.
+    fn part(&self) -> PagePart {
+        let Page { section, top, bottom, body_x, body_y, content_bottom, .. } = *self;
+        PagePart { section, top, bottom, body_x, body_y, content_bottom }
+    }
+
+    /// Every section on the page, from the top down.
+    pub fn parts(&self) -> impl Iterator<Item = PagePart> + '_ {
+        std::iter::once(self.part()).chain(self.more.iter().copied())
+    }
+
+    fn last_part(&self) -> PagePart {
+        self.more.last().copied().unwrap_or_else(|| self.part())
+    }
+
+    /// The part at `y` on the page: the last that starts above it.
+    fn part_at(&self, y: f64) -> PagePart {
+        self.more.iter().rev().find(|p| y >= p.body_y).copied().unwrap_or_else(|| self.part())
+    }
 }
 
 /// A stretch of a note's text on a page, in its flow's coordinates: all of it, or the part that
@@ -1070,6 +1110,7 @@ impl WordView {
                 label_prefix: &[],
                 fields: None,
                 note: None,
+                grid: section.line_pitch.map(emu_px),
                 specs: &mut self.specs,
             };
             let flow = match old_flows.get_mut(i).and_then(Option::take) {
@@ -1292,7 +1333,7 @@ impl WordView {
         let mut min_block = u32::MAX;
         let mut max_block = 0u32;
         let mut found = false;
-        for p in &self.pages[lo_page..=hi_page] {
+        for p in self.pages[lo_page..=hi_page].iter().flat_map(Page::parts) {
             // Skip notes-only continuation pages that carry no body slice.
             if p.bottom <= p.top + 0.01 {
                 continue;
@@ -1324,7 +1365,7 @@ impl WordView {
     pub fn split_paragraphs(&self) -> Vec<SplitParagraph> {
         // Each paragraph met, with its height.
         let mut met: Vec<(SplitParagraph, f64)> = Vec::new();
-        for (index, p) in self.pages.iter().enumerate() {
+        for (index, p) in self.pages.iter().enumerate().flat_map(|(i, p)| p.parts().map(move |part| (i, part))) {
             if p.bottom <= p.top + 0.01 {
                 continue;
             }
@@ -1419,6 +1460,7 @@ impl WordView {
             label_prefix: &[],
             fields: Some(PageFields { page: 1, pages: 1, format: "decimal" }),
             note: None,
+            grid: None,
             specs,
         };
         let flow = flow::layout(&mut ctx, cache, &mut r, blocks, &[], width);
@@ -1461,8 +1503,17 @@ impl WordView {
         let dynamic = blocks_have_page_fields(blocks);
         let labels = HashMap::new();
         let mut ctx = Ctx { host, measure, styles };
-        let mut r =
-            WordResolver { doc, extras, story: blocks, labels: &labels, label_prefix: &[], fields: Some(fields), note: None, specs };
+        let mut r = WordResolver {
+            doc,
+            extras,
+            story: blocks,
+            labels: &labels,
+            label_prefix: &[],
+            fields: Some(fields),
+            note: None,
+            grid: None,
+            specs,
+        };
         let flow = std::sync::Arc::new(flow::layout(&mut ctx, cache, &mut r, blocks, &[], width));
         if !dynamic {
             self.story_cache.insert_header(key, flow.height, Some(flow.clone()));
@@ -1495,6 +1546,7 @@ impl WordView {
             label_prefix: &[],
             fields: None,
             note: Some((&n.id, n.kind)),
+            grid: None,
             specs,
         };
         let flow = flow::layout(&mut ctx, cache, &mut r, blocks, &[], width);
@@ -1610,7 +1662,6 @@ impl WordView {
                 items: out,
             });
         }
-        let sf = &self.sections[p.section];
         let blocks = match &self.doc.body {
             Body::Flow { blocks } => blocks.as_slice(),
             _ => &[],
@@ -1619,18 +1670,34 @@ impl WordView {
         let mut objects = PageObjects { doc: &self.doc, story: StoryId::Body };
         let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
         let mut foreground = Vec::new();
-        paint_floating(&mut ctx, &self.doc, &p, blocks, &sf.flow, &mut items, &mut foreground);
-        display::paint_flow(
-            &mut ctx,
-            &sf.flow,
-            p.body_x,
-            p.body_y - p.top,
-            (p.top, p.bottom),
-            &mut display::Sink { objects: &mut objects, links: &links, out: &mut items },
-        );
-        if !self.specs.hide_markup {
-            // Word's change bars: a line in the margin beside each line with a tracked change.
-            change_bars(blocks, &sf.flow, p.body_x - 12.0, p.body_y - p.top, (p.top, p.bottom), &mut items);
+        for part in p.parts() {
+            let sf = &self.sections[part.section];
+            // The part's section at the top of the page, for drawings placed from the margins.
+            let own = Page { top: part.top - (part.body_y - p.body_y), bottom: part.bottom, body_x: part.body_x, ..p.clone() };
+            paint_floating(&mut ctx, &self.doc, &own, blocks, &sf.flow, &mut items, &mut foreground);
+            // Only a page's own section can start inside a table.
+            if let Some((y, height)) = p.repeat.filter(|_| part.section == p.section) {
+                display::paint_flow(
+                    &mut ctx,
+                    &sf.flow,
+                    part.body_x,
+                    part.body_y - height - y,
+                    (y, y + height),
+                    &mut display::Sink { objects: &mut objects, links: &links, out: &mut items },
+                );
+            }
+            display::paint_flow(
+                &mut ctx,
+                &sf.flow,
+                part.body_x,
+                part.body_y - part.top,
+                (part.top, part.bottom),
+                &mut display::Sink { objects: &mut objects, links: &links, out: &mut items },
+            );
+            if !self.specs.hide_markup {
+                // Word's change bars: a line in the margin beside each line with a tracked change.
+                change_bars(blocks, &sf.flow, part.body_x - 12.0, part.body_y - part.top, (part.top, part.bottom), &mut items);
+            }
         }
         items.extend(foreground);
         self.paint_footnotes(host, &p, &mut items);
@@ -1662,9 +1729,9 @@ impl WordView {
 
     // ---- positions on pages ----
 
-    /// The page of section `si` showing flow position `y`.
-    pub(crate) fn page_at(&self, si: usize, y: f64) -> usize {
-        page_at(&self.pages, si, y)
+    /// The page of section `si` showing flow position `y`, and what it shows of the section.
+    pub(crate) fn part_at(&self, si: usize, y: f64) -> (usize, PagePart) {
+        part_at(&self.pages, si, y)
     }
 
     /// Where on which page a flow position of section `si` is drawn.
@@ -2009,6 +2076,15 @@ impl WordView {
         let p = self.pages.get(page)?.clone();
         match self.story {
             StoryId::Body => {
+                // A click on a header row repeated at the top of the page is a click on the real one.
+                let repeated =
+                    p.repeat.map(|(flow_y, height)| (flow_y, y - (p.body_y - height))).filter(|(_, dy)| *dy >= 0.0 && y < p.body_y);
+                if let Some((flow_y, dy)) = repeated {
+                    let WordView { sections, measure, styles, .. } = self;
+                    let mut ctx = Ctx { host, measure, styles };
+                    return hit_flow(&mut ctx, &sections[p.section].flow, x - p.body_x, flow_y + dy);
+                }
+                let p = p.part_at(y);
                 let fy = (y - p.body_y + p.top).clamp(p.top, (p.bottom - 0.01).max(p.top));
                 let fx = x - p.body_x;
                 let WordView { sections, measure, styles, .. } = self;
@@ -2043,9 +2119,12 @@ impl WordView {
     /// Whether a point on a page is in its header or footer area (above the body or below it).
     pub fn in_header_footer(&self, page: usize, y: f64) -> Option<StoryKind> {
         let p = self.pages.get(page)?;
-        if y < p.body_y {
+        let last = p.last_part();
+        if y < p.body_y - p.repeat.map_or(0.0, |(_, height)| height) {
             Some(StoryKind::Header)
-        } else if y > p.body_y + (p.bottom - p.top).max(0.0) && y > p.height - emu_px(self.sections[p.section].section.margin_bottom) {
+        } else if y > last.body_y + (last.bottom - last.top).max(0.0)
+            && y > p.height - emu_px(self.sections[p.section].section.margin_bottom)
+        {
             Some(StoryKind::Footer)
         } else {
             None
@@ -2118,9 +2197,13 @@ fn change_bars(blocks: &[Block], flow: &FlowLayout, bar_x: f64, y: f64, rows: (f
                         continue;
                     }
                     let hit = changed_row
-                        || ranges
-                            .iter()
-                            .any(|&(a, b)| if a == b { line.start <= a && a <= line.end } else { a < line.end && b > line.start });
+                        || ranges.iter().any(|&(a, b)| {
+                            if a == b {
+                                line.start <= a && a <= line.end
+                            } else {
+                                a < line.end.max(line.start + 1) && b > line.start
+                            }
+                        });
                     if hit {
                         let (y1, y2) = (display::r(y + top), display::r(y + top + line.height));
                         out.push(Item::Line {
@@ -2256,7 +2339,7 @@ fn relayout_in_place(
     }
     // When every replaced block kept its exact height and break geometry, every block's `y` and
     // the total section height are unchanged, so restacking the whole section is unnecessary.
-    let height = if same_breaks { old.flow.height } else { flow::restack(&mut old.flow.blocks) };
+    let height = if same_breaks { old.flow.height } else { flow::restack(&mut old.flow.blocks, r.larger_spacing()) };
     (FlowLayout { blocks: old.flow.blocks, height }, same_breaks)
 }
 #[allow(clippy::too_many_arguments)]
@@ -2317,7 +2400,7 @@ fn relayout(
         };
         out.push(b);
     }
-    let height = flow::restack(&mut out);
+    let height = flow::restack(&mut out, r.larger_spacing());
     same_breaks &= height == old_height;
     (FlowLayout { blocks: out, height }, same_breaks)
 }
@@ -2337,21 +2420,22 @@ fn same_labels(b: &BlockBox, labels: &HashMap<Path, String>, prefix: &[u32]) -> 
     }
 }
 
-/// The page of section `si` showing flow position `y`.
-fn page_at(pages: &[Page], si: usize, y: f64) -> usize {
-    let start = pages.partition_point(|p| p.section < si);
-    if start >= pages.len() || pages[start].section != si {
-        return 0;
+/// The page of section `si` showing flow position `y`, and what it shows of the section.
+fn part_at(pages: &[Page], si: usize, y: f64) -> (usize, PagePart) {
+    let part = |p: &Page| p.parts().find(|part| part.section == si);
+    let start = pages.partition_point(|p| p.last_part().section < si);
+    let end = start + pages[start..].partition_point(|p| p.section <= si);
+    if start == end || part(&pages[start]).is_none() {
+        return (0, pages[0].part());
     }
-    let end = start + pages[start..].partition_point(|p| p.section == si);
-    let idx = start + pages[start..end].partition_point(|p| y >= p.bottom - 0.01);
-    idx.min(end - 1)
+    let idx = start + pages[start..end].partition_point(|p| part(p).is_some_and(|part| y >= part.bottom - 0.01));
+    let idx = idx.min(end - 1);
+    (idx, part(&pages[idx]).unwrap_or_else(|| pages[idx].part()))
 }
 
 /// Where on which page a flow position of section `si` is drawn.
 fn to_page(pages: &[Page], si: usize, x: f64, y: f64) -> (usize, f64, f64) {
-    let page = page_at(pages, si, y);
-    let p = &pages[page];
+    let (page, p) = part_at(pages, si, y);
     (page, p.body_x + x, p.body_y + y - p.top)
 }
 
@@ -2394,7 +2478,7 @@ impl Objects for PageObjects<'_> {
         if let Some(Inline::Raw { xml }) = p.content.get(inline as usize) {
             if let Some((key, l)) = math::layout_keyed(xml) {
                 let id = format!("{}:{}", para.0.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("."), inline);
-                out.push(math::paint(key, &l, &math::color(xml), (x, y, w, h), Some(id)));
+                out.push(math::paint(ctx, key, &l, &math::color(xml), (x, y, w, h), Some(id)));
                 return;
             }
             self.diagram(ctx, xml, (x, y, w, h), out);
@@ -2411,7 +2495,7 @@ impl Objects for PageObjects<'_> {
 
     fn preview_raw(&mut self, ctx: &mut Ctx, xml: &office_core::xml::Element, rect: display::Rect, out: &mut Vec<Item>) {
         if let Some((key, l)) = math::layout_keyed(xml) {
-            out.push(math::paint(key, &l, &math::color(xml), rect, None));
+            out.push(math::paint(ctx, key, &l, &math::color(xml), rect, None));
             return;
         }
         self.diagram(ctx, xml, rect, out);
@@ -2443,22 +2527,22 @@ struct NoteObjects<'a> {
 }
 
 impl Objects for NoteObjects<'_> {
-    fn object(&mut self, _: &mut Ctx, para: &Path, inline: u32, rect: display::Rect, out: &mut Vec<Item>) {
-        paint_image(self.blocks, para, inline, rect, out);
+    fn object(&mut self, ctx: &mut Ctx, para: &Path, inline: u32, rect: display::Rect, out: &mut Vec<Item>) {
+        paint_image(ctx, self.blocks, para, inline, rect, out);
     }
 
     fn preview_image(&mut self, img: &office_core::model::Image, (x, y, w, h): display::Rect, out: &mut Vec<Item>) {
         out.push(Item::Image { x, y, w, h, media: img.media.clone(), crop: image_crop(img), id: None });
     }
 
-    fn preview_raw(&mut self, _: &mut Ctx, xml: &office_core::xml::Element, rect: display::Rect, out: &mut Vec<Item>) {
+    fn preview_raw(&mut self, ctx: &mut Ctx, xml: &office_core::xml::Element, rect: display::Rect, out: &mut Vec<Item>) {
         if let Some((key, l)) = math::layout_keyed(xml) {
-            out.push(math::paint(key, &l, &math::color(xml), rect, None));
+            out.push(math::paint(ctx, key, &l, &math::color(xml), rect, None));
         }
     }
 }
 
-fn paint_image(blocks: &[Block], para: &Path, inline: u32, (x, y, w, h): display::Rect, out: &mut Vec<Item>) {
+fn paint_image(ctx: &mut Ctx, blocks: &[Block], para: &Path, inline: u32, (x, y, w, h): display::Rect, out: &mut Vec<Item>) {
     let Some(p) = pos::para(blocks, para) else { return };
     let id = format!("{}:{}", para.0.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("."), inline);
     match p.content.get(inline as usize) {
@@ -2467,7 +2551,7 @@ fn paint_image(blocks: &[Block], para: &Path, inline: u32, (x, y, w, h): display
         }
         Some(Inline::Raw { xml }) => {
             if let Some((key, l)) = math::layout_keyed(xml) {
-                out.push(math::paint(key, &l, &math::color(xml), (x, y, w, h), Some(id)));
+                out.push(math::paint(ctx, key, &l, &math::color(xml), (x, y, w, h), Some(id)));
             }
         }
         _ => {}
@@ -2755,7 +2839,8 @@ mod track_tests;
 fn footnotes_y(p: &Page) -> f64 {
     let total: f64 = p.footnotes.iter().map(|s| s.bottom - s.top).sum();
     // Below the body even when a page's first line and its notes don't fit together.
-    (p.notes_bottom - total).max(p.body_y + p.content_bottom - p.top + NOTE_SEPARATOR)
+    let last = p.last_part();
+    (p.notes_bottom - total).max(last.body_y + last.content_bottom - last.top + NOTE_SEPARATOR)
 }
 
 /// The notes painted on a page, each with the page y of its flow's top.

@@ -525,8 +525,13 @@ pub fn look(paint: &Paint, t: &Table, style: &TableStyle, width: f64) -> TableLo
                 .iter()
                 .enumerate()
                 .map(|(c, cell)| {
-                    let mut look =
-                        CellLook { fill: behind.clone(), borders: [None, None, None, None], margins: [4.8, 9.6, 4.8, 9.6], valign: 0 };
+                    let mut look = CellLook {
+                        fill: behind.clone(),
+                        diagonals: [None, None],
+                        borders: [None, None, None, None],
+                        margins: [4.8, 9.6, 4.8, 9.6],
+                        valign: 0,
+                    };
                     let last_row = r + cell.row_span.max(1) as usize >= rows;
                     let last_col = c + cell.col_span.max(1) as usize >= ncols;
                     for name in parts_for(t, r, c) {

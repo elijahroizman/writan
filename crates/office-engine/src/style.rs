@@ -7,6 +7,7 @@ use office_core::model::{Baseline, RunProps, Strike};
 use office_core::symbols;
 use serde::Serialize;
 
+use crate::flow::BorderLine;
 use crate::measure::Font;
 
 /// Resolved text formatting.
@@ -16,6 +17,8 @@ pub struct TextStyle {
     pub font: Font,
     pub color: Rgba,
     pub highlight: Option<Rgba>,
+    /// A box drawn around the text (Word's `w:bdr`).
+    pub frame: Option<Box<BorderLine>>,
     /// Word's underline name (`single`, `double`, `wave`…), if underlined.
     pub underline: Option<String>,
     pub strike: Option<Strike>,
@@ -29,6 +32,8 @@ pub struct TextStyle {
     /// Size before superscript or subscript shrank it, in pixels: where the line's height and the
     /// raised or lowered baseline come from.
     pub full_px: f64,
+    /// In a run marked right to left (`w:rtl`), which orders numbers joined by a slash its own way.
+    pub rtl: bool,
     /// Extra space after each character, in pixels.
     pub letter_spacing: f64,
 }
@@ -53,6 +58,7 @@ impl TextStyle {
             },
             color: props.color.as_ref().map(color).unwrap_or(Rgba { rgb: Rgb::BLACK, alpha: 1.0 }),
             highlight: props.highlight.as_ref().map(color),
+            frame: None,
             underline: props.underline.clone().filter(|u| u != "none"),
             strike: props.strike.filter(|s| *s != Strike::None),
             baseline: props.baseline,
@@ -61,6 +67,7 @@ impl TextStyle {
             symbols: drawn.map(|_| family.to_string()),
             link: false,
             full_px,
+            rtl: props.rtl == Some(true),
             letter_spacing: 0.0,
         }
     }
