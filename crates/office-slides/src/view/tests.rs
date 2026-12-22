@@ -414,6 +414,50 @@ fn chart_theme_override_colors_the_series() {
     assert!(info.contains("#123456"), "the inspector shows the same color: {info}");
 }
 
+/// Each part of a chart has its own text color, size and weight, over the whole chart's.
+#[test]
+fn chart_parts_keep_their_own_text_look() {
+    let text = |size: u32, color: &str| {
+        format!(
+            r#"<c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz="{size}"><a:solidFill><a:srgbClr val="{color}"/></a:solidFill></a:defRPr></a:pPr></a:p></c:txPr>"#
+        )
+    };
+    let series = CHART_SERIES.replace("<c:cat>", &format!(r#"<c:dLbls>{}<c:showVal val="1"/></c:dLbls><c:cat>"#, text(900, "000003")));
+    let groups = format!(
+        r#"<c:barChart><c:barDir val="col"/>{series}<c:axId val="1"/><c:axId val="2"/></c:barChart>
+           <c:catAx><c:axId val="1"/>{}</c:catAx><c:valAx><c:axId val="2"/>{}</c:valAx>"#,
+        text(600, "000001"),
+        text(750, "000002"),
+    );
+    let run =
+        |color: &str, t: &str| format!(r#"<a:r><a:rPr><a:solidFill><a:srgbClr val="{color}"/></a:solidFill></a:rPr><a:t>{t}</a:t></a:r>"#);
+    let props = format!(
+        r#"<c:title><c:tx><c:rich><a:p>{}{}</a:p><a:p>{}</a:p></c:rich></c:tx></c:title>"#,
+        run("000005", "Rain "),
+        run("000006", "fell"),
+        run("000007", "twice"),
+    );
+    let mut view = SlidesView::open(&chart_deck_with_properties(&groups, false, &props)).unwrap();
+    let items = chart_items(&view.paint(&mut FixedMeasurer::default(), 0));
+    let styles = view.new_styles();
+    let look = |t: &str| {
+        let (y, s) = items.iter().find_map(|i| match i {
+            Item::Text { text, s, y, .. } if text.trim() == t => Some((*y, *s)),
+            _ => None,
+        })?;
+        let style = &styles[s as usize];
+        Some((style.color.clone(), style.font.clone(), y))
+    };
+    for (t, color, px) in [("April", "#000001", "8px"), ("20", "#000002", "10px"), ("95", "#000003", "12px"), ("Rain", "#000005", "24px")] {
+        let (c, font, _) = look(t).unwrap_or_else(|| panic!("no {t}: {:?}", texts(&items)));
+        assert!(c.eq_ignore_ascii_case(color) && font.contains(px), "{t}: {c} {font}");
+    }
+    let (rain, fell, twice) = (look("Rain").unwrap(), look("fell").unwrap(), look("twice").unwrap());
+    assert_eq!(fell.0, "#000006");
+    assert!(rain.1.contains("bold") || rain.1.contains("700"), "{}", rain.1);
+    assert!(rain.2 == fell.2 && twice.2 > rain.2, "a title keeps its lines");
+}
+
 #[test]
 fn imported_scatter_without_x_values_uses_point_numbers() {
     let groups = r#"<c:scatterChart><c:scatterStyle val="marker"/><c:ser><c:yVal><c:numLit><c:ptCount val="3"/>
