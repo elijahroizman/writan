@@ -265,6 +265,8 @@ const MAX_STREAM = 4 << 20
 const MAX_INFLATED = 32 << 20
 /** At most this many objects are read, pages looked at, and letters of each font. */
 const MAX_OBJECTS = 100_000
+/** And this many places of objects are kept. */
+const MAX_ENTRIES = 1_000_000
 const MAX_PAGES = 20_000
 const MAX_LETTERS = 400
 /** How deep forms drawn in forms are looked into. */
@@ -282,8 +284,10 @@ class Pdf {
   private encrypted = false
   private inflated = 0
   private reads = 0
-  private readonly cache = new Map<number, Promise<Value | undefined>>()
-  private readonly streams = new Map<number, Promise<{ data: Uint8Array; offsets: number[] } | null>>()
+  // Everything is read in turn, so what's still being read when it's asked for again needs itself.
+  // It's undefined or null here until it's read, which ends such a loop.
+  private readonly cache = new Map<number, Value | undefined>()
+  private readonly streams = new Map<number, { data: Uint8Array; offsets: number[] } | null>()
   /** Found by looking through the whole file, when its cross-reference table is wrong. */
   private scanned = false
 
@@ -326,6 +330,11 @@ class Pdf {
     return this.trailer.has('Root')
   }
 
+  /** Keeps the first place given for an object: the newest section is read first. */
+  private place(num: number, entry: Entry) {
+    if (!this.entries.has(num) && this.entries.size < MAX_ENTRIES) this.entries.set(num, entry)
+  }
+
   private table(r: Reader) {
     const { b } = this
     for (;;) {
@@ -338,7 +347,7 @@ class Pdf {
         r.skip()
         const kind = b[r.at++]
         if (offset < 0 || (kind !== 0x6e && kind !== 0x66)) return
-        if (!this.entries.has(first + i)) this.entries.set(first + i, kind === 0x6e ? { at: offset } : null)
+        this.place(first + i, kind === 0x6e ? { at: offset } : null)
       }
     }
   }
@@ -349,12 +358,13 @@ class Pdf {
     if (!found || found.dict.get('Type') !== '/XRef') return undefined
     const { dict, data } = found
     const w = dict.get('W')
-    if (!Array.isArray(w) || w.length !== 3 || !w.every((n) => typeof n === 'number')) return undefined
+    if (!Array.isArray(w) || w.length !== 3 || !w.every((n) => typeof n === 'number' && n >= 0 && n <= 8)) return undefined
     const [w0, w1, w2] = w as number[]
     const size = dict.get('Size')
     const index = dict.get('Index')
     const ranges = (Array.isArray(index) ? index : [0, size]).filter((n): n is number => typeof n === 'number')
     const row = w0 + w1 + w2
+    if (!row) return undefined
     let pos = 0
     const field = (width: number, fallback: number) => {
       if (!width) return fallback
@@ -367,9 +377,7 @@ class Pdf {
         const kind = field(w0, 1)
         const a = field(w1, 0)
         const c = field(w2, 0)
-        const num = ranges[k] + i
-        if (this.entries.has(num)) continue
-        this.entries.set(num, kind === 1 ? { at: a } : kind === 2 ? { stream: a, index: c } : null)
+        this.place(ranges[k] + i, kind === 1 ? { at: a } : kind === 2 ? { stream: a, index: c } : null)
       }
     }
     return dict
@@ -446,7 +454,7 @@ class Pdf {
       const num = r.int()
       if (num >= 0 && r.int() >= 0) {
         const old = this.entries.get(num)
-        if (!old || 'at' in old) this.entries.set(num, { at: j + (WHITE[b[j]] ? 1 : 0) })
+        if (old ? 'at' in old : this.entries.size < MAX_ENTRIES) this.entries.set(num, { at: j + (WHITE[b[j]] ? 1 : 0) })
       }
     }
   }
@@ -455,12 +463,11 @@ class Pdf {
   async get(v: Value | undefined, all = false): Promise<Value | undefined> {
     for (let hops = 0; isRef(v) && hops < 8; hops++) {
       const key = v.r * 2 + (all ? 1 : 0)
-      let pending = this.cache.get(key)
-      if (!pending) {
-        pending = this.read(v.r, all)
-        this.cache.set(key, pending)
+      if (!this.cache.has(key)) {
+        this.cache.set(key, undefined)
+        this.cache.set(key, await this.read(v.r, all))
       }
-      v = await pending
+      v = this.cache.get(key)
     }
     return v
   }
@@ -482,29 +489,29 @@ class Pdf {
     return packed && at !== undefined ? new Reader(packed.data, at).value(0, all) : undefined
   }
 
-  private objectStream(num: number) {
-    let pending = this.streams.get(num)
-    if (!pending) {
-      pending = (async () => {
-        const entry = await this.entry(num)
-        const found = entry && 'at' in entry ? await this.streamAt(entry.at) : null
-        if (!found) return null
-        const n = found.dict.get('N')
-        const first = found.dict.get('First')
-        if (typeof n !== 'number' || typeof first !== 'number') return null
-        const head = new Reader(found.data, 0)
-        const offsets: number[] = []
-        for (let i = 0; i < n && i < 100_000; i++) {
-          head.int()
-          const offset = head.int()
-          if (offset < 0) break
-          offsets.push(first + offset)
-        }
-        return { data: found.data, offsets }
-      })()
-      this.streams.set(num, pending)
+  private async objectStream(num: number) {
+    if (!this.streams.has(num)) {
+      this.streams.set(num, null)
+      this.streams.set(num, await this.readObjectStream(num))
     }
-    return pending
+    return this.streams.get(num)
+  }
+
+  private async readObjectStream(num: number) {
+    const entry = await this.entry(num)
+    const found = entry && 'at' in entry ? await this.streamAt(entry.at) : null
+    const n = found?.dict.get('N')
+    const first = found?.dict.get('First')
+    if (!found || typeof n !== 'number' || typeof first !== 'number') return null
+    const head = new Reader(found.data, 0)
+    const offsets: number[] = []
+    for (let i = 0; i < n && i < MAX_OBJECTS; i++) {
+      head.int()
+      const offset = head.int()
+      if (offset < 0) break
+      offsets.push(first + offset)
+    }
+    return { data: found.data, offsets }
   }
 }
 

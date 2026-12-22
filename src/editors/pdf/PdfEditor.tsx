@@ -421,14 +421,12 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
 
   // ── Everything that changes the document goes through here, one at a time.
   const queue = useRef(Promise.resolve())
-  /** The last edit's work without its drawing: once it's done, the edit counts and is in the recovery journal. */
-  const applied = useRef(Promise.resolve())
   const [busy, setBusy] = useState(false)
   const run = useCallback((fn: () => Promise<void>) => {
     inFlightOpsRef.current++
     // It counts as a change from now, so closing the tab asks about it.
     markDirty(tab.id, true)
-    const done = queue.current.then(async () => {
+    const next = queue.current.then(async () => {
       setBusy(true)
       try {
         await fn()
@@ -440,11 +438,6 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         refreshDirty()
       }
     })
-    // The next edit, and a save, wait for this one's drawing.
-    const next = done.then(async () => {
-      await storeRef.current?.engine.drawing
-    })
-    applied.current = done
     queue.current = next
     return next
   }, [markDirty, refreshDirty, tab.id])
@@ -1336,13 +1329,13 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   // ── Shell integration
   /**
    * Finish a drawing or an entry that's still being made, and wait for it to reach the engine. Not
-   * for the drawing of its text, whose font may still be loading: a save waits for that.
+   * for the drawing of its text, whose font may still be loading: the engine's save waits for that.
    */
   const commitPending = async () => {
     commitInk()
     const focus = document.activeElement as HTMLElement | null
     if (stageRef.current?.contains(focus)) focus?.blur()
-    await applied.current
+    await queue.current
   }
   const saveBytes = async () => {
     // Rewriting an unchanged PDF breaks digital signatures and can alter unsupported content.
@@ -1403,6 +1396,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         print: async () => {
           await queue.current
           const s = storeRef.current
+          await s?.engine.drawing
           if (s) await printPdf(s)
         },
         preview: async () => {
@@ -1451,6 +1445,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       await queue.current
       // With nothing unsaved, stop the engine too; it reopens the file when the tab is shown.
       const s = storeRef.current
+      await s?.engine.drawing
       if (!shown && s && store && !isDocDirty() && !inFlightOpsRef.current) {
         history.current = new History()
         refreshDirty()

@@ -223,6 +223,8 @@ try {
     }
   })
   await type('Plain', 'Dvořáček')
+  // Another answer doesn't wait for that font either.
+  await type('Name', 'Šimůnek')
   await page.waitForTimeout(500)
   const state = await page.evaluate(() => {
     const { useWorkspace, getEditor } = window.__workspace
@@ -231,6 +233,15 @@ try {
   })
   assert.ok(state.dirty, 'an answer whose font is loading counts as a change')
   assert.match(state.kept, /Dvořáček/, 'and is kept in case of a crash')
+  assert.match(state.kept, /Šimůnek/, 'and so is the next one')
+  // The whole document, as crash recovery stores it, has the drawings too.
+  await page.evaluate(() => {
+    const { useWorkspace, getEditor } = window.__workspace
+    window.__whole = null
+    void getEditor(useWorkspace.getState().activeId).committedBytes().then((bytes) => (window.__whole = bytes.length))
+  })
+  await page.waitForTimeout(300)
+  assert.equal(await page.evaluate(() => window.__whole), null, 'a copy for crash recovery waits for the drawings')
   assert.equal(state.busy, false, 'at once')
   await page.evaluate(() => void window.__workspace.useWorkspace.getState().closeTab())
   const dialog = page.getByRole('alertdialog')
@@ -243,6 +254,7 @@ try {
   await open(page, file)
   await page.waitForSelector('.pdf-pages canvas')
   assert.ok((await ink(...LATE)) > 60, 'and has it')
+  assert.ok((await ink(...PLACES.Name)) > 60, 'and the one after it')
 
   // Nor does an answer get lost when its drawing fails.
   await page.evaluate(() => {

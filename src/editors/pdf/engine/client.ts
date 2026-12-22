@@ -7,8 +7,17 @@ import { Priority } from './protocol'
 
 export { Priority }
 
-/** How long a PDF waits to open for the fonts its text needs: past this, it opens without them. */
+/** How long to wait for fonts: past this, a PDF opens without them, and typed text stays undrawn. */
 const FONT_WAIT_MS = 10_000
+
+async function inTime<T>(work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error('The fonts took too long')), FONT_WAIT_MS)))
+  return Promise.race([work, late]).finally(() => clearTimeout(timer))
+}
+
+/** What copies the document or part of it, so the text of the edits so far has to be drawn first. */
+const COPIES = new Set<Method>(['save', 'extract', 'flatten', 'duplicate', 'deletePages'])
 
 export class Cancelled extends Error {
   constructor() {
@@ -69,7 +78,7 @@ export class PdfEngine {
   private told = new Set<string>()
   /**
    * Settles once the text of the edits so far is drawn, which can take a font from the computer.
-   * The edits themselves are in by then, so they're recorded first and only drawing waits for this.
+   * The edits themselves are in by then, so more can be made: only what COPIES the text waits for this.
    */
   drawing: Promise<void> | null = null
 
@@ -130,6 +139,7 @@ export class PdfEngine {
   }
 
   async call<M extends Method>(method: M, args: Parameters<Api[M]>, opts: { priority?: number; signal?: AbortSignal } = {}): Promise<Awaited<ReturnType<Api[M]>>> {
+    if (COPIES.has(method)) while (this.drawing) await this.drawing
     if (this.destroyed) throw new Cancelled()
     if (this.suspended || (this.resuming && method !== 'open')) await this.resume()
     return this.send(method, args, opts)
@@ -185,15 +195,10 @@ export class PdfEngine {
   /** Answers the worker, which waits to open a file until it has the fonts its text needs, or none. */
   private async giveFonts(worker: Worker, { ask, wants }: FontAsk) {
     let fonts: PageFont[] = []
-    let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      const { findPageFonts } = await import('./missingFonts')
-      const late = new Promise<PageFont[]>((resolve) => (timer = setTimeout(() => resolve([]), FONT_WAIT_MS)))
-      fonts = await Promise.race([findPageFonts(wants), late])
+      fonts = await inTime(import('./missingFonts').then((m) => m.findPageFonts(wants)))
     } catch (err) {
       console.warn('No fonts for this PDF', err)
-    } finally {
-      clearTimeout(timer)
     }
     if (this.worker === worker) worker.postMessage({ answer: ask, fonts } satisfies FontAnswer)
   }
@@ -202,8 +207,7 @@ export class PdfEngine {
   private async drawText(texts: UndrawnText[]) {
     let missing: string
     try {
-      const { drawTexts } = await import('./textDrawing')
-      const made = await drawTexts(texts)
+      const made = await inTime(import('./textDrawing').then((m) => m.drawTexts(texts)))
       await this.call('drawText', [made.drawings])
       missing = made.missing
     } catch (err) {

@@ -7,8 +7,13 @@ import { isTauri } from '../../../lib/platform'
 import { WESTERN, type FontWant, type PageFont } from './protocol'
 import { JAPANESE, KOREAN, SIMPLIFIED, TRADITIONAL } from './textDrawing'
 
-/** Families by PDFium's number for the script (FontCharset). */
-const FAMILIES: Record<number, string[]> = { 128: JAPANESE, 129: KOREAN, 134: SIMPLIFIED, 136: TRADITIONAL }
+/** Families by PDFium's number for the script (FontCharset). Noto and Source Han are what most Linux systems have. */
+const FAMILIES: Record<number, string[]> = {
+  128: [...JAPANESE, 'Noto Sans CJK JP', 'Noto Sans JP', 'Source Han Sans JP'],
+  129: [...KOREAN, 'Noto Sans CJK KR', 'Noto Sans KR', 'Source Han Sans KR'],
+  134: [...SIMPLIFIED, 'Noto Sans CJK SC', 'Noto Sans SC', 'Source Han Sans CN'],
+  136: [...TRADITIONAL, 'Noto Sans CJK TC', 'Noto Sans TC', 'Source Han Sans TW'],
+}
 
 /** A font for each script asked for. One the computer has no font for is left out. */
 export async function findPageFonts(wants: FontWant[]): Promise<PageFont[]> {
