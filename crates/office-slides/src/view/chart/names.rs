@@ -19,8 +19,8 @@ pub(super) struct Names {
 }
 
 /// The text's own turn, if the file sets one. PowerPoint writes -1000 degrees for "automatic".
-fn turn_of(axis: Option<&Element>) -> Option<f64> {
-    let body = axis?.child(ns::C, "txPr")?.child(ns::A, "bodyPr")?;
+pub(super) fn turn_of(part: Option<&Element>) -> Option<f64> {
+    let body = part?.child(ns::C, "txPr")?.child(ns::A, "bodyPr")?;
     match body.attr("vert") {
         Some("vert270") => return Some(-90.),
         Some("vert") => return Some(90.),
