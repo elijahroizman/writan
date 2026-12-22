@@ -163,6 +163,8 @@ function drawn(e: SlidesEngine, index: number): Drawn {
           boxFill(it, null)
           break
         case 'group': {
+          // A shadow, glow or reflection is a copy of what's there, not more of it.
+          if (it.tint || it.fade) break
           const x = ox + it.x
           const y = oy + it.y
           const box = { x, y, w: it.w, h: it.h }

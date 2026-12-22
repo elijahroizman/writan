@@ -40,6 +40,16 @@ export interface LayerLook {
   line?: boolean
   /** How solid they are together. */
   alpha?: number
+  /** They're drawn in this color, whatever theirs are: a shadow or a glow. */
+  tint?: string
+  /** They're blurred, by this standard deviation. */
+  blur?: number
+  /** The edges of `path` fade out over this far inside it. */
+  soft?: number
+  /** They fade in one direction (a CSS gradient's angle): how far across and how solid that starts, and ends. */
+  fade?: [angle: number, from: number, solid: number, to: number, clear: number]
+  /** They're laid over the page by this matrix, about the layer's top left corner. */
+  m?: [number, number, number, number, number, number]
 }
 
 export interface Painted {
@@ -217,14 +227,29 @@ const mask = (it: { w: number; h: number }, svg: string) =>
 
 /** What a layer does to its items, in CSS. Nothing refers to an element by id: the page has a slide's HTML several times. */
 function layerCss(it: Extract<PaintItem, { t: 'group' }>): string {
-  const css = it.alpha === undefined ? '' : `;opacity:${n(it.alpha)}`
+  let css = it.alpha === undefined ? '' : `;opacity:${n(it.alpha)}`
+  // A share of the size needs more than hundredths.
+  if (it.m) css += `;transform-origin:0 0;transform:matrix(${it.m.map((v) => (Math.round(v * 1e4) / 1e4).toString()).join(',')})`
+  if (it.blur) css += `;filter:blur(${n(it.blur)}px)`
+  if (it.fade) {
+    const [angle, from, solid, to, clear] = it.fade
+    return `${css};-webkit-mask:linear-gradient(${n(angle)}deg,rgba(0,0,0,${n(solid)}) ${n(from * 100)}%,rgba(0,0,0,${n(clear)}) ${n(to * 100)}%)`
+  }
   if (!it.path) return css
+  const d = esc(it.path)
+  if (it.soft) {
+    // The outline drawn in by half of that far, then blurred out to it.
+    return css + mask(it, `%3Cfilter id=%22f%22%3E%3CfeGaussianBlur stdDeviation=%22${n(it.soft / 4)}%22/%3E%3C/filter%3E%3Cmask id=%22m%22%3E%3Cpath fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%22${n(it.soft)}%22 d=%22${d}%22/%3E%3C/mask%3E%3Cg filter=%22url(%23f)%22%3E%3Cpath mask=%22url(%23m)%22 fill=%22%23fff%22 d=%22${d}%22/%3E%3C/g%3E`)
+  }
   if (!it.sw) return `${css};clip-path:path('${esc(it.path)}')`
   return css + mask(it, `%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%22${n(it.sw)}%22${dashAttr(it.dash, '%22')} d=%22${esc(it.path)}%22/%3E`)
 }
 
-/** The items as HTML. `line` says they're what a line is filled with, for dark pages (pageColors.ts). */
-export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUrl, line = false): string {
+/**
+ * The items as HTML. `line` says they're what a line is filled with, for dark pages (pageColors.ts),
+ * and `tint` is the one color a shadow or glow is all drawn in.
+ */
+export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUrl, line = false, tint?: string): string {
   let out = ''
   for (const it of items) {
     switch (it.t) {
@@ -234,6 +259,7 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
         if (it.ws) style += `;word-spacing:${n(it.ws)}px`
         // The engine orders mixed-direction text into pieces that each run one way.
         if (it.rtl) style += ';direction:rtl'
+        if (tint) style += `;color:${esc(tint)};background:none`
         const link = it.link ? ` data-link="${esc(it.link)}"` : ''
         out += `<span class="${styles.prefix}${it.s}${it.link ? ' ln' : ''}" style="${style}"${link}>${esc(it.text)}</span>`
         break
@@ -256,6 +282,15 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
       }
       case 'image': {
         const src = media(it.media)
+        if (tint) {
+          // The color, where the picture isn't clear.
+          if (!src) break
+          const [l, t, r, b] = it.crop ?? [0, 0, 0, 0]
+          const iw = it.w / Math.max(0.01, 1 - l - r)
+          const ih = it.h / Math.max(0.01, 1 - t - b)
+          out += `<div class="rc" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px;-webkit-mask:url('${esc(src)}') ${n(-l * iw)}px ${n(-t * ih)}px/${n(iw)}px ${n(ih)}px no-repeat;background:${esc(tint)}"></div>`
+          break
+        }
         const id = it.id ? ` data-id="${esc(it.id)}"` : ''
         if (!src) {
           out += `<div class="im missing" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px"${id}></div>`
@@ -275,8 +310,10 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
       }
       case 'path': {
         const dash = dashAttr(it.dash, '"')
-        // A path drawn as text (an equation) says so before its fill, for dark pages (pageColors.ts).
-        out += `<svg class="pa" style="left:${n(it.x)}px;top:${n(it.y)}px">${it.ink ? `<path class="ik" fill="${esc(it.fill ?? 'none')}" d="${esc(it.d)}"` : `<path d="${esc(it.d)}" fill="${esc(it.fill ?? 'none')}"`} stroke="${esc(it.stroke ?? 'none')}"${it.sw ? ` stroke-width="${n(it.sw)}"` : ''}${dash}/></svg>`
+        const fill = esc((it.fill && tint) || it.fill || 'none')
+        const stroke = esc((it.stroke && tint) || it.stroke || 'none')
+        // A path drawn as text (an equation) says so before its fill, for dark pages (pageColors.ts), and so does one in a shadow.
+        out += `<svg class="pa" style="left:${n(it.x)}px;top:${n(it.y)}px">${it.ink || tint ? `<path class="${tint ? 'sh' : 'ik'}" fill="${fill}" d="${esc(it.d)}"` : `<path d="${esc(it.d)}" fill="${fill}"`} stroke="${stroke}"${it.sw ? ` stroke-width="${n(it.sw)}"` : ''}${dash}/></svg>`
         break
       }
       case 'group': {
@@ -285,7 +322,7 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
         if (it.fh || it.fv) tf.push(`scale(${it.fh ? -1 : 1},${it.fv ? -1 : 1})`)
         const cls = `gr${it.clip ? ' clip' : ''}${it.id === 'hf-dim' ? ' dim' : ''}`
         const id = it.id ? ` data-id="${esc(it.id)}"` : ''
-        out += `<div class="${cls}" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px${tf.length ? `;transform:${tf.join(' ')}` : ''}${layerCss(it)}"${id}>${itemsHtml(it.items, styles, media, line || !!it.line)}</div>`
+        out += `<div class="${cls}" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px${tf.length ? `;transform:${tf.join(' ')}` : ''}${layerCss(it)}"${id}>${itemsHtml(it.items, styles, media, line || !!it.line, it.tint ?? tint)}</div>`
         break
       }
     }

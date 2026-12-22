@@ -113,6 +113,27 @@ function familyBucket(raw: string): string | null {
   }
 }
 
+/** The bundled fonts' names on the page (src/engine/fonts/fonts.css). */
+const PAGE_NAMES: Record<string, string> = {
+  carlito: 'Carlito',
+  caladea: 'Caladea',
+  'liberation-sans': 'Liberation Sans',
+  'liberation-serif': 'Liberation Serif',
+  'liberation-mono': 'Liberation Mono',
+}
+
+/** A style's font as the PDF draws it: itself where it's installed, or the bundled one that stands in for it. */
+export async function pdfFont(css: string): Promise<string> {
+  const { buckets, families, bold, italic } = parseStyleFonts(css)
+  if (isTauri) {
+    const variant = bold && italic ? 'bold-italic' : bold ? 'bold' : italic ? 'italic' : 'regular'
+    for (const name of systemFamilies(families)) if (await systemFont(name, variant)) return css
+  }
+  const name = PAGE_NAMES[buckets[0]]
+  const size = /\d+(?:\.\d+)?(?:px|pt)/.exec(css)?.[0]
+  return name && size ? `${italic ? 'italic ' : ''}${bold ? 'bold ' : ''}${size} "${name}"` : css
+}
+
 function parseStyleFonts(css: string): { buckets: string[]; families: string; bold: boolean; italic: boolean } {
   let bold = false
   let italic = false

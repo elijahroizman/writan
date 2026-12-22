@@ -140,6 +140,22 @@ pub struct Layer {
     /// How solid they are together, from 0 to 1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alpha: Option<f64>,
+    /// They're drawn in this color, whatever theirs are: a shadow or a glow.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tint: Option<String>,
+    /// They're blurred, by this standard deviation.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub blur: f64,
+    /// The edges of `path` fade out over this far inside it.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub soft: f64,
+    /// They fade in one direction (as a CSS gradient's angle): how far across and how solid that
+    /// starts, and ends, from 0 to 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fade: Option<[f64; 5]>,
+    /// They're laid over the page by this matrix, about the layer's top left corner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub m: Option<[f64; 6]>,
     pub items: Vec<Item>,
 }
 

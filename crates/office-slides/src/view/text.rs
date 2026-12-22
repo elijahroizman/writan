@@ -525,6 +525,8 @@ fn para_spec(
 ) -> ParaSpec {
     let scale = body.font_scale;
     let inherited_spacing = levels.iter().rev().find_map(|l| letter_spacing(l.child(ns::A, "defRPr")?));
+    let casts = |p: &Element| p.child(ns::A, "effectLst").map(|_| super::effects::of_text(paint, p));
+    let inherited_shadow = levels.iter().rev().find_map(|l| casts(l.child(ns::A, "defRPr")?)).flatten();
     // `own` is a run's or field's `a:rPr`, for what the model doesn't hold.
     let style_of = |ctx: &mut Ctx, props: &RunProps, link: Link, own: Option<&Element>| -> StyleId {
         let mut props = props.clone();
@@ -545,6 +547,7 @@ fn para_spec(
         let mut s = TextStyle::from_props(&props, DEFAULT_PX * scale, &|c| paint.color(c));
         s.link = link != Link::No;
         s.letter_spacing = own.and_then(letter_spacing).or(inherited_spacing).unwrap_or(0.0);
+        s.shadow = own.and_then(casts).unwrap_or(inherited_shadow);
         ctx.styles.add(ctx.measure, s)
     };
     let first_props = runs.first().cloned().unwrap_or_default();

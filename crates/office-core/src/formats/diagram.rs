@@ -70,7 +70,9 @@ fn split_text(sp: &Element) -> Vec<Element> {
         .with_child(xfrm)
         .with_child(Element::new(ns::A, "prstGeom").with_attr("", "prst", "rect").with_child(Element::new(ns::A, "avLst")))
         .with_child(Element::new(ns::A, "noFill"))
-        .with_child(Element::new(ns::A, "ln").with_child(Element::new(ns::A, "noFill")));
+        .with_child(Element::new(ns::A, "ln").with_child(Element::new(ns::A, "noFill")))
+        // The shape under it has the style's shadow. The text would have it too, with no fill.
+        .with_child(Element::new(ns::A, "effectLst"));
     let mut text = Element::new(ns::DSP, "sp");
     for c in sp.elements() {
         if c.is(ns::DSP, "spPr") {

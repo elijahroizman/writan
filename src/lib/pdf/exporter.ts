@@ -446,6 +446,28 @@ async function resolveImageDimensions(bytes: Uint8Array, mime: string): Promise<
 
 type PaintStyles = Pick<StyleSheet, 'style'>
 
+/** Draws the items' shadows and other effects as pictures (effects.ts), once any has one. */
+function effectsFor(styles: PaintStyles, lookup: MediaLookup, extra: Map<string, Uint8Array>) {
+  let drawer: import('./effects').EffectPictures | undefined
+  return {
+    async replace(items: PaintItem[], signal?: AbortSignal): Promise<PaintItem[]> {
+      if (!drawer && !hasEffects(items)) return items
+      drawer ??= new (await import('./effects')).EffectPictures(styles, lookup, extra, (text) => !RASTER_TEXT_RE.test(text), (canvas, color) => {
+        const ctx = canvas.getContext('2d')!
+        ctx.fillStyle = color
+        return textMask(ctx, canvas.width, canvas.height)
+      })
+      return drawer.replace(items, signal)
+    },
+    dispose: () => drawer?.dispose(),
+  }
+}
+
+const hasEffects = (items: PaintItem[]): boolean =>
+  items.some((it) => it.t === 'group' && (!!(it.tint || it.blur || it.soft || it.fade) || hasEffects(it.items)))
+
+type MediaLookup = (id: string) => { bytes: Uint8Array | undefined; type: string } | null
+
 interface CollectContext {
   usedStyleIds: Set<number>
   texts: string[]
@@ -498,7 +520,7 @@ function buildStyleTable(styleSheet: PaintStyles, usedStyleIds: Set<number>): { 
 
 async function resolveMediaPack(
   keys: Set<string>,
-  lookup: (id: string) => { bytes: Uint8Array | undefined; type: string } | null,
+  lookup: MediaLookup,
   extraEntries: ReadonlyMap<string, Uint8Array> = new Map(),
   signal?: AbortSignal,
 ): Promise<{ pack: Uint8Array; hasSvg: boolean }> {
@@ -1037,11 +1059,17 @@ export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, titl
     const { WordEngine } = await import('../../engine/word/engine')
     word = await WordEngine.open(source.length ? source : null)
   }
+  const lookup: MediaLookup = (id) => {
+    if ('pages' in word) return word.media.get(id) ?? null
+    const b = word.doc.media(id)
+    return b ? { bytes: b, type: word.doc.mediaType(id) ?? '' } : null
+  }
+  const extraMedia = new Map<string, Uint8Array>()
+  const effects = effectsFor(word.styles, lookup, extraMedia)
   try {
     const count = 'pages' in word ? word.pages.length : word.sizes.length
     const styleSheet = word.styles
     const ctx: CollectContext = { usedStyleIds: new Set(), texts: [], mediaKeys: new Set(), hasSvg: false }
-    const extraMedia = new Map<string, Uint8Array>()
     const overlayCache = new Map<string, TextOverlayMeta>()
     const pages: PdfPageInput[] = []
     // Opening the file already took a while, so breathe before the first page too.
@@ -1053,8 +1081,9 @@ export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, titl
       }
       signal?.throwIfAborted?.()
       const p = 'pages' in word ? word.pages[i] : word.paintStandalone(i)
-      walkItems(p.items, ctx)
-      const items = await prepareTextOverlays(p.items, styleSheet, ctx, extraMedia, overlayCache, signal)
+      const drawn = await effects.replace(p.items, signal)
+      walkItems(drawn, ctx)
+      const items = await prepareTextOverlays(drawn, styleSheet, ctx, extraMedia, overlayCache, signal)
       pages.push({
         widthPt: p.width * PX_TO_PT,
         heightPt: p.height * PX_TO_PT,
@@ -1071,11 +1100,7 @@ export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, titl
     const [{ pack: mediaPack, hasSvg }, fontPack] = await Promise.all([
       resolveMediaPack(
         ctx.mediaKeys,
-        (id) => {
-          if ('pages' in word) return word.media.get(id) ?? null
-          const b = word.doc.media(id)
-          return b ? { bytes: b, type: word.doc.mediaType(id) ?? '' } : null
-        },
+        lookup,
         extraMedia,
         signal,
       ),
@@ -1089,6 +1114,7 @@ export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, titl
     })
     return await pdfEngineClient.renderDocument(docJson, mediaPack, finalFontPack, signal)
   } finally {
+    effects.dispose()
     if ('dispose' in word) word.dispose()
   }
 }
@@ -1102,9 +1128,15 @@ export async function exportSlidesToPdf(source: Uint8Array | SlidesPdfSnapshot, 
     const { SlidesEngine } = await import('../../engine/slides/engine')
     engine = await SlidesEngine.open(source.length ? source : null)
   }
+  const lookup: MediaLookup = (id) => {
+    if ('pages' in engine) return engine.media.get(id) ?? null
+    const b = engine.doc.media(id)
+    return b ? { bytes: b, type: engine.doc.mediaType(id) ?? '' } : null
+  }
+  const extraMedia = new Map<string, Uint8Array>()
+  const effects = effectsFor(engine.styles, lookup, extraMedia)
   try {
     const ctx: CollectContext = { usedStyleIds: new Set(), texts: [], mediaKeys: new Set(), hasSvg: false }
-    const extraMedia = new Map<string, Uint8Array>()
     const overlayCache = new Map<string, TextOverlayMeta>()
     const wPt = engine.width * PX_TO_PT
     const hPt = engine.height * PX_TO_PT
@@ -1118,7 +1150,7 @@ export async function exportSlidesToPdf(source: Uint8Array | SlidesPdfSnapshot, 
         lastYield = performance.now()
       }
       signal?.throwIfAborted()
-      const rawItems = 'pages' in engine ? engine.pages[i] : engine.paintItems(i)
+      const rawItems = await effects.replace('pages' in engine ? engine.pages[i] : engine.paintItems(i), signal)
       const firstText = ctx.texts.length
       walkItems(rawItems, ctx)
       // Keep the original display list and nested groups unless this slide needs text masks.
@@ -1144,11 +1176,7 @@ export async function exportSlidesToPdf(source: Uint8Array | SlidesPdfSnapshot, 
     const [{ pack: mediaPack, hasSvg }, fontPack] = await Promise.all([
       resolveMediaPack(
         ctx.mediaKeys,
-        (id) => {
-          if ('pages' in engine) return engine.media.get(id) ?? null
-          const b = engine.doc.media(id)
-          return b ? { bytes: b, type: engine.doc.mediaType(id) ?? '' } : null
-        },
+        lookup,
         extraMedia,
         signal,
       ),
@@ -1162,6 +1190,7 @@ export async function exportSlidesToPdf(source: Uint8Array | SlidesPdfSnapshot, 
     })
     return pdfEngineClient.renderDocument(docJson, mediaPack, finalFontPack, signal)
   } finally {
+    effects.dispose()
     if ('dispose' in engine) engine.dispose()
   }
 }

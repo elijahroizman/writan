@@ -11,6 +11,7 @@ mod collab;
 mod commands;
 mod design;
 mod draw;
+mod effects;
 mod elements;
 mod fills;
 mod graphics;

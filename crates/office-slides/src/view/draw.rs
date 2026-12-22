@@ -10,11 +10,12 @@ use office_core::xml::{ns, Element};
 use office_engine::display::{self, r, Item, Layer, NoObjects, Sink};
 use office_engine::flow::{self, Keep, Resolver, TableLook};
 use office_engine::geometry::{self, PathFill};
-use office_engine::para::{Ctx, ParaSpec};
+use office_engine::para::{Ctx, ParaSpec, StyleId};
 use office_engine::pos::Path;
 
 use super::art::{Art, ArtSet};
 use super::blip::{self, Found, Owner, Picture};
+use super::effects::{self, Drawn, Effects};
 use super::fills::{self, Area, Gradient, Outline, Rich};
 use super::heads::{self, Heads};
 use super::outline;
@@ -119,6 +120,7 @@ pub struct Look {
     pub(super) rich_line: Option<Rich>,
     /// The line's arrowheads.
     pub(super) heads: Heads,
+    pub(super) effects: Effects,
     pub text_color: Option<Color>,
 }
 
@@ -269,7 +271,19 @@ impl Drawer<'_, '_, '_> {
             }),
         };
         let text_color = style.and_then(|s| s.child(ns::A, "fontRef")).and_then(Color::in_drawingml);
-        Look { fill, line, rich_fill, rich_line, heads, text_color }
+        // Its own effects, even none, before what it inherits and the theme's that its style names.
+        let own_effects = f.origin.get().and_then(|o| o.child(ns::P, "spPr"));
+        let effects = match own_effects.into_iter().chain(inherited("effectRef").copied()).find_map(|s| s.child(ns::A, "effectLst")) {
+            Some(list) => Effects::parse(paint, list, None),
+            None => style
+                .and_then(|s| s.child(ns::A, "effectRef"))
+                .and_then(|e| {
+                    let look = fills::theme_look(paint, "effectStyleLst", e.attr("idx")?.parse().ok()?)?;
+                    Some(Effects::parse(paint, look.child(ns::A, "effectLst")?, Color::in_drawingml(e).as_ref()))
+                })
+                .unwrap_or_default(),
+        };
+        Look { fill, line, rich_fill, rich_line, heads, effects, text_color }
     }
 
     /// Draws a frame. `id` is the top-level frame it belongs to (for selecting it), if any.
@@ -301,7 +315,9 @@ impl Drawer<'_, '_, '_> {
                 for k in &mut kids {
                     shift(k, -b.x, -b.y);
                 }
-                items.extend(kids);
+                let list = f.origin.get().and_then(|o| o.child(ns::P, "grpSpPr")?.child(ns::A, "effectLst"));
+                let effects = list.map(|l| Effects::parse(&sctx.paint, l, None)).unwrap_or_default();
+                items.extend(self.affected(&effects, Drawn { shape: kids, text: Vec::new(), filled: false, builds: false }, &b));
             }
             FrameContent::Shape { text, connector } => {
                 let c = text::cascade_with(self.doc, sctx.art_layout, sctx.art_master, f);
@@ -322,29 +338,34 @@ impl Drawer<'_, '_, '_> {
                     }
                 } else {
                     let found = look.rich_fill.as_ref().and_then(|rich| self.found(rich, part, sctx.art_master));
-                    let tr = self.outline(f, &b, &look, *connector, found, &mut items);
+                    let (mut shape, mut words) = (Vec::new(), Vec::new());
+                    let tr = self.outline(f, &b, &look, *connector, found, &mut shape);
                     if let Some(body) = text {
-                        self.text_with_rect(sctx, f, body, &b, &look, &c, tr, &mut items);
+                        self.text_with_rect(sctx, f, body, &b, &look, &c, tr, &mut words);
                     }
+                    let filled = !connector && (look.fill.is_some() || look.rich_fill.is_some());
+                    let builds = sctx.animated_text.contains(&f.id);
+                    items.extend(self.affected(&look.effects, Drawn { shape, text: words, filled, builds }, &b));
                 }
             }
             FrameContent::Picture { image } => {
-                let mut look = if f.shape.line.is_some() || f.shape.fill.is_some() {
-                    self.look_with(&sctx.paint, f, &text::cascade_with(self.doc, sctx.art_layout, sctx.art_master, f))
-                } else {
-                    Look::default()
-                };
+                let mut look = self.look_with(&sctx.paint, f, &text::cascade_with(self.doc, sctx.art_layout, sctx.art_master, f));
+                if f.shape.line.is_none() {
+                    look.line = None;
+                }
+                let mut shape = Vec::new();
                 if f.shape.fill.is_some() {
                     // Behind the picture, where it's clear or doesn't reach.
                     let found = look.rich_fill.as_ref().and_then(|rich| self.found(rich, part, sctx.art_master));
                     let behind = Look { fill: look.fill.take(), rich_fill: look.rich_fill.take(), ..Default::default() };
-                    self.outline(f, &b, &behind, false, found, &mut items);
+                    self.outline(f, &b, &behind, false, found, &mut shape);
                 }
                 let own = f.origin.get().and_then(|o| Picture::parse(o.child(ns::P, "blipFill")?, Owner::Shape));
                 let picture = own.unwrap_or_else(|| Picture::whole(f.origin.get().and_then(office_core::formats::dml::read_src_rect)));
                 let size = if picture.tiles() { self.graphics.picture_size(self.doc, &image.media) } else { None };
                 look.rich_fill = Some(Rich::Picture(picture));
-                self.outline(f, &b, &look, false, Some(Found { media: image.media.clone(), size }), &mut items);
+                self.outline(f, &b, &look, false, Some(Found { media: image.media.clone(), size }), &mut shape);
+                items.extend(self.affected(&look.effects, Drawn { shape, text: Vec::new(), filled: true, builds: false }, &b));
             }
             FrameContent::Table { .. } | FrameContent::Raw { .. } if DIAGRAM => return,
             FrameContent::Table { table } => self.table(&sctx.paint, table, &b, &mut items),
@@ -375,6 +396,23 @@ impl Drawer<'_, '_, '_> {
             id: id.map(|i| i.to_string()),
             items,
         });
+    }
+
+    /// What a frame draws, with its effects.
+    fn affected(&self, effects: &Effects, drawn: Drawn, b: &Boxed) -> Vec<Item> {
+        if effects.none() {
+            return drawn.shape.into_iter().chain(drawn.text).collect();
+        }
+        effects.draw(drawn, b, &|s| self.ctx.styles.get(StyleId(s)).font.size as f64 / 100.0)
+    }
+
+    /// Text with the shadows its runs have behind it.
+    fn shadowed(&self, items: Vec<Item>) -> Vec<Item> {
+        let styles = &self.ctx.styles;
+        let mut out =
+            effects::text_shadows(&items, &|s| styles.get(StyleId(s)).shadow, &|s| styles.get(StyleId(s)).font.size as f64 / 100.0);
+        out.extend(items);
+        out
     }
 
     /// A shape's outline: its geometry, filled and stroked. Returns the geometry's text rectangle
@@ -595,7 +633,7 @@ impl Drawer<'_, '_, '_> {
                     fv: false,
                     clip: false,
                     id: Some(format!("p{i}")),
-                    items: lines,
+                    items: self.shadowed(lines),
                 });
             }
         } else {
@@ -609,6 +647,7 @@ impl Drawer<'_, '_, '_> {
                     &mut Sink { objects: &mut NoObjects, links: &links, out: &mut items },
                 );
             }
+            items = self.shadowed(items);
         }
         if settings.vertical != 0 {
             let (w, h) = (b.h, b.w);
@@ -737,7 +776,7 @@ pub fn paint_diagram(
 }
 
 /// Items that show only inside an outline, in a box `w` by `h`.
-fn through(d: String, w: f64, h: f64, items: Vec<Item>) -> Item {
+pub(super) fn through(d: String, w: f64, h: f64, items: Vec<Item>) -> Item {
     Item::Layer(Box::new(Layer { w: r(w), h: r(h), path: Some(d), items, ..Default::default() }))
 }
 
