@@ -134,6 +134,16 @@ impl WordView {
         self.history.seal();
     }
 
+    /// `pos`, or an edge of the form field it's inside: the marks that make up the field aren't
+    /// places to edit.
+    fn off_field(&self, pos: Pos, forward: bool) -> Pos {
+        let Some(p) = pos::para(self.blocks(self.story), &pos.path) else { return pos };
+        match super::resolve::form_fields(p).iter().find(|f| f.start < pos.offset && pos.offset < f.end) {
+            Some(f) => Pos::new(pos.path, if forward { f.end } else { f.start }),
+            None => pos,
+        }
+    }
+
     /// A selection with both ends on paragraphs that exist, at offsets they have.
     pub(crate) fn clamp(&self, sel: Selection) -> Selection {
         let blocks = self.blocks(self.story);
@@ -360,6 +370,8 @@ impl WordView {
     }
 
     fn apply_move(&mut self, target: Pos, extend: bool) {
+        let forward = target > self.sel.focus;
+        let target = self.off_field(target, forward);
         let anchor = if extend { self.sel.anchor.clone() } else { target.clone() };
         self.sel = Selection { anchor, focus: target };
         self.pending = None;
@@ -955,6 +967,7 @@ impl WordView {
         match plan {
             Plan::Unlist => self.list(None),
             Plan::Range(other) if other != at => {
+                let other = self.off_field(other, forward);
                 let range = Selection { anchor: at, focus: other };
                 let e = self.delete_sel_to(&range, forward);
                 self.apply_nonempty(e, if word { None } else { Some("deleting") });

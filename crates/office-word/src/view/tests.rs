@@ -965,6 +965,45 @@ fn any_selected_equation_opens_in_the_latex_editor() {
 }
 
 #[test]
+fn a_form_field_is_edited_from_outside() {
+    let run = |x: &str| format!("<w:r>{x}</w:r>");
+    let field = r#"<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="C"/><w:checkBox><w:default w:val="1"/></w:checkBox></w:ffData></w:fldChar></w:r><w:r><w:instrText> FORMCHECKBOX </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    let body = format!("<w:p>{}{field}{}</w:p>", run("<w:t>ab</w:t>"), run("<w:t>cd</w:t>"));
+    let open = || WordView::open(&markup_bytes(&body)).unwrap();
+    let mut host = FixedMeasurer::default();
+    let saved = |v: &mut WordView| saved_body(v).replace(" xml:space=\"preserve\"", "");
+    // A click on either half of the box, then typing: beside the field, which stays as it was.
+    for (share, before) in [(0.2, true), (0.8, false)] {
+        let mut v = open();
+        let items = v.paint(&mut host, 0).items;
+        let (x, y, w) = items
+            .iter()
+            .find_map(|i| if let Item::Text { text, x, y, w, .. } = i { (text == "☒").then_some((*x, *y, *w)) } else { None })
+            .unwrap();
+        let to = v.hit(&mut host, 0, x + w * share, y - 2.0).unwrap();
+        v.set_selection(Selection::caret(to));
+        v.insert_text("X");
+        let xml = saved(&mut v);
+        assert_eq!(xml.find('X') < xml.find(field), before, "{xml}");
+        assert!(xml.contains(field), "{xml}");
+    }
+    // One key steps over it, or deletes all of it.
+    let mut v = open();
+    let after = 2 + 4 * office_engine::text::OBJECT.len_utf8() as u32;
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 2)));
+    v.move_caret(&mut host, Move::Right, false);
+    assert_eq!(v.selection().focus.offset, after);
+    v.move_caret(&mut host, Move::Left, false);
+    assert_eq!(v.selection().focus.offset, 2);
+    v.delete_forward(false);
+    assert_eq!(last_text(&v), "abcd");
+    assert!(v.undo() && saved(&mut v).contains(field));
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), after)));
+    v.backspace(false);
+    assert!(last_text(&v) == "abcd" && !saved(&mut v).contains("fldChar"));
+}
+
+#[test]
 fn old_form_fields_show_their_value() {
     let field = |data: &str, result: &str| {
         let mark = |kind: &str, data: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}">{data}</w:fldChar></w:r>"#);
@@ -977,7 +1016,8 @@ fn old_form_fields_show_their_value() {
     };
     let list = r#"<w:ddList><w:result w:val="1"/><w:listEntry w:val="Alpha"/><w:listEntry w:val="Beta"/></w:ddList>"#;
     let body = format!(
-        "<w:p>{}{}{}{}{}</w:p>",
+        "<w:p>{}{}{}{}{}{}</w:p>",
+        field(r#"<w:checkBox><w:default w:val="1"/></w:checkBox>"#, r#"<w:r><w:sym w:font="Wingdings" w:char="F0FC"/></w:r>"#),
         field(r#"<w:checkBox><w:default w:val="1"/><w:checked w:val="0"/></w:checkBox>"#, ""),
         field(r#"<w:checkBox><w:default w:val="1"/></w:checkBox>"#, ""),
         field(r#"<w:checkBox><w:default w:val="0"/><w:checked/></w:checkBox>"#, ""),
@@ -987,9 +1027,7 @@ fn old_form_fields_show_their_value() {
     let mut v = WordView::open(&markup_bytes(&body)).unwrap();
     let mut host = FixedMeasurer::default();
     v.layout(&mut host);
-    assert_eq!(painted_text(&mut v, &mut host).into_iter().map(|t| t.0).collect::<String>(), "☐☒☒BetaGamma");
-    let before = saved_body(&mut WordView::open(&markup_bytes(&body)).unwrap());
-    assert_eq!(before.matches("ffData").count(), 10);
+    assert_eq!(painted_text(&mut v, &mut host).into_iter().map(|t| t.0).collect::<String>(), "✓☐☒☒BetaGamma");
 }
 
 #[test]
@@ -3162,6 +3200,12 @@ fn cross_references_that_cant_be_worked_out_are_left_and_counted() {
         // Page numbers that start again, and clause numbers in Thai letters, aren't drawn yet.
         ("word/document.xml", "<w:pgSz ", r#"<w:pgNumType w:start="7"/><w:pgSz "#),
         ("word/numbering.xml", r#"<w:numFmt w:val="decimal"/>"#, r#"<w:numFmt w:val="thaiLetters"/>"#),
+        // Past the last letter its format has.
+        (
+            "word/numbering.xml",
+            r#"<w:start w:val="1"/><w:numFmt w:val="decimal"/>"#,
+            r#"<w:start w:val="21"/><w:numFmt w:val="decimalEnclosedCircle"/>"#,
+        ),
         // A comment on the number would go with it.
         ("word/document.xml", "<w:t>9</w:t></w:r>", r#"<w:t>9</w:t></w:r><w:commentRangeEnd w:id="1"/>"#),
     ] {
