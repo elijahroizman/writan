@@ -148,6 +148,47 @@ try {
   await pale.waitFor()
   check('no fix that lowers the contrast of any of the text', (await pale.locator('.check-fix').count()) === 0, await pale.innerText())
 
+  // An agent's fix_problem, on text in a dark box that's both too long and hard to read. The two
+  // fixes depend on each other: the color reads only once the text is in its box.
+  const agentFix = (options) =>
+    page.evaluate(async ({ behind, problem }) => {
+      const e = window.__slides
+      const { runCheckTool } = await window.__loadAgentCheckTestApi()
+      e.run({ cmd: 'addSlide', after: e.slides.length - 1, layout: null })
+      e.run({ cmd: 'selectFrames', ids: e.elements.map((x) => Number(x.id)) })
+      e.run({ cmd: 'delete' })
+      const id = Number(e.run({ cmd: 'insertShape', preset: 'rect' }))
+      e.run({ cmd: 'fill', hex: behind ? null : '1E1E1E' })
+      e.run({ cmd: 'setBox', id, x: 100, y: 420, w: 500, h: 90, rot: 0 })
+      e.run({ cmd: 'beginEdit', id, x: null, y: null })
+      e.run({ cmd: 'insertText', text: behind ? 'Across light and dark' : 'First point\nSecond point\nThird point\nFourth point\nFifth point' })
+      e.run({ cmd: 'endEdit' })
+      e.run({ cmd: 'textStyle', patch: { color: behind ? '#444444' : '#333333', fontSize: 20 } })
+      if (behind) {
+        for (const [x, w, hex] of [[100, 250, '000000'], [350, 250, 'ffffff']]) {
+          const half = Number(e.run({ cmd: 'insertShape', preset: 'rect' }))
+          e.run({ cmd: 'fill', hex })
+          e.run({ cmd: 'line', hex: null, width: 0 })
+          e.run({ cmd: 'setBox', id: half, x, y: 420, w, h: 90, rot: 0 })
+          e.run({ cmd: 'restack', how: 'back' })
+        }
+      }
+      const contrast = `contrast:${e.slides.length}:${id}`
+      const found = runCheckTool('check_document', 'pptx', e, {}).text
+      let answer
+      try {
+        const r = runCheckTool('fix_problem', 'pptx', e, { problem: problem === 'all' ? 'all' : contrast })
+        answer = r.text + r.after()
+      } catch (err) {
+        answer = `ERROR ${err.message}`
+      }
+      return { found: found.includes(contrast), left: runCheckTool('check_document', 'pptx', e, {}).text.includes(contrast), color: e.elements.find((x) => Number(x.id) === id).textStyle.color, answer }
+    }, options)
+  const both = await agentFix({ problem: 'all' })
+  check('fix_problem fixes text that’s too long and hard to read', both.found && !both.left && both.color === '#ffffff', JSON.stringify(both))
+  const split = await agentFix({ behind: true })
+  check('with no color that reads everywhere, it says why and changes nothing', split.found && split.color === '#444444' && /ERROR .*Neither black nor white is easy to read on everything behind it/.test(split.answer), JSON.stringify(split))
+
   // A Word document.
   await open(page, `${samples}/L1-layout-check.docx`)
   await page.locator('.view[data-active=true] .docx-page').first().waitFor()
