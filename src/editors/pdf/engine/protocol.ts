@@ -58,8 +58,8 @@ export interface OpenResult {
   attachments: number
   /** The file has layers. `maybe`: it has packed objects they could be in (see Api.hasLayers). */
   layered: 'yes' | 'maybe' | 'no'
-  /** The file was damaged, as by being cut off: it opened with the pages that were whole, and this many others were lost. */
-  recovered?: { pages: number; lost: number }
+  /** The file was damaged: it opened with the pages that were whole, and this many others were lost. `cut`: it ended early. */
+  recovered?: { pages: number; lost: number; cut: boolean }
 }
 
 export interface GrayBitmap {

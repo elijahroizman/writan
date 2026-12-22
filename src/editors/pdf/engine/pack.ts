@@ -5,7 +5,7 @@
 // had them, so a save keeps it about as small as it was.
 
 import { security, type Security } from './crypt.ts'
-import { entries, get, mapStrings, parse, refOf } from './relink.ts'
+import { entries, get, mapStrings, parse, refOf, scanDict } from './relink.ts'
 
 /** Objects per object stream, and its size: big enough to compress well and to take few streams to
  *  write, small enough to read one quickly. */
@@ -41,7 +41,13 @@ export function usesObjectStreams(b: Uint8Array): boolean {
     if (from >= b.length) continue
     let text = ''
     for (let k = from; k < Math.min(b.length, from + 1024); k++) text += String.fromCharCode(b[k])
-    if (/^\s*\d+\s+\d+\s+obj\s*<<[^]*?\/Type\s*\/XRef(?![^\s/<>[\](){}%])/.test(text)) return true
+    // A cross-reference stream: its whole dictionary, which Acrobat writes with a long /Index before /Type.
+    const head = /^\s*\d+\s+\d+\s+obj\s*/.exec(text)
+    if (head) {
+      const d = scanDict(b, from + head[0].length, Math.min(b.length, from + head[0].length + (1 << 20)))
+      if (d && get(d, 'Type')?.mask.trim() === '/XRef') return true
+      continue
+    }
     if (!/^\s*xref/.test(text)) continue
     let trailer = text
     for (let k = from + 1024; k < Math.min(b.length, from + (1 << 20)); k++) trailer += String.fromCharCode(b[k])
@@ -51,8 +57,39 @@ export function usesObjectStreams(b: Uint8Array): boolean {
   return false
 }
 
+/** zlib data of `data`, written to the compressor in one piece and read back as it comes. */
 async function deflate(data: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
-  return new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer())
+  const stream = new CompressionStream('deflate')
+  const writer = stream.writable.getWriter()
+  void writer.write(data).then(() => writer.close()).catch(() => {})
+  const reader = stream.readable.getReader()
+  const parts: Uint8Array[] = []
+  let length = 0
+  for (let part = await reader.read(); !part.done; part = await reader.read()) {
+    parts.push(part.value)
+    length += part.value.length
+  }
+  if (parts.length === 1) return parts[0] as Uint8Array<ArrayBuffer>
+  const out = new Uint8Array(length)
+  let at = 0
+  for (const part of parts) {
+    out.set(part, at)
+    at += part.length
+  }
+  return out
+}
+
+/** How many decimal digits `n` has. */
+const digits = (n: number) => (n < 10 ? 1 : Math.floor(Math.log10(n)) + 1)
+
+/** `n` in decimal at `at`; returns where it ends. */
+function writeNumber(b: Uint8Array, at: number, n: number): number {
+  const end = at + digits(n)
+  for (let i = end - 1; i >= at; i--) {
+    b[i] = 0x30 + (n % 10)
+    n = Math.floor(n / 10)
+  }
+  return end
 }
 
 /** How many bytes it takes to write `n`, at least one. */
@@ -91,12 +128,18 @@ export async function packObjects(buffer: ArrayBuffer, password = '', parsed?: R
   const kept: (typeof p.objects)[number][] = []
   const packed: { num: number; body: Uint8Array }[] = []
   for (const o of p.objects) {
-    const head = /^(\d+)\s+(\d+)\s+obj/.exec(String.fromCharCode(...b.subarray(o.start, o.start + 24)))
-    if (!head || Number(head[1]) !== o.num) return buffer
+    // "N G obj", read by its bytes.
+    let from = o.start
+    let num = 0
+    while (from < o.end && b[from] >= 0x30 && b[from] <= 0x39) num = num * 10 + b[from++] - 0x30
+    while (from < o.end && isSpace(b[from])) from++
+    while (from < o.end && b[from] >= 0x30 && b[from] <= 0x39) from++
+    while (from < o.end && isSpace(b[from])) from++
+    if (num !== o.num || !startsWith(b, from, 'obj')) return buffer
+    from += 3
     let end = o.end
-    while (end > o.start && !startsWith(b, end - 6, 'endobj')) end--
-    if (end <= o.start) return buffer
-    let from = o.start + head[0].length
+    while (end > from && !startsWith(b, end - 6, 'endobj')) end--
+    if (end <= from) return buffer
     let to = end - 6
     while (from < to && isSpace(b[from])) from++
     while (to > from && isSpace(b[to - 1])) to--
@@ -123,16 +166,24 @@ export async function packObjects(buffer: ArrayBuffer, password = '', parsed?: R
       bytes += packed[k].body.length + 1
       group.push(packed[k++])
     }
+    // The pairs of object number and place, written as digits straight into the bytes.
     let offset = 0
-    const index = group.map((o) => {
+    let headLength = 0
+    const places = group.map((o) => {
       const at = offset
       offset += o.body.length + 1
-      return `${o.num} ${at}`
+      headLength += digits(o.num) + digits(at) + 2
+      return at
     })
-    const head = ascii(index.join(' ') + '\n')
-    const data = new Uint8Array(head.length + offset)
-    data.set(head)
-    let at = head.length
+    const data = new Uint8Array(headLength + offset)
+    let at = 0
+    group.forEach((o, i) => {
+      at = writeNumber(data, at, o.num)
+      data[at++] = 0x20
+      at = writeNumber(data, at, places[i])
+      data[at++] = i === group.length - 1 ? 0x0a : 0x20
+    })
+    const head = { length: headLength }
     for (const o of group) {
       data.set(o.body, at)
       data[at + o.body.length] = 0x0a

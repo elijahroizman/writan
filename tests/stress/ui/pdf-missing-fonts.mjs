@@ -97,17 +97,19 @@ const arabic = [
   '<< /Type /Catalog /Pages 2 0 R >>',
   '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
   '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /A 5 0 R /N 7 0 R >> >> >>',
-  stream(`/Span << /ActualText <FEFF0633> >> BDC BT /A 30 Tf 72 700 Td <${shapes.map(([n]) => code(n)).join('')}> Tj /N 30 Tf 0 -100 Td (ABCD) Tj ET EMC`),
+  stream(`/Span << /ActualText <FEFF0633> >> BDC BT /A 30 Tf 72 700 Td <${shapes.map(([n]) => code(n)).join('')}> Tj /N 30 Tf 0 -100 Td (ABCD) Tj 0 -100 Td (EFG) Tj 0 -100 Td (1) Tj 40 0 Td (2) Tj 40 0 Td (\\225) Tj ET EMC`),
   '<< /Type /Font /Subtype /Type0 /BaseFont /ArialMT /Encoding /Identity-H /ToUnicode 6 0 R /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ArialMT /CIDToGIDMap /Identity /DW 600 /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 8 0 R >>] >>',
   stream(`1 begincodespacerange <0000> <FFFF> endcodespacerange 9 beginbfchar ${shapes.map(([n, c]) => `<${code(n)}> <${code(c.charCodeAt(0))}>`).join(' ')} endbfchar`),
-  // "سلام" again, in a simple font that names its glyphs.
-  '<< /Type /Font /Subtype /TrueType /BaseFont /Arial /FirstChar 65 /LastChar 68 /Widths [600 600 600 600] /FontDescriptor 8 0 R /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /afii57445 /afii57415 /afii57444 /afii57427] >> >>',
+  // "سلام" again, in a simple font that names its glyphs. It names digits too, and leaves the rest to its encoding.
+  '<< /Type /Font /Subtype /TrueType /BaseFont /Arial /FirstChar 65 /LastChar 71 /Widths [600 600 600 600 600 600 600] /FontDescriptor 8 0 R /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /afii57445 /afii57415 /afii57444 /afii57427 /zero /one /two] >> >>',
   '<< /Type /FontDescriptor /FontName /Arial /Flags 32 /FontBBox [-600 -300 2000 1000] /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 >>',
 ]
 const [whole, inStreams] = [classic(arabic).toString('latin1'), packed(arabic).toString('latin1')]
 const arabicFiles = {
   plain: whole,
   encrypted: packed(arabic, { encrypt: encryption(crypt) }).toString('latin1'),
+  // PDFium looks past it for the end of the file.
+  'encrypted, with more after its end': `${packed(arabic, { encrypt: encryption(crypt) }).toString('latin1')}\n<!-- added by a web server -->\n`,
   'cut off': whole.slice(0, whole.lastIndexOf('xref\n0 ')),
   damaged: inStreams.replace(/startxref\n\d+/, 'startxref\n7'),
 }
@@ -152,7 +154,7 @@ const close = () =>
 /** Closes the message that a file is cut off, which is all there is to say. */
 const incomplete = async () => {
   await page.waitForFunction(() => document.querySelector('[role=dialog], [role=alertdialog]'))
-  assert.match(await dialogText(page), /incomplete/)
+  assert.match(await dialogText(page), /was (cut off|repaired)/)
   await page.getByRole('button', { name: 'OK' }).click()
 }
 
@@ -254,12 +256,14 @@ try {
   // third. The same when the file is encrypted with its fonts packed, or has
   // lost its trailer, or the way to it.
   for (const [name, bytes] of Object.entries(arabicFiles)) {
-    const file = join(TMP, `arabic-${name.replace(' ', '-')}.pdf`)
+    const file = join(TMP, `arabic-${name.replace(/\W+/g, '-')}.pdf`)
     writeFileSync(file, bytes, 'latin1')
     await open(page, file)
     await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas')
     assert.equal(await pieces(65, 110), 3, `${name}: Arabic is joined`)
     assert.equal(await pieces(165, 210), 2, `${name}: and so is Arabic in a simple font`)
+    assert.equal(await pieces(265, 310), 3, `${name}: digits the font names show`)
+    assert.equal(await pieces(365, 410), 3, `${name}: and so do those its encoding has`)
     // The font is for showing it: a save doesn't put it in the file.
     const saved = Buffer.from(await page.evaluate(async () => [...new Uint8Array(await [...window.__pdfEngines].at(-1).call('save', []))])).toString('latin1')
     assert.ok(!saved.includes('FontFile'), `${name}: a save leaves the fonts as they were`)
@@ -292,6 +296,15 @@ try {
   await page.waitForTimeout(300)
   assert.equal(await dialogText(page), null, 'once')
   assert.equal(await ink(160, 205), times, 'and the file opens as it would')
+  await close()
+  // Text nobody is meant to see isn't missing: the letters a scan has over its picture, or a tab.
+  const hidden = files.identity.replace('.pdf', '-hidden.pdf')
+  writeFileSync(hidden, Buffer.from(identity.toString('latin1').replace('BT /J 30 Tf 72 700 Td <000100020003> Tj /T 30 Tf 0 -100 Td', 'BT 3 Tr /J 30 Tf 9 9 Td <000100020003> Tj 0 Tr /T 9 Tf (\t) Tj'), 'latin1'))
+  await open(page, hidden)
+  await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas')
+  await ink(65, 97)
+  await page.waitForTimeout(500)
+  assert.equal(await dialogText(page), null, 'invisible text isn’t reported')
   assert.deepEqual(logs.filter((l) => /pageerror/.test(l)), [])
   console.log('Text without its font shows the first time, and plain PDFs load nothing more.')
 } finally {
