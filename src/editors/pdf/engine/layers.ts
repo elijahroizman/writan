@@ -11,7 +11,9 @@ import type { Layer, Layers } from './protocol'
 import { decodeString, entries, get, parse, put, readDict, refOf, rewrite, scanDict, type Text } from './relink.ts'
 
 /** The dictionary entries that say what shows. */
-const LAYER_KEYS = 'OCProperties OCGs D Configs ON OFF BaseState Order Name Intent Usage View ViewState OC P VE'.split(' ')
+const LAYER_KEYS = 'OCProperties OCGs D Configs ON OFF BaseState Order Name Intent Usage View ViewState OC P VE RBGroups Locked Names EmbeddedFiles Kids Limits Annots FS EF F UF DOS Mac Unix'.split(' ')
+/** A combination's rule (/VE) with more parts than this counts as hidden: its parts can refer to each other over and over. */
+const MAX_RULE = 2000
 /** More than this many aren't listed. */
 const MAX_LAYERS = 1000
 /** What hideLayers puts on a layer that's hidden, for the worker to find its content by (takeOutHidden). */
@@ -47,11 +49,15 @@ export class States {
   private readonly pdf: Pdf
   private readonly changes: Layers
   readonly groups: number[]
+  private readonly known: Set<number>
   readonly config: Dict | undefined
   readonly order: Value | undefined
+  private lists: Promise<{ on: Set<number>; off: Set<number>; base: boolean }> | undefined
+  private readonly combined = new Map<number, boolean>()
   private constructor(pdf: Pdf, groups: number[], config: Dict | undefined, order: Value | undefined, changes: Layers) {
     this.pdf = pdf
     this.groups = groups
+    this.known = new Set(groups)
     this.config = config
     this.order = order
     this.changes = changes
@@ -90,9 +96,14 @@ export class States {
     const view = isDict(usage) ? await pdf.get(usage.get('View')) : undefined
     const state = isDict(view) ? await pdf.get(view.get('ViewState')) : undefined
     if (state !== undefined) return state !== '/OFF'
-    if (!config || !this.groups.includes(id)) return true
-    if (nums(await pdf.get(config.get('OFF'))).includes(id)) return false
-    return nums(await pdf.get(config.get('ON'))).includes(id) || (await pdf.get(config.get('BaseState'))) !== '/OFF'
+    if (!config || !this.known.has(id)) return true
+    this.lists ??= (async () => ({
+      on: new Set(nums(await pdf.get(config.get('ON')))),
+      off: new Set(nums(await pdf.get(config.get('OFF')))),
+      base: (await pdf.get(config.get('BaseState'))) !== '/OFF',
+    }))()
+    const { on, off, base } = await this.lists
+    return !off.has(id) && (on.has(id) || base)
   }
 
   /** Whether content in `v` shows: a layer, or a combination of layers (/OCMD). */
@@ -100,8 +111,16 @@ export class States {
     const d = await this.pdf.get(v)
     if (!isDict(d)) return true
     if (((await this.pdf.get(d.get('Type'))) ?? '/OCG') === '/OCG') return this.layer(num(v))
+    const known = this.combined.get(num(v))
+    if (known !== undefined) return known
+    const shown = await this.combination(d)
+    if (isRef(v)) this.combined.set(v.r, shown)
+    return shown
+  }
+
+  private async combination(d: Dict): Promise<boolean> {
     const rule = await this.pdf.get(d.get('VE'))
-    if (Array.isArray(rule)) return this.rule(rule, 0)
+    if (Array.isArray(rule)) return this.rule(rule, 0, { left: MAX_RULE })
     const of = await this.pdf.get(d.get('OCGs'))
     if (isDict(of)) return this.layer(num(d.get('OCGs')))
     const states: boolean[] = []
@@ -121,13 +140,14 @@ export class States {
     return isDict(d) && d.has('OC') && !(await this.visible(d.get('OC')))
   }
 
-  private async rule(rule: Value[], depth: number): Promise<boolean> {
+  private async rule(rule: Value[], depth: number, parts: { left: number }): Promise<boolean> {
     if (depth > 32) return false
     const values: boolean[] = []
     for (const v of rule.slice(1)) {
+      if (--parts.left < 0) return false
       const d = await this.pdf.get(v)
       if (isDict(d)) values.push(await this.layer(num(v)))
-      else if (Array.isArray(d)) values.push(await this.rule(d, depth + 1))
+      else if (Array.isArray(d)) values.push(await this.rule(d, depth + 1, parts))
     }
     if (rule[0] === '/Not') return values.length > 0 && !values[0]
     if (rule[0] === '/And') return values.length > 0 && values.every(Boolean)
@@ -159,6 +179,11 @@ export async function readLayers(pdf: Pdf): Promise<Layer[]> {
     if (Array.isArray(list)) for (const one of list) await walk(one, depth + 1)
   }
   await walk(states.order, 0)
+  const locked = new Set(nums(await pdf.get(states.config?.get('Locked'))))
+  // Turning on a layer turns off the others in a group with it, as languages do.
+  const radio: number[][] = []
+  const groups = await pdf.get(states.config?.get('RBGroups'))
+  for (const g of Array.isArray(groups) ? groups.slice(0, MAX_LAYERS) : []) radio.push(nums(await pdf.get(g)))
   const out: Layer[] = []
   // One the file leaves out of its order is still listed, last.
   for (const id of [...new Set([...order, ...states.groups])].slice(0, MAX_LAYERS)) {
@@ -166,7 +191,8 @@ export async function readLayers(pdf: Pdf): Promise<Layer[]> {
     if (!isDict(d)) continue
     const name = await pdf.get(d.get('Name'))
     const bytes = isStr(name) ? await pdf.stringOf(id, name) : ''
-    out.push({ id, name: (decodeString(`<${Array.from(bytes, (c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('')}>`) ?? '').trim(), shown: await states.layer(id) })
+    const others = [...new Set(radio.filter((g) => g.includes(id)).flat())].filter((other) => other !== id)
+    out.push({ id, ...(others.length && { others }), ...(locked.has(id) && { locked: true }), name: (decodeString(`<${Array.from(bytes, (c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('')}>`) ?? '').trim(), shown: await states.layer(id) })
   }
   return out
 }
@@ -218,8 +244,14 @@ export async function keepLayers(bytes: Uint8Array, pdf: Pdf, changes: Layers): 
     const d = p.dictOf(id)!
     changed.add(id)
     put(d, 'Intent', text('/View'))
-    // PDFium goes by this state first, and readers that set states by themselves by it as well.
-    within(d, 'Usage', (usage) => put(usage, 'View', text(viewState(changes[id]))))
+    // PDFium goes by this state first, and readers that set states by themselves by it as well. It's the
+    // layer's own from now on: several can share one. Strings moved from another object can't be read when encrypted.
+    const at = refOf(get(d, 'Usage'))
+    const from = at ? p.dictOf(at) : get(d, 'Usage')
+    const usage = text('<<>>')
+    if (from?.mask.startsWith('<<')) for (const key of entries(from).keys()) if (!at || !p.encrypted || !/[(<](?!<)/.test(get(from, key)!.mask.replaceAll('<<', ''))) put(usage, key, get(from, key)!)
+    put(usage, 'View', text(viewState(changes[id])))
+    put(d, 'Usage', usage)
   }
   if (switched.length && p.catalog) {
     changed.add(refOf(get(p.trailer, 'Root')))
@@ -278,6 +310,49 @@ export async function hideLayers(bytes: Uint8Array, pdf: Pdf, changes: Layers): 
   }
   await hideMarks(e, states)
   return e.changed.size ? e.write() : bytes
+}
+
+// ── Attached files PDFium doesn't find
+
+/**
+ * The data of an attached file, for one PDFium doesn't find: it looks only under the key the file's
+ * specification names it with (/UF, then /F…), and some name it in /UF but keep it under /F. `pdf`
+ * is a file PDFium saved. The file is the document's `index`th, or the `nth` on a mark of page `key`.
+ */
+export async function attachedFile(pdf: Pdf, { index, key, nth }: { index?: number; key?: number; nth?: number }, limit: number): Promise<Uint8Array | null> {
+  const specs: (Value | undefined)[] = []
+  if (index !== undefined) {
+    // In the order of the name tree, as PDFium counts them.
+    const root = await pdf.get(pdf.trailer.get('Root'))
+    const names = isDict(root) ? await pdf.get(root.get('Names')) : undefined
+    const seen = new Set<number>()
+    const walk = async (v: Value | undefined, depth: number) => {
+      if (depth > 32 || specs.length > index || (isRef(v) && seen.has(v.r))) return
+      if (isRef(v)) seen.add(v.r)
+      const node = await pdf.get(v)
+      if (!isDict(node)) return
+      const list = await pdf.get(node.get('Names'))
+      const kids = await pdf.get(node.get('Kids'))
+      if (Array.isArray(list)) for (let i = 1; i < list.length; i += 2) specs.push(list[i])
+      else if (Array.isArray(kids)) for (const kid of kids) await walk(kid, depth + 1)
+    }
+    if (isDict(names)) await walk(names.get('EmbeddedFiles'), 0)
+  } else {
+    const page = await pdf.get({ r: key ?? 0 })
+    const annots = isDict(page) ? await pdf.get(page.get('Annots')) : undefined
+    for (const a of Array.isArray(annots) ? annots : []) {
+      const annot = await pdf.get(a)
+      if (isDict(annot) && annot.get('Subtype') === '/FileAttachment' && annot.has('FS')) specs.push(annot.get('FS'))
+    }
+  }
+  const spec = await pdf.get(specs[index ?? nth ?? 0])
+  const files = isDict(spec) ? await pdf.get(spec.get('EF')) : undefined
+  if (!isDict(files)) return null
+  for (const key of ['UF', 'F', 'DOS', 'Mac', 'Unix']) {
+    const data = files.has(key) ? await pdf.stream(files.get(key), limit) : null
+    if (data) return data
+  }
+  return null
 }
 
 // ── The second document

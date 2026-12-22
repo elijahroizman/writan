@@ -1,4 +1,4 @@
-// Layers (src/editors/pdf/engine/layers.ts) and files on marks (relink.ts), with the PDFium Writan
+// Layers and attached files (src/editors/pdf/engine/layers.ts), with the PDFium Writan
 // ships: the list says what PDFium shows, a switched layer is drawn that way from the open file's
 // own bytes, a flattened copy keeps it, and a conversion reads only what shows.
 //
@@ -10,8 +10,7 @@ import { test } from 'node:test'
 import { deflateSync, inflateSync } from 'node:zlib'
 import { init } from '@embedpdf/pdfium'
 import { md5, rc4 } from '../../src/editors/pdf/engine/crypt.ts'
-import { HIDDEN_KEY, hasLayers, hideLayers, keepLayers, LayeredFile, openReader, readLayers, States } from '../../src/editors/pdf/engine/layers.ts'
-import { markFile } from '../../src/editors/pdf/engine/relink.ts'
+import { attachedFile, HIDDEN_KEY, hasLayers, hideLayers, keepLayers, LayeredFile, openReader, readLayers, States } from '../../src/editors/pdf/engine/layers.ts'
 
 const pdfium = await init()
 pdfium.PDFiumExt_Init()
@@ -29,7 +28,10 @@ function pdf(objects) {
   return Buffer.from(`${out}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`, 'latin1')
 }
 
-const inflate = async (data) => inflateSync(data)
+const inflate = async (data, limit) => {
+  const out = inflateSync(data)
+  return out.length > limit ? null : out
+}
 const reader = (bytes, password = '') => openReader(bytes, inflate, password)
 const heap = () => pdfium.pdfium.HEAPU8
 
@@ -285,21 +287,56 @@ for (const [name, file, password] of [['packed', packed(false), ''], ['packed an
   })
 }
 
-test('a mark’s file is found under a key its name isn’t under, stored plain or with Flate', async () => {
+const small = (extra, catalog = '') =>
+  pdf([`<< /Type /Catalog /Pages 2 0 R ${catalog} >>`, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 10] /Contents 4 0 R /Resources << /Properties << /A 5 0 R /B 6 0 R >> >> >>', '<< /Length 73 >>\nstream\n/OC /A BDC 0 g 0 0 10 10 re f EMC /OC /B BDC 0 g 10 0 10 10 re f EMC      \nendstream', ...extra])
+
+test('hiding a layer in a copy leaves others that share its usage alone', async () => {
+  const raw = await saved(small(['<< /Type /OCG /Name (A) /Usage 7 0 R >>', '<< /Type /OCG /Name (B) /Usage 7 0 R >>', '<< /CreatorInfo << /Creator (x) >> /View << /ViewState /ON >> >>'], '/OCProperties << /OCGs [5 0 R 6 0 R] /D << >> >>'))
+  assert.deepEqual((await drawn(raw)).slice(0, 2), [true, true])
+  for (const changes of [{ 5: false }, { 5: false, 6: true }, { 6: false }]) {
+    const kept = await keepLayers(raw, await reader(raw), changes)
+    assert.deepEqual((await drawn(kept)).slice(0, 2), [changes[5] ?? true, changes[6] ?? true], JSON.stringify(changes))
+    assert.match(Buffer.from(kept).toString('latin1'), /\/Creator ?\(x\)/)
+  }
+})
+
+test('layers of a group turn each other off, and a locked one says so', async () => {
+  const file = small(['<< /Type /OCG /Name (English) >>', '<< /Type /OCG /Name (French) >>', '<< /Type /OCG /Name (Logo) >>'], '/OCProperties << /OCGs [5 0 R 6 0 R 7 0 R] /D << /OFF [6 0 R] /RBGroups [[5 0 R 6 0 R]] /Locked [7 0 R] >> >>')
+  assert.deepEqual(await readLayers(await reader(file)), [
+    { id: 5, others: [6], name: 'English', shown: true },
+    { id: 6, others: [5], name: 'French', shown: false },
+    { id: 7, locked: true, name: 'Logo', shown: true },
+  ])
+})
+
+test('a rule that refers to its parts over and over ends', async () => {
+  const levels = Array.from({ length: 31 }, (_, i) => `[/And ${8 + i} 0 R ${8 + i} 0 R]`)
+  const file = small(['<< /Type /OCG /Name (A) >>', `<< /Type /OCMD /VE 7 0 R >>`, ...levels, '[/And 5 0 R]'], '/OCProperties << /OCGs [5 0 R] /D << >> >>')
+  const states = await States.read(await reader(file))
+  const started = performance.now()
+  assert.equal(await states.visible({ r: 6 }), false)
+  assert.ok(performance.now() - started < 1000)
+})
+
+test('an attached file is found under a key its name isn’t under, on a mark or in the document', async () => {
   for (const [filter, data] of [['', Buffer.from('hello')], ['/Filter /FlateDecode', deflateSync(Buffer.from('hello'))]]) {
     const file = await saved(
       pdf([
-        '<< /Type /Catalog /Pages 2 0 R >>',
+        '<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Kids [7 0 R 8 0 R] >> >> >>',
         '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 10] /Annots [4 0 R] >>',
+        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 10] /Annots [4 0 R << /Type /Annot /Subtype /FileAttachment /Rect [0 0 1 1] /FS 9 0 R >>] >>',
         '<< /Type /Annot /Subtype /FileAttachment /Rect [0 0 10 10] /FS 5 0 R >>',
         '<< /Type /Filespec /UF (a.txt) /EF << /F 6 0 R >> >>',
         `<< /Type /EmbeddedFile ${filter} /Length ${data.length} >>\nstream\n${data.toString('latin1')}\nendstream`,
+        '<< /Limits [(a) (a)] /Names [(a) 9 0 R] >>',
+        '<< /Limits [(b) (b)] /Names [(b) 5 0 R] >>',
+        '<< /Type /Filespec /UF (b.txt) /EF << /F 10 0 R >> >>',
+        '<< /Type /EmbeddedFile /Length 5 >>\nstream\nother\nendstream',
       ]),
     )
-    const found = markFile(file, 4)
-    assert.ok(found.filters.length <= 1 && found.filters.every((f) => f === 'FlateDecode'), found.filters.join())
-    assert.equal(String(found.filters.length ? inflateSync(found.data) : Buffer.from(found.data)), 'hello')
-    assert.equal(markFile(file, 3), null)
+    const copy = await reader(file)
+    for (const [where, want] of [[{ key: 3, nth: 0 }, 'hello'], [{ key: 3, nth: 1 }, 'other'], [{ index: 0 }, 'other'], [{ index: 1 }, 'hello']]) assert.equal(String(Buffer.from(await attachedFile(copy, where, 1000))), want, JSON.stringify(where))
+    assert.equal(await attachedFile(copy, { index: 2 }, 1000), null)
+    assert.equal(await attachedFile(copy, { key: 3, nth: 2 }, 1000), null)
   }
 })

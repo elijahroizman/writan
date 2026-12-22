@@ -16,8 +16,8 @@ import { pagesRemoved } from './pages'
 import { withTrailer } from './recover'
 import { Priority, WESTERN } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
-import { find, hasLayers, HIDDEN_KEY, hideLayers, keepLayers, LayeredFile, openReader, readLayers, States } from './layers'
-import { ALIAS, dropXfa, joinFields, markFile, prepareImport } from './relink'
+import { attachedFile, find, hasLayers, HIDDEN_KEY, hideLayers, keepLayers, LayeredFile, openReader, readLayers, States } from './layers'
+import { ALIAS, dropXfa, joinFields, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
 import liberationSansUrl from '../../../engine/fonts/pdf/LiberationSans-Regular.ttf?url'
@@ -2406,7 +2406,7 @@ async function annotations(key: number): Promise<Annot[]> {
     try {
       eachFileMark(pc.pagePtr, (annot, att, nth) => {
         const a = byId.get(annotString(annot, 'NM'))
-        if (a) a.file = { key, nth, num: mod.EPDFAnnot_GetObjectNumber(annot), ...fileFacts(att) }
+        if (a) a.file = { key, nth, ...fileFacts(att) }
       })
     } finally {
       pc.release()
@@ -3267,7 +3267,7 @@ function markedFiles(key: number, pagePtr: number): AttachedFile[] {
   const out: AttachedFile[] = []
   eachFileMark(pagePtr, (annot, att, nth) => {
     const facts = fileFacts(att)
-    out.push({ key, nth, num: mod.EPDFAnnot_GetObjectNumber(annot), ...facts, description: annotString(annot, 'Contents').trim() || facts.description })
+    out.push({ key, nth, ...facts, description: annotString(annot, 'Contents').trim() || facts.description })
   })
   return out
 }
@@ -3286,11 +3286,11 @@ function attachments(): AttachedFile[] {
 function fileBytes(att: number): ArrayBuffer {
   const len = scratch(4)
   try {
-    if (!att || !mod.FPDFAttachment_GetFile(att, 0, 0, len)) throw new Error('The PDF doesn’t hold this file’s contents.')
+    if (!att || !mod.FPDFAttachment_GetFile(att, 0, 0, len)) throw new Error('Writan couldn’t read this file from the PDF.')
     const size = mod.pdfium.getValue(len, 'i32') >>> 0
     const buf = scratch(Math.max(1, size))
     try {
-      if (!mod.FPDFAttachment_GetFile(att, buf, size, len)) throw new Error('The PDF doesn’t hold this file’s contents.')
+      if (!mod.FPDFAttachment_GetFile(att, buf, size, len)) throw new Error('Writan couldn’t read this file from the PDF.')
       return heap().HEAPU8.slice(buf, buf + size).buffer
     } finally {
       free(buf)
@@ -3320,25 +3320,16 @@ function attachment(file: AttachedFile): ArrayBuffer {
   return bytes
 }
 
-/**
- * A file mark's file, read from a copy of the document PDFium saves, when it's stored plain or
- * with Flate. PDFium looks for a file only under the key its specification names it with (/UF,
- * then /F…), and some PDFs name it in /UF but keep it under /F, as pj-fileattach does.
- */
-async function markFileFromCopy(num: number): Promise<ArrayBuffer | null> {
-  const file = markFile(savedCopy(), num)
-  if (!file || file.filters.some((f) => f !== 'FlateDecode') || file.filters.length > 1) return null
-  if (!file.filters.length) return file.data.slice().buffer
-  const stream = new Blob([file.data as BlobPart]).stream().pipeThrough(new DecompressionStream('deflate'))
-  return await new Response(stream).arrayBuffer()
-}
+/** An attached file that decompresses to more than this isn't read, so a hostile one can't take the memory. */
+const MAX_ATTACHED = 512 * 1024 * 1024
 
 async function readAttachment(file: AttachedFile): Promise<ArrayBuffer> {
   try {
     return attachment(file)
   } catch (err) {
-    const copy = file.num ? await markFileFromCopy(file.num).catch(() => null) : null
-    if (copy) return copy
+    const pdf = await reader(savedCopy(), '')
+    const data = pdf && (await attachedFile(pdf, file, MAX_ATTACHED))
+    if (data) return data.slice().buffer
     throw err
   }
 }

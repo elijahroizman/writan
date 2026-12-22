@@ -34,7 +34,7 @@ const latin1 = (bytes: Uint8Array) => {
 }
 const ascii = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0))
 const startsWith = (bytes: Uint8Array, at: number, word: string) => [...word].every((c, i) => bytes[at + i] === c.charCodeAt(0))
-export const refs = (text: string) => [...text.matchAll(REF)].map((m) => Number(m[1]))
+const refs = (text: string) => [...text.matchAll(REF)].map((m) => Number(m[1]))
 
 /** Some PDF text, and the same with each string's content and each comment blanked out, so keys
  *  are found by pattern without matching what a field's value says. Strings keep their brackets
@@ -334,50 +334,11 @@ export function parse(bytes: Uint8Array) {
     const o = refOf(v) ? byNum.get(refOf(v)) : undefined
     return o ? latin1(bytes.subarray(o.start, o.end)).replace(/^\s*\d+\s+\d+\s+obj\s*/, '').replace(/\s*endobj[\s\S]*$/, '') : v?.text
   }
-  /** An object that isn't a stream, as text without its strings' contents. */
-  const objectMask = (num: number) => {
-    const o = byNum.get(num)
-    if (!o) return ''
-    return dictOf(num)?.mask ?? latin1(bytes.subarray(o.start, o.end)).replace(/^\s*\d+\s+\d+\s+obj/, '')
-  }
   /** A field's partial name, or null when it has none. */
   const nameOf = (num: number) => decodeString(direct(get(dictOf(num) ?? EMPTY, 'T')) ?? '')
   /** The /BaseFont of a font in a /DR, or '' when it has none. */
   const baseFont = (v: Text) => (get(resolve(v) ?? EMPTY, 'BaseFont')?.mask ?? '').trim()
-  return { bytes, objects, byNum, xrefAt, table, trailerAt, trailer, dictOf, resolve, listOf, catalog, pages, topFields, nameOf, direct, objectMask, baseFont, encrypted: !!get(trailer, 'Encrypt') }
-}
-
-/**
- * The file a file-attachment mark (object `num`) holds, from a file PDFium saved: the data of the
- * first stream its file specification's /EF has, and the stream's filters, or null.
- */
-export function markFile(bytes: Uint8Array, num: number): { data: Uint8Array; filters: string[] } | null {
-  const p = parse(bytes)
-  const annot = p.dictOf(num)
-  const spec = annot && p.resolve(get(annot, 'FS'))
-  const files = spec && p.resolve(get(spec, 'EF'))
-  if (!files) return null
-  for (const [, at, end] of entries(files).values()) {
-    const o = p.byNum.get(refOf({ text: files.text.slice(at, end), mask: files.mask.slice(at, end) }))
-    const d = o && readDict(bytes, o.start, o.end)
-    if (!o || !d?.stream) continue
-    let from = d.end
-    while (from < o.end && SPACE.has(bytes[from])) from++
-    from += 'stream'.length
-    if (bytes[from] === 0x0d) from++
-    if (bytes[from] === 0x0a) from++
-    const length = Number(get(d, 'Length')?.mask.trim())
-    let to = Number.isInteger(length) && length >= 0 && from + length <= o.end ? from + length : -1
-    if (to < 0) {
-      to = latin1(bytes.subarray(from, o.end)).lastIndexOf('endstream')
-      if (to < 0) continue
-      to += from
-      if (bytes[to - 1] === 0x0a) to--
-      if (bytes[to - 1] === 0x0d) to--
-    }
-    return { data: bytes.subarray(from, to), filters: [...(get(d, 'Filter')?.mask ?? '').matchAll(/\/([^\s/<>[\](){}%]+)/g)].map((m) => m[1]) }
-  }
-  return null
+  return { bytes, objects, byNum, xrefAt, table, trailerAt, trailer, dictOf, resolve, listOf, catalog, pages, topFields, nameOf, baseFont, encrypted: !!get(trailer, 'Encrypt') }
 }
 
 /**
