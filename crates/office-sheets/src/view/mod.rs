@@ -16,6 +16,7 @@ mod print;
 mod rich;
 mod rules;
 mod sort;
+mod table_look;
 mod turned;
 
 use std::collections::HashMap;
@@ -430,6 +431,8 @@ pub struct Grid {
     pub(crate) col_axis: SparseAxis,
     #[serde(skip)]
     pub(crate) row_axis: SparseAxis,
+    #[serde(skip)]
+    tables: Vec<table_look::TableLook>,
 }
 
 impl Grid {
@@ -1200,6 +1203,7 @@ impl SheetsView {
             heights,
             frozen,
             filters: filter::views(&self.doc, s),
+            tables: table_look::read(&self.doc, s),
             col_axis,
             row_axis,
         }
@@ -1368,6 +1372,27 @@ impl SheetsView {
                 }
             }
         }
+        // And a table's empty cells, which have its stripes and lines.
+        if !grid.tables.is_empty() {
+            let have: std::collections::HashSet<CellRef> = cells.iter().map(|(at, _, _)| *at).collect();
+            for t in &grid.tables {
+                for row in (t.range.start.row.max(r0)..r1.min(t.range.end.row + 1)).filter(|&row| grid.height(row) > 0.0) {
+                    let cols = t.range.start.col.max(c0)..c1.min(t.range.end.col + 1);
+                    cells.extend(cols.map(|col| CellRef::new(row, col)).filter(|at| !have.contains(at)).map(|at| (at, None, None)));
+                }
+            }
+        }
+        let plain = if grid.tables.is_empty() { None } else { excel_opt.map(|x| x.styles.format(0)) };
+        // Stripes skip hidden rows. A row's cells come one after another, so its count is kept.
+        let any_hidden = plain.is_some() && grid.heights.iter().any(|h| h.1 <= 0.0);
+        let counted = std::cell::Cell::new((u32::MAX, 0, 0));
+        let hidden = |from: u32, to: u32| {
+            if any_hidden && (counted.get().0, counted.get().1) != (from, to) {
+                let before = |row: u32| grid.heights.partition_point(|h| h.0 < row);
+                counted.set((from, to, grid.heights[before(from)..before(to)].iter().filter(|h| h.1 <= 0.0).count() as u32));
+            }
+            counted.get().2
+        };
         struct CachedStyle {
             fmt: CellFormat,
             fill: Option<String>,
@@ -1375,7 +1400,7 @@ impl SheetsView {
             /// [`digit_ratio`]. A conditional format doesn't change the font or its size.
             ratio: f64,
         }
-        let mut style_cache: HashMap<u32, CachedStyle> = HashMap::new();
+        let mut style_cache: HashMap<(u32, Option<table_look::Place>), CachedStyle> = HashMap::new();
         let date_system = excel_opt.map(|x| x.date_system).unwrap_or_default();
         // Reuse a single Stored evaluation context across all visible cells so conditional
         // formatting expression rules (COUNTIF/SUMIF/VLOOKUP) share their range indexes.
@@ -1395,6 +1420,7 @@ impl SheetsView {
             rules.intersects_rect(cf_r0, cf_r1, cf_c0, cf_c1)
         };
         let mut cf_book = cf_needed.then(|| rules.book(doc));
+        let mut run: Option<table_look::Run> = None;
         for (at, row_ref, cell_ref) in cells {
             let merge = covered(at);
             if merge.is_some_and(|m| m.start != at) {
@@ -1412,8 +1438,12 @@ impl SheetsView {
                 Some(c) => c.style.unwrap_or(0),
                 None => line_styles.get(&at).copied().unwrap_or(0),
             };
-            let cached = style_cache.entry(raw_style_idx).or_insert_with(|| {
-                let fmt = excel_opt.map(|x| x.styles.format(raw_style_idx)).unwrap_or_default();
+            let place = plain.as_ref().and_then(|_| table_look::place(&grid.tables, at, hidden));
+            let cached = style_cache.entry((raw_style_idx, place)).or_insert_with(|| {
+                let mut fmt = excel_opt.map(|x| x.styles.format(raw_style_idx)).unwrap_or_default();
+                if let Some((place, plain)) = place.zip(plain.as_ref()) {
+                    place.under(&grid.tables, &mut fmt, plain);
+                }
                 let fill = fill_css(doc, &fmt);
                 let style_id = style_of(doc, styles, measure, &fmt);
                 let ratio = digit_ratio(fmt.font.name.as_deref(), fmt.font.size);
@@ -1433,10 +1463,15 @@ impl SheetsView {
                 &cached.fmt
             };
             let fill = if has_dxf { fill_css(doc, f) } else { cached.fill.clone() };
-            if let Some(fill) = fill {
-                items.push(Item::Rect { x: r(cx), y: r(cy), w: r(cw), h: r(ch), fill: Some(fill) });
+            let key = (raw_style_idx, place.filter(|_| merge.is_none() && !has_dxf));
+            if !run.as_mut().is_some_and(|run| run.carry(key, at, (cx, cw), &mut items, &mut borders)) {
+                let (filled, lined) = (fill.is_some().then_some(items.len()), borders.len());
+                if let Some(fill) = fill {
+                    items.push(Item::Rect { x: r(cx), y: r(cy), w: r(cw), h: r(ch), fill: Some(fill) });
+                }
+                borders_of(doc, f, cx, cy, cw, ch, &mut borders);
+                run = key.1.map(|_| table_look::Run { key, at, x: cx, fill: filled, lines: lined..borders.len() });
             }
-            borders_of(doc, f, cx, cy, cw, ch, &mut borders);
             // A formula that kept the file's result: a small mark in the top-left corner.
             if kept.is_some_and(|k| k.not_worked_out(&(sheet, at.row, at.col))) {
                 let size = 6.0f64.min(cw / 2.0).min(ch / 2.0);

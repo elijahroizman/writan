@@ -714,6 +714,11 @@ impl StyleSheet {
         }
     }
 
+    /// The `styleSheet` element, for what the lists here don't hold.
+    pub(crate) fn root(&self) -> &Element {
+        &self.doc.root
+    }
+
     /// The style sheet a new workbook gets: what the core writes for one, so indexes agree.
     pub fn new_default() -> StyleSheet {
         let d = CellFormat::default();
