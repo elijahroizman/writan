@@ -458,6 +458,28 @@ fn chart_parts_keep_their_own_text_look() {
     assert!(rain.2 == fell.2 && twice.2 > rain.2, "a title keeps its lines");
 }
 
+/// Long category names wrap or tilt. None is left out while the axis has room for it.
+#[test]
+fn long_category_names_are_kept() {
+    let deck = |dir: &str| {
+        let series = CHART_SERIES
+            .replace("April", "Colleagues whose work changed because somebody was away")
+            .replace("May", "Understanding of family leave across the whole company")
+            .replace("June", &"unbreakable".repeat(40));
+        chart_deck(&format!(r#"<c:barChart><c:barDir val="{dir}"/>{series}</c:barChart>"#), false)
+    };
+    for (dir, wraps) in [("bar", true), ("col", false)] {
+        let mut view = SlidesView::open(&deck(dir)).unwrap();
+        let paint = view.paint(&mut FixedMeasurer::default(), 0);
+        let mut all = texts(&chart_items(&paint));
+        all.retain(|t| t.chars().any(char::is_alphabetic));
+        let text = all.join(" ");
+        assert!(text.contains("Colleagues") && text.contains("Understanding") && text.contains("unbreakable"), "{dir}: {all:?}");
+        assert!(text.contains('…'), "{dir}: the longest is shortened: {all:?}");
+        assert_eq!(all.len() > 3, wraps, "{dir}: {all:?}");
+    }
+}
+
 #[test]
 fn imported_scatter_without_x_values_uses_point_numbers() {
     let groups = r#"<c:scatterChart><c:scatterStyle val="marker"/><c:ser><c:yVal><c:numLit><c:ptCount val="3"/>
