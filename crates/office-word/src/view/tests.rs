@@ -832,6 +832,51 @@ fn paragraph_and_text_shading_and_borders_as_word_draws_them() {
 }
 
 #[test]
+fn automatic_text_is_white_on_dark_colors_as_in_word() {
+    let mut host = FixedMeasurer::default();
+    let shd = |fill: &str| format!(r#"<w:shd w:val="clear" w:color="auto" w:fill="{fill}"/>"#);
+    let p =
+        |ppr: &str, rpr: &str, text: &str| format!(r#"<w:p><w:pPr>{ppr}</w:pPr><w:r><w:rPr>{rpr}</w:rPr><w:t>{text}</w:t></w:r></w:p>"#);
+    let cell = |fill: &str, content: String| format!("<w:tc><w:tcPr>{}</w:tcPr>{content}</w:tc>", shd(fill));
+    let grid = |cells: String| {
+        format!(
+            r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>{cells}</w:tr></w:tbl>"#
+        )
+    };
+    // 80% black turns text white and 75% doesn't; pure red is light enough for black text.
+    let body = [
+        p(&shd("002060"), "", "band"),
+        p("", "", "plain"),
+        p(&shd("002060"), &shd("FFFFFF"), "patch"),
+        p("", &shd("002060"), "run"),
+        p(&shd("002060"), r#"<w:color w:val="FF0000"/>"#, "own"),
+        grid(cell("333333", p("", "", "eighty")) + &cell("404040", p("", "", "less")) + &cell("FF0000", p("", "", "red"))),
+        grid(cell(
+            "1F3864",
+            p(&shd("FFFFFF"), "", "light") + &p("", "", "cell") + &grid(format!("<w:tc>{}</w:tc>", p("", "", "in"))) + "<w:p/>",
+        )),
+    ]
+    .concat();
+    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
+    let items = v.paint(&mut host, 0).items;
+    let styles = v.new_styles();
+    let color = |t: &str| {
+        let style = items.iter().find_map(|i| match i {
+            Item::Text { s, text, .. } if text == t => Some(*s),
+            _ => None,
+        });
+        styles[style.unwrap_or_else(|| panic!("{t} isn't drawn")) as usize].color.as_str()
+    };
+    for t in ["band", "run", "eighty", "cell", "in"] {
+        assert_eq!(color(t), "#ffffff", "{t}");
+    }
+    for t in ["plain", "patch", "less", "red", "light"] {
+        assert_eq!(color(t), "#000000", "{t}");
+    }
+    assert_eq!(color("own"), "#ff0000");
+}
+
+#[test]
 fn a_runs_own_complex_script_size_beats_its_styles() {
     let mut host = FixedMeasurer::default();
     // A character style with a big complex-script size; one run sets its own, equal to its
