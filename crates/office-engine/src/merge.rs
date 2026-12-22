@@ -227,6 +227,13 @@ pub fn carries_on(base: &[&Paragraph], mid: &[&Paragraph], after: &[&Paragraph])
     if mid.len() != after.len() || !alike(&mid[k + 1..], &after[k + 1..]) || !same_shell(mid[k], after[k]) {
         return false;
     }
+    // Only text: two pictures can each be small enough to share, and too big as one change.
+    fn others(p: &Paragraph) -> impl Iterator<Item = &Inline> {
+        p.content.iter().filter(|i| !matches!(i, Inline::Text(_)))
+    }
+    if !others(mid[k]).eq(others(after[k])) {
+        return false;
+    }
     if base.len() == mid.len() {
         alike(&base[..k], &mid[..k]) && alike(&base[k + 1..], &mid[k + 1..]) && types_on(base[k], mid[k], after[k])
     } else {
@@ -499,6 +506,20 @@ mod tests {
         // Typing "ab" before "abb" reads as put in further along with the second key.
         assert!(!carries_on(&[&para("abb")], &[&para("aabb")], &[&para("ababb")]));
         assert!(carries_on(&[&para("one two")], &[&para("one xtwo")], &[&para("one xytwo")]));
+    }
+
+    #[test]
+    fn only_text_carries_on() {
+        let with = |n: usize, text: &str| {
+            let mut p = para(text);
+            p.content.extend((0..n).map(|i| Inline::Raw { xml: office_core::xml::Element::new("", &format!("picture{i}")) }));
+            p
+        };
+        let carries = |base: Paragraph, mid: Paragraph, after: Paragraph| carries_on(&[&base], &[&mid], &[&after]);
+        // A picture after a picture or after typing goes on its own. Typing after one needn't.
+        assert!(!carries(with(0, "a"), with(1, "a"), with(2, "a")));
+        assert!(!carries(with(0, "a"), with(0, "ab"), with(1, "ab")));
+        assert!(carries(with(1, "a"), with(1, "ab"), with(1, "abc")));
     }
 
     #[test]

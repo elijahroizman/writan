@@ -35,7 +35,9 @@ export interface CollabDoc {
 /**
  * A change made in this copy that was dropped because someone else changed the same thing at the
  * same moment, and the two couldn't merge. What it was depends on the format (the engines'
- * `collab_lost`): a paragraph (`text` is what this copy had written), a slide, its notes or the
+ * `collab_lost`): a paragraph (`text` is what this copy had written, or `deleted` the first pieces it took
+ * out and how many `more`,
+ * when that's all it did), a slide, its notes or the
  * list of slides (`slide` numbers from 1), or cells (`at` is the first, `cells` how many).
  */
 export interface Lost {
@@ -44,6 +46,8 @@ export interface Lost {
   /** Whether it can be put back (`collabRestore`). */
   restore: boolean
   text?: string
+  deleted?: string[]
+  more?: number
   slide?: number | null
   sheet?: string | null
   at?: string | null
@@ -120,6 +124,9 @@ export interface Share {
   internetError?: string | null
   /** For the host: shared with this computer's AI agents only, with no code yet (`openToAgents`). */
   private?: boolean
+  /** For the host: why the session isn't kept in a file any more, so that it can't go on after
+   * Writan quits. Nothing shows it yet, since none can (docs/internals/collaboration-todo.md). */
+  unkept?: 'full' | 'slow' | 'big' | 'failed'
 }
 
 /** Shared tabs, by tab id. */
@@ -139,9 +146,19 @@ export const useArrivals = create<Arrival[]>(() => [])
 export function lostDetail(l: Lost): string {
   switch (l.what) {
     case 'paragraph': {
-      const text = (l.text ?? '').replace(/\s+/g, ' ').trim()
-      const short = text.length > 40 ? `${text.slice(0, 40).trimEnd()}…` : text
-      return `Someone changed the same paragraph at the same moment.${short ? ` Yours said “${short}”.` : ''}`
+      const start = (t: string) => {
+        const text = t.replace(/\s+/g, ' ').trim()
+        return text.length > 40 ? `${text.slice(0, 40).trimEnd()}…` : text
+      }
+      const same = 'Someone changed the same paragraph at the same moment.'
+      if (l.deleted) {
+        // The words may be gone by now, so it's what the person tried to do.
+        const all = [...l.deleted.map((t) => `“${start(t)}”`), ...(l.more ? [`${l.more} more`] : [])]
+        if (!l.deleted.length) return `${same} Your deletion didn’t go through.`
+        return `${same} Your deletion of ${all.length > 1 ? `${all.slice(0, -1).join(', ')} and ${all.at(-1)}` : all[0]} didn’t go through.`
+      }
+      const text = start(l.text ?? '')
+      return `${same}${text ? ` Yours said “${text}”.` : ''}`
     }
     case 'header':
       return 'Someone changed that header or footer at the same moment.'

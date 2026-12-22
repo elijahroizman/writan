@@ -1,9 +1,10 @@
 //! The file a shared document's session is kept in, so that sharing can go on after Writan quits,
 //! crashes or loses power.
 //!
-//! **Nothing uses this yet.** Hosts will write it while they share, and hold each change back from
-//! everyone until it's on disk. Then hosts will resume from it, and guests will keep the document
-//! they follow and what they haven't sent. The design is in
+//! **Nothing reads it yet.** Hosts write it while they share, and hold each change back from
+//! everyone until it's on disk (`keep.rs`). Later hosts will resume from it, and guests will keep
+//! the document they follow and what they haven't sent. Until then, what an earlier launch left is
+//! deleted at the next ([`clear_left`]). The design is in
 //! `docs/internals/collaboration-todo.md` ("Sharing that survives sleep, restarts and offline
 //! edits").
 //!
@@ -63,7 +64,9 @@ use sha2::{Digest, Sha256};
 
 use super::relay::{decode_binary_envelope, encode_binary_envelope, MAX_FRAME};
 
-/// The format, in the head. A log from a later one is left alone.
+/// The format, in the head. A log from a later one is left alone. It has to go up when sessions
+/// can be resumed, so that this Writan, opened again after a later one, doesn't take its sessions
+/// for left behind ([`clear_left`]).
 pub const VERSION: u32 = 1;
 
 /// A record is at most the biggest frame the relay takes, and what the log adds to it.
@@ -247,7 +250,7 @@ pub enum Record {
 }
 
 /// The records that aren't changes. Seats and client keys are only ever kept hashed (SHA-256).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "r", rename_all = "lowercase")]
 pub enum Note {
     /// Someone was let in, or later removed.
@@ -1290,6 +1293,45 @@ pub fn set_aside(root: &Path, role: Role, session: &str) -> Result<PathBuf, Open
     Ok(bad)
 }
 
+/// Takes away the documents shared from here that an earlier launch left, as after a crash. Until
+/// sessions can be resumed nothing can use them, and they hold the document and its secrets.
+/// What wasn't saved is in crash recovery (`src/lib/recovery.ts`), as for any document.
+///
+/// Leaves those another Writan has open or a later one wrote, and those it can't read.
+pub fn clear_left(root: &Path) -> io::Result<()> {
+    let left = match fs::read_dir(root) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        left => left?,
+    };
+    for entry in left {
+        let name = entry?.file_name();
+        let session = name.to_str().and_then(|n| n.strip_prefix("host-"));
+        let Some(dir) = session.and_then(|s| folder(root, Role::Host, s).ok()) else {
+            continue;
+        };
+        // One that can't be cleared doesn't keep the others.
+        let _ = clear_one(root, &dir);
+    }
+    Ok(())
+}
+
+fn clear_one(root: &Path, dir: &Path) -> Result<(), OpenError> {
+    let _root = lock_root(root)?;
+    let lock = lock(dir)?;
+    match open_private(&dir.join("log"), false) {
+        Ok(mut log) => {
+            let size = log.metadata()?.len();
+            let first = read_record(&mut log, size)?.ok_or(OpenError::Unreadable)?;
+            read_head(&first)?;
+        }
+        // It stopped before it had one.
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    drop(lock);
+    Ok(remove(dir)?)
+}
+
 // ── How long it's kept ──
 
 /// What decides whether a session is kept.
@@ -1337,7 +1379,7 @@ pub fn fate(state: State, used: SystemTime, now: SystemTime) -> Fate {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use proptest::prelude::*;
     use std::sync::mpsc::channel;
@@ -1607,23 +1649,35 @@ mod tests {
     // ── Disks that fail ──
 
     #[derive(Default)]
-    struct Plan {
+    pub struct Plan {
         /// What's written, and how much of it is synced.
-        bytes: Vec<u8>,
-        synced: usize,
-        syncs: usize,
+        pub bytes: Vec<u8>,
+        pub synced: usize,
+        pub syncs: usize,
         /// Bytes that fit.
-        room: Option<usize>,
+        pub room: Option<usize>,
         /// The sync that fails, counting from 1.
-        bad_sync: Option<usize>,
+        pub bad_sync: Option<usize>,
         /// How long each takes.
-        slow: Duration,
+        pub slow: Duration,
         /// None finishes until this is off again.
-        stuck: bool,
+        pub stuck: bool,
     }
 
     #[derive(Clone, Default)]
-    struct Fake(Arc<Mutex<Plan>>);
+    pub struct Fake(pub Arc<Mutex<Plan>>);
+
+    /// [`Store::create`], whose log then goes on on `disk`.
+    pub fn create_on(
+        disk: &Fake,
+        root: &Path,
+        head: &Head,
+        opening: &[u8],
+    ) -> Result<Store, OpenError> {
+        let mut store = Store::create(root, head, opening)?;
+        store.writer = Writer::start(disk.clone(), None, 0, History::new(head))?;
+        Ok(store)
+    }
 
     impl Write for Fake {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
@@ -2113,6 +2167,53 @@ mod tests {
         assert_eq!(left, ["lock"]);
         let opened = Store::open(&root, Role::Host, "abc-_123");
         assert!(matches!(opened, Err(OpenError::None)));
+    }
+
+    #[test]
+    fn what_an_earlier_launch_left_is_cleared() {
+        let (_tmp, root) = root();
+        clear_left(&root).unwrap();
+        let create = |role, session: &str| {
+            let mut head = head(role);
+            head.session = session.into();
+            Store::create(&root, &head, b"opening").unwrap()
+        };
+        let log = |name: &str| root.join(name).join("log");
+        // Stopped while its log was cut short, before it had one, and while it was being deleted.
+        create(Role::Host, "cut").close().wait().unwrap();
+        let long = OpenOptions::new().append(true).open(log("host-cut"));
+        long.unwrap().write_all(b"half a rec").unwrap();
+        create(Role::Host, "early").close().wait().unwrap();
+        fs::rename(log("host-early"), root.join("host-early").join("log.new")).unwrap();
+        create(Role::Host, "ended").end().wait().unwrap();
+        // Another Writan's, a guest's, a later Writan's, and one that can't be read.
+        let open = create(Role::Host, "open");
+        create(Role::Guest, "theirs").close().wait().unwrap();
+        for (session, v) in [("newer", VERSION + 1), ("bad", 0)] {
+            create(Role::Host, session).close().wait().unwrap();
+            let mut c = contents(Vec::new());
+            c.head.v = v;
+            let mut bytes = log_of(&c).0;
+            if v == 0 {
+                bytes[20] ^= 1;
+            }
+            fs::write(log(&format!("host-{session}")), bytes).unwrap();
+        }
+        fs::write(root.join("endpoint.key"), b"key").unwrap();
+        clear_left(&root).unwrap();
+        let left = fs::read_dir(&root).unwrap();
+        let mut left: Vec<_> = left.map(|e| e.unwrap().file_name()).collect();
+        left.sort();
+        let kept = [
+            "endpoint.key",
+            "guest-theirs",
+            "host-bad",
+            "host-newer",
+            "host-open",
+            "lock",
+        ];
+        assert_eq!(left, kept);
+        open.close().wait().unwrap();
     }
 
     #[test]
