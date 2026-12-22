@@ -69,6 +69,11 @@ fn refs_in<'a>(blocks: impl IntoIterator<Item = &'a Block>, f: &mut dyn FnMut(No
     }
 }
 
+/// An id as a number, which orders the notes in the file. One that isn't a number goes last.
+pub(crate) fn id_rank(id: &str) -> i64 {
+    id.parse().unwrap_or(i64::MAX)
+}
+
 /// The ids of the notes of one kind that some blocks reference, in reading order.
 pub(crate) fn referenced(blocks: &[Block], kind: NoteKind) -> Vec<String> {
     let mut seen = HashSet::new();
@@ -170,7 +175,7 @@ impl WordView {
                 }
             });
         }
-        if now == *old {
+        if changed.is_empty() && now.iter().zip(old).all(|(a, b)| a.len() == b.len()) {
             return;
         }
         let width = |v: &WordView| changed.iter().map(|(_, kind, id)| v.extras.note_label(*kind, id).len()).collect::<Vec<_>>();
@@ -205,8 +210,8 @@ impl WordView {
         let Some(p) = pos::para(self.blocks(StoryId::Body), &at.path) else { return false };
         // The mark is the size of the text it's in.
         let look = super::commands::only_look(&text::props_at(p, at.offset));
-        let [text_style, mark_style] =
-            [("footnote text", "FootnoteText"), ("footnote reference", "FootnoteReference")].map(|(name, id)| self.style_named(name, id));
+        let text_style = self.style_named("footnote text", "FootnoteText");
+        let mark_style = self.style_named("footnote reference", "FootnoteReference");
         let props = RunProps { style: Some(mark_style.clone()), ..look };
         let font = self.document_look().map(|l| RunProps { font: l.font, font_complex: l.font_complex, ..Default::default() });
         let font = font.filter(|f| !f.is_empty()).unwrap_or_default();
@@ -238,7 +243,7 @@ impl WordView {
     /// The id of one of Word's own styles, which a file made in another language can have under
     /// another id. Added from the built-in ones when the document doesn't have it.
     fn style_named(&mut self, name: &str, id: &str) -> String {
-        match word(&self.doc).and_then(|w| w.styles.by_name(name)) {
+        match word(&self.doc).and_then(|w| w.styles.styles.iter().find(|s| s.name.eq_ignore_ascii_case(name))) {
             Some(s) => s.id.clone(),
             None => {
                 self.add_style(id);
@@ -250,8 +255,15 @@ impl WordView {
     /// A run holding a note's reference (with its `id`) or a note's own mark.
     fn mark_run(&self, local: &str, props: RunProps, id: Option<&str>) -> Inline {
         let mut rpr = Element::new(ns::W, "rPr");
-        let theme = self.doc.theme.clone().unwrap_or_else(office_core::drawing::Theme::office);
-        office_core::formats::docx::patch_run_props(&props, &mut rpr, &theme);
+        let office;
+        let theme = match &self.doc.theme {
+            Some(theme) => theme,
+            None => {
+                office = office_core::drawing::Theme::office();
+                &office
+            }
+        };
+        office_core::formats::docx::patch_run_props(&props, &mut rpr, theme);
         let mut mark = Element::new(ns::W, local);
         if let Some(id) = id {
             mark.set_attr(ns::W, "id", id);
@@ -259,19 +271,23 @@ impl WordView {
         Inline::Raw { xml: Element::new(ns::W, "r").with_child(rpr).with_child(mark) }
     }
 
-    /// An id no note has, here or, when shared, in a copy adding one at the same moment.
+    /// An id past every note's, here and, when shared, in a copy adding one at the same moment.
     fn new_note_id(&self, kind: NoteKind) -> String {
-        let taken = |id: u32| word(&self.doc).is_some_and(|w| w.notes.iter().any(|n| n.kind == kind && n.id == id.to_string()));
-        let last = word(&self.doc).and_then(|w| w.notes.iter().filter(|n| n.kind == kind).filter_map(|n| n.id.parse().ok()).max());
-        // Past the separators' ids too, which aren't among the notes. When shared, a way past, as
-        // far as only this copy goes; notes added one after another still get rising ids.
-        let next = crate::stories::last_note_id(&self.doc, kind).max(last.unwrap_or(0)).saturating_add(1);
+        // The separators have ids too, and aren't among the notes.
+        let mut last = crate::stories::last_note_id(&self.doc, kind);
+        for n in word(&self.doc).iter().flat_map(|w| &w.notes) {
+            if n.kind == kind {
+                last = last.max(id_rank(&n.id).min(i64::from(i32::MAX) - 1));
+            }
+        }
+        // Shared, a way past, as far as only this copy goes. Notes added one after another still
+        // get rising ids.
         let apart = self.replica.as_ref().map_or(0, |r| {
             let mut h = office_engine::Fnv::default();
-            (r.tag(), next).hash(&mut h);
-            (h.finish() >> 20) as u32 % 0x10_0000
+            (r.tag(), last).hash(&mut h);
+            (h.finish() >> 20) as i64 % 0x10_0000
         });
-        (next.saturating_add(apart)..).find(|&id| !taken(id)).expect("a free id").to_string()
+        (last + 1 + apart).to_string()
     }
 
     /// Gives the notes' ids out again so they rise in the order the text references the notes,
@@ -284,19 +300,34 @@ impl WordView {
         }
         for kind in [NoteKind::Footnote, NoteKind::Endnote] {
             let Some(w) = word(&self.doc).filter(|w| w.notes.iter().any(|n| n.kind == kind)) else { continue };
-            let known: Vec<&str> = w.notes.iter().filter(|n| n.kind == kind).map(|n| n.id.as_str()).collect();
             let mut order = referenced(self.blocks(StoryId::Body), kind);
-            order.retain(|id| known.contains(&id.as_str()));
-            let mut rest: Vec<String> = known.iter().filter(|id| !order.iter().any(|o| o == *id)).map(|id| id.to_string()).collect();
-            order.append(&mut rest);
-            let Ok(mut ids) = order.iter().map(|id| id.parse::<i64>()).collect::<Result<Vec<_>, _>>() else { continue };
-            if ids.is_sorted() {
+            order.retain(|id| self.note_index(kind, id).is_some());
+            for n in &w.notes {
+                if n.kind == kind && !order.contains(&n.id) {
+                    order.push(n.id.clone());
+                }
+            }
+            let mut ids: Vec<i64> = Vec::with_capacity(order.len());
+            for id in &order {
+                let rank = id_rank(id);
+                ids.insert(ids.partition_point(|&i| i <= rank), rank);
+            }
+            // An id that isn't a number: a file made that way keeps its own.
+            if ids.last() == Some(&i64::MAX) {
                 continue;
             }
-            ids.sort();
-            let new_id: HashMap<String, String> = order.into_iter().zip(ids.iter().map(i64::to_string)).collect();
+            let mut new_ids: Vec<(String, String)> = Vec::new();
+            for (id, new) in order.into_iter().zip(ids) {
+                if id_rank(&id) != new {
+                    new_ids.push((id, new.to_string()));
+                }
+            }
+            if new_ids.is_empty() {
+                continue;
+            }
+            let new_id = |id: &str| new_ids.iter().find(|(old, _)| old == id).map(|(_, new)| new.clone());
             let mut change = |k: NoteKind, el: &mut Element| {
-                if let Some(id) = el.attr_ns(ns::W, "id").filter(|_| k == kind).and_then(|id| new_id.get(id)).cloned() {
+                if let Some(id) = el.attr_ns(ns::W, "id").filter(|_| k == kind).and_then(new_id) {
                     el.set_attr(ns::W, "id", id);
                 }
                 true
@@ -309,20 +340,28 @@ impl WordView {
                     self.stale = true;
                 }
             }
-            let kept = self.trail.iter_mut().flat_map(|t| t.steps_mut());
-            for step in self.history.steps_mut().chain(kept) {
+            let mut in_step = |step: &mut super::WStep| {
                 if let super::WStep::Text(StoryId::Body, s) = step {
                     edit_refs(&mut s.removed, &mut change);
                     edit_refs(&mut s.inserted, &mut change);
                 }
+            };
+            self.history.each_step(&mut in_step);
+            if let Some(trail) = &mut self.trail {
+                trail.each_step(&mut in_step);
             }
-            for n in word_mut(&mut self.doc).notes.iter_mut().filter(|n| n.kind == kind) {
-                if let Some(id) = new_id.get(&n.id) {
-                    n.id = id.clone();
+            for n in &mut word_mut(&mut self.doc).notes {
+                if let Some(id) = new_id(&n.id).filter(|_| n.kind == kind) {
+                    n.id = id;
                 }
             }
             let numbers = &mut self.extras.note_numbers[kind as usize];
-            *numbers = std::mem::take(numbers).into_iter().map(|(id, n)| (new_id.get(&id).cloned().unwrap_or(id), n)).collect();
+            let moved: Vec<(String, Option<u32>)> = new_ids.iter().map(|(old, new)| (new.clone(), numbers.get(old).copied())).collect();
+            for (id, n) in moved {
+                if let Some(n) = n {
+                    numbers.insert(id, n);
+                }
+            }
             // Recovery replays its steps on the file as it was, with the old ids.
             self.journal_invalidate();
         }
@@ -397,14 +436,16 @@ impl WordView {
     /// any more (text cut and pasted), or a copy. Only the body can reference notes.
     pub(super) fn paste_notes(&mut self, blocks: &mut [Block]) {
         let in_body = self.story == StoryId::Body;
-        let mut used: Option<[HashSet<String>; 2]> = None;
+        let mut used: Option<Vec<(NoteKind, String)>> = None;
         edit_refs(blocks, &mut |kind, el| {
             let copied = el.remove_attr(ns::W, COPIED);
             if !in_body {
                 return false;
             }
             let used = used.get_or_insert_with(|| {
-                [NoteKind::Footnote, NoteKind::Endnote].map(|k| referenced(self.blocks(StoryId::Body), k).into_iter().collect())
+                let mut used = Vec::new();
+                refs_in(self.blocks(StoryId::Body), &mut |k, el| used.push((k, el.attr_ns(ns::W, "id").unwrap_or_default().to_string())));
+                used
             });
             let id = el.attr_ns(ns::W, "id").unwrap_or_default().to_string();
             let here = self.note_index(kind, &id).map(|i| self.blocks(StoryId::Note(i)).to_vec());
@@ -417,15 +458,15 @@ impl WordView {
                 },
             };
             let same = |a: &[Block], b: &[Block]| serde_json::to_value(a).ok() == serde_json::to_value(b).ok();
-            if used[kind as usize].contains(&id) || !here.is_some_and(|h| same(&h, &note)) {
+            if used.iter().any(|(k, i)| *k == kind && *i == id) || !here.is_some_and(|h| same(&h, &note)) {
                 let id = self.new_note_id(kind);
                 let mut note: Vec<Block> = note.into_iter().map(edit::strip_origins).collect();
                 Self::without_changes(&mut note);
                 self.add_note(kind, &id, note);
                 el.set_attr(ns::W, "id", &id);
-                used[kind as usize].insert(id);
+                used.push((kind, id));
             } else {
-                used[kind as usize].insert(id);
+                used.push((kind, id));
                 // The snapshot recovery starts from can be without a note nothing referenced.
                 self.journal_invalidate();
             }

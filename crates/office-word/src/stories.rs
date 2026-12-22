@@ -165,11 +165,15 @@ fn notes_part(kind: NoteKind) -> (&'static str, &'static str) {
 }
 
 /// The highest id in the file's footnotes or endnotes part, the separators' included.
-pub(crate) fn last_note_id(doc: &Document, kind: NoteKind) -> u32 {
+pub(crate) fn last_note_id(doc: &Document, kind: NoteKind) -> i64 {
     let (rel, local) = notes_part(kind);
     let part = related_part(doc, rel).ok().flatten();
-    let xml = part.and_then(|p| doc.package.as_ref()?.xml_shared(&p).ok());
-    xml.and_then(|x| x.root.children_named(ns::W, local).filter_map(|n| n.attr_ns(ns::W, "id")?.parse().ok()).max()).unwrap_or(0)
+    let Some(xml) = part.and_then(|p| doc.package.as_ref()?.xml_shared(&p).ok()) else { return 0 };
+    let mut last = 0;
+    for n in xml.root.children_named(ns::W, local) {
+        last = last.max(n.attr_ns(ns::W, "id").and_then(|id| id.parse().ok()).unwrap_or(0));
+    }
+    last
 }
 
 /// A new notes part holding what Word needs before the first note: the line above a page's
@@ -196,13 +200,15 @@ fn new_notes(pkg: &mut Package, main: &str, kind: NoteKind) -> Result<String> {
     let media = format!("application/vnd.openxmlformats-officedocument.wordprocessingml.{rel}+xml");
     pkg.put_xml(&part, &XmlDoc::new(root), &media);
     pkg.relate(main, rel, &part)?;
-    crate::edit_settings(pkg, main, |settings| {
+    crate::edit_settings(pkg, main, &mut |settings| {
         // Number formats the document sets stay.
         if let Some(set) = settings.child(ns::W, &pr.local) {
-            let kept = set.elements().filter(|e| !e.is(ns::W, local)).cloned().map(Node::Element);
-            pr.children.splice(0..0, kept);
+            let mut kept = set.clone();
+            kept.remove_children(ns::W, local);
+            kept.children.append(&mut pr.children);
+            pr.children = kept.children;
         }
-        crate::place_setting(settings, pr);
+        crate::place_setting(settings, pr.clone());
     })?;
     Ok(part)
 }
@@ -214,14 +220,21 @@ pub fn write_notes(doc: &Document, pkg: &mut Package, notes: &[Note], before: &[
     let main = pkg.main_part()?;
     for kind in [NoteKind::Footnote, NoteKind::Endnote] {
         let (rel, local) = notes_part(kind);
-        let mut mine: Vec<(&Note, Option<&Note>)> = notes.iter().enumerate().map(|(i, n)| (n, before.get(i))).collect();
-        mine.retain(|(n, _)| n.kind == kind);
-        if mine.iter().any(|(_, was)| was.is_none()) {
-            let referenced = crate::view::notes::referenced(crate::blocks(doc), kind);
-            mine.retain(|(n, was)| was.is_some() || referenced.contains(&n.id));
+        let made_here = notes.iter().skip(before.len()).any(|n| n.kind == kind);
+        let referenced = if made_here { crate::view::notes::referenced(crate::blocks(doc), kind) } else { Vec::new() };
+        // Each with the note it was read as, in the order of their ids.
+        let mut mine: Vec<(&Note, Option<&Note>)> = Vec::new();
+        let mut same = true;
+        for (i, n) in notes.iter().enumerate() {
+            let was = before.get(i);
+            if n.kind != kind || was.is_none() && !referenced.contains(&n.id) {
+                continue;
+            }
+            same &= was.is_some_and(|b| b.id == n.id && unchanged(&b.blocks, &n.blocks));
+            let rank = crate::view::notes::id_rank(&n.id);
+            mine.insert(mine.partition_point(|(m, _)| crate::view::notes::id_rank(&m.id) <= rank), (n, was));
         }
-        let same = |n: &Note, was: Option<&Note>| was.is_some_and(|b| b.id == n.id && unchanged(&b.blocks, &n.blocks));
-        if mine.iter().all(|&(n, was)| same(n, was)) {
+        if same {
             continue;
         }
         let part = match pkg.related(&main, rel)?.into_iter().next() {
@@ -230,7 +243,6 @@ pub fn write_notes(doc: &Document, pkg: &mut Package, notes: &[Note], before: &[
         };
         let mut xml = pkg.xml(&part)?;
         // Out of the part under the ids they were read with, and back in under their own.
-        mine.sort_by_key(|(n, _)| n.id.parse::<i64>().unwrap_or(i64::MAX));
         let mut written = Vec::with_capacity(mine.len());
         for (note, was) in mine {
             let is_it =
