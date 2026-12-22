@@ -23,10 +23,13 @@ pub struct Level {
     /// The zero-based level that restarts this one. None means never restart.
     pub restart: Option<u8>,
     pub paragraph_style: Option<String>,
-    /// Numbered in a way the labels here only come near: every level in decimals (`w:isLgl`), or
-    /// a custom format.
+    /// Numbered in a custom format, which the labels here only come near.
     #[serde(default)]
     pub near: bool,
+    /// Every number in the label in digits, whatever its level's own format (`w:isLgl`): 1.01 under
+    /// Article I.
+    #[serde(default)]
+    pub legal: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -173,7 +176,7 @@ impl Numbering {
 type Counted<'a> = (&'a str, &'a str, &'a [Level], usize, &'a [u32; 9]);
 
 /// The number formats [`format_number`] writes as Word does. It gives others as decimals.
-const FORMATS: [&str; 12] = [
+const FORMATS: [&str; 37] = [
     "decimal",
     "lowerLetter",
     "upperLetter",
@@ -186,6 +189,31 @@ const FORMATS: [&str; 12] = [
     "hebrew2",
     "none",
     "bullet",
+    "decimalEnclosedCircle",
+    "decimalEnclosedParen",
+    "decimalEnclosedFullstop",
+    "decimalFullWidth",
+    "decimalFullWidth2",
+    "decimalHalfWidth",
+    "numberInDash",
+    "ideographDigital",
+    "chineseCounting",
+    "chineseCountingThousand",
+    "chineseLegalSimplified",
+    "japaneseCounting",
+    "koreanDigital",
+    "koreanCounting",
+    "aiueo",
+    "aiueoFullWidth",
+    "iroha",
+    "irohaFullWidth",
+    "ganada",
+    "chosung",
+    "arabicAlpha",
+    "arabicAbjad",
+    "hebrew1",
+    "chicago",
+    "russianLower",
 ];
 
 /// Where a paragraph stands in its list.
@@ -209,13 +237,26 @@ fn label(levels: &[Level], level: usize, counts: &[u32; 9]) -> String {
     }
     let mut label = own.text.clone();
     for l in 0..=level {
-        label = label.replace(&format!("%{}", l + 1), &format_number(counts[l], &levels[l].format));
+        let format = match levels[l].format.as_str() {
+            "decimalZero" => "decimalZero",
+            _ if own.legal => "decimal",
+            format => format,
+        };
+        label = label.replace(&format!("%{}", l + 1), &format_number(counts[l], format));
     }
     label
 }
 
 fn default_level(i: u8) -> Level {
-    Level { format: "decimal".into(), text: String::new(), start: 1, restart: i.checked_sub(1), paragraph_style: None, near: false }
+    Level {
+        format: "decimal".into(),
+        text: String::new(),
+        start: 1,
+        restart: i.checked_sub(1),
+        paragraph_style: None,
+        near: false,
+        legal: false,
+    }
 }
 
 fn read_level(l: &Element, i: u8) -> Level {
@@ -238,7 +279,8 @@ fn read_level(l: &Element, i: u8) -> Level {
         start: child("start").and_then(|s| s.parse().ok()).unwrap_or(1),
         restart,
         paragraph_style: child("pStyle").map(str::to_string),
-        near: l.child(ns::W, "isLgl").is_some_and(crate::on_off) || l.elements().any(|e| e.local == "AlternateContent"),
+        near: l.elements().any(|e| e.local == "AlternateContent"),
+        legal: l.child(ns::W, "isLgl").is_some_and(crate::on_off),
     }
 }
 
@@ -289,6 +331,34 @@ pub fn format_number(n: u32, format: &str) -> String {
         "ideographTraditional" => ideograph(n, "甲乙丙丁戊己庚辛壬癸"),
         "ideographZodiac" => ideograph(n, "子丑寅卯辰巳午未申酉戌亥"),
         "hebrew2" => hebrew_alphabet(n),
+        "hebrew1" => hebrew_numeral(n),
+        "decimalEnclosedCircle" => sequence(n, "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳".chars()),
+        "decimalEnclosedParen" => sequence(n, '⑴'..='⒇'),
+        "decimalEnclosedFullstop" => sequence(n, '⒈'..='⒛'),
+        "decimalFullWidth" | "decimalFullWidth2" => digits(n, "０１２３４５６７８９"),
+        "numberInDash" => format!("- {n} -"),
+        "ideographDigital" => digits(n, "〇一二三四五六七八九"),
+        "chineseCounting" if n >= 100 => digits(n, "〇一二三四五六七八九"),
+        "chineseCounting" | "chineseCountingThousand" => counting(n, "零一二三四五六七八九", "十百千", Ones::NotBeforeTen),
+        "chineseLegalSimplified" => counting(n, "零壹贰叁肆伍陆柒捌玖", "拾佰仟", Ones::Always),
+        "japaneseCounting" => counting(n, "〇一二三四五六七八九", "十百千", Ones::Never),
+        "koreanDigital" => digits(n, "영일이삼사오육칠팔구"),
+        "koreanCounting" => counting(n, "영일이삼사오육칠팔구", "십백천", Ones::Never),
+        "aiueo" => sequence(n, "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜｦﾝ".chars()),
+        "aiueoFullWidth" => {
+            sequence(n, "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲン".chars())
+        }
+        "iroha" => sequence(n, "ｲﾛﾊﾆﾎﾍﾄﾁﾘﾇﾙｦﾜｶﾖﾀﾚｿﾂﾈﾅﾗﾑｳヰﾉｵｸﾔﾏｹﾌｺｴﾃｱｻｷﾕﾒﾐｼヱﾋﾓｾｽﾝ".chars()),
+        "irohaFullWidth" => {
+            sequence(n, "イロハニホヘトチリヌルヲワカヨタレソツネナラムウヰノオクヤマケフコエテアサキユメミシヱヒモセスン".chars())
+        }
+        "ganada" => sequence(n, "가나다라마바사아자차카타파하".chars()),
+        "chosung" => sequence(n, "ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ".chars()),
+        "russianLower" => sequence(n, "абвгдежзиклмнопрстуфхцчшщыэюя".chars()),
+        "arabicAlpha" => arabic(n, "أبتثجحخدذرزسشصضطظعغفقكلمنهوي"),
+        "arabicAbjad" => arabic(n, "أبجدهوزحطيكلمنسعفصقرشتثخذضظغ"),
+        // Footnotes: *, †, ‡, §, then each twice.
+        "chicago" if (1..=40).contains(&n) => sequence((n - 1) % 4 + 1, "*†‡§".chars()).repeat((n as usize - 1) / 4 + 1),
         "none" => String::new(),
         _ => n.to_string(),
     }
@@ -300,9 +370,83 @@ fn hebrew_alphabet(n: u32) -> String {
     format!("\u{200f}{}{}", "ת".repeat((n / len) as usize), HEBREW_ALPHABET[(n % len) as usize])
 }
 
-fn ideograph(n: u32, sequence: &str) -> String {
-    // These finite sequences fall back to decimal after the last ideograph.
-    n.checked_sub(1).and_then(|i| sequence.chars().nth(i as usize)).map(|c| c.to_string()).unwrap_or_else(|| n.to_string())
+fn ideograph(n: u32, chars: &str) -> String {
+    sequence(n, chars.chars())
+}
+
+/// The `n`th of a finite sequence, or digits after its last.
+fn sequence(n: u32, mut chars: impl Iterator<Item = char>) -> String {
+    n.checked_sub(1).and_then(|i| chars.nth(i as usize)).map(|c| c.to_string()).unwrap_or_else(|| n.to_string())
+}
+
+/// An Arabic letter. A heh on its own is written with a stroke after it, so it isn't read as a 5.
+fn arabic(n: u32, letters: &str) -> String {
+    sequence(n, letters.chars()).replace('ه', "هـ")
+}
+
+/// `n` with each digit written as one of `ten`.
+fn digits(n: u32, ten: &str) -> String {
+    let ten: Vec<char> = ten.chars().collect();
+    n.to_string().bytes().map(|b| ten[(b - b'0') as usize]).collect()
+}
+
+/// Whether "one" is said before ten, hundred and thousand.
+#[derive(PartialEq)]
+enum Ones {
+    Always,
+    NotBeforeTen,
+    Never,
+}
+
+/// `n` as it's counted in Chinese, Japanese or Korean, up to 9999: 二百三十一. Chinese says the zero
+/// of 一百零一; Japanese (`〇`) and Korean don't.
+fn counting(n: u32, ten: &str, units: &str, ones: Ones) -> String {
+    if n == 0 || n > 9999 {
+        return n.to_string();
+    }
+    let ten: Vec<char> = ten.chars().collect();
+    let mut out = String::new();
+    let mut skipped = false;
+    for place in (0..4).rev() {
+        let digit = n / 10u32.pow(place) % 10;
+        if digit == 0 {
+            skipped = !out.is_empty();
+            continue;
+        }
+        if skipped && ones != Ones::Never {
+            out.push(ten[0]);
+        }
+        skipped = false;
+        let quiet = place > 0 && digit == 1 && (ones == Ones::Never || (ones == Ones::NotBeforeTen && n < 20));
+        if !quiet {
+            out.push(ten[digit as usize]);
+        }
+        out.extend(place.checked_sub(1).and_then(|p| units.chars().nth(p as usize)));
+    }
+    out
+}
+
+/// A Hebrew numeral: letters that add up to `n`, with 15 and 16 as 9 + 6 and 9 + 7.
+fn hebrew_numeral(mut n: u32) -> String {
+    if n == 0 || n > 999 {
+        return n.to_string();
+    }
+    let mut out = String::from("\u{200f}");
+    for (value, letter) in [(400, 'ת'), (300, 'ש'), (200, 'ר'), (100, 'ק')] {
+        while n >= value {
+            out.push(letter);
+            n -= value;
+        }
+    }
+    if n == 15 || n == 16 {
+        out.push('ט');
+        n -= 9;
+    } else if n >= 10 {
+        out.push(['י', 'כ', 'ל', 'מ', 'נ', 'ס', 'ע', 'פ', 'צ'][(n / 10 - 1) as usize]);
+        n %= 10;
+    }
+    out.extend(n.checked_sub(1).map(|i| HEBREW_ALPHABET[i as usize]));
+    out
 }
 
 fn ordinal_suffix(n: u32) -> &'static str {
@@ -409,6 +553,39 @@ pub fn empty() -> XmlDoc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_in_other_scripts() {
+        let row =
+            |format: &str, ns: &[u32]| ns.iter().map(|n| format_number(*n, format).replace('\u{200f}', "")).collect::<Vec<_>>().join(" ");
+        assert_eq!(row("arabicAbjad", &[1, 2, 3, 5, 28, 29]), "أ ب ج هـ غ 29");
+        assert_eq!(row("arabicAlpha", &[1, 3, 28]), "أ ت ي");
+        assert_eq!(row("ganada", &[1, 14, 15]), "가 하 15");
+        assert_eq!(
+            row("chineseCountingThousand", &[1, 10, 12, 20, 101, 110, 1002, 2310]),
+            "一 十 十二 二十 一百零一 一百一十 一千零二 二千三百一十"
+        );
+        assert_eq!(row("chineseCounting", &[12, 105]), "十二 一〇五");
+        assert_eq!(row("japaneseCounting", &[11, 100, 123, 10000]), "十一 百 百二十三 10000");
+        assert_eq!(row("koreanDigital", &[1, 10]), "일 일영");
+        assert_eq!(row("decimalEnclosedCircle", &[1, 20, 21]), "① ⑳ 21");
+        assert_eq!(row("aiueoFullWidth", &[1, 46]), "ア ン");
+        assert_eq!(row("irohaFullWidth", &[1, 47]), "イ ス");
+        assert_eq!(row("hebrew1", &[1, 15, 16, 30, 115, 500]), "א טו טז ל קטו תק");
+        assert_eq!(row("chicago", &[1, 2, 4, 5]), "* † § **");
+        for format in FORMATS.iter().filter(|f| !matches!(**f, "none" | "bullet")) {
+            assert!([0, 1, 1000, u32::MAX].iter().all(|n| (1..40).contains(&format_number(*n, format).chars().count())), "{format}");
+        }
+    }
+
+    #[test]
+    fn legal_numbering_is_in_digits() {
+        let level = |format: &str, text: &str, legal: bool| Level { format: format.into(), text: text.into(), legal, ..default_level(0) };
+        let levels =
+            [level("upperRoman", "Article %1.", false), level("decimalZero", "Section %1.%2", true), level("lowerLetter", "%1.%3", true)];
+        let counts = [4, 2, 3, 0, 0, 0, 0, 0, 0];
+        assert_eq!([0, 1, 2].map(|l| label(&levels, l, &counts)), ["Article IV.", "Section 4.02", "4.3"]);
+    }
 
     #[test]
     fn counts_like_word() {
