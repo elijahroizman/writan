@@ -35,11 +35,25 @@ pub struct Body {
     pub spacing_cut: f64,
     /// Rotated text: 90 (`vert`), 270 (`vert270`), or 0.
     pub vertical: i32,
+    /// How many columns the text runs in, the space between them, and whether they go from the right.
+    pub columns: usize,
+    pub column_gap: f64,
+    pub columns_rtl: bool,
 }
 
 impl Default for Body {
     fn default() -> Body {
-        Body { insets: [9.6, 4.8, 9.6, 4.8], anchor: 0, wrap: true, font_scale: 1.0, spacing_cut: 0.0, vertical: 0 }
+        Body {
+            insets: [9.6, 4.8, 9.6, 4.8],
+            anchor: 0,
+            wrap: true,
+            font_scale: 1.0,
+            spacing_cut: 0.0,
+            vertical: 0,
+            columns: 1,
+            column_gap: 0.0,
+            columns_rtl: false,
+        }
     }
 }
 
@@ -75,6 +89,77 @@ impl Body {
             Some("horz") => self.vertical = 0,
             _ => {}
         }
+        if let Some(n) = pr.attr("numCol").and_then(|v| v.parse::<usize>().ok()) {
+            self.columns = n.clamp(1, 16);
+        }
+        if let Some(gap) = ins("spcCol") {
+            self.column_gap = gap.max(0.0);
+        }
+        if let Some(rtl) = pr.attr("rtlCol").and_then(office_core::units::parse_bool) {
+            self.columns_rtl = rtl;
+        }
+    }
+
+    /// How many columns the text is laid out in, and how wide each is, in a box `width` wide.
+    fn column_size(&self, width: f64) -> (usize, f64) {
+        let n = if self.wrap { self.columns } else { 1 };
+        (n, ((width - self.column_gap * (n - 1) as f64) / n as f64).max(1.0))
+    }
+}
+
+/// Where a shape's text goes: laid out as one tall flow, then cut into columns.
+pub struct TextFlow {
+    pub flow: FlowLayout,
+    /// Each column's stretch of the flow (from and to), and its left edge. Never empty.
+    pub columns: Vec<(f64, f64, f64)>,
+}
+
+impl TextFlow {
+    /// Cuts `flow` into `body`'s columns, each `room` high; the last one takes what's left.
+    pub fn new(flow: FlowLayout, body: &Body, width: f64, room: f64) -> TextFlow {
+        let (n, column) = body.column_size(width);
+        let left = |i: usize| (column + body.column_gap) * if body.columns_rtl { n - 1 - i } else { i } as f64;
+        let mut columns = vec![(f64::MIN, f64::MAX, left(0))];
+        let mut top = 0.0;
+        for p in flow.blocks.iter().filter_map(|b| if let BlockBox::Para(p) = b { Some(p) } else { None }) {
+            if columns.len() == n {
+                break;
+            }
+            for l in &p.layout.lines {
+                let y = p.y + l.top;
+                if y > top && y + l.height > top + room + 0.5 && columns.len() < n {
+                    // From this line on, without the space before it.
+                    columns.last_mut().unwrap().1 = y;
+                    columns.push((y, f64::MAX, left(columns.len())));
+                    top = y;
+                }
+            }
+        }
+        TextFlow { flow, columns }
+    }
+
+    /// The tallest column's height.
+    pub fn height(&self) -> f64 {
+        self.columns.iter().map(|c| c.1.min(self.flow.height) - c.0.max(0.0)).fold(0.0, f64::max)
+    }
+
+    /// How far what's at `y` in the flow moves to be in its column.
+    pub fn shift(&self, y: f64) -> (f64, f64) {
+        let c = self.columns.iter().rfind(|c| c.0 <= y + 0.01).unwrap_or(&self.columns[0]);
+        (c.2, -c.0.max(0.0))
+    }
+
+    /// The point in the flow at (`x`, `y`) from the text's top left: in the column nearest to it.
+    pub fn at(&self, x: f64, y: f64) -> (f64, f64) {
+        let mut near = &self.columns[0];
+        for c in &self.columns[1..] {
+            let (inside, near_inside) = (c.2 <= x + 0.01, near.2 <= x + 0.01);
+            if (inside && !near_inside) || (inside == near_inside && (c.2 > near.2) == inside) {
+                near = c;
+            }
+        }
+        // Not past the column's last line, into the next one.
+        (x - near.2, (y + near.0.max(0.0)).min(near.1 - 0.02))
     }
 }
 
@@ -335,6 +420,7 @@ pub fn layout_body(
     width: f64,
     caret: Option<usize>,
 ) -> FlowLayout {
+    let (_, width) = body.column_size(width);
     let mut blocks = Vec::with_capacity(paragraphs.len());
     let mut counters = [0u32; 9];
     let mut prev_level: Option<usize> = None;
@@ -361,7 +447,7 @@ pub fn layout_body(
             i == 0,
             caret == Some(i),
         );
-        let layout = cache.layout_by_key(ctx, &spec, if body.wrap { width.max(1.0) } else { 100_000.0 });
+        let layout = cache.layout_by_key(ctx, &spec, if body.wrap { width } else { 100_000.0 });
         blocks.push(BlockBox::Para(ParaBox { path: Path::top(i as u32), spec: Arc::new(spec), layout, keep: Keep::default(), y: 0.0 }));
     }
     let height = office_engine::flow::restack(&mut blocks);
