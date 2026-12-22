@@ -86,12 +86,14 @@ export function pageColor(css: string, role: PageRole, dark = current): string {
 // rectangle's background, a line's border or stroke, and a path's fill and stroke. Text colors
 // are classes (the style sheet's). Characters in text and links are escaped, so `"` only ever
 // closes an attribute and `<` only ever opens an element.
-// A path marked `ik` is an equation's glyphs, so its fill is text.
-const COLORS = /(<div class="rc" style="[^"]*;background:)([^"<>]*)(")|(<div class="ln-[hv]" style="[^"]*;border-(?:top|left):[\d.]+px [a-z]+ )([^"<>]*)(")|(<path class="ik" fill=")([^"<>]*)(")|( fill=")([^"<>]*)(")|( stroke=")([^"<>]*)(")/g
+// A path marked `ik` is an equation's glyphs, so its fill is text; a rectangle marked `ik` is what a
+// line is filled with.
+const COLORS = /(<div class="rc" style="[^"]*;background:)([^"<>]*)(")|(<div class="rc ik" style="[^"]*;background:)([^"<>]*)(")|(<div class="ln-[hv]" style="[^"]*;border-(?:top|left):[\d.]+px [a-z]+ )([^"<>]*)(")|(<path class="ik" fill=")([^"<>]*)(")|( fill=")([^"<>]*)(")|( stroke=")([^"<>]*)(")/g
 
 function mapAll(html: string, dark: DarkPage, lines: PageRole): string {
-  return html.replace(COLORS, (all, bgA, bg, bgZ, lineA, line, lineZ, inkA, ink, inkZ, fillA, fill, fillZ, strokeA, stroke, strokeZ) => {
+  return html.replace(COLORS, (all, bgA, bg, bgZ, barA, bar, barZ, lineA, line, lineZ, inkA, ink, inkZ, fillA, fill, fillZ, strokeA, stroke, strokeZ) => {
     if (bgA) return bgA + pageColor(bg, 'fill', dark as typeof current) + bgZ
+    if (barA) return barA + pageColor(bar, 'ink', dark as typeof current) + barZ
     if (lineA) return lineA + pageColor(line, lines, dark as typeof current) + lineZ
     if (inkA) return inkA + pageColor(ink, 'ink', dark as typeof current) + inkZ
     if (fillA) return fillA + pageColor(fill, 'fill', dark as typeof current) + fillZ

@@ -3,17 +3,19 @@
 
 use std::collections::HashSet;
 
-use office_core::drawing::{Color, Fill, Line, Xfrm};
+use office_core::drawing::{Color, Fill, Line, Rgb, Xfrm};
 use office_core::model::{Document, Frame, FrameContent, Slide, Table};
 use office_core::opc::Package;
 use office_core::xml::{ns, Element};
-use office_engine::display::{self, r, Item, NoObjects, Sink};
+use office_engine::display::{self, r, Item, Layer, NoObjects, Sink};
 use office_engine::flow::{self, Keep, Resolver, TableLook};
 use office_engine::geometry::{self, PathFill};
 use office_engine::para::{Ctx, ParaSpec};
 use office_engine::pos::Path;
 
 use super::art::{Art, ArtSet};
+use super::fills::{self, Area, Gradient, Outline, Rich};
+use super::outline;
 use super::table_style::{self, TableStyles};
 use super::text::{self, emu_px, Body, Cascade, Paint, TextFlow};
 
@@ -106,8 +108,12 @@ pub struct Drawer<'a, 'b, 'c> {
 
 /// What a frame resolves to, for drawing and for the inspector.
 pub struct Look {
+    /// One color for the fill, and for the line with its width and dashes, whatever they're made of.
     pub fill: Option<String>,
     pub line: Option<(String, f64, &'static str)>,
+    /// What they're drawn with when that isn't one color.
+    pub(super) rich_fill: Option<Rich>,
+    pub(super) rich_line: Option<Rich>,
     pub text_color: Option<Color>,
 }
 
@@ -137,13 +143,17 @@ impl Drawer<'_, '_, '_> {
         let sctx = SlideCtx::new(self.doc, self.art, slide);
         let (layout, master) = (sctx.art_layout, sctx.art_master);
         let (bg, bg_part) = background_of(slide, layout, master);
-        out.push(Item::Rect {
-            x: 0.0,
-            y: 0.0,
-            w: r(w),
-            h: r(h),
-            fill: Some(background(&sctx.paint, bg).unwrap_or_else(|| "#ffffff".into())),
-        });
+        let rich = bg.and_then(|b| rich_background(&sctx.paint, b));
+        // One color first, whatever the background is: it says how light the slide is.
+        let flat = match &rich {
+            Some(Rich::Gradient(g)) => Some(Gradient::average(g).css()),
+            None => background(&sctx.paint, bg),
+        };
+        out.push(Item::Rect { x: 0.0, y: 0.0, w: r(w), h: r(h), fill: Some(flat.unwrap_or_else(|| "#ffffff".into())) });
+        if let Some(rich) = &rich {
+            let (items, past) = rich.items(&Area { w, h, ..Default::default() }, Outline::Rect);
+            out.extend(if past { vec![through(fills::boxed([0.0, 0.0, w, h]), w, h, items)] } else { items });
+        }
         if let Some(pic) =
             bg.and_then(|b| b.descendant(ns::A, "blip")).and_then(|b| b.attr_ns(ns::R, "embed")).and_then(|id| self.bg_media(bg_part, id))
         {
@@ -214,32 +224,40 @@ impl Drawer<'_, '_, '_> {
             c.sp_prs.iter().rev().filter(move |_| !styled)
         };
         let inherited_fill = || inherited("fillRef").find_map(|s| Fill::in_children(s));
-        let fill = match f.shape.fill.clone().or_else(inherited_fill) {
-            Some(fill) => fill_css(paint, &fill),
-            None => style_color("fillRef").map(|c| paint.color(&c).css()),
+        let (fill, rich_fill) = match f.shape.fill.clone().or_else(inherited_fill) {
+            Some(fill) => (fill_css(paint, &fill), rich(paint, &fill)),
+            None => match style_color("fillRef") {
+                Some(color) => theme_paint(paint, style.and_then(|s| s.child(ns::A, "fillRef")), color),
+                None => (None, None),
+            },
         };
         let inherited_line = || inherited("lnRef").find_map(|s| s.child(ns::A, "ln")).map(Line::parse);
-        let theme_width = |idx: usize| {
-            self.doc
-                .theme
-                .as_ref()
-                .and_then(|t| t.format_scheme.as_ref())
-                .and_then(|fs| fs.child(ns::A, "lnStyleLst"))
-                .and_then(|l| l.children_named(ns::A, "ln").nth(idx.saturating_sub(1)))
-                .and_then(|ln| ln.attr("w"))
-                .and_then(|w| w.parse::<f64>().ok())
-                .map(|w| w / 9525.0)
-        };
+        // The theme's line the style names: what the shape's own line doesn't say comes from it.
+        let line_ref = style.and_then(|s| s.child(ns::A, "lnRef")).filter(|e| e.attr("idx").is_some_and(|i| i != "0"));
+        let theme_line = line_ref.and_then(|e| fills::theme_look(paint, "lnStyleLst", e.attr("idx")?.parse().ok()?)).map(Line::parse);
+        let mut rich_line = None;
         let line = match f.shape.line.clone().or_else(inherited_line) {
-            Some(l) => line_css(paint, &l, style_color("lnRef")),
-            None => style.and_then(|s| s.child(ns::A, "lnRef")).filter(|e| e.attr("idx").is_some_and(|i| i != "0")).and_then(|lr| {
-                let color = Color::in_drawingml(lr)?;
-                let idx = lr.attr("idx").and_then(|i| i.parse().ok()).unwrap_or(1);
-                Some((paint.color(&color).css(), theme_width(idx).unwrap_or(1.0), "solid"))
+            Some(l) => {
+                rich_line = l.fill.as_ref().and_then(|fill| rich(paint, fill));
+                let l = Line {
+                    width: l.width.or(theme_line.as_ref().and_then(|t| t.width)),
+                    dash: l.dash.or(theme_line.as_ref().and_then(|t| t.dash.clone())),
+                    ..l
+                };
+                line_css(paint, &l, style_color("lnRef"))
+            }
+            None => line_ref.and_then(Color::in_drawingml).map(|color| {
+                let themed = theme_line.as_ref();
+                rich_line = themed.and_then(|t| match &t.fill {
+                    Some(Fill::Other { xml }) => Rich::parse(paint, xml, Some(&color)),
+                    _ => None,
+                });
+                let width = themed.and_then(|t| t.width).map_or(1.0, emu_px);
+                (paint.color(&color).css(), width, dash_name(themed.and_then(|t| t.dash.as_deref())))
             }),
         };
         let text_color = style.and_then(|s| s.child(ns::A, "fontRef")).and_then(Color::in_drawingml);
-        Look { fill, line, text_color }
+        Look { fill, line, rich_fill, rich_line, text_color }
     }
 
     /// Draws a frame. `id` is the top-level frame it belongs to (for selecting it), if any.
@@ -370,8 +388,37 @@ impl Drawer<'_, '_, '_> {
         let g = geom?;
         let has_adjust = sp_pr.and_then(|s| s.path(ns::A, &["prstGeom", "avLst"])).is_some();
         let fill = if connector { None } else { look.fill.clone() };
-        for p in &g.paths {
+        let rich = look.rich_fill.as_ref().filter(|_| !connector);
+        // A gradient covers the box around what's filled, which can be more than the shape's.
+        let runs: Vec<_> =
+            if rich.is_some() || look.rich_line.is_some() { g.paths.iter().map(|p| outline::parse(&p.d)).collect() } else { Vec::new() };
+        let filled = rich.and_then(|_| {
+            let filled = g.paths.iter().zip(&runs).filter(|(p, _)| p.fill != PathFill::None);
+            outline::bounds(&filled.flat_map(|(_, runs)| runs).cloned().collect::<Vec<_>>())
+        });
+        let area =
+            |[x0, y0, x1, y1]: [f64; 4]| Area { x: x0, y: y0, w: x1 - x0, h: y1 - y0, rot: b.rot, flip_h: b.flip_h, flip_v: b.flip_v };
+        let kind = match f.shape.preset.as_deref().filter(|_| sp_pr.is_none_or(|s| s.child(ns::A, "custGeom").is_none())) {
+            Some("rect" | "roundRect") => Outline::Rect,
+            Some("ellipse") => Outline::Ellipse,
+            _ => Outline::Other,
+        };
+        for (i, p) in g.paths.iter().enumerate() {
+            if let Some((rich, filled)) = rich.zip(filled).filter(|_| p.fill != PathFill::None) {
+                let shaded = if p.fill == PathFill::Norm { None } else { Some(rich.shaded(p.fill)) };
+                let (items, past) = shaded.as_ref().unwrap_or(rich).items(&area(filled), kind);
+                if past || !is_box(&runs[i], filled) {
+                    out.push(through(p.d.clone(), b.w, b.h, items));
+                } else {
+                    out.extend(items);
+                }
+            }
+            if let (Some(rich), Some((_, w, dash))) = (look.rich_line.as_ref().filter(|_| p.stroke), &look.line) {
+                out.extend(rich_stroke(&runs[i], *w, dash, |at| rich.items(&area(at), kind).0));
+                continue;
+            }
             let path_fill = match (p.fill, &fill) {
+                _ if rich.is_some() => None,
                 (PathFill::None, _) | (_, None) => None,
                 (PathFill::Norm, Some(f)) => Some(f.clone()),
                 (mode, Some(f)) => Some(shade(f, mode)),
@@ -648,6 +695,58 @@ pub fn paint_diagram(
     out
 }
 
+/// Items that show only inside an outline, in a box `w` by `h`.
+fn through(d: String, w: f64, h: f64, items: Vec<Item>) -> Item {
+    Item::Layer(Box::new(Layer { w: r(w), h: r(h), path: Some(d), items, ..Default::default() }))
+}
+
+/// Whether an outline is just the box (left, top, right, bottom).
+fn is_box(runs: &[outline::Run], b: [f64; 4]) -> bool {
+    let [run] = runs else { return false };
+    let corner =
+        |p: outline::Pt| [(p[0], b[0], b[2]), (p[1], b[1], b[3])].iter().all(|(v, a, z)| (v - a).abs() < 0.02 || (v - z).abs() < 0.02);
+    let points: Vec<_> = std::iter::once(run.start).chain(run.segs.iter().map(outline::Seg::end)).collect();
+    let square = points.windows(2).all(|p| (p[0][0] - p[1][0]).abs() < 0.02 || (p[0][1] - p[1][1]).abs() < 0.02);
+    run.closed
+        && matches!(points.len(), 4 | 5)
+        && square
+        && run.segs.iter().all(|s| matches!(s, outline::Seg::Line(_)))
+        && points.into_iter().all(corner)
+}
+
+/// A line that isn't one color, `w` wide along `runs`: what `fill` draws over a box, showing only
+/// where the line is.
+fn rich_stroke(runs: &[outline::Run], w: f64, dash: &'static str, fill: impl FnOnce([f64; 4]) -> Vec<Item>) -> Option<Item> {
+    let [x0, y0, x1, y1] = outline::bounds(runs)?;
+    // Sharp corners reach further than half the line.
+    let reach = w * 2.0;
+    let half = w / 2.0;
+    let (left, top) = (x0 - reach, y0 - reach);
+    let mut items = fill([x0 - half, y0 - half, x1 + half, y1 + half]);
+    for item in &mut items {
+        shift(item, -left, -top);
+    }
+    let at =
+        Layer { x: r(left), y: r(top), w: r(x1 - x0 + 2.0 * reach), h: r(y1 - y0 + 2.0 * reach), line: true, items, ..Default::default() };
+    // A straight line is an outline itself.
+    if let ([outline::Run { start, segs, closed: false }], "solid") = (runs, dash) {
+        if let [outline::Seg::Line(end)] = segs[..] {
+            let long = outline::dist(*start, end);
+            if long < 1e-6 {
+                return None;
+            }
+            let (nx, ny) = (-(end[1] - start[1]) / long * half, (end[0] - start[0]) / long * half);
+            let corners =
+                [[start[0] + nx, start[1] + ny], [end[0] + nx, end[1] + ny], [end[0] - nx, end[1] - ny], [start[0] - nx, start[1] - ny]];
+            let [a, b, c, d] = corners;
+            let sides = vec![outline::Seg::Line(b), outline::Seg::Line(c), outline::Seg::Line(d)];
+            let path = outline::write(&[outline::Run { start: a, segs: sides, closed: true }], -left, -top);
+            return Some(Item::Layer(Box::new(Layer { path: Some(path), ..at })));
+        }
+    }
+    Some(Item::Layer(Box::new(Layer { path: Some(outline::write(runs, -left, -top)), sw: r(w), dash, ..at })))
+}
+
 /// Moves a drawn item (and, for a group, nothing inside it: children are relative).
 pub(super) fn shift(item: &mut Item, dx: f64, dy: f64) {
     match item {
@@ -665,10 +764,35 @@ pub(super) fn shift(item: &mut Item, dx: f64, dy: f64) {
             *y1 = r(*y1 + dy);
             *y2 = r(*y2 + dy);
         }
+        Item::Layer(l) => {
+            l.x = r(l.x + dx);
+            l.y = r(l.y + dy);
+        }
     }
 }
 
-/// A fill as CSS: solid colors exactly, gradients as their first stop's color.
+/// A fill that isn't one color, if `fill` is one.
+fn rich(paint: &Paint, fill: &Fill) -> Option<Rich> {
+    match fill {
+        Fill::Other { xml } => Rich::parse(paint, xml, None),
+        _ => None,
+    }
+}
+
+/// The theme's fill that `reference` (a `fillRef` or `bgRef`) names, in the color given with it:
+/// as one color, and as it's drawn when that isn't one.
+fn theme_paint(paint: &Paint, reference: Option<&Element>, color: Color) -> (Option<String>, Option<Rich>) {
+    match reference.and_then(|e| fills::theme_fill(paint, e)) {
+        Some(look) if look.is(ns::A, "noFill") => (None, None),
+        Some(look) if look.is(ns::A, "solidFill") => {
+            let own = Color::in_drawingml(look).map_or(color.clone(), |c| fills::themed(c, Some(&color)));
+            (Some(paint.color(&own).css()), None)
+        }
+        look => (Some(paint.color(&color).css()), look.and_then(|xml| Rich::parse(paint, xml, Some(&color)))),
+    }
+}
+
+/// A fill as one CSS color: solid colors exactly, gradients as their middle stop's color.
 pub fn fill_css(paint: &Paint, fill: &Fill) -> Option<String> {
     match fill {
         Fill::None => None,
@@ -729,12 +853,26 @@ pub(super) fn background(paint: &Paint, bg: Option<&Element>) -> Option<String> 
     if let Some(pr) = bg.child(ns::P, "bgPr") {
         return Fill::in_children(pr).and_then(|f| fill_css(paint, &f));
     }
-    bg.child(ns::P, "bgRef").and_then(Color::in_drawingml).map(|c| paint.color(&c).css())
+    let reference = bg.child(ns::P, "bgRef")?;
+    theme_paint(paint, Some(reference), Color::in_drawingml(reference)?).0
+}
+
+/// A background that isn't one color.
+fn rich_background(paint: &Paint, bg: &Element) -> Option<Rich> {
+    if let Some(pr) = bg.child(ns::P, "bgPr") {
+        return rich(paint, &Fill::in_children(pr)?);
+    }
+    let reference = bg.child(ns::P, "bgRef")?;
+    theme_paint(paint, Some(reference), Color::in_drawingml(reference)?).1
 }
 
 /// A path's fill lightened or darkened, as DrawingML's path fill modes ask.
 fn shade(css: &str, mode: PathFill) -> String {
-    let Some(rgb) = css.strip_prefix('#').and_then(office_core::drawing::Rgb::parse) else { return css.to_string() };
+    let Some(rgb) = css.strip_prefix('#').and_then(Rgb::parse) else { return css.to_string() };
+    office_core::drawing::Rgba { rgb: shade_rgb(rgb, mode), alpha: 1.0 }.css()
+}
+
+pub(super) fn shade_rgb(rgb: Rgb, mode: PathFill) -> Rgb {
     let k = match mode {
         PathFill::Lighten => 0.4,
         PathFill::LightenLess => 0.2,
@@ -746,7 +884,7 @@ fn shade(css: &str, mode: PathFill) -> String {
         let v = v as f64;
         (if k > 0.0 { v + (255.0 - v) * k } else { v * (1.0 + k) }).round().clamp(0.0, 255.0) as u8
     };
-    office_core::drawing::Rgba { rgb: office_core::drawing::Rgb(ch(rgb.0), ch(rgb.1), ch(rgb.2)), alpha: 1.0 }.css()
+    Rgb(ch(rgb.0), ch(rgb.1), ch(rgb.2))
 }
 
 /// Text in table cells: the table style's text formatting for the cell's part, under the

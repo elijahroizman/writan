@@ -1114,6 +1114,39 @@ test('an equation’s paths are text on a dark page, a shape’s are a fill', ()
   assert.ok(out.includes(`<path d="M0 0" fill="${mapCss('#000000', 'fill', DARK)}"`), out)
 })
 
+const { itemsHtml } = await load('engine/paint.ts')
+const { parseGradient, gradientAt } = await load('engine/gradient.ts')
+
+test('a gradient that fills a line is ink on a dark page, a shape’s is a fill', () => {
+  const rect = { t: 'rect', x: 0, y: 0, w: 3, h: 4, fill: 'linear-gradient(90deg,#ffffff 0%,#000000 100%)' }
+  const shape = itemsHtml([{ t: 'group', x: 1, y: 2, w: 3, h: 4, path: 'M0 0L3 4Z', items: [rect] }], {}, () => undefined)
+  // As crates/office-engine/src/html.rs writes them.
+  assert.equal(shape, `<div class="gr" style="left:1px;top:2px;width:3px;height:4px;clip-path:path('M0 0L3 4Z')"><div class="rc" style="left:0px;top:0px;width:3px;height:4px;background:${rect.fill}"></div></div>`)
+  const line = itemsHtml([{ t: 'group', x: 0, y: 0, w: 3, h: 4, path: 'M0 0L3 4', sw: 1.5, dash: 'dash', line: true, items: [rect] }], {}, () => undefined)
+  assert.equal(
+    line,
+    `<div class="gr" style="left:0px;top:0px;width:3px;height:4px;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%223%22 height=%224%22%3E%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%221.5%22 stroke-dasharray=%226 4%22 d=%22M0 0L3 4%22/%3E%3C/svg%3E') 0 0/3px 4px no-repeat"><div class="rc ik" style="left:0px;top:0px;width:3px;height:4px;background:${rect.fill}"></div></div>`,
+  )
+  const [white, black] = [(role) => mapCss('#ffffff', role, DARK), (role) => mapCss('#000000', role, DARK)]
+  assert.ok(darkHtml(shape, DARK).includes(`(90deg,${white('fill')} 0%,${black('fill')} 100%)`))
+  assert.ok(darkHtml(line, DARK).includes(`(90deg,${white('ink')} 0%,${black('ink')} 100%)`))
+})
+
+test('gradients read back from their CSS have its colors', () => {
+  const at = (css, x, y) => gradientAt(parseGradient(css, 200, 100), x, y).map((v) => Math.round(v * 100) / 100)
+  assert.deepEqual(at('linear-gradient(90deg,#ff0000 0%,#0000ff 100%)', 50, 7), [191.25, 0, 63.75, 1])
+  assert.deepEqual(at('linear-gradient(180deg,#ff0000 50%,#0000ff 100%)', 50, 20), [255, 0, 0, 1])
+  // From corner to corner.
+  assert.deepEqual(at('linear-gradient(135deg,rgba(0, 0, 0, 0) 0%,#ffffff 100%)', 200, 100), [255, 255, 255, 1])
+  assert.deepEqual(at('linear-gradient(135deg,rgba(0, 0, 0, 0) 0%,#ffffff 100%)', 100, 50), [127.5, 127.5, 127.5, 0.5])
+  assert.deepEqual(at('radial-gradient(circle 40px at 100px 50px,#000000 0%,#ffffff 100%)', 120, 50), [127.5, 127.5, 127.5, 1])
+  assert.deepEqual(at('radial-gradient(ellipse 100px 50px at 100px 50px,#000000 0%,#ffffff 100%)', 100, 75), [127.5, 127.5, 127.5, 1])
+  assert.deepEqual(at('radial-gradient(circle at 0% 0%,#000000 0%,#ffffff 100%)', 200, 100), [255, 255, 255, 1])
+  // Excel's data bars.
+  assert.deepEqual(at('linear-gradient(90deg, #000000 0%, #ffffff 100%)', 100, 0), [127.5, 127.5, 127.5, 1])
+  assert.equal(parseGradient('#ff0000', 200, 100), null)
+})
+
 const { renderMarkdownCore } = await load('editors/markdown/renderCore.ts')
 const mdHtml = (src) => renderMarkdownCore(src).blocks.map((b) => b.rawHtml).join('')
 const texOf = (html) => [...html.matchAll(/data-tex="([^"]*)"/g)].map((m) => m[1])

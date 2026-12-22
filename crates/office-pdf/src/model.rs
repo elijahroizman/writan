@@ -103,6 +103,10 @@ pub enum PaintItemInput {
         #[serde(default)]
         clip: bool,
         id: Option<String>,
+        /// Show only what's inside this outline, or on a line `sw` wide along it.
+        path: Option<String>,
+        sw: Option<f64>,
+        dash: Option<String>,
         items: Vec<PaintItemInput>,
     },
 }

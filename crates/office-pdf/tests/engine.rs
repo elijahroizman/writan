@@ -182,6 +182,28 @@ fn table_gradients_and_svg_vectors() {
     assert!(loaded(&bytes).extract_text(&[1]).unwrap().contains("Kept"));
 }
 
+#[test]
+fn radial_gradients_outlines_and_gradient_lines() {
+    let fill = |fill: &str| json!({"t":"rect","x":0,"y":0,"w":80,"h":40,"fill":fill});
+    let p = page(json!([
+        fill("radial-gradient(circle 44.72px at 40px 20px,#ff0000 0%,#0000ff 100%)"),
+        {"t":"group","x":10,"y":50,"w":80,"h":40,"path":"M0 0L80 0L40 40Z","items":[fill("radial-gradient(ellipse 40px 20px at 50% 50%,rgba(255, 0, 0, 0.5) 0%,#0000ff 100%)")]},
+        {"t":"group","x":10,"y":100,"w":80,"h":40,"path":"M5 5L75 5L75 35Z","sw":3,"dash":"dash","items":[fill("linear-gradient(90deg,rgba(255, 0, 0, 0.5) 0%,#0000ff 100%)")]}
+    ]));
+    let bytes = render_document_to_pdf(&doc(vec![p], json!([])), &HashMap::new(), &fonts()).unwrap();
+    let pdf = loaded(&bytes);
+    let first = pdf.get_pages()[&1];
+    let shades: Vec<_> = pdf.objects.values().filter_map(|o| o.as_dict().ok()?.get(b"ShadingType").ok()?.as_i64().ok()).collect();
+    // The clear ones have a second for how clear they are.
+    assert_eq!((shades.iter().filter(|t| **t == 3).count(), shades.iter().filter(|t| **t == 2).count()), (3, 2), "{shades:?}");
+    let operations = ops(&pdf, first);
+    assert!(operations.iter().any(|o| o.operator == "W") && operations.iter().any(|o| o.operator == "Do"));
+    // One mask for each clear gradient (the line's is in its own drawing), and one for the line.
+    let masks = pdf.objects.values().filter(|o| o.as_dict().is_ok_and(|d| d.has(b"SMask"))).count();
+    assert_eq!(masks, 3);
+    maybe_save("gradients.pdf", &bytes);
+}
+
 fn as_hex(s: &str) -> String {
     s.encode_utf16().map(|u| format!("{u:04X}")).collect()
 }

@@ -6,7 +6,7 @@ use pdf_writer::{
     Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr,
 };
 
-use crate::color::{Color, Gradient};
+use crate::color::{Color, Gradient, Shape};
 use crate::fonts::{FontSpec, FontStore, Fonts};
 use crate::model::{PaintItemInput, PaintStyleInput, PdfDocumentInput, PdfMetadata};
 use crate::svg_path::{self, Geometry, Matrix};
@@ -527,7 +527,7 @@ impl<'a> Engine<'a> {
                         drawing.content.restore_state();
                     }
                 }
-                PaintItemInput::Group { x, y, w, h, rot, fh, fv, clip, items, .. } => {
+                PaintItemInput::Group { x, y, w, h, rot, fh, fv, clip, path, sw, dash, items, .. } => {
                     valid_coords([*x, *y, *w, *h, rot.unwrap_or(0.)])?;
                     // The header/footer dimming group is editor chrome. Groups have no export opacity.
                     let local = Matrix::translate(x + w / 2., y + h / 2.)
@@ -539,7 +539,32 @@ impl<'a> Engine<'a> {
                     if *clip {
                         clip_rect(&mut drawing.content, [0., 0., *w, *h]);
                     }
-                    self.draw_items(drawing, items, styles, specs, transform.then_local(local))?;
+                    let inner = transform.then_local(local);
+                    match (path, sw.filter(|w| *w > 0.)) {
+                        (Some(d), Some(width)) => {
+                            // What the line is filled with, showing only where the line is.
+                            valid_coords([width])?;
+                            let mut mask = PageDrawing::new(drawing.width, drawing.height)?;
+                            mask.content.set_stroke_gray(1.).set_line_width(width as f32);
+                            set_dash(&mut mask.content, dash.as_deref(), width);
+                            svg_path::path(&mut mask.content, d)?;
+                            mask.content.stroke();
+                            let mask = self.form(mask, [0., 0., *w, *h], true)?;
+                            let mut filled = PageDrawing::new(drawing.width, drawing.height)?;
+                            self.draw_items(&mut filled, items, styles, specs, inner)?;
+                            drawing.annots.append(&mut filled.annots);
+                            let filled = self.form(filled, [0., 0., *w, *h], false)?;
+                            self.set_mask(drawing, mask);
+                            let name = drawing.xobjects.entry(filled).or_insert_with(|| format!("Fm{}", filled.get()));
+                            drawing.content.x_object(Name(name.as_bytes()));
+                        }
+                        (Some(d), None) => {
+                            svg_path::path(&mut drawing.content, d)?;
+                            drawing.content.clip_nonzero().end_path();
+                            self.draw_items(drawing, items, styles, specs, inner)?;
+                        }
+                        (None, _) => self.draw_items(drawing, items, styles, specs, inner)?,
+                    }
                     drawing.content.restore_state();
                 }
                 PaintItemInput::Text { x, y, w, s, text, ws, link, rtl, invisible } => {
@@ -588,11 +613,20 @@ impl<'a> Engine<'a> {
             rectangle(&mut page.content, rect);
             page.content.fill_nonzero().restore_state();
         } else if let Some(gradient) = Gradient::parse(fill, w, h) {
-            let [dx, dy] = gradient.direction;
-            let length = (dx.abs() * w + dy.abs() * h) / 2.;
-            let center = [x + w / 2., y + h / 2.];
-            let coords = [center[0] - dx * length, center[1] - dy * length, center[0] + dx * length, center[1] + dy * length];
-            if !length.is_finite() || !coords.iter().all(|&v| finite_f32(v)) {
+            // Where the gradient is drawn, and the space it's drawn in: a radial one is a circle of
+            // radius 1 there.
+            let (space, coords) = match gradient.shape {
+                Shape::Linear([dx, dy]) => {
+                    let length = (dx.abs() * w + dy.abs() * h) / 2.;
+                    let center = [x + w / 2., y + h / 2.];
+                    let ends = [center[0] - dx * length, center[1] - dy * length, center[0] + dx * length, center[1] + dy * length];
+                    (Matrix::IDENTITY, ends)
+                }
+                Shape::Radial { center, radii } => {
+                    (Matrix::translate(x + center[0], y + center[1]).then_local(Matrix::scale(radii[0], radii[1])), [0., 0., 1., 0.])
+                }
+            };
+            if !coords.iter().chain(&space.0).all(|&v| finite_f32(v)) {
                 return Ok(());
             }
             let Some(id) = self.shading(&gradient, coords, false) else {
@@ -606,28 +640,57 @@ impl<'a> Engine<'a> {
                 self.set_opacity(page, alpha, 1.);
             } else if let Some(shade) = self.shading(&gradient, coords, true) {
                 if finite_f32(x + w) && finite_f32(y + h) {
-                    let form_ref = self.next.bump();
-                    let mut mask = Content::new();
-                    mask.shading(Name(b"S"));
-                    let data = flate(&mask.finish())?;
-                    let mut form = self.pdf.form_xobject(form_ref, &data);
-                    form.filter(Filter::FlateDecode);
-                    form.bbox(Rect::new(x as f32, y as f32, (x + w) as f32, (y + h) as f32));
-                    form.resources().shadings().pair(Name(b"S"), shade);
-                    form.group().transparency().isolated(true).color_space().device_gray();
-                    form.finish();
-                    let state = self.next.bump();
-                    self.pdf.ext_graphics(state).soft_mask().subtype(MaskType::Luminosity).group(form_ref);
-                    apply_state(page, state);
+                    let mut mask = PageDrawing::new(page.width, page.height)?;
+                    space.apply(&mut mask.content);
+                    mask.content.shading(Name(b"S"));
+                    mask.shadings.insert(shade, "S".into());
+                    let form = self.form(mask, rect, true)?;
+                    self.set_mask(page, form);
                 }
             }
+            space.apply(&mut page.content);
             page.content.shading(Name(name.as_bytes())).restore_state();
             page.shadings.insert(id, name);
         }
         Ok(())
     }
 
+    /// A drawing as a picture of its own, showing what's in `rect`. In `gray`, it's one to mask with.
+    fn form(&mut self, drawing: PageDrawing, [x, y, w, h]: [f64; 4], gray: bool) -> Result<Ref, String> {
+        let id = self.next.bump();
+        let data = flate(&drawing.content.finish())?;
+        let mut form = self.pdf.form_xobject(id, &data);
+        form.filter(Filter::FlateDecode);
+        form.bbox(Rect::new(x as f32, y as f32, (x + w) as f32, (y + h) as f32));
+        let mut resources = form.resources();
+        resources.pair(Name(b"Font"), Ref::new(4));
+        resources.x_objects().pairs(drawing.xobjects.iter().map(|(&id, name)| (Name(name.as_bytes()), id)));
+        resources.ext_g_states().pairs(drawing.states.iter().map(|(&id, name)| (Name(name.as_bytes()), id)));
+        resources.shadings().pairs(drawing.shadings.iter().map(|(&id, name)| (Name(name.as_bytes()), id)));
+        resources.finish();
+        let mut group = form.group();
+        group.transparency().isolated(true);
+        if gray {
+            group.color_space().device_gray();
+        } else {
+            group.color_space().device_rgb();
+        }
+        group.finish();
+        form.finish();
+        Ok(id)
+    }
+
+    /// Shows what's drawn next only as much as `form` is white.
+    fn set_mask(&mut self, page: &mut PageDrawing, form: Ref) {
+        let state = self.next.bump();
+        self.pdf.ext_graphics(state).soft_mask().subtype(MaskType::Luminosity).group(form);
+        apply_state(page, state);
+    }
+
+    /// A gradient's shading. `coords` are where a linear one starts and ends; a radial one goes out
+    /// from (0, 0) to the circle of radius 1.
     fn shading(&mut self, gradient: &Gradient, [x1, y1, x2, y2]: [f64; 4], alpha: bool) -> Option<Ref> {
+        let radial = matches!(gradient.shape, Shape::Radial { .. });
         let mut stops = gradient.stops.clone();
         let first = stops[0];
         let last = stops[stops.len() - 1];
@@ -686,7 +749,13 @@ impl<'a> Engine<'a> {
             .encode((0..functions.len()).flat_map(|_| [0., 1.]));
         let id = self.next.bump();
         let mut shading = self.pdf.function_shading(id);
-        shading.shading_type(FunctionShadingType::Axial).function(function).coords(raw_coords.map(|v| v as f32)).extend([true, true]);
+        if radial {
+            let circles = [0., 0., min.max(0.), 0., 0., max];
+            shading.shading_type(FunctionShadingType::Radial).function(function).coords(circles.map(|v| v as f32));
+        } else {
+            shading.shading_type(FunctionShadingType::Axial).function(function).coords(raw_coords.map(|v| v as f32));
+        }
+        shading.extend([true, true]);
         if alpha {
             shading.color_space().device_gray();
         } else {
