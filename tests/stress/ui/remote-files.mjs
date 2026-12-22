@@ -12,7 +12,7 @@ const init = ({ id, docx }) => {
   const real = window.__TAURI_INTERNALS__.invoke
   const fake = window.__fake
   const files = new Map([['/home/eli/reports/notes.md', new TextEncoder().encode('# Report\n\nHello from bbb\n')]])
-  const remote = (window.__remote = { allFolders: true, writes: [], sent: [], told: [], bridge: null, pairing: null, index: new Map(), files })
+  const remote = (window.__remote = { allFolders: false, writes: [], sent: [], told: [], bridge: null, pairing: null, index: new Map(), files })
   const strip = (p) => p.replace(/^remote:[^:]+:/, '')
   const emit = (channel, message) => {
     const i = remote.index.get(channel.id) ?? 0
@@ -51,10 +51,10 @@ const init = ({ id, docx }) => {
     }
     switch (cmd) {
       case 'remote_status':
-        return { name: 'prodesk', allFolders: remote.allFolders, folders: ['/home/eli/notes'], machines: [{ id, name: 'bbb' }] }
+        return { name: 'prodesk', allFolders: remote.allFolders, folders: [], machines: [{ id, name: 'bbb', kind: 'paired', bothWays: true }], letIn: [{ id, name: 'bbb', kind: 'paired', bothWays: true }] }
       case 'remote_share_all':
         remote.allFolders = args.all
-        return { name: 'prodesk', allFolders: remote.allFolders, folders: ['/home/eli/notes'], machines: [{ id, name: 'bbb' }] }
+        return { name: 'prodesk', allFolders: remote.allFolders, folders: [], machines: [{ id, name: 'bbb', kind: 'paired', bothWays: true }], letIn: [{ id, name: 'bbb', kind: 'paired', bothWays: true }] }
       case 'remote_folders':
         return [{ name: 'reports', path: `remote:${id}:/home/eli/reports` }]
       case 'remote_pair_show':
@@ -63,8 +63,9 @@ const init = ({ id, docx }) => {
       case 'remote_pair_stop':
       case 'remote_pair_answer':
         return null
-      case 'remote_tailnet_offers':
-        return [{ name: 'macbook', invite: 'writan-pair://x' }]
+      case 'remote_pair_join':
+        remote.joined = args.code
+        return { id: 'nas', name: 'nas', kind: 'paired' }
       case 'remote_bridge':
         remote.bridge = args.events
         return null
@@ -157,32 +158,31 @@ try {
   check('an agent that reached that computer over the network can’t open by path', /Only an agent on this computer/.test(far), far)
   check('the server heard the tool list', await page.evaluate(() => window.__remote.sent.some((s) => s.data.t === 'tools')))
 
-  // Settings › Other computers shows the folders and a pairing code.
+  // Settings › Other computers: nothing is shared until someone chooses, and a code goes one way.
   await page.keyboard.press('Control+Comma')
   await page.getByRole('button', { name: /Other computers/ }).first().click()
-  await page.waitForSelector('text=Add a computer')
+  await page.waitForSelector('text=Open files from')
   await picture('remote-settings', '.settings-column')
   const settingsText = async () => (await page.locator('.settings-column').textContent()) ?? ''
-  check('Settings shares all folders by default', (await page.getByRole('radio', { name: 'All folders' }).getAttribute('aria-checked')) === 'true')
-  check('and says the paired computer can open the home folder', (await settingsText()).includes('every folder in your home folder') && (await settingsText()).includes('bbb'))
-  check('without listing chosen folders', !(await settingsText()).includes('~/notes'))
-  await page.getByRole('radio', { name: 'Chosen folders' }).click()
-  await page.waitForSelector('.settings-column >> text=~/notes')
-  await picture('remote-settings-chosen', '.settings-column')
-  check('Chosen folders lists the shared folder and can add one', (await page.getByRole('button', { name: /Add folder/ }).count()) === 1)
+  check('Settings lists the paired computer, from before codes went one way', /bbbYou can open each other’s files/.test(await settingsText()), await settingsText())
+  const show = page.getByRole('button', { name: 'Show a code' })
+  check('no code without a folder to share', (await show.isDisabled()) && /Nothing is shared until you add one/.test(await settingsText()))
   await page.getByRole('radio', { name: 'All folders' }).click()
-  await page.waitForFunction(() => !document.querySelector('.settings-column')?.textContent?.includes('~/notes'))
-  check('and All folders shares them all again', await page.evaluate(() => window.__remote.allFolders === true))
-  await page.getByRole('button', { name: 'Add a computer' }).click()
+  await page.waitForFunction(() => document.querySelector('.settings-column')?.textContent?.includes('every folder in your home folder'))
+  check('all folders is a choice', await page.evaluate(() => window.__remote.allFolders === true))
+  await show.click()
   await page.waitForSelector('.pair-dialog .share-code-digits')
-  check('Add a computer shows this computer’s code', (await page.locator('.pair-dialog .share-code-digits').textContent()) === '482913')
-  check('and how a server pairs', ((await page.locator('.pair-dialog').textContent()) ?? '').includes('writan pair 482913'))
-  await page.waitForSelector('.pair-dialog >> text=macbook')
-  check('and the Writans on the tailnet', true)
-  await page.evaluate(() => window.__remote.emit(window.__remote.pairing, { type: 'request', request: 'r1', name: 'bbb' }))
-  await page.waitForSelector('.pair-dialog >> text=wants to pair')
+  check('it shows this computer’s code', (await page.locator('.pair-dialog .share-code-digits').textContent()) === '482913')
+  await page.evaluate(() => window.__remote.emit(window.__remote.pairing, { type: 'request', request: 'r1', name: 'macbook' }))
+  await page.waitForSelector('.pair-dialog >> text=wants to open your files')
   await picture('remote-pairing', '.pair-dialog')
-  check('a request to pair asks first', (await page.locator('.pair-dialog').getByRole('button', { name: 'Allow' }).count()) === 1)
+  check('a computer that enters it asks first', (await page.locator('.pair-dialog').getByRole('button', { name: 'Allow' }).count()) === 1)
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  await page.getByRole('button', { name: 'Enter a code' }).click()
+  await page.locator('.pair-dialog input').fill('123 456')
+  await page.keyboard.press('Enter')
+  await page.locator('.pair-dialog').waitFor({ state: 'detached' })
+  check('entering another computer’s code adds it', (await page.evaluate(() => window.__remote.joined)) === '123456')
 } catch (err) {
   check('run finished', false, String(err?.stack ?? err))
 } finally {
