@@ -774,6 +774,13 @@ impl Shared for WordView {
             if let Some(on) = e["track"].as_bool() {
                 self.take_tracking(on);
             }
+            if let (Some(part), Some(id), Some(kind), Some(to)) =
+                (e["relate"].as_str(), e["id"].as_str(), e["type"].as_str(), e["to"].as_str())
+            {
+                let external = e["external"] == true;
+                let r = office_core::opc::rels::Relationship { id: id.into(), rel_type: kind.into(), target: to.into(), external };
+                self.relate(part, r);
+            }
             if let (Some(index), Some(section), Some(kind)) = (e["story"].as_u64(), e["section"].as_u64(), e["kind"].as_str()) {
                 if word(&self.doc).is_some_and(|w| w.headers.len() == index as usize) {
                     let mark = serde_json::from_value(e["mark"].clone()).ok().flatten();

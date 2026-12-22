@@ -57,7 +57,10 @@ fn kind_of(el: &Element) -> Option<RevisionKind> {
 }
 
 fn revision(el: &Element, kind: RevisionKind) -> Revision {
-    let text = if kind == RevisionKind::Formatting { String::new() } else { deleted_text(el) };
+    let mut text = if kind == RevisionKind::Formatting { String::new() } else { deleted_text(el) };
+    if text.is_empty() && kind != RevisionKind::Formatting && crate::view::has_drawing(el) {
+        text = "Drawing".into();
+    }
     Revision {
         id: el.attr_ns(ns::W, "id").unwrap_or("").to_string(),
         kind,
@@ -74,6 +77,8 @@ pub(crate) fn deleted_text(el: &Element) -> String {
         match n {
             Node::Element(e) if e.in_ns(ns::W) && (e.local == "t" || e.local == "delText") => s.push_str(&e.text()),
             Node::Element(e) if e.is(ns::W, "tab") => s.push('\t'),
+            // Of a drawing's versions for newer and older Words, the first.
+            Node::Element(e) if e.local == "AlternateContent" => s.extend(e.elements().next().map(deleted_text)),
             Node::Element(e) => s.push_str(&deleted_text(e)),
             _ => {}
         }
@@ -843,6 +848,9 @@ fn resolve_paragraph(doc: &mut Document, part: &str, p: &mut Paragraph, accept: 
 fn undelete(el: &Element) -> Element {
     let mut el = el.clone();
     fn walk(e: &mut Element) {
+        if e.local == "txbxContent" {
+            return;
+        }
         if e.in_ns(ns::W) {
             match e.local.as_str() {
                 "delText" => e.local = "t".into(),

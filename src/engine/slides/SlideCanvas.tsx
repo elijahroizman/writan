@@ -14,15 +14,13 @@ import { isMac } from '../../lib/platform'
 import { spellingMenu } from '../../lib/spelling'
 import { useEngineSelector } from '../selector'
 import { useDarkPage } from '../pageColors'
+import { cursorFor, handlePlace, HANDLES, resized, type HandleName } from '../frame'
 import type { Box, SlidesEngine } from './engine'
 import type { SlideSpelling } from './spelling'
 import { slideWordAt, watchSlideSpelling } from './spelling'
 import './slides.css'
 
 export const SLIDES_CLIPBOARD = 'application/x-workspace-slides'
-
-const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const
-type HandleName = (typeof HANDLES)[number]
 
 interface Props {
   engine: SlidesEngine
@@ -690,57 +688,4 @@ function slideKey(e: React.KeyboardEvent, active: number, count: number, picked:
 
 function isPicture(engine: SlidesEngine, id: string) {
   return engine.elements.find((x) => x.id === id)?.type === 'image'
-}
-
-/** A handle's place on a box `w` by `h`. */
-function handlePlace(h: HandleName, w: number, hh: number): React.CSSProperties {
-  const x = h.includes('w') ? 0 : h.includes('e') ? w : w / 2
-  const y = h.includes('n') ? 0 : h.includes('s') ? hh : hh / 2
-  return { left: x, top: y }
-}
-
-function cursorFor(h: HandleName, rot: number) {
-  const order: HandleName[] = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw']
-  const cursors = ['ns-resize', 'nesw-resize', 'ew-resize', 'nwse-resize']
-  const i = (order.indexOf(h) + Math.round(rot / 45) + 8) % 8
-  return cursors[i % 4]
-}
-
-/**
- * A box resized by dragging handle `h` by (`dx`, `dy`) slide pixels, measured along the box's
- * own (possibly rotated) axes; the opposite edge or corner stays put. `keep` keeps proportions.
- */
-function resized(b: Box, h: HandleName, dx: number, dy: number, keep: boolean): Box {
-  const a = (-b.rot * Math.PI) / 180
-  const lx = dx * Math.cos(a) - dy * Math.sin(a)
-  const ly = dx * Math.sin(a) + dy * Math.cos(a)
-  let w = b.w
-  let hh = b.h
-  if (h.includes('e')) w = b.w + lx
-  if (h.includes('w')) w = b.w - lx
-  if (h.includes('s')) hh = b.h + ly
-  if (h.includes('n')) hh = b.h - ly
-  w = Math.max(4, w)
-  hh = Math.max(4, hh)
-  if (keep && (h.length === 2 || keep)) {
-    const k = Math.max(w / b.w, hh / b.h)
-    if (h.length === 2) {
-      w = b.w * k
-      hh = b.h * k
-    }
-  }
-  // Keep the opposite corner fixed, in slide coordinates.
-  const fx = h.includes('w') ? 1 : h.includes('e') ? 0 : 0.5
-  const fy = h.includes('n') ? 1 : h.includes('s') ? 0 : 0.5
-  const rot = (b.rot * Math.PI) / 180
-  const anchor = (bw: number, bh: number, x: number, y: number) => {
-    const cx = x + bw / 2
-    const cy = y + bh / 2
-    const ox = fx * bw - bw / 2
-    const oy = fy * bh - bh / 2
-    return { x: cx + ox * Math.cos(rot) - oy * Math.sin(rot), y: cy + ox * Math.sin(rot) + oy * Math.cos(rot) }
-  }
-  const fixed = anchor(b.w, b.h, b.x, b.y)
-  const moved = anchor(w, hh, b.x, b.y)
-  return { ...b, x: b.x + fixed.x - moved.x, y: b.y + fixed.y - moved.y, w, h: hh }
 }

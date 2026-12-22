@@ -11,7 +11,7 @@ const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/
 
 /// A document with this body and default header, on a 600 by 800 pixel page with 100 pixel
 /// margins and the header 40 from the top. `rIdPic` is a picture in both.
-fn doc(body: &str, header: &str) -> Vec<u8> {
+pub(super) fn doc(body: &str, header: &str) -> Vec<u8> {
     let mut blank = Document::new(office_core::Kind::Word);
     blank.body = Body::Flow { blocks: Vec::new() };
     let bytes = Compiler::new().with_layer(Words).write(&blank, office_core::Kind::Word).unwrap();
@@ -35,7 +35,7 @@ fn doc(body: &str, header: &str) -> Vec<u8> {
 }
 
 /// A paragraph with a drawing anchored in it, `size` pixels big.
-fn anchored(attrs: &str, position: &str, (w, h): (i64, i64), graphic: &str) -> String {
+pub(super) fn anchored(attrs: &str, position: &str, (w, h): (i64, i64), graphic: &str) -> String {
     format!(
         r#"<w:p><w:r><w:drawing><wp:anchor simplePos="0" {attrs}>{position}<wp:extent cx="{}" cy="{}"/><wp:wrapNone/><a:graphic>{graphic}</a:graphic></wp:anchor></w:drawing></w:r></w:p>"#,
         w * 9525,
@@ -43,9 +43,9 @@ fn anchored(attrs: &str, position: &str, (w, h): (i64, i64), graphic: &str) -> S
     )
 }
 
-const OVER: &str = r#"behindDoc="0""#;
+pub(super) const OVER: &str = r#"behindDoc="0""#;
 
-fn at(h: (&str, i64), v: (&str, i64)) -> String {
+pub(super) fn at(h: (&str, i64), v: (&str, i64)) -> String {
     format!(
         r#"<wp:positionH relativeFrom="{}"><wp:posOffset>{}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="{}"><wp:posOffset>{}</wp:posOffset></wp:positionV>"#,
         h.0,
@@ -55,7 +55,7 @@ fn at(h: (&str, i64), v: (&str, i64)) -> String {
     )
 }
 
-const PICTURE: &str = r#"<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rIdPic"/></pic:blipFill></pic:pic></a:graphicData>"#;
+pub(super) const PICTURE: &str = r#"<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rIdPic"/></pic:blipFill></pic:pic></a:graphicData>"#;
 
 /// The pictures on a page, in the order they're drawn: x, y, width and height.
 fn pictures(items: &[Item]) -> Vec<(f64, f64, f64, f64)> {
@@ -110,22 +110,22 @@ fn pictures_float_in_headers_and_cells_where_word_puts_them() {
 
 const SHAPE: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
 
-fn shape(props: &str, text: &str, body: &str) -> String {
+pub(super) fn shape(props: &str, text: &str, body: &str) -> String {
     format!(
         r#"<a:graphicData uri="{SHAPE}"><wps:wsp xmlns:wps="{SHAPE}"><wps:cNvSpPr txBox="1"/><wps:spPr>{props}</wps:spPr>{text}<wps:bodyPr {body}/></wps:wsp></a:graphicData>"#
     )
 }
 
-fn boxed(text: &str) -> String {
+pub(super) fn boxed(text: &str) -> String {
     format!("<wps:txbx><w:txbxContent>{text}</w:txbxContent></wps:txbx>")
 }
 
-fn para(text: &str) -> String {
+pub(super) fn para(text: &str) -> String {
     format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>")
 }
 
 /// The text on a page where it's drawn: x, baseline and the text, in the order it's drawn.
-fn drawn_text(items: &[Item], (dx, dy): (f64, f64)) -> Vec<(f64, f64, String)> {
+pub(super) fn drawn_text(items: &[Item], (dx, dy): (f64, f64)) -> Vec<(f64, f64, String)> {
     items
         .iter()
         .flat_map(|i| match i {
@@ -136,7 +136,7 @@ fn drawn_text(items: &[Item], (dx, dy): (f64, f64)) -> Vec<(f64, f64, String)> {
         .collect()
 }
 
-const BOX: &str = r#"<a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="FFFF00"/></a:solidFill><a:ln w="19050"><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:ln>"#;
+pub(super) const BOX: &str = r#"<a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="FFFF00"/></a:solidFill><a:ln w="19050"><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:ln>"#;
 
 #[test]
 fn text_boxes_show_their_shape_and_text() {
@@ -515,7 +515,7 @@ fn a_box_placed_from_its_paragraph_stays_above_the_text_it_moved() {
 }
 
 /// One that text goes around, in place of one it doesn't.
-fn square(drawing: String) -> String {
+pub(super) fn square(drawing: String) -> String {
     drawing.replace("<wp:wrapNone/>", r#"<wp:wrapSquare wrapText="bothSides"/>"#)
 }
 
