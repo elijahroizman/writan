@@ -403,7 +403,7 @@ pub fn paint_line(ctx: &mut Ctx, p: &ParaBox, line: &crate::para::Line, x: f64, 
                     rtl: f.rtl,
                 });
             }
-            FragKind::Atomic { text, style, .. } => {
+            FragKind::Atomic { text, style, inline } => {
                 out.push(Item::Text {
                     x: r(x + f.x),
                     y: r(baseline),
@@ -414,6 +414,20 @@ pub fn paint_line(ctx: &mut Ctx, p: &ParaBox, line: &crate::para::Line, x: f64, 
                     link: if ctx.styles.get(*style).link { links(&p.path, f.end) } else { None },
                     rtl: f.rtl && !text.is_ascii(),
                 });
+                // Over the piece that holds the text, when it wraps.
+                if let Some(ruby) = p.spec.rubies.iter().find(|ruby| ruby.inline == *inline).filter(|_| f.end > f.start) {
+                    let w = ctx.width(ruby.style, &ruby.text);
+                    out.push(Item::Text {
+                        x: r(x + f.x + (f.width - w) / 2.0),
+                        y: r(baseline - ruby.raise),
+                        w: r(w),
+                        s: ruby.style.0,
+                        text: ruby.text.clone(),
+                        ws: 0.0,
+                        link: None,
+                        rtl: false,
+                    });
+                }
             }
             FragKind::Object { inline, height, depth } => {
                 objects.object(ctx, &p.path, *inline, (r(x + f.x), r(baseline - height), r(f.width), r(height + depth)), out)

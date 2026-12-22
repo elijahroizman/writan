@@ -1172,10 +1172,24 @@ fn text_under_a_phonetic_guide_shows_at_its_own_size() {
     );
     for body in [plain, sized] {
         let mut v = WordView::open(&markup_bytes(&body)).unwrap();
-        let items = v.paint(&mut FixedMeasurer::default(), 0).items;
-        let shown: Vec<(&str, u32)> =
-            items.iter().filter_map(|i| if let Item::Text { text, s, .. } = i { Some((text.as_str(), *s)) } else { None }).collect();
-        assert_eq!(shown, [("駅", shown[0].1), ("東京", shown[0].1)]);
+        let mut host = FixedMeasurer::default();
+        v.layout(&mut host);
+        let height = v.sections[0].flow.height;
+        let items = v.paint(&mut host, 0).items;
+        let shown: Vec<(&str, u32, f64, f64, f64)> = items
+            .iter()
+            .filter_map(|i| if let Item::Text { text, s, x, y, w, .. } = i { Some((text.as_str(), *s, *x, *y, *w)) } else { None })
+            .collect();
+        let [(a, sa, ..), (b, sb, bx, by, bw), (drawn, sg, gx, gy, gw)] = shown[..] else { panic!("{shown:?}") };
+        assert_eq!([(a, sa), (b, sb)], [("駅", sa), ("東京", sa)]);
+        // The guide is small, centered over the text it's for, and the line makes room for it.
+        assert_eq!(drawn, "とう");
+        assert_ne!(sg, sb);
+        assert!(gw < bw && ((gx + gw / 2.0) - (bx + bw / 2.0)).abs() < 0.02, "{shown:?}");
+        assert!(gy < by - 10.0 && gy > 0.0, "{shown:?}");
+        let mut bare = WordView::open(&markup_bytes(&body.replace(&format!("<w:rt>{guide}</w:rt>"), ""))).unwrap();
+        bare.layout(&mut host);
+        assert!(height > bare.sections[0].flow.height);
     }
 }
 
