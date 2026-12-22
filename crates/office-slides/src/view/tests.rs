@@ -485,17 +485,55 @@ fn chart_data_labels_keep_format_and_place() {
             .unwrap_or_else(|| panic!("no 71.6% in {:?}", texts(&items)));
         (label, items)
     };
-    let end =
-        |items: &[Item]| items.iter().filter_map(|i| if let Item::Rect { x, w, .. } = i { Some(x + w) } else { None }).fold(0., f64::max);
-    // Bars sit in the plot's own box, which starts after the names, so compare the two places.
+    let long = |items: &[Item]| {
+        let widths = items.iter().filter_map(|i| if let Item::Rect { w, .. } = i { Some(*w) } else { None });
+        widths.fold(0., f64::max)
+    };
     let ((outside, _, w), items) = draw(r#"<c:dLblPos val="outEnd"/>"#, "bar");
     let ((inside, ..), _) = draw(r#"<c:dLblPos val="inEnd"/>"#, "bar");
     let ((middle, ..), _) = draw(r#"<c:dLblPos val="ctr"/>"#, "bar");
     assert!((outside - inside - w - 8.).abs() < 0.1, "{outside} {inside} {w}");
-    assert!((outside - middle - end(&items) / 2. - w / 2. - 4.).abs() < 0.1, "{outside} {middle}");
+    assert!((outside - middle - long(&items) / 2. - w / 2. - 4.).abs() < 0.1, "{outside} {middle}");
     let ((_, above, _), _) = draw("", "col");
     let ((_, below, _), _) = draw(r#"<c:dLblPos val="inEnd"/>"#, "col");
     assert!(above < below, "a column's label is over it by default");
+}
+
+/// The plot and title go where the file puts them, and automatic axes end where PowerPoint's do.
+#[test]
+fn chart_plot_title_and_axis_ends_match_powerpoint() {
+    let layout = |x: f64, y: f64, size: &str| {
+        format!(
+            r#"<c:layout><c:manualLayout><c:layoutTarget val="inner"/><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="{x}"/><c:y val="{y}"/>{size}</c:manualLayout></c:layout>"#
+        )
+    };
+    let draw = |values: &[f64], x: f64| {
+        let points: String = values.iter().enumerate().map(|(i, v)| format!(r#"<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>"#)).collect();
+        let groups = format!(
+            r#"{}<c:barChart><c:barDir val="bar"/><c:grouping val="clustered"/><c:ser><c:val><c:numLit><c:ptCount val="{}"/>{points}</c:numLit></c:val></c:ser></c:barChart>"#,
+            layout(x, 0.25, r#"<c:w val="0.6"/><c:h val="0.5"/>"#),
+            values.len()
+        );
+        let title =
+            format!(r#"<c:title><c:tx><c:rich><a:p><a:r><a:t>Moved</a:t></a:r></a:p></c:rich></c:tx>{}</c:title>"#, layout(0.1, 0.6, ""));
+        let mut view = SlidesView::open(&chart_deck_with_properties(&groups, false, &title)).unwrap();
+        chart_items(&view.paint(&mut FixedMeasurer::default(), 0))
+    };
+    let find = |items: &[Item], t: &str| {
+        let at = |i: &Item| if let Item::Text { text, x, w, y, .. } = i { (text == t).then_some((*x, x + w / 2., *y)) } else { None };
+        items.iter().find_map(at).unwrap_or_else(|| panic!("no {t}: {:?}", texts(items)))
+    };
+    // The chart is 400 by 300, and values up to 0.683 take the axis to 0.8.
+    let items = draw(&[0.683, 0.014], 0.3);
+    assert!((find(&items, "0").1 - 120.).abs() < 0.1 && (find(&items, "0.8").1 - 360.).abs() < 0.1, "{:?}", texts(&items));
+    let title = find(&items, "Moved");
+    assert!((title.0 - 40.).abs() < 0.1 && title.2 > 180., "{title:?}");
+    // A plot that would run off the chart is moved back whole.
+    let items = draw(&[0.683, 0.014], 0.9);
+    let (zero, last) = (find(&items, "0").1, find(&items, "0.8"));
+    assert!((last.1 - zero - 240.).abs() < 0.1 && last.1 < 400., "{zero} {last:?}");
+    let close = texts(&draw(&[95., 93.], 0.5));
+    assert!(!close.contains(&"0".to_string()) && close.contains(&"92".to_string()), "{close:?}");
 }
 
 /// A legend shows every entry, wrapped if it's long, in the order the plot stacks them, and an
@@ -580,9 +618,10 @@ fn imported_scatter_without_x_values_uses_point_numbers() {
         })
         .collect();
     assert_eq!(xs.len(), 2);
-    assert!(xs[1] - xs[0] > 300.0);
+    // From 0 to 3.5 across the plot, with every step labeled.
+    assert!(xs[1] - xs[0] > 180.0, "{xs:?}");
     let labels = texts(&items);
-    assert_eq!(&labels[labels.len() - 2..], ["1", "3"]);
+    assert!(["0", "0.5", "1", "3", "3.5"].iter().all(|t| labels.iter().any(|l| l == t)), "{labels:?}");
 }
 
 #[test]
@@ -697,8 +736,12 @@ fn reversed_scatter_x_axis_reverses_its_endpoint_labels() {
       <c:valAx><c:axId val="20"/><c:scaling><c:orientation val="minMax"/></c:scaling></c:valAx>"#;
     let mut view = SlidesView::open(&chart_deck(groups, false)).unwrap();
     let p = view.paint(&mut FixedMeasurer::default(), 0);
-    let labels = texts(&chart_items(&p));
-    assert_eq!(&labels[labels.len() - 2..], ["100", "1"]);
+    let items = chart_items(&p);
+    let x = |t: &str| {
+        let at = |i: &Item| if let Item::Text { text, x, .. } = i { (text == t).then_some(*x) } else { None };
+        items.iter().find_map(at).unwrap_or_else(|| panic!("no {t}: {:?}", texts(&items)))
+    };
+    assert!(x("100") < x("20"));
 }
 
 #[test]
