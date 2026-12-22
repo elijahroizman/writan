@@ -141,7 +141,7 @@ function newLink(name: string): Link {
     presenceMode: null,
     invite: null,
     sent: new Map(),
-    media: new Map(),
+    media: new Set(),
     lost: '[]',
     recovering: false,
     reconnectTimer: null,
@@ -179,9 +179,8 @@ interface Link {
   invite: Invite | null
   /** Changes sent but not yet heard back from the relay, in the order they went. Replayed on reconnect. */
   sent: Map<string, string>
-  /** Pictures taken out of a change that was too big, until a change that has them goes (`fitted`);
-   * null for one that's too big by itself. */
-  media: Map<string, Media | null>
+  /** Pictures only this copy has, by id: they were in a change that was too big (`fitted`). */
+  media: Set<string>
   /** The engine's lost changes as last read (`collabLost`), to tell when they change. */
   lost: string
   /** Reconnecting after a drop: the document is still here, but nothing goes out until the relay welcomes this copy again. */
@@ -236,34 +235,31 @@ const MAX_CHANGE = (64 << 20) - (64 << 10)
 /** A string's units are at most three bytes each, so most changes needn't be measured. */
 const tooBig = (text: string) => text.length * 3 > MAX_CHANGE && toUtf8.encode(text).byteLength > MAX_CHANGE
 
-/** A picture as a change carries it. */
-interface Media {
-  id: string
-  type: string
-  bytes: string
-}
-
 /**
  * A change that's too big for the relay, which would end the connection instead of answering, or
  * one made after such a change. The engine sends every new picture with the first change that goes
- * out, whichever change it's for, and only once. So here each waits (`link.media`) and goes with
- * the first change that has it in it, which may be small enough then.
+ * out, whichever change it's for, and only once. So here each goes with the first change that has
+ * it in it, which may be small enough. Until then only its id is kept: the document has the bytes,
+ * also after the picture is taken out of it.
  *
- * If it isn't, nobody would have the change but this copy, so it's taken out here too: one that
- * does nothing goes in its place, and the engine puts that where the big one was. An agent's
- * doesn't apply, so that it hears its change was lost.
+ * If it isn't small enough, nobody would have the change but this copy, so it's taken out here
+ * too: one that does nothing goes in its place, and the engine puts that where the big one was. An
+ * agent's doesn't apply, so that it hears its change was lost.
  */
 function fitted(link: Link, op: string): string {
-  const { id, base, steps } = JSON.parse(op) as { id: string; base: number; steps: { steps: unknown; media: Media[]; extra?: unknown } }
-  for (const m of steps.media) link.media.set(m.id, tooBig(m.bytes) ? null : m)
+  const { doc } = link.engine!
+  const { id, base, steps } = JSON.parse(op) as { id: string; base: number; steps: { steps: unknown; media: { id: string }[]; extra?: unknown } }
+  for (const m of steps.media) link.media.add(m.id)
   const had = `"media":${JSON.stringify(steps.media)}`
   const [before, after] = [op.slice(0, op.indexOf(had)), op.slice(op.indexOf(had) + had.length)]
-  const used = [...link.media].filter(([m]) => new RegExp(`${m.replace(/[^\w]/g, '\\$&')}(?!\\d)`).test(before + after))
-  if (used.every(([, m]) => m)) {
+  const used = [...link.media].filter((m) => new RegExp(`${m.replace(/[^\w]/g, '\\$&')}(?!\\d)`).test(before + after))
+  const pictures = used.map((m) => ({ id: m, type: doc.mediaType(m) ?? '', bytes: doc.media(m) ?? new Uint8Array() }))
+  // In base64, four letters for three bytes.
+  if (pictures.reduce((sum, m) => sum + (m.bytes.length * 4) / 3, 0) < MAX_CHANGE) {
     // Put together from the engine's own text: its numbers can be bigger than JavaScript's.
-    const text = `${before}"media":${JSON.stringify(used.map(([, m]) => m))}${after}`
+    const text = `${before}"media":${JSON.stringify(pictures.map((m) => ({ ...m, bytes: toBase64(m.bytes) })))}${after}`
     if (!tooBig(text)) {
-      for (const [m] of used) link.media.delete(m)
+      for (const m of used) link.media.delete(m)
       return text
     }
   }
