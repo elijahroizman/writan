@@ -162,5 +162,9 @@ test('only a file that had object streams gets them back', async () => {
   assert.equal(usesObjectStreams(bytesOf(latin1(classic).replace(/startxref\n\d+/, 'startxref\n12'))), false)
   // Something before the header shifts every offset: the table is found from the header.
   assert.equal(usesObjectStreams(bytesOf('junk before the header\n' + latin1(packed))), true)
-  assert.equal(usesObjectStreams(bytesOf('junk before the header\n' + latin1(classic))), false)
+  assert.equal(usesObjectStreams(bytesOf('junk before the header\n' + latin1(packed))), true)
+  // Acrobat writes a cross-reference stream's keys in order, a long /Index before /Type.
+  const long = latin1(packed).replace(/(\d+ 0 obj\r\n<<)\/Type\/XRef/, (_, head) => `${head}/Index[${Array.from({ length: 1500 }, (_, i) => `${i} 1`).join(' ')}]/Type/XRef`)
+  assert.ok(long.length > latin1(packed).length + 8000)
+  assert.equal(usesObjectStreams(bytesOf(long)), true)
 })

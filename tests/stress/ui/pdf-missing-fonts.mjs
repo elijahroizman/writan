@@ -152,7 +152,7 @@ const close = () =>
 /** Closes the message that a file is cut off, which is all there is to say. */
 const incomplete = async () => {
   await page.waitForFunction(() => document.querySelector('[role=dialog], [role=alertdialog]'))
-  assert.match(await dialogText(page), /incomplete/)
+  assert.match(await dialogText(page), /cut off/)
   await page.getByRole('button', { name: 'OK' }).click()
 }
 

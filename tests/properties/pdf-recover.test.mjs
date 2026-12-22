@@ -91,7 +91,7 @@ function pdf(count) {
 async function opens(bytes, want, password = '') {
   const r = await recoverFile(bytes, password)
   assert.equal(typeof r, 'object', `recovered: ${r}`)
-  assert.deepEqual({ pages: r.pages, lost: r.lost }, { pages: want.pages, lost: want.lost ?? 0 })
+  assert.deepEqual({ pages: r.pages, lost: r.lost, cut: r.cut }, { pages: want.pages, lost: want.lost ?? 0, cut: want.cut ?? true })
   assert.deepEqual(pages(r.bytes, password), { pages: want.pages, drawn: want.pages })
   return r
 }
@@ -111,7 +111,8 @@ test('a page cut off in the middle is left out, and counted', async () => {
   await opens(bytes.subarray(0, last), { pages: 4, lost: 1 })
   // Before any whole page: nothing to show.
   assert.equal(await recoverFile(bytes.subarray(0, latin1(bytes).indexOf('4 0 obj') + 20)), 'no-pages')
-  assert.equal(await recoverFile(new Uint8Array()), 'no-pages')
+  // Nothing at all isn't a damaged PDF: the reader's own error stays.
+  assert.equal(await recoverFile(new Uint8Array()), 'not-mine')
 })
 
 test('objects in object streams are found, the catalog too', async () => {
@@ -137,6 +138,8 @@ test('an encrypted file opens with its password, unless what unlocks it is gone'
   const update = '1 0 obj\n<< /Type /Annot /Subtype /Text /Rect [0 0 2 2] >>\nendobj\n'
   const updated = bytesOf(latin1(rc4) + update)
   await opens(updated, { pages: 3 })
+  // A whole file with a wrong table was damaged, not cut off.
+  await opens(bytesOf(latin1(pdf(4).bytes).replace(/startxref\n\d+/, 'startxref\n1')), { pages: 4, cut: false })
 })
 
 test('a big file is read by its bytes, never as one string', async () => {
@@ -155,4 +158,21 @@ test('a big file is read by its bytes, never as one string', async () => {
     String.fromCharCode = fromCharCode
   }
   assert.ok(chars < 1 << 20, `${chars} characters`)
+})
+
+test('what recovery can’t help with keeps the reader’s own error', async () => {
+  // Not a PDF at all.
+  assert.equal(await recoverFile(bytesOf('<!doctype html><title>Sign in</title>')), 'not-mine')
+  // Another security handler than the password one, cut off or whole.
+  const { bytes, xref } = pdf(2)
+  const pubsec = latin1(bytes.subarray(0, xref)) + '99 0 obj\n<< /Filter /Adobe.PubSec /V 4 /R 4 /SubFilter /adbe.pkcs7.s5 /Recipients [<00>] >>\nendobj\n'
+  assert.equal(await recoverFile(bytesOf(pubsec)), 'not-mine')
+  assert.equal(await recoverFile(bytesOf(pubsec + latin1(bytes.subarray(xref)).replace('/Root 3 0 R', '/Root 3 0 R /Encrypt 99 0 R'))), 'not-mine')
+})
+
+test('a later copy of an object that was cut off doesn’t hide the whole one before it', async () => {
+  const { bytes, xref } = pdf(3)
+  // An update that redefines a page's content stream, cut off in the middle.
+  const update = `\n5 0 obj\n<< /Length 400 >>\nstream\nBT (a newer first page`
+  await opens(bytesOf(latin1(bytes.subarray(0, xref)) + update), { pages: 3 })
 })
