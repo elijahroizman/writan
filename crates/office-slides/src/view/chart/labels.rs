@@ -137,7 +137,7 @@ impl<'a> Labels<'a> {
         let (sin, cos) = (turn.to_radians().sin().abs(), turn.to_radians().cos().abs());
         let mut frame = Vec::new();
         let framed = if from.child(ns::C, "spPr").is_some() { from } else { self.all };
-        self.texts.frame(Some(framed), text.w + px * 0.5, text.h + px * 0.15, &mut frame);
+        self.texts.frame(Some(framed), Boxed { w: text.w + px * 0.5, h: text.h + px * 0.15, ..Default::default() }, &mut frame);
         let layout = own.and_then(|l| l.path(ns::C, &["layout", "manualLayout"]));
         let share = |name: &str| layout.and_then(|l| number(l, name)).unwrap_or(0.).clamp(-1., 1.);
         let place = part("dLblPos").and_then(|p| {

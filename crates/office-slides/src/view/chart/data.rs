@@ -141,6 +141,10 @@ pub(super) fn groups(plot: &Element) -> impl Iterator<Item = &Element> {
 pub(super) fn radial(group: &Element) -> bool {
     matches!(group.local.as_str(), "pieChart" | "pie3DChart" | "doughnutChart" | "ofPieChart")
 }
+/// The points of a series that have a look of their own.
+pub(super) fn styled(series: &Element) -> std::collections::HashMap<usize, &Element> {
+    series.children_named(ns::C, "dPt").filter_map(|p| Some((val(p, "idx")?.parse().ok()?, p))).collect()
+}
 pub(super) fn series_order(s: &Element, i: usize) -> usize {
     val(s, "order").and_then(|v| v.parse().ok()).unwrap_or(i)
 }
