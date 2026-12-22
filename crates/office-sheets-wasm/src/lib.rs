@@ -268,6 +268,13 @@ impl SheetsDoc {
         vec![to.row, to.col]
     }
 
+    /// For the layout check: the charts on a sheet that cover filled cells, each
+    /// `{ index, cells: "D3:D9", row, col, x }`, where `x` is how far right it covers none.
+    #[wasm_bindgen(js_name = coveringCharts)]
+    pub fn covering_charts(&mut self, sheet: usize) -> String {
+        json(&self.view.covering_charts(sheet))
+    }
+
     /// What the filter menu shows for a header cell (see `FilterColumn`), or `null` if it has none.
     #[wasm_bindgen(js_name = filterColumn)]
     pub fn filter_column(&self, sheet: usize, row: u32, col: u32) -> String {

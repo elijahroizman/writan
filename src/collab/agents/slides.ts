@@ -5,6 +5,7 @@
 
 import type { Element, SlidesEngine } from '../../engine/slides/engine'
 import { type Answer, type Args, bool, BOX, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
+import { boxesLike } from '../../check/titles'
 import { draw, type Mark, naturalSize } from './picture'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
 
@@ -860,7 +861,22 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
         const body = els.find((el) => el.placeholder === 'body' || el.placeholder === 'subTitle' || el.placeholder === 'obj')
         const t = str(args, 'title')
         const b = str(args, 'body')
-        // A layout without the placeholder (Blank) gets a text box for it instead.
+        // A layout without the placeholder (Blank) gets a text box for it instead: one like the
+        // deck's own titles and text on that layout, or else a plain one.
+        const like = (t && !title) || (b && !body) ? boxesLike(e, i) : null
+        const copied = (from: Element | null | undefined, text: string) => {
+          if (!like || !from) return false
+          e.run({ cmd: 'setActive', index: like.slide })
+          pick(e, [from.id])
+          const json = e.doc.copyFrames()
+          e.run({ cmd: 'setActive', index: i })
+          if (!e.run<boolean>({ cmd: 'pasteFrames', json })) return false
+          const id = e.state.frames[0]
+          e.run({ cmd: 'setBox', id: Number(id), x: from.x, y: from.y, w: from.width, h: from.height, rot: 0 })
+          typeInto(e, id, text)
+          e.run({ cmd: 'endEdit' })
+          return true
+        }
         const box = (text: string, y: number, h: number, size: number) => {
           const id = e.run<string>({ cmd: 'insertTextBox' })
           e.run({ cmd: 'setBox', id: Number(id), x: e.width * 0.08, y: e.height * y, w: e.width * 0.84, h: e.height * h, rot: 0 })
@@ -868,8 +884,14 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
           e.run({ cmd: 'selectAllText' })
           e.run({ cmd: 'textStyle', patch: { fontSize: size } })
         }
-        if (t) title ? typeInto(e, title.id, t) : box(t, 0.08, 0.16, 36)
-        if (b) body ? typeInto(e, body.id, b) : box(b, 0.3, 0.6, 20)
+        if (t) {
+          if (title) typeInto(e, title.id, t)
+          else if (!copied(like?.title, t)) box(t, 0.08, 0.16, 36)
+        }
+        if (b) {
+          if (body) typeInto(e, body.id, b)
+          else if (!copied(like?.body, b)) box(b, 0.3, 0.6, 20)
+        }
         e.run({ cmd: 'endEdit' })
       })
       const n = after + 2

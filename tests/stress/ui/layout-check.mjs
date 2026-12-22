@@ -156,6 +156,39 @@ try {
   await page.waitForFunction(() => JSON.parse(window.__sheets.doc.cell(0, 2, 1)).input === '1350')
   const sum = await page.evaluate(() => JSON.parse(window.__sheets.doc.cell(0, 3, 1)).display)
   check('Excel: making it a number puts it in the sum', sum === '2550', sum)
+  // A chart on top of the numbers.
+  await page.evaluate(() => {
+    const e = window.__sheets
+    const n = e.run({ cmd: 'addChart', sheet: 0, range: { r0: 0, c0: 0, r1: 3, c1: 1 }, kind: 'column' })
+    e.run({ cmd: 'moveChart', sheet: 0, index: n, x: 70, y: 10, w: 300, h: 200 })
+  })
+  const covers = items().filter({ hasText: /covers [A-Z]+\d+.*something in/ })
+  await covers.first().waitFor()
+  lists('Excel: lists a chart that covers filled cells', await texts(), /Sales!B1[\s\S]*covers B1:/)
+  await covers.first().getByRole('button', { name: 'Move it beside them' }).click()
+  await page.waitForFunction(() => ![...document.querySelectorAll('.view[data-active=true] .check-item')].some((el) => /covers/.test(el.textContent)))
+  check('Excel: moving it beside them clears it', true)
+
+  // A new presentation keeps its titles in plain text boxes: one that doesn't match the others.
+  await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument?.('pptx'))
+  await page.waitForFunction(() => window.__slides?.slides.length === 2 && window.__slides.layouts.length === 1)
+  await page.evaluate(() => {
+    const e = window.__slides
+    for (let i = 0; i < 3; i++) e.run({ cmd: 'duplicateSlides', indexes: [1] })
+    e.run({ cmd: 'setActive', index: 3 })
+    e.run({ cmd: 'selectFrames', ids: [2] })
+    e.run({ cmd: 'setBox', id: 2, x: 102, y: 58, w: 1075, h: 96, rot: 0 })
+    // Smaller than the text under it, but still the box named Title.
+    e.run({ cmd: 'textStyle', patch: { fontFamily: 'Calibri', fontSize: 18, bold: false } })
+  })
+  await checkLayout()
+  const plain = await texts()
+  lists('lists a plain title that doesn’t match the others', plain, /Slide 4[\s\S]*title is Calibri 18 pt, and the other slides’ titles are .* 34 pt bold[\s\S]*16 px further right/)
+  lists('and leaves the title slide alone', plain, /Slide 1[\s\S]*title is/, false)
+  await items().filter({ hasText: /title is Calibri/ }).getByRole('button', { name: 'Match the others' }).click()
+  await page.waitForFunction(() => ![...document.querySelectorAll('.view[data-active=true] .check-item')].some((el) => /title is Calibri/.test(el.textContent)))
+  const matched = await page.evaluate(() => [2, 3].map((i) => { const { x, y, width, height, textStyle } = JSON.parse(window.__slides.doc.elements(i)).find((el) => el.id === '2'); return JSON.stringify({ x, y, width, height, textStyle }) }))
+  check('matching the others gives it their place and look', matched[0] === matched[1], matched.join(' '))
 } finally {
   await done(browser, logs)
 }
