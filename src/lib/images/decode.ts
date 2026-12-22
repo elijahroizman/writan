@@ -6,6 +6,8 @@
 // and Windows metafiles (EMF and WMF), which no web view draws.
 
 import { isVector, needsWebPicture, PICTURE_MIME, pictureFormat, rasterDimensions, type PictureFormat } from './formats'
+import { callMediaWorker } from './mediaClient'
+import { MAX_PIXELS, recolorCanvas, recoloredSize } from './recolor'
 
 /** The picture as the web view shows it, drawn once it has decoded. */
 async function withImage<T>(bytes: Uint8Array, type: string, use: (img: HTMLImageElement) => T): Promise<T> {
@@ -220,6 +222,30 @@ export async function toPngOrJpeg(bytes: Uint8Array, hint = ''): Promise<{ bytes
     return { bytes: await encodeCanvas(c, type), type, width: c.width, height: c.height }
   } finally {
     c.width = c.height = 0
+  }
+}
+
+/** The picture recolored as `how` says (recolor.ts), as a PNG or, for an opaque photo, a JPEG. */
+export async function recolorPicture(bytes: Uint8Array, hint: string, how: string, signal?: AbortSignal): Promise<{ bytes: Uint8Array; type: string }> {
+  const format = pictureFormat(bytes, hint)
+  // Black and white has edges a JPEG blurs.
+  const photo = !!format && PHOTO_FORMATS.has(format) && !how.includes('bi')
+  const own = format && !isVector(format) ? rasterDimensions(bytes, format) : null
+  const size = own && recoloredSize(own.width, own.height)
+  if (format && size) {
+    const copy = bytes.slice()
+    const done = await callMediaWorker({ kind: 'recolor', bytes: copy, mime: PICTURE_MIME[format], how, photo, ...size }, [copy.buffer], signal).catch(() => null)
+    signal?.throwIfAborted()
+    if (done?.kind === 'recolor') return { bytes: done.bytes, type: done.mime }
+  }
+  // A drawing, a kind only Writan reads, or no canvas in the worker (an older WebKit).
+  const canvas = await decodePicture(bytes, hint, { maxSize: size ? Math.max(size.width, size.height) : Math.sqrt(MAX_PIXELS), vectorSize: 1024 })
+  try {
+    recolorCanvas(canvas.getContext('2d')!, canvas.width, canvas.height, how)
+    const type = photo && isOpaque(canvas) ? 'image/jpeg' : 'image/png'
+    return { bytes: await encodeCanvas(canvas, type), type }
+  } finally {
+    canvas.width = canvas.height = 0
   }
 }
 

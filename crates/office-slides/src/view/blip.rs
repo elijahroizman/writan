@@ -1,11 +1,15 @@
-//! Pictures as fills: stretched over a box or tiled across it, cropped, and as clear as they say.
+//! Pictures as fills: stretched over a box or tiled across it, cropped, recolored, and as clear as they
+//! say.
 
+use office_core::drawing::Color;
 use office_core::opc::Package;
 use office_core::units::parse_bool;
 use office_core::xml::{ns, Element};
 use office_engine::display::{r, Item, Layer};
 
-use super::fills::{percent, Area};
+use super::fills::{percent, themed, Area};
+use super::outline::text;
+use super::text::Paint;
 
 /// Whose relationships a picture's id is one of.
 #[derive(Clone, Debug, PartialEq)]
@@ -27,6 +31,8 @@ pub struct Picture {
     alpha: f64,
     /// It turns with the shape it fills, or stays level on the slide.
     turns: bool,
+    /// What's done to its colors (see [`recoloring`]).
+    recolor: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,13 +61,9 @@ pub struct Found {
 const MAX_COPIES: f64 = 400.0;
 
 impl Picture {
-    /// Reads a `blipFill`. None without an embedded picture, and for a theme's in two colors: that
-    /// one is a gray texture to color with them, so without them the one color it's used with is closer.
-    pub fn parse(xml: &Element, owner: Owner) -> Option<Picture> {
+    /// Reads a `blipFill`. None without an embedded picture. `with` is the color a theme's is used with.
+    pub fn parse(paint: &Paint, xml: &Element, with: Option<&Color>, owner: Owner) -> Option<Picture> {
         let blip = xml.child(ns::A, "blip")?;
-        if owner == Owner::Theme && blip.child(ns::A, "duotone").is_some() {
-            return None;
-        }
         let sides = |e: &Element| ["l", "t", "r", "b"].map(|k| e.attr(k).and_then(percent).unwrap_or(0.0));
         let place = match xml.child(ns::A, "tile") {
             Some(t) => {
@@ -93,12 +95,21 @@ impl Picture {
             place,
             alpha: blip.child(ns::A, "alphaModFix").and_then(|a| a.attr("amt")).and_then(percent).unwrap_or(1.0).clamp(0.0, 1.0),
             turns: xml.attr("rotWithShape").and_then(parse_bool).unwrap_or(true),
+            recolor: recoloring(paint, blip, with),
         })
     }
 
     /// A picture over the whole box.
     pub fn whole(crop: Option<[f64; 4]>) -> Picture {
-        Picture { id: String::new(), owner: Owner::Shape, crop, place: Place::Stretch([0.0; 4]), alpha: 1.0, turns: true }
+        Picture {
+            id: String::new(),
+            owner: Owner::Shape,
+            crop,
+            place: Place::Stretch([0.0; 4]),
+            alpha: 1.0,
+            turns: true,
+            recolor: String::new(),
+        }
     }
 
     /// Whether how big it is matters.
@@ -111,28 +122,9 @@ impl Picture {
         if self.alpha <= 0.0 || a.w <= 0.0 || a.h <= 0.0 {
             return (Vec::new(), false);
         }
-        let level = !self.turns && (a.rot != 0.0 || a.flip_h || a.flip_v);
-        let (items, past) = if level {
-            // Drawn over the box around the turned shape, and turned back.
-            let (s, c) = a.rot.to_radians().sin_cos();
-            let (w, h) = ((a.w * c).abs() + (a.h * s).abs(), (a.w * s).abs() + (a.h * c).abs());
-            let (items, _) = self.place(&Area { w, h, ..Default::default() }, found);
-            let turned = Item::Group {
-                x: r(a.x + (a.w - w) / 2.0),
-                y: r(a.y + (a.h - h) / 2.0),
-                w: r(w),
-                h: r(h),
-                rot: r(if a.flip_h != a.flip_v { a.rot } else { -a.rot }),
-                fh: a.flip_h,
-                fv: a.flip_v,
-                clip: false,
-                id: None,
-                items,
-            };
-            (vec![turned], true)
-        } else {
-            self.place(a, found)
-        };
+        let found = &Found { media: self.shown(&found.media), size: found.size };
+        let (items, past) =
+            if !self.turns && a.turned() { (vec![a.level(|a| self.place(a, found).0)], true) } else { self.place(a, found) };
         if self.alpha >= 1.0 {
             return (items, past);
         }
@@ -142,6 +134,15 @@ impl Picture {
         }
         let clear = Layer { x: r(a.x), y: r(a.y), w: r(a.w), h: r(a.h), alpha: Some(self.alpha), items, ..Default::default() };
         (vec![Item::Layer(Box::new(clear))], past)
+    }
+
+    /// The media id of `media` as this picture shows it.
+    pub fn shown(&self, media: &str) -> String {
+        if self.recolor.is_empty() {
+            media.to_string()
+        } else {
+            format!("recolor:{}|{media}", self.recolor)
+        }
     }
 
     fn place(&self, a: &Area, found: &Found) -> (Vec<Item>, bool) {
@@ -212,6 +213,35 @@ impl Picture {
         }
         (out, true)
     }
+}
+
+/// The most changes to a picture's colors that are made, one after another. Office writes one or two.
+const MAX_RECOLORINGS: usize = 8;
+
+/// What a `blip` does to its picture's colors, in order: `gray`, `bi` (black and white, white from this
+/// percent light), `duo` (from one color to another) and `lum` (this many percent lighter, and more
+/// contrast). It's part of the id the host is asked for the picture by (src/lib/images/recolor.ts).
+fn recoloring(paint: &Paint, blip: &Element, with: Option<&Color>) -> String {
+    let mut out = String::new();
+    for e in blip.elements().filter(|e| e.in_ns(ns::A)) {
+        let share = |k: &str| e.attr(k).and_then(percent).unwrap_or(0.0).clamp(-1.0, 1.0) * 100.0;
+        let one = match e.local.as_str() {
+            "grayscl" => "gray".into(),
+            "biLevel" => text("bi,~", &[share("thresh")], &[]),
+            "lum" if share("bright") != 0.0 || share("contrast") != 0.0 => text("lum,~,~", &[share("bright"), share("contrast")], &[]),
+            "duotone" => {
+                let mut colors = e.elements().filter_map(Color::from_drawingml).map(|c| paint.color(&themed(c, with)).rgb);
+                let (Some(dark), Some(light)) = (colors.next(), colors.next()) else { continue };
+                format!("duo,{},{}", dark.hex(), light.hex())
+            }
+            _ => continue,
+        };
+        if out.split(';').count() < MAX_RECOLORINGS {
+            out += if out.is_empty() { "" } else { ";" };
+            out += &one;
+        }
+    }
+    out
 }
 
 /// A picture's own size in pixels at 96 to the inch, from its first bytes: PNG, JPEG, GIF and BMP,
@@ -294,7 +324,8 @@ mod tests {
 
     fn picture(inner: &str) -> Picture {
         let xml = format!(r#"<a:blipFill xmlns:a="{}" xmlns:r="{}"><a:blip r:embed="rId1"/>{inner}</a:blipFill>"#, ns::A, ns::R);
-        Picture::parse(&parse_element(&xml).unwrap(), Owner::Shape).unwrap()
+        let (doc, slide) = (office_core::Document::new(office_core::Kind::Slides), Default::default());
+        Picture::parse(&Paint::new(&doc, &slide), &parse_element(&xml).unwrap(), None, Owner::Shape).unwrap()
     }
 
     fn found() -> Found {
@@ -329,6 +360,21 @@ mod tests {
         let (items, past) = picture(r#"<a:tile flip="x" algn="tl"/>"#).items(&BOX, &found());
         assert!(past && items.len() == 25, "{items:?}");
         assert!(matches!(items[0], Item::Image { x: 0.0, .. }) && matches!(items[1], Item::Group { x: 40.0, fh: true, fv: false, .. }));
+    }
+
+    #[test]
+    fn a_recolored_picture_is_asked_for_by_its_colors() {
+        let recolored = |blip: &str| {
+            let xml = format!(r#"<a:blipFill xmlns:a="{}" xmlns:r="{}"><a:blip r:embed="rId1">{blip}</a:blip></a:blipFill>"#, ns::A, ns::R);
+            let (doc, slide) = (office_core::Document::new(office_core::Kind::Slides), Default::default());
+            Picture::parse(&Paint::new(&doc, &slide), &parse_element(&xml).unwrap(), None, Owner::Shape).unwrap().shown("m.png")
+        };
+        assert_eq!(recolored(r#"<a:lum/><a:lum bright="0" contrast="0"/>"#), "m.png");
+        assert_eq!(recolored(r#"<a:grayscl/><a:lum bright="18000" contrast="-70%"/>"#), "recolor:gray;lum,18,-70|m.png");
+        let duotone = r#"<a:duotone><a:srgbClr val="112233"/><a:prstClr val="white"/></a:duotone><a:biLevel thresh="75000"/>"#;
+        assert_eq!(recolored(duotone), "recolor:duo,112233,FFFFFF;bi,75|m.png");
+        assert_eq!(recolored("<a:duotone><a:prstClr val=\"white\"/></a:duotone>"), "m.png");
+        assert_eq!(recolored(&"<a:grayscl/>".repeat(99)).matches("gray").count(), MAX_RECOLORINGS);
     }
 
     #[test]

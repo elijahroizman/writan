@@ -63,6 +63,16 @@ export function gradientAt(g: Gradient, x: number, y: number): Rgba {
   return a.color.map((v, i) => v + (b.color[i] - v) * k) as Rgba
 }
 
+/** What fills text on a canvas with the gradient `css` over a box: a line's, or a circle's. */
+export function gradientInk(ctx: Pick<CanvasRenderingContext2D, 'createLinearGradient' | 'createRadialGradient'>, css: string, x: number, y: number, w: number, h: number): CanvasGradient | undefined {
+  const g = parseGradient(css, w, h)
+  if (!g) return undefined
+  const [fx, fy] = [x + g.from[0], y + g.from[1]]
+  const ink = g.to ? ctx.createLinearGradient(fx, fy, x + g.to[0], y + g.to[1]) : ctx.createRadialGradient(fx, fy, 0, fx, fy, g.radii![0])
+  for (const { at, color: [r, gr, b, a] } of g.stops) ink.addColorStop(Math.min(1, Math.max(0, at)), `rgba(${r}, ${gr}, ${b}, ${a})`)
+  return ink
+}
+
 /**
  * Fills a rectangle of a canvas with a CSS color or one of these gradients, and `past` pixels around
  * it with what a gradient is at its edges.

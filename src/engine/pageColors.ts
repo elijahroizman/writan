@@ -90,11 +90,12 @@ export function pageColor(css: string, role: PageRole, dark = current): string {
 // line is filled with; a path marked `sh` is all shadow, its stroke too. Text says its
 // color itself only in a shadow, which text is drawn over, and so does a box
 // that's all shadow. A shadow that's a picture has its color in its
-// SVG or, for one made here (shadows.ts), after its URL; `media` gives the URL of another.
-const COLORS = /(url\(')blob:[^'#]*#(shadow:)([0-9a-f]{6})([^']*)('\))|(<div class="rc" style="[^"]* color=%22%23)([0-9a-f]{6})(%22)|(<span class="[^"]*" style="[^"]*;color:)([^";]*)(;background:none")|(<path class="sh" fill=")([^"<>]*)(" d="[^"]*" stroke=")([^"<>]*)(")|(<div class="rc" style="[^"]*;(?:background|color):)([^"<>]*)(")|(<div class="rc ik" style="[^"]*;background:)([^"<>]*)(")|(<div class="ln-[hv]" style="[^"]*;border-(?:top|left):[\d.]+px [a-z]+ )([^"<>]*)(")|(<path class="ik" fill=")([^"<>]*)(")|( fill=")([^"<>]*)(")|( stroke=")([^"<>]*)(")/g
+// SVG or, for one made here (shadows.ts), after its URL; `media` gives the URL of another. Text filled
+// with a gradient has that behind it.
+const COLORS = /(url\(')blob:[^'#]*#(shadow:)([0-9a-f]{6})([^']*)('\))|(<div class="rc" style="[^"]* color=%22%23)([0-9a-f]{6})(%22)|(<span class="[^"]*" style="[^"]*;color:)([^";]*)(;background:none")|(<span class="[^"]*" style="[^"]*;color:transparent;background:)([^"]*?\))( -?[\d.]+px [^"]*;-webkit-background-clip:text")|(<path class="sh" fill=")([^"<>]*)(" d="[^"]*" stroke=")([^"<>]*)(")|(<div class="rc" style="[^"]*;(?:background|color):)([^"<>]*)(")|(<div class="rc ik" style="[^"]*;background:)([^"<>]*)(")|(<div class="ln-[hv]" style="[^"]*;border-(?:top|left):[\d.]+px [a-z]+ )([^"<>]*)(")|(<path class="ik" fill=")([^"<>]*)(")|( fill=")([^"<>]*)(")|( stroke=")([^"<>]*)(")/g
 
 function mapAll(html: string, dark: DarkPage, lines: PageRole, media?: (id: string) => string | undefined): string {
-  return html.replace(COLORS, (all, madeA, kind, made, look, madeZ, drawnA, drawn, drawnZ, castA, cast, castZ, shA, sh, shB, edge, shZ, bgA, bg, bgZ, barA, bar, barZ, lineA, line, lineZ, inkA, ink, inkZ, fillA, fill, fillZ, strokeA, stroke, strokeZ) => {
+  return html.replace(COLORS, (all, madeA, kind, made, look, madeZ, drawnA, drawn, drawnZ, castA, cast, castZ, textA, text, textZ, shA, sh, shB, edge, shZ, bgA, bg, bgZ, barA, bar, barZ, lineA, line, lineZ, inkA, ink, inkZ, fillA, fill, fillZ, strokeA, stroke, strokeZ) => {
     if (madeA) {
       const id = kind + pageColor(`#${made}`, 'fill', dark as typeof current).slice(1) + look
       const url = media?.(id)
@@ -102,6 +103,7 @@ function mapAll(html: string, dark: DarkPage, lines: PageRole, media?: (id: stri
     }
     if (drawnA) return drawnA + pageColor(`#${drawn}`, 'fill', dark as typeof current).slice(1) + drawnZ
     if (castA) return castA + pageColor(cast, 'fill', dark as typeof current) + castZ
+    if (textA) return textA + pageColor(text, 'ink', dark as typeof current) + textZ
     if (shA) return shA + pageColor(sh, 'fill', dark as typeof current) + shB + pageColor(edge, 'fill', dark as typeof current) + shZ
     if (bgA) return bgA + pageColor(bg, 'fill', dark as typeof current) + bgZ
     if (barA) return barA + pageColor(bar, 'ink', dark as typeof current) + barZ

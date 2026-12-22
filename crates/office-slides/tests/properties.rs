@@ -84,6 +84,7 @@ fn assert_item_finite(item: &office_engine::display::Item) {
                 "non-finite layer: {item:?}"
             );
             assert!(l.path.as_ref().is_none_or(|d| !d.contains("NaN") && !d.contains("inf")), "non-finite path: {item:?}");
+            assert!(l.ink.as_ref().is_none_or(|(css, _)| !css.contains("NaN") && !css.contains("inf")), "non-finite gradient: {item:?}");
             for child in &l.items {
                 assert_item_finite(child);
             }

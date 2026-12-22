@@ -4,7 +4,7 @@
 
 import { blurAlpha } from '../../engine/blur'
 import { boxCoverage } from '../../engine/shadows'
-import { fillRect } from '../../engine/gradient'
+import { fillRect, gradientInk } from '../../engine/gradient'
 import { mediaOf } from '../../engine/media'
 import type { MediaCache, PaintItem, StyleSheet } from '../../engine/paint'
 
@@ -159,7 +159,8 @@ export function markAll(ctx: CanvasRenderingContext2D, marks: Mark[], text: Box[
   marks.forEach((m, i) => tag(ctx, m.label, tags[i], px))
 }
 
-function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: Styles, images: Map<string, HTMLImageElement>) {
+/** Draws items. `ink` fills text in place of its color. */
+function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: Styles, images: Map<string, HTMLImageElement>, ink?: CanvasGradient) {
   for (const it of items) {
     switch (it.t) {
       case 'text': {
@@ -182,12 +183,12 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: Styles
           ctx.fillStyle = style.background
           ctx.fillRect(left, baseline - ascent, width, ascent + descent)
         }
-        ctx.fillStyle = style.color
+        ctx.fillStyle = ink ?? style.color
         ctx.fillText(it.text, x, baseline)
         const deco = style.decoration ?? ''
         if (deco.includes('underline') || deco.includes('line-through')) {
           const thick = Math.max(1, (ascent + descent) / 18)
-          ctx.fillStyle = style.color
+          ctx.fillStyle = ink ?? style.color
           if (deco.includes('underline')) ctx.fillRect(left, baseline + Math.max(1, descent * 0.35), width, thick)
           if (deco.includes('line-through')) ctx.fillRect(left, baseline - ascent * 0.32, width, thick)
         }
@@ -270,8 +271,9 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: Styles
         }
         if (it.m) ctx.transform(...it.m)
         if (it.path && !it.sw && !it.soft && !it.tile) ctx.clip(new Path2D(it.path))
-        if (it.sw || it.tile || it.soft || it.fade || it.tint || it.blur || it.alpha !== undefined) apart(ctx, it, (on) => paint(on, it.items, styles, images))
-        else paint(ctx, it.items, styles, images)
+        const text = it.ink ? gradientInk(ctx, it.ink[0], 0, 0, it.w, it.h) : ink
+        if (it.sw || it.tile || it.soft || it.fade || it.tint || it.blur || it.alpha !== undefined) apart(ctx, it, (on) => paint(on, it.items, styles, images, text))
+        else paint(ctx, it.items, styles, images, text)
         ctx.restore()
         break
       }

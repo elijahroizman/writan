@@ -68,8 +68,9 @@ const PATTERNS: [(&str, [u8; 8]); 54] = [
     ("zigZag", [0x81, 0x42, 0x24, 0x18, 0x81, 0x42, 0x24, 0x18]),
 ];
 
-/// How big a pattern is: a pixel at 96 to the inch for each of its dots.
-const SIZE: f64 = 8.0;
+/// How big one of a pattern's dots is: a point, as in the PDFs PowerPoint makes (measured by
+/// https://github.com/yukiyokotani/office-open-xml-viewer).
+const DOT: f64 = 4.0 / 3.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pattern {
@@ -109,7 +110,16 @@ impl Pattern {
         }
     }
 
-    pub fn items(&self, a: &Area) -> Vec<Item> {
+    /// The pattern over `a`, and whether it reaches past it. It stays level when the shape turns.
+    pub fn items(&self, a: &Area) -> (Vec<Item>, bool) {
+        if a.turned() {
+            (vec![a.level(|a| self.over(a))], true)
+        } else {
+            (self.over(a), false)
+        }
+    }
+
+    fn over(&self, a: &Area) -> Vec<Item> {
         let fill = |x: f64, y: f64, c: Rgba| Item::Rect { x: r(x), y: r(y), w: r(a.w), h: r(a.h), fill: Some(c.css()) };
         let front = Layer {
             x: r(a.x),
@@ -117,7 +127,7 @@ impl Pattern {
             w: r(a.w),
             h: r(a.h),
             path: Some(self.outline()),
-            tile: SIZE,
+            tile: r(8.0 * DOT),
             items: vec![fill(0.0, 0.0, self.front)],
             ..Default::default()
         };
@@ -136,7 +146,7 @@ impl Pattern {
                     x += 1;
                 }
                 if x > from {
-                    out += &text("M~ ~H~V~H~Z", &[from, y, x, y + 1, from].map(|v| v as f64), &[]);
+                    out += &text("M~ ~H~V~H~Z", &[from, y, x, y + 1, from].map(|v| v as f64 * DOT), &[]);
                 }
                 x += 1;
             }
@@ -158,8 +168,8 @@ mod tests {
             let dots = PATTERNS.iter().find(|p| p.0 == name).unwrap().1;
             Pattern { dots, front: black, back: white }
         };
-        assert_eq!(at("horz").outline(), "M0 0H8V1H0Z");
-        assert_eq!(at("pct5").outline(), "M0 0H1V1H0ZM4 4H5V5H4Z");
+        assert_eq!(at("horz").outline(), "M0 0H10.67V1.33H0Z");
+        assert_eq!(at("pct5").outline(), "M0 0H1.33V1.33H0ZM5.33 5.33H6.67V6.67H5.33Z");
         assert_eq!(at("pct50").average().rgb.0, 128);
     }
 }

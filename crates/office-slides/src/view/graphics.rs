@@ -23,6 +23,8 @@ pub(super) struct Graphics {
     diagrams: VecDeque<(u64, Arc<Vec<Frame>>)>,
     /// The letters of the document's WordArt.
     pub outlines: super::wordart::Outlines,
+    /// What the deck's letters are drawn with, for its text styles.
+    pub looks: super::letters::Looks,
     /// How big pictures that tile are, by media id.
     sizes: VecDeque<(u64, Option<(f64, f64)>)>,
     #[cfg(test)]

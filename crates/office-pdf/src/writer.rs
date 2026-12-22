@@ -110,6 +110,16 @@ pub(crate) struct PageDrawing {
     annots: Vec<Ref>,
     /// From the page to this drawing: patterns are placed in the space of what they're drawn in.
     space: Matrix,
+    /// The gradient text is filled with.
+    ink: Option<Ink>,
+}
+
+/// A gradient as a pattern: its name, how solid it is, and what makes it more or less so along it.
+#[derive(Clone)]
+struct Ink {
+    pattern: String,
+    alpha: f32,
+    mask: Option<Ref>,
 }
 
 impl PageDrawing {
@@ -127,6 +137,7 @@ impl PageDrawing {
             patterns: BTreeMap::new(),
             annots: Vec::new(),
             space: Matrix::IDENTITY,
+            ink: None,
         })
     }
 }
@@ -460,13 +471,21 @@ impl<'a> Engine<'a> {
         if !invisible {
             self.draw_rect(drawing, rect, style.background.as_deref())?;
         }
-        if invisible || color.alpha() > 0. {
-            if !invisible {
-                if cell.is_some() && color.alpha() == 1. && style.decoration.is_none() {
-                    fill_rgb(&mut drawing.content, color);
-                } else {
-                    self.path_style(drawing, Some(color), Some(color), spec.size / 16., None);
+        if invisible || color.alpha() > 0. || drawing.ink.is_some() {
+            if invisible {
+                // Only for searching: no color.
+            } else if let Some(ink) = drawing.ink.clone() {
+                self.set_opacity(drawing, ink.alpha, ink.alpha);
+                if let Some(mask) = ink.mask {
+                    self.set_mask(drawing, mask);
                 }
+                let name = Name(ink.pattern.as_bytes());
+                drawing.content.set_fill_color_space(ColorSpaceOperand::Pattern).set_fill_pattern(None, name);
+                drawing.content.set_stroke_color_space(ColorSpaceOperand::Pattern).set_stroke_pattern(None, name);
+            } else if cell.is_some() && color.alpha() == 1. && style.decoration.is_none() {
+                fill_rgb(&mut drawing.content, color);
+            } else {
+                self.path_style(drawing, Some(color), Some(color), spec.size / 16., None);
             }
             drawing.content.begin_text();
             if invisible {
@@ -541,7 +560,7 @@ impl<'a> Engine<'a> {
                         let mut one = PageDrawing::new(drawing.width, drawing.height)?;
                         self.draw_image(&mut one, media, [0., 0., *tw, *th], None)?;
                         let at = drawing.space.then_local(transform).then_local(Matrix::translate(x + tx, y + ty));
-                        self.fill_tiled(drawing, one, [*tw, *th], at, [*x, *y, *w, *h])?;
+                        self.fill_tiled(drawing, one, [*tw, *th], 0., at, [*x, *y, *w, *h])?;
                     }
                 }
                 PaintItemInput::Path { x, y, d, fill, stroke, sw, dash, fill_rule } => {
@@ -558,7 +577,7 @@ impl<'a> Engine<'a> {
                         drawing.content.restore_state();
                     }
                 }
-                PaintItemInput::Group { x, y, w, h, rot, fh, fv, clip, path, sw, dash, alpha, tile, items, .. } => {
+                PaintItemInput::Group { x, y, w, h, rot, fh, fv, clip, path, sw, dash, alpha, tile, ink, items, .. } => {
                     valid_coords([*x, *y, *w, *h, rot.unwrap_or(0.)])?;
                     // The header/footer dimming group is editor chrome. Groups have no export opacity.
                     let local = Matrix::translate(x + w / 2., y + h / 2.)
@@ -571,6 +590,10 @@ impl<'a> Engine<'a> {
                         clip_rect(&mut drawing.content, [0., 0., *w, *h]);
                     }
                     let inner = transform.then_local(local);
+                    let outer = drawing.ink.clone();
+                    if let Some((css, _)) = ink {
+                        drawing.ink = self.ink(drawing, css, [*w, *h], inner)?;
+                    }
                     match (path, sw.filter(|w| *w > 0.)) {
                         (Some(d), _) if tile.is_some_and(|t| t > 0.) => {
                             // Dots all over a box, in its color.
@@ -582,9 +605,15 @@ impl<'a> Engine<'a> {
                                 let Some(color) = visible(fill.as_deref().and_then(Color::parse)) else { continue };
                                 let mut dots = PageDrawing::new(drawing.width, drawing.height)?;
                                 self.path_style(&mut dots, Some(color), None, 0., None);
-                                svg_path::path(&mut dots.content, d)?;
-                                dots.content.fill_nonzero();
-                                self.fill_tiled(drawing, dots, [size; 2], drawing.space.then_local(inner), [*x, *y, *w, *h])?;
+                                // Each square goes on a little over the next ones, with what they have there:
+                                // some viewers show a line between squares that only meet.
+                                for [right, down] in [[0., 0.], [size, 0.], [0., size], [size, size]] {
+                                    dots.content.save_state();
+                                    Matrix::translate(right, down).apply(&mut dots.content);
+                                    svg_path::path(&mut dots.content, d)?;
+                                    dots.content.fill_nonzero().restore_state();
+                                }
+                                self.fill_tiled(drawing, dots, [size; 2], size / 32., drawing.space.then_local(inner), [*x, *y, *w, *h])?;
                             }
                         }
                         (Some(d), Some(width)) => {
@@ -610,6 +639,7 @@ impl<'a> Engine<'a> {
                         }
                         (None, _) => self.draw_items(drawing, items, styles, specs, inner)?,
                     }
+                    drawing.ink = outer;
                     drawing.content.restore_state();
                 }
                 PaintItemInput::Text { x, y, w, s, text, ws, link, rtl, invisible } => {
@@ -645,15 +675,63 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
-    /// Fills `rect` with `tile`, `size` big, repeated from where `at` puts it.
-    fn fill_tiled(&mut self, page: &mut PageDrawing, tile: PageDrawing, size: [f64; 2], at: Matrix, rect: [f64; 4]) -> Result<(), String> {
+    /// The CSS gradient over a box at `at` as what fills text there.
+    fn ink(&mut self, page: &mut PageDrawing, css: &str, [w, h]: [f64; 2], at: Matrix) -> Result<Option<Ink>, String> {
+        let Some(gradient) = Gradient::parse(css, w, h) else { return Ok(None) };
+        let (space, coords) = placed(&gradient, [0., 0., w, h]);
+        let at = page.space.then_local(at).then_local(space);
+        if !coords.iter().chain(&at.0).all(|&v| finite_f32(v)) {
+            return Ok(None);
+        }
+        let Some(shading) = self.shading(&gradient, coords, false) else { return Ok(None) };
+        let id = self.next.bump();
+        self.pdf.shading_pattern(id).shading_ref(shading).matrix(at.0.map(|v| v as f32));
+        let pattern = format!("Pa{}", id.get());
+        page.patterns.insert(id, pattern.clone());
+        let alpha = gradient.stops[0].1.alpha();
+        if gradient.stops.iter().all(|(_, c)| c.alpha() == alpha) {
+            return Ok(Some(Ink { pattern, alpha, mask: None }));
+        }
+        let mask = self.gradient_mask(page, &gradient, space, coords, [0., 0., w, h])?;
+        Ok(Some(Ink { pattern, alpha: 1., mask }))
+    }
+
+    /// How solid a gradient is along it, to mask what's drawn over `rect` with.
+    fn gradient_mask(
+        &mut self,
+        page: &PageDrawing,
+        gradient: &Gradient,
+        space: Matrix,
+        coords: [f64; 4],
+        rect: [f64; 4],
+    ) -> Result<Option<Ref>, String> {
+        let [x, y, w, h] = rect;
+        let Some(shade) = self.shading(gradient, coords, true).filter(|_| finite_f32(x + w) && finite_f32(y + h)) else { return Ok(None) };
+        let mut mask = PageDrawing::new(page.width, page.height)?;
+        space.apply(&mut mask.content);
+        mask.content.shading(Name(b"S"));
+        mask.shadings.insert(shade, "S".into());
+        self.form(mask, rect, true).map(Some)
+    }
+
+    /// Fills `rect` with `tile`, `size` big and reaching `over` the next ones, repeated from where `at`
+    /// puts it.
+    fn fill_tiled(
+        &mut self,
+        page: &mut PageDrawing,
+        tile: PageDrawing,
+        size: [f64; 2],
+        over: f64,
+        at: Matrix,
+        rect: [f64; 4],
+    ) -> Result<(), String> {
         let id = self.next.bump();
         let data = flate(&tile.content.finish())?;
         let [w, h] = size.map(|v| v as f32);
         let mut pattern = self.pdf.tiling_pattern(id, &data);
         pattern.filter(Filter::FlateDecode);
         pattern.tiling_type(TilingType::ConstantSpacing).paint_type(PaintType::Colored);
-        pattern.bbox(Rect::new(0., 0., w, h)).x_step(w).y_step(h).matrix(at.0.map(|v| v as f32));
+        pattern.bbox(Rect::new(0., 0., w + over as f32, h + over as f32)).x_step(w).y_step(h).matrix(at.0.map(|v| v as f32));
         let mut resources = pattern.resources();
         resources.x_objects().pairs(tile.xobjects.iter().map(|(&id, name)| (Name(name.as_bytes()), id)));
         resources.ext_g_states().pairs(tile.states.iter().map(|(&id, name)| (Name(name.as_bytes()), id)));
@@ -691,7 +769,7 @@ impl<'a> Engine<'a> {
         let Some(fill) = fill else {
             return Ok(());
         };
-        let [x, y, w, h] = rect;
+        let [_, _, w, h] = rect;
         if !rect.iter().all(|&v| finite_f32(v)) || w <= 0. || h <= 0. {
             return Ok(());
         }
@@ -701,19 +779,7 @@ impl<'a> Engine<'a> {
             rectangle(&mut page.content, rect);
             page.content.fill_nonzero().restore_state();
         } else if let Some(gradient) = Gradient::parse(fill, w, h) {
-            // Where the gradient is drawn, and the space it's drawn in: a radial one is a circle of
-            // radius 1 there.
-            let (space, coords) = match gradient.shape {
-                Shape::Linear([dx, dy]) => {
-                    let length = (dx.abs() * w + dy.abs() * h) / 2.;
-                    let center = [x + w / 2., y + h / 2.];
-                    let ends = [center[0] - dx * length, center[1] - dy * length, center[0] + dx * length, center[1] + dy * length];
-                    (Matrix::IDENTITY, ends)
-                }
-                Shape::Radial { center, radii } => {
-                    (Matrix::translate(x + center[0], y + center[1]).then_local(Matrix::scale(radii[0], radii[1])), [0., 0., 1., 0.])
-                }
-            };
+            let (space, coords) = placed(&gradient, rect);
             if !coords.iter().chain(&space.0).all(|&v| finite_f32(v)) {
                 return Ok(());
             }
@@ -726,15 +792,8 @@ impl<'a> Engine<'a> {
             let alpha = gradient.stops[0].1.alpha();
             if gradient.stops.iter().all(|(_, c)| c.alpha() == alpha) {
                 self.set_opacity(page, alpha, 1.);
-            } else if let Some(shade) = self.shading(&gradient, coords, true) {
-                if finite_f32(x + w) && finite_f32(y + h) {
-                    let mut mask = PageDrawing::new(page.width, page.height)?;
-                    space.apply(&mut mask.content);
-                    mask.content.shading(Name(b"S"));
-                    mask.shadings.insert(shade, "S".into());
-                    let form = self.form(mask, rect, true)?;
-                    self.set_mask(page, form);
-                }
+            } else if let Some(mask) = self.gradient_mask(page, &gradient, space, coords, rect)? {
+                self.set_mask(page, mask);
             }
             space.apply(&mut page.content);
             page.content.shading(Name(name.as_bytes())).restore_state();
@@ -864,6 +923,22 @@ impl<'a> Engine<'a> {
             self.ramps.insert(key, function);
         }
         function
+    }
+}
+
+/// Where a gradient over a box is drawn, and the space it's drawn in: a radial one is a circle of
+/// radius 1 there.
+fn placed(gradient: &Gradient, [x, y, w, h]: [f64; 4]) -> (Matrix, [f64; 4]) {
+    match gradient.shape {
+        Shape::Linear([dx, dy]) => {
+            let length = (dx.abs() * w + dy.abs() * h) / 2.;
+            let center = [x + w / 2., y + h / 2.];
+            let ends = [center[0] - dx * length, center[1] - dy * length, center[0] + dx * length, center[1] + dy * length];
+            (Matrix::IDENTITY, ends)
+        }
+        Shape::Radial { center, radii } => {
+            (Matrix::translate(x + center[0], y + center[1]).then_local(Matrix::scale(radii[0], radii[1])), [0., 0., 1., 0.])
+        }
     }
 }
 

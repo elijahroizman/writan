@@ -44,7 +44,8 @@ type Stop = (f64, Rgba);
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 enum Shape {
-    /// Across, at an angle clockwise from left to right. `scaled` turns it with the box's shape.
+    /// Across, at an angle clockwise from left to right. `scaled` says the angle is a square's, stretched
+    /// to the box.
     Linear { angle: f64, scaled: bool },
     /// Out from `to` (the shares of the box to its left, top, right and bottom) to a circle or
     /// rectangle around the box, or to the shape's own outline.
@@ -84,7 +85,7 @@ impl Rich {
         match xml.local.as_str() {
             "gradFill" => Gradient::parse(paint, xml, with).map(Rich::Gradient),
             "pattFill" => Pattern::parse(paint, xml, with).map(Rich::Pattern),
-            "blipFill" => Picture::parse(xml, owner).map(Rich::Picture),
+            "blipFill" => Picture::parse(paint, xml, with, owner).map(Rich::Picture),
             _ => None,
         }
     }
@@ -112,7 +113,7 @@ impl Rich {
     pub fn items(&self, a: &Area, outline: Outline, found: Option<&Found>) -> (Vec<Item>, bool) {
         match self {
             Rich::Gradient(g) => g.items(a, outline),
-            Rich::Pattern(p) => (p.items(a), false),
+            Rich::Pattern(p) => p.items(a),
             Rich::Picture(p) => found.map_or((Vec::new(), false), |f| p.items(a, f)),
         }
     }
@@ -128,6 +129,31 @@ pub struct Area {
     pub rot: f64,
     pub flip_h: bool,
     pub flip_v: bool,
+}
+
+impl Area {
+    /// Whether the shape is turned or flipped.
+    pub fn turned(&self) -> bool {
+        self.rot != 0.0 || self.flip_h || self.flip_v
+    }
+
+    /// What `draw` draws over the box around the turned shape, turned back to be level on the slide.
+    pub fn level(&self, draw: impl FnOnce(&Area) -> Vec<Item>) -> Item {
+        let (s, c) = self.rot.to_radians().sin_cos();
+        let (w, h) = ((self.w * c).abs() + (self.h * s).abs(), (self.w * s).abs() + (self.h * c).abs());
+        Item::Group {
+            x: r(self.x + (self.w - w) / 2.0),
+            y: r(self.y + (self.h - h) / 2.0),
+            w: r(w),
+            h: r(h),
+            rot: r(if self.flip_h != self.flip_v { self.rot } else { -self.rot }),
+            fh: self.flip_h,
+            fv: self.flip_v,
+            clip: false,
+            id: None,
+            items: draw(&Area { w, h, ..Default::default() }),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -218,14 +244,27 @@ impl Gradient {
         self.stops.iter().all(|s| s.1.alpha >= 1.0)
     }
 
-    /// The gradient as one CSS value for a box whose size isn't known yet (a table's cell). A
-    /// gradient that follows the box's edges goes out in circles.
-    pub fn css(&self) -> String {
+    /// The one color it is, when all its stops are alike.
+    pub fn plain(&self) -> Option<Rgba> {
+        let first = self.stops[0].1;
+        self.stops.iter().all(|s| s.1 == first).then_some(first)
+    }
+
+    /// The gradient over a box `w` by `h` as one CSS value for one that's `past` bigger on every side,
+    /// where it goes on as it ends. One that follows the box's edges goes out in circles.
+    pub fn css(&self, w: f64, h: f64, past: f64) -> String {
+        let (w, h) = (w.max(0.01), h.max(0.01));
+        let (wide, high) = (w + 2.0 * past, h + 2.0 * past);
         match self.shape {
-            Shape::Linear { angle, .. } => linear(angle, self.stops.iter().copied()),
+            Shape::Linear { angle, scaled } => {
+                let angle = if scaled { stretched(angle, w, h) } else { angle };
+                let k = reach(w, h, angle) / reach(wide, high, angle).max(1e-6);
+                linear(angle, self.stops.iter().map(|s| (0.5 + (s.0 - 0.5) * k, s.1)))
+            }
             Shape::Path { to, .. } => {
-                let at = [focus(to[0], to[2]), focus(to[1], to[3])].map(|v| v.clamp(0.0, 1.0) * 100.0);
-                text("radial-gradient(circle at ~% ~%^)", &at, &[&listed(self.stops.iter().copied())])
+                let (x, y) = (w * focus(to[0], to[2]).clamp(0.0, 1.0), h * focus(to[1], to[3]).clamp(0.0, 1.0));
+                let far = x.max(w - x).hypot(y.max(h - y));
+                text("radial-gradient(circle ~px at ~px ~px^)", &[far, x + past, y + past], &[&listed(self.stops.iter().copied())])
             }
         }
     }
@@ -237,12 +276,7 @@ impl Gradient {
         }
         match self.shape {
             Shape::Linear { angle, scaled } => {
-                let angle = if scaled {
-                    let (s, c) = angle.to_radians().sin_cos();
-                    (s * a.h).atan2(c * a.w).to_degrees()
-                } else {
-                    angle
-                };
+                let angle = if scaled { stretched(angle, a.w, a.h) } else { angle };
                 (vec![fill(a.x, a.y, a.w, a.h, self.level(a, angle))], false)
             }
             Shape::Path { path, to } => {
@@ -263,15 +297,11 @@ impl Gradient {
 
     /// A linear gradient that stays level on the slide when the shape turns, if it says to.
     fn level(&self, a: &Area, angle: f64) -> String {
-        if self.turns || (a.rot == 0.0 && !a.flip_h && !a.flip_v) {
+        if self.turns || !a.turned() {
             return linear(angle, self.stops.iter().copied());
         }
-        let half = |w: f64, h: f64, deg: f64| {
-            let (s, c) = deg.to_radians().sin_cos();
-            (w * c).abs() + (h * s).abs()
-        };
         // It covers the box around the turned shape.
-        let reach = half(half(a.w, a.h, a.rot), half(a.w, a.h, a.rot + 90.0), angle);
+        let whole = reach(reach(a.w, a.h, a.rot), reach(a.w, a.h, a.rot + 90.0), angle);
         let mut own = angle - a.rot;
         if a.flip_h {
             own = 180.0 - own;
@@ -279,7 +309,7 @@ impl Gradient {
         if a.flip_v {
             own = -own;
         }
-        let k = reach / half(a.w, a.h, own).max(1e-6);
+        let k = whole / reach(a.w, a.h, own).max(1e-6);
         linear(own, self.stops.iter().map(|s| (0.5 + (s.0 - 0.5) * k, s.1)))
     }
 
@@ -374,6 +404,21 @@ impl Gradient {
         let a = self.stops[i - 1];
         blend(a.1, b.1, |_| (t - a.0) / (b.0 - a.0).max(1e-9), (t - a.0) / (b.0 - a.0).max(1e-9))
     }
+}
+
+/// The angle of a gradient made at `angle` for a square and stretched to a box. PowerPoint stretches
+/// its bands, not the line across them, as measured in its PDFs by
+/// https://github.com/yukiyokotani/office-open-xml-viewer: 45 degrees in a box 226.4 by 48 is 78, where
+/// ECMA-376 (20.1.8.41) reads like 12.
+fn stretched(angle: f64, w: f64, h: f64) -> f64 {
+    let (s, c) = angle.to_radians().sin_cos();
+    (s * w).atan2(c * h).to_degrees()
+}
+
+/// How far a box reaches along a line at `deg` degrees.
+fn reach(w: f64, h: f64, deg: f64) -> f64 {
+    let (s, c) = deg.to_radians().sin_cos();
+    (w * c).abs() + (h * s).abs()
 }
 
 /// A box (left, top, right, bottom) as an outline.
@@ -540,6 +585,24 @@ mod tests {
         // Down the slide is along the shape's own left to right, from its left end.
         assert_eq!(css(&g, turned), "linear-gradient(90deg,#000000 0%,#ffffff 100%)");
         assert_eq!(css(&g, Area { flip_v: true, ..BOX }), "linear-gradient(0deg,#000000 0%,#ffffff 100%)");
+    }
+
+    #[test]
+    fn a_scaled_gradient_is_as_powerpoint_turns_it() {
+        for ((w, h), angle, want) in [((226.4, 48.0), 45.0, 78.0), ((377.6, 96.0), 30.0, 66.2), ((4.0, 3.0), 45.0, 53.13)] {
+            assert!((stretched(angle, w, h) - want).abs() < 0.05, "{w} by {h}: {}", stretched(angle, w, h));
+        }
+        for angle in [0.0, 90.0, 180.0, 270.0] {
+            let turned = (stretched(angle, 200.0, 50.0) - angle).rem_euclid(360.0);
+            assert!(turned.min(360.0 - turned) < 1e-9, "{angle} stays");
+        }
+    }
+
+    #[test]
+    fn a_gradient_in_text_ends_where_its_line_does() {
+        let g = gradient(vec![(0.0, solid(0, 0, 0)), (1.0, solid(255, 255, 255))], Shape::Linear { angle: 90.0, scaled: false });
+        assert_eq!(g.css(200.0, 30.0, 10.0), "linear-gradient(180deg,#000000 20%,#ffffff 80%)");
+        assert_eq!(g.plain(), None);
     }
 
     #[test]

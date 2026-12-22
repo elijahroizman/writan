@@ -1,14 +1,15 @@
 //! Drawing slides: backgrounds, the layout's and master's shapes, and each frame (its shape's
 //! outline, fill and line, its text, a picture, a table, a group's frames) as display items.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use office_core::drawing::{Color, Fill, Line, Rgb, Xfrm};
+use office_core::formats::common::from_media_ref;
 use office_core::model::{Document, Frame, FrameContent, Slide, Table};
 use office_core::opc::Package;
 use office_core::xml::{ns, Element};
-use office_engine::display::{self, r, Item, Layer, NoObjects, Sink};
-use office_engine::flow::{self, Keep, Resolver, TableLook};
+use office_engine::display::{self, r, Item, Layer, NoObjects, Objects, Sink};
+use office_engine::flow::{self, CellBox, Keep, Resolver, TableLook};
 use office_engine::geometry::{self, PathFill};
 use office_engine::para::{Ctx, ParaSpec, StyleId};
 use office_engine::pos::Path;
@@ -18,8 +19,9 @@ use super::blip::{self, Found, Owner, Picture};
 use super::effects::{self, Drawn, Effects};
 use super::fills::{self, Area, Outline, Rich};
 use super::heads::{self, Heads};
+use super::letters::{self, Ink, Lines, Looks};
 use super::outline;
-use super::table_style::{self, TableStyles};
+use super::table_style::{self, CellFills, TableStyles};
 use super::text::{self, emu_px, Body, Cascade, Paint, TextFlow};
 
 /// A frame's box on the slide, in pixels.
@@ -183,7 +185,7 @@ impl Drawer<'_, '_, '_> {
         let flat = rich.as_ref().and_then(Rich::average).map(|c| c.css()).or_else(|| background(&sctx.paint, bg));
         out.push(Item::Rect { x: 0.0, y: 0.0, w: r(w), h: r(h), fill: Some(flat.unwrap_or_else(|| "#ffffff".into())) });
         if let Some(rich) = &rich {
-            let found = self.found::<false>(rich, bg_part, master);
+            let found = self.found(rich, bg_part, master);
             let (items, past) = rich.items(&Area { w, h, ..Default::default() }, Outline::Rect, found.as_ref());
             out.extend(if past { vec![through(fills::boxed([0.0, 0.0, w, h]), w, h, items)] } else { items });
         }
@@ -209,8 +211,8 @@ impl Drawer<'_, '_, '_> {
     }
 
     /// The picture a fill shows, resolved against the exact part that names it. `part` is the one the
-    /// fill's shape is in. A diagram's isn't tiled, as Word's engine would need the code to measure it.
-    fn found<const DIAGRAM: bool>(&mut self, rich: &Rich, part: Option<&str>, master: Option<&Art>) -> Option<Found> {
+    /// fill's shape is in.
+    fn found(&mut self, rich: &Rich, part: Option<&str>, master: Option<&Art>) -> Option<Found> {
         let Rich::Picture(p) = rich else { return None };
         let pkg = self.doc.package.as_ref()?;
         let media = match &p.owner {
@@ -218,7 +220,7 @@ impl Drawer<'_, '_, '_> {
             Owner::Part(part) => related(pkg, part, &p.id),
             Owner::Theme => related(pkg, &blip::theme_part(pkg, &master?.part)?, &p.id),
         }?;
-        let size = if !DIAGRAM && p.tiles() { self.graphics.picture_size(self.doc, &media) } else { None };
+        let size = if p.tiles() { self.graphics.picture_size(self.doc, &media) } else { None };
         Some(Found { media, size })
     }
 
@@ -366,11 +368,11 @@ impl Drawer<'_, '_, '_> {
                         });
                     }
                 } else {
-                    let found = look.rich_fill.as_ref().and_then(|rich| self.found::<DIAGRAM>(rich, part, sctx.art_master));
+                    let found = look.rich_fill.as_ref().and_then(|rich| self.found(rich, part, sctx.art_master));
                     let (mut shape, mut words) = (Vec::new(), Vec::new());
                     let tr = self.outline(f, &b, &look, *connector, found, &mut shape);
                     if let Some(body) = text {
-                        self.text_with_rect::<DIAGRAM>(sctx, f, body, &b, &look, &c, tr, &mut words);
+                        self.text_with_rect::<DIAGRAM>(sctx, part, f, body, &b, &look, &c, tr, &mut words);
                     }
                     let filled = !connector && (look.fill.is_some() || look.rich_fill.is_some());
                     let builds = sctx.animated_text.contains(&f.id);
@@ -390,19 +392,19 @@ impl Drawer<'_, '_, '_> {
                 let mut shape = Vec::new();
                 if f.shape.fill.is_some() {
                     // Behind the picture, where it's clear or doesn't reach.
-                    let found = look.rich_fill.as_ref().and_then(|rich| self.found::<DIAGRAM>(rich, part, sctx.art_master));
+                    let found = look.rich_fill.as_ref().and_then(|rich| self.found(rich, part, sctx.art_master));
                     let behind = Look { fill: look.fill.take(), rich_fill: look.rich_fill.take(), ..Default::default() };
                     self.outline(f, &b, &behind, false, found, &mut shape);
                 }
-                let own = f.origin.get().and_then(|o| Picture::parse(o.child(ns::P, "blipFill")?, Owner::Shape));
+                let own = f.origin.get().and_then(|o| Picture::parse(&sctx.paint, o.child(ns::P, "blipFill")?, None, Owner::Shape));
                 let picture = own.unwrap_or_else(|| Picture::whole(f.origin.get().and_then(office_core::formats::dml::read_src_rect)));
-                let size = if !DIAGRAM && picture.tiles() { self.graphics.picture_size(self.doc, &image.media) } else { None };
+                let size = if picture.tiles() { self.graphics.picture_size(self.doc, &image.media) } else { None };
                 look.rich_fill = Some(Rich::Picture(picture));
                 self.outline(f, &b, &look, false, Some(Found { media: image.media.clone(), size }), &mut shape);
                 self.affected::<DIAGRAM>(&look.effects, Drawn { shape, text: Vec::new(), filled: true, builds: false }, &b, &mut items);
             }
             FrameContent::Table { .. } | FrameContent::Raw { .. } if DIAGRAM => return,
-            FrameContent::Table { table } => self.table(&sctx.paint, table, &b, &mut items),
+            FrameContent::Table { table } => self.table(sctx, part, table, &b, &mut items),
             FrameContent::Raw { xml, chart_part, edits } => {
                 let target =
                     chart_part.clone().or_else(|| office_core::formats::pptx::chart_target(self.doc.package.as_ref()?, part?, xml));
@@ -581,11 +583,11 @@ impl Drawer<'_, '_, '_> {
     ) -> (f64, f64, Body, TextFlow) {
         let sctx = SlideCtx::new(self.doc, self.art, slide);
         let c = text::cascade_with(self.doc, sctx.art_layout, sctx.art_master, f);
-        self.text_flow_with_rect(&sctx, f, body, b, look, &c, None)
+        self.text_flow_with_rect::<false>(&sctx, f, body, b, look, &c, None)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn text_flow_with_rect(
+    fn text_flow_with_rect<const DIAGRAM: bool>(
         &mut self,
         sctx: &SlideCtx<'_>,
         f: &Frame,
@@ -601,6 +603,8 @@ impl Drawer<'_, '_, '_> {
         let insets = settings.text_insets();
         let width = (rr - l - insets[0] - insets[2]).max(1.0);
         let caret = self.caret.filter(|(id, _)| *id == f.id).map(|(_, i)| i as usize);
+        let looks = &mut self.graphics.looks;
+        let mut number = |paint: &Paint, own: Option<&Element>, picked: bool, levels: &[&Element]| looks.number(paint, own, picked, levels);
         let flow = text::layout_body(
             self.ctx,
             self.cache,
@@ -612,6 +616,7 @@ impl Drawer<'_, '_, '_> {
             look.text_color.as_ref(),
             width,
             caret,
+            if DIAGRAM { None } else { Some(&mut number) },
         );
         let room = bb - t - insets[1] - insets[3];
         let flow = TextFlow::new(flow, &settings, width, room);
@@ -627,6 +632,7 @@ impl Drawer<'_, '_, '_> {
     fn text_with_rect<const DIAGRAM: bool>(
         &mut self,
         sctx: &SlideCtx<'_>,
+        part: Option<&str>,
         f: &Frame,
         body: &office_core::model::TextBody,
         b: &Boxed,
@@ -635,7 +641,7 @@ impl Drawer<'_, '_, '_> {
         rect: Option<(f64, f64, f64, f64)>,
         out: &mut Vec<Item>,
     ) {
-        let (x, y, settings, flow) = self.text_flow_with_rect(sctx, f, body, b, look, c, rect);
+        let (x, y, settings, flow) = self.text_flow_with_rect::<DIAGRAM>(sctx, f, body, b, look, c, rect);
         let space = b.for_text(settings.vertical);
         let mut items = Vec::new();
         let links = |_: &Path, _: u32| None;
@@ -644,9 +650,11 @@ impl Drawer<'_, '_, '_> {
         let bent = warp
             .and_then(|w| super::wordart::draw(self.ctx, &flow, &w, space.w, space.h, &mut self.graphics.outlines))
             .filter(|_| self.caret.is_none_or(|(id, _)| id != f.id));
-        if let Some(paths) = bent {
+        // Where the lines with gradients are, which SmartArt doesn't have.
+        let mut lines = Lines::default();
+        if let Some(bent) = bent {
             let animated = sctx.animated_text.contains(&f.id);
-            for (para, path) in paths {
+            for (para, path) in self.dressed(bent, part, &space) {
                 if !animated {
                     items.push(path);
                     continue;
@@ -679,17 +687,20 @@ impl Drawer<'_, '_, '_> {
                     (y, y + l.height)
                 });
                 let (top, bottom) = rows.fold((f64::MAX, f64::MIN), |a, l| (a.0.min(l.0), a.1.max(l.1)));
-                let mut lines = Vec::new();
+                let (mut words, mut lines) = (Vec::new(), Lines::default());
                 for &(from, to, left) in &flow.columns {
+                    let (x, y) = (x + left, -top - from.max(0.0));
                     display::paint_para(
                         self.ctx,
                         p,
-                        x + left,
-                        -top - from.max(0.0),
+                        x,
+                        y,
                         (from, to),
-                        &mut Sink { objects: &mut NoObjects, links: &links, out: &mut lines },
+                        &mut Sink { objects: &mut NoObjects, links: &links, out: &mut words },
                     );
+                    lines.para(self.ctx, p, x, y, (from, to));
                 }
+                let words = self.shadowed(words);
                 items.push(Item::Group {
                     x: 0.0,
                     y: r(y + top),
@@ -700,27 +711,25 @@ impl Drawer<'_, '_, '_> {
                     fv: false,
                     clip: false,
                     id: Some(format!("p{i}")),
-                    items: self.shadowed(lines),
+                    items: lines.fill(self.ctx, &self.graphics.looks, words),
                 });
             }
         } else {
             for &(from, to, left) in &flow.columns {
-                display::paint_flow(
-                    self.ctx,
-                    &flow.flow,
-                    x + left,
-                    y - from.max(0.0),
-                    (from, to),
-                    &mut Sink { objects: &mut NoObjects, links: &links, out: &mut items },
-                );
+                let (x, y) = (x + left, y - from.max(0.0));
+                let sink = &mut Sink { objects: &mut NoObjects, links: &links, out: &mut items };
+                display::paint_flow(self.ctx, &flow.flow, x, y, (from, to), sink);
+                if !DIAGRAM {
+                    lines.flow(self.ctx, &flow.flow, x, y, (from, to));
+                }
             }
-            // Runs with shadows of their own are too rare in SmartArt for Word's engine to have them.
-            if !DIAGRAM {
-                items = self.shadowed(items);
-            }
+            items = self.shadowed(items);
         }
         if settings.upright {
             items = super::upright::stand(self.ctx, items);
+        }
+        if !DIAGRAM {
+            items = lines.fill(self.ctx, &self.graphics.looks, items);
         }
         let mirrored = b.mirrored();
         if settings.vertical != 0 || mirrored {
@@ -742,12 +751,40 @@ impl Drawer<'_, '_, '_> {
         }
     }
 
-    fn table(&mut self, paint: &Paint<'_>, t: &Table, b: &Boxed, out: &mut Vec<Item>) {
+    fn table(&mut self, sctx: &SlideCtx<'_>, part: Option<&str>, t: &Table, b: &Boxed, out: &mut Vec<Item>) {
         let style = table_style::style_for(self.tables, t);
-        let mut resolver = CellText { paint, style, table: t };
+        let (part_of_styles, looks) = (self.tables.part.as_str(), &mut self.graphics.looks);
+        let mut resolver = CellText { paint: &sctx.paint, style, table: t, part: part_of_styles, looks, fills: Default::default() };
         let flow = flow::layout_table(self.ctx, self.cache, &mut resolver, t, Path::top(0), b.w);
+        let fills = std::mem::take(&mut resolver.fills);
+        let found = fills.iter().filter_map(|(at, rich)| Some((*at, self.found(rich, part, sctx.art_master)?))).collect();
         let links = |_: &Path, _: u32| None;
-        display::paint_flow(self.ctx, &flow, 0.0, 0.0, (f64::MIN, f64::MAX), &mut Sink { objects: &mut NoObjects, links: &links, out });
+        let mut items = Vec::new();
+        let all = (f64::MIN, f64::MAX);
+        let mut cells = RichCells { fills, found, b };
+        display::paint_flow(self.ctx, &flow, 0.0, 0.0, all, &mut Sink { objects: &mut cells, links: &links, out: &mut items });
+        let mut lines = Lines::default();
+        lines.flow(self.ctx, &flow, 0.0, 0.0, all);
+        out.extend(lines.fill(self.ctx, &self.graphics.looks, items));
+    }
+
+    /// Bent letters with their fills, outlines and effects, and the paragraph each is in.
+    fn dressed(&mut self, bent: super::wordart::Bent, part: Option<&str>, space: &Boxed) -> Vec<(usize, Item)> {
+        let mut out = Vec::new();
+        for (para, item, look) in bent.items {
+            // Out of the list while its picture is found, which needs all of this.
+            let look = self.graphics.looks.get(look).cloned();
+            match (look, item) {
+                (Some(look), Item::Path { d, fill: Some(color), .. }) => {
+                    let found = if let Ink::Rich(rich) = &look.ink { self.found(rich, part, None) } else { None };
+                    let size = |s| self.ctx.styles.get(StyleId(s)).font.size as f64 / 100.0;
+                    let items = letters::draw(&look, d, color, (space.w, space.h), bent.spread, found.as_ref(), &size);
+                    out.extend(items.into_iter().map(|i| (para, i)));
+                }
+                (_, item) => out.push((para, item)),
+            }
+        }
+        out
     }
 
     /// Objects the model keeps whole (charts, diagrams, embedded objects): a SmartArt diagram's
@@ -805,8 +842,11 @@ impl Drawer<'_, '_, '_> {
     }
 }
 
-/// The part the relationship `id` of `part` names.
-fn related(pkg: &Package, part: &str, id: &str) -> Option<String> {
+/// The part the relationship `id` of `part` names, or the media it is itself, for a picture pasted here.
+pub(super) fn related(pkg: &Package, part: &str, id: &str) -> Option<String> {
+    if let Some(media) = from_media_ref(id) {
+        return Some(media.to_string());
+    }
     pkg.rels_shared(part).ok()?.get(id).and_then(|rel| pkg.target(part, rel))
 }
 
@@ -872,7 +912,7 @@ fn is_box(runs: &[outline::Run], b: [f64; 4]) -> bool {
 
 /// A line that isn't one color, `w` wide along `runs` (all of it is along `whole`, and `ends` are its
 /// arrowheads): what `fill` draws over a box, showing only where the line is.
-fn rich_stroke(
+pub(super) fn rich_stroke(
     whole: &[outline::Run],
     runs: &[outline::Run],
     w: f64,
@@ -950,7 +990,7 @@ pub(super) fn shift(item: &mut Item, dx: f64, dy: f64) {
 }
 
 /// A fill that isn't one color, if `fill` is one.
-fn rich(paint: &Paint, fill: &Fill, owner: Owner) -> Option<Rich> {
+pub(super) fn rich(paint: &Paint, fill: &Fill, owner: Owner) -> Option<Rich> {
     match fill {
         Fill::Other { xml } => Rich::parse(paint, xml, None, owner),
         _ => None,
@@ -990,7 +1030,7 @@ pub fn fill_css(paint: &Paint, fill: &Fill) -> Option<String> {
     }
 }
 
-fn line_css(paint: &Paint, l: &Line, style: Option<Color>) -> Option<(String, f64, &'static str)> {
+pub(super) fn line_css(paint: &Paint, l: &Line, style: Option<Color>) -> Option<(String, f64, &'static str)> {
     let color = match &l.fill {
         Some(Fill::None) => return None,
         Some(f) => fill_css(paint, f)?,
@@ -1071,6 +1111,35 @@ struct CellText<'a> {
     paint: &'a Paint<'a>,
     style: &'a table_style::TableStyle,
     table: &'a Table,
+    /// The part table styles are in.
+    part: &'a str,
+    looks: &'a mut Looks,
+    /// The fills it finds that aren't one color.
+    fills: CellFills,
+}
+
+/// Draws the cells' fills that aren't one color.
+struct RichCells<'a> {
+    fills: CellFills,
+    found: HashMap<(u32, u32), Found>,
+    /// The table's box.
+    b: &'a Boxed,
+}
+
+impl Objects for RichCells<'_> {
+    fn object(&mut self, _: &mut Ctx, _: &Path, _: u32, _: display::Rect, _: &mut Vec<Item>) {}
+
+    fn cell(&mut self, cell: &CellBox, (x, y, w, h): display::Rect, out: &mut Vec<Item>) {
+        let at = (cell.row, cell.col);
+        let Some(rich) = self.fills.get(&at) else { return };
+        let area = Area { x, y, w, h, rot: self.b.rot, flip_h: self.b.flip_h, flip_v: self.b.flip_v };
+        let (items, past) = rich.items(&area, Outline::Rect, self.found.get(&at));
+        if past {
+            out.push(through(fills::boxed([x, y, x + w, y + h]), x + w, y + h, items));
+        } else {
+            out.extend(items);
+        }
+    }
 }
 
 impl Resolver for CellText<'_> {
@@ -1090,12 +1159,14 @@ impl Resolver for CellText<'_> {
                 x
             })
             .collect();
-        let spec = std::sync::Arc::new(text::cell_spec(ctx, self.paint, p, &resolved, part.color.as_ref()));
+        let looks = &mut *self.looks;
+        let mut number = |paint: &Paint, own: Option<&Element>, picked: bool, levels: &[&Element]| looks.number(paint, own, picked, levels);
+        let spec = std::sync::Arc::new(text::cell_spec(ctx, self.paint, p, &resolved, part.color.as_ref(), Some(&mut number)));
         (spec, Keep::default())
     }
 
     fn table(&mut self, _: &Path, t: &Table, width: f64) -> TableLook {
-        table_style::look(self.paint, t, self.style, width)
+        table_style::look(self.paint, t, self.style, width, self.part, &mut self.fills)
     }
 
     fn ephemeral_specs(&self) -> bool {
@@ -1112,8 +1183,8 @@ fn ends(heads: &heads::Heads, line: &mut Vec<outline::Run>, width: f64) -> Vec<(
     ends
 }
 
-/// Whether a picture is only that: not cropped to a shape, repeated or see-through, and with no
-/// line, fill or effects, its own or from its style or placeholder.
+/// Whether a picture is only that: not cropped to a shape, repeated, recolored or see-through, and with
+/// no line, fill or effects, its own or from its style or placeholder.
 fn plain_picture(f: &Frame) -> bool {
     let own = |o: &Element| {
         let bare = |e: Option<&Element>, names: &[&str]| e.is_none_or(|e| names.iter().all(|n| e.child(ns::A, n).is_none()));
@@ -1121,7 +1192,7 @@ fn plain_picture(f: &Frame) -> bool {
         o.child(ns::P, "style").is_none()
             && bare(o.child(ns::P, "spPr"), &["custGeom", "effectLst", "effectDag"])
             && bare(fill, &["tile"])
-            && bare(fill.and_then(|e| e.child(ns::A, "blip")), &["alphaModFix"])
+            && bare(fill.and_then(|e| e.child(ns::A, "blip")), &["alphaModFix", "grayscl", "biLevel", "duotone", "lum"])
             && fill.is_none_or(|e| e.attr("rotWithShape").is_none())
             && fill.and_then(|e| e.path(ns::A, &["stretch", "fillRect"])).is_none_or(|e| e.attrs.is_empty())
             // Shares written with a percent sign, which `Picture` reads.

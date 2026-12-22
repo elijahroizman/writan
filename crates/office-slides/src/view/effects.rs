@@ -384,7 +384,7 @@ fn silhouette(items: &[Item], grow: f64) -> Vec<Item> {
                     out.push(path(l.x, l.y, d.clone(), true, 0.0, "solid"));
                 }
                 _ => {
-                    let mut only = (**l).clone();
+                    let mut only = Layer { ink: None, ..(**l).clone() };
                     only.items = silhouette(&l.items, grow);
                     out.push(Item::Layer(Box::new(only)));
                 }
