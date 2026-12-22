@@ -145,6 +145,14 @@ try {
   await type('Shared', 'Žofie')
   await page.locator('.page[data-page-number="1"]').evaluate((el) => el.scrollIntoView({ block: 'start' }))
   await page.waitForTimeout(1500)
+  // Put in again, the same answer keeps its drawing, though PDFium has no font for it.
+  const again = await page.evaluate(async () => {
+    const engine = [...window.__pdfEngines].at(-1)
+    const field = (await engine.call('annotations', [3])).find((a) => a.field?.name === 'Name')
+    return engine.call('setField', [3, field.raw, { text: field.field.value }])
+  })
+  assert.equal(again, false, 'the same answer changes nothing')
+  assert.ok((await ink(...PLACES.Name)) > 60, 'and still shows')
   // Latin letters again: neither page may keep the drawing made for the ones before.
   const drawnAs = () => Promise.all([ink(...PLACES.Shared), ink(...PLACES['Shared, page 2'])])
   const both = await drawnAs()
@@ -259,6 +267,16 @@ try {
   await type('Plain', 'Dvořáček')
   // Another answer doesn't wait for that font either.
   await type('Name', 'Šimůnek')
+  // Meanwhile a field has its new answer, not the one from before, so clearing it counts.
+  await type('Emoji', 'Ağa')
+  await page.waitForTimeout(300)
+  await field('Emoji').focus()
+  await field('Emoji').blur()
+  assert.equal(await field('Emoji').inputValue(), 'Ağa', 'a field keeps its answer while a font loads')
+  await type('Emoji', '')
+  await page.waitForTimeout(300)
+  const emoji = () => page.evaluate(async () => (await [...window.__pdfEngines].at(-1).call('annotations', [3])).find((a) => a.field?.name === 'Emoji').field.value)
+  assert.equal(await emoji(), '', 'an answer cleared while a font loads is gone')
   await page.waitForTimeout(500)
   const state = await page.evaluate(() => {
     const { useWorkspace, getEditor } = window.__workspace
@@ -272,11 +290,21 @@ try {
   await page.evaluate(() => {
     const { useWorkspace, getEditor } = window.__workspace
     window.__whole = null
-    void getEditor(useWorkspace.getState().activeId).committedBytes().then((bytes) => (window.__whole = bytes.length))
+    void getEditor(useWorkspace.getState().activeId).committedBytes().then((bytes) => (window.__whole = bytes.length), () => {})
   })
   await page.waitForTimeout(300)
   assert.equal(await page.evaluate(() => window.__whole), null, 'a copy for crash recovery waits for the drawings')
   assert.equal(state.busy, false, 'at once')
+  // A new text box stays in view until its page shows it.
+  await page.getByRole('button', { name: 'Text', exact: true }).first().click()
+  const sheet = await page.locator('.page[data-page-number="1"]').boundingBox()
+  await page.mouse.click(sheet.x + sheet.width / 2, sheet.y + sheet.height * 0.75)
+  await page.locator('.text-draft').waitFor()
+  await page.waitForTimeout(100)
+  await page.keyboard.insertText('Čapek')
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(2500)
+  assert.equal(await page.locator('.text-draft').count(), 1, 'a text box shows while its font loads')
   await page.evaluate(() => void window.__workspace.useWorkspace.getState().closeTab())
   const dialog = page.getByRole('alertdialog')
   await dialog.waitFor({ timeout: 10000 })
