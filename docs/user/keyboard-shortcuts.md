@@ -48,7 +48,7 @@ Shortcuts follow the characters your keyboard layout types. On a layout without 
 | PDF: extend the selection, onto the next page too | ⇧-click, or ⇧ with an arrow key, Home or End (⌥ moves a word, ⌘ to the line's end) |
 | PDF: select every page's text | ⌘A |
 
-In PowerPoint, the keys for slides, for duplicating and grouping, and for playing the slideshow do nothing while you type in a text box or the speaker notes. Press Esc first. F5 and ⇧F5 stop working for the slideshow when you give **Play from start** or **Play from this slide** other keys.
+In PowerPoint, the keys for slides and for duplicating and grouping do nothing while you type in a text box or the speaker notes. Press Esc first. F5, ⇧F5 and ⌥F5 play the slideshow from there too. So do ⌘↩ and ⇧⌘↩ in a text box on a Mac, but not Ctrl+Enter and Ctrl+Shift+Enter on Windows and Linux. F5 and ⇧F5 stop working for the slideshow when you give **Play from start** or **Play from this slide** other keys.
 
 In a question Writan asks (Save changes?, Reload?), Enter picks the highlighted button and Esc cancels. When the other choice throws something away (Reload, Delete), Cancel is the highlighted one.
 

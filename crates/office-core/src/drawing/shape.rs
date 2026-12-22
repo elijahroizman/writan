@@ -8,7 +8,8 @@ use crate::units::{parse_bool, Angle, Emu};
 use crate::xml::{ns, Element};
 
 /// The children of `a:spPr`, in schema order.
-const SP_PR: &[&[&str]] = &[
+/// The children of `spPr`, in schema order.
+pub const SP_PR: &[&[&str]] = &[
     &["xfrm"],
     &["custGeom", "prstGeom"],
     &["noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"],

@@ -44,7 +44,7 @@ async function platformTests(platform) {
   /** shortcuts.ts loaded anew, so it reads what's saved now. */
   const load = () => import(new URL(`state/shortcuts.ts#${++fresh}`, src).href)
   const shortcuts = await load()
-  const { SHORTCUTS, useShortcuts, keysFor, scopesOverlap, isValidKeys, clashes, shortcutFor, movedBuiltIn, pressedShortcut, shortcutLabel, withKeys, toAccelerator, fromMacKeys } = shortcuts
+  const { SHORTCUTS, useShortcuts, keysFor, scopesOverlap, isValidKeys, clashes, playsWhileTyping, shortcutFor, movedBuiltIn, pressedShortcut, shortcutLabel, withKeys, toAccelerator, fromMacKeys } = shortcuts
   const { keyLabel } = await import(new URL('lib/keys.ts', src).href)
 
   /** A key press as a browser reports it. `mod` is ⌘ on a Mac and Ctrl elsewhere. */
@@ -242,6 +242,14 @@ async function platformTests(platform) {
     assert.equal(saved.keysFor('pptx.new-slide'), 'Mod+Alt+N')
     assert.equal(saved.shortcutFor(shiftN, 'pptx')?.id, 'pptx.math')
     stored.clear()
+  })
+
+  test('F5 starts the slideshow from text being typed, and Enter only with ⌘ on a Mac', () => {
+    useShortcuts.getState().resetAll()
+    const starts = [[press('F5', 'F5'), 'pptx.present-start'], [press('F5', 'F5', { shift: true }), 'pptx.present'], [press('F5', 'F5', { alt: true }), 'pptx.presenter']]
+    for (const [e, id] of starts) assert.deepEqual([runs(e, 'pptx'), playsWhileTyping(e)], [id, true])
+    const enter = press('Enter', 'Enter', { mod: true })
+    assert.deepEqual([runs(enter, 'pptx'), playsWhileTyping(enter)], ['pptx.present', mac])
   })
 
   test('⌘1 to ⌘9 belong to "Go to tab"', () => {

@@ -5,7 +5,7 @@
 // and it never matches a key an input method is composing.
 
 import type { Scope } from './shortcuts'
-import { engineRuns, keysFor, mayBeShortcut, movedBuiltIn, pressed, pressedShortcut, shortcutFor } from './shortcuts'
+import { engineRuns, keysFor, mayBeShortcut, movedBuiltIn, playsWhileTyping, pressed, pressedShortcut, shortcutFor } from './shortcuts'
 import { parseHotkey } from '@tanstack/react-hotkeys'
 import { KEY_PLATFORM } from '../lib/keys'
 import { getEditor, useWorkspace } from './workspace'
@@ -58,11 +58,13 @@ export function listenForShortcuts(o: ShortcutListener): () => void {
       return
     }
     // Editor shortcuts are for the document, not a field beside it (speaker notes, a comment box).
-    if (e.target instanceof HTMLElement && e.target.closest('input, textarea, select') && !e.target.closest('[data-engine-input]')) return
+    // A function key types nothing there, so it still starts the slideshow.
+    const playKey = !!def?.startsShow && /^F\d{1,2}$/.test(e.key)
+    if (!playKey && e.target instanceof HTMLElement && e.target.closest('input, textarea, select') && !e.target.closest('[data-engine-input]')) return
     // A built-in shortcut still on its engine's keys: the engine does it.
     if (def && !engineRuns(def)) {
       const editor = tabId ? getEditor(tabId) : undefined
-      if (def.objectKeys && editor?.objectKeysOff?.()) return stop()
+      if (def.objectKeys && !(def.startsShow && playsWhileTyping(e)) && editor?.objectKeysOff?.()) return stop()
       const action = editor?.actions?.[def.id]
       if (action && action() !== false) stop()
       return
