@@ -2529,3 +2529,109 @@ fn table_change_bars_across_pages_match_tracked_changes() {
     assert!(bars0 >= 1, "page 0 should show change bars, got {bars0}");
     assert!(bars1 >= 1, "page 1 should show change bars, got {bars1}");
 }
+
+fn body_texts(v: &WordView) -> Vec<String> {
+    v.body()
+        .iter()
+        .map(|b| match b {
+            Block::Paragraph(p) => office_engine::text::flat(p).text,
+            Block::Table(_) => "[table]".into(),
+            Block::Raw { .. } => "[raw]".into(),
+        })
+        .collect()
+}
+
+fn para_at(v: &WordView, i: usize) -> &Paragraph {
+    let Block::Paragraph(p) = &v.body()[i] else { panic!("not a paragraph") };
+    p
+}
+
+/// Where the first line of a body page starts.
+fn top_of_page(v: &WordView) -> f64 {
+    emu_px(v.sections[0].section.margin_top)
+}
+
+#[test]
+fn a_page_break_starts_a_new_paragraph_as_one_step() {
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&doc_bytes(&["Title page", "Chapter"])).unwrap();
+    v.sel = Selection::caret(Pos::new(Path::top(0), 10));
+    v.page_break();
+    v.insert_text("Intro");
+    v.set_style("Heading1");
+    assert_eq!(body_texts(&v), ["Title page\u{c}", "Intro", "Chapter"]);
+    assert_eq!(para_at(&v, 0).props.style, None);
+    assert_eq!(para_at(&v, 1).props.style.as_deref(), Some("Heading1"));
+    // The new paragraph starts at the top of the second page.
+    v.layout(&mut host);
+    let caret = v.overlay(&mut host).caret.unwrap();
+    assert_eq!(caret.0, 1);
+    assert!((caret.2 - top_of_page(&v)).abs() < 0.1, "{caret:?}");
+
+    // Before a heading's text, the break doesn't take the heading's style with it.
+    v.sel = Selection::caret(Pos::new(Path::top(1), 0));
+    v.page_break();
+    assert_eq!(body_texts(&v), ["Title page\u{c}", "\u{c}", "Intro", "Chapter"]);
+    assert_eq!(para_at(&v, 1).props.style, None);
+    assert_eq!(para_at(&v, 2).props.style.as_deref(), Some("Heading1"));
+    v.undo();
+    assert_eq!(body_texts(&v), ["Title page\u{c}", "Intro", "Chapter"]);
+    v.redo();
+    assert_eq!(body_texts(&v), ["Title page\u{c}", "\u{c}", "Intro", "Chapter"]);
+
+    // Saved and opened again, it's the same.
+    let again = WordView::open(&v.save().unwrap()).unwrap();
+    assert_eq!(body_texts(&again), body_texts(&v));
+}
+
+#[test]
+fn tables_and_headers_start_in_the_documents_font() {
+    let times = |v: &WordView| {
+        let s = v.state_now();
+        (s.font.unwrap(), s.size.unwrap())
+    };
+    let want = ("Times New Roman".to_string(), 24);
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&doc_bytes(&["Heading", "A paragraph of body text", ""])).unwrap();
+    v.sel = Selection { anchor: Pos::new(Path::top(1), 0), focus: Pos::new(Path::top(2), 0) };
+    v.set_font("Times New Roman");
+    v.set_size(24);
+    v.sel = Selection::caret(Pos::new(Path::top(0), 7));
+    v.set_style("Heading1");
+    v.layout(&mut host);
+
+    // From a heading, a table takes the body text's font rather than the heading's.
+    v.insert_table(1, 1);
+    assert_eq!(times(&v), want);
+    v.table_op(TableOp::InsertRow { below: true });
+    assert_eq!(times(&v), want);
+    v.table_op(TableOp::InsertColumn { right: true });
+    assert_eq!(times(&v), want);
+    v.layout(&mut host);
+    assert!(v.edit_header_footer(0, StoryKind::Header));
+    assert_eq!(times(&v), want);
+    v.insert_text("Running head");
+    let mut again = WordView::open(&v.save().unwrap()).unwrap();
+    again.layout(&mut host);
+    assert!(again.edit_header_footer(0, StoryKind::Header));
+    assert_eq!(times(&again), want);
+
+    // A document in its style's font sets nothing on them.
+    let mut plain = WordView::open(&doc_bytes(&["Text"])).unwrap();
+    plain.layout(&mut host);
+    plain.insert_table(1, 1);
+    let at = plain.sel.focus.path.clone();
+    assert_eq!(office_engine::pos::para(plain.body(), &at).unwrap().mark, None);
+}
+
+#[test]
+fn a_page_break_that_ends_a_document_still_makes_a_page() {
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&doc_bytes(&["one", "two"])).unwrap();
+    v.sel = Selection::caret(Pos::new(Path::top(1), 3));
+    v.page_break();
+    v.backspace(false);
+    assert_eq!(body_texts(&v), ["one", "two\u{c}"]);
+    v.layout(&mut host);
+    assert_eq!(v.page_count(), 2);
+}

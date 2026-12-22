@@ -115,7 +115,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
   const [overlayWin, setOverlayWin] = useState<[number, number]>([0, 16])
   const overlayWinRef = useRef<[number, number]>([0, 16])
   const composing = useRef(false)
-  const scrollAfter = useRef(false)
+  const scrollAfter = useRef<boolean | 'near' | 'top'>(false)
   /** The viewport's scroll position and height, read on scroll and resize (never right after a
    * DOM change, which would make the browser lay out every page at once). */
   const view = useRef({ top: 0, height: 0 })
@@ -212,6 +212,9 @@ export function Pages({ engine, zoom, scroller }: Props) {
   useLayoutEffect(() => {
     engine.input = inputRef.current
     engine.pagePoint = pagePoint
+    engine.willReveal = (where) => {
+      scrollAfter.current = where
+    }
     engine.toClient = (page, x, y) => {
       const r = mountRef.current!.getBoundingClientRect()
       // The engine's sizes can be newer than this render's: a progressive open completes inside
@@ -240,8 +243,9 @@ export function Pages({ engine, zoom, scroller }: Props) {
       for (const anim of caretRef.current.getAnimations()) anim.currentTime = 0
     }
     if (scrollAfter.current) {
+      const toTop = scrollAfter.current === 'top'
       scrollAfter.current = false
-      revealCaret()
+      revealCaret(toTop)
     }
   }, [engine.tick, sizes, tops, zoom])
 
@@ -314,7 +318,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
   }
 
   /** Scrolls the caret into view. */
-  const revealCaret = () => {
+  const revealCaret = (toTop = false) => {
     const sc = scroller()
     const c = engine.overlay.caret ?? (engine.overlay.image ? [engine.overlay.image[0], engine.overlay.image[1], engine.overlay.image[2], engine.overlay.image[4]] : null)
     if (!sc || !c) return
@@ -329,7 +333,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
       if (Math.abs(want - scrollTop) > 2) sc.scrollTop = want
       return
     }
-    if (top < scrollTop + 24) sc.scrollTop = top - 48
+    if (toTop || top < scrollTop + 24) sc.scrollTop = top - 48
     else if (bottom > scrollTop + height - 72) sc.scrollTop = bottom - height + 96
   }
 

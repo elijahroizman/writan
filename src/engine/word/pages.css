@@ -325,6 +325,10 @@
   .docx-page {
     contain: none;
   }
+  /* Headers and footers are only pale on screen. */
+  .docx-page-content .gr.dim {
+    opacity: 1;
+  }
   .docx-overlay,
   .wp-input,
   .wp-image-frame {

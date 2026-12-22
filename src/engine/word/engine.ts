@@ -144,6 +144,8 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   /** Maps between the screen and page coordinates, set by the page view. */
   pagePoint: ((clientX: number, clientY: number) => { page: number; x: number; y: number }) | null = null
   toClient: ((page: number, x: number, y: number) => { x: number; y: number }) | null = null
+  /** Asks the page view to scroll to the caret once the next change is drawn: just into view, or to the top. */
+  willReveal: ((where: 'near' | 'top') => void) | null = null
   /** Colors for each set of marks (find's matches, comments), or a wavy underline (spelling). */
   markStyles: Record<string, { color: string; activeColor?: string; activeId?: string; squiggle?: boolean }> = { search: { color: 'rgba(255, 210, 63, 0.55)' } }
   /** The 1-based page most visible in the viewport (updated by the page view on scroll). */
@@ -255,6 +257,12 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     return out
   }
 
+  /** Runs a command from outside the page (the inspector, the outline) and scrolls to where the caret goes. */
+  runAndReveal<T = unknown>(cmd: Record<string, unknown> & { cmd: string }, where: 'near' | 'top' = 'near'): T {
+    this.willReveal?.(where)
+    return this.run<T>(cmd)
+  }
+
   /** Fetches caret, selection, picture frame, and focus band without serializing body marks. */
   private loadOverlay() {
     const raw = JSON.parse(this.doc.overlayCore()) as Omit<Overlay, 'marks'> & { marksKey?: string }
@@ -351,7 +359,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
 
   /** Selects a tracked change's text on the page; false if it has nowhere to go. */
   selectRevision(index: number): boolean {
-    return this.run<boolean>({ cmd: 'selectRevision', index })
+    return this.runAndReveal<boolean>({ cmd: 'selectRevision', index })
   }
 
   /** Brings layout, overlay and state up to date and tells subscribers. */

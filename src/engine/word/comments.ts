@@ -126,7 +126,7 @@ export function commentEditor(engine: WordEngine): CommentEditor {
       return out
     },
     selectMatch: (m) => {
-      engine.run({ cmd: 'select', anchor: [pathOf(m.blockId), m.start], focus: [pathOf(m.blockId), m.end] })
+      engine.runAndReveal({ cmd: 'select', anchor: [pathOf(m.blockId), m.start], focus: [pathOf(m.blockId), m.end] })
       return { ok: true }
     },
     focus: () => engine.focus(),
@@ -139,7 +139,7 @@ export function commentEditor(engine: WordEngine): CommentEditor {
     },
     scrollToAnchor: ({ paraId }) => {
       const p = paragraphs().find((x) => x.paraId === paraId)
-      if (p) engine.run({ cmd: 'goTo', path: pathOf(p.blockId) })
+      if (p) engine.runAndReveal({ cmd: 'goTo', path: pathOf(p.blockId) })
     },
   }
   return editor

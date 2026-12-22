@@ -425,7 +425,7 @@ pub struct DirectLook {
     pub sizes: Vec<(Option<u32>, usize)>,
 }
 
-fn add_count<T: PartialEq>(counts: &mut Vec<(T, usize)>, value: T, n: usize) {
+pub(super) fn add_count<T: PartialEq>(counts: &mut Vec<(T, usize)>, value: T, n: usize) {
     match counts.iter_mut().find(|(v, _)| *v == value) {
         Some((_, c)) => *c += n,
         None => counts.push((value, n)),

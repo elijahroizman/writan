@@ -737,6 +737,7 @@ function Inspector({
   const alignJustify = useEditorCommand('alignment.justify')
   const pageBreak = useEditorCommand('insert.pageBreak')
   const editor = useDocxEditor()
+  const backToDocument = () => editor?.focus()
   const [tableOpen, setTableOpen] = useState(false)
   const [highlightOpen, setHighlightOpen] = useState(false)
   const hasSelection = useHasSelectedText()
@@ -763,9 +764,9 @@ function Inspector({
       blocks={{
         text: (
           <Section title="Text">
-            <SelectField value={style.value} options={styleOptions} onChange={style.setValue} disabled={!style.isEnabled} placeholder="Style" />
+            <SelectField value={style.value} options={styleOptions} onChange={style.setValue} onPicked={backToDocument} disabled={!style.isEnabled} placeholder="Style" />
             <div className="ed-font-row">
-              <SelectField value={family.value} options={family.options.map((f) => ({ value: f, label: f }))} onChange={family.setValue} disabled={!family.isEnabled} placeholder="Font" />
+              <SelectField value={family.value} options={family.options.map((f) => ({ value: f, label: f }))} onChange={family.setValue} onPicked={backToDocument} disabled={!family.isEnabled} placeholder="Font" />
               <NumberField
                 label={<span className="sr-label">Font size</span>}
                 // The editor speaks half-points (Word's unit); show points.
@@ -881,6 +882,7 @@ function Inspector({
               value={spacing.value != null ? String(spacing.value) : null}
               options={(spacing.options.length ? spacing.options : [1, 1.15, 1.5, 2]).map((v) => ({ value: String(v), label: String(v) }))}
               onChange={(v) => spacing.execute(Number(v))}
+              onPicked={backToDocument}
               disabled={!spacing.isEnabled}
               // Nothing set on the paragraph itself: it spaces lines as its style says.
               placeholder="From style"
@@ -1248,6 +1250,7 @@ const PAPER: Record<string, [number, number]> = {
 }
 
 function PageSection() {
+  const editor = useDocxEditor()
   const { pageSetup, apply, isEnabled } = usePageSetup()
   if (!pageSetup) return null
   const [short, long] = [Math.min(pageSetup.pageWidthTwips, pageSetup.pageHeightTwips), Math.max(pageSetup.pageWidthTwips, pageSetup.pageHeightTwips)]
@@ -1270,6 +1273,7 @@ function PageSection() {
           ]}
           // Each section keeps its orientation (crates/office-word/src/sections.rs set_paper).
           onChange={(v) => apply({ pageWidthTwips: PAPER[v][0], pageHeightTwips: PAPER[v][1], scope: 'document' })}
+          onPicked={() => editor?.focus()}
         />
         <Segmented
           value={pageSetup.orientation}
