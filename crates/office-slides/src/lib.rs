@@ -432,6 +432,14 @@ impl<'a> SlideColorMap<'a> {
         self.theme
     }
 
+    /// The same mapping onto another theme's colors.
+    pub(crate) fn on_theme<'b>(&self, theme: &'b Theme) -> SlideColorMap<'b>
+    where
+        'a: 'b,
+    {
+        SlideColorMap { theme: Some(theme), slide_map: self.slide_map.clone(), layout_map: self.layout_map, master_map: self.master_map }
+    }
+
     pub fn resolve(&self, c: &Color) -> Rgba {
         self.resolve_with_override(c, None)
     }
