@@ -190,6 +190,18 @@ commands! {
         kind: NoteKind,
     },
     UpdateFields,
+    InsertContents,
+    /// The table of contents in this block of the body: all of it, or only its page numbers.
+    UpdateContents {
+        block: usize,
+        pages_only: bool,
+    },
+    RemoveContents {
+        block: usize,
+    },
+    GoToBookmark {
+        name: String,
+    },
     EditNote {
         page: usize,
         x: f64,
@@ -569,6 +581,12 @@ impl WordDoc {
     #[wasm_bindgen(js_name = noteAt)]
     pub fn note_at(&self, page: usize, y: f64) -> Option<usize> {
         self.view.note_at(page, y)
+    }
+
+    /// The table of contents or of figures at a point on a page, by the block of the body it's in.
+    #[wasm_bindgen(js_name = contentsAt)]
+    pub fn contents_at(&self, page: usize, y: f64) -> Option<usize> {
+        self.view.table_at(page, y)
     }
 
     /// Whether a point on a page is in its header (`header`) or footer (`footer`) area.
@@ -958,6 +976,10 @@ impl WordDoc {
             }
             Cmd::UpdateFields => out = serde_json::json!(v.update_fields(&mut m)),
             Cmd::InsertNote { kind } => out = serde_json::json!(v.insert_note(&mut m, kind)),
+            Cmd::InsertContents => out = serde_json::json!(v.insert_table_of_contents(&mut m)),
+            Cmd::UpdateContents { block, pages_only } => out = serde_json::json!(v.update_table(&mut m, block, pages_only)),
+            Cmd::RemoveContents { block } => out = serde_json::json!(v.remove_table(&mut m, block)),
+            Cmd::GoToBookmark { name } => out = serde_json::json!(v.go_to_mark(&name)),
             Cmd::EditNote { page, x, y } => out = serde_json::json!(v.edit_note(&mut m, page, x, y)),
             Cmd::EditHeaderFooter { page, which } => {
                 let kind = if which == "footer" { StoryKind::Footer } else { StoryKind::Header };
