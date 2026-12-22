@@ -565,6 +565,8 @@ export interface RecoveredDoc {
   /** Where the tab was in the tab bar. */
   index: number
   savedAt: number
+  /** It's a copy of a document someone else shares, which it doesn't follow any more once it's reopened. */
+  guest?: boolean
   /** Generation token matching this base snapshot to its WAL entries in `writan-recovery-wal`. */
   walGen?: string
   /** Sequential WAL delta ops recorded after `bytes` (not stored on the base `docs` row). */
@@ -1689,7 +1691,7 @@ async function recover(session: Session): Promise<Map<string, string>> {
       tab = {
         id: newId(),
         kind: doc.kind,
-        title: doc.title,
+        title: doc.guest ? `${doc.title} (your copy)` : doc.title,
         path: onDisk ? doc.path : null,
         bytes: doc.bytes,
         recoveryOps: doc.ops?.length ? doc.ops : undefined,
