@@ -719,3 +719,53 @@ fn a_floating_picture_is_drawn_once_and_placed_from_its_own_column() {
     // The second at the right edge of a column 288 px wide.
     assert_eq!(drawn, [parts[1].body_x, parts[2].body_x + 288.0 - 20.0]);
 }
+
+#[test]
+fn a_long_section_with_columns_of_two_widths_is_fitted_from_top_to_end() {
+    let prose = |i: usize| "text that goes on for a while and wraps ".repeat(1 + i * 7 % 11);
+    let heading = r#"<w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:t>Heading</w:t></w:r></w:p>"#;
+    let row = |i: usize| format!(r#"<w:tr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr>"#, para(&prose(i)));
+    let mut notes = Vec::new();
+    let body: String = (0..900)
+        .map(|i| match i {
+            _ if i % 60 == 30 => {
+                format!(
+                    r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>{}</w:tbl>"#,
+                    (i..i + 9).map(row).collect::<String>()
+                )
+            }
+            _ if i % 25 == 7 => {
+                notes.push(prose(i));
+                noted_para(&prose(i), "footnote", notes.len())
+            }
+            _ if i % 40 == 3 => heading.to_string(),
+            _ => para(&prose(i)),
+        })
+        .collect();
+    let cols = r#"<w:cols w:num="2" w:equalWidth="0"><w:col w:w="5760" w:space="720"/><w:col w:w="2880"/></w:cols>"#;
+    let notes: Vec<&str> = notes.iter().map(String::as_str).collect();
+    let mut host = FixedMeasurer::default();
+    let mut v = open_noted(&(body + &sect(cols)), "footnote", &notes);
+    // Every block is as wide as the narrowest column it's in, to the last page.
+    let fitted = |v: &WordView| {
+        let blocks = &v.sections[0].flow.blocks;
+        for b in blocks {
+            let on = v.pages.iter().flat_map(Page::parts).filter(|q| b.top_y() < q.bottom - 0.01 && b.bottom_y() > q.top + 0.01);
+            let width = on.map(|q| if q.column == 0 { 384.0 } else { 192.0 }).fold(f64::INFINITY, f64::min);
+            assert_eq!(b.across(), Some(width), "{:?}", b.path());
+        }
+    };
+    v.layout(&mut host);
+    assert!(v.pages.len() > 40, "{}", v.pages.len());
+    fitted(&v);
+    for (step, block) in [2u32, 450, 890, 5, 890].into_iter().enumerate() {
+        v.set_selection(Selection::caret(Pos::new(Path::top(block), 0)));
+        v.insert_text(&"typing that wraps ".repeat(step * 9 + 1));
+        v.layout(&mut host);
+        fitted(&v);
+        let shape = |v: &WordView| -> Vec<Vec<PagePart>> { v.pages.iter().map(|p| p.parts().collect()).collect() };
+        let typed = shape(&v);
+        v.layout_full(&mut host);
+        assert!(typed == shape(&v), "step {step}: an edit lays out differently from opening");
+    }
+}

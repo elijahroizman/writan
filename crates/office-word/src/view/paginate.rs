@@ -106,6 +106,9 @@ pub(crate) struct PaginationCache {
     pub(crate) section_page_counts: Vec<usize>,
     /// Where each section could go on under the one before, whether or not it did.
     pub(super) joins: Vec<Option<Join>>,
+    /// How tall each section's columns are: on the page it could go on under the one before, on its
+    /// first page as it is, and on the others.
+    pub(super) heights: Vec<[f64; 3]>,
     /// The pages as paginated, each showing one section, when some page shows several.
     split_pages: Option<Vec<Page>>,
     pub(crate) endnotes: Option<CachedEndnotes>,
@@ -527,6 +530,136 @@ fn repeated_rows(view: &mut WordView, host: &mut dyn Measurer, si: usize, first:
     (height > 0.0 && height + first.bottom - first.top + note <= avail).then_some((y, height))
 }
 
+/// The document's footnotes: their places in the layer's `notes`, by id.
+pub(super) fn footnotes(doc: &Document) -> HashMap<String, usize> {
+    word(doc)
+        .map(|w| w.notes.iter().enumerate().filter(|(_, n)| n.kind == NoteKind::Footnote).map(|(i, n)| (n.id.clone(), i)).collect())
+        .unwrap_or_default()
+}
+
+/// Where filling columns starts: a block, its line or row, and a column, counted through the
+/// section's pages.
+pub(super) type FillFrom = (usize, usize, usize);
+
+/// What [`fill_columns`] fills a section's columns by.
+pub(super) struct Columns<'a> {
+    pub widths: &'a [f64],
+    /// The height of a column on the section's first page, and on the others.
+    pub heights: (f64, f64),
+    pub body: &'a [Block],
+    pub notes: &'a HashMap<String, usize>,
+    /// Each note's height.
+    pub note_heights: &'a [f64],
+}
+
+/// How wide each block from `from` on is, when each is as wide as the narrowest column it's in:
+/// fills one column after another, cutting them as pagination does. What's rare is left out, such
+/// as a note that goes on in the next column, so [`WordView::fit_columns`] checks it.
+pub(super) fn fill_columns(
+    flow: &FlowLayout,
+    lay: &mut dyn FnMut(usize, f64) -> BlockBox,
+    larger: bool,
+    c: &Columns,
+    from: FillFrom,
+) -> Vec<(usize, f64)> {
+    let n = c.widths.len();
+    let mut out: Vec<(usize, f64)> = Vec::new();
+    let (mut block, mut sub, mut column) = from;
+    while block < flow.blocks.len() {
+        // Blocks that go on from the column before, or into a narrower one, have their width set.
+        let mut set: Vec<(usize, f64)> = Vec::new();
+        if sub > 0 {
+            let width = out.pop().map(|o| o.1).or(flow.blocks[block].across());
+            set.extend(width.map(|w| (block, w)));
+        }
+        loop {
+            let (next, widths) = fill_column(flow, lay, larger, c, (block, sub, column), &set);
+            let on = c.widths[next.2 % n];
+            match widths.last().filter(|w| next.1 > 0 && w.1 > on + 0.01) {
+                // (Which can move the cut, so the column is filled again.)
+                Some(w) => set.insert(0, (w.0, on)),
+                None => {
+                    out.extend(widths);
+                    (block, sub, column) = next;
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Fills one column: where the next one starts, and how wide the blocks in this one are.
+fn fill_column(
+    flow: &FlowLayout,
+    lay: &mut dyn FnMut(usize, f64) -> BlockBox,
+    larger: bool,
+    c: &Columns,
+    (block, sub, column): FillFrom,
+    set: &[(usize, f64)],
+) -> (FillFrom, Vec<(usize, f64)>) {
+    let n = c.widths.len();
+    let height = if column < n { c.heights.0 } else { c.heights.1 };
+    let mut units: Vec<Unit> = Vec::new();
+    let mut widths: Vec<(usize, f64)> = Vec::new();
+    let mut notes: Vec<usize> = Vec::new();
+    let (mut y, mut after, mut used) = (0.0, 0.0f64, 0.0);
+    let mut i = sub;
+    // Where it's cut, and whether the rest goes on the next page.
+    let mut cut = None;
+    for (k, now) in flow.blocks.iter().enumerate().skip(block) {
+        let w = set.iter().find(|s| s.0 == k).map_or(c.widths[column % n], |s| s.1);
+        let laid;
+        let b = if now.across().is_some_and(|a| (a - w).abs() < 0.01) {
+            now
+        } else {
+            laid = lay(k, w);
+            &laid
+        };
+        widths.push((k, w));
+        let (before, below) = if let BlockBox::Para(p) = b { (p.spec.space_before, p.spec.space_after) } else { (0.0, 0.0) };
+        y += if larger { after.max(before) } else { after + before };
+        after = below;
+        push_block_units(b, k, &mut 0, y - b.top_y(), c.body, c.notes, &mut units);
+        y += b.bottom_y() - b.top_y();
+        if let BlockBox::Table(t) = b {
+            // Its header rows, repeated above the first row here.
+            let headers = t.rows.iter().take_while(|r| r.header).count();
+            if k == block && sub > 0 && sub >= headers {
+                used += t.rows[..headers].iter().map(|r| r.height).sum::<f64>();
+            }
+        }
+        while cut.is_none() && i < units.len() {
+            let u = &units[i];
+            let mut more = 0.0;
+            for note in u.notes.iter().filter(|n| !notes.contains(n)) {
+                more +=
+                    c.note_heights.get(*note).copied().unwrap_or(0.0) + if notes.is_empty() && more == 0.0 { NOTE_SEPARATOR } else { 0.0 };
+            }
+            if i > sub && u.line == 0 && u.keep.page_break_before {
+                cut = Some((i, true));
+            } else if i > sub && u.bottom - units[sub].top + used + more > height + 0.01 {
+                cut = Some((adjust(&units, i, sub), false));
+            } else {
+                used += more;
+                notes.extend(&u.notes);
+                i += 1;
+                if u.break_after || u.col_break {
+                    cut = Some((i, u.break_after));
+                }
+            }
+        }
+        if cut.is_some() {
+            break;
+        }
+    }
+    let Some((cut, page)) = cut else { return ((flow.blocks.len(), 0, column), widths) };
+    let column = if page { (column / n + 1) * n } else { column + 1 };
+    let (block, sub) = units.get(cut).map_or((widths.last().map_or(block, |w| w.0) + 1, 0), |u| (u.block, u.sub));
+    widths.retain(|w| w.0 < block || w.0 == block && sub > 0);
+    ((block, sub, column), widths)
+}
+
 /// Whether section `si`'s columns end level on its last page: when the section after it goes on
 /// under it (a continuous break), as in Word. The document's last section's columns don't.
 fn balances(view: &WordView, si: usize) -> bool {
@@ -893,9 +1026,7 @@ fn paginate_sections(
     dirty_hint: Option<&[SectionDirty]>,
     body_dirty_span: Option<(u32, u32, i64)>,
 ) -> (Vec<Page>, PaginationCache) {
-    let footnotes: HashMap<String, usize> = word(&view.doc)
-        .map(|w| w.notes.iter().enumerate().filter(|(_, n)| n.kind == NoteKind::Footnote).map(|(i, n)| (n.id.clone(), i)).collect())
-        .unwrap_or_default();
+    let footnotes = footnotes(&view.doc);
 
     let can_reuse = dirty_hint.is_some()
         && view.pagination_cache.section_page_counts.len() == view.sections.len()
@@ -910,6 +1041,7 @@ fn paginate_sections(
     let mut checkpoints: Vec<PageCheckpoint> = Vec::with_capacity(old_pages.len().max(1));
     let mut section_page_counts: Vec<usize> = Vec::with_capacity(view.sections.len());
     let mut joins: Vec<Option<Join>> = Vec::with_capacity(view.sections.len());
+    let mut heights: Vec<[f64; 3]> = Vec::with_capacity(view.sections.len());
     let mut inherited: [Vec<(String, usize)>; 2] = [Vec::new(), Vec::new()];
     let mut old_sec_offset = 0usize;
     let mut next_cached_endnotes: Option<CachedEndnotes> = None;
@@ -984,6 +1116,7 @@ fn paginate_sections(
                 }
             }
             section_page_counts.push(pages.len() - sec_start_page);
+            heights.push(old_cache.heights[si]);
             continue;
         }
 
@@ -1667,6 +1800,7 @@ fn paginate_sections(
         }
 
         section_page_counts.push(pages.len() - sec_start_page);
+        heights.push([join.map_or(avail, |j| j.bottom - j.y), height_on(0), avail]);
     }
 
     if pages.is_empty() {
@@ -1706,6 +1840,7 @@ fn paginate_sections(
         pages: checkpoints,
         section_page_counts,
         joins,
+        heights,
         split_pages: None,
         endnotes: next_cached_endnotes,
         block_endnote_refs,

@@ -278,6 +278,8 @@ pub struct TableBox {
     /// Prefix maximum of `cells[ci].row + cells[ci].row_span` across `spanning_cells`, enabling
     /// O(log S) pruning of vertically merged cells that end before a visible row range.
     pub(crate) spanning_max_end: Vec<u32>,
+    /// The width it was given to lay out in.
+    pub(crate) across: f64,
     /// Laid out whole after a change: it has turned text, whose layout depends on its rows'
     /// heights, or floats, which depends on its own.
     pub(crate) whole: bool,
@@ -574,7 +576,7 @@ pub fn layout_block(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolve
         }
         Block::Table(t) => {
             let look = resolver.table(&path, t, width);
-            BlockBox::Table(table(ctx, cache, resolver, t, &look, &path, 0.0))
+            BlockBox::Table(TableBox { across: width, ..table(ctx, cache, resolver, t, &look, &path, 0.0) })
         }
         Block::Raw { preview, .. } if !preview.is_empty() => {
             let flow = resolver.preview(ctx, cache, &path, preview, width);
@@ -648,6 +650,15 @@ impl BlockBox {
             BlockBox::Para(p) => &p.path,
             BlockBox::Table(t) => &t.path,
             BlockBox::Preview { path, .. } | BlockBox::Empty { path, .. } => path,
+        }
+    }
+
+    /// The width it was given to lay out in, where that's known.
+    pub fn across(&self) -> Option<f64> {
+        match self {
+            BlockBox::Para(p) => Some(p.layout.width),
+            BlockBox::Table(t) => Some(t.across),
+            _ => None,
         }
     }
 
@@ -856,6 +867,7 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
         row_cell_starts,
         spanning_cells,
         spanning_max_end,
+        across: 0.0,
         whole: turned || look.float.is_some(),
         floats: look.float.filter(|f| ry <= f.most).map(Box::new),
         anchor: None,
