@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use office_core::drawing::Theme;
 use office_core::formats::docx::{read_para_props, read_run_props, val};
 use office_core::model::{ParaProps, RunProps, Strike};
-use office_core::xml::{ns, Element, XmlDoc};
+use office_core::xml::{ns, word_markup, Element, XmlDoc};
 use serde::{Deserialize, Serialize};
 
 /// Word toggles not all represented in the shared run model yet. Kept here so style
@@ -111,6 +111,14 @@ fn kind_index(kind: StyleKind) -> usize {
     }
 }
 
+impl Style {
+    /// The level of a built-in heading, from 1.
+    pub fn heading_level(&self) -> Option<u8> {
+        let (name, level) = self.name.split_once(' ')?;
+        level.trim().parse().ok().filter(|l| name.eq_ignore_ascii_case("heading") && (1..10).contains(l))
+    }
+}
+
 impl Styles {
     pub fn parse(doc: &XmlDoc) -> Styles {
         let root = &doc.root;
@@ -151,6 +159,18 @@ impl Styles {
             }
         }
         self.by_name.get(&name.to_ascii_lowercase()).map(|&i| &self.styles[i])
+    }
+
+    /// Whether style `id` is the one Word calls `name` (in lower case).
+    pub fn is_named(&self, id: &str, name: &str) -> bool {
+        self.get(id).is_some_and(|s| s.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Whether a paragraph is in one of the styles of a table of contents or of figures.
+    pub fn is_contents(&self, p: &ParaProps) -> bool {
+        p.style.as_deref().and_then(|id| self.get(id)).is_some_and(|s| {
+            s.name.eq_ignore_ascii_case("table of figures") || s.name.get(..4).is_some_and(|toc| toc.eq_ignore_ascii_case("toc "))
+        })
     }
 
     /// The default style of a kind: Normal for paragraphs.
@@ -298,127 +318,121 @@ pub fn over_para(base: &mut ParaProps, over: &ParaProps) {
 /// The styles Word has built in, as Word 2016 and later define them, for documents that use
 /// one without defining it (a converted workbook's sheet names are Heading 1).
 pub fn builtin(id: &str) -> Option<Element> {
-    let w = |local: &str, attrs: &[(&str, &str)]| attrs.iter().fold(Element::new(ns::W, local), |el, (k, v)| el.with_attr(ns::W, k, *v));
-    let style = |kind: &str, name: &str| {
-        w("style", &[("type", kind), ("styleId", id)])
-            .with_child(w("name", &[("val", name)]))
-            .with_child(w("basedOn", &[("val", if kind == "character" { "DefaultParagraphFont" } else { "Normal" })]))
-    };
-    let heading = |level: u8, before: &str, size: &str, color: &str, shade: &str, italic: bool| {
-        let mut rpr = Element::new(ns::W, "rPr").with_child(w(
-            "rFonts",
-            &[("asciiTheme", "majorHAnsi"), ("eastAsiaTheme", "majorEastAsia"), ("hAnsiTheme", "majorHAnsi"), ("cstheme", "majorBidi")],
-        ));
-        if italic {
-            rpr.push(Element::new(ns::W, "i"));
-            rpr.push(Element::new(ns::W, "iCs"));
-        }
-        rpr.push(w("color", &[("val", color), ("themeColor", "accent1"), ("themeShade", shade)]));
-        if size != "22" {
-            rpr.push(w("sz", &[("val", size)]));
-            rpr.push(w("szCs", &[("val", size)]));
-        }
-        style("paragraph", &format!("heading {level}"))
-            .with_child(w("next", &[("val", "Normal")]))
-            .with_child(w("uiPriority", &[("val", "9")]))
-            .with_child(Element::new(ns::W, "qFormat"))
-            .with_child(
-                Element::new(ns::W, "pPr")
-                    .with_child(Element::new(ns::W, "keepNext"))
-                    .with_child(Element::new(ns::W, "keepLines"))
-                    .with_child(w("spacing", &[("before", before), ("after", "0")]))
-                    .with_child(w("outlineLvl", &[("val", &(level - 1).to_string())])),
-            )
-            .with_child(rpr)
-    };
-    Some(match id {
-        "Heading1" => heading(1, "240", "32", "2F5496", "BF", false),
-        "Heading2" => heading(2, "40", "26", "2F5496", "BF", false),
-        "Heading3" => heading(3, "40", "24", "1F3763", "7F", false),
-        "Heading4" => heading(4, "40", "22", "2F5496", "BF", true),
-        "Heading5" => heading(5, "40", "22", "2F5496", "BF", false),
-        "Heading6" => heading(6, "40", "22", "1F3763", "7F", false),
-        "Title" => style("paragraph", "Title")
-            .with_child(w("next", &[("val", "Normal")]))
-            .with_child(Element::new(ns::W, "qFormat"))
-            .with_child(
-                Element::new(ns::W, "pPr")
-                    .with_child(w("spacing", &[("after", "0"), ("line", "240"), ("lineRule", "auto")]))
-                    .with_child(Element::new(ns::W, "contextualSpacing")),
-            )
-            .with_child(
-                Element::new(ns::W, "rPr")
-                    .with_child(w(
-                        "rFonts",
-                        &[
-                            ("asciiTheme", "majorHAnsi"),
-                            ("eastAsiaTheme", "majorEastAsia"),
-                            ("hAnsiTheme", "majorHAnsi"),
-                            ("cstheme", "majorBidi"),
-                        ],
-                    ))
-                    .with_child(w("spacing", &[("val", "-10")]))
-                    .with_child(w("kern", &[("val", "28")]))
-                    .with_child(w("sz", &[("val", "56")]))
-                    .with_child(w("szCs", &[("val", "56")])),
+    if let Some(level) = id.strip_prefix("Heading").and_then(|l| l.parse::<u8>().ok()).filter(|l| (1..=6).contains(l)) {
+        let (before, size) = [(240, 32), (40, 26), (40, 24), (40, 0), (40, 0), (40, 0)][level as usize - 1];
+        let (color, shade) = if matches!(level, 3 | 6) { ("1F3763", "7F") } else { ("2F5496", "BF") };
+        let italic = if level == 4 { "<w:i/><w:iCs/>" } else { "" };
+        let size = if size > 0 { format!(r#"<w:sz w:val="{size}"/><w:szCs w:val="{size}"/>"#) } else { String::new() };
+        let look = format!(
+            r#"<w:next w:val="Normal"/><w:uiPriority w:val="9"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="{before}" w:after="0"/><w:outlineLvl w:val="{}"/></w:pPr><w:rPr><w:rFonts w:asciiTheme="majorHAnsi" w:eastAsiaTheme="majorEastAsia" w:hAnsiTheme="majorHAnsi" w:cstheme="majorBidi"/>{italic}<w:color w:val="{color}" w:themeColor="accent1" w:themeShade="{shade}"/>{size}</w:rPr>"#,
+            level - 1
+        );
+        return Some(style(id, "paragraph", &format!("heading {level}"), "Normal", &look));
+    }
+    if let Some(level) = id.strip_prefix("TOC").and_then(|l| l.parse::<u8>().ok()).filter(|l| (1..=9).contains(l)) {
+        let indent = if level > 1 { format!(r#"<w:ind w:left="{}"/>"#, 220 * u32::from(level - 1)) } else { String::new() };
+        let look = format!(r#"<w:next w:val="Normal"/><w:uiPriority w:val="39"/><w:pPr><w:spacing w:after="100"/>{indent}</w:pPr>"#);
+        return Some(style(id, "paragraph", &format!("toc {level}"), "Normal", &look));
+    }
+    let (kind, name, base, look) = match id {
+        "Title" => (
+            "paragraph",
+            "Title",
+            "Normal",
+            concat!(
+                r#"<w:next w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/><w:contextualSpacing/></w:pPr>"#,
+                r#"<w:rPr><w:rFonts w:asciiTheme="majorHAnsi" w:eastAsiaTheme="majorEastAsia" w:hAnsiTheme="majorHAnsi" w:cstheme="majorBidi"/>"#,
+                r#"<w:spacing w:val="-10"/><w:kern w:val="28"/><w:sz w:val="56"/><w:szCs w:val="56"/></w:rPr>"#,
             ),
-        "Subtitle" => style("paragraph", "Subtitle")
-            .with_child(w("next", &[("val", "Normal")]))
-            .with_child(Element::new(ns::W, "qFormat"))
-            .with_child(
-                Element::new(ns::W, "rPr")
-                    .with_child(w("color", &[("val", "5A5A5A"), ("themeColor", "text1"), ("themeTint", "A5")]))
-                    .with_child(w("spacing", &[("val", "15")])),
-            ),
-        "ListParagraph" => style("paragraph", "List Paragraph").with_child(Element::new(ns::W, "qFormat")).with_child(
-            Element::new(ns::W, "pPr").with_child(w("ind", &[("left", "720")])).with_child(Element::new(ns::W, "contextualSpacing")),
         ),
-        "Quote" => style("paragraph", "Quote")
-            .with_child(w("next", &[("val", "Normal")]))
-            .with_child(Element::new(ns::W, "qFormat"))
-            .with_child(
-                Element::new(ns::W, "pPr")
-                    .with_child(w("spacing", &[("before", "200"), ("after", "160")]))
-                    .with_child(w("ind", &[("left", "864"), ("right", "864")]))
-                    .with_child(w("jc", &[("val", "center")])),
-            )
-            .with_child(
-                Element::new(ns::W, "rPr")
-                    .with_child(Element::new(ns::W, "i"))
-                    .with_child(Element::new(ns::W, "iCs"))
-                    .with_child(w("color", &[("val", "404040"), ("themeColor", "text1"), ("themeTint", "BF")])),
+        "Subtitle" => (
+            "paragraph",
+            "Subtitle",
+            "Normal",
+            concat!(
+                r#"<w:next w:val="Normal"/><w:qFormat/>"#,
+                r#"<w:rPr><w:color w:val="5A5A5A" w:themeColor="text1" w:themeTint="A5"/><w:spacing w:val="15"/></w:rPr>"#,
             ),
-        "FootnoteText" | "EndnoteText" => style("paragraph", if id == "EndnoteText" { "endnote text" } else { "footnote text" })
-            .with_child(Element::new(ns::W, "pPr").with_child(w("spacing", &[("after", "0"), ("line", "240"), ("lineRule", "auto")])))
-            .with_child(Element::new(ns::W, "rPr").with_child(w("sz", &[("val", "20")])).with_child(w("szCs", &[("val", "20")]))),
-        "FootnoteReference" | "EndnoteReference" => {
-            style("character", if id == "EndnoteReference" { "endnote reference" } else { "footnote reference" })
-                .with_child(Element::new(ns::W, "rPr").with_child(w("vertAlign", &[("val", "superscript")])))
-        }
-        "Hyperlink" => style("character", "Hyperlink").with_child(
-            Element::new(ns::W, "rPr")
-                .with_child(w("color", &[("val", "0563C1"), ("themeColor", "hyperlink")]))
-                .with_child(w("u", &[("val", "single")])),
         ),
-        "Strong" => style("character", "Strong")
-            .with_child(Element::new(ns::W, "qFormat"))
-            .with_child(Element::new(ns::W, "rPr").with_child(Element::new(ns::W, "b")).with_child(Element::new(ns::W, "bCs"))),
-        "Emphasis" => style("character", "Emphasis")
-            .with_child(Element::new(ns::W, "qFormat"))
-            .with_child(Element::new(ns::W, "rPr").with_child(Element::new(ns::W, "i")).with_child(Element::new(ns::W, "iCs"))),
-        "TableGrid" => {
-            let border = |side: &str| w(side, &[("val", "single"), ("sz", "4"), ("space", "0"), ("color", "auto")]);
-            let borders = ["top", "left", "bottom", "right", "insideH", "insideV"]
-                .iter()
-                .fold(Element::new(ns::W, "tblBorders"), |el, s| el.with_child(border(s)));
-            w("style", &[("type", "table"), ("styleId", id)])
-                .with_child(w("name", &[("val", "Table Grid")]))
-                .with_child(w("basedOn", &[("val", "TableNormal")]))
-                .with_child(Element::new(ns::W, "pPr").with_child(w("spacing", &[("after", "0"), ("line", "240"), ("lineRule", "auto")])))
-                .with_child(Element::new(ns::W, "tblPr").with_child(borders))
+        "ListParagraph" => {
+            ("paragraph", "List Paragraph", "Normal", r#"<w:qFormat/><w:pPr><w:ind w:left="720"/><w:contextualSpacing/></w:pPr>"#)
         }
+        "Quote" => (
+            "paragraph",
+            "Quote",
+            "Normal",
+            concat!(
+                r#"<w:next w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:before="200" w:after="160"/><w:ind w:left="864" w:right="864"/><w:jc w:val="center"/></w:pPr>"#,
+                r#"<w:rPr><w:i/><w:iCs/><w:color w:val="404040" w:themeColor="text1" w:themeTint="BF"/></w:rPr>"#,
+            ),
+        ),
+        "FootnoteText" => (
+            "paragraph",
+            "footnote text",
+            "Normal",
+            concat!(
+                r#"<w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>"#,
+                r#"<w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr>"#,
+            ),
+        ),
+        "EndnoteText" => (
+            "paragraph",
+            "endnote text",
+            "Normal",
+            concat!(
+                r#"<w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>"#,
+                r#"<w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr>"#,
+            ),
+        ),
+        "FootnoteReference" => {
+            ("character", "footnote reference", "DefaultParagraphFont", r#"<w:rPr><w:vertAlign w:val="superscript"/></w:rPr>"#)
+        }
+        "EndnoteReference" => {
+            ("character", "endnote reference", "DefaultParagraphFont", r#"<w:rPr><w:vertAlign w:val="superscript"/></w:rPr>"#)
+        }
+        "TOCHeading" => (
+            "paragraph",
+            "TOC Heading",
+            "Heading1",
+            r#"<w:next w:val="Normal"/><w:uiPriority w:val="39"/><w:qFormat/><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr><w:outlineLvl w:val="9"/></w:pPr>"#,
+        ),
+        "TableofFigures" => (
+            "paragraph",
+            "table of figures",
+            "Normal",
+            r#"<w:next w:val="Normal"/><w:uiPriority w:val="99"/><w:pPr><w:spacing w:after="0"/></w:pPr>"#,
+        ),
+        "Hyperlink" => (
+            "character",
+            "Hyperlink",
+            "DefaultParagraphFont",
+            r#"<w:rPr><w:color w:val="0563C1" w:themeColor="hyperlink"/><w:u w:val="single"/></w:rPr>"#,
+        ),
+        "Strong" => ("character", "Strong", "DefaultParagraphFont", r#"<w:qFormat/><w:rPr><w:b/><w:bCs/></w:rPr>"#),
+        "Emphasis" => ("character", "Emphasis", "DefaultParagraphFont", r#"<w:qFormat/><w:rPr><w:i/><w:iCs/></w:rPr>"#),
+        "TableGrid" => (
+            "table",
+            "Table Grid",
+            "TableNormal",
+            concat!(
+                r#"<w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>"#,
+                r#"<w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="auto"/>"#,
+                r#"<w:left w:val="single" w:sz="4" w:space="0" w:color="auto"/>"#,
+                r#"<w:bottom w:val="single" w:sz="4" w:space="0" w:color="auto"/>"#,
+                r#"<w:right w:val="single" w:sz="4" w:space="0" w:color="auto"/>"#,
+                r#"<w:insideH w:val="single" w:sz="4" w:space="0" w:color="auto"/>"#,
+                r#"<w:insideV w:val="single" w:sz="4" w:space="0" w:color="auto"/></w:tblBorders></w:tblPr>"#,
+            ),
+        ),
         _ => return None,
-    })
+    };
+    Some(style(id, kind, name, base, look))
+}
+
+fn style(id: &str, kind: &str, name: &str, base: &str, look: &str) -> Element {
+    word_markup(&format!(
+        r#"<w:style w:type="{kind}" w:styleId="{id}"><w:name w:val="{name}"/><w:basedOn w:val="{base}"/>{look}</w:style>"#
+    ))
 }
 
 /// Adds the built-in styles in `ids` that the style sheet doesn't have; returns whether it

@@ -78,6 +78,7 @@ import {
   X,
   ZoomIn,
   ZoomOut,
+  TableOfContents,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -185,6 +186,7 @@ const COMMAND_ICONS: Record<string, LucideIcon> = {
   'docx.footer': PanelBottom,
   'docx.footnote': Asterisk,
   'docx.endnote': ListEnd,
+  'docx.contents': TableOfContents,
   'docx.update-fields': RefreshCw,
   'docx.track-changes': FileDiff,
   'docx.markup': Eye,
@@ -218,6 +220,7 @@ const COMMAND_KEYWORDS: Record<string, string> = {
   'zoom-reset': 'zoom actual size',
   'docx.footnote': 'note citation reference',
   'docx.endnote': 'note citation reference',
+  'docx.contents': 'toc index headings',
   'docx.update-fields': 'refresh ref clause number page renumber',
   'docx.track-changes': 'review revisions redline suggest edits',
   'docx.markup': 'review revisions redline no markup simple',
