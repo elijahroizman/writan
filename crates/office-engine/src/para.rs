@@ -12,6 +12,7 @@ use std::hash::{Hash, Hasher};
 use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Level};
 use unicode_linebreak::{linebreaks, BreakOpportunity};
 
+use crate::flow::BorderLine;
 use crate::measure::{Fnv, FontId, Measure, Measurer, Metrics};
 use crate::style::TextStyle;
 use crate::FxHashMap;
@@ -72,6 +73,7 @@ fn style_hash(s: &TextStyle) -> u64 {
     s.font.hash(&mut h);
     (s.color.rgb, s.color.alpha.to_bits(), s.highlight.map(|c| (c.rgb, c.alpha.to_bits()))).hash(&mut h);
     (&s.underline, s.strike.map(|x| x as u8), s.baseline.map(|x| x as u8), s.caps, s.small_caps, s.link).hash(&mut h);
+    s.frame.as_ref().map(|f| (f.width.to_bits(), &f.color, f.style)).hash(&mut h);
     h.finish()
 }
 
@@ -150,6 +152,35 @@ pub struct Label {
     pub style: StyleId,
 }
 
+/// One side of a [`ParaFrame`]: its line, and the gap between the line and the text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrameSide {
+    pub line: BorderLine,
+    pub space: f64,
+}
+
+impl FrameSide {
+    fn room(side: &Option<FrameSide>) -> f64 {
+        side.as_ref().map_or(0.0, |s| s.space + s.line.width)
+    }
+}
+
+/// The color behind a paragraph and the lines around it. The lines above and below take room of
+/// their own; the ones at the sides are drawn outside the indents.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ParaFrame {
+    pub fill: Option<String>,
+    /// Top, right, bottom, left.
+    pub sides: [Option<FrameSide>; 4],
+    /// The next paragraph is in the same box: the sides run on down to it, and so does the fill
+    /// when that paragraph's is the same.
+    pub joins_next: bool,
+    pub joins_previous: bool,
+    pub fills_gap: bool,
+    /// The line that closes a box where a page ends inside it.
+    pub closing: Option<BorderLine>,
+}
+
 /// A paragraph to lay out. Lengths in pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParaSpec {
@@ -180,6 +211,8 @@ pub struct ParaSpec {
     /// Lines end only at breaks. One wider than the paragraph hangs over the side its alignment
     /// leaves free: both when centered, the left when right-aligned (PowerPoint's "wrap text" off).
     pub nowrap: bool,
+    /// Shading and borders, for the paragraphs that have any.
+    pub frame: Option<Box<ParaFrame>>,
 }
 
 impl ParaSpec {
@@ -219,7 +252,13 @@ impl ParaSpec {
             mark: style,
             line_gap: true,
             nowrap: false,
+            frame: None,
         }
+    }
+
+    /// The room the frame's top and bottom lines take inside the paragraph's height.
+    fn frame_room(&self) -> (f64, f64) {
+        self.frame.as_ref().map_or((0.0, 0.0), |f| (FrameSide::room(&f.sides[0]), FrameSide::room(&f.sides[2])))
     }
 
     /// A hash of everything that decides the layout, for caching layouts across edits.
@@ -253,6 +292,8 @@ impl ParaSpec {
         }
         self.label.as_ref().map(|l| (&l.text, l.style)).hash(&mut h);
         (self.mark, self.line_gap, self.rtl, self.nowrap).hash(&mut h);
+        let (above, below) = self.frame_room();
+        (above.to_bits(), below.to_bits()).hash(&mut h);
         h.finish()
     }
 }
@@ -332,9 +373,10 @@ pub struct Line {
     pub origin: f64,
     /// Frags are in text order. With mixed directions their x order differs; this says so.
     pub bidi: bool,
-    /// When a picture is the tallest thing on the line: the part of the line it and the text
-    /// fill, as (top, bottom) from the line's top. Line spacing scales the picture's height too,
-    /// which leaves a gap above it. The caret and selection leave that gap out.
+    /// The part of the line its content fills, as (top, bottom) from the line's top, where that
+    /// isn't all of it: with a picture as the tallest thing on it, line spacing scales the
+    /// picture's height too, which leaves a gap above it, and a paragraph's borders take room in
+    /// its first and last lines. The caret and selection leave the rest out.
     pub filled: Option<(f64, f64)>,
 }
 
@@ -494,8 +536,32 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
         }
         i = j + 1;
     }
+    let (above, below) = spec.frame_room();
+    if above + below > 0.0 {
+        make_room(&mut b.lines, above, below);
+    }
     let height = b.lines.last().map(|l| l.top + l.height).unwrap_or(0.0);
     ParaLayout { width, lines: b.lines, space_before: spec.space_before, space_after: spec.space_after, height }
+}
+
+/// Makes the first line taller by `above` and the last by `below`, for the paragraph's borders. As
+/// part of a line, a border stays with its text where the paragraph is cut across pages.
+fn make_room(lines: &mut [Line], above: f64, below: f64) {
+    let last = lines.len().saturating_sub(1);
+    for (i, l) in lines.iter_mut().enumerate() {
+        let (top, bottom) = l.filled.unwrap_or((0.0, l.height));
+        if i == 0 {
+            l.filled = Some((top + above, bottom + above));
+            l.baseline += above;
+            l.height += above;
+        } else {
+            l.top += above;
+        }
+        if i == last {
+            l.filled = l.filled.or(Some((top, bottom)));
+            l.height += below;
+        }
+    }
 }
 
 /// True when `text` contains only ASCII letters, digits and spaces, where UAX #14 break

@@ -542,6 +542,7 @@ fn para_spec(
         mark,
         line_gap: true,
         nowrap: !body.wrap,
+        frame: None,
     }
 }
 
