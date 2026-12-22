@@ -480,9 +480,16 @@ jobs:
       - run: cargo test --doc
       # Without the app's zstd, as the helper a server gets is built.
       - run: cargo nextest run -p writan-server
+      # The helper goes inside the app, which then opens files on an sshd of the test's own.
       - name: Build the server helper
         working-directory: .
         run: node scripts/helper.mjs
+      - name: Files over SSH
+        run: |
+          command -v sshd >/dev/null || [ -x /usr/sbin/sshd ] || sudo apt-get install -y --no-install-recommends openssh-server
+          sudo mkdir -p /run/sshd
+          cargo build
+          cargo test --lib over_ssh -- --ignored --test-threads=1
 
   app-macos-lint:
     name: App lint on macOS
