@@ -164,13 +164,24 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: StyleS
         ;(ctx as CanvasRenderingContext2D & { wordSpacing?: string }).wordSpacing = it.ws ? `${it.ws}px` : '0px'
         ;(ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = `${style.letterSpacing ?? 0}px`
         ctx.direction = it.rtl ? 'rtl' : 'ltr'
-        const width = ctx.measureText(it.text).width
+        const scale = style.scale ?? 1
+        const width = ctx.measureText(it.text).width * scale
         // With rtl, canvas measures from the right; the editor places the run's left edge at x.
         const left = it.x
         const x = it.rtl ? it.x + width : it.x
         ctx.textAlign = it.rtl ? 'right' : 'left'
         ctx.fillStyle = style.color
-        ctx.fillText(it.text, x, baseline)
+        ctx.save()
+        ctx.translate(x, baseline)
+        ctx.scale(scale, 1)
+        if (style.outline) {
+          ctx.strokeStyle = style.color
+          ctx.lineWidth = style.outline
+          ctx.strokeText(it.text, 0, 0)
+        } else {
+          ctx.fillText(it.text, 0, 0)
+        }
+        ctx.restore()
         const deco = style.decoration ?? ''
         if (deco.includes('underline') || deco.includes('line-through')) {
           const thick = Math.max(1, (ascent + descent) / 18)

@@ -74,6 +74,7 @@ fn style_hash(s: &TextStyle) -> u64 {
     (s.color.rgb, s.color.alpha.to_bits(), s.highlight.map(|c| (c.rgb, c.alpha.to_bits()))).hash(&mut h);
     (&s.underline, s.strike.map(|x| x as u8), s.baseline.map(|x| x as u8), s.caps, s.small_caps, s.link, s.letter_spacing.to_bits())
         .hash(&mut h);
+    (s.raise.to_bits(), s.scale.to_bits(), s.outline).hash(&mut h);
     s.frame.as_ref().map(|f| (f.width.to_bits(), &f.color, f.style)).hash(&mut h);
     h.finish()
 }
@@ -463,13 +464,15 @@ impl Ctx<'_> {
         let s = self.styles.get(style);
         let font = self.styles.font(style);
         let spacing = if s.letter_spacing != 0.0 { s.letter_spacing * text.chars().count() as f64 } else { 0.0 };
+        let scale = s.scale;
         spacing
-            + if s.caps || s.small_caps || s.symbols.is_some() {
-                let upper = s.transform(text).into_owned();
-                self.measure.width(self.host, font, &upper)
-            } else {
-                self.measure.width(self.host, font, text)
-            }
+            + scale
+                * if s.caps || s.small_caps || s.symbols.is_some() {
+                    let upper = s.transform(text).into_owned();
+                    self.measure.width(self.host, font, &upper)
+                } else {
+                    self.measure.width(self.host, font, text)
+                }
     }
 
     pub fn metrics(&mut self, style: StyleId) -> (Metrics, f64) {
@@ -483,6 +486,9 @@ impl Ctx<'_> {
             let full = Metrics { ascent: m.ascent * scale, descent: m.descent * scale, gap: m.gap * scale };
             let lifted = Metrics { ascent: m.ascent + shift, descent: m.descent - shift, gap: m.gap };
             (Metrics { ascent: full.ascent.max(lifted.ascent), descent: full.descent.max(lifted.descent), gap: m.gap * scale }, shift)
+        } else if shift != 0.0 {
+            // Raised or lowered text makes room for itself, as in Word.
+            (Metrics { ascent: m.ascent.max(m.ascent + shift), descent: m.descent.max(m.descent - shift), gap: m.gap }, shift)
         } else {
             (m, 0.0)
         }

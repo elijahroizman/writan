@@ -139,6 +139,24 @@ fn word_pages_and_transformed_safe_links() {
 }
 
 #[test]
+fn wide_and_outlined_text() {
+    let mut wide = text(10., 20., 0, "Wide");
+    wide["w"] = json!(0);
+    let input = doc(
+        vec![page(json!([wide, text(10., 50., 1, "Hollow")]))],
+        json!([
+            {"font":"16px Calibri","color":"#000","scale":1.5},
+            {"font":"16px Calibri","color":"#c00","outline":0.67},
+        ]),
+    );
+    let pdf = loaded(&render_document_to_pdf(&input, &HashMap::new(), &fonts()).unwrap());
+    let operations = ops(&pdf, pdf.get_pages()[&1]);
+    let number = |o: &Operation| o.operands[0].as_float().unwrap();
+    assert!(operations.iter().any(|o| o.operator == "Tz" && (number(o) - 150.).abs() < 0.01), "drawn half as wide again");
+    assert!(operations.iter().any(|o| o.operator == "Tr" && number(o) == 1.), "drawn as outlines");
+}
+
+#[test]
 fn table_gradients_and_svg_vectors() {
     let mut p = page(json!([
         {"t":"rect","x":0,"y":0,"w":150,"h":24,"fill":"linear-gradient(90deg, rgba(0, 140, 255, .3) 0%, #aaffff 35%, #fff 100%)"},

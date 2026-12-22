@@ -21,6 +21,9 @@ use super::extras::{Border, Borders, Extras, ParaExtras, RunExtras, TableLookSty
 use super::style_ref;
 use crate::{list_of, word, StyleKind};
 
+/// What [`RunExtras`] reads from a run's own `w:rPr`.
+const RUN_EXTRAS: [&str; 6] = ["shd", "bdr", "spacing", "position", "w", "outline"];
+
 pub fn emu_px(e: Emu) -> f64 {
     e.0 as f64 / 9525.0
 }
@@ -205,15 +208,21 @@ impl<'a> WordResolver<'a> {
         Some(para::Ruby { inline, text, style, raise })
     }
 
-    /// [`Self::style`] with the shading and border the text has.
+    /// [`Self::style`] with the shading, border and the rest of [`RunExtras`] the text has.
     fn shaded_style(&self, ctx: &mut Ctx, props: &RunProps, link: bool, run: &RunExtras) -> StyleId {
         let id = self.style(ctx, props, link);
         let shading = run.shading.as_ref().and_then(Option::as_ref).filter(|_| props.highlight.is_none());
         let frame = run.border.as_ref().and_then(border_line);
-        if shading.is_none() && frame.is_none() {
+        let RunExtras { spacing, raise, scale, outline, .. } = *run;
+        let plain = spacing.is_none_or(|v| v == 0.0) && raise.is_none_or(|v| v == 0.0) && scale.is_none_or(|v| v == 1.0);
+        if shading.is_none() && frame.is_none() && plain && outline != Some(true) {
             return id;
         }
         let mut s = ctx.styles.get(id).clone();
+        s.letter_spacing = spacing.unwrap_or(0.0);
+        s.raise = raise.unwrap_or(0.0);
+        s.scale = scale.unwrap_or(1.0);
+        s.outline = outline == Some(true);
         if let Some(c) = shading {
             let behind = paint_color(self.theme(), c);
             s.highlight = Some(behind);
@@ -1099,7 +1108,7 @@ impl WordResolver<'_> {
                         continue;
                     }
                     let rpr = r.origin.get().and_then(|o| o.child(ns::W, "rPr"));
-                    let plain = !rpr.is_some_and(|e| e.child(ns::W, "shd").is_some() || e.child(ns::W, "bdr").is_some());
+                    let plain = !rpr.is_some_and(|e| RUN_EXTRAS.iter().any(|x| e.child(ns::W, x).is_some()));
                     if let (Some((style, cs, is_rtl)), true) =
                         (base_default, plain && r.props.is_empty() && r.link.is_none() && (self.specs.hide_markup || r.tracked.is_empty()))
                     {

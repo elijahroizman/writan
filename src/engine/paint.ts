@@ -16,6 +16,10 @@ export interface PaintStyle {
   shift?: number
   /** Extra space after each character, in pixels. */
   letterSpacing?: number
+  /** How wide the letters are drawn, as a share of their own width. */
+  scale?: number
+  /** For letters drawn as outlines, the width of the line, in pixels. */
+  outline?: number
 }
 
 export type PaintItem =
@@ -74,7 +78,9 @@ export class StyleSheet {
     let css = ''
     for (; this.darkCount < this.sent.length; this.darkCount++) {
       const s = this.sent[this.darkCount]
-      const rule = `[data-page-colors] .${this.prefix}${this.darkCount}:not([data-id="chart"] *){color:${pageColor(s.color, 'ink', dark)}}`
+      const ink = pageColor(s.color, 'ink', dark)
+      const color = s.outline ? `-webkit-text-stroke-color:${ink};text-decoration-color:${ink}` : `color:${ink}`
+      const rule = `[data-page-colors] .${this.prefix}${this.darkCount}:not([data-id="chart"] *){${color}}`
       if (sheet) {
         try {
           sheet.insertRule(rule, sheet.cssRules.length)
@@ -129,6 +135,8 @@ export class StyleSheet {
     if (s.decoration) rule += `;text-decoration:${s.decoration};text-decoration-skip-ink:auto`
     if (s.smallCaps) rule += `;font-variant:small-caps`
     if (s.letterSpacing) rule += `;letter-spacing:${s.letterSpacing}px`
+    if (s.scale && s.scale !== 1) rule += `;transform:scaleX(${s.scale});transform-origin:0 0`
+    if (s.outline) rule += `;color:transparent;-webkit-text-stroke:${s.outline}px ${s.color};text-decoration-color:${s.color}`
     return rule + '}'
   }
 

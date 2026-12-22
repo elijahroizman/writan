@@ -3747,3 +3747,45 @@ fn page_numbers_can_have_the_chapters_number_in_front() {
     v.sections[0].section.page_chapter = Some((1, '.'));
     assert_eq!([v.chapter(0), v.chapter(1)], [Some("1.".to_string()), Some("2.".to_string())]);
 }
+
+#[test]
+fn raised_wide_spaced_and_outlined_text_is_drawn_so() {
+    let run = |rpr: &str, t: &str| format!(r#"<w:r><w:rPr>{rpr}</w:rPr><w:t>{t}</w:t></w:r>"#);
+    let body = format!(
+        "<w:p>{}{}{}{}{}{}</w:p>",
+        run("", "plain"),
+        run(r#"<w:position w:val="12"/>"#, "up"),
+        run(r#"<w:position w:val="-6"/>"#, "down"),
+        run(r#"<w:w w:val="150"/>"#, "plain"),
+        run(r#"<w:spacing w:val="60"/>"#, "spaced"),
+        run(r#"<w:rStyle w:val="Hollow"/>"#, "hollow"),
+    );
+    let mut pkg = office_core::opc::Package::read(&markup_bytes(&body)).unwrap();
+    let styles = String::from_utf8(pkg.part("word/styles.xml").unwrap().to_vec()).unwrap();
+    let own = r#"<w:style w:type="character" w:styleId="Hollow"><w:rPr><w:outline/></w:rPr></w:style></w:styles>"#;
+    pkg.replace("word/styles.xml", styles.replacen("</w:styles>", own, 1).into_bytes()).unwrap();
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    v.layout(&mut host);
+    let items = v.paint(&mut host, 0).items;
+    let styles = v.new_styles();
+    let text: Vec<(&str, f64, f64, office_engine::style::PaintStyle)> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Text { text, y, w, s, .. } => Some((text.as_str(), *y, *w, styles[*s as usize].clone())),
+            _ => None,
+        })
+        .collect();
+    let [plain, up, down, wide, spaced, hollow] = &text[..] else { panic!("{text:?}") };
+    // 6 points up and 3 down: 8 and 4 pixels.
+    assert_eq!((up.3.shift, down.3.shift), (8.0, -4.0));
+    assert!(plain.1 == up.1 && plain.3.shift == 0.0);
+    assert!(wide.3.scale == 1.5 && (wide.2 - plain.2 * 1.5).abs() < 0.02, "{wide:?}");
+    // 3 points after each letter: 4 pixels.
+    assert_eq!(spaced.3.letter_spacing, 4.0);
+    assert!(hollow.3.outline > 0.0 && plain.3.outline == 0.0 && plain.3.scale == 1.0);
+    // The line makes room for raised text.
+    let mut flat = WordView::open(&markup_bytes(&format!("<w:p>{}</w:p>", run("", "plain")))).unwrap();
+    flat.layout(&mut host);
+    assert!(v.sections[0].flow.height > flat.sections[0].flow.height);
+}
