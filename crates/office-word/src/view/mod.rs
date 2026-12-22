@@ -24,7 +24,7 @@ use office_core::xml::ns;
 use office_core::{Compiler, Docx};
 use office_engine::display::{self, Item, Objects};
 use office_engine::edit::Splice;
-use office_engine::flow::{self, BlockBox, Cache, FlowLayout};
+use office_engine::flow::{self, BlockBox, Cache, FlowLayout, Resolver};
 use office_engine::history::{History, Step};
 use office_engine::measure::{Measure, Measurer};
 use office_engine::para::{Ctx, Styles};
@@ -2227,7 +2227,7 @@ fn relayout_in_place(
     }
     // When every replaced block kept its exact height and break geometry, every block's `y` and
     // the total section height are unchanged, so restacking the whole section is unnecessary.
-    let height = if same_breaks { old.flow.height } else { flow::restack(&mut old.flow.blocks) };
+    let height = if same_breaks { old.flow.height } else { flow::restack(&mut old.flow.blocks, r.larger_spacing()) };
     (FlowLayout { blocks: old.flow.blocks, height }, same_breaks)
 }
 #[allow(clippy::too_many_arguments)]
@@ -2288,7 +2288,7 @@ fn relayout(
         };
         out.push(b);
     }
-    let height = flow::restack(&mut out);
+    let height = flow::restack(&mut out, r.larger_spacing());
     same_breaks &= height == old_height;
     (FlowLayout { blocks: out, height }, same_breaks)
 }
