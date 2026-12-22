@@ -85,6 +85,16 @@ pub(super) fn default_chars(origin: Option<&Element>) -> f64 {
     own.and_then(|v| v.parse().ok()).unwrap_or(EXCEL_WIDTH)
 }
 
+/// How much of a column's width text `w` wide takes in a cell with this format, which may turn it.
+fn turned_width(f: &CellFormat, w: f64) -> f64 {
+    let line = f.font.size.unwrap_or(super::DEFAULT_PT) * 96.0 / 72.0 * 1.25;
+    match super::turned::angle(&f.alignment) {
+        Some(angle) => super::turned::turned_size(angle, w, line).0,
+        None if f.alignment.rotation == super::turned::STACKED => line,
+        None => w,
+    }
+}
+
 /// Gives columns `c0..=c1` styles in a sheet's markup, splitting the entries that reach past them.
 fn set_column_styles(root: &mut Element, c0: u32, c1: u32, mut restyle: impl FnMut(u32) -> u32) {
     let width = office_core::model::format_number(default_chars(Some(root)));
@@ -283,6 +293,7 @@ impl SheetsView {
             texts.dedup();
             for t in texts.iter().take(FIT_SAMPLE) {
                 let w = Ctx { host, measure: &mut self.measure, styles: &mut self.styles }.text_width(id, t);
+                let w = turned_width(&f, w);
                 let widest = widths.entry(col).or_insert(0.0);
                 *widest = widest.max(w + 9.0 + f64::from(f.alignment.indent) * 9.0);
             }
@@ -296,6 +307,7 @@ impl SheetsView {
                 let of_runs = super::rich::styles(&self.doc, &mut self.styles, &mut self.measure, &f, None, runs);
                 let spec = super::rich::para(&shown, runs, &of_runs, cell);
                 let w = super::rich::width(&mut Ctx { host, measure: &mut self.measure, styles: &mut self.styles }, &spec);
+                let w = turned_width(&f, w);
                 let widest = widths.entry(*col).or_insert(0.0);
                 *widest = widest.max(w + 9.0 + f64::from(f.alignment.indent) * 9.0);
             }
