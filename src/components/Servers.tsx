@@ -5,13 +5,18 @@ import './servers.css'
 import { CircleAlert, Monitor } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
+import { isNetworkRefusal, NETWORK_MAYBE } from '../collab/network'
 import { basename } from '../lib/platform'
 import { machineFolders, useRemote } from '../lib/remote'
 import { addServer, answerQuestion, knownHosts, type Question, useServers } from '../lib/servers'
 import { useFolder } from '../state/folder'
 import { Button, Modal, Spinner, TextField } from './ui'
 
-const message = (err: unknown) => String((err as Error)?.message ?? err)
+/** What ssh said, and on a Mac what may be behind it. */
+const message = (err: unknown) => {
+  const said = String((err as Error)?.message ?? err)
+  return isNetworkRefusal(said) ? `${said}\n${NETWORK_MAYBE}` : said
+}
 
 export const useAddServer = create<{ open: boolean }>(() => ({ open: false }))
 export const showAddServer = () => useAddServer.setState({ open: true })
@@ -167,7 +172,7 @@ export function ServerTrouble({ name, error, busy, onRetry }: { name: string; er
       <p>
         <CircleAlert size={13} /> Can’t reach {name}.
       </p>
-      {error && <p className="server-words faint">{error}</p>}
+      {error && <p className="server-words faint">{message(error)}</p>}
       <Button disabled={busy} onClick={onRetry}>
         {busy && <Spinner size={13} />} Retry
       </Button>
