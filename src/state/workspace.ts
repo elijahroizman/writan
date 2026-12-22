@@ -515,6 +515,8 @@ export const collabHooks = {
   /** Who keeps the file, for a tab that follows a document someone else is sharing; null
    * otherwise. Such a tab isn't a file here: its changes go to them, and they save. */
   keeper: (_tabId: string): string | null => null,
+  /** Whether such a tab has lost its connection to them, so its changes wait here. */
+  offline: (_tabId: string): boolean => false,
   /** For such a tab, waits a moment for what was done here to reach them; true once it has. */
   settled: async (_tabId: string): Promise<boolean> => false,
   /** Whether this tab shares its document with others, who'd lose it if the tab loaded other bytes. */
@@ -1156,10 +1158,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const keeper = collabHooks.keeper(first.id)
       if (keeper !== null && !opts?.to && !opts?.onlyIf) {
         if (!opts?.saveAs) {
+          const changes = collabHooks.offline(first.id) ? 'Your changes go to them once the connection is back' : 'Your changes are already with them'
           await platform.showMessage(
             getEditor(first.id)?.hasOwnComments?.()
               ? `${keeper} has the file and saves it. Your changes go to them, but your comments don’t: comments aren’t shared yet. To keep them, use Save As for a copy of your own.`
-              : `${keeper} has the file and saves it. Your changes are already with them. To keep a copy of your own, use Save As.`,
+              : `${keeper} has the file and saves it. ${changes}. To keep a copy of your own, use Save As.`,
             'Nothing to save here',
           )
           return false
