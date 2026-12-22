@@ -222,6 +222,10 @@ pub struct ParaSpec {
     /// The page's line grid: each line takes a whole number of these heights, with its text in
     /// the middle, unless its height is set exactly.
     pub grid: Option<f64>,
+    /// The first this many lines leave this much room at their start, for a drop cap beside them.
+    pub beside: Option<(u32, f64)>,
+    /// Takes no room in the flow: it's drawn beside the start of the block after it (a drop cap).
+    pub floats: bool,
 }
 
 impl ParaSpec {
@@ -264,6 +268,8 @@ impl ParaSpec {
             nowrap: false,
             frame: None,
             grid: None,
+            beside: None,
+            floats: false,
         }
     }
 
@@ -304,6 +310,7 @@ impl ParaSpec {
         }
         self.label.as_ref().map(|l| (&l.text, l.style)).hash(&mut h);
         (self.mark, self.line_gap, self.rtl, self.nowrap, self.grid.map(f64::to_bits)).hash(&mut h);
+        (self.beside.map(|(n, w)| (n, w.to_bits())), self.floats).hash(&mut h);
         let (above, below) = self.frame_room();
         (above.to_bits(), below.to_bits()).hash(&mut h);
         h.finish()
@@ -916,7 +923,8 @@ fn visual_order(levels: &[u8]) -> Vec<usize> {
 
 impl Builder<'_, '_, '_> {
     fn left(&self, first: bool) -> f64 {
-        self.spec.indent_start + if first { self.spec.first_line } else { 0.0 }
+        let beside = self.spec.beside.filter(|(n, _)| self.lines.len() < *n as usize).map_or(0.0, |(_, w)| w);
+        self.spec.indent_start + beside + if first { self.spec.first_line } else { 0.0 }
     }
 
     fn right(&self) -> f64 {

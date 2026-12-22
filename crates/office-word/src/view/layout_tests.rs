@@ -25,6 +25,11 @@ fn markup(body: &str, sect: Option<&str>) -> Vec<u8> {
     pkg.to_bytes().unwrap()
 }
 
+fn saved_document(v: &mut WordView) -> String {
+    let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+    String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap()
+}
+
 fn para(text: &str) -> String {
     format!(r#"<w:p><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#)
 }
@@ -227,4 +232,59 @@ fn line_numbers_are_drawn_beside_the_lines_word_counts() {
         (10..79).map(|n| n.to_string()).collect::<Vec<_>>(),
         "every body paragraph's line but the one that turns numbering off, none in the table"
     );
+}
+
+/// The x and baseline of each piece of text drawn on the first page that starts with `prefix`.
+fn texts_at(v: &mut WordView, host: &mut FixedMeasurer, prefix: &str) -> Vec<(String, f64, f64)> {
+    v.paint(host, 0)
+        .items
+        .into_iter()
+        .filter_map(|i| match i {
+            Item::Text { text, x, y, .. } if text.starts_with(prefix) => Some((text, x, y)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_drop_cap_sits_beside_the_first_lines_of_its_paragraph() {
+    use office_engine::pos::{Path, Pos, Selection};
+    let cap = r#"<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/><w:spacing w:after="0" w:line="900" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="96"/></w:rPr><w:t>D</w:t></w:r></w:p>"#;
+    let words = "rop cap text that runs on for a good many lines so that some of them are below the letter ".repeat(8);
+    let body = format!("{}{cap}{}{}", para("Before"), para(&words), para("After"));
+    let (mut v, mut host) = laid_out(&markup(&body, Some(LETTER)));
+    let left = v.pages[0].body_x;
+    let d = texts_at(&mut v, &mut host, "D")[0].clone();
+    let lines = texts_at(&mut v, &mut host, "");
+    let text_lines: Vec<&(String, f64, f64)> =
+        lines.iter().filter(|(t, _, _)| t.contains("cap") || t.contains("lines") || t.contains("letter")).collect();
+    assert!((d.1 - left).abs() < 0.01, "the letter starts the column: {d:?}");
+    assert!(text_lines.len() > 4, "{text_lines:?}");
+    let indent = text_lines[0].1 - left;
+    assert!(indent > 20.0, "the first line goes beside the letter: {text_lines:?}");
+    assert!(
+        text_lines[..3].iter().all(|l| (l.1 - left - indent).abs() < 0.01) && (text_lines[3].1 - left).abs() < 0.01,
+        "three lines beside it: {text_lines:?}"
+    );
+    let before = texts_at(&mut v, &mut host, "Before")[0].2;
+    assert!(
+        d.2 > text_lines[0].2 && d.2 < text_lines[3].2 && before < text_lines[0].2,
+        "the letter drops down beside them: {d:?} {text_lines:?}"
+    );
+
+    // A click on the letter goes into it; one beside it, into the paragraph.
+    let page_y = |flow_y: f64, v: &WordView| v.pages[0].body_y + flow_y - v.pages[0].top;
+    let BlockBox::Para(cap_box) = &v.sections[0].flow.blocks[1] else { panic!() };
+    let cap_mid = page_y(cap_box.y + 10.0, &v);
+    assert_eq!(v.hit(&mut host, 0, left + 2.0, cap_mid).map(|p| p.path), Some(Path::top(1)));
+    assert_eq!(v.hit(&mut host, 0, left + indent + 60.0, cap_mid).map(|p| p.path), Some(Path::top(2)));
+
+    // Typing in the drop cap makes room for the wider letters.
+    v.set_selection(Selection::caret(Pos::new(Path::top(1), 1)));
+    v.insert_text("WW");
+    v.layout(&mut host);
+    let wider = texts_at(&mut v, &mut host, "").into_iter().find(|(t, _, _)| t.contains("cap")).map(|l| l.1 - left).unwrap();
+    assert!(wider > indent + 10.0, "{wider} after typing, {indent} before");
+    let saved = saved_document(&mut v);
+    assert!(saved.contains(r#"w:dropCap="drop""#) && saved.contains(">DWW<"), "{saved}");
 }

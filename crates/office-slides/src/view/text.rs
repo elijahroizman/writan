@@ -690,6 +690,8 @@ fn para_spec(
         nowrap: !body.wrap,
         frame: None,
         grid: None,
+        beside: None,
+        floats: false,
     }
 }
 

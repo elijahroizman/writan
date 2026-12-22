@@ -118,7 +118,7 @@ pub struct LineNumbers {
     pub count_by: u32,
     /// The first line's number.
     pub first: u32,
-    /// From the text to the numbers; `None` for Word's automatic quarter inch.
+    /// From the text to the numbers; `None` for Word's automatic distance.
     pub distance: Option<Emu>,
     pub restart: LineRestart,
 }
