@@ -165,6 +165,6 @@ function errorLine(lines: string[], i: number): number | undefined {
   return undefined
 }
 
-const normalize = (path: string) => path.replace(/\\/g, '/').replace(/^\.\//, '')
+export const normalize = (path: string) => path.replace(/\\/g, '/').replace(/^\.\//, '')
 export const basename = (path: string) => normalize(path).split('/').pop() ?? path
 const samePath = (a: string, b: string) => normalize(a) === normalize(b) || (basename(a) === basename(b) && !normalize(a).includes('/'))

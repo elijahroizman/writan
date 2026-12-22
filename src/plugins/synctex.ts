@@ -18,6 +18,8 @@ interface Source {
 interface Build {
   job: string
   dir: string | null
+  /** The compiled document's path, when it isn't the tab's own file but one that includes it. */
+  root?: string
 }
 
 // Only PDFs currently on display have a usable SyncTeX file. The next compile
@@ -33,7 +35,7 @@ export function setTexBuild(id: string, build: Build | null) {
 }
 
 // A newly opened input needs to finish loading its editor before it can jump.
-type Jump = { id: string; line: number; included: boolean } | { id: string; point: PdfPoint }
+type Jump = { id: string; line: number } | { id: string; point: PdfPoint }
 export const useTexJump = create<{ jump: Jump | null }>(() => ({ jump: null }))
 
 async function lookup<T>(id: string, build: Build, query: PdfPoint | Source) {
@@ -47,8 +49,11 @@ export async function showSource(id: string, point: PdfPoint) {
   if (!build) return
   const source = await lookup<Source>(id, build, point)
   if (!source || useWorkspace.getState().activeId !== id) return
-  if (source.path) await showInput(id, source.path, source.line)
-  else useTexJump.setState({ jump: { id, line: source.line, included: false } })
+  // No path is the compiled document itself.
+  const path = source.path ?? build.root
+  const own = useWorkspace.getState().tabs.find((t) => t.id === id)?.path
+  if (path && path !== own) await showInput(id, path, source.line)
+  else useTexJump.setState({ jump: { id, line: source.line } })
 }
 
 /** Opens a file the document in tab `id` includes, at a line. */
@@ -58,7 +63,7 @@ async function showInput(id: string, path: string, line: number) {
   const tab = tabs.find((t) => t.id === activeId && t.path === path)
   if (!tab) return false
   lastInput = { id, path }
-  useTexJump.setState({ jump: { id: tab.id, line, included: true } })
+  useTexJump.setState({ jump: { id: tab.id, line } })
   return true
 }
 
@@ -75,14 +80,15 @@ export async function openInput(id: string, dir: string, file: string, line: num
   return showInput(id, path, line)
 }
 
-export async function showInPdf(id: string, line: number) {
+/** `here`: only in the tab's own preview. */
+export async function showInPdf(id: string, line: number, here = false) {
   const path = useWorkspace.getState().tabs.find((t) => t.id === id)?.path
   // An input can be open independently, or have its own preview. Prefer the
-  // document we just came from, then this tab, then other open project PDFs.
-  const rank = (key: string) => lastInput?.id === key && lastInput.path === path ? 0 : key === id ? 1 : 2
+  // tab's own preview, then the document we just came from, then other open project PDFs.
+  const rank = (key: string) => key === id ? 0 : lastInput?.id === key && lastInput.path === path ? 1 : 2
   for (const [key, build] of [...builds].sort(([a], [b]) => rank(a) - rank(b))) {
-    if (key !== id && (!path || !build.dir || !path.startsWith(build.dir))) continue
-    const input = key === id ? null : path ?? null
+    if (key !== id && (here || !path || !build.dir || !path.startsWith(build.dir))) continue
+    const input = path === build.root || (key === id && !build.root) ? null : path ?? null
     const point = await lookup<PdfPoint>(key, build, { path: input, line })
     if (useWorkspace.getState().activeId !== id) return false
     if (!point) continue
