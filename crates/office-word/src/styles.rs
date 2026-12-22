@@ -237,19 +237,31 @@ impl Styles {
             }
         }
         for id in [para_style, direct.style.as_deref()].into_iter().flatten() {
+            // A style's own setting takes the place of the one in the style it's based on. Only the
+            // paragraph's and the run's styles toggle each other.
+            let was = std::mem::take(&mut r);
+            let mut own = RunToggles::default();
+            r = RunProps {
+                bold: None,
+                italic: None,
+                bold_complex: None,
+                italic_complex: None,
+                caps: None,
+                small_caps: None,
+                ..was.clone()
+            };
             for s in self.chain(id) {
-                let (bold, italic, caps, small_caps) = (r.bold, r.italic, r.caps, r.small_caps);
-                let (bold_cs, italic_cs) = (r.bold_complex, r.italic_complex);
                 over_run(&mut r, &s.run);
-                let toggle = |base: Option<bool>, over: Option<bool>| over.map(|v| base.unwrap_or(false) ^ v).or(base);
-                r.bold = toggle(bold, s.run.bold);
-                r.italic = toggle(italic, s.run.italic);
-                r.bold_complex = toggle(bold_cs, s.run.bold_complex);
-                r.italic_complex = toggle(italic_cs, s.run.italic_complex);
-                r.caps = toggle(caps, s.run.caps);
-                r.small_caps = toggle(small_caps, s.run.small_caps);
-                toggles.apply(&s.run_toggles, true);
+                own.apply(&s.run_toggles, false);
             }
+            let toggle = |base: Option<bool>, over: Option<bool>| over.map(|v| base.unwrap_or(false) ^ v).or(base);
+            r.bold = toggle(was.bold, r.bold);
+            r.italic = toggle(was.italic, r.italic);
+            r.bold_complex = toggle(was.bold_complex, r.bold_complex);
+            r.italic_complex = toggle(was.italic_complex, r.italic_complex);
+            r.caps = toggle(was.caps, r.caps);
+            r.small_caps = toggle(was.small_caps, r.small_caps);
+            toggles.apply(&own, true);
         }
         r.strike = if toggles.double_strike == Some(true) {
             Some(Strike::Double)
@@ -486,6 +498,12 @@ mod tests {
         assert_eq!(s.resolve_run(&h2, &strong, None).bold, Some(false));
         let direct = RunProps { style: Some("Strong".into()), bold: Some(true), ..Default::default() };
         assert_eq!(s.resolve_run(&h2, &direct, None).bold, Some(true));
+        // A style's own setting takes the place of the one it's based on: Word shows World Bank
+        // clauses, in a style that takes its parent's bold off, as plain.
+        let plain = STYLES.replace(r#"<w:rPr><w:sz w:val="26"/></w:rPr>"#, r#"<w:rPr><w:b w:val="0"/></w:rPr>"#);
+        let plain = Styles::parse(&parse(plain.as_bytes()).unwrap());
+        assert_eq!(plain.resolve_run(&h2, &RunProps::default(), None).bold, Some(false));
+        assert_eq!(plain.resolve_run(&h2, &strong, None).bold, Some(true));
         // A paragraph without a style is Normal's.
         assert_eq!(s.resolve_para(&ParaProps::default()).style.as_deref(), Some("Normal"));
         assert_eq!(s.resolve_run(&ParaProps::default(), &RunProps::default(), None).size, Some(office_core::units::FontSize(1100)));
