@@ -6,7 +6,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { init as initPdfium } from '@embedpdf/pdfium'
 import { commentsPdf as pdf, IN_LIST, marksIn, nums, ORIGINAL, untouched } from '../gen/comments-pdf.mjs'
-import { launch, start, open, done, TMP } from './harness.mjs'
+import { launch, start, open, done, giveName, TMP } from './harness.mjs'
 
 mkdirSync(TMP, { recursive: true })
 const file = join(TMP, 'comments.pdf')
@@ -39,7 +39,6 @@ const { browser, page, logs } = await launch({
   scale: 2,
   init: () => {
     localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: false, delay: 60, kinds: {} } }))
-    localStorage.setItem('workspace.name', 'Eli Tester')
   },
 })
 const view = page.locator('.view[data-active="true"]')
@@ -87,6 +86,8 @@ const save = async (path) => {
   return Uint8Array.from(await page.evaluate((p) => [...window.__fake.files.get(p)], path))
 }
 const engineBytes = async () => Uint8Array.from(await page.evaluate(async () => [...new Uint8Array(await [...window.__pdfEngines].at(-1).call('save', []))]))
+/** Takes the document's bytes, as a save does, without saving them. */
+const engineSettled = () => page.evaluate(async () => void (await window.__workspace.getEditor(window.__workspace.useWorkspace.getState().activeId).getBytes()))
 const undo = async () => {
   await view.getByRole('button', { name: /^Undo/ }).click()
   await page.waitForTimeout(100)
@@ -146,7 +147,15 @@ try {
   await box.waitFor({ state: 'detached' })
   await says([EDITED, 'Yes, checked.', 'Thanks!', 'Accepted set by Ada'], 'Escape')
 
+  // The first reply asks for a name, and a save meanwhile leaves the focus in the question.
   await button('Reply').click()
+  const name = page.getByRole('textbox', { name: 'Your name' })
+  await name.waitFor()
+  await engineSettled()
+  assert.equal(await name.evaluate((el) => el === document.activeElement), true, 'a save took the focus')
+  await giveName(page, 'Eli Tester')
+  await box.waitFor()
+  assert.equal(await box.evaluate((el) => el === document.activeElement), true, 'the box has the focus after the question')
   await box.fill('An answer 🙂')
   await shot('replying')
   await button('Reply').click()

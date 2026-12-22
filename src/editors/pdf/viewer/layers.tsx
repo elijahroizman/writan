@@ -218,7 +218,8 @@ export const AnnotationLayer = memo(function AnnotationLayer({
         }
         if (!selectable || a.id === selectedId || isHidden(a)) return null
         const root = rootOf(annots, a)
-        const words = noteText(a)
+        // A reply often lies over what it replies to.
+        const words = noteText(root)
         const says = root === a && (a.file || threadOf(annots, a).some(noteText))
         const clickable = !MARKUP.has(a.type) && (MOVABLE.has(a.type) || a.file || (SELECTABLE.has(a.type) && says))
         if (!clickable && !says) return null

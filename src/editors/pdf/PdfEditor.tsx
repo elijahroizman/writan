@@ -1482,6 +1482,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const commitPending = async () => {
     commitInk()
     openNote.current?.()
+    // Only on the pages: an autosave mustn't take the focus from a dialog or the find bar.
     const focus = document.activeElement as HTMLElement | null
     if (stageRef.current?.contains(focus)) focus?.blur()
     await queue.current
@@ -1501,10 +1502,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         takeRecoveryDelta: () => walRef.current.takeDelta(),
         resetRecoveryJournal: () => walRef.current.reset(),
         getBytes: async () => {
-          commitInk()
-          openNote.current?.()
-          ;(document.activeElement as HTMLElement | null)?.blur?.()
-          await queue.current
+          await commitPending()
           const bytes = await saveBytes()
           lastWritten.current = bytes
           return bytes
