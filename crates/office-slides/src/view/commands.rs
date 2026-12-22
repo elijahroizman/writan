@@ -4,16 +4,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use office_core::drawing::{Color, Fill, Line, Rgb, Xfrm};
-use office_core::formats::{common::names_parts, dml::PPR, pptx, xlsx::chart::CHART_TYPE};
+use office_core::formats::{
+    common::names_parts,
+    dml::{keep_link_color, PPR},
+    pptx,
+    xlsx::chart::CHART_TYPE,
+};
 use office_core::model::{
     Align, Block, Body, Cell, Frame, FrameContent, Image, Inline, Origin, Paragraph, Row, RunProps, Slide, Strike, Table, TextBody,
 };
 use office_core::units::{Angle, Emu, FontSize};
 use office_core::xml::{ns, Element};
 use office_engine::collab;
-use office_engine::display::{self, Rect};
+use office_engine::display::{self, r, Rect};
 use office_engine::edit::{self, Edit};
-use office_engine::flow::{self, FlowLayout};
+use office_engine::flow;
 use office_engine::measure::Measurer;
 use office_engine::para::{self, Ctx, LineEnd};
 use office_engine::pos::{self, Path, Pos, Selection};
@@ -23,6 +28,7 @@ use serde_json::{json, Value};
 
 use super::draw::{Boxed, Drawer, Map};
 use super::placeholder;
+use super::text::TextFlow;
 use super::{find_frame, find_frame_mut, from_blocks, new_frame_id, text_blocks, Editing, SStep, Sel, SlidesView};
 
 fn px_emu(v: f64) -> Emu {
@@ -635,12 +641,12 @@ impl SlidesView {
         let editing = self.sel.editing.as_ref().is_some_and(|e| e.frame == id);
         let Some((flow, ox, oy, b)) = self.edit_flow(host, id) else { return false };
         let (lx, ly) = b.to_local(x, y);
-        let (tx, ty) = (lx - ox, ly - oy);
         let within = |v: f64, from: f64, to: f64| v >= from - SLACK && v <= to + SLACK;
-        if editing && within(lx, 0.0, b.w) && within(ty, 0.0, flow.height) {
+        if editing && within(lx, 0.0, b.w) && within(ly - oy, 0.0, flow.height()) {
             return true;
         }
-        flow.blocks.iter().any(|block| match block {
+        let Some((tx, ty)) = flow.inside(lx - ox, ly - oy) else { return false };
+        flow.flow.blocks.iter().any(|block| match block {
             flow::BlockBox::Para(p) => p
                 .layout
                 .lines
@@ -1244,6 +1250,9 @@ impl SlidesView {
             }
             self.edit_text(None, |blocks, sel| {
                 let mut splices = edit::format_runs(blocks, sel, &|r| p.apply(r));
+                if p.color.is_some() {
+                    splices.extend(edit::change_runs(blocks, sel, &keep_link_color));
+                }
                 if let Some(a) = align {
                     splices.extend(edit::format_paras(blocks, sel, &|q| q.props.align = Some(a)));
                 }
@@ -1260,6 +1269,9 @@ impl SlidesView {
                 for_each_paragraph(f, &mut |q| {
                     for r in q.runs_mut() {
                         p.apply(&mut r.props);
+                        if p.color.is_some() {
+                            keep_link_color(r);
+                        }
                     }
                     let mut mark = q.mark.clone().unwrap_or_default();
                     p.apply(&mut mark);
@@ -1280,6 +1292,9 @@ impl SlidesView {
                 for_each_paragraph(f, &mut |q| {
                     for r in q.runs_mut() {
                         patch.apply(&mut r.props);
+                        if patch.color.is_some() {
+                            keep_link_color(r);
+                        }
                     }
                     let mark = q.mark.get_or_insert_with(Default::default);
                     patch.apply(mark);
@@ -1512,7 +1527,8 @@ impl SlidesView {
         let (w, h) = self.size();
         let (rows, cols) = (rows.clamp(1, 50) as usize, cols.clamp(1, 20) as usize);
         let bw = w * 0.8;
-        let row_h = 37.0;
+        // A line of text and the cell's margins: a row can't be drawn shorter.
+        let row_h = super::text::DEFAULT_LINE + 2.0 * 4.8;
         let col = px_emu(bw / cols as f64);
         let tbl_pr = Element::new(ns::A, "tblPr").with_attr("", "firstRow", "1").with_attr("", "bandRow", "1");
         let table = Table {
@@ -2082,7 +2098,7 @@ impl SlidesView {
 
     /// A frame's laid-out text, where it sits in the frame, and the frame's box on the slide. A
     /// frame in a group (the editing frame never is) is placed through the groups it sits in.
-    fn edit_flow(&mut self, host: &mut dyn Measurer, id: u32) -> Option<(FlowLayout, f64, f64, Boxed)> {
+    fn edit_flow(&mut self, host: &mut dyn Measurer, id: u32) -> Option<(TextFlow, f64, f64, Boxed)> {
         let active = self.sel.active;
         let caret = self.caret_para(active);
         let SlidesView { doc, art, tables, measure, styles, cache, graphics, .. } = self;
@@ -2103,7 +2119,8 @@ impl SlidesView {
                 let paint = super::text::Paint::new(doc, slide);
                 let style = super::table_style::style_for(tables, table);
                 let mut r = TableText { paint: &paint, style, table };
-                (0.0, 0.0, flow::layout_table(d.ctx, d.cache, &mut r, table, Path::top(0), b.w))
+                let flow = flow::layout_table(d.ctx, d.cache, &mut r, table, Path::top(0), b.w);
+                (0.0, 0.0, TextFlow { flow, columns: vec![(f64::MIN, f64::MAX, 0.0)] })
             }
             _ => return None,
         };
@@ -2115,7 +2132,8 @@ impl SlidesView {
         let (flow, ox, oy, b) = self.edit_flow(host, id)?;
         let (lx, ly) = b.to_local(x, y);
         let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
-        flow::hit(&mut ctx, &flow, lx - ox, (ly - oy).max(0.0))
+        let (tx, ty) = flow.at(lx - ox, (ly - oy).max(0.0));
+        flow::hit(&mut ctx, &flow.flow, tx, ty)
     }
 
     /// A click (or double click, `count` 2, for a word; 3 for a paragraph) in the editing frame.
@@ -2306,7 +2324,7 @@ impl SlidesView {
         let rtl = matches!(to, "left" | "right" | "wordLeft" | "wordRight")
             && self
                 .edit_flow(host, e.frame)
-                .is_some_and(|(flow, _, _, _)| flow.find(&e.sel.focus.path).is_some_and(|(pb, _, _)| pb.spec.rtl));
+                .is_some_and(|(flow, _, _, _)| flow.flow.find(&e.sel.focus.path).is_some_and(|(pb, _, _)| pb.spec.rtl));
         let to = match (to, rtl) {
             ("left", true) => "right",
             ("right", true) => "left",
@@ -2343,7 +2361,7 @@ impl SlidesView {
             "start" => pos::story_start(&blocks).unwrap_or(focus.clone()),
             "end" => pos::story_end(&blocks).unwrap_or(focus.clone()),
             "up" | "down" | "lineStart" | "lineEnd" => {
-                let Some((flow, _, _, _)) = self.edit_flow(host, e.frame) else { return };
+                let Some((TextFlow { flow, .. }, _, _, _)) = self.edit_flow(host, e.frame) else { return };
                 let Some((pb, dx, _)) = flow.find(&focus.path) else { return };
                 let pb = pb.clone();
                 let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
@@ -2419,14 +2437,19 @@ impl SlidesView {
         let (from, to) = sel.ordered();
         if !sel.is_collapsed() {
             for path in pos::paras_between(blocks, &from.path, &to.path) {
-                let Some((pb, dx, dy)) = flow.find(&path) else { continue };
+                let Some((pb, dx, dy)) = flow.flow.find(&path) else { continue };
                 let len = pos::para(blocks, &path).map(text::len).unwrap_or(0);
                 let a = if path == from.path { from.offset } else { 0 };
                 let bb = if path == to.path { to.offset } else { len };
-                out.rects.extend(display::selection_rects(&mut ctx, pb, ox + dx, oy + dy, a, bb, path != to.path));
+                for (x, y, w, h) in display::selection_rects(&mut ctx, pb, dx, dy, a, bb, path != to.path) {
+                    let (sx, sy) = flow.shift(y);
+                    out.rects.push((r(ox + x + sx), r(oy + y + sy), w, h));
+                }
             }
-        } else if let Some((pb, dx, dy)) = flow.find(&sel.focus.path) {
-            out.caret = Some(display::caret_rect(&mut ctx, pb, ox + dx, oy + dy, sel.focus.offset, false));
+        } else if let Some((pb, dx, dy)) = flow.flow.find(&sel.focus.path) {
+            let (x, y, h) = display::caret_rect(&mut ctx, pb, dx, dy, sel.focus.offset, false);
+            let (sx, sy) = flow.shift(y);
+            out.caret = Some((r(ox + x + sx), r(oy + y + sy), h));
         }
         Some(out)
     }
@@ -2536,9 +2559,10 @@ impl SlidesView {
                 if from.path != to.path {
                     continue;
                 }
-                let Some((pb, dx, dy)) = flow.find(&from.path) else { continue };
-                for (x, y, w, h) in display::selection_rects(&mut ctx, pb, ox + dx, oy + dy, from.offset, to.offset, false) {
-                    boxes.rects.push((i, x, y, w, h));
+                let Some((pb, dx, dy)) = flow.flow.find(&from.path) else { continue };
+                for (x, y, w, h) in display::selection_rects(&mut ctx, pb, dx, dy, from.offset, to.offset, false) {
+                    let (sx, sy) = flow.shift(y);
+                    boxes.rects.push((i, r(ox + x + sx), r(oy + y + sy), w, h));
                 }
             }
             out.push(boxes);

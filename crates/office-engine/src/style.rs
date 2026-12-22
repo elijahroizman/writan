@@ -29,6 +29,8 @@ pub struct TextStyle {
     /// Size before superscript or subscript shrank it, in pixels: where the line's height and the
     /// raised or lowered baseline come from.
     pub full_px: f64,
+    /// Extra space after each character, in pixels.
+    pub letter_spacing: f64,
 }
 
 /// The size superscript and subscript text is drawn at, relative to the text around it (Word's).
@@ -59,6 +61,7 @@ impl TextStyle {
             symbols: drawn.map(|_| family.to_string()),
             link: false,
             full_px,
+            letter_spacing: 0.0,
         }
     }
 
@@ -111,6 +114,7 @@ impl TextStyle {
             background: self.highlight.map(|h| h.css()),
             small_caps: self.small_caps && !self.caps,
             shift: (self.baseline_shift() * 100.0).round() / 100.0,
+            letter_spacing: self.letter_spacing,
         }
     }
 }
@@ -130,6 +134,8 @@ pub struct PaintStyle {
     /// Baseline shift in pixels, up positive.
     #[serde(skip_serializing_if = "is_zero")]
     pub shift: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub letter_spacing: f64,
 }
 
 fn is_zero(v: &f64) -> bool {

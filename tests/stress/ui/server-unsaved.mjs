@@ -3,7 +3,7 @@
 // server can be reached, can't be, or no longer has the version they were made on. The server is
 // faked here, outside the page, so it outlasts a reload. Its deltas are simpler than the app's,
 // which src-tauri/src/remote/delta.rs tests.
-import { createHash } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join, resolve } from 'node:path'
@@ -17,6 +17,8 @@ const MD = '/home/eli/notes.md'
 const OTHER = '/home/eli/other.md'
 const DOCX = '/home/eli/report.docx'
 const CSV = '/home/eli/people.csv'
+const PDF = '/home/eli/paper.pdf'
+const HERE = fileURLToPath(new URL('../../../scripts/tour/Library Update.docx', import.meta.url))
 const LOCAL = fileURLToPath(new URL('../README.md', import.meta.url))
 const MARKER = 'ZEBRA-QUARTZ-1187'
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
@@ -47,6 +49,11 @@ const server = {
   gate: {},
   arrived: {},
 }
+/** This computer's folder of keys. It outlasts the page as well. */
+const laptop = { keys: new Map(), readOnly: false, stuck: 0 }
+/** Everything a test types, and what's in the files. None of it may be written to the page's storage in the clear. */
+const CLEAR = String.raw`(FIRST|SECOND|THIRD|NEWER|CSV|AWAY|EARLY|LOST|CLOSE|QUIT|AUTO|DUP|KEY)EDIT|INCOPY|INCONVERTED|MORE |${MARKER}|Paragraph \d+ of`
+const written = []
 const has = (path, digest) => (sha(server.files.get(path) ?? '') === digest ? server.files.get(path) : server.versions.get(digest))
 function put(path, bytes) {
   const old = server.files.get(path)
@@ -101,7 +108,7 @@ let hashed = new Map()
 const offline = () => {
   if (!server.online) throw '__WRITAN_OFFLINE__ ssh: connect to host bbb port 22: No route to host'
 }
-async function answer(cmd, { path, sha256, body, expected }) {
+async function answer(cmd, { path, sha256, body, expected, id, ids }) {
   server.log.push(sha256 ? `${cmd} ${sha256.slice(0, 6)}` : cmd)
   const bytes = body === undefined ? null : Buffer.from(body, 'base64')
   const file = path?.replace(`remote:${ID}:`, '')
@@ -116,7 +123,29 @@ async function answer(cmd, { path, sha256, body, expected }) {
     hashed.set(sha256, found)
     return found
   }
+  const waits = async () => {
+    server.arrived[cmd]?.()
+    await server.gate[cmd]
+  }
   switch (cmd) {
+    case 'unsaved_key_new': {
+      if (laptop.readOnly) throw 'Read-only file system'
+      const [name, key] = [randomBytes(16).toString('hex'), randomBytes(32)]
+      laptop.keys.set(name, key)
+      await waits()
+      return Buffer.concat([Buffer.from(name), key])
+    }
+    case 'unsaved_key':
+      if (!laptop.keys.has(id)) throw 'The key to your unsaved edits is missing.'
+      return laptop.keys.get(id)
+    case 'unsaved_key_delete':
+      await waits()
+      if (laptop.stuck-- > 0) throw 'The file is in use'
+      laptop.keys.delete(id)
+      return null
+    case 'unsaved_keys_keep':
+      for (const name of [...laptop.keys.keys()]) if (!ids.includes(name)) laptop.keys.delete(name)
+      return null
     case 'read_file':
       await passes()
       if (!server.files.has(file)) throw 'No such file'
@@ -161,8 +190,35 @@ async function answer(cmd, { path, sha256, body, expected }) {
 }
 
 const { browser, context, page, logs } = await launch({
-  init: ({ id }) => {
+  init: ({ id, clear }) => {
     localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: sessionStorage.getItem('autosave') === '1', delay: 1, kinds: {} } }))
+    // Every write, as it's made: a row that's encrypted a moment later would be too late.
+    const find = new RegExp(clear)
+    const put = IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put = function (row, ...rest) {
+      for (const [k, v] of Object.entries(row)) {
+        const text = v instanceof Uint8Array ? new TextDecoder('latin1').decode(v) : typeof v === 'string' ? v : ''
+        // A file from here is stored as it is, for as long as it is one from here.
+        const tab = window.__workspace?.useWorkspace.getState().tabs.find((t) => t.id === (row.docId ?? row.id))
+        if (find.test(text) && (!tab || tab.path?.startsWith('remote:'))) void window.__server('written', { store: this.name, field: k, text: text.match(find)[0] })
+      }
+      if (this.name === 'docs') (window.__rows ??= []).push({ base: row.base, path: row.path })
+      return put.call(this, row, ...rest)
+    }
+    if (sessionStorage.getItem('noOps')) {
+      const all = IDBObjectStore.prototype.getAll
+      IDBObjectStore.prototype.getAll = function (...args) {
+        if (this.name === 'ops' && !window.__readable) throw new Error('The log can’t be read.')
+        return all.apply(this, args)
+      }
+    }
+    if (sessionStorage.getItem('noRecovery')) {
+      const open = IDBFactory.prototype.open
+      IDBFactory.prototype.open = function (name, ...rest) {
+        if (name === 'writan-recovery' && !window.__readable) throw new Error('The database can’t be opened.')
+        return open.call(this, name, ...rest)
+      }
+    }
     if (sessionStorage.getItem('slowRecovery')) {
       const open = IDBFactory.prototype.open
       IDBFactory.prototype.open = function (name, ...rest) {
@@ -177,6 +233,11 @@ const { browser, context, page, logs } = await launch({
     remote.emit = (message) => window[`_${remote.events?.id}`]?.({ message, index: remote.index++ })
     const ours = ['read_file', 'path_info', 'write_file', 'unsaved_hold', 'unsaved_release', 'unsaved_base', 'unsaved_diff', 'unsaved_apply']
     window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
+      if (cmd.startsWith('unsaved_key')) {
+        const reply = await window.__server(cmd, args ?? {})
+        if ('error' in reply) throw reply.error
+        return reply.bytes === undefined ? reply.value : Uint8Array.from(atob(reply.bytes), (c) => c.charCodeAt(0)).buffer
+      }
       const headers = opts?.headers
       const path = headers?.['x-path'] ? decodeURIComponent(headers['x-path']) : args?.path
       if (ours.includes(cmd) && path?.startsWith('remote:')) {
@@ -194,6 +255,7 @@ const { browser, context, page, logs } = await launch({
         case 'remote_events':
           remote.events = args.events
           remote.emit({ type: 'state', id, state: (await window.__server('online', {})).value ? 'online' : 'offline' })
+          remote.listening = true
           return null
         case 'server_retry':
           remote.retries++
@@ -208,10 +270,11 @@ const { browser, context, page, logs } = await launch({
       return real(cmd, args, opts)
     }
   },
-  initArg: { id: ID },
+  initArg: { id: ID, clear: CLEAR },
 })
 await context.exposeBinding('__server', async (_, cmd, args) => {
   if (cmd === 'online') return { value: server.online }
+  if (cmd === 'written') return { value: written.push(args) }
   try {
     const value = await answer(cmd, args)
     return Buffer.isBuffer(value) ? { bytes: value.toString('base64') } : { value }
@@ -223,16 +286,21 @@ await context.exposeBinding('__server', async (_, cmd, args) => {
 // ── What the tests do
 
 async function reachable(online) {
+  // Right after a reload nobody hears it, and what's said once someone listens may be from before.
+  await page.waitForFunction(() => window.__remote?.listening)
   server.online = online
   await page.evaluate(({ id, state }) => window.__remote.emit({ type: 'state', id, state }), { id: ID, state: online ? 'online' : 'offline' })
 }
 /** The page goes, as in a crash: nothing gets to finish. Then `path`'s tab, if it's back, is shown. */
 async function crash(path) {
   hashed = new Map()
+  // The session's tab is there before recovery puts the edits in it. Not when a test holds recovery back.
+  const held = await page.evaluate(() => ['noRecovery', 'noOps', 'slowRecovery'].some((k) => sessionStorage.getItem(k)))
+  const kept = path && !held && (await inPage()).docs.some((d) => d.path === at(path))
   await page.reload()
   await page.waitForFunction(() => window.__workspace)
   if (!path) return
-  await page.waitForFunction((p) => window.__workspace.useWorkspace.getState().tabs.some((t) => t.path === p), at(path))
+  await page.waitForFunction(({ p, kept }) => window.__workspace.useWorkspace.getState().tabs.some((t) => t.path === p && (t.dirty || !kept)), { p: at(path), kept })
   await activate(path)
 }
 const tab = (path) => page.evaluate((path) => {
@@ -269,18 +337,47 @@ const typeDocx = async (text) => {
 const content = async (path) => {
   const bytes = Buffer.from(await page.evaluate(async (path) => {
     const { useWorkspace, getEditor } = window.__workspace
-    const editor = getEditor(useWorkspace.getState().tabs.find((t) => t.path === path).id)
+    // Asked for each time: recovery can replace the document of a tab the session had opened.
+    const editor = () => getEditor(useWorkspace.getState().tabs.find((t) => t.path === path).id)
     let b
     // Word's is there before its document is.
-    for (const until = Date.now() + 15_000; !b; ) b = await editor.getBytes().catch((err) => (Date.now() > until ? Promise.reject(err) : new Promise((r) => setTimeout(r, 100))))
+    for (const until = Date.now() + 15_000; !b; ) b = await (editor()?.getBytes() ?? Promise.reject(new Error('It has no editor yet.'))).catch((err) => (Date.now() > until ? Promise.reject(err) : new Promise((r) => setTimeout(r, 100))))
     return btoa(Array.from(b, (c) => String.fromCharCode(c)).join(''))
   }, at(path)), 'base64')
   return isZip(bytes) ? (await (await JSZip.loadAsync(bytes)).file('word/document.xml').async('string')).replace(/<[^>]+>/g, '') : bytes.toString()
 }
+/** The text in the server's copy of an Office file. */
+const storedText = async (path) => {
+  const zip = await JSZip.loadAsync(server.files.get(path))
+  return (await Promise.all(Object.values(zip.files).filter((f) => f.name.endsWith('.xml')).map((f) => f.async('string')))).join('').replace(/<[^>]+>/g, '')
+}
 const times = (text, word) => text.split(word).length - 1
 
-/** Everything the page has stored, as one string of bytes, and the recovery rows. */
-const stored = () => page.evaluate(async () => {
+const latin = (s) => Buffer.from(s, 'latin1')
+/** What `sealed` says, as the app encrypted it: a nonce of 12 bytes first, and a tag of 16 last. Nothing with another key. */
+function unseal(key, sealed) {
+  const bytes = latin(sealed)
+  const d = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12))
+  d.setAuthTag(bytes.subarray(-16))
+  try {
+    return Buffer.concat([d.update(bytes.subarray(12, -16)), d.final()]).toString('latin1')
+  } catch {
+    return ''
+  }
+}
+/** Everything the page has stored, as one string of bytes, the recovery rows, and in `edits` what those say with this computer's keys. */
+async function stored() {
+  const s = await inPage()
+  const read = (id, sealed) => {
+    const doc = s.docs.find((d) => d.id === id)
+    return sealed && doc && laptop.keys.has(doc.key) ? unseal(laptop.keys.get(doc.key), sealed) : ''
+  }
+  const current = s.ops.filter((o) => s.docs.some((d) => d.id === o.id && d.gen === o.gen))
+  const edits = [...s.docs.map((d) => read(d.id, d.sealed)), ...current.map((o) => read(o.id, o.op))].join('\n')
+  return { ...s, docs: s.docs.map(({ sealed, ...d }) => ({ ...d, delta: sealed.length })), ops: s.ops.map(({ op, ...o }) => ({ ...o, size: op.length })), edits, keys: laptop.keys.size }
+}
+const inPage = () => page.evaluate(async () => {
+  const text = (v) => (v instanceof Uint8Array ? Array.from(v, (c) => String.fromCharCode(c)).join('') : (v ?? ''))
   const seen = []
   const add = (v) => {
     if (v instanceof ArrayBuffer) v = new Uint8Array(v)
@@ -302,8 +399,8 @@ const stored = () => page.evaluate(async () => {
   for (const name of await caches.keys()) for (const req of await (await caches.open(name)).keys()) add(await (await (await caches.open(name)).match(req)).arrayBuffer())
   return {
     all: seen.join(''),
-    docs: (rows.docs ?? []).map((d) => ({ id: d.id, path: d.path, base: d.base, server: d.server, bytes: !!d.bytes, delta: d.delta?.length ?? 0, gen: d.walGen })),
-    ops: (rows.ops ?? []).map((o) => ({ id: o.docId, gen: o.gen, op: o.op })),
+    docs: (rows.docs ?? []).map((d) => ({ id: d.id, path: d.path, base: d.base, server: d.server, bytes: !!d.bytes, sealed: text(d.delta), gen: d.walGen, key: d.key })),
+    ops: (rows.ops ?? []).map((o) => ({ id: o.docId, gen: o.gen, op: text(o.op) })),
     holds: rows.holds ?? [],
     previews: (rows.previews ?? []).filter((p) => p.path.startsWith('remote:')).length,
   }
@@ -312,9 +409,9 @@ async function storedUntil(ok, what) {
   let s
   for (const until = Date.now() + 15_000; Date.now() < until; await page.waitForTimeout(100)) {
     s = await stored()
-    if (ok(s)) return s
+    if (await ok(s)) return s
   }
-  throw new Error(`Timed out waiting until ${what}: ${JSON.stringify({ ...s, all: undefined })}`)
+  throw new Error(`Timed out waiting until ${what}: ${JSON.stringify({ ...s, all: undefined, edits: undefined })}`)
 }
 /** Pieces of the file as it's compressed: its own, and what deflate makes of its text. */
 async function packed(bytes) {
@@ -323,7 +420,10 @@ async function packed(bytes) {
 }
 async function nothingOf(name, bytes, s) {
   const near = [MARKER, Buffer.from(MARKER).toString('base64').slice(2, 18), 'Paragraph 150 of']
-  const found = [...near, ...(isZip(bytes) ? await packed(bytes) : (await packed(bytes)).slice(3))].filter((x) => s.all.includes(x))
+  const found = [...near, ...(isZip(bytes) ? await packed(bytes) : (await packed(bytes)).slice(3))].filter((x) => s.all.includes(x) || s.edits.includes(x))
+  // Of what was typed, only the key makes sense.
+  const typed = s.all.match(new RegExp(CLEAR))
+  if (typed) found.push(typed[0])
   check(`${name}: nothing of the file is stored on this computer`, !found.length && !s.docs.some((d) => d.bytes), JSON.stringify(found))
 }
 const dialog = () => page.locator('.dialog')
@@ -338,17 +438,35 @@ function gate(cmd) {
   const reached = new Promise((r) => (server.arrived[cmd] = r))
   return { reached, open: () => (delete server.gate[cmd], delete server.arrived[cmd], open()) }
 }
+/** Keeps the rows from being written until `open()`, by a transaction of another connection that doesn't end. */
+async function lockRows() {
+  await page.evaluate(async () => {
+    const db = await new Promise((ok) => (indexedDB.open('writan-recovery').onsuccess = (e) => ok(e.target.result)))
+    const store = db.transaction('docs', 'readwrite').objectStore('docs')
+    window.__locked = true
+    await new Promise((ok) => {
+      const again = () => {
+        ok()
+        if (window.__locked) store.get('none').onsuccess = again
+        else db.close()
+      }
+      store.get('none').onsuccess = again
+    })
+  })
+  return { open: () => page.evaluate(() => void (window.__locked = false)) }
+}
 const save = () => page.evaluate(() => void window.__workspace.useWorkspace.getState().save(undefined, { quiet: true }).catch(() => {}))
 /** Everything saved, closed and as it was at the start. */
 async function clean() {
   for (const cmd of Object.keys(server.gate)) delete server.gate[cmd]
   if (!server.online) await reachable(true)
-  await page.evaluate(async () => {
+  const close = () => page.evaluate(async () => {
     const { useWorkspace } = window.__workspace
     useWorkspace.setState((s) => ({ tabs: s.tabs.map((t) => ({ ...t, dirty: false, recovered: false, waiting: undefined })) }))
     for (const t of [...useWorkspace.getState().tabs]) await useWorkspace.getState().closeTab(t.id)
   })
-  await storedUntil((s) => !s.docs.length && !s.ops.length && !s.holds.length, 'nothing is stored')
+  // The last session's tabs can still be on their way after a reload.
+  await storedUntil(async (s) => (await close(), !s.docs.length && !s.ops.length && !s.holds.length && !s.keys), 'nothing is stored')
   server.files = new Map([[MD, markdown], [OTHER, Buffer.from('# Other\n')], [DOCX, docx], [CSV, csv]])
   server.versions.clear()
   server.log = []
@@ -360,10 +478,12 @@ const kinds = [
   { name: 'Markdown', path: MD, bytes: markdown, type: typeMd },
   { name: 'Word', path: DOCX, bytes: docx, type: typeDocx },
 ]
-/** Runs the parts named on the command line, or all. */
-const wanted = process.argv.slice(2)
+/** About keys, and edits that are saved, moved or discarded while they're being stored. server-unsaved-races.mjs runs these, since all together would take longer than a browser test may in CI. */
+const RACES = ['keys', 'stale', 'moved', 'unread', 'rounds', 'discard', 'stuck', 'pdf', 'part', 'elsewhere', 'reload']
+/** Runs the parts named on the command line, or all but those. */
+const wanted = process.argv.includes('--races') ? RACES : process.argv.slice(2)
 async function part(name, run) {
-  if (wanted.length && !wanted.includes(name)) return
+  if (wanted.length ? !wanted.includes(name) : RACES.includes(name)) return
   await clean()
   try {
     await run()
@@ -435,7 +555,7 @@ try {
       await type('FIRSTEDIT ')
       let s = await storedUntil((s) => s.docs.length === 1 && s.holds.some((h) => h.placed), 'the edit is stored')
       await nothingOf(`${name}, first edit`, bytes, s)
-      check(`${name}: the edit is stored on the version it was made on`, s.docs[0].base === sha(bytes) && s.docs[0].server === true && s.all.includes('FIRSTEDIT'))
+      check(`${name}: the edit is stored on the version it was made on`, s.docs[0].base === sha(bytes) && s.docs[0].server === true && s.edits.includes('FIRSTEDIT'))
       check(`${name}: the server holds that version`, server.holds.has(`${path} ${sha(bytes)}`))
 
       // The editor can't give a list of its edits: a delta then, not a snapshot.
@@ -445,7 +565,7 @@ try {
         if (e.takeRecoveryDelta) e.takeRecoveryDelta = () => null
       })
       await type('SECONDEDIT ')
-      s = await storedUntil((s) => s.docs[0]?.delta > 0 && s.all.includes('SECONDEDIT'), 'a delta is stored')
+      s = await storedUntil((s) => s.docs[0]?.delta > 0 && s.edits.includes('SECONDEDIT'), 'a delta is stored')
       await nothingOf(`${name}, as a delta`, bytes, s)
 
       put(path, Buffer.concat([bytes]))
@@ -456,7 +576,7 @@ try {
       check(`${name}: and unsaved`, (await tab(path)).dirty)
 
       await type('THIRDEDIT ')
-      s = await storedUntil((s) => s.all.includes('THIRDEDIT'), 'the third edit is stored')
+      s = await storedUntil((s) => s.edits.includes('THIRDEDIT'), 'the third edit is stored')
       await nothingOf(`${name}, after recovery`, bytes, s)
       await crash(path)
       await ready(path)
@@ -470,7 +590,7 @@ try {
         await page.waitForFunction((p) => !window.__workspace.useWorkspace.getState().tabs.find((t) => t.path === p).dirty, at(path), { timeout: 4000 }).catch(() => {})
       }
       const now = () => `${path} ${sha(server.files.get(path))}`
-      await storedUntil((s) => !s.docs.length && !s.ops.length && s.holds.length === 1 && server.holds.size === 1 && server.holds.has(now()), 'the save clears it')
+      await storedUntil((s) => !s.docs.length && !s.ops.length && !s.keys && s.holds.length === 1 && server.holds.size === 1 && server.holds.has(now()), 'the save clears it')
       check(`${name}: a save clears them, and only the version the open tab has now is held`, sha(server.files.get(path)) !== sha(bytes))
     })
 
@@ -479,19 +599,21 @@ try {
       ['write_file', 'before the app hears of it'],
       ['unsaved_hold', 'before the new version is held'],
       ['unsaved_diff', 'before the edits are on the new version'],
+      ['unsaved_key_new', 'before the new version’s key is used'],
+      ['unsaved_key_delete', 'before the old key is deleted'],
       ['unsaved_release', 'before the old version is let go'],
       [null, 'after all of it'],
     ]) {
       await part(`save-${name}-${cmd}`, async () => {
         await openFile(path)
         await type('FIRSTEDIT ')
-        await storedUntil((s) => s.docs.length === 1 && s.all.includes('FIRSTEDIT') && s.holds.some((h) => h.placed), 'the first edit is stored')
+        await storedUntil((s) => s.docs.length === 1 && s.edits.includes('FIRSTEDIT') && s.holds.some((h) => h.placed), 'the first edit is stored')
         const landed = gate('write_file')
         await save()
         await landed.reached
         const saved = sha(server.files.get(path))
         await type('NEWEREDIT ')
-        await storedUntil((s) => s.all.includes('NEWEREDIT'), 'the newer edit is stored')
+        await storedUntil((s) => s.edits.includes('NEWEREDIT'), 'the newer edit is stored')
         if (cmd !== 'write_file') {
           const stop = cmd && gate(cmd)
           landed.open()
@@ -499,7 +621,7 @@ try {
           else await storedUntil((s) => s.docs[0]?.base === saved && s.holds.length === 1, 'the edits are on the new version')
         }
         const s = await stored()
-        const moved = cmd === 'unsaved_release' || cmd === null
+        const moved = ['unsaved_release', 'unsaved_key_delete', null].includes(cmd)
         check(`${name}, crash ${step}: the edits are on the ${moved ? 'new' : 'old'} version`, s.docs.length === 1 && s.docs[0].base === (moved ? saved : sha(bytes)))
         check(`${name}, crash ${step}: which the server holds`, server.holds.has(`${path} ${s.docs[0].base}`))
         await nothingOf(`${name}, crash ${step}`, bytes, s)
@@ -508,17 +630,406 @@ try {
         await ready(path)
         const text = await content(path)
         check(`${name}, crash ${step}: every edit is back, once`, times(text, 'FIRSTEDIT') === 1 && times(text, 'NEWEREDIT') === 1 && times(text, MARKER) === 1, `${times(text, 'FIRSTEDIT')} ${times(text, 'NEWEREDIT')} ${times(text, MARKER)}`)
-        await storedUntil((s) => s.holds.length === 1 && server.holds.size === 1, 'only the version in use is held')
-        check(`${name}, crash ${step}: no other version stays held`, true)
+        await storedUntil((s) => s.holds.length === 1 && server.holds.size === 1 && s.keys === 1, 'only the version in use is held')
+        check(`${name}, crash ${step}: no other version stays held, and no other key is left`, laptop.keys.has((await stored()).docs[0].key))
       })
     }
   }
+
+  await part('keys', async () => {
+    const view = page.locator('.view[data-active="true"]')
+    const kept = () => storedUntil((s) => s.docs.length === 1 && s.edits.includes('KEYEDIT') && s.holds.some((h) => h.placed), 'the edit is stored')
+
+    await openFile(MD)
+    let stop = gate('unsaved_key_new')
+    await typeMd('KEYEDIT ')
+    await stop.reached
+    check('the key is there before anything it’s for', laptop.keys.size === 1 && !(await stored()).docs.length)
+    for (const c of Object.keys(server.gate)) delete server.gate[c]
+    await crash(MD)
+    await ready(MD)
+    await storedUntil((s) => !s.keys, 'the key is deleted')
+    check('a crash with a key and no row: the file opens as it is, and the key goes', !(await tab(MD)).dirty && (await content(MD)) === markdown.toString())
+
+    stop = gate('unsaved_key_new')
+    await typeMd('KEYEDIT ')
+    await stop.reached
+    await save()
+    await page.waitForFunction((p) => !window.__workspace.useWorkspace.getState().tabs.find((t) => t.path === p).dirty, at(MD))
+    stop.open()
+    await page.waitForTimeout(500)
+    await storedUntil((s) => !s.docs.length && !s.ops.length && !s.keys, 'nothing is stored')
+    check('a save that lands while the edit is being encrypted leaves neither a row nor a key', server.files.get(MD).toString().includes('KEYEDIT'))
+
+    put(MD, markdown)
+    await crash(MD)
+    await ready(MD)
+    await typeMd('KEYEDIT ')
+    await kept()
+    stop = gate('unsaved_key_delete')
+    await save()
+    await stop.reached
+    let s = await stored()
+    check('a save deletes the row, then the key, then lets the version go', !s.docs.length && !s.ops.length && s.keys === 1 && server.holds.has(`${MD} ${sha(markdown)}`))
+    for (const c of Object.keys(server.gate)) delete server.gate[c]
+    await crash(MD)
+    await ready(MD)
+    await storedUntil((s) => !s.keys && s.holds.length === 1 && server.holds.size === 1, 'the key and the version go')
+    check('a crash with the row gone and its key still there: the file opens as it was saved', !(await tab(MD)).dirty && times(await content(MD), 'KEYEDIT') === 1)
+
+    for (const [what, harm] of [['missing', () => laptop.keys.clear()], ['another one', () => laptop.keys.forEach((_, k) => laptop.keys.set(k, randomBytes(32)))]]) {
+      put(MD, markdown)
+      await crash(MD)
+      await ready(MD)
+      await typeMd('KEYEDIT ')
+      const { docs } = await kept()
+      harm()
+      await crash(MD)
+      await view.getByText('Your unsaved edits couldn’t be put back').waitFor()
+      check(`key ${what}: the tab says so, instead of an empty document`, /key/.test(await view.textContent()) && (await tab(MD)).waiting?.state === 'failed', await view.textContent())
+      s = await stored()
+      check(`key ${what}: the edits stay as they are`, s.docs.length === 1 && s.docs[0].key === docs[0].key && s.docs[0].delta === docs[0].delta)
+      await picture(`key-${what.split(' ')[0]}`)
+      await view.getByRole('button', { name: 'Discard edits' }).click()
+      await ready(MD)
+      await storedUntil((s) => !s.docs.length && !s.keys, 'they are deleted')
+      check(`key ${what}: discarding them opens the file as it is`, (await content(MD)) === markdown.toString() && !(await tab(MD)).dirty)
+    }
+
+    await typeMd('KEYEDIT ')
+    await kept()
+    await page.evaluate(() => sessionStorage.setItem('noRecovery', '1'))
+    await crash(MD)
+    await ready(MD)
+    await page.waitForTimeout(500)
+    check('a launch that can’t read what’s stored keeps the keys', laptop.keys.size === 1)
+    await page.evaluate(() => {
+      sessionStorage.removeItem('noRecovery')
+      window.__readable = true
+    })
+    await crash(MD)
+    await ready(MD)
+    check('and the next one has the edits back', times(await content(MD), 'KEYEDIT') === 1)
+    await save()
+    await storedUntil((s) => !s.docs.length && !s.keys, 'the save clears it')
+
+    laptop.readOnly = true
+    await typeMd('KEYEDIT ')
+    await dialog().waitFor()
+    const text = await dialog().textContent()
+    check('when no key can be written, it says the edits can’t be kept', /“notes” can’t be kept on this computer/.test(text) && /Read-only file system/.test(text), text)
+    await picture('key-not-written', '.dialog')
+    await dialog().getByRole('button').click()
+    s = await stored()
+    check('and stores nothing', !s.docs.length && !s.ops.length && !s.keys)
+    await reachable(false)
+    await page.evaluate(() => window.__fake.emit('menu', 'quit'))
+    await dialog().waitFor()
+    check('nor says so when quitting', !/are kept on this computer/.test(await dialog().textContent()), await dialog().textContent())
+    await dialog().getByRole('button', { name: 'Cancel' }).click()
+    await reachable(true)
+    laptop.readOnly = false
+    await storedUntil((s) => s.docs.length === 1 && s.edits.includes('KEYEDIT'), 'it’s stored once a key can be written')
+    check('once one can be, the edits are kept', true)
+  })
+
+  await part('stale', async () => {
+    // Word's document is freed when recovery replaces the one the session had already opened.
+    await openFile(DOCX)
+    await typeDocx('KEYEDIT ')
+    await storedUntil((s) => s.docs.length === 1 && s.holds.some((h) => h.placed), 'the edit is stored')
+    await page.evaluate(() => sessionStorage.setItem('slowRecovery', '1'))
+    await crash(DOCX)
+    await page.waitForFunction((p) => {
+      const { useWorkspace, getEditor } = window.__workspace
+      const t = useWorkspace.getState().tabs.find((t) => t.path === p)
+      return !t.dirty && (window.__early = getEditor(t.id)) && window.__docxEditor
+    }, at(DOCX))
+    await page.waitForFunction((p) => window.__workspace.useWorkspace.getState().tabs.some((t) => t.path === p && t.dirty && !t.waiting), at(DOCX))
+    await ready(DOCX)
+    const said = await page.evaluate(() => window.__early.getBytes().then(() => 'bytes', (err) => String(err)))
+    check('an editor whose document was replaced says so, and doesn’t use the freed one', /still loading/.test(said), said)
+    check('the one that replaced it has the edit', (await content(DOCX)).includes('KEYEDIT'))
+    await page.evaluate(() => sessionStorage.removeItem('slowRecovery'))
+  })
+
+  await part('moved', async () => {
+    // Save As to the server while what was to be stored of a file from here waits its turn, behind another tab's.
+    const local = (path) => page.waitForFunction((p) => {
+      const { useWorkspace, getEditor } = window.__workspace
+      const t = useWorkspace.getState().tabs.find((t) => t.path === p)
+      return t && getEditor(t.id) && (t.kind !== 'docx' || (window.__docxEditor && !window.__docxEditor.progressive))
+    }, path)
+    const show = (path) => page.evaluate((p) => {
+      const ws = window.__workspace.useWorkspace.getState()
+      ws.activate(ws.tabs.find((t) => t.path === p).id)
+    }, path)
+    for (const [what, path, type, before] of [['snapshot', LOCAL, typeMd, false], ['first op-log', HERE, typeDocx, false], ['op-log entry', HERE, typeDocx, true]]) {
+      await clean()
+      await openFile(OTHER)
+      await page.evaluate((p) => window.__workspace.useWorkspace.getState().openPaths([p]), path)
+      await local(path)
+      if (before) {
+        await type('here ')
+        await storedUntil((s) => s.docs.length === 1, 'the file from here is stored')
+      }
+      await activate(OTHER)
+      await typeMd('CSVEDIT ')
+      await storedUntil((s) => s.docs.some((d) => d.server), 'the other tab is stored')
+      const lock = await lockRows()
+      // This one waits for the rows, and everything after it for this one.
+      await typeMd('CSVEDIT ')
+      await page.waitForTimeout(1300)
+      await show(path)
+      await type('KEYEDIT ')
+      await page.waitForTimeout(1300)
+      const landed = gate('write_file')
+      const to = `/home/eli/moved-${what.replace(' ', '-')}${path === HERE ? '.docx' : '.md'}`
+      await page.evaluate((to) => {
+        window.__fake.savePath = to
+        void window.__workspace.useWorkspace.getState().save(undefined, { saveAs: true })
+      }, at(to))
+      await landed.reached
+      await type('NEWEREDIT ')
+      landed.open()
+      await page.waitForFunction((p) => window.__workspace.useWorkspace.getState().tabs.some((t) => t.path === p && t.dirty), at(to))
+      const start = written.length
+      await lock.open()
+      const s = await storedUntil((s) => s.docs.some((d) => d.path === at(to) && d.server) && s.edits.includes('NEWERED'), 'its newer edit is stored')
+      check(`Save As to a server while a ${what} waits: nothing of it is stored in the clear`, written.length === start && !s.docs.some((d) => d.bytes), JSON.stringify(written.slice(start)))
+      await crash(to)
+      await ready(to)
+      check(`Save As to a server while a ${what} waits: a crash loses nothing`, times(await content(to), 'KEYEDIT') === 1 && times(await content(to), 'NEWEREDIT') === 1)
+    }
+  })
+
+  await part('elsewhere', async () => {
+    // Save As from one file on the server to another while the first edit's key is being made.
+    const to = '/home/eli/elsewhere.md'
+    await openFile(MD)
+    const stop = gate('unsaved_key_new')
+    await typeMd('KEYEDIT ')
+    await stop.reached
+    const landed = gate('write_file')
+    await page.evaluate((to) => {
+      window.__fake.savePath = to
+      void window.__workspace.useWorkspace.getState().save(undefined, { saveAs: true })
+    }, at(to))
+    await landed.reached
+    await typeMd('NEWEREDIT ')
+    landed.open()
+    await page.waitForFunction((p) => window.__workspace.useWorkspace.getState().tabs.some((t) => t.path === p && t.dirty), at(to))
+    await page.evaluate(() => (window.__rows = []))
+    stop.open()
+    await storedUntil((s) => s.docs.length === 1 && s.docs[0].path === at(to) && s.edits.includes('NEWERED') && s.keys === 1, 'the edit is stored for the new file')
+    const rows = await page.evaluate(() => window.__rows)
+    check('edits of a file that Save As moved meanwhile are stored for where it is now', rows.every((r) => r.path === at(to)), JSON.stringify(rows))
+    await crash(to)
+    await ready(to)
+    check('and come back there, once', times(await content(to), 'KEYEDIT') === 1 && times(await content(to), 'NEWEREDIT') === 1)
+  })
+
+  await part('part', async () => {
+    // The op-log has an entry this engine can't apply, from a newer Writan say.
+    const XLSX = '/home/eli/budget.xlsx'
+    const PPTX = '/home/eli/deck.pptx'
+    server.files.set(XLSX, readFileSync(new URL('../samples/L1-layout-check.xlsx', import.meta.url)))
+    server.files.set(PPTX, readFileSync(new URL('../samples/L1-layout-check.pptx', import.meta.url)))
+    const typeSheet = (text) => page.evaluate((text) => window.__sheets.run({ cmd: 'input', sheet: 0, row: 30, col: 1, text }), text)
+    const typeSlide = (text) => page.evaluate((text) => window.__slides.run({ cmd: 'notes', index: 0, text }), text)
+    for (const [name, path, type, engine] of [['Word', DOCX, typeDocx, '__docxEditor'], ['Excel', XLSX, typeSheet, '__sheets'], ['PowerPoint', PPTX, typeSlide, '__slides']]) {
+      const original = server.files.get(path)
+      await openFile(path)
+      await page.waitForFunction((e) => window[e], engine)
+      await type('KEYEDIT ')
+      let s = await storedUntil((s) => s.docs.length === 1 && s.ops.length === 1 && s.holds.some((h) => h.placed), 'the edit is stored')
+      const iv = randomBytes(12)
+      const seal = createCipheriv('aes-256-gcm', laptop.keys.get(s.docs[0].key), iv)
+      const op = Buffer.concat([iv, seal.update('{"steps":[{"a newer Writan":1}],"media":null,"extra":null}'), seal.final(), seal.getAuthTag()]).toString('base64')
+      await page.evaluate(async (op) => {
+        const db = await new Promise((ok) => (indexedDB.open('writan-recovery-wal').onsuccess = (e) => ok(e.target.result)))
+        const store = db.transaction('ops', 'readwrite').objectStore('ops')
+        const [first] = await new Promise((ok) => (store.getAll().onsuccess = (e) => ok(e.target.result)))
+        await new Promise((ok) => (store.put({ ...first, seq: first.seq + 1, op: Uint8Array.from(atob(op), (c) => c.charCodeAt(0)) }).onsuccess = ok))
+        db.close()
+      }, op)
+      await page.evaluate(() => sessionStorage.setItem('autosave', '1'))
+      await crash(path)
+      const said = await dialog().waitFor({ timeout: 8000 }).then(() => dialog().textContent(), () => 'nothing')
+      check(`${name}, part of the edits: it says that some are missing`, /not all of them/.test(said), said)
+      if (said !== 'nothing') {
+        await picture(`part-${name}`, '.dialog')
+        await click('OK')
+      }
+      await page.waitForTimeout(2500)
+      check(`${name}, part of the edits: the server’s file isn’t touched`, server.files.get(path) === original)
+      s = await stored()
+      check(`${name}, part of the edits: the whole log stays, with its key`, s.docs.length === 1 && s.ops.length === 2 && s.keys === 1 && s.edits.includes('a newer Writan'), JSON.stringify([s.docs, s.ops, s.keys]))
+      await page.waitForFunction((e) => window[e], engine)
+      await type('SECONDEDIT ')
+      await page.waitForTimeout(2500)
+      s = await stored()
+      check(`${name}, part of the edits: nor does typing change that`, server.files.get(path) === original && s.ops.length === 2)
+      const slow = gate('write_file')
+      await save()
+      await slow.reached
+      check(`${name}, part of the edits: until the person saves it`, server.files.get(path) !== original)
+      const saved = sha(server.files.get(path))
+      await type('THIRDEDIT ')
+      await page.waitForTimeout(1500)
+      slow.open()
+      // Autosave would soon clear it.
+      const next = gate('write_file')
+      s = await storedUntil((s) => s.docs[0]?.base === saved && s.edits.includes('THIR'), 'what was typed during the save is kept, on what was saved').catch(() => null)
+      check(`${name}, part of the edits: what’s typed while that save is under way is kept`, !!s, s ? '' : JSON.stringify(await stored().then((s) => [s.docs, s.ops, s.edits.slice(0, 600)])) + saved)
+      next.open()
+      for (const until = Date.now() + 10_000; !(await storedText(path)).includes('THIRDEDIT') && Date.now() < until; ) await page.waitForTimeout(100)
+      check(`${name}, part of the edits: and autosaved again`, (await storedText(path)).includes('THIRDEDIT'))
+      await page.evaluate(() => sessionStorage.removeItem('autosave'))
+      await crash()
+      await clean()
+      server.files.set(XLSX, readFileSync(new URL('../samples/L1-layout-check.xlsx', import.meta.url)))
+      server.files.set(PPTX, readFileSync(new URL('../samples/L1-layout-check.pptx', import.meta.url)))
+    }
+  })
+
+  await part('unread', async () => {
+    // The rows can be read at launch, and their op-log can't.
+    await openFile(DOCX)
+    await typeDocx('LOSTEDIT ')
+    await storedUntil((s) => s.docs.length === 1 && s.ops.length === 1 && s.holds.some((h) => h.placed), 'the edit is stored')
+    await page.evaluate((p) => window.__workspace.useWorkspace.getState().openPaths([p]), HERE)
+    await page.waitForFunction((p) => window.__workspace.useWorkspace.getState().tabs.some((t) => t.path === p && !t.deferred), HERE)
+    await page.waitForFunction(() => !/ZEBRA/.test(document.querySelector('.view[data-active="true"]')?.textContent ?? 'ZEBRA') && window.__docxEditor)
+    await typeDocx('here too ')
+    const before = await storedUntil((s) => s.docs.length === 2 && s.ops.length === 2, 'both are stored')
+    await page.evaluate(() => sessionStorage.setItem('noOps', '1'))
+    await crash()
+    await dialog().waitFor()
+    const text = await dialog().textContent()
+    check('an op-log that can’t be read: it says which edits couldn’t be', /Couldn’t read your unsaved changes to/.test(text) && text.includes('“report”') && text.includes('“Library Update”') && /still kept/.test(text), text)
+    await picture('unread', '.dialog')
+    await click('OK')
+    await page.waitForTimeout(1500)
+    await page.evaluate(() => (window.__readable = true))
+    const s = await stored()
+    check('an op-log that can’t be read: everything stays as it was', JSON.stringify([s.docs, s.ops, s.keys]) === JSON.stringify([before.docs, before.ops, before.keys]), JSON.stringify([s.docs, s.ops, s.keys]))
+    check('and the server still holds the version', server.holds.has(`${DOCX} ${sha(docx)}`))
+    await page.evaluate(() => sessionStorage.removeItem('noOps'))
+    await crash(DOCX)
+    await ready(DOCX)
+    check('the next launch has them back', (await content(DOCX)).includes('LOSTEDIT') && (await stored()).docs.length === 2)
+  })
+
+  await part('rounds', async () => {
+    // Saved, and typed in again, while the first round's document is still being made into a delta.
+    await openFile(MD)
+    const stop = gate('unsaved_diff')
+    await typeMd('FIRSTEDIT ')
+    await stop.reached
+    await save()
+    await page.waitForFunction((p) => !window.__workspace.useWorkspace.getState().tabs.find((t) => t.path === p).dirty, at(MD))
+    await typeMd('SECONDEDIT ')
+    await page.evaluate(() => (window.__rows = []))
+    stop.open()
+    await storedUntil((s) => s.docs.length === 1 && s.edits.includes('SECONDEDIT'), 'the second round is stored')
+    const bases = await page.evaluate(() => window.__rows)
+    check('a delta of edits that were saved meanwhile isn’t stored', bases.every(({ base }) => base === sha(server.files.get(MD))), JSON.stringify(bases))
+  })
+
+  await part('discard', async () => {
+    // Quitting without them while they're being stored for the first time, for a moment or for longer than Writan waits.
+    for (const [how, held, closed] of [['', 300], [', slowly,', 5500], [', slowly, in a tab closed before that,', 5500, true]]) {
+    await clean()
+    await openFile(MD)
+    const lock = await lockRows()
+    await typeMd('LOSTEDIT ')
+    for (const until = Date.now() + 5000; !laptop.keys.size && Date.now() < until; ) await page.waitForTimeout(50)
+    await page.waitForTimeout(300)
+    if (closed) await page.evaluate(() => void window.__workspace.useWorkspace.getState().closeTab())
+    else await page.evaluate(() => window.__fake.emit('menu', 'quit'))
+    await dialog().waitFor()
+    await dialog().getByRole('button', { name: /Don.t Save/ }).click()
+    if (closed) {
+      await page.waitForFunction(() => !window.__workspace.useWorkspace.getState().tabs.length)
+      await page.evaluate(() => window.__fake.emit('menu', 'quit'))
+    }
+    await page.waitForTimeout(held)
+    await lock.open()
+    await page.waitForFunction(() => window.__remote.quit === 1)
+    await page.waitForTimeout(500)
+    const s = await stored()
+    check(`edits discarded while they were${how} being stored are gone`, !s.docs.length && !s.ops.length && !s.keys, JSON.stringify([s.docs, s.ops, s.keys]))
+    await crash()
+    await openFile(MD)
+    check('and don’t come back', !(await tab(MD)).dirty && !(await content(MD)).includes('LOSTEDIT'))
+    }
+  })
+
+  await part('reload', async () => {
+    // The app's own files have just changed: what isn't loaded by now can't be.
+    await openFile(MD)
+    await page.route(/recoveryQuit/, (r) => r.abort())
+    await typeMd('KEYEDIT ')
+    await Promise.all([page.waitForEvent('load'), page.evaluate(() => window.__fake.emit('frontend-reload', null))])
+    await page.unroute(/recoveryQuit/)
+    await page.waitForFunction((p) => window.__workspace?.useWorkspace.getState().tabs.some((t) => t.path === p && t.dirty), at(MD), { timeout: 8000 }).catch(() => {})
+    await ready(MD)
+    check('a reload keeps the last edits without loading anything', (await content(MD)).includes('KEYEDIT'))
+  })
+
+  await part('stuck', async () => {
+    await openFile(MD)
+    for (const last of [false, true]) {
+      if (!last) laptop.stuck = 1
+      await typeMd('KEYEDIT ')
+      await storedUntil((s) => s.docs.length === 1, 'the edit is stored')
+      await save()
+      await storedUntil((s) => !s.docs.length && s.keys === (last ? 0 : 1), 'the keys are as they should be')
+    }
+    check('a key that couldn’t be deleted goes with the next one', !laptop.keys.size)
+    laptop.stuck = 1
+    await typeMd('KEYEDIT ')
+    await storedUntil((s) => s.docs.length === 1, 'the edit is stored')
+    await save()
+    await storedUntil((s) => !s.docs.length && s.keys === 1, 'its key is still there')
+    await crash(MD)
+    await ready(MD)
+    await storedUntil((s) => !s.keys, 'the launch deletes it')
+    check('or at the next launch', !(await tab(MD)).dirty)
+  })
+
+  await part('pdf', async () => {
+    server.files.set(PDF, readFileSync(new URL('../samples/dark-pages.pdf', import.meta.url)))
+    const original = server.files.get(PDF)
+    await openFile(PDF)
+    const turn = page.locator('.view[data-active="true"]').getByRole('button', { name: /Rotate.*(right|clockwise)/i }).first()
+    if (!(await turn.count())) await page.evaluate(() => window.__workspace.useWorkspace.getState().toggleRight('pdf'))
+    // As a delta, not a list of edits: replaying those counts as editing by itself.
+    await page.evaluate(() => {
+      const { getEditor, useWorkspace } = window.__workspace
+      getEditor(useWorkspace.getState().activeId).takeRecoveryDelta = () => null
+    })
+    await turn.click()
+    await storedUntil((s) => s.docs[0]?.delta > 0 && !s.ops.length && s.holds.some((h) => h.placed), 'the turned page is stored')
+    await page.evaluate(() => sessionStorage.setItem('autosave', '1'))
+    // Slower than autosave: it has to start from when the editor has them, not from when the tab is back.
+    const slow = gate('unsaved_apply')
+    await crash(PDF)
+    await slow.reached
+    await page.waitForTimeout(2500)
+    slow.open()
+    for (const until = Date.now() + 15_000; server.files.get(PDF) === original && Date.now() < until; ) await page.waitForTimeout(100)
+    check('a PDF’s edits that come back are saved by themselves', server.files.get(PDF) !== original && /\/Rotate 90/.test(server.files.get(PDF).toString('latin1')))
+    await page.evaluate(() => sessionStorage.removeItem('autosave'))
+    await crash()
+  })
 
   await part('csv', async () => {
     await openFile(CSV)
     await page.waitForFunction(() => window.__sheets)
     await page.evaluate(() => window.__sheets.run({ cmd: 'input', sheet: 0, row: 3, col: 1, text: 'CSVEDIT' }))
-    const s = await storedUntil((s) => s.docs.length === 1 && s.all.includes('CSVEDIT') && s.holds.some((h) => h.placed), 'the edit is stored')
+    const s = await storedUntil((s) => s.docs.length === 1 && s.edits.includes('CSVEDIT') && s.holds.some((h) => h.placed), 'the edit is stored')
     await nothingOf('CSV', csv, s)
     await crash(CSV)
     await ready(CSV)
@@ -597,7 +1108,7 @@ try {
     check('and after another launch', !!(await tab(OTHER)) && (await tab(MD)).dirty)
     await activate(OTHER)
     await view.getByText('“other” opens when bbb can be reached.').waitFor()
-    check('the edits are still stored', (await stored()).all.includes('AWAYEDIT'))
+    check('the edits are still stored', (await stored()).edits.includes('AWAYEDIT'))
     await reachable(true)
     await ready(MD)
     await ready(OTHER)
@@ -635,7 +1146,7 @@ try {
     await view.getByRole('button', { name: 'Keep edits' }).click()
     await ready(MD)
     check('Keep edits opens the file as it is now', (await content(MD)).includes('Somebody') && !(await tab(MD)).dirty)
-    check('with the edits still stored', (await stored()).all.includes('LOSTEDIT'))
+    check('with the edits still stored', (await stored()).edits.includes('LOSTEDIT'))
     await crash(MD)
     await view.getByRole('button', { name: 'Discard edits' }).waitFor()
     check('and offered again the next time', true)
@@ -648,7 +1159,7 @@ try {
     await view.getByRole('button', { name: 'Discard edits' }).click()
     await ready(MD)
     await storedUntil((s) => !s.docs.length, 'they are deleted')
-    check('Discard edits deletes them and opens the file', !(await tab(MD)).dirty && !(await stored()).all.includes('LOSTEDIT'))
+    check('Discard edits deletes them and opens the file', !(await tab(MD)).dirty && !(await stored()).edits.includes('LOSTEDIT'))
   })
 
   await part('close', async () => {
@@ -756,10 +1267,12 @@ try {
     await activate(MD)
     await typeMd('QUITEDIT ')
     const quit = () => page.evaluate(() => window.__fake.emit('menu', 'quit'))
+    const asked = Date.now()
     await quit()
     await dialog().waitFor()
+    const took = Date.now() - asked
     const text = await dialog().textContent()
-    check('quitting says the changes are kept', text.includes('Quit before bbb has your changes?') && text.includes('Your changes to 2 files are kept on this computer and come back'), text)
+    check('quitting says the changes are kept', text.includes('Quit before bbb has your changes?') && text.includes('Your changes to 2 files are kept on this computer and come back'), `${text} after ${took} ms`)
     check('with Quit and Cancel', JSON.stringify(await dialog().getByRole('button').allTextContents()) === JSON.stringify(['Cancel', 'Quit']))
     await picture('quit', '.dialog')
     await click('Cancel')
@@ -769,7 +1282,7 @@ try {
     await click('Quit')
     await page.waitForFunction(() => window.__remote.quit === 1)
     const s = await stored()
-    check('the edits are still stored', s.docs.length === 2 && s.all.includes('QUITEDIT'))
+    check('the edits are still stored', s.docs.length === 2 && s.edits.includes('QUITEDIT'))
     await nothingOf('After quitting', docx, s)
     server.online = true
     await crash(MD)
@@ -791,7 +1304,18 @@ try {
     await reachable(true)
     await page.waitForFunction((p) => !window.__workspace.useWorkspace.getState().tabs.find((t) => t.path === p).dirty, at(MD))
     check('coming back online runs it at once', server.files.get(MD).toString().includes('AUTOEDIT'))
-    await page.waitForTimeout(6000)
+    // Recovered edits save themselves too, also in a tab nobody has looked at.
+    await openFile(OTHER)
+    await reachable(false)
+    await typeMd('AUTOEDIT ')
+    await activate(MD)
+    await typeMd('SECONDEDIT ')
+    await storedUntil((s) => s.docs.length === 2, 'the edits are stored')
+    await crash(MD)
+    await reachable(true)
+    await page.waitForFunction((ps) => window.__workspace.useWorkspace.getState().tabs.filter((t) => ps.includes(t.path) && !t.dirty && !t.waiting).length === 2, [at(MD), at(OTHER)], { timeout: 15_000 }).catch(() => {})
+    check('edits that come back after a crash are saved by themselves', server.files.get(MD).toString().includes('SECONDEDIT') && server.files.get(OTHER).toString().includes('AUTOEDIT'))
+    await page.waitForTimeout(3000)
     check('no preview of a server’s file is stored', (await stored()).previews === 0)
     await page.evaluate(() => sessionStorage.removeItem('autosave'))
     await crash()
@@ -805,7 +1329,7 @@ try {
     await page.evaluate(() => window.__workspace.useWorkspace.getState().duplicateTab())
     await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs.length === 2)
     await typeMd('INCOPY ')
-    let s = await storedUntil((s) => s.docs.length === 2 && s.all.includes('INCOPY'), 'the duplicate is stored')
+    let s = await storedUntil((s) => s.docs.length === 2 && s.edits.includes('INCOPY'), 'the duplicate is stored')
     await nothingOf('A duplicate', markdown, s)
     await page.evaluate((near) => window.__workspace.useWorkspace.getState().openUnsaved(new TextEncoder().encode('ZEBRA-QUARTZ-1187 converted'), 'converted.md', { near }), at(MD))
     await typeMd('INCONVERTED ')
@@ -813,6 +1337,7 @@ try {
     s = await stored()
     check('a copy of a server’s file that isn’t a file yet isn’t stored', !s.all.includes('INCONVERTED') && s.docs.length === 2)
   })
+  check('nothing was ever written to the page’s storage in the clear', !written.length, JSON.stringify(written.slice(0, 5)))
 } catch (err) {
   check('run finished', false, String(err?.stack ?? err))
 } finally {

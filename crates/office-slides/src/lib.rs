@@ -364,6 +364,13 @@ pub(crate) fn resolve_with_templates(doc: &Document, layout: Option<&Template>, 
                 props
             };
             let mut runs: Vec<RunProps> = p.runs().map(|r| resolve_run(&r.props)).collect();
+            // After the text's, each field's (a slide number, a date).
+            runs.extend(p.content.iter().filter_map(|i| match i {
+                Inline::Raw { xml } if xml.is(ns::A, "fld") => {
+                    Some(resolve_run(&xml.child(ns::A, "rPr").map(office_core::formats::dml::read_run_props).unwrap_or_default()))
+                }
+                _ => None,
+            }));
             if p.content.is_empty() {
                 runs.push(resolve_run(p.mark.as_deref().unwrap_or(&RunProps::default())));
             }
@@ -430,6 +437,14 @@ impl<'a> SlideColorMap<'a> {
 
     pub(crate) fn theme(&self) -> Option<&'a Theme> {
         self.theme
+    }
+
+    /// The same mapping onto another theme's colors.
+    pub(crate) fn on_theme<'b>(&self, theme: &'b Theme) -> SlideColorMap<'b>
+    where
+        'a: 'b,
+    {
+        SlideColorMap { theme: Some(theme), slide_map: self.slide_map.clone(), layout_map: self.layout_map, master_map: self.master_map }
     }
 
     pub fn resolve(&self, c: &Color) -> Rgba {
