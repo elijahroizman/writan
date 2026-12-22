@@ -1116,16 +1116,21 @@ function sourceTopLine(view: EditorView) {
 
 /** The addresses of a note's pictures, `![alt](address)` or `![alt][name]` with `[name]: address`. */
 function pictureAddresses(state: EditorState): string[] {
-  const found = new Set<string>()
+  const used: { address?: string; name?: string }[] = []
+  const named = new Map<string, string>()
+  const text = (node: { from: number; to: number }) => state.sliceDoc(node.from, node.to)
+  const key = (label: string) => label.replace(/^!?\[|\]$/g, '').trim().toLowerCase()
   ensureSyntaxTree(state, state.doc.length, 1000)?.iterate({
-    enter: (node) => {
-      const parent = node.name === 'URL' && node.node.parent?.name
-      if (parent !== 'Image' && parent !== 'LinkReference') return
-      const address = state.sliceDoc(node.from, node.to).replace(/^<|>$/g, '')
-      if (IMAGE_EXT.test(address)) found.add(address)
+    enter: ({ name, node }) => {
+      if (name !== 'Image' && name !== 'LinkReference') return
+      const url = node.getChild('URL')
+      const label = node.getChild('LinkLabel')
+      const address = url ? text(url).replace(/^<|>$/g, '') : undefined
+      if (name === 'Image') used.push({ address, name: key(label && label.to - label.from > 2 ? text(label) : text(node).replace(/\[\]$/, '')) })
+      else if (address && label && !named.has(key(text(label)))) named.set(key(text(label)), address)
     },
   })
-  return [...found]
+  return [...new Set(used.map((u) => u.address ?? named.get(u.name!) ?? ''))].filter((a) => IMAGE_EXT.test(a))
 }
 
 async function runPrint(tabId: string) {
