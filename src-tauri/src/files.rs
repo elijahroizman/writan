@@ -68,6 +68,8 @@ fn history_worker() -> &'static std::sync::mpsc::SyncSender<HistoryJob> {
 ///
 /// With `x-expected-sha256`, verifies the existing on-disk file first and
 /// fails with `__WRITAN_CONFLICT__` if it changed externally.
+/// With `x-keep-current`, the file on disk goes into version history first, whether or not
+/// history is on, and nothing is saved if it can't be kept.
 /// With an `x-history` header the save is also kept in version history (see history.rs),
 /// named by the percent-encoded `x-history-label` if there is one.
 #[tauri::command(async)]
@@ -83,8 +85,13 @@ pub fn write_file<R: tauri::Runtime>(
     };
     let no_clobber = header("x-no-clobber").is_some();
     let expected = header("x-expected-sha256");
+    let keep_current = header("x-keep-current").is_some();
     // Another computer's file is saved there, without this computer's version history.
     if let Some((id, there)) = crate::remote::split(&path.to_string_lossy()) {
+        if keep_current {
+            // Its Writan would save without keeping the file, so don't send it.
+            return Err("Writan can’t keep the other version on that computer yet, so nothing was replaced. Choose Keep both instead.".into());
+        }
         return crate::remote::client::block(crate::remote::client::write(
             id.into(),
             there.into(),
@@ -93,16 +100,17 @@ pub fn write_file<R: tauri::Runtime>(
             no_clobber,
         ));
     }
-    if no_clobber {
-        return save_local(&path, bytes, true);
+    if !no_clobber {
+        check_unchanged(&path, expected)?;
     }
-    check_unchanged(&path, expected)?;
     let history = header("x-history").and_then(|_| crate::history::history_root(&app));
     let label = header("x-history-label").map(percent_decode).transpose()?;
-    if let Some(root) = &history {
+    if keep_current {
+        keep_before_replace(crate::history::history_root(&app), &path, expected)?;
+    } else if let Some(root) = &history {
         crate::history::remember_original(root, &path);
     }
-    let digest = save_local(&path, bytes, false)?;
+    let digest = save_local(&path, bytes, no_clobber)?;
     if let Some(root) = history {
         let disk = crate::history::stamp(&path);
         // Pin an already-stored object under history's lock so GC cannot delete it while queued,
@@ -122,6 +130,25 @@ pub fn write_file<R: tauri::Runtime>(
         });
     }
     Ok(digest)
+}
+
+/// Keeps the file at `path` in version history for a save about to replace it. Fails if it can't,
+/// or with `__WRITAN_CONFLICT__` if what's there isn't what was kept and `expected`.
+fn keep_before_replace(
+    root: Option<PathBuf>,
+    path: &Path,
+    expected: Option<&str>,
+) -> Result<(), String> {
+    let kept = root
+        .ok_or_else(|| std::io::Error::other("Writan's data folder is missing"))
+        .and_then(|root| crate::history::keep_current(&root, path))
+        .map_err(|e| {
+            format!("Couldn't keep the version that's there now, so nothing was replaced: {e}")
+        })?;
+    if expected.is_some_and(|e| !e.eq_ignore_ascii_case(&kept)) {
+        return Err("__WRITAN_CONFLICT__".into());
+    }
+    check_unchanged(path, Some(&kept))
 }
 
 /// With `expected`, fails with `__WRITAN_CONFLICT__` unless the file on disk still has that digest.
@@ -620,6 +647,36 @@ mod tests {
         let mut names = vec!["file10.md", "File2.md", "file1.md", "notes.md"];
         names.sort_by(|a, b| natural_cmp(a, b));
         assert_eq!(names, ["file1.md", "File2.md", "file10.md", "notes.md"]);
+    }
+
+    #[test]
+    fn a_replace_keeps_the_version_it_was_asked_about_or_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("history");
+        let file = dir.path().join("notes.md");
+        fs::write(&file, b"theirs").unwrap();
+        let shown = crate::history::sha256_hex(b"theirs");
+        keep_before_replace(Some(root.clone()), &file, Some(&shown)).unwrap();
+        assert_eq!(
+            crate::history::read_object(&root, &shown).unwrap(),
+            b"theirs"
+        );
+
+        // Changed yet again since the person was asked.
+        fs::write(&file, b"theirs, later").unwrap();
+        assert_eq!(
+            keep_before_replace(Some(root), &file, Some(&shown)).unwrap_err(),
+            "__WRITAN_CONFLICT__"
+        );
+
+        // History that can't be written: a file is where its folder should be.
+        let blocked = dir.path().join("blocked");
+        fs::write(&blocked, b"").unwrap();
+        for root in [Some(blocked), None] {
+            let error = keep_before_replace(root, &file, None).unwrap_err();
+            assert!(error.contains("nothing was replaced"), "{error}");
+        }
+        assert_eq!(fs::read(&file).unwrap(), b"theirs, later");
     }
 
     #[test]
