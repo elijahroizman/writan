@@ -498,6 +498,57 @@ async function part(name, run) {
 try {
   await start(page)
 
+  await part('template', async () => {
+    const TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.'
+    const retyped = async (bytes, from, to) => {
+      const zip = await JSZip.loadAsync(bytes)
+      zip.file('[Content_Types].xml', (await zip.file('[Content_Types].xml').async('string')).replace(`${TYPE}${from}.main+xml`, `${TYPE}${to}.main+xml`))
+      return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+    }
+    const typeOf = async (bytes) => /wordprocessingml\.(\w+)\.main/.exec(await (await JSZip.loadAsync(bytes)).file('[Content_Types].xml').async('string'))[1]
+    const local = async (path) => Buffer.from(await page.evaluate((p) => btoa(Array.from(window.__fake.files.get(p) ?? [], (c) => String.fromCharCode(c)).join('')), path), 'base64')
+    const DOTX = '/home/eli/letter.dotx'
+    const dotx = await retyped(docx, 'document', 'template')
+    server.files.set(DOTX, dotx)
+    const front = () => page.evaluate(() => {
+      const { useWorkspace, getEditor } = window.__workspace
+      const { tabs, activeId } = useWorkspace.getState()
+      const t = tabs.find((t) => t.id === activeId)
+      return { path: t?.path, near: t?.near, waiting: !!t?.waiting, dirty: t?.dirty, editor: !!getEditor(activeId) }
+    })
+
+    await reachable(false)
+    await page.evaluate((p) => window.__workspace.useWorkspace.getState().openPaths([p]), at(DOTX))
+    check('a template on a server that is away waits for it', (await front()).waiting)
+    check('and the session wouldn’t reopen it as a file to save over', !(await page.evaluate(() => localStorage.getItem('workspace.session') ?? '')).includes('letter.dotx'))
+    await reachable(true)
+    await page.waitForFunction(() => { const { useWorkspace, getEditor } = window.__workspace; const s = useWorkspace.getState(); const t = s.tabs.find((t) => t.id === s.activeId); return t && !t.waiting && getEditor(t.id) }, null, { timeout: 20_000 })
+    const opened = await front()
+    check('once it’s back, the tab is a new document with no file', opened.path === null && opened.near === at(DOTX), JSON.stringify(opened))
+    await typeDocx('NEWLETTER ')
+    // Longer than crash recovery waits after an edit.
+    await page.waitForTimeout(6000)
+    check('nothing of the template is kept on this computer', (await stored()).docs.length === 0)
+    await page.evaluate(() => (window.__fake.savePath = '/home/eli/letter.docx'))
+    await page.evaluate(() => window.__workspace.useWorkspace.getState().save())
+    const saved = await local('/home/eli/letter.docx')
+    const text = saved.length ? await (await JSZip.loadAsync(saved)).file('word/document.xml').async('string') : ''
+    check('it saves as a document', text.includes('NEWLETTER') && (await typeOf(saved)) === 'document')
+    check('the template on the server is as it was', server.files.get(DOTX).equals(dotx))
+
+    // A copy kept here takes the type of the name picked for it.
+    await openFile(DOCX)
+    await typeDocx('COPYEDIT ')
+    await storedUntil((s) => s.docs.some((d) => d.server), 'the edit is stored')
+    await reachable(false)
+    await page.evaluate((p) => { const ws = window.__workspace.useWorkspace.getState(); void ws.closeTab(ws.tabs.find((t) => t.path === p).id) }, at(DOCX))
+    await dialog().waitFor()
+    await page.evaluate(() => (window.__fake.savePath = '/home/eli/copy.dotx'))
+    await click('Save a copy…')
+    await page.waitForFunction(() => window.__fake.files.has('/home/eli/copy.dotx'))
+    check('a copy saved as a template is one', (await typeOf(await local('/home/eli/copy.dotx'))) === 'template')
+  })
+
   for (const { name, path, bytes, type } of kinds) {
     await part(`edits-${name}`, async () => {
       await openFile(path)

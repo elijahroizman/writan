@@ -25,6 +25,7 @@ import { kindOf, roundMs, type WebDownloadPlace, type WebJoinFailure } from '../
 import { startAnalytics } from '../lib/analytics/usage'
 import { download } from '../lib/platform'
 import { KINDS } from '../lib/kinds'
+import { ownCopy } from '../lib/officeTypes'
 import { analyticsShownOn, flushAnalytics, setAnalytics, track, useAnalytics } from '../state/analytics'
 import { listenForShortcuts } from '../state/keyboard'
 import { useRenderReport } from '../state/renderReport'
@@ -83,7 +84,8 @@ async function downloadCopy(tabId: string) {
   const editor = getEditor(tabId)
   if (!tab || !editor) return
   editor.prepareSave?.()
-  download(`${tab.title}.${KINDS[tab.kind].extensions[0]}`, await editor.getBytes())
+  const copy = await ownCopy(await editor.getBytes(), KINDS[tab.kind].extensions[0])
+  download(`${tab.title}.${copy.ext}`, copy.bytes)
   track('web_copy_downloaded', { kind: kindOf(tab.kind) })
   await sayLeftOut(tabId)
 }

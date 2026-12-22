@@ -2,7 +2,7 @@ use super::props::{patch_para_props, patch_run_props, read_run_props, read_shadi
 use super::read::run_matches_origin;
 use super::slots;
 use crate::drawing::Theme;
-use crate::formats::common::{names_parts, origin_as, put_if_changed, Out, PartCtx};
+use crate::formats::common::{main_type, names_parts, origin_as, put_if_changed, Out, PartCtx};
 use crate::model::{Block, Body, BreakKind, Change, Document, Image, Inline, Kind, Link, Paragraph, Run, Table, Tracked};
 use crate::opc::content_types::types;
 use crate::opc::{rels::kind, Package};
@@ -62,7 +62,8 @@ pub fn write(doc: &Document) -> Result<Package> {
 
     let Ctx { rels, out, .. } = ctx;
     rels.finish(&mut out.pkg);
-    put_if_changed(&mut out.pkg, &main, XmlDoc::new(root), types::DOCX_MAIN)?;
+    let main_type = main_type(&out.pkg, &main, types::DOCX_MAIN);
+    put_if_changed(&mut out.pkg, &main, XmlDoc::new(root), &main_type)?;
     doc.properties.write(&mut out.pkg)?;
     Ok(std::mem::take(&mut out.pkg))
 }

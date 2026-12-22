@@ -54,6 +54,7 @@ const all = [
   'tests/stress/ui/ux-regressions.mjs',
   'tests/stress/ui/editor-focus.mjs',
   'tests/stress/ui/save-dialogs.mjs',
+  'tests/stress/ui/office-file-types.mjs',
   'tests/stress/ui/join-version.mjs',
   'tests/stress/ui/join-words.mjs',
   'tests/stress/ui/shared-with-me.mjs',

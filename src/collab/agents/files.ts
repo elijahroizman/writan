@@ -6,7 +6,7 @@
 import { KINDS, kindFromPath } from '../../lib/kinds'
 import { pathExists } from '../../lib/platform'
 import { machineName, onMachine, parseRemotePath, remotePath } from '../../lib/remote'
-import { getEditor, useWorkspace, wakeTab } from '../../state/workspace'
+import { getEditor, tabOpenedFrom, useWorkspace, wakeTab } from '../../state/workspace'
 import { type Args, doc, str, type Tool, ToolError } from './common'
 
 const KIND_NAMES = { docx: 'Word document', pptx: 'presentation', xlsx: 'workbook' } as const
@@ -73,11 +73,12 @@ export async function openDocument(
   if (k !== 'docx' && k !== 'pptx' && k !== 'xlsx') throw new ToolError('Agents work on Word documents, presentations and workbooks (.docx, .pptx, .xlsx).')
   if (!(await pathExists(path))) throw new ToolError(`There’s no file at ${asked}.`)
   await workspace.openPaths([path])
-  const tab = useWorkspace.getState().tabs.find((t) => t.path === path)
+  const tab = tabOpenedFrom(path)
   if (!tab) throw new ToolError(`Writan couldn’t open ${asked}.`)
   agent.opened.add(tab.id)
   const listed = documents().some((d) => d.document === tab.id)
-  return listed ? `Opened “${tab.title}” as document: "${tab.id}".` : `Opened “${tab.title}”, but you can’t work on it while it follows someone else’s shared document.`
+  const fresh = tab.path ? '' : ' It’s a new document made from that template, with no file yet; save_document with a path saves it.'
+  return listed ? `Opened “${tab.title}” as document: "${tab.id}".${fresh}` : `Opened “${tab.title}”, but you can’t work on it while it follows someone else’s shared document.`
 }
 
 /** save_document, once the agent's changes have reached the tab. `machine` is the other computer

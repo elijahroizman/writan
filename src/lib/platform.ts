@@ -5,6 +5,7 @@
 import type { DocKind } from './kinds'
 import { KINDS, kindFromPath } from './kinds'
 import { showDialog } from './dialogs'
+import { asFileType } from './officeTypes'
 import { PICTURE_EXTENSIONS, PICTURE_MIME, type PictureFormat } from './images/formats'
 
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
@@ -393,17 +394,21 @@ function suggestedPath(name: string, near?: string | null): string {
   return near.slice(0, Math.max(near.lastIndexOf('/'), near.lastIndexOf('\\')) + 1) + name
 }
 
-/** Ask where to save, starting in the folder of the file at `near`, which it's a copy of. Returns null when cancelled. */
-export async function pickSavePath(suggestedName: string, kind: DocKind, near?: string | null): Promise<string | null> {
+/**
+ * Ask where to save, starting in the folder of the file at `near`, which it's a copy of. `offered`:
+ * the extensions to choose from, the suggested one first, if not the kind's own (see
+ * lib/officeTypes.ts). Returns null when cancelled.
+ */
+export async function pickSavePath(suggestedName: string, kind: DocKind, near?: string | null, offered?: string[] | null): Promise<string | null> {
   const own = near?.split('.').pop()?.toLowerCase()
   // A .bib file saved as another stays one, rather than becoming .txt.
-  const ext = kind === 'txt' && own && KINDS[kind].extensions.includes(own) ? own : KINDS[kind].extensions[0]
+  const ext = kind === 'txt' && own && KINDS[kind].extensions.includes(own) ? own : (offered?.[0] ?? KINDS[kind].extensions[0])
   const name = suggestedName.toLowerCase().endsWith('.' + ext) ? suggestedName : `${suggestedName}.${ext}`
   if (!isTauri) return `browser:/${crypto.randomUUID()}/${name}`
   const { save } = await dialog()
   const path = await save({
     defaultPath: suggestedPath(name, near),
-    filters: [{ name: KINDS[kind].label, extensions: kind === 'txt' ? [ext] : (KINDS[kind].saveExtensions ?? KINDS[kind].extensions) }],
+    filters: [{ name: KINDS[kind].label, extensions: kind === 'txt' ? [ext] : (offered ?? KINDS[kind].saveExtensions ?? KINDS[kind].extensions) }],
   })
   if (!path) return null
   if (kindFromPath(path)) return path
@@ -669,7 +674,8 @@ export async function saveBytesAs(name: string, bytes: Uint8Array, near?: string
   const { save } = await dialog()
   const path = await save({ defaultPath: suggestedPath(name, near), filters: ext ? [{ name: ext.toUpperCase(), extensions: [ext] }] : [] })
   if (!path) return false
-  await writeFile(path, bytes)
+  // An Office file's type goes with the name picked.
+  await writeFile(path, await asFileType(bytes, path))
   return true
 }
 

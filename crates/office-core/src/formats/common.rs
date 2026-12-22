@@ -208,6 +208,13 @@ pub fn put_if_changed(pkg: &mut Package, part: &str, mut doc: crate::xml::XmlDoc
     Ok(())
 }
 
+/// The media type to write the main part with. A file read as a macro-enabled document, a template
+/// or a slide show is still one when it's saved, and Office refuses a file whose main part says
+/// otherwise; a package made here has the plain type (`plain`) already.
+pub fn main_type(pkg: &Package, main: &str, plain: &str) -> String {
+    pkg.content_type(main).unwrap_or(plain).to_string()
+}
+
 /// A table's grid for its column widths, made from the grid it was read with: each column
 /// reuses the one at its place (`col` keeps what it carries and sets the width), and the grid's
 /// other children (Word's tracked grid change) stay after them.
