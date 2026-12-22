@@ -520,6 +520,11 @@ fn check_pages(v: &mut WordView, host: &mut FixedMeasurer, label: &str) {
     for (i, p) in kept.iter().enumerate() {
         let bottom = p.height - 96.0 + 0.01;
         assert!(p.parts().all(|q| q.body_y + q.content_bottom - q.top <= bottom), "{label}: text past page {i}");
+        for q in p.parts().filter(|q| q.footnotes.0 < q.footnotes.1) {
+            let notes = p.footnotes[q.footnotes.0 as usize..q.footnotes.1 as usize].iter().map(|n| n.bottom - n.top).sum::<f64>();
+            let end = q.body_y + q.content_bottom - q.top + NOTE_SEPARATOR + notes;
+            assert!(end <= q.notes_bottom + 11.0, "{label}: text over the notes on page {i}");
+        }
         let places = note_places(p);
         for (k, a) in places.iter().enumerate() {
             let (top, end) = (a.y + a.slice.top, a.y + a.slice.bottom);
@@ -646,6 +651,24 @@ fn a_picture_after_a_column_break_in_its_paragraph_can_be_clicked() {
     assert_eq!(v.state().math_tag.as_deref(), Some(tag.as_str()));
 }
 
+#[test]
+fn a_levelled_column_has_room_for_the_header_rows_it_repeats() {
+    let mut host = FixedMeasurer::default();
+    let row = |pr: &str, text: &str| format!(r#"<w:tr>{pr}<w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>{text}</w:tc></w:tr>"#);
+    // A table at the foot of the first column and text in the second, which between them fill the page.
+    let table = row("<w:trPr><w:tblHeader/></w:trPr>", &lines("Header", 4)) + &row("", &para("row")).repeat(20);
+    let mut repeats = 0;
+    for after in 30..=54 {
+        let grid = r#"<w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>"#;
+        let text = format!("{}<w:tbl>{grid}{table}</w:tbl>{}", lines("Above", 30), lines("After", after));
+        let cols = r#"<w:cols w:num="2" w:space="720"/>"#;
+        let mut v = open(&format!("{text}{}{}{}", ends("Last", &sect(cols)), para("Next"), sect(ONE)));
+        check_pages(&mut v, &mut host, &format!("{after} lines after"));
+        repeats += v.pages[0].parts().filter(|p| p.section == 0 && p.repeat.is_some()).count();
+    }
+    assert!(repeats > 5, "{repeats} columns repeat the header");
+}
+
 /// Random sections of one, two, three and uneven columns with breaks, notes, tables and headings,
 /// opened and edited: [`check_pages`] after each step. Then mostly of two or three columns of
 /// different widths, with drop caps, content controls and paragraphs longer than a column too.
@@ -677,7 +700,8 @@ fn random_documents_with_columns_keep_their_pages_right() {
                     }
                     4 => {
                         let row = r#"<w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr>"#;
-                        let rows = row.repeat(1 + random(8) as usize);
+                        let head = r#"<w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc><w:p><w:r><w:t>a head</w:t><w:br/><w:t>of two lines</w:t></w:r></w:p></w:tc></w:tr>"#;
+                        let rows = if uneven { head } else { "" }.to_string() + &row.repeat(1 + random(8) as usize);
                         format!(r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>{rows}</w:tbl>"#)
                     }
                     5 => r#"<w:p><w:pPr><w:keepNext/><w:keepLines/></w:pPr><w:r><w:t>Heading</w:t></w:r></w:p>"#.to_string(),
