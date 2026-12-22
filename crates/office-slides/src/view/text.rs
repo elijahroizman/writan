@@ -5,7 +5,9 @@
 use std::sync::Arc;
 
 use office_core::drawing::{Color, Rgba};
-use office_core::model::{Align, Document, Frame, FrameContent, LineSpacing, ParaProps, Paragraph, RunProps, Slide};
+use office_core::formats::dml;
+use office_core::model::{Align, Document, Frame, FrameContent, LineSpacing, ParaProps, Paragraph, Run, RunProps, Slide};
+use office_core::symbols;
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::flow::{BlockBox, FlowLayout, Keep, ParaBox};
@@ -362,12 +364,13 @@ pub fn auto_number(n: u32, scheme: &str) -> String {
 /// Everything needed to turn colors in a slide into paint.
 pub struct Paint<'a> {
     pub doc: &'a Document,
+    slide: &'a Slide,
     colors: crate::SlideColorMap<'a>,
 }
 
 impl<'a> Paint<'a> {
     pub fn new(doc: &'a Document, slide: &'a Slide) -> Self {
-        Self { doc, colors: crate::SlideColorMap::new(doc, slide) }
+        Self { doc, slide, colors: crate::SlideColorMap::new(doc, slide) }
     }
 
     pub(crate) fn with_templates(
@@ -376,11 +379,18 @@ impl<'a> Paint<'a> {
         layout: Option<&'a crate::Template>,
         master: Option<&'a crate::Template>,
     ) -> Self {
-        Self { doc, colors: crate::SlideColorMap::with_templates(doc, slide, layout, master) }
+        Self { doc, slide, colors: crate::SlideColorMap::with_templates(doc, slide, layout, master) }
     }
 
     pub(super) fn color_maps(&self) -> impl std::hash::Hash + '_ {
         (&self.colors.slide_map, self.colors.layout_map, self.colors.master_map)
+    }
+
+    /// The slide's number, counting from the presentation's first (`firstSlideNum`).
+    fn slide_number(&self) -> Option<i64> {
+        let index = super::slides_of(self.doc).iter().position(|s| std::ptr::eq(s, self.slide))?;
+        let first = self.doc.origin.get().and_then(|o| o.attr("firstSlideNum")).and_then(|n| n.parse().ok()).unwrap_or(1);
+        Some(first + index as i64)
     }
 
     pub fn color(&self, c: &Color) -> Rgba {
@@ -486,7 +496,9 @@ fn para_spec(
     caret: bool,
 ) -> ParaSpec {
     let scale = body.font_scale;
-    let style_of = |ctx: &mut Ctx, props: &RunProps, link: bool| -> StyleId {
+    let inherited_spacing = levels.iter().rev().find_map(|l| letter_spacing(l.child(ns::A, "defRPr")?));
+    // `own` is a run's or field's `a:rPr`, for what the model doesn't hold.
+    let style_of = |ctx: &mut Ctx, props: &RunProps, link: Link, own: Option<&Element>| -> StyleId {
         let mut props = props.clone();
         if props.font.is_none() {
             props.font = Some(paint.body_font());
@@ -494,14 +506,17 @@ fn para_spec(
         if let Some(size) = props.size {
             props.size = Some(office_core::units::FontSize(((size.0 as f64) * scale).round() as u32));
         }
-        if props.color.is_none() {
-            props.color = Some(if link { Color::scheme("hlink") } else { text_color.cloned().unwrap_or_else(|| Color::scheme("tx1")) });
+        if link == Link::Themed {
+            props.color = Some(Color::scheme("hlink"));
+        } else if props.color.is_none() {
+            props.color = Some(text_color.cloned().unwrap_or_else(|| Color::scheme("tx1")));
         }
-        if link && props.underline.is_none() {
+        if link != Link::No && props.underline.is_none() {
             props.underline = Some("single".into());
         }
         let mut s = TextStyle::from_props(&props, DEFAULT_PX * scale, &|c| paint.color(c));
-        s.link = link;
+        s.link = link != Link::No;
+        s.letter_spacing = own.and_then(letter_spacing).or(inherited_spacing).unwrap_or(0.0);
         ctx.styles.add(ctx.measure, s)
     };
     let first_props = runs.first().cloned().unwrap_or_default();
@@ -512,43 +527,59 @@ fn para_spec(
         }
         m
     };
-    let mark = style_of(ctx, &mark_props, false);
+    let mark = style_of(ctx, &mark_props, Link::No, None);
     let flat = text::flat(p);
     let mut items: Vec<Item> = Vec::with_capacity(p.content.len() + 2);
     let mut run_i = 0;
+    let mut field_i = p.runs().count();
     for (i, inline) in p.content.iter().enumerate() {
         let (start, end) = flat.spans[i];
         match inline {
             office_core::model::Inline::Text(r) => {
                 let props = runs.get(run_i).cloned().unwrap_or_else(|| first_props.clone());
                 run_i += 1;
-                let style = style_of(ctx, &props, r.link.is_some());
-                let mut s = 0usize;
+                let own = r.origin.get().and_then(|o| o.child(ns::A, "rPr"));
+                let link = Link::of(r);
+                let style = style_of(ctx, &props, link, own);
+                // Characters of a symbol font (an arrow in Wingdings) have a font of their own.
+                let symbol = own
+                    .and_then(|o| o.child(ns::A, "sym")?.attr("typeface"))
+                    .filter(|f| symbols::text_font(f).is_some() && r.text.contains(is_symbol))
+                    .map(|f| style_of(ctx, &RunProps { font: Some(f.to_string()), ..props.clone() }, link, own))
+                    .unwrap_or(style);
+                let first = items.len();
                 for (k, c) in r.text.char_indices() {
                     let kind = match c {
                         '\t' => ItemKind::Tab(style),
                         '\n' | '\u{b}' => ItemKind::Break(style),
-                        _ => continue,
+                        _ => ItemKind::Text(if is_symbol(c) { symbol } else { style }),
                     };
-                    if k > s {
-                        items.push(Item { start: start + s as u32, end: start + k as u32, kind: ItemKind::Text(style) });
+                    let (from, to) = (start + k as u32, start + (k + c.len_utf8()) as u32);
+                    match items[first..].last_mut() {
+                        Some(last) if matches!(kind, ItemKind::Text(_)) && last.kind == kind => last.end = to,
+                        _ => items.push(Item { start: from, end: to, kind }),
                     }
-                    items.push(Item { start: start + k as u32, end: start + k as u32 + c.len_utf8() as u32, kind });
-                    s = k + c.len_utf8();
-                }
-                if r.text.len() > s {
-                    items.push(Item { start: start + s as u32, end, kind: ItemKind::Text(style) });
                 }
             }
             office_core::model::Inline::Break { .. } => items.push(Item { start, end, kind: ItemKind::Break(mark) }),
             office_core::model::Inline::Image(_) => items.push(Item { start, end, kind: ItemKind::Hidden }),
             office_core::model::Inline::Raw { xml } => {
                 // Fields (slide number, date) show their text.
-                let shown: String = xml.descendant(ns::A, "t").map(|t| t.text()).unwrap_or_default();
+                let mut shown: String = xml.descendant(ns::A, "t").map(|t| t.text()).unwrap_or_default();
+                let mut style = mark;
+                if xml.is(ns::A, "fld") {
+                    if let Some(props) = runs.get(field_i) {
+                        style = style_of(ctx, props, Link::No, xml.child(ns::A, "rPr"));
+                    }
+                    field_i += 1;
+                    if let Some(n) = paint.slide_number().filter(|_| xml.attr("type") == Some("slidenum")) {
+                        shown = n.to_string();
+                    }
+                }
                 if shown.is_empty() {
                     items.push(Item { start, end, kind: ItemKind::Hidden });
                 } else {
-                    items.push(Item { start, end, kind: ItemKind::Atomic { text: shown, style: mark, inline: i as u32 } });
+                    items.push(Item { start, end, kind: ItemKind::Atomic { text: shown, style, inline: i as u32 } });
                 }
             }
         }
@@ -566,7 +597,7 @@ fn para_spec(
     } else if let Some(ch) = &bullet.char {
         let mut props = first_props.clone();
         if let Some(f) = &bullet.font {
-            if !matches!(f.as_str(), "Wingdings" | "Symbol" | "Webdings") {
+            if symbols::text_font(f).is_none() {
                 props.font = Some(f.clone());
             }
         }
@@ -578,7 +609,7 @@ fn para_spec(
         }
         props.underline = None;
         props.bold = None;
-        Some(Label { text: symbol_bullet(ch), style: style_of(ctx, &props, false) })
+        Some(Label { text: symbol_bullet(bullet.font.as_deref(), ch), style: style_of(ctx, &props, Link::No, None) })
     } else if let Some((scheme, start)) = &bullet.auto {
         counters[level] = counters[level].saturating_add(1);
         let n = start.saturating_add(counters[level] - 1);
@@ -587,7 +618,7 @@ fn para_spec(
             props.color = Some(c.clone());
         }
         props.underline = None;
-        Some(Label { text: auto_number(n, scheme), style: style_of(ctx, &props, false) })
+        Some(Label { text: auto_number(n, scheme), style: style_of(ctx, &props, Link::No, None) })
     } else {
         None
     };
@@ -634,17 +665,50 @@ fn para_spec(
     }
 }
 
-/// Bullet characters from symbol fonts, as the characters they look like.
-fn symbol_bullet(ch: &str) -> String {
+/// What a linked run looks like.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Link {
+    No,
+    /// In the theme's link color, whatever the run's own is.
+    Themed,
+    /// In its own color: marked so, or colored since the link was read.
+    Own,
+}
+
+impl Link {
+    fn of(r: &Run) -> Link {
+        let origin = r.origin.get();
+        let clicked = origin.is_some_and(|o| o.path(ns::A, &["rPr", "hlinkClick"]).is_some());
+        if !clicked && r.link.is_none() {
+            Link::No
+        } else if origin.is_some_and(|o| dml::link_keeps_color(o) || dml::link_recolored(o, &r.props)) {
+            Link::Own
+        } else {
+            Link::Themed
+        }
+    }
+}
+
+/// A character in a symbol font's own range.
+fn is_symbol(c: char) -> bool {
+    ('\u{F020}'..='\u{F0FF}').contains(&c)
+}
+
+/// `a:rPr`'s spacing between letters (`spc`, hundredths of a point), in pixels.
+fn letter_spacing(rpr: &Element) -> Option<f64> {
+    rpr.attr("spc")?.parse::<f64>().ok().map(|v| v / 75.0)
+}
+
+/// A bullet as text: a symbol font's as what it draws, one from a font not known here as the
+/// likeliest bullet.
+fn symbol_bullet(font: Option<&str>, ch: &str) -> String {
     match ch.chars().next() {
-        Some('\u{F0B7}' | '\u{F06C}' | '\u{2022}') | None => "•".into(),
-        Some('\u{F0A7}' | '\u{F06E}' | '§') => "▪".into(),
-        Some('\u{F0D8}' | 'Ø') => "➢".into(),
-        Some('\u{F0FC}' | 'ü') => "✓".into(),
-        Some('q') => "❑".into(),
-        Some('v') => "❖".into(),
-        Some(c) if ('\u{F000}'..='\u{F0FF}').contains(&c) => "•".into(),
-        Some(_) => ch.to_string(),
+        Some(c) => match font.and_then(|f| symbols::unicode(f, c)) {
+            Some(drawn) => drawn.to_string(),
+            None if is_symbol(c) => "•".into(),
+            None => ch.to_string(),
+        },
+        None => "•".into(),
     }
 }
 

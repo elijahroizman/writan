@@ -71,7 +71,8 @@ fn style_hash(s: &TextStyle) -> u64 {
     let mut h = Fnv(0xcbf2_9ce4_8422_2325);
     s.font.hash(&mut h);
     (s.color.rgb, s.color.alpha.to_bits(), s.highlight.map(|c| (c.rgb, c.alpha.to_bits()))).hash(&mut h);
-    (&s.underline, s.strike.map(|x| x as u8), s.baseline.map(|x| x as u8), s.caps, s.small_caps, s.link).hash(&mut h);
+    (&s.underline, s.strike.map(|x| x as u8), s.baseline.map(|x| x as u8), s.caps, s.small_caps, s.link, s.letter_spacing.to_bits())
+        .hash(&mut h);
     h.finish()
 }
 
@@ -384,12 +385,14 @@ impl Ctx<'_> {
     pub fn width(&mut self, style: StyleId, text: &str) -> f64 {
         let s = self.styles.get(style);
         let font = self.styles.font(style);
-        if s.caps || s.small_caps || s.symbols.is_some() {
-            let upper = s.transform(text).into_owned();
-            self.measure.width(self.host, font, &upper)
-        } else {
-            self.measure.width(self.host, font, text)
-        }
+        let spacing = if s.letter_spacing != 0.0 { s.letter_spacing * text.chars().count() as f64 } else { 0.0 };
+        spacing
+            + if s.caps || s.small_caps || s.symbols.is_some() {
+                let upper = s.transform(text).into_owned();
+                self.measure.width(self.host, font, &upper)
+            } else {
+                self.measure.width(self.host, font, text)
+            }
     }
 
     pub fn metrics(&mut self, style: StyleId) -> (Metrics, f64) {
@@ -832,6 +835,10 @@ impl Builder<'_, '_, '_> {
                 });
                 let after = at + w;
                 self.x = if after < self.spec.indent_start - 0.5 { self.spec.indent_start } else { self.next_stop(after).pos };
+            }
+            if let (Some(label), Some(_)) = (self.frags.first(), self.spec.line_em) {
+                // PowerPoint has no tab after a label: text follows one that's wider than its indent.
+                self.x = (label.x + label.width).max(self.spec.indent_start);
             }
         }
     }
@@ -1280,7 +1287,7 @@ impl Builder<'_, '_, '_> {
             // A list label doesn't count: it's often in a symbol font.
             let mut best = None;
             for f in &frags {
-                if let FragKind::Text(s) | FragKind::Tab(s) | FragKind::Atomic { style: s, .. } = &f.kind {
+                if let FragKind::Text(s) | FragKind::Atomic { style: s, .. } = &f.kind {
                     let px = self.ctx.styles.get(*s).full_px;
                     if best.is_none_or(|(most, _)| px > most) {
                         best = Some((px, *s));
