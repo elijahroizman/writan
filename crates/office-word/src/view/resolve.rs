@@ -378,6 +378,8 @@ pub(super) fn raw_show(el: &Element) -> RawShow {
         let mut s = String::new();
         for c in el.elements() {
             match c.local.as_str() {
+                // Text with a phonetic guide over it. The guide isn't drawn.
+                "ruby" => c.children_named(ns::W, "rubyBase").for_each(|base| collect_text(base, &mut s)),
                 "t" => s.push_str(&c.text()),
                 "tab" | "ptab" => s.push('\t'),
                 "br" | "cr" => s.push('\n'),
@@ -876,9 +878,12 @@ impl WordResolver<'_> {
                             if matches!(&field, Some((_, false, _))) {
                                 ItemKind::Hidden
                             } else {
-                                let rpr = xml
+                                // Not the formatting of a phonetic guide over the text, which is small.
+                                let shown_in = xml.path(ns::W, &["ruby", "rubyBase"]).unwrap_or(xml);
+                                let rpr = shown_in
                                     .child(ns::W, "rPr")
-                                    .or_else(|| xml.descendant(ns::W, "rPr"))
+                                    .or_else(|| shown_in.descendant(ns::W, "rPr"))
+                                    .or_else(|| xml.child(ns::W, "rPr"))
                                     .map(office_core::formats::docx::read_run_props)
                                     .unwrap_or_default();
                                 let mut props = self.run_props_with(p, &rpr, cell_override.as_ref());
