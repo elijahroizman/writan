@@ -3,13 +3,14 @@
 // documents, with no sign of it. So a guest needs the sharer's engine exactly (scripts/engine-id.mjs).
 // The invite a code finds says which that is, and one from Writan before it did says nothing.
 
+import { engine } from '../engine/wasm/engine-id.json'
 import { fetchBytes, isWeb } from '../lib/platform'
 import { displayVersion, isNightlyVersion, newer } from '../lib/versions'
 import { getUpdateChannel } from '../state/updateChannel'
 import { webBuild, webLink } from './webLink'
 
 /** This copy's engine, and its version for messages and links (`Build` in src-tauri/src/collab/p2p.rs). */
-export const BUILD = { engine: __ENGINE_ID__, version: __APP_VERSION__ }
+export const BUILD = { engine, version: __APP_VERSION__ }
 
 /** The person sharing has another engine. The message says what to do. */
 export class OtherVersion extends Error {
