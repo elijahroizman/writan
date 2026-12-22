@@ -48,7 +48,8 @@ try {
   await page.waitForFunction(() => window.__fake.writes.length === 2)
   await page.evaluate(() => (window.__fake.writeDelay = 0))
   await page.waitForTimeout(2500)
-  check('autosave holds back', (await intact()) && (await active()).dirty && (await dialog.count()) === 0)
+  const held = [await intact(), (await active()).dirty, (await dialog.count()) === 0]
+  check('autosave holds back', held.every(Boolean), `file as it was, still unsaved, no question: ${held}`)
 
   await save()
   await dialog.waitFor({ timeout: 10000 })
