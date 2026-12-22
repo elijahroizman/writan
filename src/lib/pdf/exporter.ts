@@ -1027,7 +1027,13 @@ export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, titl
     const extraMedia = new Map<string, Uint8Array>()
     const overlayCache = new Map<string, TextOverlayMeta>()
     const pages: PdfPageInput[] = []
+    // Opening the file already took a while, so breathe before the first page too.
+    let lastYield = 'pages' in word ? performance.now() : -Infinity
     for (let i = 0; i < count; i++) {
+      if (performance.now() - lastYield > 10) {
+        await yieldToMain()
+        lastYield = performance.now()
+      }
       signal?.throwIfAborted?.()
       const p = 'pages' in word ? word.pages[i] : word.paintStandalone(i)
       walkItems(p.items, ctx)

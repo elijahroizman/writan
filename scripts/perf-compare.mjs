@@ -166,7 +166,7 @@ const ALL_SCENARIOS = [
   // PDF viewer: open, search, scroll, copy, select, zoom, highlight/save/flatten, photo cache
   // In WebKit a search races the text the viewer reads in the background, so its time varies up
   // to 5 times between runs of one build.
-  { name: 'long PDF', type: 'pdf', weight: 3, metrics: [ms('firstPaintMs', 25), ...(webkit ? [] : [ms('searchMs', 30), ms('repeatSearchMs', 15)]), ms('scrollMidMs', 30, 1.35), ms('scrollEndMs', 30, 1.35), ...mt, ...mem] },
+  { name: 'long PDF', type: 'pdf', weight: 3, metrics: [ms('firstPaintMs', 25), ms('textReadyMs', 40), ...(webkit ? [] : [ms('searchMs', 30), ms('repeatSearchMs', 15)]), ms('scrollMidMs', 30, 1.35), ms('scrollEndMs', 30, 1.35), ...mt, ...mem] },
   { name: 'long PDF, copying all text', type: 'pdf-copy', weight: 2, metrics: [ms('copyMs', 30), ...mem] },
   { name: 'normal PDF, selecting text', type: 'pdf-select', file: 'normal-paper.pdf', weight: 2, metrics: [ms('firstPaintMs', 20), ms('textMs', 20), ms('scrollMs', 25, 1.35), ms('selectMs', 30), ...mt, ...mem] },
   { name: 'normal PDF, zoom to sharp text', type: 'pdf-zoom', file: 'normal-paper.pdf', weight: 2, metrics: [ms('zoomMs', 25), ...mem] },
@@ -183,7 +183,7 @@ const ALL_SCENARIOS = [
 
   // Cross-format exports, conversions, media decoding, image gallery, and multi-tab close cleanup
   { name: 'CJK document and searchable TIFF to PDF', type: 'pdf-text', weight: 2, metrics: [ms('cjkMs', 25), ms('scanMs', 25), ...mt, ...mem] },
-  { name: 'PDF export', type: 'pdf-export', weight: 3, metrics: [ms('wordNormal.ms', 20), ms('wordRepeat.ms', 12), ms('wordImageHeavy.ms', 30), ms('slidesLarge.ms', 30), ms('imagesBatch12.ms', 20), ...mt, ...mem] },
+  { name: 'PDF export', type: 'pdf-export', weight: 3, metrics: [ms('wordNormal.ms', 20), ms('wordRepeat.ms', 12), ms('wordImageHeavy.ms', 30), ms('slidesNormal.ms', 20), ms('slidesLarge.ms', 30), ms('imagesBatch12.ms', 20), ...mt, ...mem] },
   { name: '2,000 OCR blocks to Word', type: 'ocr-docx', weight: 1, metrics: [ms('convertMs', 20), ...mt, ...mem] },
   { name: 'dense PDF to Word', type: 'pdf-docx', weight: 3, metrics: [ms('convertMs', 40), ...mt, ...mem] },
   { name: 'conversion', type: 'convert', weight: 3, metrics: [ms('docxToMd.ms', 20), ms('xlsxToMd.ms', 20), ms('mdToDocx.ms', 20), ms('pdfToDocx.ms', 30), ...mt, ...mem] },

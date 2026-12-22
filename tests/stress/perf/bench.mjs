@@ -1399,12 +1399,46 @@ try {
   } else if (type === 'pdf') {
     const file = target ?? `${root}generated/large-document.pdf`
     if (warm) await page.waitForTimeout(3000)
+    // Requests the PDF worker hasn't answered, and when it last answered one.
+    await page.evaluate(() => {
+      const pending = new Set()
+      let answeredAt = 0
+      const post = Worker.prototype.postMessage
+      Worker.prototype.postMessage = function (msg, ...rest) {
+        if (msg && typeof msg === 'object' && typeof msg.method === 'string') {
+          pending.add(msg.id)
+          if (!this.__perfWatched) {
+            this.__perfWatched = true
+            this.addEventListener('message', (e) => {
+              if (pending.delete(e.data?.id)) answeredAt = performance.now()
+            })
+          }
+        }
+        if (msg && typeof msg === 'object' && 'cancel' in msg) pending.delete(msg.cancel)
+        return post.call(this, msg, ...rest)
+      }
+      window.__pdfWorker = { answeredAt: () => answeredAt, idle: () => !pending.size && performance.now() - answeredAt > 200 }
+    })
+    const workerIdle = () => page.waitForFunction(() => window.__pdfWorker.idle(), null, { timeout: 30000 })
     await resetProbe(page)
+    const openedAt = await page.evaluate(() => performance.now())
     const tOpen = performance.now()
     await open(page, file)
     await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas.page-base', { timeout: 60000 })
     const firstPaintMs = performance.now() - tOpen
     const openMT = await finishProbe(page)
+    // Opening goes on to read every page's text in the background, which Find then uses. How far
+    // that is when Find starts, and drawing the page Find jumps to, are races that made searchMs
+    // swing. So the reading is timed on its own, and Find starts on the page of its first match
+    // with the worker idle.
+    await workerIdle()
+    const textReadyMs = (await page.evaluate(() => window.__pdfWorker.answeredAt())) - openedAt
+    await page.evaluate(() => {
+      const scroller = document.querySelector('.view[data-active="true"] .pdf-container')
+      scroller.scrollTop = (scroller.scrollHeight * 4) / 150
+    })
+    await page.waitForSelector('.view[data-active="true"] .page[data-page-number="5"][data-loaded="true"] canvas.page-base', { timeout: 15000 })
+    await workerIdle()
 
     await resetProbe(page)
     // On a Mac the app leaves ⌘F to its menu bar, so send what the menu sends.
@@ -1481,7 +1515,7 @@ try {
     if (stats.scrollMidMs == null || stats.scrollEndMs == null) failures.push('the PDF did not scroll or draw visible pages')
     const { scrollMT, ...rest } = stats
     const mainThread = summarizeMainThread({ open: openMT, search: searchMT, scroll: scrollMT })
-    console.log(JSON.stringify({ type, file, warm, appMs, firstPaintMs, searchMs, repeatSearchMs, ...rest, mainThread, errors: logs, failures }, null, 2))
+    console.log(JSON.stringify({ type, file, warm, appMs, firstPaintMs, textReadyMs, searchMs, repeatSearchMs, ...rest, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
   } else if (type === 'pdf-edit') {
     // Search, highlight a match, save the annotated PDF, and export a flattened copy.
@@ -1939,19 +1973,39 @@ try {
     const openMT = await finishProbe(page)
 
     await resetProbe(page)
-    const nextEmptyMs = await page.evaluate(async () => {
-      const button = [...document.querySelectorAll('.view[data-active="true"] button')].find((b) => b.textContent?.trim() === 'Next empty')
-      if (!button) throw Error('Missing Next empty')
-      const start = performance.now()
-      button.click()
-      const deadline = start + 15000
-      const arrived = () => document.activeElement?.classList.contains('form-field') && document.activeElement.closest('.page[data-page-number="51"]')
-      while (!arrived()) {
-        if (performance.now() > deadline) throw Error('Next empty did not reach page 51')
-        await new Promise((r) => requestAnimationFrame(r))
+    // Go to the first empty field five times, from page 1 each time. The first jump also starts the
+    // page's drawing, its text and ten thumbnails in an order that varies from run to run, which
+    // moved it between 27 and 110 ms on one build, so the median of the five is the jump's time.
+    const jumps = []
+    for (let k = 0; k < 5; k++) {
+      if (k) {
+        await page.evaluate(() => {
+          document.activeElement.blur()
+          document.querySelector('.view[data-active="true"] .pdf-container').scrollTop = 0
+        })
+        await page.waitForFunction(
+          () => window.__pdfForm.idleMs() > 200 && !document.querySelector('.view[data-active="true"] .page[data-page-number="51"]') && document.querySelector('.view[data-active="true"] .page[data-page-number="1"][data-loaded="true"] canvas.page-base'),
+          null,
+          { timeout: 20000 },
+        )
       }
-      return performance.now() - start
-    })
+      jumps.push(
+        await page.evaluate(async () => {
+          const button = [...document.querySelectorAll('.view[data-active="true"] button')].find((b) => b.textContent?.trim() === 'Next empty')
+          if (!button) throw Error('Missing Next empty')
+          const start = performance.now()
+          button.click()
+          const deadline = start + 15000
+          const arrived = () => document.activeElement?.classList.contains('form-field') && document.activeElement.closest('.page[data-page-number="51"]')
+          while (!arrived()) {
+            if (performance.now() > deadline) throw Error('Next empty did not reach page 51')
+            await new Promise((r) => requestAnimationFrame(r))
+          }
+          return performance.now() - start
+        }),
+      )
+    }
+    const nextEmptyMs = [...jumps].sort((a, b) => a - b)[2]
     // Fill five text fields on page 51 in turn (Tab leaves each one and saves it). Each recount
     // is timed on its own, once page 51 has drawn and the worker has finished what it had. The
     // page's redraw and its annotations, which the count waits for, reach the worker together and
@@ -1973,7 +2027,7 @@ try {
     const recountRequests = (after.annotations ?? 0) + (after.formFields ?? 0) - (before.annotations ?? 0) - (before.formFields ?? 0)
     const editMT = await finishProbe(page)
     const mainThread = summarizeMainThread({ open: openMT, edit: editMT })
-    console.log(JSON.stringify({ type, file, appMs, firstPaintMs, formReadyMs, formRequests, nextEmptyMs, recountMs, recounts, recountRequests, requests: await page.evaluate(() => window.__pdfForm.requests), mainThread, errors: logs, failures }, null, 2))
+    console.log(JSON.stringify({ type, file, appMs, firstPaintMs, formReadyMs, formRequests, nextEmptyMs, jumps, recountMs, recounts, recountRequests, requests: await page.evaluate(() => window.__pdfForm.requests), mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
   } else if (type === 'pdf-zoom') {
     // Above the whole-page resolution, zoom stretches the old drawing until sharp tiles arrive.
@@ -2664,9 +2718,10 @@ try {
   } else if (type === 'pdf-export') {
     const normalWordFile = `${root}generated/normal-document.docx`
     const wordFile = `${root}generated/image-heavy.docx`
+    const normalSlidesFile = `${root}generated/normal-deck.pptx`
     const slidesFile = `${root}generated/large-deck.pptx`
     const imageFiles = Array.from({ length: 12 }, (_, i) => `${root}generated/images/img${String(i + 1).padStart(2, '0')}.png`)
-    const stats = await page.evaluate(async ({ normalWordFile, wordFile, slidesFile, imageFiles }) => {
+    const stats = await page.evaluate(async ({ normalWordFile, wordFile, normalSlidesFile, slidesFile, imageFiles }) => {
       const api = await window.__loadPdfOcrTestApi()
       const probe = window.__perfProbe
       const readBytes = async (p) => {
@@ -2676,9 +2731,10 @@ try {
       }
       const isPdf = (bytes) => bytes.length > 100 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46
 
-      const [normalWordBytes, wordBytes, slidesBytes, imgBuffers] = await Promise.all([
+      const [normalWordBytes, wordBytes, normalSlidesBytes, slidesBytes, imgBuffers] = await Promise.all([
         readBytes(normalWordFile),
         readBytes(wordFile),
+        readBytes(normalSlidesFile),
         readBytes(slidesFile),
         Promise.all(imageFiles.map((p, idx) => readBytes(p).then((bytes) => ({ bytes, nameOrMime: `img${idx + 1}.png` })))),
       ])
@@ -2692,6 +2748,13 @@ try {
 
       const wordPhase = await probe.measure(() => api.exporter.exportWordToPdf(wordBytes, 'image-heavy.docx'))
       if (!isPdf(wordPhase.result)) throw new Error('exportWordToPdf did not return valid PDF bytes')
+
+      // The first deck loads the engine. Chromium doesn't report a long task that continues straight
+      // from compiling WebAssembly, so without this, reading the large deck counted as a long task
+      // only when a font happened to load after the engine.
+      // `open normal deck to PDF` checks this deck's own long tasks.
+      const normalSlidesPhase = await probe.measure(() => api.exporter.exportSlidesToPdf(normalSlidesBytes, 'normal-deck.pptx'))
+      if (!isPdf(normalSlidesPhase.result)) throw new Error('exportSlidesToPdf (normal) did not return valid PDF bytes')
 
       const slidesPhase = await probe.measure(() => api.exporter.exportSlidesToPdf(slidesBytes, 'large-deck.pptx'))
       if (!isPdf(slidesPhase.result)) throw new Error('exportSlidesToPdf did not return valid PDF bytes')
@@ -2718,6 +2781,11 @@ try {
           outputBytes: wordPhase.result.byteLength,
           mainThread: wordPhase.mainThread,
         },
+        slidesNormal: {
+          ms: Math.round(normalSlidesPhase.ms * 10) / 10,
+          inputBytes: normalSlidesBytes.byteLength,
+          outputBytes: normalSlidesPhase.result.byteLength,
+        },
         slidesLarge: {
           ms: Math.round(slidesPhase.ms * 10) / 10,
           inputBytes: slidesBytes.byteLength,
@@ -2732,7 +2800,7 @@ try {
         },
         heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
       }
-    }, { normalWordFile, wordFile, slidesFile, imageFiles })
+    }, { normalWordFile, wordFile, normalSlidesFile, slidesFile, imageFiles })
 
     const mainThread = summarizeMainThread({
       wordNormal: stats.wordNormal.mainThread,
