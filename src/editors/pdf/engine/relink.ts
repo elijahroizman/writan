@@ -39,7 +39,7 @@ const refs = (text: string) => [...text.matchAll(REF)].map((m) => Number(m[1]))
 /** Some PDF text, and the same with each string's content and each comment blanked out, so keys
  *  are found by pattern without matching what a field's value says. Strings keep their brackets
  *  in the mask as ( ), hex strings too. */
-interface Text {
+export interface Text {
   text: string
   mask: string
 }
@@ -168,13 +168,13 @@ function splice(d: Text, start: number, end: number, v: Text) {
 }
 
 /** Set `key` to `v`, in place of its value or at the end. */
-function put(d: Text, key: string, v: Text) {
+export function put(d: Text, key: string, v: Text) {
   const e = entries(d).get(key)
   if (e) splice(d, e[1], e[2], v)
   else splice(d, d.mask.length - 2, d.mask.length - 2, { text: `/${key} ${v.text}`, mask: `/${key} ${v.mask}` })
 }
 
-function drop(d: Text, key: string) {
+export function drop(d: Text, key: string) {
   const e = entries(d).get(key)
   if (e) splice(d, e[0], e[2], { text: '', mask: '' })
 }
@@ -197,8 +197,8 @@ function edit(d: Text, re: RegExp, fn: (m: RegExpMatchArray) => string) {
   d.mask = mask + d.mask.slice(last)
 }
 
-/** A PDF string (literal or hex) as text, or null when `text` isn't one. */
-export function decodeString(text: string): string | null {
+/** A PDF string's bytes (literal or hex), or null when `text` isn't one. */
+export function stringBytes(text: string): Uint8Array<ArrayBuffer> | null {
   const bytes: number[] = []
   if (text.startsWith('(') && text.endsWith(')')) {
     const escapes: Record<string, number> = { n: 10, r: 13, t: 9, b: 8, f: 12 }
@@ -223,13 +223,20 @@ export function decodeString(text: string): string | null {
     if (/[^0-9a-f]/i.test(hex)) return null
     for (let i = 0; i < hex.length; i += 2) bytes.push(parseInt(hex.slice(i, i + 2).padEnd(2, '0'), 16))
   } else return null
+  return Uint8Array.from(bytes)
+}
+
+/** A PDF string (literal or hex) as text, or null when `text` isn't one. */
+export function decodeString(text: string): string | null {
+  const bytes = stringBytes(text)
+  if (!bytes) return null
   if (bytes[0] === 0xfe && bytes[1] === 0xff) {
     let s = ''
     for (let i = 2; i + 1 < bytes.length; i += 2) s += String.fromCharCode((bytes[i] << 8) | bytes[i + 1])
     return s
   }
-  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return new TextDecoder().decode(new Uint8Array(bytes.slice(3)))
-  return bytes.map((b) => PDF_DOC[b] ?? String.fromCharCode(b)).join('')
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return new TextDecoder().decode(bytes.subarray(3))
+  return Array.from(bytes, (b) => PDF_DOC[b] ?? String.fromCharCode(b)).join('')
 }
 
 /** PDFDocEncoding, where it differs from Latin-1. */
@@ -331,7 +338,7 @@ export function parse(bytes: Uint8Array) {
   const nameOf = (num: number) => decodeString(direct(get(dictOf(num) ?? EMPTY, 'T')) ?? '')
   /** The /BaseFont of a font in a /DR, or '' when it has none. */
   const baseFont = (v: Text) => (get(resolve(v) ?? EMPTY, 'BaseFont')?.mask ?? '').trim()
-  return { objects, byNum, xrefAt, table, trailerAt, trailer, dictOf, resolve, listOf, catalog, pages, topFields, nameOf, baseFont, encrypted: !!get(trailer, 'Encrypt') }
+  return { bytes, objects, byNum, xrefAt, table, trailerAt, trailer, dictOf, resolve, listOf, catalog, pages, topFields, nameOf, baseFont, encrypted: !!get(trailer, 'Encrypt') }
 }
 
 /**
@@ -504,7 +511,7 @@ export function prepareImport(
 }
 
 /** The file again, each object in its place with `textOf` its new dictionary, and a new cross-reference table. */
-function rewrite(bytes: Uint8Array, p: ReturnType<typeof parse>, textOf: (o: ReturnType<typeof parse>['objects'][number]) => string | undefined) {
+export function rewrite(bytes: Uint8Array, p: ReturnType<typeof parse>, textOf: (o: ReturnType<typeof parse>['objects'][number]) => string | undefined) {
   const { objects } = p
   const parts: Uint8Array[] = [bytes.subarray(0, objects[0].start)]
   let length = parts[0].length

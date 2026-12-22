@@ -183,6 +183,7 @@ const ALL_SCENARIOS = [
   { name: 'PDF form, fill 39 fields and save', type: 'pdf-fill', weight: 2, metrics: [ms('firstPaintMs', 20), ms('fillMs', 60), ms('saveMs', 15), bytes('outputBytes', 4096), ...mt, ...mem] },
   { name: 'normal PDF, initial every page and save', type: 'pdf-sign', file: 'normal-paper.pdf', weight: 2, metrics: [ms('saveMs', 15), bytes('outputBytes', 4096), ...mt, ...mem] },
   { name: 'PDF with fonts it doesn’t include', type: 'pdf-fonts', weight: 1, metrics: [ms('firstPaintMs', 20), ...mt, ...mem] },
+  { name: 'PDF form with object streams, fill, delete a page and save', type: 'pdf-form-save', file: 'form-objects.pdf', weight: 2, metrics: [ms('saveMs', 15), bytes('outputBytes', 4096), ...mt, ...mem] },
   { name: 'dense PDF grid, selectable text', type: 'pdf-grid', weight: 1, metrics: [ms('textMs', 25), ...mem] },
   { name: 'JPEG album thumbnails', type: 'pdf-jpeg', weight: 1, metrics: [ms('thumbnailsMs', 25), ...mem] },
   { name: 'photo-heavy PDF scrolling', type: 'photo-pdf', weight: 3, metrics: [ms('firstPaintMs', 25), ms('scrollMedianMs', 25, 1.35), ms('scrollMaxMs', 35, 1.35), ...mt, ...mem] },

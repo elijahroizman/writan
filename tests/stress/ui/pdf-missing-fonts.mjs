@@ -170,6 +170,14 @@ try {
   assert.deepEqual(await page.evaluate(() => [window.__asks, window.__methods.filter((m) => m === 'open').length]), [1, 2], 'the fonts are asked for once, and the file opened once')
   await close()
 
+  // Cut off before its end, which a repair puts back, it still gets its fonts.
+  const cut = files.other.replace('.pdf', '-cut.pdf')
+  writeFileSync(cut, other.subarray(0, other.lastIndexOf('xref\n0 ')))
+  await open(page, cut)
+  await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas')
+  assert.ok((await ink(67, 97)) > 100, 'Cyrillic shows in a file cut off before its end')
+  await close()
+
   // Japanese in a font that doesn't say so. Times keeps the look it has without any of this.
   await open(page, files.times)
   await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas')
