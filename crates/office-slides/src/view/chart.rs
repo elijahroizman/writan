@@ -1,12 +1,14 @@
 //! PowerPoint charts, drawn as display items for the editor, slideshow and export.
 pub(super) mod data;
 mod extended;
+mod labels;
 mod legend;
 mod names;
 mod plots;
 mod text;
 
 use data::{groups, radial, series_order};
+use labels::{Labels, Place, Point as Labelled};
 use names::Names;
 use office_core::formats::{
     pptx,
@@ -127,7 +129,7 @@ pub(super) fn draw(
                 "surfaceChart" | "surface3DChart" => plots::surface(&layer, plot, bounds, &mut items),
                 "ofPieChart" => plots::split_pie(&layer, bounds, &mut items),
                 _ if radial(g) => {
-                    rings(&layer.chart, g, &layer.colors, bounds, &mut items, Some((ctx, &texts)));
+                    rings(&layer.chart, g, &layer.colors, bounds, &mut items, Some((ctx, &texts, dates, b)));
                 }
                 _ => layers.push(layer),
             }
@@ -160,7 +162,7 @@ pub(super) fn draw(
                 bounds.x += size;
                 bounds.w -= size;
             }
-            axes(ctx, &texts, &layers, plot, PlotOptions { blanks, dates }, bounds, &mut items)?;
+            axes(ctx, &texts, &layers, plot, PlotOptions { blanks, dates, chart: b }, bounds, &mut items)?;
         }
     }
     // Marked, so a dark page leaves the chart's colors as they are (src/engine/pageColors.ts).
@@ -431,22 +433,50 @@ fn place(mut item: Item, x0: f64, y0: f64, align: f64) -> Item {
     item
 }
 
-fn rings(chart: &Chart, group: &Element, colors: &SeriesColors, b: Boxed, out: &mut Vec<Item>, mut text: Option<(&mut Ctx, &Texts)>) {
-    let radius = b.w.min(b.h) / 2.0;
+fn rings(
+    chart: &Chart,
+    group: &Element,
+    colors: &SeriesColors,
+    b: Boxed,
+    out: &mut Vec<Item>,
+    text: Option<(&mut Ctx, &Texts, DateSystem, Boxed)>,
+) {
     let hole = if chart.kind == ChartKind::Doughnut {
         f64::from(val(group, "holeSize").and_then(|v| v.parse::<u32>().ok()).unwrap_or(50).clamp(10, 90)) / 100.0
     } else {
         0.0
     };
-    let thick = radius * (1.0 - hole) / chart.series.len() as f64;
     let start = f64::from(val(group, "firstSliceAng").and_then(|v| v.parse::<i32>().ok()).unwrap_or(0) % 360).to_radians() - PI / 2.0;
-    let mut labels = Vec::new();
     let mut series: Vec<_> = group.children_named(ns::C, "ser").enumerate().collect();
     series.sort_by_key(|(i, s)| series_order(s, *i));
+    let depth = group.local == "pie3DChart";
+    let flat = if depth { 0.7 } else { 1. };
+    let mut radius = b.w.min(b.h) / 2.0;
+    // Each slice's label, laid out first: one that goes outside makes the pie smaller.
+    let mut words: std::collections::HashMap<(usize, usize), labels::Label> = Default::default();
+    let mut ctx = text.map(|(ctx, texts, dates, whole)| {
+        for (i, s) in chart.series.iter().enumerate() {
+            let Some(l) = Labels::new(ctx, texts, series[i].1, group, s, dates, whole) else { continue };
+            let sum = s.cache.values.iter().flatten().map(|v| v.abs()).sum::<f64>();
+            for (j, v) in s.cache.values.iter().enumerate().filter_map(|(j, v)| Some((j, v.filter(|v| *v != 0.)?))) {
+                let category = s.cache.categories.get(j).map(String::as_str);
+                let point = Labelled { i: j, value: v, category, share: (sum > 0.).then_some(v.abs() / sum) };
+                words.extend(l.at(ctx, &point).map(|w| ((i, j), w)));
+            }
+        }
+        ctx
+    });
+    if chart.kind != ChartKind::Doughnut {
+        let outside: Vec<_> = words.values().filter(|w| w.place == Some(Place::OutsideEnd)).collect();
+        let (w, h) = outside.iter().fold((0_f64, 0_f64), |(w, h), l| (w.max(l.w), h.max(l.h)));
+        if !outside.is_empty() {
+            radius = (b.w / 2. - w - 6.).min(b.h / 2. - h - 4.).clamp(radius * 0.4, radius);
+        }
+    }
+    let thick = radius * (1.0 - hole) / chart.series.len() as f64;
+    let mut labels = Vec::new();
     for (i, s) in chart.series.iter().enumerate() {
         let source = series[i].1;
-        let data_labels = source.child(ns::C, "dLbls").or_else(|| group.child(ns::C, "dLbls"));
-        let style = text.as_mut().filter(|_| data_labels.is_some()).map(|(ctx, texts)| texts.style(ctx, data_labels));
         let explosion = number(source, "explosion").unwrap_or(0.).clamp(0., 100.) * radius / 100.;
         let offsets: std::collections::HashMap<_, _> = source
             .children_named(ns::C, "dPt")
@@ -466,22 +496,16 @@ fn rings(chart: &Chart, group: &Element, colors: &SeriesColors, b: Boxed, out: &
             let offset = offsets.get(&j).copied().unwrap_or(explosion);
             let cx = b.x + b.w / 2. + offset * mid.cos();
             let cy = b.y + b.h / 2. + offset * mid.sin();
-            let depth = group.local == "pie3DChart";
-            if let Some(((l, style), (ctx, _))) = data_labels.zip(style).zip(text.as_mut()) {
-                let mut parts = Vec::new();
-                if yes(l, "showCatName") {
-                    parts.extend(s.cache.categories.get(j).cloned());
-                }
-                if yes(l, "showVal") {
-                    parts.push(tick_text(s.cache.values[j].unwrap_or_default()));
-                }
-                if yes(l, "showPercent") {
-                    parts.push(format!("{:.0}%", share / sum * 100.));
-                }
-                let dist = inner + thick * 0.66;
-                if let Some(item) = label(ctx, style, &parts.join(" "), radius) {
-                    labels.push(place(item, cx + dist * mid.cos(), cy + dist * mid.sin() * if depth { 0.7 } else { 1. }, 0.5));
-                }
+            if let Some((word, ctx)) = words.remove(&(i, j)).zip(ctx.as_mut()) {
+                let dist = if chart.kind == ChartKind::Doughnut {
+                    inner + thick / 2.
+                } else {
+                    word.in_slice(a, end, radius, flat).unwrap_or_else(|| {
+                        // Just past the rim, wherever the label's box meets it.
+                        radius + (word.w / 2. * mid.cos()).abs() + (word.h / 2. * mid.sin()).abs() + 4.
+                    })
+                };
+                word.draw(ctx, (cx + dist * mid.cos(), cy + dist * mid.sin() * flat), &mut labels);
             }
             let mut d = String::new();
             if depth {
@@ -700,6 +724,7 @@ impl Layer<'_> {
 struct PlotOptions<'a> {
     blanks: Option<&'a str>,
     dates: DateSystem,
+    chart: Boxed,
 }
 
 fn formatted(value: f64, code: Option<&str>, dates: DateSystem) -> String {
@@ -786,7 +811,7 @@ fn axes(
     out: &mut Vec<Item>,
 ) -> Option<()> {
     let first = layers[0].group;
-    let PlotOptions { blanks, dates } = options;
+    let PlotOptions { blanks, dates, chart } = options;
     let bar = layers[0].chart.kind == ChartKind::Bar;
     let n = layers.iter().map(Layer::count).max()?.max(1);
     let stacks: Vec<_> = layers.iter().map(|l| l.stacked(blanks)).collect();
@@ -978,8 +1003,7 @@ fn axes(
             let show_marker = shows_marker(g, xml);
             let connect = (!scatter || connects(g)) && !bubble;
             let smooth = yes(xml, "smooth") || yes(g, "smooth") || scatter_style.starts_with("smooth");
-            let data_labels = xml.child(ns::C, "dLbls").or_else(|| g.child(ns::C, "dLbls")).filter(|l| yes(l, "showVal"));
-            let label_style = data_labels.map(|l| texts.style(ctx, Some(l)));
+            let data_labels = Labels::new(ctx, texts, xml, g, s, dates, chart);
             let mut run = Vec::new();
             let mut bottom = Vec::new();
             let mut dots = Vec::new();
@@ -1032,6 +1056,7 @@ fn axes(
                     continue;
                 };
                 let at = xy(t, v);
+                let mut ends = None;
                 let fill = layer.colors.at(i, Some(j));
                 if matches!(kind, ChartKind::Bar | ChartKind::Column) {
                     // On an axis turned over, the first series still comes first along it.
@@ -1039,6 +1064,7 @@ fn axes(
                     let start = t - width / 2. + if clustered { turned * width / count } else { 0. };
                     let a = xy(start, v);
                     let z = xy(start + width / count, base);
+                    ends = Some((z, a));
                     rect(&mut marks, a, z, fill.clone());
                     if g.local == "bar3DChart" {
                         plots::depth(&mut marks, a, z, fill, bar);
@@ -1058,9 +1084,26 @@ fn axes(
                         dot(&mut dots, at, radius, fill);
                     }
                 }
-                if let Some(style) = label_style {
-                    if let Some(item) = label(ctx, style, &tick_text(v - base), b.w / 4.) {
-                        labels.push(place(item, b.x + at.0, b.y + at.1 - 4., 0.5));
+                // A point past the axis's ends, or a bar with no part between them, has no label. Nor has a blank.
+                let value = s.cache.values.get(j).copied().flatten();
+                if let Some((l, value)) = data_labels
+                    .as_ref()
+                    .filter(|_| (lo..=hi).contains(&v) || (ends.is_some() && v.min(base) < hi && v.max(base) > lo))
+                    .zip(value)
+                {
+                    let point = Labelled { i: j, value, category: s.cache.categories.get(j).map(String::as_str), share: None };
+                    if let Some(label) = l.at(ctx, &point) {
+                        let inside = |(x, y): Point| (x.clamp(0., b.w), y.clamp(0., b.h));
+                        let (x, y) = match ends {
+                            Some(((zx, zy), (ax, ay))) => {
+                                // `z` is the base's corner and `a` the value's, on either side of the bar.
+                                let (from, to) = if bar { ((zx, zy), (ax, ay)) } else { ((ax, zy), (zx, ay)) };
+                                label.by_bar(inside(from), inside(to), bar, !clustered)
+                            }
+                            None if kind == ChartKind::Area => (at.0, (at.1 + xy(t, base).1) / 2.),
+                            None => label.by_point(at),
+                        };
+                        label.draw(ctx, (x + b.x, y + b.y), &mut labels);
                     }
                 }
             }

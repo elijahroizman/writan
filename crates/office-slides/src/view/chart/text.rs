@@ -65,6 +65,55 @@ impl<'a> Texts<'a> {
         self.add(ctx, &self.of(part))
     }
 
+    /// The look of one part over another's: a point's label over its series'.
+    pub fn style_over(&self, ctx: &mut Ctx, under: &Element, part: &Element) -> StyleId {
+        let props = self.within(&[Some(under), Some(part)]);
+        self.add(ctx, &props)
+    }
+
+    fn within(&self, parts: &[Option<&Element>]) -> RunProps {
+        parts.iter().flatten().fold(self.base.clone(), |props, part| {
+            let own = part.child(ns::C, "txPr").and_then(|t| t.descendant(ns::A, "defRPr"));
+            self.over(&props, own)
+        })
+    }
+
+    /// The runs of a part's own text (`rich`), over the look of the `parts` it's in. `field` gives
+    /// what a field shows, or `None` for the text saved in it.
+    pub fn runs(
+        &self,
+        ctx: &mut Ctx,
+        rich: &Element,
+        parts: &[Option<&Element>],
+        field: &dyn Fn(&str) -> Option<String>,
+    ) -> Vec<(String, StyleId)> {
+        self.rich(ctx, rich, &self.within(parts), field)
+    }
+
+    fn rich(&self, ctx: &mut Ctx, rich: &Element, base: &RunProps, field: &dyn Fn(&str) -> Option<String>) -> Vec<(String, StyleId)> {
+        let mut runs: Vec<(String, StyleId)> = Vec::new();
+        let mut last = None;
+        for p in rich.children_named(ns::A, "p") {
+            let props = self.over(base, p.child(ns::A, "pPr").and_then(|p| p.child(ns::A, "defRPr")));
+            if let Some(style) = last {
+                runs.push(("\n".into(), style));
+            }
+            for run in p.elements() {
+                let saved = || run.child(ns::A, "t").map(Element::text).unwrap_or_default();
+                let text = match run.local.as_str() {
+                    "r" => saved(),
+                    "fld" => run.attr("type").and_then(field).unwrap_or_else(saved),
+                    "br" => "\n".into(),
+                    _ => continue,
+                };
+                let style = self.add(ctx, &self.over(&props, run.child(ns::A, "rPr")));
+                runs.push((text, style));
+            }
+            last = runs.last().map(|(_, s)| *s).or_else(|| Some(self.add(ctx, &props)));
+        }
+        runs
+    }
+
     /// The fill and outline a part of the chart sits on.
     pub fn frame(&self, part: Option<&Element>, w: f64, h: f64, out: &mut Vec<Item>) {
         let props = part.and_then(|p| p.child(ns::C, "spPr"));
@@ -89,24 +138,7 @@ impl<'a> Texts<'a> {
         let own = title.and_then(|t| t.elements().find(|e| e.local == "txPr"));
         let base = self.over(&base, own.and_then(|t| t.descendant(ns::A, "defRPr")));
         let rich = title.and_then(|t| t.elements().find(|e| e.local == "tx")?.elements().find(|e| e.local == "rich"));
-        let mut runs: Vec<(String, StyleId)> = Vec::new();
-        let mut last = None;
-        for p in rich.into_iter().flat_map(|r| r.children_named(ns::A, "p")) {
-            let props = self.over(&base, p.child(ns::A, "pPr").and_then(|p| p.child(ns::A, "defRPr")));
-            if let Some(style) = last {
-                runs.push(("\n".into(), style));
-            }
-            for run in p.elements() {
-                let text = match run.local.as_str() {
-                    "r" | "fld" => run.child(ns::A, "t").map(Element::text).unwrap_or_default(),
-                    "br" => "\n".into(),
-                    _ => continue,
-                };
-                let style = self.add(ctx, &self.over(&props, run.child(ns::A, "rPr")));
-                runs.push((text, style));
-            }
-            last = runs.last().map(|(_, s)| *s).or_else(|| Some(self.add(ctx, &props)));
-        }
+        let mut runs = rich.map(|r| self.rich(ctx, r, &base, &|_| None)).unwrap_or_default();
         if runs.iter().all(|(t, _)| t.trim().is_empty()) {
             runs = vec![(text.to_string(), self.add(ctx, &base))];
         }
