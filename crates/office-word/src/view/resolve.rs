@@ -1289,6 +1289,7 @@ impl WordResolver<'_> {
             space_before,
             space_after,
             spacing,
+            line_em: None,
             tabs: extras.tab_stops().into_iter().collect::<Vec<Tab>>(),
             default_tab: self.extras.default_tab,
             label,

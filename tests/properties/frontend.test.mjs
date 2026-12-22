@@ -1090,6 +1090,11 @@ test('light slides take the dark page; dark and picture ones keep their colors',
   assert.equal(slidePaper(bg('#f2f2f2')), '#f2f2f2')
   assert.equal(slidePaper(bg('#1f3864')), null)
   assert.equal(slidePaper(bg('#ffffff') + '<div class="im" style="left:0px;top:0px;width:960px;height:540px"><img src="blob:x"></div>'), null)
+  // A layout's picture that fills the slide is inside a group. A small one, or one over the text, isn't under it.
+  const inLayout = (w, h) => `<div class="gr" style="left:0.3px;top:0.2px;width:${w}px;height:${h}px"><div class="im" style="left:0px;top:0px;width:${w}px;height:${h}px"><img src="blob:x"></div></div>`
+  assert.equal(slidePaper(bg('#ffffff') + inLayout(959, 539) + '<span>Title</span>'), null)
+  assert.equal(slidePaper(bg('#ffffff') + inLayout(300, 200) + '<span>Title</span>'), '#ffffff')
+  assert.equal(slidePaper(bg('#ffffff') + '<span>Title</span>' + inLayout(959, 539)), '#ffffff')
 })
 
 test('a PDF page’s pixels turn over: paper to the page, black to the ink', () => {

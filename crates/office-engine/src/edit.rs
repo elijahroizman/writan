@@ -297,13 +297,19 @@ pub fn format_paras(root: &mut Vec<Block>, sel: &Selection, f: &dyn Fn(&mut Para
 
 /// Sets or removes the link on the selected text.
 pub fn set_link(root: &mut Vec<Block>, sel: &Selection, link: Option<office_core::model::Link>) -> Vec<Splice> {
+    let link = link.map(Box::new);
+    change_runs(root, sel, &|r| r.link = link.clone())
+}
+
+/// Changes the selected text's runs.
+pub fn change_runs(root: &mut Vec<Block>, sel: &Selection, f: &dyn Fn(&mut office_core::model::Run)) -> Vec<Splice> {
     let (from, to) = sel.ordered();
     let mut out = Vec::new();
     for path in pos::paras_between(root, &from.path, &to.path) {
         let Some(p) = para(root, &path) else { continue };
         let a = if path == from.path { from.offset } else { 0 };
         let b = if path == to.path { to.offset } else { text::len(p) };
-        if let Some(s) = change_para(root, &path, |p| text::set_link(p, a, b, link.clone())) {
+        if let Some(s) = change_para(root, &path, |p| text::change_runs(p, a, b, f)) {
             out.push(s);
         }
     }

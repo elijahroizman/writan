@@ -392,6 +392,216 @@ fn imported_columns_show_cached_values_and_categories() {
     assert!(labels.contains(&"June".to_string()));
 }
 
+/// A chart pasted with its source's look carries that theme in a part of its own.
+#[test]
+fn chart_theme_override_colors_the_series() {
+    use office_core::opc::Package;
+    use office_core::xml::ns;
+    let series = CHART_SERIES.replacen(r#"<a:srgbClr val="4472C4"/>"#, r#"<a:schemeClr val="accent1"/>"#, 1);
+    let groups = format!(r#"<c:barChart><c:barDir val="col"/>{series}</c:barChart>"#);
+    let mut pkg = Package::read(&chart_deck(&groups, false)).unwrap();
+    let part = "ppt/theme/themeOverride1.xml";
+    let xml = format!(
+        r#"<a:themeOverride xmlns:a="{}"><a:clrScheme name="Other"><a:accent1><a:srgbClr val="123456"/></a:accent1></a:clrScheme></a:themeOverride>"#,
+        ns::A
+    );
+    pkg.put(part, xml.into_bytes(), "application/vnd.openxmlformats-officedocument.themeOverride+xml");
+    pkg.relate(CHART_PART, "themeOverride", part).unwrap();
+    let mut view = SlidesView::open(&pkg.to_bytes().unwrap()).unwrap();
+    let items = chart_items(&view.paint(&mut FixedMeasurer::default(), 0));
+    assert!(items.iter().any(|i| matches!(i, Item::Rect { fill: Some(f), .. } if f == "#123456")), "{items:?}");
+    let info = serde_json::to_string(&view.chart_info(0, 20)).unwrap();
+    assert!(info.contains("#123456"), "the inspector shows the same color: {info}");
+}
+
+/// Each part of a chart has its own text color, size and weight, over the whole chart's.
+#[test]
+fn chart_parts_keep_their_own_text_look() {
+    let text = |size: u32, color: &str| {
+        format!(
+            r#"<c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz="{size}"><a:solidFill><a:srgbClr val="{color}"/></a:solidFill></a:defRPr></a:pPr></a:p></c:txPr>"#
+        )
+    };
+    let series = CHART_SERIES.replace("<c:cat>", &format!(r#"<c:dLbls>{}<c:showVal val="1"/></c:dLbls><c:cat>"#, text(900, "000003")));
+    let groups = format!(
+        r#"<c:barChart><c:barDir val="col"/>{series}<c:axId val="1"/><c:axId val="2"/></c:barChart>
+           <c:catAx><c:axId val="1"/>{}</c:catAx><c:valAx><c:axId val="2"/>{}</c:valAx>"#,
+        text(600, "000001"),
+        text(750, "000002"),
+    );
+    let run =
+        |color: &str, t: &str| format!(r#"<a:r><a:rPr><a:solidFill><a:srgbClr val="{color}"/></a:solidFill></a:rPr><a:t>{t}</a:t></a:r>"#);
+    let props = format!(
+        r#"<c:title><c:tx><c:rich><a:p>{}{}</a:p><a:p>{}</a:p></c:rich></c:tx></c:title>"#,
+        run("000005", "Rain "),
+        run("000006", "fell"),
+        run("000007", "twice"),
+    );
+    let mut view = SlidesView::open(&chart_deck_with_properties(&groups, false, &props)).unwrap();
+    let items = chart_items(&view.paint(&mut FixedMeasurer::default(), 0));
+    let styles = view.new_styles();
+    let look = |t: &str| {
+        let (y, s) = items.iter().find_map(|i| match i {
+            Item::Text { text, s, y, .. } if text.trim() == t => Some((*y, *s)),
+            _ => None,
+        })?;
+        let style = &styles[s as usize];
+        Some((style.color.clone(), style.font.clone(), y))
+    };
+    for (t, color, px) in [("April", "#000001", "8px"), ("20", "#000002", "10px"), ("95", "#000003", "12px"), ("Rain", "#000005", "24px")] {
+        let (c, font, _) = look(t).unwrap_or_else(|| panic!("no {t}: {:?}", texts(&items)));
+        assert!(c.eq_ignore_ascii_case(color) && font.contains(px), "{t}: {c} {font}");
+    }
+    let (rain, fell, twice) = (look("Rain").unwrap(), look("fell").unwrap(), look("twice").unwrap());
+    assert_eq!(fell.0, "#000006");
+    assert!(rain.1.contains("bold") || rain.1.contains("700"), "{}", rain.1);
+    assert!(rain.2 == fell.2 && twice.2 > rain.2, "a title keeps its lines");
+}
+
+/// Data labels are in their number format, beside or inside the bar as the file says, and one point's
+/// label can be deleted or say something of its own.
+#[test]
+fn chart_data_labels_keep_format_and_place() {
+    let draw = |place: &str, dir: &str| {
+        let labels = format!(
+            r#"<c:dLbls><c:dLbl><c:idx val="1"/><c:delete val="1"/></c:dLbl>
+               <c:dLbl><c:idx val="2"/><c:tx><c:rich><a:p><a:r><a:t>Only </a:t></a:r><a:fld type="VALUE"><a:t>[VALUE]</a:t></a:fld></a:p></c:rich></c:tx><c:showVal val="1"/></c:dLbl>
+               <c:numFmt formatCode="0.0%" sourceLinked="0"/>{place}<c:showVal val="1"/></c:dLbls>"#
+        );
+        let points =
+            [0.716, 0.5, 0.25].iter().enumerate().map(|(i, v)| format!(r#"<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>"#)).collect::<String>();
+        let series = format!(r#"<c:ser>{labels}<c:val><c:numLit><c:ptCount val="3"/>{points}</c:numLit></c:val></c:ser>"#);
+        let groups = format!(r#"<c:barChart><c:barDir val="{dir}"/><c:grouping val="clustered"/>{series}</c:barChart>"#);
+        let mut view = SlidesView::open(&chart_deck(&groups, false)).unwrap();
+        let items = chart_items(&view.paint(&mut FixedMeasurer::default(), 0));
+        assert!(texts(&items).join("").contains("Only 25.0%"), "{:?}", texts(&items));
+        assert!(!texts(&items).contains(&"50.0%".to_string()));
+        let label = items
+            .iter()
+            .find_map(|i| match i {
+                Item::Text { text, x, y, w, .. } if text == "71.6%" => Some((*x, *y, *w)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no 71.6% in {:?}", texts(&items)));
+        (label, items)
+    };
+    let long = |items: &[Item]| {
+        let widths = items.iter().filter_map(|i| if let Item::Rect { w, .. } = i { Some(*w) } else { None });
+        widths.fold(0., f64::max)
+    };
+    let ((outside, _, w), items) = draw(r#"<c:dLblPos val="outEnd"/>"#, "bar");
+    let ((inside, ..), _) = draw(r#"<c:dLblPos val="inEnd"/>"#, "bar");
+    let ((middle, ..), _) = draw(r#"<c:dLblPos val="ctr"/>"#, "bar");
+    assert!((outside - inside - w - 8.).abs() < 0.1, "{outside} {inside} {w}");
+    assert!((outside - middle - long(&items) / 2. - w / 2. - 4.).abs() < 0.1, "{outside} {middle}");
+    let ((_, above, _), _) = draw("", "col");
+    let ((_, below, _), _) = draw(r#"<c:dLblPos val="inEnd"/>"#, "col");
+    assert!(above < below, "a column's label is over it by default");
+}
+
+/// The plot and title go where the file puts them, and automatic axes end where PowerPoint's do.
+#[test]
+fn chart_plot_title_and_axis_ends_match_powerpoint() {
+    let layout = |x: f64, y: f64, size: &str| {
+        format!(
+            r#"<c:layout><c:manualLayout><c:layoutTarget val="inner"/><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="{x}"/><c:y val="{y}"/>{size}</c:manualLayout></c:layout>"#
+        )
+    };
+    let draw = |values: &[f64], x: f64| {
+        let points: String = values.iter().enumerate().map(|(i, v)| format!(r#"<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>"#)).collect();
+        let groups = format!(
+            r#"{}<c:barChart><c:barDir val="bar"/><c:grouping val="clustered"/><c:ser><c:val><c:numLit><c:ptCount val="{}"/>{points}</c:numLit></c:val></c:ser></c:barChart>"#,
+            layout(x, 0.25, r#"<c:w val="0.6"/><c:h val="0.5"/>"#),
+            values.len()
+        );
+        let title =
+            format!(r#"<c:title><c:tx><c:rich><a:p><a:r><a:t>Moved</a:t></a:r></a:p></c:rich></c:tx>{}</c:title>"#, layout(0.1, 0.6, ""));
+        let mut view = SlidesView::open(&chart_deck_with_properties(&groups, false, &title)).unwrap();
+        chart_items(&view.paint(&mut FixedMeasurer::default(), 0))
+    };
+    let find = |items: &[Item], t: &str| {
+        let at = |i: &Item| if let Item::Text { text, x, w, y, .. } = i { (text == t).then_some((*x, x + w / 2., *y)) } else { None };
+        items.iter().find_map(at).unwrap_or_else(|| panic!("no {t}: {:?}", texts(items)))
+    };
+    // The chart is 400 by 300, and values up to 0.683 take the axis to 0.8.
+    let items = draw(&[0.683, 0.014], 0.3);
+    assert!((find(&items, "0").1 - 120.).abs() < 0.1 && (find(&items, "0.8").1 - 360.).abs() < 0.1, "{:?}", texts(&items));
+    let title = find(&items, "Moved");
+    assert!((title.0 - 40.).abs() < 0.1 && title.2 > 180., "{title:?}");
+    // A plot that would run off the chart is moved back whole.
+    let items = draw(&[0.683, 0.014], 0.9);
+    let (zero, last) = (find(&items, "0").1, find(&items, "0.8"));
+    assert!((last.1 - zero - 240.).abs() < 0.1 && last.1 < 400., "{zero} {last:?}");
+    let close = texts(&draw(&[95., 93.], 0.5));
+    assert!(!close.contains(&"0".to_string()) && close.contains(&"92".to_string()), "{close:?}");
+}
+
+/// A legend shows every entry, wrapped if it's long, in the order the plot stacks them, and an
+/// automatic color goes by the series' index rather than its place.
+#[test]
+fn chart_legend_keeps_every_entry() {
+    let names = ["Colleagues whose work changed because somebody was away", "Understanding of family leave", "Neither of them"];
+    let sers: String = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            format!(
+                r#"<c:ser><c:idx val="{}"/><c:order val="{i}"/><c:tx><c:v>{name}</c:v></c:tx><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>4</c:v></c:pt></c:numLit></c:val></c:ser>"#,
+                2 - i
+            )
+        })
+        .collect();
+    let legend = r#"<c:legend><c:legendPos val="r"/></c:legend>"#;
+    let draw = |grouping: &str| {
+        let groups = format!(r#"<c:barChart><c:barDir val="col"/><c:grouping val="{grouping}"/>{sers}</c:barChart>"#);
+        let mut view = SlidesView::open(&chart_deck_with_properties(&groups, false, legend)).unwrap();
+        let items = chart_items(&view.paint(&mut FixedMeasurer::default(), 0));
+        let legend = items.iter().find_map(|i| match i {
+            Item::Group { items, .. } => Some(items.clone()),
+            _ => None,
+        });
+        legend.expect("a legend")
+    };
+    let clustered = draw("clustered");
+    let words = texts(&clustered).join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(words, names.join(" "));
+    let stacked = texts(&draw("stacked")).join(" ");
+    assert!(stacked.find("Neither") < stacked.find("Colleagues"), "{stacked}");
+    let fills: Vec<_> = clustered
+        .iter()
+        .filter_map(|i| match i {
+            Item::Rect { fill: Some(f), .. } => Some(f.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut theme = office_core::drawing::Theme::office();
+    theme.colors.retain(|(n, _)| n.starts_with("accent"));
+    let accent = |n: usize| theme.scheme_color(&format!("accent{n}")).map(|c| format!("#{:02X}{:02X}{:02X}", c.0, c.1, c.2)).unwrap();
+    assert!(fills.iter().zip([3, 2, 1]).all(|(f, n)| f.eq_ignore_ascii_case(&accent(n))), "{fills:?}");
+}
+
+/// Long category names wrap or tilt. None is left out while the axis has room for it.
+#[test]
+fn long_category_names_are_kept() {
+    let deck = |dir: &str| {
+        let series = CHART_SERIES
+            .replace("April", "Colleagues whose work changed because somebody was away")
+            .replace("May", "Understanding of family leave across the whole company")
+            .replace("June", &"unbreakable".repeat(40));
+        chart_deck(&format!(r#"<c:barChart><c:barDir val="{dir}"/>{series}</c:barChart>"#), false)
+    };
+    for (dir, wraps) in [("bar", true), ("col", false)] {
+        let mut view = SlidesView::open(&deck(dir)).unwrap();
+        let paint = view.paint(&mut FixedMeasurer::default(), 0);
+        let mut all = texts(&chart_items(&paint));
+        all.retain(|t| t.chars().any(char::is_alphabetic));
+        let text = all.join(" ");
+        assert!(text.contains("Colleagues") && text.contains("Understanding") && text.contains("unbreakable"), "{dir}: {all:?}");
+        assert!(text.contains('…'), "{dir}: the longest is shortened: {all:?}");
+        assert_eq!(all.len() > 3, wraps, "{dir}: {all:?}");
+    }
+}
+
 #[test]
 fn imported_scatter_without_x_values_uses_point_numbers() {
     let groups = r#"<c:scatterChart><c:scatterStyle val="marker"/><c:ser><c:yVal><c:numLit><c:ptCount val="3"/>
@@ -408,9 +618,10 @@ fn imported_scatter_without_x_values_uses_point_numbers() {
         })
         .collect();
     assert_eq!(xs.len(), 2);
-    assert!(xs[1] - xs[0] > 300.0);
+    // From 0 to 3.5 across the plot, with every step labeled.
+    assert!(xs[1] - xs[0] > 180.0, "{xs:?}");
     let labels = texts(&items);
-    assert_eq!(&labels[labels.len() - 2..], ["1", "3"]);
+    assert!(["0", "0.5", "1", "3", "3.5"].iter().all(|t| labels.iter().any(|l| l == t)), "{labels:?}");
 }
 
 #[test]
@@ -525,8 +736,12 @@ fn reversed_scatter_x_axis_reverses_its_endpoint_labels() {
       <c:valAx><c:axId val="20"/><c:scaling><c:orientation val="minMax"/></c:scaling></c:valAx>"#;
     let mut view = SlidesView::open(&chart_deck(groups, false)).unwrap();
     let p = view.paint(&mut FixedMeasurer::default(), 0);
-    let labels = texts(&chart_items(&p));
-    assert_eq!(&labels[labels.len() - 2..], ["100", "1"]);
+    let items = chart_items(&p);
+    let x = |t: &str| {
+        let at = |i: &Item| if let Item::Text { text, x, .. } = i { (text == t).then_some(*x) } else { None };
+        items.iter().find_map(at).unwrap_or_else(|| panic!("no {t}: {:?}", texts(&items)))
+    };
+    assert!(x("100") < x("20"));
 }
 
 #[test]
@@ -1555,6 +1770,226 @@ fn a_placeholders_own_style_beats_the_layouts_no_fill() {
         _ => None,
     });
     assert!(matches!(&title.unwrap()[0], Item::Path { fill: Some(_), stroke: Some(_), .. }), "{title:?}");
+}
+
+#[test]
+fn text_runs_in_columns_and_is_edited_there() {
+    use office_core::opc::Package;
+    let mut pkg = Package::read(&deck(&[&["one\ntwo\nthree\nfour\nfive"]])).unwrap();
+    let part = "ppt/slides/slide1.xml";
+    let xml = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+    assert!(xml.contains("<a:bodyPr"));
+    for rtl in [false, true] {
+        // The box is 576 by 96 px, so each column is (576 - 2 * 9.6 - 24) / 2 wide, and two lines of 28.8 fit.
+        let columns = format!(r#"<a:bodyPr numCol="2" spcCol="228600" rtlCol="{}""#, rtl as u8);
+        pkg.replace(part, xml.replace("<a:bodyPr", &columns).into_bytes()).unwrap();
+        let mut v = SlidesView::open(&pkg.to_bytes().unwrap()).unwrap();
+        let mut host = FixedMeasurer::default();
+        let items = v.paint(&mut host, 0).items;
+        let Some(Item::Group { items, x: gx, y: gy, .. }) = items.iter().find(|i| matches!(i, Item::Group { .. })) else { panic!() };
+        let at: Vec<(&str, f64, f64)> =
+            items.iter().filter_map(|i| if let Item::Text { text, x, y, .. } = i { Some((text.as_str(), *x, *y)) } else { None }).collect();
+        let (first, second) = if rtl { (300.0, 9.6) } else { (9.6, 300.0) };
+        let lefts: Vec<f64> = at.iter().map(|t| t.1).collect();
+        let rows = at.iter().take_while(|t| t.1 == first).count();
+        assert!(rows > 1 && rows < 5, "{at:?}");
+        assert_eq!(lefts[rows..], vec![second; 5 - rows], "{at:?}");
+        assert_eq!(at[0].2, at[rows].2, "both columns start at the top");
+        // Below the first column's text nothing is picked, though the text goes on in the next.
+        assert_eq!(v.frame_at(&mut host, gx + first + 2.0, gy + 140.0), None);
+        // A click on the second column's first line puts the caret there.
+        v.begin_edit(&mut host, 2, Some((gx + second + 1.0, gy + at[rows].2 - 4.0)));
+        let caret = v.text_overlay(&mut host).unwrap().caret.unwrap();
+        assert_eq!(caret.0, second);
+        assert!(caret.1 < at[rows].2 && caret.1 + caret.2 > at[rows].2 - 1.0, "{caret:?} {at:?}");
+        // Everything picked is a rectangle for each line, in its column.
+        v.select_all_text();
+        let rects = v.text_overlay(&mut host).unwrap().rects;
+        assert_eq!(rects.iter().filter(|r| r.0 == first).count(), rows, "{rects:?}");
+        assert_eq!(rects.len(), 5);
+    }
+}
+
+/// `bytes` with `from` in slide 1 replaced by `to`.
+fn slide_with(bytes: &[u8], swaps: &[(&str, &str)]) -> Vec<u8> {
+    use office_core::opc::Package;
+    let mut pkg = Package::read(bytes).unwrap();
+    let part = "ppt/slides/slide1.xml";
+    let mut xml = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+    for (from, to) in swaps {
+        assert!(xml.contains(from), "{from}");
+        xml = xml.replace(from, to);
+    }
+    pkg.replace(part, xml.into_bytes()).unwrap();
+    pkg.to_bytes().unwrap()
+}
+
+#[test]
+fn charts_of_any_size_draw() {
+    let labels = r#"<c:dLbls><c:dLblPos val="outEnd"/><c:showVal val="1"/><c:showCatName val="1"/></c:dLbls>"#;
+    let series = CHART_SERIES.replace("<c:cat>", &format!("{labels}<c:cat>"));
+    for kind in
+        ["pieChart", "pie3DChart", "doughnutChart", "ofPieChart", "barChart", "lineChart", "areaChart", "scatterChart", "radarChart"]
+    {
+        for side in ["r", "b"] {
+            let legend = format!(r#"<c:legend><c:legendPos val="{side}"/></c:legend>"#);
+            let bytes = chart_deck_with_properties(&format!("<c:{kind}>{series}</c:{kind}>"), false, &legend);
+            for (w, h) in [(17, 17), (17, 300), (40, 25), (60, 60), (300, 17)] {
+                let size = format!(r#"cx="{}" cy="{}""#, w * 9525, h * 9525);
+                let bytes = slide_with(&bytes, &[(r#"cx="3810000" cy="2857500""#, &size)]);
+                SlidesView::open(&bytes).unwrap().paint(&mut FixedMeasurer::default(), 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_percent_axis_ends_at_the_whole_below_zero_too() {
+    let up = CHART_SERIES.replace(r#"idx="2"><c:v>5<"#, r#"idx="2"><c:v>-5<"#);
+    let down = up.replace(r#"<c:order val="0"/>"#, r#"<c:order val="1"/>"#).replace(">95<", ">-95<");
+    let axes = r#"<c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/></c:catAx><c:valAx><c:axId val="2"/></c:valAx>"#;
+    let groups = format!(r#"<c:barChart><c:barDir val="col"/><c:grouping val="percentStacked"/>{up}{down}{axes}"#);
+    let mut v = SlidesView::open(&chart_deck(&groups, false)).unwrap();
+    let texts = texts(&chart_items(&v.paint(&mut FixedMeasurer::default(), 0)));
+    assert!(texts.contains(&"-100%".to_string()) && texts.contains(&"100%".to_string()), "{texts:?}");
+    assert!(!texts.iter().any(|t| t.starts_with("-1") && t != "-100%"), "{texts:?}");
+}
+
+#[test]
+fn an_animated_paragraphs_group_holds_its_lines_in_a_later_column() {
+    let bytes = deck(&[&["one\ntwo\nthree\nfour\nfive"]]);
+    let timing = r#"</p:cSld><p:timing><p:tnLst><p:spTgt spid="2"><p:txEl/></p:spTgt></p:tnLst></p:timing>"#;
+    let bytes = slide_with(&bytes, &[("<a:bodyPr", r#"<a:bodyPr numCol="2""#), ("</p:cSld>", timing)]);
+    let items = SlidesView::open(&bytes).unwrap().paint(&mut FixedMeasurer::default(), 0).items;
+    fn groups<'a>(items: &'a [Item], out: &mut Vec<(&'a [Item], f64)>) {
+        for i in items {
+            if let Item::Group { id, items, h, .. } = i {
+                if id.as_deref().is_some_and(|i| i.starts_with('p')) {
+                    out.push((items, *h));
+                }
+                groups(items, out);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    groups(&items, &mut found);
+    assert!(!found.is_empty());
+    for (lines, h) in found {
+        assert!(lines.iter().all(|i| matches!(i, Item::Text { y, .. } if *y > 0.0 && *y <= h)), "{h} {lines:?}");
+    }
+}
+
+#[test]
+fn a_new_tables_frame_holds_its_rows() {
+    let mut v = SlidesView::blank();
+    let id = v.insert_table(3, 2);
+    let items = v.paint(&mut FixedMeasurer::default(), 0).items;
+    let (h, items) = items
+        .iter()
+        .find_map(|i| match i {
+            Item::Group { id: Some(i), h, items, .. } if *i == id.to_string() => Some((*h, items)),
+            _ => None,
+        })
+        .unwrap();
+    let bottom = items.iter().filter_map(|i| if let Item::Line { y2, .. } = i { Some(*y2) } else { None }).fold(0.0, f64::max);
+    assert!((bottom - h).abs() < 0.1, "drawn to {bottom} in a frame {h} high");
+}
+
+/// The first slide's text box with `body` in it, saved as a deck.
+fn text_box(body: &str) -> Vec<u8> {
+    use office_core::opc::Package;
+    let mut pkg = Package::read(&deck(&[&["here"], &["there"]])).unwrap();
+    let part = "ppt/slides/slide1.xml";
+    let xml = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+    let (from, to) = (xml.find("<p:txBody>").unwrap(), xml.find("</p:txBody>").unwrap());
+    let body = format!(r#"<p:txBody xmlns:a="{}" xmlns:r="{}"><a:bodyPr/><a:lstStyle/>{body}"#, ns::A, ns::R);
+    pkg.replace(part, format!("{}{body}{}", &xml[..from], &xml[to..]).into_bytes()).unwrap();
+    pkg.to_bytes().unwrap()
+}
+
+/// Each text item in the first slide's text box: its text, x, width and style.
+fn text_items(v: &mut SlidesView) -> Vec<(String, f64, f64, office_engine::style::TextStyle)> {
+    let items = v.paint(&mut FixedMeasurer::default(), 0).items;
+    let Some(Item::Group { items, .. }) = items.into_iter().find(|i| matches!(i, Item::Group { .. })) else { panic!() };
+    let text = |i| {
+        if let Item::Text { text, x, w, s, .. } = i {
+            Some((text, x, w, v.styles.get(office_engine::para::StyleId(s)).clone()))
+        } else {
+            None
+        }
+    };
+    items.into_iter().filter_map(text).collect()
+}
+
+#[test]
+fn fields_have_their_own_look_and_the_slides_number() {
+    let field = r#"<a:p><a:fld id="{X}" type="slidenum"><a:rPr sz="900"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:rPr><a:t>7</a:t></a:fld><a:endParaRPr sz="4000"/></a:p>"#;
+    let mut v = SlidesView::open(&text_box(field)).unwrap();
+    let drawn = text_items(&mut v);
+    assert_eq!((drawn[0].0.as_str(), drawn[0].3.full_px, drawn[0].3.color.css().as_str()), ("1", 12.0, "#ff0000"));
+    let before = v.revisions()[0];
+    v.move_slide(0, 1);
+    assert_eq!(v.revisions().len(), 2);
+    assert!(v.revisions()[1] != before, "the number is drawn again after a move");
+}
+
+#[test]
+fn links_symbols_and_letter_spacing() {
+    use office_core::drawing::Color;
+    use office_engine::measure::Measurer;
+    use office_engine::pos::{Path, Pos, Selection};
+    let own = r#"<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>"#;
+    let jump = r#"<a:hlinkClick r:id="" action="ppaction://hlinkshowjump?jump=nextslide"/>"#;
+    let body = format!(
+        r#"<a:p><a:r><a:rPr>{own}{jump}</a:rPr><a:t>jump</a:t></a:r><a:r><a:rPr spc="750"/><a:t>wide</a:t></a:r><a:r><a:rPr><a:sym typeface="Wingdings"/></a:rPr><a:t>{} go</a:t></a:r></a:p>"#,
+        '\u{F0E0}'
+    );
+    let bytes = text_box(&body);
+    let mut v = SlidesView::open(&bytes).unwrap();
+    let hlink = {
+        let slide = &v.slides()[0];
+        super::text::Paint::new(&v.doc, slide).color(&Color::scheme("hlink"))
+    };
+    let drawn = text_items(&mut v);
+    let words: Vec<&str> = drawn.iter().map(|t| t.0.as_str()).collect();
+    assert_eq!(words, ["jump", "wide", "→", " go"]);
+    assert_eq!((drawn[0].3.color, drawn[0].3.underline.as_deref()), (hlink, Some("single")));
+    // 7.5 pt is 10 px after each of the four letters, and the caret goes with them.
+    assert_eq!(drawn[1].2, 40.0 + FixedMeasurer::default().width(&drawn[1].3.font, "wide"));
+    // A color picked for the link shows, even the one the file had, and is saved as the link's own.
+    v.begin_edit(&mut FixedMeasurer::default(), 2, None);
+    v.select_text(2, Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 4) });
+    v.text_style(&serde_json::from_str(r##"{"color":"#ff0000"}"##).unwrap());
+    let saved = v.save().unwrap();
+    assert!(slide_xml(&saved, 0).contains("hlinkClr"));
+    for mut v in [SlidesView::open(&saved).unwrap(), v] {
+        assert_eq!(text_items(&mut v)[0].3.color.css(), "#ff0000");
+    }
+    // A link added since, colored, then taken off again.
+    let mut v = SlidesView::open(&deck(&[&["site"]])).unwrap();
+    v.select_text(2, Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 4) });
+    let link = |url: Option<&str>| url.map(|u| Box::new(office_core::model::Link { url: Some(u.into()), ..Default::default() }));
+    let set = |v: &mut SlidesView, url: Option<&str>| {
+        let Some(FrameContent::Shape { text: Some(t), .. }) = v.slides_mut()[0].frames.first_mut().map(|f| &mut f.content) else {
+            panic!()
+        };
+        t.paragraphs[0].runs_mut().for_each(|r| r.link = link(url));
+    };
+    set(&mut v, Some("https://example.com/"));
+    v.text_style(&serde_json::from_str(r##"{"color":"#ff0000"}"##).unwrap());
+    let xml = slide_xml(&v.save().unwrap(), 0);
+    assert!(xml.contains("hlinkClr") && xml.matches("hlinkClick ").count() == 1, "{xml}");
+    set(&mut v, None);
+    let xml = slide_xml(&v.save().unwrap(), 0);
+    assert!(!xml.contains("hlinkClick"), "{xml}");
+}
+
+#[test]
+fn text_follows_a_wide_bullet() {
+    let bullet = r#"<a:pPr marL="95250" indent="-95250"><a:buFont typeface="Wingdings"/><a:buChar char="Ø"/></a:pPr>"#;
+    let drawn = text_items(&mut SlidesView::open(&text_box(&format!("<a:p>{bullet}<a:r><a:t>item</a:t></a:r></a:p>"))).unwrap());
+    // The bullet is wider than its 10 px indent.
+    assert_eq!((drawn[0].0.as_str(), (drawn[0].1 + drawn[0].2 - drawn[1].1).abs() < 0.02), ("➢", true), "{drawn:?}");
 }
 
 fn slide_xml(bytes: &[u8], index: usize) -> String {

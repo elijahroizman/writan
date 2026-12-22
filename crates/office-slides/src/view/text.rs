@@ -5,7 +5,9 @@
 use std::sync::Arc;
 
 use office_core::drawing::{Color, Rgba};
-use office_core::model::{Align, Document, Frame, FrameContent, LineSpacing, ParaProps, Paragraph, RunProps, Slide};
+use office_core::formats::dml;
+use office_core::model::{Align, Document, Frame, FrameContent, LineSpacing, ParaProps, Paragraph, Run, RunProps, Slide};
+use office_core::symbols;
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::flow::{BlockBox, FlowLayout, Keep, ParaBox};
@@ -35,11 +37,25 @@ pub struct Body {
     pub spacing_cut: f64,
     /// Rotated text: 90 (`vert`), 270 (`vert270`), or 0.
     pub vertical: i32,
+    /// How many columns the text runs in, the space between them, and whether they go from the right.
+    pub columns: usize,
+    pub column_gap: f64,
+    pub columns_rtl: bool,
 }
 
 impl Default for Body {
     fn default() -> Body {
-        Body { insets: [9.6, 4.8, 9.6, 4.8], anchor: 0, wrap: true, font_scale: 1.0, spacing_cut: 0.0, vertical: 0 }
+        Body {
+            insets: [9.6, 4.8, 9.6, 4.8],
+            anchor: 0,
+            wrap: true,
+            font_scale: 1.0,
+            spacing_cut: 0.0,
+            vertical: 0,
+            columns: 1,
+            column_gap: 0.0,
+            columns_rtl: false,
+        }
     }
 }
 
@@ -75,6 +91,90 @@ impl Body {
             Some("horz") => self.vertical = 0,
             _ => {}
         }
+        if let Some(n) = pr.attr("numCol").and_then(|v| v.parse::<usize>().ok()) {
+            self.columns = n.clamp(1, 16);
+        }
+        if let Some(gap) = ins("spcCol") {
+            self.column_gap = gap.max(0.0);
+        }
+        if let Some(rtl) = pr.attr("rtlCol").and_then(office_core::units::parse_bool) {
+            self.columns_rtl = rtl;
+        }
+    }
+
+    /// How many columns the text is laid out in, and how wide each is, in a box `width` wide.
+    fn column_size(&self, width: f64) -> (usize, f64) {
+        let n = if self.wrap { self.columns } else { 1 };
+        (n, ((width - self.column_gap * (n - 1) as f64) / n as f64).max(1.0))
+    }
+}
+
+/// Where a shape's text goes: laid out as one tall flow, then cut into columns.
+pub struct TextFlow {
+    pub flow: FlowLayout,
+    /// Each column's stretch of the flow (from and to), and its left edge. Never empty.
+    pub columns: Vec<(f64, f64, f64)>,
+}
+
+impl TextFlow {
+    /// Cuts `flow` into `body`'s columns, each `room` high; the last one takes what's left.
+    pub fn new(flow: FlowLayout, body: &Body, width: f64, room: f64) -> TextFlow {
+        let (n, column) = body.column_size(width);
+        let left = |i: usize| (column + body.column_gap) * if body.columns_rtl { n - 1 - i } else { i } as f64;
+        let mut columns = vec![(f64::MIN, f64::MAX, left(0))];
+        let mut top = 0.0;
+        for p in flow.blocks.iter().filter_map(|b| if let BlockBox::Para(p) = b { Some(p) } else { None }) {
+            if columns.len() == n {
+                break;
+            }
+            for l in &p.layout.lines {
+                let y = p.y + l.top;
+                if y > top && y + l.height > top + room + 0.5 && columns.len() < n {
+                    // From this line on, without the space before it.
+                    columns.last_mut().unwrap().1 = y;
+                    columns.push((y, f64::MAX, left(columns.len())));
+                    top = y;
+                }
+            }
+        }
+        TextFlow { flow, columns }
+    }
+
+    /// The tallest column's height.
+    pub fn height(&self) -> f64 {
+        self.columns.iter().map(|c| c.1.min(self.flow.height) - c.0.max(0.0)).fold(0.0, f64::max)
+    }
+
+    /// How far what's at `y` in the flow moves to be in its column.
+    pub fn shift(&self, y: f64) -> (f64, f64) {
+        let c = self.columns.iter().rfind(|c| c.0 <= y + 0.01).unwrap_or(&self.columns[0]);
+        (c.2, -c.0.max(0.0))
+    }
+
+    /// The column nearest to `x` from the text's left.
+    fn column_at(&self, x: f64) -> (f64, f64, f64) {
+        let mut near = &self.columns[0];
+        for c in &self.columns[1..] {
+            let (inside, near_inside) = (c.2 <= x + 0.01, near.2 <= x + 0.01);
+            if (inside && !near_inside) || (inside == near_inside && (c.2 > near.2) == inside) {
+                near = c;
+            }
+        }
+        *near
+    }
+
+    /// The point in the flow at (`x`, `y`) from the text's top left: in the column nearest to it, and
+    /// not past its last line, into the next one.
+    pub fn at(&self, x: f64, y: f64) -> (f64, f64) {
+        let (from, to, left) = self.column_at(x);
+        (x - left, (y + from.max(0.0)).min(to - 0.02))
+    }
+
+    /// [`TextFlow::at`], or nothing above or below the column's text.
+    pub fn inside(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let (from, to, left) = self.column_at(x);
+        let at = y + from.max(0.0);
+        (at >= from && at < to).then_some((x - left, at))
     }
 }
 
@@ -277,12 +377,14 @@ pub fn auto_number(n: u32, scheme: &str) -> String {
 /// Everything needed to turn colors in a slide into paint.
 pub struct Paint<'a> {
     pub doc: &'a Document,
+    slide: &'a Slide,
     colors: crate::SlideColorMap<'a>,
+    fonts: Option<&'a office_core::drawing::Theme>,
 }
 
 impl<'a> Paint<'a> {
     pub fn new(doc: &'a Document, slide: &'a Slide) -> Self {
-        Self { doc, colors: crate::SlideColorMap::new(doc, slide) }
+        Self { doc, slide, colors: crate::SlideColorMap::new(doc, slide), fonts: doc.theme.as_ref() }
     }
 
     pub(crate) fn with_templates(
@@ -291,11 +393,26 @@ impl<'a> Paint<'a> {
         layout: Option<&'a crate::Template>,
         master: Option<&'a crate::Template>,
     ) -> Self {
-        Self { doc, colors: crate::SlideColorMap::with_templates(doc, slide, layout, master) }
+        Self { doc, slide, colors: crate::SlideColorMap::with_templates(doc, slide, layout, master), fonts: doc.theme.as_ref() }
+    }
+
+    /// The same slide with another theme's colors and fonts.
+    pub(crate) fn on_theme<'b>(&self, theme: &'b office_core::drawing::Theme) -> Paint<'b>
+    where
+        'a: 'b,
+    {
+        Paint { doc: self.doc, slide: self.slide, colors: self.colors.on_theme(theme), fonts: Some(theme) }
     }
 
     pub(super) fn color_maps(&self) -> impl std::hash::Hash + '_ {
         (&self.colors.slide_map, self.colors.layout_map, self.colors.master_map)
+    }
+
+    /// The slide's number, counting from the presentation's first (`firstSlideNum`).
+    fn slide_number(&self) -> Option<i64> {
+        let index = super::slides_of(self.doc).iter().position(|s| std::ptr::eq(s, self.slide))?;
+        let first = self.doc.origin.get().and_then(|o| o.attr("firstSlideNum")).and_then(|n| n.parse().ok()).unwrap_or(1);
+        Some(first + index as i64)
     }
 
     pub fn color(&self, c: &Color) -> Rgba {
@@ -312,12 +429,18 @@ impl<'a> Paint<'a> {
 
     /// The theme's minor (body) font: what text without a font is in.
     pub fn body_font(&self) -> String {
-        self.doc.theme.as_ref().map(|t| t.fonts.minor.latin.clone()).filter(|f| !f.is_empty()).unwrap_or_else(|| "Calibri".into())
+        self.fonts.map(|t| t.fonts.minor.latin.clone()).filter(|f| !f.is_empty()).unwrap_or_else(|| "Calibri".into())
     }
 }
 
 /// The default text size in PowerPoint when nothing sets one: 18 pt.
 const DEFAULT_PX: f64 = 18.0 * 96.0 / 72.0;
+
+/// How far apart PowerPoint sets single-spaced lines, times the text's size, whatever its font.
+const LINE_EM: f64 = 1.2;
+
+/// How tall a line of text of the default size is, in pixels.
+pub const DEFAULT_LINE: f64 = DEFAULT_PX * LINE_EM;
 
 /// Text body specs, laid out down `width` pixels, ready to draw and edit. `paragraphs` and
 /// `resolved` pair up (see [`crate::resolve`]); `text_color` is the shape style's font color, the
@@ -335,6 +458,7 @@ pub fn layout_body(
     width: f64,
     caret: Option<usize>,
 ) -> FlowLayout {
+    let (_, width) = body.column_size(width);
     let mut blocks = Vec::with_capacity(paragraphs.len());
     let mut counters = [0u32; 9];
     let mut prev_level: Option<usize> = None;
@@ -361,7 +485,7 @@ pub fn layout_body(
             i == 0,
             caret == Some(i),
         );
-        let layout = cache.layout_by_key(ctx, &spec, width.max(1.0));
+        let layout = cache.layout_by_key(ctx, &spec, width);
         blocks.push(BlockBox::Para(ParaBox { path: Path::top(i as u32), spec: Arc::new(spec), layout, keep: Keep::default(), y: 0.0 }));
     }
     let height = office_engine::flow::restack(&mut blocks, false);
@@ -397,7 +521,9 @@ fn para_spec(
     caret: bool,
 ) -> ParaSpec {
     let scale = body.font_scale;
-    let style_of = |ctx: &mut Ctx, props: &RunProps, link: bool| -> StyleId {
+    let inherited_spacing = levels.iter().rev().find_map(|l| letter_spacing(l.child(ns::A, "defRPr")?));
+    // `own` is a run's or field's `a:rPr`, for what the model doesn't hold.
+    let style_of = |ctx: &mut Ctx, props: &RunProps, link: Link, own: Option<&Element>| -> StyleId {
         let mut props = props.clone();
         if props.font.is_none() {
             props.font = Some(paint.body_font());
@@ -405,14 +531,17 @@ fn para_spec(
         if let Some(size) = props.size {
             props.size = Some(office_core::units::FontSize(((size.0 as f64) * scale).round() as u32));
         }
-        if props.color.is_none() {
-            props.color = Some(if link { Color::scheme("hlink") } else { text_color.cloned().unwrap_or_else(|| Color::scheme("tx1")) });
+        if link == Link::Themed {
+            props.color = Some(Color::scheme("hlink"));
+        } else if props.color.is_none() {
+            props.color = Some(text_color.cloned().unwrap_or_else(|| Color::scheme("tx1")));
         }
-        if link && props.underline.is_none() {
+        if link != Link::No && props.underline.is_none() {
             props.underline = Some("single".into());
         }
         let mut s = TextStyle::from_props(&props, DEFAULT_PX * scale, &|c| paint.color(c));
-        s.link = link;
+        s.link = link != Link::No;
+        s.letter_spacing = own.and_then(letter_spacing).or(inherited_spacing).unwrap_or(0.0);
         ctx.styles.add(ctx.measure, s)
     };
     let first_props = runs.first().cloned().unwrap_or_default();
@@ -423,43 +552,59 @@ fn para_spec(
         }
         m
     };
-    let mark = style_of(ctx, &mark_props, false);
+    let mark = style_of(ctx, &mark_props, Link::No, None);
     let flat = text::flat(p);
     let mut items: Vec<Item> = Vec::with_capacity(p.content.len() + 2);
     let mut run_i = 0;
+    let mut field_i = p.runs().count();
     for (i, inline) in p.content.iter().enumerate() {
         let (start, end) = flat.spans[i];
         match inline {
             office_core::model::Inline::Text(r) => {
                 let props = runs.get(run_i).cloned().unwrap_or_else(|| first_props.clone());
                 run_i += 1;
-                let style = style_of(ctx, &props, r.link.is_some());
-                let mut s = 0usize;
+                let own = r.origin.get().and_then(|o| o.child(ns::A, "rPr"));
+                let link = Link::of(r);
+                let style = style_of(ctx, &props, link, own);
+                // Characters of a symbol font (an arrow in Wingdings) have a font of their own.
+                let symbol = own
+                    .and_then(|o| o.child(ns::A, "sym")?.attr("typeface"))
+                    .filter(|f| symbols::text_font(f).is_some() && r.text.contains(is_symbol))
+                    .map(|f| style_of(ctx, &RunProps { font: Some(f.to_string()), ..props.clone() }, link, own))
+                    .unwrap_or(style);
+                let first = items.len();
                 for (k, c) in r.text.char_indices() {
                     let kind = match c {
                         '\t' => ItemKind::Tab(style),
                         '\n' | '\u{b}' => ItemKind::Break(style),
-                        _ => continue,
+                        _ => ItemKind::Text(if is_symbol(c) { symbol } else { style }),
                     };
-                    if k > s {
-                        items.push(Item { start: start + s as u32, end: start + k as u32, kind: ItemKind::Text(style) });
+                    let (from, to) = (start + k as u32, start + (k + c.len_utf8()) as u32);
+                    match items[first..].last_mut() {
+                        Some(last) if matches!(kind, ItemKind::Text(_)) && last.kind == kind => last.end = to,
+                        _ => items.push(Item { start: from, end: to, kind }),
                     }
-                    items.push(Item { start: start + k as u32, end: start + k as u32 + c.len_utf8() as u32, kind });
-                    s = k + c.len_utf8();
-                }
-                if r.text.len() > s {
-                    items.push(Item { start: start + s as u32, end, kind: ItemKind::Text(style) });
                 }
             }
             office_core::model::Inline::Break { .. } => items.push(Item { start, end, kind: ItemKind::Break(mark) }),
             office_core::model::Inline::Image(_) => items.push(Item { start, end, kind: ItemKind::Hidden }),
             office_core::model::Inline::Raw { xml } => {
                 // Fields (slide number, date) show their text.
-                let shown: String = xml.descendant(ns::A, "t").map(|t| t.text()).unwrap_or_default();
+                let mut shown: String = xml.descendant(ns::A, "t").map(|t| t.text()).unwrap_or_default();
+                let mut style = mark;
+                if xml.is(ns::A, "fld") {
+                    if let Some(props) = runs.get(field_i) {
+                        style = style_of(ctx, props, Link::No, xml.child(ns::A, "rPr"));
+                    }
+                    field_i += 1;
+                    if let Some(n) = paint.slide_number().filter(|_| xml.attr("type") == Some("slidenum")) {
+                        shown = n.to_string();
+                    }
+                }
                 if shown.is_empty() {
                     items.push(Item { start, end, kind: ItemKind::Hidden });
                 } else {
-                    items.push(Item { start, end, kind: ItemKind::Atomic { text: shown, style: mark, inline: i as u32 } });
+                    items.push(Item { start, end, kind: ItemKind::Atomic { text: shown, style, inline: i as u32 } });
                 }
             }
         }
@@ -477,7 +622,7 @@ fn para_spec(
     } else if let Some(ch) = &bullet.char {
         let mut props = first_props.clone();
         if let Some(f) = &bullet.font {
-            if !matches!(f.as_str(), "Wingdings" | "Symbol" | "Webdings") {
+            if symbols::text_font(f).is_none() {
                 props.font = Some(f.clone());
             }
         }
@@ -489,7 +634,7 @@ fn para_spec(
         }
         props.underline = None;
         props.bold = None;
-        Some(Label { text: symbol_bullet(ch), style: style_of(ctx, &props, false) })
+        Some(Label { text: symbol_bullet(bullet.font.as_deref(), ch), style: style_of(ctx, &props, Link::No, None) })
     } else if let Some((scheme, start)) = &bullet.auto {
         counters[level] = counters[level].saturating_add(1);
         let n = start.saturating_add(counters[level] - 1);
@@ -498,7 +643,7 @@ fn para_spec(
             props.color = Some(c.clone());
         }
         props.underline = None;
-        Some(Label { text: auto_number(n, scheme), style: style_of(ctx, &props, false) })
+        Some(Label { text: auto_number(n, scheme), style: style_of(ctx, &props, Link::No, None) })
     } else {
         None
     };
@@ -508,11 +653,10 @@ fn para_spec(
 
     let px = |e: Option<Emu>| e.map(emu_px).unwrap_or(0.0);
     let size_px = first_props.size.map(|s| s.points() * 96.0 / 72.0).unwrap_or(DEFAULT_PX) * scale;
-    // Spacing in points, or as a share of a line.
-    let line = size_px * 1.2;
-    let space_before =
-        if first { 0.0 } else { spacing_pct(levels, "spcBef").map(|f| f * line).unwrap_or_else(|| px(pp.space_before) * scale) };
-    let space_after = spacing_pct(levels, "spcAft").map(|f| f * line).unwrap_or_else(|| px(pp.space_after) * scale);
+    // Spacing in points, which shrinking the text to fit leaves alone, or as a share of a line.
+    let line = size_px * LINE_EM;
+    let space_before = if first { 0.0 } else { spacing_pct(levels, "spcBef").map(|f| f * line).unwrap_or_else(|| px(pp.space_before)) };
+    let space_after = spacing_pct(levels, "spcAft").map(|f| f * line).unwrap_or_else(|| px(pp.space_after));
     let spacing = match pp.line_spacing {
         Some(LineSpacing::Multiple(m)) => Spacing::Multiple((m.fraction() - body.spacing_cut).max(0.1)),
         Some(LineSpacing::Exactly(e)) => Spacing::Exactly(emu_px(e) * scale),
@@ -536,6 +680,8 @@ fn para_spec(
         space_before,
         space_after,
         spacing,
+        // Word spaces a diagram's text by its fonts, as it does the document's.
+        line_em: matches!(paint.doc.body, office_core::model::Body::Slides { .. }).then_some(LINE_EM),
         tabs: Vec::new(),
         default_tab: 96.0,
         label,
@@ -547,17 +693,50 @@ fn para_spec(
     }
 }
 
-/// Bullet characters from symbol fonts, as the characters they look like.
-fn symbol_bullet(ch: &str) -> String {
+/// What a linked run looks like.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Link {
+    No,
+    /// In the theme's link color, whatever the run's own is.
+    Themed,
+    /// In its own color, as the file or a color picked here says.
+    Own,
+}
+
+impl Link {
+    fn of(r: &Run) -> Link {
+        let origin = r.origin.get();
+        let clicked = origin.and_then(|o| o.child(ns::A, "rPr")).is_some_and(dml::has_click);
+        if !clicked && r.link.is_none() {
+            Link::No
+        } else if origin.is_some_and(dml::link_keeps_color) {
+            Link::Own
+        } else {
+            Link::Themed
+        }
+    }
+}
+
+/// A character in a symbol font's own range.
+fn is_symbol(c: char) -> bool {
+    ('\u{F020}'..='\u{F0FF}').contains(&c)
+}
+
+/// `a:rPr`'s spacing between letters (`spc`, hundredths of a point), in pixels.
+fn letter_spacing(rpr: &Element) -> Option<f64> {
+    rpr.attr("spc")?.parse::<f64>().ok().map(|v| v / 75.0)
+}
+
+/// A bullet as text: a symbol font's as what it draws, one from a font not known here as the
+/// likeliest bullet.
+fn symbol_bullet(font: Option<&str>, ch: &str) -> String {
     match ch.chars().next() {
-        Some('\u{F0B7}' | '\u{F06C}' | '\u{2022}') | None => "•".into(),
-        Some('\u{F0A7}' | '\u{F06E}' | '§') => "▪".into(),
-        Some('\u{F0D8}' | 'Ø') => "➢".into(),
-        Some('\u{F0FC}' | 'ü') => "✓".into(),
-        Some('q') => "❑".into(),
-        Some('v') => "❖".into(),
-        Some(c) if ('\u{F000}'..='\u{F0FF}').contains(&c) => "•".into(),
-        Some(_) => ch.to_string(),
+        Some(c) => match font.and_then(|f| symbols::unicode(f, c)) {
+            Some(drawn) => drawn.to_string(),
+            None if is_symbol(c) => "•".into(),
+            None => ch.to_string(),
+        },
+        None => "•".into(),
     }
 }
 
