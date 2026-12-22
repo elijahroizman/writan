@@ -141,6 +141,43 @@ pub struct Page {
     /// on the page the first one starts.
     pub endnotes: Vec<NoteSlice>,
     pub endnotes_y: f64,
+    /// The sections that go on under this one on the same page (Word's continuous breaks).
+    pub more: Vec<PagePart>,
+    /// While paginating: this one goes on under the page before it.
+    pub(crate) joins: bool,
+}
+
+/// A stretch of a section on a page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PagePart {
+    pub section: usize,
+    pub top: f64,
+    pub bottom: f64,
+    pub body_x: f64,
+    pub body_y: f64,
+    pub content_bottom: f64,
+}
+
+impl Page {
+    /// The page's own section.
+    fn part(&self) -> PagePart {
+        let Page { section, top, bottom, body_x, body_y, content_bottom, .. } = *self;
+        PagePart { section, top, bottom, body_x, body_y, content_bottom }
+    }
+
+    /// Every section on the page, from the top down.
+    pub fn parts(&self) -> impl Iterator<Item = PagePart> + '_ {
+        std::iter::once(self.part()).chain(self.more.iter().copied())
+    }
+
+    fn last_part(&self) -> PagePart {
+        self.more.last().copied().unwrap_or_else(|| self.part())
+    }
+
+    /// The part at `y` on the page: the last that starts above it.
+    fn part_at(&self, y: f64) -> PagePart {
+        self.more.iter().rev().find(|p| y >= p.body_y).copied().unwrap_or_else(|| self.part())
+    }
 }
 
 /// A stretch of a note's text on a page, in its flow's coordinates: all of it, or the part that
@@ -1287,7 +1324,7 @@ impl WordView {
         let mut min_block = u32::MAX;
         let mut max_block = 0u32;
         let mut found = false;
-        for p in &self.pages[lo_page..=hi_page] {
+        for p in self.pages[lo_page..=hi_page].iter().flat_map(Page::parts) {
             // Skip notes-only continuation pages that carry no body slice.
             if p.bottom <= p.top + 0.01 {
                 continue;
@@ -1319,7 +1356,7 @@ impl WordView {
     pub fn split_paragraphs(&self) -> Vec<SplitParagraph> {
         // Each paragraph met, with its height.
         let mut met: Vec<(SplitParagraph, f64)> = Vec::new();
-        for (index, p) in self.pages.iter().enumerate() {
+        for (index, p) in self.pages.iter().enumerate().flat_map(|(i, p)| p.parts().map(move |part| (i, part))) {
             if p.bottom <= p.top + 0.01 {
                 continue;
             }
@@ -1602,7 +1639,6 @@ impl WordView {
                 items: out,
             });
         }
-        let sf = &self.sections[p.section];
         let blocks = match &self.doc.body {
             Body::Flow { blocks } => blocks.as_slice(),
             _ => &[],
@@ -1611,28 +1647,34 @@ impl WordView {
         let mut objects = PageObjects { doc: &self.doc, story: StoryId::Body };
         let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
         let mut foreground = Vec::new();
-        paint_floating(&mut ctx, &self.doc, &p, blocks, &sf.flow, &mut items, &mut foreground);
-        if let Some((y, height)) = p.repeat {
+        for part in p.parts() {
+            let sf = &self.sections[part.section];
+            // The part's section at the top of the page, for drawings placed from the margins.
+            let own = Page { top: part.top - (part.body_y - p.body_y), bottom: part.bottom, body_x: part.body_x, ..p.clone() };
+            paint_floating(&mut ctx, &self.doc, &own, blocks, &sf.flow, &mut items, &mut foreground);
+            // Only a page's own section can start inside a table.
+            if let Some((y, height)) = p.repeat.filter(|_| part.section == p.section) {
+                display::paint_flow(
+                    &mut ctx,
+                    &sf.flow,
+                    part.body_x,
+                    part.body_y - height - y,
+                    (y, y + height),
+                    &mut display::Sink { objects: &mut objects, links: &links, out: &mut items },
+                );
+            }
             display::paint_flow(
                 &mut ctx,
                 &sf.flow,
-                p.body_x,
-                p.body_y - height - y,
-                (y, y + height),
+                part.body_x,
+                part.body_y - part.top,
+                (part.top, part.bottom),
                 &mut display::Sink { objects: &mut objects, links: &links, out: &mut items },
             );
-        }
-        display::paint_flow(
-            &mut ctx,
-            &sf.flow,
-            p.body_x,
-            p.body_y - p.top,
-            (p.top, p.bottom),
-            &mut display::Sink { objects: &mut objects, links: &links, out: &mut items },
-        );
-        if !self.specs.hide_markup {
-            // Word's change bars: a line in the margin beside each line with a tracked change.
-            change_bars(blocks, &sf.flow, p.body_x - 12.0, p.body_y - p.top, (p.top, p.bottom), &mut items);
+            if !self.specs.hide_markup {
+                // Word's change bars: a line in the margin beside each line with a tracked change.
+                change_bars(blocks, &sf.flow, part.body_x - 12.0, part.body_y - part.top, (part.top, part.bottom), &mut items);
+            }
         }
         items.extend(foreground);
         self.paint_footnotes(host, &p, &mut items);
@@ -1664,9 +1706,9 @@ impl WordView {
 
     // ---- positions on pages ----
 
-    /// The page of section `si` showing flow position `y`.
-    pub(crate) fn page_at(&self, si: usize, y: f64) -> usize {
-        page_at(&self.pages, si, y)
+    /// The page of section `si` showing flow position `y`, and what it shows of the section.
+    pub(crate) fn part_at(&self, si: usize, y: f64) -> (usize, PagePart) {
+        part_at(&self.pages, si, y)
     }
 
     /// Where on which page a flow position of section `si` is drawn.
@@ -2011,6 +2053,7 @@ impl WordView {
         let p = self.pages.get(page)?.clone();
         match self.story {
             StoryId::Body => {
+                let p = p.part_at(y);
                 let fy = (y - p.body_y + p.top).clamp(p.top, (p.bottom - 0.01).max(p.top));
                 let fx = x - p.body_x;
                 let WordView { sections, measure, styles, .. } = self;
@@ -2045,9 +2088,12 @@ impl WordView {
     /// Whether a point on a page is in its header or footer area (above the body or below it).
     pub fn in_header_footer(&self, page: usize, y: f64) -> Option<StoryKind> {
         let p = self.pages.get(page)?;
+        let last = p.last_part();
         if y < p.body_y - p.repeat.map_or(0.0, |(_, height)| height) {
             Some(StoryKind::Header)
-        } else if y > p.body_y + (p.bottom - p.top).max(0.0) && y > p.height - emu_px(self.sections[p.section].section.margin_bottom) {
+        } else if y > last.body_y + (last.bottom - last.top).max(0.0)
+            && y > p.height - emu_px(self.sections[p.section].section.margin_bottom)
+        {
             Some(StoryKind::Footer)
         } else {
             None
@@ -2343,21 +2389,22 @@ fn same_labels(b: &BlockBox, labels: &HashMap<Path, String>, prefix: &[u32]) -> 
     }
 }
 
-/// The page of section `si` showing flow position `y`.
-fn page_at(pages: &[Page], si: usize, y: f64) -> usize {
-    let start = pages.partition_point(|p| p.section < si);
-    if start >= pages.len() || pages[start].section != si {
-        return 0;
+/// The page of section `si` showing flow position `y`, and what it shows of the section.
+fn part_at(pages: &[Page], si: usize, y: f64) -> (usize, PagePart) {
+    let part = |p: &Page| p.parts().find(|part| part.section == si);
+    let start = pages.partition_point(|p| p.last_part().section < si);
+    let end = start + pages[start..].partition_point(|p| p.section <= si);
+    if start == end || part(&pages[start]).is_none() {
+        return (0, pages[0].part());
     }
-    let end = start + pages[start..].partition_point(|p| p.section == si);
-    let idx = start + pages[start..end].partition_point(|p| y >= p.bottom - 0.01);
-    idx.min(end - 1)
+    let idx = start + pages[start..end].partition_point(|p| part(p).is_some_and(|part| y >= part.bottom - 0.01));
+    let idx = idx.min(end - 1);
+    (idx, part(&pages[idx]).unwrap_or_else(|| pages[idx].part()))
 }
 
 /// Where on which page a flow position of section `si` is drawn.
 fn to_page(pages: &[Page], si: usize, x: f64, y: f64) -> (usize, f64, f64) {
-    let page = page_at(pages, si, y);
-    let p = &pages[page];
+    let (page, p) = part_at(pages, si, y);
     (page, p.body_x + x, p.body_y + y - p.top)
 }
 
@@ -2755,7 +2802,8 @@ mod track_tests;
 fn footnotes_y(p: &Page) -> f64 {
     let total: f64 = p.footnotes.iter().map(|s| s.bottom - s.top).sum();
     // Below the body even when a page's first line and its notes don't fit together.
-    (p.notes_bottom - total).max(p.body_y + p.content_bottom - p.top + NOTE_SEPARATOR)
+    let last = p.last_part();
+    (p.notes_bottom - total).max(last.body_y + last.content_bottom - last.top + NOTE_SEPARATOR)
 }
 
 /// The notes painted on a page, each with the page y of its flow's top.

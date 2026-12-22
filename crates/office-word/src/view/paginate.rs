@@ -79,6 +79,10 @@ pub(crate) struct CachedEndnotes {
 pub(crate) struct PaginationCache {
     pub(crate) pages: Vec<PageCheckpoint>,
     pub(crate) section_page_counts: Vec<usize>,
+    /// Where each section could go on under the one before, whether or not it did.
+    joins: Vec<Option<Join>>,
+    /// The pages as paginated, each showing one section, when some page shows several.
+    split_pages: Option<Vec<Page>>,
     pub(crate) endnotes: Option<CachedEndnotes>,
     /// Sparse sorted `(top_level_block_idx, endnote_indices)` for incremental endnote-reference updates.
     pub(crate) block_endnote_refs: Vec<(u32, Vec<usize>)>,
@@ -87,6 +91,63 @@ pub(crate) struct PaginationCache {
     pub(crate) endnote_slice_reuses: usize,
     #[cfg(test)]
     pub(crate) endnote_slice_rebuilds: usize,
+}
+
+/// The room left under a section's last line for a continuous section to start in: where it starts
+/// on the page, and where the room ends.
+#[derive(Copy, Clone, Debug, PartialEq)]
+struct Join {
+    y: f64,
+    bottom: f64,
+}
+
+impl Join {
+    fn same(a: Option<Join>, b: Option<Join>) -> bool {
+        match (a, b) {
+            (Some(a), Some(b)) => (a.y - b.y).abs() < 1e-4 && (a.bottom - b.bottom).abs() < 1e-4,
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+/// The number of the page after `pages`, or of the last one for a section going on under it.
+fn next_number(pages: &[Page], joins: bool) -> u32 {
+    pages.last().map_or(0, |p| p.number) + u32::from(!joins || pages.is_empty())
+}
+
+/// Where section `si` can start on the last of `pages`, when it's continuous and has the same
+/// paper as the section before it.
+fn join_of(view: &WordView, si: usize, pages: &[Page]) -> Option<Join> {
+    let (before, this) = (view.sections.get(si.checked_sub(1)?)?, &view.sections[si]);
+    let paper = |s: &Section| (s.page_width, s.page_height);
+    if this.section.start != "continuous" || paper(&before.section) != paper(&this.section) {
+        return None;
+    }
+    let last = pages.last()?;
+    let starts_page = |b: &BlockBox| matches!(b, BlockBox::Para(p) if p.keep.page_break_before);
+    if this.flow.blocks.first().is_some_and(starts_page) {
+        return None;
+    }
+    let notes = if last.footnotes.is_empty() { 0.0 } else { slices_height(&last.footnotes) + NOTE_SEPARATOR };
+    Some(Join { y: last.body_y + (last.bottom - last.top).max(0.0), bottom: last.notes_bottom - notes })
+}
+
+/// Puts the sections that share a page on one page: the first one's, with its header and footer.
+fn join_pages(split: &[Page]) -> Vec<Page> {
+    let mut out: Vec<Page> = Vec::with_capacity(split.len());
+    for p in split {
+        match out.last_mut().filter(|_| p.joins) {
+            Some(page) => {
+                page.more.push(p.part());
+                page.footnotes.extend_from_slice(&p.footnotes);
+                page.endnotes = p.endnotes.clone();
+                page.endnotes_y = p.endnotes_y;
+            }
+            None => out.push(p.clone()),
+        }
+    }
+    out
 }
 
 /// Per-section dirty hint from `WordView::layout_inner` for incremental pagination.
@@ -323,6 +384,15 @@ fn carry_eq(a: &[(usize, f64)], b: &[(usize, f64)]) -> bool {
 /// Where to start a new page, wanting to start it at unit `i` with the page starting at unit
 /// `first`: moved back to keep lines and headings together, never back to `first` itself.
 fn adjust(units: &[Unit], i: usize, first: usize) -> usize {
+    match keep_back(units, i, first) {
+        cut if cut <= first => i,
+        cut => cut,
+    }
+}
+
+/// As [`adjust`], but it can be `first` or before it, when everything from there on belongs
+/// together.
+fn keep_back(units: &[Unit], i: usize, first: usize) -> usize {
     let mut cut = i;
     let u = &units[cut];
     if u.keep.together && u.line > 0 {
@@ -346,11 +416,7 @@ fn adjust(units: &[Unit], i: usize, first: usize) -> usize {
         cut -= prev.line + 1;
         guard += 1;
     }
-    if cut <= first {
-        i
-    } else {
-        cut
-    }
+    cut
 }
 
 /// The rows a page starting with `first` repeats above it, as (flow y, height): the header rows of
@@ -554,9 +620,31 @@ pub(super) fn paginate_full(view: &mut WordView, host: &mut dyn Measurer) -> (Ve
     result
 }
 
-/// Paginates all sections, reusing unchanged prefix/suffix pages and endnote slices when
-/// `dirty_hint` is provided.
+/// Paginates all sections (see [`paginate_sections`]) and puts the ones that share a page on it.
 pub(super) fn paginate_incremental(
+    view: &mut WordView,
+    host: &mut dyn Measurer,
+    dirty_hint: Option<&[SectionDirty]>,
+    body_dirty_span: Option<(u32, u32, i64)>,
+) -> (Vec<Page>, PaginationCache) {
+    if dirty_hint.is_some() {
+        if let Some(split) = view.pagination_cache.split_pages.take() {
+            view.pages = split;
+        }
+    }
+    let (pages, mut cache) = paginate_sections(view, host, dirty_hint, body_dirty_span);
+    if !pages.iter().any(|p| p.joins) {
+        return (pages, cache);
+    }
+    let joined = join_pages(&pages);
+    cache.split_pages = Some(pages);
+    (joined, cache)
+}
+
+/// Paginates all sections, reusing unchanged prefix/suffix pages and endnote slices when
+/// `dirty_hint` is provided. Each page shows one section: one that goes on under the section before
+/// it starts with a page of its own that `joins` the last one.
+fn paginate_sections(
     view: &mut WordView,
     host: &mut dyn Measurer,
     dirty_hint: Option<&[SectionDirty]>,
@@ -578,6 +666,7 @@ pub(super) fn paginate_incremental(
     let mut pages: Vec<Page> = Vec::with_capacity(old_pages.len().max(1));
     let mut checkpoints: Vec<PageCheckpoint> = Vec::with_capacity(old_pages.len().max(1));
     let mut section_page_counts: Vec<usize> = Vec::with_capacity(view.sections.len());
+    let mut joins: Vec<Option<Join>> = Vec::with_capacity(view.sections.len());
     let mut inherited: [Vec<(String, usize)>; 2] = [Vec::new(), Vec::new()];
     let mut old_sec_offset = 0usize;
     let mut next_cached_endnotes: Option<CachedEndnotes> = None;
@@ -618,18 +707,23 @@ pub(super) fn paginate_incremental(
                 _ => false,
             };
 
+        let join = join_of(view, si, &pages);
+        let same_join = Join::same(join, old_cache.joins.get(si).copied().flatten());
+        joins.push(join);
+        // The room it starts in, unless it turns out not to fit there.
+        let under = std::cell::Cell::new(join);
+        let start_parity_ok =
+            old_sec_pages.first().is_some_and(|p| !has_even_hf || (next_number(&pages, p.joins) ^ p.number).is_multiple_of(2));
+
         let sec_start_page = pages.len();
         let sec_dirty = dirty_hint.and_then(|h| h.get(si));
-        let clean_parity_ok = can_reuse
-            && matches!(sec_dirty, Some(SectionDirty::Clean))
-            && !old_sec_pages.is_empty()
-            && (!has_even_hf || (pages.len() as u32 + 1).is_multiple_of(2) == old_sec_pages[0].number.is_multiple_of(2));
+        let clean_parity_ok = can_reuse && matches!(sec_dirty, Some(SectionDirty::Clean)) && same_join && start_parity_ok;
 
         // Fast path: completely untouched section whose starting page parity and endnotes still match.
         if clean_parity_ok && endnotes_same_as_old {
             for (old_p, old_cp) in old_sec_pages.iter().zip(old_sec_cps) {
                 let mut p = old_p.clone();
-                p.number = pages.len() as u32 + 1;
+                p.number = next_number(&pages, p.joins);
                 pages.push(p);
                 checkpoints.push(old_cp.clone());
             }
@@ -682,13 +776,15 @@ pub(super) fn paginate_incremental(
                          on_page: &[Unit],
                          footnotes_out: Vec<NoteSlice>,
                          pages: &mut Vec<Page>| {
-            let number = pages.len() as u32 + 1;
+            let joined = under.get().filter(|_| n == 0);
+            let number = next_number(pages, joined.is_some());
             let header = pick(&stories[0], n == 0, number.is_multiple_of(2));
             let footer = pick(&stories[1], n == 0, number.is_multiple_of(2));
             let hh = view.story_height_cached(host, header, text_w);
             let repeat = on_page.first().and_then(|first| repeated_rows(&view.sections[si].flow, first, avail));
-            let body_y = emu_px(section.margin_top).max(if hh > 0.0 { emu_px(section.header) + hh } else { 0.0 })
+            let own_y = emu_px(section.margin_top).max(if hh > 0.0 { emu_px(section.header) + hh } else { 0.0 })
                 + repeat.map_or(0.0, |(_, height)| height);
+            let body_y = joined.map_or(own_y, |j| j.y);
             pages.push(Page {
                 section: si,
                 number,
@@ -702,10 +798,12 @@ pub(super) fn paginate_incremental(
                 header,
                 footer,
                 footnotes: footnotes_out,
-                notes_bottom: h - bottom_margin,
+                notes_bottom: joined.map_or(h - bottom_margin, |j| j.bottom),
                 content_bottom: on_page.last().map_or(top, |u| u.bottom),
                 endnotes: Vec::new(),
                 endnotes_y: 0.0,
+                more: Vec::new(),
+                joins: joined.is_some(),
             });
         };
 
@@ -721,7 +819,7 @@ pub(super) fn paginate_incremental(
                     break;
                 }
                 let mut p = old_p.clone();
-                p.number = pages.len() as u32 + 1;
+                p.number = next_number(&pages, p.joins);
                 p.endnotes.clear();
                 p.endnotes_y = 0.0;
                 pages.push(p);
@@ -736,6 +834,8 @@ pub(super) fn paginate_incremental(
         let partial = if can_reuse && !converged {
             match sec_dirty {
                 Some(SectionDirty::Partial { dirty_lo, dirty_hi, delta, old_height }) => Some((*dirty_lo, *dirty_hi, *delta, *old_height)),
+                // Only where it starts moved: its later pages can still come out the same.
+                Some(SectionDirty::Clean) if !same_join => Some((0, 0, 0, flow_height)),
                 _ => None,
             }
         } else {
@@ -751,10 +851,7 @@ pub(super) fn paginate_incremental(
         if let Some((dirty_lo, _, _, _)) = partial {
             // Only reuse prefix pages when starting page parity of this section still matches
             // (or the section has no even header/footer).
-            let parity_ok = old_sec_pages.is_empty()
-                || !has_even_hf
-                || (pages.len() as u32 + 1).is_multiple_of(2) == old_sec_pages[0].number.is_multiple_of(2);
-            if parity_ok {
+            if start_parity_ok && same_join {
                 let mut keep = 0usize;
                 while keep < old_sec_cps.len() {
                     let cp = &old_sec_cps[keep];
@@ -766,7 +863,7 @@ pub(super) fn paginate_incremental(
                 if keep > 0 {
                     for (old_p, old_cp) in old_sec_pages[..keep].iter().zip(&old_sec_cps[..keep]) {
                         let mut p = old_p.clone();
-                        p.number = pages.len() as u32 + 1;
+                        p.number = next_number(&pages, p.joins);
                         p.endnotes_y = 0.0;
                         pages.push(p);
                         checkpoints.push(old_cp.clone());
@@ -817,7 +914,7 @@ pub(super) fn paginate_incremental(
                                 if old_k > 0 {
                                     let old_cp = &old_sec_cps[old_k];
                                     let old_p = &old_sec_pages[old_k];
-                                    let next_num = pages.len() as u32 + 1;
+                                    let next_num = next_number(&pages, false);
                                     let parity_ok = !has_even_hf || next_num.is_multiple_of(2) == old_p.number.is_multiple_of(2);
                                     let new_y = view.sections[si].flow.blocks[u0.block].top_y();
                                     let dy = new_y - old_cp.start_block_y;
@@ -831,7 +928,7 @@ pub(super) fn paginate_incremental(
                                                 break;
                                             }
                                             let mut p = sp.clone();
-                                            p.number = pages.len() as u32 + 1;
+                                            p.number = next_number(&pages, false);
                                             p.top += dy;
                                             p.bottom += dy;
                                             p.content_bottom += dy;
@@ -897,6 +994,9 @@ pub(super) fn paginate_incremental(
             let u_block = stream.units[i].block;
             let u_sub = stream.units[i].sub;
             let starts_page = i == first_unit;
+            // On a page of its own, or in the room under the section before.
+            let joined = under.get().filter(|_| index_in_section == 0);
+            let below = joined.map_or(below, |j| j.bottom - j.y);
 
             if !starts_page && u_line == 0 && u_page_break_before {
                 let start_u = &stream.units[first_unit];
@@ -999,6 +1099,15 @@ pub(super) fn paginate_incremental(
                     first_unit = i + 1;
                     (notes_h, carried, page_notes, fresh) = (0.0, 0, Vec::new(), true);
                     i += 1;
+                    continue;
+                }
+                if joined.is_some() && (starts_page || keep_back(&stream.units, i, first_unit) <= first_unit) {
+                    // What starts the section doesn't fit under the one before: it takes a new page.
+                    under.set(None);
+                    slices.clear();
+                    carry.clear();
+                    i = first_unit;
+                    (notes_h, carried, page_notes, fresh) = (0.0, 0, Vec::new(), true);
                     continue;
                 }
                 if !starts_page {
@@ -1154,7 +1263,7 @@ pub(super) fn paginate_incremental(
                     p.notes_bottom - below - y0
                 })
                 .max(0.0);
-            let next_extra_even = (pages.len() as u32 + 1).is_multiple_of(2);
+            let next_extra_even = next_number(&pages, false).is_multiple_of(2);
             let can_reuse_slices = old_cache.endnotes.as_ref().is_some_and(|ce| {
                 ce.order == endnotes
                     && ce.text_w_bits == text_w.to_bits()
@@ -1255,6 +1364,8 @@ pub(super) fn paginate_incremental(
             content_bottom: 0.0,
             endnotes: Vec::new(),
             endnotes_y: 0.0,
+            more: Vec::new(),
+            joins: false,
         });
         checkpoints.push(non_body_checkpoint(0, Vec::new(), Vec::new()));
         if section_page_counts.is_empty() {
@@ -1267,6 +1378,8 @@ pub(super) fn paginate_incremental(
     let cache = PaginationCache {
         pages: checkpoints,
         section_page_counts,
+        joins,
+        split_pages: None,
         endnotes: next_cached_endnotes,
         block_endnote_refs,
         endnote_refs_valid: true,
@@ -1280,6 +1393,7 @@ pub(super) fn paginate_incremental(
 
 #[cfg(test)]
 mod tests {
+    use super::super::PagePart;
     use super::*;
 
     fn unit(block: usize, line: usize, lines: usize, keep: Keep) -> Unit {
@@ -1323,6 +1437,12 @@ mod tests {
             assert_eq!(a.repeat.is_some(), b.repeat.is_some(), "{ctx}: page {idx} repeated rows");
             if let (Some(a), Some(b)) = (a.repeat, b.repeat) {
                 assert!((a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4, "{ctx}: page {idx} repeated rows {a:?} vs {b:?}");
+            }
+            assert_eq!(a.more.len(), b.more.len(), "{ctx}: page {idx} sections under its first");
+            for (pa, pb) in a.more.iter().zip(&b.more) {
+                assert_eq!(pa.section, pb.section, "{ctx}: page {idx} section under its first");
+                let places = |p: &PagePart| [p.top, p.bottom, p.body_x, p.body_y, p.content_bottom];
+                assert!(places(pa).iter().zip(places(pb)).all(|(x, y)| (x - y).abs() < 1e-4), "{ctx}: page {idx} {pa:?} vs {pb:?}");
             }
             assert_eq!(a.header, b.header, "{ctx}: page {idx} header");
             assert_eq!(a.footer, b.footer, "{ctx}: page {idx} footer");
@@ -2246,5 +2366,114 @@ mod tests {
             verify_incremental_matches_full(&mut v, &mut host, &format!("typed at {path:?}"));
         }
         assert_eq!(v.story, StoryId::Body);
+    }
+
+    /// Sections of the given numbers of paragraphs, each after the first continuous.
+    fn continuous_doc(sections: &[usize]) -> WordView {
+        use office_core::model::{Kind, Origin, Paragraph};
+        let sect = || {
+            let mut el = Element::new(ns::W, "sectPr");
+            el.push(Element::new(ns::W, "type").with_attr(ns::W, "val", "continuous"));
+            el
+        };
+        let mut doc = Document::new(Kind::Word);
+        let mut blocks = Vec::new();
+        for (si, &n) in sections.iter().enumerate() {
+            for i in 0..n {
+                let mut p =
+                    Paragraph::text(format!("Section {si}, paragraph {i}: enough text to wrap across a couple of lines of the page."));
+                if i + 1 == n && si + 1 < sections.len() {
+                    p.origin = Origin::new(Element::new(ns::W, "p").with_child(Element::new(ns::W, "pPr").with_child(sect())));
+                }
+                blocks.push(Block::Paragraph(p));
+            }
+        }
+        doc.body = Body::Flow { blocks };
+        doc.origin = Origin::new(Element::new(ns::W, "document").with_child(Element::new(ns::W, "body").with_child(sect())));
+        WordView::from_document(doc)
+    }
+
+    #[test]
+    fn a_continuous_section_goes_on_under_the_one_before() {
+        use office_engine::measure::FixedMeasurer;
+        use office_engine::pos::{Path, Pos, Selection};
+
+        let mut host = FixedMeasurer::default();
+        let mut v = continuous_doc(&[3, 4, 2]);
+        v.layout(&mut host);
+        assert_eq!(v.page_count(), 1);
+        let parts: Vec<PagePart> = v.pages[0].parts().collect();
+        assert_eq!(parts.iter().map(|p| p.section).collect::<Vec<_>>(), [0, 1, 2]);
+        for pair in parts.windows(2) {
+            assert_eq!(pair[1].body_y, pair[0].body_y + pair[0].bottom - pair[0].top);
+        }
+        // Every paragraph's text is drawn once, and clicking where a caret shows puts it back there.
+        for block in 0..9 {
+            v.set_selection(Selection::caret(Pos::new(Path::top(block), 3)));
+            let (page, x, y, h) = v.overlay(&mut host).caret.unwrap();
+            assert_eq!(v.hit(&mut host, page, x, y + h / 2.0), Some(Pos::new(Path::top(block), 3)));
+        }
+        assert_eq!(v.page_block_range(0, 0), Some((0, 9)));
+
+        // Edits that move a later section, grow it onto new pages, or push its start to one.
+        let mut v = continuous_doc(&[8, 60, 5, 90, 3]);
+        verify_incremental_matches_full(&mut v, &mut host, "initial");
+        assert!(v.pages.iter().any(|p| !p.more.is_empty()) && v.page_count() >= 3);
+        for (step, block) in [2u32, 30, 70, 80, 165, 2, 2, 60, 66, 1].into_iter().enumerate() {
+            v.set_selection(Selection::caret(Pos::new(Path::top(block), 5)));
+            v.insert_text("a longer stretch of text that wraps onto another line of the page, and then one more ");
+            verify_incremental_matches_full(&mut v, &mut host, &format!("typed, step {step}"));
+            v.enter();
+            verify_incremental_matches_full(&mut v, &mut host, &format!("return, step {step}"));
+        }
+        for step in 0..12 {
+            v.undo();
+            verify_incremental_matches_full(&mut v, &mut host, &format!("undo {step}"));
+        }
+    }
+
+    #[test]
+    fn a_continuous_section_that_doesnt_fit_starts_a_page() {
+        use office_engine::measure::FixedMeasurer;
+
+        let mut host = FixedMeasurer::default();
+        // Longer and longer first sections, so the second starts at every place down the page.
+        for n in 1..60 {
+            let mut v = continuous_doc(&[n, 6]);
+            v.layout(&mut host);
+            for p in &v.pages {
+                for part in p.parts() {
+                    assert!(part.content_bottom > part.top, "{n}: nothing of section {} on its page", part.section);
+                    assert!(part.body_y + part.content_bottom - part.top <= p.notes_bottom + 0.02, "{n}: runs off the page");
+                }
+            }
+            let drawn: f64 = v.pages.iter().flat_map(Page::parts).map(|p| p.bottom - p.top).sum();
+            let laid_out: f64 = v.sections.iter().map(|s| s.flow.height).sum();
+            assert!((drawn - laid_out).abs() < 0.01, "{n}: {drawn} of {laid_out} drawn");
+        }
+    }
+
+    #[test]
+    fn a_table_in_a_continuous_section_repeats_its_header_rows() {
+        use office_core::model::{Cell, Paragraph, Row, Table};
+        use office_engine::measure::FixedMeasurer;
+        use office_engine::pos::{Path, Pos, Selection};
+
+        let mut host = FixedMeasurer::default();
+        let mut v = continuous_doc(&[5, 4, 3]);
+        let row = |i: usize| Row { cells: vec![Cell::text(format!("Row {i}"))], header: i == 0, ..Default::default() };
+        let table = Table { rows: (0..120).map(row).collect(), columns: vec![Default::default()], ..Default::default() };
+        let Body::Flow { blocks } = &mut v.doc.body else { unreachable!() };
+        blocks.insert(6, Block::Table(table));
+        blocks.insert(6, Block::Paragraph(Paragraph::text("Above")));
+        let mut v = WordView::from_document(v.doc);
+        verify_incremental_matches_full(&mut v, &mut host, "initial");
+        assert!(v.pages[0].repeat.is_none() && v.pages[0].more.len() == 1);
+        assert!(v.pages[1].repeat.is_some());
+        for path in [Path::top(0), Path(vec![7, 60, 0, 0]), Path::top(11)] {
+            v.set_selection(Selection::caret(Pos::new(path.clone(), 0)));
+            v.insert_text(&"longer text that wraps ".repeat(8));
+            verify_incremental_matches_full(&mut v, &mut host, &format!("typed at {path:?}"));
+        }
     }
 }
