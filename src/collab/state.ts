@@ -89,6 +89,8 @@ export interface JoinRequest {
   name: string
   /** For a guest's agent: which (`claude`, `codex`…). */
   agent?: string
+  /** For a person: the two words on their screen too, to compare before letting them in. */
+  words?: string
   waiting: boolean
 }
 

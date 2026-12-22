@@ -61,15 +61,6 @@ function load(): Promise<Wasm> {
   return wasm
 }
 
-/** Called while the person sharing is asked to let this copy in. */
-const waitingListeners = new Set<() => void>()
-
-/** Calls `f` each time a join from this page starts waiting for the person sharing. Returns the undo. */
-export function onWebWaiting(f: () => void): () => void {
-  waitingListeners.add(f)
-  return () => void waitingListeners.delete(f)
-}
-
 /** Joins the `writan-p2p://` invite `url` as `name`, once the person sharing lets this copy in. A reconnect uses the seat it already had (`as.resume`), which needs no new approval. */
 export async function connectWeb(url: string, name: string, events: TransportEvents, as?: { seat: string; agent?: string; resume?: boolean }): Promise<{ transport: Transport; token: string; seat: string }> {
   if (!url.startsWith(P2P)) throw new Error('That isn’t an internet invite.')
@@ -82,7 +73,7 @@ export async function connectWeb(url: string, name: string, events: TransportEve
     BUILD.engine,
     as?.seat ?? null,
     as?.resume ?? false,
-    () => waitingListeners.forEach((f) => f()),
+    (words: string) => events.words?.(words),
     (frame: string | Uint8Array) => {
       if (done) return
       if (typeof frame === 'string') events.message(frame)

@@ -14,13 +14,13 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEven
 import { Dialogs } from '../components/Dialogs'
 import { EditorSlot } from '../components/EditorSlot'
 import { AgentUndoButton } from '../components/AgentUndoButton'
+import { JoinWords } from '../components/JoinWords'
 import { ShareButton, ShareFaces } from '../components/ShareButton'
 import { Button, CenterState, KindIcon, LinkButton, Logo, Spinner, Switch, TextField } from '../components/ui'
 import { LostChanges } from '../collab/LostChanges'
 import { OtherVersion } from '../collab/version'
 import { engineOf, join, SHAREABLE, useCollab } from '../collab/session'
 import { parseCode, parseInvite } from '../collab/transport'
-import { onWebWaiting } from '../collab/webJoin'
 import { kindOf, roundMs, type WebDownloadPlace, type WebJoinFailure } from '../lib/analytics/events'
 import { startAnalytics } from '../lib/analytics/usage'
 import { download } from '../lib/platform'
@@ -66,7 +66,7 @@ function reasonOf(message: string): WebJoinFailure {
   if (/didn.t let you in|denied/i.test(message)) return 'denied'
   if (/expired|new code|isn.t valid/i.test(message)) return 'expired'
   if (/isn.t (being )?shared|no one|nobody|not found|no-session/i.test(message)) return 'no-session'
-  if (/too many/i.test(message)) return 'busy'
+  if (/too many|paused for a few/i.test(message)) return 'busy'
   if (/can.t open this kind/i.test(message)) return 'unsupported'
   if (/reach|took too long|didn.t answer|closed the connection|connect/i.test(message)) return 'unreachable'
   return 'other'
@@ -183,7 +183,7 @@ function Landing() {
   )
 }
 
-type Phase = { at: 'joining'; asked: boolean } | { at: 'failed'; message: string; web: string | null } | { at: 'open'; tabId: string }
+type Phase = { at: 'joining'; words: string | null } | { at: 'failed'; message: string; web: string | null } | { at: 'open'; tabId: string }
 
 /** The document, once it's here: a slim bar above its editor. */
 function Joined({ tabId }: { tabId: string }) {
@@ -275,7 +275,7 @@ export default function WebApp() {
   const [who, setWho] = useState(() => remembered()?.name ?? null)
   const firstVisit = useRef(who === null)
   const [target] = useState(targetFromHash)
-  const [phase, setPhase] = useState<Phase>({ at: 'joining', asked: false })
+  const [phase, setPhase] = useState<Phase>({ at: 'joining', words: null })
   const attempts = useRef(0)
 
   useEffect(() => {
@@ -321,12 +321,15 @@ export default function WebApp() {
     if (!who || !target) return
     const attempt = ++attempts.current
     const began = performance.now()
-    setPhase({ at: 'joining', asked: false })
-    const asked = onWebWaiting(() => {
-      if (attempts.current === attempt) setPhase({ at: 'joining', asked: true })
-    })
+    setPhase({ at: 'joining', words: null })
     try {
-      await join(target, who, () => attempts.current !== attempt)
+      await join(
+        target,
+        who,
+        () => attempts.current !== attempt,
+        undefined,
+        (words) => attempts.current === attempt && setPhase({ at: 'joining', words }),
+      )
       if (attempts.current !== attempt) return
       const { activeId, tabs } = useWorkspace.getState()
       const tab = tabs.find((t) => t.id === activeId) ?? tabs[tabs.length - 1]
@@ -338,8 +341,6 @@ export default function WebApp() {
       const message = String((err as Error)?.message ?? err)
       track('web_join_failed', { reason: reasonOf(message) })
       setPhase({ at: 'failed', message, web: err instanceof OtherVersion ? err.web : null })
-    } finally {
-      asked()
     }
   }, [who, target])
 
@@ -358,8 +359,8 @@ export default function WebApp() {
       <div className="web-center">
         <div className="web-card" role="status">
           <Spinner size={22} />
-          <h1>{phase.asked ? 'Waiting to be let in…' : 'Joining…'}</h1>
-          <p className="muted">{phase.asked ? `The person sharing sees your name, ${who}, and chooses Let in.` : 'Finding the document.'}</p>
+          <h1>{phase.words ? 'Waiting to be let in…' : 'Joining…'}</h1>
+          {phase.words ? <JoinWords words={phase.words} name="the person sharing" /> : <p className="muted">Finding the document.</p>}
         </div>
       </div>
     )
