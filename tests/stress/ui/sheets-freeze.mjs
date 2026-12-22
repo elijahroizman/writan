@@ -80,6 +80,33 @@ try {
   const cur = await view.locator('.sg-body > .sg-cur').boundingBox()
   check('the cell moved to is not hidden by the frozen row', cur.y >= box.y + 22 + 20 - 2, `${cur.y - box.y}`)
 
+  // Enter in the frozen row goes on to a cell in view.
+  await scrollTo(0, 1000)
+  await page.mouse.click(...at(200, 10))
+  await page.keyboard.type('Head')
+  await page.keyboard.press('Enter')
+  await frames()
+  const next = await view.locator('.sg-body > .sg-cur').boundingBox()
+  check('Enter from a frozen cell shows the next one', next.y >= box.y + 22 + 18 && (await scrolled())[1] === 0, `${next.y - box.y} ${await scrolled()}`)
+
+  // A chart dragged onto the frozen row lands there, not on the rows hidden behind it.
+  await page.evaluate(() => {
+    const e = window.__sheets
+    e.run({ cmd: 'input', sheet: 0, row: 60, col: 3, text: '5' })
+    const index = e.run({ cmd: 'addChart', sheet: 0, range: { r0: 60, c0: 3, r1: 61, c1: 3 }, kind: 'column' })
+    e.run({ cmd: 'moveChart', sheet: 0, index, x: 300, y: 1100, w: 200, h: 120 })
+  })
+  await scrollTo(0, 1000)
+  await page.mouse.move(...at(320, 120))
+  await page.mouse.down()
+  await page.mouse.move(...at(320, 60))
+  await page.mouse.move(...at(320, 10))
+  await frames()
+  await page.mouse.up()
+  const chart = await page.evaluate(() => window.__sheets.chartsOf(0)[0].y)
+  check('a chart dropped on the frozen row lands there', chart < 20, String(chart))
+  await page.evaluate(() => window.__sheets.run({ cmd: 'deleteChart', sheet: 0, index: 0 }))
+
   // Undo, the file, and what doesn't fit.
   const back = await page.evaluate(async () => {
     const bytes = await window.__sheets.save()
