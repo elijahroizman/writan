@@ -113,6 +113,7 @@ const ALL_SCENARIOS = [
   { name: 'Word paragraph formatting, one paragraph and all', type: 'docx-paragraphs', weight: 1, metrics: [ms('tenMovesMs', 2), ms('formatAllMs', 10), ms('undoAllMs', 10), ...mt, ...mem] },
   { name: 'AI agent editing a shared Word document', type: 'docx-agent', file: 'normal-document.docx', weight: 2, metrics: [ms('receiveMs', 25), ms('receiveMedianMs', 1), ms('receiveP90Ms', 2, 1.35), ...mt, ...mem] },
   { name: 'Word numbered contract, a clause put in at the top', type: 'docx-clauses', weight: 1, metrics: [ms('renumberMedianMs', 4), ...mt, ...mem] },
+  { name: 'guest typing in a shared Word document, 200 ms from the relay', type: 'docx-guest', file: 'normal-document.docx', weight: 2, metrics: [ms('arriveMs', 300), ms('keyMedianMs', 1), ...mt, ...mem] },
   { name: 'Word typing above a table', type: 'docx-typing', weight: 2, metrics: [ms('medianKeyMs', 1), ms('p95KeyMs', 2), ...mem] },
   { name: 'Word large table, typing and scrolling', type: 'docx-large-table', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('cellKeyMedianMs', 1), ms('cellKeyP95Ms', 2, 1.35), ms('headingKeyMedianMs', 1), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },
   { name: 'long Word document', type: 'docx', weight: 3, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },

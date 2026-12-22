@@ -719,6 +719,7 @@ mod tests {
 
     use super::*;
     use crate::Decks;
+    use collab::TestNet;
 
     fn deck(texts: &[&[&str]]) -> Vec<u8> {
         let mut doc = Document::new(Kind::Slides);
@@ -1500,6 +1501,166 @@ mod tests {
                 room.agree();
                 assert_eq!(state(&room.views[0]), before, "round {round}");
             }
+        }
+    }
+
+    #[test]
+    fn typing_on_a_slow_connection_goes_as_a_few_changes() {
+        let mut room = Room::new(&[&["Title", "Body"], &["Two"]], 2);
+        let mut net = TestNet::new(&[0.1, 200.0]);
+        let mut key = |room: &mut Room, f: &mut dyn FnMut(&mut SlidesView)| {
+            f(&mut room.views[1]);
+            net.flush(room, 1);
+        };
+        // The first goes at once, and what's typed until it's back goes together.
+        key(&mut room, &mut |v| type_in(v, 0, 2, 5, "a"));
+        "bcd".chars().for_each(|c| key(&mut room, &mut |v| v.insert_text(&c.to_string())));
+        // Another shape is another change, and so is each slide's notes, however they're typed.
+        key(&mut room, &mut |v| type_in(v, 0, 3, 4, "e"));
+        key(&mut room, &mut |v| v.insert_text("f"));
+        for t in ["S", "Sa", "Say"] {
+            key(&mut room, &mut |v| v.set_notes(1, t));
+        }
+        // Enter changes the number of paragraphs, so the shape's text no longer merges.
+        key(&mut room, &mut |v| type_in(v, 1, 2, 3, "g"));
+        key(&mut room, &mut |v| v.enter());
+        key(&mut room, &mut |v| v.insert_text("h"));
+        net.settle(&mut room);
+        assert_eq!(room.agree(), ["Titleabcd\nBodyef", "Twog\nh"]);
+        assert_eq!(notes_of(&room.views[0]), ["", "Say"]);
+        assert_eq!(net.sent[1], 6);
+    }
+
+    #[test]
+    fn deleting_older_text_doesnt_join_a_split_in_a_text_box_or_a_table() {
+        type Step<'a> = &'a mut dyn FnMut(&mut dyn FnMut(&mut SlidesView));
+        let changes = |edit: &dyn Fn(Step)| {
+            let mut room = Room::new(&[&["Title", "Two words"], &["Two"]], 2);
+            let table = room.views[0].insert_table(2, 2);
+            room.sync();
+            let mut net = TestNet::new(&[0.1, 200.0]);
+            type_in(&mut room.views[1], 1, 2, 0, "x");
+            net.flush(&mut room, 1);
+            room.views[1].set_active(0);
+            edit(&mut |f| {
+                f(&mut room.views[1]);
+                net.flush(&mut room, 1);
+            });
+            net.settle(&mut room);
+            room.agree();
+            (net.sent[1] - 1, texts(&room.views[0])[0].clone(), table)
+        };
+        let (n, text, _) = changes(&|step| {
+            step(&mut |v| assert!(v.select_text(3, Selection::caret(Pos::new(Path::top(0), 3)))));
+            step(&mut |v| v.enter());
+            step(&mut |v| v.insert_text("c"));
+            step(&mut |v| v.insert_text("d"));
+            step(&mut |v| v.delete_forward(false));
+        });
+        assert!(text.starts_with("Title\nTwo\ncdwords"), "{text}");
+        assert_eq!(n, 2);
+        // Typing on in one cell of a table goes together, and in another it doesn't.
+        let mut table = 0;
+        changes(&|_| {});
+        for (second, want) in [(vec![0, 0, 0, 0], 1), (vec![0, 0, 1, 0], 2)] {
+            let (n, text, id) = changes(&|step| {
+                step(&mut |v| {
+                    let id = v.slides()[0].frames.iter().find(|f| matches!(f.content, FrameContent::Table { .. })).unwrap().id;
+                    assert!(v.select_text(id, Selection::caret(Pos::new(Path(vec![0, 0, 0, 0]), 0))));
+                    v.insert_text("a");
+                });
+                step(&mut |v| {
+                    let id = v.slides()[0].frames.iter().find(|f| matches!(f.content, FrameContent::Table { .. })).unwrap().id;
+                    let end = u32::from(second[2] == 0);
+                    assert!(v.select_text(id, Selection::caret(Pos::new(Path(second.clone()), end))));
+                    v.insert_text("b");
+                });
+            });
+            table = id;
+            assert!(text.contains('b'), "{text}");
+            assert_eq!(n, want, "{second:?}");
+        }
+        assert_ne!(table, 0);
+    }
+
+    /// Three copies on connections of their own speeds type in text boxes and notes, move shapes
+    /// and slides, and undo: they always end up the same, markup and all.
+    #[test]
+    fn random_edits_on_slow_connections_converge() {
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        for round in TestNet::rounds(60) {
+            let mut seed = (u64::from(round) + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            let mut next = |n: u64| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed % n.max(1)
+            };
+            let mut room = Room::new(&[&["One", "Body text"], &["Two", ""], &["Three", "More"]], 3);
+            let delays = [0.1, 10.0 + next(100) as f64, 100.0 + next(400) as f64];
+            let mut net = TestNet::new(&delays);
+            for _ in 0..40 {
+                net.until(&mut room, net.now + next(120) as f64);
+                let i = next(3) as usize;
+                let v = &mut room.views[i];
+                let n = v.slides().len() as u64;
+                let slide = next(n) as usize;
+                let mut keys = 1;
+                let mut note = None;
+                match next(12) {
+                    0 => _ = v.undo(),
+                    1 => _ = v.redo(),
+                    2 if n < 6 => v.duplicate_slides(&[slide]),
+                    3 if n > 1 => v.delete_slides(&[slide]),
+                    4 => v.move_slide(slide, next(n) as usize),
+                    5 => {
+                        v.set_active(slide);
+                        if let Some(id) = v.slides()[slide].frames.first().map(|f| f.id) {
+                            v.move_frames(&mut host, &[id], next(20) as f64, 5.0);
+                        }
+                    }
+                    6 | 7 => {
+                        keys = 1 + next(8);
+                        note = Some(slide);
+                        v.set_notes(slide, "n");
+                    }
+                    k => {
+                        // Often on from where it was, as people type.
+                        if next(3) == 0 || k == 8 {
+                            v.set_active(slide);
+                            let frames = v.slides()[slide].frames.len() as u64;
+                            if let Some(f) = v.slides()[slide].frames.get(next(frames) as usize) {
+                                let (id, len) = (f.id, f.paragraphs().first().map_or(0, |p| p.plain_text().len()) as u64);
+                                v.select_text(id, Selection::caret(Pos::new(Path::top(0), next(len + 1) as u32)));
+                            }
+                        }
+                        if k == 9 {
+                            v.enter();
+                        }
+                        keys = 1 + next(12);
+                        v.insert_text("k");
+                    }
+                }
+                net.flush(&mut room, i);
+                for k in 1..keys {
+                    net.until(&mut room, net.now + 30.0);
+                    let v = &mut room.views[i];
+                    let c = char::from(b'a' + k as u8).to_string();
+                    match note {
+                        Some(slide) if slide < v.slides().len() => v.set_notes(slide, &format!("n{c}{round}")),
+                        Some(_) => {}
+                        None if next(6) == 0 => v.backspace(false),
+                        None => v.insert_text(&c),
+                    }
+                    net.flush(&mut room, i);
+                }
+            }
+            net.settle(&mut room);
+            room.agree();
+            for v in &room.views[1..] {
+                assert!(merge::same(v.slides(), room.views[0].slides()), "round {round}");
+            }
+            assert!(room.views.iter().all(|v| !v.collab_pending()), "round {round}");
         }
     }
 }
