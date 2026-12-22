@@ -201,6 +201,11 @@ export function keeperOf(tabId: string): string | null {
 }
 
 collabHooks.keeper = keeperOf
+collabHooks.offline = (tabId) => {
+  const share = useCollab.getState()[tabId]
+  // Only a lost connection has a message while it's connecting.
+  return share?.role === 'guest' && share.status === 'connecting' && !!share.message
+}
 collabHooks.hosting = (tabId) => {
   const share = useCollab.getState()[tabId]
   return share?.role === 'host' && !share.private && (share.status === 'live' || share.status === 'connecting')

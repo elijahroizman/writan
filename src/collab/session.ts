@@ -12,7 +12,7 @@
 // changes the invite's address.
 
 import { stripExtension } from '../lib/kinds'
-import { isTauri, isWeb } from '../lib/platform'
+import { isTauri } from '../lib/platform'
 import { personName, useName } from '../state/name'
 import { collabHooks, getEditor, useWorkspace, wakeTab } from '../state/workspace'
 import {
@@ -161,7 +161,7 @@ interface Link {
   clientKey: string
   name: string
   transport: Transport | null
-  /** The relay token, kept so a browser guest can reconnect after a drop. */
+  /** The relay token, kept so a guest can reconnect after a drop. */
   token: string | null
   session?: string
   engine: CollabEngine | null
@@ -846,9 +846,9 @@ export async function join(codeOrLink: string, name: string, cancelled: () => bo
   update(tabId, { invite: found.link })
 }
 
-/** Whether this copy can pick the session back up itself. Browser guests can: their tab can't simply rejoin in another tab the way the app's can. */
+/** Whether this copy can pick the session back up itself. A person's can; an agent joins again. */
 function canReconnect(link: Link): boolean {
-  return isWeb && link.role === 'guest' && !link.agent && !!link.invite && !!link.token && (!link.invite.p2p || !!link.seat)
+  return link.role === 'guest' && !link.agent && !!link.invite && !!link.token && (!link.invite.p2p || !!link.seat)
 }
 
 /** The connection dropped after the document opened. Keep the engine's collaboration state, so what was already out with the relay — and what is typed while offline — can go again after reconnecting. */
@@ -868,7 +868,8 @@ function lostTransport(link: Link, reason: string, hold = false) {
   link.presenceTimer = null
   link.presenceMode = null
   setPlaces(link.tabId, () => null)
-  update(link.tabId, { status: 'connecting', message: 'Lost the connection. Reconnecting…', waiting: [] })
+  const host = useCollab.getState()[link.tabId]?.peers.find((p) => p.host)?.name || 'the person sharing'
+  update(link.tabId, { status: 'connecting', message: `Lost the connection to ${host}. Reconnecting… Keep editing: your changes go once it’s back.`, waiting: [] })
   if (!hold) scheduleReconnect(link)
 }
 
