@@ -4,7 +4,8 @@
 // shows the next page's label. pagesRemoved fixes that in the file a save writes; the open
 // document isn't changed, so undo still has everything to put back.
 
-import { decodeString, drop, entries, get, parse, put, refOf, rewrite, type Text } from './relink.ts'
+import { security, type Security } from './crypt.ts'
+import { drop, entries, get, mapStrings, parse, put, refOf, rewrite, stringBytes, type Text } from './relink.ts'
 
 type Parsed = ReturnType<typeof parse>
 
@@ -70,51 +71,149 @@ function items(p: Parsed, v: Text | undefined): Text[] {
   return out
 }
 
-/** The page object a destination leads to: an array, or a name or string looked up in the catalog. */
-function destPage(p: Parsed, dest: Text | undefined, names: (name: string) => Text | undefined, depth = 0): number {
+/** Decrypts a string written in object `num`, or keeps it when the file isn't encrypted. */
+type Strings = (num: number, data: Uint8Array) => Uint8Array | null
+
+/** A string's bytes as a key, after decrypting it as object `home` holds it. */
+const keyOf = (text: string, home: number, plain: Strings) => {
+  const data = stringBytes(text.trim())
+  const bytes = data && plain(home, data)
+  return bytes ? `(${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')})` : null
+}
+
+/** A named destination: its value, and where it's written so it can change. */
+interface Named {
+  value: Text
+  /** The object holding it, and the keys from its dictionary down to /Dests (where `key` is the
+   *  name) or to a /Names array (where `index` is the value's place). */
+  holder: number
+  path: string[]
+  key: string
+  index: number
+  /** For a /Names array that's an object of its own, its number: its strings move into the holder. */
+  array: number
+}
+
+/** A copy of a dictionary with the value at `path` changed by `change`. */
+function setIn(d: Text, path: string[], change: (v: Text | undefined) => Text | undefined): Text | undefined {
+  const out = copy(d)
+  const [key, ...rest] = path
+  const v = get(out, key)
+  const next = rest.length ? (v?.mask.trimStart().startsWith('<<') ? setIn(v, rest, change) : undefined) : change(v)
+  if (!next) return undefined
+  put(out, key, next)
+  return out
+}
+
+/** The page object a destination leads to: an array, or a name or string looked up in the catalog. `home`: the object it's written in. */
+function destPage(p: Parsed, dest: Text | undefined, names: Map<string, Named>, home: number, plain: Strings, depth = 0): number {
   if (!dest || depth > 4) return 0
   const list = items(p, dest)
   if (list.length) return refOf(list[0])
   const dict = p.resolve(dest)
-  if (dict) return destPage(p, get(dict, 'D'), names, depth + 1)
+  if (dict) return destPage(p, get(dict, 'D'), names, refOf(dest) || home, plain, depth + 1)
   const mask = dest.mask.trim()
-  if (mask.startsWith('/')) return destPage(p, names(mask), names, depth + 1)
-  if (mask.startsWith('(') && !p.encrypted) {
-    const name = decodeString(dest.text.trim())
-    return name === null ? 0 : destPage(p, names(`(${name})`), names, depth + 1)
-  }
-  return 0
+  const named = mask.startsWith('/') ? names.get(mask) : mask.startsWith('(') ? names.get(keyOf(dest.text, home, plain) ?? '') : undefined
+  return named ? destPage(p, named.value, new Map(), named.holder, plain, depth + 1) : 0
 }
 
 /** Named destinations: by /Name from the catalog's /Dests, by (string) from its /Names tree. */
-function destinations(p: Parsed): (name: string) => Text | undefined {
-  let table: Map<string, Text> | undefined
-  return (name) => {
-    if (!table) {
-      table = new Map()
-      const catalog = p.catalog ?? EMPTY
-      const dests = p.resolve(get(catalog, 'Dests'))
-      if (dests) for (const [key, [, at, end]] of entries(dests)) table.set(`/${key}`, { text: dests.text.slice(at, end), mask: dests.mask.slice(at, end) })
-      const tree = p.resolve(get(p.resolve(get(catalog, 'Names')) ?? EMPTY, 'Dests'))
-      const seen = new Set<number>()
-      const walk = (node: Text | undefined, depth: number) => {
-        if (!node || depth > MAX_DEPTH || table!.size > MAX_NODES) return
-        const pairs = items(p, get(node, 'Names'))
-        for (let i = 0; i + 1 < pairs.length; i += 2) {
-          const key = decodeString(pairs[i].text.trim())
-          if (key !== null && !table!.has(`(${key})`)) table!.set(`(${key})`, pairs[i + 1])
-        }
-        for (const kid of items(p, get(node, 'Kids'))) {
-          const num = refOf(kid)
-          if (!num || seen.has(num)) continue
-          seen.add(num)
-          walk(p.dictOf(num) ?? undefined, depth + 1)
-        }
-      }
-      if (!p.encrypted) walk(tree, 0)
-    }
-    return table.get(name)
+function destinations(p: Parsed, plain: Strings): Map<string, Named> {
+  const table = new Map<string, Named>()
+  const catalog = p.catalog ?? EMPTY
+  const root = refOf(get(p.trailer, 'Root'))
+  const destsValue = get(catalog, 'Dests')
+  const dests = p.resolve(destsValue)
+  if (dests) {
+    const [holder, path] = refOf(destsValue) ? [refOf(destsValue), []] : [root, ['Dests']]
+    for (const [key, [, at, end]] of entries(dests)) table.set(`/${key}`, { value: { text: dests.text.slice(at, end), mask: dests.mask.slice(at, end) }, holder, path, key, index: -1, array: 0 })
   }
+  const namesValue = get(catalog, 'Names')
+  const treeValue = get(p.resolve(namesValue) ?? EMPTY, 'Dests')
+  const seen = new Set<number>()
+  const walk = (node: Text | undefined, holder: number, path: string[], depth: number) => {
+    if (!node || depth > MAX_DEPTH || table.size > MAX_NODES) return
+    const pairs = items(p, get(node, 'Names'))
+    const array = refOf(get(node, 'Names'))
+    for (let i = 0; i + 1 < pairs.length; i += 2) {
+      const key = keyOf(pairs[i].text, array || holder, plain)
+      if (key !== null && !table.has(key)) table.set(key, { value: pairs[i + 1], holder, path: [...path, 'Names'], key: 'Names', index: i + 1, array })
+    }
+    for (const kid of items(p, get(node, 'Kids'))) {
+      const n = refOf(kid)
+      if (!n || seen.has(n)) continue
+      seen.add(n)
+      walk(p.dictOf(n) ?? undefined, n, [], depth + 1)
+    }
+  }
+  // The tree's root is an object of its own, or written in the /Names dictionary, which may be written in the catalog.
+  if (refOf(treeValue)) walk(p.resolve(treeValue), refOf(treeValue), [], 0)
+  else if (refOf(namesValue)) walk(p.resolve(treeValue), refOf(namesValue), ['Dests'], 0)
+  else walk(p.resolve(treeValue), root, ['Names', 'Dests'], 0)
+  return table
+}
+
+/**
+ * Point each named destination that leads to a page in `moved` at the page that took its place,
+ * where it's written: in /Dests or a /Names node, or in a dictionary of its own with /D. Links and
+ * bookmarks by name then lead there again.
+ */
+function retargetNames(p: Parsed, names: Map<string, Named>, moved: Map<number, number>, crypt: Crypt, updates: Map<number, Text>) {
+  const plain = crypt.plain
+  const root = refOf(get(p.trailer, 'Root'))
+  for (const named of names.values()) {
+    const page = destPage(p, named.value, new Map(), named.holder, plain)
+    const to = moved.get(page)
+    if (!to) continue
+    const v = named.value
+    const own = refOf(v)
+    const dict = own ? p.dictOf(own) : v.mask.trimStart().startsWith('<<') ? v : null
+    if (own && dict) {
+      // A dictionary of its own with /D: change it there.
+      const d = get(dict, 'D')
+      const next = d && retarget(refOf(d) ? (arrayText(p, refOf(d)) ?? EMPTY) : d, ref(p, to))
+      if (next) updates.set(own, (() => { const c = copy(updates.get(own) ?? dict); put(c, 'D', next); return c })())
+      continue
+    }
+    // In place, in the holder: an array, a reference to one, or a dictionary with /D.
+    let next: Text | undefined
+    if (dict) {
+      const d = get(dict, 'D')
+      const array = d && retarget(refOf(d) ? (arrayText(p, refOf(d)) ?? EMPTY) : d, ref(p, to))
+      if (array) {
+        next = copy(dict)
+        put(next, 'D', array)
+      }
+    } else next = retarget(own ? (arrayText(p, own) ?? EMPTY) : v, ref(p, to))
+    if (!next) continue
+    const holderNum = named.holder
+    const holder = updates.get(holderNum) ?? (holderNum === root ? p.catalog : p.dictOf(holderNum))
+    if (!holder) continue
+    const value = next
+    const changed = setIn(holder, named.index < 0 ? [...named.path, named.key] : named.path, (old) => {
+      if (named.index < 0) return value
+      const pairs = items(p, old)
+      if (!pairs[named.index]) return undefined
+      pairs[named.index] = value
+      // A /Names array of its own is written into its node now, its keys encrypted for it.
+      const moved = pairs.map((x, i): Text | null => {
+        if (i % 2 || !named.array) return { text: x.text.trim(), mask: x.mask.trim() }
+        const t = crypt.move(named.array, holderNum, x.text.trim())
+        return t === null ? null : { text: t, mask: '(' + ' '.repeat(t.length - 2) + ')' }
+      })
+      if (moved.some((x) => !x)) return undefined
+      return { text: `[${moved.map((x) => x!.text).join(' ')}]`, mask: `[${moved.map((x) => x!.mask).join(' ')}]` }
+    })
+    if (changed) updates.set(holderNum, changed)
+  }
+}
+
+/** An array that's an object of its own, as text, or undefined. */
+function arrayText(p: Parsed, num: number): Text | undefined {
+  const list = items(p, { text: `${num} 0 R`, mask: `${num} 0 R` })
+  if (!list.length) return undefined
+  const t = `[${list.map((x) => x.text.trim()).join(' ')}]`
+  return { text: t, mask: `[${list.map((x) => x.mask.trim()).join(' ')}]` }
 }
 
 interface Item {
@@ -134,11 +233,10 @@ function retarget(v: Text, page: string): Text | undefined {
  * One that leads to a page in `moved` leads to the page that took its place, where it says so in
  * the bookmark itself. The changed dictionaries go in `updates`, by object number.
  */
-function pruneOutline(p: Parsed, dead: Set<number>, moved: Map<number, number>, updates: Map<number, Text>) {
+function pruneOutline(p: Parsed, dead: Set<number>, moved: Map<number, number>, names: Map<string, Named>, plain: Strings, updates: Map<number, Text>) {
   const rootNum = refOf(get(p.catalog ?? EMPTY, 'Outlines'))
   const root = rootNum ? p.dictOf(rootNum) : null
   if (!root) return
-  const names = destinations(p)
   const seen = new Set<number>([rootNum])
   /** Bookmarks with a new destination, before their links are written. */
   const retargeted = new Map<number, Text>()
@@ -157,7 +255,7 @@ function pruneOutline(p: Parsed, dead: Set<number>, moved: Map<number, number>, 
       const goTo = action && get(action, 'S')?.mask.trim() === '/GoTo'
       const target = get(d, 'Dest') ?? (goTo ? get(action, 'D') : undefined)
       const item = { num, children: kids, open: Number(get(d, 'Count')?.mask ?? 0) > 0 }
-      const page = target ? destPage(p, target, names) : 0
+      const page = target ? destPage(p, target, names, get(d, 'Dest') || !refOf(get(d, 'A')) ? num : refOf(get(d, 'A')), plain) : 0
       if (dead.has(page)) {
         removed = true
         out.push(...kids)
@@ -286,19 +384,20 @@ function pruneFields(p: Parsed, annots: Set<number>, updates: Map<number, Text>)
 interface Label {
   /** The label dictionary as written: inline or a reference. */
   value: Text
-  /** Its numbering style (/S), prefix (/P, as written) and first number (/St). */
+  /** Its numbering style (/S), prefix (/P, decrypted, as a key) and first number (/St). */
   style: string
   prefix: string
   first: number
-  /** The object it's written in, when inline. */
-  home: number
+  /** The object its dictionary is written in: the tree node it's inline in, or its own. */
+  from: number
 }
 
 /**
  * Give each page that was in the file when it opened (`opened`, its pages' object numbers in
  * order) the label it had then. Pages added since continue the numbering of the page before them.
+ * In an encrypted file, a prefix that moves into another object is encrypted again for it.
  */
-function relabel(p: Parsed, opened: readonly number[], restored: ReadonlyMap<number, number>, live: number[], updates: Map<number, Text>) {
+function relabel(p: Parsed, opened: readonly number[], restored: ReadonlyMap<number, number>, live: number[], crypt: Crypt, updates: Map<number, Text>) {
   const root = refOf(get(p.trailer, 'Root'))
   const catalog = p.catalog
   const value = catalog && get(catalog, 'PageLabels')
@@ -309,22 +408,21 @@ function relabel(p: Parsed, opened: readonly number[], restored: ReadonlyMap<num
   // The number tree's ranges, by the page index each starts at.
   const ranges: [number, Label][] = []
   const seen = new Set<number>()
+  let readable = true
   const walk = (node: Text, home: number, depth: number): boolean => {
     if (depth > MAX_DEPTH) return false
     const nums = items(p, get(node, 'Nums'))
-    const inline = !refOf(get(node, 'Nums'))
+    const at = refOf(get(node, 'Nums')) || home
     for (let i = 0; i + 1 < nums.length; i += 2) {
       const start = Number(nums[i].mask)
       const label = p.resolve(nums[i + 1])
       if (!Number.isInteger(start) || !label) return false
       const st = get(label, 'St')
-      ranges.push([start, {
-        value: nums[i + 1],
-        style: get(label, 'S')?.text.trim() ?? '',
-        prefix: get(label, 'P')?.text.trim() ?? '',
-        first: st ? Number(st.mask) : 1,
-        home: refOf(nums[i + 1]) || !inline ? 0 : home,
-      }])
+      const from = refOf(nums[i + 1]) || at
+      const prefix = get(label, 'P')
+      const key = prefix ? keyOf(prefix.text, from, crypt.plain) : ''
+      if (key === null) readable = false
+      ranges.push([start, { value: nums[i + 1], style: get(label, 'S')?.text.trim() ?? '', prefix: key ?? '', first: st ? Number(st.mask) : 1, from }])
     }
     for (const kid of items(p, get(node, 'Kids'))) {
       const num = refOf(kid)
@@ -335,11 +433,9 @@ function relabel(p: Parsed, opened: readonly number[], restored: ReadonlyMap<num
     }
     return ranges.length < MAX_NODES
   }
-  if (!walk(tree, treeNum || root, 0) || !ranges.length) return
+  if (!walk(tree, treeNum || root, 0) || !ranges.length || !readable) return
   ranges.sort((a, b) => a[0] - b[0])
   const home = treeNum || root
-  // A string can't move into another object of an encrypted file: it's encrypted for its own.
-  if (p.encrypted && ranges.some(([, l]) => l.home && l.home !== home && l.value.mask.includes('('))) return
 
   const was = new Map(opened.map((num, i) => [num, i]))
   // A page undo brought back has the place it had.
@@ -364,15 +460,20 @@ function relabel(p: Parsed, opened: readonly number[], restored: ReadonlyMap<num
   const same = out.length === ranges.length && out.every((r, i) => r.start === ranges[i][0] && r.label === ranges[i][1] && r.number === r.label.first)
   if (same) return
 
-  const nums = out.map(({ start, label, number }) => {
-    if (number === label.first) return `${start} ${label.value.text.trim()}`
-    const d = copy(p.resolve(label.value)!)
-    put(d, 'St', text(String(number)))
-    return `${start} ${d.text}`
-  })
-  // A label that's a reference keeps its strings in its own object; an inline one with a new /St
-  // comes from a dictionary of its own that may be in another object.
-  if (p.encrypted && out.some(({ label, number }) => number !== label.first && refOf(label.value) && label.value.mask.includes('('))) return
+  const nums: string[] = []
+  for (const { start, label, number } of out) {
+    // A label of its own stays where it is; one written in the tree, or given a new /St, is
+    // written in the tree's object, its strings moved there.
+    if (number === label.first && refOf(label.value)) {
+      nums.push(`${start} ${label.value.text.trim()}`)
+      continue
+    }
+    const d = number === label.first ? copy(label.value) : copy(p.resolve(label.value)!)
+    if (number !== label.first) put(d, 'St', text(String(number)))
+    const moved = crypt.move(label.from, home, d.text)
+    if (moved === null) return
+    nums.push(`${start} ${moved}`)
+  }
   const newTree = copy(tree)
   for (const key of ['Kids', 'Limits', 'Nums']) drop(newTree, key)
   put(newTree, 'Nums', text(`[${nums.join(' ')}]`))
@@ -381,6 +482,35 @@ function relabel(p: Parsed, opened: readonly number[], restored: ReadonlyMap<num
     const c = copy(updates.get(root) ?? catalog)
     put(c, 'PageLabels', newTree)
     updates.set(root, c)
+  }
+}
+
+/** Strings in an encrypted file: decrypted as one object holds them, and moved into another. */
+interface Crypt {
+  plain: Strings
+  /** A value's text with its strings encrypted for object `to` instead of `from`, or null when one can't be read. */
+  move: (from: number, to: number, value: string) => string | null
+}
+
+function cryptOf(p: Parsed, sec: Security | null): Crypt {
+  const gen = (num: number) => p.byNum.get(num)?.gen ?? 0
+  if (!sec) return { plain: (_, data) => data, move: (_from, _to, value) => value }
+  const plain: Strings = (num, data) => sec.decryptString(num, gen(num), data)
+  return {
+    plain,
+    move: (from, to, value) => {
+      if (from === to) return value
+      let failed = false
+      const out = mapStrings(Uint8Array.from(value, (c) => c.charCodeAt(0)), (data) => {
+        const bytes = plain(from, data)
+        if (!bytes) failed = true
+        return bytes && sec.encryptString(to, gen(to), bytes)
+      })
+      if (failed || !out) return null
+      let t = ''
+      for (const c of out) t += String.fromCharCode(c)
+      return t
+    },
   }
 }
 
@@ -397,12 +527,20 @@ export interface PageChanges {
 
 /**
  * In a file PDFium saved, take out what still refers to deleted pages: their bookmarks, their form
- * fields, and the page labels' places. Returns the file itself when there's nothing to change or
- * it can't be read.
+ * fields, and the page labels' places; and lead what pointed at a page undo brought back to it
+ * again. `password` opened the file, for its strings when it's encrypted. Returns the file itself
+ * when there's nothing to change or it can't be read.
  */
-export function pagesRemoved(bytes: Uint8Array, { removed, restored, opened, current }: PageChanges): Uint8Array {
+export async function pagesRemoved(bytes: Uint8Array, { removed, restored, opened, current }: PageChanges, password = ''): Promise<Uint8Array> {
   try {
     const p = parse(bytes)
+    let sec: Security | null = null
+    if (p.encrypted) {
+      const dict = p.resolve(get(p.trailer, 'Encrypt'))
+      sec = dict ? await security(p.trailer, dict, password).catch(() => null) : null
+      if (!sec) return bytes
+    }
+    const crypt = cryptOf(p, sec)
     const live = [...current]
     const liveSet = new Set(live)
     // Undo brings a page back as a new copy, which can be deleted again, and so on: a deleted
@@ -420,12 +558,24 @@ export function pagesRemoved(bytes: Uint8Array, { removed, restored, opened, cur
       } else if (!liveSet.has(num)) dead.add(num)
     }
     const updates = new Map<number, Text>()
-    if (dead.size || moved.size) pruneOutline(p, dead, moved, updates)
+    if (dead.size || moved.size) {
+      const names = destinations(p, crypt.plain)
+      if (moved.size) retargetNames(p, names, moved, crypt, updates)
+      pruneOutline(p, dead, moved, names, crypt.plain, updates)
+    }
     if (dead.size) pruneFields(p, new Set([...dead].flatMap((n) => removed.get(n) ?? [])), updates)
-    relabel(p, opened, restored, live, updates)
+    relabel(p, opened, restored, live, crypt, updates)
     if (!updates.size) return bytes
-    for (const num of updates.keys()) p.dictOf(num)
-    return rewrite(bytes, p, (o) => updates.get(o.num)?.text)
+    const dicts = [...updates].map(([num, d]) => ({ at: p.dictOf(num), text: d.text }))
+    if (dicts.some(({ at }) => !at)) return bytes
+    // Taking kids and answers out only shortens dictionaries: each is written where it was and
+    // padded with spaces, so nothing moves. Anything longer takes the file written again.
+    if (dicts.some(({ at, text }) => text.length > at!.end - at!.start)) return rewrite(bytes, p, (o) => updates.get(o.num)?.text)
+    for (const { at, text } of dicts) {
+      bytes.fill(0x20, at!.start, at!.end)
+      for (let i = 0; i < text.length; i++) bytes[at!.start + i] = text.charCodeAt(i)
+    }
+    return bytes
   } catch {
     return bytes
   }

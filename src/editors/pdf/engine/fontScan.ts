@@ -4,7 +4,7 @@
 // cross-reference table from the pages to their fonts, and never reads a page's content.
 
 import { letterOf } from './glyphNames'
-import { streamCipher, type StreamCipher } from './crypt'
+import { security, type Security } from './crypt'
 import { get, readDict, refOf, scanDict } from './relink'
 import { WESTERN, type FontWant } from './protocol'
 
@@ -301,7 +301,6 @@ class Pdf {
   unread = false
   /** Where the newest trailer's dictionary starts, as text for streamCipher. */
   private trailerAt = -1
-  private crypt: ReturnType<typeof streamCipher> | undefined
 
   constructor(b: Uint8Array, inflate: Inflate, password: string) {
     this.b = b
@@ -364,22 +363,16 @@ class Pdf {
     return true
   }
 
-  /** How an encrypted file's streams are encrypted and decrypted (crypt.ts). Finding its key takes a while, so only when it's needed. */
-  private unlock() {
-    return (this.crypt ??= (async () => {
-      const { b } = this
-      const encrypt = this.trailer.get('Encrypt')
-      const trailer = scanDict(b, this.trailerAt, b.length)
-      // It's never in an object stream, since those are encrypted by it.
-      const entry = isRef(encrypt) ? await this.entry(encrypt.r) : undefined
-      const dict = entry && 'at' in entry ? readDict(b, entry.at, b.length) : trailer && !refOf(get(trailer, 'Encrypt')) ? get(trailer, 'Encrypt') : null
-      return trailer && dict ? streamCipher(trailer, dict, this.password).catch(() => null) : null
-    })())
-  }
-
-  /** For `FontScan.cipher`. */
-  async cipher() {
-    return this.encrypted ? ((await this.unlock())?.cipher ?? null) : undefined
+  /** How the file is encrypted (crypt.ts): undefined when it isn't, null when this doesn't know. Finding its key takes a while, so only when it's needed. */
+  async security(): Promise<Security | null | undefined> {
+    if (!this.encrypted) return undefined
+    const { b } = this
+    const encrypt = this.trailer.get('Encrypt')
+    const trailer = scanDict(b, this.trailerAt, b.length)
+    // It's never in an object stream, since those are encrypted by it.
+    const entry = isRef(encrypt) ? await this.entry(encrypt.r) : undefined
+    const dict = entry && 'at' in entry ? readDict(b, entry.at, b.length) : trailer && !refOf(get(trailer, 'Encrypt')) ? get(trailer, 'Encrypt') : null
+    return trailer && dict ? security(trailer, dict, this.password).catch(() => null) : null
   }
 
   /** What a string of object `num` says. Those in an object stream are only encrypted with it. */
@@ -387,7 +380,7 @@ class Pdf {
     if (!isStr(v)) return ''
     const entry = this.encrypted ? await this.entry(num) : undefined
     if (!entry || !('at' in entry)) return v.s
-    const plain = await (await this.unlock())?.decipher(num, 0, Uint8Array.from(v.s, (c) => c.charCodeAt(0))).catch(() => null)
+    const plain = (await this.security())?.decryptString(num, 0, Uint8Array.from(v.s, (c) => c.charCodeAt(0)))
     return plain ? latin1(plain, 0, plain.length) : ''
   }
 
@@ -462,7 +455,7 @@ class Pdf {
     const unread = () => ((this.unread = true), null)
     let packed = b.subarray(start, end)
     if (encrypted) {
-      const plain = await (await this.unlock())?.decipher(num, gen, packed.slice()).catch(() => null)
+      const plain = (await this.security())?.decryptStream(num, gen, packed)
       if (!plain) return unread()
       packed = plain
     }
@@ -617,11 +610,11 @@ export interface FontScan {
   /** Whether some of the file couldn't be read, so there may be more. */
   unread: boolean
   /** How to encrypt what's added to the file: undefined when it isn't encrypted, null when this doesn't know. */
-  cipher(): Promise<StreamCipher | null | undefined>
+  security(): Promise<Security | null | undefined>
 }
 
 /** What a file is taken for when it can't be read at all. */
-export const unreadable = (b: Uint8Array): FontScan => ({ wants: [], others: false, unknown: false, unread: true, cipher: async () => (find(b, '/Encrypt') >= 0 ? null : undefined) })
+export const unreadable = (b: Uint8Array): FontScan => ({ wants: [], others: false, unknown: false, unread: true, security: async () => (find(b, '/Encrypt') >= 0 ? null : undefined) })
 
 /**
  * Reads the fonts a PDF's pages and form use, and returns what those that aren't in the file need, for
@@ -740,7 +733,7 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = ''):
     }
   }
   // Without a page, what PDFium makes of the file is something else.
-  return { wants: [...wants.values()], others, unknown, unread: pdf.unread || !read, cipher: () => pdf.cipher() }
+  return { wants: [...wants.values()], others, unknown, unread: pdf.unread || !read, security: () => pdf.security() }
 }
 
 async function embedded(pdf: Pdf, font: Dict): Promise<boolean> {

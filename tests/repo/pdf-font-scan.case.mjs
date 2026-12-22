@@ -76,7 +76,7 @@ test('resources a page inherits, forms it draws, and the form’s fonts are look
 test('an encrypted file with its fonts in an object stream is read', async () => {
   const found = await scanAll(packed([CATALOG, PAGES, page('/F 4 0 R /J 6 0 R'), arial('/afii10017'), DESCRIPTOR, japanese('UniJIS-UCS2-H', 'Japan1')], { encrypt: encryption(crypt) }))
   assert.deepEqual([found.wants, found.unread], [[{ charset: 0, face: 'Arial' }, { charset: 128 }], false])
-  assert.equal(typeof (await found.cipher()), 'function')
+  assert.equal(typeof (await found.security())?.encryptStream, 'function')
 })
 
 test('a wrong cross-reference table, a damaged file and one encrypted another way', async () => {

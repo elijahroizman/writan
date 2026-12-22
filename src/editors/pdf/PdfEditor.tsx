@@ -377,6 +377,12 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         setPages(openedPages)
         setStore(s)
         documentReady(tab.id)
+        const r = result.recovered
+        if (r) {
+          const pages = `${r.pages} page${r.pages === 1 ? '' : 's'}`
+          const lost = r.lost ? ` ${r.lost === 1 ? 'One page' : `${r.lost} pages`} couldn’t be read.` : ''
+          void platform.showMessage(`Part of “${tab.title}” is missing, as when a download stops before it’s done. Writan opened the ${pages} that were whole.${lost} Save a copy to keep what’s here.`, 'This PDF is incomplete')
+        }
       } catch (err) {
         if (isCancelled(err)) return
         const code = (err as { code?: number }).code
