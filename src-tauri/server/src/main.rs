@@ -3,11 +3,11 @@
 //! settings.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use tokio::sync::Semaphore;
 use writan_server::mux;
@@ -22,6 +22,8 @@ const AT_ONCE: usize = 16;
 /// of the connection hasn't noticed.
 const IDLE: Duration = Duration::from_secs(5 * 60);
 
+const KEEP_HELPERS: Duration = Duration::from_secs(60 * 24 * 3600);
+
 fn main() -> ExitCode {
     if !std::env::args().skip(1).eq(["serve"]) {
         eprintln!("Writan runs this over SSH to open files on this computer. There's nothing to start by hand.");
@@ -32,6 +34,29 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("writan-server: {e}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// Removes helpers no app has started for two months, and marks this one as used. Another app
+/// version's helper stays while that app still comes by.
+fn clear_old_helpers(bin: &Path) {
+    let Some(mine) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .filter(|dir| dir.parent() == Some(bin))
+    else {
+        return;
+    };
+    let _ = std::fs::File::open(&mine).and_then(|dir| dir.set_modified(SystemTime::now()));
+    for entry in std::fs::read_dir(bin).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|a| a > KEEP_HELPERS));
+        if old && name.len() == 64 && entry.path() != mine {
+            let _ = std::fs::remove_dir_all(entry.path());
         }
     }
 }
@@ -48,6 +73,7 @@ fn run() -> Result<(), String> {
         .join("writan-server");
     let state =
         State::open(data.clone()).map_err(|e| format!("couldn't use {}: {e}", data.display()))?;
+    clear_old_helpers(&data.join("bin"));
     let access = Arc::new(Account::signed_in(home, state));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()

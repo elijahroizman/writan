@@ -11,6 +11,8 @@ const PREFIX = 'remote:'
 export interface Machine {
   id: string
   name: string
+  /** `ssh`: a server (lib/servers.ts). `paired`: a computer added with a code. */
+  kind?: 'ssh' | 'paired'
 }
 
 /** This computer's side: its name to others, the folders it lets them open, who's paired. */
@@ -82,6 +84,9 @@ export const useRemote = create<RemoteState>((set) => ({
   set: (status) => set({ status }),
 }))
 
+/** Whether `path` is on a server reached with ssh, whose ids start with `s` (servers.rs). */
+export const isServerPath = (path: string | null | undefined): path is string => !!parseRemotePath(path ?? '')?.id.startsWith('s')
+
 export function machineName(id: string): string {
   return useRemote.getState().status?.machines.find((m) => m.id === id)?.name ?? id
 }
@@ -146,7 +151,8 @@ export function startRemote(): () => void {
   let disposed = false
   let known = 0
   const unsubscribe = useRemote.subscribe((s) => {
-    const count = s.status?.machines.length ?? 0
+    // Servers have no agents' bridge.
+    const count = s.status?.machines.filter((m) => m.kind !== 'ssh').length ?? 0
     if (count === known) return
     const more = count > known
     known = count

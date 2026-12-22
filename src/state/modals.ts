@@ -3,7 +3,7 @@ import { create } from 'zustand'
 import type { ConvertFormat } from '../lib/convertMeta'
 import type { DocKind } from '../lib/kinds'
 import * as platform from '../lib/platform'
-import { isRemotePath } from '../lib/remote'
+import { isRemotePath, isServerPath } from '../lib/remote'
 import type { ThemeDef } from '../lib/themes'
 import { useSettings } from './settings'
 import { useWorkspace } from './workspace'
@@ -105,8 +105,8 @@ export function showVersionHistory(tabId = useWorkspace.getState().activeId) {
     void platform.showError('Save this document first. Writan keeps a version each time you save a file.', 'No versions yet')
     return
   }
-  if (isRemotePath(tab.path)) {
-    void platform.showError('Writan keeps versions only of files on this computer.', 'No versions here')
+  if (isRemotePath(tab.path) && !isServerPath(tab.path)) {
+    void platform.showError('Writan keeps versions only of files on this computer and on servers.', 'No versions here')
     return
   }
   if (!useSettings.getState().history) {

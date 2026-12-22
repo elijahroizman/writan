@@ -1,0 +1,72 @@
+.server-dialog .share-body {
+  gap: 10px;
+}
+.server-hosts {
+  max-height: 220px;
+  overflow-y: auto;
+}
+.server-host {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.server-host:hover,
+.server-host:focus-visible {
+  background: var(--hover);
+}
+/* What ssh said, line by line. */
+.server-words,
+.server-error {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.server-trouble {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  padding: 6px 12px 10px 26px;
+  font-size: 12px;
+}
+.server-trouble p {
+  margin: 0;
+}
+.server-trouble svg {
+  vertical-align: -2px;
+}
+.server-transfers {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 40;
+  display: grid;
+  gap: 8px;
+  width: 240px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+  font-size: 12px;
+}
+.server-transfer span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.server-transfer {
+  display: grid;
+  gap: 4px;
+}
+.server-transfer progress {
+  width: 100%;
+  height: 4px;
+  accent-color: var(--accent);
+}

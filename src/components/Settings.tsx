@@ -870,7 +870,7 @@ function HistoryPage() {
   }
   return (
     <SettingsSection title="Version history">
-      <SettingsRow label="Keep versions" hint="A copy each time a file is saved, kept on this computer. Older ones thin out over time.">
+      <SettingsRow label="Keep versions" hint="A copy each time a file is saved, kept on the computer it’s on. Older ones thin out over time.">
         <Switch label="Version history" checked={history} onChange={setHistory} />
       </SettingsRow>
       <SettingsRow label="Space used" hint={usage === null ? '…' : usage === 0 ? 'Nothing yet.' : `${formatVersionSize(usage)} for every file’s versions.`}>
