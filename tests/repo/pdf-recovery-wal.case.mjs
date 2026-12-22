@@ -297,3 +297,48 @@ test('session annotation identity survives a journal drain but never crosses pag
   journal.clearCache()
   assert.equal(journal.createdHere(10, 'note'), false)
 })
+
+test('comment edits replay on the marks they were made on, and only put back what was taken away', async () => {
+  const annot = (id, num, contents, x) => ({ id, num, type: 1, box: { x, y: 0, w: 20, h: 20 }, raw: { id, type: 1, contents, rect: { origin: { x, y: 0 }, size: { width: 20, height: 20 } } } })
+  // Names given when the file was opened again, so the journal's are found by what the marks say.
+  const list = [annot('new-a', 5, 'first', 0), annot('new-b', 6, 'second', 50)]
+  const target = (a, id) => ({ ...locatorForAnnot(a), id })
+  const [a, b] = [target(list[0], 'old-a'), target(list[1], 'old-b')]
+  const reply = { id: 'r', author: 'Eli', contents: 'yes', date: 'D:20261222' }
+  const removed = { marks: [{ id: 'new-b', num: 6 }], moved: [] }
+  const calls = []
+  const engine = {
+    async call(method, args) {
+      if (method === 'annotations') return list
+      calls.push([method, ...args.slice(1)])
+      return method === 'removeMarks' ? removed : undefined
+    },
+  }
+  const pages = [{ key: 1 }]
+  const ops = [
+    { t: 'setNote', page: 0, target: a, text: { contents: 'changed' } },
+    { t: 'addReply', page: 0, target: a, reply },
+    { t: 'removeMarks', page: 0, targets: [b], removal: 7 },
+    { t: 'restoreMarks', page: 0, removal: 7 },
+  ]
+  const journal = new PdfRecoveryJournal()
+  for (const op of ops) journal.record(op)
+  assert.equal(journal.canRestore(7), true)
+  assert.deepEqual(await replayPdfWal(engine, pages, [journal.takeDelta()]), { pages, applied: 4, failed: false })
+  assert.deepEqual(calls, [
+    ['setNote', { id: 'new-a', num: 5 }, { contents: 'changed' }],
+    ['addReply', { id: 'new-a', num: 5 }, reply],
+    ['removeMarks', [{ id: 'new-b', num: 6 }]],
+    ['restoreMarks', removed],
+  ])
+  // A snapshot doesn't have the mark any more, so the journal can't put it back.
+  journal.reset()
+  assert.equal(journal.canRestore(7), false)
+  assert.equal((await replayPdfWal(engine, pages, [JSON.stringify({ v: 1, ops: [ops[3]] })])).failed, true)
+  journal.invalidate()
+  journal.record(ops[2])
+  assert.equal(journal.canRestore(7), false)
+  for (const op of [{ ...ops[0], text: { contents: 1 } }, { ...ops[1], reply: { ...reply, id: '' } }, { ...ops[2], targets: [] }, { ...ops[3], removal: -1 }]) {
+    assert.equal((await replayPdfWal(engine, pages, [JSON.stringify({ v: 1, ops: [op] })])).failed, true)
+  }
+})

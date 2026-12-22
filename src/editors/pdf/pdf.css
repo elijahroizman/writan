@@ -116,6 +116,17 @@
   cursor: pointer;
 }
 
+.annot-hit:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: 1px;
+}
+
+/* A mark on text: clicks go to the page, which picks it and lets the text be selected. */
+.annot-layer > .annot-hit.keys {
+  pointer-events: none;
+}
+
 .annot-selection {
   outline: 1.5px solid var(--accent);
   outline-offset: 1px;
@@ -619,6 +630,11 @@ textarea.form-field {
   line-height: 18px;
   user-select: text;
   cursor: auto;
+  outline: none;
+}
+
+.annot-note:focus-visible {
+  outline: 2px solid var(--accent);
 }
 
 .annot-note-entry + .annot-note-entry,
@@ -630,7 +646,8 @@ textarea.form-field {
 
 .annot-note-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  min-height: 22px;
   gap: 8px;
   font-size: 12px;
 }
@@ -645,8 +662,57 @@ textarea.form-field {
 
 .annot-note-date {
   flex: none;
-  margin-left: auto;
   color: var(--fg-faint);
+}
+
+.annot-note-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  margin-left: auto;
+}
+
+.annot-note-lock {
+  display: flex;
+  padding: 0 4px;
+  color: var(--fg-faint);
+}
+
+.annot-note-reply,
+.annot-note-closed {
+  margin: 8px 0 0;
+}
+
+.annot-note-closed {
+  color: var(--fg-faint);
+  font-size: 12px;
+}
+
+.annot-note-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.annot-note-input {
+  field-sizing: content;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 52px;
+  max-height: 160px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: var(--field);
+  color: var(--fg);
+  font: inherit;
+  resize: vertical;
+  outline: none;
+}
+
+.annot-note-input:focus {
+  border-color: var(--accent);
 }
 
 .annot-note-text {

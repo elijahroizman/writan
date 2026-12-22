@@ -5,7 +5,7 @@
 // falls back to a full snapshot only when necessary.
 
 import type { PdfAnnotationObject, PdfWidgetAnnoObject } from '@embedpdf/models'
-import { Priority, type Annot, type Api, type Box, type PageInfo } from './engine/protocol'
+import { Priority, type Annot, type Api, type Box, type NewReply, type NoteText, type PageInfo, type RemovedMarks } from './engine/protocol'
 
 export const PDF_WAL_VERSION = 1
 /** Inline stamp/signature image cap (raw bytes). Larger images trigger a full snapshot fallback. */
@@ -26,6 +26,11 @@ export type PdfWalOp =
   | { t: 'createAnnot'; page: number; annot: PdfAnnotationObject; imageB64?: string }
   | { t: 'updateAnnot'; page: number; target: AnnotLocator; annot: PdfAnnotationObject }
   | { t: 'removeAnnot'; page: number; target: AnnotLocator }
+  | { t: 'setNote'; page: number; target: AnnotLocator; text: NoteText }
+  | { t: 'addReply'; page: number; target: AnnotLocator; reply: NewReply }
+  /** `removal` names it for a later 'restoreMarks'. */
+  | { t: 'removeMarks'; page: number; targets: AnnotLocator[]; removal: number }
+  | { t: 'restoreMarks'; page: number; removal: number }
   | { t: 'setField'; page: number; target: AnnotLocator; value: PdfFieldValue }
   | { t: 'rotate'; pages: number[]; turns: number }
   | { t: 'movePage'; from: number; to: number }
@@ -114,6 +119,14 @@ export class PdfRecoveryJournal {
     return this.created.get(id) === key
   }
 
+  /** Marks whose removal is in the journal since the last snapshot, which has them no more: only those can be put back by it. */
+  private removals = new Set<number>()
+
+  /** Whether the journal can put back what `removal` took away. */
+  canRestore(removal: number): boolean {
+    return this.removals.has(removal)
+  }
+
   /** Bounded cache of small created stamp images (annotId -> base64) so undo-of-delete stays replayable. */
   private stampImages = new Map<string, string>()
   private stampBytes = 0
@@ -123,15 +136,18 @@ export class PdfRecoveryJournal {
   record(op: PdfWalOp): void {
     if (this.invalidated) return
     this.pending.push(op)
+    if (op.t === 'removeMarks') this.removals.add(op.removal)
   }
 
   invalidate(): void {
     this.pending = []
+    this.removals.clear()
     this.invalidated = true
   }
 
   reset(): void {
     this.pending = []
+    this.removals.clear()
     this.invalidated = false
   }
 
@@ -235,6 +251,14 @@ function validOp(op: unknown): op is PdfWalOp {
       return isIndex(op.page) && validTarget(op.target) && validAnnotation(op.annot)
     case 'removeAnnot':
       return isIndex(op.page) && validTarget(op.target)
+    case 'setNote':
+      return isIndex(op.page) && validTarget(op.target) && isRecord(op.text) && [op.text.contents, op.text.modified, op.text.rich].every((x) => x === undefined || typeof x === 'string')
+    case 'addReply':
+      return isIndex(op.page) && validTarget(op.target) && isRecord(op.reply) && !!op.reply.id && [op.reply.id, op.reply.author, op.reply.contents, op.reply.date].every((x) => typeof x === 'string')
+    case 'removeMarks':
+      return isIndex(op.page) && isIndex(op.removal) && Array.isArray(op.targets) && op.targets.length > 0 && op.targets.every(validTarget)
+    case 'restoreMarks':
+      return isIndex(op.page) && isIndex(op.removal)
     case 'setField':
       return isIndex(op.page) && validTarget(op.target) && isRecord(op.value) && Object.keys(op.value).length === (typeof op.value.selected === 'boolean' ? 2 : 1) &&
         (typeof op.value.text === 'string' || typeof op.value.checked === 'boolean' || isIndex(op.value.option))
@@ -277,6 +301,7 @@ export async function replayPdfWal(
   let applied = 0
   let failed = false
   const idMap = new Map<string, string>()
+  const removals = new Map<number, RemovedMarks>()
 
   const keyAt = (index: number): number | null => {
     if (!Number.isInteger(index) || index < 0 || index >= pages.length) return null
@@ -325,6 +350,31 @@ export async function replayPdfWal(
             const match = resolveAnnotLocator(list, op.target, idMap)
             if (!match) throw new Error(`annotation ${op.target.id} not found on page ${op.page}`)
             await engine.call('removeAnnotation', [key, match.raw], { priority: Priority.action })
+            applied++
+            break
+          }
+          case 'setNote':
+          case 'addReply':
+          case 'removeMarks': {
+            const key = keyAt(op.page)
+            if (key === null) throw new Error(`page ${op.page} out of range`)
+            const list = await engine.call('annotations', [key], { priority: Priority.action })
+            const marks = (op.t === 'removeMarks' ? op.targets : [op.target]).map((target) => {
+              const match = resolveAnnotLocator(list, target, idMap)
+              if (!match) throw new Error(`annotation ${target.id} not found on page ${op.page}`)
+              return { id: match.id, num: match.num }
+            })
+            if (op.t === 'setNote') await engine.call('setNote', [key, marks[0], op.text], { priority: Priority.action })
+            else if (op.t === 'addReply') await engine.call('addReply', [key, marks[0], op.reply], { priority: Priority.action })
+            else removals.set(op.removal, await engine.call('removeMarks', [key, marks], { priority: Priority.action }))
+            applied++
+            break
+          }
+          case 'restoreMarks': {
+            const key = keyAt(op.page)
+            const removed = removals.get(op.removal)
+            if (key === null || !removed) throw new Error(`nothing to put back on page ${op.page}`)
+            await engine.call('restoreMarks', [key, removed], { priority: Priority.action })
             applied++
             break
           }

@@ -63,7 +63,9 @@ PDFs with a form get a **Form** section: how many fields are filled, **Next empt
 
 ## Comments, attached files and layers in PDFs
 
-Click a note, a highlight or another mark in a PDF to read its comment, who wrote it and when, with any replies under it. Comments can't be edited.
+Click a note, a highlight or another mark in a PDF to read its comment, who wrote it and when, with any replies under it. From the keyboard, press Tab to get to a mark with a comment and Return to open it.
+
+The pencil changes what a comment says, and **Reply** answers it, signed with your name. ⌘↩ (Ctrl+Enter on Windows and Linux) keeps what you wrote and Escape drops it. The bin deletes a comment. Deleting the first one takes its replies along, and a note goes from the page, while a highlight or a drawing stays. Deleting a reply takes only that reply. Undo brings back anything you delete. Other PDF apps show your changes. A comment the PDF locks, or a PDF that doesn't allow comments to be changed, can only be read.
 
 A PDF with files attached gets an **Attached files** section. That includes invoices with their data as XML, portfolios, and files pinned to a page. Click a file to open it in a new tab, or save it if Writan can't open that kind. The button beside it always saves. Clicking a pinned file's mark on the page offers both.
 

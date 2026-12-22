@@ -1308,6 +1308,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           let copyTo: string | null = null
           const write = (savePath: string) => withSaveLock(savePath, async () => {
             editor.prepareSave?.()
+            // Counted as a change before the save starts, or the tab would still seem unsaved after it.
+            await editor.commitPending?.()
             await collabHooks.beforeSaving(tab.id)
             const editsBefore = edits.get(tab.id) ?? 0
             const revisionBefore = editor.getRevision?.()
