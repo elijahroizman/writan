@@ -102,6 +102,33 @@ for name, cols in [
 ]:
     with open(os.path.join(out, f"{name}.docx"), "wb") as f:
         f.write(docx(flowing, f"<w:sectPr>{cols}</w:sectPr>"))
+# The same again as a designed report has it: each page starts with a drop cap and has a table with
+# text around it, every third one placed on the page, with turned text in its header cells. The
+# lines are numbered and the pages have borders.
+def designed():
+    cap = ('<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/>'
+           '<w:spacing w:after="0" w:line="828" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="96"/></w:rPr><w:t>T</w:t></w:r></w:p>')
+
+    def cell(w, text, turned=False):
+        turn = '<w:textDirection w:val="btLr"/>' if turned else ""
+        return f'<w:tc><w:tcPr><w:tcW w:w="{w}" w:type="dxa"/>{turn}</w:tcPr>{para(text)}</w:tc>'
+
+    def table(page):
+        place = ('w:vertAnchor="margin" w:tblpYSpec="bottom"' if page % 3 == 2 else 'w:vertAnchor="text" w:tblpY="600"')
+        rows = "<w:tr>" + "".join(cell(900, h, True) for h in ("Region", "Budget", "Actual")) + "</w:tr>"
+        rows += "".join("<w:tr>" + "".join(cell(900, str(page * r + c)) for c in range(3)) + "</w:tr>" for r in range(1, 6))
+        return ('<w:tbl><w:tblPr><w:tblpPr w:leftFromText="180" w:rightFromText="180" w:horzAnchor="margin" w:tblpXSpec="right" '
+                f'{place}/></w:tblPr><w:tblGrid>'
+                + '<w:gridCol w:w="900"/>' * 3 + f"</w:tblGrid>{rows}</w:tbl>")
+
+    body = "".join(cap + pages[p * 8] + table(p) + "".join(pages[p * 8 + 1: p * 8 + 8]) for p in range(6))
+    sides = "".join(f'<w:{s} w:val="single" w:sz="8" w:space="24" w:color="4472C4"/>' for s in ("top", "left", "bottom", "right"))
+    sect = f'<w:sectPr><w:pgBorders w:offsetFrom="page">{sides}</w:pgBorders><w:lnNumType w:countBy="5" w:restart="continuous"/></w:sectPr>'
+    return docx(body, sect)
+
+
+with open(os.path.join(out, "designed-document.docx"), "wb") as f:
+    f.write(designed())
 
 # A normal-sized document with equations: the same 6 pages, with a display equation after every
 # few paragraphs and an inline one in others. Half are Word's own Office Math, half Writan's LaTeX
