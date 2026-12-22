@@ -49,7 +49,12 @@ Undo is each copy's own, and an agent works in a copy of its own, so a person's 
 - **PowerPoint** merges slides by part, shapes by id, and notes. A slide the agent added stays if someone changed it or wrote notes for it.
 - **Excel** tells a cell's content and format apart, and moves addresses and formulas back past rows, columns and sheet names the agent changed. A row or column change says what it was in its step (`Shift`), for this. A sheet where that can't be worked out, such as one where someone filled in rows the agent inserted, stays as it is now, with the sheets whose references moved with it.
 
-`agentEdits.ts` keeps which agents changed each tab's document, and when, so that changes close together, such as the cells one tool call writes, are one edit to undo. An undo of an agent's changes is marked with them, so that undoing it makes them the agent's again. The marked change also says so to the other copies (`undo`): one that takes away something a change its copy hadn't seen needs, such as a slide someone just wrote notes for or a sheet a new formula reads, is dropped by every copy (`undermines`), and it isn't offered to put back. `collabStop` keeps the changes and goes on with those made alone, so all this works after the agent has left. A new session starts from new bytes, and forgets them.
+`agentEdits.ts` keeps which agents changed each tab's document, and when, so that changes close together, such as the cells one tool call writes, are one edit to undo. An undo of an agent's changes is marked with them, so that undoing it makes them the agent's again. The marked change also says so to the other copies (`undo`), because people's changes made before seeing it count for more, whichever the relay puts first:
+
+- When the undo comes second, and takes away something such a change needs, every copy drops it (`undermines`): a slide someone just wrote notes for, or a sheet a new formula reads. It isn't offered to put back. What was made after it in its own copy goes on without it.
+- When the undo comes first, a change that doesn't fit without what it took, or needs it, brings that back on every copy (`apply_over`). A change still waiting to be sent sends what it needs back as changes of its own, ahead of it.
+
+`collabStop` keeps the changes and goes on with those made alone, so all this works after the agent has left. A new session starts from new bytes, and forgets them.
 
 ## What a change carries
 

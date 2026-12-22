@@ -403,14 +403,14 @@ impl WordView {
                     let (mut old, mut new) = (Words::default(), Words::default());
                     old.add(&s.removed);
                     new.add(&s.inserted);
-                    for word in new.0.keys() {
+                    for (word, _) in &new.0 {
                         keeps.count(word, new.of(word).saturating_sub(old.of(word)));
                     }
                 }
                 _ => {}
             }
         }
-        had.0.keys().any(|word| had.of(word) > keeps.of(word))
+        had.0.iter().any(|(word, _)| had.of(word) > keeps.of(word))
     }
 
     /// Follows one story from before the first change to now.
