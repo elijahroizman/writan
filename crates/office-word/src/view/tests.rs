@@ -3594,3 +3594,36 @@ fn even_pages_have_their_own_header_only_when_the_document_says_so() {
     pkg.relate(main, "settings", "word/settings.xml").unwrap();
     assert_eq!(headers(&pkg), shown(["default", "even", "default"]));
 }
+
+#[test]
+fn lines_sit_on_the_sections_grid() {
+    // 480 twips a line: 32 px.
+    let para = |ppr: &str| format!("<w:p><w:pPr>{ppr}</w:pPr><w:r><w:t>Text</w:t></w:r></w:p>");
+    let paras = [
+        r#"<w:spacing w:line="240" w:lineRule="auto"/>"#,
+        r#"<w:spacing w:line="360" w:lineRule="auto"/>"#,
+        r#"<w:spacing w:line="300" w:lineRule="exact"/>"#,
+    ];
+    let body: String = paras.iter().map(|p| para(p)).collect::<String>()
+        + &para(r#"<w:snapToGrid w:val="0"/><w:spacing w:line="240" w:lineRule="auto"/>"#);
+    let table =
+        format!("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"3000\"/></w:tblGrid><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>", para(paras[0]));
+    let mut pkg = office_core::opc::Package::read(&markup_bytes(&(body + &table))).unwrap();
+    let text = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let at = text.rfind("</w:sectPr>").unwrap();
+    let grid = |kind: &str| format!(r#"{}<w:docGrid {kind} w:linePitch="480"/>{}"#, &text[..at], &text[at..]);
+    let mut heights = |kind: &str, in_tables: bool| -> Vec<f64> {
+        pkg.replace("word/document.xml", grid(kind).into_bytes()).unwrap();
+        let mut host = FixedMeasurer::default();
+        let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+        v.extras.grid_in_tables = in_tables;
+        v.layout(&mut host);
+        let paths = (0..4).map(Path::top).chain([Path(vec![4, 0, 0, 0])]);
+        paths.map(|p| v.sections[0].flow.find(&p).unwrap().0.layout.height).collect()
+    };
+    // A pitch with no kind of grid named isn't a grid.
+    let plain = heights("", true)[0];
+    assert!(plain < 32.0);
+    assert_eq!(heights(r#"w:type="lines""#, true), [32.0, 48.0, 20.0, plain, 32.0]);
+    assert_eq!(heights(r#"w:type="lines""#, false)[4], plain);
+}

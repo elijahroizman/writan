@@ -213,6 +213,9 @@ pub struct ParaSpec {
     pub nowrap: bool,
     /// Shading and borders, for the paragraphs that have any.
     pub frame: Option<Box<ParaFrame>>,
+    /// The page's line grid: each line takes a whole number of these heights, with its text in
+    /// the middle, unless its height is set exactly.
+    pub grid: Option<f64>,
 }
 
 impl ParaSpec {
@@ -253,6 +256,7 @@ impl ParaSpec {
             line_gap: true,
             nowrap: false,
             frame: None,
+            grid: None,
         }
     }
 
@@ -291,7 +295,7 @@ impl ParaSpec {
             (t.pos.to_bits(), t.kind as u8).hash(&mut h);
         }
         self.label.as_ref().map(|l| (&l.text, l.style)).hash(&mut h);
-        (self.mark, self.line_gap, self.rtl, self.nowrap).hash(&mut h);
+        (self.mark, self.line_gap, self.rtl, self.nowrap, self.grid.map(f64::to_bits)).hash(&mut h);
         let (above, below) = self.frame_room();
         (above.to_bits(), below.to_bits()).hash(&mut h);
         h.finish()
@@ -1375,15 +1379,20 @@ impl Builder<'_, '_, '_> {
         }
         // The line gap goes above the text, as Word puts it.
         let natural = ascent + descent + if self.spec.line_gap { gap } else { 0.0 };
+        let single = match self.spec.grid {
+            Some(pitch) if pitch > 0.0 => (natural / pitch - 0.001).ceil().max(1.0) * pitch,
+            _ => natural,
+        };
+        let under = descent + (single - natural) / 2.0;
         let (height, baseline) = match self.spec.spacing {
             Spacing::Multiple(m) => {
-                let h = natural * m;
-                (h, h - descent)
+                let h = single * m;
+                (h, h - under)
             }
             Spacing::Exactly(h) => (h, if natural > 0.0 { h * ascent / natural } else { h * 0.8 }),
             Spacing::AtLeast(h) => {
-                let h = h.max(natural);
-                (h, h - descent)
+                let h = h.max(single);
+                (h, h - under)
             }
         };
         let start = self.line_start;
