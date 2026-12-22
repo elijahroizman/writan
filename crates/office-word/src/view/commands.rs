@@ -721,7 +721,9 @@ impl WordView {
         if s == " " {
             self.history.seal();
         }
+        self.cut_at_caret = !sel.is_collapsed();
         self.apply_edit(e, if typing { Some("typing") } else { None });
+        self.cut_at_caret = false;
         if turn_rtl {
             self.end_group();
             self.history.seal();
@@ -879,12 +881,14 @@ impl WordView {
         }
     }
 
-    /// Applies `e` unless it changed nothing (a delete that only covered a note's mark).
+    /// Applies `e`, a deletion that leaves the caret where it was made, unless it changed nothing (a delete that only covered a note's mark).
     fn apply_nonempty(&mut self, e: Edit, kind: Option<&'static str>) {
         if e.splices.is_empty() && e.selection.is_none() {
             return;
         }
+        self.cut_at_caret = true;
         self.apply_edit(e, kind);
+        self.cut_at_caret = false;
     }
 
     pub fn backspace(&mut self, word: bool) {
@@ -1828,6 +1832,12 @@ impl WordView {
     /// Notes a splice done or undone. The list is each block's tracked changes in order, so it
     /// changed only if the blocks the splice took out list different ones from those it put in.
     pub(crate) fn note_revisions(&mut self, splice: &Splice) {
+        // Anything but a paragraph changed in its place may bring a paragraph back, in a table too.
+        let id = |b: &[Block]| if let [Block::Paragraph(p)] = b { super::history::para_id(p).map(str::to_string) } else { None };
+        let in_place = id(&splice.inserted).is_some_and(|i| id(&splice.removed).is_some_and(|r| r == i));
+        if !in_place && !splice.inserted.is_empty() {
+            self.blocks_put_in += 1;
+        }
         if crate::revisions::list_in(&splice.removed) != crate::revisions::list_in(&splice.inserted) {
             self.revisions_version += 1;
         }

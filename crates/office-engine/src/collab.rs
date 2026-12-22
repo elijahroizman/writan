@@ -112,6 +112,7 @@ struct Pending<S> {
     undoes: Option<Undoes>,
     /// It only brings back what an undo took, for the change after it, which goes on without it.
     back: bool,
+    cuts: Cuts,
 }
 
 impl<S> Pending<S> {
@@ -129,6 +130,7 @@ impl<S> Pending<S> {
             serial,
             undoes,
             back: false,
+            cuts: Cuts::default(),
         }
     }
 }
@@ -148,6 +150,110 @@ pub struct Lost<S> {
     pub under: Vec<S>,
     /// It was an undo of an agent's changes: it isn't put back over what someone changed since.
     pub undo: bool,
+    pub cuts: Cuts,
+    /// What the layer tells the person of it, worked out once: it's read after every key.
+    pub quote: std::cell::OnceCell<Value>,
+    /// Where the layer last found what it changed, for telling after every key whether it's still
+    /// there to put back.
+    pub found: std::cell::RefCell<Found>,
+}
+
+/// The paths of what a lost change changed, or none when it wasn't there, and how often blocks had been
+/// put in by then.
+pub type Found = Option<(Vec<crate::pos::Path>, u64)>;
+
+/// What a step did to the text, for telling the person when it's lost.
+pub enum Did {
+    /// Nothing: a tracked paragraph mark, say.
+    Nothing,
+    /// Took `text` out of `place` (a paragraph), from `at` on.
+    Cut { place: String, at: usize, text: String },
+    /// Took text out, and it isn't certain which.
+    CutSome,
+    /// Something else.
+    Else,
+    /// It undid or redid something.
+    Undid,
+}
+
+/// What a change did to the text: more of it than one says, whichever says the least of it counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Told {
+    #[default]
+    Nothing,
+    /// It only took text out: `quotes`.
+    Cuts,
+    /// It only took text out, and it isn't certain which.
+    CutSome,
+    Else,
+    Undid,
+}
+
+/// The first deletions of a change, noted as they're made: afterwards, from what's left, it can't be
+/// told which words they were.
+#[derive(Default)]
+pub struct Cuts {
+    pub told: Told,
+    pub quotes: Vec<String>,
+    /// How many there were after those.
+    pub more: usize,
+    /// Where the last one was, which the next may go on from.
+    last: Option<(String, usize)>,
+}
+
+/// How many deletions are kept to quote, and the most bytes of each.
+const QUOTES: usize = 3;
+const QUOTE: usize = 200;
+
+impl Cuts {
+    fn note(&mut self, did: Did) {
+        let told = match &did {
+            Did::Nothing => return,
+            Did::Cut { .. } => Told::Cuts,
+            Did::CutSome => Told::CutSome,
+            Did::Else => Told::Else,
+            Did::Undid => Told::Undid,
+        };
+        self.told = self.told.max(told);
+        let last = self.last.take();
+        let Did::Cut { place, at, mut text } = did else { return };
+        // Backspace goes on to the left of the last, and Delete to its right.
+        let (left, right) = match &last {
+            Some((p, l)) if *p == place => (at + text.len() == *l, at == *l),
+            _ => (false, false),
+        };
+        self.last = Some((place, at));
+        if (left || right) && self.more > 0 {
+            return;
+        }
+        if let Some(quote) = self.quotes.last_mut().filter(|_| left || right) {
+            text = if left { text + quote } else { std::mem::take(quote) + &text };
+            self.quotes.pop();
+        }
+        if self.quotes.len() == QUOTES {
+            self.more += 1;
+            return;
+        }
+        while text.len() > QUOTE {
+            text.pop();
+        }
+        self.quotes.push(text);
+    }
+
+    /// Another change goes with this one, joined ([`join_waiting`]) or lost with it: its deletions come
+    /// after.
+    fn extend(&mut self, other: Cuts) {
+        self.told = self.told.max(other.told);
+        self.more += other.more;
+        for quote in other.quotes {
+            if self.quotes.len() < QUOTES {
+                self.quotes.push(quote);
+            } else {
+                self.more += 1;
+            }
+        }
+        self.last = None;
+    }
 }
 
 struct Applied<S> {
@@ -167,8 +273,9 @@ pub struct Replica<S> {
     /// The last change from the relay that's been applied.
     seq: u64,
     count: u64,
-    /// Steps made here since the last [`take`].
+    /// Steps made here since the last [`take`], and what they deleted.
     outbox: Vec<S>,
+    cuts: Cuts,
     pending: VecDeque<Pending<S>>,
     recent: VecDeque<Applied<S>>,
     /// Pictures every copy has.
@@ -194,6 +301,7 @@ impl<S: Step> Replica<S> {
             seq: 0,
             count: 0,
             outbox: Vec::new(),
+            cuts: Cuts::default(),
             pending: VecDeque::new(),
             recent: VecDeque::new(),
             media: doc.media.iter().map(|m| m.id.clone()).collect(),
@@ -208,7 +316,13 @@ impl<S: Step> Replica<S> {
 
     /// Notes steps made here, to send.
     pub fn made(&mut self, steps: impl IntoIterator<Item = S>) {
-        for s in steps {
+        self.made_with(steps.into_iter().map(|s| (s, Did::Else)));
+    }
+
+    /// [`Self::made`], with what each step did to the text.
+    pub fn made_with(&mut self, steps: impl IntoIterator<Item = (S, Did)>) {
+        for (s, did) in steps {
+            self.cuts.note(did);
             if let Some(last) = self.outbox.last_mut() {
                 if last.absorb(&s) {
                     continue;
@@ -216,6 +330,11 @@ impl<S: Step> Replica<S> {
             }
             self.outbox.push(s);
         }
+    }
+
+    /// What was just made undid or redid something.
+    pub fn undid(&mut self) {
+        self.cuts.note(Did::Undid);
     }
 
     pub fn client(&self) -> &str {
@@ -263,7 +382,7 @@ impl<S: Step> Replica<S> {
         Some(lost.under.iter().chain(since.flat_map(|a| a.steps.iter())).chain(made).chain(&self.outbox).collect())
     }
 
-    fn note_lost(&mut self, steps: Vec<S>, seq: u64, ahead: Vec<u64>, under: Vec<S>, undo: bool) {
+    fn note_lost(&mut self, steps: Vec<S>, seq: u64, ahead: Vec<u64>, under: Vec<S>, undo: bool, cuts: Cuts) {
         if steps.is_empty() {
             return;
         }
@@ -271,12 +390,25 @@ impl<S: Step> Replica<S> {
             if let Some(last) = self.lost.back_mut().filter(|l| l.seq == seq && l.undo == undo && l.under.is_empty() == under.is_empty()) {
                 last.steps.extend(steps);
                 last.ahead.extend(ahead);
+                last.cuts.extend(cuts);
+                last.quote.take();
+                last.found.take();
                 return;
             }
         }
         self.lost_open = true;
         self.lost_count += 1;
-        self.lost.push_back(Lost { id: self.lost_count, steps, seq, ahead, under, undo });
+        self.lost.push_back(Lost {
+            id: self.lost_count,
+            steps,
+            seq,
+            ahead,
+            under,
+            undo,
+            cuts,
+            quote: Default::default(),
+            found: Default::default(),
+        });
         if self.lost.len() > LOST_KEPT {
             self.lost.pop_front();
         }
@@ -398,13 +530,14 @@ pub fn take<V: Shared>(v: &mut V) -> Option<Value> {
         if p.applied.is_none() {
             let (lost, seq, ahead) = (std::mem::take(&mut p.last), p.last_seq, std::mem::take(&mut p.ahead));
             let (under, undo, noted) = (std::mem::take(&mut p.under), p.undoes.is_some(), !p.back);
+            let cuts = std::mem::take(&mut p.cuts);
             if p.extra.is_null() {
                 r.pending.pop_front();
             } else {
                 p.applied = Some(Vec::new());
             }
             if noted {
-                r.note_lost(lost, seq, ahead, under, undo);
+                r.note_lost(lost, seq, ahead, under, undo, cuts);
             }
             continue;
         }
@@ -452,7 +585,9 @@ fn join_waiting<S: Step>(pending: &mut VecDeque<Pending<S>>) {
         if looked > JOIN_BYTES || !into.follow(step) {
             break;
         }
-        pending.remove(1);
+        if let Some(next) = pending.remove(1) {
+            pending[0].cuts.extend(next.cuts);
+        }
     }
 }
 
@@ -540,7 +675,8 @@ fn stage_outbox<V: Shared>(v: &mut V, r: &mut Replica<V::Step>) {
     let undoes = v.trail().as_mut().and_then(|t| t.undoing.clone()).filter(|_| !steps.is_empty());
     r.staged += 1;
     let serial = r.staged;
-    r.pending.push_back(Pending::new(steps, extra, serial, undoes));
+    let cuts = std::mem::take(&mut r.cuts);
+    r.pending.push_back(Pending { cuts, ..Pending::new(steps, extra, serial, undoes) });
 }
 
 /// Applies a change from the relay: `{ seq, client, id, base, steps }`. Returns whether the
@@ -572,12 +708,14 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
             let mut undoes = None;
             let mut aside = false;
             let mut under = Vec::new();
+            let mut cuts = Cuts::default();
             if mine && r.pending.front().is_some_and(|p| p.sent.is_some() && p.id == id) {
                 let p = r.pending.pop_front().expect("a pending change");
                 serial = Some(p.serial);
                 undoes = p.undoes;
                 aside = p.back;
                 under = p.under;
+                cuts = p.cuts;
                 back = Some(match before.remove(0) {
                     Some(steps) => (steps, prev, Vec::new()),
                     None => (p.last, p.last_seq, p.ahead),
@@ -592,7 +730,7 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 tag = own.and_then(|a| a.undoes.clone());
                 if let Some(steps) = own.map(|a| a.steps.to_vec()) {
                     r.lost_open = false;
-                    r.note_lost(steps, seq, Vec::new(), Vec::new(), true);
+                    r.note_lost(steps, seq, Vec::new(), Vec::new(), true, Cuts::default());
                     r.lost_open = false;
                 }
             }
@@ -606,7 +744,7 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
             }
             match (&applied, back) {
                 (None, Some(_)) if aside => {}
-                (None, Some((steps, seq, ahead))) => r.note_lost(steps, seq, ahead, under, undoes.is_some()),
+                (None, Some((steps, seq, ahead))) => r.note_lost(steps, seq, ahead, under, undoes.is_some(), cuts),
                 (Some(_), Some(_)) => r.lost_open = false,
                 _ => {}
             }
@@ -1163,5 +1301,46 @@ mod tests {
         assert_eq!(join(&[1, JOIN_BYTES, 1]), (0, 3));
         assert_eq!(join(&[JOIN_BYTES, 1]), (0, 2));
         assert_eq!(join(&[1, 1, JOIN_BYTES - 2]), (1, 2));
+    }
+
+    fn cut(at: usize, text: &str) -> Did {
+        Did::Cut { place: "p".into(), at, text: text.into() }
+    }
+
+    fn cuts(did: impl IntoIterator<Item = Did>) -> Cuts {
+        let mut all = Cuts::default();
+        did.into_iter().for_each(|d| all.note(d));
+        all
+    }
+
+    #[test]
+    fn deletions_that_touch_are_one_quote() {
+        // Backspace, then Delete, over "abcdéf".
+        let one = cuts([cut(3, "d"), cut(2, "c"), cut(2, "é"), cut(2, "f")]);
+        assert_eq!((one.told, one.quotes, one.more), (Told::Cuts, vec!["cdéf".to_string()], 0));
+        assert_eq!(cuts([cut(0, "one"), cut(4, "three")]).quotes, ["one", "three"]);
+        // Around another: two deletions, and that's true.
+        assert_eq!(cuts([cut(2, "é"), cut(0, "abcd")]).quotes, ["é", "abcd"]);
+        // Only so many, of only so much, however many there are.
+        let many = cuts((0..10_000).flat_map(|n| [cut(10 * n + 1, "b"), cut(10 * n, "a")]));
+        assert_eq!((many.quotes, many.more), (vec!["ab".to_string(); 3], 9_997));
+        let long = cuts((0..1000).map(|_| cut(0, "é")));
+        assert_eq!((long.quotes, long.more), (vec!["é".repeat(QUOTE / 2)], 0));
+        // Something else in it, or nothing certain, and it isn't quoted as a deletion.
+        assert_eq!(cuts([cut(0, "a"), Did::Else, cut(0, "b")]).told, Told::Else);
+        assert_eq!(cuts([cut(0, "a"), Did::CutSome]).told, Told::CutSome);
+        assert_eq!(cuts([Did::Nothing]).told, Told::Nothing);
+    }
+
+    #[test]
+    fn lost_changes_together_quote_one_after_another() {
+        // Where the second's were is in the text the first left, so they aren't put together: "é" at 0
+        // is no part of "ab" there.
+        let mut both = cuts([cut(1, "é")]);
+        both.extend(cuts([cut(0, "ab"), cut(5, "c")]));
+        both.extend(cuts([cut(0, "d"), cut(9, "e")]));
+        assert_eq!((both.told, both.quotes.join("|"), both.more), (Told::Cuts, "é|ab|c".into(), 2));
+        both.note(cut(9, "f"));
+        assert_eq!((both.quotes.len(), both.more), (3, 3));
     }
 }
