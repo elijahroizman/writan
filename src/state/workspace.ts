@@ -1271,7 +1271,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             const title = stripExtension(platform.basename(savedPath))
             const dirty = (edits.get(tab.id) ?? 0) !== editsBefore || editor.getRevision?.() !== revisionBefore || getEditor(tab.id) !== editor
             if (!dirty) editor.markSaved?.()
-            set({ tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, path: savedPath, title, dirty, recovered: dirty && t.recovered, startsDirty: dirty ? t.startsDirty : undefined } : t)) })
+            set({ tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, path: savedPath, title, dirty, recovered: dirty && !!t.recovered, startsDirty: dirty ? t.startsDirty : undefined } : t)) })
             addRecent(savedPath, tab.kind)
             previewHooks.saved(tab.id)
             track('document_saved', { kind: usageKind(tab.kind), autosave: !!opts?.quiet })

@@ -40,7 +40,7 @@ export const addEnginesToSource = (folder: string) => invoke<number>('frontend_s
 /** Reloads the window, after keeping unsaved changes and the open tabs. */
 export async function reloadWindow() {
   try {
-    const [{ flushRecovery }, { persistSession }] = await Promise.all([import('./recoveryQuit'), import('../state/workspace')])
+    const [{ flushRecovery }, { persistSession }] = await Promise.all([import('./recovery'), import('../state/workspace')])
     persistSession()
     await flushRecovery()
   } finally {
