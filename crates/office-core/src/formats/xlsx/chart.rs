@@ -44,6 +44,7 @@ pub(super) fn read_charts(pkg: &Package, sheet_part: &str) -> Result<Vec<Chart>>
                 part,
                 read_as: Box::new(chart.clone()),
                 look: read_look(&xml.root).map(Box::new),
+                refs: part_refs(&xml.root),
             });
             out.push(chart);
         }
@@ -406,7 +407,12 @@ pub(super) fn write_charts(sheet: &Sheet, sheet_part: &str, sheets: &[Sheet], sa
         let old = chart.source.as_ref().filter(|s| s.drawing == drawing).and_then(|s| old_anchors.iter().find(|(p, _)| *p == s.part));
         match old {
             Some((part, anchor)) => {
-                if !chart.content_untouched() {
+                if chart.only_refs_moved() {
+                    let mut xml = pkg.xml(part)?;
+                    let refs = chart.source.iter().flat_map(|s| &s.refs).map(|(_, now)| now.as_str());
+                    set_part_refs(&mut xml.root, &mut refs.into_iter());
+                    pkg.put_xml(part, &xml, CHART_TYPE);
+                } else if !chart.content_untouched() {
                     put_chart(pkg, part, chart, sheets)?;
                 }
                 let mut anchor = anchor.clone();
@@ -450,6 +456,33 @@ impl MaxId for Element {
 
 fn new_chart_part(pkg: &Package) -> String {
     pkg.unused_name("xl/charts/chart{}.xml")
+}
+
+/// Every reference in a chart part, in order: series', the title's, error bars', labels'.
+fn part_refs(root: &Element) -> Vec<(String, String)> {
+    fn visit(el: &Element, out: &mut Vec<(String, String)>) {
+        for e in el.elements() {
+            if e.local == "f" {
+                out.push((e.text(), e.text()));
+            } else {
+                visit(e, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    visit(root, &mut out);
+    out
+}
+
+fn set_part_refs<'a>(el: &mut Element, refs: &mut impl Iterator<Item = &'a str>) {
+    for n in &mut el.children {
+        let Node::Element(e) = n else { continue };
+        if e.local != "f" {
+            set_part_refs(e, refs);
+        } else if let Some(now) = refs.next() {
+            e.children = vec![Node::Text(now.into())];
+        }
+    }
 }
 
 fn put_chart(pkg: &mut Package, part: &str, chart: &Chart, sheets: &[Sheet]) -> Result<()> {
