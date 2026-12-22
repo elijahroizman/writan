@@ -1119,7 +1119,8 @@ function pictureAddresses(state: EditorState): string[] {
   const used: { address?: string; name?: string }[] = []
   const named = new Map<string, string>()
   const text = (node: { from: number; to: number }) => state.sliceDoc(node.from, node.to)
-  const key = (label: string) => label.replace(/^!?\[|\]$/g, '').trim().toLowerCase()
+  // As markdown-it compares them: spacing and case don't count.
+  const key = (label: string) => label.replace(/^!?\[|\]$/g, '').trim().replace(/\s+/g, ' ').toLowerCase().toUpperCase()
   ensureSyntaxTree(state, state.doc.length, 1000)?.iterate({
     enter: ({ name, node }) => {
       if (name !== 'Image' && name !== 'LinkReference') return

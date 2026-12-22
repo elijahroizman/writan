@@ -19,7 +19,7 @@ const vault = (name, text, folders = []) => {
 const TEXT = '# Note\n\nBefore  after\n'
 const plain = vault('plain', TEXT)
 const attached = vault('attached', TEXT, ['Attachments', 'zoo'])
-const linked = vault('linked', `${TEXT}\n[a download][file] ![old][pic]\n\n[file]: zip/a.png\n[pic]: my%20pics/old.png\n`, ['attachments', 'my pics', 'zip'])
+const linked = vault('linked', `${TEXT}\n[a download][file] ![old][my  Pic]\n\n[file]: zip/a.png\n[my pic]: my%20pics/old.png\n`, ['attachments', 'my pics', 'zip'])
 const outside = vault('outside', `${TEXT}\n![old](../attached/Attachments/old.png)\n`)
 const NAME = 'pasted-2026-12-22-101112'
 writeFileSync(join(dir, 'plain', `${NAME}.png`), 'someone else’s file')
