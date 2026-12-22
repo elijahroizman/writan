@@ -52,6 +52,8 @@ pub struct PageFields<'a> {
     pub section_pages: u32,
     /// Word's name for how the section writes its page numbers.
     pub format: &'static str,
+    /// What goes before the page's number (see `WordView::chapter`).
+    pub chapter: &'a str,
     /// What each `STYLEREF` comes to, by its instruction.
     pub styles: &'a [(String, String)],
 }
@@ -550,7 +552,7 @@ fn page_field(instr: &str, fields: Option<PageFields>) -> Option<String> {
     let f = fields?;
     let name = instr.split_whitespace().next()?.to_ascii_uppercase();
     match name.as_str() {
-        "PAGE" => Some(style_ref::number(instr, f.page, f.format)),
+        "PAGE" => Some(f.chapter.to_string() + &style_ref::number(instr, f.page, f.format)),
         "NUMPAGES" => Some(style_ref::number(instr, f.pages, "decimal")),
         "SECTIONPAGES" => Some(style_ref::number(instr, f.section_pages, "decimal")),
         "STYLEREF" => f.styles.iter().find(|(i, _)| i == instr).map(|(_, shown)| shown.clone()),
@@ -561,6 +563,9 @@ fn page_field(instr: &str, fields: Option<PageFields>) -> Option<String> {
 /// Adds what a field shows, a piece for each word so that a long heading wraps. It's one object in
 /// the text, which only the last piece takes up.
 fn push_words(items: &mut Vec<Item>, (start, end): (u32, u32), shown: &str, style: StyleId, inline: u32) {
+    if shown.is_empty() {
+        items.push(Item { start, end, kind: ItemKind::Hidden });
+    }
     let mut words = shown.split_inclusive(' ').peekable();
     while let Some(word) = words.next() {
         let end = if words.peek().is_none() { end } else { start };
@@ -580,7 +585,7 @@ impl WordResolver<'_> {
         for delta in [-1, 1] {
             self.sibling(path, delta).map(|q| (&q.props.style, q.origin.id())).hash(&mut h);
         }
-        self.fields.map(|f| (f.page, f.pages, f.section_pages, f.format, f.styles)).hash(&mut h);
+        self.fields.map(|f| (f.page, f.pages, f.section_pages, f.format, f.chapter, f.styles)).hash(&mut h);
         self.note.map(|(id, kind)| (id, kind, self.extras.note_label(kind, id))).hash(&mut h);
         for inline in &p.content {
             if let Inline::Raw { xml } = inline {

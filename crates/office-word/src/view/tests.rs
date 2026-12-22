@@ -3181,7 +3181,8 @@ fn a_header_names_its_pages_heading_and_counts_its_sections_pages() {
         "<w:p><w:r><w:t>Goes on</w:t></w:r></w:p>",
         &format!("<w:p><w:pPr>{sect}</w:pPr></w:p>"),
         &heading("Third part"),
-        &clause("12"),
+        // A run of spaces: this part has no clauses.
+        &format!("<w:p>{}</w:p>", run("ClauseNo", " ")),
     ];
     let mut pkg = office_core::opc::Package::read(&markup_bytes(&body.map(String::from).concat())).unwrap();
     let main = "word/document.xml";
@@ -3218,9 +3219,28 @@ fn a_header_names_its_pages_heading_and_counts_its_sections_pages() {
     assert_eq!(header(&mut v, 0), ["First part", "Second part", "10", "saved", "2", "i"]);
     // Nothing on the page: the last before it.
     assert_eq!(header(&mut v, 1), ["Second part", "Second part", "11", "saved", "2", "ii"]);
-    assert_eq!(header(&mut v, 2), ["Third part", "Third part", "12", "saved", "1", "iii"]);
+    assert_eq!(header(&mut v, 2), ["Third part", "Third part", "saved", "1", "iii"]);
     // It follows an edit.
     v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
     v.insert_text("Very ");
     assert_eq!(header(&mut v, 0)[0], "Very First part");
+}
+
+#[test]
+fn page_numbers_can_have_the_chapters_number_in_front() {
+    let mut original = WordView::open(&doc_bytes(&["One", "Two", "Text"])).unwrap();
+    let list = crate::add_list(&mut original.doc, crate::ListKind::Numbers);
+    let mut host = FixedMeasurer::default();
+    for i in 0..2 {
+        original.set_selection(Selection::caret(Pos::new(Path::top(i), 0)));
+        original.set_style("Heading1");
+        crate::set_list(&mut original.doc, i as usize, Some((&list, 0)));
+    }
+    let mut v = WordView::open(&original.save().unwrap()).unwrap();
+    v.set_selection(Selection::caret(Pos::new(Path::top(1), 0)));
+    v.page_break();
+    v.layout(&mut host);
+    assert_eq!((v.page_count(), v.chapter(1)), (2, None));
+    v.sections[0].section.page_chapter = Some((1, '.'));
+    assert_eq!([v.chapter(0), v.chapter(1)], [Some("1.".to_string()), Some("2.".to_string())]);
 }
