@@ -142,7 +142,7 @@ pub fn read_para_props(el: &Element) -> ParaProps {
 // ---- writing ----
 
 /// The children of `a:rPr`, in schema order.
-const RPR: &[&[&str]] = &[
+pub const RPR: &[&[&str]] = &[
     &["ln"],
     &["noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"],
     &["effectLst", "effectDag"],

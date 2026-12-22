@@ -32,6 +32,8 @@ export interface ShortcutDef {
   engineKeys?: string
   /** Works on objects and slides: its keys do nothing while text on the slide is being typed, or during the slideshow. */
   objectKeys?: boolean
+  /** Starts the slideshow, which its keys do while text is being typed too (`playsWhileTyping`). */
+  startsShow?: boolean
   /** Shown for reference but can't be changed (the system or the engine owns it). */
   fixed?: boolean
   platform?: 'mac' | 'windows'
@@ -137,10 +139,10 @@ const DEFAULTS: ShortcutDef[] = [
   { id: 'pptx.back', label: 'Send to back', group: 'Presentation', scope: 'pptx', keys: 'Mod+Shift+B' },
   { id: 'pptx.notes', label: 'Show or hide speaker notes', group: 'Presentation', scope: 'pptx', keys: '' },
   // F5 and Shift+F5 are PowerPoint's.
-  { id: 'pptx.present', label: 'Play from this slide', group: 'Presentation', scope: 'pptx', keys: 'Mod+Enter', alternates: ['Shift+F5'], objectKeys: true },
-  { id: 'pptx.present-start', label: 'Play from start', group: 'Presentation', scope: 'pptx', keys: 'Mod+Shift+Enter', alternates: ['F5'], objectKeys: true },
+  { id: 'pptx.present', label: 'Play from this slide', group: 'Presentation', scope: 'pptx', keys: 'Mod+Enter', alternates: ['Shift+F5'], objectKeys: true, startsShow: true },
+  { id: 'pptx.present-start', label: 'Play from start', group: 'Presentation', scope: 'pptx', keys: 'Mod+Shift+Enter', alternates: ['F5'], objectKeys: true, startsShow: true },
   // PowerPoint's key.
-  { id: 'pptx.presenter', label: 'Presenter view', group: 'Presentation', scope: 'pptx', keys: 'Alt+F5', objectKeys: true },
+  { id: 'pptx.presenter', label: 'Presenter view', group: 'Presentation', scope: 'pptx', keys: 'Alt+F5', objectKeys: true, startsShow: true },
   { id: 'pptx.math', label: 'Insert LaTeX math', group: 'Presentation', scope: 'pptx', keys: 'Alt+=' },
 ].filter((s) => !s.platform || (s.platform === 'mac') === isMac) as ShortcutDef[]
 
@@ -346,6 +348,12 @@ export function pressed(e: KeyboardEvent, keys: string): boolean {
 export function mayBeShortcut(e: KeyboardEvent): boolean {
   return e.ctrlKey || e.metaKey || e.altKey || /^F\d{1,2}$/.test(e.key)
 }
+
+/**
+ * Whether a key press may start the slideshow from text on a slide, as F5 does in PowerPoint. Off a
+ * Mac, Ctrl+Enter is a key for the text there; on one, ⌘↩ is PowerPoint's own key for the show.
+ */
+export const playsWhileTyping = (e: KeyboardEvent) => isMac || e.key !== 'Enter'
 
 /** Whether a key press runs a shortcut, in any of its keys. */
 export function pressedShortcut(e: KeyboardEvent, id: string): boolean {
