@@ -19,6 +19,12 @@ mkdirSync(TMP, { recursive: true })
 const file = join(TMP, 'drawings.docx')
 writeFileSync(file, await zip.generateAsync({ type: 'nodebuffer' }))
 
+// The first box again, with a gradient and a soft shadow.
+const looks = `<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill><a:effectLst><a:outerShdw blurRad="76200" dist="57150" dir="2700000"><a:srgbClr val="000000"/></a:outerShdw></a:effectLst>`
+zip.file('word/document.xml', (await zip.file('word/document.xml').async('string')).replace(/<a:solidFill><a:srgbClr val="DCE6F1"\/><\/a:solidFill>/, looks))
+const colorful = join(TMP, 'drawing-looks.docx')
+writeFileSync(colorful, await zip.generateAsync({ type: 'nodebuffer' }))
+
 const { browser, page, logs } = await launch({ viewport: { width: 1400, height: 1200 } })
 await start(page)
 await open(page, file)
@@ -144,4 +150,19 @@ await page.evaluate(() => { let el = document.querySelector('.docx-content-mount
 await page.waitForTimeout(150)
 await page.mouse.click(...(await point(0, 200, 700)).slice(0, 2))
 check('a click in the page’s text leaves the box', !(await page.evaluate(() => window.__docxEditor.state.textBox)))
+
+// Gradients and shadows, on the page and in an exported PDF, where they're pictures.
+await open(page, colorful)
+await page.locator('.view[data-active="true"] .docx-page').first().waitFor()
+await page.locator('.view[data-active="true"]').getByText('First box').waitFor()
+const drawn = await page.locator('.view[data-active="true"] .docx-page-content').first().innerHTML()
+check('a gradient shows through the shape', /clip-path:path\([^)]*\)[^>]*><div class="rc"[^>]*linear-gradient\(90deg,#ff0000 0%,#0000ff 100%\)/.test(drawn))
+check('its shadow is blurred', /filter:blur\([\d.]+px\);transform-origin:0 0;transform:matrix\(/.test(drawn))
+await page.evaluate(() => {
+  window.__fake.savePath = '/fake/drawings.pdf'
+  window.__fake.emit('menu', 'export-pdf')
+})
+await page.waitForFunction(() => window.__fake.files.has('/fake/drawings.pdf'), null, { timeout: 60000 })
+const pictures = await page.evaluate(() => new TextDecoder('latin1').decode(new Uint8Array(window.__fake.files.get('/fake/drawings.pdf'))).match(/\/Subtype\s*\/Image/g)?.length ?? 0)
+check('the exported PDF has both', pictures >= 2, `${pictures} pictures`)
 await done(browser, logs)

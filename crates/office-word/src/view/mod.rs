@@ -1684,9 +1684,9 @@ impl WordView {
 
     /// Cached height of a header or footer story at `width`, laid out once per `(story, width)`
     /// and reused across body edits and repaginations.
-    pub(crate) fn story_height_cached(&mut self, host: &mut dyn Measurer, story: Option<usize>, width: f64) -> f64 {
+    pub(crate) fn story_height_cached(&mut self, host: &mut dyn Measurer, story: Option<usize>, si: usize) -> f64 {
         let Some(i) = story else { return 0.0 };
-        let key = (i, width.to_bits());
+        let key = self.story_key(i, si);
         let tick = self.story_cache.next_tick();
         if let Some(entry) = self.story_cache.headers.get_mut(&key) {
             entry.last_used = tick;
@@ -1698,7 +1698,7 @@ impl WordView {
         }
         let fields =
             PageFields { page: 1, pages: 1, section_pages: 1, format: "decimal", chapter: "", styles: &self.style_index.longest(i) };
-        let Some((flow, dynamic)) = self.lay_story(host, i, width, fields) else { return 0.0 };
+        let Some((flow, dynamic)) = self.lay_story(host, i, si, fields) else { return 0.0 };
         let height = flow.height;
         let static_flow = (!dynamic).then(|| std::sync::Arc::new(flow));
         self.story_cache.insert_header(key, height, static_flow);
@@ -1706,8 +1706,8 @@ impl WordView {
     }
 
     /// Lays out a header or footer with its fields as given. Says whether it has any.
-    fn lay_story(&mut self, host: &mut dyn Measurer, story: usize, width: f64, fields: PageFields) -> Option<(FlowLayout, bool)> {
-        let room = self.story_room(width);
+    fn lay_story(&mut self, host: &mut dyn Measurer, story: usize, si: usize, fields: PageFields) -> Option<(FlowLayout, bool)> {
+        let (width, room) = self.story_room(si);
         let WordView { doc, extras, measure, styles, cache, specs, .. } = self;
         let blocks = word(doc)?.headers.get(story)?.blocks.as_slice();
         let labels = HashMap::new();
@@ -1721,7 +1721,7 @@ impl WordView {
             fields: Some(fields),
             note: None,
             grid: None,
-            page: room,
+            page: Some(room),
             specs,
         };
         Some((flow::layout(&mut ctx, cache, &mut r, blocks, &[], width), blocks_have_page_fields(blocks)))
@@ -1735,10 +1735,19 @@ impl WordView {
         (p.shown, crate::numbering::FORMATS.into_iter().find(|f| *f == format).unwrap_or("decimal"))
     }
 
-    /// The page around a header or footer `width` wide, for drawings placed from its edges.
-    fn story_room(&self, width: f64) -> Option<floats::PageRoom> {
-        let section = self.sections.iter().map(|s| &s.section).find(|s| emu_px(s.text_width()).max(24.0) == width)?;
-        Some(floats::PageRoom { columns: false, ..floats::PageRoom::of(section, false) })
+    /// The width of section `si`'s headers and footers, and the page around them, for drawings placed from
+    /// its edges.
+    fn story_room(&self, si: usize) -> (f64, floats::PageRoom) {
+        let section = &self.sections[si].section;
+        (emu_px(section.text_width()).max(24.0), floats::PageRoom { columns: false, ..floats::PageRoom::of(section, false) })
+    }
+
+    /// What a header or footer's layout is kept by: sections with the same margins share it.
+    fn story_key(&self, story: usize, si: usize) -> (usize, u64) {
+        let (width, room) = self.story_room(si);
+        let mut h = office_engine::Fnv::default();
+        std::hash::Hash::hash(&(width.to_bits(), room.key()), &mut h);
+        (story, std::hash::Hasher::finish(&h))
     }
 
     /// What fields show on a page: in header or footer `story`, or the body.
@@ -1761,9 +1770,8 @@ impl WordView {
     /// A header or footer laid out for a page (its fields show that page's number).
     /// Static headers/footers (no page fields) reuse the cached `FlowLayout` across all pages.
     pub(crate) fn story_flow(&mut self, host: &mut dyn Measurer, story: usize, page: usize) -> Option<std::sync::Arc<FlowLayout>> {
-        let p = self.pages.get(page)?;
-        let width = emu_px(self.sections[p.section].section.text_width()).max(24.0);
-        let key = (story, width.to_bits());
+        let si = self.pages.get(page)?.section;
+        let key = self.story_key(story, si);
         let tick = self.story_cache.next_tick();
         if let Some(entry) = self.story_cache.headers.get_mut(&key) {
             entry.last_used = tick;
@@ -1772,7 +1780,7 @@ impl WordView {
             }
         }
         let shown = self.shown_on(page, Some(story));
-        let (flow, dynamic) = self.lay_story(host, story, width, shown.fields())?;
+        let (flow, dynamic) = self.lay_story(host, story, si, shown.fields())?;
         let flow = std::sync::Arc::new(flow);
         if !dynamic {
             self.story_cache.insert_header(key, flow.height, Some(flow.clone()));

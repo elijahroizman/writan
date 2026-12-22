@@ -268,6 +268,16 @@ for i, p in enumerate(pages[: 6 * 8]):
 with open(os.path.join(out, "text-boxes-document.docx"), "wb") as f:
     f.write(docx("".join(box_paras)))
 
+# The same with gradients and shadows on the boxes, for typing in one and moving it.
+plain = '<a:solidFill><a:srgbClr val="EAF1DD"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="4F6228"/></a:solidFill></a:ln>'
+rich = (
+    '<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FFFFFF"/></a:gs><a:gs pos="100000"><a:srgbClr val="C6D9F0"/></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill>'
+    '<a:ln w="9525"><a:solidFill><a:srgbClr val="1F497D"/></a:solidFill></a:ln>'
+    '<a:effectLst><a:outerShdw blurRad="50800" dist="38100" dir="2700000"><a:srgbClr val="000000"><a:alpha val="40000"/></a:srgbClr></a:outerShdw></a:effectLst>'
+)
+with open(os.path.join(out, "drawings-document.docx"), "wb") as f:
+    f.write(docx("".join(box_paras).replace(plain, rich)))
+
 # A short report. Typing in its heading also exercises repainting a page full of cells and borders.
 borders = ''.join(f'<w:{side} w:val="single" w:sz="4" w:color="888888"/>' for side in ('top', 'bottom', 'left', 'right', 'insideH', 'insideV'))
 grid = '<w:gridCol w:w="2100"/>' * 4
