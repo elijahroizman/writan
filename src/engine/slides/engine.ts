@@ -8,7 +8,9 @@ import type { PaintItem } from '../paint'
 import { itemsHtml } from '../paint'
 import { darkHtml, darkPage, slidePaper } from '../pageColors'
 import { BASE_FONTS } from '../preload'
-import { isLegacyPpt, legacyPptToPptx } from '../ppt/load'
+import { convertPpt } from '../ppt/client'
+import { isLegacyPpt } from '../ppt/load'
+import { SlidePhotos } from './photos'
 import { SmallPictures } from './thumbs'
 import { giveMathFont, sendMathFontIfWanted } from '../../math/mathFont'
 import type { SlidesDoc } from '../wasm/office_slides_wasm'
@@ -216,6 +218,8 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   private mediaListeners = new Set<() => void>()
   /** Smaller copies of its pictures, for the thumbnails. */
   readonly small = new SmallPictures(this.media)
+  /** Its big photos, for the slide itself and the slideshow. */
+  readonly photos = new SlidePhotos(this.media)
   private themeChoice = 0
   /** Under way while WordArt's letters are read. */
   private outlining: Promise<void> | null = null
@@ -275,6 +279,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   protected override beforeDispose() {
     this.inspectedChart = undefined
     this.small.dispose()
+    this.photos.dispose()
     this.mediaListeners.clear()
   }
 
@@ -286,7 +291,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
       engineReady.catch(() => {})
       const fontsReady = preloadFonts(BASE_FONTS)
       const legacy = !!bytes && isLegacyPpt(bytes)
-      if (legacy) bytes = await legacyPptToPptx(bytes!)
+      if (legacy) bytes = await convertPpt(bytes!)
       const [engine] = await Promise.all([engineReady, fontsReady])
       const doc = trackDoc(new engine.SlidesDoc(bytes ?? new Uint8Array(), host))
       // Read initial metadata before super() registers font listeners and a stylesheet.
@@ -445,6 +450,16 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     }
     this.drawn.set(info.id, { revision: info.revision, html, mediaIds })
     return html
+  }
+
+  /**
+   * Has the photos of a slide that's likely to be next ready, if it has been drawn (its thumbnail
+   * has), for `pixels` screen pixels per slide pixel: the editor's, unless it's for a slideshow.
+   */
+  preparePhotos(index: number, pixels = this.photos.editorPixels) {
+    const info = this.slides[index]
+    const hit = info && this.drawn.get(info.id)
+    if (hit && hit.revision === info.revision) this.photos.prepare(hit.html, pixels)
   }
 
   /**

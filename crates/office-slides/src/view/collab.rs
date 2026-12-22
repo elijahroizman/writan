@@ -1125,6 +1125,43 @@ mod tests {
         assert_eq!(room.views[1].collab_lost(), json!([]));
     }
 
+    #[test]
+    fn a_box_that_grows_in_a_group_is_the_same_for_everyone() {
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        let mut room = Room::new(&[&["One", "Two", "Apart"]], 2);
+        room.views.iter_mut().for_each(fit_first);
+        room.views[0].select_frames(vec![2, 3]);
+        room.views[0].group(&mut host);
+        room.sync();
+        let grow = |v: &mut SlidesView, host: &mut office_engine::measure::FixedMeasurer, id: u32, text: &str| {
+            assert!(v.replace_text(id, Pos::new(Path::top(0), 0), Pos::new(Path::top(0), 0), text));
+            v.fit_text(host);
+        };
+        let height = |v: &SlidesView, id: u32| v.frame(id).unwrap().shape.xfrm.as_ref().unwrap().height.0;
+        let group = room.views[0].slides()[0].frames.iter().find(|f| matches!(f.content, FrameContent::Group { .. })).unwrap().id;
+        let was = height(&room.views[0], group);
+        // One in the group, the other beside it: both count.
+        grow(&mut room.views[0], &mut host, 2, &"more ".repeat(120));
+        type_in(&mut room.views[1], 0, 4, 0, "Far ");
+        let tall = height(&room.views[0], group);
+        assert!(tall > was);
+        room.sync();
+        assert!(room.agree()[0].contains("Far Apart") && room.agree()[0].contains("more more"));
+        assert_eq!((height(&room.views[0], group), height(&room.views[1], group)), (tall, tall));
+        // Both in the group: as ever, a group is one thing, and whoever's change is lost is told.
+        grow(&mut room.views[0], &mut host, 2, &"again ".repeat(80));
+        grow(&mut room.views[1], &mut host, 3, "Second ");
+        room.sync();
+        room.agree();
+        assert!(merge::same(&room.views[0].slides()[0], &room.views[1].slides()[0]));
+        assert!(room.views.iter().any(|v| v.collab_lost() != json!([])));
+        // Taking it back takes the group's size back with it.
+        assert!(room.views[0].undo());
+        room.sync();
+        room.agree();
+        assert_eq!((height(&room.views[0], group), height(&room.views[1], group)), (tall, tall));
+    }
+
     /// Each frame's id and position on slide `i`.
     fn places(v: &SlidesView, i: usize) -> Vec<(u32, i64, i64)> {
         v.slides()[i]

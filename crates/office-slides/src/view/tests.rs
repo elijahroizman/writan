@@ -5,6 +5,7 @@ use office_core::xml::ns;
 use office_core::{Compiler, Kind};
 use office_engine::display::Item;
 use office_engine::measure::FixedMeasurer;
+use office_engine::pos::{Path, Pos};
 
 use super::*;
 use crate::Decks;
@@ -2234,6 +2235,186 @@ fn text_is_never_mirrored_and_east_asian_text_stands_upright() {
     let (mut v, _) = typed_in(r#"<a:bodyPr vert="eaVert"/>"#, "", "", "\u{7E26}\u{30FC}");
     let json = serde_json::to_string(&v.paint(&mut host, 0).items).unwrap();
     assert!(json.contains(r#""rot":270.0,"items":[{"t":"text""#) && json.contains("\"text\":\"\u{30FC}\""), "{json}");
+}
+
+/// A box's middle and its corners on the slide, for a frame in groups: `path` names them, outermost
+/// first, and then the frame.
+fn corners(v: &SlidesView, path: &[u32]) -> Vec<(f64, f64)> {
+    let (mut frames, mut map, mut groups) = (&v.slides()[0].frames, draw::Map::IDENTITY, Vec::new());
+    for (i, id) in path.iter().enumerate() {
+        let f = frames.iter().find(|f| f.id == *id).unwrap();
+        let x = f.shape.xfrm.as_ref().unwrap();
+        if i + 1 == path.len() {
+            let b = super::commands::in_groups(map.apply(Boxed::of(x)), &groups);
+            return [(0.5, 0.5), (0.0, 0.0), (1.0, 0.0), (0.0, 1.0)].map(|(x, y)| b.point(x, y)).to_vec();
+        }
+        groups.push(map.apply(Boxed::of(x)));
+        map = map.child(x);
+        let FrameContent::Group { frames: kids } = &f.content else { panic!() };
+        frames = kids;
+    }
+    unreachable!()
+}
+
+fn near(a: &[(f64, f64)], b: &[(f64, f64)]) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a.0 - b.0).abs() < 0.001 && (a.1 - b.1).abs() < 0.001)
+}
+
+/// A slide with a text box that fits its text (id 11) beside a shape (12), in a group (20) placed as
+/// `inner` says, which is in another (30) with a shape (13), placed as `outer` says.
+fn grouped(outer: &str, inner: &str, box_: &str, body: &str) -> SlidesView {
+    let sp = |id: u32, xfrm: &str, text: &str| {
+        format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="s{id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>{xfrm}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>{text}</p:sp>"#
+        )
+    };
+    let group = |id: u32, xfrm: &str, inside: &str| {
+        format!(
+            r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="{id}" name="g{id}"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr>{xfrm}</p:grpSpPr>{inside}</p:grpSp>"#
+        )
+    };
+    let text = format!("<p:txBody><a:bodyPr {body}><a:spAutoFit/></a:bodyPr><a:p><a:r><a:t>ab</a:t></a:r></a:p></p:txBody>");
+    let shape = |id: u32, x: i64, y: i64| {
+        sp(id, &format!(r#"<a:xfrm rot="4200000"><a:off x="{x}" y="{y}"/><a:ext cx="600000" cy="900000"/></a:xfrm>"#), "")
+    };
+    let inside = sp(11, &format!(r#"<a:xfrm{box_}><a:off x="1000000" y="1000000"/><a:ext cx="2000000" cy="400000"/></a:xfrm>"#), &text)
+        + &shape(12, 3_400_000, 900_000);
+    let bytes = text_box("<a:p/>");
+    let xml = slide_xml(&bytes, 0);
+    let tree = group(30, outer, &(group(20, inner, &inside) + &shape(13, 5_000_000, 200_000)));
+    SlidesView::open(&slide_with(&bytes, &[("</p:spTree>", &format!("{tree}</p:spTree>"))])).unwrap_or_else(|e| panic!("{e} {xml}"))
+}
+
+#[test]
+fn a_box_that_fits_its_text_grows_in_a_group_and_nothing_else_moves() {
+    let place = |attrs: &str, [x, y, w, h]: [i64; 4], [cx, cy, cw, ch]: [i64; 4]| {
+        format!(
+            r#"<a:xfrm{attrs}><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/><a:chOff x="{cx}" y="{cy}"/><a:chExt cx="{cw}" cy="{ch}"/></a:xfrm>"#
+        )
+    };
+    // The same size inside and out, and scaled unevenly.
+    let around_inner = [1_000_000, 1_000_000, 3_000_000, 1_200_000];
+    let plain = [1_000_000, 1_000_000, 3_000_000, 1_200_000];
+    let scaled = [1_500_000, 700_000, 4_500_000, 900_000];
+    let mut host = FixedMeasurer::default();
+    let text = "word ".repeat(30);
+    for outer in ["", r#" rot="1800000""#, r#" flipH="1""#, r#" rot="19800000" flipV="1""#] {
+        for (size, inner) in [
+            (plain, ""),
+            (scaled, ""),
+            (scaled, r#" rot="5400000""#),
+            (plain, r#" rot="2700000" flipH="1""#),
+            (scaled, r#" flipH="1" flipV="1""#),
+        ] {
+            for (own, body, stays) in
+                [("", "", 0.0), ("", r#"anchor="b""#, 1.0), (r#" rot="900000""#, r#"anchor="ctr""#, 0.5), (r#" rot="5400000""#, "", 0.0)]
+            {
+                let what = format!("{outer} | {inner} {size:?} | {own} {body}");
+                let mut v = grouped(
+                    &place(outer, [600_000, 500_000, 6_000_000, 3_000_000], [900_000, 100_000, 5_000_000, 2_500_000]),
+                    &place(inner, size, around_inner),
+                    own,
+                    body,
+                );
+                let before = v.slides()[0].clone();
+                let (box_was, beside, above) = (corners(&v, &[30, 20, 11]), corners(&v, &[30, 20, 12]), corners(&v, &[30, 13]));
+                assert!(v.replace_text(11, Pos::new(Path::top(0), 0), Pos::new(Path::top(0), 2), &text));
+                v.fit_text(&mut host);
+                let (box_is, xfrm) = (corners(&v, &[30, 20, 11]), v.frame(11).unwrap().shape.xfrm.clone().unwrap());
+                assert!(xfrm.height.0 > 500_000, "{what}: {xfrm:?}");
+                assert!(near(&corners(&v, &[30, 20, 12]), &beside) && near(&corners(&v, &[30, 13]), &above), "{what}: another shape moved");
+                // Where its text is anchored to, halfway along that edge, is where it was. A group
+                // that turns its text upside down turns the edge with it.
+                let edge = |c: &[(f64, f64)], y: f64| (c[2].0 - c[1].0) / 2.0 + c[1].0 + (c[3].0 - c[1].0) * y;
+                let edge_y = |c: &[(f64, f64)], y: f64| (c[2].1 - c[1].1) / 2.0 + c[1].1 + (c[3].1 - c[1].1) * y;
+                let (x, y) = (edge(&box_is, stays) - edge(&box_was, stays), edge_y(&box_is, stays) - edge_y(&box_was, stays));
+                assert!(x.abs() < 0.001 && y.abs() < 0.001, "{what}: its edge moved by {x} {y}");
+                // Each group is around what's in it, one lying on its side as it lies.
+                for (group, kids) in [(20, [11, 12]), (30, [20, 13])] {
+                    let boxes = kids.map(|k| {
+                        let x = v.frame(k).unwrap().shape.xfrm.clone().unwrap();
+                        let on_side = (45.0..135.0).contains(&(x.rotation.degrees() % 180.0));
+                        let (w, h) = if on_side { (x.height.0, x.width.0) } else { (x.width.0, x.height.0) };
+                        let (cx, cy) = (2 * x.x.0 + x.width.0, 2 * x.y.0 + x.height.0);
+                        [cx - w, cy - h, cx + w, cy + h].map(|v| v as f64 / 2.0)
+                    });
+                    let [a, b] = boxes;
+                    let (x, y, w, h) = v.frame(group).unwrap().shape.xfrm.as_ref().unwrap().child.unwrap();
+                    let is = [x.0, y.0, x.0 + w.0, y.0 + h.0].map(|v| v as f64);
+                    let should = [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])];
+                    assert!(is.iter().zip(should).all(|(i, s)| (i - s).abs() <= 1.0), "{what}: {group} {is:?} {should:?}");
+                }
+                // It opens again as it is, and one undo takes everything back.
+                let saved = SlidesView::open(&v.save().unwrap()).unwrap();
+                for id in [11, 12, 13, 20, 30] {
+                    assert_eq!(saved.frame(id).unwrap().shape.xfrm, v.frame(id).unwrap().shape.xfrm, "{what}: {id}");
+                }
+                assert!(v.undo() && !v.can_undo(), "{what}");
+                assert_eq!(v.slides()[0], before, "{what}");
+                assert!(v.redo());
+                assert!(near(&corners(&v, &[30, 20, 11]), &box_is), "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_box_in_a_group_is_as_high_as_one_on_its_own() {
+    let mut host = FixedMeasurer::default();
+    let same = |[x, y, w, h]: [i64; 4]| {
+        format!(
+            r#"<a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/><a:chOff x="{x}" y="{y}"/><a:chExt cx="{w}" cy="{h}"/></a:xfrm>"#
+        )
+    };
+    let all = [1_000_000, 200_000, 4_600_000, 1_600_000];
+    let mut v = grouped(&same(all), &same(all), "", "");
+    // Opened, and with something else changed, everything keeps its size.
+    let was = v.frame(11).unwrap().shape.xfrm.clone();
+    v.fit_text(&mut host);
+    v.move_frames(&mut host, &[30], 8.0, 0.0);
+    v.fit_text(&mut host);
+    assert_eq!(v.frame(11).unwrap().shape.xfrm, was);
+    // One line of 18 pt text, two lines, and back.
+    let height = |v: &SlidesView| v.frame(11).unwrap().shape.xfrm.as_ref().unwrap().height.0;
+    let put = |v: &mut SlidesView, host: &mut FixedMeasurer, from: u32, to: u32, s: &str| {
+        assert!(v.replace_text(11, Pos::new(Path::top(0), from), Pos::new(Path::top(0), to), s));
+        v.fit_text(host);
+        height(v)
+    };
+    assert!((put(&mut v, &mut host, 2, 2, "c") - 369_332).abs() < 60);
+    assert!((put(&mut v, &mut host, 3, 3, " and more words than fit") - 646_331).abs() < 60);
+    assert!((put(&mut v, &mut host, 3, 27, "") - 369_332).abs() < 60);
+    // Made half as wide, the group has its boxes' text wrap again.
+    put(&mut v, &mut host, 3, 3, " and more words than fit");
+    let g = Boxed::of(v.frame(30).unwrap().shape.xfrm.as_ref().unwrap());
+    v.set_box(&mut host, 30, Boxed { w: g.w / 2.0, ..g });
+    v.fit_text(&mut host);
+    assert!(height(&v) > 900_000, "{}", height(&v));
+}
+
+#[test]
+fn a_box_with_columns_is_as_high_as_its_text_needs() {
+    let line = 369_332.0 / 9525.0 - 9.6;
+    let paras = |n: usize| "x\n".repeat(n);
+    let high = |body: &str, n: usize| {
+        let mut host = FixedMeasurer::default();
+        let (mut v, _) = typed_in(&format!("<a:bodyPr {body}><a:spAutoFit/></a:bodyPr>"), "", "", "c");
+        for _ in paras(n - 1).lines() {
+            v.enter();
+            v.insert_text("x");
+            v.fit_text(&mut host);
+        }
+        let b = Boxed::of(v.frame(2).unwrap().shape.xfrm.as_ref().unwrap());
+        // As it's drawn, no text is past the box.
+        let (flow, _, y, _) = v.edit_flow(&mut host, 2).unwrap();
+        assert!(y + flow.height() <= b.h + 0.01, "{body} {n}: {} in {}", flow.height(), b.h);
+        ((b.h - 9.6) / line).round()
+    };
+    // Six lines are three in each of two columns, seven are four and three.
+    assert_eq!([1, 2, 3, 6, 7].map(|n| high(r#"numCol="2""#, n)), [1.0, 1.0, 2.0, 3.0, 4.0], "two");
+    assert_eq!([1, 3, 4, 9, 10].map(|n| high(r#"numCol="3" spcCol="180000""#, n)), [1.0, 1.0, 2.0, 3.0, 4.0], "three");
+    // Text that doesn't wrap has no columns.
+    assert_eq!(high(r#"numCol="2" wrap="none""#, 4), 4.0);
 }
 
 fn slide_xml(bytes: &[u8], index: usize) -> String {

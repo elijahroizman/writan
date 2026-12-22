@@ -20,7 +20,8 @@ function pickSlot(): Slot {
     const created: Slot = {
       rpc: createWorkerRpc<MediaWorkerReq, MediaWorkerRes>({
         create: () => new Worker(new URL('./mediaWorker.ts', import.meta.url), { type: 'module', name: 'writan-media' }),
-        idleMs: 15_000,
+        // Each keeps what its biggest picture took, up to 50 MB for a large metafile.
+        idleMs: 5_000,
         timeoutMs: 60_000,
         errorMessage: 'The media worker stopped unexpectedly.',
         getError: (res) => (res.kind === 'error' ? res.error : undefined),
