@@ -27,6 +27,8 @@ pub struct Boxed {
     pub rot: f64,
     pub flip_h: bool,
     pub flip_v: bool,
+    /// A group it's in shows it mirrored.
+    pub group_mirrors: bool,
 }
 
 impl Boxed {
@@ -39,7 +41,22 @@ impl Boxed {
             rot: x.rotation.degrees(),
             flip_h: x.flip_h,
             flip_v: x.flip_v,
+            group_mirrors: false,
         }
+    }
+
+    /// Whether the slide shows it mirrored. Flipped both ways, it's turned upside down instead.
+    pub fn mirrored(&self) -> bool {
+        (self.flip_h != self.flip_v) != self.group_mirrors
+    }
+
+    /// The space its text is laid out in, as a box on the slide with the text's top left as its own.
+    /// Text turns with its shape and `turn` more (90, 270 or 0), and upside down in one flipped
+    /// vertically, but is never mirrored.
+    pub fn for_text(&self, turn: i32) -> Boxed {
+        let (w, h) = if turn != 0 { (self.h, self.w) } else { (self.w, self.h) };
+        let rot = self.rot + turn as f64 + if self.flip_v { 180.0 } else { 0.0 };
+        Boxed { x: self.x + (self.w - w) / 2.0, y: self.y + (self.h - h) / 2.0, w, h, rot, ..Default::default() }
     }
 
     /// Whether a slide point is inside, taking rotation into account.
@@ -79,13 +96,16 @@ pub struct Map {
     pub dy: f64,
     pub sx: f64,
     pub sy: f64,
+    /// Whether the groups show what's in them mirrored.
+    pub mirrors: bool,
 }
 
 impl Map {
-    pub const IDENTITY: Map = Map { dx: 0.0, dy: 0.0, sx: 1.0, sy: 1.0 };
+    pub const IDENTITY: Map = Map { dx: 0.0, dy: 0.0, sx: 1.0, sy: 1.0, mirrors: false };
 
     pub fn apply(&self, b: Boxed) -> Boxed {
-        Boxed { x: self.dx + b.x * self.sx, y: self.dy + b.y * self.sy, w: b.w * self.sx, h: b.h * self.sy, ..b }
+        let group_mirrors = b.group_mirrors != self.mirrors;
+        Boxed { x: self.dx + b.x * self.sx, y: self.dy + b.y * self.sy, w: b.w * self.sx, h: b.h * self.sy, group_mirrors, ..b }
     }
 
     /// The mapping for a group's children, from the group's own `a:xfrm`.
@@ -95,7 +115,7 @@ impl Map {
             group.child.map(|(a, b, c, d)| (emu_px(a), emu_px(b), emu_px(c), emu_px(d))).unwrap_or((outer.x, outer.y, outer.w, outer.h));
         let sx = if cw > 0.0 { outer.w / cw } else { 1.0 };
         let sy = if ch > 0.0 { outer.h / ch } else { 1.0 };
-        Map { dx: outer.x - cx * sx, dy: outer.y - cy * sy, sx, sy }
+        Map { dx: outer.x - cx * sx, dy: outer.y - cy * sy, sx, sy, mirrors: outer.mirrored() }
     }
 }
 
@@ -414,7 +434,7 @@ impl Drawer<'_, '_, '_> {
         g.map(|g| g.text_rect).unwrap_or((0.0, 0.0, b.w, b.h))
     }
 
-    /// Lays out a frame's text: where its flow sits in the frame, and the flow.
+    /// Lays out a frame's text: where its flow sits in its own space ([`Boxed::for_text`]), and the flow.
     pub fn text_flow(
         &mut self,
         slide: &Slide,
@@ -441,10 +461,9 @@ impl Drawer<'_, '_, '_> {
     ) -> (f64, f64, Body, TextFlow) {
         let settings = c.body();
         let resolved = crate::resolve_with_templates(self.doc, sctx.tpl_layout, sctx.tpl_master, f).paragraphs;
-        let (l, t, rr, bb) = rect.unwrap_or_else(|| self.text_rect(f, b));
-        let vertical = settings.vertical != 0;
-        let (bw, bh) = if vertical { (bb - t, rr - l) } else { (rr - l, bb - t) };
-        let width = (bw - settings.insets[0] - settings.insets[2]).max(1.0);
+        let (l, t, rr, bb) = settings.text_room(rect.unwrap_or_else(|| self.text_rect(f, b)), b);
+        let insets = settings.text_insets();
+        let width = (rr - l - insets[0] - insets[2]).max(1.0);
         let caret = self.caret.filter(|(id, _)| *id == f.id).map(|(_, i)| i as usize);
         let flow = text::layout_body(
             self.ctx,
@@ -458,14 +477,14 @@ impl Drawer<'_, '_, '_> {
             width,
             caret,
         );
-        let room = bh - settings.insets[1] - settings.insets[3];
+        let room = bb - t - insets[1] - insets[3];
         let flow = TextFlow::new(flow, &settings, width, room);
         let dy = match settings.anchor {
             1 => (room - flow.height()) / 2.0,
             2 => room - flow.height(),
             _ => 0.0,
         };
-        (l + settings.insets[0], t + settings.insets[1] + dy, settings, flow)
+        (l + insets[0], t + insets[1] + dy, settings, flow)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -481,6 +500,7 @@ impl Drawer<'_, '_, '_> {
         out: &mut Vec<Item>,
     ) {
         let (x, y, settings, flow) = self.text_flow_with_rect(sctx, f, body, b, look, c, rect);
+        let space = b.for_text(settings.vertical);
         let mut items = Vec::new();
         let links = |_: &Path, _: u32| None;
         if sctx.animated_text.contains(&f.id) {
@@ -508,7 +528,7 @@ impl Drawer<'_, '_, '_> {
                 items.push(Item::Group {
                     x: 0.0,
                     y: r(y + top),
-                    w: r(b.w),
+                    w: r(space.w),
                     h: r(bottom - top),
                     rot: 0.0,
                     fh: false,
@@ -530,15 +550,19 @@ impl Drawer<'_, '_, '_> {
                 );
             }
         }
-        if settings.vertical != 0 {
-            let (w, h) = (b.h, b.w);
+        if settings.upright {
+            items = super::upright::stand(self.ctx, items);
+        }
+        let mirrored = b.mirrored();
+        if settings.vertical != 0 || mirrored {
             out.push(Item::Group {
-                x: r((b.w - w) / 2.0),
-                y: r((b.h - h) / 2.0),
-                w: r(w),
-                h: r(h),
-                rot: settings.vertical as f64,
-                fh: false,
+                x: r(space.x - b.x),
+                y: r(space.y - b.y),
+                w: r(space.w),
+                h: r(space.h),
+                // Mirrored again within its mirrored shape, it reads the right way round.
+                rot: if mirrored { (360 - settings.vertical) % 360 } else { settings.vertical } as f64,
+                fh: mirrored,
                 fv: false,
                 clip: false,
                 id: None,
@@ -604,7 +628,7 @@ impl Drawer<'_, '_, '_> {
         out: &mut Vec<Item>,
     ) {
         let scale = |box_px: f64, emu: office_core::units::Emu| if emu.0 > 0 { box_px / emu_px(emu) } else { 1.0 };
-        let map = Map { dx: 0.0, dy: 0.0, sx: scale(b.w, size.0), sy: scale(b.h, size.1) };
+        let map = Map { dx: 0.0, dy: 0.0, sx: scale(b.w, size.0), sy: scale(b.h, size.1), mirrors: b.mirrored() };
         for f in frames {
             self.frame::<true>(sctx, part, f, map, None, out);
         }

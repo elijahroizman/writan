@@ -2057,7 +2057,8 @@ fn a_box_that_fits_its_text_grows_as_its_typed_in() {
     assert!((right(turned) - (336.0 + 120.0)).abs() < 0.01 && (turned.h - b.h).abs() < 0.01, "{turned:?}");
     // Text running down stacks to the left, so the box gets narrower from its right edge.
     let (_, down) = typed_in(&fits(r#"vert="vert""#), "", "", "c");
-    assert!((down.x + down.w - 576.0).abs() < 0.01 && (down.w - b.h).abs() < 0.01 && down.h == 240.0, "{down:?}");
+    // Its insets there are the left and right ones, twice the others.
+    assert!((down.x + down.w - 576.0).abs() < 0.01 && (down.w - b.h - 9.6).abs() < 0.01 && down.h == 240.0, "{down:?}");
 }
 
 #[test]
@@ -2076,6 +2077,91 @@ fn a_box_keeps_its_size_until_its_text_changes() {
     assert!(v.frame(2).unwrap().shape.xfrm.as_ref().unwrap().height.0 < 400_000);
     let saved = SlidesView::open(&v.save().unwrap()).unwrap();
     assert_eq!(saved.frame(2).unwrap().shape.xfrm, v.frame(2).unwrap().shape.xfrm);
+}
+
+/// Where on the slide the first text item in `items` starts, through the groups it's in.
+fn drawn_at(items: &[Item]) -> Option<(f64, f64)> {
+    items.iter().find_map(|i| match i {
+        Item::Text { x, y, .. } => Some((*x, *y)),
+        Item::Group { x, y, w, h, rot, fh, fv, items, .. } => {
+            let (px, py) = drawn_at(items)?;
+            Some(Boxed { x: *x, y: *y, w: *w, h: *h, rot: *rot, flip_h: *fh, flip_v: *fv, ..Default::default() }.point(px / w, py / h))
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn clicks_and_the_caret_follow_turned_text() {
+    let mut host = FixedMeasurer::default();
+    for xfrm in ["", r#" rot="2700000""#, r#" flipH="1""#, r#" flipV="1""#, r#" rot="1200000" flipH="1" flipV="1""#] {
+        for vert in ["horz", "vert", "vert270", "eaVert"] {
+            let body = format!(r#"<a:bodyPr vert="{vert}" anchor="ctr" lIns="254000"/>"#);
+            let (mut v, _) = typed_in(&body, xfrm, "", " second third");
+            let sel = |v: &SlidesView| v.sel.editing.as_ref().unwrap().sel.focus.offset;
+            v.move_caret(&mut host, "start", false);
+            // The caret stands where the text is drawn, on its baseline.
+            let drawn = drawn_at(&v.paint(&mut host, 0).items).unwrap();
+            let caret = |v: &mut SlidesView, host: &mut FixedMeasurer| {
+                let o = v.text_overlay(host).unwrap();
+                let (x, y, h) = o.caret.unwrap();
+                let b = Boxed { x: o.x, y: o.y, w: o.w, h: o.h, rot: o.rot, ..Default::default() };
+                (b, b.point(x / o.w, (y + h * 0.8) / o.h))
+            };
+            let (_, at) = caret(&mut v, &mut host);
+            assert!((at.0 - drawn.0).hypot(at.1 - drawn.1) < 3.0, "{xfrm} {vert}: {at:?} {drawn:?}");
+            // A click there, and further along, puts it back there.
+            for _ in 0..7 {
+                v.move_caret(
+                    &mut host,
+                    if vert == "vert270" {
+                        "up"
+                    } else if vert == "horz" {
+                        "right"
+                    } else {
+                        "down"
+                    },
+                    false,
+                );
+            }
+            assert_eq!(sel(&v), 7, "{xfrm} {vert}: the arrows go along the text");
+            let (_, at) = caret(&mut v, &mut host);
+            v.move_caret(&mut host, "end", false);
+            assert_eq!(v.frame_at(&mut host, at.0, at.1), Some(2), "{xfrm} {vert}");
+            v.text_click(&mut host, at.0, at.1, false, 1);
+            assert_eq!(sel(&v), 7, "{xfrm} {vert}");
+        }
+    }
+}
+
+#[test]
+fn text_is_never_mirrored_and_east_asian_text_stands_upright() {
+    let mut host = FixedMeasurer::default();
+    let mirrored = |items: &[Item]| {
+        fn any(items: &[Item], flipped: bool) -> bool {
+            items.iter().any(|i| match i {
+                Item::Text { .. } => flipped,
+                Item::Group { fh, fv, items, .. } => any(items, flipped != (fh != fv)),
+                _ => false,
+            })
+        }
+        any(items, false)
+    };
+    for xfrm in [r#" flipH="1""#, r#" flipV="1""#] {
+        let (mut v, _) = typed_in(r#"<a:bodyPr vert="vert"/>"#, xfrm, "", "");
+        assert!(!mirrored(&v.paint(&mut host, 0).items), "{xfrm}");
+        // In a flipped group too.
+        v.end_edit();
+        v.insert_text_box();
+        v.insert_text("c");
+        v.select_frames(vec![2, 3]);
+        v.group(&mut host);
+        v.flip(&mut host, true);
+        assert!(!mirrored(&v.paint(&mut host, 0).items), "{xfrm} in a flipped group");
+    }
+    let (mut v, _) = typed_in(r#"<a:bodyPr vert="eaVert"/>"#, "", "", "\u{7E26}\u{30FC}");
+    let json = serde_json::to_string(&v.paint(&mut host, 0).items).unwrap();
+    assert!(json.contains(r#""rot":270.0,"items":[{"t":"text""#) && json.contains("\"text\":\"\u{30FC}\""), "{json}");
 }
 
 fn slide_xml(bytes: &[u8], index: usize) -> String {
@@ -2500,7 +2586,7 @@ fn an_edited_picture_replaces_the_old_one_in_one_undoable_step() {
         (image.media.clone(), f.shape.xfrm.clone().expect("placed"))
     };
     let (media, _) = frame(&v);
-    v.crop_picture(id, [0.0, 0.0, 0.5, 0.0], Boxed { x: 10.0, y: 10.0, w: 100.0, h: 100.0, rot: 0.0, flip_h: false, flip_v: false });
+    v.crop_picture(id, [0.0, 0.0, 0.5, 0.0], Boxed { x: 10.0, y: 10.0, w: 100.0, h: 100.0, ..Default::default() });
 
     let edited = v.replace_media(&media, CLIPBOARD_PNG.to_vec(), "image/png", None).expect("the picture was found");
     let (now, xfrm) = frame(&v);

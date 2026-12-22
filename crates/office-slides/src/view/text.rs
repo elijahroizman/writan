@@ -35,8 +35,10 @@ pub struct Body {
     /// `normAutofit`'s font scale and line spacing reduction, as fractions.
     pub font_scale: f64,
     pub spacing_cut: f64,
-    /// Rotated text: 90 (`vert`), 270 (`vert270`), or 0.
+    /// Turned text: 90 (`vert`), 270 (`vert270`), or 0.
     pub vertical: i32,
+    /// East Asian characters stand upright in turned text (`eaVert`).
+    pub upright: bool,
     /// How many columns the text runs in, the space between them, and whether they go from the right.
     pub columns: usize,
     pub column_gap: f64,
@@ -54,6 +56,7 @@ impl Default for Body {
             font_scale: 1.0,
             spacing_cut: 0.0,
             vertical: 0,
+            upright: false,
             columns: 1,
             column_gap: 0.0,
             columns_rtl: false,
@@ -91,6 +94,9 @@ impl Body {
         if let Some(fit) = pr.elements().find(|e| ["normAutofit", "noAutofit", "spAutoFit"].iter().any(|n| e.is(ns::A, n))) {
             self.fits = fit.is(ns::A, "spAutoFit");
         }
+        if let Some(vert) = pr.attr("vert") {
+            self.upright = vert == "eaVert";
+        }
         match pr.attr("vert") {
             Some("vert") | Some("eaVert") => self.vertical = 90,
             Some("vert270") => self.vertical = 270,
@@ -106,6 +112,31 @@ impl Body {
         if let Some(rtl) = pr.attr("rtlCol").and_then(office_core::units::parse_bool) {
             self.columns_rtl = rtl;
         }
+    }
+
+    /// A box's sides (left, top, right, bottom) as the text's own, when it's turned: the top of text
+    /// that runs down is on the right.
+    fn turned<T: Copy>(&self, [l, t, r, b]: [T; 4]) -> [T; 4] {
+        match self.vertical {
+            90 => [t, r, b, l],
+            270 => [b, l, t, r],
+            _ => [l, t, r, b],
+        }
+    }
+
+    /// The insets by the text's own sides. The file has them by the box's.
+    pub fn text_insets(&self) -> [f64; 4] {
+        self.turned(self.insets)
+    }
+
+    /// Where the text goes in its own space (see [`super::draw::Boxed::for_text`]), from the text
+    /// rectangle of the shape in `b`.
+    pub fn text_room(&self, (l, t, r, bottom): (f64, f64, f64, f64), b: &super::draw::Boxed) -> (f64, f64, f64, f64) {
+        // A mirrored shape has its rectangle on the other side, while the text stays readable.
+        let (l, r) = if b.mirrored() { (b.w - r, b.w - l) } else { (l, r) };
+        let [left, top, right, below] = self.turned([l, t, b.w - r, b.h - bottom]);
+        let (w, h) = if self.vertical != 0 { (b.h, b.w) } else { (b.w, b.h) };
+        (left, top, w - right, h - below)
     }
 
     /// How many columns the text is laid out in, and how wide each is, in a box `width` wide.
