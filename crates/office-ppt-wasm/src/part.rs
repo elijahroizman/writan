@@ -43,6 +43,8 @@ pub struct Part<'p, 'd, 'a> {
     last_id: u32,
     /// What the shapes being written are measured in.
     units: Units,
+    /// How much is written around the group being written.
+    around: usize,
     /// Each shape's id here, by its number in the file.
     ids: HashMap<u32, u32>,
     /// The shapes each line is held to at its ends.
@@ -168,9 +170,15 @@ impl<'p, 'd, 'a> Part<'p, 'd, 'a> {
             lead: None,
             last_id: 1,
             units: Units::Master,
+            around: 0,
             ids: HashMap::new(),
             ends: HashMap::new(),
         }
+    }
+
+    /// Past what a part may come to, the whole file is refused: there's no use going on.
+    fn full(&self, out: &str) -> bool {
+        self.around + out.len() > LARGEST_PART
     }
 
     pub fn next_id(&mut self) -> u32 {
@@ -236,8 +244,7 @@ impl<'p, 'd, 'a> Part<'p, 'd, 'a> {
     }
 
     pub fn write_shape(&mut self, out: &mut String, shape: &Shape<'a>, holder: Option<&Holder>) {
-        // Past what a part may come to, the whole file is refused: there's no use going on.
-        if out.len() > LARGEST_PART {
+        if self.full(out) {
             return;
         }
         if let Some(group) = &shape.group {
@@ -255,22 +262,30 @@ impl<'p, 'd, 'a> Part<'p, 'd, 'a> {
         let props = self.props(shape);
         let text = self.take_text(shape);
         let shown = |t: &Option<Text>| t.as_ref().is_some_and(|t| !t.is_blank());
+        // Its look is written already, and what's left is text over it.
+        let mut bare = false;
         if (136..=175).contains(&shape.kind) {
             if let Some(words) = props.text(prop::ART_TEXT) {
                 self.write_word_art(out, shape, anchor, &props, &words);
-                if !shown(&text) {
-                    return;
-                }
+                bare = true;
             }
         }
         let picture = match props.get(prop::PICTURE) {
+            _ if bare => None,
             Some(number) => self.store.stored(self.package, number),
             None => props.data(prop::PICTURE).and_then(|d| self.store.inline(self.package, d)),
         };
-        if let Some(name) = picture.filter(|_| !shown(&text)) {
+        if let Some(name) = picture {
             let id = self.relations.to("image", &format!("../media/{name}"));
             self.write_picture(out, shape, anchor, &props, &id);
-            return;
+            bare = true;
+        }
+        if bare {
+            if !shown(&text) {
+                return;
+            }
+            // The text is a shape of its own, with its own id.
+            self.ids.remove(&shape.id);
         }
         if is_line(shape.kind) && !shown(&text) {
             self.write_connector(out, shape, anchor, &props);
@@ -278,7 +293,7 @@ impl<'p, 'd, 'a> Part<'p, 'd, 'a> {
         }
 
         let own = holder.is_none_or(|h| !h.inherits);
-        out.push_str(if paint::shows_background(&props) { "<p:sp useBgFill=\"1\"><p:nvSpPr>" } else { "<p:sp><p:nvSpPr>" });
+        out.push_str(if paint::shows_background(&props) && !bare { "<p:sp useBgFill=\"1\"><p:nvSpPr>" } else { "<p:sp><p:nvSpPr>" });
         self.write_name(out, shape, &props);
         let _ = write!(
             out,
@@ -294,7 +309,11 @@ impl<'p, 'd, 'a> Part<'p, 'd, 'a> {
         self.write_place(out, shape, anchor);
         let r = upright(anchor, &props);
         out.push_str(&geometry(shape.kind, &props, r.width() as f64, r.height() as f64));
-        self.write_looks(out, shape, &props, own);
+        if bare {
+            out.push_str("<a:noFill/><a:ln><a:noFill/></a:ln>");
+        } else {
+            self.write_looks(out, shape, &props, own);
+        }
         out.push_str("</p:spPr>");
         if text.is_some() || holder.is_some() {
             let text = text.unwrap_or_else(|| Text::of(role::OTHER, Vec::new()));
@@ -398,7 +417,8 @@ impl<'p, 'd, 'a> Part<'p, 'd, 'a> {
         out.push_str("/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>");
         self.write_place(out, shape, anchor);
         let kind = if shape.kind == 75 { 1 } else { shape.kind };
-        out.push_str(&geometry(kind, props, anchor.width() as f64, anchor.height() as f64));
+        let r = upright(anchor, props);
+        out.push_str(&geometry(kind, props, r.width() as f64, r.height() as f64));
         self.write_looks(out, shape, props, true);
         out.push_str("</p:spPr></p:pic>");
     }
@@ -433,9 +453,11 @@ impl<'p, 'd, 'a> Part<'p, 'd, 'a> {
         let largest = [b.left, b.top, b.right, b.bottom].into_iter().map(i32::unsigned_abs).max().unwrap_or(0);
         let units = if largest > 0x1_0000 { Units::Fine } else { Units::Master };
         let outer = std::mem::replace(&mut self.units, units);
+        self.around += out.len();
         for s in &group.shapes {
             self.write_shape(&mut inside, s, None);
         }
+        self.around -= out.len();
         self.units = outer;
         if inside.is_empty() {
             return;
@@ -467,6 +489,9 @@ impl<'p, 'd, 'a> Part<'p, 'd, 'a> {
         let align = ["ctr", "l", "ctr", "r", "just", "just"].get(props.get(prop::ART_ALIGN).unwrap_or(2) as usize).unwrap_or(&"ctr");
         let scheme = self.scheme;
         for line in words.split(['\r', '\n', '\u{b}']).filter(|l| !l.is_empty()) {
+            if self.full(out) {
+                break;
+            }
             let _ = write!(
                 out,
                 "<a:p><a:pPr algn=\"{align}\"><a:buNone/></a:pPr><a:r><a:rPr sz=\"{size}\" b=\"{}\" i=\"{}\">",
@@ -488,9 +513,17 @@ impl<'p, 'd, 'a> Part<'p, 'd, 'a> {
         out.push_str("</p:txBody></p:sp>");
     }
 
-    /// A shape a slide has because its master does: a footer, placed and styled by the layout.
-    pub fn write_placed(&mut self, out: &mut String, shape: &Shape<'a>, holder: &Holder) {
-        let Some(Source::Own(text)) = text_of(shape) else { return };
+    /// A shape a slide has because its master does: a footer, placed and styled by the layout. `mark`
+    /// is what it shows where the master's shape has no text to say so.
+    pub fn write_placed(&mut self, out: &mut String, shape: &Shape<'a>, holder: &Holder, mark: Mark) {
+        let text = match text_of(shape) {
+            Some(Source::Own(text)) if !text.is_blank() => text,
+            _ => {
+                let mut text = Text::of(role::OTHER, vec![b'*' as u16]);
+                text.marks.push((0, mark));
+                text
+            }
+        };
         let id = self.next_id();
         let _ = write!(
             out,
@@ -582,7 +615,7 @@ impl<'p, 'd, 'a> Part<'p, 'd, 'a> {
         let units = &text.units;
         let mut margins = text.margins.iter().flatten();
         let mut at = 0;
-        while out.len() <= LARGEST_PART {
+        while !self.full(out) {
             let end = units[at..].iter().position(|&u| u == 13).map_or(units.len(), |n| at + n);
             let (level, own) = paras.at(at).unwrap_or((0, &NO_PARA));
             let level = level.min(4) as usize;
@@ -868,6 +901,8 @@ impl<'a> Part<'_, '_, 'a> {
         // The line along each edge: above each row (and under the last), and left of each column.
         let mut above: Vec<Option<&Shape>> = vec![None; cols * (rows + 1)];
         let mut before: Vec<Option<&Shape>> = vec![None; (cols + 1) * rows];
+        // The lines across each cell: down from its left, and up.
+        let mut across: Vec<[Option<&Shape>; 2]> = vec![[None; 2]; cells.len()];
         for line in &lines {
             let r = place(line);
             let (l, t, right, b) = (nearest(&xs, r.left), nearest(&ys, r.top), nearest(&xs, r.right), nearest(&ys, r.bottom));
@@ -875,6 +910,9 @@ impl<'a> Part<'_, '_, 'a> {
                 (l..right.min(cols)).for_each(|x| above[t * cols + x] = Some(line));
             } else if l == right {
                 (t..b.min(rows)).for_each(|y| before[y * (cols + 1) + l] = Some(line));
+            } else if let Some(cell) = owners.get(t * cols + l).copied().flatten() {
+                let (h, v) = line.flipped();
+                across[cell][(h != v) as usize] = Some(line);
             }
         }
 
@@ -898,9 +936,12 @@ impl<'a> Part<'_, '_, 'a> {
         }
         out.push_str("</a:tblGrid>");
         for row in 0..rows {
+            if self.full(out) {
+                break;
+            }
             let _ = write!(out, "<a:tr h=\"{}\">", length(ys[row], ys[row + 1], sy));
             for col in 0..cols {
-                let Some(cell) = owners[row * cols + col].map(|i| &cells[i]) else {
+                let Some((cell, across)) = owners[row * cols + col].map(|i| (&cells[i], across[i])) else {
                     out.push_str("<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody><a:tcPr/></a:tc>");
                     continue;
                 };
@@ -919,14 +960,14 @@ impl<'a> Part<'_, '_, 'a> {
                 out.push('>');
                 let props = self.props(cell.shape);
                 let first = (row, col) == (cell.row, cell.col);
-                self.write_cell_text(out, cell.shape, first);
+                self.write_cell_text(out, first.then_some(cell.shape));
                 let edges = [
                     ("lnL", before[row * (cols + 1) + col]),
                     ("lnR", before[row * (cols + 1) + col + 1]),
                     ("lnT", above[row * cols + col]),
                     ("lnB", above[(row + 1) * cols + col]),
                 ];
-                self.write_cell(out, &props, edges);
+                self.write_cell(out, &props, edges, if first { across } else { [None; 2] });
                 out.push_str("</a:tc>");
             }
             out.push_str("</a:tr>");
@@ -939,9 +980,9 @@ impl<'a> Part<'_, '_, 'a> {
         true
     }
 
-    fn write_cell_text(&mut self, out: &mut String, shape: &Shape<'a>, first: bool) {
+    fn write_cell_text(&mut self, out: &mut String, shape: Option<&Shape<'a>>) {
         out.push_str("<a:txBody><a:bodyPr/><a:lstStyle/>");
-        match self.take_text(shape).filter(|_| first) {
+        match shape.and_then(|s| self.take_text(s)) {
             Some(text) => {
                 let mut now = self.deck.styles(self.master)[text.role as usize].clone();
                 if let Some(ruler) = &text.ruler {
@@ -957,7 +998,7 @@ impl<'a> Part<'_, '_, 'a> {
         out.push_str("</a:txBody>");
     }
 
-    fn write_cell(&mut self, out: &mut String, props: &Props<'a>, edges: [(&str, Option<&Shape<'a>>); 4]) {
+    fn write_cell(&mut self, out: &mut String, props: &Props<'a>, edges: [(&str, Option<&Shape<'a>>); 4], across: [Option<&Shape<'a>>; 2]) {
         out.push_str("<a:tcPr");
         let margins = [
             ("marL", prop::TEXT_LEFT, 91440),
@@ -985,6 +1026,12 @@ impl<'a> Part<'_, '_, 'a> {
                     paint::write_line(out, tag, &props, &scheme, self);
                 }
                 None => _ = write!(out, "<a:{tag}><a:noFill/></a:{tag}>"),
+            }
+        }
+        for (tag, line) in ["lnTlToBr", "lnBlToTr"].into_iter().zip(across) {
+            if let Some(line) = line {
+                let props = self.props(line);
+                paint::write_line(out, tag, &props, &scheme, self);
             }
         }
         paint::write_fill(out, props, &scheme, self);

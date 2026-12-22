@@ -125,7 +125,7 @@ def title_slide(notes=0):
     ], dict(p181=SCHEME(0)), scheme(*COLORS))
 
 def shapes_slide(picture=1):
-    """A turned arrow, mirrored as well; a group with an oval and a freeform; a cropped picture; a link."""
+    """A turned arrow, mirrored as well; a group with an oval and a freeform; a cropped picture with text; a link."""
     corners = [(0, 0), (300, 0), (200, 200), (0, 100)]
     path = dict(p142=300, p143=200, p145=array(8, *(u32(*p) for p in corners)), p146=array(2, *(struct.pack('<H', s) for s in (0x4000, 0x0003, 0x6001, 0x8000))))
     group = box(0xF003,
@@ -138,13 +138,13 @@ def shapes_slide(picture=1):
         drawn(1027, 1, (288, 173, 5472, 893), outlined(0), client=placeholder(0, 13), p1bf=NO_FILL, p1ff=NO_LINE),
         drawn(1028, 1, (288, 1008, 2800, 2500), outlined(1), client=placeholder(1, 14), p1bf=NO_FILL, p1ff=NO_LINE),
         drawn(1029, 13, (3600, 1000, 4000, 2200), flags=0x40, p4=90 << 16, p147=14400, p148=2700, p181=RGB('C00000'), p1bf=FILL, p1ff=NO_LINE),
-        drawn(1030, 75, (400, 2700, 1400, 3700), p104=picture, p100=0x4000, p102=0x2000, p380=wide('Stripes\0'), p381=wide('Colored stripes\0'), p1bf=NO_FILL, p1ff=NO_LINE),
+        drawn(1030, 75, (400, 2700, 1400, 3700), written(4, 'North site'), p104=picture, p100=0x4000, p102=0x2000, p380=wide('Stripes\0'), p381=wide('Colored stripes\0'), p1bf=NO_FILL, p1ff=NO_LINE),
         group,
         drawn(1034, 202, (1700, 3400, 3000, 3700), link, p1bf=NO_FILL, p1ff=NO_LINE, p85=2, p87=1),
     ], dict(p181=SCHEME(0)), scheme(*COLORS))
 
 def table_slide(rows=3):
-    """A hidden slide in colors of its own, with a table whose top row is one cell."""
+    """A hidden slide in colors of its own, with a table whose top row is one cell, and one cell crossed out."""
     cells = [('Results by region', (0, 0, 3000, 400))]
     for y in range(rows):
         cells += [((('North', 'South', 'West')[y % 3], str(1200 + y * 85), f'{y * 3 + 4}%')[x], (x * 1000, 400 + y * 400, x * 1000 + 1000, 800 + y * 400)) for x in range(3)]
@@ -152,6 +152,7 @@ def table_slide(rows=3):
     shapes = [drawn(1040 + i, 1, at, written(4, text), child=True, p181=SCHEME(5) if i == 0 else SCHEME(4), p1bf=FILL, p1ff=NO_LINE, p87=1) for i, (text, at) in enumerate(cells)]
     lines = [(0, y, 3000, y) for y in (0, 400, bottom)] + [(x, 0, x, bottom) for x in (0, 3000)]
     shapes += [drawn(1200 + i, 20, at, child=True, p1c0=RGB('7F7F7F'), p1cb=12700, p1ff=LINE) for i, at in enumerate(lines)]
+    shapes.append(drawn(1250, 20, (2000, 400, 3000, 800), flags=0x40, child=True, p1c0=RGB('C00000'), p1ff=LINE))
     group = box(0xF003,
         box(0xF004, atom(0xF009, u32(0, 0, 3000, bottom), 0, 1), atom(0xF00A, u32(1039, 0x201), 0, 2), props(0xF122, p39f=1), atom(0xF010, i16(1100, 1300, 4300, 1100 + bottom))),
         *shapes)
@@ -191,7 +192,8 @@ def design_deck(slides, pictures, notes={}, earlier={}):
         drawn(1025, 1, (288, 173, 5472, 893), written(0, 'Click to edit Master title style'), client=placeholder(0, 1), p87=1, p1bf=NO_FILL, p1ff=NO_LINE),
         drawn(1026, 1, (288, 1008, 5472, 3859), written(1, 'Click to edit Master text styles'), client=placeholder(1, 2), p1bf=NO_FILL, p1ff=NO_LINE),
         drawn(1027, 1, (288, 3934, 1632, 4234), field(0x0FF8), client=placeholder(2, 7), p1bf=NO_FILL, p1ff=NO_LINE),
-        drawn(1028, 1, (1968, 3934, 3792, 4234), field(0x0FFA), client=placeholder(3, 9), p1bf=NO_FILL, p1ff=NO_LINE),
+        # With no text to say what goes here, as in some decks.
+        drawn(1028, 1, (1968, 3934, 3792, 4234), written(4, ''), client=placeholder(3, 9), p1bf=NO_FILL, p1ff=NO_LINE),
         drawn(1029, 1, (4128, 3934, 5472, 4234), field(0x0FD8, 'Page *'), client=placeholder(4, 8), p1bf=NO_FILL, p1ff=NO_LINE),
         drawn(1030, 20, (288, 950, 5472, 950), p1c0=SCHEME(5), p1cb=38100, p1ff=LINE),
     ], dict(p180=7, p181=SCHEME(0), p183=SCHEME(4), p18b=0, p18c=100, p1bf=FILL), scheme(*COLORS), *styles)

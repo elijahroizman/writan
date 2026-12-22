@@ -111,6 +111,11 @@ fn shapes_are_where_they_were_and_look_the_same() {
             "<a:off x=\"635000\" y=\"4286250\"/><a:ext cx=\"1587500\" cy=\"1587500\"/>",
         ],
     );
+    // The text on the picture is a shape over it, with an id of its own.
+    let words = around(slide, "p:sp", "North site");
+    assert_has(words, &["<a:noFill/>", "<a:off x=\"635000\" y=\"4286250\"/>"]);
+    let ids: Vec<&str> = slide.split("<p:cNvPr id=\"").skip(1).map(|s| s.split('"').next().unwrap()).collect();
+    assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), ids.len(), "{ids:?}");
     let group = around(slide, "p:grpSp", "prst=\"ellipse\"");
     assert_has(
         group,
@@ -134,6 +139,8 @@ fn a_table_is_a_table() {
     let table = around(parts.slide(3), "p:graphicFrame", "Results by region");
     assert_eq!((table.matches("<a:gridCol ").count(), table.matches("<a:tr ").count()), (3, 4));
     assert_has(table, &["gridSpan=\"3\"", "hMerge=\"1\"", "<a:lnB w=\"12700\"><a:solidFill><a:srgbClr val=\"7F7F7F\"/>", "South", "1370"]);
+    assert_has(around(table, "a:tc", "4%"), &["<a:lnBlToTr w=\"9525\"><a:solidFill><a:srgbClr val=\"C00000\"/>"]);
+    assert_eq!(table.matches("<a:lnBlToTr").count(), 1);
 }
 
 #[test]

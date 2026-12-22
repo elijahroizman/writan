@@ -107,8 +107,7 @@ impl<'a> Props<'a> {
     pub fn read(&mut self, record: &Record<'a>) {
         let count = (record.instance as usize).min(record.data.len() / 6);
         let mut data = Bytes(&record.data[count * 6..]);
-        // There are far fewer properties than this. A master shape's are copied for each shape that has it.
-        for entry in record.data[..count * 6].as_chunks::<6>().0.iter().take(512) {
+        for entry in record.data[..count * 6].as_chunks::<6>().0 {
             let (id, value) = (u16::from_le_bytes([entry[0], entry[1]]), u32::from_le_bytes([entry[2], entry[3], entry[4], entry[5]]));
             let value = if id & 0x8000 == 0 {
                 Value::Plain(value)
@@ -139,7 +138,9 @@ impl<'a> Props<'a> {
                     _ => value,
                 }
             }
-            Err(at) => self.0.insert(at, (id, value)),
+            // There are far fewer properties than this. A master shape's are copied for each shape that has it.
+            Err(at) if self.0.len() < 512 => self.0.insert(at, (id, value)),
+            Err(_) => {}
         }
     }
 
