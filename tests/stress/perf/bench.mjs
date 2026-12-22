@@ -146,8 +146,51 @@ function summarizeMainThread(phases) {
   }
 }
 
+const middle = (xs) => [...xs].sort((a, b) => a - b)[xs.length >> 1]
 const resetProbe = (page) => page.evaluate(() => window.__perfProbe?.reset())
 const finishProbe = (page) => page.evaluate(() => window.__perfProbe?.finish())
+/**
+ * Notes, inside the page, when a Word document is first on screen. Laying out the rest starts a few
+ * frames later and holds Playwright's own checks up, so those saw some first paints only after it.
+ */
+const watchWordPaint = (page) =>
+  page.evaluate(() => {
+    const paint = (window.__wordPaint = { from: performance.now(), ms: null })
+    const shown = new MessageChannel()
+    shown.port1.onmessage = () => { paint.ms = performance.now() - paint.from }
+    const added = new MutationObserver(() => {
+      if (!document.querySelector('.docx-page-content span')) return
+      added.disconnect()
+      requestAnimationFrame(() => shown.port2.postMessage(0))
+    })
+    added.observe(document, { childList: true, subtree: true })
+  })
+const wordPaintMs = async (page) => {
+  await page.waitForFunction(() => window.__wordPaint.ms !== null, null, { timeout: 30000 })
+  return page.evaluate(() => window.__wordPaint.ms)
+}
+/** Counts requests the PDF worker hasn't answered, and notes when it last answered one. */
+const watchPdfWorker = (page) =>
+  page.evaluate(() => {
+    const pending = new Set()
+    let answeredAt = 0
+    const post = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (msg, ...rest) {
+      if (msg && typeof msg === 'object' && typeof msg.method === 'string') {
+        pending.add(msg.id)
+        if (!this.__perfWatched) {
+          this.__perfWatched = true
+          this.addEventListener('message', (e) => {
+            if (pending.delete(e.data?.id)) answeredAt = performance.now()
+          })
+        }
+      }
+      if (msg && typeof msg === 'object' && 'cancel' in msg) pending.delete(msg.cancel)
+      return post.call(this, msg, ...rest)
+    }
+    window.__pdfWorker = { answeredAt: () => answeredAt, idle: () => !pending.size && performance.now() - answeredAt > 200 }
+  })
+const pdfWorkerIdle = (page) => page.waitForFunction(() => window.__pdfWorker.idle(), null, { timeout: 30000 })
 
 // The startup budget is for a session whose files are all Markdown: it must not load the Office
 // engine. (A new install with no files at all warms it, expecting an Office file first.)
@@ -200,6 +243,14 @@ const init =
             }
           : () => localStorage.setItem('workspace.engineTiming', '1')
 const { browser, page, logs } = await launch({ tauri: true, init })
+// With no recent files the app warms up Word's engine once it's idle, about when a scenario starts.
+// Whether that landed inside the measurement varied from run to run, so these start with a note
+// as the only recent file, which warms nothing. `startup-multi-recent` measures the warm-up.
+if (!type.startsWith('startup') && type !== 'welcome') {
+  await page.addInitScript(() => {
+    if (!localStorage.getItem('workspace.recents')) localStorage.setItem('workspace.recents', JSON.stringify([{ path: '/notes/Ideas.md', kind: 'md', openedAt: Date.now() }]))
+  })
+}
 if (type === 'restored-commands') {
   await page.addInitScript((paths) => {
     localStorage.setItem('workspace.session', JSON.stringify({ paths, active: paths[1] }))
@@ -233,9 +284,23 @@ try {
   await page.waitForFunction(() => window.__workspace, null, { timeout: 15000 })
 
   if (type === 'welcome' || type === 'join') {
-    if (type === 'join') await page.getByRole('button', { name: 'Join a shared document…' }).click()
-    await page.waitForFunction(() => window.__dialogFocusMs !== undefined)
-    const focusMs = await page.evaluate(() => window.__dialogFocusMs)
+    // The first launch happens once. Joining is timed over five launches, each once startup is
+    // done, since one click could land in the middle of it.
+    const focus = []
+    for (let k = 0; k < (type === 'join' ? 5 : 1); k++) {
+      if (k) {
+        await page.reload()
+        await page.waitForFunction(() => window.__workspace, null, { timeout: 15000 })
+      }
+      if (type === 'join') {
+        await page.waitForLoadState('networkidle')
+        await page.evaluate(() => new Promise((r) => requestIdleCallback(r, { timeout: 5000 })))
+        await page.getByRole('button', { name: 'Join a shared document…' }).click()
+      }
+      await page.waitForFunction(() => window.__dialogFocusMs !== undefined)
+      focus.push(await page.evaluate(() => window.__dialogFocusMs))
+    }
+    const focusMs = middle(focus)
     console.log(JSON.stringify({ type, appMs, focusMs, errors: logs }))
   } else if (type === 'docx-pdf' || type === 'docx-pdf-repeat') {
     const file = target ?? `${root}generated/large-document.docx`
@@ -416,6 +481,56 @@ try {
     })
     const mainThread = summarizeMainThread({ total: await finishProbe(page) })
     console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread, errors: logs, failures }, null, 2))
+  } else if (type === 'docx-guest') {
+    // A guest typing in a shared document, with the relay some way off: how fast what's typed
+    // gets to it, and what each key costs here. RTT_MS is the round trip.
+    const file = target ?? `${root}generated/normal-document.docx`
+    await open(page, file)
+    await page.waitForFunction(() => window.__docxEditor && !window.__docxEditor.progressive)
+    const stats = await page.evaluate(async (rtt) => {
+      const editor = window.__docxEditor
+      const { doc } = editor
+      const line = 'Most learners live within a ten minute walk.'
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+      doc.collabStart('guest')
+      let seq = 0
+      let relayMs = 0
+      const times = []
+      // The page sends what the engine has after each edit and each arrival (session.ts).
+      const flush = () => {
+        for (let op = doc.collabTake(); op; op = doc.collabTake()) {
+          const change = JSON.parse(op)
+          setTimeout(() => {
+            relayMs = performance.now()
+            const sent = JSON.stringify({ ...change, seq: ++seq, client: 'guest' })
+            setTimeout(() => {
+              doc.collabReceive(sent)
+              editor.refresh()
+              flush()
+            }, rtt / 2)
+          }, rtt / 2)
+        }
+      }
+      editor.run({ cmd: 'move', to: 'docStart', extend: false })
+      let start = 0
+      const phase = await window.__perfProbe.measure(async () => {
+        start = performance.now()
+        for (const [i, c] of [...line].entries()) {
+          await sleep(start + (i * 1000) / 15 - performance.now())
+          const at = performance.now()
+          editor.run({ cmd: 'insertText', text: c })
+          flush()
+          times.push(performance.now() - at)
+        }
+        while (doc.collabPending()) await sleep(5)
+      })
+      if (!JSON.parse(doc.paragraphs()).some((p) => JSON.stringify(p).includes(line))) throw Error('The typing is not in the document')
+      const arriveMs = relayMs - start
+      times.sort((a, b) => a - b)
+      return { rtt, arriveMs, charsPerSecond: (line.length * 1000) / arriveMs, changes: seq, keyMedianMs: times[times.length >> 1], keyMaxMs: times.at(-1), mainThread: phase.mainThread }
+    }, Number(process.env.RTT_MS) || 200)
+    const { mainThread, ...rest } = stats
+    console.log(JSON.stringify({ type, file, appMs, ...rest, mainThread: summarizeMainThread({ typing: mainThread }), errors: logs, failures }, null, 2))
   } else if (type === 'docx-typing') {
     await open(page, target ?? `${root}generated/table-document.docx`)
     const content = page.locator('.docx-page-content').first()
@@ -432,14 +547,15 @@ try {
     const file = target ?? `${root}generated/large-table-document.docx`
     if (warm) await page.waitForTimeout(3000)
     await resetProbe(page)
+    await watchWordPaint(page)
     const tOpen = performance.now()
     await open(page, file)
     await page.waitForFunction(() => window.__docxEditor, null, { timeout: 30000 })
     const readyMs = performance.now() - tOpen
     await page.waitForSelector('.docx-page-content span', { timeout: 30000 })
-    const firstPaintMs = performance.now() - tOpen
     await page.waitForFunction(() => !window.__docxEditor?.progressive, null, { timeout: 30000 })
     const fullLayoutMs = performance.now() - tOpen
+    const firstPaintMs = await wordPaintMs(page)
     const openMT = await finishProbe(page)
     const stats = await page.evaluate(async () => {
       const e = window.__docxEditor
@@ -530,11 +646,11 @@ try {
     const file = target ?? `${root}generated/comments-document.docx`
     if (warm) await page.waitForTimeout(3000)
     await resetProbe(page)
+    await watchWordPaint(page)
     const tOpen = performance.now()
     await open(page, file)
     await page.waitForFunction(() => window.__docxEditor, null, { timeout: 30000 })
     await page.waitForSelector('.docx-page-content span', { timeout: 30000 })
-    const firstPaintMs = performance.now() - tOpen
     await page.waitForFunction(
       () =>
         !window.__docxEditor?.progressive &&
@@ -544,6 +660,7 @@ try {
       { timeout: 60000 },
     )
     const commentsReadyMs = performance.now() - tOpen
+    const firstPaintMs = await wordPaintMs(page)
     const openMT = await finishProbe(page)
 
     // Typing burst in paragraph 0 (uncommented), followed by relocate cycles across unrelated and
@@ -644,11 +761,11 @@ try {
     const file = target ?? `${root}generated/annotated-report.docx`
     if (warm) await page.waitForTimeout(3000)
     await resetProbe(page)
+    await watchWordPaint(page)
     const tOpen = performance.now()
     await open(page, file)
     await page.waitForFunction(() => window.__docxEditor, null, { timeout: 30000 })
     await page.waitForSelector('.docx-page-content span', { timeout: 30000 })
-    const firstPaintMs = performance.now() - tOpen
     await page.waitForFunction(
       () =>
         !window.__docxEditor?.progressive &&
@@ -657,6 +774,7 @@ try {
       { timeout: 60000 },
     )
     const fullLayoutMs = performance.now() - tOpen
+    const firstPaintMs = await wordPaintMs(page)
     const openMT = await finishProbe(page)
 
     const stats = await page.evaluate(async () => {
@@ -802,15 +920,16 @@ try {
     const file = target ?? `${root}generated/tracked-report.docx`
     if (warm) await page.waitForTimeout(3000)
     await resetProbe(page)
+    await watchWordPaint(page)
     const tOpen = performance.now()
     await open(page, file)
     await page.waitForFunction(() => window.__docxEditor, null, { timeout: 30000 })
     await page.waitForSelector('.docx-page-content span', { timeout: 30000 })
-    const firstPaintMs = performance.now() - tOpen
     await page.waitForFunction(() => !window.__docxEditor?.progressive, null, { timeout: 60000 })
     const expected = await page.evaluate(() => JSON.parse(window.__docxEditor.doc.revisions()).length)
     if (expected) await page.waitForFunction((n) => document.querySelectorAll('.revision-list .revision').length === Math.min(n, 50), expected, { timeout: 30000 })
     const fullLayoutMs = performance.now() - tOpen
+    const firstPaintMs = await wordPaintMs(page)
     const openMT = await finishProbe(page)
 
     const stats = await page.evaluate(async () => {
@@ -1249,11 +1368,20 @@ try {
       const e = window.__slides
       const find = query => e.run({ cmd: 'find', query }).length
       if (find('Budget') !== 1000) throw Error('Missing frame matches')
-      const replace = await window.__perfProbe.measure(() => e.run({ cmd: 'replaceAll', text: 'Plan' }))
-      if (replace.result.changed !== 1000 || find('Plan') !== 1000) throw Error('Replace All missed frames')
-      const undo = await window.__perfProbe.measure(() => e.run({ cmd: 'undo' }))
-      if (find('Budget') !== 1000) throw Error('Undo missed frames')
-      return { replaceMs: replace.ms, undoMs: undo.ms, phases: { replace: replace.mainThread, undo: undo.mainThread } }
+      const middle = (xs) => xs.sort((a, b) => a - b)[xs.length >> 1]
+      const replaces = []
+      const undos = []
+      let phases
+      for (let k = 0; k < 5; k++) {
+        const replace = await window.__perfProbe.measure(() => e.run({ cmd: 'replaceAll', text: 'Plan' }))
+        if (replace.result.changed !== 1000 || find('Plan') !== 1000) throw Error('Replace All missed frames')
+        const undo = await window.__perfProbe.measure(() => e.run({ cmd: 'undo' }))
+        if (find('Budget') !== 1000) throw Error('Undo missed frames')
+        replaces.push(replace.ms)
+        undos.push(undo.ms)
+        phases ??= { replace: replace.mainThread, undo: undo.mainThread }
+      }
+      return { replaceMs: middle(replaces), undoMs: middle(undos), phases }
     })
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
@@ -1388,7 +1516,8 @@ try {
       }
       e.run({ cmd: 'beginEdit', id: 2, x: null, y: null })
       const times = []
-      const text = 'Weekly sales review'
+      // Long enough that one garbage collection doesn't decide the 90th percentile.
+      const text = 'Weekly sales review for every region, with last year beside it'
       for (const key of text) {
         const start = performance.now()
         e.run({ cmd: 'insertText', text: key })
@@ -1535,27 +1664,8 @@ try {
   } else if (type === 'pdf') {
     const file = target ?? `${root}generated/large-document.pdf`
     if (warm) await page.waitForTimeout(3000)
-    // Requests the PDF worker hasn't answered, and when it last answered one.
-    await page.evaluate(() => {
-      const pending = new Set()
-      let answeredAt = 0
-      const post = Worker.prototype.postMessage
-      Worker.prototype.postMessage = function (msg, ...rest) {
-        if (msg && typeof msg === 'object' && typeof msg.method === 'string') {
-          pending.add(msg.id)
-          if (!this.__perfWatched) {
-            this.__perfWatched = true
-            this.addEventListener('message', (e) => {
-              if (pending.delete(e.data?.id)) answeredAt = performance.now()
-            })
-          }
-        }
-        if (msg && typeof msg === 'object' && 'cancel' in msg) pending.delete(msg.cancel)
-        return post.call(this, msg, ...rest)
-      }
-      window.__pdfWorker = { answeredAt: () => answeredAt, idle: () => !pending.size && performance.now() - answeredAt > 200 }
-    })
-    const workerIdle = () => page.waitForFunction(() => window.__pdfWorker.idle(), null, { timeout: 30000 })
+    await watchPdfWorker(page)
+    const workerIdle = () => pdfWorkerIdle(page)
     await resetProbe(page)
     const openedAt = await page.evaluate(() => performance.now())
     const tOpen = performance.now()
@@ -1595,6 +1705,7 @@ try {
       { timeout: 30000 },
     )
     const searchMs = performance.now() - tSearch
+    await workerIdle()
     const tRepeatSearch = performance.now()
     await findInput.fill('pdfpage140row05')
     await page.waitForFunction(
@@ -1658,12 +1769,24 @@ try {
     // Exercises PDF annotation redraw, save queuing, flatten speed, and annotation peak memory.
     const file = target ?? `${root}generated/normal-paper.pdf`
     const normal = file.endsWith('normal-paper.pdf')
+    await watchPdfWorker(page)
     await resetProbe(page)
     const tOpen = performance.now()
     await open(page, file)
     await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] .text-layer[data-ready]', { timeout: 60000 })
     const firstPaintMs = performance.now() - tOpen
     const openMT = await finishProbe(page)
+    // As in `pdf`: Find starts with every page's text read, on the page of its first match, and
+    // each later step once the worker has finished the one before.
+    await pdfWorkerIdle(page)
+    if (!normal) {
+      await page.evaluate(() => {
+        const scroller = document.querySelector('.view[data-active="true"] .pdf-container')
+        scroller.scrollTop = (scroller.scrollHeight * 4) / 150
+      })
+      await page.waitForSelector('.view[data-active="true"] .page[data-page-number="5"][data-loaded="true"] canvas.page-base', { timeout: 15000 })
+      await pdfWorkerIdle(page)
+    }
 
     if (process.platform === 'darwin') await page.evaluate(() => window.__fake.emit('menu', 'find'))
     else await page.keyboard.press('Control+f')
@@ -1684,13 +1807,14 @@ try {
       return performance.now() - t
     }
     const searchMs = await find(normal ? 'Section heading on page 2' : 'quarterly revenue forecast', normal ? 8 : 30)
+    await pdfWorkerIdle(page)
     const repeatSearchMs = await find(normal ? '3.3 Section heading' : 'pdfpage140row05', 1)
     const targetPage = normal ? 3 : 140
     await page.waitForSelector(`.view[data-active="true"] .page[data-page-number="${targetPage}"][data-loaded="true"] canvas.page-base`, { timeout: 15000 })
     await page.waitForSelector(`.view[data-active="true"] .page[data-page-number="${targetPage}"] .text-selected`, { timeout: 15000 })
     await page.keyboard.press('Escape')
     // Let neighbor-page renders triggered by jumping to the match settle before timing Highlight.
-    await page.waitForTimeout(250)
+    await pdfWorkerIdle(page)
 
     const highlightEl = await page.getByRole('button', { name: 'Highlight', exact: true }).elementHandle()
     const editMs = await page.evaluate(async (btn) => {
@@ -1711,6 +1835,7 @@ try {
       return performance.now() - start
     }, highlightEl)
 
+    await pdfWorkerIdle(page)
     const saveMs = await page.evaluate(async () => {
       const start = performance.now()
       const ok = await window.__workspace.useWorkspace.getState().save()
@@ -2470,10 +2595,40 @@ try {
     const bar = page.locator('.view[data-active="true"] .find-bar')
     await bar.locator('input').waitFor()
     await resetProbe(page)
-    const start = performance.now()
     const query = 'mdtoken'
-    for (let i = 1; i <= query.length; i++) await bar.locator('input').fill(query.slice(0, i))
-    const queryMs = performance.now() - start
+    // Typed inside the page: through Playwright, each key's round trip took longer than the search
+    // and swung with whatever the note was still drawing. Emptying the note's index in between, as
+    // closing Find does, makes every round read the note again.
+    const rounds = []
+    for (let k = 0; k < 5; k++) {
+      if (k) {
+        await page.keyboard.press('Escape')
+        await bar.waitFor({ state: 'detached' })
+        await page.evaluate(() => {
+          const ws = window.__workspace
+          ws.getEditor(ws.useWorkspace.getState().activeId).find()
+        })
+        await bar.locator('input').waitFor()
+      }
+      rounds.push(
+        await bar.locator('input').evaluate(async (input, query) => {
+          const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+          const type = (text) => {
+            set.call(input, text)
+            input.dispatchEvent(new Event('input', { bubbles: true }))
+          }
+          type('')
+          await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)))
+          const start = performance.now()
+          for (let i = 1; i <= query.length; i++) {
+            type(query.slice(0, i))
+            await null
+          }
+          return performance.now() - start
+        }, query),
+      )
+    }
+    const queryMs = middle(rounds)
     const count = await bar.locator('.count').textContent()
     if (!count.endsWith(' of 120')) throw Error(`Unexpected Markdown Find count: ${count}`)
     // Walk back through the end of the note, then forward through the wrap.
@@ -3313,15 +3468,16 @@ try {
     const file = target ?? `${root}generated/large-document.docx`
     if (warm) await page.waitForTimeout(3000)
     await resetProbe(page)
+    await watchWordPaint(page)
     const tOpen = performance.now()
     await open(page, file)
     await page.waitForFunction(() => window.__docxEditor, null, { timeout: 30000 })
     const readyMs = performance.now() - tOpen
     await page.waitForSelector('.docx-page-content span', { timeout: 30000 })
-    const firstPaintMs = performance.now() - tOpen
     // Wait for progressive pagination to settle so startup layout stays in the open phase.
     await page.waitForFunction(() => !window.__docxEditor?.progressive, null, { timeout: 30000 })
     const fullLayoutMs = performance.now() - tOpen
+    const firstPaintMs = await wordPaintMs(page)
     const openMT = await finishProbe(page)
     const stats = await page.evaluate(async () => {
       const e = window.__docxEditor

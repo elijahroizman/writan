@@ -13,6 +13,9 @@
 //! Join codes are looked up on it too: `GET /join/<code>`, and UDP broadcasts on
 //! `codes::DISCOVERY_PORT` (see `codes.rs`).
 //!
+//! In the app, each session is also kept in a file while it's shared, and what the relay answers
+//! waits until the changes before it are on disk (`keep.rs`).
+//!
 //! The app starts a server when the first document is shared, and drops it when nothing is
 //! shared any more, which closes the port. Connections already open finish on
 //! their own. The app's server takes WebSockets from this computer only (`Server::start_app`):
@@ -21,12 +24,13 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener as AsyncTcpListener, TcpStream as AsyncTcpStream};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
@@ -35,9 +39,11 @@ use tungstenite::http::StatusCode;
 use tungstenite::protocol::WebSocketConfig;
 
 use super::codes::{self, Found, SharedCodes};
+use super::keep::{self, Done, Keeper};
 use super::mcp::{self, Mcp, SharedMcp};
-use super::relay::{ConnId, Outgoing, Policy, Relay, MAX_FRAME};
+use super::relay::{Bytes, ConnId, Outgoing, Policy, Relay, MAX_FRAME};
 use super::socket::{pump, runtime, Cmd, Incoming};
+use super::store::{Head, OpenError, Record, Store, StoreError};
 
 /// A connection must finish its handshake and send its hello within this long.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -46,6 +52,36 @@ struct State {
     relay: Relay,
     queues: HashMap<ConnId, mpsc::UnboundedSender<Cmd>>,
     next: ConnId,
+    keep: Option<Keep>,
+}
+
+/// Makes a session's file.
+type Create = dyn Fn(&Head, &[u8]) -> Result<Store, OpenError> + Send + Sync;
+
+/// The sessions' files (`keep.rs`), while there are any.
+struct Keep {
+    create: Arc<Create>,
+    /// The longest anything waits for the disk, and how many bytes may.
+    limit: Duration,
+    most: usize,
+    sessions: HashMap<String, Keeper>,
+    state: Weak<Mutex<State>>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl Keep {
+    /// What hears from the store's thread how each of a session's records went.
+    fn done(state: &Weak<Mutex<State>>, session: &str) -> impl Fn(u64) -> Done {
+        let (state, session) = (state.clone(), session.to_owned());
+        move |n| {
+            let (state, session) = (state.clone(), session.clone());
+            Box::new(move |result| {
+                if let Some(state) = state.upgrade() {
+                    state.lock().unwrap().kept(&session, n, result);
+                }
+            })
+        }
+    }
 }
 
 impl State {
@@ -68,7 +104,183 @@ impl State {
                         let _ = q.send(Cmd::Close);
                     }
                 }
+                // Without a file there's nowhere for it.
+                Outgoing::Note(_) => {}
             }
+        }
+    }
+
+    /// Hands the relay something from `conn`, and sends what it answers, or keeps that back until
+    /// the session's file has what it rests on.
+    fn run(&mut self, conn: ConnId, f: impl FnOnce(&mut Relay) -> Vec<Outgoing>) {
+        let session = self.keep.as_ref().and(self.relay.session_of(conn));
+        let session = session.map(str::to_owned);
+        let out = f(&mut self.relay);
+        match session {
+            Some(session) => self.pass(&session, out),
+            None => self.dispatch(out),
+        }
+    }
+
+    /// A connection ended.
+    fn gone(&mut self, conn: ConnId) {
+        self.queues.remove(&conn);
+        for keeper in self.keep.iter_mut().flat_map(|k| k.sessions.values_mut()) {
+            keeper.forget(conn);
+        }
+        self.run(conn, |relay| relay.disconnect(conn));
+    }
+
+    fn pass(&mut self, session: &str, out: Vec<Outgoing>) {
+        let Some(keep) = &mut self.keep else {
+            return self.dispatch(out);
+        };
+        if !self.relay.has_session(session) {
+            if let Some(mut keeper) = keep.sessions.remove(session) {
+                let (store, waited) = keeper.give_up();
+                keep::remove(store);
+                self.dispatch(keep::after_the_end(waited));
+            }
+            return self.dispatch(out);
+        }
+        if !keep.sessions.contains_key(session) && !self.open(session) {
+            return self.dispatch(out);
+        }
+        let keep = self.keep.as_mut().expect("checked above");
+        let keeper = keep.sessions.get_mut(session).expect("made above");
+        let done = Keep::done(&keep.state, session);
+        let mut added = Ok(());
+        for entry in self.relay.entries(session, keeper.entries()) {
+            added = added.and_then(|()| keeper.change(entry, &done));
+        }
+        let mut rest = Vec::with_capacity(out.len());
+        for o in out {
+            match o {
+                Outgoing::Note(note) => {
+                    added = added.and_then(|()| keeper.add(Record::Note(note), &done));
+                }
+                o => rest.push(o),
+            }
+        }
+        let ready = keeper.pass(rest);
+        if keeper.bytes() > keep.most {
+            added = added.and(Err(StoreError::Slow));
+        }
+        let watch = keeper.waited().is_some() && !std::mem::replace(&mut keeper.watched, true);
+        if watch {
+            let watching = watch_disk(keep.state.clone(), session.to_owned(), keep.limit);
+            keep.runtime.spawn(watching);
+        }
+        self.dispatch(ready);
+        if let Err(e) = added {
+            self.unkept(session, &e);
+        }
+    }
+
+    /// Starts making a session's file, once the host has brought the document.
+    fn open(&mut self, session: &str) -> bool {
+        let Some(keep) = &mut self.keep else {
+            return false;
+        };
+        let mut epoch = [0; 8];
+        let _ = getrandom::fill(&mut epoch);
+        let epoch = format!("{:016x}", u64::from_be_bytes(epoch));
+        let Some((head, opening)) = self.relay.head(session, epoch.clone()) else {
+            return false;
+        };
+        keep.sessions
+            .insert(session.to_owned(), Keeper::new(epoch.clone()));
+        let (create, state) = (keep.create.clone(), keep.state.clone());
+        keep::spawn(move || make_file(&*create, &state, &head, &opening));
+        true
+    }
+
+    /// A session's file was made, or couldn't be. Returns it when it's no use any more: the
+    /// session ended, or went on without one.
+    fn made(&mut self, head: &Head, made: Result<Store, OpenError>) -> Option<Store> {
+        let session = &head.session;
+        let store = match made {
+            Ok(store) => store,
+            Err(e) => {
+                let e = match e {
+                    OpenError::Io(e) => StoreError::from(&e),
+                    e => StoreError::Io(io::ErrorKind::Other, format!("{e:?}")),
+                };
+                self.unkept(session, &e);
+                return None;
+            }
+        };
+        let keep = self.keep.as_mut();
+        let Some((keeper, done)) = keep.and_then(|k| {
+            let done = Keep::done(&k.state, session);
+            let keeper = k.sessions.get_mut(session)?;
+            keeper.is_opening().then_some((keeper, done))
+        }) else {
+            return Some(store);
+        };
+        let opened = keeper.opened(store, done);
+        self.kept(session, 1, opened);
+        None
+    }
+
+    /// Record `n` of a session is on disk, or isn't known to be.
+    fn kept(&mut self, session: &str, n: u64, result: Result<(), StoreError>) {
+        if let Err(e) = result {
+            return self.unkept(session, &e);
+        }
+        let keep = self.keep.as_mut();
+        if let Some(keeper) = keep.and_then(|k| k.sessions.get_mut(session)) {
+            let ready = keeper.kept(n);
+            self.dispatch(ready);
+        }
+    }
+
+    /// Goes on sharing without a file, and tells the host's page.
+    fn unkept(&mut self, session: &str, e: &StoreError) {
+        let Some(keep) = &mut self.keep else { return };
+        let Some(keeper) = keep.sessions.get_mut(session).filter(|k| !k.is_off()) else {
+            return;
+        };
+        let (store, mut out) = keeper.give_up();
+        keep::remove(store);
+        if let Some(host) = self.relay.host_conn(session) {
+            let text = serde_json::json!({ "t": "unkept", "why": keep::why(e) });
+            out.push(Outgoing::Send(host, text.to_string().into()));
+        }
+        self.dispatch(out);
+    }
+}
+
+/// Makes a session's file, on a thread of its own, and gives it to the session. If that ended, or
+/// went on without one meanwhile, the file goes again.
+fn make_file(create: &Create, state: &Weak<Mutex<State>>, head: &Head, opening: &Bytes) {
+    let made = create(head, opening);
+    let unused = match state.upgrade() {
+        Some(state) => state.lock().unwrap().made(head, made),
+        None => made.ok(),
+    };
+    if let Some(store) = unused {
+        let _ = store.end().delete();
+    }
+}
+
+/// Gives up on a session's file when something has waited for it too long.
+async fn watch_disk(state: Weak<Mutex<State>>, session: String, limit: Duration) {
+    loop {
+        tokio::time::sleep(limit / 4).await;
+        let Some(state) = state.upgrade() else { return };
+        let mut s = state.lock().unwrap();
+        let keep = s.keep.as_mut();
+        let Some(keeper) = keep.and_then(|k| k.sessions.get_mut(&session)) else {
+            return;
+        };
+        match keeper.waited() {
+            None => {
+                keeper.watched = false;
+                return;
+            }
+            Some(waited) if waited >= limit => return s.unkept(&session, &StoreError::Slow),
+            Some(_) => {}
         }
     }
 }
@@ -94,21 +306,17 @@ impl RelayBridge {
 
     pub fn handle(&self, conn: ConnId, text: &str) {
         let mut s = self.state.lock().unwrap();
-        let out = s.relay.handle(conn, text);
-        s.dispatch(out);
+        s.run(conn, |relay| relay.handle(conn, text));
     }
 
     pub fn handle_binary(&self, conn: ConnId, frame: &[u8]) {
         let mut s = self.state.lock().unwrap();
-        let out = s.relay.handle_binary(conn, frame);
-        s.dispatch(out);
+        s.run(conn, |relay| relay.handle_binary(conn, frame));
     }
 
     pub fn disconnect(&self, conn: ConnId) {
         let mut s = self.state.lock().unwrap();
-        s.queues.remove(&conn);
-        let out = s.relay.disconnect(conn);
-        s.dispatch(out);
+        s.gone(conn);
     }
 }
 
@@ -159,6 +367,7 @@ impl Server {
             relay: Relay::new(policy),
             queues: HashMap::new(),
             next: 1,
+            keep: None,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let (stop_tx, stop_rx) = watch::channel(false);
@@ -203,6 +412,29 @@ impl Server {
         self.port
     }
 
+    /// Keeps every session shared from now on in a file in `root` (`keep.rs`).
+    pub fn keep_files(&self, root: PathBuf) {
+        self.keep_with(keep::LIMIT, keep::MOST, move |head, opening| {
+            Store::create(&root, head, opening)
+        });
+    }
+
+    fn keep_with(
+        &self,
+        limit: Duration,
+        most: usize,
+        create: impl Fn(&Head, &[u8]) -> Result<Store, OpenError> + Send + Sync + 'static,
+    ) {
+        self.state.lock().unwrap().keep = Some(Keep {
+            create: Arc::new(create),
+            limit,
+            most,
+            sessions: HashMap::new(),
+            state: Arc::downgrade(&self.state),
+            runtime: runtime(),
+        });
+    }
+
     /// See `Relay::register`.
     pub fn register(&self, session: &str, token: &str, host_key: &str) {
         self.state
@@ -229,7 +461,7 @@ impl Server {
         self.codes.lock().unwrap().remove_session(session);
         let mut state = self.state.lock().unwrap();
         let out = state.relay.end_session(session);
-        state.dispatch(out);
+        state.pass(session, out);
     }
 
     /// Ends every session (see `Relay::end_all`).
@@ -237,6 +469,10 @@ impl Server {
         self.codes.lock().unwrap().clear();
         let mut state = self.state.lock().unwrap();
         let out = state.relay.end_all();
+        let kept = state.keep.iter().flat_map(|k| k.sessions.keys().cloned());
+        for session in kept.collect::<Vec<_>>() {
+            state.pass(&session, Vec::new());
+        }
         state.dispatch(out);
     }
 
@@ -322,6 +558,44 @@ pub(super) async fn peek_path(stream: &AsyncTcpStream, by: Instant) -> Option<St
     }
 }
 
+/// The longest head a request may have.
+const MAX_HEAD: usize = 16 << 10;
+
+/// Takes a request's head off the socket, without what came after it. `None` when it doesn't end
+/// by `by`, or within 16 KB.
+pub(super) async fn read_head(stream: &mut AsyncTcpStream, by: Instant) -> Option<Vec<u8>> {
+    let mut head = Vec::new();
+    let mut buf = [0u8; 1024];
+    loop {
+        match tokio::time::timeout_at(by, stream.read(&mut buf)).await {
+            Ok(Ok(n)) if n > 0 => head.extend_from_slice(&buf[..n]),
+            _ => return None,
+        }
+        if let Some(at) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+            head.truncate(at + 4);
+            return (head.len() <= MAX_HEAD).then_some(head);
+        }
+        if head.len() >= MAX_HEAD {
+            return None;
+        }
+    }
+}
+
+/// Answers a request with a status and nothing else, and closes. Closing with some of the request
+/// unread resets the connection, which can cut the answer off, on Windows most of all. So this
+/// reads the head first, and then what else comes until the other side closes, or `by`.
+async fn turn_away(mut stream: AsyncTcpStream, status: &str, by: Instant) {
+    if read_head(&mut stream, by).await.is_none() {
+        return;
+    }
+    let answer = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    if stream.write_all(answer.as_bytes()).await.is_err() || stream.shutdown().await.is_err() {
+        return;
+    }
+    let mut rest = [0u8; 4096];
+    while let Ok(Ok(1..)) = tokio::time::timeout_at(by, stream.read(&mut rest)).await {}
+}
+
 pub(super) fn into_blocking_std(stream: AsyncTcpStream) -> Option<TcpStream> {
     let std_stream = stream.into_std().ok()?;
     std_stream.set_nonblocking(false).ok()?;
@@ -332,13 +606,10 @@ pub(super) fn into_blocking_std(stream: AsyncTcpStream) -> Option<TcpStream> {
 
 /// The page's end of the MCP server: agents' tool calls go out on it, and answers come back.
 /// Only this computer can open it.
-pub(super) async fn bridge(mut stream: AsyncTcpStream, mcp: SharedMcp, path: &str, by: Instant) {
+pub(super) async fn bridge(stream: AsyncTcpStream, mcp: SharedMcp, path: &str, by: Instant) {
     let local = stream.peer_addr().is_ok_and(|a| a.ip().is_loopback());
     if !local || !mcp::bridge_allowed(&mcp, path) {
-        let _ = stream
-            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-            .await;
-        return;
+        return turn_away(stream, "404 Not Found", by).await;
     }
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_FRAME))
@@ -395,11 +666,7 @@ async fn serve(
         _ => {}
     }
     if !remote && !stream.peer_addr().is_ok_and(|a| a.ip().is_loopback()) {
-        let mut stream = stream;
-        let _ = stream
-            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-            .await;
-        return;
+        return turn_away(stream, "403 Forbidden", by).await;
     }
     let mut session = String::new();
     // tungstenite's callback type; its error is an HTTP response, which is big.
@@ -441,17 +708,14 @@ async fn serve(
     };
     pump(&mut ws, &mut rx, Some(by), |frame| {
         let mut s = state.lock().unwrap();
-        let out = match frame {
-            Incoming::Text(text) => s.relay.handle(conn, text.as_str()),
-            Incoming::Binary(data) => s.relay.handle_binary(conn, &data),
-        };
-        s.dispatch(out);
+        s.run(conn, |relay| match frame {
+            Incoming::Text(text) => relay.handle(conn, text.as_str()),
+            Incoming::Binary(data) => relay.handle_binary(conn, &data),
+        });
     })
     .await;
     let mut s = state.lock().unwrap();
-    s.queues.remove(&conn);
-    let out = s.relay.disconnect(conn);
-    s.dispatch(out);
+    s.gone(conn);
 }
 
 #[cfg(test)]
@@ -587,6 +851,65 @@ mod tests {
         let code = server.add_code(codes::test_found("doc")).unwrap();
         let (status, _, _) = http_at(ip, server.port(), &format!("/join/{code}"));
         assert!(status.contains("200"), "{status}");
+    }
+
+    /// An answer given without reading the request leaves it unread, and closing then resets the
+    /// connection, which can take the answer with it.
+    #[test]
+    fn collab_a_request_turned_away_gets_its_answer_and_a_clean_end() {
+        use std::io::{Read, Write};
+        let server = Server::start_app(&[0]).unwrap();
+        let network = super::super::lan_addresses().into_iter().next();
+        let here = std::net::Ipv4Addr::LOCALHOST;
+        // One with a body has it arrive along with the head.
+        for (ip, path, status, body) in [
+            (Some(here), "/bridge/wrong", "404", 0),
+            (network, "/v1/doc", "403", 0),
+            (Some(here), "/bridge/wrong", "404", 5),
+            (network, "/v1/doc", "403", 5),
+        ] {
+            let Some(ip) = ip else { continue };
+            let mut s = TcpStream::connect((ip, server.port())).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let long = "x".repeat(6000);
+            write!(
+                s,
+                "GET {path} HTTP/1.1\r\nHost: a\r\nX-Long: {long}\r\nContent-Length: {body}\r\n\r\n{}",
+                "b".repeat(body)
+            )
+            .unwrap();
+            let mut answer = String::new();
+            s.read_to_string(&mut answer).expect("the end, not a reset");
+            assert!(answer.contains(status), "{answer}");
+        }
+        // The rest of a body can still come after the answer.
+        let mut s = TcpStream::connect((here, server.port())).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(
+            s,
+            "GET /bridge/wrong HTTP/1.1\r\nContent-Length: 15\r\n\r\n"
+        )
+        .unwrap();
+        for _ in 0..3 {
+            std::thread::sleep(Duration::from_millis(100));
+            s.write_all(b"later").expect("still open, not a reset");
+        }
+        let mut answer = String::new();
+        s.read_to_string(&mut answer).expect("the end, not a reset");
+        assert!(answer.contains("404"), "{answer}");
+        // The limit is on the head alone, however much comes in one read.
+        for (long, answered) in [((16 << 10) - 60, true), (16 << 10, false)] {
+            let mut s = TcpStream::connect((here, server.port())).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let long = "x".repeat(long);
+            let _ = write!(
+                s,
+                "GET /bridge/wrong HTTP/1.1\r\nX-Long: {long}\r\n\r\nbody"
+            );
+            let mut answer = String::new();
+            let _ = s.read_to_string(&mut answer);
+            assert_eq!(answer.contains("404"), answered, "{answer}");
+        }
     }
 
     /// One HTTP request; returns the status line, headers and body.
@@ -977,5 +1300,479 @@ mod tests {
 
         host.close();
         guest.close();
+    }
+}
+
+/// Sessions kept in files, on disks that behave and ones that don't.
+#[cfg(test)]
+mod file_tests {
+    use super::super::store::tests::{create_on, Fake, Plan};
+    use super::super::store::{Contents, Note, OnDisk};
+    use super::*;
+    use serde_json::{json, Value};
+    use std::path::Path;
+    use std::time::Instant as Clock;
+
+    const SOON: Duration = Duration::from_secs(5);
+
+    struct Room {
+        server: Server,
+        disk: Fake,
+        tmp: tempfile::TempDir,
+    }
+
+    struct Person {
+        bridge: RelayBridge,
+        conn: ConnId,
+        rx: mpsc::UnboundedReceiver<Cmd>,
+        name: String,
+        made: u64,
+    }
+
+    fn room(limit: Duration, plan: Plan) -> Room {
+        let tmp = tempfile::tempdir().unwrap();
+        let server = Server::start(Policy::Registered, &[0]).unwrap();
+        let disk = Fake(Arc::new(Mutex::new(plan)));
+        let (root, on) = (tmp.path().join("collab"), disk.clone());
+        server.keep_with(limit, keep::MOST, move |head, opening| {
+            create_on(&on, &root, head, opening)
+        });
+        Room { server, disk, tmp }
+    }
+
+    impl Room {
+        fn root(&self) -> PathBuf {
+            self.tmp.path().join("collab")
+        }
+
+        fn folder(&self, session: &str) -> PathBuf {
+            self.root().join(format!("host-{session}"))
+        }
+
+        fn plan(&self, f: impl FnOnce(&mut Plan)) {
+            f(&mut self.disk.0.lock().unwrap());
+        }
+
+        /// Someone says hello, the host with the document. Doesn't wait for the welcome.
+        fn hello(&self, session: &str, name: &str) -> Person {
+            let bridge = self.server.bridge();
+            let (conn, rx) = bridge.connect_async(session);
+            let mut hello =
+                json!({ "t": "hello", "v": 1, "token": "t", "client": name, "clientKey": name });
+            if name == "host" {
+                let file = json!({ "path": "/a.docx", "sha": "s0", "engine": "e", "version": "1" });
+                hello["hostKey"] = "h".into();
+                hello["snapshot"] =
+                    json!({ "name": "a.docx", "kind": "docx", "bytes": "AAEC", "file": file });
+            }
+            bridge.handle(conn, &hello.to_string());
+            Person {
+                bridge,
+                conn,
+                rx,
+                name: name.into(),
+                made: 0,
+            }
+        }
+
+        fn share(&self, session: &str) -> (Person, Person) {
+            self.server.register(session, "t", "h");
+            let mut host = self.hello(session, "host");
+            host.until("welcome");
+            let mut guest = self.hello(session, "guest");
+            guest.until("welcome");
+            host.until("join");
+            (host, guest)
+        }
+    }
+
+    impl Person {
+        fn send(&self, msg: Value) {
+            self.bridge.handle(self.conn, &msg.to_string());
+        }
+
+        fn change(&mut self) {
+            self.made += 1;
+            let id = format!("{}:{}", self.name, self.made);
+            self.send(json!({ "t": "op", "id": id, "base": 0, "steps": { "n": self.made } }));
+        }
+
+        /// What came so far: messages, and `null` for the end of the connection.
+        fn heard(&mut self) -> Vec<Value> {
+            let mut all = Vec::new();
+            while let Ok(cmd) = self.rx.try_recv() {
+                all.push(match cmd {
+                    Cmd::Text(text) => serde_json::from_str(text.as_str()).unwrap(),
+                    Cmd::Binary(_) => json!({ "t": "binary" }),
+                    Cmd::Close => Value::Null,
+                });
+            }
+            all
+        }
+
+        /// Everything up to the first message of a kind.
+        fn until(&mut self, t: &str) -> Vec<Value> {
+            let by = Clock::now() + SOON;
+            let mut all = Vec::new();
+            loop {
+                all.extend(self.heard());
+                if all.iter().any(|m| m["t"] == t) {
+                    return all;
+                }
+                assert!(Clock::now() < by, "{} never heard {t}: {all:?}", self.name);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    fn kinds(all: &[Value]) -> Vec<&str> {
+        all.iter()
+            .map(|m| m["t"].as_str().unwrap_or("close"))
+            .collect()
+    }
+
+    fn wait_for(what: &str, ok: impl Fn() -> bool) {
+        let by = Clock::now() + SOON;
+        while !ok() {
+            assert!(Clock::now() < by, "{what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Opens a copy of a session's folder, as a launch after a power cut now would find it.
+    fn read(root: &Path, session: &str) -> Contents {
+        let tmp = tempfile::tempdir().unwrap();
+        let to = tmp.path().join("collab").join(format!("host-{session}"));
+        std::fs::create_dir_all(&to).unwrap();
+        let from = root.join(format!("host-{session}"));
+        std::fs::copy(from.join("log"), to.join("log")).unwrap();
+        let opened = Store::open(
+            &tmp.path().join("collab"),
+            super::super::store::Role::Host,
+            session,
+        );
+        opened.unwrap().1
+    }
+
+    #[test]
+    fn nobody_hears_of_a_change_before_its_on_disk() {
+        let room = room(SOON * 4, Plan::default());
+        let (mut host, mut guest) = room.share("doc");
+        room.plan(|p| p.stuck = true);
+        guest.change();
+        host.send(json!({ "t": "presence", "data": 1 }));
+        host.send(json!({ "t": "settled" }));
+        host.change();
+        // Someone who comes now would be told of the change too.
+        let mut late = room.hello("doc", "late");
+        std::thread::sleep(Duration::from_millis(100));
+        for person in [&mut host, &mut guest, &mut late] {
+            assert_eq!(person.heard(), Vec::<Value>::new());
+        }
+        room.plan(|p| p.stuck = false);
+        assert_eq!(
+            kinds(&guest.until("join")),
+            ["op", "presence", "op", "join"]
+        );
+        assert_eq!(kinds(&host.until("join")), ["op", "settled", "op", "join"]);
+        let welcome = &late.until("welcome")[0];
+        assert_eq!(welcome["ops"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_stuck_disk_holds_up_nothing_else() {
+        let room = room(SOON * 4, Plan::default());
+        let (_host, mut guest) = room.share("doc");
+        room.server.register("other", "t", "h");
+        room.plan(|p| p.stuck = true);
+        guest.change();
+        // Neither the relay's lock nor another document waits for it.
+        let began = Clock::now();
+        for _ in 0..100 {
+            guest.change();
+            assert!(room.server.has_session("other"));
+        }
+        assert!(began.elapsed() < Duration::from_secs(1));
+        room.plan(|p| p.stuck = false);
+        wait_for("the changes", || guest.rx.len() == 101);
+    }
+
+    #[test]
+    fn sharing_goes_on_when_the_disk_doesnt() {
+        let short = Duration::from_millis(200);
+        for (why, limit, plan) in [
+            (
+                "slow",
+                short,
+                Plan {
+                    stuck: true,
+                    ..Plan::default()
+                },
+            ),
+            (
+                "full",
+                SOON * 4,
+                Plan {
+                    room: Some(500),
+                    ..Plan::default()
+                },
+            ),
+            (
+                "failed",
+                SOON * 4,
+                Plan {
+                    bad_sync: Some(1),
+                    ..Plan::default()
+                },
+            ),
+        ] {
+            let room = room(limit, plan);
+            let (mut host, mut guest) = room.share("doc");
+            for _ in 0..20 {
+                guest.change();
+                host.change();
+            }
+            let heard = host.until("unkept");
+            let told = heard.iter().find(|m| m["t"] == "unkept").unwrap();
+            assert_eq!(told["why"], why);
+            // And from here on nothing waits, or is told twice.
+            host.change();
+            host.send(json!({ "t": "save", "seq": 1, "sha": "s1" }));
+            let mut all = heard;
+            all.extend(host.until("noted"));
+            for (who, all) in [
+                ("host", all),
+                ("guest", {
+                    wait_for("the guest's", || guest.rx.len() >= 41);
+                    guest.heard()
+                }),
+            ] {
+                let seqs = all
+                    .iter()
+                    .filter(|m| m["t"] == "op")
+                    .map(|m| m["seq"].as_u64().unwrap());
+                assert_eq!(
+                    seqs.collect::<Vec<_>>(),
+                    (1..=41).collect::<Vec<_>>(),
+                    "{why} {who}"
+                );
+                let unkept = all.iter().filter(|m| m["t"] == "unkept").count();
+                assert_eq!(unkept, usize::from(who == "host"), "{why}");
+            }
+            room.plan(|p| p.stuck = false);
+            wait_for("the file to go", || !room.folder("doc").exists());
+        }
+    }
+
+    #[test]
+    fn sharing_goes_on_when_the_file_cant_be_made() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("collab"), b"in the way").unwrap();
+        let room = room(SOON, Plan::default());
+        room.server.keep_files(tmp.path().join("collab"));
+        room.server.register("doc", "t", "h");
+        let mut host = room.hello("doc", "host");
+        assert_eq!(kinds(&host.until("unkept")), ["welcome", "unkept"]);
+        host.change();
+        host.until("op");
+    }
+
+    #[test]
+    fn a_file_made_too_late_goes_again() {
+        let room = room(SOON, Plan::default());
+        let gate = Arc::new(Mutex::new(()));
+        for ended in [false, true] {
+            let held = gate.lock().unwrap();
+            let (root, theirs) = (room.root(), gate.clone());
+            let limit = if ended {
+                SOON * 4
+            } else {
+                Duration::from_millis(100)
+            };
+            room.server
+                .keep_with(limit, keep::MOST, move |head, opening| {
+                    drop(theirs.lock().unwrap());
+                    Store::create(&root, head, opening)
+                });
+            room.server.register("doc", "t", "h");
+            let mut host = room.hello("doc", "host");
+            if ended {
+                room.server.end_session("doc");
+            } else {
+                assert_eq!(kinds(&host.until("unkept")), ["welcome", "unkept"]);
+            }
+            drop(held);
+            wait_for("it to come and go", || {
+                room.root().join("lock").exists() && !room.folder("doc").exists()
+            });
+            keep::settle(SOON);
+            assert!(!room.folder("doc").exists());
+            room.server.end_session("doc");
+        }
+    }
+
+    #[test]
+    fn the_file_has_what_everyone_heard_and_goes_with_the_session() {
+        for quit in [false, true] {
+            let room = room(SOON, Plan::default());
+            room.server.keep_files(room.root());
+            let (mut host, mut guest) = room.share("doc");
+            guest.change();
+            host.until("op");
+            host.send(json!({ "t": "save", "seq": 1, "sha": "s1", "old": "s0" }));
+            host.until("noted");
+            let c = read(&room.root(), "doc");
+            assert_eq!(
+                (c.cut, c.last_seq(), c.opening.as_slice()),
+                (0, 1, &[0u8, 1, 2][..])
+            );
+            assert_eq!(
+                (c.head.path.as_deref(), c.head.sha.as_deref()),
+                (Some("/a.docx"), Some("s0"))
+            );
+            assert_eq!(
+                (c.head.client.as_str(), c.head.engine.as_str()),
+                ("host", "e")
+            );
+            assert!(matches!(
+                c.on_disk(Some("s1")),
+                OnDisk::Unnoted(1, Note::Saved { .. })
+            ));
+            // A guest can't say it was saved.
+            guest.send(json!({ "t": "saved", "seq": 1, "sha": "s1" }));
+            assert_eq!(guest.until("error").last().unwrap()["code"], "not-host");
+            host.send(json!({ "t": "saved", "seq": 1, "sha": "s1" }));
+            host.change();
+            host.until("op");
+            let c = read(&room.root(), "doc");
+            assert_eq!((c.last_seq(), c.on_disk(Some("s1"))), (2, OnDisk::Holds(1)));
+            if quit {
+                room.server.end_all();
+            } else {
+                host.bridge.disconnect(host.conn);
+            }
+            guest.until("end");
+            wait_for("the file to go", || !room.folder("doc").exists());
+        }
+    }
+
+    #[test]
+    fn a_change_nobody_heard_of_isnt_taken_when_sharing_ends() {
+        let room = room(SOON * 4, Plan::default());
+        let (mut host, mut guest) = room.share("doc");
+        guest.change();
+        guest.until("op");
+        room.plan(|p| p.stuck = true);
+        guest.change();
+        host.send(json!({ "t": "presence", "data": 1 }));
+        let mut late = room.hello("doc", "late");
+        host.send(json!({ "t": "end" }));
+        // Nor someone who came meanwhile, whose welcome has it.
+        let heard = late.until("end");
+        assert_eq!(kinds(&heard)[0], "end");
+        assert!(!heard.iter().any(|m| m.to_string().contains("steps")));
+        let heard = guest.until("end");
+        assert_eq!(kinds(&heard)[0], "end");
+        host.until("end");
+        room.plan(|p| p.stuck = false);
+        wait_for("the file to go", || !room.folder("doc").exists());
+    }
+
+    #[test]
+    fn what_waits_has_a_limit() {
+        let room = room(SOON * 4, Plan::default());
+        let (on, root) = (room.disk.clone(), room.root());
+        room.server
+            .keep_with(SOON * 4, 10_000, move |head, opening| {
+                create_on(&on, &root, head, opening)
+            });
+        let (mut host, mut guest) = room.share("doc");
+        room.plan(|p| p.stuck = true);
+        guest.change();
+        for i in 0..9 {
+            let text = "x".repeat(1000);
+            guest.send(json!({ "t": "presence", "data": [i, text] }));
+        }
+        assert_eq!(host.heard(), Vec::<Value>::new());
+        host.send(json!({ "t": "presence", "data": "y".repeat(1000) }));
+        // Nothing is lost by it, or comes out of order.
+        let told = host.until("unkept");
+        assert_eq!(told.last().unwrap()["why"], "slow");
+        assert_eq!(kinds(&told)[..2], ["op", "presence"]);
+        assert_eq!(told.len(), 11);
+        assert_eq!(kinds(&guest.until("presence")), ["op", "presence"]);
+        room.plan(|p| p.stuck = false);
+    }
+
+    #[test]
+    fn nothing_waits_for_a_connection_thats_gone() {
+        let room = room(SOON * 4, Plan::default());
+        let (mut host, mut guest) = room.share("doc");
+        room.plan(|p| p.stuck = true);
+        guest.change();
+        let waits = || {
+            let s = room.server.state.lock().unwrap();
+            s.keep.as_ref().unwrap().sessions["doc"].waits_for()
+        };
+        let here = [host.conn, guest.conn];
+        // It drops, and the relay hears of that.
+        let gone = room.hello("doc", "late");
+        assert_eq!(waits(), [host.conn, guest.conn, gone.conn].into());
+        gone.bridge.disconnect(gone.conn);
+        assert_eq!(waits(), here.into());
+        // Or the relay finds out when it comes back.
+        room.hello("doc", "late");
+        let mut again = room.hello("doc", "late");
+        assert_eq!(waits(), [host.conn, guest.conn, again.conn].into());
+        room.plan(|p| p.stuck = false);
+        assert_eq!(kinds(&again.until("welcome")), ["welcome"]);
+        host.until("op");
+        guest.until("op");
+    }
+
+    #[test]
+    fn everyone_hears_everything_in_order_on_a_slow_disk() {
+        let slow = Duration::from_millis(7);
+        let room = room(
+            SOON,
+            Plan {
+                slow,
+                ..Plan::default()
+            },
+        );
+        let (host, guest) = room.share("doc");
+        let mut people = [host, guest];
+        std::thread::scope(|s| {
+            for person in &mut people {
+                s.spawn(move || {
+                    for i in 0..200 {
+                        person.change();
+                        if i % 3 == 0 {
+                            person.send(json!({ "t": "presence", "data": i }));
+                        }
+                        if i % 20 == 0 {
+                            std::thread::sleep(Duration::from_millis(3));
+                        }
+                    }
+                });
+            }
+        });
+        for person in &mut people {
+            wait_for("all of it", || person.rx.len() >= 400 + 67);
+            let heard = person.heard();
+            let seqs = heard.iter().filter_map(|m| m["seq"].as_u64());
+            assert_eq!(seqs.collect::<Vec<_>>(), (1..=400).collect::<Vec<_>>());
+            // A caret comes after its own person's changes before it.
+            let mut made = 0;
+            for m in &heard {
+                match m["t"].as_str().unwrap() {
+                    "op" if m["client"] != person.name.as_str() => made += 1,
+                    "presence" => assert_eq!(made, m["data"].as_u64().unwrap() + 1),
+                    _ => {}
+                }
+            }
+        }
+        // Many changes to a sync, or this would have taken seconds.
+        assert!(room.disk.0.lock().unwrap().syncs < 200);
     }
 }

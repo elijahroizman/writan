@@ -327,6 +327,7 @@ pub fn run() {
             }
             if !perf_for_setup {
                 themes::watch(app.handle().clone());
+                collab::clear_left_files(app.handle());
             }
             // A second Writan.app (an old install, a target/ build, a mounted
             // disk image) shows up in Open With as another version. Unregister
@@ -474,6 +475,8 @@ pub fn run() {
             remote::pair::remote_pair_answer,
             remote::pair::remote_pair_stop,
             remote::pair::remote_pair_join,
+            remote::pair::remote_pair_agree,
+            remote::pair::remote_pair_cancel,
             remote::client::remote_bridge,
             remote::client::remote_events,
             remote::client::remote_watch,

@@ -7,6 +7,7 @@ import { discardBitmap, isCancelled, Priority } from '../engine/client'
 import type { Bitmap, Box, PageInfo } from '../engine/protocol'
 import type { DocStore } from '../engine/store'
 import type { DarkPage } from '../../../engine/pageColorMap'
+import { yieldToMain } from '../../../lib/images/mediaClient'
 import { devicePixelRatioCapped, drawBitmap } from '../engine/store'
 
 /** Biggest whole-page bitmap, in pixels (about 16 MB). */
@@ -91,8 +92,7 @@ export class PageRenderer {
           this.pageEl.dataset.loaded = 'true'
           this.pageEl.dispatchEvent(new CustomEvent('pagerendered', { bubbles: true, detail: { key: page.key, rev } }))
           if (this.params && this.wantedTiles().size === 0) this.dropTiles(() => true)
-          const index = this.store.pages.findIndex((p) => p.key === page.key)
-          if (index !== -1 && this.base && this.store.hasThumbSubscribers()) this.store.offerThumb(index, this.base, dark?.key ?? '')
+          if (this.store.hasThumbSubscribers()) void this.offerThumb(page, dark?.key ?? '')
         })
         .catch((err) => {
           if (!isCancelled(err)) console.warn(err)
@@ -105,6 +105,17 @@ export class PageRenderer {
   setVisibleRect(rect: Box | null) {
     this.visibleRect = rect
     this.scheduleTiles()
+  }
+
+  /** Makes the page's thumbnail from its drawing, after the browser has had a chance to show it. */
+  private async offerThumb(page: PageInfo, colors: string) {
+    const base = this.base
+    const rev = this.store.rev(page.key)
+    await yieldToMain()
+    // Released, or out of date: the page's next drawing offers its own.
+    if (this.destroyed || !base || this.base !== base || this.store.rev(page.key) !== rev) return
+    const index = this.store.pages.findIndex((p) => p.key === page.key)
+    if (index !== -1 && this.store.pages[index].rotation === page.rotation) await this.store.offerThumb(index, base, colors)
   }
 
   private showBase(bitmap: Bitmap, rotation: number) {

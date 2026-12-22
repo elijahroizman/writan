@@ -1,5 +1,6 @@
-/* The --md-code-* names are the colors of code in a note's source. The light ones are darker
-   shades of the same hues, 4.5:1 or more on the page. */
+/* The --md-code-* names are the colors of code, in a note's source and in the Read view. The light
+   ones are darker shades of the same hues. All are 4.5:1 or more on the page and on a code block.
+   Print uses the light ones, since paper is white in dark mode too. */
 :root[data-theme='dark'] {
   --md-code: #e4e4e4;
   --md-code-bg: #1f1f1f;
@@ -7,15 +8,20 @@
   --md-code-string: #98c379;
   --md-code-number: #d19a66;
   --md-code-name: #61afef;
+  --md-code-attr: #e5a052;
+  --md-code-type: #e5c07b;
 }
 
-:root[data-theme='light'] {
+:root[data-theme='light'],
+.md-print {
   --md-code: #24292f;
   --md-code-bg: #f1f1f1;
   --md-code-keyword: #a626a4;
   --md-code-string: #2f7530;
   --md-code-number: #8f5a00;
   --md-code-name: #2a5fd0;
+  --md-code-attr: #94500a;
+  --md-code-type: #7a5c00;
 }
 
 /* Source and preview sit in soft blocks, side by side when editing with the preview. */
@@ -404,61 +410,45 @@
   color: var(--fg-faint);
 }
 
-/* highlight.js — compact palette that works in both themes */
+/* highlight.js */
 .hljs-keyword,
 .hljs-selector-tag,
 .hljs-built_in {
-  color: #c678dd;
+  color: var(--md-code-keyword);
 }
 .hljs-string,
 .hljs-attr-value,
 .hljs-regexp {
-  color: #98c379;
+  color: var(--md-code-string);
 }
 .hljs-number,
 .hljs-literal {
-  color: #d19a66;
+  color: var(--md-code-number);
 }
 .hljs-comment,
 .hljs-quote {
-  color: var(--fg-faint);
+  color: var(--fg-muted);
   font-style: italic;
 }
 .hljs-title,
 .hljs-function .hljs-title,
 .hljs-title.function_ {
-  color: #61afef;
+  color: var(--md-code-name);
 }
 .hljs-attr,
 .hljs-attribute,
 .hljs-variable,
 .hljs-property {
-  color: #e5a052;
+  color: var(--md-code-attr);
 }
 .hljs-type,
 .hljs-class .hljs-title,
 .hljs-title.class_ {
-  color: #e5c07b;
+  color: var(--md-code-type);
 }
 .hljs-meta,
 .hljs-tag {
   color: var(--fg-muted);
-}
-
-:root[data-theme='light'] .hljs-keyword,
-:root[data-theme='light'] .hljs-built_in {
-  color: #a626a4;
-}
-:root[data-theme='light'] .hljs-string {
-  color: #50a14f;
-}
-:root[data-theme='light'] .hljs-title,
-:root[data-theme='light'] .hljs-title.function_ {
-  color: #4078f2;
-}
-:root[data-theme='light'] .hljs-number,
-:root[data-theme='light'] .hljs-literal {
-  color: #986801;
 }
 
 @media print {

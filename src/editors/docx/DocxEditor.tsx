@@ -21,6 +21,7 @@ import {
   Pencil,
   Link,
   List,
+  ListEnd,
   ListOrdered,
   Minus,
   PanelBottom,
@@ -382,7 +383,8 @@ function DocxWorkbench({
           },
           'docx.header': () => openHeaderFooter(editorRef.current, 'header'),
           'docx.footer': () => openHeaderFooter(editorRef.current, 'footer'),
-          'docx.footnote': () => insertFootnote(editorRef.current),
+          'docx.footnote': () => insertNote(editorRef.current, 'footnote'),
+          'docx.endnote': () => insertNote(editorRef.current, 'endnote'),
           'docx.update-fields': () => updateFields(editorRef.current),
           'docx.math': () => openMathModalRef.current(),
           'docx.track-changes': () => {
@@ -646,10 +648,10 @@ function openHeaderFooter(editor: WordEngine | null, position: 'header' | 'foote
   return ok
 }
 
-/** Put a footnote in at the caret, ready to type its text. Only the document's body has footnotes. */
-function insertFootnote(editor: WordEngine | null) {
+/** Put a footnote or endnote in at the caret, ready to type its text. Only the document's body has notes. */
+function insertNote(editor: WordEngine | null, kind: 'footnote' | 'endnote') {
   if (!editor) return false
-  const ok = editor.runAndReveal<boolean>({ cmd: 'insertFootnote' })
+  const ok = editor.runAndReveal<boolean>({ cmd: 'insertNote', kind })
   editor.focus()
   return ok
 }
@@ -972,7 +974,15 @@ function Inspector({
                 title={withKeys('Footnote at the caret (Esc goes back to the text)', 'docx.footnote')}
                 disabled={!pageBreak.isEnabled}
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => insertFootnote(editor)}
+                onClick={() => insertNote(editor, 'footnote')}
+              />
+              <Act
+                icon={<ListEnd size={15} />}
+                label="Endnote"
+                title={withKeys('Endnote at the caret (Esc goes back to the text)', 'docx.endnote')}
+                disabled={!pageBreak.isEnabled}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => insertNote(editor, 'endnote')}
               />
               <Act icon={<SeparatorHorizontal size={15} />} label="Page break" disabled={!pageBreak.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => pageBreak.execute()} />
               <Act
