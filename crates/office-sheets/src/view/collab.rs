@@ -820,10 +820,10 @@ impl SheetsView {
     }
 
     fn take_remove_sheet(&mut self, step: &Value, since: &[&CStep]) -> Option<CStep> {
-        if self.sheets().len() <= 1 {
+        let index = self.map_sheet(step["index"].as_u64()? as usize, since)?;
+        if !self.another_shows(index) {
             return None;
         }
-        let index = self.map_sheet(step["index"].as_u64()? as usize, since)?;
         let current = self.sheets().get(index)?;
         if fingerprint(&self.checked_sheet_struct(current)) != step["before"].as_str()? {
             return None;
@@ -847,12 +847,11 @@ impl SheetsView {
     fn take_hide_sheet(&mut self, step: &Value, since: &[&CStep]) -> Option<CStep> {
         let index = self.map_sheet(step["sheet"].as_u64()? as usize, since)?;
         let after = step["hidden"].as_bool()?;
-        let sheets = self.sheets_mut();
         // Two copies hiding the last two sheets that show would leave none.
-        if sheets.get(index)?.hidden == after || after && !sheets.iter().enumerate().any(|(i, s)| i != index && !s.hidden) {
+        if self.sheets().get(index)?.hidden == after || after && !self.another_shows(index) {
             return None;
         }
-        sheets[index].hidden = after;
+        self.sheets_mut()[index].hidden = after;
         Some(CStep::HideSheet { sheet: index, before: !after, after })
     }
 

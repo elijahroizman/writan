@@ -1086,7 +1086,7 @@ impl SheetsView {
 
     fn make_grid(&self, sheet: usize) -> Grid {
         let Some(s) = self.sheets().get(sheet) else { return Grid::default() };
-        let used = s.used_range();
+        let used = lines::end_of_use(s);
         let merges_end = s.merges.iter().map(|m| (m.end.row, m.end.col)).fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)));
         // Room for the charts and pictures too.
         let charts_end = s
@@ -1097,8 +1097,8 @@ impl SheetsView {
             .map(|a| a.to.unwrap_or(a.from))
             .fold((0, 0), |a, p| (a.0.max(p.row), a.1.max(p.col)));
         let content = (
-            used.map(|u| u.end.row.saturating_add(1)).unwrap_or(0).max(merges_end.0.saturating_add(1)).max(charts_end.0.saturating_add(1)),
-            used.map(|u| u.end.col.saturating_add(1)).unwrap_or(0).max(merges_end.1.saturating_add(1)).max(charts_end.1.saturating_add(1)),
+            used.map(|u| u.row.saturating_add(1)).unwrap_or(0).max(merges_end.0.saturating_add(1)).max(charts_end.0.saturating_add(1)),
+            used.map(|u| u.col.saturating_add(1)).unwrap_or(0).max(merges_end.1.saturating_add(1)).max(charts_end.1.saturating_add(1)),
         );
         // A size someone set, but never cutting off what's there; otherwise room to carry on.
         let (rows, cols) = match s.size {
