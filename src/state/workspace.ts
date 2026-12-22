@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type { DocKind } from '../lib/kinds'
 import { KINDS, isKnownKind, kindFromPath, stripExtension } from '../lib/kinds'
 import * as platform from '../lib/platform'
+import { isRemotePath } from '../lib/remote'
 import type { PluginInfo } from '../plugins/catalog'
 import { pluginForKind } from '../plugins/catalog'
 import { useFolder } from './folder'
@@ -291,8 +292,9 @@ async function remember(tabId: string, bytes: Uint8Array, written: boolean) {
 }
 
 /**
- * Digests of saves that failed. One may have reached the file all the same, with only its answer
- * lost (another computer, a network drive), so finding it there later isn't someone else's change.
+ * Digests of saves to another computer that failed. One may have reached the file all the same,
+ * with only its answer lost, so finding it there later isn't someone else's change. A local save
+ * that fails wrote nothing.
  */
 const unconfirmed = new Map<string, Set<string>>()
 /** At most this many a tab: with a retry a minute, a few hours. */
@@ -354,20 +356,23 @@ async function saveOver(tab: DocTab, path: string, bytes: Uint8Array, opts: Save
   }
   let guard: platform.WriteGuard = { expectedSha256: (await diskDigest(tab.id)) ?? undefined }
   let asked = false
+  let touched = 0
   for (;;) {
     try {
       return { path, digest: await write(guard) }
     } catch (err) {
       const conflict = err instanceof platform.SaveConflict || (guard.noClobber && (await platform.pathExists(path)))
       if (!conflict) {
-        rememberUnconfirmed(tab.id, await digest(bytes))
+        if (isRemotePath(path)) rememberUnconfirmed(tab.id, await digest(bytes))
         throw err
       }
     }
     const now = await currentDigest(path)
-    if (now && (unconfirmed.get(tab.id)?.has(now) || now === (await digest(bytes)))) {
-      // What's there is this tab's own.
-      guard = { expectedSha256: now }
+    // Already what this save would write.
+    if (now && now === (await digest(bytes))) return { path, digest: now }
+    // An earlier save of this tab's own, or a file that was touched but not changed.
+    if (now && (unconfirmed.get(tab.id)?.has(now) || (now === guard.expectedSha256 && touched++ < 3))) {
+      guard = { ...guard, expectedSha256: now }
       continue
     }
     if (opts.quiet) throw new platform.SaveConflict(`“${tab.title}” was changed in another app or tab. Save it yourself to choose which to keep.`)
@@ -433,6 +438,8 @@ export const autosaveHooks = {
   unchanged: (_tabId: string) => {},
   /** Save a tab now if autosave covers it. Resolves true once its changes are on disk. */
   flush: async (_tabId: string) => false,
+  /** Hold a tab's timed autosaves while a question about its changes is open; the result lets them go on. */
+  hold: (_tabId: string) => () => {},
 }
 
 /** Home's previews plug in here (see lib/previews/capture.ts) once an editor that draws one opens. */
@@ -575,9 +582,10 @@ interface WorkspaceState {
   /**
    * Save a tab. `to` saves to that path without asking. `quiet` throws on failure instead of
    * showing an error (autosave reports failures itself). `label` names this version in the
-   * file's version history.
+   * file's version history. `onlyIf` is asked once saves already in progress are over, and
+   * answers false to save nothing.
    */
-  save(id?: string, opts?: { saveAs?: boolean; to?: string; quiet?: boolean; label?: string }): Promise<boolean>
+  save(id?: string, opts?: { saveAs?: boolean; to?: string; quiet?: boolean; label?: string; onlyIf?: (tab: DocTab) => boolean }): Promise<boolean>
   /**
    * Put an earlier version back: unsaved changes are saved first (so they're in the history
    * too), then the version is saved over the file, named `label`, and the tab reloads it.
@@ -1070,7 +1078,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         }
       }
       const keeper = collabHooks.keeper(first.id)
-      if (keeper !== null && !opts?.to) {
+      if (keeper !== null && !opts?.to && !opts?.onlyIf) {
         if (!opts?.saveAs) {
           await platform.showMessage(`${keeper} has the file and saves it. Your changes are already with them. To keep a copy of your own, use Save As.`, 'Nothing to save here')
           return false
@@ -1091,7 +1099,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         try {
           const tab = get().tabs.find((t) => t.id === first.id)
           const editor = getEditor(first.id)
-          if (!tab || !editor) return false
+          if (!tab || !editor || (opts?.onlyIf && !opts.onlyIf(tab))) return false
           let path = opts?.to ?? tab.path
           const saveAsPpt = tab.kind === 'pptx' && !opts?.to && !!path && path.toLowerCase().endsWith('.ppt')
           let normalizedPpt = false
@@ -1153,15 +1161,29 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const tab = get().tabs.find((t) => t.id === id)
       if (!tab?.path) return false
       if (tab.dirty && (!(await get().save(id)) || get().tabs.find((t) => t.id === id)?.dirty)) return false
-      try {
-        await platform.writeFile(tab.path, bytes, { history: true, label })
+      const { path } = tab
+      while (saving.has(id)) await saving.get(id)
+      const job = withSaveLock(path, async () => {
+        // Keep both moved the tab to a new file, or more was typed: the version isn't for that.
+        const now = get().tabs.find((t) => t.id === id)
+        if (now?.path !== path || now.dirty) return false
+        const saved = await saveOver(now, path, bytes, { history: true, label })
+        if (!saved) return false
         await remember(id, bytes, false)
+        const title = saved.path === path ? now.title : stripExtension(platform.basename(saved.path))
+        set({ tabs: get().tabs.map((t) => (t.id === id ? { ...t, path: saved.path, title, bytes, loadId: t.loadId + 1, dirty: false, recovered: false } : t)) })
+        if (saved.path !== path) addRecent(saved.path, now.kind)
+        return true
+      })
+      saving.set(id, job.catch(() => {}))
+      try {
+        return await job
       } catch (err) {
-        await platform.showError(String(err))
+        await platform.showError(saveError(err))
         return false
+      } finally {
+        saving.delete(id)
       }
-      set({ tabs: get().tabs.map((t) => (t.id === id ? { ...t, bytes, loadId: t.loadId + 1, dirty: false, recovered: false } : t)) })
-      return true
     },
 
     revert: async (id) => {
@@ -1204,9 +1226,12 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const ask = guest ? !guestDone : !!get().tabs.find((t) => t.id === tab.id)?.dirty && !(await autosaveHooks.flush(tab.id))
       if (ask) {
         get().activate(tab.id)
+        const resume = autosaveHooks.hold(tab.id)
         const choice = await platform.askSaveChanges(tab.title)
-        if (choice === 'cancel') return false
-        if (choice === 'save' && (!(await get().save(tab.id)) || get().tabs.find((t) => t.id === tab.id)?.dirty)) return false
+        if (choice === 'cancel' || (choice === 'save' && (!(await get().save(tab.id)) || get().tabs.find((t) => t.id === tab.id)?.dirty))) {
+          resume()
+          return false
+        }
       }
       previewHooks.closing(tabId)
       const { tabs, activeId, split } = get()

@@ -25,6 +25,8 @@ const init = () => {
     raceWith: null,
     // The next write reaches the file, but its answer is lost.
     loseAnswer: false,
+    // The next write finds the file touched but not changed (another stamp, the same bytes).
+    touched: false,
     put: (path, text) => put(path, new TextEncoder().encode(text)),
     text: (path) => (fake.files.has(path) ? new TextDecoder().decode(fake.files.get(path)) : null),
   })
@@ -41,6 +43,10 @@ const init = () => {
       fake.raceWith = null
     }
     const current = fake.files.get(path)
+    if (fake.touched) {
+      fake.touched = false
+      throw '__WRITAN_CONFLICT__'
+    }
     if (h['x-no-clobber'] && current) throw 'Choose a new file name for the OCR copy.'
     if (h['x-expected-sha256'] && (!current || (await hex(current)) !== h['x-expected-sha256'])) throw '__WRITAN_CONFLICT__'
     if (h['x-keep-current']) {
@@ -114,7 +120,6 @@ try {
   check('a failed autosave tries again after about 2 seconds', second.at - first.at > 1900 && second.at - first.at < 4000, `${second.at - first.at} ms`)
   check('then after about 5', third.at - second.at > 4900 && third.at - second.at < 7500, `${third.at - second.at} ms`)
   await chip.filter({ hasText: 'Will try again' }).waitFor()
-  check('the title bar says it will try again', true)
   await picture('autosave-retry', chip)
 
   await chip.click()
@@ -162,7 +167,34 @@ try {
   await fake((f) => (f.loseAnswer = true))
   await type(' Six.')
   await waitClean()
-  check('a save whose answer was lost isn’t taken for someone else’s change', (await attempts()).length === 3 && (await dialog.count()) === 0 && (await text(a)).includes('Six.'), JSON.stringify(await attempts()))
+  check('a save whose answer was lost isn’t taken for someone else’s change', (await dialog.count()) === 0 && (await text(a)).includes('Six.'), JSON.stringify(await attempts()))
+  check('and isn’t written again', (await attempts()).length === 2, String((await attempts()).length))
+
+  await fake((f) => (f.touched = true))
+  await type(' Seven.')
+  await waitClean()
+  check('a file touched but not changed is no conflict', (await dialog.count()) === 0 && (await text(a)).includes('Seven.'))
+
+  // ── A question about unsaved changes holds the retries
+  for (const [what, ask] of [
+    ['closing', () => page.evaluate(() => void window.__workspace.useWorkspace.getState().closeTab())],
+    ['quitting', () => page.evaluate(() => window.__fake.emit('menu', 'quit'))],
+  ]) {
+    await forget()
+    await fake((f) => (f.failWrite = 'The disk is away.'))
+    await type(` Before ${what}.`)
+    await waitAttempts(1)
+    await ask()
+    await dialog.filter({ hasText: 'save the changes' }).waitFor()
+    await fake((f) => (f.failWrite = null))
+    const before = (await attempts()).length
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await page.waitForTimeout(6000)
+    check(`nothing saves behind the question while ${what}`, (await attempts()).length === before && (await activeTab()).dirty, `${before} -> ${(await attempts()).length}`)
+    await answer('Cancel')
+    await waitClean()
+    check(`Cancel lets the retry go on (${what})`, (await text(a)).includes(`Before ${what}.`))
+  }
 
   // ── Conflicts
   await forget()
@@ -191,7 +223,6 @@ try {
   const compared = await activeTab()
   check('it opens the other version as a tab with no file', compared.id !== mine.id && compared.title === 'a (on disk)' && compared.path === null, JSON.stringify(compared))
   await page.waitForFunction(() => document.querySelector('.view[data-active=true]')?.textContent.includes('Theirs.'))
-  check('which shows it', true)
   check('the tab stays unsaved', (await tabs(page)).find((t) => t.id === mine.id).dirty)
   await page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), mine.id)
 
@@ -226,16 +257,23 @@ try {
   check('Replace stops when the other version can’t be kept', (await job) === false && (await text(a)) === 'Theirs again.\n' && (await activeTab()).dirty)
   await fake((f) => (f.failKeep = null))
 
-  // Keep both, with the first name taken.
+  // Keep both, with the first name taken, and a retry of autosave waiting behind the question.
   await put('/docs/a (my version).md', 'Someone’s.\n')
+  await forget()
+  await fake((f) => (f.failWrite = 'The disk is away.'))
+  await type(' Retried.')
+  await waitAttempts(1)
+  await fake((f) => (f.failWrite = null))
   job = save()
   await dialog.waitFor()
+  await page.waitForTimeout(3000)
   await answer('Keep both')
   check('Keep both saves', await job)
   const both = await activeTab()
   check('the tab becomes the new file, under a free name', both.id === mine.id && both.path === '/docs/a (my version 2).md' && both.title === 'a (my version 2)' && !both.dirty, JSON.stringify(both))
   check('every file is as it should be', (await text(a)) === 'Theirs again.\n' && (await text('/docs/a (my version).md')) === 'Someone’s.\n' && (await text(both.path)).includes('More.'))
-  check('it can’t write over another file', (await attempts()).at(-1).noClobber)
+  await page.waitForTimeout(500)
+  check('the waiting retry doesn’t write over the original', (await text(a)) === 'Theirs again.\n' && !(await attempts()).slice(2).some((w) => w.path === a), JSON.stringify(await attempts()))
   await type(' Later.')
   await waitClean()
   check('autosave goes on in the new file', (await text(both.path)).includes('Later.') && (await text(a)) === 'Theirs again.\n')
@@ -250,6 +288,28 @@ try {
   await waitClean()
   check('a deleted file is put back only when asked', (await text(both.path)).includes('Back.'))
 
+  // ── Restoring a version
+  const r = '/docs/r.md'
+  const restore = () => page.evaluate(() => {
+    const w = window.__workspace.useWorkspace.getState()
+    return w.restoreVersion(w.activeId, new TextEncoder().encode('Restored.\n'), 'Restored')
+  })
+  await openNote(r, 'Start.\n')
+  await conflict(r, 'Mine.', 'Theirs.\n')
+  job = restore()
+  await dialog.waitFor()
+  await answer('Keep both')
+  check('restoring stops when saving first moved the tab to a new file', (await job) === false && (await text(r)) === 'Theirs.\n' && (await text('/docs/r (my version).md')).includes('Mine.'), await text(r))
+  await put('/docs/r (my version).md', 'Changed here too.\n')
+  job = restore()
+  await dialog.waitFor()
+  await answer('Cancel')
+  check('restoring over a changed file asks', (await job) === false && (await text('/docs/r (my version).md')) === 'Changed here too.\n')
+  job = restore()
+  await dialog.waitFor()
+  await answer('Replace')
+  check('and keeps what it replaces', (await job) && (await text('/docs/r (my version).md')) === 'Restored.\n' && (await fake((f) => f.kept.at(-1))) === 'Changed here too.\n')
+
   // ── A file on another computer
   const far = 'remote:k3f9x2ab:/home/eli/notes.md'
   await openNote(far, 'There.\n')
@@ -260,6 +320,12 @@ try {
   await fake((f) => (f.failWrite = null))
   await waitClean()
   check('a file on another computer is retried too', (await text(far)).includes('Here.'))
+  await fake((f) => (f.loseAnswer = true))
+  await type(' Lost.')
+  await page.waitForFunction(() => !window.__fake.loseAnswer)
+  await type(' Then more.')
+  await waitClean()
+  check('typing on after a lost answer is no conflict either', (await dialog.count()) === 0 && (await text(far)).includes('Then more.'))
   await conflict(far, ' Mine.', 'Changed there.\n')
   job = save()
   await dialog.waitFor()

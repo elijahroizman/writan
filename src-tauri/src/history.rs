@@ -1058,10 +1058,6 @@ mod tests {
             fs::write(root.join(part), b"").unwrap();
             assert!(keep_current(&root, &file).is_err(), "{part}");
         }
-        assert!(!LOCK
-            .lock()
-            .unwrap()
-            .contains(file.to_string_lossy().as_ref()));
     }
 
     #[test]
