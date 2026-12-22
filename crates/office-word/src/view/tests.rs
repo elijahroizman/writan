@@ -1015,6 +1015,26 @@ fn original_corpus_math_accents_are_drawn() {
 }
 
 #[test]
+fn text_under_a_phonetic_guide_shows_at_its_own_size() {
+    let run = |size: u32, t: &str| format!(r#"<w:r><w:rPr><w:sz w:val="{size}"/></w:rPr><w:t>{t}</w:t></w:r>"#);
+    let guide = run(12, "とう");
+    let plain = format!("<w:p><w:r><w:t>駅</w:t></w:r><w:r><w:ruby><w:rt>{guide}</w:rt><w:rubyBase><w:r><w:t>東京</w:t></w:r></w:rubyBase></w:ruby></w:r></w:p>");
+    let sized = format!(
+        "<w:p>{}<w:r><w:ruby><w:rt>{}</w:rt><w:rubyBase>{}</w:rubyBase></w:ruby></w:r></w:p>",
+        run(24, "駅"),
+        guide,
+        run(24, "東京")
+    );
+    for body in [plain, sized] {
+        let mut v = WordView::open(&markup_bytes(&body)).unwrap();
+        let items = v.paint(&mut FixedMeasurer::default(), 0).items;
+        let shown: Vec<(&str, u32)> =
+            items.iter().filter_map(|i| if let Item::Text { text, s, .. } = i { Some((text.as_str(), *s)) } else { None }).collect();
+        assert_eq!(shown, [("駅", shown[0].1), ("東京", shown[0].1)]);
+    }
+}
+
+#[test]
 fn any_selected_equation_opens_in_the_latex_editor() {
     math_font();
     let m = "http://schemas.openxmlformats.org/officeDocument/2006/math";
