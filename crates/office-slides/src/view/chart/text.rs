@@ -20,6 +20,9 @@ pub(super) struct Texts<'a> {
 /// Laid out text, ready to place.
 pub(super) struct Block {
     para: ParaBox,
+    /// The width it was laid out in, and what its longest line takes of that.
+    pub width: f64,
+    pub w: f64,
     pub h: f64,
 }
 
@@ -129,11 +132,22 @@ pub(super) fn block(ctx: &mut Ctx, runs: &[(String, StyleId)], align: Align, wid
     spec.line_gap = false;
     let layout = para::layout(ctx, &spec, width);
     let h = layout.height;
+    let w = layout.lines.iter().map(|l| l.frags.iter().map(|f| f.width).sum::<f64>()).fold(0., f64::max);
     let para = ParaBox { path: Path::top(0), spec: spec.into(), layout: layout.into(), keep: Keep::default(), y: 0. };
-    Some(Block { para, h })
+    Some(Block { para, width, w, h })
 }
 
 impl Block {
+    pub fn lines(&self) -> usize {
+        self.para.layout.lines.len().max(1)
+    }
+
+    /// The text of the first `rows` lines.
+    pub fn text_through(&self, rows: usize) -> &str {
+        let end = self.para.layout.lines.get(rows - 1).map_or(self.para.spec.text.len(), |l| l.end as usize);
+        &self.para.spec.text[..end]
+    }
+
     /// Draws the text with the layout's own left edge at `x` and its top at `y`.
     pub fn draw(&self, ctx: &mut Ctx, x: f64, y: f64, out: &mut Vec<Item>) {
         for line in &self.para.layout.lines {
