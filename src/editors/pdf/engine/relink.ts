@@ -325,19 +325,36 @@ export function parse(bytes: Uint8Array) {
   const tail = latin1(bytes.subarray(Math.max(0, bytes.length - 64)))
   const xrefAt = Number(/startxref\s+(\d+)\s+%%EOF\s*$/.exec(tail)?.[1])
   if (!Number.isInteger(xrefAt) || xrefAt <= 0 || xrefAt >= bytes.length) throw unreadable()
-  const table = latin1(bytes.subarray(xrefAt))
-  const trailerAt = table.indexOf('trailer')
-  if (!table.startsWith('xref') || trailerAt < 0) throw unreadable()
+  if (!startsWith(bytes, xrefAt, 'xref')) throw unreadable()
+  // The table, read from its bytes: a string of it, split into rows, took longer than the rest.
   const objects: { num: number; gen: number; start: number; end: number; dict?: Dict | null }[] = []
-  const rows = table.slice(4, trailerAt).trim().split(/\r?\n|\r/)
-  for (let i = 0; i < rows.length; ) {
-    const [first, count] = rows[i++].trim().split(/\s+/).map(Number)
-    if (!Number.isInteger(first) || !Number.isInteger(count)) throw unreadable()
-    for (let k = 0; k < count; k++, i++) {
-      const [offset, gen, type] = (rows[i] ?? '').trim().split(/\s+/)
-      if (type === 'n') objects.push({ num: first + k, gen: Number(gen), start: Number(offset), end: 0 })
+  let i = xrefAt + 4
+  const space = () => {
+    while (i < bytes.length && SPACE.has(bytes[i])) i++
+  }
+  const int = () => {
+    space()
+    const from = i
+    let n = 0
+    while (i < bytes.length && bytes[i] >= 0x30 && bytes[i] <= 0x39) n = n * 10 + bytes[i++] - 0x30
+    return i > from ? n : -1
+  }
+  for (space(); i < bytes.length && bytes[i] >= 0x30 && bytes[i] <= 0x39; space()) {
+    const first = int()
+    const count = int()
+    if (first < 0 || count < 0) throw unreadable()
+    for (let k = 0; k < count; k++) {
+      const offset = int()
+      const gen = int()
+      space()
+      const type = bytes[i++]
+      if (offset < 0 || gen < 0 || (type !== 0x6e && type !== 0x66)) throw unreadable()
+      if (type === 0x6e) objects.push({ num: first + k, gen, start: offset, end: 0 })
     }
   }
+  if (!startsWith(bytes, i, 'trailer')) throw unreadable()
+  const trailerAt = i - xrefAt
+  let tableText: string | undefined
   if (!objects.length) throw unreadable()
   objects.sort((a, b) => a.start - b.start)
   objects.forEach((o, i) => (o.end = objects[i + 1]?.start ?? xrefAt))
@@ -362,7 +379,8 @@ export function parse(bytes: Uint8Array) {
     const own = refOf(v) ? byNum.get(refOf(v)) : undefined
     return refs(own ? latin1(bytes.subarray(own.start, own.end)).replace(/^\s*\d+\s+\d+\s+obj/, '') : (v?.mask.startsWith('[') ? v.mask : ''))
   }
-  const catalog = dictOf(refOf(get(trailer, 'Root')))
+  const root = refOf(get(trailer, 'Root'))
+  const catalog = dictOf(root)
   /** The page objects, in order, by the page tree. */
   const pages = () => {
     const out: number[] = []
@@ -399,7 +417,35 @@ export function parse(bytes: Uint8Array) {
   const nameOf = (num: number) => decodeString(direct(get(dictOf(num) ?? EMPTY, 'T')) ?? '')
   /** The /BaseFont of a font in a /DR, or '' when it has none. */
   const baseFont = (v: Text) => (get(resolve(v) ?? EMPTY, 'BaseFont')?.mask ?? '').trim()
-  return { bytes, objects, byNum, xrefAt, table, trailerAt, trailer, dictOf, resolve, listOf, catalog, pages, topFields, nameOf, baseFont, encrypted: !!get(trailer, 'Encrypt') }
+  return {
+    bytes,
+    objects,
+    byNum,
+    xrefAt,
+    /** The table and trailer as text, read only when asked for. */
+    get table() {
+      return (tableText ??= latin1(bytes.subarray(xrefAt)))
+    },
+    trailerAt,
+    trailer,
+    dictOf,
+    resolve,
+    listOf,
+    /** The catalog, read again after `forget`. */
+    get catalog() {
+      return dictOf(root)
+    },
+    /** Read an object's dictionary again: it changed in place since (as dropXfa changes it). */
+    forget(num: number) {
+      const o = byNum.get(num)
+      if (o) o.dict = undefined
+    },
+    pages,
+    topFields,
+    nameOf,
+    baseFont,
+    encrypted: !!get(trailer, 'Encrypt'),
+  }
 }
 
 /**
@@ -629,9 +675,10 @@ export function joinFields(bytes: Uint8Array): Uint8Array {
  * readers to draw the pages from the XFA. A form with no fields of its own is only XFA and keeps
  * it, and a file that can't be read stays as it is.
  */
-export function dropXfa(bytes: Uint8Array): void {
+export function dropXfa(bytes: Uint8Array, parsed?: ReturnType<typeof parse>): void {
   try {
-    const { catalog, dictOf, listOf } = parse(bytes)
+    const p = parsed ?? parse(bytes)
+    const { catalog, dictOf, listOf } = p
     const at = catalog && entries(catalog).get('AcroForm')
     if (!at) return
     const value = get(catalog, 'AcroForm')!
@@ -641,6 +688,9 @@ export function dropXfa(bytes: Uint8Array): void {
     bytes.fill(0x20, form.start + xfa[0], form.start + xfa[2])
     const rendering = entries(catalog).get('NeedsRendering')
     if (rendering) bytes.fill(0x20, catalog.start + rendering[0], catalog.start + rendering[2])
+    // Whoever reads the file next with the same parse reads these two again.
+    if (refOf(value)) p.forget(refOf(value))
+    p.forget(refOf(get(p.trailer, 'Root')))
   } catch {
     // Left as PDFium wrote it.
   }

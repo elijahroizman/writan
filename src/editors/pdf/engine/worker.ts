@@ -17,7 +17,7 @@ import { pagesRemoved } from './pages'
 import { recoverFile } from './recover'
 import { Priority } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
-import { ALIAS, dropXfa, joinFields, prepareImport } from './relink'
+import { ALIAS, dropXfa, joinFields, parse, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
 import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageTextStats, Request, Response } from './protocol'
@@ -2801,10 +2801,24 @@ function isSigned(): boolean {
 async function save(): Promise<ArrayBuffer> {
   settleDrawings()
   let bytes = saveDocument(ctx().docPtr)
-  if (xfaStale) dropXfa(bytes)
-  if (joinOnSave) bytes = joinFields(bytes)
   const pages = doc!.pages
-  if (removedPages.size || pages.length !== openedPages.length || pages.some((p, i) => p.objectNumber !== openedPages[i])) bytes = await pagesRemoved(bytes, { removed: removedPages, restored: restoredPages, opened: openedPages, current: pages.map((p) => p.objectNumber) }, openPassword)
+  const moved = removedPages.size || pages.length !== openedPages.length || pages.some((p, i) => p.objectNumber !== openedPages[i])
+  // One reading of the file serves both steps that need one here, while the bytes stay in place.
+  let parsed: ReturnType<typeof parse> | undefined
+  if (xfaStale && moved) {
+    try {
+      parsed = parse(bytes)
+    } catch {
+      // Each step reads it itself, and gives up.
+    }
+  }
+  if (xfaStale) dropXfa(bytes, parsed)
+  if (joinOnSave) {
+    const joined = joinFields(bytes)
+    if (joined !== bytes) parsed = undefined
+    bytes = joined
+  }
+  if (moved) bytes = await pagesRemoved(bytes, { removed: removedPages, restored: restoredPages, opened: openedPages, current: pages.map((p) => p.objectNumber) }, openPassword, parsed)
   return trimmed(bytes)
 }
 
