@@ -43,7 +43,7 @@ pub fn to_unicode<'a>(font: &str, text: &'a str) -> std::borrow::Cow<'a, str> {
     text.chars().map(|c| unicode(font, c).unwrap_or(c)).collect::<String>().into()
 }
 
-const SYMBOL: [&str; 14] = [
+static SYMBOL: [&str; 14] = [
     " !∀#∃%&∋()∗+,−./",
     "0123456789:;<=>?",
     "≅ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟ",
@@ -60,7 +60,7 @@ const SYMBOL: [&str; 14] = [
     "�⟩∫⌠⎮⌡⎞⎟⎠⎤⎥⎦⎫⎬⎭�",
 ];
 
-const WINGDINGS: [&str; 14] = [
+static WINGDINGS: [&str; 14] = [
     " ✏✂✁👓🔔📖🕯☎✆✉✉📪📫📬📭",
     "📁📂📄📄📄🗄⌛⌨🖱🖲💻🖴💾💾✇✍",
     "✍✌👌👍👎☜☞☟✋🖐☺😐☹💣☠⚐",
@@ -77,7 +77,7 @@ const WINGDINGS: [&str; 14] = [
     "⇨⇧⇩⇔⇕⇖⇗⇙⇘▭▫✗✓☒☑�",
 ];
 
-const WINGDINGS_2: [&str; 14] = [
+static WINGDINGS_2: [&str; 14] = [
     " 🖊🖋🖌🖍✄✀🕾🕽🗅🗆🗇🗈🗉🗊🗋",
     "🗌🗍📋🗑🗔🖵🖶🖷🖸🖭🖯🖱🖒🖓🖘🖙",
     "🖚🖛👈👉🖜🖝🖞🖟🖠🖡👆👇🖢🖣🖑✗",
@@ -94,7 +94,7 @@ const WINGDINGS_2: [&str; 14] = [
     "✹🟃🟇✯🟍🟔⯌⯍※⁂������",
 ];
 
-const WINGDINGS_3: [&str; 14] = [
+static WINGDINGS_3: [&str; 14] = [
     " ←→↑↓↖↗↙↘←→↑↓↖↘↑",
     "↓↔↕←→↑↓↓←→←→←→←→",
     "⮐⮑⮒⮓←←⭾⭿←→↑↓⮏⮍←→",
@@ -111,7 +111,7 @@ const WINGDINGS_3: [&str; 14] = [
     "↓���������������",
 ];
 
-const WEBDINGS: [&str; 14] = [
+static WEBDINGS: [&str; 14] = [
     " 🕷🕸🕲🕶🏆🎖🖇🗨🗩🗰🗱🌶🎗🙾🙼",
     "_🗖🗗◀▶▲▼⏪⏩⏮⏭⏸■●🗚🗳",
     "🛠🏗🏘🏙🏚🏜🏭🏛🏠🏖🏝🛣🔍🏔👁👂",
