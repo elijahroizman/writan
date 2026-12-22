@@ -41,9 +41,9 @@ use tungstenite::protocol::WebSocketConfig;
 use super::codes::{self, Found, SharedCodes};
 use super::keep::{self, Done, Keeper};
 use super::mcp::{self, Mcp, SharedMcp};
-use super::relay::{Bytes, ConnId, Outgoing, Policy, Relay, Seat, MAX_FRAME};
+use super::relay::{Bytes, ConnId, Outgoing, Policy, Relay, Seat, Utf8Bytes, MAX_FRAME};
 use super::socket::{pump, runtime, Cmd, Incoming};
-use super::store::{Head, OpenError, Record, Store, StoreError};
+use super::store::{Contents, Head, Note, OpenError, Record, Store, StoreError};
 
 /// A connection must finish its handshake and send its hello within this long.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -64,6 +64,8 @@ struct Keep {
     /// The longest anything waits for the disk, and how many bytes may.
     limit: Duration,
     most: usize,
+    /// How long after a file failed the next is tried.
+    again: Duration,
     sessions: HashMap<String, Keeper>,
     state: Weak<Mutex<State>>,
     runtime: tokio::runtime::Handle,
@@ -138,7 +140,10 @@ impl State {
         if !self.relay.has_session(session) {
             if let Some(mut keeper) = keep.sessions.remove(session) {
                 let (store, waited) = keeper.give_up();
-                keep::remove(store);
+                match out.contains(&Outgoing::Note(Note::End)) {
+                    true => keep::remove(store),
+                    false => keep::pause(store),
+                }
                 self.dispatch(keep::after_the_end(waited));
             }
             return self.dispatch(out);
@@ -187,7 +192,12 @@ impl State {
         let Some((head, opening)) = self.relay.head(session) else {
             return false;
         };
-        keep.sessions.insert(session.to_owned(), Keeper::new());
+        let mut keeper = Keeper::new();
+        if let Some(code) = self.relay.code(session) {
+            // It came before the document did.
+            let _ = keeper.add(Record::Note(code), Keep::done(&keep.state, session));
+        }
+        keep.sessions.insert(session.to_owned(), keeper);
         let (create, state) = (keep.create.clone(), keep.state.clone());
         keep::spawn(move || make_file(&*create, &state, &head, &opening));
         true
@@ -212,11 +222,22 @@ impl State {
         let Some((keeper, done)) = keep.and_then(|k| {
             let done = Keep::done(&k.state, session);
             let keeper = k.sessions.get_mut(session)?;
-            keeper.is_opening().then_some((keeper, done))
+            (keeper.is_opening() || keeper.is_again()).then_some((keeper, done))
         }) else {
             return Some(store);
         };
+        if keeper.is_again() {
+            keeper.catch_up(store);
+            let mut notes = self.relay.notes(session).into_iter();
+            let added = notes.try_for_each(|note| keeper.add(Record::Note(note), &done));
+            let mut changes = self.relay.changes(session, 0);
+            let added = added.and_then(|()| changes.try_for_each(|op| keeper.change(op, &done)));
+            drop(changes);
+            self.kept(session, 1, added);
+            return None;
+        }
         let opened = keeper.opened(store, done);
+        self.relay.set_kept(session, true);
         self.kept(session, 1, opened);
         None
     }
@@ -228,7 +249,13 @@ impl State {
         }
         let keep = self.keep.as_mut();
         if let Some(keeper) = keep.and_then(|k| k.sessions.get_mut(session)) {
-            let ready = keeper.kept(n);
+            let mut ready = keeper.kept(n);
+            if keeper.caught_up() {
+                self.relay.set_kept(session, true);
+                let kept = Utf8Bytes::from_static(r#"{"t":"kept"}"#);
+                let host = self.relay.host_conn(session);
+                ready.extend(host.map(|host| Outgoing::Send(host, kept)));
+            }
             self.dispatch(ready);
         }
     }
@@ -236,11 +263,18 @@ impl State {
     /// Goes on sharing without a file, and tells the host's page.
     fn unkept(&mut self, session: &str, e: &StoreError) {
         let Some(keep) = &mut self.keep else { return };
-        let Some(keeper) = keep.sessions.get_mut(session).filter(|k| !k.is_off()) else {
+        let failed = |k: &&mut Keeper| !k.is_off() || k.is_again();
+        let Some(keeper) = keep.sessions.get_mut(session).filter(failed) else {
             return;
         };
         let (store, mut out) = keeper.give_up();
         keep::remove(store);
+        // One that's too big stays so.
+        if *e != StoreError::TooBig {
+            let again = keep_again(keep.state.clone(), session.to_owned(), keep.again);
+            keep.runtime.spawn(again);
+        }
+        self.relay.set_kept(session, false);
         if let Some(host) = self.relay.host_conn(session) {
             let text = serde_json::json!({ "t": "unkept", "why": keep::why(e) });
             out.push(Outgoing::Send(host, text.to_string().into()));
@@ -259,6 +293,22 @@ fn make_file(create: &Create, state: &Weak<Mutex<State>>, head: &Head, opening: 
     };
     if let Some(store) = unused {
         let _ = store.end().delete();
+    }
+}
+
+/// Tries another file for a session that goes on without one.
+async fn keep_again(state: Weak<Mutex<State>>, session: String, again: Duration) {
+    tokio::time::sleep(again).await;
+    let Some(state) = state.upgrade() else { return };
+    let mut s = state.lock().unwrap();
+    let Some((head, opening)) = s.relay.head(&session) else {
+        return;
+    };
+    let Some(keep) = &mut s.keep else { return };
+    let keeper = keep.sessions.get_mut(&session);
+    if keeper.is_some_and(Keeper::again) {
+        let (create, state) = (keep.create.clone(), keep.state.clone());
+        keep::spawn(move || make_file(&*create, &state, &head, &opening));
     }
 }
 
@@ -323,6 +373,11 @@ impl RelayBridge {
     pub fn seat(&self, session: &str, seat: &str) -> Option<Seat> {
         let s = self.state.lock().unwrap();
         s.relay.seat(session, seat).cloned()
+    }
+
+    /// See `Relay::is_paused`.
+    pub fn is_paused(&self, session: &str) -> bool {
+        self.state.lock().unwrap().relay.is_paused(session)
     }
 
     pub fn handle(&self, conn: ConnId, text: &str) {
@@ -435,21 +490,26 @@ impl Server {
 
     /// Keeps every session shared from now on in a file in `root` (`keep.rs`).
     pub fn keep_files(&self, root: PathBuf) {
-        self.keep_with(keep::LIMIT, keep::MOST, move |head, opening| {
-            Store::create(&root, head, opening)
-        });
+        self.keep_with(
+            keep::LIMIT,
+            keep::MOST,
+            keep::AGAIN,
+            move |head, opening| Store::create(&root, head, opening),
+        );
     }
 
     fn keep_with(
         &self,
         limit: Duration,
         most: usize,
+        again: Duration,
         create: impl Fn(&Head, &[u8]) -> Result<Store, OpenError> + Send + Sync + 'static,
     ) {
         self.state.lock().unwrap().keep = Some(Keep {
             create: Arc::new(create),
             limit,
             most,
+            again,
             sessions: HashMap::new(),
             state: Arc::downgrade(&self.state),
             runtime: runtime(),
@@ -468,6 +528,15 @@ impl Server {
     /// A six-digit code guests find `found.session` with, until it ends.
     pub fn add_code(&self, found: Found) -> Result<String, String> {
         self.codes.lock().unwrap().add(found)
+    }
+
+    /// The code it had before a pause, if that's still free.
+    pub fn add_code_again(&self, old: &str, found: Found) -> Result<String, String> {
+        let mut codes = self.codes.lock().unwrap();
+        match codes.add_again(old, &found) {
+            true => Ok(old.to_owned()),
+            false => codes.add(found),
+        }
     }
 
     /// Gives a session another code. The old one finds nobody any more.
@@ -505,16 +574,60 @@ impl Server {
         state.pass(session, out);
     }
 
-    /// Ends every session (see `Relay::end_all`).
-    pub fn end_all(&self) {
-        self.codes.lock().unwrap().clear();
+    /// The host is gone for now: see `Relay::pause_session`. Whether the session can go on.
+    pub fn pause_session(&self, session: &str) -> bool {
+        self.codes.lock().unwrap().remove_session(session);
         let mut state = self.state.lock().unwrap();
-        let out = state.relay.end_all();
-        let kept = state.keep.iter().flat_map(|k| k.sessions.keys().cloned());
-        for session in kept.collect::<Vec<_>>() {
-            state.pass(&session, Vec::new());
+        let out = state.relay.pause_session(session);
+        state.pass(session, out);
+        state.relay.is_paused(session)
+    }
+
+    /// Pauses every session, as when the app quits. Those that can go on.
+    pub fn pause_all(&self) -> Vec<String> {
+        let mut sessions = self.state.lock().unwrap().relay.session_ids();
+        sessions.retain(|session| self.pause_session(session));
+        sessions
+    }
+
+    /// See `Relay::forget`.
+    pub fn forget(&self, session: &str) {
+        self.state.lock().unwrap().relay.forget(session);
+    }
+
+    /// Whether nothing is shared, nor paused since this server started.
+    pub fn is_idle(&self) -> bool {
+        self.state.lock().unwrap().relay.is_idle()
+    }
+
+    /// Goes on with a session from its file. False when it's shared already.
+    pub fn resume(&self, store: Store, contents: &Contents) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if !state.relay.restore(contents) {
+            return false;
         }
-        state.dispatch(out);
+        let changes = state.relay.changes(&contents.head.session, 0).count();
+        let keeper = Keeper::resumed(store, changes);
+        let session = contents.head.session.clone();
+        if let Some(keep) = &mut state.keep {
+            keep.sessions.insert(session, keeper);
+        }
+        true
+    }
+
+    /// Something for a session's file, beside what the relay puts there.
+    pub fn note(&self, session: &str, note: Note) {
+        let mut state = self.state.lock().unwrap();
+        let out = match note {
+            Note::Code { .. } => state.relay.publish(session, note),
+            note => vec![Outgoing::Note(note)],
+        };
+        state.pass(session, out);
+    }
+
+    /// See `Relay::code`.
+    pub fn code(&self, session: &str) -> Option<Note> {
+        self.state.lock().unwrap().relay.code(session)
     }
 
     pub fn session_count(&self) -> usize {
@@ -1371,11 +1484,16 @@ mod file_tests {
     }
 
     fn room(limit: Duration, plan: Plan) -> Room {
+        room_again(limit, plan, keep::AGAIN)
+    }
+
+    /// `room`, trying another file that soon after one failed.
+    fn room_again(limit: Duration, plan: Plan, again: Duration) -> Room {
         let tmp = tempfile::tempdir().unwrap();
         let server = Server::start(Policy::Registered, &[0]).unwrap();
         let disk = Fake(Arc::new(Mutex::new(plan)));
         let (root, on) = (tmp.path().join("collab"), disk.clone());
-        server.keep_with(limit, keep::MOST, move |head, opening| {
+        server.keep_with(limit, keep::MOST, again, move |head, opening| {
             create_on(&on, &root, head, opening)
         });
         Room { server, disk, tmp }
@@ -1487,11 +1605,7 @@ mod file_tests {
         std::fs::create_dir_all(&to).unwrap();
         let from = root.join(format!("host-{session}"));
         std::fs::copy(from.join("log"), to.join("log")).unwrap();
-        let opened = Store::open(
-            &tmp.path().join("collab"),
-            super::super::store::Role::Host,
-            session,
-        );
+        let opened = Store::open(&tmp.path().join("collab"), session);
         opened.unwrap().1
     }
 
@@ -1560,7 +1674,7 @@ mod file_tests {
             assert_eq!(told["why"], why);
             // And from here on nothing waits, or is told twice.
             host.change();
-            host.send(json!({ "t": "save", "seq": 1, "sha": "s1" }));
+            host.send(json!({ "t": "save", "seq": 1, "sha": "s1", "path": "/a.docx" }));
             let mut all = heard;
             all.extend(host.until("noted"));
             for (who, all) in [
@@ -1613,7 +1727,7 @@ mod file_tests {
                 Duration::from_millis(100)
             };
             room.server
-                .keep_with(limit, keep::MOST, move |head, opening| {
+                .keep_with(limit, keep::MOST, keep::AGAIN, move |head, opening| {
                     drop(theirs.lock().unwrap());
                     Store::create(&root, head, opening)
                 });
@@ -1642,7 +1756,9 @@ mod file_tests {
             let (mut host, mut guest) = room.share("doc");
             guest.change();
             host.until("op");
-            host.send(json!({ "t": "save", "seq": 1, "sha": "s1", "old": "s0" }));
+            host.send(
+                json!({ "t": "save", "seq": 1, "sha": "s1", "path": "/a.docx", "old": "s0" }),
+            );
             host.until("noted");
             let c = read(&room.root(), "doc");
             assert_eq!(
@@ -1658,19 +1774,22 @@ mod file_tests {
                 ("host", "e")
             );
             assert!(matches!(
-                c.on_disk(Some("s1")),
+                c.on_disk("/a.docx", Some("s1")),
                 OnDisk::Unnoted(1, Note::Saved { .. })
             ));
             // A guest can't say it was saved.
-            guest.send(json!({ "t": "saved", "seq": 1, "sha": "s1" }));
+            guest.send(json!({ "t": "saved", "seq": 1, "sha": "s1", "path": "/a.docx" }));
             assert_eq!(guest.until("error").last().unwrap()["code"], "not-host");
-            host.send(json!({ "t": "saved", "seq": 1, "sha": "s1" }));
+            host.send(json!({ "t": "saved", "seq": 1, "sha": "s1", "path": "/a.docx" }));
             host.change();
             host.until("op");
             let c = read(&room.root(), "doc");
-            assert_eq!((c.last_seq(), c.on_disk(Some("s1"))), (2, OnDisk::Holds(1)));
+            assert_eq!(
+                (c.last_seq(), c.on_disk("/a.docx", Some("s1"))),
+                (2, OnDisk::Holds(1))
+            );
             if quit {
-                room.server.end_all();
+                room.server.end_session("doc");
             } else {
                 host.bridge.disconnect(host.conn);
             }
@@ -1706,7 +1825,7 @@ mod file_tests {
         let room = room(SOON * 4, Plan::default());
         let (on, root) = (room.disk.clone(), room.root());
         room.server
-            .keep_with(SOON * 4, 10_000, move |head, opening| {
+            .keep_with(SOON * 4, 10_000, keep::AGAIN, move |head, opening| {
                 create_on(&on, &root, head, opening)
             });
         let (mut host, mut guest) = room.share("doc");
@@ -1884,5 +2003,268 @@ mod file_tests {
         let log = std::fs::read(room.folder("doc").join("log")).unwrap();
         let has = |s: &str| log.windows(s.len()).any(|w| w == s.as_bytes());
         assert!(!has("lee's seat") && !has("lee's key"));
+    }
+
+    // ── Pausing and going on ──
+
+    /// `room`, on this computer's own disk.
+    fn real_room() -> Room {
+        let room = room(SOON, Plan::default());
+        room.server.keep_files(room.root());
+        room
+    }
+
+    fn a_code() -> Note {
+        Note::Code {
+            code: "012345".into(),
+            key: "k".into(),
+            secret: None,
+            url: None,
+        }
+    }
+
+    /// Writan starts again on the same folder, with this session going on.
+    fn restarted(root: &Path, session: &str) -> Server {
+        let server = Server::start(Policy::Registered, &[0]).unwrap();
+        server.keep_files(root.to_owned());
+        let by = Clock::now() + SOON;
+        let (store, contents) = loop {
+            match Store::open(root, session) {
+                Ok(opened) => break opened,
+                Err(OpenError::Busy) if Clock::now() < by => {
+                    std::thread::sleep(Duration::from_millis(1))
+                }
+                Err(e) => panic!("{e:?}"),
+            }
+        };
+        assert!(server.resume(store, &contents));
+        server
+    }
+
+    /// A copy says hello to `server`, with `extra`.
+    fn come(server: &Server, name: &str, seat: Option<&str>, extra: Value) -> Person {
+        let bridge = server.bridge();
+        let seat = seat.map(super::super::relay::hashed);
+        let (conn, rx) = bridge.connect_guest("doc", seat);
+        let mut hello =
+            json!({ "t": "hello", "v": 1, "token": "t", "client": name, "clientKey": name });
+        let hello_map = hello.as_object_mut().unwrap();
+        hello_map.extend(extra.as_object().unwrap().clone());
+        bridge.handle(conn, &hello.to_string());
+        Person {
+            bridge,
+            conn,
+            rx,
+            name: name.into(),
+            made: 0,
+        }
+    }
+
+    #[test]
+    fn a_paused_document_goes_on_where_it_was_with_the_same_people() {
+        use super::super::relay::hashed;
+        let room = real_room();
+        let root = room.root();
+        room.server.register("doc", "t", "h");
+        // The code comes before the document does.
+        room.server.note("doc", a_code());
+        let mut host = room.hello("doc", "host");
+        host.until("welcome");
+        let bridge = room.server.bridge();
+        for (seat, name) in [("lee", "Lee"), ("kim", "Kim"), ("max", "Max")] {
+            assert!(bridge.let_in("doc", &hashed(seat), name));
+        }
+        let mut lee = come(&room.server, "lee", Some("lee"), json!({}));
+        let mut kim = come(&room.server, "kim", Some("kim"), json!({}));
+        let epoch = lee.until("welcome")[0]["epoch"].clone();
+        lee.change();
+        host.change();
+        let first = lee.until("op");
+        wait_for("both", || host.rx.len() >= 4);
+        let h = first.iter().find(|m| m["seq"] == 1).unwrap()["h"].clone();
+        room.server.remove("doc", &hashed("kim"));
+        kim.until("end");
+
+        // Everyone hears that it's paused, not that it's over.
+        assert!(room.server.pause_session("doc"));
+        assert_eq!(kinds(&lee.until("pause")).last(), Some(&"close"));
+        assert!(!room.server.has_session("doc") && !room.server.is_idle());
+        assert!(bridge.is_paused("doc"));
+        assert!(bridge.seat("doc", &hashed("kim")).unwrap().removed);
+        assert!(!bridge.seat("doc", &hashed("lee")).unwrap().removed);
+
+        let server = restarted(&root, "doc");
+        assert_eq!(server.code("doc"), Some(a_code()));
+        let mut host = come(&server, "host2", None, json!({ "hostKey": "h" }));
+        let welcome = host.until("welcome").remove(0);
+        assert_eq!(welcome["snapshot"], "AAEC");
+        assert_eq!(welcome["ops"].as_array().unwrap().len(), 2);
+        // Who can come back, and be removed: not who was, nor who never came.
+        let away = json!([{ "client": "lee", "name": "Lee" }]);
+        assert_eq!(welcome["away"], away);
+        // Lee gets what was missed, and a change that was sent before the pause counts once.
+        let back = json!({ "since": 1, "epoch": epoch, "h": h });
+        let mut lee = come(&server, "lee", Some("lee"), back);
+        let welcome = lee.until("welcome").remove(0);
+        assert_eq!(welcome["ops"].as_array().unwrap().len(), 1);
+        lee.change();
+        let again = lee.until("op").pop().unwrap();
+        assert_eq!((&again["seq"], &again["id"]), (&json!(1), &json!("lee:1")));
+        lee.change();
+        let next = lee.until("op").pop().unwrap();
+        assert_eq!(next["seq"], 3, "{next}");
+        for (seat, client) in [("kim", "kim"), ("nobody", "x")] {
+            let mut turned_away = come(&server, client, Some(seat), json!({}));
+            assert_eq!(turned_away.until("error")[0]["code"], "removed");
+        }
+        // Nobody takes someone else's place.
+        let mut other = come(&server, "lee", Some("max"), json!({ "clientKey": "max" }));
+        assert_eq!(other.until("error")[0]["code"], "bad-message");
+        // And once more, after a crash this time.
+        host.until("op");
+        assert_eq!(read(&root, "doc").last_seq(), 3);
+    }
+
+    /// Whatever the log holds after a crash at any byte, the document goes on from what was there
+    /// then: every copy can tell whether it had more.
+    #[test]
+    fn a_crash_at_any_byte_of_the_log_leaves_a_document_that_goes_on() {
+        let room = real_room();
+        room.server.register("doc", "t", "h");
+        room.server.note("doc", a_code());
+        let mut host = room.hello("doc", "host");
+        host.until("welcome");
+        assert!(room
+            .server
+            .bridge()
+            .let_in("doc", &super::super::relay::hashed("lee"), "Lee"));
+        let mut lee = come(&room.server, "lee", Some("lee"), json!({}));
+        let epoch = lee.until("welcome")[0]["epoch"].clone();
+        for _ in 0..3 {
+            lee.change();
+        }
+        wait_for("the changes", || lee.rx.len() >= 3);
+        let last = lee.heard().pop().unwrap();
+        host.send(
+            json!({ "t": "save", "id": 1, "seq": 3, "sha": "s1", "old": "s0", "path": "/a.docx" }),
+        );
+        host.until("noted");
+        let log = std::fs::read(room.folder("doc").join("log")).unwrap();
+        let head = 8 + u32::from_be_bytes(log[..4].try_into().unwrap()) as usize;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("collab");
+        let folder = root.join("host-doc");
+        let mut seen = std::collections::BTreeSet::new();
+        for end in head..=log.len() {
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("log"), &log[..end]).unwrap();
+            let (_store, contents) = Store::open(&root, "doc").unwrap();
+            let mut relay = Relay::new(Policy::Registered);
+            assert!(relay.restore(&contents));
+            let seq = contents.last_seq();
+            let had = relay.changes("doc", 0).count() as u64;
+            assert_eq!(had, seq, "at {end}");
+            // The host opens it, and Lee comes back having seen everything.
+            relay.connect(1, "doc");
+            let hello =
+                json!({ "t": "hello", "v": 1, "token": "t", "client": "h2", "hostKey": "h" });
+            let out = relay.handle(1, &hello.to_string());
+            assert!(
+                matches!(&out[1], Outgoing::Send(1, m) if m.contains("welcome")),
+                "{out:?}"
+            );
+            if relay
+                .seat("doc", &super::super::relay::hashed("lee"))
+                .is_some()
+            {
+                relay.connect_guest(2, "doc", Some(super::super::relay::hashed("lee")));
+                let back = json!({ "t": "hello", "v": 1, "token": "t", "client": "lee", "clientKey": "lee", "since": 3, "epoch": epoch, "h": last["h"] });
+                let out = format!("{:?}", relay.handle(2, &back.to_string()));
+                let whole = seq == 3;
+                assert_eq!(out.contains("welcome"), whole, "at {end}: {out}");
+                assert_eq!(out.contains("resync-required"), !whole, "at {end}: {out}");
+            }
+            seen.insert(seq);
+        }
+        assert_eq!(seen, [0, 1, 2, 3].into());
+    }
+
+    #[test]
+    fn a_document_that_cant_go_on_ends_instead() {
+        // Only agents were in it.
+        let first = room(SOON, Plan::default());
+        let (_host, mut guest) = first.share("doc");
+        assert!(!first.server.pause_session("doc"));
+        assert_eq!(kinds(&guest.until("end")), ["end", "close"]);
+        assert!(first.server.is_idle());
+        wait_for("the file to go", || !first.folder("doc").exists());
+        // Its file failed.
+        let second = room(SOON * 4, Plan::default());
+        let (mut host, mut guest) = second.share("doc");
+        second.server.note("doc", a_code());
+        second.plan(|p| p.bad_sync = Some(p.syncs + 1));
+        host.change();
+        host.until("unkept");
+        second.server.note("doc", a_code());
+        assert!(!second.server.pause_session("doc"));
+        guest.until("end");
+        wait_for("the file to go", || !second.folder("doc").exists());
+    }
+
+    #[test]
+    fn a_document_whose_file_failed_gets_another_with_everything_in_it() {
+        use super::super::relay::hashed;
+        let room = room_again(SOON * 4, Plan::default(), Duration::from_millis(50));
+        let (mut host, mut guest) = room.share("doc");
+        room.server.note("doc", a_code());
+        let bridge = room.server.bridge();
+        assert!(bridge.let_in("doc", &hashed("lee"), "Lee"));
+        let _lee = come(&room.server, "lee", Some("lee"), json!({}));
+        for t in ["save", "saved"] {
+            host.send(json!({ "t": t, "id": 1, "seq": 0, "sha": "s1", "path": "/b.docx" }));
+        }
+        // It stays full for a while, and nobody waits for that.
+        room.plan(|p| p.room = Some(p.bytes.len()));
+        guest.change();
+        host.until("unkept");
+        let began = Clock::now();
+        for _ in 0..20 {
+            guest.change();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        wait_for("the changes", || guest.rx.len() >= 21);
+        assert!(began.elapsed() < Duration::from_secs(2));
+        room.plan(|p| {
+            p.room = None;
+            p.bytes.clear();
+        });
+        host.until("kept");
+        guest.change();
+        guest.until("op");
+        let all = room
+            .server
+            .state
+            .lock()
+            .unwrap()
+            .relay
+            .changes("doc", 0)
+            .count();
+        assert!(room.server.pause_session("doc"), "it can go on again");
+
+        // What's in the new file is what the document was.
+        keep::settle(SOON);
+        let root = room.root();
+        let log = room.folder("doc").join("log");
+        let mut whole = std::fs::read(&log).unwrap();
+        whole.extend(&room.disk.0.lock().unwrap().bytes);
+        std::fs::write(&log, whole).unwrap();
+        let contents = read(&root, "doc");
+        assert_eq!(contents.last_seq(), all as u64);
+        assert_eq!(contents.on_disk("/b.docx", Some("s1")), OnDisk::Holds(0));
+        let server = restarted(&root, "doc");
+        assert_eq!(server.code("doc"), Some(a_code()));
+        assert!(server.bridge().seat("doc", &hashed("lee")).is_some());
+        assert_eq!(server.seat_of("doc", "lee"), Some(hashed("lee")));
     }
 }

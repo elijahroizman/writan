@@ -111,6 +111,15 @@ pub(crate) fn random_code() -> Result<String, String> {
 }
 
 impl Codes {
+    /// The code a session had before, answered with `found`. False when something else has it now.
+    pub fn add_again(&mut self, code: &str, found: &Found) -> bool {
+        let free = is_local(code) && !self.by_code.contains_key(code);
+        if free {
+            self.by_code.insert(code.to_owned(), found.clone());
+        }
+        free
+    }
+
     /// A new code for a session, unlike any other here, answered with `found`.
     pub fn add(&mut self, found: Found) -> Result<String, String> {
         loop {

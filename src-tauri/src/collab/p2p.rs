@@ -27,6 +27,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -36,7 +37,7 @@ use base64::Engine;
 use iroh::endpoint::{
     presets, Connection, Incoming, PortmapperConfig, QuicTransportConfig, RecvStream, SendStream,
 };
-use iroh::{Endpoint, EndpointAddr, EndpointId};
+use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 
@@ -45,6 +46,7 @@ use super::directory;
 use super::relay::{hashed, Bytes, Seat, BINARY_MAGIC, MAX_FRAME};
 use super::server::RelayBridge;
 use super::socket::{Cmd, WRITE_TIMEOUT};
+use super::store::Note;
 use words::{dial_error, refusal, GuestSide, HostSide, HUNG_UP, NO_WORDS, UNEXPECTED};
 
 /// The browser's guest compiles this file too, and formats it.
@@ -271,7 +273,7 @@ fn is_false(v: &bool) -> bool {
 /// The host's answers to it: for a person without a seat, `commit`, which they answer with a
 /// `Reveal`; `waiting` while the host decides, with that person's `value`; then `ok` with the token
 /// (and for a person, their seat). Or `error` (`no-session`, `expired`, `no-seat`, `version`,
-/// `busy`, `tries`, `denied`, `timeout`, `bad-message`), which guests have their own words for (`refusal`),
+/// `paused`, `removed`, `busy`, `tries`, `denied`, `timeout`, `bad-message`), which guests have their own words for (`refusal`),
 /// and `message`, which guests from before the two words show as it is.
 #[derive(Serialize, Deserialize, Default)]
 struct Answer {
@@ -324,9 +326,46 @@ pub trait HostEvents: Send + Sync + 'static {
 }
 
 /// The directory's room for a session, which only its secret changes.
-struct Room {
-    url: String,
-    secret: String,
+#[derive(Clone)]
+pub struct Room {
+    pub url: String,
+    pub secret: String,
+}
+
+/// How people join a session: its code, the key that stands for, and the directory's room for it.
+/// A code for the local network has none.
+#[derive(Clone)]
+pub struct Listing {
+    pub code: String,
+    pub key: String,
+    pub room: Option<Room>,
+}
+
+impl Listing {
+    /// As the session's file has it.
+    pub fn note(&self) -> Note {
+        let room = self.room.as_ref();
+        Note::Code {
+            code: self.code.clone(),
+            key: self.key.clone(),
+            secret: room.map(|r| r.secret.clone()),
+            url: room.map(|r| r.url.clone()),
+        }
+    }
+
+    pub fn from_note(note: Note) -> Option<Listing> {
+        let Note::Code {
+            code,
+            key,
+            secret,
+            url,
+        } = note
+        else {
+            return None;
+        };
+        let room = secret.zip(url).map(|(secret, url)| Room { url, secret });
+        Some(Listing { code, key, room })
+    }
 }
 
 struct Entry {
@@ -390,8 +429,10 @@ impl P2pHost {
         bridge: RelayBridge,
         events: Arc<dyn HostEvents>,
         build: Build,
+        key: SecretKey,
     ) -> Result<Self, String> {
         let endpoint = Endpoint::builder(presets::N0)
+            .secret_key(key)
             .transport_config(transport())
             .alpns(vec![ALPN.to_vec()])
             .bind()
@@ -414,9 +455,12 @@ impl P2pHost {
         bridge: RelayBridge,
         events: Arc<dyn HostEvents>,
         build: Build,
+        key: SecretKey,
     ) -> Result<Self, String> {
+        let key = &key;
         let bind = |port: u16| async move {
             local_builder()
+                .secret_key(key.clone())
                 .alpns(vec![ALPN.to_vec()])
                 .clear_ip_transports()
                 .bind_addr(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))
@@ -446,9 +490,18 @@ impl P2pHost {
         Ok((self.endpoint.id(), port))
     }
 
-    /// Lets guests who found `session` on the network ask to join it with the key this returns.
-    pub fn add_local(&self, session: &str, token: &str) -> Result<String, String> {
-        let key = super::random_text(16)?;
+    /// Lets guests who found `session` on the network ask to join it with the key this returns: the
+    /// `old` one, when it goes on.
+    pub fn add_local(
+        &self,
+        session: &str,
+        token: &str,
+        old: Option<&Listing>,
+    ) -> Result<String, String> {
+        let key = match old {
+            Some(old) => old.key.clone(),
+            None => super::random_text(16)?,
+        };
         self.inner.lock().unwrap().sessions.insert(
             session.to_owned(),
             Entry {
@@ -563,6 +616,55 @@ impl P2pHost {
         Ok(room.code)
     }
 
+    /// Lets people into `session` with the code it had before it paused. False when the directory
+    /// has given that up, which it does a day after it was last renewed: then it needs another.
+    pub async fn register_again(
+        &self,
+        session: &str,
+        token: &str,
+        old: &Listing,
+    ) -> Result<bool, String> {
+        let Some(room) = old.room.clone() else {
+            return Ok(false);
+        };
+        let code = old.code.clone();
+        self.inner.lock().unwrap().registering += 1;
+        let renewed = tokio::task::spawn_blocking(move || {
+            directory::renew_room(&room.url, &code, &room.secret)
+        })
+        .await
+        .map_err(|e| e.to_string());
+        let mut inner = self.inner.lock().unwrap();
+        inner.registering -= 1;
+        if !renewed?? {
+            return Ok(false);
+        }
+        if inner.closed {
+            return Err("Sharing stopped.".into());
+        }
+        let entry = Entry {
+            token: token.to_owned(),
+            code: old.code.clone(),
+            key: old.key.clone(),
+            waiting: 0,
+            tries: VecDeque::new(),
+            room: old.room.clone(),
+        };
+        inner.sessions.insert(session.to_owned(), entry);
+        Ok(true)
+    }
+
+    /// How people join `session` in the directory, to go on with after a pause.
+    pub fn listing(&self, session: &str) -> Option<Listing> {
+        let inner = self.inner.lock().unwrap();
+        let s = inner.sessions.get(session)?;
+        Some(Listing {
+            code: s.code.clone(),
+            key: s.key.clone(),
+            room: Some(s.room.clone()?),
+        })
+    }
+
     /// Gives `session` a new code. The old one stops working.
     pub async fn rotate(&self, session: &str) -> Result<String, String> {
         let _one = self.rotating.lock().await;
@@ -653,6 +755,14 @@ impl P2pHost {
         }
     }
 
+    /// The host is gone from `session` for now. Its code stays in the directory until that lets it go,
+    /// and works again when the session goes on (`register_again`).
+    pub fn pause(&self, session: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.approvals.retain(|_, a| a.session != session);
+        inner.sessions.remove(session);
+    }
+
     /// Whether nothing is shared or being shared, so the endpoint can close.
     pub fn is_empty(&self) -> bool {
         let inner = self.inner.lock().unwrap();
@@ -695,6 +805,22 @@ impl P2pHost {
             .filter_map(|e| Some(delete_room(e.room?, e.code)))
             .collect()
     }
+}
+
+/// This computer's endpoint for good, from `endpoint.key` in `root`, so that guests can come back to
+/// it after Writan quit. Whoever has the file can pose as this computer to them. Without one that
+/// can be read or written, sharing works all the same, until Writan quits.
+pub fn endpoint_key(root: &Path) -> SecretKey {
+    let path = root.join("endpoint.key");
+    let read = std::fs::read(&path).ok();
+    if let Some(key) = read.and_then(|k| <[u8; 32]>::try_from(k).ok()) {
+        return SecretKey::from_bytes(&key);
+    }
+    let key = SecretKey::generate();
+    if let Err(e) = super::store::replace_private(&path, &key.to_bytes()) {
+        eprintln!("writan: couldn't keep this computer's sharing key: {e}");
+    }
+    key
 }
 
 fn delete_room(room: Room, code: String) -> std::thread::JoinHandle<()> {
@@ -744,10 +870,15 @@ fn check(
     inner: &mut Inner,
     join: &Join,
     seat: Option<Seat>,
+    paused: bool,
 ) -> Result<Option<String>, (&'static str, &'static str)> {
     let no = |why| Err((why, refusal(why)));
     let Some(s) = inner.sessions.get_mut(&join.session) else {
-        return no("no-session");
+        return no(match seat {
+            Some(seat) if seat.removed => "removed",
+            _ if paused => "paused",
+            _ => "no-session",
+        });
     };
     let owner = if join.seat.is_empty() {
         if !constant_time_eq(s.key.as_bytes(), join.key.as_bytes()) {
@@ -862,7 +993,8 @@ async fn admit(
     };
     let theirs = (!join.seat.is_empty()).then(|| hashed(&join.seat));
     let seat = theirs.as_ref().and_then(|s| bridge.seat(&join.session, s));
-    let checked = check(&mut inner.lock().unwrap(), &join, seat);
+    let paused = bridge.is_paused(&join.session);
+    let checked = check(&mut inner.lock().unwrap(), &join, seat, paused);
     let owner = match checked {
         Ok(v) => v,
         Err((why, message)) => {
@@ -1508,12 +1640,17 @@ mod tests {
             server.bridge().handle(h, HOST_HELLO);
             let events = Arc::new(Events::default());
             let host = Arc::new(
-                P2pHost::local(server.bridge(), events.clone(), Build::default())
-                    .await
-                    .unwrap(),
+                P2pHost::local(
+                    server.bridge(),
+                    events.clone(),
+                    Build::default(),
+                    SecretKey::generate(),
+                )
+                .await
+                .unwrap(),
             );
             let (id, port) = host.local_addr().unwrap();
-            let key = host.add_local("doc", "tok").unwrap();
+            let key = host.add_local("doc", "tok", None).unwrap();
             let code = server
                 .add_code(crate::collab::codes::Found {
                     session: "doc".into(),
@@ -1813,6 +1950,123 @@ mod tests {
         });
     }
 
+    /// A document's host closes it and Writan, and opens both again: whoever was let in finds the
+    /// same computer, without a code and without the host being asked.
+    #[test]
+    fn a_guest_comes_back_to_a_document_that_paused() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().join("data").join("collab");
+            let key = endpoint_key(&root);
+            assert_eq!(endpoint_key(&root).public(), key.public());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let meta = std::fs::metadata(root.join("endpoint.key")).unwrap();
+                assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+            }
+            let with_key = |server: &Server, key: SecretKey| {
+                let (bridge, events) = (server.bridge(), Arc::new(Events::default()));
+                async move {
+                    let endpoint = Endpoint::builder(presets::Minimal)
+                        .secret_key(key)
+                        .alpns(vec![ALPN.to_vec()]);
+                    let endpoint = endpoint.bind().await.unwrap();
+                    Arc::new(P2pHost::with(endpoint, bridge, events, Build::default()))
+                }
+            };
+            let share = |server: &Server| {
+                server.keep_files(root.clone());
+                server.register("doc", "tok", "hk");
+                let (h, rx) = server.bridge().connect_async("doc");
+                server.bridge().handle(h, HOST_HELLO);
+                rx
+            };
+            let server = Server::start(Policy::Registered, &[0]).unwrap();
+            let host = with_key(&server, key.clone()).await;
+            let _hrx = share(&server);
+            add(&host, "doc", "tok", "key");
+            server.note(
+                "doc",
+                host.listing("doc").map_or_else(
+                    || {
+                        Listing {
+                            code: "012345".into(),
+                            key: "key".into(),
+                            room: None,
+                        }
+                        .note()
+                    },
+                    |l| l.note(),
+                ),
+            );
+            let lets_in = let_everyone_in(&host);
+            let first = invite(&host, "doc", "key");
+            let (client, _, seat, mut rx) = join_as(first.clone(), person("Alex")).await.unwrap();
+            assert!(client.send(
+                r#"{"t":"hello","v":1,"token":"tok","client":"alex","clientKey":"k"}"#.into()
+            ));
+            assert!(next(&mut rx).await.contains("welcome"));
+            let (_, _, other, _rx) = join_as(first.clone(), person("Kim")).await.unwrap();
+            lets_in.abort();
+            server.remove("doc", &hashed(&other));
+            let back = |seat: &str| Guest {
+                seat: seat.into(),
+                resume: true,
+                ..person("Alex")
+            };
+
+            // The host's page closed the document. Writan is still open.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(server.pause_session("doc"));
+            host.pause("doc");
+            assert!(next(&mut rx).await.contains(r#""t":"pause""#));
+            for (seat, why) in [(&seat, "paused"), (&other, "removed")] {
+                let refused = join_as(first.clone(), back(seat)).await.err().unwrap();
+                assert_eq!(refused, refusal(why));
+            }
+            let stranger = join_as(first.clone(), person("Lou")).await.err().unwrap();
+            assert_eq!(stranger, refusal("paused"));
+            let mut elsewhere = first.clone();
+            elsewhere.session = "never".into();
+            let never = join_as(elsewhere, back(&seat)).await.err().unwrap();
+            assert_eq!(never, refusal("no-session"));
+
+            // Writan quits, and starts again.
+            host.shutdown_and_wait().await;
+            drop(server);
+            crate::collab::keep::settle(Duration::from_secs(5));
+            let server = Server::start(Policy::Registered, &[0]).unwrap();
+            server.keep_files(root.clone());
+            let (store, contents) = crate::collab::store::Store::open(&root, "doc").unwrap();
+            assert!(server.resume(store, &contents));
+            let host = with_key(&server, endpoint_key(&root)).await;
+            let old = Listing::from_note(server.code("doc").unwrap()).unwrap();
+            let kept = host.add_local("doc", "tok", Some(&old)).unwrap();
+            assert_eq!(kept, "key");
+            let again = invite(&host, "doc", "");
+            assert_eq!(again.addr.id, first.addr.id);
+            let (_client, token, returned, _rx) =
+                join_as(again.clone(), back(&seat)).await.unwrap();
+            assert_eq!((token.as_str(), returned), ("tok", seat));
+            let refused = join_as(again, back(&other)).await.err().unwrap();
+            assert_eq!(refused, refusal("removed"));
+        });
+    }
+
+    #[test]
+    fn a_damaged_key_gives_way_to_a_new_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = endpoint_key(tmp.path());
+        std::fs::write(tmp.path().join("endpoint.key"), b"short").unwrap();
+        let second = endpoint_key(tmp.path());
+        assert_ne!(first.public(), second.public());
+        assert_eq!(endpoint_key(tmp.path()).public(), second.public());
+        // Without a place to keep it, sharing still gets one.
+        let nowhere = tmp.path().join("endpoint.key");
+        endpoint_key(&nowhere);
+    }
+
     /// The next text the relay sends a connection on the host's computer.
     async fn next_local(rx: &mut mpsc::UnboundedReceiver<crate::collab::socket::Cmd>) -> String {
         loop {
@@ -1945,6 +2199,7 @@ mod tests {
                     server.bridge(),
                     Arc::new(Events::default()),
                     Build::default(),
+                    SecretKey::generate(),
                 )
                 .await
                 .unwrap(),

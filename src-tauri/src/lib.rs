@@ -327,7 +327,6 @@ pub fn run() {
             }
             if !perf_for_setup {
                 themes::watch(app.handle().clone());
-                collab::clear_left_files(app.handle());
             }
             // A second Writan.app (an old install, a target/ build, a mounted
             // disk image) shows up in Open With as another version. Unregister
@@ -448,6 +447,11 @@ pub fn run() {
             defaults::set_default_apps,
             collab::collab_share,
             collab::collab_unshare,
+            collab::collab_pause,
+            collab::collab_resume,
+            collab::collab_forget,
+            collab::collab_old,
+            collab::collab_old_done,
             collab::collab_find,
             collab::collab_connect,
             collab::collab_connect_p2p,
@@ -560,7 +564,7 @@ pub fn run() {
             window_state::save_on_exit(app);
             command::app_quit();
             remote::client::shutdown();
-            collab::end_on_exit();
+            collab::pause_on_exit();
             agent_launch::stop_all();
             #[cfg(target_os = "macos")]
             icon::refresh_dock_on_exit();

@@ -46,6 +46,7 @@ mod collab {
     mod keep;
     pub mod mcp;
     pub mod p2p;
+    pub mod paused;
     mod random;
     pub mod relay;
     pub mod server;
@@ -140,7 +141,8 @@ impl HostEvents for LetIn {
 
 async fn share_over_internet(server: Server, build: Build) -> ! {
     let cell = Arc::new(OnceLock::new());
-    let host = P2pHost::start(server.bridge(), Arc::new(LetIn(cell.clone())), build)
+    let key = iroh::SecretKey::generate();
+    let host = P2pHost::start(server.bridge(), Arc::new(LetIn(cell.clone())), build, key)
         .await
         .unwrap_or_else(|e| exit(&e));
     let host = cell.get_or_init(|| host);
