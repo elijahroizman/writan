@@ -1,4 +1,4 @@
-// Files on the person's other computers (src/lib/remote.ts): the folder sidebar lists a paired
+// Files on the person's paired computers (src/lib/remote.ts): the folder sidebar lists a paired
 // computer and its shared folder, the folder opens like a local one, a file opens in a tab and
 // autosaves back to that computer, Settings shows a pairing code, and an agent on that computer
 // sees only the documents opened from it. The app's remote_* commands are faked here.
