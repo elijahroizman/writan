@@ -203,16 +203,21 @@ impl Drawer<'_, '_, '_> {
     }
 
     pub(crate) fn look_with(&self, paint: &Paint<'_>, f: &Frame, c: &Cascade<'_>) -> Look {
-        let style = f.origin.get().and_then(|o| o.child(ns::P, "style")).or_else(|| c.styles.last().copied());
-        let style_color = |r: &str| {
-            style.and_then(|s| s.child(ns::A, r)).filter(|e| e.attr("idx").is_none_or(|i| i != "0")).and_then(Color::in_drawingml)
+        let own_style = f.origin.get().and_then(|o| o.child(ns::P, "style"));
+        let style = own_style.or_else(|| c.styles.last().copied());
+        let set = |e: &&Element| e.attr("idx").is_none_or(|i| i != "0");
+        let style_color = |r: &str| style.and_then(|s| s.child(ns::A, r)).filter(set).and_then(Color::in_drawingml);
+        // What the placeholder inherits, unless the shape's own style says, which is nearer.
+        let inherited = |r: &str| {
+            let styled = own_style.and_then(|s| s.child(ns::A, r)).filter(set).and_then(Color::in_drawingml).is_some();
+            c.sp_prs.iter().rev().filter(move |_| !styled)
         };
-        let inherited_fill = || c.sp_prs.iter().rev().find_map(|s| Fill::in_children(s));
+        let inherited_fill = || inherited("fillRef").find_map(|s| Fill::in_children(s));
         let fill = match f.shape.fill.clone().or_else(inherited_fill) {
             Some(fill) => fill_css(paint, &fill),
             None => style_color("fillRef").map(|c| paint.color(&c).css()),
         };
-        let inherited_line = || c.sp_prs.iter().rev().find_map(|s| s.child(ns::A, "ln")).map(Line::parse);
+        let inherited_line = || inherited("lnRef").find_map(|s| s.child(ns::A, "ln")).map(Line::parse);
         let theme_width = |idx: usize| {
             self.doc
                 .theme

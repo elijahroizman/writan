@@ -632,9 +632,10 @@ export async function runCommand(id: string) {
   }
 }
 
-/** Before the app goes: gets what the others in shared documents haven't sent yet, so it's saved
- * with the rest. Returns how to call it off. */
+/** Before the app goes: gets what's still being typed, and what the others in shared documents
+ * haven't sent yet, so it's saved with the rest. Returns how to call it off. */
 async function collectShared(): Promise<() => void> {
+  await Promise.all(useWorkspace.getState().tabs.map((t) => getEditor(t.id)?.commitPending?.()))
   const all = await Promise.all(useWorkspace.getState().tabs.map((t) => collabHooks.collect(t.id)))
   return () => all.forEach((goOnSharing) => goOnSharing())
 }

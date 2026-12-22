@@ -1289,6 +1289,13 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   }, [store, awake, layoutSig, ocrLangs, ocrKick])
 
   // ── Shell integration
+  /** Finish a drawing or an entry that's still being made, and wait for it to reach the engine. */
+  const commitPending = async () => {
+    commitInk()
+    const focus = document.activeElement as HTMLElement | null
+    if (stageRef.current?.contains(focus)) focus?.blur()
+    await queue.current
+  }
   const saveBytes = async () => {
     // Rewriting an unchanged PDF breaks digital signatures and can alter unsupported content.
     // The clean bytes also cover repeated saves after an edit and undo back to the saved state.
@@ -1311,6 +1318,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           lastWritten.current = bytes
           return bytes
         },
+        commitPending,
         getPassword: () => passwordRef.current,
         // Autosave waits while you're drawing or typing into a form field or text box, since
         // saving commits them (getBytes above) and would take the focus away mid-word.

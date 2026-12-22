@@ -22,6 +22,7 @@ pub mod background;
 pub mod client;
 pub mod codes;
 pub mod directory;
+pub(crate) mod keep;
 pub mod mcp;
 pub mod p2p;
 mod random;
@@ -33,12 +34,14 @@ pub mod tailnet;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
-use tauri::{AppHandle, Emitter, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use p2p::{Build, DirectoryEntry, HostEvents, P2pClient, P2pHost};
 pub(crate) use random::random_text;
@@ -297,7 +300,8 @@ pub async fn collab_share<R: Runtime>(
     let _ = (name, kind);
     let (session, token, host_key, port) = {
         let mut slot = SERVER.lock().unwrap();
-        let server = running(&mut slot).map_err(|e| format!("Couldn't start sharing: {e}"))?;
+        let server = running(&mut slot, files_root(&app))
+            .map_err(|e| format!("Couldn't start sharing: {e}"))?;
         let session = random_text(12)?;
         let token = random_text(24)?;
         let host_key = random_text(24)?;
@@ -509,10 +513,26 @@ fn find_online(code: &str) -> Result<Option<String>, String> {
     p2p::encode_invite(&entry).map(Some)
 }
 
-/// The relay's server, started if it isn't running.
-fn running(slot: &mut Option<Server>) -> std::io::Result<&Server> {
+/// Where shared documents' sessions are kept while they're shared (`store.rs`).
+fn files_root<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
+    Some(app.path().app_data_dir().ok()?.join("collab"))
+}
+
+/// At launch: takes away the session files an earlier one left (`store::clear_left`).
+pub fn clear_left_files<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(root) = files_root(app) {
+        keep::spawn(move || drop(store::clear_left(&root)));
+    }
+}
+
+/// The relay's server, started if it isn't running. It keeps its sessions in files in `root`.
+fn running(slot: &mut Option<Server>, root: Option<PathBuf>) -> std::io::Result<&Server> {
     if slot.is_none() {
-        *slot = Some(Server::start_app(&[PORT, 0])?);
+        let server = Server::start_app(&[PORT, 0])?;
+        if let Some(root) = root {
+            server.keep_files(root);
+        }
+        *slot = Some(server);
     }
     Ok(slot.as_ref().expect("started above"))
 }
@@ -649,6 +669,7 @@ pub fn end_on_exit() {
             tokio::join!(close(internet), close(nearby));
         });
     }
+    keep::settle(Duration::from_millis(500));
 }
 
 /// Opens a connection to a relay (`ws://` or `wss://`) and returns its id.
