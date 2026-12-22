@@ -6,18 +6,21 @@ import initWasm, {
   inspectPdf,
   renderDocumentToPdf,
   renderSheetPages,
+  textBoxToPdf,
 } from './wasm/office_pdf_wasm.js'
 
 export type PdfWorkerRequest =
   | { id: number; kind: 'renderDocument'; docJson: string; mediaPack: Uint8Array; fontPack: Uint8Array }
   | { id: number; kind: 'renderSheetPages'; docJson: string; pages: Uint8Array[]; fontPack: Uint8Array }
   | { id: number; kind: 'imagesToPdf'; pagesJson: string; mediaPack: Uint8Array; fontPack: Uint8Array }
+  | { id: number; kind: 'textBox'; boxJson: string; fontPack: Uint8Array }
   | { id: number; kind: 'inspectPdf'; pdfBytes: Uint8Array }
   | { id: number; kind: 'injectOcrTextLayer'; pdfBytes: Uint8Array; layersJson: string; fontPack: Uint8Array; allowSigned?: boolean }
 
 export type PdfWorkerResponse =
   | { id: number; kind: 'bytes'; bytes: Uint8Array }
   | { id: number; kind: 'json'; json: string }
+  | { id: number; kind: 'textBox'; pdf: Uint8Array; missing: string }
   | { id: number; kind: 'error'; message: string }
 
 let ready: Promise<unknown> | null = null
@@ -48,6 +51,12 @@ self.onmessage = async (event: MessageEvent<PdfWorkerRequest>) => {
         const bytes = imagesToPdf(msg.pagesJson, msg.mediaPack, msg.fontPack)
         const reply: PdfWorkerResponse = { id: msg.id, kind: 'bytes', bytes }
         self.postMessage(reply, [bytes.buffer])
+        return
+      }
+      case 'textBox': {
+        const [pdf, missing] = textBoxToPdf(msg.boxJson, msg.fontPack) as [Uint8Array, string]
+        const reply: PdfWorkerResponse = { id: msg.id, kind: 'textBox', pdf, missing }
+        self.postMessage(reply, [pdf.buffer])
         return
       }
       case 'inspectPdf': {

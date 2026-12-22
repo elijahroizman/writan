@@ -1,0 +1,264 @@
+// Letters PDFium has no font for (Czech, Cyrillic, Arabic, Hebrew, Chinese), typed into form
+// fields and with the Text tool: they must show, on screen and in the saved file, with a subset of
+// the font embedded. An emoji keeps its value, and a letter no font has gets a message. An answer
+// counts before it's drawn, so closing the tab while a font is still loading asks about it.
+import assert from 'node:assert/strict'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { inflateSync } from 'node:zlib'
+import { launch, start, open, dialogText, TMP } from './harness.mjs'
+
+/** Two pages, the second turned: single-line, multiline, comb, turned and list fields, and one field shown on both pages. */
+function buildPdf() {
+  const objects = []
+  const add = (body) => objects.push(body)
+  const da = '/DA (/Helv 12 Tf 0 g)'
+  const widget = (rest, [x, y, w, h], page = 3) => add(`<< /Type /Annot /Subtype /Widget ${rest} ${da} /Rect [${x} ${y} ${x + w} ${y + h}] /P ${page} 0 R /F 4 >>`)
+  add('')
+  add('<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>')
+  add('')
+  add('')
+  const font = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
+  const one = [
+    widget('/FT /Tx /T (Plain)', [72, 700, 200, 20]),
+    widget('/FT /Tx /T (Name) /MK << /BC [0 0 0] >>', [72, 660, 200, 20]),
+    widget('/FT /Tx /T (Notes) /Ff 4096', [72, 580, 120, 60]),
+    widget('/FT /Tx /T (Comb) /Ff 16777216 /MaxLen 10', [72, 540, 200, 20]),
+    widget('/FT /Tx /T (Turned) /MK << /R 90 >>', [400, 540, 20, 160]),
+    widget(`/FT /Ch /T (City) /Ff 131072 /Opt [(Oslo) <FEFF010C00650073006B00FD>]`, [72, 500, 200, 20]),
+    widget('/FT /Tx /T (Emoji)', [72, 460, 200, 20]),
+    widget('/FT /Tx /T (Pin) /Ff 8192', [72, 380, 200, 20]),
+  ]
+  const shared = objects.length + 1
+  add('')
+  const kids = [widget(`/Parent ${shared} 0 R`, [72, 420, 200, 20]), widget(`/Parent ${shared} 0 R`, [72, 700, 200, 20], 4)]
+  objects[shared - 1] = `<< /FT /Tx /T (Shared) /Kids [${kids.map((k) => `${k} 0 R`).join(' ')}] >>`
+  objects[0] = `<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [${[...one, shared].map((n) => `${n} 0 R`).join(' ')}] ${da} /DR << /Font << /Helv ${font} 0 R >> >> >> >>`
+  objects[2] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [${[...one, kids[0]].map((n) => `${n} 0 R`).join(' ')}] >>`
+  objects[3] = `<< /Type /Page /Parent 2 0 R /Rotate 90 /MediaBox [0 0 612 792] /Annots [${kids[1]} 0 R] >>`
+  let out = '%PDF-1.7\n'
+  const offsets = objects.map((o, i) => {
+    const at = out.length
+    out += `${i + 1} 0 obj\n${o}\nendobj\n`
+    return at
+  })
+  const xref = out.length
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`
+  return Buffer.from(`${out}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`, 'latin1')
+}
+
+mkdirSync(TMP, { recursive: true })
+const file = join(TMP, 'other-letters.pdf')
+writeFileSync(file, buildPdf())
+
+const init = () => localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: false, delay: 1, kinds: {} } }))
+const { browser, page, logs } = await launch({ init, scale: 1, viewport: { width: 1400, height: 1000 } })
+
+/** Dark pixels in a display-space box of a page, drawn by the document's own engine. Pages go by their object numbers. */
+const ink = (index, [x, y, w, h]) =>
+  page.evaluate(
+    async ([index, box]) => {
+      const engine = [...window.__pdfEngines].at(-1)
+      const bitmap = await engine.call('render', [[3, 4][index], 2, box])
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
+      const c = canvas.getContext('2d')
+      for (const band of bitmap.bands) c.drawImage(band.image, 0, band.y)
+      const d = c.getImageData(0, 0, bitmap.width, bitmap.height).data
+      let dark = 0
+      for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] < 300) dark++
+      return dark
+    },
+    [index, { x, y, w, h }],
+  )
+/** The box of a field in display points: [left, top, width, height]. */
+const at = (x, y, w, h) => [x, 792 - y - h, w, h]
+const PLACES = {
+  Name: [0, at(72, 660, 200, 20)],
+  Notes: [0, at(72, 580, 120, 60)],
+  Comb: [0, at(72, 540, 200, 20)],
+  Turned: [0, at(400, 540, 20, 160)],
+  City: [0, at(72, 500, 200, 20)],
+  Emoji: [0, at(72, 460, 200, 20)],
+  Shared: [0, at(72, 420, 200, 20)],
+  // The second page is turned a quarter, so its points swap.
+  'Shared, page 2': [1, [700, 72, 20, 200]],
+  'Text tool': [0, [320, 280, 200, 30]],
+  'Text tool, turned page': [1, [320, 280, 200, 30]],
+}
+
+try {
+  await start(page)
+  await open(page, file)
+  await page.waitForSelector('.pdf-pages canvas')
+  const field = (name) => page.getByLabel(name, { exact: true }).first()
+  const type = async (name, text) => {
+    await field(name).fill(text)
+    await field(name).blur()
+  }
+  const settled = (check, what) => page.waitForFunction(check, null, { timeout: 15000 }).catch(() => assert.fail(what))
+
+  // Nothing but Latin loads neither the fonts nor the exporter.
+  const loaded = []
+  page.on('request', (r) => /NotoSans|Liberation|office_pdf|textDrawing/.test(r.url()) && loaded.push(r.url()))
+  await type('Plain', 'Zoë “Smith” – €5')
+  await page.waitForTimeout(500)
+  assert.deepEqual(loaded, [], 'Latin text loads no fonts')
+
+  await type('Name', 'Łukasz Čapek')
+  await type('Notes', 'Иванов Пётр Сергеевич, улица Ленина')
+  await type('Comb', 'Čšž')
+  await type('Turned', 'Ωμέγα Čapek')
+  await field('City').selectOption({ label: 'Český' })
+  await type('Shared', 'Žofie')
+  const onPage2 = page.locator('.page[data-page-number="2"]')
+  await onPage2.evaluate((el) => el.scrollIntoView({ block: 'start' }))
+  await settled(() => document.querySelector('.page[data-page-number="2"] .form-field')?.value === 'Žofie', 'a field on two pages shows its answer on both')
+  await page.locator('.page[data-page-number="1"]').evaluate((el) => el.scrollIntoView({ block: 'start' }))
+  // Latin letters again: neither page may keep the drawing made for the ones before.
+  const drawnAs = () => Promise.all([ink(...PLACES.Shared), ink(...PLACES['Shared, page 2'])])
+  const both = await drawnAs()
+  await type('Shared', 'I')
+  await page.waitForFunction(() => document.querySelector('.page[data-page-number="2"] .form-field')?.value === 'I')
+  for (const [i, dark] of (await drawnAs()).entries()) assert.ok(dark > 0 && dark < both[i] / 3, `page ${i + 1} shows the new answer (${dark} of ${both[i]} dark pixels)`)
+  await type('Shared', 'محمد علي דוד')
+  for (const n of [1, 2]) {
+    await page.getByRole('button', { name: 'Text', exact: true }).first().click()
+    const sheet = page.locator(`.page[data-page-number="${n}"]`)
+    await sheet.evaluate((el) => el.scrollIntoView({ block: 'start' }))
+    const box = await sheet.boundingBox()
+    const unit = box.width / (n === 1 ? 612 : 792)
+    await page.mouse.click(box.x + 322 * unit, box.y + 295 * unit)
+    await page.locator('.text-draft').waitFor()
+    await page.waitForTimeout(100)
+    await page.keyboard.insertText('Čapek Иванов')
+    await page.keyboard.press('Escape')
+    await page.locator('.text-draft').waitFor({ state: 'detached' })
+  }
+  await page.getByRole('button', { name: 'Select', exact: true }).first().click()
+  // Undone and redone, a text box is drawn again.
+  const note = PLACES['Text tool, turned page']
+  const drawn = await ink(...note)
+  const until = async (test, what) => {
+    for (let i = 0; !test(await ink(...note)); i++) {
+      assert.ok(i < 50, what)
+      await page.waitForTimeout(100)
+    }
+  }
+  await page.locator('.pdf-container').last().focus()
+  await page.keyboard.press('ControlOrMeta+z')
+  await until((dark) => dark === 0, 'undo takes the text box out')
+  await page.keyboard.press('ControlOrMeta+Shift+z')
+  await until((dark) => dark === drawn, 'redo draws it the same')
+  assert.equal(await dialogText(page), null, 'every letter so far has a bundled font')
+
+  // No font here has an emoji or this Chinese letter (the fake system_font has none).
+  await type('Emoji', 'Zoë 😀山')
+  await settled(() => document.querySelector('.dialog, [role=dialog], [role=alertdialog]'), 'a letter without a font gets a message')
+  assert.match(await dialogText(page), /no font for “😀山”/)
+  await page.getByRole('button', { name: 'OK' }).click()
+
+  // A password keeps its emoji too, and still shows as dots.
+  await type('Pin', '●●●')
+  const PIN = [0, at(72, 380, 200, 20)]
+  await page.waitForTimeout(500)
+  const dots = await ink(...PIN)
+  await type('Pin', 'a😀b')
+  await page.waitForTimeout(500)
+  const masked = await ink(...PIN)
+  assert.ok(dots > 0 && masked === dots, `a password shows as dots (${masked} dark pixels, ${dots} for three)`)
+
+  const measure = async () => Object.fromEntries(await Promise.all(Object.entries(PLACES).map(async ([name, [i, box]]) => [name, await ink(i, box)])))
+  // A border without a width is a point wide.
+  assert.ok((await ink(0, at(262, 658, 14, 24))) > 40, 'the field keeps its border')
+  const before = await measure()
+  for (const [name, dark] of Object.entries(before)) assert.ok(dark > 60, `${name} shows its text (${dark} dark pixels)`)
+
+  await page.evaluate(() => {
+    const w = window.__workspace.useWorkspace.getState()
+    return w.save(w.activeId)
+  })
+  const saved = Buffer.from(await page.evaluate((f) => [...window.__fake.files.get(f)], file))
+  writeFileSync(file.replace('.pdf', '-saved.pdf'), saved)
+  const text = saved.toString('latin1')
+  assert.ok(text.includes('+LiberationSans'), 'the font is embedded')
+  assert.ok(text.includes('+NotoSansArabic'), 'the Arabic font is embedded')
+  const sizes = [...text.matchAll(/\/Length1 (\d+)/g)].map((m) => Number(m[1]))
+  assert.ok(sizes.length && sizes.every((n) => n < 40_000), `only the letters used are embedded (${sizes})`)
+  assert.ok(saved.length < 200_000, `the file stays small (${saved.length})`)
+  assert.ok(text.includes(Buffer.from('Zoë 😀', 'utf16le').swap16().toString('latin1')), 'the emoji keeps its value')
+  assert.ok(text.includes(Buffer.from('a😀b', 'utf16le').swap16().toString('latin1')), 'and so does one in a password')
+  // Readers find a drawing's fonts in its own resources: every form that sets a font has some.
+  for (const m of text.matchAll(/<<([^]{0,2000}?)>>\s*stream\r?\n/g)) {
+    if (!m[1].includes('/Subtype/Form') && !m[1].includes('/Subtype /Form')) continue
+    const length = Number(/\/Length (\d+)/.exec(m[1])?.[1])
+    const bytes = saved.subarray(m.index + m[0].length, m.index + m[0].length + length)
+    const content = m[1].includes('FlateDecode') ? inflateSync(bytes).toString('latin1') : bytes.toString('latin1')
+    if (/ Tf\b/.test(content)) assert.match(m[1], /\/Font/, 'a drawing with text has its fonts')
+  }
+
+  const flat = Buffer.from(await page.evaluate(async () => [...new Uint8Array(await [...window.__pdfEngines].at(-1).call('flatten', []))]))
+  writeFileSync(file.replace('.pdf', '-flat.pdf'), flat)
+  assert.ok(flat.includes('+LiberationSans'), 'the flattened copy has the fonts')
+
+  // The same, read back from the file.
+  await page.evaluate(() => {
+    const w = window.__workspace.useWorkspace.getState()
+    return w.closeTab(w.activeId)
+  })
+  await page.waitForFunction(() => window.__pdfEngines.size === 0)
+  await open(page, file)
+  await page.waitForSelector('.pdf-pages canvas')
+  assert.deepEqual(await measure(), before, 'the saved file draws the same')
+
+  // An answer counts as soon as it's in, before the font for it has loaded: closing the tab asks, and
+  // what's kept for a crash has it. Saving waits for the drawing.
+  const LATE = [0, at(72, 700, 200, 20)]
+  await page.evaluate(() => {
+    const engine = [...window.__pdfEngines].at(-1)
+    const call = engine.call
+    window.__draws = new Promise((resolve) => (window.__letDraw = resolve))
+    engine.call = async function (method, ...rest) {
+      if (method === 'drawText') await window.__draws
+      return call.call(this, method, ...rest)
+    }
+  })
+  await type('Plain', 'Dvořáček')
+  await page.waitForTimeout(500)
+  const state = await page.evaluate(() => {
+    const { useWorkspace, getEditor } = window.__workspace
+    const { tabs, activeId } = useWorkspace.getState()
+    return { dirty: tabs.find((t) => t.id === activeId).dirty, kept: getEditor(activeId).takeRecoveryDelta(), busy: getEditor(activeId).busy() }
+  })
+  assert.ok(state.dirty, 'an answer whose font is loading counts as a change')
+  assert.match(state.kept, /Dvořáček/, 'and is kept in case of a crash')
+  assert.equal(state.busy, false, 'at once')
+  await page.evaluate(() => void window.__workspace.useWorkspace.getState().closeTab())
+  const dialog = page.getByRole('alertdialog')
+  await dialog.waitFor({ timeout: 10000 })
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+  await page.waitForTimeout(300)
+  assert.equal(await page.evaluate(() => window.__pdfEngines.size), 1, 'saving waits for the drawing')
+  await page.evaluate(() => window.__letDraw())
+  await page.waitForFunction(() => window.__pdfEngines.size === 0)
+  await open(page, file)
+  await page.waitForSelector('.pdf-pages canvas')
+  assert.ok((await ink(...LATE)) > 60, 'and has it')
+
+  // Nor does an answer get lost when its drawing fails.
+  await page.evaluate(() => {
+    const engine = [...window.__pdfEngines].at(-1)
+    const call = engine.call
+    engine.call = function (method, ...rest) {
+      return method === 'drawField' ? Promise.reject(new Error('no drawing')) : call.call(this, method, ...rest)
+    }
+  })
+  await type('Plain', 'Růžena')
+  await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs[0].dirty)
+  await page.evaluate(() => window.__workspace.useWorkspace.getState().save(window.__workspace.useWorkspace.getState().activeId))
+  const kept = Buffer.from(await page.evaluate((f) => [...window.__fake.files.get(f)], file))
+  assert.ok(kept.includes(Buffer.from('Růžena', 'utf16le').swap16()), 'an answer that can’t be drawn is saved')
+  assert.deepEqual(logs.filter((l) => /pageerror|Drawing text failed/.test(l)), [])
+} finally {
+  await browser.close()
+}
+console.log('Text in other alphabets shows in form fields, text boxes and the saved file.')

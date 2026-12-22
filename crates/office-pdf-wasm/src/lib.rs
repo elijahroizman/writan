@@ -1,4 +1,4 @@
-use office_pdf::{unpack_blob_slices, ImagePdfPageInput, OcrPageLayer, PdfDocumentInput};
+use office_pdf::{unpack_blob_slices, ImagePdfPageInput, OcrPageLayer, PdfDocumentInput, TextBoxInput};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
@@ -84,4 +84,15 @@ pub fn inject_ocr_text_layer_wasm(
         office_pdf::inject_ocr_text_layer_slices(&pdf_buf, &layers, &fonts, allow_signed.unwrap_or(false)).map_err(|e| JsError::new(&e))?
     };
     Ok(byte_array(&out))
+}
+
+/// A form field's or text box's text as a one-page PDF (`office-pdf`'s `text_box_to_pdf`):
+/// `[pdf, letters no font in the pack has]`.
+#[wasm_bindgen(js_name = textBoxToPdf)]
+pub fn text_box_to_pdf(box_json: &str, font_pack: &js_sys::Uint8Array) -> Result<js_sys::Array, JsError> {
+    let input: TextBoxInput = serde_json::from_str(box_json)?;
+    let font_buf = font_pack.to_vec();
+    let fonts = unpack_blob_slices(&font_buf).map_err(|e| JsError::new(&e))?;
+    let (pdf, missing) = office_pdf::text_box_to_pdf(&input, &fonts).map_err(|e| JsError::new(&e))?;
+    Ok(js_sys::Array::of2(&byte_array(&pdf), &JsValue::from_str(&missing)))
 }

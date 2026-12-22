@@ -163,6 +163,8 @@ test('replayPdfWal replays page, annotation, and form ops sequentially and handl
           if ('text' in val) a.field.value = val.text
           return undefined
         }
+        case 'drawField':
+          return [args[0]]
         case 'rotate': {
           const [keys, turns] = args
           pages = pages.map((p) => (keys.includes(p.key) ? { ...p, rotation: (((p.rotation + turns) % 4) + 4) % 4 } : p))
