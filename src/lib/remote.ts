@@ -13,26 +13,26 @@ export interface Machine {
   name: string
   /** `ssh`: a server (lib/servers.ts). `paired`: a computer added with a code. */
   kind?: 'ssh' | 'paired'
+  /** Added before a code went one way: each computer opens the other's files. */
+  bothWays?: boolean
 }
 
-/** This computer's side: its name to others, the folders it lets them open, who's paired. */
+/** This computer's side: its name to others, the folders it lets them open, and who opens whose. */
 export interface RemoteStatus {
   name: string
   /** It shares its whole home folder rather than only `folders`. */
   allFolders: boolean
   folders: string[]
+  /** The computers this one opens files on. */
   machines: Machine[]
+  /** The computers that open this one's. */
+  letIn?: Machine[]
 }
 
 export interface RemoteFolder {
   name: string
   /** Already a `remote:` path. */
   path: string
-}
-
-export interface TailnetOffer {
-  name: string
-  invite: string
 }
 
 export type PairEvent =
@@ -124,18 +124,17 @@ export const shareAllFolders = (all: boolean) => call<RemoteStatus>('remote_shar
 export const setComputerName = (name: string) => call<RemoteStatus>('remote_set_name', { name }).then(setStatus)
 export const forgetMachine = (id: string) => call<RemoteStatus>('remote_forget', { id }).then(setStatus)
 export const machineFolders = (id: string) => call<RemoteFolder[]>('remote_folders', { id })
-export const tailnetOffers = () => call<TailnetOffer[]>('remote_tailnet_offers')
 export const answerPairing = (request: string, allow: boolean) => call<void>('remote_pair_answer', { request, allow })
 export const stopPairing = () => call<void>('remote_pair_stop')
 
-/** Pairs with the computer showing `code`, or the tailnet offer's `invite`. Waits for it to allow. */
-export async function joinPairing(by: { code: string } | { invite: string }): Promise<Machine> {
-  const machine = await call<Machine>('remote_pair_join', by)
+/** Adds the computer showing `code`. Waits for it to allow. */
+export async function joinPairing(code: string): Promise<Machine> {
+  const machine = await call<Machine>('remote_pair_join', { code })
   await useRemote.getState().load()
   return machine
 }
 
-/** Shows a code others pair with. `onEvent` hears who asks and who paired. */
+/** Shows a code that lets another computer open this one's files. `onEvent` hears who asks and who paired. */
 export async function showPairing(onEvent: (e: PairEvent) => void): Promise<string> {
   const { Channel } = await import('@tauri-apps/api/core')
   const events = new Channel<PairEvent>((e) => {

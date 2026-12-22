@@ -1,31 +1,27 @@
-//! Pairing two computers, once.
+//! Letting another computer open this one's files, once.
 //!
-//! One computer shows a code (`remote_pair_show`, while Settings › Other computers › Add a
-//! computer is open). Its app runs a short-lived iroh endpoint and puts its address and a new
-//! 128-bit key under a six-digit code in Writan's code directory, the same one sharing uses
-//! (`collab/directory.rs`), marked as a pairing so a document's Join never takes it. On the
-//! person's tailnet it also answers `GET /writan/pair` on port `OFFER_PORT`, so the other computer
-//! can list it without typing the code.
+//! The computer with the files shows a code (`remote_pair_show`). Its app runs a short-lived iroh
+//! endpoint and puts its address and a new 128-bit key under a six-digit code in Writan's code
+//! directory, the same one sharing uses (`collab/directory.rs`), marked as a pairing so a
+//! document's Join never takes it.
 //!
-//! The other computer looks the code up (or takes the offer), dials, and sends the key, its name
-//! and its two ids (`Hello`). The first computer's person allows it or not, and on yes it answers
-//! with its own name and ids. Each side keeps the other in `remote.json`. The code is used once.
+//! The other computer looks the code up, dials, and sends the key, its name and its two ids
+//! (`Hello`). The first computer's person allows it or not, and on yes it answers with its own name
+//! and ids. Each side keeps the other in `remote.json`: the first one as let in, and the other one
+//! as a computer it opens. The code is used once.
 //!
-//! `writan pair <code>` is the second side on a computer without the app.
+//! The messages are the ones from when a pairing went both ways, so an older nightly on either end
+//! still pairs. It then lists this computer both ways, but this one keeps to its own side.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine;
 use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, EndpointId, TransportAddr};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::ipc::Channel;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::oneshot;
 
 use super::client::run;
@@ -35,15 +31,6 @@ use crate::collab::directory;
 
 /// Names pairing to iroh.
 const ALPN: &[u8] = b"writan/pair/1";
-
-/// Where a computer showing a code answers on its tailnet address.
-pub const OFFER_PORT: u16 = 47817;
-
-/// Where a computer's server listens when it can, so an address from pairing stays right.
-pub const HOST_PORT: u16 = 47816;
-
-/// What an invite starts with.
-const SCHEME: &str = "writan-pair://";
 
 /// How long the person has to allow a computer.
 const APPROVAL: Duration = Duration::from_secs(60);
@@ -91,26 +78,10 @@ struct Answer {
     error: String,
 }
 
-fn encode(invite: &Invite) -> String {
-    let raw = serde_json::to_vec(invite).unwrap_or_default();
-    format!("{SCHEME}{}", URL_SAFE_NO_PAD.encode(raw))
-}
-
-fn decode(text: &str) -> Result<Invite, String> {
-    let bad = || "That isn't a pairing invite.".to_owned();
-    let payload = text.trim().strip_prefix(SCHEME).ok_or_else(bad)?;
-    let bytes = URL_SAFE_NO_PAD.decode(payload).map_err(|_| bad())?;
-    serde_json::from_slice(&bytes).map_err(|_| bad())
-}
-
-/// Where this computer's server can be reached: the addresses `endpoint` has, at `HOST_PORT`, and
-/// its relay. iroh finds the server by its id if these go stale.
+/// Where this computer's server can be reached: its relay. iroh finds the rest by its id.
 fn host_addr(endpoint: &Endpoint, host: EndpointId) -> EndpointAddr {
-    let addrs = endpoint.addr().addrs.into_iter().map(|a| match a {
-        TransportAddr::Ip(sa) => TransportAddr::Ip(SocketAddr::new(sa.ip(), HOST_PORT)),
-        other => other,
-    });
-    EndpointAddr::from_parts(host, addrs)
+    let addrs = endpoint.addr().addrs.into_iter();
+    EndpointAddr::from_parts(host, addrs.filter(|a| !matches!(a, TransportAddr::Ip(_))))
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -157,6 +128,9 @@ pub struct Shown {
 #[tauri::command]
 pub async fn remote_pair_show(events: Channel<Value>) -> Result<Shown, String> {
     stop_showing();
+    if Config::load().shared().is_empty() {
+        return Err("Choose a folder to share first.".into());
+    }
     run(show(events)).await
 }
 
@@ -214,9 +188,6 @@ async fn show(events: Channel<Value>) -> Result<Shown, String> {
             }
         }
     }));
-    if let Some(task) = offer_on_tailnet(encode(&invite)).await {
-        tasks.push(task);
-    }
     *SHOWING.lock().unwrap() = Some(Showing {
         endpoint,
         room: Some((url, code.clone(), room.host_secret)),
@@ -272,6 +243,9 @@ async fn arrival(conn: Connection, key: &str, events: &Channel<Value>, ep: &Endp
         host: hello.host,
         client: hello.client,
         addr: hello.addr,
+        opens: false,
+        let_in: true,
+        old: false,
     };
     // Pairing again replaces the record, and a pairing that fails puts the old one back.
     let previous = config
@@ -279,7 +253,9 @@ async fn arrival(conn: Connection, key: &str, events: &Channel<Value>, ep: &Endp
         .iter()
         .find(|m| m.host == machine.host)
         .cloned();
-    config.remember(machine.clone());
+    config.remember(machine);
+    // With what already went the other way.
+    let machine = config.machines.last().expect("remembered").clone();
     if let Err(e) = config.save() {
         let _ = events.send(json!({ "type": "error", "message": e }));
         refuse(&mut send, "The other computer couldn't save the pairing.").await;
@@ -355,112 +331,24 @@ pub fn remote_pair_stop() {
     stop_showing();
 }
 
-/// Answers `GET /writan/pair` on this computer's tailnet address with its name and invite, while
-/// the code shows. Only devices on the person's tailnet reach that address.
-async fn offer_on_tailnet(invite: String) -> Option<tokio::task::JoinHandle<()>> {
-    let (mine, _) = tokio::task::spawn_blocking(crate::collab::tailnet::devices)
-        .await
-        .ok()??;
-    let ip = mine.into_iter().find(IpAddr::is_ipv4)?;
-    let listener = tokio::net::TcpListener::bind((ip, OFFER_PORT)).await.ok()?;
-    let body = json!({ "name": Config::load().name, "invite": invite }).to_string();
-    Some(tokio::spawn(async move {
-        while let Ok((mut stream, _)) = listener.accept().await {
-            let body = body.clone();
-            tokio::spawn(async move {
-                let mut head = [0u8; 1024];
-                let n = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut head))
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .unwrap_or(0);
-                let ok = head[..n].starts_with(b"GET /writan/pair ");
-                let answer = if ok {
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                } else {
-                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                        .into()
-                };
-                let _ = stream.write_all(answer.as_bytes()).await;
-            });
-        }
-    }))
-}
-
 // ── Joining
 
-#[derive(Serialize, Deserialize, Clone)]
-pub struct Offer {
-    name: String,
-    invite: String,
-}
-
-/// Computers on the person's tailnet showing a pairing code now.
-#[tauri::command]
-pub async fn remote_tailnet_offers() -> Vec<Offer> {
-    tauri::async_runtime::spawn_blocking(tailnet_offers)
+/// Adds the computer showing `code`. Returns it once it's kept.
+pub async fn join(code: String) -> Result<Machine, String> {
+    let code: String = code.chars().filter(char::is_ascii_digit).collect();
+    if code.len() != 6 {
+        return Err("A code has six digits.".into());
+    }
+    let url = directory::directory_url();
+    let found = tokio::task::spawn_blocking(move || directory::lookup_room(&url, &code))
         .await
-        .unwrap_or_default()
-}
-
-fn tailnet_offers() -> Vec<Offer> {
-    let Some((_, peers)) = crate::collab::tailnet::devices() else {
-        return Vec::new();
-    };
-    let asks: Vec<_> = peers
-        .into_iter()
-        .filter(IpAddr::is_ipv4)
-        .map(|ip| std::thread::spawn(move || ask_offer(ip)))
-        .collect();
-    asks.into_iter()
-        .filter_map(|t| t.join().ok().flatten())
-        .collect()
-}
-
-fn ask_offer(ip: IpAddr) -> Option<Offer> {
-    use std::io::{Read, Write};
-    let addr = SocketAddr::new(ip, OFFER_PORT);
-    let mut stream =
-        std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(1500)).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
-    write!(
-        stream,
-        "GET /writan/pair HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
-    )
-    .ok()?;
-    let mut text = String::new();
-    stream.take(64 << 10).read_to_string(&mut text).ok()?;
-    let (head, body) = text.split_once("\r\n\r\n")?;
-    head.starts_with("HTTP/1.1 200")
-        .then(|| serde_json::from_str(body).ok())?
-}
-
-/// Pairs with the computer showing `code`, or offering `invite`. Returns it once it's kept.
-pub async fn join(code: Option<String>, invite: Option<String>) -> Result<Machine, String> {
-    let invite = match (code, invite) {
-        (_, Some(text)) => decode(&text)?,
-        (Some(code), None) => {
-            let code: String = code.chars().filter(char::is_ascii_digit).collect();
-            if code.len() != 6 {
-                return Err("A code has six digits.".into());
-            }
-            let url = directory::directory_url();
-            let found = tokio::task::spawn_blocking(move || directory::lookup_room(&url, &code))
-                .await
-                .map_err(|e| e.to_string())??
-                .ok_or("No computer is showing that code. Check it, or show a new one.")?;
-            let invite: Invite = serde_json::from_value(found.endpoint_addr)
-                .map_err(|_| "That code is for a shared document. Use Join to open it.")?;
-            if !invite.pair {
-                return Err("That code is for a shared document. Use Join to open it.".into());
-            }
-            invite
-        }
-        (None, None) => return Err("Enter the code the other computer shows.".into()),
-    };
+        .map_err(|e| e.to_string())??
+        .ok_or("No computer is showing that code. Check it, or show a new one.")?;
+    let document = "That code is for a shared document. Use Join to open it.";
+    let invite: Invite = serde_json::from_value(found.endpoint_addr).map_err(|_| document)?;
+    if !invite.pair {
+        return Err(document.into());
+    }
     let mut config = Config::load();
     let endpoint = Endpoint::builder(presets::N0)
         .bind()
@@ -518,6 +406,9 @@ async fn exchange(
         host,
         client,
         addr: answer.addr,
+        opens: true,
+        let_in: false,
+        old: false,
     };
     // Read again: the folders or computers may have changed while the other computer decided.
     *config = Config::load();
@@ -530,38 +421,15 @@ async fn exchange(
     saved.map(|()| machine)
 }
 
-/// The app's side of joining: a code typed in, or an offer from the tailnet.
+/// The app's side of joining.
 #[tauri::command]
-pub async fn remote_pair_join(
-    code: Option<String>,
-    invite: Option<String>,
-) -> Result<MachineInfo, String> {
-    let machine = run(join(code, invite)).await?;
-    let sharing = Config::load().sharing();
-    let _ = tauri::async_runtime::spawn_blocking(move || {
-        crate::collab::background::set_sharing(sharing)
-    })
-    .await;
-    Ok(MachineInfo::from(&machine))
+pub async fn remote_pair_join(code: String) -> Result<MachineInfo, String> {
+    run(join(code)).await.map(|m| MachineInfo::from(&m))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn invites_round_trip() {
-        let key = iroh::SecretKey::from_bytes(&[7u8; 32]);
-        let invite = Invite {
-            addr: EndpointAddr::new(key.public()),
-            key: "k".into(),
-            pair: true,
-        };
-        let back = decode(&encode(&invite)).unwrap();
-        assert_eq!(back.addr.id, key.public());
-        assert!(back.pair);
-        assert!(decode("writan-p2p://abc").is_err());
-    }
 
     #[test]
     fn a_shared_documents_entry_is_not_an_invite() {
