@@ -472,11 +472,9 @@ impl Server {
         self.codes.lock().unwrap().add(found)
     }
 
-    /// Gives a session another code. The old one finds nobody any more.
+    /// See `Codes::change`.
     pub fn change_code(&self, found: Found) -> Result<String, String> {
-        let mut codes = self.codes.lock().unwrap();
-        codes.remove_session(&found.session);
-        codes.add(found)
+        self.codes.lock().unwrap().change(found)
     }
 
     /// See `Relay::seat_of`.
@@ -1848,7 +1846,12 @@ mod file_tests {
     fn who_was_let_in_and_removed_reads_back() {
         use super::super::relay::hashed;
         let room = room(SOON, Plan::default());
-        room.server.keep_files(room.root());
+        // However busy the disk is.
+        let root = room.root();
+        room.server
+            .keep_with(SOON * 4, keep::MOST, move |head, opening| {
+                Store::create(&root, head, opening)
+            });
         let (mut host, _) = room.share("doc");
         let seat = hashed("lee's seat");
         let bridge = room.server.bridge();
