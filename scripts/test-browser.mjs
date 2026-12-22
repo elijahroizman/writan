@@ -70,6 +70,8 @@ const all = [
   'tests/stress/ui/themes-folder.mjs',
   'tests/stress/ui/omarchy-theme.mjs',
   'tests/stress/ui/remote-files.mjs',
+  'tests/stress/ui/servers.mjs',
+  'tests/stress/ui/server-unsaved.mjs',
   'tests/stress/ui/frontend.mjs',
   'tests/stress/ui/tracked-changes.mjs',
   'tests/stress/ui/tracked-changes-reads.mjs',

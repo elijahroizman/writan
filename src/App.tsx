@@ -33,7 +33,8 @@ import { engineKindOf, type EngineKind } from './engine/kind'
 import { blurNonModalOverlay } from './lib/editorFocus'
 import * as platform from './lib/platform'
 import { flushAutosave, holdAutosave, startAutosave } from './lib/autosave'
-import { isRemotePath, startRemote, useRemote } from './lib/remote'
+import { isRemotePath, isServerPath, startRemote, useRemote } from './lib/remote'
+import { useServersOn, watchForServers } from './state/servers'
 import { useAi } from './state/ai'
 import { installUpdateIfReady as installUpdate, openUpdatePanel, scheduleUpdateChecks as startUpdateChecks } from './state/update'
 import { startPlugins } from './state/plugins'
@@ -54,6 +55,7 @@ import { collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, rest
 import { preloadable } from './lib/preloadable'
 
 const CommandPalette = preloadable(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })))
+const Servers = lazy(() => import('./components/Servers').then((m) => ({ default: m.Servers })))
 const Explorer = preloadable(() => import('./components/Explorer').then((m) => ({ default: m.Explorer })))
 const ThemeEditorHost = lazy(() => import('./components/ThemeEditor').then((m) => ({ default: m.ThemeEditorHost })))
 const VersionHistory = preloadable(() => import('./components/VersionHistory').then((m) => ({ default: m.VersionHistory })))
@@ -677,13 +679,16 @@ async function confirmDiscardAll(): Promise<boolean> {
     }
     // Autosaved tabs just save; only the rest need asking about.
     await flushAutosave()
-    if (!(await review(useWorkspace.getState().tabs.filter((t) => !t.embeddedIn)))) {
+    // Only a file on a server can be out of reach.
+    const servers = useWorkspace.getState().tabs.some((t) => t.dirty && isServerPath(t.path)) ? await import('./state/serverTabs') : null
+    const kept = (await servers?.keepForServers()) ?? []
+    if (!(await review(useWorkspace.getState().tabs.filter((t) => !t.embeddedIn && !kept.includes(t.id)))) || (servers && !(await servers.confirmKept(kept)))) {
       sessionFrozen = false
       return false
     }
-    // Every unsaved tab was saved or discarded on purpose: nothing to bring back next launch.
+    // Every other unsaved tab was saved or discarded on purpose: nothing to bring back next launch.
     await loadRecovery()
-      .then((m) => m.discardRecovery())
+      .then((m) => m.discardRecovery(kept))
       .catch((err) => console.error('Failed to discard crash recovery:', err))
     leaving = true
     return true
@@ -734,8 +739,8 @@ export function commandAvailable(command: string) {
     case 'install-update':
       return false
     case 'version-history':
-      // The other computer keeps its own files; versions are kept only for this one's.
-      return !!tab && !isRemotePath(tab.path)
+      // A paired computer keeps its own files; a server keeps their versions too.
+      return !!tab && (!isRemotePath(tab.path) || isServerPath(tab.path))
     case 'report-render':
       return !!tab
     case 'share':
@@ -770,6 +775,7 @@ export function editorHandles(command: string) {
 export default function App() {
   const dropHover = useWorkspace((s) => s.dropHover)
   const settingsOpen = useSettings((s) => s.open)
+  const serversOn = useServersOn((s) => s.on)
   const setupOpen = useSetup((s) => s.open)
   const newFileOpen = useNewFile((s) => s.open)
   const convertOpen = useConvertDialog((s) => s.open)
@@ -911,6 +917,7 @@ export default function App() {
     const stopFolderPalette = startFolderPalette()
     // The person's other computers, and their agents' way into documents opened from them.
     const stopRemote = startRemote()
+    const stopServers = watchForServers()
     // Recent files and folders expire after the days Settings › General allows.
     pruneRecents()
     const pruneTimer = window.setInterval(pruneRecents, 3_600_000)
@@ -932,6 +939,7 @@ export default function App() {
       stopRecovery?.()
       stopFolderPalette()
       stopRemote()
+      stopServers()
       unlisteners.forEach((u) => void u.then((fn) => fn()))
     }
   }, [])
@@ -1076,6 +1084,11 @@ export default function App() {
       <AskHost />
       <FloatingMenuHost />
       <NameDialog />
+      {serversOn && (
+        <Suspense fallback={null}>
+          <Servers />
+        </Suspense>
+      )}
       <Dialogs />
       {dropHover && (
         <div className="drop-overlay">

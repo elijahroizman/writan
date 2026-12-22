@@ -649,6 +649,7 @@ dependencies = [
  "tokio-tungstenite",
  "tungstenite",
  "ureq",
+ "writan-server",
 ]
 
 [[package]]

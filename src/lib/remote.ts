@@ -11,6 +11,8 @@ const PREFIX = 'remote:'
 export interface Machine {
   id: string
   name: string
+  /** `ssh`: a server (lib/servers.ts). `paired`: a computer added with a code. */
+  kind?: 'ssh' | 'paired'
 }
 
 /** This computer's side: its name to others, the folders it lets them open, who's paired. */
@@ -82,6 +84,14 @@ export const useRemote = create<RemoteState>((set) => ({
   set: (status) => set({ status }),
 }))
 
+/** Whether `path` is on a server reached with ssh, whose ids start with `s` (servers.rs). */
+export const isServerPath = (path: string | null | undefined): path is string => !!parseRemotePath(path ?? '')?.id.startsWith('s')
+
+const OFFLINE = '__WRITAN_OFFLINE__'
+
+/** Whether a file command failed because its server can't be reached, not because of the file. */
+export const isOffline = (err: unknown) => String((err as Error)?.message ?? err).includes(OFFLINE)
+
 export function machineName(id: string): string {
   return useRemote.getState().status?.machines.find((m) => m.id === id)?.name ?? id
 }
@@ -137,7 +147,7 @@ export async function showPairing(onEvent: (e: PairEvent) => void): Promise<stri
 }
 
 /**
- * Loads who's paired, and lets agents on those computers into documents opened from them
+ * Loads the servers and who's paired, and lets agents on those computers into documents opened from them
  * (collab/agents/bridge.ts) once there's one. Returns the undo.
  */
 export function startRemote(): () => void {
@@ -151,7 +161,7 @@ export function startRemote(): () => void {
     const more = count > known
     known = count
     if (!count || !more) return
-    // A newly paired computer: reach it too.
+    // A new server or paired computer: reach it too.
     if (bridge) void bridge.then((b) => b?.refresh())
     else bridge = import('../collab/agents/bridge').then((m) => (disposed ? null : m.startRemoteBridge()))
   })

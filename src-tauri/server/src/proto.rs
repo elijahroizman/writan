@@ -6,6 +6,8 @@
 //! big-endian length and that many bytes. A file's bytes go as frames of at most `CHUNK`, ended by
 //! an empty one.
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -72,6 +74,10 @@ pub enum Request {
         offset: u64,
         #[serde(default)]
         stamp: Option<String>,
+        /// Hold the version sent for this app, as `Hold` does, before `Read` says it all went:
+        /// someone may edit it from the moment it arrives.
+        #[serde(default)]
+        hold: Option<String>,
     },
     Save(Save),
     /// A file's versions, newest first.
@@ -108,12 +114,12 @@ pub enum Request {
         path: String,
         sha256: String,
     },
-    /// Answers, then sends a `Changed` each time one of these files is saved, replaced or deleted,
+    /// Answers, then sends a `Changed` for each of these files as it is now, and each time one is saved, replaced or deleted,
     /// until the app closes the stream. Its own saves are told too.
     Watch {
         paths: Vec<String>,
     },
-    /// Agents' calls, for as long as the stream stays open. Paired computers only.
+    /// Agents' calls, for as long as the stream stays open.
     Bridge,
 }
 
@@ -141,6 +147,13 @@ pub struct Save {
     /// Put what the save replaces in version history first, or don't save.
     #[serde(default)]
     pub keep_current: bool,
+    /// Hold the saved version for this app, as `Hold` does: the edits after it are made on it.
+    #[serde(default)]
+    pub hold: Option<String>,
+    /// A save as a new file fails even if the one there has the same bytes. For apps before
+    /// `PROTO` 2, which mean it that way.
+    #[serde(skip)]
+    pub strict: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -220,20 +233,40 @@ pub async fn write_frame(
     send.write_all(payload).await.map_err(|e| e.to_string())
 }
 
+/// `read_frame`, for a frame that's on its way: it fails when nothing of it comes for `stall`.
+pub async fn read_moving_frame(
+    recv: &mut (impl AsyncRead + Unpin),
+    max: usize,
+    stall: Duration,
+) -> Result<Option<Vec<u8>>, String> {
+    frame(recv, max, Some(stall)).await
+}
+
 /// The next frame, or `None` when the other side finished. Grows its buffer as bytes arrive, so a
 /// length from the other side can't make it take memory up front.
 pub async fn read_frame(
     recv: &mut (impl AsyncRead + Unpin),
     max: usize,
 ) -> Result<Option<Vec<u8>>, String> {
+    frame(recv, max, None).await
+}
+
+async fn frame(
+    recv: &mut (impl AsyncRead + Unpin),
+    max: usize,
+    stall: Option<Duration>,
+) -> Result<Option<Vec<u8>>, String> {
     let mut len = [0u8; 4];
-    let first = recv.read(&mut len).await.map_err(|e| e.to_string())?;
-    if first == 0 {
+    let mut got = some(recv, &mut len, stall).await?;
+    if got == 0 {
         return Ok(None);
     }
-    recv.read_exact(&mut len[first..])
-        .await
-        .map_err(|e| e.to_string())?;
+    while got < len.len() {
+        match some(recv, &mut len[got..], stall).await? {
+            0 => return Err("The connection ended mid-message.".into()),
+            n => got += n,
+        }
+    }
     let len = u32::from_be_bytes(len) as usize;
     if len > max {
         return Err("Too big.".into());
@@ -242,16 +275,29 @@ pub async fn read_frame(
     while buf.len() < len {
         let start = buf.len();
         buf.resize(len.min(start + (1 << 20)), 0);
-        let n = recv
-            .read(&mut buf[start..])
-            .await
-            .map_err(|e| e.to_string())?;
+        let n = some(recv, &mut buf[start..], stall).await?;
         if n == 0 {
             return Err("The connection ended mid-message.".into());
         }
         buf.truncate(start + n);
     }
     Ok(Some(buf))
+}
+
+/// Some bytes, as many as there are, waiting for them no longer than `stall`.
+async fn some(
+    recv: &mut (impl AsyncRead + Unpin),
+    buf: &mut [u8],
+    stall: Option<Duration>,
+) -> Result<usize, String> {
+    let read = recv.read(buf);
+    let read = match stall {
+        Some(stall) => tokio::time::timeout(stall, read)
+            .await
+            .map_err(|_| "nothing came for a while".to_owned())?,
+        None => read.await,
+    };
+    read.map_err(|e| e.to_string())
 }
 
 pub async fn write_json<T: Serialize>(
@@ -273,15 +319,21 @@ pub async fn read_json<T: for<'de> Deserialize<'de>>(
         .map_err(|_| "The other computer sent something unexpected.".into())
 }
 
+/// How long a piece may take to go. A side that stopped reading takes none.
+const PIECE: Duration = Duration::from_secs(60);
+
 /// Sends `bytes` in pieces, and the empty frame that ends them.
 pub async fn write_pieces(
     send: &mut (impl AsyncWrite + Unpin),
     bytes: &[u8],
     mut sent: impl FnMut(usize),
 ) -> Result<(), String> {
-    for piece in bytes.chunks(CHUNK) {
-        write_frame(send, piece).await?;
+    // The empty one ends them.
+    for piece in bytes.chunks(CHUNK).chain([&[][..]]) {
+        tokio::time::timeout(PIECE, write_frame(send, piece))
+            .await
+            .map_err(|_| "nothing went for a minute".to_owned())??;
         sent(piece.len());
     }
-    write_frame(send, &[]).await
+    Ok(())
 }

@@ -6,6 +6,7 @@ import { initialView, nextView, ViewSwitch } from '../components/ViewSwitch'
 import { CanvasBar, Workbench } from '../components/Workbench'
 import { KINDS } from '../lib/kinds'
 import { isTauri, openExternal, readFile, saveBytesAs, showError } from '../lib/platform'
+import { isServerPath } from '../lib/remote'
 import { keyLabel } from '../lib/keys'
 import { fromMacKeys } from '../state/shortcuts'
 import { schedulePrintCleanup } from '../lib/print'
@@ -93,6 +94,8 @@ function compiledPreview(tabId: string, tex: TexService) {
       compile: async (source, options) => {
         setTexBuild(tabId, null)
         const path = currentPath(tabId)
+        // TeX reads files, and a server's file is never copied to this computer (docs/internals/servers.md).
+        if (isServerPath(path)) throw new Error('TeX runs on this computer, and files on a server stay there. To make the PDF, save a copy on this computer.')
         const root = options.project?.path
         const job = options.project?.title ?? useWorkspace.getState().tabs.find((t) => t.id === tabId)?.title
         const dir = root ? folderOf(root) : path && folderOf(path)

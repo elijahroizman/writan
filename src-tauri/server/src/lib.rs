@@ -13,6 +13,7 @@
 pub mod codec;
 pub mod files;
 pub mod history;
+pub mod mcp;
 pub mod mux;
 pub mod proto;
 pub mod save;

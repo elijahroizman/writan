@@ -4,28 +4,66 @@
 // `writan-recovery-wal` without re-serializing multi-MB archives or PDFs on every edit; other
 // editors write full snapshots. A per-base `walGen` token makes compaction and adoption crash-safe
 // across both DBs.
+//
+// A file on a server (lib/servers.ts) is never copied here, so its row in `docs` has no snapshot.
+// It names the version the edits were made on (`base`), which the server holds for us, and has the
+// edits as a delta on it (`unsaved_diff`), the editor's op-log, or a delta and the op-log since.
+// When a delta can't be made, the row stays as it was, and it's tried again.
+//
+// A save that lands while newer edits exist gives the file a new version, and the row has to move
+// to it. In this order, so a crash at any point leaves edits next to the version they were made on:
+//   1. The save lands. The row is still the old version and every edit since, which is complete.
+//   2. The server holds the new version. Without that the row stays where it is.
+//   3. One write puts the row on the new version, with a delta made on it and a new `walGen`,
+//      which leaves the old op-log behind.
+//   4. The old op-log is deleted, and then the old version's hold released. A crash before that
+//      leaves a hold nothing needs, which the next launch releases (lib/serverHolds.ts).
+// A row that's still on the old version after a crash opens as edits on that one, and saving it
+// asks what to do about the newer version, as for any file that changed.
 
 import * as platform from './platform'
-import type { RecoveredDoc } from '../state/workspace'
-import { diskDigest, getEditor, recoveryHooks, useWorkspace } from '../state/workspace'
+import type { DocTab, RecoveredDoc } from '../state/workspace'
+import { diskDigest, getEditor, recoveryHooks, saveNear, useWorkspace } from '../state/workspace'
+import { useServersOn } from '../state/servers'
+import { isServerPath, onMachine } from './remote'
 
 /** Copy this long after the last edit... */
 const DELAY = 1000
 /** ...and keep typing, at least this often. */
-const MAX_WAIT = 10_000
+export const MAX_WAIT = 10_000
 /** Compact a tab's WAL back into a base snapshot while idle after this many ops or bytes. */
-const COMPACT_OP_LIMIT = 64
-const COMPACT_BYTE_LIMIT = 512 * 1024
+export const COMPACT_OP_LIMIT = 64
+export const COMPACT_BYTE_LIMIT = 512 * 1024
 
 /** Document kinds whose editors support op-log WAL deltas. */
 const WAL_KINDS = new Set<RecoveredDoc['kind']>(['docx', 'pptx', 'xlsx', 'pdf'])
+
+/**
+ * What only files on servers need (lib/serverEdits.ts), loaded with the first server or file from
+ * one. Calls run in the order they're made, since they all wait for the same promise.
+ */
+let serverCode: Promise<typeof import('./serverEdits')> | null = null
+const forServers = () => (serverCode ??= import('./serverEdits'))
+/** Until it's loaded, nothing is held for anyone. */
+const dropHolds = (owner: string) => void serverCode?.then((m) => m.dropHolds(owner))
+
+/** Tells it what the last run left behind: now if some of that is on a server, or else once there's a server. */
+function startHolds(edits: RecoveredDoc[]) {
+  const start = () => void forServers().then((m) => m.startHolds(edits)).catch((err) => console.warn('Crash recovery:', err))
+  if (edits.some((d) => d.server) || useServersOn.getState().on) return start()
+  const stop = useServersOn.subscribe(({ on }) => {
+    if (!on) return
+    stop()
+    start()
+  })
+}
 
 const DB_NAME = 'writan-recovery'
 const STORE = 'docs'
 const WAL_DB_NAME = 'writan-recovery-wal'
 const WAL_STORE = 'ops'
 
-interface WalEntry {
+export interface WalEntry {
   docId: string
   seq: number
   gen?: string
@@ -47,7 +85,7 @@ interface StoredMeta {
 }
 
 let genSeq = 0
-function newWalGen(): string {
+export function newWalGen(): string {
   return `${Date.now().toString(36)}-${(++genSeq).toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 }
 
@@ -82,8 +120,8 @@ function walDb(): Promise<IDBDatabase> {
   return openingWal
 }
 
-async function withStore<T>(mode: IDBTransactionMode, use: (store: IDBObjectStore) => IDBRequest<T> | void): Promise<T | undefined> {
-  const tx = (await db()).transaction(STORE, mode, mode === 'readwrite' ? { durability: 'relaxed' } : undefined)
+export async function withStore<T>(mode: IDBTransactionMode, use: (store: IDBObjectStore) => IDBRequest<T> | void, durability: IDBTransactionDurability = 'relaxed'): Promise<T | undefined> {
+  const tx = (await db()).transaction(STORE, mode, mode === 'readwrite' ? { durability } : undefined)
   const req = use(tx.objectStore(STORE))
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve(req ? req.result : undefined)
@@ -91,8 +129,8 @@ async function withStore<T>(mode: IDBTransactionMode, use: (store: IDBObjectStor
   })
 }
 
-async function withWal<T>(mode: IDBTransactionMode, use: (store: IDBObjectStore) => IDBRequest<T> | void): Promise<T | undefined> {
-  const tx = (await walDb()).transaction(WAL_STORE, mode, mode === 'readwrite' ? { durability: 'relaxed' } : undefined)
+export async function withWal<T>(mode: IDBTransactionMode, use: (store: IDBObjectStore) => IDBRequest<T> | void, durability: IDBTransactionDurability = 'relaxed'): Promise<T | undefined> {
+  const tx = (await walDb()).transaction(WAL_STORE, mode, mode === 'readwrite' ? { durability } : undefined)
   const req = use(tx.objectStore(WAL_STORE))
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve(req ? req.result : undefined)
@@ -100,7 +138,7 @@ async function withWal<T>(mode: IDBTransactionMode, use: (store: IDBObjectStore)
   })
 }
 
-function walRangeFor(docId: string): IDBKeyRange {
+export function walRangeFor(docId: string): IDBKeyRange {
   return IDBKeyRange.bound([docId, 0], [docId, Number.MAX_SAFE_INTEGER])
 }
 
@@ -121,37 +159,44 @@ function enqueue(op: () => Promise<unknown>): Promise<void> {
 }
 
 /** Strict enqueue: rejects to the caller on failure while keeping subsequent queued ops unblocked. */
-function enqueueStrict<T>(op: () => Promise<T>): Promise<T> {
+export function enqueueStrict<T>(op: () => Promise<T>): Promise<T> {
   const run = queue.then(op)
   queue = run.catch((err) => console.warn('Crash recovery:', err))
   return run
 }
 
 /** Tabs this run has copied into the store. Entries of other runs are only touched by recover(). */
-const stored = new Set<string>()
+export const stored = new Set<string>()
 /** Tabs with a valid base snapshot in `docs` that can append op-log deltas into `ops`. */
-const walState = new Map<string, WalState>()
+export const walState = new Map<string, WalState>()
 /** Metadata last stored in `docs` for a tab, so Save As / renames update metadata without re-zipping. */
-const storedMeta = new Map<string, StoredMeta>()
+export const storedMeta = new Map<string, StoredMeta>()
 /** What each tab's last copy was of (editor revision, file, title, disk digest). */
-const revisions = new Map<string, string>()
+export const revisions = new Map<string, string>()
 /** `asRecovered`: copy the tab's recovered bytes instead of asking its editor (when still intact). */
-const timers = new Map<string, { timer: number; since: number; asRecovered: boolean }>()
+export const timers = new Map<string, { timer: number; since: number; asRecovered: boolean }>()
 /** Idle compaction handles per tab. */
 const compactTimers = new Map<string, number>()
 /** Per-tab checkpoint lock so overlapping disk reads or compactions never race on the same tab. */
 const inFlightTabs = new Set<string>()
 const rescheduleAfterFlight = new Map<string, boolean>()
 /** Tabs whose WAL stream failed or aborted and must recover via a full snapshot (never disk-base). */
-const forceFullSnapshot = new Set<string>()
+export const forceFullSnapshot = new Set<string>()
 /** Maps a newly adopted tabId back to its oldId if adoption failed mid-way, so oldId stays authoritative until replaced or forgotten. */
-const unadoptedOldIds = new Map<string, string>()
+export const unadoptedOldIds = new Map<string, string>()
+/** Tabs whose row is edits to a server's file: the file, and the version they're on. */
+export const onServer = new Map<string, { path: string; base: string }>()
+/**
+ * The version of its file each edited tab was at when it got its first edit since it was opened or
+ * saved, which is where its op-log starts.
+ */
+export const opLogStart = new Map<string, Promise<string | null>>()
 let started = false
 /** Set while quitting: the user already chose what happens to every unsaved tab. */
 let paused = false
-const stopped = () => !started || paused
+export const stopped = () => !started || paused
 
-function cancelCompact(tabId: string) {
+export function cancelCompact(tabId: string) {
   const handle = compactTimers.get(tabId)
   if (handle === undefined) return
   if (typeof cancelIdleCallback === 'function') cancelIdleCallback(handle)
@@ -159,7 +204,7 @@ function cancelCompact(tabId: string) {
   compactTimers.delete(tabId)
 }
 
-function scheduleCompact(tabId: string) {
+export function scheduleCompact(tabId: string) {
   if (stopped() || compactTimers.has(tabId)) return
   const run = () => {
     compactTimers.delete(tabId)
@@ -172,7 +217,7 @@ function scheduleCompact(tabId: string) {
   compactTimers.set(tabId, handle)
 }
 
-function schedule(tabId: string, wait = DELAY, asRecovered = false) {
+export function schedule(tabId: string, wait = DELAY, asRecovered = false) {
   if (stopped()) return
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
   const editor = getEditor(tabId)
@@ -193,7 +238,19 @@ function cancel(tabId: string) {
   timers.delete(tabId)
 }
 
-function forget(tabId: string) {
+/** The document changed. */
+function edited(tabId: string) {
+  if (!opLogStart.has(tabId)) {
+    const version = diskDigest(tabId)
+    opLogStart.set(tabId, version)
+    const path = useWorkspace.getState().tabs.find((t) => t.id === tabId)?.path
+    // The server holds that version before anything is stored, or soon after.
+    if (isServerPath(path)) void version.then((base) => base && opLogStart.get(tabId) === version && !onServer.has(tabId) && void forServers().then((m) => m.wantHold(tabId, path!, base)))
+  }
+  schedule(tabId)
+}
+
+export function forget(tabId: string) {
   cancel(tabId)
   cancelCompact(tabId)
   rescheduleAfterFlight.delete(tabId)
@@ -203,11 +260,13 @@ function forget(tabId: string) {
   revisions.delete(tabId)
   walState.delete(tabId)
   storedMeta.delete(tabId)
+  onServer.delete(tabId)
+  opLogStart.delete(tabId)
   // If the tab became clean (saved or undone back to disk), reset its journal to match disk.
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
   if (tab && !tab.dirty) getEditor(tabId)?.resetRecoveryJournal?.()
   const hadStored = stored.delete(tabId)
-  if (!hadStored && !oldId) return
+  if (!hadStored && !oldId) return dropHolds(tabId)
   void enqueue(async () => {
     await withStore('readwrite', (s) => {
       if (hadStored) s.delete(tabId)
@@ -217,10 +276,12 @@ function forget(tabId: string) {
       if (hadStored) s.delete(walRangeFor(tabId))
       if (oldId && oldId !== tabId) s.delete(walRangeFor(oldId))
     })
+    // The edits are gone from here first. The tab may have been edited again meanwhile.
+    if (!onServer.has(tabId) && !opLogStart.has(tabId)) dropHolds(tabId)
   })
 }
 
-async function updateDocMetadata(tabId: string, meta: StoredMeta) {
+export async function updateDocMetadata(tabId: string, meta: StoredMeta) {
   await enqueueStrict(() =>
     withStore('readwrite', (s) => {
       const req = s.get(tabId)
@@ -291,6 +352,8 @@ async function writeFullSnapshot(
   stored.add(tabId)
   forceFullSnapshot.delete(tabId)
   if (staleOldId) unadoptedOldIds.delete(tabId)
+  // It was a server's file until Save As moved it here.
+  if (onServer.delete(tabId)) dropHolds(tabId)
   storedMeta.set(tabId, { path: now.path, title: now.title, base, index })
   if (gen) walState.set(tabId, { gen, seq: 0, count: 0, bytes: 0 })
   else walState.delete(tabId)
@@ -313,7 +376,9 @@ async function compact(tabId: string) {
   if (!tab?.dirty || !editor || editor.busy?.()) return
   inFlightTabs.add(tabId)
   try {
-    await writeFullSnapshot(tabId, editor, tab.bytes)
+    const row = onServer.get(tabId)
+    if (row) await (await forServers()).storeServerDelta(tabId, row.path, row.base, editor, null)
+    else await writeFullSnapshot(tabId, editor, tab.bytes)
   } finally {
     inFlightTabs.delete(tabId)
     const again = rescheduleAfterFlight.get(tabId)
@@ -354,6 +419,16 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
   if (!editor && tab.recoveryOps?.length) return
   // Reading the bytes would cut short what the user is typing (a cell, a PDF form field).
   if (editor?.busy?.()) return schedule(tabId)
+  const onAServer: boolean = isServerPath(tab.path)
+  if (onAServer) return (await forServers()).storeServerEdits(tab as DocTab & { path: string }, editor)
+  // A picture out of a server's document, or a copy made from its file that isn't a file yet: all
+  // of it would be that file's, so it isn't kept.
+  if (!tab.path && isServerPath(saveNear(tab))) return
+  // Save As moved it from a server to here.
+  if (onServer.has(tabId)) {
+    walState.delete(tabId)
+    forceFullSnapshot.add(tabId)
+  }
   const rev = editor?.getRevision?.()
   const base = await diskDigest(tabId)
   const copyOf = rev === undefined ? null : JSON.stringify([rev, tab.path, tab.title, base])
@@ -417,7 +492,9 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
     !tab.path.startsWith('browser:') &&
     !tab.recovered &&
     !tab.startsDirty &&
-    base
+    base &&
+    // A save that landed before this first copy: the op-log starts at the version before it.
+    ((await opLogStart.get(tabId)) ?? base) === base
   ) {
     try {
       let diskBytes: Uint8Array | null = null
@@ -489,7 +566,10 @@ const loaded = new Map<string, RecoveredDoc>()
 async function load(): Promise<RecoveredDoc[]> {
   try {
     const docs = (await withStore<RecoveredDoc[]>('readonly', (s) => s.getAll() as IDBRequest<RecoveredDoc[]>)) ?? []
-    if (!docs.length) return []
+    if (!docs.length) {
+      startHolds([])
+      return []
+    }
     const opsByDoc = new Map<string, WalEntry[]>()
     try {
       const allOps = (await withWal<WalEntry[]>('readonly', (s) => s.getAll() as IDBRequest<WalEntry[]>)) ?? []
@@ -506,7 +586,7 @@ async function load(): Promise<RecoveredDoc[]> {
       console.warn('Crash recovery WAL:', err)
     }
     const valid = docs
-      .filter((d) => d && typeof d.id === 'string' && d.bytes instanceof Uint8Array)
+      .filter((d) => d && typeof d.id === 'string' && (d.server ? !!d.path && !!d.base : d.bytes instanceof Uint8Array))
       .sort((a, b) => a.index - b.index)
       .map((d) => {
         const entries = opsByDoc.get(d.id)?.filter((e) => (d.walGen ? e.gen === d.walGen : !e.gen))
@@ -515,6 +595,7 @@ async function load(): Promise<RecoveredDoc[]> {
         return { ...d, ops: entries.map((e) => e.op) }
       })
     for (const doc of valid) loaded.set(doc.id, doc)
+    startHolds(valid)
     return valid
   } catch (err) {
     console.warn('Crash recovery:', err)
@@ -546,9 +627,11 @@ function adopt(pairs: [string, string][]) {
       ...(gen ? { walGen: gen } : {}),
     }
     inFlightTabs.add(tabId)
+    if (doc.server) void forServers().then((m) => m.moveHolds(oldId, tabId))
     return [{ oldId, doc: nextDoc, gen, ops: ops ?? [] }]
   })
   if (!moves.length) return
+  const durability = moves.some(({ doc }) => doc.server) ? 'strict' : 'relaxed'
   void (async () => {
     try {
       await enqueueStrict(async () => {
@@ -561,19 +644,20 @@ function adopt(pairs: [string, string][]) {
               s.put({ docId: doc.id, seq: i + 1, gen, op: ops[i] } satisfies WalEntry)
             }
           }
-        })
+        }, durability)
         // 2. Atomically move `docs` rows from oldId to newId.
         await withStore('readwrite', (s) => {
           for (const { oldId, doc } of moves) {
             if (oldId !== doc.id) s.delete(oldId)
             s.put(doc)
           }
-        })
+        }, durability)
       })
       // Publish new tab WAL state only after the `docs` move has durably committed.
       const liveIds = new Set(useWorkspace.getState().tabs.filter((t) => t.dirty).map((t) => t.id))
       for (const { doc, gen, ops } of moves) {
         if (!liveIds.has(doc.id)) continue
+        if (doc.server) onServer.set(doc.id, { path: doc.path!, base: doc.base! })
         stored.add(doc.id)
         storedMeta.set(doc.id, { path: doc.path, title: doc.title, base: doc.base, index: doc.index })
         if (gen) {
@@ -612,17 +696,38 @@ function adopt(pairs: [string, string][]) {
   })()
 }
 
+/** Leaves a tab's stored edits where they are, for the next launch, whatever becomes of the tab. */
+function keep(tabId: string) {
+  cancel(tabId)
+  cancelCompact(tabId)
+  for (const map of [walState, storedMeta, revisions, onServer, opLogStart]) map.delete(tabId)
+  stored.delete(tabId)
+}
+
+/** A server can be reached again: hold what couldn't be held, and store what couldn't be stored. */
+function online(server: string) {
+  void forServers()
+    .then((m) => m.syncHolds(server))
+    .catch((err) => console.warn('Crash recovery:', err))
+    .then(() => {
+      for (const tab of useWorkspace.getState().tabs) if (tab.dirty && !tab.waiting && onMachine(tab.path, server)) schedule(tab.id, 0)
+    })
+}
+
 /** Wire crash recovery into the workspace. Returns a function that stops it. */
 export function startRecovery(): () => void {
   started = true
-  recoveryHooks.edited = (tabId) => schedule(tabId)
+  recoveryHooks.edited = edited
   recoveryHooks.unchanged = (tabId) => schedule(tabId, DELAY, true)
   recoveryHooks.load = load
   recoveryHooks.adopt = adopt
+  recoveryHooks.keep = keep
+  recoveryHooks.online = online
   const stopTabs = useWorkspace.subscribe((now, before) => {
     if (now.tabs === before.tabs) return
     const byId = new Map(now.tabs.map((t) => [t.id, t]))
-    for (const id of new Set([...stored, ...timers.keys(), ...walState.keys(), ...unadoptedOldIds.keys()])) {
+    if (now.tabs.concat(before.tabs).some((t) => isServerPath(t.path))) void forServers().then((m) => m.tabsChanged(now.tabs, before.tabs))
+    for (const id of new Set([...stored, ...timers.keys(), ...walState.keys(), ...unadoptedOldIds.keys(), ...opLogStart.keys()])) {
       const tab = byId.get(id)
       if (!tab?.dirty) forget(id)
     }
@@ -644,6 +749,8 @@ export function startRecovery(): () => void {
     recoveryHooks.unchanged = () => {}
     recoveryHooks.load = async () => []
     recoveryHooks.adopt = () => {}
+    recoveryHooks.keep = () => {}
+    recoveryHooks.online = () => {}
   }
 }
 
@@ -682,16 +789,21 @@ export async function keepUnsaved(): Promise<string[]> {
 }
 
 /**
- * The user saved or discarded every unsaved tab and the app is about to quit: drop the copies, and
- * take no more until resumeRecovery() (the quit didn't happen after all).
+ * The user saved or discarded every unsaved tab but `kept`, and the app is about to quit: drop the
+ * other copies, and take no more until resumeRecovery() (the quit didn't happen after all). What's
+ * stored of `kept` comes back at the next launch.
  */
-export async function discardRecovery(): Promise<void> {
+export async function discardRecovery(kept: string[] = []): Promise<void> {
   paused = true
   for (const id of [...timers.keys()]) cancel(id)
   for (const id of [...compactTimers.keys()]) cancelCompact(id)
   rescheduleAfterFlight.clear()
   forceFullSnapshot.clear()
+  for (const id of kept) keep(id)
+  const gone = new Set([...onServer.keys(), ...opLogStart.keys()])
   const ids = [...new Set([...stored, ...walState.keys(), ...unadoptedOldIds.keys(), ...unadoptedOldIds.values()])]
+  onServer.clear()
+  opLogStart.clear()
   stored.clear()
   walState.clear()
   revisions.clear()
@@ -700,6 +812,8 @@ export async function discardRecovery(): Promise<void> {
   await enqueue(async () => {
     await withStore('readwrite', (s) => ids.forEach((id) => s.delete(id)))
     await withWal('readwrite', (s) => ids.forEach((id) => s.delete(walRangeFor(id))))
+    // One the app quits in the middle of is released at the next launch.
+    for (const id of gone) dropHolds(id)
   })
 }
 

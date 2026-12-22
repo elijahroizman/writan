@@ -4,6 +4,8 @@
 // Entries go when their file leaves Recent (state/workspace.ts calls `forgetPreviews`).
 // Loaded lazily, by Home once it shows a recent file and by the capture code.
 
+import { isServerPath } from '../remote'
+
 export interface Preview {
   path: string
   /** Digest of the saved file the picture shows. */
@@ -72,6 +74,8 @@ export async function previewStamp(path: string): Promise<string | undefined> {
 }
 
 export async function putPreview(p: Preview, keep: string[]): Promise<void> {
+  // This is on disk, and a server's file has to stay there.
+  if (isServerPath(p.path)) return
   const wanted = new Set(keep)
   await run('readwrite', (s) => {
     s.put(p)

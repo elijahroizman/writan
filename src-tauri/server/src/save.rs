@@ -8,7 +8,8 @@
 //!    finds when the connection dropped after step 5 and before the answer.
 //! 3. A file that isn't what the app last saw is a conflict, and nothing changes.
 //! 4. What the save replaces goes into version history.
-//! 5. The bytes go to a temporary file beside it, to the disk, and then over the file by a rename.
+//! 5. The bytes go to a temporary file beside it, are checked against their digest as they do, go
+//!    to the disk, and then over the file by a rename.
 //! 6. The save goes into version history, and the app is told.
 
 use std::fs;
@@ -35,7 +36,7 @@ pub struct State {
 /// One save, or one change to version history, at a time: among this process's requests, and among
 /// the helpers of several connections.
 pub struct Lock {
-    _file: Option<fs::File>,
+    _file: fs::File,
     _threads: MutexGuard<'static, ()>,
 }
 
@@ -67,16 +68,16 @@ impl State {
         self.root.join("history")
     }
 
-    pub fn lock(&self) -> Lock {
+    pub fn lock(&self) -> Result<Lock, String> {
         let threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
-        // Some network file systems have no locks. Saves are still one at a time in this process.
+        // Without it, two connections could both find the file as they expect, and both save.
         let file = fs::File::create(self.root.join("lock"))
             .and_then(|f| f.lock().map(|()| f))
-            .ok();
-        Lock {
+            .map_err(|e| format!("Couldn't lock {} to save safely: {e}", self.root.display()))?;
+        Ok(Lock {
             _file: file,
             _threads: threads,
-        }
+        })
     }
 }
 
@@ -168,9 +169,14 @@ pub enum Bytes {
 }
 
 impl Bytes {
-    fn digest(&mut self) -> std::io::Result<String> {
+    /// Copies them to `to`, and returns the digest of what was copied. Someone else sending the
+    /// same save can still be writing to an upload, so only these bytes are known to be right.
+    fn copy_to(&mut self, to: &mut fs::File) -> std::io::Result<String> {
         match self {
-            Bytes::Memory(b) => Ok(history::sha256_hex(b)),
+            Bytes::Memory(b) => {
+                to.write_all(b)?;
+                Ok(history::sha256_hex(b))
+            }
             Bytes::Upload(u) => {
                 u.file.seek(SeekFrom::Start(0))?;
                 let mut hasher = Sha256::new();
@@ -181,18 +187,9 @@ impl Bytes {
                         break;
                     }
                     hasher.update(&buf[..n]);
+                    to.write_all(&buf[..n])?;
                 }
                 Ok(history::format_sha256(hasher.finalize()))
-            }
-        }
-    }
-
-    fn copy_to(&mut self, to: &mut fs::File) -> std::io::Result<()> {
-        match self {
-            Bytes::Memory(b) => to.write_all(b),
-            Bytes::Upload(u) => {
-                u.file.seek(SeekFrom::Start(0))?;
-                std::io::copy(&mut u.file, to).map(|_| ())
             }
         }
     }
@@ -213,18 +210,13 @@ fn digest_now(path: &Path) -> Result<Option<String>, String> {
 /// Steps 2 to 6. `path` is where the request's own path leads.
 pub fn commit(state: &State, path: &Path, mut bytes: Bytes, save: &Save) -> Result<(), Failure> {
     let name = display_name(&path.to_string_lossy());
-    if bytes.digest().map_err(|e| upload_error(&e))? != save.sha256 {
-        if let Bytes::Upload(u) = &bytes {
-            let _ = fs::remove_file(&u.path);
-        }
-        return Err(Failure::Other(format!(
-            "“{name}” was damaged on the way, so it wasn't saved. Try again."
-        )));
-    }
     let root = state.history();
-    let _one = state.lock();
+    let _one = state.lock()?;
     let stamp = files::stamp_text(path);
     let now = digest_now(path)?;
+    if save.strict && save.create && now.is_some() {
+        return Err(Failure::Exists);
+    }
     if now.as_deref() != Some(&save.sha256) {
         if save.create && now.is_some() {
             return Err(Failure::Exists);
@@ -246,10 +238,17 @@ pub fn commit(state: &State, path: &Path, mut bytes: Bytes, save: &Save) -> Resu
             }
         }
         let mut changed = false;
+        let mut damaged = false;
         let written = files::atomic_write_with(
             path,
             save.create,
-            |tmp| bytes.copy_to(tmp),
+            |tmp| {
+                damaged = bytes.copy_to(tmp)? != save.sha256;
+                if damaged {
+                    return Err(std::io::Error::other("damaged"));
+                }
+                Ok(())
+            },
             || {
                 // Another program can save it while these bytes go to the disk.
                 changed = files::stamp_text(path) != stamp;
@@ -263,6 +262,14 @@ pub fn commit(state: &State, path: &Path, mut bytes: Bytes, save: &Save) -> Resu
             if save.create && e.kind() == std::io::ErrorKind::AlreadyExists {
                 return Err(Failure::Exists);
             }
+            if damaged {
+                if let Bytes::Upload(u) = &bytes {
+                    let _ = fs::remove_file(&u.path);
+                }
+                return Err(Failure::Other(format!(
+                    "“{name}” was damaged on the way, so it wasn't saved. Try again."
+                )));
+            }
             if changed {
                 return Err(Failure::Conflict(digest_now(path)?));
             }
@@ -271,6 +278,10 @@ pub fn commit(state: &State, path: &Path, mut bytes: Bytes, save: &Save) -> Resu
                 files::save_error(&e)
             )));
         }
+    }
+    if let Some(who) = &save.hold {
+        // Without it, only putting back edits made after this on a later version is at risk.
+        let _ = history::hold(&root, who, path, &save.sha256);
     }
     if save.history {
         // The save itself is done: a full disk here only costs this version's entry.
@@ -419,6 +430,17 @@ mod tests {
     }
 
     #[test]
+    fn without_the_lock_nothing_is_saved() {
+        let f = fixture(b"one");
+        fs::create_dir(f.dir.path().join("state/lock")).unwrap();
+        assert!(matches!(
+            put(&f, b"two", &save(b"two", Some(b"one"))),
+            Err(Failure::Other(_))
+        ));
+        assert_eq!(fs::read(&f.file).unwrap(), b"one");
+    }
+
+    #[test]
     fn unsaved_edits_can_go_back_on_a_version_the_file_no_longer_has() {
         let f = fixture(b"base");
         let root = f.state.history();
@@ -429,6 +451,9 @@ mod tests {
             history::by_hash(&root, &f.file, &base).unwrap().as_deref(),
             Some(&b"base"[..])
         );
+        // Someone else can hold it from there, though the file has moved on.
+        assert!(history::hold(&root, "laptop3", &f.file, &base).unwrap());
+        history::release(&root, "laptop3", &f.file, &base);
         // Another file's path doesn't reach it.
         let other = f.dir.path().join("other.md");
         assert_eq!(history::by_hash(&root, &other, &base).unwrap(), None);

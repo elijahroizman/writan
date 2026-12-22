@@ -33,6 +33,10 @@ pub trait Access: Send + Sync + 'static {
     /// Why `open` said no.
     fn refusal(&self, path: &str) -> String;
     fn state(&self) -> &State;
+    /// `open` with the settings as they are now, for a request that stays open while they change.
+    fn open_now(&self, path: &str) -> Option<PathBuf> {
+        self.open(path)
+    }
 }
 
 /// Everything the account this process runs as can open: "my account over SSH". Only the helper's
@@ -126,7 +130,8 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| Failed::from(e.to_string()))?
 }
 
-/// Answers one request, already read from `recv`. `Bridge` isn't one of them.
+/// Answers one request, already read from `recv`. `Bridge` isn't one of them: it
+/// has nothing to do with files.
 pub async fn request<A: Access>(
     req: Request,
     recv: &mut (impl AsyncRead + Unpin),
@@ -139,7 +144,8 @@ pub async fn request<A: Access>(
             path,
             offset,
             stamp,
-        } => open(send, access, path, offset, stamp).await,
+            hold,
+        } => open(send, access, path, offset, stamp, hold).await,
         Request::Save(save) => receive(recv, send, access, save).await,
         Request::Read { path } => {
             let access = access.clone();
@@ -257,26 +263,26 @@ fn small(access: &impl Access, req: Request) -> Answer {
         }
         Request::HistoryLabel { path, id, label } => {
             let full = reach(access, &path)?;
-            let _one = access.state().lock();
+            let _one = access.state().lock()?;
             history::label(&root, &full.to_string_lossy(), &id, label)?;
             Ok(Value::Null)
         }
         Request::HistoryDelete { path, id } => {
             let full = reach(access, &path)?;
-            let _one = access.state().lock();
+            let _one = access.state().lock()?;
             history::delete(&root, &full.to_string_lossy(), &id)?;
             Ok(Value::Null)
         }
         Request::Hold { path, sha256, who } => {
             let full = reach(access, &path)?;
-            let _one = access.state().lock();
+            let _one = access.state().lock()?;
             history::hold(&root, &who, &full, &sha256)
                 .map(|held| json!(held))
                 .map_err(|e| open_error(&path, &e).into())
         }
         Request::Release { path, sha256, who } => {
             let full = reach(access, &path)?;
-            let _one = access.state().lock();
+            let _one = access.state().lock()?;
             history::release(&root, &who, &full, &sha256);
             Ok(Value::Null)
         }
@@ -328,6 +334,7 @@ async fn open<A: Access>(
     path: String,
     offset: u64,
     stamp: Option<String>,
+    hold: Option<String>,
 ) -> Result<(), String> {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Piece, Failed>>(4);
     let access = access.clone();
@@ -377,10 +384,20 @@ async fn open<A: Access>(
                     return Ok(());
                 }
             }
+            let sha256 = history::format_sha256(hasher.finalize());
+            let mut moved = false;
+            if let Some(who) = hold {
+                // A server that can't keep it (a full disk) still lets the file be opened.
+                let state = access.state();
+                let held = state.lock().and_then(|_one| {
+                    history::hold(&state.history(), &who, &full, &sha256).map_err(|e| e.to_string())
+                });
+                moved = held == Ok(false);
+            }
             let end = Read {
-                sha256: history::format_sha256(hasher.finalize()),
-                changed: at != meta.len()
-                    || file.metadata().map(|m| files::stamp_of(&m)).ok() != Some(now),
+                sha256,
+                // By its path: a save by another program may have put a new file there.
+                changed: moved || at != meta.len() || files::stamp_text(&full) != Some(now),
             };
             let _ = tx.blocking_send(Ok(Piece::End(end)));
             Ok(())
@@ -422,45 +439,45 @@ async fn watch<A: Access>(
     access: &Arc<A>,
     paths: Vec<String>,
 ) -> Result<(), String> {
-    type Seen = Vec<(String, PathBuf, Option<String>)>;
-    let start: Seen = paths
+    let mut seen: Vec<(String, Option<String>)> = paths
         .into_iter()
         .take(MAX_WATCHED)
-        .filter_map(|p| access.open(&p).map(|full| (p, full, None)))
+        .filter(|p| access.open(p).is_some())
+        .map(|p| (p, None))
         .collect();
-    // Looks at every file, and answers with the ones that changed since the last look.
-    let look = |mut seen: Seen, first: bool| {
-        blocking(move || {
+    answer(send, Ok(Value::Null)).await?;
+    let mut end = [0u8; 1];
+    loop {
+        let access = access.clone();
+        // Looks at every file, and says which changed since the last look. The first time that's
+        // all of them: they may have changed while nobody watched. Where a path leads, and whether
+        // it may be opened, is asked anew each time.
+        let look = blocking(move || {
             let mut changed = Vec::new();
-            for (path, full, stamp) in &mut seen {
-                let now = files::stamp_text(full);
-                if now != *stamp && !first {
+            for (path, stamp) in &mut seen {
+                let full = access.open_now(path).ok_or_else(|| access.refusal(path))?;
+                let now = files::stamp_text(&full);
+                if now != *stamp {
                     changed.push(Changed {
                         path: path.clone(),
-                        sha256: history::sha256_file(full).ok(),
+                        sha256: history::sha256_file(&full).ok(),
                     });
                 }
                 *stamp = now;
             }
             Ok((seen, changed))
-        })
-    };
-    let failed = |f: Failed| f.error;
-    let (mut seen, _) = look(start, true).await.map_err(failed)?;
-    answer(send, Ok(Value::Null)).await?;
-    let mut end = [0u8; 1];
-    loop {
+        });
+        let changed;
+        (seen, changed) = look.await.map_err(|f| f.error)?;
+        for c in &changed {
+            proto::write_json(send, c).await?;
+        }
+        send.flush().await.map_err(|e| e.to_string())?;
         tokio::select! {
             // The app sends nothing more: this is it closing the stream, or the connection ending.
             _ = recv.read(&mut end) => return Ok(()),
             () = tokio::time::sleep(LOOK) => {}
         }
-        let changed;
-        (seen, changed) = look(seen, false).await.map_err(failed)?;
-        for c in &changed {
-            proto::write_json(send, c).await?;
-        }
-        send.flush().await.map_err(|e| e.to_string())?;
     }
 }
 
@@ -577,6 +594,7 @@ async fn write<A: Access>(
             path,
             expected,
             create,
+            strict: true,
             ..Save::default()
         };
         commit(&*access, &full, Bytes::Memory(bytes), &save).map_err(|mut f| {
