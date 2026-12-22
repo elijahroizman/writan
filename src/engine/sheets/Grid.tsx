@@ -63,6 +63,11 @@ export interface EditorHooks {
 type Box = { x: number; y: number; w: number; h: number }
 type CellRange = { r0: number; c0: number; r1: number; c1: number }
 
+/** The part of the sheet that shows, never more than the window. Until the grid's styles apply the
+ * scroller is as tall as the whole sheet, and drawing every row of a large one freezes the app.
+ * WebKit holds loaded styles back while others load, such as those of an editor warming up. */
+const viewSize = (el: HTMLElement) => ({ w: Math.min(el.clientWidth, window.innerWidth), h: Math.min(el.clientHeight, window.innerHeight) })
+
 /** A part of the grid: the cells that scroll, or the ones frozen above, left or both. */
 type Part = '' | 'top' | 'left' | 'topleft'
 
@@ -294,11 +299,10 @@ export const Grid = memo(function Grid({
   useLayoutEffect(() => {
     const el = scroller.current!
     const measure = () => {
-      if (el.clientWidth === 0 || el.clientHeight === 0) return
+      const { w, h } = viewSize(el)
+      if (w === 0 || h === 0) return
       const left = el.scrollLeft
       const top = el.scrollTop
-      const w = el.clientWidth
-      const h = el.clientHeight
       setView((prev) => (prev.left === left && prev.top === top && prev.w === w && prev.h === h ? prev : { left, top, w, h }))
     }
     measure()
@@ -335,13 +339,13 @@ export const Grid = memo(function Grid({
   usePaintedCells(cellsRef, engine, sheet, dark, g, { r: g.info.rows, c: g.info.cols }, (first) => {
     // On the initial commit, measure() above has queued a state update for the real scroller size;
     // use the live dimensions directly so wide windows paint once instead of twice.
-    const sc = first ? scroller.current : null
-    if (!sc || sc.clientWidth === 0 || sc.clientHeight === 0) return { r0, r1, c0, c1 }
+    const live = first && scroller.current ? viewSize(scroller.current) : null
+    if (!live?.w || !live.h) return { r0, r1, c0, c1 }
     return {
       r0,
-      r1: Math.min(g.info.rows, g.rowAt((view.top + sc.clientHeight) / z)),
+      r1: Math.min(g.info.rows, g.rowAt((view.top + live.h) / z)),
       c0,
-      c1: Math.min(g.info.cols, g.colAt((view.left + sc.clientWidth) / z)),
+      c1: Math.min(g.info.cols, g.colAt((view.left + live.w) / z)),
     }
   })
 
