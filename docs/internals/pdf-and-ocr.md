@@ -16,6 +16,10 @@ Vector PDF export lives in `crates/office-pdf`, `crates/office-pdf-wasm`, and `s
 
 The Form section counts fillable fields: text, check box, radio button, combo and list fields that aren't read-only. A field with widgets on several pages counts once, and so does a radio group. The worker's `formFields` (`src/editors/pdf/engine/worker.ts`) reads only the widgets of a batch of pages and returns each widget's field name, box and whether it's filled. It stops after 10 ms, so a page coming into view waits at most that long to draw. `DocStore.formFields` keeps each page's answer until the page changes, for up to 4,000 pages, and drops them when the document closes or reopens. When the page view is already reading a just-edited page's annotations, it counts from those instead of asking the worker. Next empty scrolls to the first empty field's box from those answers, then reads only that page's annotations to put the cursor in it. `tests/stress/ui/pdf-form-summary.mjs` checks that `formFields` gives each page the same fields as its annotations.
 
+## What a saved PDF leaves out
+
+PDFium writes a picture again for each stamp that shows it, and keeps objects nothing uses any more, such as drawings an edit replaced and what a deleted page drew. `compact` (`src/editors/pdf/engine/compact.ts`) takes both out of each saved, extracted and flattened file, in the same buffer. Pictures count as the same only when their bytes, settings and masks all match. In an encrypted file they're compared in a decrypted copy, made only when two pictures have the same size. A file PDFium didn't lay out as expected is saved as PDFium wrote it, and so is one with a certificate signature whose byte range still fits. An unchanged document never gets this far: the editor saves its original bytes. `tests/properties/pdf-compact.test.mjs` checks this.
+
 ## PDF crash recovery
 
 The editor stores annotation, form and page edits in a write-ahead log. When a PDF opens, the editor replays the log in order after any password prompt. If an edit fails, the editor keeps the changes it already applied and warns the user before it clears the pending edits from the tab.
