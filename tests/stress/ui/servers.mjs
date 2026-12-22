@@ -14,6 +14,11 @@ const init = ({ id, home, docx }) => {
   const text = (s) => new TextEncoder().encode(s)
   const files = new Map([[`${home}/notes.md`, text('# Notes\n\nFirst version\n')]])
   const f = (window.__ssh = { files, machines: [], answers: [], watched: [], events: null, index: 0, add: null, offline: false, hosts: ['bbb', 'nas'], bridge: null, told: [], sent: [] })
+  // A start with the server away, and its home folder in the sidebar from last time.
+  if (localStorage.getItem('test.away')) {
+    f.offline = true
+    f.machines = [{ id, name: 'bbb', kind: 'ssh' }]
+  }
   f.emit = (message) => window[`_${f.events.id}`]?.({ message, index: f.index++ })
   const sha = async (b) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', b))].map((x) => x.toString(16).padStart(2, '0')).join('')
   f.saveElsewhere = async (path, s) => {
@@ -140,6 +145,13 @@ try {
   await page.waitForFunction((p) => new TextDecoder().decode(window.__ssh.files.get(p)).includes('typed offline'), `${HOME}/notes.md`, { timeout: 5000 })
   check('what was typed is saved as soon as the server is back', true)
 
+  // The view stays as it was when another program saves the file.
+  await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs.every((t) => !t.dirty))
+  await page.evaluate((p) => window.__ssh.saveElsewhere(p, '# Notes\n\nBy another agent\n'), `${HOME}/notes.md`)
+  await page.waitForFunction(() => document.querySelector('.view[data-active="true"] .cm-content')?.textContent.includes('By another agent'))
+  check('Edit source stays when the file changes', await page.locator('.view[data-active="true"] .cm-content').isVisible())
+  await page.locator('.view[data-active="true"] .cm-content').click()
+
   // A tab with unsaved edits is left alone when the file changes.
   await page.evaluate(() => (window.__ssh.offline = true))
   await page.keyboard.type(' mine')
@@ -179,6 +191,17 @@ try {
   const localId = await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.find((t) => t.path?.endsWith('table-content-controls.docx')).id)
   const refused = await agent('read_document', { document: localId })
   check('it can’t read this computer’s document by id', /No document/.test(refused), refused)
+
+  // Started while the server is away, the sidebar doesn't call its folder empty, and fills once it's back.
+  await page.evaluate(() => localStorage.setItem('test.away', '1'))
+  await page.reload()
+  await page.waitForFunction(() => window.__ssh?.events)
+  const tree = page.locator('.explorer-tree').first()
+  await tree.locator('.explorer-empty').waitFor()
+  check('a folder on a server that’s away isn’t called empty', /Can’t reach bbb/.test(await tree.textContent()), await tree.textContent())
+  await page.evaluate((id) => { window.__ssh.offline = false; window.__ssh.emit({ type: 'state', id, state: 'online' }) }, ID)
+  await tree.getByRole('treeitem', { name: 'notes.md' }).waitFor({ timeout: 5000 }).catch(() => {})
+  check('and shows its files once it’s back', (await tree.textContent()).includes('notes.md'), await tree.textContent())
 } catch (err) {
   check('run finished', false, String(err?.stack ?? err))
 } finally {

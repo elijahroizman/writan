@@ -13,7 +13,7 @@ import { CanvasBar, FindBar, Workbench } from '../../components/Workbench'
 import { Section } from '../../components/ui'
 import { Act, ActGrid, InspectorBlocks } from '../blocks'
 import type { ViewMode } from '../../components/ViewSwitch'
-import { initialView, nextView, ViewSwitch } from '../../components/ViewSwitch'
+import { nextView, useView, ViewSwitch } from '../../components/ViewSwitch'
 import { baseCodeMirrorExtensions, focusReplace, markdownProse } from '../../lib/codemirror'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { editPicture } from '../../lib/editPicture'
@@ -132,7 +132,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const file = useMemo(() => new TextFile(tab.bytes, NEW_NOTE), [tab.loadId])
   const initial = file.text
-  const [mode, setMode] = useState<ViewMode>(() => initialView(!!tab.bytes))
+  const [mode, setMode] = useView(tab)
   const access = useMemo(() => new Compartment(), [])
   /** The source lines Read mode showed when it was left, so the Edit view opens there. */
   const readingAt = useRef<{ top: number; bottom: number } | null>(null)
