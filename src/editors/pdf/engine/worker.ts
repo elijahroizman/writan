@@ -14,12 +14,13 @@ import { repairMetadata } from './metadata'
 import { packObjects, usesObjectStreams } from './pack'
 import { pagesRemoved } from './pages'
 import { withTrailer } from './recover'
-import { Priority } from './protocol'
+import { Priority, WESTERN } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
 import { find, findPacked, readLayers, switchLayers as switchLayersIn } from './layers'
 import { ALIAS, dropXfa, joinFields, markFile, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
+import liberationSansUrl from '../../../engine/fonts/pdf/LiberationSans-Regular.ttf?url'
 import { scanFonts } from './fontScan'
 import type { Annot, Api, AttachedFile, Band, Bitmap, Boot, Box, DocMeta, Field, FontAnswer, FontAsk, FontWant, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Layer, Layers, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageFont, PageTextStats, Request, Response, TextBox, TextDrawing, UndrawnText } from './protocol'
 
@@ -154,7 +155,7 @@ function openForm(pagePtr: number, docPtr = ctx().docPtr) {
  * page. At most one for each of the five charsets; they go with the worker.
  */
 const pageFonts = new Map<number, PageFont>()
-/** The charsets asked of the main thread already, found or not. Each settles once it has answered. */
+/** The charsets asked for already, found or not. Each settles once that's known. */
 const askedCharsets = new Map<number, Promise<void>>()
 /** The file's fonts that need one of those, by `faceKey`, for the open file. Two of one name can need different ones. */
 const fontFaces = new Map<string, number[]>()
@@ -242,16 +243,33 @@ async function getPageFonts(bytes: ArrayBuffer) {
   }
 }
 
-/** Asks the main thread for the fonts it wasn't asked for yet. */
+/** Starts getting the fonts that weren't asked for yet: the bundled one from here, and the computer's from the main thread. */
 function askForFonts(wants: FontWant[]) {
-  const asking = wants.filter((w, i) => !askedCharsets.has(w.charset) && wants.findIndex((x) => x.charset === w.charset) === i)
+  const charsets = [...new Set(wants.map((w) => w.charset))].filter((c) => !askedCharsets.has(c))
+  if (charsets.includes(WESTERN)) askedCharsets.set(WESTERN, getWesternFont())
+  const asking = charsets.filter((c) => c !== WESTERN)
   if (!asking.length) return
   const ask = ++fontAsks
   const answered = new Promise<PageFont[]>((resolve) => fontAnswers.set(ask, resolve)).then((found) => {
-    for (const font of found) if (asking.some((w) => w.charset === font.charset)) pageFonts.set(font.charset, font)
+    for (const font of found) if (asking.includes(font.charset)) pageFonts.set(font.charset, font)
   })
-  for (const { charset } of asking) askedCharsets.set(charset, answered)
-  self.postMessage({ ask, wants: asking } satisfies FontAsk)
+  for (const charset of asking) askedCharsets.set(charset, answered)
+  self.postMessage({ ask, charsets: asking } satisfies FontAsk)
+}
+
+/**
+ * Liberation Sans has Greek, Cyrillic, Hebrew and every Latin letter, with Arial's widths. It's bundled
+ * a second time as TrueType, since unpacking the WOFF2 one would start the PDF exporter, and fetched
+ * from here, since the main thread is busy while a file opens.
+ */
+async function getWesternFont() {
+  try {
+    const res = await fetch(liberationSansUrl, { signal: AbortSignal.timeout(10_000) })
+    if (!res.ok) throw new Error(`Failed to fetch a font: ${res.status}`)
+    pageFonts.set(WESTERN, { charset: WESTERN, name: 'Liberation Sans', data: new Uint8Array(await res.arrayBuffer()) })
+  } catch (err) {
+    console.warn('No font for this PDF', err)
+  }
 }
 
 /** Has PDFium ask `pageFonts` for a font a file doesn't have, as the system's fonts. */
