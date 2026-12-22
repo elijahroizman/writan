@@ -664,7 +664,27 @@ pub fn keep_current(root: &Path, file: &Path) -> std::io::Result<String> {
     // the first save once it's on again keeps that one too.
     log.disk = disk;
     add_version_hashed(root, log, hash.clone(), size, "outside", None, file)?;
+    // What replaces the file goes to the disk itself, so this has to be there before it: after a
+    // power cut there must be the old file or its version.
+    let object = object_path(root, &hash).ok_or(std::io::ErrorKind::InvalidInput)?;
+    sync(&object)?;
+    sync(&log_path(root, &key))?;
     Ok(hash)
+}
+
+/// Puts a file, and the names that lead to it, on the disk itself.
+fn sync(file: &Path) -> std::io::Result<()> {
+    // Windows syncs only what's open for writing.
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(file)?
+        .sync_all()?;
+    #[cfg(unix)]
+    for dir in file.ancestors().skip(1).take(3) {
+        fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
 // ── Holds: versions someone's unsaved edits are based on

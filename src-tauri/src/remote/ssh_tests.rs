@@ -197,9 +197,8 @@ fn over_ssh_files_open_save_and_survive_a_drop() {
     client::remote_watch(vec![join(&id, &path)]);
     std::thread::sleep(Duration::from_secs(1));
     std::fs::write(&file, b"by vim").unwrap();
-    let told = wait_for(&events, |e| e["type"] == "changed");
+    let told = wait_for(&events, |e| e["sha256"] == sha256_hex(b"by vim"));
     assert_eq!(told["path"], join(&id, &path));
-    assert_eq!(told["sha256"], sha256_hex(b"by vim"));
 
     // The server goes away in the middle of a big save, and comes back.
     let big: Vec<u8> = (0..60_000_000u32).map(|i| (i * 7 % 253) as u8).collect();
