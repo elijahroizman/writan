@@ -13,7 +13,7 @@ export interface AiSettings {
    * version needs a standalone relay for it, so there it's off until turned on. */
   agents: boolean
   /** The secret in the standalone relay's MCP address, for the browser version
-   * (src-tauri/examples/collab_relay.rs). The app's address has none. */
+   * (src-tauri/relay). The app's address has none. */
   token: string
   /** Serve MCP after quit and at login so agents can open Writan. Off until turned on. */
   background: boolean

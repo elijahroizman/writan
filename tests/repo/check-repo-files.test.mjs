@@ -92,3 +92,10 @@ test('check-repo-files catches missing reason, overlap, duplicate and missing ta
     },
   )
 })
+
+test('check-repo-files takes tests listed in `sharing`, and catches one listed twice', () => {
+  const runner = (all) => `const all = [${all}]\nconst sharing = ['tests/stress/ui/a.mjs']\nexport const notInCI = []\n`
+  const files = { 'scripts/test-browser.mjs': runner(''), 'tests/stress/ui/a.mjs': '' }
+  withFixture(files, null, (root, tracked) => assert.deepEqual(checkRepoFiles({ root, tracked }), []))
+  withFixture({ ...files, 'scripts/test-browser.mjs': runner("'tests/stress/ui/a.mjs'") }, null, (root, tracked) => assert.match(checkRepoFiles({ root, tracked }).join('\n'), /duplicate "tests\/stress\/ui\/a\.mjs"/))
+})

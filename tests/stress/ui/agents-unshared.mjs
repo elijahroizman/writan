@@ -2,16 +2,15 @@
 // sharing it later keeps the agent in, and everyone else sees the agent as that person's
 // ("Ada’s Codex") while Ada sees "Codex". Also the popup that asks to let someone in.
 //
-// Needs the standalone relay running with MCP on, which the browser version shares through:
-//   cd src-tauri && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
-// RELAY=ws://127.0.0.1:port and MCP_URL point elsewhere. SHOTS=dir saves screenshots.
-import { launch, start, check, done, giveName } from './harness.mjs'
+// Shares through a relay of its own with MCP on (startRelay in harness.mjs), built first with:
+//   cd src-tauri && cargo build -p collab-relay
+// SHOTS=dir saves screenshots.
+import { launch, start, check, done, giveName, startRelay, AGENTS } from './harness.mjs'
 
-const RELAY = process.env.RELAY ?? 'ws://127.0.0.1:47812'
-const MCP = process.env.MCP_URL ?? 'http://127.0.0.1:47812/mcp/agents-test-token'
+const relay = await startRelay(AGENTS)
+const MCP = relay.mcp
 const shots = process.env.SHOTS
 
-const relayInit = (relay) => localStorage.setItem('workspace.collabRelay', relay)
 const a = await launch({
   tauri: false,
   init: () => {
@@ -19,9 +18,9 @@ const a = await launch({
     localStorage.setItem('workspace.ai', JSON.stringify({ agents: true, token: 'agents-test-token' }))
   },
 })
-await a.page.addInitScript(relayInit, RELAY)
+await relay.share(a.page)
 const b = await launch({ tauri: false })
-await b.page.addInitScript(relayInit, RELAY)
+await relay.share(b.page)
 const logs = []
 a.page.on('pageerror', (e) => logs.push(`[pageerror a] ${e.message}`))
 b.page.on('pageerror', (e) => logs.push(`[pageerror b] ${e.message}`))
@@ -135,7 +134,7 @@ try {
 
   // Leaving a shared document doesn't stop the share.
   await codex.call('leave_document', { document: docId })
-  await new Promise((r) => setTimeout(r, 300))
+  await new Promise((r) => setTimeout(r, 1000))
   check('the share goes on after the agent leaves', (await share(a.page))?.status === 'live')
 
   // A second, unshared document: once the agent leaves, it's back to an ordinary tab.
@@ -177,7 +176,7 @@ try {
     localStorage.setItem('workspace.agentsBridgeKey', 'agents-test-key')
     localStorage.setItem('workspace.ai', JSON.stringify({ agents: true, token: 'agents-test-token' }))
   } })
-  await c.page.addInitScript(relayInit, RELAY)
+  await relay.share(c.page)
   c.page.on('pageerror', (e) => logs.push(`[pageerror c] ${e.message}`))
   try {
     await start(c.page)
@@ -189,7 +188,7 @@ try {
     await joinC.waitFor({ state: 'detached' })
     await c.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Codex added this.'))
     // Let the bridge settle on C.
-    await new Promise((r) => setTimeout(r, 500))
+    await new Promise((r) => setTimeout(r, 1000))
     const cDocs = await codex.call('list_documents')
     const cDoc = /document: "([^"]+)"/.exec(cDocs.text)?.[1]
     check('on Cy’s computer the document is listed as joined', cDocs.text.includes('joined from here'), cDocs.text)

@@ -2,15 +2,17 @@
 // on one slide, one cell. The guest's changes are held back on their way to the relay until the
 // host's have gone, so the host's always come first.
 //
-// Needs the standalone relay running on the default port, which the browser version shares
-// through:
-//   cd src-tauri && cargo run --example collab_relay -- --port 47812
+// Shares through a relay of its own (startRelay in harness.mjs), which has to be built first:
+//   cd src-tauri && cargo build -p collab-relay
 // SHOTS=dir saves screenshots.
-import { launch, start, check, done, giveName } from './harness.mjs'
+import { launch, start, check, done, giveName, startRelay } from './harness.mjs'
 
 const shots = process.env.SHOTS
 const a = await launch({ tauri: false })
 const b = await launch({ tauri: false })
+const relay = await startRelay()
+await relay.share(a.page)
+await relay.share(b.page)
 const logs = []
 a.page.on('pageerror', (e) => logs.push(`[pageerror a] ${e.message}`))
 b.page.on('pageerror', (e) => logs.push(`[pageerror b] ${e.message}`))
@@ -18,10 +20,10 @@ b.page.on('pageerror', (e) => logs.push(`[pageerror b] ${e.message}`))
 // The guest's connection to the relay, with its changes held while `hold` is on.
 let hold = false
 let held = []
-let relay = null
-await b.page.routeWebSocket(/:47812\//, (ws) => {
+let toRelay = null
+await b.page.routeWebSocket((url) => url.href.startsWith(relay.url), (ws) => {
   const server = ws.connectToServer()
-  relay = server
+  toRelay = server
   ws.onMessage((m) => {
     if (hold && typeof m === 'string' && m.startsWith('{"t":"op"')) held.push(m)
     else server.send(m)
@@ -30,7 +32,7 @@ await b.page.routeWebSocket(/:47812\//, (ws) => {
 })
 const release = () => {
   hold = false
-  for (const m of held) relay.send(m)
+  for (const m of held) toRelay.send(m)
   held = []
 }
 

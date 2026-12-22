@@ -1,13 +1,12 @@
 // An agent checks its own work: check_document lists the same problems as the sidebar's Check
 // block, fix_problem fixes them, and view_document shows the slide.
 //
-// Needs the standalone relay running with MCP on, which the browser version shares through:
-//   cd src-tauri && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
-// RELAY=ws://127.0.0.1:port and MCP_URL point elsewhere.
-import { check, done, launch, start } from './harness.mjs'
+// Shares through a relay of its own with MCP on (startRelay in harness.mjs), built first with:
+//   cd src-tauri && cargo build -p collab-relay
+import { check, done, launch, settled, start, startRelay, AGENTS } from './harness.mjs'
 
-const RELAY = process.env.RELAY ?? 'ws://127.0.0.1:47812'
-const MCP = process.env.MCP_URL ?? 'http://127.0.0.1:47812/mcp/agents-test-token'
+const relay = await startRelay(AGENTS)
+const MCP = relay.mcp
 
 const { browser, page, logs } = await launch({
   tauri: false,
@@ -16,7 +15,7 @@ const { browser, page, logs } = await launch({
     localStorage.setItem('workspace.ai', JSON.stringify({ agents: true, token: 'agents-test-token' }))
   },
 })
-await page.addInitScript((relay) => localStorage.setItem('workspace.collabRelay', relay), RELAY)
+await relay.share(page)
 
 async function mcpClient() {
   let session = null
@@ -79,10 +78,11 @@ try {
   check('check_document finds the overflowing text', new RegExp(`overflow:1:${id} \\(Slide 1\\): The text in .* runs \\d+ px past the bottom`).test(found.text), found.text)
   check('check_document finds the hard-to-read text', new RegExp(`contrast:1:${id} `).test(found.text), found.text)
 
-  // The sidebar lists the same problems.
+  // The sidebar lists the same problems, once the person's copy has the shape too.
+  await page.waitForFunction((id) => JSON.parse(window.__slides.doc.elements(0)).some((el) => el.id === id), id)
   await page.locator('.view[data-active=true] section').filter({ has: page.locator('.section-title', { hasText: /^Check$/ }) }).getByRole('button', { name: 'Check layout' }).click()
-  const sidebar = await page.locator('.view[data-active=true] .check-item').allInnerTexts()
   const ids = [...found.text.matchAll(/^- ([\w-]+:[^ ]+) \(/gm)].map((m) => m[1])
+  const sidebar = await settled(() => page.locator('.view[data-active=true] .check-item').allInnerTexts(), (items) => items.length === ids.length)
   check('the sidebar lists the same problems', sidebar.length === ids.length, `${sidebar.length} in the sidebar, ${ids.length} from the agent`)
 
   const fixed = await agent.call('fix_problem', { document: deck, problem: 'all' })

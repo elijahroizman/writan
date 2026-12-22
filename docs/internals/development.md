@@ -77,6 +77,8 @@ VITE_TEST_HOOKS=1 npm run build
 npm run test:browser
 ```
 
+The tests of shared documents run apart, with the relay: `(cd src-tauri && cargo build -p collab-relay) && npm run test:browser -- --sharing`.
+
 See `scripts/test-browser.mjs` for ports, concurrency, and test list, and [the stress suite](../../tests/stress/README.md) for coverage limits and extra tests.
 
 ## Native code

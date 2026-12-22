@@ -3,7 +3,7 @@
 // endpoint, and the web page looks the code up and dials it with iroh in WebAssembly, through
 // n0's relays. Needs the internet. A Word document, a presentation and a workbook, edited both ways.
 //
-//   (cd src-tauri && cargo build --example collab_relay)
+//   (cd src-tauri && cargo build -p collab-relay)
 //   VITE_TEST_HOOKS=1 npx vite build && npx vite preview --port 4310 --outDir dist
 //   VITE_TEST_HOOKS=1 npm run build:web
 //   npx vite preview --port 4311 --outDir dist-web
@@ -17,7 +17,7 @@ import { launch, start, check, done, giveName } from './harness.mjs'
 
 const WEB = process.env.WEB_URL ?? 'http://localhost:4311/'
 const shots = process.env.SHOTS
-const relayBin = process.env.RELAY_BIN ?? fileURLToPath(new URL('../../../src-tauri/target/debug/examples/collab_relay', import.meta.url))
+const relayBin = process.env.RELAY_BIN ?? fileURLToPath(new URL('../../../src-tauri/target/debug/collab-relay', import.meta.url))
 const relay = spawn(relayBin, ['--port', '47812', '--p2p', '--engine', engineId(fileURLToPath(new URL('../../..', import.meta.url)))], { stdio: ['ignore', 'pipe', 'inherit'] })
 const codes = []
 let out = ''

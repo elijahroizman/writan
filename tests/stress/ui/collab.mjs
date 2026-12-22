@@ -1,15 +1,17 @@
 // Two copies of the app editing one document through the relay: a Word document, a
 // presentation and a workbook, each shared from one browser and joined from another.
 //
-// Needs the standalone relay running on the default port, which the browser version shares
-// through:
-//   cd src-tauri && cargo run --example collab_relay -- --port 47812
+// Shares through a relay of its own (startRelay in harness.mjs), which has to be built first:
+//   cd src-tauri && cargo build -p collab-relay
 // SHOTS=dir saves screenshots.
-import { launch, start, check, done, giveName } from './harness.mjs'
+import { launch, start, check, done, giveName, settled, startRelay } from './harness.mjs'
 
 const shots = process.env.SHOTS
 const a = await launch({ tauri: false })
 const b = await launch({ tauri: false })
+const relay = await startRelay()
+await relay.share(a.page)
+await relay.share(b.page)
 const logs = []
 a.page.on('pageerror', (e) => logs.push(`[pageerror a] ${e.message}`))
 b.page.on('pageerror', (e) => logs.push(`[pageerror b] ${e.message}`))
@@ -60,7 +62,7 @@ try {
   await a.page.keyboard.press('Enter')
   await a.page.keyboard.type('Second line.')
   const invite = await shareActive(a.page, 'Ada')
-  check('sharing gives a ws:// invite with a token', /^ws:\/\/127\.0\.0\.1:47812\/v1\/[\w-]+\?token=[\w-]+$/.test(invite), invite)
+  check('sharing gives a ws:// invite with a token', invite.startsWith(`${relay.url}/v1/`) && /\/v1\/[\w-]+\?token=[\w-]+$/.test(invite), invite)
   await closePanel(a.page)
 
   await joinFrom(b.page, invite, 'Bo')
@@ -76,8 +78,8 @@ try {
   for (const to of ['Ada B.', 'Ada']) {
     await name.fill(to)
     await name.press('Enter')
-    await b.page.waitForTimeout(300)
-    check(`the guest sees the host as ${to}`, (await people(b.page)) === to, await people(b.page))
+    const seen = await settled(() => people(b.page), (names) => names === to)
+    check(`the guest sees the host as ${to}`, seen === to, seen)
   }
   await a.page.keyboard.press('Escape')
 
@@ -107,10 +109,19 @@ try {
   const caretColor = await a.page.locator('.docx-overlay .peer-caret').evaluate((el) => getComputedStyle(el).backgroundColor)
   check('the caret is drawn in that color', caretColor.replace(/\s/g, '') === `rgb(${[1, 3, 5].map((i) => parseInt(sb.you.color.slice(i, i + 2), 16)).join(',')})`, caretColor)
   check('the guest knows who keeps the file', sb.peers[0].host === true && sa.peers[0].host === false)
-  // A guest's caret on the host's second line sits below the host's own on the first.
-  const hostCaret = await a.page.locator('.docx-overlay .wp-caret').boundingBox()
-  const guestCaret = await a.page.locator('.docx-overlay .peer-caret').boundingBox()
-  check('the guest’s caret is where the guest is', !!hostCaret && !!guestCaret && guestCaret.y > hostCaret.y + 5, JSON.stringify([hostCaret, guestCaret]))
+  // The host draws the guest's caret where the guest's own window does: on the second line, below
+  // the host's own. While someone types, their caret follows their text by a moment
+  // (PRESENCE_AFTER_EDIT in session.ts); until then the host has it where it was before.
+  const boxOf = (page, caret) => page.locator(`.docx-overlay ${caret}`).boundingBox()
+  // A caret that isn't drawn has no box.
+  const onItsLine = ({ host, guest }) => !!host && !!guest && guest.y > host.y + 5
+  const inPlace = ({ guest, own }) => !!guest && !!own && Math.abs(guest.x - own.x) < 2 && Math.abs(guest.y - own.y) < 2
+  const carets = await settled(
+    async () => ({ host: await boxOf(a.page, '.wp-caret'), guest: await boxOf(a.page, '.peer-caret'), own: await boxOf(b.page, '.wp-caret') }),
+    (boxes) => onItsLine(boxes) && inPlace(boxes),
+  )
+  check('the guest’s caret is on the guest’s line', onItsLine(carets), JSON.stringify(carets))
+  check('the guest’s caret is where the guest is', inPlace(carets), JSON.stringify(carets))
   // Selecting shows on the other copy too.
   await b.page.keyboard.press('Shift+Home')
   await a.page.waitForFunction(() => document.querySelector('.docx-overlay .peer-sel'))
@@ -131,7 +142,8 @@ try {
   // Undo on the guest takes back only the guest's typing, on both copies.
   await b.page.keyboard.press('Control+z')
   await a.page.waitForFunction(() => !document.querySelector('.docx-pages')?.textContent?.includes('Bo was here.'))
-  check('undo takes back the guest’s typing everywhere', (await bodyText(a.page)).includes('Ada again.') && (await bodyText(a.page)) === (await bodyText(b.page)))
+  const undone = await settled(async () => [await bodyText(a.page), await bodyText(b.page)], ([x, y]) => x === y)
+  check('undo takes back the guest’s typing everywhere', undone[0].includes('Ada again.') && undone[0] === undone[1], JSON.stringify(undone))
 
   // The host stops; the guest's tab stays, with a bar that says so and offers to save a copy.
   await a.page.getByRole('button', { name: 'Shared on your network' }).click()
@@ -166,9 +178,9 @@ try {
   await a.page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs.some((t) => t.kind === 'pptx' && t.dirty))
   check('the guest’s change leaves the host with unsaved changes', true)
   // The guest is on the slide it added; the host's list puts the guest's dot there.
-  await a.page.waitForFunction(() => document.querySelector('.slide-item .peer-dot'))
-  const dotted = await a.page.locator('.slide-item').evaluateAll((els) => els.map((el) => !!el.querySelector('.peer-dot')))
-  check('the host’s slide list shows which slide the guest is on', dotted.filter(Boolean).length === 1 && dotted[1], JSON.stringify(dotted))
+  const onSecond = (dots) => dots.filter(Boolean).length === 1 && dots[1]
+  const dotted = await settled(() => a.page.locator('.slide-item').evaluateAll((els) => els.map((el) => !!el.querySelector('.peer-dot'))), onSecond)
+  check('the host’s slide list shows which slide the guest is on', onSecond(dotted), JSON.stringify(dotted))
   // On the same slide, the frame the guest picked is outlined on the host's, with the name.
   await b.page.locator('.slide-item').first().click()
   await b.page.evaluate(() => {

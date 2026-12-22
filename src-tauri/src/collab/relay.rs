@@ -506,7 +506,7 @@ impl Relay {
         self.sessions.len()
     }
 
-    /// Every session's id and token, for the standalone relay's `--p2p` (examples/collab_relay.rs).
+    /// Every session's id and token, for the standalone relay's `--p2p` (src-tauri/relay).
     pub fn session_tokens(&self) -> Vec<(String, String)> {
         self.sessions
             .iter()

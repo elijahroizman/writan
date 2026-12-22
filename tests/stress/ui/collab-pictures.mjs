@@ -1,13 +1,15 @@
 // A phone photo pasted into a shared Word document reaches the other copy small and quickly: it's
 // scaled down to what the page can show before it's sent, not sent whole.
 //
-// Needs the standalone relay running on the default port, which the browser version shares
-// through:
-//   cd src-tauri && cargo run --example collab_relay -- --port 47812
-import { launch, start, check, done, giveName } from './harness.mjs'
+// Shares through a relay of its own (startRelay in harness.mjs), which has to be built first:
+//   cd src-tauri && cargo build -p collab-relay
+import { launch, start, check, done, giveName, startRelay } from './harness.mjs'
 
 const a = await launch({ tauri: false })
 const b = await launch({ tauri: false })
+const relay = await startRelay()
+await relay.share(a.page)
+await relay.share(b.page)
 const logs = []
 a.page.on('pageerror', (e) => logs.push(`[pageerror a] ${e.message}`))
 b.page.on('pageerror', (e) => logs.push(`[pageerror b] ${e.message}`))

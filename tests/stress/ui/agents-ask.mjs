@@ -3,13 +3,12 @@
 // speaking MCP to the relay at the address Writan gave it), the agent's caret says it's working
 // with a stop button, and the run's end takes the agent out again.
 //
-// Runs on a development build (npm run dev), in the browser version, which shares through the
-// standalone relay running with MCP on:
-//   cd src-tauri && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
-// MCP_PORT points elsewhere. SHOTS=dir saves screenshots.
-import { launch, start, check, done, shot } from './harness.mjs'
+// Shares through a relay of its own with MCP on (startRelay in harness.mjs), built first with:
+//   cd src-tauri && cargo build -p collab-relay
+// SHOTS=dir saves screenshots.
+import { launch, start, check, done, shot, startRelay, AGENTS } from './harness.mjs'
 
-const PORT = Number(process.env.MCP_PORT ?? 47812)
+const relay = await startRelay(AGENTS)
 const shots = process.env.SHOTS
 
 const { browser, page, logs } = await launch({
@@ -54,7 +53,7 @@ const { browser, page, logs } = await launch({
     }
   },
 })
-await page.addInitScript((relay) => localStorage.setItem('workspace.collabRelay', relay), `ws://127.0.0.1:${PORT}`)
+await relay.share(page)
 
 /** The agent: an MCP client at `url`, named as its MCP client names itself. */
 async function agentAt(url, client = 'claude-code') {
@@ -128,7 +127,7 @@ try {
   const [l] = await launches()
   const tab = await page.evaluate(() => window.__workspace.useWorkspace.getState().activeId)
   check('Enter starts Claude Code', l.agent === 'claude', JSON.stringify(l))
-  check('at the MCP address, with the run in it', l.url === `http://127.0.0.1:${PORT}/mcp/agents-test-token?agent=claude&ask=${l.run}`, l.url)
+  check('at the MCP address, with the run in it', l.url === `${relay.mcp}?agent=claude&ask=${l.run}`, l.url)
   check('the prompt names the document', l.prompt.includes(`document "${tab}"`), l.prompt)
   check('and what was asked', l.prompt.includes('Make this a table with a total row'), l.prompt)
   check('and the selected text, by paragraph', /paragraph 2 \(#[a-z0-9]{6}\), this text:\n“Flights 4,200 euros, hotel 3,100 euros, meals 1,250 euros\.”\.\n/.test(l.prompt), l.prompt)
@@ -169,7 +168,8 @@ try {
   check('the picked agent starts', l2.agent === 'codex' && l2.url.includes('?agent=codex&ask='), l2.url)
   const codex = await agentAt(l2.url)
   await codex.call('read_document', { document: tab })
-  await page.getByRole('button', { name: 'Stop Codex' }).click()
+  // The note has the same button until the caret shows.
+  await page.locator('.peer-tag.working').getByRole('button', { name: 'Stop Codex' }).click()
   await page.waitForFunction(() => window.__stops.length === 1)
   check('Stop stops that run', (await page.evaluate(() => window.__stops[0])) === l2.run)
   await page.waitForFunction(() => !(window.__collab?.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId]?.peers ?? []).some((p) => p.agent))
@@ -232,7 +232,7 @@ try {
     await page.waitForFunction((n) => window.__launches.length === n, before + 1)
     const run = (await launches())[before]
     check(`${product} starts`, run.agent === id, JSON.stringify(run))
-    const agent = await agentAt(`http://127.0.0.1:${PORT}/mcp/agents-test-token`, client)
+    const agent = await agentAt(relay.mcp, client)
     await agent.call('read_document', { document: tab })
     await agent.call('format_text', { document: tab, from: 2, italic: true })
     await tag.waitFor()

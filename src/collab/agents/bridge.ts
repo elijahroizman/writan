@@ -122,7 +122,7 @@ export async function startAgents(token: string, background = false): Promise<vo
       key = info.bridgeKey
       path = '/mcp'
     } else {
-      // The browser uses the standalone relay (cargo run --example collab_relay -- --mcp …).
+      // The browser uses the standalone relay (cargo run -p collab-relay -- --mcp …).
       base = browserRelay().replace(/^wss?:\/\//, '')
       key = localStorage.getItem('workspace.agentsBridgeKey') ?? ''
       path = `/mcp/${token}`
