@@ -91,13 +91,14 @@ macro_rules! impl_wasm_doc_common {
                 self.view.collab_watch(client);
             }
 
-            /// Takes back the changes agents' copies `clients` (a JSON list) made from the relay's
-            /// number `from` on, and no one else's; with `dry`, only says what it would do, as
-            /// JSON (see the view's `collab_undo`).
+            /// Takes back the changes agents' copies `clients` (one a line) made from the relay's
+            /// number `from` on, and no one else's; with `dry`, only says what it would do:
+            /// `[changed, kept]` (see `office_engine::trail::Undone`).
             #[wasm_bindgen(js_name = collabUndo)]
-            pub fn collab_undo(&mut self, clients: &str, from: f64, dry: bool) -> ::std::string::String {
-                let clients: ::std::vec::Vec<::std::string::String> = $crate::__serde_json::from_str(clients).unwrap_or_default();
-                self.view.collab_undo(&clients, from as u64, dry).to_string()
+            pub fn collab_undo(&mut self, clients: &str, from: f64, dry: bool) -> ::std::vec::Vec<u32> {
+                let clients: ::std::vec::Vec<::std::string::String> = clients.lines().map(::std::string::String::from).collect();
+                let done = self.view.collab_undo(&clients, from as u64, dry);
+                ::std::vec![done.changed as u32, done.kept as u32]
             }
 
             /// Starts or resets the local crash-recovery op journal at the current document state.

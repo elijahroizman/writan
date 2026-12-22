@@ -29,6 +29,15 @@ pub struct Undoes {
     pub from: u64,
 }
 
+/// What undoing agents' changes did, or would.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Undone {
+    /// How many steps it takes; 0 when there's nothing (left) to undo.
+    pub changed: usize,
+    /// How many places stay as they are, since someone else changed the same thing after.
+    pub kept: usize,
+}
+
 impl Undoes {
     /// Whether everything it took back is among the changes by `clients` from `from` on, so that
     /// undoing those is undoing this too.

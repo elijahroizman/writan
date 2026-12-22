@@ -5,18 +5,18 @@
 //! agent merges as two people's changes at once do ([`merge::paragraph`]); where that can't be
 //! done, it stays as the person left it.
 
-use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
-use office_core::model::{Block, Cell, Origin, Paragraph, Table};
+use office_core::model::{Block, Cell, Origin, Paragraph, Row, Table};
 use office_core::xml::{ns, Element};
 use office_engine::collab;
 use office_engine::edit::Splice;
 use office_engine::merge::{self, same};
 use office_engine::pos::blocks_at;
 use office_engine::text;
-use office_engine::trail::Undoes;
-use serde_json::{json, Value};
+use office_engine::trail::{Undoes, Undone};
+use serde_json::Value;
 
 use super::history::para_id;
 use super::{StoryId, WStep, WordView};
@@ -27,19 +27,20 @@ const MAX_PAIRS: usize = 1_000_000;
 /// One block, as it is now and as it would be without the agent's changes. `None` where there's
 /// no such block.
 struct Slot {
-    without: Option<Block>,
-    now: Option<Block>,
+    without: Option<Rc<Block>>,
+    now: Option<Rc<Block>>,
     /// The agent's changes touched it.
     touched: bool,
     /// The agent's changes that split it, or joined others into it: text went between these
     /// blocks, so they stay or go back together.
     groups: Vec<usize>,
     /// The one of them that took it away, and what it was then.
-    gone: Option<(usize, Block)>,
+    gone: Option<(usize, Rc<Block>)>,
 }
 
 impl Slot {
     fn person(b: Block) -> Slot {
+        let b = Rc::new(b);
         Slot { without: Some(b.clone()), now: Some(b), touched: false, groups: Vec::new(), gone: None }
     }
 }
@@ -49,9 +50,8 @@ struct Story {
     slots: Vec<Slot>,
     /// Places where the agent's changes stay, since a person changed the same thing after.
     kept: usize,
-    /// Changes of the agent's that split or joined blocks, and those among them that stay.
-    groups: usize,
-    stay: HashSet<usize>,
+    /// For each change of the agent's that split or joined blocks (0 is none), whether it stays.
+    stay: Vec<bool>,
 }
 
 fn same_block(a: &Block, b: &Block) -> bool {
@@ -60,28 +60,37 @@ fn same_block(a: &Block, b: &Block) -> bool {
 
 /// Which of `new` each of `old` became, in order: the same block or paragraph id, then blocks
 /// between those one for one where as many went as came.
-fn align<T>(old: &[T], new: &[T], eq: impl Fn(&T, &T) -> bool) -> Vec<Option<usize>> {
-    let mut out = vec![None; old.len()];
-    let prefix = old.iter().zip(new).take_while(|(a, b)| eq(a, b)).count();
-    let suffix = old[prefix..].iter().rev().zip(new[prefix..].iter().rev()).take_while(|(a, b)| eq(a, b)).count();
-    let (o, n) = (&old[prefix..old.len() - suffix], &new[prefix..new.len() - suffix]);
-    (0..prefix).for_each(|i| out[i] = Some(i));
-    (0..suffix).for_each(|i| out[old.len() - 1 - i] = Some(new.len() - 1 - i));
-    if !o.is_empty() && !n.is_empty() && o.len().saturating_mul(n.len()) <= MAX_PAIRS {
+///
+/// Not generic, as everything here is compiled into a module every document loads.
+fn align(old: usize, new: usize, eq: &dyn Fn(usize, usize) -> bool) -> Vec<Option<usize>> {
+    let mut out = vec![None; old];
+    let least = old.min(new);
+    let mut prefix = 0;
+    while prefix < least && eq(prefix, prefix) {
+        out[prefix] = Some(prefix);
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix < least - prefix && eq(old - 1 - suffix, new - 1 - suffix) {
+        out[old - 1 - suffix] = Some(new - 1 - suffix);
+        suffix += 1;
+    }
+    let (o, n) = (old - prefix - suffix, new - prefix - suffix);
+    if o > 0 && n > 0 && o.saturating_mul(n) <= MAX_PAIRS {
         // The longest run of blocks in both, in order.
-        let w = n.len() + 1;
-        let mut len = vec![0u32; (o.len() + 1) * w];
-        let mut eqs = vec![false; o.len() * n.len()];
-        for i in (0..o.len()).rev() {
-            for j in (0..n.len()).rev() {
-                let e = eq(&o[i], &n[j]);
-                eqs[i * n.len() + j] = e;
+        let w = n + 1;
+        let mut len = vec![0u32; (o + 1) * w];
+        let mut eqs = vec![0u32; o * n];
+        for i in (0..o).rev() {
+            for j in (0..n).rev() {
+                let e = eq(prefix + i, prefix + j);
+                eqs[i * n + j] = u32::from(e);
                 len[i * w + j] = if e { len[(i + 1) * w + j + 1] + 1 } else { len[(i + 1) * w + j].max(len[i * w + j + 1]) };
             }
         }
         let (mut i, mut j) = (0, 0);
-        while i < o.len() && j < n.len() {
-            if eqs[i * n.len() + j] {
+        while i < o && j < n {
+            if eqs[i * n + j] != 0 {
                 out[prefix + i] = Some(prefix + j);
                 i += 1;
                 j += 1;
@@ -93,14 +102,14 @@ fn align<T>(old: &[T], new: &[T], eq: impl Fn(&T, &T) -> bool) -> Vec<Option<usi
         }
     }
     let (mut i, mut last) = (0, 0);
-    while i < old.len() {
+    while i < old {
         if let Some(j) = out[i] {
             last = j + 1;
             i += 1;
             continue;
         }
-        let end = (i..old.len()).find(|&k| out[k].is_some()).unwrap_or(old.len());
-        let next = out.get(end).copied().flatten().unwrap_or(new.len());
+        let end = (i..old).find(|&k| out[k].is_some()).unwrap_or(old);
+        let next = out.get(end).copied().flatten().unwrap_or(new);
         if end - i == next - last {
             (i..end).for_each(|k| out[k] = Some(last + k - i));
         }
@@ -126,10 +135,23 @@ fn merge_block(base: &Block, ours: &Block, theirs: &Block, kept: &mut usize) -> 
     })
 }
 
-fn merge_blocks(base: &[Block], ours: &[Block], theirs: &[Block], kept: &mut usize) -> Vec<Block> {
-    if let Some(b) = merge::pick(&base.to_vec(), &ours.to_vec(), &theirs.to_vec(), false) {
-        return b;
+/// [`merge::pick`] for a table, or a row or cell put in one by itself.
+fn pick(base: Table, ours: Table, theirs: Table, prefer: bool) -> Option<Table> {
+    match merge::pick(&Block::Table(base), &Block::Table(ours), &Block::Table(theirs), prefer)? {
+        Block::Table(t) => Some(t),
+        _ => None,
     }
+}
+
+fn of_row(row: Row) -> Table {
+    Table { rows: vec![row], ..Default::default() }
+}
+
+fn of_cell(cell: &Cell) -> Table {
+    of_row(Row { cells: vec![Cell { blocks: Vec::new(), ..cell.clone() }], ..Default::default() })
+}
+
+fn merge_blocks(base: &[Block], ours: &[Block], theirs: &[Block], kept: &mut usize) -> Vec<Block> {
     if base.len() == ours.len() && base.len() == theirs.len() {
         return base.iter().zip(ours).zip(theirs).map(|((b, o), t)| merge_block(b, o, t, kept)).collect();
     }
@@ -141,12 +163,12 @@ fn merge_blocks(base: &[Block], ours: &[Block], theirs: &[Block], kept: &mut usi
 /// agent added or deleted are matched by what's in them.
 fn merge_table(base: &Table, ours: &Table, theirs: &Table, kept: &mut usize) -> Option<Table> {
     let shell = |t: &Table| Table { rows: Vec::new(), ..t.clone() };
-    let bare = merge::pick(&shell(base), &shell(ours), &shell(theirs), false)?;
+    let bare = pick(shell(base), shell(ours), shell(theirs), false)?;
     let cells = |a: &[Cell], b: &[Cell]| a.len() == b.len();
     if base.rows.len() != theirs.rows.len() || base.rows.iter().zip(&theirs.rows).any(|(a, b)| !cells(&a.cells, &b.cells)) {
         return None;
     }
-    let at = align(&ours.rows, &base.rows, |a, b| a == b);
+    let at = align(ours.rows.len(), base.rows.len(), &|i, j| ours.rows[i] == base.rows[j]);
     if at.iter().enumerate().any(|(i, j)| j.is_some_and(|j| !cells(&ours.rows[i].cells, &base.rows[j].cells))) {
         return None;
     }
@@ -154,7 +176,7 @@ fn merge_table(base: &Table, ours: &Table, theirs: &Table, kept: &mut usize) -> 
     // Rows only the agent's changes put in go, unless the person changed something in them.
     let agents = |from: usize, to: usize, rows: &mut Vec<_>, kept: &mut usize| {
         for k in from..to {
-            if !same(&base.rows[k], &theirs.rows[k]) {
+            if !same(&Block::Table(of_row(base.rows[k].clone())), &Block::Table(of_row(theirs.rows[k].clone()))) {
                 *kept += 1;
                 rows.push(theirs.rows[k].clone());
             }
@@ -169,11 +191,10 @@ fn merge_table(base: &Table, ours: &Table, theirs: &Table, kept: &mut usize) -> 
         agents(next, j, &mut rows, kept);
         next = j + 1;
         let (b, t) = (&base.rows[j], &theirs.rows[j]);
-        let empty = |r: &office_core::model::Row| office_core::model::Row { cells: Vec::new(), ..r.clone() };
-        let mut row = merge::pick(&empty(b), &empty(o), &empty(t), true)?;
+        let empty = |r: &Row| of_row(Row { cells: Vec::new(), ..r.clone() });
+        let mut row = pick(empty(b), empty(o), empty(t), true)?.rows.pop()?;
         for ((b, o), t) in b.cells.iter().zip(&o.cells).zip(&t.cells) {
-            let empty = |c: &Cell| Cell { blocks: Vec::new(), ..c.clone() };
-            let mut cell = merge::pick(&empty(b), &empty(o), &empty(t), true)?;
+            let mut cell = pick(of_cell(b), of_cell(o), of_cell(t), true)?.rows.pop()?.cells.pop()?;
             cell.blocks = merge_blocks(&b.blocks, &o.blocks, &t.blocks, kept);
             row.cells.push(cell);
         }
@@ -189,152 +210,131 @@ impl Story {
         self.slots.iter().enumerate().filter(|(_, s)| s.now.is_some()).nth(index).map_or(self.slots.len(), |(i, _)| i)
     }
 
-    /// The slots from `start` on of blocks the agent's changes deleted that are `blocks`, all of
-    /// them in order, or none.
-    fn gone_after(&self, start: usize, blocks: &[Block]) -> Vec<usize> {
-        let mut gone = self.slots.iter().enumerate().skip(start).take_while(|(_, s)| s.now.is_none());
-        let is = |s: &Slot, b: &Block| s.without.as_ref().is_some_and(|w| same_block(w, b));
-        blocks.iter().map(|b| gone.find(|(_, s)| is(s, b)).map(|(i, _)| i)).collect::<Option<_>>().unwrap_or_default()
-    }
-
     /// A slot's block becomes `new`, by the agent or someone else.
     fn change(&mut self, slot: usize, new: Block, agent: bool) {
         let s = &mut self.slots[slot];
+        let new = Rc::new(new);
         if agent {
             s.touched = true;
         } else {
             let was = s.now.as_ref().expect("a block there now");
+            let kept = self.kept;
             s.without = match &s.without {
-                Some(o) => {
-                    let kept = self.kept;
-                    let b = merge_block(was, o, &new, &mut self.kept);
-                    if self.kept > kept {
-                        self.stay.extend(&s.groups);
-                    }
-                    Some(b)
-                }
+                Some(o) => Some(Rc::new(merge_block(was, o, &new, &mut self.kept))),
                 // The agent's own block, which a person has changed since: theirs now.
-                None if same(was, &new) => None,
+                None if same(&**was, &*new) => None,
                 None => {
                     self.kept += 1;
-                    self.stay.extend(&s.groups);
                     Some(new.clone())
                 }
             };
+            if self.kept > kept {
+                s.groups.iter().for_each(|&g| self.stay[g] = true);
+            }
         }
         s.now = Some(new);
+    }
+
+    /// Puts block `j` of a splice in at the end.
+    fn put(&mut self, s: &Splice, j: usize, agent: bool, group: Option<usize>) {
+        let new = &s.inserted[j];
+        if !agent {
+            return self.slots.push(Slot::person(new.clone()));
+        }
+        // A block the agent's changes deleted that's put back where it was: its undo.
+        for slot in self.slots.iter_mut().rev() {
+            if slot.now.is_some() {
+                break;
+            }
+            if slot.without.as_ref().is_some_and(|w| same_block(w, new)) {
+                slot.now = Some(Rc::new(new.clone()));
+                return;
+            }
+        }
+        let groups = group.into_iter().collect();
+        self.slots.push(Slot { without: None, now: Some(Rc::new(new.clone())), touched: true, groups, gone: None });
     }
 
     fn splice(&mut self, s: &Splice, agent: bool) -> Option<()> {
         if let Some((&top, rest)) = s.container.split_first() {
             // In a table: a change to that table.
             let slot = self.slot(top as usize);
-            let mut tmp = vec![self.slots.get(slot)?.now.clone()?];
+            let mut tmp = vec![Block::clone(self.slots.get(slot)?.now.as_ref()?)];
             let inner = Splice { container: [&[0], rest].concat(), ..s.clone() };
             blocks_at(&tmp, &inner.container)?;
             inner.apply(&mut tmp);
             self.change(slot, tmp.pop()?, agent);
             return Some(());
         }
-        let (index, n) = (s.index as usize, s.removed.len());
+        let (index, n, m) = (s.index as usize, s.removed.len(), s.inserted.len());
         let start = self.slot(index);
         let end = if n == 0 { start } else { self.slot(index + n - 1) + 1 };
-        let at = align(&s.removed, &s.inserted, same_block);
-        let mut placed: Vec<bool> = vec![false; s.inserted.len()];
-        at.iter().flatten().for_each(|&j| placed[j] = true);
-        // Blocks a person only moved keep what they'd be without the agent's changes.
-        let mut moved: Vec<Option<Slot>> = s.inserted.iter().map(|_| None).collect();
-        let slots: Vec<Slot> = self.slots.splice(start..end, []).collect();
-        let mut out: Vec<Slot> = Vec::with_capacity(slots.len() + s.inserted.len());
-        let mut plan: Vec<(Slot, Option<usize>, bool)> = Vec::with_capacity(slots.len());
-        let mut i = 0;
-        for slot in slots {
-            if slot.now.is_none() {
-                plan.push((slot, None, true));
-                continue;
-            }
-            let to = at[i];
-            if to.is_none() && !agent {
-                if let Some(j) = (0..s.inserted.len()).find(|&j| !placed[j] && same_block(&s.removed[i], &s.inserted[j])) {
-                    placed[j] = true;
-                    moved[j] = Some(slot);
-                    i += 1;
-                    continue;
-                }
-            }
-            plan.push((slot, to, false));
-            i += 1;
-        }
-        let mut next = 0;
+        let mut old = self.slots.split_off(start);
+        let mut after = old.split_off(end - start);
+        let at = align(n, m, &|i, j| same_block(&s.removed[i], &s.inserted[j]));
+
         // A change that leaves more blocks or fewer, and one of them different, may have moved
         // text between them. So may one that puts another paragraph in one's place.
-        let differs = |(i, j): (usize, &Option<usize>)| j.is_some_and(|j| s.removed[i] != s.inserted[j]);
-        let other = |(i, j): (usize, &Option<usize>)| {
-            j.is_some_and(|j| match (&s.removed[i], &s.inserted[j]) {
-                (Block::Paragraph(a), Block::Paragraph(b)) => para_id(a) != para_id(b),
-                _ => false,
-            })
-        };
-        let moves = if n == s.inserted.len() { n > 1 && at.iter().enumerate().any(other) } else { at.iter().enumerate().any(differs) };
-        let regroups = agent && moves;
-        self.groups += usize::from(regroups);
-        let group = regroups.then_some(self.groups);
-        let mut add = |from: usize, to: usize, out: &mut Vec<Slot>, story: &mut Story| {
-            for j in from..to {
-                let new = s.inserted[j].clone();
-                // A block the agent's changes deleted that's put back where it was: its undo.
-                if agent {
-                    let gone = |s: &&mut Slot| s.without.as_ref().is_some_and(|w| same_block(w, &new));
-                    let before = if out.iter().all(|s| s.now.is_none()) { &mut story.slots[..start] } else { &mut [] };
-                    let mut near = out.iter_mut().rev().chain(before.iter_mut().rev()).take_while(|s| s.now.is_none());
-                    if let Some(slot) = near.find(gone) {
-                        slot.now = Some(new);
-                        continue;
-                    }
+        let mut group = None;
+        if agent {
+            let traded = |(i, j): (usize, &Option<usize>)| {
+                let Some(j) = *j else { return false };
+                match (&s.removed[i], &s.inserted[j]) {
+                    (Block::Paragraph(a), Block::Paragraph(b)) if n == m => n > 1 && para_id(a) != para_id(b),
+                    (a, b) => n != m && a != b,
                 }
-                out.push(match moved[j].take() {
-                    Some(slot) => {
-                        story.slots.push(slot);
-                        let last = story.slots.len() - 1;
-                        story.change(last, new, false);
-                        story.slots.pop().expect("just pushed")
-                    }
-                    None if agent => Slot { without: None, now: Some(new), touched: true, groups: group.into_iter().collect(), gone: None },
-                    None => Slot::person(new),
-                });
+            };
+            if at.iter().enumerate().any(traded) {
+                group = Some(self.stay.len());
+                self.stay.push(false);
             }
-        };
-        for (slot, to, gone) in plan {
-            match to {
-                _ if gone => out.push(slot),
+        }
+        let (mut i, mut next) = (0, 0);
+        for mut slot in old {
+            if slot.now.is_none() {
+                self.slots.push(slot);
+                continue;
+            }
+            i += 1;
+            match at[i - 1] {
                 Some(j) => {
-                    add(next, j, &mut out, self);
+                    while next < j {
+                        self.put(s, next, agent, group);
+                        next += 1;
+                    }
                     next = j + 1;
-                    self.slots.push(slot);
-                    let last = self.slots.len() - 1;
-                    self.change(last, s.inserted[j].clone(), agent);
-                    let mut slot = self.slots.pop().expect("just pushed");
                     slot.groups.extend(group);
-                    out.push(slot);
+                    self.slots.push(slot);
+                    self.change(self.slots.len() - 1, s.inserted[j].clone(), agent);
                 }
                 // Deleted by the agent: it would still be there. By a person: it's gone either way.
                 None if agent && (slot.without.is_some() || !slot.groups.is_empty()) => {
-                    let gone = slot.now.map(|b| (group.unwrap_or(0), b));
-                    out.push(Slot { now: None, touched: true, gone, ..slot });
+                    slot.gone = slot.now.take().map(|b| (group.unwrap_or(0), b));
+                    slot.touched = true;
+                    self.slots.push(slot);
                 }
-                None if !agent => self.stay.extend(&slot.groups),
+                None if !agent => slot.groups.iter().for_each(|&g| self.stay[g] = true),
                 None => {}
             }
         }
         // Deleted blocks can be just past the end too, when what's before them changed with them.
-        let ahead = if agent { self.gone_after(start, &s.inserted[next..]) } else { Vec::new() };
-        if ahead.is_empty() {
-            add(next, s.inserted.len(), &mut out, self);
+        let mut ahead = Vec::new();
+        for (k, slot) in after.iter().enumerate().take_while(|(_, slot)| agent && slot.now.is_none()) {
+            let new = s.inserted.get(next + ahead.len());
+            if new.is_some_and(|new| slot.without.as_ref().is_some_and(|w| same_block(w, new))) {
+                ahead.push(k);
+            }
         }
-        for (slot, new) in ahead.into_iter().zip(&s.inserted[next..]) {
-            self.slots[slot].now = Some(new.clone());
+        if ahead.len() == m - next {
+            for (k, new) in ahead.into_iter().zip(&s.inserted[next..]) {
+                after[k].now = Some(Rc::new(new.clone()));
+            }
+        } else {
+            for j in next..m {
+                self.put(s, j, agent, group);
+            }
         }
-        self.slots.splice(start..start, out);
+        self.slots.append(&mut after);
         Some(())
     }
 }
@@ -371,9 +371,9 @@ impl WordView {
 
     /// Takes back the changes agents' copies `clients` made, from the relay's number `from` on,
     /// as one change of this copy's; everyone else's stay. With `dry`, only says what it would
-    /// do: `{ changed, kept }`, where `kept` counts the places that stay because someone else
+    /// do, where `kept` counts the places that stay because someone else
     /// changed the same thing after.
-    pub fn collab_undo(&mut self, clients: &[String], from: u64, dry: bool) -> Value {
+    pub fn collab_undo(&mut self, clients: &[String], from: u64, dry: bool) -> Undone {
         let trail = collab::trail_since(self, clients, from);
         let (steps, kept) = self.without(&trail).unwrap_or_default();
         let changed = steps.len();
@@ -382,7 +382,7 @@ impl WordView {
             collab::undoing(self, Some(undoes.clone()), |v| v.take_back(steps));
             self.history.mark_undoes(undoes);
         }
-        json!({ "changed": changed, "kept": kept })
+        Undone { changed, kept }
     }
 
     fn take_back(&mut self, steps: Vec<WStep>) {
@@ -408,16 +408,14 @@ impl WordView {
     /// changes left it.
     fn without(&self, trail: &[(bool, Arc<Vec<WStep>>)]) -> Option<(Vec<WStep>, usize)> {
         let steps: Vec<(bool, &WStep)> = trail.iter().flat_map(|(agent, steps)| steps.iter().map(|s| (*agent, s))).collect();
-        // Only the stories the agent touched. What a section's settings are is in the body.
+        // Only the stories the agent touched. Agents have no tool that changes a section's settings,
+        // so those steps are only gone through for what's in the paragraphs that hold them.
         let mut ids: Vec<StoryId> = Vec::new();
         for (agent, s) in &steps {
-            let id = match s {
-                WStep::Text(id, _) => *id,
-                WStep::Origin { block: Some(_), .. } => StoryId::Body,
-                _ => continue,
-            };
-            if *agent && !ids.contains(&id) {
-                ids.push(id);
+            if let WStep::Text(id, _) = s {
+                if *agent && !ids.contains(id) {
+                    ids.push(*id);
+                }
             }
         }
         let mut out = Vec::new();
@@ -425,7 +423,7 @@ impl WordView {
         for id in ids {
             let story = self.follow(id, &steps)?;
             let stays = story.kept;
-            let back = self.back(story, &steps);
+            let back = self.back(story);
             // However the changes went together, only what the agent wrote may go.
             if self.loses_words(id, &steps, &back) {
                 kept += stays.max(1);
@@ -434,56 +432,34 @@ impl WordView {
             kept += stays;
             out.extend(back);
         }
-        // The last section's settings, which the document holds.
-        let (mut without, mut now) = (None::<Origin>, None::<Origin>);
-        for (agent, s) in &steps {
-            let WStep::Origin { block: None, before, after } = s else { continue };
-            let was = without.get_or_insert_with(|| before.clone());
-            if !agent {
-                if !same_origin(was, before) && !same_origin(before, after) {
-                    kept += 1;
-                }
-                if !same_origin(before, after) {
-                    *was = after.clone();
-                }
-            }
-            now = Some(after.clone());
-        }
-        if let (Some(without), Some(now)) = (without, now) {
-            // A header added since is in the settings but not in the steps.
-            if same_origin(&now, &self.doc.origin) && !same_origin(&now, &without) {
-                out.push(WStep::Origin { block: None, before: self.doc.origin.clone(), after: without });
-            }
-        }
         Some((out, kept))
     }
 
     /// Whether `back` would take a word out of a story that isn't one the agent put in.
     fn loses_words(&self, id: StoryId, steps: &[(bool, &WStep)], back: &[WStep]) -> bool {
-        let mut left: HashMap<String, i64> = HashMap::new();
         // Only the blocks that change can lose any.
+        let (mut had, mut keeps) = (Words::default(), Words::default());
         for s in back {
             if let WStep::Text(_, s) = s {
-                words(&s.removed, 1, &mut left);
-                words(&s.inserted, -1, &mut left);
+                had.add(&s.removed);
+                keeps.add(&s.inserted);
             }
         }
+        // What each of the agent's changes put in that wasn't there before it.
         for (agent, s) in steps {
             match s {
                 WStep::Text(st, s) if *agent && *st == id => {
-                    let mut new = HashMap::new();
-                    words(&s.inserted, 1, &mut new);
-                    words(&s.removed, -1, &mut new);
-                    for (word, n) in new.into_iter().filter(|(_, n)| *n > 0) {
-                        if let Some(left) = left.get_mut(&word) {
-                            *left -= n;
-                        }
+                    let (mut old, mut new) = (Words::default(), Words::default());
+                    old.add(&s.removed);
+                    new.add(&s.inserted);
+                    for word in new.0.keys() {
+                        keeps.count(word, new.of(word).saturating_sub(old.of(word)));
                     }
                 }
                 _ => {}
             }
         }
-        left.values().any(|n| *n > 0)
+        had.0.keys().any(|word| had.of(word) > keeps.of(word))
     }
 
     /// Follows one story from before the first change to now.
@@ -506,14 +482,15 @@ impl WordView {
                 _ => {}
             }
         }
-        let mut story = Story { id, slots: blocks.into_iter().map(Slot::person).collect(), kept: 0, groups: 0, stay: HashSet::new() };
+        let mut story = Story { id, slots: blocks.into_iter().map(Slot::person).collect(), kept: 0, stay: vec![false] };
         for (agent, s) in steps {
             match s {
                 WStep::Text(st, s) if *st == id => story.splice(s, *agent)?,
                 WStep::Origin { block: Some(b), after, .. } if id == StoryId::Body => {
                     let slot = story.slot(*b as usize);
-                    let Some(Block::Paragraph(p)) = story.slots.get(slot).and_then(|s| s.now.clone()) else { continue };
-                    story.change(slot, Block::Paragraph(Paragraph { origin: after.clone(), ..p }), *agent);
+                    let Some(Block::Paragraph(p)) = story.slots.get(slot).and_then(|s| s.now.as_deref()) else { continue };
+                    let new = Paragraph { origin: after.clone(), ..p.clone() };
+                    story.change(slot, Block::Paragraph(new), *agent);
                 }
                 _ => {}
             }
@@ -522,78 +499,91 @@ impl WordView {
     }
 
     /// The splices from a story as it is to what it would be, in order.
-    fn back(&self, story: Story, steps: &[(bool, &WStep)]) -> Vec<WStep> {
+    fn back(&self, story: Story) -> Vec<WStep> {
         let live = self.blocks(story.id);
         // A block that stays keeps every block it traded text with.
         let mut stay = story.stay;
-        loop {
-            let more: Vec<usize> = story
-                .slots
-                .iter()
-                .filter(|s| match &s.gone {
-                    // Taken into a block that stays, so it isn't coming back whole.
-                    Some((g, _)) if s.now.is_none() => stay.contains(g),
-                    _ => s.now.is_some() && s.groups.iter().any(|g| stay.contains(g)),
-                })
-                .flat_map(|s| s.groups.iter().copied())
-                .filter(|g| !stay.contains(g))
-                .collect();
-            if more.is_empty() {
-                break;
+        let mut more = true;
+        while more {
+            more = false;
+            for s in &story.slots {
+                // One taken into a block that stays isn't coming back whole.
+                let kept = match &s.gone {
+                    Some((g, _)) if s.now.is_none() => stay[*g],
+                    _ => s.now.is_some() && s.groups.iter().any(|&g| stay[g]),
+                };
+                for &g in s.groups.iter().filter(|_| kept) {
+                    more |= !stay[g];
+                    stay[g] = true;
+                }
             }
-            stay.extend(more);
         }
-        let stays = |groups: &[usize]| groups.iter().any(|g| stay.contains(g));
+        let stays = |groups: &[usize]| groups.iter().any(|&g| stay[g]);
         // A paragraph the agent moved and a person then changed is where the agent put it, and
         // only there.
-        let id = |b: &Option<Block>| match b {
-            Some(Block::Paragraph(p)) => para_id(p).map(str::to_string),
-            _ => None,
-        };
-        let there: HashSet<String> = story.slots.iter().filter(|s| s.touched && s.now.is_some()).filter_map(|s| id(&s.without)).collect();
-        let sections = steps.iter().any(|(agent, s)| *agent && matches!(s, WStep::Origin { block: Some(_), .. }));
+        fn id(b: &Option<Rc<Block>>) -> Option<&str> {
+            match b.as_deref() {
+                Some(Block::Paragraph(p)) => para_id(p),
+                _ => None,
+            }
+        }
+        let kept = |slot: &Slot| slot.touched && slot.now.is_some();
+        let there: Vec<String> = story.slots.iter().filter(|s| kept(s)).filter_map(|s| id(&s.without)).map(str::to_string).collect();
         let mut out: Vec<Splice> = Vec::new();
         let (mut now, mut without) = (0usize, 0usize);
         let mut open = false;
-        let mut last = None;
+        // Whether the last block there'd be is a paragraph.
+        let mut last = false;
         for s in story.slots {
-            let is = s.now.is_some().then(|| live.get(now).cloned()).flatten();
-            let was = match (s.without, &is) {
-                (w, None) if id(&w).is_some_and(|id| there.contains(&id)) => None,
-                _ if s.now.is_some() && stays(&s.groups) => is.clone(),
-                // What was in it is in a block that stays.
-                (_, None) if s.gone.as_ref().is_some_and(|(g, _)| stay.contains(g)) => None,
-                // Its other half stays, and the agent took it away later.
-                (None, None) if stays(&s.groups) => s.gone.map(|(_, b)| b),
-                (Some(Block::Paragraph(p)), Some(Block::Paragraph(n))) if s.touched && !sections => {
-                    Some(Block::Paragraph(with_section(p, n)))
+            if !s.touched {
+                // Whatever people did to it is there either way.
+                if let Some(b) = &s.now {
+                    (now, without, open) = (now + 1, without + 1, false);
+                    last = matches!(**b, Block::Paragraph(_));
                 }
-                (w, _) => w,
+                continue;
+            }
+            let is = if s.now.is_some() { live.get(now).cloned() } else { None };
+            let there_too = is.is_none() && id(&s.without).is_some_and(|id| there.iter().any(|t| t == id));
+            let taken = is.is_none() && s.gone.as_ref().is_some_and(|(g, _)| stay[*g]);
+            let was = if s.now.is_some() && stays(&s.groups) {
+                is.clone()
+            } else if there_too || taken {
+                // What was in it is in a block that stays.
+                None
+            } else {
+                // Or its other half stays, and the agent took it away later.
+                let half = if is.is_none() && stays(&s.groups) { s.gone.map(|(_, b)| b) } else { None };
+                match (s.without.or(half).as_deref(), &is) {
+                    (Some(Block::Paragraph(p)), Some(Block::Paragraph(n))) => Some(Block::Paragraph(with_section(p.clone(), n))),
+                    (w, _) => w.cloned(),
+                }
             };
-            let changed = s.touched
-                && match (&was, &is) {
-                    (Some(a), Some(b)) => !same(a, b),
-                    (None, None) => false,
-                    _ => true,
-                };
+            let changed = match (&was, &is) {
+                (Some(a), Some(b)) => !same(a, b),
+                (None, None) => false,
+                _ => true,
+            };
+            now += usize::from(is.is_some());
+            let (there_now, at) = (is.is_some(), without);
+            if let Some(b) = &was {
+                without += 1;
+                last = matches!(b, Block::Paragraph(_));
+            }
+            let either = there_now || was.is_some();
             if changed {
                 if !open {
-                    out.push(Splice { container: Vec::new(), index: without as u32, removed: Vec::new(), inserted: Vec::new() });
+                    out.push(Splice { container: Vec::new(), index: at as u32, removed: Vec::new(), inserted: Vec::new() });
                 }
                 let splice = out.last_mut().expect("just opened");
-                splice.removed.extend(is.clone());
-                splice.inserted.extend(was.clone());
+                splice.removed.extend(is);
+                splice.inserted.extend(was);
             }
             // A block that's in neither doesn't come between two that changed.
-            open = changed || (open && is.is_none() && was.is_none());
-            now += usize::from(is.is_some());
-            if was.is_some() {
-                without += 1;
-                last = was;
-            }
+            open = changed || (open && !either);
         }
         // A story is never empty, and ends with a paragraph.
-        if !out.is_empty() && !matches!(last, Some(Block::Paragraph(_))) {
+        if !out.is_empty() && !last {
             let end = out.last_mut().expect("a splice");
             if end.index as usize + end.inserted.len() == without {
                 end.inserted.push(Block::Paragraph(Paragraph::default()));
@@ -610,21 +600,32 @@ impl WordView {
     }
 }
 
-/// Adds `by` for each time each word is in `blocks`.
-fn words(blocks: &[Block], by: i64, into: &mut HashMap<String, i64>) {
-    for b in blocks {
-        match b {
-            Block::Paragraph(p) => {
-                for w in text::flat(p).text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
-                    *into.entry(w.to_string()).or_default() += by;
+/// How many times each word is there. In a JSON map, whose code is there already: all of this is in
+/// the module every document loads.
+#[derive(Default)]
+struct Words(serde_json::Map<String, Value>);
+
+impl Words {
+    fn of(&self, word: &str) -> u64 {
+        self.0.get(word).and_then(Value::as_u64).unwrap_or(0)
+    }
+
+    fn count(&mut self, word: &str, times: u64) {
+        let n = self.of(word) + times;
+        self.0.insert(word.to_string(), n.into());
+    }
+
+    fn add(&mut self, blocks: &[Block]) {
+        for b in blocks {
+            match b {
+                Block::Paragraph(p) => {
+                    for w in text::flat(p).text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
+                        self.count(w, 1);
+                    }
                 }
+                Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).for_each(|c| self.add(&c.blocks)),
+                _ => {}
             }
-            Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).for_each(|c| words(&c.blocks, by, into)),
-            _ => {}
         }
     }
-}
-
-fn same_origin(a: &Origin, b: &Origin) -> bool {
-    a.id() == b.id() || a.get().map(Element::to_xml_string) == b.get().map(Element::to_xml_string)
 }

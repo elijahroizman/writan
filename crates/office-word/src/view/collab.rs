@@ -149,7 +149,7 @@ impl WordView {
                 }
             }
             let text: Vec<String> = text.into_iter().map(|(_, t)| t).collect();
-            json!({ "id": l.id, "what": what, "text": text.join("\n"), "restore": self.restorable(&l.steps).is_some() })
+            json!({ "id": l.id, "what": what, "text": text.join("\n"), "restore": !l.undo && self.restorable(&l.steps).is_some() })
         });
         Value::Array(lost.collect())
     }
@@ -158,7 +158,7 @@ impl WordView {
     /// undo takes back). Returns whether the document changed.
     pub fn collab_restore(&mut self, id: u64) -> bool {
         let Some(lost) = self.replica.as_mut().and_then(|r| r.take_lost(id)) else { return false };
-        let Some(paras) = self.restorable(&lost.steps) else { return false };
+        let Some(paras) = self.restorable(&lost.steps).filter(|_| !lost.undo) else { return false };
         let mut changed = false;
         for (id, p) in paras {
             changed |= self.put_paragraph(&id, &p, None).unwrap_or(false);
@@ -282,7 +282,7 @@ impl WordView {
             // Host-owned steps (comments) are local to this copy: they are not document content.
             r.made(steps.iter().filter(|s| !matches!(s, WStep::External(_))).cloned());
         }
-        collab::made_alone(self, steps.iter().filter(|s| !matches!(s, WStep::External(_))).cloned());
+        collab::made_alone(self, steps);
         if let Some(j) = &mut self.journal {
             if steps.iter().any(|s| matches!(s, WStep::External(_))) {
                 j.invalidate();
@@ -294,7 +294,7 @@ impl WordView {
 
     /// Notes steps undone or redone while not shared.
     pub(crate) fn replayed_alone(&mut self, steps: &[WStep]) {
-        collab::made_alone(self, steps.iter().cloned());
+        collab::made_alone(self, steps);
         if let Some(j) = &mut self.journal {
             j.made(steps.iter().cloned());
         }
@@ -1666,7 +1666,7 @@ mod tests {
         let r = room.views[0].collab_undo(&["c1".to_string()], 0, false);
         room.sync();
         room.agree();
-        (r["changed"].as_u64().unwrap(), r["kept"].as_u64().unwrap())
+        (r.changed as u64, r.kept as u64)
     }
 
     fn insert(v: &mut WordView, at: u32, paras: &[&str]) {
@@ -1759,12 +1759,12 @@ mod tests {
         room.views[1].insert_text(" second");
         room.sync();
         let agent = ["c1".to_string()];
-        assert_eq!(room.views[0].collab_undo(&agent, from, true)["changed"], 1);
+        assert_eq!(room.views[0].collab_undo(&agent, from, true).changed, 1);
         assert_eq!(room.agree(), ["One first", "Two second"], "asking changes nothing");
         room.views[0].collab_undo(&agent, from, false);
         room.sync();
         assert_eq!(room.agree(), ["One first", "Two"]);
-        assert_eq!(room.views[0].collab_undo(&agent, from, true)["changed"], 0);
+        assert_eq!(room.views[0].collab_undo(&agent, from, true).changed, 0);
         undo_agent(&mut room);
         assert_eq!(room.agree(), ["One", "Two"]);
     }
@@ -1783,7 +1783,7 @@ mod tests {
         v.insert_text("x");
         assert!(v.undo());
         let agent = ["c1".to_string()];
-        assert_eq!(v.collab_undo(&agent, 0, false), json!({ "changed": 1, "kept": 0 }));
+        assert_eq!(v.collab_undo(&agent, 0, false), office_engine::trail::Undone { changed: 1, kept: 0 });
         assert_eq!(texts(v), ["Mine", "One", "Two!"]);
         assert!(v.undo());
         assert_eq!(texts(v), ["Mine", "One", "Agent", "Two!"]);

@@ -70,6 +70,12 @@ pub trait Shared {
         Value::Null
     }
     fn take_extra(&mut self, _extra: &Value) {}
+    /// Whether an undo of an agent's changes, just applied as `steps`, took away something that
+    /// one of `others`, changes its copy hadn't seen, needs: notes on a slide it removes, or a
+    /// formula that reads a sheet it removes. Then the undo is dropped, not their change.
+    fn undermines(&self, _steps: &[Self::Step], _others: &[&Self::Step]) -> bool {
+        false
+    }
 }
 
 /// A change made here that the relay hasn't sent back yet. Only the first is ever out with the
@@ -109,6 +115,8 @@ pub struct Lost<S> {
     /// This copy's own changes that were applied under the steps too, though the relay ordered
     /// them later.
     ahead: Vec<u64>,
+    /// It was an undo of an agent's changes: it isn't put back over what someone changed since.
+    pub undo: bool,
 }
 
 struct Applied<S> {
@@ -219,7 +227,7 @@ impl<S: Step> Replica<S> {
         Some(since.flat_map(|a| a.steps.iter()).collect())
     }
 
-    fn note_lost(&mut self, steps: Vec<S>, seq: u64, ahead: Vec<u64>) {
+    fn note_lost(&mut self, steps: Vec<S>, seq: u64, ahead: Vec<u64>, undo: bool) {
         if steps.is_empty() {
             return;
         }
@@ -227,12 +235,13 @@ impl<S: Step> Replica<S> {
             if let Some(last) = self.lost.back_mut().filter(|l| l.seq == seq) {
                 last.steps.extend(steps);
                 last.ahead.extend(ahead);
+                last.undo |= undo;
                 return;
             }
         }
         self.lost_open = true;
         self.lost_count += 1;
-        self.lost.push_back(Lost { id: self.lost_count, steps, seq, ahead });
+        self.lost.push_back(Lost { id: self.lost_count, steps, seq, ahead, undo });
         if self.lost.len() > LOST_KEPT {
             self.lost.pop_front();
         }
@@ -278,12 +287,13 @@ pub fn take<V: Shared>(v: &mut V) -> Option<Value> {
         // they added to the layer's own tables stays here, so it still goes, on its own.
         if p.applied.is_none() {
             let (lost, seq, ahead) = (std::mem::take(&mut p.last), p.last_seq, std::mem::take(&mut p.ahead));
+            let undo = p.undoes.is_some();
             if p.extra.is_null() {
                 r.pending.pop_front();
             } else {
                 p.applied = Some(Vec::new());
             }
-            r.note_lost(lost, seq, ahead);
+            r.note_lost(lost, seq, ahead, undo);
             continue;
         }
         let steps = p.applied.as_deref().unwrap_or_default();
@@ -292,7 +302,10 @@ pub fn take<V: Shared>(v: &mut V) -> Option<Value> {
         r.count += 1;
         p.id = format!("{}:{}", r.client, r.count);
         p.base = r.seq;
-        let body = json!({ "steps": steps, "media": media, "extra": std::mem::take(&mut p.extra) });
+        let mut body = json!({ "steps": steps, "media": media, "extra": std::mem::take(&mut p.extra) });
+        if p.undoes.is_some() {
+            body["undo"] = json!(true);
+        }
         out = Some(json!({ "id": p.id, "base": p.base, "steps": body }));
         p.sent = Some(body);
         break;
@@ -325,32 +338,36 @@ pub fn stop<V: Shared>(v: &mut V) {
 
 /// Notes steps made in a copy that isn't shared any more, so agents' changes from when it was
 /// can still be undone.
-pub fn made_alone<V: Shared>(v: &mut V, steps: impl IntoIterator<Item = V::Step>) {
+pub fn made_alone<V: Shared>(v: &mut V, steps: &[V::Step]) {
     if v.replica().is_some() {
         return;
     }
     if let Some(t) = v.trail().as_mut().filter(|t| !t.is_empty()) {
         let undoes = t.undoing.clone();
-        t.push(None, u64::MAX, &Arc::new(steps.into_iter().collect()), undoes);
+        t.push(None, u64::MAX, &Arc::new(steps.to_vec()), undoes);
     }
 }
 
 /// Runs `f`, whose change takes back the agents' changes `undoes` names (or puts them on again,
 /// for an undo of that): it's kept apart from the changes around it and marked with them.
 pub fn undoing<V: Shared, T>(v: &mut V, undoes: Option<Undoes>, f: impl FnOnce(&mut V) -> T) -> T {
-    if undoes.is_none() {
-        return f(v);
+    let marks = undoes.is_some();
+    if marks {
+        mark(v, undoes);
     }
+    let out = f(v);
+    if marks {
+        mark(v, None);
+    }
+    out
+}
+
+/// Marks the changes made from here on as `undoes`, apart from those before.
+fn mark<V: Shared>(v: &mut V, undoes: Option<Undoes>) {
     stage(v);
     if let Some(t) = v.trail() {
         t.undoing = undoes;
     }
-    let out = f(v);
-    stage(v);
-    if let Some(t) = v.trail() {
-        t.undoing = None;
-    }
-    out
 }
 
 /// The changes from `clients`' first one numbered `from` or later up to the document as it is
@@ -400,67 +417,68 @@ fn stage_outbox<V: Shared>(v: &mut V, r: &mut Replica<V::Step>) {
 pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
     let Some(mut r) = v.replica().take() else { return false };
     let seq = op["seq"].as_u64().unwrap_or(0);
-    let changed = seq > r.seq && {
-        let client = op["client"].as_str().unwrap_or("").to_string();
-        let id = op["id"].as_str().unwrap_or("");
-        let base = op["base"].as_u64().unwrap_or(0);
-        let mark = v.mark();
-        stage_outbox(v, &mut r);
-        let mut before = Vec::with_capacity(r.pending.len());
-        for p in r.pending.iter_mut().rev() {
-            let steps = p.applied.take();
-            for s in steps.iter().flatten().rev() {
-                v.revert_step(s);
+    let changed = seq > r.seq
+        && {
+            let client = op["client"].as_str().unwrap_or("").to_string();
+            let id = op["id"].as_str().unwrap_or("");
+            let base = op["base"].as_u64().unwrap_or(0);
+            let mark = v.mark();
+            stage_outbox(v, &mut r);
+            let mut before = Vec::with_capacity(r.pending.len());
+            for p in r.pending.iter_mut().rev() {
+                let steps = p.applied.take();
+                for s in steps.iter().flatten().rev() {
+                    v.revert_step(s);
+                }
+                before.push(steps);
             }
-            before.push(steps);
-        }
-        before.reverse();
-        let mine = client == r.client;
-        let prev = r.seq;
-        // This copy's own change, back from the relay: what it held here if it doesn't apply.
-        let mut back = None;
-        let mut serial = None;
-        let mut undoes = None;
-        if mine && r.pending.front().is_some_and(|p| p.sent.is_some() && p.id == id) {
-            let p = r.pending.pop_front().expect("a pending change");
-            serial = Some(p.serial);
-            undoes = p.undoes;
-            back = Some(match before.remove(0) {
-                Some(steps) => (steps, prev, Vec::new()),
-                None => (p.last, p.last_seq, p.ahead),
-            });
-        }
-        let applied = apply(v, &op["steps"], &mut r.media, Some(&since(&r.recent, base, &client)));
-        match (&applied, back) {
-            (None, Some((steps, seq, ahead))) => r.note_lost(steps, seq, ahead),
-            (Some(_), Some(_)) => r.lost_open = false,
-            _ => {}
-        }
-        r.seq = seq;
-        let moved = if mine { Vec::new() } else { applied.clone().unwrap_or_default() };
-        if let Some(steps) = applied {
-            r.others |= !mine && !steps.is_empty();
-            let steps = Arc::new(steps);
-            if let Some(t) = v.trail() {
-                t.push((!mine).then_some(client.as_str()), seq, &steps, undoes);
+            before.reverse();
+            let mine = client == r.client;
+            let prev = r.seq;
+            // This copy's own change, back from the relay: what it held here if it doesn't apply.
+            let mut back = None;
+            let mut serial = None;
+            let mut undoes = None;
+            if mine && r.pending.front().is_some_and(|p| p.sent.is_some() && p.id == id) {
+                let p = r.pending.pop_front().expect("a pending change");
+                serial = Some(p.serial);
+                undoes = p.undoes;
+                back = Some(match before.remove(0) {
+                    Some(steps) => (steps, prev, Vec::new()),
+                    None => (p.last, p.last_seq, p.ahead),
+                });
             }
-            r.recent.push_back(Applied { seq, client, steps, serial });
-            if r.recent.len() > RECENT {
-                if let Some(gone) = r.recent.pop_front() {
-                    r.forgotten = gone.seq;
+            let applied = apply(v, &op["steps"], &mut r.media, Some(&since(&r.recent, base, &client)));
+            match (&applied, back) {
+                (None, Some((steps, seq, ahead))) => r.note_lost(steps, seq, ahead, undoes.is_some()),
+                (Some(_), Some(_)) => r.lost_open = false,
+                _ => {}
+            }
+            r.seq = seq;
+            let moved = if mine { Vec::new() } else { applied.clone().unwrap_or_default() };
+            if let Some(steps) = applied {
+                r.others |= !mine && !steps.is_empty();
+                let steps = Arc::new(steps);
+                if let Some(t) = v.trail() {
+                    t.push((!mine).then_some(client.as_str()), seq, &steps, undoes);
+                }
+                r.recent.push_back(Applied { seq, client, steps, serial });
+                if r.recent.len() > RECENT {
+                    if let Some(gone) = r.recent.pop_front() {
+                        r.forgotten = gone.seq;
+                    }
                 }
             }
-        }
-        // The change out with the relay goes back on past what arrived since its base. Those
-        // waiting were made after it, as it was before this arrival: they go past the arrival
-        // moved past those earlier changes of this copy's (`true` in `since`).
-        // A change made after one that no longer fits was made on what's gone: it goes too, so
-        // it can't land on something that only looks like what it changed.
-        let mut earlier: Vec<V::Step> = Vec::new();
-        let mut lost = false;
-        let serials: Vec<u64> = r.pending.iter().map(|p| p.serial).collect();
-        for (i, (p, old)) in r.pending.iter_mut().zip(before).enumerate() {
-            p.applied = match &p.sent {
+            // The change out with the relay goes back on past what arrived since its base. Those
+            // waiting were made after it, as it was before this arrival: they go past the arrival
+            // moved past those earlier changes of this copy's (`true` in `since`).
+            // A change made after one that no longer fits was made on what's gone: it goes too, so
+            // it can't land on something that only looks like what it changed.
+            let mut earlier: Vec<V::Step> = Vec::new();
+            let mut lost = false;
+            let serials: Vec<u64> = r.pending.iter().map(|p| p.serial).collect();
+            for (i, (p, old)) in r.pending.iter_mut().zip(before).enumerate() {
+                p.applied = match &p.sent {
                 // Its steps are gone (now, or when an earlier arrival undid it), but what it
                 // set (a setting turned back on) still holds here: it's still to be sent, on
                 // its own.
@@ -480,26 +498,26 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 }
                 // Its extra too, which was undone with it (a setting turned back on, say).
                 None => old.as_ref().and_then(|steps| {
-                    let body = json!({ "steps": steps.iter().map(|s| v.send_step(s)).collect::<Vec<_>>(), "extra": p.extra.clone() });
+                    let body = json!({ "steps": steps.iter().map(|s| v.send_step(s)).collect::<Vec<_>>(), "extra": p.extra.clone(), "undo": p.undoes.is_some() });
                     let past: Vec<(bool, &V::Step)> = moved.iter().map(|s| (false, s)).chain(earlier.iter().map(|s| (true, s))).collect();
                     apply(v, &body, &mut r.media, Some(&past))
                 }),
             };
-            // Only a change that stops fitting now takes those after it along: one that had
-            // stopped before was gone when they were made.
-            if p.applied.is_none() {
-                if let Some(steps) = &old {
-                    lost = true;
-                    p.last = steps.clone();
-                    p.last_seq = prev;
-                    p.ahead = serials[..i].to_vec();
+                // Only a change that stops fitting now takes those after it along: one that had
+                // stopped before was gone when they were made.
+                if p.applied.is_none() {
+                    if let Some(steps) = &old {
+                        lost = true;
+                        p.last = steps.clone();
+                        p.last_seq = prev;
+                        p.ahead = serials[..i].to_vec();
+                    }
                 }
+                earlier.extend(old.into_iter().flatten());
             }
-            earlier.extend(old.into_iter().flatten());
-        }
-        v.restore(mark, &moved);
-        true
-    };
+            v.restore(mark, &moved);
+            true
+        };
     *v.replica() = Some(r);
     changed
 }
@@ -518,6 +536,15 @@ fn apply<V: Shared>(v: &mut V, body: &Value, media: &mut HashSet<String>, since:
                 }
                 return None;
             }
+        }
+    }
+    if body["undo"] == true {
+        let others: Vec<&V::Step> = since.unwrap_or(&[]).iter().filter(|(own, _)| !own).map(|(_, s)| *s).collect();
+        if v.undermines(&done, &others) {
+            for s in done.iter().rev() {
+                v.revert_step(s);
+            }
+            return None;
         }
     }
     Some(done)

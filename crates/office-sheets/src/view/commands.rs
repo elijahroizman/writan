@@ -487,7 +487,7 @@ impl SheetsView {
             }
             let undone: Vec<CStep> = e.steps.iter().rev().map(CStep::inverse).collect();
             self.journal_made(undone.iter().cloned());
-            collab::undoing(self, e.undoes, |v| collab::made_alone(v, undone));
+            collab::undoing(self, e.undoes, |v| collab::made_alone(v, &undone));
         }
         self.sel = e.before;
         // Cell/structural steps always work formulas out again: history keeps cells with the
@@ -516,7 +516,7 @@ impl SheetsView {
                 self.update_calc_for_step(s, false, true, &mut plan);
             }
             self.journal_made(e.steps.iter().cloned());
-            collab::undoing(self, e.undoes, |v| collab::made_alone(v, e.steps.iter().cloned()));
+            collab::undoing(self, e.undoes, |v| collab::made_alone(v, &e.steps));
         }
         self.sel = e.after;
         self.finish_calc(plan);
@@ -1782,7 +1782,7 @@ fn has_rules(s: &Sheet) -> bool {
     s.origin.get().is_some_and(|r| r.elements().any(|e| matches!(e.local.as_str(), "conditionalFormatting" | "dataValidations" | "extLst")))
 }
 
-fn rename_sheet_references(sheet_index: usize, sheet: &mut Sheet, rename: &SheetRename<'_>) -> Vec<CStep> {
+pub(super) fn rename_sheet_references(sheet_index: usize, sheet: &mut Sheet, rename: &SheetRename<'_>) -> Vec<CStep> {
     let mut steps = Vec::new();
     let mut changed_cells = Vec::new();
     for row in &mut sheet.rows {

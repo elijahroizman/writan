@@ -163,6 +163,14 @@ try {
   await page.waitForFunction((id) => JSON.parse(window.__collab.tabEngines.get(id).doc.cell(0, 1, 1)).input === '', doc)
   check('every cell the agent wrote in one call goes', (await cell(0, 0)) === '' && (await cell(2, 1)) === '')
   check('the person’s cell stays', (await cell(4, 1)) === '=B2+B3')
+  // Two edits that together change nothing: the last alone goes, not one from before them.
+  for (const [cell, text] of [['D1', 'kept'], ['E1', 'x'], ['E1', '']]) {
+    await claude.call('write_cells', { document: doc, cells: { [cell]: text } })
+    await pause()
+  }
+  await undo('last')
+  await page.waitForFunction((id) => JSON.parse(window.__collab.tabEngines.get(id).doc.cell(0, 0, 4)).input === 'x', doc)
+  check('undoing the last edit leaves the ones before it', (await cell(0, 3)) === 'kept')
   await claude.leave()
   check('no errors', !errors.length, errors.join('\n'))
 } catch (err) {
