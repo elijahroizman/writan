@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use office_core::drawing::{Color, Fill, Line, Xfrm};
 use office_core::model::{Document, Frame, FrameContent, Slide, Table};
+use office_core::opc::Package;
 use office_core::xml::{ns, Element};
 use office_engine::display::{self, r, Item, NoObjects, Sink};
 use office_engine::flow::{self, FlowLayout, Keep, Resolver, TableLook};
@@ -549,9 +550,9 @@ impl Drawer<'_, '_, '_> {
                 return;
             }
         }
-        let blip = xml.descendant(ns::A, "blip").and_then(|bl| bl.attr_ns(ns::R, "embed"));
-        if let (Some(rid), Some(pkg), Some(part)) = (blip, self.doc.package.as_ref(), part) {
-            if let Some(media) = pkg.rels_shared(part).ok().and_then(|rels| rels.get(rid).and_then(|rel| pkg.target(part, rel))) {
+        if let (Some(pkg), Some(part)) = (self.doc.package.as_ref(), part) {
+            let blip = xml.descendant(ns::A, "blip").and_then(|bl| bl.attr_ns(ns::R, "embed"));
+            if let Some(media) = blip.and_then(|id| related(pkg, part, id)).or_else(|| object_preview(pkg, part, xml)) {
                 out.push(Item::Image { x: 0.0, y: 0.0, w: r(b.w), h: r(b.h), media, crop: None, id: None });
                 return;
             }
@@ -589,6 +590,25 @@ impl Drawer<'_, '_, '_> {
             self.frame::<true>(sctx, part, f, map, None, out);
         }
     }
+}
+
+/// The part the relationship `id` of `part` names.
+fn related(pkg: &Package, part: &str, id: &str) -> Option<String> {
+    pkg.rels_shared(part).ok()?.get(id).and_then(|rel| pkg.target(part, rel))
+}
+
+/// The picture of an embedded object (`p:oleObj`) in a slide PowerPoint 2007 saved. The object only
+/// names a shape there, by `spid`, and the shape is in the slide's old VML drawing with the picture.
+fn object_preview(pkg: &Package, part: &str, frame: &Element) -> Option<String> {
+    const VML: &str = "urn:schemas-microsoft-com:vml";
+    const OFFICE: &str = "urn:schemas-microsoft-com:office:office";
+    let id = frame.descendant(ns::P, "oleObj")?.attr("spid")?;
+    pkg.related(part, "vmlDrawing").ok()?.iter().find_map(|(_, drawing)| {
+        let vml = pkg.xml_shared(drawing).ok()?;
+        // `o:spid` is the shape's id where `id` holds a name someone gave it.
+        let shape = vml.root.children_named(VML, "shape").find(|s| s.attr_ns(OFFICE, "spid").or(s.attr("id")) == Some(id))?;
+        related(pkg, drawing, shape.child(VML, "imagedata")?.attr_ns(OFFICE, "relid")?)
+    })
 }
 
 /// Draws the SmartArt diagram in `graphic_data`, which sits in `part` of `doc`'s package and is
