@@ -1918,6 +1918,76 @@ try {
     const mainThread = summarizeMainThread({ open: openMT, actions: actionsMT })
     console.log(JSON.stringify({ type, file, appMs, firstPaintMs, searchMs, repeatSearchMs, editMs, saveMs, exportMs, ...output, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'pdf-fill') {
+    // Fills a form's fields in ordinary letters, one after another, and saves. Not in others: those
+    // load the exporter and a font, which would count here as memory that filling in a form takes.
+    const count = 40
+    const file = '/tmp/perf-form.pdf'
+    await page.evaluate(
+      ({ file, count }) => {
+        const da = '/DA (/Helv 11 Tf 0 g)'
+        const ids = Array.from({ length: count }, (_, i) => i + 5)
+        const objects = [
+          `<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [${ids.map((n) => `${n} 0 R`).join(' ')}] ${da} /DR << /Font << /Helv 4 0 R >> >> >> >>`,
+          '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+          `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [${ids.map((n) => `${n} 0 R`).join(' ')}] >>`,
+          '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+          ...ids.map((_, i) => {
+            const [x, y] = [40 + (i % 2) * 270, 750 - (i >> 1) * 36]
+            return `<< /Type /Annot /Subtype /Widget /FT /Tx /T (Field ${i + 1}) ${da} /F 4 /P 3 0 R /Rect [${x} ${y} ${x + 250} ${y + 18}] >>`
+          }),
+        ]
+        let out = '%PDF-1.7\n'
+        const offsets = objects.map((o, i) => {
+          const at = out.length
+          out += `${i + 1} 0 obj\n${o}\nendobj\n`
+          return at
+        })
+        const xref = out.length
+        out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`
+        out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+        window.__fake.files.set(file, Object.assign(new TextEncoder().encode(out), { mtime: 1 }))
+      },
+      { file, count },
+    )
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] .form-field.text', { timeout: 60000 })
+    const firstPaintMs = performance.now() - tOpen
+    await page.waitForTimeout(500)
+    await resetProbe(page)
+    // Until the field's page has been drawn again with what was typed.
+    const fill = (from, to, text) =>
+      page.evaluate(
+        async ({ from, to, text }) => {
+          const start = performance.now()
+          for (let i = from; i < to; i++) {
+            const drawn = new Promise((resolve, reject) => {
+              const timer = setTimeout(() => reject(new Error(`Field ${i + 1} was not drawn`)), 15000)
+              document.addEventListener('pagerendered', () => (clearTimeout(timer), resolve()), { once: true })
+            })
+            const el = document.querySelector(`.form-field.text[aria-label="Field ${i + 1}"]`)
+            el.focus()
+            el.value = text
+            el.blur()
+            await drawn
+          }
+          return performance.now() - start
+        },
+        { from, to, text },
+      )
+    const fillMs = await fill(0, count - 1, 'Anna Zoë Smith')
+    const saveMs = await page.evaluate(async () => {
+      const start = performance.now()
+      if (!(await window.__workspace.useWorkspace.getState().save()) || !window.__fake.writes.length) throw Error('PDF save failed')
+      return performance.now() - start
+    })
+    const actionsMT = await finishProbe(page)
+    const outputBytes = await page.evaluate(() => window.__fake.files.get(window.__fake.writes[0].path).length)
+    const memory = await page.evaluate(() => [...window.__pdfEngines].at(-1).call('memory', []))
+    const mainThread = summarizeMainThread({ actions: actionsMT })
+    console.log(JSON.stringify({ type, file, appMs, firstPaintMs, fillMs, saveMs, outputBytes, memory, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
   } else if (type === 'pdf-sign') {
     // Initials every page of a normal PDF by hand, signs the last one, and saves. The saved size
     // shows whether a repeated picture is stored once.
@@ -1979,6 +2049,99 @@ try {
     if (output.stamps !== count + 1) failures.push(`expected ${count + 1} stamps in the saved PDF, found ${output.stamps}`)
     const mainThread = summarizeMainThread({ actions: actionsMT })
     console.log(JSON.stringify({ type, file, appMs, pages: count, saveMs, ...output, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
+  } else if (type === 'pdf-fonts') {
+    // Opens a 20-page PDF whose Cyrillic, Greek and Czech text is in a font the file doesn't have.
+    // Its fonts are read before the file opens, and a bundled font is loaded for those letters.
+    const file = '/tmp/perf-missing-fonts.pdf'
+    await page.evaluate((file) => {
+      const pages = 20
+      const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '']
+      const font = (names) =>
+        `<< /Type /Font /Subtype /TrueType /BaseFont /Arial /FirstChar 65 /LastChar 69 /Widths [700 700 700 700 700] /FontDescriptor 3 0 R /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [65 ${names}] >> >>`
+      objects.push('<< /Type /FontDescriptor /FontName /Arial /Flags 32 /FontBBox [-600 -300 2000 1000] /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 >>')
+      objects.push(font('/afii10017 /afii10018 /afii10019 /afii10020 /afii10021'), font('/Alpha /Beta /Gamma /Delta /Omega'), font('/Ccaron /scaron /zcaron /ecaron /rcaron'))
+      objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>')
+      const kids = []
+      for (let i = 0; i < pages; i++) {
+        const lines = Array.from({ length: 30 }, (_, l) => `/${['C', 'G', 'Z', 'H'][l % 4]} 12 Tf 0 -22 Td (${l % 4 === 3 ? `Page ${i + 1} line ${l}` : 'ABCDE ABCDE ABCDE'}) Tj`).join(' ')
+        const content = `BT 72 760 Td ${lines} ET`
+        objects.push(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`)
+        objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${objects.length} 0 R /Resources << /Font << /C 4 0 R /G 5 0 R /Z 6 0 R /H 7 0 R >> >> >>`)
+        kids.push(objects.length)
+      }
+      objects[1] = `<< /Type /Pages /Kids [${kids.map((n) => `${n} 0 R`).join(' ')}] /Count ${pages} >>`
+      let out = '%PDF-1.7\n'
+      const offsets = objects.map((o, i) => {
+        const at = out.length
+        out += `${i + 1} 0 obj\n${o}\nendobj\n`
+        return at
+      })
+      const xref = out.length
+      out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`
+      out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+      window.__fake.files.set(file, Object.assign(new TextEncoder().encode(out), { mtime: 1 }))
+    }, file)
+    await resetProbe(page)
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas.page-base', { timeout: 60000 })
+    const firstPaintMs = performance.now() - tOpen
+    const openMT = await finishProbe(page)
+    // The first line is Cyrillic. Main's build leaves it blank, so this is only reported.
+    const cyrillicInk = await page.evaluate(async () => {
+      const engine = [...window.__pdfEngines].at(-1)
+      const [first] = await engine.call('rotate', [[], 0])
+      const bitmap = await engine.call('render', [first.key, 1, { x: 70, y: 40, w: 120, h: 20 }])
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
+      const c = canvas.getContext('2d')
+      for (const band of bitmap.bands) c.drawImage(band.image, 0, band.y)
+      const d = c.getImageData(0, 0, bitmap.width, bitmap.height).data
+      let n = 0
+      for (let i = 0; i < d.length; i += 4) if (d[i] < 128) n++
+      return n
+    })
+    const memory = await page.evaluate(() => [...window.__pdfEngines].at(-1).call('memory', []))
+    const mainThread = summarizeMainThread({ open: openMT })
+    console.log(JSON.stringify({ type, file, appMs, firstPaintMs, cyrillicInk, memory, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
+  } else if (type === 'pdf-form-save') {
+    // Opens a form that keeps its small objects in object streams, as most PDFs written since 2005
+    // do, fills in a field, deletes a page and saves. The saved size shows whether the save keeps
+    // them packed, and the time covers taking the deleted page's fields and bookmarks out.
+    const file = target ?? `${root}generated/form-objects.pdf`
+    await page.evaluate(() => {
+      const s = window.__workspace.useWorkspace.getState()
+      if (!s.rightOpen.pdf) s.toggleRight('pdf')
+    })
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .page[data-page-number="1"][data-loaded="true"] canvas.page-base', { timeout: 60000 })
+    await resetProbe(page)
+    const field = page.locator('.view[data-active="true"] .page[data-page-number="1"] input.form-field:not([readonly])').first()
+    // Notes and links sit over some fields, so the field is focused rather than clicked.
+    await field.focus()
+    await page.keyboard.type('Filled in by the benchmark')
+    await page.keyboard.press('Tab')
+    await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs.find((t) => t.id === window.__workspace.useWorkspace.getState().activeId)?.dirty, null, { timeout: 15000 })
+    const thumb = page.locator('.view[data-active="true"] .thumb[data-page="2"]')
+    await thumb.waitFor({ timeout: 15000 })
+    await thumb.click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Delete page' }).click()
+    await page.waitForFunction(() => !document.querySelector('.view[data-active="true"] .thumb[data-page="80"]'), null, { timeout: 15000 })
+    const saveMs = await page.evaluate(async () => {
+      const start = performance.now()
+      const ok = await window.__workspace.useWorkspace.getState().save()
+      if (!ok || !window.__fake.writes.length) throw Error('PDF save failed')
+      return performance.now() - start
+    })
+    const actionsMT = await finishProbe(page)
+    const output = await page.evaluate(() => {
+      const f = window.__fake
+      const saved = f.files.get(f.writes.at(-1).path)
+      return { outputBytes: saved.length, objectStreams: (new TextDecoder('latin1').decode(saved).match(/\/Type\/ObjStm\b/g) ?? []).length }
+    })
+    const mainThread = summarizeMainThread({ actions: actionsMT })
+    console.log(JSON.stringify({ type, file, appMs, saveMs, ...output, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
   } else if (type === 'pdf-grid') {
     const file = `${root}generated/dense-grid.pdf`
