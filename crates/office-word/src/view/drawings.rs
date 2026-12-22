@@ -140,24 +140,65 @@ fn inline(run: &Element) -> Option<Cow<'_, Element>> {
     found.into_iter().find(|d| d.is(ns::WP, "inline"))
 }
 
-/// Whether an inline is a run of floating drawings, whose anchor doesn't show in the text.
-pub(super) fn floating(inline: &Inline) -> bool {
-    let Inline::Raw { xml } = inline else { return false };
-    if !xml.is(ns::W, "r") {
-        return false;
+/// The runs of floating drawings in some markup, without the text and other content beside them. One
+/// in a tracked insertion stays in it; one that's already in a tracked deletion doesn't count.
+fn floating_in(el: &Element, out: &mut Vec<Element>) {
+    if !el.in_ns(ns::W) || matches!(el.local.as_str(), "del" | "moveFrom" | "rPr" | "pPr" | "sectPr") {
+        return;
     }
+    if !el.is(ns::W, "r") && !el.is(ns::W, "ins") {
+        el.elements().for_each(|e| floating_in(e, out));
+        return;
+    }
+    let mut kept = Vec::new();
+    let mut any = false;
+    for e in el.elements() {
+        if el.local == "ins" {
+            floating_in(e, &mut kept);
+            any = !kept.is_empty();
+        } else if e.is(ns::W, "rPr") || e.is(ns::W, "lastRenderedPageBreak") {
+            kept.push(e.clone());
+        } else {
+            let mut found = Vec::new();
+            collect(e, &mut found);
+            if !found.is_empty() && found.iter().all(|d| d.is(ns::WP, "anchor")) {
+                kept.push(e.clone());
+                any = true;
+            }
+        }
+    }
+    if any {
+        let mut shell = Element { children: Vec::new(), ..el.clone() };
+        for e in kept {
+            shell.push(e);
+        }
+        out.push(shell);
+    }
+}
+
+/// What's left of some raw markup in the text when all but its floating drawings goes.
+pub(super) fn only_floating(xml: &Element) -> Option<Element> {
     let mut found = Vec::new();
-    collect(xml, &mut found);
-    !found.is_empty() && found.iter().all(|d| d.is(ns::WP, "anchor"))
+    floating_in(xml, &mut found);
+    found.into_iter().next()
+}
+
+/// Whether an inline is only floating drawings, whose anchor doesn't show in the text.
+pub(super) fn floating(inline: &Inline) -> bool {
+    matches!(inline, Inline::Raw { xml } if only_floating(xml).as_ref() == Some(xml))
 }
 
 /// The runs of floating drawings in some blocks, at any depth.
-pub(super) fn floating_runs(blocks: &[Block], out: &mut Vec<Inline>) {
+pub(super) fn floating_runs(blocks: &[Block], out: &mut Vec<Element>) {
     for b in blocks {
         match b {
-            Block::Paragraph(p) => out.extend(p.content.iter().filter(|i| floating(i)).cloned()),
+            Block::Paragraph(p) => p.content.iter().for_each(|i| {
+                if let Inline::Raw { xml } = i {
+                    floating_in(xml, out);
+                }
+            }),
             Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).for_each(|c| floating_runs(&c.blocks, out)),
-            Block::Raw { .. } => {}
+            Block::Raw { xml, .. } => floating_in(xml, out),
         }
     }
 }

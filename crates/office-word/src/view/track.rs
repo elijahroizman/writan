@@ -359,7 +359,21 @@ fn delete_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) -> u32
                 s.breaks();
                 false
             }
-            Inline::Raw { xml } if xml.is(ns::W, "ins") && xml.attr_ns(ns::W, "author") == Some(author.as_str()) => true,
+            // Floating drawings stay: their anchors don't show, so nothing says they'd go.
+            Inline::Raw { xml } if xml.is(ns::W, "ins") && xml.attr_ns(ns::W, "author") == Some(author.as_str()) => {
+                match super::drawings::only_floating(xml) {
+                    Some(kept) => {
+                        s.breaks();
+                        *xml = kept;
+                        false
+                    }
+                    None => true,
+                }
+            }
+            Inline::Raw { xml } if super::drawings::only_floating(xml).as_ref() == Some(xml) => {
+                s.breaks();
+                false
+            }
             Inline::Raw { xml } if can_wrap(xml) => {
                 s.breaks();
                 *xml = wrap_deleted(xml, &ids.take());
