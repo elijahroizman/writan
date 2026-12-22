@@ -138,6 +138,7 @@ pub(crate) struct Engine<'a> {
     media: HashMap<&'a str, &'a [u8]>,
     images: HashMap<String, (Ref, u8)>,
     opacities: HashMap<(u32, u32), Ref>,
+    ramps: HashMap<Vec<u32>, Ref>,
     pub fonts: Fonts<'a>,
     pub font_names: BTreeMap<usize, String>,
 }
@@ -149,7 +150,17 @@ impl<'a> Engine<'a> {
         let media = media.iter().map(|(k, v)| (k.borrow(), v.as_ref())).collect();
         let fonts = Fonts::new(store);
         let font_names = (0..fonts.len()).map(|id| (id, format!("F{id}"))).collect();
-        Self { pdf, next: Ref::new(5), pages: Vec::new(), media, images: HashMap::new(), opacities: HashMap::new(), fonts, font_names }
+        Self {
+            pdf,
+            next: Ref::new(5),
+            pages: Vec::new(),
+            media,
+            images: HashMap::new(),
+            opacities: HashMap::new(),
+            ramps: HashMap::new(),
+            fonts,
+            font_names,
+        }
     }
 
     pub fn add_page(&mut self, drawing: PageDrawing) -> Result<(), String> {
@@ -809,22 +820,8 @@ impl<'a> Engine<'a> {
                 color.0[..3].to_vec()
             }
         };
-        let mut functions = Vec::with_capacity(segments.len());
-        let mut bounds = Vec::with_capacity(segments.len());
-        for (end, a, b) in segments {
-            let id = self.next.bump();
-            self.pdf.exponential_function(id).domain([0., 1.]).c0(components(a)).c1(components(b)).n(1.);
-            functions.push(id);
-            bounds.push(end);
-        }
-        bounds.pop();
-        let function = self.next.bump();
-        self.pdf
-            .stitching_function(function)
-            .domain([0., 1.])
-            .functions(functions.iter().copied())
-            .bounds(bounds)
-            .encode((0..functions.len()).flat_map(|_| [0., 1.]));
+        let segments: Vec<_> = segments.into_iter().map(|(end, a, b)| (end, components(a), components(b))).collect();
+        let function = self.ramp(&segments);
         let id = self.next.bump();
         let mut shading = self.pdf.function_shading(id);
         if radial {
@@ -841,7 +838,37 @@ impl<'a> Engine<'a> {
         }
         Some(id)
     }
+
+    /// The function from how far along a gradient is to its color: from each segment's first color to
+    /// its second, by where the segment ends. A document's shapes share a few looks, so each is written once.
+    fn ramp(&mut self, segments: &[(f32, Vec<f32>, Vec<f32>)]) -> Ref {
+        let mut key = vec![segments.len() as u32];
+        key.extend(segments.iter().flat_map(|(end, a, b)| std::iter::once(end).chain(a).chain(b)).map(|v| v.to_bits()));
+        if let Some(&function) = self.ramps.get(&key) {
+            return function;
+        }
+        let mut functions = Vec::with_capacity(segments.len());
+        for (_, a, b) in segments {
+            let id = self.next.bump();
+            self.pdf.exponential_function(id).domain([0., 1.]).c0(a.iter().copied()).c1(b.iter().copied()).n(1.);
+            functions.push(id);
+        }
+        let function = self.next.bump();
+        self.pdf
+            .stitching_function(function)
+            .domain([0., 1.])
+            .functions(functions.iter().copied())
+            .bounds(segments[..segments.len() - 1].iter().map(|s| s.0))
+            .encode(functions.iter().flat_map(|_| [0., 1.]));
+        if self.ramps.len() < MAX_RAMPS {
+            self.ramps.insert(key, function);
+        }
+        function
+    }
 }
+
+/// The most gradients kept to use again. One past that is written again each time.
+const MAX_RAMPS: usize = 1024;
 
 const MAX_COORD: f64 = 1e12;
 
