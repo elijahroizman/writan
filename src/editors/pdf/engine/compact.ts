@@ -3,6 +3,8 @@
 // takes both out of a file PDFium just wrote (whole objects and one classic cross-reference
 // table). It moves the objects down within the same buffer, so it doesn't need a second copy.
 
+import { entries, get, scanDict } from './relink.ts'
+
 interface File {
   /** Where each object starts, by number; 0 for one that isn't in the file. */
   starts: Uint32Array
@@ -16,6 +18,8 @@ interface File {
   ranges: number[]
   xrefAt: number
   trailer: Uint8Array
+  /** Where the trailer's /Size is written in it. */
+  size: [number, number]
   encrypted: boolean
 }
 
@@ -36,29 +40,23 @@ const startsWith = (b: Uint8Array, at: number, s: string) => {
 
 /**
  * Read an object's value from `i` up to its stream's data or `to`, calling `onRef` with each
- * reference's number and where it's written, and `onName` with where each name is and how many
- * dictionaries and arrays it's in. Returns where the word "stream" is, or 0.
+ * reference's number and where it's written, and `onName` with where each name is. Returns where
+ * the word "stream" is, or 0.
  */
-function scan(b: Uint8Array, i: number, to: number, onRef: (num: number, at: number, end: number) => void, onName?: (at: number, end: number, depth: number) => void): number {
+function scan(b: Uint8Array, i: number, to: number, onRef: (num: number, at: number, end: number) => void, onName?: (at: number, end: number) => void): number {
   // The last two numbers read, and where they start.
   let n1 = -1, at1 = 0, n2 = -1, at2 = 0
-  let depth = 0
   while (i < to) {
     const c = b[i]
     if (c === 0x28) {
-      for (let nest = 0; i < to; i++) {
+      for (let depth = 0; i < to; i++) {
         if (b[i] === 0x5c) i++
-        else if (b[i] === 0x28) nest++
-        else if (b[i] === 0x29 && --nest === 0) break
+        else if (b[i] === 0x28) depth++
+        else if (b[i] === 0x29 && --depth === 0) break
       }
       i++
       n2 = -1
     } else if (c === 0x3c && b[i + 1] === 0x3c) {
-      depth++
-      i += 2
-      n2 = -1
-    } else if (c === 0x3e && b[i + 1] === 0x3e) {
-      depth--
       i += 2
       n2 = -1
     } else if (c === 0x3c) {
@@ -79,17 +77,22 @@ function scan(b: Uint8Array, i: number, to: number, onRef: (num: number, at: num
         continue
       }
       if (c === 0x52 && i === at + 1 && n1 >= 0 && n2 >= 0) onRef(n1, at1, at)
-      else if (c === 0x2f) onName?.(at, i, depth)
+      else if (c === 0x2f) onName?.(at, i)
       else if (c === 0x73 && startsWith(b, at, 'stream')) return at
       n1 = n2 = -1
     } else {
-      if (c === 0x5b) depth++
-      else if (c === 0x5d) depth--
       if (c > 0x20) n2 = -1
       i++
     }
   }
   return 0
+}
+
+/** Whether a stream's own /Subtype is /Image. Other streams can have the name in them too. */
+function isPicture(b: Uint8Array, dict: number, stream: number): boolean {
+  while (b[dict] <= 0x20) dict++
+  const d = scanDict(b, dict, stream)
+  return !!d && get(d, 'Subtype')?.mask === '/Image'
 }
 
 /** The file's objects and which of them are used, or null when it isn't laid out as PDFium does. */
@@ -107,7 +110,7 @@ function read(b: Uint8Array): File | null {
     while (isDigit(b[i])) n = n * 10 + b[i++] - 0x30
     return n
   }
-  const entries: [number, number][] = []
+  const rows: [number, number][] = []
   let size = 0
   for (space(); isDigit(b[i]); space()) {
     const first = int()
@@ -120,28 +123,27 @@ function read(b: Uint8Array): File | null {
       const type = b[i++]
       if (type === 0x66) continue
       if (type !== 0x6e || gen !== 0 || !(start > 0 && start < xrefAt)) return null
-      entries.push([first + k, start])
+      rows.push([first + k, start])
       size = Math.max(size, first + k + 1)
     }
   }
-  if (!startsWith(b, i, 'trailer') || !entries.length || size > 1 << 24) return null
+  if (!startsWith(b, i, 'trailer') || !rows.length || size > 1 << 24) return null
   const trailerAt = i
-  entries.sort((x, y) => x[1] - y[1])
-  const order = entries.map((e) => e[0])
+  rows.sort((x, y) => x[1] - y[1])
+  const order = rows.map((e) => e[0])
   const starts = new Uint32Array(size)
   const ends = new Uint32Array(size)
-  for (let k = 0; k < entries.length; k++) {
-    const [num, start] = entries[k]
+  for (let k = 0; k < rows.length; k++) {
+    const [num, start] = rows[k]
     if (starts[num] || !startsWith(b, start, `${num} 0 obj`)) return null
     starts[num] = start
-    ends[num] = entries[k + 1]?.[1] ?? xrefAt
+    ends[num] = rows[k + 1]?.[1] ?? xrefAt
   }
 
   const live = new Uint8Array(size)
   const next: number[] = []
   const images: File['images'] = []
   const ranges: number[] = []
-  let subtype = false
   let picture = false
   let encrypted = false
   let updated = false
@@ -156,19 +158,24 @@ function read(b: Uint8Array): File | null {
     if (startsWith(b, at, '/Prev') || startsWith(b, at, '/XRefStm')) updated = true
   })
   if (updated || !next.length) return null
-  const onName = (at: number, end: number, depth: number) => {
-    if (subtype && end - at === 6 && startsWith(b, at, '/Image')) picture = true
-    subtype = depth === 1 && end - at === 8 && startsWith(b, at, '/Subtype')
-    if (end - at === 10 && startsWith(b, at, '/ByteRange')) ranges.push(end)
+  const onName = (at: number, end: number) => {
+    if (end - at === 6 && startsWith(b, at, '/Image')) picture = true
+    else if (end - at === 10 && startsWith(b, at, '/ByteRange')) ranges.push(end)
   }
   while (next.length) {
     const num = next.pop()!
     const dict = starts[num] + `${num} 0 obj`.length
-    subtype = picture = false
+    picture = false
     const stream = scan(b, dict, ends[num], onRef, onName)
-    if (picture && stream) images.push({ num, dict, data: stream, end: ends[num] })
+    if (picture && stream && isPicture(b, dict, stream)) images.push({ num, dict, data: stream, end: ends[num] })
   }
-  return { starts, order, live, images, ranges, xrefAt, trailer: b.slice(trailerAt, b.length), encrypted }
+  const trailer = b.slice(trailerAt)
+  let dict = 'trailer'.length
+  while (trailer[dict] <= 0x20) dict++
+  const d = scanDict(trailer, dict, trailer.length)
+  const at = d && entries(d).get('Size')
+  if (!at) return null
+  return { starts, order, live, images, ranges, xrefAt, trailer, size: [dict + at[1], dict + at[2]], encrypted }
 }
 
 /** Whether a signature's /ByteRange still fits around its /Contents, so it may be valid. */
@@ -307,8 +314,9 @@ export function compact(b: Uint8Array, plain?: (bytes: Uint8Array) => Uint8Array
   // The size is one more than the highest number still in the file.
   let size = moved.length
   while (!moved[size - 1]) size--
-  const trailer = latin1(f.trailer).replace(/\/Size\s+\d+/, `/Size ${size}`)
-  const tail = ascii(`${xref.join('')}${trailer.slice(0, trailer.lastIndexOf('startxref'))}startxref\r\n${length}\r\n%%EOF\r\n`)
+  const text = latin1(f.trailer)
+  const [from, end] = f.size
+  const tail = ascii(`${xref.join('')}${text.slice(0, from)}${size}${text.slice(end, text.lastIndexOf('startxref'))}startxref\r\n${length}\r\n%%EOF\r\n`)
   b.set(tail, length)
   return length + tail.length
 }
