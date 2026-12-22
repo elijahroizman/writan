@@ -1404,6 +1404,51 @@ impl WordView {
         self.para_change(&move |p| p.props.line_spacing = Some(office_core::model::LineSpacing::Multiple(pct)));
     }
 
+    /// Sets the selected paragraphs' indents and spacing; `None` leaves one as it is. A hanging
+    /// indent moves the lines after the first in, so the first keeps its place.
+    pub fn set_indents(&mut self, set: super::ParaIndents<Option<i64>>) {
+        // Word's own limit, 22 inches.
+        const MOST: i64 = 31_680;
+        let within = |v: Option<i64>, least: i64| v.map(|v| v.clamp(least, MOST));
+        let (start, end, first_line) = (within(set.start, -MOST), within(set.end, -MOST), within(set.first_line, -MOST));
+        self.change_props(&|view, p| {
+            let now = view.indents_of(p);
+            let mut props = p.props.clone();
+            if start.is_some() || first_line.is_some() {
+                let first = first_line.unwrap_or(now.first_line);
+                props.indent_start = Some(Emu::from_twips(start.unwrap_or(now.start) - first.min(0)));
+                if first_line.is_some() {
+                    props.indent_first_line = Some(Emu::from_twips(first));
+                }
+            }
+            if let Some(end) = end {
+                props.indent_end = Some(Emu::from_twips(end));
+            }
+            if let Some(before) = within(set.before, 0) {
+                props.space_before = Some(Emu::from_twips(before));
+            }
+            if let Some(after) = within(set.after, 0) {
+                props.space_after = Some(Emu::from_twips(after));
+            }
+            props
+        });
+    }
+
+    /// Gives each selected paragraph the properties `f` works out from the document.
+    fn change_props(&mut self, f: &dyn Fn(&WordView, &Paragraph) -> office_core::model::ParaProps) {
+        let blocks = self.blocks(self.story);
+        let (from, to) = self.sel.ordered();
+        let paths = pos::paras_between(blocks, &from.path, &to.path);
+        let props: Vec<_> = paths.iter().filter_map(|path| pos::para(blocks, path)).map(|p| f(self, p)).collect();
+        // para_change goes through the same paragraphs in the same order.
+        let props = std::cell::RefCell::new(props.into_iter());
+        self.para_change(&|p| {
+            if let Some(new) = props.borrow_mut().next() {
+                p.props = new;
+            }
+        });
+    }
+
     /// Puts the selected paragraphs in a bulleted or numbered list, or takes them out (`None`).
     /// Paragraphs already in a list of that kind come out of it, like Word's toggle.
     pub fn list(&mut self, kind: Option<ListKind>) {
@@ -1499,9 +1544,13 @@ impl WordView {
             self.end_group();
         } else {
             let step = Emu::from_inches(0.5).0;
-            self.para_change(&move |p| {
-                let cur = p.props.indent_start.map(|e| e.0).unwrap_or(0);
-                p.props.indent_start = Some(Emu((cur + step * delta as i64).max(0)));
+            self.change_props(&|view, p| {
+                let now = view.indents_of(p);
+                let edge = (Emu::from_twips(now.start).0 + step * delta as i64).max(0);
+                office_core::model::ParaProps {
+                    indent_start: Some(Emu(edge - Emu::from_twips(now.first_line).0.min(0))),
+                    ..p.props.clone()
+                }
             });
         }
     }

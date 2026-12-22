@@ -78,6 +78,7 @@ import {
   useHyperlinkPopup,
   usePageSetup,
   useParagraphStyle,
+  useParaIndents,
   useVisiblePage,
   useWordSelector,
   useZoom,
@@ -777,6 +778,7 @@ function Inspector({
                 max={400}
                 disabled={!size.isEnabled}
                 onCommit={(v) => size.execute(Math.round(v * 2))}
+                onEnter={backToDocument}
               />
             </div>
             <Tools>
@@ -887,6 +889,7 @@ function Inspector({
               // Nothing set on the paragraph itself: it spaces lines as its style says.
               placeholder="From style"
             />
+            <IndentFields />
           </Section>
         ),
         insert: (
@@ -971,6 +974,95 @@ function Inspector({
         ),
       }}
     />
+  )
+}
+
+const TWIPS_PER_INCH = 1440
+const TWIPS_PER_POINT = 20
+const HALF_INCH = TWIPS_PER_INCH / 2
+
+/** Indents in inches and spacing in points, as in Word's Paragraph dialog. */
+function IndentFields() {
+  const editor = useDocxEditor()
+  const { value, rtl, set } = useParaIndents()
+  const enabled = !!editor && !!value
+  const first = value?.firstLine ?? null
+  const kind = first === null ? null : first > 0 ? 'first' : first < 0 ? 'hanging' : 'none'
+  const back = () => editor?.focus()
+  const side = (label: string, key: 'start' | 'end') => {
+    const at = value?.[key] ?? null
+    return (
+      <NumberField
+        label={label}
+        value={at === null ? null : at / TWIPS_PER_INCH}
+        precision={2}
+        step={0.25}
+        min={-22}
+        max={22}
+        disabled={!enabled}
+        onCommit={(v) => set({ [key]: Math.round(v * TWIPS_PER_INCH) })}
+        onEnter={back}
+      />
+    )
+  }
+  const space = (label: string, key: 'before' | 'after') => {
+    const at = value?.[key] ?? null
+    return (
+      <NumberField
+        label={label}
+        value={at === null ? null : at / TWIPS_PER_POINT}
+        precision={1}
+        step={2}
+        min={0}
+        max={1584}
+        disabled={!enabled}
+        onCommit={(v) => set({ [key]: Math.round(v * TWIPS_PER_POINT) })}
+        onEnter={back}
+      />
+    )
+  }
+  return (
+    <>
+      <span className="field-caption">Indents, inches</span>
+      <div className="grid-2">
+        {side('Left', rtl ? 'end' : 'start')}
+        {side('Right', rtl ? 'start' : 'end')}
+      </div>
+      <div className="ed-font-row">
+        <SelectField
+          label="Special"
+          value={kind}
+          placeholder="Mixed"
+          disabled={!enabled}
+          options={[
+            { value: 'none', label: 'None' },
+            { value: 'first', label: 'First line' },
+            { value: 'hanging', label: 'Hanging' },
+          ]}
+          onChange={(k) => {
+            const by = Math.abs(first ?? 0) || HALF_INCH
+            if (k) set({ firstLine: k === 'none' ? 0 : k === 'first' ? by : -by })
+          }}
+          onPicked={back}
+        />
+        <NumberField
+          label={<span className="sr-label">Special indent by</span>}
+          value={first ? Math.abs(first) / TWIPS_PER_INCH : null}
+          precision={2}
+          step={0.25}
+          min={0}
+          max={22}
+          disabled={!enabled || !first}
+          onCommit={(v) => set({ firstLine: Math.round(v * TWIPS_PER_INCH) * (kind === 'hanging' ? -1 : 1) })}
+          onEnter={back}
+        />
+      </div>
+      <span className="field-caption">Space around paragraphs, points</span>
+      <div className="grid-2">
+        {space('Before', 'before')}
+        {space('After', 'after')}
+      </div>
+    </>
   )
 }
 
@@ -1241,7 +1333,6 @@ function TableSection() {
   )
 }
 
-const TWIPS_PER_INCH = 1440
 const PAPER: Record<string, [number, number]> = {
   letter: [12240, 15840],
   a4: [11906, 16838],
