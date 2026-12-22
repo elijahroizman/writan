@@ -5,6 +5,7 @@ import { Download, Lock, Paperclip, Pencil, Trash2 } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { Button, IconButton } from '../../../components/ui'
 import { useFieldSpelling } from '../../../lib/fieldSpelling'
+import { when } from '../../../lib/when'
 import type { Annot, PageInfo } from '../engine/protocol'
 import { canRemove, isEditable, isStatus, noteRemoval, noteText, rootOf, takesReplies, threadOf } from '../notes'
 import type { AnnotationActions } from './layers'
@@ -13,9 +14,14 @@ const NOTE_WIDTH = 260
 /** Less room than this under the mark's top, and the card goes up from its bottom instead. */
 const NOTE_ROOM = 280
 
-function noteDate(d: unknown): string {
-  const date = d instanceof Date ? d : null
-  return date && Number.isFinite(date.getTime()) ? date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : ''
+/** When a comment was last changed. It's briefer than the whole date, which the tooltip has, so the name fits beside it. */
+function NoteDate({ date }: { date: unknown }) {
+  if (!(date instanceof Date) || !Number.isFinite(date.getTime())) return null
+  return (
+    <time className="annot-note-date" dateTime={date.toISOString()} title={date.toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'short' })}>
+      {when(date)}
+    </time>
+  )
 }
 
 /** Kept on the page (which cuts off what goes past its edges), right of the mark when there's room, else left of it. */
@@ -95,7 +101,7 @@ export function NotePopup({ annot, annots, index, page, unit, actions }: { annot
                   {a.raw.author}
                 </span>
               )}
-              <span className="annot-note-date">{noteDate(a.raw.modified)}</span>
+              <NoteDate date={a.raw.modified} />
               <span className="annot-note-tools">
                 {mayChange && !editable && !removable && (
                   <span className="annot-note-lock" role="img" aria-label={`This ${what} is locked`} title={`This ${what} is locked`}>
