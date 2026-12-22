@@ -750,7 +750,16 @@ impl SheetsView {
     /// and stays hidden as long as that column is filtered.
     fn hide_rows(&mut self, sheet: usize, f: &Found, old: &[(u32, Criterion)]) -> Vec<CStep> {
         let criteria = f.criteria();
-        let unknown = criteria.iter().any(|(_, c)| matches!(c, Criterion::Other));
+        let unknown = |by: &[(u32, Criterion)]| by.iter().any(|(_, c)| matches!(c, Criterion::Other));
+        // A table beside this one, or the sheet's own filter, can hide the same rows.
+        let beside: Vec<(Range, Vec<(u32, Criterion)>)> = self
+            .sheets()
+            .get(sheet)
+            .map_or_else(Vec::new, |s| find(&self.doc, s))
+            .into_iter()
+            .filter(|o| o.home != f.home)
+            .map(|o| (o.range, o.criteria()))
+            .collect();
         let mut changes: Vec<(u32, bool)> = Vec::new();
         {
             let Some(s) = self.sheets().get(sheet) else { return Vec::new() };
@@ -759,7 +768,10 @@ impl SheetsView {
                 |row: u32, by: &[(u32, Criterion)]| by.iter().all(|(c, k)| k.passes(&cells.read(CellRef::new(row, *c))) != Some(false));
             for row in self.filter_rows(sheet, f) {
                 let hidden = s.rows.binary_search_by_key(&row, |r| r.index).is_ok_and(|i| is_hidden(&s.rows[i]));
-                let hide = !all(row, &criteria) || unknown && hidden && all(row, old);
+                let mut hide = !all(row, &criteria) || unknown(&criteria) && hidden && all(row, old);
+                for (_, by) in beside.iter().filter(|(r, _)| row > r.start.row && row <= r.end.row) {
+                    hide |= !all(row, by) || unknown(by) && hidden;
+                }
                 if hide != hidden {
                     changes.push((row, hide));
                 }
@@ -767,6 +779,27 @@ impl SheetsView {
         }
         let Some(s) = self.sheets_mut().get_mut(sheet) else { return Vec::new() };
         changes.into_iter().map(|(row, hide)| set_hidden(s, sheet, row, hide)).collect()
+    }
+
+    /// The filters of the sheet's tables that leave rows out.
+    pub(super) fn table_filters(&self, sheet: usize) -> Vec<Found> {
+        let found = self.sheets().get(sheet).map_or_else(Vec::new, |s| find(&self.doc, s));
+        found.into_iter().filter(|f| f.home != Home::Sheet && !f.criteria().is_empty()).collect()
+    }
+
+    /// After columns or rows went, and the tables' filters with them: shows the rows left out by
+    /// a table's column that's gone, or by a table that is. `moved` says where a range is now.
+    pub(super) fn release_rows(&mut self, sheet: usize, before: Vec<Found>, moved: impl Fn(Range) -> Option<Range>) {
+        for old in before {
+            let now = self.found(sheet, |f| f.home == old.home);
+            if now.as_ref().is_some_and(|f| f.criteria().len() >= old.criteria().len()) {
+                continue;
+            }
+            // Without the table, its rows are still where its other cells were.
+            let range = moved(old.range).unwrap_or(old.range);
+            let f = now.unwrap_or(Found { home: old.home, el: x("autoFilter"), range, sort: None });
+            self.hide_rows(sheet, &f, &[]);
+        }
     }
 
     /// After rows or columns went in or out: moves the sheet's own filter with its cells. One whose
@@ -1071,6 +1104,75 @@ mod tests {
         assert_eq!(shown(&mut v), [1, 2, 4, 5]);
         v.set_filter(0, at("B1"), &[], None).unwrap();
         assert_eq!(shown(&mut v).len(), 6);
+    }
+
+    #[test]
+    fn a_hidden_formula_that_shares_its_text_survives_what_replaces_the_visible_one() {
+        let shared = |v: &mut SheetsView| {
+            let mut pkg = Package::read(&v.save().unwrap()).unwrap();
+            let xml = part(v, "xl/worksheets/sheet1.xml");
+            let xml = xml.replace(r#"<f>B2*2</f>"#, r#"<f t="shared" ref="D2:D6" si="0">B2*2</f>"#);
+            let xml = (3..=6).fold(xml, |x, r| x.replace(&format!("<f>B{r}*2</f>"), r#"<f t="shared" si="0"/>"#));
+            assert_eq!(xml.matches("si=\"0\"").count(), 5, "{xml}");
+            pkg.replace("xl/worksheets/sheet1.xml", xml.into_bytes()).unwrap();
+            SheetsView::open(&pkg.to_bytes().unwrap(), "s.xlsx").unwrap()
+        };
+        let mut v = list();
+        (2..=6).for_each(|r| v.set_input(0, at(&format!("D{r}")), &format!("=B{r}*2")));
+        v.set_filter(0, at("A1"), &off(&["South"]), None).unwrap();
+        let kept = |v: &SheetsView| v.cell_info(0, at("D3")).input == "=B3*2" && v.cell_info(0, at("D3")).display == "50";
+        let mut clear = shared(&mut v);
+        clear.clear_visible(0, range("D2:D6"));
+        assert!(kept(&clear), "clear");
+        clear.undo();
+        assert_eq!(clear.cell_info(0, at("D4")).input, "=B4*2");
+        let mut fill = shared(&mut v);
+        fill.set_input(0, at("E2"), "7");
+        fill.autofill(0, range("E2"), range("D2:E2"));
+        assert_eq!(fill.cell_info(0, at("D4")).input, "=B4*2", "typing over the first one");
+        fill.set_input(0, at("D1"), "1");
+        fill.autofill(0, range("D1"), range("D1:D6"));
+        assert!(kept(&fill), "fill");
+        assert!(kept(&SheetsView::open(&fill.save().unwrap(), "s.xlsx").unwrap()), "saved");
+    }
+
+    #[test]
+    fn two_tables_side_by_side_each_keep_their_rows_hidden() {
+        let mut v = SheetsView::blank(Kind::Sheets);
+        v.paste(0, range("A1"), "A\tB\t\tC\tD\n1\tx\t\t1\tp\n2\ty\t\t2\tq\n3\tz\t\t3\tr", None);
+        v.create_table(0, range("A1:B4")).unwrap();
+        v.create_table(0, range("D1:E4")).unwrap();
+        v.set_filter(0, at("A1"), &off(&["1"]), None).unwrap();
+        v.set_filter(0, at("D1"), &off(&["2"]), None).unwrap();
+        assert_eq!(shown(&mut v), [1, 4]);
+        v.clear_filter(0, at("D1")).unwrap();
+        assert_eq!(shown(&mut v), [1, 3, 4]);
+        // Its filtered column gone, a table filters nothing.
+        v.shift_cols(0, 0, -1);
+        assert_eq!(shown(&mut v), [1, 2, 3, 4]);
+        v.undo();
+        assert_eq!(shown(&mut v), [1, 3, 4]);
+        // Cells picked inside a table sort whole rows of it.
+        v.sort(0, range("E2:E3"), &[super::super::SortKey { col: 4, desc: true }], None).unwrap();
+        v.clear_filter(0, at("A1")).unwrap();
+        v.sort(0, range("A2:A4"), &[super::super::SortKey { col: 0, desc: true }], None).unwrap();
+        assert_eq!(["A2", "B2", "A4", "B4"].map(|c| crate::display(v.doc(), 0, at(c))), ["3", "z", "1", "x"]);
+    }
+
+    #[test]
+    fn deleting_scattered_rows_is_one_small_step() {
+        let mut v = SheetsView::blank(Kind::Sheets);
+        let rows: Vec<String> = (0..200).map(|i| format!("{}\t{i}", if i % 2 == 0 { "a" } else { "b" })).collect();
+        v.paste(0, range("A1"), &format!("K\tN\n{}", rows.join("\n")), None);
+        v.set_input(0, at("D1"), "=SUM(B2:B201)");
+        v.toggle_filter(0, range("A1")).unwrap();
+        v.set_filter(0, at("A1"), &off(&["b"]), None).unwrap();
+        v.delete_visible_rows(0, 1..=200);
+        assert!(v.history.undo_bytes() < 1_000_000, "{}", v.history.undo_bytes());
+        assert_eq!(v.cell_info(0, at("D1")).input, "=SUM(B2:B101)");
+        assert_eq!(crate::display(v.doc(), 0, at("B2")), "1");
+        v.undo();
+        assert_eq!((crate::display(v.doc(), 0, at("B3")), v.cell_info(0, at("D1")).input), ("1".to_string(), "=SUM(B2:B201)".to_string()));
     }
 
     #[test]

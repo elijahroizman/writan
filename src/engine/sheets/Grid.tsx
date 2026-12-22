@@ -382,6 +382,14 @@ export const Grid = memo(function Grid({
     else if (y + h > el.scrollTop + el.clientHeight - HEAD_H) el.scrollTop = y + h - el.clientHeight + HEAD_H
   }
 
+  // Enter and Tab put in what was typed and move on, so the cell they go to comes into view.
+  const wasEditing = useRef(false)
+  useLayoutEffect(() => {
+    if (wasEditing.current && editing === null && st.anchor[0] === fr && st.anchor[1] === fc) reveal(fr, fc)
+    wasEditing.current = editing !== null
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing])
+
   const select = (anchor: [number, number], focus: [number, number], scroll: boolean | 'row' | 'col' = true) => {
     if (editing !== null) onCommit(editing, 'none')
     const clamp = (p: [number, number]): [number, number] => [Math.max(0, Math.min(g.info.rows - 1, p[0])), Math.max(0, Math.min(g.info.cols - 1, p[1]))]
@@ -561,8 +569,9 @@ export const Grid = memo(function Grid({
         return
       }
       if (d.kind === 'chart') {
-        const dx = (e.clientX - d.x) / curZ
-        const dy = (e.clientY - d.y) / curZ
+        const [px, py] = pin.pointAt(e)
+        const dx = px - d.x
+        const dy = py - d.y
         const b = { ...d.box }
         if (d.handle === 'move') {
           b.x = Math.max(0, b.x + dx)
@@ -586,7 +595,7 @@ export const Grid = memo(function Grid({
         return
       }
       if (d.kind === 'point') {
-        const at = curCellAt(e, d.from)
+        const at = curCellAt(e)
         if (lastCell && lastCell[0] === at[0] && lastCell[1] === at[1]) return
         lastCell = at
         curOnPoint?.(d.from, at)
@@ -837,7 +846,9 @@ export const Grid = memo(function Grid({
     onSelectChart?.(index)
     chartRefs.current[index]?.focus({ preventScroll: true })
     const c = charts[index]
-    drag.current = { kind: 'chart', index, handle, x: e.clientX, y: e.clientY, box: { x: c.x, y: c.y, w: c.w, h: c.h } }
+    // In grid pixels, since frozen and scrolled cells on screen can be far apart in the sheet.
+    const [x, y] = pointAt(e)
+    drag.current = { kind: 'chart', index, handle, x, y, box: { x: c.x, y: c.y, w: c.w, h: c.h } }
   }
   const onChartKey = (e: React.KeyboardEvent, index: number) => {
     const c = charts[index]

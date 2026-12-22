@@ -126,14 +126,15 @@ impl SheetsView {
     /// What sorting `range` would sort, or why it can't.
     pub fn sort_plan(&self, sheet: usize, range: Range) -> Result<SortPlan, String> {
         let s = self.sheets().get(sheet).ok_or("That sheet is gone")?;
-        let one_col = range.start.col == range.end.col;
-        let filter = self.filter_at(sheet, range.start).filter(|f| one_col || f.range == range);
+        // Cells picked in a filtered list or a table stand for all of it: sorting only some of its
+        // columns would split its rows.
+        let filter = self.filter_at(sheet, range.start);
         let (cells, header) = match &filter {
             Some(f) => (f.range, true),
             None => {
                 let mut cells = self.block_of(sheet, range).ok_or("There's nothing here to sort")?;
                 // A table keeps its totals under its rows, with or without its filter.
-                let table = self.table_part_at(sheet, range.start).filter(|_| one_col);
+                let table = self.table_part_at(sheet, range.start);
                 let header = table.is_some() || self.has_header(sheet, cells);
                 if let Some((_, r)) = table {
                     cells = r;
