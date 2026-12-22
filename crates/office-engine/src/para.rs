@@ -171,6 +171,9 @@ pub struct ParaSpec {
     pub space_before: f64,
     pub space_after: f64,
     pub spacing: Spacing,
+    /// Single spacing as a multiple of the size of the line's biggest text, whatever the fonts
+    /// (PowerPoint's 1.2), instead of the fonts' own height.
+    pub line_em: Option<f64>,
     pub tabs: Vec<Tab>,
     pub default_tab: f64,
     pub label: Option<Label>,
@@ -214,6 +217,7 @@ impl ParaSpec {
             space_before: 0.0,
             space_after: 0.0,
             spacing: Spacing::Multiple(1.0),
+            line_em: None,
             tabs: Vec::new(),
             default_tab: 48.0,
             label: None,
@@ -244,6 +248,7 @@ impl ParaSpec {
         }
         (self.align as u8, self.indent_start.to_bits(), self.indent_end.to_bits(), self.first_line.to_bits()).hash(&mut h);
         (self.space_before.to_bits(), self.space_after.to_bits(), self.default_tab.to_bits(), width.to_bits()).hash(&mut h);
+        self.line_em.map(f64::to_bits).hash(&mut h);
         match self.spacing {
             Spacing::Multiple(v) => (0u8, v.to_bits()).hash(&mut h),
             Spacing::Exactly(v) => (1u8, v.to_bits()).hash(&mut h),
@@ -1270,9 +1275,31 @@ impl Builder<'_, '_, '_> {
             descent = descent.max(m.descent);
             gap = gap.max(m.gap);
         }
+        if let Some(em) = self.spec.line_em {
+            // The biggest text sets the line, and its font only says how much is above the baseline.
+            // A list label doesn't count: it's often in a symbol font.
+            let mut best = None;
+            for f in &frags {
+                if let FragKind::Text(s) | FragKind::Tab(s) | FragKind::Atomic { style: s, .. } = &f.kind {
+                    let px = self.ctx.styles.get(*s).full_px;
+                    if best.is_none_or(|(most, _)| px > most) {
+                        best = Some((px, *s));
+                    }
+                }
+            }
+            let mark = break_style.unwrap_or(self.spec.mark);
+            let (px, s) = best.unwrap_or_else(|| (self.ctx.styles.get(mark).full_px, mark));
+            let (m, _) = self.ctx.metrics(s);
+            descent = (px * em * m.descent / m.height().max(0.01)).max(object_depth);
+            ascent = (px * em - descent).max(object);
+            gap = 0.0;
+        }
         // The line gap goes above the text, as Word puts it.
         let natural = ascent + descent + if self.spec.line_gap { gap } else { 0.0 };
         let (height, baseline) = match self.spec.spacing {
+            // PowerPoint puts the baseline of a line that's been set apart three quarters down it.
+            Spacing::Multiple(m) if self.spec.line_em.is_some() && m > 1.0 => (natural * m, natural * m * 0.75),
+            Spacing::Exactly(h) if self.spec.line_em.is_some() => (h, h * 0.75),
             Spacing::Multiple(m) => {
                 let h = natural * m;
                 (h, h - descent)
@@ -1737,6 +1764,26 @@ mod tests {
         assert_eq!(layout(&mut ctx, &spec, 100.0).lines[0].height, 30.0);
         spec.spacing = Spacing::AtLeast(4.0);
         assert_eq!(layout(&mut ctx, &spec, 100.0).lines[0].height, 10.0);
+    }
+
+    #[test]
+    fn line_height_from_the_texts_size() {
+        let (mut host, mut measure, mut styles, s) = setup();
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        // 10 px text with ascent 8 and descent 2: lines of 12, with 9.6 above the baseline.
+        let mut spec = ParaSpec { line_em: Some(1.2), ..ParaSpec::plain("a\nb", s) };
+        let l = layout(&mut ctx, &spec, 100.0);
+        assert!((l.lines[0].height - 12.0).abs() < 1e-9 && (l.lines[0].baseline - 9.6).abs() < 1e-9, "{:?}", l.lines[0]);
+        // Tighter spacing comes off the top.
+        spec.spacing = Spacing::Multiple(0.5);
+        let l = layout(&mut ctx, &spec, 100.0);
+        assert!((l.lines[1].top - 6.0).abs() < 1e-9 && (l.lines[1].baseline - 3.6).abs() < 1e-9, "{:?}", l.lines[1]);
+        // Wider or exact spacing puts the baseline three quarters down the line.
+        for (spacing, height) in [(Spacing::Multiple(1.5), 18.0), (Spacing::Exactly(20.0), 20.0)] {
+            spec.spacing = spacing;
+            let l = layout(&mut ctx, &spec, 100.0);
+            assert!((l.lines[0].height - height).abs() < 1e-9 && (l.lines[0].baseline - height * 0.75).abs() < 1e-9, "{:?}", l.lines[0]);
+        }
     }
 
     #[test]
