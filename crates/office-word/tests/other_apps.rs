@@ -58,7 +58,7 @@ fn libreoffice_reads_our_lists_and_comments() {
 
 #[test]
 #[ignore]
-fn libreoffice_reads_footnotes_put_in_here() {
+fn libreoffice_reads_notes_put_in_here() {
     let _turn = SOFFICE.lock();
     use office_engine::measure::FixedMeasurer;
     use office_engine::pos::{Path, Pos, Selection};
@@ -66,9 +66,14 @@ fn libreoffice_reads_footnotes_put_in_here() {
     let mut v = view::WordView::blank(false);
     v.insert_text("Printing spread.");
     // The later one first: they're numbered in the order of the text.
-    for (at, text) in [(16, "Eisenstein"), (8, "Febvre")] {
+    for (kind, at, text) in [
+        (NoteKind::Footnote, 16, "Eisenstein"),
+        (NoteKind::Endnote, 16, "Chartier"),
+        (NoteKind::Footnote, 8, "Febvre"),
+        (NoteKind::Endnote, 8, "Darnton"),
+    ] {
         v.set_selection(Selection::caret(Pos::new(Path::top(0), at)));
-        assert!(v.insert_footnote(&mut host));
+        assert!(v.insert_note(&mut host, kind));
         v.insert_text(text);
         v.exit_header_footer();
     }
@@ -80,9 +85,11 @@ fn libreoffice_reads_footnotes_put_in_here() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let odf = std::fs::read_to_string(dir.join("notes.fodt")).unwrap();
     let notes: Vec<&str> = odf.split("<text:note ").skip(1).map(|n| n.split("</text:note>").next().unwrap()).collect();
-    assert_eq!(notes.len(), 2, "{odf}");
-    for (note, (number, text)) in notes.iter().zip([("1", "Febvre"), ("2", "Eisenstein")]) {
-        assert!(note.contains("note-class=\"footnote\"") && note.contains(&format!(">{number}</text:note-citation>")), "{note}");
-        assert!(note.contains(text), "{note}");
+    for (class, first, second) in [("footnote", ("1", "Febvre"), ("2", "Eisenstein")), ("endnote", ("i", "Darnton"), ("ii", "Chartier"))] {
+        let of_kind: Vec<&&str> = notes.iter().filter(|n| n.contains(&format!("note-class=\"{class}\""))).collect();
+        assert_eq!(of_kind.len(), 2, "{odf}");
+        for (note, (number, text)) in of_kind.iter().zip([first, second]) {
+            assert!(note.contains(&format!(">{number}</text:note-citation>")) && note.contains(text), "{note}");
+        }
     }
 }
