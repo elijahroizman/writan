@@ -153,6 +153,15 @@ The server's home folder then opens in the sidebar. There's nothing to install o
 
 **If the connection drops**, keep typing. Only your unsaved edits are kept on this computer, so a crash can't lose them, and they're deleted once the server has them. Writan connects again by itself, saves what's waiting, and goes on with a big file where it stopped. If the server wants a password again, it waits until you click **Retry**.
 
+**AI agents on the server**, such as Claude Code or Codex in an `ssh` session, can work in the documents you have open from it, as you watch. Once you've connected to the server from Writan, run one of these there, and start a new session in the agent:
+
+```sh
+claude mcp add --scope user writan -- ~/.local/share/writan-server/mcp   # Claude Code
+codex mcp add writan -- ~/.local/share/writan-server/mcp                 # Codex
+```
+
+Do this once per server. Updating Writan doesn't change the command, and there's nothing else to install or keep running. If `XDG_DATA_HOME` is set on the server, `writan-server` is in that folder instead. The agent sees only the Word, PowerPoint and Excel files open in Writan from that server, never your computer's, and can open and save others there by path while you have a file from the server open. When none is open, or Writan isn't connected, its tools say so. With two computers connected, agents reach the one that opened a file from the server last.
+
 **Remove** in **Settings › Other computers** takes a server off the list. To take Writan off the server too, delete `~/.local/share/writan-server` there, which also deletes the versions it kept.
 
 The server needs Linux on an x86-64 or ARM64 processor. Your computer needs `ssh`, which Macs, Windows 10 and 11, and nearly every Linux have.

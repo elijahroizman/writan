@@ -15,6 +15,8 @@ Writan opens the files on a computer you reach with `ssh` as if they were on thi
 | --- | --- |
 | `src-tauri/server` (`writan_server`) | What the app and the helper share: files, version history, the protocol, saving, answering requests |
 | `src-tauri/server/src/main.rs` (`writan-server`) | The helper |
+| `src-tauri/server/src/agents.rs` | Agents on the server: the helper's MCP server, and the bridge to the app |
+| `src-tauri/server/src/mcp.rs` | What Writan says over MCP, there and on this computer (`collab/mcp.rs`) |
 | `scripts/helper.mjs`, `src-tauri/build.rs` | Builds the helper and puts it inside the app |
 | `remote/ssh.rs` | Runs `ssh`, installs and starts the helper |
 | `remote/askpass.rs` | Shows `ssh`'s questions in the app |
@@ -24,9 +26,9 @@ Writan opens the files on a computer you reach with `ssh` as if they were on thi
 
 ## The helper
 
-A static binary for Linux on x86_64 and ARM64, about 1 MB, built once per release and embedded in every platform's app. It's linked with musl and is pure Rust, so it runs on any distribution and needs no C compiler to build. It opens no port, installs no service, reads no settings, and ends with the connection, or after five minutes without a request.
+A static binary for Linux on x86_64 and ARM64, about 1.4 MB, built once per release and embedded in every platform's app. It's linked with musl and is pure Rust, so it runs on any distribution and needs no C compiler to build. It opens no port, installs no service, reads no settings, and ends with the connection, or after five minutes without a request.
 
-There's no version to compare. The app installs the helper it carries at `~/.local/share/writan-server/bin/<the binary's SHA-256>/writan-server` (or under `$XDG_DATA_HOME`), so an updated app finds its own missing and installs it, and two laptops with different versions each use theirs. What different versions do share is the folder's data, so `history/`, `uploads/` and `lock` have to stay readable by older helpers.
+There's no version to compare. The app installs the helper it carries at `~/.local/share/writan-server/bin/<the binary's SHA-256>/writan-server` (or under `$XDG_DATA_HOME`), so an updated app finds its own missing and installs it, and two laptops with different versions each use theirs. What different versions do share is the folder's data, so `history/`, `uploads/` and `lock` have to stay readable by older helpers, and so do the messages on the sockets in `agents/`.
 
 `writan-server/` holds:
 
@@ -34,6 +36,8 @@ There's no version to compare. The app installs the helper it carries at `~/.loc
 - `history/`: versions, in the app's own format (`history.rs`) but compressed with deflate, and `history/holds/`
 - `uploads/<sha256>-<size>`: saves still arriving, thrown away after a week
 - `lock`: held for each save and each change to history, since each connection has a helper of its own
+- `mcp`: the command for agents
+- `agents/`: a socket for each app that lets agents in, and `tools.json`, the tools the last one listed
 
 ## Starting it
 
@@ -61,6 +65,7 @@ After `ready`, standard input and output carry [yamux](https://github.com/hashic
 - **`conflict`** is the answer when the file isn't what the app last saw, with its digest now. Replacing sends that digest as the expected one, with `keepCurrent`, so what's replaced is in the history first, or nothing is.
 - **`hold`** keeps the version unsaved edits were made on, and **`base`** reads it back.
 - **`watch`** stays open and gives each named file's digest, first as it is now, which catches what changed while nobody was connected, and then each time it's saved, replaced or deleted. The page names the files its tabs have. A tab with no unsaved edits loads the new version, and one with some hears of it before its next save does.
+- **`bridge`** stays open and carries agents' calls ([below](#agents-on-the-server)).
 - **`ping`** goes every minute.
 
 `PROTO` in `Hello` matters only for paired computers, which may run an older Writan. Without it, the app uses `read` and `write`.
@@ -127,8 +132,21 @@ After a crash the app asks the server for the base by its digest, puts the edits
 
 Closing a tab with edits the server doesn't have asks: wait for the server, save a copy somewhere else, or discard.
 
+## Agents on the server
+
+An agent on the server (Claude Code or Codex over SSH, say) works in the documents the app has open from there. It starts `~/.local/share/writan-server/mcp`, a script that runs `writan-server mcp <that folder>`, which speaks MCP on standard input and output. Each `serve` rewrites the script in one step when it starts, so the command stays the same after an update, and with two versions of the app connected the one that started last wins. The folder is an argument because agents start their MCP servers without most of the environment.
+
+- **The bridge** is the same as for [paired computers](remote-files.md#agents-on-the-computer-with-the-files). The app sends `bridge` to a server once the page has a tab from it (`remote_bridge_machines`), and again after each reconnect. The page gets each call with the id of the server whose connection it came on, whatever the message says, and the agent sees only the documents opened from there and those it opened itself.
+- **The socket** `agents/<host>-<pid>-<n>.sock` exists while a bridge is open, so the newest one belongs to the app whose bridge opened last, and calls go there. `<host>` is from the computer's name: a home folder can be on several computers, and a socket from another one looks like one whose helper was killed. Those are removed when the next bridge opens.
+- **`mcp` and `serve`** talk in frames: `{ id, session, client, params }` for a call, and `{ id, result }` or `{ id, error }` back. The session's name is made by `mcp`, so an agent keeps its place in its documents when the app reconnects. When the agent ends, `serve` tells the page.
+- **The tools** are asked for as each bridge opens and kept in `agents/tools.json`. `tools/list` always answers from there, so it never waits for a laptop that's asleep. `mcp` tells the agent when the file changes.
+- **Without a bridge** a call answers that Writan has no file from this server open. Calls on a bridge that closes fail at once.
+- **Who gets in**: only processes of the same account. The folder is 0700 and the socket 0600, and both ends check the other's user id. The socket carries tool calls and nothing else, so an agent can't ask the helper for a file with it. A file the agent has the page open or save goes through the app's connection, as the account that agent runs as.
+
 ## Not done
 
+- A laptop that goes to sleep with a file open keeps its bridge until its helper has heard nothing for five minutes, or the server's `sshd` notices. Calls sent to it meanwhile fail after two and a half minutes.
+- An agent that ends while no app is connected stays listed in the document until its tab closes.
 - Servers other than Linux on x86_64 and ARM64. Those can be paired with a code.
 - Access control lists and extended attributes aren't copied to the new file. The owner, group and mode are, as far as the account may.
 - Two programs saving within the same instant: the helper looks at the file again right before the rename, which leaves a gap of microseconds.
@@ -136,4 +154,4 @@ Closing a tab with edits the server doesn't have asks: wait for the server, save
 
 ## Testing
 
-`cargo test -p writan-server` runs the helper over a pipe. `cargo test --lib over_ssh -- --ignored --test-threads=1`, after `npm run helper` and `cargo build`, runs the real `ssh` against an `sshd` of the test's own with a temporary home folder: it pulls the plug during a save, damages the helper, and answers a host key and a passphrase question. `tests/stress/ui/servers.mjs` covers the page.
+`cargo test -p writan-server` runs the helper over a pipe, and an agent's `writan-server mcp` next to it. `cargo test --lib over_ssh -- --ignored --test-threads=1`, after `npm run helper` and `cargo build`, runs the real `ssh` against an `sshd` of the test's own with a temporary home folder: it pulls the plug during a save, damages the helper, answers a host key and a passphrase question, and passes an agent's call to the page. `tests/stress/ui/servers.mjs` covers the page.

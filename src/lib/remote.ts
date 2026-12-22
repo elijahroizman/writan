@@ -142,7 +142,7 @@ export async function showPairing(onEvent: (e: PairEvent) => void): Promise<stri
 }
 
 /**
- * Loads who's paired, and lets agents on those computers into documents opened from them
+ * Loads the servers and who's paired, and lets agents on those computers into documents opened from them
  * (collab/agents/bridge.ts) once there's one. Returns the undo.
  */
 export function startRemote(): () => void {
@@ -151,13 +151,12 @@ export function startRemote(): () => void {
   let disposed = false
   let known = 0
   const unsubscribe = useRemote.subscribe((s) => {
-    // Servers have no agents' bridge.
-    const count = s.status?.machines.filter((m) => m.kind !== 'ssh').length ?? 0
+    const count = s.status?.machines.length ?? 0
     if (count === known) return
     const more = count > known
     known = count
     if (!count || !more) return
-    // A newly paired computer: reach it too.
+    // A new server or paired computer: reach it too.
     if (bridge) void bridge.then((b) => b?.refresh())
     else bridge = import('../collab/agents/bridge').then((m) => (disposed ? null : m.startRemoteBridge()))
   })
