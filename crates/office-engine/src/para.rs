@@ -12,6 +12,7 @@ use std::hash::{Hash, Hasher};
 use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Level};
 use unicode_linebreak::{linebreaks, BreakOpportunity};
 
+use crate::flow::BorderLine;
 use crate::measure::{Fnv, FontId, Measure, Measurer, Metrics};
 use crate::style::TextStyle;
 use crate::FxHashMap;
@@ -73,6 +74,7 @@ fn style_hash(s: &TextStyle) -> u64 {
     (s.color.rgb, s.color.alpha.to_bits(), s.highlight.map(|c| (c.rgb, c.alpha.to_bits()))).hash(&mut h);
     (&s.underline, s.strike.map(|x| x as u8), s.baseline.map(|x| x as u8), s.caps, s.small_caps, s.link, s.letter_spacing.to_bits())
         .hash(&mut h);
+    s.frame.as_ref().map(|f| (f.width.to_bits(), &f.color, f.style)).hash(&mut h);
     h.finish()
 }
 
@@ -96,7 +98,8 @@ pub enum ItemKind {
         depth: f64,
         inline: u32,
     },
-    /// Something drawn as text but edited as one character: a field's result.
+    /// Something drawn as text but edited as one character: a field's result. One that wraps is
+    /// several of these, all but the last taking up no text (`start` is `end`).
     Atomic {
         text: String,
         style: StyleId,
@@ -152,6 +155,35 @@ pub struct Label {
     pub style: StyleId,
 }
 
+/// One side of a [`ParaFrame`]: its line, and the gap between the line and the text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrameSide {
+    pub line: BorderLine,
+    pub space: f64,
+}
+
+impl FrameSide {
+    fn room(side: &Option<FrameSide>) -> f64 {
+        side.as_ref().map_or(0.0, |s| s.space + s.line.width)
+    }
+}
+
+/// The color behind a paragraph and the lines around it. The lines above and below take room of
+/// their own; the ones at the sides are drawn outside the indents.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ParaFrame {
+    pub fill: Option<String>,
+    /// Top, right, bottom, left.
+    pub sides: [Option<FrameSide>; 4],
+    /// The next paragraph is in the same box: the sides run on down to it, and so does the fill
+    /// when that paragraph's is the same.
+    pub joins_next: bool,
+    pub joins_previous: bool,
+    pub fills_gap: bool,
+    /// The line that closes a box where a page ends inside it.
+    pub closing: Option<BorderLine>,
+}
+
 /// A paragraph to lay out. Lengths in pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParaSpec {
@@ -185,6 +217,11 @@ pub struct ParaSpec {
     /// Lines end only at breaks. One wider than the paragraph hangs over the side its alignment
     /// leaves free: both when centered, the left when right-aligned (PowerPoint's "wrap text" off).
     pub nowrap: bool,
+    /// Shading and borders, for the paragraphs that have any.
+    pub frame: Option<Box<ParaFrame>>,
+    /// The page's line grid: each line takes a whole number of these heights, with its text in
+    /// the middle, unless its height is set exactly.
+    pub grid: Option<f64>,
 }
 
 impl ParaSpec {
@@ -225,7 +262,14 @@ impl ParaSpec {
             mark: style,
             line_gap: true,
             nowrap: false,
+            frame: None,
+            grid: None,
         }
+    }
+
+    /// The room the frame's top and bottom lines take inside the paragraph's height.
+    fn frame_room(&self) -> (f64, f64) {
+        self.frame.as_ref().map_or((0.0, 0.0), |f| (FrameSide::room(&f.sides[0]), FrameSide::room(&f.sides[2])))
     }
 
     /// A hash of everything that decides the layout, for caching layouts across edits.
@@ -259,7 +303,9 @@ impl ParaSpec {
             (t.pos.to_bits(), t.kind as u8, t.leader).hash(&mut h);
         }
         self.label.as_ref().map(|l| (&l.text, l.style)).hash(&mut h);
-        (self.mark, self.line_gap, self.rtl, self.nowrap).hash(&mut h);
+        (self.mark, self.line_gap, self.rtl, self.nowrap, self.grid.map(f64::to_bits)).hash(&mut h);
+        let (above, below) = self.frame_room();
+        (above.to_bits(), below.to_bits()).hash(&mut h);
         h.finish()
     }
 }
@@ -342,15 +388,19 @@ pub struct Line {
     pub baseline: f64,
     pub start: u32,
     pub end: u32,
+    /// Where the line's text stops: before the break that ends it, if one does. A break inside an
+    /// object drawn over several lines takes up no text, so this can be `end`.
+    pub text_end: u32,
     pub frags: Vec<Frag>,
     pub ends: LineEnd,
     /// Caret x when the line has no text, after indents, a list label and alignment.
     pub origin: f64,
     /// Frags are in text order. With mixed directions their x order differs; this says so.
     pub bidi: bool,
-    /// When a picture is the tallest thing on the line: the part of the line it and the text
-    /// fill, as (top, bottom) from the line's top. Line spacing scales the picture's height too,
-    /// which leaves a gap above it. The caret and selection leave that gap out.
+    /// The part of the line its content fills, as (top, bottom) from the line's top, where that
+    /// isn't all of it: with a picture as the tallest thing on it, line spacing scales the
+    /// picture's height too, which leaves a gap above it, and a paragraph's borders take room in
+    /// its first and last lines. The caret and selection leave the rest out.
     pub filled: Option<(f64, f64)>,
 }
 
@@ -445,7 +495,7 @@ enum PieceKind {
 /// Lays `spec` out across `width` pixels.
 pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
     let pieces = pieces(ctx, spec);
-    let levels = bidi_levels(&spec.text, spec.rtl);
+    let levels = bidi_levels(&bidi_text(ctx, spec), spec.rtl);
     let mut b = Builder {
         ctx,
         spec,
@@ -513,8 +563,32 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
         }
         i = j + 1;
     }
+    let (above, below) = spec.frame_room();
+    if above + below > 0.0 {
+        make_room(&mut b.lines, above, below);
+    }
     let height = b.lines.last().map(|l| l.top + l.height).unwrap_or(0.0);
     ParaLayout { width, lines: b.lines, space_before: spec.space_before, space_after: spec.space_after, height }
+}
+
+/// Makes the first line taller by `above` and the last by `below`, for the paragraph's borders. As
+/// part of a line, a border stays with its text where the paragraph is cut across pages.
+fn make_room(lines: &mut [Line], above: f64, below: f64) {
+    let last = lines.len().saturating_sub(1);
+    for (i, l) in lines.iter_mut().enumerate() {
+        let (top, bottom) = l.filled.unwrap_or((0.0, l.height));
+        if i == 0 {
+            l.filled = Some((top + above, bottom + above));
+            l.baseline += above;
+            l.height += above;
+        } else {
+            l.top += above;
+        }
+        if i == last {
+            l.filled = l.filled.or(Some((top, bottom)));
+            l.height += below;
+        }
+    }
 }
 
 /// True when `text` contains only ASCII letters, digits and spaces, where UAX #14 break
@@ -629,7 +703,7 @@ fn pieces(ctx: &mut Ctx, spec: &ParaSpec) -> Vec<Piece> {
         .collect();
     let can_break = |at: u32| breaks.binary_search(&at).is_ok();
     let mut out = Vec::with_capacity(spec.items.len() * 4);
-    for item in &spec.items {
+    for (i, item) in spec.items.iter().enumerate() {
         match &item.kind {
             ItemKind::Text(style) => {
                 let lo = breaks.partition_point(|&b| b <= item.start);
@@ -696,14 +770,23 @@ fn pieces(ctx: &mut Ctx, spec: &ParaSpec) -> Vec<Piece> {
                 break_after: true,
             }),
             ItemKind::Atomic { text: shown, style, inline } => {
-                let width = ctx.width(*style, shown);
+                let body = shown.trim_end_matches(' ');
+                let spaces = shown.len() - body.len();
+                let break_after = match spec.items.get(i + 1).map(|next| &next.kind) {
+                    // Between two parts of one object, the words decide.
+                    Some(ItemKind::Atomic { text: next, .. }) if item.start == item.end => {
+                        let pair: String = shown.chars().next_back().into_iter().chain(next.chars().next()).collect();
+                        break_offsets(&pair).first().is_some_and(|&b| b < pair.len())
+                    }
+                    _ => can_break(item.end),
+                };
                 out.push(Piece {
                     start: item.start,
                     end: item.end,
-                    width,
-                    trailing: 0.0,
+                    width: ctx.width(*style, body),
+                    trailing: if spaces > 0 { space_width(ctx, *style) * spaces as f64 } else { 0.0 },
                     kind: PieceKind::Atomic { text: shown.clone(), style: *style, inline: *inline },
-                    break_after: can_break(item.end),
+                    break_after,
                 })
             }
             ItemKind::Hidden => out.push(Piece {
@@ -729,6 +812,11 @@ fn pieces(ctx: &mut Ctx, spec: &ParaSpec) -> Vec<Piece> {
     out
 }
 
+/// Where a line may break in `text`, its end included.
+pub fn break_offsets(text: &str) -> Vec<usize> {
+    linebreaks(text).map(|(i, _)| i).collect()
+}
+
 struct Builder<'a, 'b, 'c> {
     ctx: &'a mut Ctx<'b>,
     spec: &'c ParaSpec,
@@ -743,6 +831,35 @@ struct Builder<'a, 'b, 'c> {
     /// Each byte's bidi embedding level, when the paragraph has any right-to-left text or
     /// direction (`None` for plain left-to-right text, which needs no reordering).
     levels: Option<Vec<u8>>,
+}
+
+/// The text as Word orders it. In a right-to-left run Word takes two numbers joined by a slash or a
+/// hyphen as two, the first on the right, where the bidi algorithm keeps them as one: resolution
+/// 78/265 shows as 265/78 in Arabic, and 2024-2025 as 2025-2024. Swapping the mark for one of the
+/// same length that doesn't join numbers has that effect. Longer ones (dates, phone numbers) stay:
+/// no file from Word showed what it does with those.
+fn bidi_text<'a>(ctx: &Ctx, spec: &'a ParaSpec) -> std::borrow::Cow<'a, str> {
+    let mut out = std::borrow::Cow::Borrowed(spec.text.as_str());
+    if !spec.rtl {
+        return out;
+    }
+    let in_run = |at: usize| {
+        let i = spec.items.partition_point(|i| i.end as usize <= at);
+        spec.items.get(i).is_some_and(|i| matches!(i.kind, ItemKind::Text(s) if ctx.styles.get(s).rtl))
+    };
+    let mut at = 0;
+    for token in spec.text.split_inclusive(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '.' | ',' | ':'))) {
+        let pair = token.trim_end_matches(|c: char| !c.is_ascii_digit());
+        if let Some((a, b)) = pair.split_once(['/', '-']) {
+            let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            let mark = at + a.len();
+            if number(a) && number(b) && in_run(mark) {
+                out.to_mut().replace_range(mark..=mark, "*");
+            }
+        }
+        at += token.len();
+    }
+    out
 }
 
 /// The paragraph's bidi embedding levels by byte, or `None` when it's left to right with
@@ -862,7 +979,9 @@ impl Builder<'_, '_, '_> {
         let (kind, width) = match &p.kind {
             PieceKind::Text(s) => (FragKind::Text(*s), p.width + p.trailing),
             PieceKind::Object { inline, height, depth } => (FragKind::Object { inline: *inline, height: *height, depth: *depth }, p.width),
-            PieceKind::Atomic { text, style, inline } => (FragKind::Atomic { text: text.clone(), style: *style, inline: *inline }, p.width),
+            PieceKind::Atomic { text, style, inline } => {
+                (FragKind::Atomic { text: text.clone(), style: *style, inline: *inline }, p.width + p.trailing)
+            }
             PieceKind::Hidden => return,
             PieceKind::Tab(_) | PieceKind::End(..) => unreachable!(),
         };
@@ -1189,8 +1308,12 @@ impl Builder<'_, '_, '_> {
         // Trailing spaces hang past the end: they don't count for alignment.
         let mut content_end = self.x;
         if let Some(last) = frags.iter().rev().find(|f| !matches!(f.kind, FragKind::Label { .. })) {
-            if let FragKind::Text(s) = last.kind {
-                let text = &self.spec.text[last.start as usize..last.end as usize];
+            let shown = match &last.kind {
+                FragKind::Text(s) => Some((*s, &self.spec.text[last.start as usize..last.end as usize])),
+                FragKind::Atomic { text, style, .. } => Some((*style, text.as_str())),
+                _ => None,
+            };
+            if let Some((s, text)) = shown {
                 let spaces = text.len() - text.trim_end_matches(' ').len();
                 if spaces > 0 {
                     content_end = last.x + last.width - self.ctx.width(s, " ") * spaces as f64;
@@ -1213,13 +1336,18 @@ impl Builder<'_, '_, '_> {
                 let text = &self.spec.text[f.start as usize..f.end as usize];
                 match f.kind {
                     FragKind::Text(_) => text.matches(' ').count(),
+                    // It's drawn as it is: only the room after it can stretch.
+                    FragKind::Atomic { text: ref shown, .. } => shown.len() - shown.trim_end_matches(' ').len(),
                     _ => 0,
                 }
             };
             let last_index = frags.len().saturating_sub(1);
             let mut spaces: usize = frags[stretch_from..].iter().map(count).sum();
             if let Some(last) = frags.get(last_index) {
-                let text = &self.spec.text[last.start as usize..last.end as usize];
+                let text = match &last.kind {
+                    FragKind::Atomic { text, .. } => text,
+                    _ => &self.spec.text[last.start as usize..last.end as usize],
+                };
                 spaces -= text.len() - text.trim_end_matches(' ').len();
             }
             if spaces > 0 {
@@ -1236,6 +1364,10 @@ impl Builder<'_, '_, '_> {
                         f.space = each;
                         f.width += each * n as f64;
                         add += each * n as f64;
+                    } else if i != last_index {
+                        let n = count(f) as f64;
+                        f.width += each * n;
+                        add += each * n;
                     }
                 }
             }
@@ -1303,24 +1435,28 @@ impl Builder<'_, '_, '_> {
         }
         // The line gap goes above the text, as Word puts it.
         let natural = ascent + descent + if self.spec.line_gap { gap } else { 0.0 };
+        let single = match self.spec.grid {
+            Some(pitch) if pitch > 0.0 => (natural / pitch - 0.001).ceil().max(1.0) * pitch,
+            _ => natural,
+        };
+        let under = descent + (single - natural) / 2.0;
         let (height, baseline) = match self.spec.spacing {
             // PowerPoint puts the baseline of a line that's been set apart three quarters down it,
             // once that's lower than where the font puts it.
             Spacing::Multiple(m) if self.spec.line_em.is_some() && m > 1.0 => (natural * m, (natural * m * 0.75).max(ascent)),
             Spacing::Exactly(h) if self.spec.line_em.is_some() => (h, h * 0.75),
             Spacing::Multiple(m) => {
-                let h = natural * m;
-                (h, h - descent)
+                let h = single * m;
+                (h, h - under)
             }
             Spacing::Exactly(h) => (h, if natural > 0.0 { h * ascent / natural } else { h * 0.8 }),
             Spacing::AtLeast(h) => {
-                let h = h.max(natural);
-                (h, h - descent)
+                let h = h.max(single);
+                (h, h - under)
             }
         };
         let start = self.line_start;
         let end = if ends == LineEnd::Wrap { end_start } else { end_end };
-        let _ = end_start;
         // `self.x` is where the next glyph would be placed, before the alignment shift.
         // An empty line has no fragment to move, so the caret has to remember it.
         let mut origin = self.x + shift;
@@ -1328,13 +1464,25 @@ impl Builder<'_, '_, '_> {
             origin = self.width - origin;
         }
         let filled = picture_sets_height.then(|| ((baseline - ascent).clamp(0.0, height), (baseline + text_descent).clamp(0.0, height)));
-        self.lines.push(Line { top: self.top, height, baseline, start, end, frags, ends, origin, bidi, filled });
+        self.lines.push(Line { top: self.top, height, baseline, start, end, text_end: end_start, frags, ends, origin, bidi, filled });
         self.top += height;
         self.line_start = end;
     }
 }
 
 // ---- positions in a laid-out paragraph ----
+
+impl Line {
+    /// The left and right of what the line shows of objects that start in `from..=to` and go on to
+    /// the next line, which take up no text here.
+    pub fn parts_in(&self, from: u32, to: u32) -> Option<(f64, f64)> {
+        let part = |f: &&Frag| matches!(f.kind, FragKind::Atomic { .. }) && f.start == f.end && from <= f.start && f.start <= to;
+        self.frags.iter().filter(part).fold(None, |span, f| {
+            let (l, r) = span.unwrap_or((f.x, f.x + f.width));
+            Some((l.min(f.x), r.max(f.x + f.width)))
+        })
+    }
+}
 
 impl ParaLayout {
     /// The line an offset is on. An offset where a line wraps belongs to the next line, unless
@@ -1343,10 +1491,14 @@ impl ParaLayout {
         for (i, l) in self.lines.iter().enumerate() {
             let last = i + 1 == self.lines.len();
             if offset < l.end || last || (offset == l.end && (before || l.ends != LineEnd::Wrap)) {
-                if offset == l.end && l.ends != LineEnd::Wrap && l.ends != LineEnd::Para && !before && !last {
+                if offset == l.end && l.ends != LineEnd::Wrap && l.ends != LineEnd::Para && l.text_end < l.end && !before && !last {
                     // Right after a line break: the next line.
                     return i + 1;
                 }
+                return i;
+            }
+            // An object that starts here and wraps: the caret before it is where it starts.
+            if offset == l.end && l.parts_in(offset, offset).is_some() {
                 return i;
             }
         }
@@ -2034,6 +2186,30 @@ mod tests {
         let l = layout(&mut ctx, &spec, 500.0);
         let f = frags_of(&spec, &l.lines[0]);
         assert_eq!((f[0].1, f[1].1), (495.0, 447.0));
+    }
+
+    #[test]
+    fn numbers_joined_by_a_slash_read_from_the_right_in_a_right_to_left_run() {
+        let (mut host, mut measure, mut styles, s) = setup();
+        let props = RunProps { size: Some(FontSize::from_points(7.5)), rtl: Some(true), ..Default::default() };
+        let run = styles.add(&mut measure, TextStyle::from_props(&props, 10.0, &|_| Rgba { rgb: Rgb::BLACK, alpha: 1.0 }));
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        // What's shown, from left to right.
+        let mut shown = |text: &str, style: StyleId| {
+            let mut spec = ParaSpec::plain(text, style);
+            spec.rtl = true;
+            let l = layout(&mut ctx, &spec, 200.0);
+            let mut frags = frags_of(&spec, &l.lines[0]);
+            frags.sort_by(|a, b| a.1.total_cmp(&b.1));
+            frags.into_iter().map(|f| f.0).collect::<String>()
+        };
+        assert_eq!((shown("78/265", run), shown("24-9", run)), ("265/78".into(), "9-24".into()));
+        assert_eq!(shown("אב 2024-2025.", run), ".2025-2024אב ");
+        for same in ["2025-12-22", "17/10/1445", "1-800-555-0100", "3.5-4.5"] {
+            assert_eq!(shown(same, run), same);
+        }
+        // As Word does, only in such a run, and not in a name in Latin letters.
+        assert_eq!((shown("78/265", s), shown("A/78/265", run), shown("1,5", run)), ("78/265".into(), "A/78/265".into(), "1,5".into()));
     }
 
     #[test]

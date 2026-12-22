@@ -413,6 +413,7 @@ mod tests {
             font: crate::measure::Font { family: "A".into(), bold: false, italic: false, size },
             color: office_core::drawing::Rgba { rgb: office_core::drawing::Rgb::BLACK, alpha: 1.0 },
             highlight: None,
+            frame: None,
             underline: None,
             strike: None,
             baseline,
@@ -421,6 +422,7 @@ mod tests {
             symbols: None,
             link: false,
             full_px,
+            rtl: false,
             letter_spacing: 0.0,
         };
         styles.add(&mut measure, base_style(1000, None, 10.0));

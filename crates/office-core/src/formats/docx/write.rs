@@ -1,5 +1,6 @@
-use super::props::{patch_para_props, patch_run_props, read_run_props, val, PPR};
+use super::props::{patch_para_props, patch_run_props, read_run_props, read_shading, val, PPR};
 use super::read::run_matches_origin;
+use super::slots;
 use crate::drawing::Theme;
 use crate::formats::common::{names_parts, origin_as, put_if_changed, Out, PartCtx};
 use crate::model::{Block, Body, BreakKind, Change, Document, Image, Inline, Kind, Link, Paragraph, Run, Table, Tracked};
@@ -71,8 +72,7 @@ fn uses_w14(el: &Element) -> bool {
     if el.is(ns::W, "p") {
         return el.attrs.iter().any(|a| !a.is_ns_decl() && a.ns.as_deref().is_some_and(|n| n == ns::W14));
     }
-    el.is(ns::W, "tbl")
-        && el.elements().filter(|e| e.is(ns::W, "tr")).flat_map(|tr| tr.elements()).flat_map(|tc| tc.elements()).any(uses_w14)
+    el.is(ns::W, "tbl") && slots::find(el, "tr").into_iter().flat_map(|tr| slots::find(tr, "tc")).flat_map(|tc| tc.elements()).any(uses_w14)
 }
 
 /// Declares `prefix` for `uri` on a part's root if nothing there does, and lists it in
@@ -487,27 +487,6 @@ const TC_PR: &[&[&str]] = &[
     &["tcPrChange"],
 ];
 
-/// Replace the reader's slots in order, keeping unmodeled siblings in place. Removed model
-/// children drop their slots; added ones follow the last slot, before any trailing raw XML.
-fn fill_table_slots(parent: &mut Element, local: &str, children: Vec<Element>) {
-    let last = parent.children.iter().rposition(|n| matches!(n, Node::Element(e) if e.is(ns::W, local)));
-    let mut children = children.into_iter();
-    let old = std::mem::take(&mut parent.children);
-    for (i, node) in old.into_iter().enumerate() {
-        if matches!(&node, Node::Element(e) if e.is(ns::W, local)) {
-            if let Some(child) = children.next() {
-                parent.push(child);
-            }
-        } else {
-            parent.children.push(node);
-        }
-        if last == Some(i) {
-            parent.children.extend(children.by_ref().map(Node::Element));
-        }
-    }
-    parent.children.extend(children.map(Node::Element));
-}
-
 fn write_table(table: &Table, ctx: &mut Ctx) -> Result<Element> {
     let mut tbl = origin_as(&table.origin, ns::W, "tbl").unwrap_or_else(|| {
         let border = |side: &str| {
@@ -651,11 +630,7 @@ fn write_table(table: &Table, ctx: &mut Ctx) -> Result<Element> {
                     tcpr.place(m, TC_PR);
                 }
             }
-            let fill_now = tcpr
-                .child(ns::W, "shd")
-                .and_then(|s| s.attr_ns(ns::W, "fill"))
-                .and_then(crate::drawing::Rgb::parse)
-                .map(crate::drawing::Color::rgb);
+            let fill_now = tcpr.child(ns::W, "shd").and_then(read_shading);
             if fill_now != cell.fill {
                 tcpr.clear(ns::W, &["shd"]);
                 if let Some(color) = &cell.fill {
@@ -682,10 +657,10 @@ fn write_table(table: &Table, ctx: &mut Ctx) -> Result<Element> {
             cells.push(tc);
             c += span.max(1) as usize;
         }
-        fill_table_slots(&mut tr, "tc", cells);
+        slots::fill(&mut tr, "tc", cells);
         rows.push(tr);
     }
-    fill_table_slots(&mut tbl, "tr", rows);
+    slots::fill(&mut tbl, "tr", rows);
     Ok(tbl)
 }
 

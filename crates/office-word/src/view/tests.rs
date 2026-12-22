@@ -107,6 +107,75 @@ fn letters_in_symbol_fonts_show_what_the_font_draws() {
 }
 
 #[test]
+fn text_in_a_control_or_a_tracked_change_wraps_with_its_own_formatting() {
+    let long = "words in a control that wrap ".repeat(12);
+    let run = |t: &str| format!(r#"<w:r><w:t xml:space="preserve">{t}</w:t></w:r>"#);
+    let bytes = markup_bytes(&format!(
+        r#"<w:p>{}<w:sdt><w:sdtPr/><w:sdtContent><w:r><w:rPr><w:b/></w:rPr><w:t>{long}</w:t></w:r>{}</w:sdtContent></w:sdt>{}</w:p>
+           <w:p><w:ins w:id="1" w:author="A">{}<w:hyperlink w:anchor="x">{}</w:hyperlink></w:ins></w:p>"#,
+        run("Before "),
+        run("plain"),
+        run(" after"),
+        run("in"),
+        run("serted")
+    ));
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&bytes).unwrap();
+    let items = v.paint(&mut host, 0).items;
+    let shown: Vec<(&str, f64, f64, f64, u32)> = items
+        .iter()
+        .filter_map(|i| if let Item::Text { text, x, y, w, s, .. } = i { Some((text.as_str(), *x, *y, *w, *s)) } else { None })
+        .collect();
+    let text: String = shown.iter().map(|t| t.0).collect();
+    assert_eq!(text, format!("Before {long}plain afterinserted"));
+    let right = v.pages[0].body_x + v.sections[0].section.text_width().0 as f64 / 9525.0;
+    assert!(shown.iter().all(|t| t.1 + t.0.trim_end().len() as f64 / t.0.len() as f64 * t.3 <= right + 0.1), "{shown:?}");
+    let of = |w: &str| *shown.iter().find(|t| t.0 == w).unwrap();
+    assert!(of("wrap ").4 != of("plain").4 && of("plain").2 > of("Before ").2);
+    // A word with a link starting inside it stays whole.
+    assert_eq!(of("in").1 + of("in").3, of("serted").1);
+
+    // The caret before the control is where it starts, and Down goes past it.
+    let caret = |v: &mut WordView, host: &mut FixedMeasurer| v.overlay(host).caret.map(|c| (c.1, c.2)).unwrap();
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 7)));
+    let before = caret(&mut v, &mut host);
+    assert!((before.0 - of("words ").1).abs() < 0.1, "{before:?}");
+    v.move_caret(&mut host, Move::Down, false);
+    assert!(v.selection().focus.path == Path::top(1) || v.selection().focus.offset > 7, "{:?}", v.selection());
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 7), focus: Pos::new(Path::top(0), 10) });
+    let covered: f64 = v.overlay(&mut host).rects.iter().map(|r| r.3).sum();
+    let drawn: f64 = shown.iter().filter(|t| long.contains(t.0) || t.0 == "plain").map(|t| t.3).sum();
+    assert!(covered > drawn * 0.95, "{covered} of {drawn}");
+}
+
+#[test]
+fn end_stops_before_a_line_break_inside_a_control() {
+    let run = |t: &str| format!("<w:r>{t}</w:r>");
+    let inside = run("<w:t>one</w:t><w:br/><w:t>two</w:t>");
+    let body = format!("<w:p>{}<w:sdt><w:sdtContent>{inside}</w:sdtContent></w:sdt></w:p>", run("<w:t>é</w:t>"));
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
+    v.layout(&mut host);
+    let top = |v: &mut WordView, host: &mut FixedMeasurer| v.overlay(host).caret.unwrap().2;
+    let first = top(&mut v, &mut host);
+    v.move_caret(&mut host, Move::LineEnd, false);
+    assert_eq!((v.selection().focus.offset, top(&mut v, &mut host)), (2, first));
+}
+
+#[test]
+fn a_selected_right_to_left_control_is_highlighted_on_all_its_lines() {
+    let long = "מילים בתוך פקד ".repeat(20);
+    let run = |t: &str| format!(r#"<w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">{t}</w:t></w:r>"#);
+    let body = format!("<w:p><w:pPr><w:bidi/></w:pPr>{}<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt></w:p>", run("לפני "), run(&long));
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
+    let drawn: f64 = v.paint(&mut host, 0).items.iter().map(|i| if let Item::Text { w, .. } = i { *w } else { 0.0 }).sum();
+    v.select_all();
+    let covered: f64 = v.overlay(&mut host).rects.iter().map(|r| r.3).sum();
+    assert!(covered > drawn * 0.95, "{covered} of {drawn}");
+}
+
+#[test]
 fn block_content_control_flows_across_pages() {
     let content: String = (0..140).map(|i| format!("<w:p><w:r><w:t>Entry {i:03}</w:t></w:r></w:p>")).collect();
     let mut v = WordView::open(&block_control_doc(&doc_bytes(&["Before", "After"]), &content).to_bytes().unwrap()).unwrap();
@@ -786,6 +855,147 @@ fn right_to_left_documents_from_word() {
 }
 
 #[test]
+fn paragraph_and_text_shading_and_borders_as_word_draws_them() {
+    let mut host = FixedMeasurer::default();
+    let sides =
+        ["top", "left", "bottom", "right"].map(|s| format!(r#"<w:{s} w:val="single" w:sz="6" w:space="5" w:color="auto"/>"#)).concat();
+    let boxed = format!(r#"<w:pBdr>{sides}</w:pBdr><w:spacing w:after="150"/><w:ind w:left="300"/>"#);
+    let p =
+        |ppr: &str, rpr: &str, text: &str| format!(r#"<w:p><w:pPr>{ppr}</w:pPr><w:r><w:rPr>{rpr}</w:rPr><w:t>{text}</w:t></w:r></w:p>"#);
+    let navy = r#"<w:shd w:val="clear" w:color="auto" w:fill="002060"/>"#;
+    let body = [
+        p(&boxed, "", "one"),
+        p(&boxed, "", "two"),
+        p(navy, r#"<w:color w:val="FFFFFF"/>"#, "title"),
+        p(
+            "",
+            r#"<w:bdr w:val="single" w:sz="4" w:space="0" w:color="FF0000"/><w:shd w:val="clear" w:color="auto" w:fill="FFE599"/>"#,
+            "note",
+        ),
+    ]
+    .concat();
+    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
+    let items = v.paint(&mut host, 0).items;
+    let text = |t: &str| {
+        items.iter().find_map(|i| match i {
+            Item::Text { x, y, w, s, text, .. } if text == t => Some((*x, *y, *w, *s)),
+            _ => None,
+        })
+    };
+    let lines: Vec<(f64, f64, f64, f64)> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Line { x1, y1, x2, y2, color, .. } if color == "#000000" => Some((*x1, *y1, *x2, *y2)),
+            _ => None,
+        })
+        .collect();
+    let (one, two, title, note) = (text("one").unwrap(), text("two").unwrap(), text("title").unwrap(), text("note").unwrap());
+    // The two paragraphs share a box: one line above, one below, and sides that meet in between.
+    let across: Vec<_> = lines.iter().filter(|l| l.1 == l.3).collect();
+    let down: Vec<_> = lines.iter().filter(|l| l.0 == l.2).collect();
+    assert_eq!((across.len(), down.len()), (2, 4), "{lines:?}");
+    assert!(across[0].1 < one.1 && across[1].1 > two.1);
+    assert!((down[0].3 - down[2].1).abs() < 0.02, "{down:?}");
+    // Word's distance from the text to the middle of the line: 1.44 pt, the space, half the line.
+    let gap = (1.44 + 5.0 + 0.375) * 96.0 / 72.0;
+    assert!((one.0 - down[0].0 - gap).abs() < 0.02, "{} {}", one.0, down[0].0);
+    let Some(Item::Rect { x, y, h, .. }) = items.iter().find(|i| matches!(i, Item::Rect { fill: Some(f), .. } if f == "#002060")) else {
+        panic!("no shading: {items:?}")
+    };
+    assert!((title.0 - x - 1.92).abs() < 0.02 && *y < title.1 && y + h > title.1);
+    assert!((y - across[1].1 - 10.5).abs() < 0.02, "the space after the box is outside it: {y} {}", across[1].1);
+    // Text's own shading and box.
+    assert_eq!(v.new_styles()[note.3 as usize].background.as_deref(), Some("#ffe599"));
+    let red: Vec<_> = items.iter().filter(|i| matches!(i, Item::Line { color, .. } if color == "#ff0000")).collect();
+    assert_eq!(red.len(), 4);
+    assert_eq!(saved_body(&mut v).matches("w:pBdr>").count(), 4);
+
+    // Rules only between paragraphs, and a box a page cuts, which is closed on both.
+    let between = r#"<w:pBdr><w:between w:val="single" w:sz="4" w:space="1" w:color="auto"/></w:pBdr>"#;
+    let long = "word ".repeat(9000);
+    let mut v = WordView::open(&markup_bytes(&[p(between, "", "a"), p(between, "", "b"), p("", "", "c")].concat())).unwrap();
+    let mut across = |v: &mut WordView, page: usize| {
+        let mut ys: Vec<f64> = Vec::new();
+        for i in v.paint(&mut host, page).items {
+            if let Item::Line { y1, y2, .. } = i {
+                if y1 == y2 {
+                    ys.push(y1);
+                }
+            }
+        }
+        ys
+    };
+    assert_eq!(across(&mut v, 0).len(), 1);
+    let mut v = WordView::open(&markup_bytes(&p(&boxed, "", &long))).unwrap();
+    assert_eq!((across(&mut v, 0).len(), across(&mut v, 1).len()), (2, 2));
+}
+
+#[test]
+fn automatic_text_is_white_on_dark_colors_as_in_word() {
+    let mut host = FixedMeasurer::default();
+    let shd = |fill: &str| format!(r#"<w:shd w:val="clear" w:color="auto" w:fill="{fill}"/>"#);
+    let p =
+        |ppr: &str, rpr: &str, text: &str| format!(r#"<w:p><w:pPr>{ppr}</w:pPr><w:r><w:rPr>{rpr}</w:rPr><w:t>{text}</w:t></w:r></w:p>"#);
+    let cell = |fill: &str, content: String| format!("<w:tc><w:tcPr>{}</w:tcPr>{content}</w:tc>", shd(fill));
+    let grid = |cells: String| {
+        format!(
+            r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>{cells}</w:tr></w:tbl>"#
+        )
+    };
+    // 80% black turns text white and 75% doesn't; pure red is light enough for black text.
+    let body = [
+        p(&shd("002060"), "", "band"),
+        p("", "", "plain"),
+        p(&shd("002060"), &shd("FFFFFF"), "patch"),
+        p("", &shd("002060"), "run"),
+        p(&shd("002060"), r#"<w:color w:val="FF0000"/>"#, "own"),
+        grid(cell("333333", p("", "", "eighty")) + &cell("404040", p("", "", "less")) + &cell("FF0000", p("", "", "red"))),
+        grid(cell(
+            "1F3864",
+            p(&shd("FFFFFF"), "", "light") + &p("", "", "cell") + &grid(format!("<w:tc>{}</w:tc>", p("", "", "in"))) + "<w:p/>",
+        )),
+    ]
+    .concat();
+    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
+    let items = v.paint(&mut host, 0).items;
+    let styles = v.new_styles();
+    let color = |t: &str| {
+        let style = items.iter().find_map(|i| match i {
+            Item::Text { s, text, .. } if text == t => Some(*s),
+            _ => None,
+        });
+        styles[style.unwrap_or_else(|| panic!("{t} isn't drawn")) as usize].color.as_str()
+    };
+    for t in ["band", "run", "eighty", "cell", "in"] {
+        assert_eq!(color(t), "#ffffff", "{t}");
+    }
+    for t in ["plain", "patch", "less", "red", "light"] {
+        assert_eq!(color(t), "#000000", "{t}");
+    }
+    assert_eq!(color("own"), "#ff0000");
+}
+
+#[test]
+fn cells_show_their_pattern_shading_and_diagonal_lines() {
+    let mut host = FixedMeasurer::default();
+    let body = r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcBorders><w:tl2br w:val="single" w:sz="8" w:color="FF0000"/></w:tcBorders><w:shd w:val="pct25" w:color="FFFF00" w:fill="auto"/></w:tcPr><w:p/></w:tc></w:tr></w:tbl><w:p/>"#;
+    let mut v = WordView::open(&markup_bytes(body)).unwrap();
+    let items = v.paint(&mut host, 0).items;
+    let Some(Item::Rect { x, y, w, h, .. }) = items.iter().find(|i| matches!(i, Item::Rect { fill: Some(f), .. } if f == "#ffffbf")) else {
+        panic!("no fill: {items:?}")
+    };
+    let Some(Item::Line { x1, y1, x2, y2, .. }) = items.iter().find(|i| matches!(i, Item::Line { color, .. } if color == "#ff0000")) else {
+        panic!("no diagonal: {items:?}")
+    };
+    assert!((x1 - x).abs() + (y1 - y).abs() + (x2 - x - w).abs() + (y2 - y - h).abs() < 0.1, "{items:?}");
+    // Reading a pattern as a color doesn't rewrite it.
+    v.set_selection(Selection::caret(Pos::new(Path(vec![0, 0, 0, 0]), 0)));
+    v.insert_text("typed");
+    let saved = saved_body(&mut v);
+    assert!(saved.contains(r#"<w:shd w:val="pct25" w:color="FFFF00" w:fill="auto"/>"#) && saved.contains("typed"), "{saved}");
+}
+
+#[test]
 fn a_runs_own_complex_script_size_beats_its_styles() {
     let mut host = FixedMeasurer::default();
     // A character style with a big complex-script size; one run sets its own, equal to its
@@ -872,6 +1082,20 @@ fn office_math_equations_are_drawn_and_survive_saving() {
 }
 
 #[test]
+fn tracked_text_and_characters_the_math_font_lacks_show_in_equations() {
+    math_font();
+    let m = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+    let body = format!(r#"<w:p><m:oMath xmlns:m="{m}"><m:r><w:ins w:id="1" w:author="A"><m:t>v=距离</m:t></w:ins></m:r></m:oMath></w:p>"#);
+    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
+    let mut host = FixedMeasurer::default();
+    let page = v.paint(&mut host, 0);
+    let Some(Item::Group { items, w, .. }) = page.items.iter().find(|i| matches!(i, Item::Group { .. })) else { panic!("an equation") };
+    let text: Vec<&str> = items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.as_str()) } else { None }).collect();
+    assert_eq!(text, ["距", "离"]);
+    assert!(*w > 40.0, "{w}");
+}
+
+#[test]
 fn equations_show_as_text_until_the_math_font_arrives() {
     let eq = office_core::xml::parse_element(&format!(
         r#"<m:oMath xmlns:m="{}"><m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath>"#,
@@ -932,6 +1156,26 @@ fn original_corpus_math_accents_are_drawn() {
 }
 
 #[test]
+fn text_under_a_phonetic_guide_shows_at_its_own_size() {
+    let run = |size: u32, t: &str| format!(r#"<w:r><w:rPr><w:sz w:val="{size}"/></w:rPr><w:t>{t}</w:t></w:r>"#);
+    let guide = run(12, "とう");
+    let plain = format!("<w:p><w:r><w:t>駅</w:t></w:r><w:r><w:ruby><w:rt>{guide}</w:rt><w:rubyBase><w:r><w:t>東京</w:t></w:r></w:rubyBase></w:ruby></w:r></w:p>");
+    let sized = format!(
+        "<w:p>{}<w:r><w:ruby><w:rt>{}</w:rt><w:rubyBase>{}</w:rubyBase></w:ruby></w:r></w:p>",
+        run(24, "駅"),
+        guide,
+        run(24, "東京")
+    );
+    for body in [plain, sized] {
+        let mut v = WordView::open(&markup_bytes(&body)).unwrap();
+        let items = v.paint(&mut FixedMeasurer::default(), 0).items;
+        let shown: Vec<(&str, u32)> =
+            items.iter().filter_map(|i| if let Item::Text { text, s, .. } = i { Some((text.as_str(), *s)) } else { None }).collect();
+        assert_eq!(shown, [("駅", shown[0].1), ("東京", shown[0].1)]);
+    }
+}
+
+#[test]
 fn any_selected_equation_opens_in_the_latex_editor() {
     math_font();
     let m = "http://schemas.openxmlformats.org/officeDocument/2006/math";
@@ -942,6 +1186,72 @@ fn any_selected_equation_opens_in_the_latex_editor() {
     v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
     let tag = v.state().math_tag.expect("a Word equation gets a LaTeX tag");
     assert!(tag.contains(r#""latex":"\\frac{1}{x}""#), "{tag}");
+}
+
+#[test]
+fn a_form_field_is_edited_from_outside() {
+    let run = |x: &str| format!("<w:r>{x}</w:r>");
+    let field = r#"<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="C"/><w:checkBox><w:default w:val="1"/></w:checkBox></w:ffData></w:fldChar></w:r><w:r><w:instrText> FORMCHECKBOX </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    let body = format!("<w:p>{}{field}{}</w:p>", run("<w:t>ab</w:t>"), run("<w:t>cd</w:t>"));
+    let open = || WordView::open(&markup_bytes(&body)).unwrap();
+    let mut host = FixedMeasurer::default();
+    let saved = |v: &mut WordView| saved_body(v).replace(" xml:space=\"preserve\"", "");
+    // A click on either half of the box, then typing: beside the field, which stays as it was.
+    for (share, before) in [(0.2, true), (0.8, false)] {
+        let mut v = open();
+        let items = v.paint(&mut host, 0).items;
+        let (x, y, w) = items
+            .iter()
+            .find_map(|i| if let Item::Text { text, x, y, w, .. } = i { (text == "☒").then_some((*x, *y, *w)) } else { None })
+            .unwrap();
+        let to = v.hit(&mut host, 0, x + w * share, y - 2.0).unwrap();
+        v.set_selection(Selection::caret(to));
+        v.insert_text("X");
+        let xml = saved(&mut v);
+        assert_eq!(xml.find('X') < xml.find(field), before, "{xml}");
+        assert!(xml.contains(field), "{xml}");
+    }
+    // One key steps over it, or deletes all of it.
+    let mut v = open();
+    let after = 2 + 4 * office_engine::text::OBJECT.len_utf8() as u32;
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 2)));
+    v.move_caret(&mut host, Move::Right, false);
+    assert_eq!(v.selection().focus.offset, after);
+    v.move_caret(&mut host, Move::Left, false);
+    assert_eq!(v.selection().focus.offset, 2);
+    v.delete_forward(false);
+    assert_eq!(last_text(&v), "abcd");
+    assert!(v.undo() && saved(&mut v).contains(field));
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), after)));
+    v.backspace(false);
+    assert!(last_text(&v) == "abcd" && !saved(&mut v).contains("fldChar"));
+}
+
+#[test]
+fn old_form_fields_show_their_value() {
+    let field = |data: &str, result: &str| {
+        let mark = |kind: &str, data: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}">{data}</w:fldChar></w:r>"#);
+        format!(
+            "{}<w:r><w:instrText>FORM</w:instrText></w:r>{}{result}{}",
+            mark("begin", &format!("<w:ffData>{data}</w:ffData>")),
+            mark("separate", ""),
+            mark("end", "")
+        )
+    };
+    let list = r#"<w:ddList><w:result w:val="1"/><w:listEntry w:val="Alpha"/><w:listEntry w:val="Beta"/></w:ddList>"#;
+    let body = format!(
+        "<w:p>{}{}{}{}{}{}</w:p>",
+        field(r#"<w:checkBox><w:default w:val="1"/></w:checkBox>"#, r#"<w:r><w:sym w:font="Wingdings" w:char="F0FC"/></w:r>"#),
+        field(r#"<w:checkBox><w:default w:val="1"/><w:checked w:val="0"/></w:checkBox>"#, ""),
+        field(r#"<w:checkBox><w:default w:val="1"/></w:checkBox>"#, ""),
+        field(r#"<w:checkBox><w:default w:val="0"/><w:checked/></w:checkBox>"#, ""),
+        field(list, ""),
+        field(list, "<w:r><w:t>Gamma</w:t></w:r>")
+    );
+    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
+    let mut host = FixedMeasurer::default();
+    v.layout(&mut host);
+    assert_eq!(painted_text(&mut v, &mut host).into_iter().map(|t| t.0).collect::<String>(), "✓☐☒☒BetaGamma");
 }
 
 #[test]
@@ -3111,9 +3421,15 @@ fn cross_references_that_cant_be_worked_out_are_left_and_counted() {
     for (part, from, to) in [
         // Locked against updating, by whoever wrote it.
         ("word/document.xml", begin, r#"<w:fldChar w:fldCharType="begin" w:fldLock="1"/>"#),
-        // Page numbers with the chapter's in front, and clause numbers all in decimals, aren't drawn yet.
+        // Page numbers with the chapter's in front, and clause numbers in Thai letters, aren't drawn yet.
         ("word/document.xml", "<w:pgSz ", r#"<w:pgNumType w:chapStyle="1"/><w:pgSz "#),
-        ("word/numbering.xml", r#"<w:lvlText w:val="%1.%2"/>"#, r#"<w:isLgl/><w:lvlText w:val="%1.%2"/>"#),
+        ("word/numbering.xml", r#"<w:numFmt w:val="decimal"/>"#, r#"<w:numFmt w:val="thaiLetters"/>"#),
+        // Past the last letter its format has.
+        (
+            "word/numbering.xml",
+            r#"<w:start w:val="1"/><w:numFmt w:val="decimal"/>"#,
+            r#"<w:start w:val="21"/><w:numFmt w:val="decimalEnclosedCircle"/>"#,
+        ),
         // A comment on the number would go with it.
         ("word/document.xml", "<w:t>9</w:t></w:r>", r#"<w:t>9</w:t></w:r><w:commentRangeEnd w:id="1"/>"#),
     ] {
@@ -3187,4 +3503,143 @@ fn endnotes_are_numbered_apart_from_footnotes_and_come_at_the_end() {
     let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
     let part = |name: &str| String::from_utf8(pkg.part(name).unwrap().to_vec()).unwrap();
     assert!(part("word/settings.xml").contains("<w:endnotePr>") && part("word/styles.xml").contains(r#"w:styleId="EndnoteText""#));
+}
+
+/// Where each of the body's top-level paragraphs starts in its section's flow.
+fn paragraph_tops(v: &WordView) -> Vec<f64> {
+    v.sections.iter().flat_map(|s| &s.flow.blocks).map(BlockBox::top_y).collect()
+}
+
+#[test]
+fn paragraphs_are_apart_by_the_larger_of_their_spacings() {
+    let para = |before: u32, after: u32| {
+        format!(r#"<w:p><w:pPr><w:spacing w:before="{before}" w:after="{after}"/></w:pPr><w:r><w:t>Text</w:t></w:r></w:p>"#)
+    };
+    let bytes = markup_bytes(&(para(0, 120) + &para(240, 240) + &para(120, 0)));
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&bytes).unwrap();
+    v.layout(&mut host);
+    let line = v.sections[0].flow.blocks[0].bottom_y();
+    // 120 twips after and 240 before: 240 twips, 16 px.
+    assert_eq!(paragraph_tops(&v)[..3], [0.0, line + 16.0, 2.0 * line + 32.0]);
+    // The same after an edit laid out in place.
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 4)));
+    v.enter();
+    v.undo();
+    v.layout(&mut host);
+    assert_eq!(paragraph_tops(&v)[..3], [0.0, line + 16.0, 2.0 * line + 32.0]);
+
+    v.extras.adds_spacing = true;
+    v.fonts_changed();
+    v.layout(&mut host);
+    assert_eq!(paragraph_tops(&v)[..3], [0.0, line + 24.0, 2.0 * line + 48.0]);
+}
+
+#[test]
+fn a_table_styles_spacing_counts_over_the_documents_and_under_the_paragraphs() {
+    // Word's Table Grid sets no space after; the document's defaults have some.
+    let para = |ppr: &str| format!("<w:p><w:pPr>{ppr}</w:pPr><w:r><w:t>Text</w:t></w:r></w:p>");
+    let row = |ppr: &str| format!("<w:tr><w:tc><w:tcPr/>{}</w:tc></w:tr>", para(ppr));
+    let body = format!(
+        r#"<w:tbl><w:tblPr><w:tblStyle w:val="Grid"/><w:tblLook w:firstRow="1"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>{}{}{}{}</w:tbl>{}"#,
+        row(""),
+        row(""),
+        row(r#"<w:pStyle w:val="Airy"/>"#),
+        row(r#"<w:spacing w:after="60"/>"#),
+        para("")
+    );
+    let styles = r#"<w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after="160"/></w:pPr></w:pPrDefault></w:docDefaults>
+        <w:style w:type="paragraph" w:styleId="Airy"><w:pPr><w:spacing w:after="300"/></w:pPr></w:style>
+        <w:style w:type="table" w:styleId="Grid"><w:pPr><w:spacing w:after="0"/></w:pPr>
+          <w:tblStylePr w:type="firstRow"><w:pPr><w:spacing w:before="120"/></w:pPr></w:tblStylePr></w:style>"#;
+    let mut pkg = office_core::opc::Package::read(&markup_bytes(&body)).unwrap();
+    pkg.replace("word/styles.xml", format!(r#"<w:styles xmlns:w="{}">{styles}</w:styles>"#, ns::W).into_bytes()).unwrap();
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    v.layout(&mut host);
+    let spacing = |path: Path| {
+        let (p, ..) = v.sections[0].flow.find(&path).unwrap();
+        ((p.spec.space_before * 15.0).round(), (p.spec.space_after * 15.0).round())
+    };
+    let cell = |row| spacing(Path(vec![0, row, 0, 0]));
+    assert_eq!([cell(0), cell(1), cell(2), cell(3)], [(120.0, 0.0), (0.0, 0.0), (0.0, 300.0), (0.0, 60.0)]);
+    assert_eq!(spacing(Path::top(1)), (0.0, 160.0));
+    // The spacing boxes show what's drawn.
+    v.set_selection(Selection::caret(Pos::new(Path(vec![0, 1, 0, 0]), 0)));
+    assert_eq!(v.state_now().indents.after, Some(0));
+}
+
+#[test]
+fn even_pages_have_their_own_header_only_when_the_document_says_so() {
+    // Three pages, with a header for even pages and one for the others.
+    let page = |t: &str| format!(r#"<w:p><w:r><w:t>{t}</w:t></w:r><w:r><w:br w:type="page"/></w:r></w:p>"#);
+    let mut pkg = office_core::opc::Package::read(&markup_bytes(&(page("One") + &page("Two")))).unwrap();
+    let main = "word/document.xml";
+    let mut rels = pkg.rels(main).unwrap();
+    let mut refs = String::new();
+    for kind in ["default", "even"] {
+        let part = format!("header_{kind}.xml");
+        let xml = format!(r#"<w:hdr xmlns:w="{}"><w:p><w:r><w:t>{kind}</w:t></w:r></w:p></w:hdr>"#, ns::W);
+        pkg.put(&format!("word/{part}"), xml.into_bytes(), "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml");
+        let id = rels.add("http://schemas.openxmlformats.org/officeDocument/2006/relationships/header", &part, false);
+        refs += &format!(r#"<w:headerReference xmlns:r="{}" w:type="{kind}" r:id="{id}"/>"#, ns::R);
+    }
+    pkg.put_rels(main, &rels);
+    let text = String::from_utf8(pkg.part(main).unwrap().to_vec()).unwrap();
+    let at = text.rfind("<w:sectPr").and_then(|i| Some(i + text[i..].find('>')? + 1)).unwrap();
+    pkg.replace(main, format!("{}{refs}{}", &text[..at], &text[at..]).into_bytes()).unwrap();
+
+    let headers = |pkg: &office_core::opc::Package| -> Vec<Option<String>> {
+        let mut host = FixedMeasurer::default();
+        let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+        v.layout(&mut host);
+        v.pages
+            .iter()
+            .map(|p| {
+                Some(match &v.blocks(StoryId::Story(p.header?))[0] {
+                    Block::Paragraph(p) => p.plain_text(),
+                    _ => unreachable!(),
+                })
+            })
+            .collect()
+    };
+    let shown = |kinds: [&str; 3]| kinds.map(|k| Some(k.to_string())).to_vec();
+    assert_eq!(headers(&pkg), shown(["default"; 3]));
+    let settings = format!(r#"<w:settings xmlns:w="{}"><w:evenAndOddHeaders/></w:settings>"#, ns::W);
+    pkg.put("word/settings.xml", settings.into_bytes(), "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml");
+    pkg.relate(main, "settings", "word/settings.xml").unwrap();
+    assert_eq!(headers(&pkg), shown(["default", "even", "default"]));
+}
+
+#[test]
+fn lines_sit_on_the_sections_grid() {
+    // 480 twips a line: 32 px.
+    let para = |ppr: &str| format!("<w:p><w:pPr>{ppr}</w:pPr><w:r><w:t>Text</w:t></w:r></w:p>");
+    let paras = [
+        r#"<w:spacing w:line="240" w:lineRule="auto"/>"#,
+        r#"<w:spacing w:line="360" w:lineRule="auto"/>"#,
+        r#"<w:spacing w:line="300" w:lineRule="exact"/>"#,
+    ];
+    let body: String = paras.iter().map(|p| para(p)).collect::<String>()
+        + &para(r#"<w:snapToGrid w:val="0"/><w:spacing w:line="240" w:lineRule="auto"/>"#);
+    let table =
+        format!("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"3000\"/></w:tblGrid><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>", para(paras[0]));
+    let mut pkg = office_core::opc::Package::read(&markup_bytes(&(body + &table))).unwrap();
+    let text = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let at = text.rfind("</w:sectPr>").unwrap();
+    let grid = |kind: &str| format!(r#"{}<w:docGrid {kind} w:linePitch="480"/>{}"#, &text[..at], &text[at..]);
+    let mut heights = |kind: &str, in_tables: bool| -> Vec<f64> {
+        pkg.replace("word/document.xml", grid(kind).into_bytes()).unwrap();
+        let mut host = FixedMeasurer::default();
+        let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+        v.extras.grid_in_tables = in_tables;
+        v.layout(&mut host);
+        let paths = (0..4).map(Path::top).chain([Path(vec![4, 0, 0, 0])]);
+        paths.map(|p| v.sections[0].flow.find(&p).unwrap().0.layout.height).collect()
+    };
+    // A pitch with no kind of grid named isn't a grid.
+    let plain = heights("", true)[0];
+    assert!(plain < 32.0);
+    assert_eq!(heights(r#"w:type="lines""#, true), [32.0, 48.0, 20.0, plain, 32.0]);
+    assert_eq!(heights(r#"w:type="lines""#, false)[4], plain);
 }

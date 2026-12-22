@@ -476,7 +476,18 @@ mod reader {
         if hidden(r) {
             return;
         }
-        let text: String = r.elements().filter(|c| c.is(ns::M, "t")).map(Element::text).collect();
+        // A tracked insertion can be inside the run, round its text.
+        fn texts(el: &Element, out: &mut String) {
+            for c in el.elements() {
+                if c.is(ns::M, "t") {
+                    out.push_str(&c.text());
+                } else if c.is(ns::W, "ins") || c.is(ns::W, "moveTo") {
+                    texts(c, out);
+                }
+            }
+        }
+        let mut text = String::new();
+        texts(r, &mut text);
         if text.is_empty() {
             return;
         }

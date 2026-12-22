@@ -240,3 +240,18 @@ fn named_and_hex_colors_resolve_from_sorted_table() {
     assert!(colors.contains(&Some(0x1E40AF)), "{colors:?}");
     assert!(colors.contains(&Some(0x00FF00)), "{colors:?}");
 }
+
+#[test]
+fn characters_the_font_lacks_are_drawn_another_way() {
+    // A raised 2 is the font's own 2, smaller and higher.
+    let (sq, x) = (lay("x\\text{²}", false), lay("x", false));
+    assert_eq!(glyphs(&sq), 2);
+    assert!(sq.ascent > x.ascent && sq.width > x.width);
+    let zh = lay(r"\frac{\text{距离}}{t}", false);
+    let text: Vec<(f64, char)> =
+        zh.prims.iter().filter_map(|p| if let Prim::Text { x, ch, .. } = p { Some((*x, *ch)) } else { None }).collect();
+    assert_eq!(text.iter().map(|t| t.1).collect::<String>(), "距离");
+    assert!(text[1].0 - text[0].0 > 5.0, "side by side: {text:?}");
+    let svg = render::svg(&zh, "#1E40AF", 0.0).0;
+    assert!(svg.contains(">距</text>") && svg.ends_with("</svg>") && svg.matches("<path").count() == svg.matches("\"/>").count(), "{svg}");
+}

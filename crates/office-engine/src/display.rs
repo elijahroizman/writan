@@ -7,7 +7,7 @@ use office_core::model::{Block, Image, Inline};
 use serde::Serialize;
 
 use crate::flow::{BlockBox, BorderLine, FlowLayout, ParaBox, TableBox};
-use crate::para::{Ctx, FragKind, LineEnd};
+use crate::para::{self, Ctx, FragKind, LineEnd};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "t", rename_all = "camelCase")]
@@ -167,12 +167,19 @@ impl Objects for PreviewObjects<'_> {
 /// flow's top), so a page can paint its share of a flow cut across pages.
 pub fn paint_flow(ctx: &mut Ctx, flow: &FlowLayout, x: f64, y: f64, rows: (f64, f64), sink: &mut Sink) {
     let start = if rows.0 > f64::MIN / 2.0 { flow.blocks.partition_point(|b| b.bottom_y() <= rows.0 - 0.01) } else { 0 };
-    for b in &flow.blocks[start..] {
+    // The box a paragraph is in goes on through the space after it.
+    if let Some(BlockBox::Para(p)) = start.checked_sub(1).map(|i| &flow.blocks[i]) {
+        paint_frame(p, flow.blocks.get(start), x, y, rows, sink.out);
+    }
+    for (i, b) in flow.blocks.iter().enumerate().skip(start) {
         if rows.1 < f64::MAX / 2.0 && b.top_y() >= rows.1 + 0.01 {
             break;
         }
         match b {
-            BlockBox::Para(p) => paint_para(ctx, p, x, y, rows, sink),
+            BlockBox::Para(p) => {
+                paint_frame(p, flow.blocks.get(i + 1), x, y, rows, sink.out);
+                paint_para(ctx, p, x, y, rows, sink)
+            }
             BlockBox::Table(t) => paint_table(ctx, t, x, y, rows, sink),
             BlockBox::Preview { path, y: top, flow, blocks } if *top < rows.1 && *top + flow.height > rows.0 => {
                 let mut objects = PreviewObjects { blocks, objects: sink.objects };
@@ -190,6 +197,99 @@ pub fn paint_flow(ctx: &mut Ctx, flow: &FlowLayout, x: f64, y: f64, rows: (f64, 
             }
             BlockBox::Preview { .. } => {}
             BlockBox::Empty { .. } => {}
+        }
+    }
+}
+
+/// How far outside the indents Word draws a paragraph's shading and side borders (1.44 pt).
+const FRAME_OUTSET: f64 = 1.92;
+
+/// Paints a paragraph's shading and borders within `rows`; `next` is the block after it.
+fn paint_frame(p: &ParaBox, next: Option<&BlockBox>, x: f64, y: f64, rows: (f64, f64), out: &mut Vec<Item>) {
+    let Some(frame) = &p.spec.frame else { return };
+    let spec = &p.spec;
+    let top = p.y;
+    let end = p.y + p.layout.height;
+    // Through the space between this paragraph and the next one in the same box.
+    let joined = if frame.joins_next { next.map_or(end, BlockBox::top_y).max(end) } else { end };
+    let (from, to) = (top.max(rows.0), joined.min(rows.1));
+    if to <= from + 0.01 {
+        return;
+    }
+    // The box holds a hanging first line too.
+    let start = spec.indent_start.min(spec.indent_start + spec.first_line);
+    let (left, right) = if spec.rtl { (spec.indent_end, start) } else { (start, spec.indent_end) };
+    let [over, end_side, under, start_side] = &frame.sides;
+    let reach = |side: &Option<para::FrameSide>| FRAME_OUTSET + side.as_ref().map_or(0.0, |s| s.space + s.line.width);
+    let x0 = x + left - reach(start_side);
+    let x1 = x + p.layout.width - right + reach(end_side);
+    if x1 <= x0 {
+        return;
+    }
+    if let Some(fill) = &frame.fill {
+        let to = if frame.fills_gap { to } else { end.min(rows.1) };
+        if to > from {
+            out.push(Item::Rect { x: r(x0), y: r(y + from), w: r(x1 - x0), h: r(to - from), fill: Some(fill.clone()) });
+        }
+    }
+    let mut line = |b: &BorderLine, x1: f64, y1: f64, x2: f64, y2: f64| {
+        out.push(Item::Line { x1: r(x1), y1: r(y1), x2: r(x2), y2: r(y2), color: b.color.clone(), w: r(b.width), dash: b.style });
+    };
+    if let Some(s) = over.as_ref().filter(|_| top >= rows.0 - 0.01) {
+        let at = y + top + s.line.width / 2.0;
+        line(&s.line, x0, at, x1, at);
+    }
+    if let Some(s) = under.as_ref().filter(|_| end <= rows.1 + 0.01 && end > rows.0) {
+        let at = y + end - s.line.width / 2.0;
+        line(&s.line, x0, at, x1, at);
+    }
+    if let Some(b) = &frame.closing {
+        if top < rows.0 - 0.01 || (frame.joins_previous && top <= rows.0 + 0.01) {
+            line(b, x0, y + rows.0 - b.width / 2.0, x1, y + rows.0 - b.width / 2.0);
+        }
+        if end > rows.1 + 0.01 || (frame.joins_next && joined >= rows.1 - 0.01) {
+            line(b, x0, y + rows.1 + b.width / 2.0, x1, y + rows.1 + b.width / 2.0);
+        }
+    }
+    if let Some(s) = start_side {
+        let at = x0 + s.line.width / 2.0;
+        line(&s.line, at, y + from, at, y + to);
+    }
+    if let Some(s) = end_side {
+        let at = x1 - s.line.width / 2.0;
+        line(&s.line, at, y + from, at, y + to);
+    }
+}
+
+/// Paints the boxes around the text on a line that has one. Text next to each other in the same
+/// box shares it.
+fn paint_text_frames(ctx: &mut Ctx, line: &crate::para::Line, x: f64, baseline: f64, out: &mut Vec<Item>) {
+    let framed = |f: &para::Frag| match &f.kind {
+        FragKind::Text(s) | FragKind::Tab(s, _) | FragKind::Atomic { style: s, .. } => Some(*s),
+        _ => None,
+    };
+    if !line.frags.iter().any(|f| framed(f).is_some_and(|s| ctx.styles.get(s).frame.is_some())) {
+        return;
+    }
+    let mut frags: Vec<(&para::Frag, para::StyleId)> = line.frags.iter().filter_map(|f| Some((f, framed(f)?))).collect();
+    frags.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+    let mut i = 0;
+    while i < frags.len() {
+        let Some(border) = ctx.styles.get(frags[i].1).frame.clone() else {
+            i += 1;
+            continue;
+        };
+        let (x0, mut x1) = (frags[i].0.x, frags[i].0.x);
+        let (mut up, mut down) = (0.0f64, 0.0f64);
+        while i < frags.len() && frags[i].0.x <= x1 + 0.5 && ctx.styles.get(frags[i].1).frame.as_ref() == Some(&border) {
+            let (m, _) = ctx.metrics(frags[i].1);
+            (up, down) = (up.max(m.ascent), down.max(m.descent));
+            x1 = frags[i].0.x + frags[i].0.width;
+            i += 1;
+        }
+        let (l, t, rt, b) = (r(x + x0), r(baseline - up), r(x + x1), r(baseline + down));
+        for (x1, y1, x2, y2) in [(l, t, rt, t), (rt, t, rt, b), (l, b, rt, b), (l, t, l, b)] {
+            out.push(Item::Line { x1, y1, x2, y2, color: border.color.clone(), w: r(border.width), dash: border.style });
         }
     }
 }
@@ -307,6 +407,7 @@ pub fn paint_line(ctx: &mut Ctx, p: &ParaBox, line: &crate::para::Line, x: f64, 
             }
         }
     }
+    paint_text_frames(ctx, line, x, baseline, out);
 }
 
 /// Paints a table's cells, fills and borders within `rows`.
@@ -357,6 +458,11 @@ pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64)
         line(br, x1, y0, x1, y1);
         line(bb, x0, y1, x1, y1);
         line(bl, x0, y0, x0, y1);
+        // Of a diagonal, the part between the page's cuts.
+        for (b, from, to) in [(&cell.look.diagonals[0], x0, x1), (&cell.look.diagonals[1], x1, x0)] {
+            let at = |y: f64| from + (to - from) * (y - cy) / cell.height.max(0.01);
+            line(b, at(y0), y0, at(y1), y1);
+        }
     });
 }
 
@@ -369,7 +475,13 @@ pub type Rect = (f64, f64, f64, f64);
 pub fn selection_rects(ctx: &mut Ctx, p: &ParaBox, x: f64, y: f64, from: u32, to: u32, to_end: bool) -> Vec<Rect> {
     let mut out = Vec::new();
     for line in &p.layout.lines {
+        // An object that wraps shows on lines it takes up no text of.
+        let parts = if from < to { line.parts_in(from, to - 1) } else { None };
         if to < line.start || from > line.end || (from == line.end && line.ends == LineEnd::Wrap && from != to) {
+            if let Some((x0, x1)) = parts {
+                let (top, h) = line.bar();
+                out.push((r(x + x0), r(y + p.y + line.top + top), r(x1 - x0), r(h)));
+            }
             continue;
         }
         let a = from.max(line.start);
@@ -380,6 +492,7 @@ pub fn selection_rects(ctx: &mut Ctx, p: &ParaBox, x: f64, y: f64, from: u32, to
         }
         let x0 = crate::para::x_in_line(ctx, &p.spec, line, a);
         let mut x1 = crate::para::x_in_line(ctx, &p.spec, line, b);
+        x1 = x1.max(parts.map_or(x1, |(_, right)| right));
         let through_end = to > line.end || (to == line.end && line.ends == LineEnd::Wrap);
         if through_end || (to_end && b == line.end) {
             x1 += 5.0;
@@ -405,6 +518,11 @@ fn bidi_line_rects(
 ) -> Vec<Rect> {
     let mut spans: Vec<(f64, f64)> = Vec::new();
     for f in &line.frags {
+        // Part of an object that wraps: it takes up no text on this line.
+        if matches!(f.kind, FragKind::Atomic { .. }) && f.start == f.end && from <= f.start && f.start < to {
+            spans.push((f.x, f.x + f.width));
+            continue;
+        }
         if matches!(f.kind, FragKind::Label { .. }) || f.end <= a || f.start >= b {
             continue;
         }

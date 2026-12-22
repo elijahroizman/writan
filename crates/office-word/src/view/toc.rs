@@ -850,7 +850,7 @@ impl WordView {
                     ..Default::default()
                 };
                 let size = self.look_of(&p, &RunProps::default()).size.map_or(220, |s| i64::from(s.half_points()) * 10);
-                (id, (!right).then_some(width - 10), size, self.indents_of(&p).left)
+                (id, (!right).then_some(width - 10), size, self.indents_of(None, &p).left)
             })
             .collect()
     }

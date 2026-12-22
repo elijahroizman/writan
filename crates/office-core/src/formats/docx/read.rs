@@ -1,4 +1,5 @@
-use super::props::{read_para_props, read_run_props, val};
+use super::props::{read_para_props, read_run_props, read_shading, val};
+use super::slots;
 use crate::formats::common::{expect_root, read_theme, rel_attr, shell, PartRels};
 use crate::model::{
     Block, Body, BreakKind, Cell, Change, Document, Image, Inline, Kind, Link, Origin, Paragraph, Row, Run, Table, Tracked,
@@ -418,23 +419,6 @@ fn read_inline_picture(r: &Element, inline: &Element, rels: &PartRels, doc: &mut
 /// The most grid slots spans fill in a table row: Word's limit on columns.
 const MAX_ROW_SLOTS: usize = 63;
 
-/// Keep empty slots for modeled children so raw content controls, revision markers and other
-/// siblings stay on the same side of each cell or row when the table is written back.
-fn table_shell(el: &Element, slot: &str) -> Origin {
-    let mut copy =
-        Element { prefix: el.prefix.clone(), local: el.local.clone(), ns: el.ns.clone(), attrs: el.attrs.clone(), children: Vec::new() };
-    for n in &el.children {
-        match n {
-            Node::Element(e) if e.is(ns::W, slot) => {
-                copy.push(Element::new(ns::W, slot));
-            }
-            Node::Text(t) if t.trim().is_empty() => {}
-            n => copy.children.push(n.clone()),
-        }
-    }
-    Origin::new(copy)
-}
-
 fn read_table(tbl: &Element, rels: &PartRels, doc: &mut Document, preview: bool) -> Table {
     let columns: Vec<Emu> = tbl
         .child(ns::W, "tblGrid")
@@ -449,7 +433,9 @@ fn read_table(tbl: &Element, rels: &PartRels, doc: &mut Document, preview: bool)
     let mut rows: Vec<Row> = Vec::new();
     // Whether each grid slot continues a row span from above (Word's bare `w:vMerge`).
     let mut continues: Vec<Vec<bool>> = Vec::new();
-    for tr in tbl.children_named(ns::W, "tr") {
+    let (origin, row_slots) = slots::shell(tbl, "tr", "");
+    for (r, tr) in slots::find(tbl, "tr").into_iter().enumerate() {
+        let (tr_origin, cell_slots) = slots::shell(tr, "tc", &format!("{r}."));
         let trpr = tr.child(ns::W, "trPr");
         let omitted = |local: &str| {
             trpr.and_then(|pr| pr.child(ns::W, local)).and_then(val).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0).min(MAX_ROW_SLOTS)
@@ -458,7 +444,7 @@ fn read_table(tbl: &Element, rels: &PartRels, doc: &mut Document, preview: bool)
         let after = omitted("gridAfter");
         let mut cells = vec![Cell::default(); before];
         let mut cont = vec![false; before];
-        for tc in tr.children_named(ns::W, "tc") {
+        for (i, tc) in slots::find(tr, "tc").into_iter().enumerate() {
             let tcpr = tc.child(ns::W, "tcPr");
             // Each grid slot under a span gets a cell. Word makes at most 63 columns, so spans
             // fill a row to 63 slots and no further: a damaged (or hostile) file can't claim
@@ -468,11 +454,7 @@ fn read_table(tbl: &Element, rels: &PartRels, doc: &mut Document, preview: bool)
                 tcpr.and_then(|p| p.child(ns::W, "gridSpan")).and_then(val).and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, room);
             // vMerge="restart" starts a row span; a bare vMerge continues one.
             let continued = tcpr.and_then(|p| p.child(ns::W, "vMerge")).is_some_and(|m| val(m) != Some("restart"));
-            let fill = tcpr
-                .and_then(|p| p.child(ns::W, "shd"))
-                .and_then(|s| s.attr_ns(ns::W, "fill"))
-                .and_then(crate::drawing::Rgb::parse)
-                .map(crate::drawing::Color::rgb);
+            let fill = tcpr.and_then(|p| p.child(ns::W, "shd")).and_then(read_shading);
             cells.push(Cell {
                 blocks: read_blocks(tc, rels, doc, preview, |e| e.is(ns::W, "tcPr")),
                 // A covered cell's span is its owner's business.
@@ -480,7 +462,7 @@ fn read_table(tbl: &Element, rels: &PartRels, doc: &mut Document, preview: bool)
                 row_span: 1,
                 covered: continued,
                 fill,
-                origin: shell(tc, |c| !c.is(ns::W, "tcPr")),
+                origin: slots::name(shell(tc, |c| !c.is(ns::W, "tcPr")), cell_slots.get(i)),
             });
             cont.push(continued);
             // The grid slots under the span, which Word doesn't store.
@@ -499,7 +481,7 @@ fn read_table(tbl: &Element, rels: &PartRels, doc: &mut Document, preview: bool)
                 .and_then(|h| h.attr_ns(ns::W, "val"))
                 .and_then(|v| Emu::parse(v, Emu::PER_TWIP)),
             header: trpr.and_then(|p| super::props::toggle(p, "tblHeader")).unwrap_or(false),
-            origin: table_shell(tr, "tc"),
+            origin: slots::name(tr_origin, row_slots.get(r)),
         });
         continues.push(cont);
     }
@@ -513,6 +495,5 @@ fn read_table(tbl: &Element, rels: &PartRels, doc: &mut Document, preview: bool)
             rows[r].cells[c].row_span = 1 + below as u32;
         }
     }
-    // Keep the grid metadata and the positions of modeled rows among raw table controls.
-    Table { columns, rows, style, origin: table_shell(tbl, "tr") }
+    Table { columns, rows, style, origin }
 }

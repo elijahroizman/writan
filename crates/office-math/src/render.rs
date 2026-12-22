@@ -67,7 +67,8 @@ pub(crate) fn clear_glyph_paths() {
 }
 
 /// A layout's drawing as SVG path data with its origin at the left end of the baseline, one
-/// path per run of one colour, in paint order. `None` is the text colour.
+/// path per run of one colour, in paint order. `None` is the text colour. [`Prim::Text`] isn't in
+/// it: the host draws those in a text font.
 pub fn paths(l: &Layout) -> Vec<(Option<u32>, String)> {
     paths_scaled(l, 1.0)
 }
@@ -80,7 +81,7 @@ pub fn paths_scaled(l: &Layout, k: f64) -> Vec<(Option<u32>, String)> {
     let est = l.prims.len().saturating_mul(112).max(64);
     GLYPH_PATHS.with(|gp| {
         let mut gp = gp.borrow_mut();
-        for p in &l.prims {
+        for p in l.prims.iter().filter(|p| !matches!(p, Prim::Text { .. })) {
             let color = prim_color(p);
             // Runs of one colour share a path; a new run keeps paint order (a coloured box under text).
             let buf = match out.last_mut().filter(|(c, _)| *c == color) {
@@ -143,6 +144,21 @@ pub fn svg_styled(l: &Layout, color: &str, pad: f64, style: Option<&str>) -> (St
             let mut cur_color: Option<Option<u32>> = None;
             for p in &l.prims {
                 let c = prim_color(p);
+                if let Prim::Text { x, y, ch, size, .. } = *p {
+                    if cur_color.take().is_some() {
+                        s.extend_from_slice(br#""/>"#);
+                    }
+                    let fill = c.map(|c| format!("#{c:06X}")).unwrap_or_else(|| color.replace(['"', '<', '&'], ""));
+                    let (x, y, size) = (round2(x), round2(y), round2(size));
+                    // The font has every character XML would need escaped, so none gets here.
+                    s.extend_from_slice(
+                        format!(
+                            r#"<text x="{x}" y="{y}" font-family="Cambria, Caladea, serif" font-size="{size}" fill="{fill}">{ch}</text>"#
+                        )
+                        .as_bytes(),
+                    );
+                    continue;
+                }
                 if cur_color != Some(c) {
                     if cur_color.is_some() {
                         s.extend_from_slice(br#""/>"#);
@@ -177,7 +193,11 @@ pub fn svg_styled(l: &Layout, color: &str, pad: f64, style: Option<&str>) -> (St
 #[inline]
 fn prim_color(p: &Prim) -> Option<u32> {
     match p {
-        Prim::Glyph { color, .. } | Prim::Rect { color, .. } | Prim::Line { color, .. } | Prim::Ellipse { color, .. } => *color,
+        Prim::Glyph { color, .. }
+        | Prim::Rect { color, .. }
+        | Prim::Line { color, .. }
+        | Prim::Ellipse { color, .. }
+        | Prim::Text { color, .. } => *color,
     }
 }
 
@@ -252,6 +272,7 @@ fn emit_prim(d: &mut Vec<u8>, f: &MathFont, font_cache: &mut GlyphCache, gp: &mu
             emit_ellipse(d, cx, cy, rx + width / 2.0, ry + width / 2.0, false);
             emit_ellipse(d, cx, cy, (rx - width / 2.0).max(0.0), (ry - width / 2.0).max(0.0), true);
         }
+        Prim::Text { .. } => {}
     }
 }
 

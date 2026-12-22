@@ -30,6 +30,10 @@ pub struct Section {
     pub headers: Vec<(String, String)>,
     #[serde(default)]
     pub footers: Vec<(String, String)>,
+    /// How far apart the lines of the section's grid are, for text to sit on (`w:docGrid`, in
+    /// Chinese, Japanese and Korean documents).
+    #[serde(default)]
+    pub line_pitch: Option<Emu>,
     /// The number the section's first page has, when it doesn't go on from the page before.
     #[serde(default)]
     pub page_start: Option<u32>,
@@ -60,6 +64,7 @@ impl Default for Section {
             start: "nextPage".into(),
             headers: Vec::new(),
             footers: Vec::new(),
+            line_pitch: None,
             page_start: None,
             page_format: None,
             page_chapters: false,
@@ -102,6 +107,11 @@ impl Section {
             start: sect.child(ns::W, "type").and_then(val).unwrap_or("nextPage").to_string(),
             headers: refs("headerReference"),
             footers: refs("footerReference"),
+            line_pitch: sect
+                .child(ns::W, "docGrid")
+                .filter(|g| g.attr_ns(ns::W, "type").is_some_and(|t| t != "default"))
+                .map(|g| twips(Some(g), "linePitch", Emu(0)))
+                .filter(|pitch| pitch.0 > 0),
             page_start: numbers("start").and_then(|n| n.parse().ok()),
             page_format: numbers("fmt").map(str::to_string),
             page_chapters: numbers("chapStyle").is_some(),
