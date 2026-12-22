@@ -84,7 +84,6 @@ interface PaintStyleInput {
   font: string
   color: string
   decoration?: string
-  background?: string
   smallCaps: boolean
   shift?: number
   ascent?: number
@@ -477,7 +476,6 @@ function buildStyleTable(styleSheet: PaintStyles, usedStyleIds: Set<number>): { 
         font: resolved.style.font,
         color: resolved.style.color,
         decoration: resolved.style.decoration,
-        background: resolved.style.background,
         smallCaps: !!resolved.style.smallCaps,
         shift: resolved.style.shift,
         ascent: resolved.ascent,
@@ -559,7 +557,7 @@ const RASTER_TEXT_RE =
 
 let textProbeCtx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null = null
 
-type TextOverlayMeta = { key: string; boxW: number; offsetX: number; offsetY: number; width: number; height: number }
+type TextOverlayMeta = { key: string; offsetX: number; offsetY: number; width: number; height: number }
 
 // WAM1, little-endian width and height, RGB ink, then zlib-compressed 8-bit coverage.
 // Check the painted pixels too. A color font can supply its own colors even in a mixed run.
@@ -607,7 +605,7 @@ async function renderTextOverlay(
   ascent: number,
   descent: number,
   rtl: boolean,
-): Promise<{ bytes: Uint8Array; boxW: number; offsetX: number; offsetY: number; width: number; height: number }> {
+): Promise<{ bytes: Uint8Array; offsetX: number; offsetY: number; width: number; height: number }> {
   const scale = 4
   const probe = (textProbeCtx ??= (typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas')).getContext('2d')!)
   probe.font = font
@@ -650,7 +648,7 @@ async function renderTextOverlay(
   } finally {
     canvas.width = canvas.height = 0
   }
-  return { bytes: await encoded, boxW, offsetX: -padLeft, offsetY: -topPx, width, height }
+  return { bytes: await encoded, offsetX: -padLeft, offsetY: -topPx, width, height }
 }
 
 interface PendingTextOverlay {
@@ -726,17 +724,10 @@ function applyTextOverlays(
       continue
     }
     const font = resolved?.style.font ?? '16px sans-serif'
-    const fontSize = parseFloat(/(\d+(?:\.\d+)?)px/.exec(font)?.[1] ?? '16') || 16
-    const ascent = resolved?.ascent ?? fontSize * 0.85
-    const descent = resolved?.descent ?? fontSize * 0.25
     const baseline = item.y - (resolved?.style.shift ?? 0)
     const cacheKey = `${item.text}\0${font}\0${color}\0${item.w}\0${item.rtl ? 1 : 0}`
     const meta = overlayCache.get(cacheKey)!
     ctx.mediaKeys.add(meta.key)
-    const yTop = baseline - ascent
-    if (resolved?.style.background) {
-      out.push({ t: 'rect', x: item.x, y: yTop, w: meta.boxW, h: ascent + descent, fill: resolved.style.background })
-    }
     out.push({
       t: 'image',
       media: meta.key,
@@ -780,7 +771,6 @@ async function prepareTextOverlays(
       extraMedia.set(job.mediaKey, overlay.bytes)
       overlayCache.set(job.cacheKey, {
         key: job.mediaKey,
-        boxW: overlay.boxW,
         offsetX: overlay.offsetX,
         offsetY: overlay.offsetY,
         width: overlay.width,

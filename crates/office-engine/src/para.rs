@@ -105,6 +105,16 @@ pub enum ItemKind {
     Hidden,
 }
 
+impl ItemKind {
+    /// The style it's drawn in, for what's drawn as text.
+    pub fn style(&self) -> Option<StyleId> {
+        match self {
+            ItemKind::Text(s) | ItemKind::Tab(s) | ItemKind::Atomic { style: s, .. } => Some(*s),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub start: u32,

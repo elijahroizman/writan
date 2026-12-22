@@ -11,7 +11,6 @@ export interface PaintStyle {
   font: string
   color: string
   decoration?: string
-  background?: string
   smallCaps?: boolean
   /** Baseline shift in pixels, up positive. */
   shift?: number
@@ -73,9 +72,7 @@ export class StyleSheet {
     let css = ''
     for (; this.darkCount < this.sent.length; this.darkCount++) {
       const s = this.sent[this.darkCount]
-      let rule = `[data-page-colors] .${this.prefix}${this.darkCount}:not([data-id="chart"] *){color:${pageColor(s.color, 'ink', dark)}`
-      if (s.background) rule += `;background:${pageColor(s.background, 'fill', dark)}`
-      rule += '}'
+      const rule = `[data-page-colors] .${this.prefix}${this.darkCount}:not([data-id="chart"] *){color:${pageColor(s.color, 'ink', dark)}}`
       if (sheet) {
         try {
           sheet.insertRule(rule, sheet.cssRules.length)
@@ -128,7 +125,6 @@ export class StyleSheet {
     const h = height.toFixed(2)
     let rule = `.${this.prefix}${id}{font:${s.font};color:${s.color};line-height:${h}px;height:${h}px`
     if (s.decoration) rule += `;text-decoration:${s.decoration};text-decoration-skip-ink:auto`
-    if (s.background) rule += `;background:${s.background}`
     if (s.smallCaps) rule += `;font-variant:small-caps`
     return rule + '}'
   }
