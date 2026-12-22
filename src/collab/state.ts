@@ -27,6 +27,9 @@ export interface CollabDoc {
   /** Takes back what `clients` (one a line) changed from the relay's number `from` on, or with
    * `dry` only says what that would do: how much changes, and how much stays (agentEdits.ts). */
   collabUndo(clients: string, from: number, dry: boolean): Uint32Array
+  /** A picture's bytes and type, also once nothing in the document shows it any more. */
+  media(id: string): Uint8Array | undefined
+  mediaType(id: string): string | undefined
 }
 
 /**
@@ -117,6 +120,9 @@ export interface Share {
   internetError?: string | null
   /** For the host: shared with this computer's AI agents only, with no code yet (`openToAgents`). */
   private?: boolean
+  /** For the host: why the session isn't kept in a file any more, so that it can't go on after
+   * Writan quits. Nothing shows it yet, since none can (docs/internals/collaboration-todo.md). */
+  unkept?: 'full' | 'slow' | 'big' | 'failed'
 }
 
 /** Shared tabs, by tab id. */
@@ -201,13 +207,24 @@ export function keeperOf(tabId: string): string | null {
 }
 
 collabHooks.keeper = keeperOf
+collabHooks.offline = (tabId) => {
+  const share = useCollab.getState()[tabId]
+  // Only a lost connection has a message while it's connecting.
+  return share?.role === 'guest' && share.status === 'connecting' && !!share.message
+}
 collabHooks.hosting = (tabId) => {
   const share = useCollab.getState()[tabId]
   return share?.role === 'host' && !share.private && (share.status === 'live' || share.status === 'connecting')
 }
 
+/** For tabs that are about to stop sharing: whose last changes each waits for, once that has taken
+ * long enough to show (Collecting.tsx). Nobody's: its own are on their way to the others. */
+export const useCollecting = create<Record<string, { title: string; names: string[] }>>(() => ({}))
+
 /** Runtime hooks wired by session.ts once sharing is actually loaded. */
 export const collabRuntime = {
+  /** Stops waiting for them, in every tab. */
+  skipCollecting: () => {},
   attach: (_tabId: string, _engine: CollabEngine): (() => void) => () => {},
 }
 

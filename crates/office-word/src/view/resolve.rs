@@ -8,6 +8,7 @@ use std::sync::Arc;
 use office_core::drawing::{Color, Rgb, Rgba, Theme};
 use office_core::formats::docx::val;
 use office_core::model::{Align, Block, Document, Inline, LineSpacing, Paragraph, RunProps, Table};
+use office_core::symbols;
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::flow::{self, BorderLine, Cache, CellLook, FlowLayout, Keep, Resolver, TableLook};
@@ -82,7 +83,7 @@ pub struct SpecCache {
     table_styles: HashMap<(usize, Option<String>), TableLookStyle>,
     /// Per-pass cache of the default run style (no direct props, outside table cells) for each
     /// paragraph style id, avoiding repeated style-chain resolution and CSS family formatting.
-    base_styles: HashMap<(Option<String>, bool), (StyleId, Option<StyleId>, bool)>,
+    base_styles: BaseStyles,
     pass: u32,
     /// Tracked changes show as the text would be with them all accepted, without their marks
     /// (Word's "No Markup"), instead of inserted text underlined and deleted text struck through.
@@ -125,6 +126,10 @@ impl SpecCache {
         self.base_styles.clear();
     }
 }
+
+/// By paragraph style, and whether the paragraph is on a dark color: the text's style, the one for
+/// complex scripts if it differs, and whether it's right to left.
+type BaseStyles = HashMap<(Option<String>, bool), (StyleId, Option<StyleId>, bool)>;
 
 /// Tracked changes' colors, one per author, dark enough to read on white paper.
 pub const AUTHOR_COLORS: [&str; 8] = ["B4232A", "1F63B0", "2E7D32", "7B3FA6", "B35400", "00796B", "AD1457", "6D4C41"];
@@ -484,11 +489,11 @@ pub(super) fn raw_show(el: &Element) -> RawShow {
                 "softHyphen" => {}
                 "sym" => {
                     if let Some(ch) = c.attr_ns(ns::W, "char").and_then(|h| u32::from_str_radix(h, 16).ok()).and_then(char::from_u32) {
-                        s.push(match ch {
-                            '\u{F0B7}' | '\u{F06C}' => '•',
+                        s.push(symbols::unicode(c.attr_ns(ns::W, "font").unwrap_or(""), ch).unwrap_or(match ch {
+                            '\u{F0B7}' => '•',
                             c if ('\u{F000}'..='\u{F0FF}').contains(&c) => char::from_u32(c as u32 - 0xF000).unwrap_or(c),
                             c => c,
-                        });
+                        }));
                     }
                 }
                 _ => {}
@@ -978,6 +983,11 @@ impl WordResolver<'_> {
                                     .map(office_core::formats::docx::read_run_props)
                                     .unwrap_or_default();
                                 let mut props = self.run_props_with(p, &rpr, cell_override.as_ref());
+                                // `w:sym` letters are Unicode by now, whatever font the run names.
+                                if xml.descendant(ns::W, "sym").is_some() {
+                                    let drawn = props.font.as_deref().and_then(symbols::text_font);
+                                    props.font = drawn.map(str::to_string).or(props.font);
+                                }
                                 if (xml.is(ns::W, "ins") || xml.is(ns::W, "moveTo")) && !self.specs.hide_markup {
                                     self.mark_tracked(&mut props, &raw_change(xml, false));
                                 }
@@ -1042,7 +1052,7 @@ impl WordResolver<'_> {
             if let Some(l) = level {
                 props.overlay(&l.run);
                 // Bullets drawn from symbol fonts were turned into plain characters.
-                if props.font.as_deref().is_some_and(|f| matches!(f, "Symbol" | "Wingdings" | "Courier New")) {
+                if props.font.as_deref().is_some_and(|f| symbols::text_font(f).is_some() || f == "Courier New") {
                     props.font = base_props.font;
                 }
             }
@@ -1075,6 +1085,7 @@ impl WordResolver<'_> {
             mark,
             line_gap: true,
             frame: self.para_frame(path, p, &extras),
+            nowrap: false,
         };
         let keep = Keep {
             with_next: extras.keep_next.unwrap_or(false),
