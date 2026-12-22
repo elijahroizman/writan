@@ -74,6 +74,7 @@ const all = [
   'tests/stress/ui/remote-files.mjs',
   'tests/stress/ui/servers.mjs',
   'tests/stress/ui/server-unsaved.mjs',
+  'tests/stress/ui/server-unsaved-races.mjs',
   'tests/stress/ui/frontend.mjs',
   'tests/stress/ui/tracked-changes.mjs',
   'tests/stress/ui/tracked-changes-reads.mjs',
