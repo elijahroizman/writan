@@ -743,7 +743,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         void run(async () => {
           const pageIdx = indexOfKey(key)
           const target = await recoveryTarget(key, pageIdx, annot)
-          await call((s) => s.engine.call('setField', [key, annot.raw, value]))
+          if (!(await call((s) => s.engine.call('setField', [key, annot.raw, value])))) return
           if (target) walRef.current.record({ t: 'setField', page: pageIdx, target, value })
           else walRef.current.invalidate()
           pdfRevisionRef.current++

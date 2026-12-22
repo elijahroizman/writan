@@ -262,7 +262,7 @@ export interface Api {
   /** Remove an annotation; the returned token restores it (see restoreAnnotation). */
   removeAnnotation(key: number, annot: PdfAnnotationObject): number
   restoreAnnotation(token: number): string
-  setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number }): void
+  setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number }): boolean
   search(key: number, query: string, matchCase: boolean): Match[]
   /**
    * Matches on the first of `keys` and on as many after it as fit in a short time. `searched` is

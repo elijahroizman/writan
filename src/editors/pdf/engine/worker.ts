@@ -21,6 +21,7 @@ type Module = Awaited<ReturnType<typeof init>>
 
 interface PageCtx {
   pagePtr: number
+  withFormHandle<T>(fn: (form: number) => T): T
   getTextPage(): number
   release(): void
 }
@@ -34,6 +35,7 @@ interface NativeInternals {
   cache: { getContext(id: string): DocCtx | undefined; updateConfig(config: { maxPagesPerDocument: number; pageTtl: number }): void }
   readPageBoxes(docPtr: number, index: number, boxPtr: number): PdfPageObject['boxes']
   convertPagePointToDevicePoint(doc: PdfDocumentObject, page: PdfPageObject, p: { x: number; y: number }): { x: number; y: number }
+  getAnnotationByName(pagePtr: number, id: string): number
   exportAnnotationAppearanceAsPdf(doc: PdfDocumentObject, page: PdfPageObject, annot: PdfAnnotationObject): { toPromise(): Promise<ArrayBuffer> }
 }
 
@@ -1955,11 +1957,32 @@ async function restoreAnnotation(token: number) {
   return task(engine.createPageAnnotation(doc!, p, printable(clean(saved.annot, p.index)), (saved.appearance ? { appearance: saved.appearance } : undefined) as never))
 }
 
-async function setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number }) {
+/** What a form field holds, to tell whether an edit changed it: its value, and which of its buttons or options is picked. */
+function fieldState(key: number, id: string): string {
+  const pc = ctx().acquirePage(indexOf(key))
+  const annot = internals.getAnnotationByName(pc.pagePtr, id)
+  try {
+    if (!annot) return ''
+    return pc.withFormHandle((form) => {
+      const picked = [mod.FPDFAnnot_IsChecked(form, annot)]
+      for (let i = mod.FPDFAnnot_GetOptionCount(form, annot) - 1; i >= 0; i--) picked.push(mod.FPDFAnnot_IsOptionSelected(form, annot, i))
+      return `${picked.map(Number)} ${wide((buf, len) => mod.EPDFAnnot_GetFormFieldRawValue(form, annot, buf, len))}`
+    })
+  } finally {
+    if (annot) mod.FPDFPage_CloseAnnot(annot)
+    pc.release()
+  }
+}
+
+/** Fill in a form field. Returns whether that changed it: picking a radio button again doesn't. */
+async function setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number }): Promise<boolean> {
   forgetPage(key)
   const v = 'text' in value ? { kind: 'text' as const, text: value.text } : 'checked' in value ? { kind: 'checked' as const, checked: value.checked } : { kind: 'selection' as const, index: value.option, isSelected: true }
+  const before = fieldState(key, annot.id)
   await task(engine.setFormFieldValue(doc!, page(key), annot as PdfWidgetAnnoObject, v))
-  if (mod.FPDF_GetFormType(ctx().docPtr) === FORM_WITH_XFA) xfaStale = true
+  const changed = fieldState(key, annot.id) !== before
+  if (changed) xfaStale = true
+  return changed
 }
 
 // ── Search and outline
@@ -2324,10 +2347,8 @@ function decrypted(bytes: Uint8Array): Uint8Array {
 
 /** Whether pages inserted into the open document brought form fields: each save adds the ones still on its pages to its form (joinFields). */
 let joinOnSave = false
-/** Whether a field was filled in, in a form that also has its answers as XFA: those are out of date, so each save leaves them out (dropXfa). */
+/** Whether a field's answer changed. If the form also has its answers as XFA, those are out of date, so each save leaves them out (dropXfa). */
 let xfaStale = false
-/** FPDF_GetFormType's answer for a form that has both XFA and ordinary fields. A form that's only XFA (2) keeps it. */
-const FORM_WITH_XFA = 3
 /** Whether pictures or pages were added to the open document, so a picture may be in it twice. */
 let picturesAdded = false
 
