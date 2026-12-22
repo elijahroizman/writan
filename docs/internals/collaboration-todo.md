@@ -164,7 +164,7 @@ Inviting people by name was designed as well, and isn't planned: it needs a list
                      "opened":1766400000}]}
 ```
 
-`invite` holds the host's endpoint id with its relay and last addresses, and the session, but not the code's key. `seat` is what the host gave this person when they were let in. The document's text isn't there. It's in the guest's own `log`, if [that](#what-a-guest-keeps) is built.
+`invite` holds the host's endpoint id with its relay and last addresses, and the session, but not the code's key. `seat` is what the host gave this person when they were let in. The document's text isn't there: it opens only while its host can be reached.
 
 ### Coming back to a document
 
@@ -190,7 +190,7 @@ The host removes someone from a document in the Share panel. Their seat stops wo
 
 Whoever has `shared-with-me.json` can open those documents as this person, while they're shared, without the host being asked. The host sees the name join. It ends when the host removes that person or stops sharing. It also names the documents and who shares them.
 
-Whoever has the host's `endpoint.key` can pose as the host to returning guests, and get their seats and unsent changes. That ends with a new key, after which every guest needs a code again.
+Whoever has the host's `endpoint.key` can pose as the host to returning guests, and get their seats and changes. That ends with a new key, after which every guest needs a code again.
 
 Anyone who can read these files can already read the documents and the crash-recovery copies next to them. So they're ordinary files for their owner only, not in the system's keychain, which would ask for permission on some systems and is missing on others.
 
@@ -198,8 +198,7 @@ Anyone who can read these files can already read the documents and the crash-rec
 
 1. Remove a guest: their seat, their open connections and their agents', with seats kept as hashes.
 2. The list on Home, for as long as the host's app runs.
-3. Across restarts: `endpoint.key`, `paused` and dialing by id, which come with steps 2 to 4 [above](#in-what-order). The list needs no change for it.
-4. Opening the guest's own copy from the list while the host is away, after step 5 above.
+3. Across restarts of the host's app, once it can resume its sessions: `endpoint.key`, `paused` and dialing by id. The list needs no change for it.
 
 Browser guests don't get the list. The link already brings them back.
 
