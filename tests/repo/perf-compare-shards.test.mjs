@@ -57,4 +57,7 @@ test('ci.yml perf-compare and perf-compare-webkit shard matrices match their --s
   assert.ok(webkitMatch, 'missing perf-compare-webkit matrix shard configuration in ci.yml')
   const webkitShards = webkitMatch[1].split(',').map((s) => Number(s.trim()))
   assert.deepEqual(webkitShards, Array.from({ length: Number(webkitMatch[2]) }, (_, i) => i + 1))
+
+  // The `ci` job blocks merging unless this many shards passed.
+  assert.equal(Number(/SHARDS: (\d+)/.exec(ci)?.[1]), linuxShards.length + webkitShards.length)
 })
