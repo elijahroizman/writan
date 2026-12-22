@@ -78,7 +78,7 @@ In `<app data>/collab/host-<session>/` (folder 0700, files 0600), never beside t
 - `sha` is left out when the opening bytes had anything the file didn't, as when agents join a document with unsaved edits. Whoever resumes the session has to tell that from a file that was changed.
 - `epoch` is new whenever a session starts again from other opening bytes.
 - **A change is written and synced before anyone is sent it**, its sender included, so what any copy counts as accepted survives a power cut. One writer per session takes what's queued, syncs once, then lets those frames go, with presence in the same queue. Every record but `local` is synced.
-- It's deleted when sharing stops or the tab closes, after `end` is written. Quitting or crashing pauses the session. One paused for 14 days is deleted at launch if everything in it was saved, and otherwise Writan asks.
+- It's deleted when sharing stops, after `end` is written. Closing the tab, quitting or crashing pauses the session. Opening the document again resumes it, and the title bar says it's shared. One paused for 14 days is deleted at launch if everything in it was saved, and otherwise Writan asks.
 
 ### What a guest keeps
 
@@ -165,8 +165,8 @@ They're separate because an iroh id is also a way to look someone up (below). Ev
 `people.json` (0600), on both sides:
 
 ```jsonc
-{"v":1,"people":[{"id":"<their people id>","name":"Lee","met":1766300000,"last":1766400000,
-                  "relay":"https://…","blocked":false}]}
+{"v":1,"on":true,"name":"Sam","people":[{"id":"<their people id>","name":"Lee","met":1766300000,"last":1766400000,
+                  "blocked":false}]}
 ```
 
 `shared-with-me.json` (0600), on the guest's:
@@ -179,7 +179,9 @@ They're separate because an iroh id is also a way to look someone up (below). Ev
 
 The host stores nothing new for the list. The seat's hash is in the session's `log` already, and gains the guest's people id, so removing a person finds all their seats. The document's text isn't in the list. It's in the guest's own `log`, if [that](#what-a-guest-keeps) is built.
 
-**Getting into each other's `people.json`.** After **Let in**, over that same connection, each app that has invitations on sends `{ people: <id>, sig }`, where `sig` is `people.key`'s signature over a label, both endpoint ids and the session. The signature stops someone passing off a third person's id as theirs. The name kept is the one shown when they were let in. A later change of name shows as "Lee (now Leah)" until it's accepted, so nobody can quietly become someone else.
+**Getting into each other's `people.json`.** Once a guest is let in, each app with invitations on sends the other `{ people, name, sig }` over that same connection, on a stream of its own. So it can also happen later, when someone answers the question below while they're still connected. `sig` is `people.key`'s signature over a label, which side is sending, both endpoint ids and the session, so nobody can pass off a third person's id, or the other's own, as theirs. A person is kept only when both sides have sent theirs, since an invitation needs both. People are remembered automatically this way, and **Remove** in Settings takes them out.
+
+The host keeps the name it let in. The guest keeps the name that came with the id. A later change of name shows as "Lee (now Leah)" until it's accepted, so nobody can quietly become someone else.
 
 ### Coming back to a document
 
@@ -189,11 +191,11 @@ The guest's app dials the host's endpoint id with the seat and `resume`, as a dr
 |---|---|
 | Shares it, with Writan open | The document opens. |
 | Can't be reached | "Sam's computer is offline, or Writan is closed there." with **Try again**, and the guest's own copy, once guests keep one |
-| Has Writan open, but not this document (`paused`) | "Sam doesn't have this document open right now." |
+| Has Writan open, but not this document (`paused`) | "Sam doesn't have this document open right now." The entry stays. |
 | Stopped sharing (`no-session`) | "Sam stopped sharing this." with **Remove from list** |
 | Removed the guest (`removed`) | "Sam removed you from this document." with **Remove from list** |
 
-For the third row, closing a shared document's tab has to pause the session and not end it, as the design above has it now. Opening the document again resumes sharing, and the title bar says so.
+Closing a shared document's tab pauses sharing. Only **Stop sharing** ends it. Opening the document again resumes it, and the title bar says so.
 
 Writan checks only when someone opens an entry. The list doesn't show who's online, because finding out means dialing every host each time Home opens.
 
@@ -226,7 +228,7 @@ An invitation can only reach an app that's connected, so with invitations on, Wr
 - **People you've met** can tell the same.
 - Today a copy of Writan that shares nothing and joins nothing has no such connection.
 
-**The proposed default: off, and asked once.** The first time someone is let in or lets someone in, a note asks: "Let Sam invite you by name next time? Writan stays connected while it's open, so people you share with can see when you're online." with **Allow** and **No thanks**. **Settings › Sharing** changes it later. Shared with me needs no listening, so it's always there. The endpoint runs in the app only, never in the background MCP server, so closing Writan ends it.
+**Off until the person allows it, and asked once.** The first time someone is let in or lets someone in, a note asks: "Let Sam invite you by name next time? Writan stays connected while it's open, so people you share with can see when you're online." with **Allow** and **No thanks**. **Settings › Sharing** changes it later. Shared with me needs no listening, so it's always there. The endpoint runs in the app only, never in the background MCP server, so closing Writan ends it.
 
 ### If a record is stolen or copied
 
@@ -247,14 +249,12 @@ Each is a small PR that leaves main working.
 | | PR | Needs sessions that survive restarts? |
 |---|---|---|
 | 1 | Remove a person from a document (`removed`), and seats kept as hashes | No |
-| 2 | `people.key` and `people.json`, exchanged after **Let in**, with a list in Settings that removes and blocks. Nothing listens yet. | No |
-| 3 | The invitations endpoint, its setting, and the note that asks | No |
+| 2 | `people.key` and `people.json`, exchanged after **Let in** when invitations are on. Nothing turns them on yet, so nothing shows. | No |
+| 3 | The invitations endpoint, its setting, the note that asks, and the list in Settings that removes and blocks | No |
 | 4 | Click a name in the Share panel to invite; the note with **Open** and **Not now** | No |
 | 5 | Shared with me on Home, for as long as the host's app runs | App guests that reconnect (step 1 [above](#in-what-order)) |
 | 6 | Shared with me across restarts: `endpoint.key`, `paused`, dialing by id | Yes, steps 3 to 6 |
 | 7 | Opening the guest's own copy from the list while the host is away | Yes, step 7 |
-
-**To decide before building:** whether invitations are off until someone allows them (proposed), whether closing the tab pauses sharing (proposed) or ends it, and whether a person is remembered automatically once invitations are on (proposed) or only when picked.
 
 Browser guests get neither at first. A browser can keep a seat in IndexedDB, but not an endpoint that stays open to be invited, and the link already brings them back.
 
