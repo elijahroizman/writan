@@ -149,6 +149,33 @@ fn text_in_a_control_or_a_tracked_change_wraps_with_its_own_formatting() {
 }
 
 #[test]
+fn end_stops_before_a_line_break_inside_a_control() {
+    let run = |t: &str| format!("<w:r>{t}</w:r>");
+    let inside = run("<w:t>one</w:t><w:br/><w:t>two</w:t>");
+    let body = format!("<w:p>{}<w:sdt><w:sdtContent>{inside}</w:sdtContent></w:sdt></w:p>", run("<w:t>é</w:t>"));
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
+    v.layout(&mut host);
+    let top = |v: &mut WordView, host: &mut FixedMeasurer| v.overlay(host).caret.unwrap().2;
+    let first = top(&mut v, &mut host);
+    v.move_caret(&mut host, Move::LineEnd, false);
+    assert_eq!((v.selection().focus.offset, top(&mut v, &mut host)), (2, first));
+}
+
+#[test]
+fn a_selected_right_to_left_control_is_highlighted_on_all_its_lines() {
+    let long = "מילים בתוך פקד ".repeat(20);
+    let run = |t: &str| format!(r#"<w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">{t}</w:t></w:r>"#);
+    let body = format!("<w:p><w:pPr><w:bidi/></w:pPr>{}<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt></w:p>", run("לפני "), run(&long));
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
+    let drawn: f64 = v.paint(&mut host, 0).items.iter().map(|i| if let Item::Text { w, .. } = i { *w } else { 0.0 }).sum();
+    v.select_all();
+    let covered: f64 = v.overlay(&mut host).rects.iter().map(|r| r.3).sum();
+    assert!(covered > drawn * 0.95, "{covered} of {drawn}");
+}
+
+#[test]
 fn block_content_control_flows_across_pages() {
     let content: String = (0..140).map(|i| format!("<w:p><w:r><w:t>Entry {i:03}</w:t></w:r></w:p>")).collect();
     let mut v = WordView::open(&block_control_doc(&doc_bytes(&["Before", "After"]), &content).to_bytes().unwrap()).unwrap();

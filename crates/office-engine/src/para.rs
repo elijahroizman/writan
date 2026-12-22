@@ -323,6 +323,9 @@ pub struct Line {
     pub baseline: f64,
     pub start: u32,
     pub end: u32,
+    /// Where the line's text stops: before the break that ends it, if one does. A break inside an
+    /// object drawn over several lines takes up no text, so this can be `end`.
+    pub text_end: u32,
     pub frags: Vec<Frag>,
     pub ends: LineEnd,
     /// Caret x when the line has no text, after indents, a list label and alignment.
@@ -1290,7 +1293,6 @@ impl Builder<'_, '_, '_> {
         };
         let start = self.line_start;
         let end = if ends == LineEnd::Wrap { end_start } else { end_end };
-        let _ = end_start;
         // `self.x` is where the next glyph would be placed, before the alignment shift.
         // An empty line has no fragment to move, so the caret has to remember it.
         let mut origin = self.x + shift;
@@ -1298,7 +1300,7 @@ impl Builder<'_, '_, '_> {
             origin = self.width - origin;
         }
         let filled = picture_sets_height.then(|| ((baseline - ascent).clamp(0.0, height), (baseline + text_descent).clamp(0.0, height)));
-        self.lines.push(Line { top: self.top, height, baseline, start, end, frags, ends, origin, bidi, filled });
+        self.lines.push(Line { top: self.top, height, baseline, start, end, text_end: end_start, frags, ends, origin, bidi, filled });
         self.top += height;
         self.line_start = end;
     }
@@ -1325,7 +1327,7 @@ impl ParaLayout {
         for (i, l) in self.lines.iter().enumerate() {
             let last = i + 1 == self.lines.len();
             if offset < l.end || last || (offset == l.end && (before || l.ends != LineEnd::Wrap)) {
-                if offset == l.end && l.ends != LineEnd::Wrap && l.ends != LineEnd::Para && !before && !last {
+                if offset == l.end && l.ends != LineEnd::Wrap && l.ends != LineEnd::Para && l.text_end < l.end && !before && !last {
                     // Right after a line break: the next line.
                     return i + 1;
                 }

@@ -123,6 +123,10 @@ fn cells_in_controls_stay_in_their_own_when_columns_change() {
     assert_eq!(outline(&add(0)), "tr(tc:New tc:A sdt(tc:B) sdt(tc:C tc:D))");
     assert_eq!(outline(&add(2)), "tr(tc:A sdt(tc:B) tc:New sdt(tc:C tc:D))");
     assert_eq!(outline(&add(3)), "tr(tc:A sdt(tc:B) sdt(tc:C tc:New tc:D))");
+    let swap = |a: usize, b: usize| outline(&edited(&row, |t| t.rows[0].cells.swap(a, b)));
+    assert_eq!(swap(0, 1), "tr(sdt(tc:B) tc:A sdt(tc:C tc:D))");
+    assert_eq!(swap(2, 3), "tr(tc:A sdt(tc:B) sdt(tc:D tc:C))");
+    assert_eq!(outline(&edited(&row, |t| t.rows[0].cells.rotate_left(2))), "tr(sdt(tc:C tc:D) tc:A sdt(tc:B))");
     assert_eq!(outline(&add(4)), "tr(tc:A sdt(tc:B) sdt(tc:C tc:D) tc:New)");
 }
 
@@ -146,6 +150,8 @@ fn rows_in_controls_stay_in_their_own_when_rows_change() {
     assert_eq!(t(&|t| t.rows.insert(2, new())), "sdt(tr(tc:1)) sdt(sdt(tr(tc:2) tr(tc:New)) sdt(tr(tc:3))) tr(tc:4)");
     assert_eq!(t(&|t| drop(t.rows.remove(1))), "sdt(tr(tc:1)) sdt(sdt(tr(tc:3))) tr(tc:4)");
     assert_eq!(t(&|t| drop(t.rows.drain(0..3))), "tr(tc:4)");
+    assert_eq!(t(&|t| t.rows.swap(0, 3)), "tr(tc:4) sdt(sdt(tr(tc:2)) sdt(tr(tc:3))) sdt(tr(tc:1))");
+    assert_eq!(t(&|t| t.rows.swap(1, 2)), "sdt(tr(tc:1)) sdt(sdt(tr(tc:3)) sdt(tr(tc:2))) tr(tc:4)");
 }
 
 /// Word fills a control again from the data it's bound to when it opens the file.
@@ -158,4 +164,29 @@ fn an_edited_control_lets_go_of_its_data() {
         t.descendant(ns::W, "tr").unwrap().children_named(ns::W, "sdt").nth(i).unwrap().child(ns::W, "sdtPr").unwrap().elements().count()
     };
     assert_eq!((left(0), left(1)), (2, 0));
+}
+
+/// A line break, tab or paragraph is an edit too.
+#[test]
+fn a_line_break_in_a_control_is_an_edit() {
+    let row = format!("<w:tr>{}</w:tr>", sdt(&tc("A")));
+    let left = |text: &str| bindings(&edited(&row, |t| t.rows[0].cells[0].blocks = vec![Block::Paragraph(Paragraph::text(text))]));
+    assert_eq!((left("A"), left("A\n"), left("\tA")), (1, 0, 0));
+    assert_eq!(bindings(&edited(&row, |t| t.rows[0].cells[0].blocks.push(Block::Paragraph(Paragraph::text(""))))), 0);
+}
+
+/// What the model doesn't read about a tracked change stays while nobody touches the cell.
+#[test]
+fn an_untouched_control_is_saved_as_it_was() {
+    let ins = r#"<w:tc><w:p w:rsidR="1"><w:ins w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z" w15:x="keep"><w:r><w:t>one</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>two</w:t></w:r></w:ins></w:p></w:tc>"#;
+    let row = format!("<w:tr>{}{}</w:tr>", tc("plain"), sdt(ins));
+    let control = |t: &Element| t.descendant(ns::W, "sdt").unwrap().to_xml_string();
+    let same = control(&edited(&row, |t| t.rows[0].cells[0].blocks = vec![Block::Paragraph(Paragraph::text("typed"))]));
+    assert!(same.contains("keep") && same.matches("<w:ins ").count() == 1, "{same}");
+    let bold = control(&edited(&row, |t| {
+        let Block::Paragraph(p) = &mut t.rows[0].cells[1].blocks[0] else { panic!() };
+        let office_core::model::Inline::Text(r) = &mut p.content[0] else { panic!() };
+        r.props.bold = Some(true);
+    }));
+    assert_eq!(bold.matches("<w:b/>").count(), 2, "{bold}");
 }

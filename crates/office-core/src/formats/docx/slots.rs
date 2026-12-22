@@ -10,8 +10,6 @@ use crate::xml::{ns, Element, Node};
 
 /// Which slot a row or cell came from, kept on both. Never saved.
 const SLOT: &str = "writan-slot";
-/// A hash of the text that was in a slot.
-const TEXT: &str = "writan-text";
 const W15: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
 
 /// The element holding what `e` wraps, if it wraps rows or cells.
@@ -39,11 +37,12 @@ pub(super) fn find<'a>(parent: &'a Element, local: &str) -> Vec<&'a Element> {
     out
 }
 
-/// `el` with an empty slot for each row or cell, and the names the slots go by: none when nothing
-/// is in a control, since then their order says enough. `scope` keeps the names of a table's rows
+/// `el` with a slot for each row or cell, and the names the slots go by: none when nothing is in a
+/// control, since then their order says enough. A slot in a control keeps what was in it, and the
+/// rest are empty. `scope` keeps the names of a table's rows
 /// apart, so a cell moved to another row isn't taken for one of its own.
 pub(super) fn shell(el: &Element, local: &str, scope: &str) -> (Origin, Vec<String>) {
-    fn copy(el: &Element, local: &str, name: &mut dyn FnMut(&Element) -> Element) -> Element {
+    fn copy(el: &Element, local: &str, inside: bool, name: &mut dyn FnMut(&Element, bool) -> Element) -> Element {
         let mut out = Element {
             prefix: el.prefix.clone(),
             local: el.local.clone(),
@@ -54,8 +53,8 @@ pub(super) fn shell(el: &Element, local: &str, scope: &str) -> (Origin, Vec<Stri
         for n in &el.children {
             out.children.push(match n {
                 Node::Text(t) if t.trim().is_empty() => continue,
-                Node::Element(e) if e.is(ns::W, local) => Node::Element(name(e)),
-                Node::Element(e) if e.is(ns::W, "sdtContent") || content(e).is_some() => Node::Element(copy(e, local, name)),
+                Node::Element(e) if e.is(ns::W, local) => Node::Element(name(e, inside)),
+                Node::Element(e) if e.is(ns::W, "sdtContent") || content(e).is_some() => Node::Element(copy(e, local, true, name)),
                 n => n.clone(),
             });
         }
@@ -63,13 +62,13 @@ pub(super) fn shell(el: &Element, local: &str, scope: &str) -> (Origin, Vec<Stri
     }
     let plain = el.children_named(ns::W, local).count() == find(el, local).len();
     let mut names = Vec::new();
-    let shell = copy(el, local, &mut |e| {
-        let slot = Element::new(ns::W, local);
+    let shell = copy(el, local, false, &mut |e, inside| {
+        let slot = if inside { e.clone() } else { Element::new(ns::W, local) };
         if plain {
             return slot;
         }
         names.push(format!("{scope}{}", names.len()));
-        slot.with_attr("", SLOT, names.last().unwrap()).with_attr("", TEXT, text_hash(e).to_string())
+        slot.with_attr("", SLOT, names.last().unwrap())
     });
     (Origin::new(shell), names)
 }
@@ -82,25 +81,123 @@ pub(super) fn name(origin: Origin, slot: Option<&String>) -> Origin {
     }
 }
 
-fn text_hash(el: &Element) -> u64 {
-    fn walk(el: &Element, h: &mut u64) {
-        if el.is(ns::W, "t") {
-            for b in el.text().bytes() {
-                *h = (*h ^ b as u64).wrapping_mul(0x100_0000_01b3);
-            }
-            return;
+/// What `el` says: its text, with a mark for each paragraph, tab and line break.
+fn text(el: &Element) -> String {
+    fn walk(el: &Element, out: &mut String) {
+        match el.local.as_str() {
+            name if name.ends_with("Pr") => return,
+            "t" => return out.push_str(&el.text()),
+            "p" => out.push('\r'),
+            "tab" => out.push('\t'),
+            "br" | "cr" => out.push('\n'),
+            _ => {}
         }
-        el.elements().for_each(|e| walk(e, h));
+        el.elements().for_each(|e| walk(e, out));
     }
-    let mut h = 0xcbf2_9ce4_8422_2325;
-    walk(el, &mut h);
-    h
+    let mut out = String::new();
+    walk(el, &mut out);
+    out
 }
 
-/// Puts a table's rows or a row's cells back in its shell. Each goes in the slot it came from. A
+/// `el` as saving leaves it when nothing in it changed: each run says which tracked changes it's in,
+/// by what the model reads of them, and paragraphs have no ids.
+fn plain(el: &Element) -> Element {
+    fn copy(el: &Element, marks: &str) -> Element {
+        let mut out = Element { prefix: None, local: el.local.clone(), ns: el.ns.clone(), attrs: Vec::new(), children: Vec::new() };
+        out.attrs = el.attrs.iter().filter(|a| !a.is_ns_decl() && a.ns.as_deref() != Some(ns::W14)).cloned().collect();
+        if !marks.is_empty() {
+            out.set_attr("", "marks", marks);
+        }
+        fill(&el.children, "", &mut out);
+        out
+    }
+    fn fill(children: &[Node], marks: &str, out: &mut Element) {
+        for n in children {
+            match n {
+                Node::Text(t) if t.trim().is_empty() && !out.is(ns::W, "t") => {}
+                Node::Element(e) if e.is(ns::W, "ins") || e.is(ns::W, "del") => {
+                    let read = ["id", "author", "date"].map(|k| e.attr_ns(ns::W, k).unwrap_or(""));
+                    fill(&e.children, &format!("{marks}{}{read:?}", e.local), out);
+                }
+                // A run or cell properties with nothing in them come and go.
+                Node::Element(e) if e.is(ns::W, "tcPr") && e.elements().next().is_none() => {}
+                Node::Element(e) if e.is(ns::W, "r") && e.elements().all(|c| c.is(ns::W, "rPr")) => {}
+                Node::Element(e) => out.children.push(Node::Element(copy(e, marks))),
+                n => out.children.push(n.clone()),
+            }
+        }
+    }
+    copy(el, "")
+}
+
+/// `saved`, or when nothing in it changed, the `original` it was read from, which has what the model
+/// doesn't read. Its paragraphs get the ids they have now.
+fn unchanged_or(mut original: Element, saved: Element) -> Element {
+    fn ids<'a>(el: &'a Element, out: &mut Vec<&'a Element>) {
+        if el.is(ns::W, "p") {
+            out.push(el);
+        }
+        el.elements().for_each(|e| ids(e, out));
+    }
+    fn set<'a>(el: &mut Element, from: &mut impl Iterator<Item = &'a Element>) {
+        if let Some(p) = el.is(ns::W, "p").then(|| from.next()).flatten() {
+            el.attrs = p.attrs.clone();
+        }
+        el.elements_mut().for_each(|e| set(e, from));
+    }
+    if plain(&original) != plain(&saved) {
+        return saved;
+    }
+    let mut now = Vec::new();
+    ids(&saved, &mut now);
+    set(&mut original, &mut now.into_iter());
+    original
+}
+
+/// Puts the controls round a table's rows or a row's cells in the order those are in now. Says where
+/// the first one in `el` goes, and whether any moved.
+fn arrange(el: &mut Element, local: &str, order: &HashMap<String, usize>) -> (Option<usize>, bool) {
+    let mut moved = false;
+    let mut at = Vec::new();
+    for (i, n) in el.children.iter_mut().enumerate() {
+        let Node::Element(e) = n else { continue };
+        let to = if e.is(ns::W, local) {
+            e.attr(SLOT).and_then(|name| order.get(name).copied())
+        } else if e.is(ns::W, "sdtContent") || content(e).is_some() {
+            let (to, inner) = arrange(e, local, order);
+            if inner {
+                unbind(e);
+            }
+            moved |= inner;
+            to
+        } else {
+            None
+        };
+        at.extend(to.map(|to| (to, i)));
+    }
+    let first = at.iter().map(|(to, _)| *to).min();
+    if !at.is_sorted() {
+        moved = true;
+        let places: Vec<usize> = at.iter().map(|(_, i)| *i).collect();
+        at.sort();
+        let nodes: Vec<Node> = at.iter().map(|(_, i)| el.children[*i].clone()).collect();
+        places.into_iter().zip(nodes).for_each(|(i, n)| el.children[i] = n);
+    }
+    (first, moved)
+}
+
+/// Puts a table's rows or a row's cells back in its shell. Each goes in the slot it came from, whose
+/// controls move with it. (A cell taken out from between two others in one control leaves it.) A
 /// new one goes next to the one before it, inside a control only if that control goes on after it.
 /// A control left empty goes too.
 pub(super) fn fill(parent: &mut Element, local: &str, children: Vec<Element>) {
+    let mut order = HashMap::new();
+    for (i, c) in children.iter().enumerate() {
+        if let Some(name) = c.attr(SLOT) {
+            order.entry(name.to_string()).or_insert(i);
+        }
+    }
+    arrange(parent, local, &order);
     let mut slots = Vec::new();
     collect(parent, local, &mut Vec::new(), &mut vec![true], &mut slots);
     if slots.iter().all(|s| s.name.is_empty()) {
@@ -123,8 +220,7 @@ pub(super) fn fill(parent: &mut Element, local: &str, children: Vec<Element>) {
             Some(last) => fill.place(last, Some(&slots[at]), std::mem::take(&mut new)),
             None => before = std::mem::take(&mut new),
         }
-        let changed = text_hash(&child).to_string() != slots[at].text;
-        fill.kept.insert(slots[at].path.clone(), (child, changed));
+        fill.kept.insert(slots[at].path.clone(), child);
         next = at + 1;
     }
     match slots[..next].iter().rev().find(|s| fill.kept.contains_key(&s.path)) {
@@ -140,7 +236,6 @@ pub(super) fn fill(parent: &mut Element, local: &str, children: Vec<Element>) {
 
 struct Slot {
     name: String,
-    text: String,
     /// Where it is: its index in each element down from the parent, control and content apart.
     path: Vec<usize>,
     /// For the parent and each element on the way, whether new rows or cells can go straight in it.
@@ -153,8 +248,7 @@ fn collect(parent: &Element, local: &str, path: &mut Vec<usize>, open: &mut Vec<
         let Node::Element(e) = n else { continue };
         path.push(i);
         if e.is(ns::W, local) {
-            let attr = |k: &str| e.attr(k).unwrap_or("").to_string();
-            out.push(Slot { name: attr(SLOT), text: attr(TEXT), path: path.clone(), open: open.clone() });
+            out.push(Slot { name: e.attr(SLOT).unwrap_or("").to_string(), path: path.clone(), open: open.clone() });
         } else if e.is(ns::W, "sdtContent") || content(e).is_some() {
             // A repeating section holds its items, not rows, and a control holds its content.
             let section = parent.child(ns::W, "sdtPr").is_some_and(|p| p.child(W15, "repeatingSection").is_some());
@@ -168,8 +262,8 @@ fn collect(parent: &Element, local: &str, path: &mut Vec<usize>, open: &mut Vec<
 
 struct Fill<'a> {
     local: &'a str,
-    /// What goes in each slot, by its path, and whether its text changed.
-    kept: HashMap<Vec<usize>, (Element, bool)>,
+    /// What goes in each slot, by its path.
+    kept: HashMap<Vec<usize>, Element>,
     /// What goes after a slot, or after the control it's in.
     after: HashMap<Vec<usize>, Vec<Element>>,
 }
@@ -195,13 +289,14 @@ impl Fill<'_> {
             }
             path.push(i);
             match node {
-                Node::Element(e) if e.is(ns::W, self.local) => {
+                Node::Element(mut slot) if slot.is(ns::W, self.local) => {
                     came.slots = true;
                     match self.kept.remove(path) {
-                        Some((e, changed)) => {
+                        Some(e) => {
+                            slot.remove_attr("", SLOT);
                             came.kept = true;
-                            came.changed |= changed;
-                            out.push(Node::Element(e));
+                            came.changed |= text(&slot) != text(&e);
+                            out.push(Node::Element(if path.len() > 1 { unchanged_or(slot, e) } else { e }));
                         }
                         None => came.changed = true,
                     }
