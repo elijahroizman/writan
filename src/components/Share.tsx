@@ -5,7 +5,7 @@ import './share.css'
 import { Check, CircleStop, Copy, Link2, LogIn, LogOut, RefreshCw } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { colorFor, displayName, join, letIn, newCode, setDisplayName, share, stop, useCollab, type Peer } from '../collab/session'
+import { colorFor, join, letIn, newCode, share, stop, useCollab, type Peer } from '../collab/session'
 import { cancelJoins, parseCode, parseInvite } from '../collab/transport'
 import { PeerAvatar } from '../collab/cursors'
 import { AGENTS, type AgentId } from '../collab/agents/identity'
@@ -13,17 +13,13 @@ import { askForNetwork, NETWORK_ASK, NETWORK_DENIED, openNetworkSettings, whileN
 import { webLink } from '../collab/webLink'
 import { hasOpenModal } from '../lib/editorFocus'
 import { isMac, isTauri, isWeb } from '../lib/platform'
+import { askName, useName } from '../state/name'
 import { showJoinDialog, showSharePanel, useSharePanel } from '../state/modals'
 import { useWorkspace } from '../state/workspace'
 import { canShare, ShareButton } from './ShareButton'
 import { Button, IconButton, Modal, Spinner, TextField } from './ui'
 
 export { canShare, ShareButton, showJoinDialog, showSharePanel, useSharePanel }
-
-function useName() {
-  const [name, setName] = useState(displayName)
-  return [name, (n: string) => setName(n)] as const
-}
 
 /** What to say while macOS hasn't let Writan reach the network: waiting for an answer to its
  * question, or turned down. */
@@ -47,7 +43,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
   const tab = useWorkspace((s) => s.tabs.find((t) => t.id === tabId))
   const panel = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState({ x: 0, y: 0 })
-  const [name, setName] = useName()
+  const name = useName((s) => s.name)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState<'code' | 'link' | 'web' | null>(null)
@@ -72,14 +68,16 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
   }, [anchor, state?.status, state?.waiting?.length])
 
   useEffect(() => {
-    // Focus the name input when shown, or the panel container in the live-sharing view,
+    // Focus the Share button when shown, or the panel container in the live-sharing view,
     // unless a modal (such as the command palette) opened while this panel chunk was loading.
     if (!hasOpenModal() && panel.current && !panel.current.contains(document.activeElement)) {
-      const input = panel.current.querySelector<HTMLInputElement>('.share-body input:not([readonly])')
-      ;(input ?? panel.current).focus({ preventScroll: true })
+      const button = panel.current.querySelector<HTMLButtonElement>('.share-foot .btn.primary')
+      ;(button ?? panel.current).focus({ preventScroll: true })
     }
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close()
     const onDown = (e: PointerEvent) => {
+      // The question for their name is over the panel, not outside it.
+      if (useName.getState().asking) return
       const target = e.target as Node
       if (!panel.current?.contains(target) && !anchor.current?.contains(target)) close()
     }
@@ -92,9 +90,8 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
   }, [anchor])
 
   const start = async () => {
-    const who = name.trim()
-    if (!who) return setError('Type the name others will see.')
-    setDisplayName(who)
+    const who = await askName('The people you share with see it.')
+    if (!who) return
     setBusy(true)
     setError(null)
     try {
@@ -144,7 +141,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
 
   const live = state && !state.private && (state.status === 'live' || state.status === 'connecting')
   const agentsHere = state?.private ? state.peers.map((p) => p.name) : []
-  const you: Peer = state?.you ?? { client: 'you', name: displayName() || 'You', color: colorFor(displayName() || 'you') }
+  const you: Peer = state?.you ?? { client: 'you', name: name || 'You', color: colorFor(name || 'you') }
 
   let body: React.ReactNode
   if (!state || !live) {
@@ -157,7 +154,6 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
         </header>
         {(!state || state.role === 'host') && (
           <div className="share-body">
-            <TextField label="Your name" value={name} placeholder="How others see you" onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void start()} />
             {error && <p className="share-error">{error}</p>}
             {!isTauri && <p className="share-note">In the browser, sharing goes through the relay at the address in workspace.collabRelay.</p>}
           </div>
@@ -287,7 +283,6 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
 /** Asks for the code and joins. A browser joins with the link instead, as it has no codes. */
 export function JoinDialog() {
   const open = useSharePanel((s) => s.joining)
-  const [name, setName] = useName()
   const [code, setCode] = useState('')
   const usable = !!parseCode(code) || (!isTauri && !!parseInvite(code))
   const [busy, setBusy] = useState(false)
@@ -307,9 +302,8 @@ export function JoinDialog() {
     useSharePanel.setState({ joining: false })
   }
   const go = async () => {
-    const who = name.trim()
-    if (!who) return setError('Type the name others will see.')
-    setDisplayName(who)
+    const who = await askName('The people in the document see it.')
+    if (!who) return
     setBusy(true)
     setError(null)
     // Closing the dialog (or trying again) makes this attempt stale: it opens nothing then,
@@ -369,7 +363,6 @@ export function JoinDialog() {
             className="share-code-field"
             onChange={(e) => setCode(e.target.value)}
           />
-          <TextField label="Your name" value={name} placeholder="How others see you" onChange={(e) => setName(e.target.value)} />
           <NetworkNote state={network} />
           {error && <p className="share-error">{error}</p>}
         </div>

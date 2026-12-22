@@ -6,7 +6,7 @@
 // through:
 //   cd src-tauri && cargo run --example collab_relay -- --port 47812
 // SHOTS=dir saves screenshots.
-import { launch, start, check, done } from './harness.mjs'
+import { launch, start, check, done, giveName } from './harness.mjs'
 
 const shots = process.env.SHOTS
 const a = await launch({ tauri: false })
@@ -39,8 +39,8 @@ const bodyText = (page) => page.locator('.docx-pages').innerText()
 async function shareActive(page, name) {
   await page.getByRole('button', { name: 'Share on your network' }).click()
   const panel = page.getByRole('dialog', { name: 'Share on your network' })
-  await panel.getByLabel('Your name').fill(name)
   await panel.getByRole('button', { name: /^(Save and )?Share$/ }).click()
+  await giveName(page, name)
   const invite = page.getByRole('textbox', { name: 'Invite link' })
   await invite.waitFor()
   await page.waitForFunction(() => document.querySelector('.share-panel h2')?.textContent === 'Shared on your network')
@@ -54,8 +54,8 @@ async function joinFrom(page, invite, name) {
   await page.getByRole('button', { name: 'Join a shared document…' }).click()
   const dialog = page.getByRole('dialog', { name: 'Join a shared document' })
   await dialog.getByLabel('Code or link').fill(invite)
-  await dialog.getByLabel('Your name').fill(name)
   await dialog.getByRole('button', { name: 'Join' }).click()
+  await giveName(page, name)
   await dialog.waitFor({ state: 'detached' })
 }
 

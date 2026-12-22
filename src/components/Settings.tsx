@@ -22,6 +22,7 @@ import type { SettingsPage, SidebarKind } from '../state/settings'
 import { DEFAULT_SETTINGS, INSPECTOR_BLOCKS, PREVIEW_DELAYS, RECENT_DAYS, SIDEBAR_KINDS, useSettings } from '../state/settings'
 import { INSTALL_CHOICES, offerTexInstall, refreshTex } from '../lib/tex'
 import { useTex } from '../state/tex'
+import { MAX_NAME, personName, setPersonName, useName } from '../state/name'
 import { useSetup } from '../state/setup'
 import { analyticsShownOn, setAnalytics, useAnalytics } from '../state/analytics'
 import type { ShortcutDef } from '../state/shortcuts'
@@ -280,6 +281,10 @@ function GeneralPage() {
   const setOpen = useSettings((s) => s.setOpen)
   return (
     <>
+      <SettingsSection title="You">
+        <NameRow />
+      </SettingsSection>
+
       <SettingsSection title="Files">
         <RecentFilesRows />
         <CommandLineRow />
@@ -294,6 +299,32 @@ function GeneralPage() {
         <UsageDataRow />
       </SettingsSection>
     </>
+  )
+}
+
+/** Kept when they leave the field, press return or close Settings, so others don't see it half typed. */
+function NameRow() {
+  const name = useName((s) => s.name)
+  const [draft, setDraft] = useState(name)
+  const latest = useRef(draft)
+  latest.current = draft
+  const save = () => {
+    if (latest.current.trim() !== personName()) setPersonName(latest.current)
+  }
+  useEffect(() => save, [])
+  return (
+    <SettingsRow label="Your name" hint="Signs your comments and tracked changes, and shows to people you share with.">
+      <TextField
+        aria-label="Your name"
+        placeholder="Not set"
+        autoComplete="name"
+        maxLength={MAX_NAME}
+        value={draft}
+        onChange={(e) => setDraft(e.currentTarget.value)}
+        onBlur={save}
+        onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && save()}
+      />
+    </SettingsRow>
   )
 }
 

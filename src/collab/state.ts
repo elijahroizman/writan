@@ -214,25 +214,6 @@ export function colorFor(client: string) {
   return COLORS[Math.abs(h) % COLORS.length]
 }
 
-const NAME_KEY = 'workspace.collabName'
-
-/** The name others see, as last typed. */
-export function displayName(): string {
-  try {
-    return localStorage.getItem(NAME_KEY) || ''
-  } catch {
-    return ''
-  }
-}
-
-export function setDisplayName(name: string) {
-  try {
-    localStorage.setItem(NAME_KEY, name.trim())
-  } catch {
-    // Not remembered; it's asked again next time.
-  }
-}
-
 /** Who keeps the file of a tab following someone else's shared document, while it follows. */
 export function keeperOf(tabId: string): string | null {
   const share = useCollab.getState()[tabId]

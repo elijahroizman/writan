@@ -70,6 +70,7 @@ const all = [
   'tests/stress/ui/frontend.mjs',
   'tests/stress/ui/tracked-changes.mjs',
   'tests/stress/ui/tracked-changes-reads.mjs',
+  'tests/stress/ui/person-name.mjs',
   'tests/stress/ui/slides-keyboard.mjs',
   'tests/stress/ui/slides-empty-bullet-output.mjs',
   'tests/stress/ui/updater-linux.mjs',

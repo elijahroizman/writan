@@ -5,7 +5,7 @@
 // Needs the standalone relay running with MCP on, which the browser version shares through:
 //   cd src-tauri && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
 // RELAY=ws://127.0.0.1:port and MCP_URL point elsewhere. SHOTS=dir saves screenshots.
-import { launch, start, check, done } from './harness.mjs'
+import { launch, start, check, done, giveName } from './harness.mjs'
 
 const RELAY = process.env.RELAY ?? 'ws://127.0.0.1:47812'
 const MCP = process.env.MCP_URL ?? 'http://127.0.0.1:47812/mcp/agents-test-token'
@@ -98,9 +98,9 @@ try {
   await panel.waitFor()
   check('the panel says Codex is working in it', (await panel.innerText()).includes('Codex is working in it from this computer.'), await panel.innerText())
   if (shots) await a.page.screenshot({ path: `${shots}/unshared-panel.png` })
-  await panel.getByLabel('Your name').fill('Ada')
   await panel.getByRole('button', { name: /^(Save and )?Share$/ }).click()
-  const invite = a.page.getByLabel('Invite link')
+  await giveName(a.page, 'Ada')
+  const invite = a.page.getByLabel('Invite link', { exact: true })
   await invite.waitFor()
   const link = await invite.inputValue()
   await a.page.keyboard.press('Escape')
@@ -112,8 +112,8 @@ try {
   await b.page.getByRole('button', { name: 'Join a shared document…' }).click()
   const dialog = b.page.getByRole('dialog', { name: 'Join a shared document' })
   await dialog.getByLabel('Code or link').fill(link)
-  await dialog.getByLabel('Your name').fill('Bo')
   await dialog.getByRole('button', { name: 'Join' }).click()
+  await giveName(b.page, 'Bo')
   await dialog.waitFor({ state: 'detached' })
   await b.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Codex added this.'))
   const peersB = (await share(b.page)).peers
@@ -184,8 +184,8 @@ try {
     await c.page.getByRole('button', { name: 'Join a shared document…' }).click()
     const joinC = c.page.getByRole('dialog', { name: 'Join a shared document' })
     await joinC.getByLabel('Code or link').fill(link)
-    await joinC.getByLabel('Your name').fill('Cy')
     await joinC.getByRole('button', { name: 'Join' }).click()
+    await giveName(c.page, 'Cy')
     await joinC.waitFor({ state: 'detached' })
     await c.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Codex added this.'))
     // Let the bridge settle on C.
