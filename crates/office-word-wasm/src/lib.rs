@@ -2,7 +2,7 @@
 //! lists (JSON), takes editing commands and saves. Only Word's reader and writer are linked.
 
 use office_engine::pos::{Path, Pos, Selection};
-use office_word::view::{BorderScope, Move, SpellDelta, TableOp, Toggle, WordView};
+use office_word::view::{BorderScope, Move, ParaIndents, SpellDelta, TableOp, Toggle, WordView};
 use office_word::{ListKind, StoryKind};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
@@ -98,6 +98,10 @@ enum Cmd {
     },
     Indent {
         delta: i32,
+    },
+    /// Indents and spacing in twentieths of a point; the ones left out stay as they are.
+    Indents {
+        set: ParaIndents<Option<i64>>,
     },
     Undo,
     Redo,
@@ -800,6 +804,7 @@ impl WordDoc {
                 _ => None,
             }),
             Cmd::Indent { delta } => v.indent(delta),
+            Cmd::Indents { set } => v.set_indents(set),
             Cmd::Undo => out = serde_json::json!(v.undo()),
             Cmd::Redo => out = serde_json::json!(v.redo()),
             Cmd::BeginGroup => v.begin_group(),
