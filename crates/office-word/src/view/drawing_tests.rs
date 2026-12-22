@@ -107,3 +107,106 @@ fn pictures_float_in_headers_and_cells_where_word_puts_them() {
         assert_eq!(drawings(&before, part), drawings(&saved, part), "{part}");
     }
 }
+
+const SHAPE: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
+
+fn shape(props: &str, text: &str, body: &str) -> String {
+    format!(
+        r#"<a:graphicData uri="{SHAPE}"><wps:wsp xmlns:wps="{SHAPE}"><wps:cNvSpPr txBox="1"/><wps:spPr>{props}</wps:spPr>{text}<wps:bodyPr {body}/></wps:wsp></a:graphicData>"#
+    )
+}
+
+fn boxed(text: &str) -> String {
+    format!("<wps:txbx><w:txbxContent>{text}</w:txbxContent></wps:txbx>")
+}
+
+fn para(text: &str) -> String {
+    format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>")
+}
+
+/// The text on a page where it's drawn: x, baseline and the text, in the order it's drawn.
+fn drawn_text(items: &[Item], (dx, dy): (f64, f64)) -> Vec<(f64, f64, String)> {
+    items
+        .iter()
+        .flat_map(|i| match i {
+            Item::Text { x, y, text, .. } => vec![(dx + x, dy + y, text.clone())],
+            Item::Group { x, y, items, .. } => drawn_text(items, (dx + x, dy + y)),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+const BOX: &str = r#"<a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="FFFF00"/></a:solidFill><a:ln w="19050"><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:ln>"#;
+
+#[test]
+fn text_boxes_show_their_shape_and_text() {
+    let mut host = FixedMeasurer::default();
+    let graphic = shape(BOX, &boxed(&(para("In the box") + &para("Second"))), r#"lIns="95250" tIns="0" rIns="0" bIns="0""#);
+    let body = anchored(OVER, &at(("column", 50), ("paragraph", 100)), (200, 80), &graphic) + &para("After");
+    let bytes = doc(&body, "<w:p/>");
+    let mut v = WordView::open(&bytes).unwrap();
+    let items = v.paint(&mut host, 0).items;
+    let Some(Item::Group { x, y, w, h, items: inside, .. }) = items.iter().find(|i| matches!(i, Item::Group { x, .. } if *x == 150.0))
+    else {
+        panic!("no box: {items:?}")
+    };
+    assert_eq!((*x, *y, *w, *h), (150.0, 200.0, 200.0, 80.0));
+    assert!(
+        matches!(&inside[0], Item::Path { fill: Some(f), stroke: Some(s), sw, .. } if f == "#ffff00" && s == "#0000ff" && *sw == 2.0),
+        "{inside:?}"
+    );
+    let text = drawn_text(&items, (0.0, 0.0));
+    let find = |t: &str| text.iter().find(|x| x.2 == t).unwrap_or_else(|| panic!("{t} isn't drawn: {text:?}"));
+    // 10 pixels in, from the inside of a 2 pixel outline.
+    assert_eq!(find("In the box").0, 161.0);
+    assert!(find("Second").1 > find("In the box").1);
+    // Without wrapping, the text goes on under it.
+    assert!(find("After").1 < 200.0);
+
+    // It's drawn, not read into the document: editing around it leaves it as it was.
+    v.set_selection(Selection::caret(Pos::new(Path::top(1), 0)));
+    v.insert_text("x");
+    let saved = Package::read(&v.save().unwrap()).unwrap();
+    let boxes = |pkg: &Package| {
+        let xml = pkg.xml("word/document.xml").unwrap();
+        xml.root.descendant(ns::WP, "anchor").cloned()
+    };
+    assert_eq!(boxes(&Package::read(&bytes).unwrap()), boxes(&saved));
+}
+
+#[test]
+fn boxes_linked_to_another_go_on_with_its_text() {
+    let mut host = FixedMeasurer::default();
+    let text = boxed(&(0..8).map(|i| para(&format!("line {i}"))).collect::<String>()).replace("<wps:txbx>", r#"<wps:txbx id="7">"#);
+    let first = shape(BOX, &text, r#"tIns="0" bIns="0""#);
+    let second = shape(BOX, r#"<wps:linkedTxbx id="7" seq="1"/>"#, r#"tIns="0" bIns="0""#);
+    let body = anchored(OVER, &at(("column", 0), ("paragraph", 100)), (150, 60), &first)
+        + &anchored(OVER, &at(("column", 200), ("paragraph", 100)), (150, 400), &second);
+    let mut v = WordView::open(&doc(&body, "<w:p/>")).unwrap();
+    let text = drawn_text(&v.paint(&mut host, 0).items, (0.0, 0.0));
+    let (left, right): (Vec<_>, Vec<_>) = text.iter().partition(|t| t.0 < 300.0);
+    assert!(!left.is_empty() && !right.is_empty(), "{text:?}");
+    let all: Vec<&str> = left.iter().chain(&right).map(|t| t.2.as_str()).collect();
+    assert_eq!(all, (0..8).map(|i| format!("line {i}")).collect::<Vec<_>>(), "every line once");
+}
+
+#[test]
+fn older_markup_draws_the_same_shapes_and_watermarks() {
+    let mut host = FixedMeasurer::default();
+    let vml = r##"xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office""##;
+    let pict = |shape: &str| format!("<w:p><w:r><w:pict {vml}>{shape}</w:pict></w:r></w:p>");
+    let watermark = r##"<v:shape type="#_x0000_t136" style="position:absolute;margin-left:0;margin-top:0;width:300pt;height:75pt;rotation:315;z-index:-1;mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin" fillcolor="silver" stroked="f"><v:fill opacity=".5"/><v:textpath style="font-family:&quot;Calibri&quot;;font-size:1pt" string="DRAFT"/></v:shape>"##;
+    let text_box = r##"<v:shape type="#_x0000_t202" style="position:absolute;margin-left:75pt;margin-top:75pt;width:150pt;height:60pt" fillcolor="#ff0" strokecolor="blue"><v:textbox inset="0,0,0,0"><w:txbxContent><w:p><w:r><w:t>Old box</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape>"##;
+    let mut v = WordView::open(&doc(&pict(text_box), &pict(watermark))).unwrap();
+    let items = v.paint(&mut host, 0).items;
+    let text = drawn_text(&items, (0.0, 0.0));
+    let old = text.iter().find(|t| t.2 == "Old box").unwrap_or_else(|| panic!("{text:?}"));
+    // The page's margin, 75 pt, and half of the outline.
+    assert!((old.0 - 200.5).abs() < 0.01 && old.1 > 200.0, "{old:?}");
+    let Some(Item::Group { items: header, .. }) = items.first() else { panic!("{items:?}") };
+    let Item::Group { x, y, w, h, items: turned, .. } = &header[0] else { panic!("{header:?}") };
+    assert_eq!((*x, *y, *w, *h), (100.0, 350.0, 400.0, 100.0), "in the middle of the margins");
+    assert!(matches!(&turned[0], Item::Group { rot, .. } if *rot == 315.0), "{turned:?}");
+    let style = v.new_styles().into_iter().find(|s| s.color.starts_with("rgba(192, 192, 192, 0.5")).expect("half-transparent silver");
+    assert!(style.font.contains("Calibri"));
+}
