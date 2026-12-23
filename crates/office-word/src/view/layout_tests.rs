@@ -205,6 +205,81 @@ fn page_borders_are_drawn_on_the_pages_the_section_says() {
     assert!(red(&mut v, &mut host, 1).is_empty());
 }
 
+/// The paths drawn around the first page, each with its color and how far it goes: left, top, right, bottom.
+fn art_around(v: &mut WordView, host: &mut FixedMeasurer) -> Vec<(String, [f64; 4])> {
+    let far = |d: &str| {
+        let n: Vec<f64> = d.split(|c: char| c.is_alphabetic() || c == ' ').filter_map(|n| n.parse().ok()).collect();
+        let (x, y): (Vec<f64>, Vec<f64>) = n.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).unzip();
+        let (least, most) =
+            (|v: &[f64]| v.iter().copied().fold(f64::MAX, f64::min), |v: &[f64]| v.iter().copied().fold(f64::MIN, f64::max));
+        [least(&x), least(&y), most(&x), most(&y)]
+    };
+    let paths = v.paint(host, 0).items.into_iter();
+    let path = |i| if let Item::Path { d, fill, stroke, .. } = i { Some((fill.or(stroke)?, far(&d))) } else { None };
+    paths.filter_map(path).collect()
+}
+
+fn bordered(sides: &str) -> Vec<u8> {
+    markup(
+        &para("Body"),
+        Some(&LETTER.replace("</w:sectPr>", &format!(r#"<w:pgBorders w:offsetFrom="page">{sides}</w:pgBorders></w:sectPr>"#))),
+    )
+}
+
+#[test]
+fn a_page_border_of_art_is_its_pictures_all_around() {
+    let sides = |name: &str, color: &str| {
+        let side = |s: &str| format!(r#"<w:{s} w:val="{name}" w:sz="18" w:space="24" w:color="{color}"/>"#);
+        ["top", "left", "bottom", "right"].map(side).concat()
+    };
+    let (mut v, mut host) = laid_out(&bordered(&sides("basicBlackSquares", "336699")));
+    assert!(on_demand::needed(&v.doc));
+    let art = art_around(&mut v, &mut host);
+    assert_eq!(art.len(), 1, "one path for all of them");
+    // 24 px wide (its size is in points), 32 px in from the paper's edges, with 6 of 32 parts free around it.
+    assert_eq!(art[0], ("#336699".to_string(), [36.5, 36.5, 779.5, 1019.5]));
+    // Until its code is here, there's nothing, not lines as thick as the pictures.
+    on_demand::set_here(false);
+    assert!(art_around(&mut v, &mut host).is_empty() && on_demand::wanted());
+    assert!(!v.paint(&mut host, 0).items.iter().any(|i| matches!(i, Item::Line { .. })));
+    on_demand::set_here(true);
+    // Beside lines, and by itself.
+    let mixed = r#"<w:top w:val="hearts" w:sz="12" w:space="10"/><w:left w:val="single" w:sz="8" w:space="10" w:color="C00000"/>"#;
+    let (mut v, mut host) = laid_out(&bordered(mixed));
+    let art = art_around(&mut v, &mut host);
+    assert!(art.len() == 1 && art[0].1[3] < 30.0, "{art:?}");
+    assert_eq!(v.paint(&mut host, 0).items.iter().filter(|i| matches!(i, Item::Line { .. })).count(), 1);
+    // Lines and names that aren't Word's stay lines, no thicker than those.
+    for name in ["thinThickSmallGap", "dotDash", "doubleWave", "nothingLikeIt"] {
+        let (mut v, mut host) = laid_out(&bordered(&sides(name, "336699")));
+        assert!(art_around(&mut v, &mut host).is_empty(), "{name}");
+        let thick = |i: Item| if let Item::Line { w, .. } = i { Some(w) } else { None };
+        let lines: Vec<f64> = v.paint(&mut host, 0).items.into_iter().filter_map(thick).collect();
+        assert!(lines.len() == 4 && lines.iter().all(|w| *w <= 9.0), "{name} {lines:?}");
+    }
+}
+
+#[test]
+fn every_page_border_word_names_has_its_picture() {
+    let names: Vec<_> = border_art::names().collect();
+    assert_eq!(names.len(), 165);
+    for name in names {
+        let art = border_art::Art { name: name.to_string(), size: 20.0, color: "#000000".into() };
+        let items = border_art::paint(&[0; 4].map(|_| Some(art.clone())), (0.0, 0.0, 400.0, 300.0)).unwrap();
+        assert!(!items.is_empty(), "{name}");
+        for i in items {
+            let Item::Path { d, fill, stroke, sw, .. } = i else { panic!("{name}") };
+            let n: Vec<f64> = d.split(|c: char| c.is_alphabetic() || c == ' ').filter_map(|n| n.parse().ok()).collect();
+            assert!(n.len() >= 4 && n.len().is_multiple_of(2), "{name}: {d}");
+            // (Curves are drawn inside their handles.)
+            assert!(n.as_chunks::<2>().0.iter().all(|p| p[0] > -6.0 && p[0] < 406.0 && p[1] > -6.0 && p[1] < 306.0), "{name}: {d}");
+            let color = fill.as_ref().or(stroke.as_ref()).unwrap();
+            assert!(color.len() == 7 && color[1..].chars().all(|c| c.is_ascii_hexdigit()), "{name}: {color}");
+            assert_eq!(stroke.is_some(), sw > 0.0, "{name}");
+        }
+    }
+}
+
 #[test]
 fn line_numbers_are_drawn_beside_the_lines_word_counts() {
     // Every second line, starting again on each page, a quarter inch left of the text.

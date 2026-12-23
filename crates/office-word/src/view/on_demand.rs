@@ -22,6 +22,7 @@ use office_engine::display::{r, Item};
 use office_engine::para::Ctx;
 use office_slides::view::{through, Area, Graphics, ShapeArt};
 
+use super::border_art;
 use super::commands::image_size;
 use super::drawings::Shapes;
 use super::resolve::resolved_latex_spec;
@@ -114,7 +115,7 @@ on_demand! {
     }
 
     /// A picture that's more than a rectangle: cut to `shape`'s outline, with that one's shadow and line.
-    fn framed(doc: &Document, ctx: &mut Ctx, part: &str, shape: &Element, area: Area, picture: Item) -> Vec<Item>, else vec![picture];
+    fn cut_out(doc: &Document, ctx: &mut Ctx, part: &str, shape: &Element, area: Area, picture: Item) -> Vec<Item>, else vec![picture];
     {
         // (Drawn as if it were filled, for its outline and the shadow of all of it.)
         let Some(art) = outline(doc, ctx, part, shape, area) else { return vec![picture] };
@@ -146,6 +147,14 @@ on_demand! {
     fn equation_paths(key: u64, scale: f64, layout: &office_math::Layout) -> office_math::CachedPaths, else Rc::new([]);
     {
         office_math::cached_paths(key, scale, layout)
+    }
+
+    /// A page's borders when they're made of pictures. `None` for a name that isn't one's.
+    fn border_art(
+        sides: &[Option<border_art::Art>; 4], edges: (f64, f64, f64, f64)
+    ) -> Option<Vec<Item>>, else Some(Vec::new());
+    {
+        border_art::paint(sides, edges)
     }
 
     /// The LaTeX of an equation in Office Math, and whether it's on a line of its own.
@@ -188,10 +197,16 @@ pub(super) fn placeholder(w: f64, h: f64) -> Vec<Item> {
 /// It may say yes to a document that turns out not to.
 pub fn needed(doc: &Document) -> bool {
     let body = match &doc.body {
-        Body::Flow { blocks } => any(blocks),
+        Body::Flow { blocks } => any(blocks) || blocks.iter().any(|b| matches!(b, Block::Paragraph(p) if framed(p.origin.get(), "pPr"))),
         _ => false,
-    };
+    } || framed(doc.origin.get(), "body");
     body || crate::word(doc).is_some_and(|w| w.headers.iter().any(|s| any(&s.blocks)) || w.notes.iter().any(|n| any(&n.blocks)))
+}
+
+/// Whether the section that `inside` of an element ends has pictures around its pages.
+fn framed(el: Option<&Element>, inside: &str) -> bool {
+    let borders = el.and_then(|e| e.path(ns::W, &[inside, "sectPr", "pgBorders"]));
+    borders.is_some_and(|b| b.elements().any(|side| super::extras::art(side).is_some()))
 }
 
 fn any(blocks: &[Block]) -> bool {
