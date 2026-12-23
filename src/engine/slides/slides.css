@@ -42,7 +42,8 @@
   overflow: hidden;
 }
 
-.slide-surface .im img {
+.slide-surface .im img,
+.slide-surface .im canvas {
   position: absolute;
   max-width: none;
 }

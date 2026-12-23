@@ -208,6 +208,16 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         self.sealed = kind.is_none();
     }
 
+    /// Adds what the last change brought about (a text box growing with its text) to its entry.
+    pub fn join(&mut self, steps: Vec<S>) {
+        if let Some(e) = self.group.as_mut().or(self.undo.back_mut()) {
+            self.undo_bytes = self.undo_bytes.saturating_sub(e.bytes);
+            push_steps(&mut e.steps, steps);
+            e.bytes = if e.version == 0 { 0 } else { Entry::<S, Sel>::measure(&e.steps) };
+            self.undo_bytes = self.undo_bytes.saturating_add(e.bytes);
+        }
+    }
+
     /// Marks the last entry as an undo of agents' changes.
     pub fn mark_undoes(&mut self, undoes: crate::trail::Undoes) {
         if let Some(e) = self.undo.back_mut() {

@@ -14,6 +14,7 @@ import { isMac } from '../../lib/platform'
 import { spellingMenu } from '../../lib/spelling'
 import { useEngineSelector } from '../selector'
 import { useDarkPage } from '../pageColors'
+import { usePhotos } from './photos'
 import type { Box, SlidesEngine } from './engine'
 import type { SlideSpelling } from './spelling'
 import { slideWordAt, watchSlideSpelling } from './spelling'
@@ -49,7 +50,7 @@ type Drag =
   | { kind: 'resize'; box: Box; handle: HandleName; x0: number; y0: number; next: Box; keep: boolean }
   | { kind: 'rotate'; box: Box; rot: number }
   | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number; additive: boolean }
-  | { kind: 'text'; frame: string }
+  | { kind: 'text'; x0: number; y0: number; moved: boolean }
 
 export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 40, active, onContextMenu, viewportRef, wrapperRef, onPixelScale, onOpenFrame, frameOverlay }: Props) {
   const viewport = useRef<HTMLDivElement | null>(null)
@@ -140,7 +141,23 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
   const st = engine.state
   // With a dark page, a light slide is drawn in its colors (engine/pageColors.ts).
   useDarkPage()
-  const { html, paper } = engine.screenHtml(canvasState.active)
+  const { html: drawn, paper } = engine.screenHtml(canvasState.active)
+  const html = engine.photos.html(drawn)
+  usePhotos(engine.photos, slideRef, html, px)
+  // Going from slide to slide, the next one that way is likely to be next.
+  const cameFrom = useRef(canvasState.active)
+  useEffect(() => {
+    engine.photos.editorPixels = px * window.devicePixelRatio
+    const step = Math.sign(canvasState.active - cameFrom.current)
+    cameFrom.current = canvasState.active
+    if (!step) return
+    const id = window.setTimeout(() => engine.preparePhotos(canvasState.active + step), 0)
+    return () => window.clearTimeout(id)
+  }, [engine, canvasState.active, px])
+  // In a tab that's not showing, only the slide's own photos stay.
+  useEffect(() => {
+    if (!active) engine.photos.trim(0)
+  }, [engine, active])
 
   /** A client point in slide pixels. */
   const toSlide = (cx: number, cy: number) => {
@@ -180,7 +197,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
       const inEditing = engine.doc.frameAt(p.x, p.y) === st.editing
       if (inEditing) {
         run({ cmd: 'textClick', x: p.x, y: p.y, extend: e.shiftKey, count: e.detail })
-        setDrag({ kind: 'text', frame: st.editing })
+        setDrag({ kind: 'text', x0: p.x, y0: p.y, moved: false })
         return
       }
     }
@@ -232,6 +249,9 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
           setDrag({ ...d, x1: p.x, y1: p.y })
           break
         case 'text':
+          // Until it moves, a double-click keeps the word it picked.
+          if (!d.moved && Math.hypot(p.x - d.x0, p.y - d.y0) * px <= 3) break
+          if (!d.moved) setDrag({ ...d, moved: true })
           run({ cmd: 'textDrag', x: p.x, y: p.y })
           break
       }
@@ -254,7 +274,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
       else if (d.kind === 'resize' && d.next !== d.box) run({ cmd: 'setBox', id: Number(d.box.id), x: d.next.x, y: d.next.y, w: d.next.w, h: d.next.h, rot: d.box.rot })
       else if (d.kind === 'rotate') run({ cmd: 'setBox', id: Number(d.box.id), x: d.box.x, y: d.box.y, w: d.box.w, h: d.box.h, rot: d.rot })
       else if (d.kind === 'marquee' && (Math.abs(d.x1 - d.x0) > 2 || Math.abs(d.y1 - d.y0) > 2)) run({ cmd: 'selectIn', x0: d.x0, y0: d.y0, x1: d.x1, y1: d.y1, additive: d.additive })
-      else if (d.kind === 'text') {
+      else if (d.kind === 'text' && d.moved) {
         const p = toSlide(e.clientX, e.clientY)
         run({ cmd: 'textDrag', x: p.x, y: p.y })
       }
@@ -506,7 +526,8 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
   )
 
   // The input sits at the caret, so an input method's window opens there.
-  const inputStyle: React.CSSProperties = caret && text ? { left: left + (text.x + caret[0]) * px, top: top + (text.y + caret[1]) * px, height: caret[2] * px, fontSize: Math.max(10, caret[2] * px * 0.7) } : {}
+  const at = caret && text ? turned(text, caret[0], caret[1]) : null
+  const inputStyle: React.CSSProperties = caret && at ? { left: left + at.x * px, top: top + at.y * px, height: caret[2] * px, fontSize: Math.max(10, caret[2] * px * 0.7) } : {}
 
   return (
     <div
@@ -690,6 +711,14 @@ function slideKey(e: React.KeyboardEvent, active: number, count: number, picked:
 
 function isPicture(engine: SlidesEngine, id: string) {
   return engine.elements.find((x) => x.id === id)?.type === 'image'
+}
+
+/** Where on the slide the point (`x`, `y`) of a turned box is. */
+function turned(b: { x: number; y: number; w: number; h: number; rot: number }, x: number, y: number) {
+  const a = (b.rot * Math.PI) / 180
+  const dx = x - b.w / 2
+  const dy = y - b.h / 2
+  return { x: b.x + b.w / 2 + dx * Math.cos(a) - dy * Math.sin(a), y: b.y + b.h / 2 + dx * Math.sin(a) + dy * Math.cos(a) }
 }
 
 /** A handle's place on a box `w` by `h`. */

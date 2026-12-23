@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { join, resolve } from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 import JSZip from 'jszip'
+import { commentsPdf } from '../gen/comments-pdf.mjs'
 import { launch, start, check, done, shot, signedPdf } from './harness.mjs'
 
 const ID = 's123456789'
@@ -479,7 +480,7 @@ const kinds = [
   { name: 'Word', path: DOCX, bytes: docx, type: typeDocx },
 ]
 /** About keys, and edits that are saved, moved or discarded while they're being stored. server-unsaved-races.mjs runs these, since all together would take longer than a browser test may in CI. */
-const RACES = ['keys', 'stale', 'moved', 'unread', 'rounds', 'discard', 'stuck', 'pdf', 'part', 'elsewhere', 'reload', 'cell']
+const RACES = ['keys', 'stale', 'moved', 'unread', 'rounds', 'discard', 'stuck', 'pdf', 'pdf-comments', 'part', 'elsewhere', 'reload', 'cell']
 /** Runs the parts named on the command line, or all but those. */
 const wanted = process.argv.includes('--races') ? RACES : process.argv.slice(2)
 async function part(name, run) {
@@ -1048,6 +1049,34 @@ try {
     check('a PDF’s edits that come back are saved by themselves', server.files.get(PDF) !== original && /\/Rotate 90/.test(server.files.get(PDF).toString('latin1')))
     await page.evaluate(() => sessionStorage.removeItem('autosave'))
     await crash()
+  })
+
+  await part('pdf-comments', async () => {
+    server.files.set(PDF, Buffer.from(commentsPdf, 'latin1'))
+    await openFile(PDF)
+    const view = page.locator('.view[data-active="true"]')
+    const card = view.locator('.annot-note')
+    const pick = async (name) => {
+      await page.keyboard.press('Escape')
+      await view.getByRole('button', { name }).focus()
+      await page.keyboard.press('Enter')
+      await card.waitFor()
+    }
+    await view.getByRole('button', { name: 'Note by Ada: Leave me' }).waitFor()
+    await pick('Note by Ada: At the bottom')
+    await card.getByRole('button', { name: 'Delete comment' }).click()
+    await card.waitFor({ state: 'detached' })
+    await pick('Note by Ada: Leave me')
+    await card.getByRole('button', { name: 'Edit comment' }).click()
+    await card.locator('textarea').fill('NOTEEDIT')
+    await page.keyboard.press('Control+Enter')
+    await storedUntil((s) => s.edits.includes('NOTEEDIT') && s.edits.includes('removeMarks') && s.holds.some((h) => h.placed), 'both comment edits are stored')
+    await crash(PDF)
+    await view.getByRole('button', { name: 'Note by Ada: NOTEEDIT' }).waitFor()
+    check('PDF comments: the edit is back, and the deleted one gone', (await view.getByRole('button', { name: /At the bottom/ }).count()) === 0)
+    await page.evaluate(() => window.__workspace.useWorkspace.getState().save(window.__workspace.useWorkspace.getState().activeId))
+    const saved = server.files.get(PDF).toString('latin1')
+    check('PDF comments: saved on the server', saved.includes('NOTEEDIT') && !saved.includes('At the bottom'))
   })
 
   await part('csv', async () => {
