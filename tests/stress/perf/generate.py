@@ -1356,7 +1356,9 @@ with open(os.path.join(out, "formula-markup.xlsx"), "wb") as f:
 # 4. Heavy PowerPoint deck (120 slides, theme/master/layout, shapes, styled
 #    text, tables, embedded PNG images, speaker notes)
 # ---------------------------------------------------------------------------
-def build_large_deck(num_slides=120, charts=False, labels=False):
+def build_large_deck(num_slides=120, charts=False, labels=False, styled=False):
+    """`styled` is the look many company templates have: gradients, in text too, soft shadows, cropped
+    pictures, one of them gray, hatched cells and arrows."""
     P = "http://schemas.openxmlformats.org/presentationml/2006/main"
     A = "http://schemas.openxmlformats.org/drawingml/2006/main"
     PRES_CT = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
@@ -1408,6 +1410,13 @@ def build_large_deck(num_slides=120, charts=False, labels=False):
         '</p:sldMaster>'
     )
 
+    if styled:
+        master_xml = master_xml.replace(
+            '<a:solidFill><a:srgbClr val="F8FAFC"/></a:solidFill>',
+            '<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FFFFFF"/></a:gs><a:gs pos="100000"><a:srgbClr val="DBE7F3"/></a:gs></a:gsLst>'
+            '<a:path path="circle"><a:fillToRect l="50000" t="50000" r="50000" b="50000"/></a:path></a:gradFill>',
+        )
+
     layout_xml = (
         f'{DECL}<p:sldLayout xmlns:p="{P}" xmlns:a="{A}" xmlns:r="{R}" type="blank">'
         '<p:cSld name="Blank"><p:spTree>'
@@ -1437,12 +1446,23 @@ def build_large_deck(num_slides=120, charts=False, labels=False):
 
     def shape_box(sid, name, x, y, cx, cy, fill_hex, text_paras, geom="roundRect"):
         paras_xml = "".join(text_paras)
+        fill = f'<a:solidFill><a:srgbClr val="{fill_hex}"/></a:solidFill>'
+        effects = ""
+        if styled:
+            fill = (
+                f'<a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:srgbClr val="{fill_hex}"/></a:gs><a:gs pos="100000"><a:srgbClr val="{fill_hex}">'
+                '<a:lumMod val="85000"/></a:srgbClr></a:gs></a:gsLst><a:lin ang="5400000" scaled="0"/></a:gradFill>'
+            )
+            effects = (
+                '<a:effectLst><a:outerShdw blurRad="50800" dist="38100" dir="2700000" algn="tl" rotWithShape="0">'
+                '<a:prstClr val="black"><a:alpha val="40000"/></a:prstClr></a:outerShdw></a:effectLst>'
+            )
         return (
             f'<p:sp><p:nvSpPr><p:cNvPr id="{sid}" name="{name}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>'
             f'<p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>'
             f'<a:prstGeom prst="{geom}"><a:avLst/></a:prstGeom>'
-            f'<a:solidFill><a:srgbClr val="{fill_hex}"/></a:solidFill>'
-            f'<a:ln w="12700"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:ln></p:spPr>'
+            f'{fill}'
+            f'<a:ln w="12700"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:ln>{effects}</p:spPr>'
             f'<p:txBody><a:bodyPr wrap="square" lIns="91440" tIns="45720" rIns="91440" bIns="45720"/><a:lstStyle/>{paras_xml}</p:txBody></p:sp>'
         )
 
@@ -1550,9 +1570,25 @@ def build_large_deck(num_slides=120, charts=False, labels=False):
                 '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>'
             )
 
+        if styled:
+            shapes[-1] = shapes[-1].replace('<a:ext cx="5562600" cy="2590800"/></a:xfrm><a:prstGeom prst="rect">', '<a:ext cx="5562600" cy="2590800"/></a:xfrm><a:prstGeom prst="roundRect">')
+            shapes.append(
+                '<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="35" name="Arrow"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>'
+                '<p:spPr><a:xfrm><a:off x="2209800" y="4267200"/><a:ext cx="152400" cy="0"/></a:xfrm><a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom>'
+                f'<a:ln w="19050"><a:solidFill><a:srgbClr val="{accent}"/></a:solidFill><a:tailEnd type="triangle"/></a:ln></p:spPr></p:cxnSp>'
+            )
+
         # Every 3rd slide gets a 4x5 table
         if s % 3 == 0:
             shapes.append(slide_table(40, 457200, 4800600, 5562600, 1752600, s))
+
+        if styled:
+            stops = '<a:gs pos="0"><a:srgbClr val="FFFFFF"/></a:gs><a:gs pos="100000"><a:srgbClr val="FDE68A"/></a:gs>'
+            hatch = '<a:pattFill prst="wdUpDiag"><a:fgClr><a:srgbClr val="1F4E79"/></a:fgClr><a:bgClr><a:srgbClr val="2E6496"/></a:bgClr></a:pattFill>'
+            shapes[0] = shapes[0].replace('b="1"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>', f'b="1"><a:gradFill><a:gsLst>{stops}</a:gsLst><a:lin ang="0"/></a:gradFill>')
+            shapes = [x.replace('<a:tcPr><a:solidFill><a:srgbClr val="1F4E79"/></a:solidFill>', f"<a:tcPr>{hatch}") for x in shapes]
+            if s == 4:
+                shapes = [x.replace('<a:blip r:embed="rIdImg"/>', '<a:blip r:embed="rIdImg"><a:grayscl/></a:blip>') for x in shapes]
 
         if labels:
             shapes = [
@@ -1713,6 +1749,8 @@ with open(os.path.join(out, "photo-deck.pptx"), "wb") as f:
     with zipfile.ZipFile(f, "w", zipfile.ZIP_STORED) as deck:
         for name, data in parts.items():
             deck.writestr(name, data)
+with open(os.path.join(out, "styled-deck.pptx"), "wb") as f:
+    f.write(build_large_deck(12, styled=True))
 with open(os.path.join(out, "replace-deck.pptx"), "wb") as f:
     f.write(build_large_deck(20, labels=True))
 with open(os.path.join(out, "chart-slide.pptx"), "wb") as f:

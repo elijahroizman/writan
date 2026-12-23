@@ -26,6 +26,8 @@ export interface WorkerRpcOptions<Res extends { id: number }> {
 
 export interface WorkerRpcClient<Req extends { id: number }, Res extends { id: number }> {
   call(request: DistributiveOmit<Req, 'id'>, transfers?: Transferable[], signal?: AbortSignal): Promise<Res>
+  /** Starts the worker ahead of a call that's sure to come soon. It ends as any other does if none does. */
+  start(): void
   dispose(reason?: unknown): void
 }
 
@@ -123,6 +125,10 @@ export function createWorkerRpc<Req extends { id: number }, Res extends { id: nu
           reject(err)
         }
       })
+    },
+    start() {
+      ensureWorker()
+      scheduleIdle()
     },
     dispose(reason) {
       failAll(reason ?? new DOMException('Worker client disposed', 'AbortError'))

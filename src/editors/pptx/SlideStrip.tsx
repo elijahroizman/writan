@@ -5,6 +5,7 @@ import { usePlaces } from '../../collab/state'
 import { panelWidth } from '../../components/Workbench'
 import { isMac } from '../../lib/platform'
 import { transitionLabel } from './transitions'
+import { webKit } from '../../engine/host'
 import type { SlideInfo, SlidesEngine } from '../../engine/slides/engine'
 import { SlideImage } from '../../engine/slides/SlideImage'
 
@@ -137,11 +138,27 @@ export const SlideStrip = memo(function SlideStrip({
 
   useEffect(() => () => dragCleanupRef.current?.(), [])
 
+  // The slide itself shows first, with its own thumbnail, which is the same drawing. The other
+  // thumbnails in view are drawn a frame after it, and the ones just past them a frame later.
+  const [stage, setStage] = useState(0)
+  useEffect(() => {
+    if (stage === 2) return
+    let timer = 0
+    const raf = requestAnimationFrame(() => (timer = window.setTimeout(() => setStage(stage + 1), 0)))
+    return () => {
+      cancelAnimationFrame(raf)
+      clearTimeout(timer)
+    }
+  }, [stage])
+  const overscan = stage === 2 ? OVERSCAN : 0
+
   const count = slides.length
-  const rawStart = count ? Math.floor(Math.max(0, view.top - LIST_PAD_TOP) / stride) - OVERSCAN : 0
-  const rawEnd = count ? Math.ceil(Math.max(0, view.top + view.height - LIST_PAD_TOP) / stride) + OVERSCAN : -1
+  const rawStart = count ? Math.floor(Math.max(0, view.top - LIST_PAD_TOP) / stride) - overscan : 0
+  const rawEnd = count ? Math.ceil(Math.max(0, view.top + view.height - LIST_PAD_TOP) / stride) + overscan : -1
   const start = count ? Math.max(0, Math.min(count - 1, rawStart)) : 0
   const end = count ? Math.max(start, Math.min(count - 1, rawEnd)) : -1
+  // A deck this short has nearly all its thumbnails there wherever the strip is (pptx.css).
+  const kept = webKit && overscan > 0 && count <= Math.ceil(view.height / stride) + 2 * overscan
   const paddingTop = LIST_PAD_TOP + start * stride
   const paddingBottom = count ? LIST_PAD_BOTTOM + Math.max(0, count - 1 - end) * stride : LIST_PAD_BOTTOM
 
@@ -249,8 +266,12 @@ export const SlideStrip = memo(function SlideStrip({
           )}
           <PeerDots peers={peers} />
         </span>
-        <div className="slide-thumb">
-          <SlideImage engine={engine} index={i} revision={slide.revision} width={thumbWidth} lazy={false} />
+        <div className={kept ? 'slide-thumb kept' : 'slide-thumb'}>
+          {stage || i === activeIndex ? (
+            <SlideImage engine={engine} index={i} revision={slide.revision} width={thumbWidth} lazy={false} />
+          ) : (
+            <div className="slide-preview" style={{ width: thumbWidth, height: thumbHeight }} />
+          )}
         </div>
       </div>,
     )

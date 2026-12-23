@@ -4,6 +4,7 @@
 //
 // PROP_CASES and PROP_SEED tune the runs (see prop.mjs).
 
+import { crc32, inflateSync } from 'node:zlib'
 import './ts-loader.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -989,6 +990,13 @@ test('MediaCache enforces byte and entry budgets with LRU eviction and Blob URL 
     cache.dispose()
     assert.equal(cache.urlCount, 0)
     assert.equal(cache.urlBytes, 0)
+    // A dark page's shadow doesn't take a big picture of the slide it's on away, which would draw it again for ever.
+    const slide = new MediaCache((id) => blobs.get(id) ?? null, undefined, 900, 10)
+    const shown = slide.renderPinned((url) => ['a', 'b', 'c'].map(url))
+    assert.ok(slide.beside('shadow:000000,1,9,9,2,0,0,1'))
+    assert.ok(shown.every((u) => !revoked.includes(u)), revoked.join())
+    assert.deepEqual(slide.takeLateIds(), [])
+    slide.dispose()
   } finally {
     URL.createObjectURL = origCreate
     URL.revokeObjectURL = origRevoke
@@ -1128,6 +1136,169 @@ test('an equation’s paths are text on a dark page, a shape’s are a fill', ()
   const out = darkHtml(html, DARK)
   assert.ok(out.includes(`<path class="ik" fill="${mapCss('#000000', 'ink', DARK)}"`), out)
   assert.ok(out.includes(`<path d="M0 0" fill="${mapCss('#000000', 'fill', DARK)}"`), out)
+})
+
+const { deflatedPixels, recolorPixels, recoloredSize } = await load('lib/images/recolor.ts')
+const { mediaOf, pictureOf } = await load('engine/media.ts')
+
+test('recolors pictures as PowerPoint does', async () => {
+  const shown = (how, ...px) => {
+    const data = Uint8ClampedArray.from(px.flatMap((c) => [...c, 200]))
+    recolorPixels(data, how)
+    assert.ok(px.every((_, i) => data[i * 4 + 3] === 200), 'as clear as they were')
+    return px.map((_, i) => [...data.subarray(i * 4, i * 4 + 3)])
+  }
+  // A photo's colors, and what PowerPoint's PDF of the sweep's psi-ocular has for them.
+  assert.deepEqual(shown('lum,18,0', [125, 118, 102], [4, 4, 4], [250, 9, 9]), [[171, 164, 148], [50, 50, 50], [255, 55, 55]])
+  // Half of the brightness goes before the contrast: a washed-out black is gray and white stays white.
+  assert.deepEqual(shown('lum,70,-70', [0, 0, 0], [255, 255, 255]), [[205, 205, 205], [255, 255, 255]])
+  assert.deepEqual(shown('lum,0,50', [128, 64, 192]), [[128, 0, 255]])
+  // The blues that tell its weights from others, and that it rounds gray down.
+  assert.deepEqual(shown('gray;bi,50', [2, 167, 223], [0, 147, 190], [0, 126, 229], [9, 74, 178]), [[255, 255, 255], [0, 0, 0], [0, 0, 0], [0, 0, 0]])
+  assert.deepEqual(shown('gray', [255, 255, 255], [0, 0, 0], [2, 167, 223]), [[255, 255, 255], [0, 0, 0], [135, 135, 135]])
+  assert.deepEqual(shown('bi,100', [255, 255, 255], [254, 255, 255]), [[255, 255, 255], [0, 0, 0]])
+  assert.deepEqual(shown('duo,102030,FFFFFF', [0, 0, 0], [255, 255, 255], [128, 128, 128]), [[16, 32, 48], [255, 255, 255], [136, 144, 152]])
+  assert.deepEqual(shown('newer,1', [1, 2, 3]), [[1, 2, 3]])
+  assert.deepEqual([recoloredSize(300, 200), recoloredSize(8192, 4096)], [{ width: 300, height: 200 }, { width: 2896, height: 1448 }])
+  // For a PDF, an opaque one is only its channels: one when it's gray.
+  const canvas = (...px) => ({ getImageData: (_, y, w, h) => ({ data: Uint8ClampedArray.from(px.flat()).subarray(y * w * 4, (y + h) * w * 4) }) })
+  const strip = await deflatedPixels(canvas([9, 9, 9, 255], [7, 7, 7, 255]), 1, 2)
+  assert.deepEqual([...strip.subarray(0, 13)], [...Buffer.from('WDF1'), 1, 0, 0, 0, 2, 0, 0, 0, 1])
+  assert.deepEqual([...inflateSync(strip.subarray(13))], [9, 7])
+  assert.deepEqual([...inflateSync((await deflatedPixels(canvas([9, 8, 7, 255]), 1, 1)).subarray(13))], [9, 8, 7])
+  assert.equal(await deflatedPixels(canvas([9, 9, 9, 254]), 1, 1), undefined)
+  const id = mediaOf({ t: 'image', media: 'recolor:gray;lum,18,0|ppt/media/a|b.png' })
+  assert.deepEqual([pictureOf(id), pictureOf('a|b')], [{ id: 'ppt/media/a|b.png', recolor: 'gray;lum,18,0' }, { id: 'a|b' }])
+})
+
+const { itemsHtml } = await load('engine/paint.ts')
+const { host } = await load('engine/host.ts')
+const { parseGradient, gradientAt } = await load('engine/gradient.ts')
+
+test('a gradient that fills a line is ink on a dark page, a shape’s is a fill', () => {
+  const rect = { t: 'rect', x: 0, y: 0, w: 3, h: 4, fill: 'linear-gradient(90deg,#ffffff 0%,#000000 100%)' }
+  const shape = itemsHtml([{ t: 'group', x: 1, y: 2, w: 3, h: 4, path: 'M0 0L3 4Z', items: [rect] }], {}, () => undefined)
+  // As crates/office-engine/src/html.rs writes them.
+  assert.equal(shape, `<div class="gr" style="left:1px;top:2px;width:3px;height:4px;clip-path:path('M0 0L3 4Z')"><div class="rc" style="left:0px;top:0px;width:3px;height:4px;background:${rect.fill}"></div></div>`)
+  const line = itemsHtml([{ t: 'group', x: 0, y: 0, w: 3, h: 4, path: 'M0 0L3 4', sw: 1.5, dash: 'dash', line: true, items: [rect] }], {}, () => undefined)
+  assert.equal(
+    line,
+    `<div class="gr" style="left:0px;top:0px;width:3px;height:4px;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%223%22 height=%224%22%3E%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%221.5%22 stroke-dasharray=%226 4%22 d=%22M0 0L3 4%22/%3E%3C/svg%3E') 0 0/3px 4px no-repeat"><div class="rc ik" style="left:0px;top:0px;width:3px;height:4px;background:${rect.fill}"></div></div>`,
+  )
+  // Effects, as crates/office-engine/src/html.rs has them in its test.
+  const at = { t: 'group', x: 0, y: 0, w: 9, h: 9 }
+  const effects = itemsHtml(
+    [
+      { ...at, tint: '#abcdef', blur: 2.5, m: [1.02, 0, 0, 1, 3, 4], items: [
+        { t: 'path', x: 0, y: 0, d: 'M0 0L9 9', fill: '#000' },
+        { t: 'text', x: 0, y: 239.1, w: 10, s: 1, text: 'cast' },
+        { t: 'image', x: 1, y: 2, w: 80, h: 50, media: 'm1', crop: [0.2, 0, 0, 0] },
+      ] },
+      { ...at, x: 1, tint: '#abcdef', blur: 2.5, alpha: 0.4, m: [1, 0, 0, 1, 3, 4], items: [
+        { t: 'path', x: 0, y: 0, d: 'M0 0L9 9', fill: '#111' },
+        { t: 'path', x: 1, y: 2, d: 'M0 0', stroke: '#111', sw: 1.5, dash: 'dash' },
+      ] },
+      { ...at, x: 2, w: 90, h: 40.5, tint: '#abcdef', blur: 1.78, alpha: 0.4, round: [0.67, 8.67, 6.67], m: [1.02, 0, 0, 1, 3, 4], items: [] },
+      { ...at, w: 90, h: 40, ink: ['linear-gradient(90deg,#fff 10%,#000 90%)', 9], items: [{ t: 'text', x: 9, y: 29.1, w: 10, s: 1, text: 'ink' }] },
+      { ...at, path: 'M0 0H1V1H0Z', tile: 8, items: [] },
+      { ...at, fade: [0, 0, 0.5, 0.35, 0], items: [] },
+      { ...at, path: 'M0 0L9 9Z', soft: 8, items: [] },
+    ],
+    { prefix: 'w0_', top: (_, y) => (y > 99 ? 229.86 : 19.87) },
+    () => 'blob:ok',
+  )
+  const rust = readText(new URL('../../crates/office-engine/src/html.rs', import.meta.url), 'utf8')
+  const wanted = (name) => [...new RegExp(`const ${name}: &str = concat!\\(([^]*?)\\n    \\);`).exec(rust)[1].matchAll(/"((?:[^"\\]|\\.)*)",/g)].map((m) => m[1].replaceAll('\\"', '"')).join('')
+  assert.equal(effects, wanted('EFFECTS'))
+  // For WebKit, a box's shadow is a picture too.
+  host.boxShadows = false
+  const box = { ...at, x: 2, w: 90, h: 40.5, tint: '#abcdef', blur: 1.78, alpha: 0.4, round: [0.67, 8.67, 6.67], m: [1.02, 0, 0, 1, 3, 4], items: [] }
+  assert.equal(itemsHtml([box], { prefix: 'w0_', top: () => 0 }, () => undefined), wanted('BOX_PICTURE'))
+  const made = (it) => itemsHtml([it], { prefix: 'w0_', top: () => 0 }, () => 'blob:s')
+  assert.equal(made(box), wanted('BOX_MADE'))
+  assert.equal(made({ ...box, h: 20 }), wanted('BOX_MADE_WHOLE'))
+  // A dark page has one in its own color.
+  assert.equal(darkHtml(made(box), DARK, 'ink', (id) => `blob:${id.length}`), made(box).replaceAll('abcdef', mapCss('#abcdef', 'fill', DARK).slice(1)).replace('blob:s', 'blob:43'))
+  host.boxShadows = true
+  // On a dark page a shadow is dark, as the text over it is light.
+  assert.ok(darkHtml('<span class="w0_1" style="left:0px;top:0px;color:#dddddd;background:none">cast</span>', DARK).includes(`;color:${mapCss('#dddddd', 'fill', DARK)};background:none"`))
+  assert.ok(darkHtml('<div class="rc" style="left:0px;box-shadow:9px 0 4px;color:#dddddd"></div>', DARK).includes(`;color:${mapCss('#dddddd', 'fill', DARK)}"`))
+  const picture = (color) => `<div class="rc" style="left:0px;background:url('data:image/svg+xml,%3Csvg%3E%3Cg color=%22%23${color}%22%3E') 0 0/9px 9px no-repeat"></div>`
+  assert.equal(darkHtml(picture('dddddd'), DARK), picture(mapCss('#dddddd', 'fill', DARK).slice(1)))
+  // Text filled with a gradient is ink, whatever it says.
+  const inked = (css, text) => `<span class="w0_1" style="left:0px;color:transparent;background:${css} 0px -9px/90px 40px no-repeat;-webkit-background-clip:text">${text}</span>`
+  const gray = 'linear-gradient(90deg,#000000 10%,rgba(0,0,0,0.5) 90%)'
+  assert.equal(darkHtml(inked(gray, gray), DARK), inked(mapCss(gray, 'ink', DARK), gray))
+  const lineShadow = darkHtml('<path class="sh" fill="none" d="M0 0" stroke="#000000"/>', DARK)
+  assert.ok(lineShadow.includes(`fill="none" d="M0 0" stroke="${mapCss('#000000', 'fill', DARK)}"`), lineShadow)
+  const [white, black] = [(role) => mapCss('#ffffff', role, DARK), (role) => mapCss('#000000', role, DARK)]
+  assert.ok(darkHtml(shape, DARK).includes(`(90deg,${white('fill')} 0%,${black('fill')} 100%)`))
+  assert.ok(darkHtml(line, DARK).includes(`(90deg,${white('ink')} 0%,${black('ink')} 100%)`))
+})
+
+test('a blurred edge falls off as a Gaussian does', async () => {
+  const { blurAlpha } = await load('engine/blur.ts')
+  const [w, h] = [80, 30]
+  for (const deviation of [1.8, 3, 5]) {
+    const px = new Uint8ClampedArray(w * h * 4)
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) px[(y * w + x) * 4 + 3] = x >= 40 ? 255 : 0
+    const alpha = blurAlpha((y, rows) => px.subarray(y * w * 4, (y + rows) * w * 4), w, h, deviation)
+    const at = (x) => alpha[15 * w + x] / 255
+    // Halfway at the edge between pixels 39 and 40, 16% one deviation out and 2% two out.
+    for (const [away, want] of [[0, 0.5], [1, 0.159], [-1, 0.841], [2, 0.023]]) {
+      const x = 39.5 - away * deviation
+      const got = at(Math.floor(x)) + (at(Math.ceil(x)) - at(Math.floor(x))) * (x % 1)
+      assert.ok(Math.abs(got - want) < 0.025, `${deviation}: ${got} at ${away}, not ${want}`)
+    }
+  }
+})
+
+test('a box\'s shadow is only stretched between its corners', async () => {
+  const { boxCoverage } = await load('engine/shadows.ts')
+  const row = ({ alpha, width }, y) => [...alpha.subarray(y * width, (y + 1) * width)]
+  const [small, big] = [boxCoverage(80, 70, [12, 9, 6], 4, 1), boxCoverage(200, 150, [12, 9, 6], 4, 1)]
+  for (const y of [0, 5, 12, 20, 34]) {
+    assert.deepEqual(row(big, y).slice(0, 36), row(small, y).slice(0, 36))
+    assert.deepEqual(row(big, 149 - y).toReversed(), row(big, y))
+  }
+  assert.deepEqual(row(big, 75), row(big, 40))
+  assert.equal(big.alpha[75 * 200 + 100], 255)
+})
+
+test('a made shadow is a PNG of the box, blurred', async () => {
+  const { shadowPicture } = await load('engine/shadows.ts')
+  const { bytes } = shadowPicture('shadow:336699,0.5,100,60,10,0,0,2')
+  const view = new DataView(bytes.buffer)
+  const chunks = {}
+  for (let at = 8; at < bytes.length; at += view.getUint32(at) + 12) {
+    const size = view.getUint32(at)
+    chunks[String.fromCharCode(...bytes.subarray(at + 4, at + 8))] = bytes.subarray(at + 8, at + 8 + size)
+    assert.equal(view.getUint32(at + 8 + size), crc32(bytes.subarray(at + 4, at + 8 + size)))
+  }
+  const [w, h] = [new DataView(chunks.IHDR.buffer, chunks.IHDR.byteOffset).getUint32(0), new DataView(chunks.IHDR.buffer, chunks.IHDR.byteOffset).getUint32(4)]
+  // It checks the stream's sum itself.
+  const rows = inflateSync(chunks.IDAT)
+  assert.deepEqual([w, h, rows.length], [60, 36, 61 * 36])
+  assert.deepEqual([...chunks.PLTE.subarray(765)], [0x33, 0x66, 0x99])
+  const at = (x, y) => chunks.tRNS[rows[Math.floor(y * 0.6) * 61 + 1 + Math.floor(x * 0.6)]] / 255
+  assert.ok(Math.abs(at(50, 30) - 0.5) < 0.01 && at(1, 30) < 0.01 && Math.abs(at(10, 30) - 0.25) < 0.09, `${at(50, 30)} ${at(10, 30)}`)
+  assert.equal(shadowPicture('shadow:336699,0.5,4000,4000,10,0,0,2'), null)
+  assert.equal(shadowPicture('shadow:zz,0.5,40,40,10,0,0,2'), null)
+})
+
+test('gradients read back from their CSS have its colors', () => {
+  const at = (css, x, y) => gradientAt(parseGradient(css, 200, 100), x, y).map((v) => Math.round(v * 100) / 100)
+  assert.deepEqual(at('linear-gradient(90deg,#ff0000 0%,#0000ff 100%)', 50, 7), [191.25, 0, 63.75, 1])
+  assert.deepEqual(at('linear-gradient(180deg,#ff0000 50%,#0000ff 100%)', 50, 20), [255, 0, 0, 1])
+  // From corner to corner.
+  assert.deepEqual(at('linear-gradient(135deg,rgba(0, 0, 0, 0) 0%,#ffffff 100%)', 200, 100), [255, 255, 255, 1])
+  assert.deepEqual(at('linear-gradient(135deg,rgba(0, 0, 0, 0) 0%,#ffffff 100%)', 100, 50), [127.5, 127.5, 127.5, 0.5])
+  assert.deepEqual(at('radial-gradient(circle 40px at 100px 50px,#000000 0%,#ffffff 100%)', 120, 50), [127.5, 127.5, 127.5, 1])
+  assert.deepEqual(at('radial-gradient(ellipse 100px 50px at 100px 50px,#000000 0%,#ffffff 100%)', 100, 75), [127.5, 127.5, 127.5, 1])
+  assert.deepEqual(at('radial-gradient(circle at 0% 0%,#000000 0%,#ffffff 100%)', 200, 100), [255, 255, 255, 1])
+  // Excel's data bars.
+  assert.deepEqual(at('linear-gradient(90deg, #000000 0%, #ffffff 100%)', 100, 0), [127.5, 127.5, 127.5, 1])
+  assert.equal(parseGradient('#ff0000', 200, 100), null)
 })
 
 const { renderMarkdownCore } = await load('editors/markdown/renderCore.ts')

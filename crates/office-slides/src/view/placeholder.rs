@@ -5,6 +5,7 @@
 
 use office_core::drawing::shape::SP_PR;
 use office_core::drawing::ShapeProps;
+use office_core::formats::common::{media_ref, name_pictures};
 use office_core::formats::dml::{PPR, RPR};
 use office_core::model::{Document, Frame, FrameContent, Origin, Slide, TextBody};
 use office_core::xml::{ns, Element};
@@ -28,7 +29,13 @@ pub(super) fn write_out(doc: &Document, art: &ArtSet, slide: &Slide, frame: &mut
     };
     let cascade = text::cascade(doc, art, slide, frame);
     let (bodies, lists) = (merged_body(&cascade.bodies, shrinks), merged_lists(&cascade.lists));
-    let inherited: Vec<Element> = cascade.sp_prs.iter().rev().map(|e| (*e).clone()).collect();
+    let mut inherited: Vec<Element> = cascade.sp_prs.iter().rev().map(|e| (*e).clone()).collect();
+    // Their pictures are named by the layout's or master's relationships.
+    if let Some(pkg) = &doc.package {
+        for (el, part) in inherited.iter_mut().zip(cascade.sp_parts.iter().rev()) {
+            name_pictures(el, &mut |id| super::draw::related(pkg, part, id).map(|media| media_ref(&media)));
+        }
+    }
     let style = cascade.styles.last().map(|e| (*e).clone());
     frame.placeholder = None;
 
