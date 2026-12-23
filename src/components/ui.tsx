@@ -714,7 +714,12 @@ export function Modal({
     <div
       ref={backdrop}
       className={`modal-backdrop modal-${placement} modal-dim-${dim} modal-layer-${layer} ${className}`}
-      onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}
+      onMouseDown={(e) => {
+        if (e.target !== e.currentTarget) return
+        // Or the click would take the focus from what closing gives it back to.
+        e.preventDefault()
+        onClose?.()
+      }}
     >
       {children}
     </div>

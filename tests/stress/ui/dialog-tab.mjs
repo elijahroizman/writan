@@ -55,9 +55,9 @@ try {
   await page.locator('.palette-input').waitFor()
   const palette = [...(await round('.palette', 'Shift+Tab', 3)), ...(await round('.palette', 'Tab', 4))]
   check('Tab and Shift+Tab stay in the command palette', stays(palette), palette.join())
-  await page.keyboard.press('Escape')
+  await page.locator('.modal-backdrop').click({ position: { x: 60, y: 600 } })
   await gone('.palette')
-  check('closing the palette gives the focus back too', await focused(joinButton))
+  check('a click beside the palette closes it, and gives the focus back too', await focused(joinButton))
 
   // ── Settings, opened from a document, with a menu, a dialog and a panel over it
   await open(page, join(S, 'S3-text-mixed-eol.txt'))

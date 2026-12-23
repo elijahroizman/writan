@@ -27,8 +27,8 @@ function stopsIn(root: Element): HTMLElement[] {
 
 /** Moves the focus from wherever it is to the next stop in the dialog, or the one before. */
 function tabWithin(modal: Element, back: boolean) {
-  // A panel over the dialog (the theme editor, over Settings) is part of the round.
-  const panels = [...document.querySelectorAll('[role="dialog"]:not([aria-modal])')].filter((el) => !modal.contains(el) && isShown(el) && layer(el) > layer(modal))
+  // The theme editor, a panel over Settings, is part of the round.
+  const panels = [...document.querySelectorAll('[data-theme-editor]')].filter((el) => layer(el) > layer(modal))
   const stops = [modal, ...panels].sort((a, b) => (follows(a, b) ? -1 : 1)).flatMap(stopsIn)
   const from = document.activeElement ?? document.body
   const to = back ? (stops.findLast((el) => follows(el, from)) ?? stops.at(-1)) : (stops.find((el) => follows(from, el)) ?? stops[0])

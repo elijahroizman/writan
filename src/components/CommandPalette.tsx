@@ -667,6 +667,8 @@ export function CommandPalette() {
                   id={`palette-${i}`}
                   type="button"
                   role="option"
+                  // The arrow keys choose, and Enter runs what they chose, so Tab doesn't stop here.
+                  tabIndex={-1}
                   aria-selected={i === index}
                   aria-disabled={item.disabled || undefined}
                   className={`palette-item ${i === index ? 'on' : ''} ${item.disabled ? 'disabled' : ''}`}
