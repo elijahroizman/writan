@@ -32,6 +32,13 @@ pub struct Section {
     /// A line between the columns (`w:sep`).
     #[serde(default)]
     pub column_line: bool,
+    /// Its columns go from right to left (`w:bidi`).
+    #[serde(default)]
+    pub rtl: bool,
+    /// Its footnotes go across the page in this many columns (`w15:footnoteColumns`), whatever its text
+    /// does; 0 for each under its column of text.
+    #[serde(default)]
+    pub note_columns: u32,
     /// A different header and footer on the section's first page.
     pub title_page: bool,
     /// How the section starts: `nextPage`, `continuous`, `evenPage`, `oddPage`, `nextColumn`.
@@ -81,6 +88,8 @@ impl Default for Section {
             column_space: column_space(),
             column_widths: Vec::new(),
             column_line: false,
+            rtl: false,
+            note_columns: 0,
             title_page: false,
             start: "nextPage".into(),
             headers: Vec::new(),
@@ -94,6 +103,8 @@ impl Default for Section {
         }
     }
 }
+
+const W15: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
 
 /// Word's space between columns when the file doesn't say: half an inch.
 fn column_space() -> Emu {
@@ -191,6 +202,8 @@ impl Section {
             column_space: twips(cols, "space", d.column_space),
             column_widths,
             column_line: on("sep").unwrap_or(false),
+            rtl: office_core::formats::docx::toggle(sect, "bidi").unwrap_or(false),
+            note_columns: sect.child(W15, "footnoteColumns").and_then(|c| c.attr_ns(W15, "val")).and_then(|n| n.parse().ok()).unwrap_or(0),
             title_page: office_core::formats::docx::toggle(sect, "titlePg").unwrap_or(false),
             start: sect.child(ns::W, "type").and_then(val).unwrap_or("nextPage").to_string(),
             headers: refs("headerReference"),
@@ -319,9 +332,30 @@ impl Section {
         Emu(self.page_width.0 - self.margin_left.0 - self.margin_right.0)
     }
 
-    /// Each column of text: its left edge from the left margin, and its width. One column across
-    /// the text when the section has one, or when its columns wouldn't fit.
+    /// Each column of text: its left edge from the left margin, and its width. The first is at the
+    /// right when they go from right to left.
     pub fn column_boxes(&self) -> Vec<(Emu, Emu)> {
+        let mut boxes = self.columns_across();
+        if self.rtl {
+            let text = self.text_width().0.max(0);
+            boxes.iter_mut().for_each(|b| b.0 = Emu(text - b.0 .0 - b.1 .0));
+        }
+        boxes
+    }
+
+    /// Its footnotes' columns when they go across the page, as [`Self::column_boxes`] has them.
+    pub fn note_boxes(&self) -> Vec<(Emu, Emu)> {
+        let n = self.note_columns;
+        if n == 0 {
+            Vec::new()
+        } else {
+            Section { columns: n, column_widths: Vec::new(), ..self.clone() }.column_boxes()
+        }
+    }
+
+    /// The columns from left to right. One column across the text when the section has one, or when its
+    /// columns wouldn't fit.
+    fn columns_across(&self) -> Vec<(Emu, Emu)> {
         let text = self.text_width().0.max(0);
         let whole = vec![(Emu(0), Emu(text))];
         if !self.column_widths.is_empty() {

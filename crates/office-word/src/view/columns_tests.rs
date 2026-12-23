@@ -432,8 +432,7 @@ fn text_in_uneven_columns_never_passes_its_column_and_an_edit_lays_out_as_openin
         for part in v.pages.iter().flat_map(Page::parts).filter(|q| q.section == 1) {
             let column = [384.0, 192.0][part.column as usize];
             for b in blocks.iter().filter(|b| b.top_y() < part.bottom - 0.01 && b.bottom_y() > part.top + 0.01) {
-                let BlockBox::Para(p) = b else { continue };
-                assert!(p.layout.width <= column + 0.01, "{label}: {} in a column {column} wide", p.layout.width);
+                assert!(!wider(b, 0.0, &part, column), "{label}: {:?} is wider than its column, {column}", b.path());
             }
         }
         let edited = block_widths(v, 1);
@@ -475,6 +474,22 @@ fn noted_para(text: &str, kind: &str, id: usize) -> String {
     format!(r#"<w:p><w:pPr><w:spacing w:after="0"/></w:pPr><w:r><w:t>{text}</w:t></w:r><w:r><w:{kind}Reference w:id="{id}"/></w:r></w:p>"#)
 }
 
+/// Whether what a column shows of a block, which is `dy` further down, is wider than it: a paragraph's
+/// lines there, in a content control too, or a table that starts there.
+fn wider(b: &BlockBox, dy: f64, part: &PagePart, width: f64) -> bool {
+    match b {
+        BlockBox::Para(p) => p.layout.lines.iter().any(|l| {
+            let here = dy + p.y + l.top >= part.top - 0.01 && dy + p.y + l.top < part.bottom - 0.01;
+            // (The space after a line's last word hangs over its end.)
+            let text = |f: &&office_engine::para::Frag| f.x + f.width - 12.0 > width;
+            here && l.frags.iter().any(|f| text(&f))
+        }),
+        BlockBox::Preview { y, flow, .. } => flow.blocks.iter().any(|b| wider(b, dy + y, part, width)),
+        BlockBox::Table(t) => dy + t.y >= part.top - 0.01 && b.across().is_some_and(|w| w > width + 0.01),
+        BlockBox::Empty { .. } => false,
+    }
+}
+
 /// Lays `v` out and checks that its pages are the ones made from scratch, that every line and note
 /// is above the bottom margin, and that no note is drawn over another.
 fn check_pages(v: &mut WordView, host: &mut FixedMeasurer, label: &str) {
@@ -500,7 +515,8 @@ fn check_pages(v: &mut WordView, host: &mut FixedMeasurer, label: &str) {
     assert_eq!(shape(&kept), shape(&v.pages), "{label}: laid out differently on opening");
     assert_eq!(kept_widths, widths(v), "{label}: other widths on opening");
     // Each column starts at the top of a block, or partway through one.
-    for part in v.pages.iter().flat_map(Page::parts).filter(|p| p.bottom > p.top + 0.01) {
+    // (One that notes fill, as they do from the page before, has only a little of the flow.)
+    for part in v.pages.iter().flat_map(Page::parts).filter(|p| p.bottom > p.top + 0.21) {
         let starts = |b: &BlockBox| b.top_y() <= part.top + 0.01 && b.bottom_y() > part.top + 0.01;
         assert!(v.sections[part.section].flow.blocks.iter().any(starts), "{label}: a column starts at {}", part.top);
     }
@@ -513,15 +529,29 @@ fn check_pages(v: &mut WordView, host: &mut FixedMeasurer, label: &str) {
             // (A drop cap can be left above its paragraph, though they're beside each other.)
             let blocks = s.flow.blocks.iter().filter(|b| !matches!(b, BlockBox::Para(p) if p.spec.floats));
             let mut inside = blocks.filter(|b| b.top_y() < part.bottom - 0.01 && b.bottom_y() > part.top + 0.01);
-            let wide = inside.find(|b| b.across().is_some_and(|w| w > columns[part.column as usize] + 0.01));
+            let wide = inside.find(|b| wider(b, 0.0, &part, columns[part.column as usize]));
             assert!(wide.is_none(), "{label}: {:?} is wider than its column", wide.map(BlockBox::path));
+        }
+    }
+    // Every note goes on where it stopped, to its end, across the width of the column it's in.
+    let slices: Vec<NoteSlice> = kept.iter().flat_map(|p| p.footnotes.iter().chain(&p.endnotes)).copied().collect();
+    for n in slices.iter().map(|s| s.note).collect::<std::collections::BTreeSet<_>>() {
+        let of: Vec<&NoteSlice> = slices.iter().filter(|s| s.note == n).collect();
+        let note = v.note_shown(host, n, None).unwrap();
+        assert!(of[0].top == 0.0 && of.windows(2).all(|s| s[0].bottom == s[1].top), "{label}: {of:?}");
+        assert!((of[of.len() - 1].bottom - note.flow.height).abs() < 0.01, "{label}: {of:?} of {}", note.flow.height);
+        for s in &of {
+            let part = PagePart { top: s.top, bottom: s.bottom, ..kept[0].part() };
+            let wide = note.flow.blocks.iter().find(|b| wider(b, 0.0, &part, s.width));
+            assert!(wide.is_none(), "{label}: note {n} is wider than its column: {of:?}");
         }
     }
     for (i, p) in kept.iter().enumerate() {
         let bottom = p.height - 96.0 + 0.01;
         assert!(p.parts().all(|q| q.body_y + q.content_bottom - q.top <= bottom), "{label}: text past page {i}");
         for q in p.parts().filter(|q| q.footnotes.0 < q.footnotes.1) {
-            let notes = p.footnotes[q.footnotes.0 as usize..q.footnotes.1 as usize].iter().map(|n| n.bottom - n.top).sum::<f64>();
+            let notes = p.footnotes[q.footnotes.0 as usize..q.footnotes.1 as usize].chunk_by(|a, b| a.x == b.x);
+            let notes = notes.map(|n| n.iter().map(|n| n.bottom - n.top).sum::<f64>()).fold(0.0, f64::max);
             let end = q.body_y + q.content_bottom - q.top + NOTE_SEPARATOR + notes;
             assert!(end <= q.notes_bottom + 11.0, "{label}: text over the notes on page {i}");
         }
@@ -669,14 +699,337 @@ fn a_levelled_column_has_room_for_the_header_rows_it_repeats() {
     assert!(repeats > 5, "{repeats} columns repeat the header");
 }
 
+/// A section's end with `more` after its columns: right to left, or footnotes across the page.
+fn sect_with(cols: &str, more: &str) -> String {
+    sect(cols).replace("</w:sectPr>", &format!("{more}</w:sectPr>"))
+}
+
+fn notes_across(n: u32) -> String {
+    format!(r#"<w15:footnoteColumns xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" w15:val="{n}"/>"#)
+}
+
+#[test]
+fn right_to_left_columns_start_at_the_right() {
+    let cols = r#"<w:cols w:num="2" w:equalWidth="0" w:sep="1"><w:col w:w="5760" w:space="720"/><w:col w:w="2880"/></w:cols>"#;
+    let (mut v, mut host) = laid(&format!("{}{COLUMN_BREAK}{}{}", lines("First", 4), lines("Second", 3), sect_with(cols, "<w:bidi/>")));
+    // Six and three inches of text on 8.5, with half an inch between: the wide one first, on the right.
+    let parts: Vec<PagePart> = v.pages[0].parts().collect();
+    assert_eq!((parts[0].body_x, parts[1].body_x), (96.0 + 192.0 + 48.0, 96.0));
+    let shown = texts(&mut v, &mut host, 0);
+    assert!(shown.iter().all(|t| t.0.starts_with("Second") == (t.1 < 288.0)), "{shown:?}");
+    let line = v.paint(&mut host, 0).items.into_iter().find_map(|i| if let Item::Line { x1, .. } = i { Some(x1) } else { None });
+    assert_eq!(line, Some(96.0 + 192.0 + 24.0));
+    // Saved as it was.
+    let section = v.sections[0].section.clone();
+    assert!(section.rtl && section.note_columns == 0);
+}
+
+#[test]
+fn footnotes_go_across_the_page_when_the_file_says_so() {
+    let mut host = FixedMeasurer::default();
+    let note = "note words ".repeat(120);
+    let text = |n: usize| format!("{}{}{}", lines("Line", 60), noted_para("Noted", "footnote", 1), lines("After", n));
+    let two = r#"<w:cols w:num="2" w:space="720"/>"#;
+    for n in [1, 3] {
+        let mut v = open_noted(&(text(80) + &sect_with(two, &notes_across(n))), "footnote", &[&note]);
+        check_pages(&mut v, &mut host, &format!("{n} columns of notes"));
+        // The note is referenced in the second column, and both end above it.
+        let places = note_places(&v.pages[0]);
+        let width = (624.0 - 48.0 * f64::from(n - 1)) / f64::from(n);
+        assert_eq!(places.len(), n as usize, "{places:?}");
+        assert!(places.iter().all(|p| (p.width - width).abs() < 0.1) && places[0].x == 96.0, "{places:?}");
+        let top = places.iter().map(|p| p.y + p.slice.top).fold(f64::INFINITY, f64::min);
+        assert!(places.iter().all(|p| (p.y + p.slice.top - top).abs() < 0.01), "level: {places:?}");
+        let ends: Vec<f64> = v.pages[0].parts().map(|p| p.body_y + p.content_bottom - p.top).collect();
+        assert!(ends.len() == 2 && ends.iter().all(|e| *e <= top && *e > top - 45.0), "{ends:?} above {top}");
+    }
+}
+
+#[test]
+fn a_note_that_goes_on_in_another_column_has_its_width() {
+    let mut host = FixedMeasurer::default();
+    let cols = r#"<w:cols w:num="2" w:equalWidth="0"><w:col w:w="5760" w:space="720"/><w:col w:w="2880"/></w:cols>"#;
+    let body = format!("{}{}{}{}", lines("Line", 45), noted_para("Noted", "footnote", 1), lines("After", 20), sect(cols));
+    let mut v = open_noted(&body, "footnote", &[&"note words ".repeat(300)]);
+    check_pages(&mut v, &mut host, "opened");
+    let places = note_places(&v.pages[0]);
+    assert_eq!(places.iter().map(|p| p.width).collect::<Vec<_>>(), [384.0, 192.0], "{places:?}");
+    // The first part fills its column: laid out as narrow as the second, half of it was empty.
+    let longest = |v: &mut WordView, host: &mut FixedMeasurer, x: f64| {
+        texts(v, host, 0).into_iter().filter(|t| t.0.contains("note") && t.1 == x).map(|t| t.0.len()).max()
+    };
+    let (wide, narrow) = (longest(&mut v, &mut host, places[0].x), longest(&mut v, &mut host, places[1].x));
+    assert!(wide > narrow.map(|n| n * 3 / 2), "{wide:?} letters across the first, {narrow:?} across the second");
+}
+
+#[test]
+fn columns_end_level_above_a_note_from_the_page_before() {
+    let mut host = FixedMeasurer::default();
+    let cols = r#"<w:cols w:num="2" w:space="720"/>"#;
+    // The note starts on the first page and goes on on the next, where the section ends.
+    let mut goes_on = 0;
+    for words in (100..1100).step_by(100) {
+        let text = format!("{}{}{}", lines("Line", 45), noted_para("Noted", "footnote", 1), lines("More", 62));
+        let body = format!("{text}{}{}{}", ends("Last", &sect(cols)), para("Under"), sect(ONE));
+        let mut v = open_noted(&body, "footnote", &[&"note words ".repeat(words)]);
+        check_pages(&mut v, &mut host, &format!("{words} words"));
+        let page = v.pages.iter().rfind(|p| p.section == 0).unwrap();
+        let columns: Vec<PagePart> = page.parts().filter(|p| p.section == 0 && p.content_bottom > p.top).collect();
+        if page.footnotes.first().is_some_and(|n| n.top > 0.0) && columns.len() == 2 {
+            let heights = columns.iter().map(|p| p.content_bottom - p.top).collect::<Vec<_>>();
+            // (Unless the note leaves its column no more room.)
+            let note: f64 = page.footnotes.iter().filter(|n| n.x == 96.0).map(|n| n.bottom - n.top).sum();
+            let full = heights[0] + note > 864.0 - 48.0;
+            assert!(full || (heights[0] - heights[1]).abs() < 32.0, "{words} words: {heights:?} {:?}", page.footnotes);
+            goes_on += usize::from(!full);
+        }
+    }
+    assert!(goes_on > 0, "no page had both");
+}
+
+#[test]
+fn columns_end_level_on_a_page_that_ends_with_endnotes() {
+    let mut host = FixedMeasurer::default();
+    let lines: String = (0..21).map(|i| para(&format!("Line {i}"))).collect();
+    let noted = |id: &str| format!(r#"<w:r><w:endnoteReference w:id="{id}"/></w:r></w:p>"#);
+    // Notes in the columns and after them, which all come under the text at the end.
+    let columns =
+        lines.replacen("</w:p>", &noted("1"), 1).replace("Line 20</w:t></w:r></w:p>", &format!("Line 20</w:t></w:r>{}", noted("2")));
+    let two = sect(r#"<w:type w:val="continuous"/><w:cols w:num="2" w:space="720"/>"#);
+    let last = para("After").replace("</w:p>", &noted("3")) + &sect(r#"<w:type w:val="continuous"/>"#);
+    let body = columns + &ends("End", &two) + &last;
+    let mut v = open_noted(&body, "endnote", &["one ".repeat(60).as_str(), "two", "three"]);
+    check_pages(&mut v, &mut host, "endnotes");
+    assert_eq!(v.pages.len(), 1);
+    let parts: Vec<PagePart> = v.pages[0].parts().collect();
+    let tall = |p: &PagePart| p.content_bottom - p.top;
+    assert_eq!(parts.len(), 3);
+    assert!((tall(&parts[0]) - tall(&parts[1])).abs() < 20.0, "{} and {}", tall(&parts[0]), tall(&parts[1]));
+    let end = parts[2].body_y + tall(&parts[2]);
+    let places = note_places(&v.pages[0]);
+    assert!(places.len() == 3 && places.iter().all(|n| n.y + n.slice.top >= end - 0.01), "{places:?} under {end}");
+}
+
+/// What's wrong with where the text of a page is, if anything is: off the paper, or over other text.
+fn hidden(v: &mut WordView, host: &mut FixedMeasurer) -> Option<String> {
+    for page in 0..v.page_count() {
+        let paper = v.pages[page].width;
+        // (Turned text is in a box of its own. A space at the end hangs past it.)
+        let mut at: Vec<(f64, f64, f64, String)> = Vec::new();
+        for i in v.paint(host, page).items {
+            match i {
+                Item::Text { x, y, w, text, .. } if !text.trim().is_empty() => at.push((x, x + w - 8.0, y, text)),
+                Item::Group { x, w, h, rot, .. } if rot != 0.0 && (x + w / 2.0 - h / 2.0 < -0.5 || x + w / 2.0 + h / 2.0 > paper + 0.5) => {
+                    return Some(format!("turned text is off page {page}"));
+                }
+                _ => {}
+            }
+        }
+        if let Some(t) = at.iter().find(|t| t.0 < -0.5 || t.1 > paper + 0.5) {
+            return Some(format!("{:?} is off page {page}: {:.1}..{:.1}", t.3, t.0, t.1));
+        }
+        for (k, a) in at.iter().enumerate() {
+            let over = |b: &&(f64, f64, f64, String)| (a.2 - b.2).abs() < 11.0 && a.0 < b.1 - 0.5 && b.0 < a.1 - 0.5;
+            if let Some(b) = at[k + 1..].iter().find(over) {
+                return Some(format!("{:?} covers {:?} on page {page} at {:.1},{:.1}", a.3, b.3, a.0, a.2));
+            }
+        }
+    }
+    None
+}
+
+/// A character for a cell to be found by. (A narrow cell breaks words up.)
+fn mark(id: u32) -> char {
+    char::from_u32(0x4E00 + id).unwrap()
+}
+
+/// A table of any width, with cells that go on over columns and tables and turned text in some of them.
+fn random_table(next: &mut dyn FnMut(u32) -> u32, id: &mut u32, notes: &mut Vec<String>, deep: bool) -> String {
+    let cols = 1 + next(if deep { 2 } else { 4 });
+    let total = [1500, 3000, 5000, 5760, 8000, 11000][next(6) as usize] / if deep { 4 } else { 1 };
+    let grid: String = (0..cols).map(|_| format!(r#"<w:gridCol w:w="{}"/>"#, total / cols)).collect();
+    let width = if next(4) == 0 { r#"w:w="5000" w:type="pct""#.to_string() } else { format!(r#"w:w="{total}" w:type="dxa""#) };
+    let mut rows = String::new();
+    if !deep && next(2) == 0 {
+        let head = format!("<w:tc>{}</w:tc>", para("a heading")).repeat(cols as usize);
+        rows += &format!("<w:tr><w:trPr><w:tblHeader/></w:trPr>{head}</w:tr>");
+    }
+    for _ in 0..1 + next(if deep { 3 } else { 14 }) {
+        rows += "<w:tr>";
+        let turned = !deep && next(12) == 0;
+        for _ in 0..cols {
+            *id += 1;
+            let words = if turned { next(4) } else { next(8) * next(8) };
+            let mut text = para(&format!("{} {}", mark(*id), "word ".repeat(words as usize)));
+            if !deep && !turned && next(20) == 0 {
+                notes.push("note ".repeat(1 + next(30) as usize));
+                text += &noted_para("N", "footnote", notes.len());
+            }
+            let inner = if !deep && !turned && next(10) == 0 { random_table(next, id, notes, true) + &para("") } else { String::new() };
+            let turn = if turned { r#"<w:tcPr><w:textDirection w:val="btLr"/></w:tcPr>"# } else { "" };
+            rows += &format!("<w:tc>{turn}{text}{inner}</w:tc>");
+        }
+        rows += "</w:tr>";
+    }
+    format!("<w:tbl><w:tblPr><w:tblW {width}/></w:tblPr><w:tblGrid>{grid}</w:tblGrid>{rows}</w:tbl>")
+}
+
+#[test]
+fn random_tables_in_columns_of_different_widths_hide_no_text() {
+    // (The last one is rare: a row that's high in the column before, with room for the heading above it here.)
+    let all = (1..=300u64).map(|s| (s, false)).chain([(32421, true)]);
+    super::layout_tests::on_seeds(all.collect(), |seed, more| {
+        let mut next = super::layout_tests::random(seed * 2 + u64::from(more));
+        let (mut body, mut id, mut notes) = (String::new(), 0, Vec::new());
+        for _ in 0..3 + next(6) {
+            body += &match next(5) {
+                0 => {
+                    id += 1;
+                    para(&format!("{} {}", mark(id), "word ".repeat(next(200) as usize)))
+                }
+                1 => format!(
+                    "<w:sdt><w:sdtContent>{}{}</w:sdtContent></w:sdt>",
+                    random_table(&mut next, &mut id, &mut notes, false),
+                    para("in it")
+                ),
+                _ => random_table(&mut next, &mut id, &mut notes, false) + &para(""),
+            };
+        }
+        let widths: [&[u32]; 5] = [&[5760, 2880], &[2880, 5760], &[4000, 2600, 1960], &[2000, 3500, 3000], &[7000, 1640]];
+        let cols: String = widths[next(5) as usize].iter().map(|w| format!(r#"<w:col w:w="{w}" w:space="400"/>"#)).collect();
+        let body = body
+            + &para("End")
+            + &sect(&format!(r#"<w:cols w:num="{}" w:equalWidth="0">{cols}</w:cols>"#, cols.matches("<w:col ").count()));
+        let mut host = FixedMeasurer::default();
+        let mut v = open_noted(&body, "footnote", &notes.iter().map(String::as_str).collect::<Vec<_>>());
+        v.layout(&mut host);
+        for step in 0..5 {
+            let label = format!("seed {seed}, {more}, step {step}");
+            assert_eq!(hidden(&mut v, &mut host), None, "{label}");
+            let text = super::layout_tests::all_text(&mut v, &mut host).concat();
+            let times = (1..=id).map(|i| (i, text.matches(mark(i)).count())).find(|t| t.1 != 1);
+            assert_eq!(times, None, "{label}: cell and how often it shows");
+            assert_eq!(text.matches('w').count(), body.matches("word ").count(), "{label}: words");
+            let block = next(v.body_block_count() as u32);
+            let path = match &v.blocks(StoryId::Body)[block as usize] {
+                Block::Table(t) => Path(vec![block, next(t.rows.len() as u32), 0, 0]),
+                Block::Raw { .. } => continue,
+                _ => Path::top(block),
+            };
+            v.set_selection(Selection::caret(Pos::new(path, 0)));
+            v.insert_text(&"more ".repeat(1 + next(30) as usize));
+            v.layout(&mut host);
+            let items =
+                |v: &mut WordView, host: &mut FixedMeasurer| (0..v.page_count()).map(|p| v.paint(host, p).items).collect::<Vec<_>>();
+            let typed = items(&mut v, &mut host);
+            v.layout_full(&mut host);
+            assert!(typed == items(&mut v, &mut host), "{label}: an edit lays out differently from opening");
+        }
+    });
+}
+
+#[test]
+fn a_content_control_is_as_wide_as_each_column_it_goes_on_in() {
+    let inside = [para(&"control ".repeat(200)), para(&"more ".repeat(500)), para("last")].concat();
+    let cols = r#"<w:cols w:num="2" w:equalWidth="0"><w:col w:w="5760" w:space="720"/><w:col w:w="2880"/></w:cols>"#;
+    let body = para("Before") + &format!("<w:sdt><w:sdtContent>{inside}</w:sdtContent></w:sdt>") + &para("After") + &sect(cols);
+    let mut host = FixedMeasurer::default();
+    let mut v = open_noted(&body, "footnote", &[]);
+    check_pages(&mut v, &mut host, "control");
+    let BlockBox::Preview { y, flow, .. } = &v.sections[0].flow.blocks[1] else { panic!() };
+    // How far the lines go across in each column of the first page.
+    let far = |part: PagePart| {
+        let paras = flow.blocks.iter().filter_map(|b| if let BlockBox::Para(p) = b { Some(p) } else { None });
+        let lines = paras.flat_map(|p| p.layout.lines.iter().map(move |l| (y + p.y + l.top, l)));
+        let here = lines.filter(|(top, _)| *top >= part.top - 0.01 && *top < part.bottom - 0.01);
+        here.flat_map(|(_, l)| &l.frags).map(|f| f.x + f.width).fold(0.0, f64::max)
+    };
+    let across: Vec<f64> = v.pages[0].parts().map(far).collect();
+    assert!((330.0..400.0).contains(&across[0]) && (140.0..205.0).contains(&across[1]), "{across:?}");
+}
+
+#[test]
+fn a_row_of_one_line_is_not_cut_to_level_columns() {
+    let cell = r#"<w:tcPr><w:tcMar><w:top w:w="300" w:type="dxa"/><w:bottom w:w="300" w:type="dxa"/></w:tcMar></w:tcPr>"#;
+    let row = format!("<w:tr><w:tc>{cell}<w:p><w:r><w:t>only</w:t></w:r></w:p></w:tc></w:tr>");
+    let table = format!(r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>{row}</w:tbl>"#);
+    let body = table + &ends("End", &sect(TWO)) + &para("After") + &sect(ONE);
+    let mut host = FixedMeasurer::default();
+    let mut v = open_noted(&body, "footnote", &[]);
+    check_pages(&mut v, &mut host, "row");
+    let BlockBox::Table(t) = &v.sections[0].flow.blocks[0] else { panic!() };
+    assert!(t.cuts.is_empty(), "{:?}", t.cuts);
+}
+
+/// A table with a heading row and 70 more, `width` wide, in columns of `cols` (twentieths of a point).
+fn long_table(width: &str, cols: &[u32]) -> String {
+    let row = |t: String| format!(r#"<w:tr>{t}<w:tc><w:p/></w:tc></w:tr>"#);
+    let cell = |t: String| format!("<w:tc><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>");
+    let head = row("<w:trPr><w:tblHeader/></w:trPr>".to_string() + &cell("a heading".into()));
+    let rows: String = (0..90).map(|i| row(cell(format!("row {i}")))).collect();
+    let half = width.split('"').nth(1).and_then(|w| w.parse::<u32>().ok()).unwrap() / 2;
+    let grid = format!(r#"<w:tblGrid><w:gridCol w:w="{half}"/><w:gridCol w:w="{half}"/></w:tblGrid>"#);
+    let of: String = cols.iter().map(|w| format!(r#"<w:col w:w="{w}" w:space="400"/>"#)).collect();
+    let cols = format!(r#"<w:cols w:num="{}" w:equalWidth="0">{of}</w:cols>"#, cols.len());
+    format!("<w:tbl><w:tblPr><w:tblW {width}/></w:tblPr>{grid}{head}{rows}</w:tbl>") + &para(&"after it ".repeat(40)) + &sect(&cols)
+}
+
+#[test]
+fn a_table_keeps_its_width_in_a_narrower_column_while_that_hides_nothing() {
+    let (own, share) = (|w: u32| format!(r#"w:w="{w}" w:type="dxa""#), r#"w:w="5000" w:type="pct""#.to_string());
+    // The table's width, the columns' and how wide the table is in the first three it's in.
+    let cases: [(String, &[u32], [f64; 3]); 7] = [
+        // It would go off the paper.
+        (own(5760), &[5760, 2880], [384.0, 192.0, 384.0]),
+        (share.clone(), &[5760, 2880], [384.0, 192.0, 384.0]),
+        // It sticks out into the margin.
+        (own(4000), &[5760, 2880], [4000.0 / 15.0; 3]),
+        // It would cover the next column, and then there's room again.
+        (own(3400), &[3400, 1960, 3200], [3400.0 / 15.0, 1960.0 / 15.0, 3400.0 / 15.0]),
+        // It fits a wider one.
+        (share.clone(), &[2880, 5760], [192.0; 3]),
+        // It's too wide where it starts already: in columns it's made to fit, and in one it isn't.
+        (own(9000), &[4000, 4000], [4000.0 / 15.0; 3]),
+        (own(20000), &[9360], [20000.0 / 15.0; 3]),
+    ];
+    for (width, cols, wide) in cases {
+        let mut host = FixedMeasurer::default();
+        let mut v = open_noted(&long_table(&width, cols), "footnote", &[]);
+        check_pages(&mut v, &mut host, &width);
+        let parts: Vec<PagePart> = v.pages.iter().flat_map(|p| p.parts()).collect();
+        let BlockBox::Table(t) = &v.sections[0].flow.blocks[0] else { panic!() };
+        // (Its cells, and those of the heading row above.)
+        let row = |t: &office_engine::flow::TableBox, y: f64| {
+            let mut to = 0.0f64;
+            t.for_each_cell_in_y_range(y + 2.0, y + 3.0, |c| to = to.max(c.across(y + 2.0).0 + c.across(y + 2.0).1));
+            to
+        };
+        for (k, part) in parts.iter().take(3).enumerate().filter(|(_, p)| p.top < t.y + t.height) {
+            let y = part.top - t.y;
+            let head = t.head_at(y).map_or_else(|| row(t, 0.0), |t| row(t, 0.0));
+            for got in [row(t, y), head] {
+                assert!((got - wide[k]).abs() < 0.5, "{width} in {cols:?}, column {k}: {got} for {}", wide[k]);
+            }
+        }
+        let after = &v.sections[0].flow.blocks[1];
+        // What comes after it is as wide as its own column.
+        let y = after.top_y() + 1.0;
+        let on = parts.iter().find(|p| p.top <= y && y < p.bottom).unwrap().column;
+        assert!((after.across().unwrap() - f64::from(cols[on as usize]) / 15.0).abs() < 0.01, "{width} in {cols:?}");
+        assert!(cols.len() == 1 || hidden(&mut v, &mut host).is_none(), "{width} in {cols:?}");
+    }
+}
+
 /// Random sections of one, two, three and uneven columns with breaks, notes, tables and headings,
 /// opened and edited: [`check_pages`] after each step. Then mostly of two or three columns of
 /// different widths, with drop caps, content controls and paragraphs longer than a column too.
 #[test]
 fn random_documents_with_columns_keep_their_pages_right() {
-    // The last one broke levelling a page that starts partway through a paragraph.
-    let all = (1..=250u64).chain([16281]).map(|s| (s, false)).chain((1..=250).map(|s| (s, true)));
-    for (seed, uneven) in all {
+    // (The last ones are rare: levelling a page that starts partway through a paragraph, a drop cap with no
+    // room beside it in its column, blocks that were tried in a column of another width, and notes across a
+    // page whose next column has no room for a section that starts on it.)
+    let all = (1..=250u64).chain([16281]).map(|s| (s, false)).chain((1..=250).chain([6077, 9032, 12259]).map(|s| (s, true)));
+    super::layout_tests::on_seeds(all.collect(), |seed, uneven| {
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
         let mut random = move |n: u64| {
             state ^= state << 13;
@@ -733,13 +1086,22 @@ fn random_documents_with_columns_keep_their_pages_right() {
                 2 => r#"<w:cols w:num="3" w:space="360"/>"#.to_string(),
                 _ => r#"<w:cols w:num="2" w:equalWidth="0"><w:col w:w="5760" w:space="720"/><w:col w:w="2880"/></w:cols>"#.to_string(),
             };
-            let properties = sect(&format!("{start}{cols}"));
+            // Some go from right to left, and some have their footnotes across the page.
+            let rtl = if (seed + section) % 5 == 0 { "<w:bidi/>" } else { "" };
+            let across = match (seed / 3 + section) % 7 {
+                n @ 0..3 => format!(
+                    r#"<w15:footnoteColumns xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" w15:val="{}"/>"#,
+                    n + 1
+                ),
+                _ => String::new(),
+            };
+            let properties = sect(&format!("{start}{cols}")).replace("</w:sectPr>", &format!("{rtl}{across}</w:sectPr>"));
             body += &if section + 1 < sections { ends("End", &properties) } else { format!("{}{properties}", para("End")) };
         }
         let mut host = FixedMeasurer::default();
         let mut v = open_noted(&body, kind, &notes.iter().map(String::as_str).collect::<Vec<_>>());
         for step in 0..8 {
-            check_pages(&mut v, &mut host, &format!("document {seed} ({uneven}), step {step}"));
+            check_pages(&mut v, &mut host, &format!("seed {seed}, {uneven}, step {step}"));
             if random(5) == 0 {
                 v.undo();
                 continue;
@@ -757,7 +1119,7 @@ fn random_documents_with_columns_keep_their_pages_right() {
                 }
             }
         }
-    }
+    });
 }
 
 #[test]
@@ -832,7 +1194,6 @@ fn blocks_in_a_long_section_are_as_wide_as_their_column() {
             for b in blocks {
                 let on = v.pages.iter().flat_map(Page::parts).filter(|q| b.top_y() < q.bottom - 0.01 && b.bottom_y() > q.top + 0.01);
                 let column = on.map(|q| if q.column == 0 { 384.0 } else { 192.0 }).fold(f64::INFINITY, f64::min);
-                assert!(b.across().is_none_or(|w| w <= column), "{name}, step {step}: {:?} is wider than its column", b.path());
                 narrow += usize::from(b.across().is_some_and(|w| w < column));
             }
             // (One that would go on into the narrow column otherwise can end just above it.)

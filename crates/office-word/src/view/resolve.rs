@@ -11,10 +11,10 @@ use office_core::model::{Align, Block, Document, Inline, LineSpacing, ParaProps,
 use office_core::symbols;
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
-use office_engine::flow::{self, BorderLine, Cache, CellLook, FlowLayout, Keep, Resolver, TableLook};
+use office_engine::flow::{self, BlockBox, BorderLine, Cache, CellLook, FlowLayout, Keep, Resolver, TableLook};
 use office_engine::para::{self, Ctx, FrameSide, Item, ItemKind, Label, ParaFrame, ParaSpec, Spacing, StyleId};
 use office_engine::pos::{blocks_at, Path};
-use office_engine::style::TextStyle;
+use office_engine::style::{Shadow, TextStyle};
 use office_engine::{text, FxHashMap};
 
 use super::extras::{Border, Borders, Extras, ParaExtras, RunExtras, TableLookStyle};
@@ -233,7 +233,15 @@ impl<'a> WordResolver<'a> {
         // Word's default puts it just over the text.
         let base_px = base.size.map_or(14.67, |s| s.points() * 96.0 / 72.0);
         let raise = half_points("hpsRaise").map_or(base_px, |v| v * 2.0 / 3.0);
-        Some(para::Ruby { inline, text, style, raise })
+        let align = ruby.path(ns::W, &["rubyPr", "rubyAlign"]).and_then(|e| e.attr_ns(ns::W, "val"));
+        let align = match align {
+            Some("left") => para::RubyAlign::Left,
+            Some("right") => para::RubyAlign::Right,
+            Some("distributeLetter") => para::RubyAlign::Letters,
+            Some("distributeSpace") => para::RubyAlign::Space,
+            _ => para::RubyAlign::Center,
+        };
+        Some(para::Ruby { inline, text, style, raise, align })
     }
 
     /// [`Self::style`] with the shading, border and the rest of [`RunExtras`] the text has.
@@ -242,7 +250,14 @@ impl<'a> WordResolver<'a> {
         let shading = run.shading.as_ref().and_then(Option::as_ref).filter(|_| props.highlight.is_none());
         let frame = run.border.as_ref().and_then(border_line);
         let RunExtras { spacing, raise, scale, outline, .. } = *run;
-        let plain = spacing.is_none_or(|v| v == 0.0) && raise.is_none_or(|v| v == 0.0) && scale.is_none_or(|v| v == 1.0);
+        // A glow is as strong at the letters as it can be, and a shadow without size or color is none.
+        let effects = [run.glow.as_ref(), run.glow.as_ref(), run.shadow.as_ref()].into_iter().flatten();
+        let shadows: Vec<Shadow> = effects
+            .map(|e| Shadow { dx: e.x, dy: e.y, blur: e.blur, color: paint_color(self.theme(), &e.color) })
+            .filter(|s| s.dx != 0.0 || s.dy != 0.0 || s.blur > 0.0)
+            .collect();
+        let plain =
+            shadows.is_empty() && spacing.is_none_or(|v| v == 0.0) && raise.is_none_or(|v| v == 0.0) && scale.is_none_or(|v| v == 1.0);
         if shading.is_none() && frame.is_none() && plain && outline != Some(true) {
             return id;
         }
@@ -251,6 +266,7 @@ impl<'a> WordResolver<'a> {
         s.raise = raise.unwrap_or(0.0);
         s.scale = scale.unwrap_or(1.0);
         s.outline = outline == Some(true);
+        s.shadows = shadows;
         if let Some(c) = shading {
             let behind = paint_color(self.theme(), c);
             s.highlight = Some(behind);
@@ -284,7 +300,8 @@ impl<'a> WordResolver<'a> {
             let q = self.sibling(path, delta)?;
             let other = self.extras.para(self.para_style_id(q).as_deref(), q.origin.get().and_then(|o| o.child(ns::W, "pPr")));
             let shaded = fill.is_some() && other.shading == extras.shading;
-            (other.borders == extras.borders && indents(q) == indents(p) && (shaded || !bare)).then_some(shaded)
+            (other.borders == extras.borders && other.frame == extras.frame && indents(q) == indents(p) && (shaded || !bare))
+                .then_some(shaded)
         };
         let next = joins(1);
         let joins_previous = joins(-1).is_some();
@@ -396,8 +413,13 @@ impl<'a> WordResolver<'a> {
     }
 
     fn para_style_id(&self, p: &Paragraph) -> Option<String> {
-        p.props.style.clone().or_else(|| word(self.doc)?.styles.default_of(StyleKind::Paragraph).map(|s| s.id.clone()))
+        style_of(self.doc, p)
     }
+}
+
+/// The id of a paragraph's style.
+pub(super) fn style_of(doc: &Document, p: &Paragraph) -> Option<String> {
+    p.props.style.clone().or_else(|| word(doc)?.styles.default_of(StyleKind::Paragraph).map(|s| s.id.clone()))
 }
 
 /// The style of the numbers beside lines: Word's Line Number style, over the document's defaults.
@@ -441,7 +463,7 @@ pub(super) fn drop_cap(p: &Paragraph) -> Option<DropCap> {
 
 /// How wide a paragraph's longest line is, without wrapping.
 fn content_width(ctx: &mut Ctx, spec: &ParaSpec) -> f64 {
-    let layout = para::layout(ctx, &ParaSpec { beside: None, ..spec.clone() }, 1e5);
+    let layout = para::layout(ctx, &ParaSpec { beside: None, ..spec.copy() }, 1e5);
     let frags = || layout.lines.iter().flat_map(|l| &l.frags);
     let (left, right) = (frags().map(|f| f.x).fold(f64::MAX, f64::min), frags().map(|f| f.x + f.width).fold(f64::MIN, f64::max));
     (right - left).max(0.0)
@@ -941,6 +963,10 @@ impl WordResolver<'_> {
 }
 
 impl Resolver for WordResolver<'_> {
+    fn frame(&mut self, ctx: &mut Ctx, cache: &mut Cache, path: &Path, block: &Block, width: f64) -> Option<BlockBox> {
+        self.frame_box(ctx, cache, path, block, width)
+    }
+
     fn preview(&mut self, ctx: &mut Ctx, cache: &mut Cache, path: &Path, blocks: &[Block], width: f64) -> FlowLayout {
         let prefix = [self.label_prefix, &path.0].concat();
         let mut resolver = WordResolver {
@@ -973,6 +999,10 @@ impl Resolver for WordResolver<'_> {
 
     fn larger_spacing(&self) -> bool {
         !self.extras.adds_spacing
+    }
+
+    fn paper(&self) -> Option<(f64, f64)> {
+        self.page.and_then(|p| Some((p.left, p.story?)))
     }
 
     fn hide_row(&self, row: &office_core::model::Row) -> bool {
@@ -1195,7 +1225,8 @@ impl WordResolver<'_> {
                         continue;
                     }
                     let rpr = r.origin.get().and_then(|o| o.child(ns::W, "rPr"));
-                    let plain = !rpr.is_some_and(|e| RUN_EXTRAS.iter().any(|x| e.child(ns::W, x).is_some()));
+                    let effect = |e: &Element| e.elements().any(|x| x.in_ns(ns::W14) && matches!(x.local.as_str(), "shadow" | "glow"));
+                    let plain = !rpr.is_some_and(|e| RUN_EXTRAS.iter().any(|x| e.child(ns::W, x).is_some()) || effect(e));
                     if let (Some((style, cs, is_rtl)), true) =
                         (base_default, plain && r.props.is_empty() && r.link.is_none() && (self.specs.hide_markup || r.tracked.is_empty()))
                     {
@@ -1428,6 +1459,7 @@ impl WordResolver<'_> {
         });
         let rtl = resolved.rtl == Some(true);
         let display_math = display_math.filter(|_| !items.iter().any(|it| matches!(it.kind, ItemKind::Text(_) | ItemKind::Atomic { .. })));
+        let (drawings, on_paper) = super::drawings::floats(p, path.cell().is_some(), width, self.page);
         let mut spec = ParaSpec {
             text: flat.text,
             items,
@@ -1452,13 +1484,16 @@ impl WordResolver<'_> {
             label,
             mark,
             line_gap: true,
-            drawings: super::drawings::floats(p, path.cell().is_some(), width, self.page),
+            drawings,
+            on_paper,
             nowrap: self.specs.nowrap,
             frame: self.para_frame(path, p, &extras),
             grid: self.grid.filter(|_| extras.snap_to_grid != Some(false) && (self.extras.grid_in_tables || path.cell().is_none())),
             beside: None,
             floats: false,
             around: Vec::new(),
+            columns: Vec::new(),
+            stays: Vec::new(),
             rubies,
         };
         let mut keep = Keep {
@@ -1472,16 +1507,18 @@ impl WordResolver<'_> {
             // A drop cap sits at the start of the next paragraph's first lines, or in the margin
             // beside them, and stays on the page with them. One with more text than there's room
             // for is a paragraph like any other.
-            let alone = ParaSpec { first_line: 0.0, indent_start: 0.0, indent_end: 0.0, label: None, ..spec.clone() };
-            let width = content_width(ctx, &alone) + cap.gap;
-            if width <= if cap.margin { self.page.map_or(MOST_CAP, |p| p.left) } else { MOST_CAP } {
-                let indent_start = if cap.margin { -width } else { 0.0 };
+            let alone = ParaSpec { first_line: 0.0, indent_start: 0.0, indent_end: 0.0, label: None, ..spec.copy() };
+            let own = content_width(ctx, &alone) + cap.gap;
+            // (Nor is one that leaves less than an inch of its column beside it.)
+            let most = if cap.margin { self.page.map_or(MOST_CAP, |p| p.left) } else { MOST_CAP.min(width - 96.0) };
+            if own <= most {
+                let indent_start = if cap.margin { -own } else { 0.0 };
                 spec = ParaSpec { floats: true, space_before: 0.0, space_after: 0.0, indent_start, ..alone };
                 keep = Keep { with_next: true, together: true, ..keep };
             }
         } else if let Some((cap, q)) = self.sibling(path, -1).and_then(|q| Some((drop_cap(q)?, q))) {
-            let (letter, _) = self.para(ctx, &path.sibling(path.block() - 1), q, 0.0);
-            if letter.floats && !cap.margin && !keep.page_break_before {
+            let (letter, _) = self.para(ctx, &path.sibling(path.block() - 1), q, width);
+            if letter.floats && !cap.margin && !keep.page_break_before && !self.framed(path, p) {
                 spec.beside = Some((cap.lines, content_width(ctx, &letter) + cap.gap));
             }
         }
@@ -1511,12 +1548,15 @@ impl WordResolver<'_> {
             (pct > 0.0).then_some(pct / 100.0)
         });
         let in_cell = path.cell().is_some();
+        let page = self.page.filter(|p| !in_cell || !p.floats);
+        // One that floats goes over the next column.
+        let floats = || super::floats::of_table(t, total, width, page).is_some_and(|p| p.1.is_some());
         if total <= 1.0 {
             columns = vec![room / ncols as f64; ncols];
         } else if let Some(share) = share {
             let k = width * share / total;
             columns.iter_mut().for_each(|c| *c *= k);
-        } else if (in_cell || self.page.is_some_and(|p| p.columns)) && total > room + 0.5 {
+        } else if (in_cell || self.page.is_some_and(|p| p.columns) && !floats()) && total > room + 0.5 {
             // Wider than the cell or the column of text it's in: shrink every column alike, as Word's
             // autofit does, so it doesn't cover what's beside it. Elsewhere a table keeps its widths
             // and sticks out past the margin, as in Word.
@@ -1631,6 +1671,10 @@ impl WordResolver<'_> {
                 Some((h, exact))
             })
             .collect();
+        let cant_split = |row: &office_core::model::Row| {
+            row.origin.get().and_then(|o| o.child(ns::W, "trPr")).and_then(|p| office_core::formats::docx::toggle(p, "cantSplit"))
+        };
+        let whole = t.rows.iter().map(|row| cant_split(row) == Some(true)).collect();
         // A right-to-left table starts at the right, its indent from the right edge.
         let rtl = tbl_pr.and_then(|p| office_core::formats::docx::toggle(p, "bidiVisual")).unwrap_or(false);
         let indent = if rtl {
@@ -1643,9 +1687,9 @@ impl WordResolver<'_> {
         } else {
             indent
         };
-        let placed = self.page.filter(|_| !in_cell).and_then(|p| super::floats::of_table(t, columns.iter().sum(), width, p));
+        let placed = super::floats::of_table(t, columns.iter().sum(), width, page);
         let (indent, float) = placed.unwrap_or((indent, None));
-        TableLook { columns, indent, cells, heights, rtl, float }
+        TableLook { columns, indent, cells, heights, whole, rtl, float }
     }
 }
 

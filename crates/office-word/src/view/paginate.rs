@@ -7,6 +7,9 @@
 //! at the foot of their column. Before a continuous section break, the last page's columns are
 //! made level ([`balance_last_page`]).
 //!
+//! What floats goes on its page as that fills ([`super::units`]): a page is filled again when something
+//! turns out to go above text that's on it already.
+//!
 //! Each pagination pass records per-page checkpoints (`PaginationCache`) so body edits only
 //! build units for and repaginate the dirty span, reusing unchanged prefix pages and stopping as
 //! soon as a downstream page boundary converges with the previous pagination.
@@ -15,37 +18,16 @@ use std::collections::HashMap;
 
 use office_core::model::{Block, Body, Document, Inline};
 use office_core::xml::{ns, Element};
-use office_engine::flow::{BlockBox, FlowLayout, Keep};
+use office_engine::floats::{self, Column};
+use office_engine::flow::{cap_beside, BlockBox, FlowLayout};
 use office_engine::measure::Measurer;
-use office_engine::para::LineEnd;
+use office_engine::para::Gap;
 
 use super::resolve::emu_px;
-use super::{NoteSlice, Page, WordView, NOTE_SEPARATOR};
+use super::units::*;
+use super::{NoteSlice, Page, PagePart, WordView, NOTE_SEPARATOR};
 use crate::sections::Section;
 use crate::{word, NoteKind, StoryKind};
-
-/// Something a page can't be cut inside: a line of a paragraph, or a table row.
-#[derive(Clone, Debug)]
-struct Unit {
-    /// Local index into `SectionFlow.flow.blocks`.
-    block: usize,
-    /// Sub-unit index within `block` (0-based line or table row).
-    sub: usize,
-    top: f64,
-    bottom: f64,
-    /// Which of its paragraph's units it is (0 for a row). The floats a line moved down past are a
-    /// unit of their own before it.
-    line: usize,
-    /// The line of text it is, or that its floats are above, of how many.
-    text: (usize, usize),
-    keep: Keep,
-    /// A page break ends this line.
-    break_after: bool,
-    /// A column break ends this line.
-    col_break: bool,
-    /// The footnotes referenced in it, by index in the layer's `notes`.
-    notes: Vec<usize>,
-}
 
 /// Checkpoint saved for each page so incremental pagination can reuse unchanged prefix/suffix pages.
 #[derive(Clone, Debug)]
@@ -63,8 +45,22 @@ pub(crate) struct PageCheckpoint {
     pub(crate) start_block_y: f64,
     /// Footnote carry entering this page.
     pub(crate) carry_in: Vec<(usize, f64)>,
+    /// How wide the first of those was laid out before this page ([`super::note_widths`]).
+    pub(crate) widths: Vec<(f64, f64)>,
     /// Footnote carry leaving this page.
     pub(crate) carry_out: Vec<(usize, f64)>,
+    /// The tables that float and go on in this page from the one before, and in the next from this one.
+    pub(crate) going_in: Vec<Going>,
+    pub(crate) going_out: Vec<Going>,
+    /// See [`Spot`].
+    pub(crate) spot_out: Option<Spot>,
+    /// The least place in the flow for it.
+    pub(crate) least: f64,
+    pub(crate) least_out: f64,
+    /// What the page's header could show from the text before the page.
+    pub(crate) refs: String,
+    /// The page was filled again: something on it was in the way of text before it.
+    pub(crate) again: bool,
     /// True for normal body-flowing pages; false for trailing notes-only or empty-section pages.
     pub(crate) is_body_page: bool,
     /// True for trailing endnote-only pages appended after the last body/footnote page.
@@ -108,6 +104,8 @@ pub(crate) struct PaginationCache {
     pub(crate) section_page_counts: Vec<usize>,
     /// Where each section could go on under the one before, whether or not it did.
     joins: Vec<Option<Join>>,
+    /// What was in the way on the last page of each section, for one that goes on under it.
+    placed: Vec<Vec<Gap>>,
     /// The pages as paginated, each showing one section, when some page shows several.
     split_pages: Option<Vec<Page>>,
     pub(crate) endnotes: Option<CachedEndnotes>,
@@ -118,6 +116,22 @@ pub(crate) struct PaginationCache {
     pub(crate) endnote_slice_reuses: usize,
     #[cfg(test)]
     pub(crate) endnote_slice_rebuilds: usize,
+}
+
+impl PaginationCache {
+    /// Whether body blocks `from..to` are on a page that was filled again, or were tried in a column
+    /// before the one they're in, by the first block of each section, and whether its blocks are placed as
+    /// their columns fill. How the lines broke there counts too, so they can't just be swapped.
+    pub(crate) fn tried_elsewhere(&self, sections: &[(u32, bool)], (from, to): (u32, u32)) -> bool {
+        let mut pages = self.pages.iter();
+        sections.iter().zip(&self.section_page_counts).any(|((first, placing), n)| {
+            let holds = |a: usize, b: usize| first + (a as u32) < to && first + b as u32 >= from;
+            let on = |p: &PageCheckpoint| {
+                *placing && (p.again && holds(p.start_block, p.max_block_read) || holds(p.next_block, p.max_block_read))
+            };
+            pages.by_ref().take(*n).filter(|p| on(p)).count() > 0
+        })
+    }
 }
 
 /// The room left under a section's last line for a continuous section to start in: where it starts
@@ -145,14 +159,26 @@ fn next_number(pages: &[Page], joins: bool) -> u32 {
 
 /// The number the page after `pages` shows in section `si`, or the last one's for a section going
 /// on under it: one more, unless it's the section's first page of its own and the section starts
-/// its numbers afresh. Odd and even pages go by it, as in Word.
-fn next_shown(pages: &[Page], si: usize, start: Option<u32>, joins: bool) -> u32 {
+/// its numbers afresh, or on an odd or an even page. Odd and even pages go by it, as in Word.
+fn next_shown(pages: &[Page], si: usize, section: &Section, joins: bool) -> u32 {
     // Whose page the last one is: what goes on it, in its next column or under it, joins it.
     let own = pages.iter().rev().find(|p| !p.joins).is_some_and(|p| p.section == si);
     match pages.last() {
         Some(p) if joins => p.shown,
         Some(p) if own => p.shown + 1,
-        last => start.unwrap_or(last.map_or(0, |p| p.shown) + 1),
+        last => {
+            let next = section.page_start.unwrap_or(last.map_or(0, |p| p.shown) + 1);
+            next + u32::from(last.is_some() && starts_on(section).is_some_and(|odd| next % 2 != odd))
+        }
+    }
+}
+
+/// What the number of a section's first page is by twos: 1 for an odd page, 0 for an even one.
+fn starts_on(section: &Section) -> Option<u32> {
+    match section.start.as_str() {
+        "oddPage" => Some(1),
+        "evenPage" => Some(0),
+        _ => None,
     }
 }
 
@@ -171,9 +197,8 @@ fn join_of(view: &WordView, si: usize, pages: &[Page]) -> Option<Join> {
     // Under the longest column on the last page and what floats in it, and above every column's notes.
     let start = pages.iter().rposition(|p| !p.joins).unwrap_or(0);
     let on_page = pages.get(start..).filter(|p| !p.is_empty())?;
-    let notes = |p: &Page| if p.footnotes.is_empty() { 0.0 } else { slices_height(&p.footnotes) + NOTE_SEPARATOR };
     let y = on_page.iter().map(|p| p.body_y + (p.bottom.max(p.content_bottom) - p.top).max(0.0)).fold(f64::NEG_INFINITY, f64::max);
-    let bottom = on_page.iter().map(|p| p.notes_bottom - notes(p)).fold(f64::INFINITY, f64::min);
+    let bottom = on_page.iter().map(|p| p.notes_bottom - notes_height(p)).fold(f64::INFINITY, f64::min);
     Some(Join { y, bottom })
 }
 
@@ -197,6 +222,37 @@ fn join_pages(split: &[Page]) -> Vec<Page> {
     out
 }
 
+/// Puts an empty page before a section that starts on an odd or an even page when the one before it has a
+/// number of the same kind, as Word prints it.
+fn add_blanks(pages: Vec<Page>, view: &WordView) -> Vec<Page> {
+    let mut out: Vec<Page> = Vec::with_capacity(pages.len());
+    for mut p in pages {
+        let starts = |last: &&Page| last.last_part().section != p.section && starts_on(&view.sections[p.section].section).is_some();
+        if let Some(last) = out.last().filter(starts).filter(|last| last.shown % 2 == p.shown % 2) {
+            let part = last.last_part();
+            out.push(Page {
+                section: part.section,
+                number: last.number + 1,
+                shown: last.shown + 1,
+                top: part.bottom,
+                bottom: part.bottom,
+                content_bottom: part.bottom,
+                repeat: None,
+                header: None,
+                footer: None,
+                footnotes: Vec::new(),
+                endnotes: Vec::new(),
+                more: Vec::new(),
+                blank: true,
+                ..last.clone()
+            });
+        }
+        p.number = out.last().map_or(1, |l| l.number + 1);
+        out.push(p);
+    }
+    out
+}
+
 /// Per-section dirty hint from `WordView::layout_inner` for incremental pagination.
 #[derive(Clone, Debug)]
 pub(crate) enum SectionDirty {
@@ -204,328 +260,30 @@ pub(crate) enum SectionDirty {
     Partial { dirty_lo: usize, dirty_hi: usize, delta: isize, old_height: f64 },
 }
 
-const FOOTNOTE: &str = "footnoteReference";
-
-/// The note ids referenced inside a raw inline, by `local` (`footnoteReference` or
-/// `endnoteReference`).
-fn note_refs(el: &Element, local: &str, out: &mut Vec<String>) {
-    if el.is(ns::W, local) {
-        if let Some(id) = el.attr_ns(ns::W, "id") {
-            out.push(id.to_string());
-        }
-    }
-    for c in el.elements() {
-        note_refs(c, local, out);
-    }
-}
-
-/// The notes referenced in some blocks, at any depth, by `local` as for [`note_refs`].
-fn block_notes(blocks: &[Block], local: &str, ids: &HashMap<String, usize>, out: &mut Vec<usize>) {
-    for b in blocks {
-        match b {
-            Block::Paragraph(p) => {
-                for inline in &p.content {
-                    if let Inline::Raw { xml } = inline {
-                        let mut refs = Vec::new();
-                        note_refs(xml, local, &mut refs);
-                        out.extend(refs.iter().filter_map(|r| ids.get(r.as_str())));
-                    }
-                }
-            }
-            Block::Table(t) => {
-                for row in &t.rows {
-                    for cell in &row.cells {
-                        block_notes(&cell.blocks, local, ids, out);
-                    }
-                }
-            }
-            Block::Raw { xml, .. } => {
-                let mut refs = Vec::new();
-                note_refs(xml, local, &mut refs);
-                out.extend(refs.iter().filter_map(|r| ids.get(r.as_str())));
-            }
-        }
-    }
-}
-
-fn push_block_units(
-    block: &BlockBox,
-    block_idx: usize,
-    sub: &mut usize,
-    y: f64,
-    body: &[Block],
-    ids: &HashMap<String, usize>,
-    out: &mut Vec<Unit>,
-) {
-    match block {
-        BlockBox::Para(p) => {
-            // Each reference's offset in the paragraph, for finding the line it's on.
-            let mut refs: Vec<(u32, usize)> = Vec::new();
-            if !ids.is_empty() {
-                if let Some(para) = office_engine::pos::para(body, &p.path) {
-                    let mut offset = 0;
-                    for inline in &para.content {
-                        if let Inline::Raw { xml } = inline {
-                            let mut found = Vec::new();
-                            note_refs(xml, FOOTNOTE, &mut found);
-                            refs.extend(found.iter().filter_map(|r| ids.get(r.as_str())).map(|&n| (offset, n)));
-                        }
-                        offset += office_engine::text::inline_len(inline);
-                    }
-                }
-            }
-            let n = p.layout.lines.len();
-            let start = out.len();
-            // A line's page has room for the floats text goes around that are placed from it.
-            let reach = |i: usize| {
-                let placed = p.spec.drawings.iter().enumerate().zip(p.spec.placed_floats(&p.layout.anchor_lines));
-                let here = placed.filter(|((k, f), _)| p.layout.float_line(*k, f) == i);
-                y + p.y + here.map(|(_, f)| f.bottom).fold(p.layout.lines[i].top, f64::max)
-            };
-            for (i, l) in p.layout.lines.iter().enumerate() {
-                let last = i + 1 == n;
-                let notes = if refs.is_empty() {
-                    Vec::new()
-                } else {
-                    let found: Vec<usize> = refs.iter().filter(|(o, _)| *o >= l.start && (*o < l.end || last)).map(|(_, n)| *n).collect();
-                    refs.retain(|(o, _)| *o >= l.end || last);
-                    found
-                };
-                // (A drop cap goes with the paragraph it's beside, however far down that paragraph's
-                // boxes move the two.)
-                let from = if p.spec.floats && i == 0 { 0.0 } else { p.layout.anchor_top(&p.spec, i) };
-                let mut unit = Unit {
-                    block: block_idx,
-                    sub: 0,
-                    notes,
-                    top: y + p.y + from,
-                    bottom: reach(i).max(y + p.y + l.top + l.height),
-                    line: 0,
-                    text: (i, n),
-                    keep: p.keep,
-                    break_after: l.ends == LineEnd::PageBreak,
-                    col_break: l.ends == LineEnd::ColumnBreak,
-                };
-                // Text below its own floats can go on the page after them when it has to.
-                let text_top = y + p.y + l.page_from;
-                if text_top > unit.top + 0.01 && !l.frags.is_empty() && !p.spec.floats {
-                    out.push(Unit { bottom: reach(i), notes: Vec::new(), break_after: false, col_break: false, ..unit.clone() });
-                    unit.top = text_top;
-                    unit.bottom = y + p.y + l.top + l.height;
-                }
-                out.push(unit);
-            }
-            for (line, u) in out[start..].iter_mut().enumerate() {
-                (u.sub, u.line) = (*sub, line);
-                *sub += 1;
-            }
-        }
-        BlockBox::Table(t) if t.floating().is_some() => {
-            let Some((float, at)) = t.floating() else { return };
-            // One that floats is all on the page with the block it's anchored to.
-            let mut notes = Vec::new();
-            if let Some(own) = office_engine::pos::blocks_at(body, t.path.container()).and_then(|b| b.get(t.path.block() as usize)) {
-                block_notes(std::slice::from_ref(own), FOOTNOTE, ids, &mut notes);
-            }
-            let bottom = if float.on_page { at } else { t.y + t.height };
-            let keep = Keep { with_next: true, ..Keep::default() };
-            out.push(Unit {
-                block: block_idx,
-                sub: *sub,
-                notes,
-                top: y + at,
-                bottom: y + bottom,
-                line: 0,
-                text: (0, 1),
-                keep,
-                break_after: false,
-                col_break: false,
-            });
-            *sub += 1;
-        }
-        BlockBox::Table(t) => {
-            let table = if ids.is_empty() {
-                None
-            } else {
-                office_engine::pos::blocks_at(body, t.path.container()).and_then(|b| b.get(t.path.block() as usize))
-            };
-            for (ri, r) in t.rows.iter().enumerate() {
-                let mut notes = Vec::new();
-                if let Some(Block::Table(table)) = table {
-                    for cell in table.rows.get(ri).map(|row| row.cells.as_slice()).unwrap_or(&[]) {
-                        block_notes(&cell.blocks, FOOTNOTE, ids, &mut notes);
-                    }
-                }
-                out.push(Unit {
-                    block: block_idx,
-                    sub: *sub,
-                    notes,
-                    top: y + t.y + r.y,
-                    bottom: y + t.y + r.y + r.height,
-                    line: 0,
-                    text: (0, 1),
-                    keep: Keep::default(),
-                    break_after: false,
-                    col_break: false,
-                });
-                *sub += 1;
-            }
-        }
-        BlockBox::Preview { y: top, flow, blocks, .. } => {
-            for inner in &flow.blocks {
-                push_block_units(inner, block_idx, sub, y + top, blocks, ids, out);
-            }
-        }
-        BlockBox::Empty { .. } => {}
-    }
-}
-
-fn flow_units(flow: &FlowLayout, y: f64, body: &[Block], ids: &HashMap<String, usize>, out: &mut Vec<Unit>) {
-    for (bi, block) in flow.blocks.iter().enumerate() {
-        let mut sub = 0;
-        push_block_units(block, bi, &mut sub, y, body, ids, out);
-    }
-}
-
-/// Lazily builds `Unit`s one `BlockBox` at a time starting from `start_block`, so incremental
-/// pagination never materializes units for reused prefix or converged suffix blocks.
-struct UnitStream {
-    units: Vec<Unit>,
-    next_block: usize,
-    total_blocks: usize,
-    /// For a section whose columns have different widths.
-    fitting: Option<Fitting>,
-}
-
-/// Lays each block out across the column it's cut into, as its units are built. One that goes on
-/// into a narrower column is laid out across that one in both, from the column it starts in.
-#[derive(Default)]
-struct Fitting {
-    /// The column's width, and the block it starts in.
-    width: f64,
-    from: usize,
-    /// The blocks that go on into a narrower column, in order, with its width.
-    narrowed: Vec<(usize, f64)>,
-    /// The block that goes on from before the stream, which stays where it was put there: what it
-    /// goes around can be in that column.
-    kept: Option<usize>,
-    /// The next column to start is one to cut again with those.
-    again: bool,
-    /// The blocks laid out again, as they were: those that turn out to go in the next column are put
-    /// back, so an edit can stop where the columns come out as before.
-    before: Vec<(usize, BlockBox)>,
-}
-
-impl Fitting {
-    /// Puts the blocks from `from` on back as they were. (`before` is in their order.)
-    fn put_back(&mut self, blocks: &mut [BlockBox], from: usize) {
-        while let Some((k, before)) = self.before.pop_if(|b| b.0 >= from) {
-            blocks[k] = before;
-        }
-    }
-}
-
-impl UnitStream {
-    fn new(start_block: usize, total_blocks: usize, fitted: bool) -> Self {
-        let fitting = fitted.then(Fitting::default);
-        Self { units: Vec::new(), next_block: start_block.min(total_blocks), total_blocks, fitting }
-    }
-
-    /// Starts a column this wide at unit `first`. When the block it goes on with is wider, drops
-    /// that block's units and answers true: it's to be cut again from the column it starts in,
-    /// laid out across this one.
-    fn start_column(&mut self, view: &mut WordView, si: usize, first: usize, width: f64) -> bool {
-        let Some(f) = &mut self.fitting else { return false };
-        let blocks = &mut view.sections[si].flow.blocks;
-        let (block, goes_on) = self.units.get(first).map_or((self.next_block, false), |u| (u.block, u.sub > 0));
-        let too_wide = goes_on && blocks[block].across().is_some_and(|w| w > width + 0.01);
-        let from = block + usize::from(goes_on && !too_wide);
-        f.put_back(blocks, from);
-        if !goes_on {
-            // (The columns a block goes on through can all be cut again.)
-            f.before.clear();
-        }
-        self.units.truncate(self.units.partition_point(|u| u.block < from));
-        self.next_block = from;
-        (f.width, f.from) = (width, block);
-        if !std::mem::replace(&mut f.again, too_wide) {
-            // (One that starts further on after all is as wide as the column it starts in.)
-            f.narrowed.truncate(f.narrowed.partition_point(|n| n.0 < from));
-        }
-        if too_wide {
-            f.narrowed.push((block, width));
-        }
-        too_wide
-    }
-
-    /// Lays block `k` out across the column, or the narrower one it goes on into.
-    fn fit(&mut self, view: &mut WordView, host: &mut dyn Measurer, si: usize, k: usize) {
-        let Some(f) = &mut self.fitting else { return };
-        let width = f.narrowed.binary_search_by_key(&k, |n| n.0).map_or(f.width, |i| f.narrowed[i].1);
-        if view.sections[si].flow.blocks[k].across().is_none_or(|w| (w - width).abs() > 0.01) {
-            f.before.push((k, view.lay_across(host, si, k, width)));
-        }
-    }
-
-    fn ensure(&mut self, idx: usize, view: &mut WordView, host: &mut dyn Measurer, si: usize, footnotes: &HashMap<String, usize>) -> bool {
-        while self.units.len() <= idx && self.next_block < self.total_blocks {
-            let bi = self.next_block;
-            if self.fitting.is_some() {
-                self.fit(view, host, si, bi);
-                // (A drop cap's place is the top of the paragraph it's beside.)
-                let cap = matches!(&view.sections[si].flow.blocks[bi], BlockBox::Para(p) if p.spec.floats);
-                let last = if cap { (bi + 1).min(self.total_blocks - 1) } else { bi };
-                if last > bi {
-                    self.fit(view, host, si, last);
-                }
-                let (from, kept) = self.fitting.as_ref().map_or((bi, None), |f| (f.from, f.kept));
-                for k in (bi..=last).filter(|k| kept != Some(*k)) {
-                    view.stack_block(host, si, from, k);
-                }
-            }
-            let body: &[Block] = match &view.doc.body {
-                Body::Flow { blocks } => blocks,
-                _ => &[],
-            };
-            let blocks = &view.sections[si].flow.blocks;
-            let mut sub = 0;
-            let from = self.units.len();
-            push_block_units(&blocks[bi], bi, &mut sub, 0.0, body, footnotes, &mut self.units);
-            // A table or a content control moved down past what floats starts where it would have without.
-            if !view.sections[si].flow.floats.is_empty() {
-                if let (Some(y), Some(u)) = (blocks[bi].from(), self.units.get_mut(from)) {
-                    u.top = u.top.min(y);
-                }
-            }
-            self.next_block += 1;
-        }
-        idx < self.units.len()
-    }
-}
-
-/// Top and bottom y-offsets of each line or table row inside a laid-out note flow.
-pub(super) fn note_flow_lines(flow: &FlowLayout) -> Vec<(f64, f64)> {
-    let mut units = Vec::new();
-    flow_units(flow, 0.0, &[], &HashMap::new(), &mut units);
-    units.into_iter().map(|u| (u.top, u.bottom)).collect()
-}
-
-/// The stretches of `pending` (notes, each from where it continues) that fit in `room`, in
-/// order; the rest stays in `pending`. With `force`, the first is placed whole
-/// even when not even its first line fits, so a page always takes something.
+/// Adds to `out` the stretches of `pending` (notes, each from where it continues) that fit in `room` in the
+/// column at `x`, `w` wide, after what's on `pages` and in `out`, in order; the rest stays in `pending`.
+/// With `force`, the first is placed whole even when not even its first line fits, so a page always takes
+/// something.
+#[allow(clippy::too_many_arguments)]
 fn place_notes(
     view: &mut WordView,
     host: &mut dyn Measurer,
-    w: f64,
+    pages: &[Page],
+    (x, w): (f64, f64),
     pending: &mut Vec<(usize, f64)>,
     mut room: f64,
     force: bool,
-) -> Vec<NoteSlice> {
-    let mut out = Vec::new();
+    out: &mut Vec<NoteSlice>,
+) {
     let queue = std::mem::take(pending);
     for (k, &(note, from)) in queue.iter().enumerate() {
-        let Some(size) = view.note_cached(host, note, w) else {
-            out.push(NoteSlice { note, top: from, bottom: from });
+        let slice = |bottom: f64| NoteSlice { note, top: from, bottom, x, width: w };
+        let mut widths = if from > 0.01 { super::note_widths(pages, out, note) } else { Vec::new() };
+        if widths.last().is_none_or(|l| l.1 != w) {
+            widths.push((if widths.is_empty() { 0.0 } else { from }, w));
+        }
+        let Some(size) = view.note_across(host, note, &widths) else {
+            out.push(slice(from));
             continue;
         };
         let height = size.flow.height;
@@ -536,98 +294,92 @@ fn place_notes(
             _ if force && k == 0 => height,
             _ => {
                 pending.extend_from_slice(&queue[k..]);
-                return out;
+                return;
             }
         };
-        out.push(NoteSlice { note, top: from, bottom: cut });
+        out.push(slice(cut));
         room -= cut - from;
         if cut < height - 0.01 {
             pending.push((note, cut));
             pending.extend_from_slice(&queue[k + 1..]);
-            return out;
+            return;
         }
     }
-    out
-}
-
-/// How far down these go.
-fn lowest(units: &[Unit]) -> f64 {
-    units.iter().map(|u| u.bottom).fold(f64::MIN, f64::max)
 }
 
 fn slices_height(slices: &[NoteSlice]) -> f64 {
     slices.iter().map(|s| s.bottom - s.top).sum()
 }
 
+/// The room a page's footnotes take, with the line above them: that of their tallest column.
+fn notes_height(p: &Page) -> f64 {
+    let columns = p.footnotes.chunk_by(|a, b| a.x == b.x).map(slices_height);
+    columns.reduce(f64::max).map_or(0.0, |h| h + NOTE_SEPARATOR)
+}
+
 fn carry_eq(a: &[(usize, f64)], b: &[(usize, f64)]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|((na, fa), (nb, fb))| na == nb && (fa - fb).abs() < 1e-6)
 }
 
-/// Where to start a new page, wanting to start it at unit `i` with the page starting at unit
-/// `first`: moved back to keep lines and headings together, never back to `first` itself.
-fn adjust(units: &[Unit], i: usize, first: usize) -> usize {
-    match keep_back(units, i, first) {
-        cut if cut <= first => i,
-        cut => cut,
-    }
-}
-
-/// As [`adjust`], but it can be `first` or before it, when everything from there on belongs
-/// together.
-fn keep_back(units: &[Unit], i: usize, first: usize) -> usize {
-    let mut cut = i;
-    let u = &units[cut];
-    let (line, lines) = u.text;
-    if u.keep.together && u.line > 0 {
-        cut -= u.line;
-    } else {
-        // Back over the units of its paragraph from text line `to` on.
-        let back = |mut cut: usize, to: usize| {
-            while units[cut].line > 0 && units[cut - 1].text.0 >= to {
-                cut -= 1;
-            }
-            cut
-        };
-        // A line's floats stay with it.
-        cut = back(cut, line);
-        if u.keep.widows && lines >= 2 {
-            if line == 1 {
-                // An orphan: the paragraph's first line alone at the bottom of the page.
-                cut = back(cut, 0);
-            } else if line + 1 == lines && lines >= 3 {
-                // A widow: its last line alone at the top of the next.
-                cut = back(cut, line - 1);
-            }
-        }
-    }
-    // Headings stay with the paragraph after them.
-    let mut guard = 0;
-    while cut > first && units[cut].line == 0 && guard < 16 {
-        let prev = &units[cut - 1];
-        if !prev.keep.with_next {
-            break;
-        }
-        cut -= prev.line + 1;
-        guard += 1;
-    }
-    cut
-}
-
 /// The rows a page starting with `first` repeats above it, as (flow y, height): the header rows of
-/// the table it's in, when the page starts below them and has room for them, the row, and the
-/// first line of the row's first footnote.
-fn repeated_rows(view: &mut WordView, host: &mut dyn Measurer, si: usize, first: &Unit, avail: f64, width: f64) -> Option<(f64, f64)> {
-    let BlockBox::Table(t) = view.sections[si].flow.blocks.get(first.block)? else { return None };
+/// the table it's in, when the page starts below them and has room for them, the row, or as much of it
+/// as goes on a page at the least, and the first line of the first footnote in that.
+fn repeated_rows(
+    view: &mut WordView,
+    host: &mut dyn Measurer,
+    si: usize,
+    first: &Unit,
+    avail: f64,
+    (ids, width): (&HashMap<String, usize>, f64),
+    head: Option<f64>,
+) -> Option<(f64, f64)> {
+    let WordView { sections, doc, .. } = &*view;
+    let BlockBox::Table(t) = sections[si].flow.blocks.get(first.block)? else { return None };
     let headers = t.rows.iter().take_while(|r| r.header).count();
-    if headers == 0 || t.anchor.is_some() || first.sub < headers {
+    let row = first.row?;
+    if headers == 0 || t.anchor.is_some() || row < headers {
         return None;
     }
-    let (y, height) = (t.y, t.rows[..headers].iter().map(|r| r.height).sum::<f64>());
-    let note = match first.notes.first() {
-        Some(&n) => view.note_cached(host, n, width).and_then(|c| c.lines.first().map(|l| NOTE_SEPARATOR + l.1)).unwrap_or(0.0),
-        None => 0.0,
+    let (y, height) = (t.y, head.unwrap_or_else(|| t.rows[..headers].iter().map(|r| r.height).sum()));
+    let least = (t.splits(row) || height + first.bottom - first.top > avail + 0.01).then(|| t.y + t.least(row, first.top - t.y));
+    let mut lines = Vec::new();
+    if least.is_some() && !first.notes.is_empty() {
+        notes_in(&sections[si].flow.blocks[first.block], 0.0, doc_blocks(doc), ids, &mut lines);
+    }
+    // With all of the row, or else with the least of it.
+    let mut fits = |view: &mut WordView, end: f64, note: Option<usize>| {
+        let height_of = |n: usize| view.note_cached(host, n, width).and_then(|c| c.lines.first().map(|l| NOTE_SEPARATOR + l.1));
+        height + end - first.top + note.and_then(height_of).unwrap_or(0.0) <= avail + 0.01
     };
-    (height > 0.0 && height + first.bottom - first.top + note <= avail).then_some((y, height))
+    let whole = fits(view, first.bottom, first.notes.first().copied());
+    let fits = whole || {
+        let in_it = |end: f64| lines.iter().find(|f| f.0 > first.top + 0.01 && f.0 <= end + 0.01).map(|f| f.1);
+        least.is_some_and(|end| fits(view, end, in_it(end)))
+    };
+    (height > 0.0 && fits).then_some((y, height))
+}
+
+pub(super) fn doc_blocks(doc: &Document) -> &[Block] {
+    match &doc.body {
+        Body::Flow { blocks } => blocks,
+        _ => &[],
+    }
+}
+
+/// Notes which of a section's tables float.
+fn find_floats(flow: &mut FlowLayout) {
+    if flow.may_float {
+        let floats = flow.blocks.iter().enumerate().filter(|(_, b)| matches!(b, BlockBox::Table(t) if t.anchor.is_some()));
+        flow.floats = floats.map(|(i, _)| i).collect();
+    }
+}
+
+/// How many of the section's last columns ended where they started, at `at`. Those on a page it shares
+/// (`under`) don't count: they have less room. Nor do those that a table goes on in, which ends.
+fn empty_before(columns: &[PageCheckpoint], at: (usize, usize), under: bool) -> usize {
+    let whole = |c: &PageCheckpoint| c.is_body_page && c.going_in.is_empty() && !(under && c.slot.1 == 0);
+    let empty = |c: &&PageCheckpoint| whole(c) && (c.start_block, c.start_sub) == at && (c.next_block, c.next_sub) == at;
+    columns.iter().rev().take_while(empty).count()
 }
 
 /// Whether section `si`'s columns end level on its last page: when the section after it goes on
@@ -638,170 +390,956 @@ fn balances(view: &WordView, si: usize) -> bool {
     this.section.column_boxes().len() > 1 && next.section.start == "continuous" && paper(&next.section) == paper(&this.section)
 }
 
-/// Makes one column of a section on a page, as `make_page` in [`paginate_sections`] does: from
-/// flow y to flow y, in a slot, with these lines and rows.
-type MakeColumn<'a> = dyn FnMut(&mut WordView, &mut dyn Measurer, f64, f64, Slot, &[Unit], Vec<NoteSlice>, &mut Vec<Page>) + 'a;
+/// The headers and footers a section's pages can have, by kind: (`default`, `first`, `even`).
+type Stories = [Vec<(String, usize)>; 2];
 
-/// Spreads the lines on section `si`'s last page, after its last column break, over the columns left as evenly as they go, keeping
-/// lines together as pagination does: the shortest height they all fit in. Answers where the next
-/// column goes, when it changed them. Each column keeps its footnotes whole at its bottom; a page
-/// with notes going on from the page before, endnotes or repeated table rows is left as it is.
-#[allow(clippy::too_many_arguments)]
-fn balance_last_page(
-    view: &mut WordView,
-    host: &mut dyn Measurer,
+/// Cuts a section into its pages, a column at a time.
+struct Cutter<'a> {
+    view: &'a mut WordView,
+    host: &'a mut dyn Measurer,
     si: usize,
-    sec_start: usize,
-    columns: &[(f64, f64)],
-    (ids, note_w): (&HashMap<String, usize>, f64),
-    pages: &mut Vec<Page>,
-    checkpoints: &mut Vec<PageCheckpoint>,
-    make: &mut MakeColumn,
-) -> Option<Slot> {
-    // What comes before a column break stays where it is.
-    let k0 = (sec_start..pages.len()).rev().find(|&k| pages[k].column == 0 || checkpoints[k - 1].ended_with_break_after)?;
-    let on_page = &pages[k0..];
-    let plain = |p: &Page| p.footnotes.iter().all(|n| n.top <= 0.0) && p.endnotes.is_empty() && p.repeat.is_none();
-    if !on_page.iter().all(plain) || !checkpoints[k0..].iter().all(|c| c.is_body_page && c.carry_in.is_empty() && c.carry_out.is_empty()) {
-        return None;
-    }
-    let (slot, start_block, start_sub) = (checkpoints[k0].slot, checkpoints[k0].start_block, checkpoints[k0].start_sub);
-    let room = on_page.iter().map(|p| p.notes_bottom - p.body_y).fold(0.0, f64::max);
-    let (total, ncols) = (view.sections[si].flow.blocks.len(), columns.len());
-    let fitted = super::uneven(&view.sections[si].section);
-    let mut stream = UnitStream::new(start_block, total, fitted);
-    // The blocks as they are, for when it can't be done, and the one that goes on from the page
-    // before, whose width is set.
-    let before = if fitted { view.sections[si].flow.blocks[start_block..].to_vec() } else { Vec::new() };
-    let set = before.first().filter(|_| start_sub > 0).and_then(BlockBox::across);
-    if let Some(f) = &mut stream.fitting {
-        f.kept = set.map(|_| start_block);
-    }
-    let start = |stream: &mut UnitStream| {
-        if let Some(f) = &mut stream.fitting {
-            f.narrowed = set.map(|w| (start_block, w)).into_iter().collect();
-            f.again = true;
-        }
-    };
-    start(&mut stream);
-    stream.start_column(view, si, 0, columns[slot.0].1);
-    stream.ensure(usize::MAX - 1, view, host, si, ids);
-    // All of the first paragraph, for keeping its lines together, though it can start before the page.
-    let begin = start_sub;
-    let mut heights: HashMap<usize, f64> = HashMap::new();
-    for &n in stream.units.iter().skip(begin).flat_map(|u| &u.notes) {
-        let h = view.note_cached(host, n, note_w).map_or(0.0, |c| c.flow.height);
-        heights.insert(n, h);
-    }
-    // The notes of these lines, once each, and the room they take.
-    let notes_of = |units: &[Unit]| -> (Vec<usize>, f64) {
-        let mut found: Vec<usize> = Vec::new();
-        for &n in units.iter().flat_map(|u| &u.notes) {
-            if !found.contains(&n) {
-                found.push(n);
-            }
-        }
-        let h = if found.is_empty() { 0.0 } else { NOTE_SEPARATOR + found.iter().map(|n| heights[n]).sum::<f64>() };
-        (found, h)
-    };
-    // The height of the header rows a column starting with this line or row repeats above it.
-    let repeated = |view: &mut WordView, host: &mut dyn Measurer, first: &Unit| {
-        repeated_rows(view, host, si, first, room, note_w).map_or(0.0, |(_, height)| height)
-    };
-    // Where each column starts, at height `h`, if the lines go in the columns there are.
-    let cut_at = |view: &mut WordView, host: &mut dyn Measurer, stream: &mut UnitStream, h: f64| -> Option<Vec<usize>> {
-        start(stream);
-        let mut starts = vec![begin];
-        while let Some(&first) = starts.last() {
-            let (_, width) = *columns.get(slot.0 + starts.len() - 1)?;
-            if stream.start_column(view, si, first, width) {
-                // Back to the column where the block that's too wide starts.
-                starts.retain(|&s| s <= stream.units.len());
-                continue;
-            }
-            stream.ensure(first, view, host, si, ids);
-            let repeat = stream.units.get(first).map_or(0.0, |u| repeated(view, host, u));
-            let mut i = first + 1;
-            while stream.ensure(i, view, host, si, ids) && repeat + stream.units[i].bottom - stream.units[first].top <= h + 0.01 {
-                i += 1;
-            }
-            if i >= stream.units.len() {
-                return Some(starts);
-            }
-            starts.push(adjust(&stream.units, i, first));
-        }
-        None
-    };
-    // Where each column starts, at height `h`, if they all fit with their notes.
-    let fits = |view: &mut WordView, host: &mut dyn Measurer, stream: &mut UnitStream, h: f64| -> Option<Vec<usize>> {
-        let starts = cut_at(view, host, stream, h)?;
-        let fit = |c: usize| {
-            let on = &stream.units[starts[c]..starts.get(c + 1).copied().unwrap_or(stream.units.len())];
-            repeated(view, host, &on[0]) + lowest(on) - on[0].top + notes_of(on).1 <= room + 0.01
+    /// The document's footnotes, by id.
+    ids: &'a HashMap<String, usize>,
+    section: Section,
+    stories: Stories,
+    /// Its columns of text: each one's left edge from the margin, and width.
+    columns: Vec<(f64, f64)>,
+    /// The columns its footnotes go in when that's across the page, on the paper, and the room they have on
+    /// the page that's being filled.
+    across: Vec<(f64, f64)>,
+    reserve: f64,
+    /// Where the text can start and end on that page, for its header and footer as they are there, when they show
+    /// text from the page, and how often that has changed.
+    heads: Option<(f64, f64)>,
+    head_tries: u32,
+    /// What its header could show from the text before it ([`WordView::style_refs_before`]).
+    before: String,
+    /// The last block that was looked at for that page, however often it's filled.
+    read: usize,
+    total: usize,
+    pages: Vec<Page>,
+    checkpoints: Vec<PageCheckpoint>,
+    /// Its first page.
+    from: usize,
+    /// The room its first page has under the section before, unless it turns out not to fit there, and
+    /// what's in the way on that page.
+    under: Option<Join>,
+    inherited: Vec<Gap>,
+    /// It turned out not to.
+    moved_on: bool,
+    /// The last block that was read for a page that was given up for the next one.
+    tried: usize,
+    stream: UnitStream,
+    /// The column to fill next.
+    next: Start,
+    /// The page being filled: which of the section's, its first column's place in `pages`, and how that started.
+    page: Option<(usize, usize, Start)>,
+    /// The height the columns of a page from one on end at, when they're made level.
+    most: Option<(Slot, f64)>,
+    /// The last column ended with a page or column break.
+    broke: bool,
+}
+
+/// Where a column starts.
+#[derive(Clone, Debug, Default)]
+struct Start {
+    slot: Slot,
+    /// The block, and its unit.
+    at: (usize, usize),
+    spot: Option<Spot>,
+    carry: Vec<(usize, f64)>,
+    going: Vec<Going>,
+    /// The least place in the flow for it, below a page with nothing but parts of tables that float.
+    least: f64,
+}
+
+/// What came of filling a column.
+#[derive(PartialEq)]
+enum Filled {
+    Column,
+    /// Something turned out otherwise: the column at `next` is to be filled again.
+    Again,
+    /// The section's text ends there, or before it.
+    End,
+}
+
+/// A page's header and footer, and the room its text has between them.
+struct Frame {
+    joins: bool,
+    number: u32,
+    shown: u32,
+    header: Option<usize>,
+    footer: Option<usize>,
+    top: f64,
+    bottom: f64,
+    /// The same without the section before it on the page, if one is.
+    own: (f64, f64),
+    under: bool,
+}
+
+const NO_PART: PagePart = PagePart {
+    section: 0,
+    top: 0.0,
+    bottom: 0.0,
+    body_x: 0.0,
+    body_y: 0.0,
+    content_bottom: 0.0,
+    repeat: None,
+    notes_bottom: 0.0,
+    column: 0,
+    footnotes: (0, 0),
+    endnotes: (0, 0),
+    endnotes_y: 0.0,
+};
+
+impl Cutter<'_> {
+    /// The frame of the page that `slot` is on.
+    fn frame(&mut self, (col, n): Slot) -> Frame {
+        let joined = self.under.filter(|_| n == 0);
+        let joins = joined.is_some() || col > 0;
+        let s = &self.section;
+        let shown = next_shown(&self.pages, self.si, s, joins);
+        // Files keep even pages' headers and footers when the document stops using them.
+        let even = shown.is_multiple_of(2) && self.view.extras.even_headers;
+        let kind = if n == 0 && s.title_page {
+            "first"
+        } else if even {
+            "even"
+        } else {
+            "default"
         };
-        (0..starts.len()).all(fit).then_some(starts)
-    };
-    // From the tallest line to the longest column as paginated, which fits.
-    let tallest = stream.units.iter().skip(begin).map(|u| u.bottom - u.top).fold(0.0, f64::max);
-    let longest = on_page.iter().map(|p| p.content_bottom - p.top).fold(0.0, f64::max);
-    let mut level = |view: &mut WordView| -> Option<Vec<usize>> {
-        if begin >= stream.units.len() {
+        let [header, footer] = [0, 1].map(|k| self.stories[k].iter().find(|(ty, _)| ty == kind).map(|(_, i)| *i));
+        let own = match self.heads.filter(|_| self.page.as_ref().is_some_and(|p| p.0 == n)) {
+            Some(heads) => heads,
+            None => {
+                // What they show there isn't known yet: what the text before it says.
+                let section = self.section.clone();
+                let top = self.pages[self.from..].last().map_or(0.0, |p| p.bottom);
+                let part = PagePart { section: self.si, top, bottom: top, ..self.pages.last().map_or(NO_PART, Page::part) };
+                self.between(&section, [header, footer], &[part], self.next.at.0 + usize::from(self.next.at.1 > 0))
+            }
+        };
+        let (top, bottom) = joined.map_or(own, |j| (j.y, j.bottom));
+        Frame { joins, number: next_number(&self.pages, joins), shown, header, footer, top, bottom, own, under: joined.is_some() }
+    }
+
+    /// Where the text can start and end between this header and footer on a page made of `parts`, with this many of
+    /// the section's blocks in their place.
+    fn between(&mut self, s: &Section, [header, footer]: [Option<usize>; 2], parts: &[PagePart], placed: usize) -> (f64, f64) {
+        let text_w = emu_px(s.text_width()).max(24.0);
+        let (top, header_y) = (emu_px(s.margin_top), emu_px(s.header));
+        let (bottom, footer_y, height) = (emu_px(s.margin_bottom), emu_px(s.footer), emu_px(s.page_height));
+        let mut reach = |story: Option<usize>, margin: f64, from: f64| {
+            let h = self.view.story_height_on(self.host, story, text_w, parts, placed);
+            margin.max(if h > 0.0 { from + h } else { 0.0 })
+        };
+        let top = reach(header, top, header_y);
+        (top, (height - reach(footer, bottom, footer_y)).max(top + 24.0))
+    }
+
+    /// Whether the header and footer of the page that's been filled are as high as its text left room for, with what
+    /// they say there. If not, it has to be filled again.
+    fn heads_fit(&mut self, frame: &Frame) -> bool {
+        let Some(at) = self.page.as_ref().map(|p| p.1).filter(|_| self.head_tries < 3) else { return true };
+        if frame.under {
+            // It's the header of the section before. When what's under that makes it higher than there's room for, it
+            // takes a page of its own.
+            let first = self.pages[..at].iter().rposition(|p| !p.joins).unwrap_or(0);
+            let Some(page) = self.pages.get(first).filter(|_| first < at) else { return true };
+            let (section, stories) = (page.section, [page.header, page.footer]);
+            if !stories.iter().flatten().any(|&s| self.view.style_index.has(s)) {
+                return true;
+            }
+            let room = (page.body_y - page.repeat.map_or(0.0, |r| r.1), page.notes_bottom);
+            let parts: Vec<PagePart> = self.pages[first..].iter().map(Page::part).collect();
+            let section = self.view.sections[section].section.clone();
+            let now = self.between(&section, stories, &parts, self.stream.next_block);
+            if now.0 <= room.0 + 0.01 && now.1 >= room.1 - 0.01 {
+                return true;
+            }
+            (self.under, self.moved_on, self.tried) = (None, true, self.read);
+            return false;
+        }
+        if ![frame.header, frame.footer].iter().flatten().any(|&s| self.view.style_index.has(s)) {
+            return true;
+        }
+        let parts: Vec<PagePart> = self.pages[at..].iter().map(Page::part).collect();
+        let section = self.section.clone();
+        let now = self.between(&section, [frame.header, frame.footer], &parts, self.stream.next_block);
+        if (now.0 - frame.own.0).abs() < 0.01 && (now.1 - frame.own.1).abs() < 0.01 {
+            return true;
+        }
+        self.head_tries += 1;
+        // (When less room takes away the text that needed it, the room stays.)
+        let most = (now.0.max(frame.own.0), now.1.min(frame.own.1));
+        if self.head_tries > 1 && most == frame.own {
+            return true;
+        }
+        self.heads = Some(if self.head_tries > 1 { most } else { now });
+        false
+    }
+
+    /// What the text before the page that starts at `next` says that its header can show.
+    fn refs(&self) -> String {
+        let top = self.pages[self.from..].last().map_or(0.0, |p| p.bottom);
+        let part = PagePart { section: self.si, top, bottom: top, ..self.pages.last().map_or(NO_PART, Page::part) };
+        self.view.style_refs_before(part, self.next.at.0 + usize::from(self.next.at.1 > 0))
+    }
+
+    fn flow(&self) -> &FlowLayout {
+        &self.view.sections[self.si].flow
+    }
+
+    /// Makes one column of a page, showing the section's flow from `top` to `bottom`.
+    fn make_page(
+        &mut self,
+        frame: &Frame,
+        slot: Slot,
+        (top, bottom): (f64, f64),
+        content: f64,
+        repeat: Option<(f64, f64)>,
+        notes: Vec<NoteSlice>,
+    ) {
+        self.pages.push(Page {
+            section: self.si,
+            number: frame.number,
+            shown: frame.shown,
+            width: emu_px(self.section.page_width),
+            height: emu_px(self.section.page_height),
+            top,
+            bottom,
+            body_x: self.column(slot).0,
+            body_y: frame.top + repeat.map_or(0.0, |(_, height)| height),
+            repeat,
+            header: frame.header,
+            footer: frame.footer,
+            footnotes: notes,
+            notes_bottom: frame.bottom,
+            content_bottom: content,
+            endnotes: Vec::new(),
+            endnotes_y: 0.0,
+            column: slot.0 as u32,
+            more: Vec::new(),
+            joins: frame.joins,
+            blank: false,
+        });
+    }
+
+    /// A page of notes only, at `next`.
+    fn notes_page(&mut self, notes: Vec<NoteSlice>, carry_in: Vec<(usize, f64)>, endnotes: bool) {
+        let slot = self.next.slot;
+        let (frame, end) = (self.frame(slot), self.flow().height);
+        self.make_page(&frame, slot, (end, end), end, None, notes);
+        let next = next_slot(slot, self.columns.len(), false);
+        let cp = non_body_checkpoint(self.total, carry_in, self.next.carry.clone(), slot, next);
+        self.checkpoints.push(PageCheckpoint { is_endnote_page: endnotes, ..cp });
+        self.next.slot = next;
+    }
+
+    /// Where a note goes on when the next column is at `slot`: on the next page when what's left of a
+    /// shared page is too short for a line of it.
+    fn note_slot(&mut self, slot: Slot, (note, from): (usize, f64)) -> Slot {
+        let Some(join) = self.under.filter(|_| slot.1 == 0) else { return slot };
+        let room = (join.bottom - join.y - NOTE_SEPARATOR).max(0.0);
+        let column = self.across.first().copied().unwrap_or_else(|| self.column(slot));
+        let mut out = Vec::new();
+        place_notes(self.view, self.host, &self.pages, column, &mut vec![(note, from)], room, false, &mut out);
+        if out.is_empty() {
+            (0, 1)
+        } else {
+            slot
+        }
+    }
+
+    /// How wide the note that goes on on the next page is on the ones before.
+    fn widths_before(&self, carry: &[(usize, f64)]) -> Vec<(f64, f64)> {
+        carry.first().filter(|c| c.1 > 0.01).map_or(Vec::new(), |c| super::note_widths(&self.pages, &[], c.0))
+    }
+
+    /// The column at `slot`, on the paper.
+    fn column(&self, slot: Slot) -> (f64, f64) {
+        let c = self.columns[slot.0.min(self.columns.len() - 1)];
+        (emu_px(self.section.margin_left) + c.0, c.1)
+    }
+
+    /// Goes back to where the page being filled starts.
+    fn back_to_page(&mut self) {
+        let Some((_, at, start)) = &self.page else { return };
+        self.pages.truncate(*at);
+        self.checkpoints.truncate(*at);
+        self.next = start.clone();
+        self.broke = *at > self.from && self.checkpoints[*at - 1].ended_with_break_after;
+        self.stream.restart(&mut self.view.sections[self.si].flow, self.next.at);
+    }
+
+    /// Fills the column at `next`.
+    fn fill(&mut self) -> Filled {
+        let start = self.next.clone();
+        let (slot, ncols) = (start.slot, self.columns.len());
+        if self.page.as_ref().is_none_or(|p| p.0 != slot.1) {
+            (self.heads, self.head_tries) = (None, 0);
+        }
+        let frame = self.frame(slot);
+        // (Its other columns have the same.)
+        self.heads = Some(frame.own);
+        let placing = self.stream.sheet.is_some();
+        if self.page.as_ref().is_none_or(|p| p.0 != slot.1) {
+            self.page = Some((slot.1, self.pages.len(), start.clone()));
+            let s = &self.section;
+            let (width, height) = (emu_px(s.page_width), emu_px(s.page_height));
+            let margins = (emu_px(s.margin_left), frame.own.0, emu_px(s.text_width()).max(24.0), frame.own.1 - frame.own.0);
+            let paper = PaperSize { size: (width, height), margins, odd: !frame.shown.is_multiple_of(2) };
+            let inherited = if slot.1 == 0 && self.under.is_some() { &self.inherited[..] } else { &[] };
+            self.stream.new_page(paper, inherited);
+            (self.reserve, self.read) = (0.0, std::mem::take(&mut self.tried));
+            self.before = self.refs();
+        }
+        let across = !self.across.is_empty();
+        let column = self.column(slot);
+        let (x, width) = column;
+        let (view, host, si, ids, note_w) = (&mut *self.view, &mut *self.host, self.si, self.ids, width);
+        // The first unit, and where in the flow the column starts.
+        if let Some(s) = &mut self.stream.sheet {
+            s.going = start.going.clone();
+            s.shared = self.under.is_some() && slot.1 == 0;
+            let next = (0..ncols).map(|k| self.columns[k].0 - self.columns[slot.0].0).filter(|x| *x > 0.01).fold(f64::MAX, f64::min);
+            s.right = (x + next).min(emu_px(self.section.page_width));
+        }
+        let mut first = self.stream.index(start.at);
+        let mut top = if placing {
+            let top = self.stream.open(view, host, si, start.at, start.spot, width, ids);
+            // (Each column has some of the flow to itself.)
+            self.pages[self.from..].last().map_or(top, |p| top.max(p.top + 0.2)).max(start.least)
+        } else if self.stream.ensure(first, view, host, si, ids) {
+            self.stream.units[first].top
+        } else {
+            self.pages[self.from..].last().map_or(0.0, |p| p.bottom)
+        };
+        if self.pages.len() > self.from && placing {
+            // (Out of the way of what the column before goes around, it can start higher up.)
+            let at = self.pages.len() - 1;
+            self.pages[at].bottom = top;
+        }
+        let height = frame.bottom - frame.top - self.reserve;
+        let repeat = match self.stream.units.get(first) {
+            Some(u) => {
+                let mut u = u.clone();
+                let mut head = None;
+                if placing && u.row.is_some() {
+                    let column = Column { top, bottom: top + height, x, y: frame.top, width };
+                    head = self.stream.head(view, host, si, (u.block, u.top), column, ids);
+                    u = self.stream.units.get(first).cloned().unwrap_or(u);
+                }
+                repeated_rows(view, host, si, &u, height, (ids, note_w), head)
+            }
+            None => None,
+        };
+        let repeat_h = repeat.map_or(0.0, |(_, height)| height);
+        // The body's height below the header rows the page repeats.
+        let below = height - repeat_h;
+        // (Notes across the page are placed once all of it is filled.)
+        let mut carry = if across { Vec::new() } else { start.carry.clone() };
+        let mut page_notes: Vec<usize> = Vec::new();
+        let mut floor = f64::MIN;
+        if placing {
+            let column = Column { top, bottom: top + below, x, y: frame.top + repeat_h, width };
+            self.stream.enter(view, host, si, column, ids);
+            first = self.stream.first();
+            if let Some(s) = &self.stream.sheet {
+                floor = s.floor;
+                if across {
+                    page_notes.extend(&s.float_notes);
+                } else {
+                    carry.extend(s.float_notes.iter().map(|&n| (n, 0.0)));
+                }
+            }
+        }
+        let some = self.stream.ensure(first, view, host, si, ids);
+        // (A table that floats can go on in another column than this one.)
+        let going = self.stream.sheet.as_ref().is_some_and(|s| !s.going.is_empty());
+        if !some && floor == f64::MIN && !going {
+            return Filled::End;
+        }
+        if !placing && some {
+            top = self.stream.units[first].top;
+        }
+        // Level columns end sooner.
+        let most = self.most.filter(|m| m.0 .1 == slot.1 && m.0 .0 <= slot.0).map_or(f64::INFINITY, |m| m.1 - repeat_h);
+
+        // The page's footnotes: the ones going on from the page before first.
+        let least = if some { least_height(view, si, &self.stream.units[first]) } else { 0.0 };
+        let room = below - least.max(floor - top) - NOTE_SEPARATOR;
+        let mut slices = Vec::new();
+        place_notes(view, host, &self.pages, column, &mut carry, room, false, &mut slices);
+        let carried = slices.len();
+        let mut notes_h = if carried > 0 { NOTE_SEPARATOR + slices_height(&slices) } else { 0.0 };
+        // The row that's cut on this page.
+        let mut split: Option<usize> = None;
+        let mut i = first;
+        // Before which unit the page ends, and whether the next goes on a page of its own rather than
+        // in the next column.
+        let ends: Option<(usize, bool)> = loop {
+            let more = self.stream.ensure(i, view, host, si, ids);
+            if self.stream.sheet.as_ref().is_some_and(|s| s.again) {
+                self.stream.fill_again();
+                self.back_to_page();
+                return Filled::Again;
+            }
+            if !more {
+                break None;
+            }
+            let units = &self.stream.units;
+            let u = &units[i];
+            let breaks = (u.break_after, u.col_break);
+            // Beside a table that floats, what's on the page goes down as far as the table.
+            let above = if view.sections[si].flow.may_float { lowest(&units[first..i]).max(floor) } else { f64::MIN };
+            let u_bottom = u.bottom.max(above);
+            let starts_page = i == first;
+            // On a page of its own, or in the room under the section before.
+            let joined = self.under.is_some() && slot.1 == 0;
+            if self.stream.sheet.as_ref().is_some_and(|s| s.pinned_later(u.block, u.text.0)) {
+                // What floats there would go back and forth between two columns: it's in the later one.
+                break Some((if starts_page || u.line > 0 { i } else { adjust(units, i, first) }, false));
+            }
+            if starts_page && slot.0 > 0 && self.stream.sheet.as_ref().is_some_and(|s| s.stops(u.block)) {
+                // It's to start the next page, not a column of this one.
+                break Some((i, true));
+            }
+            if !starts_page && u.line == 0 && u.keep.page_break_before {
+                // (Headings go with what floats beside the text after them, taken there.)
+                let taken = self.stream.sheet.as_ref().is_some_and(|s| s.stops(u.block));
+                break Some((if taken { adjust(units, i, first) } else { i }, true));
+            }
+            let mut new_notes = notes_of(std::slice::from_ref(u));
+            new_notes.retain(|n| !page_notes.contains(n) && !carry.iter().any(|(c, _)| c == n));
+            let row_notes = if across { std::mem::take(&mut new_notes) } else { Vec::new() };
+            // While an earlier note still continues past this page, new ones queue behind it.
+            let mut defer = !carry.is_empty();
+            let sep = if slices.is_empty() && !defer { NOTE_SEPARATOR } else { 0.0 };
+            let mut add = if new_notes.is_empty() { 0.0 } else { sep };
+            for &n in new_notes.iter().filter(|_| !defer) {
+                add += view.note_cached(host, n, note_w).map_or(0.0, |c| c.flow.height);
+            }
+            let used = u_bottom - top;
+            let over = used + notes_h + add > below + 0.01;
+            // (Level columns end sooner. What starts one that's too tall stays: they can't be this short.)
+            if over || used > most + 0.01 {
+                // Word keeps a reference on the page with at least its note's first line, and
+                // continues the rest of the note on the next page.
+                let left = below - used - notes_h;
+                let room = left - sep;
+                let first_fits = used <= most + 0.01
+                    && new_notes
+                        .first()
+                        .is_some_and(|&n| view.note_cached(host, n, note_w).and_then(|c| c.cut(0.0, room)).is_some_and(|c| c > 0.0));
+                if carry.is_empty() && first_fits {
+                    carry = new_notes.iter().map(|&n| (n, 0.0)).collect();
+                    place_notes(view, host, &self.pages, column, &mut carry, room, false, &mut slices);
+                    break Some((i + 1, breaks.0));
+                }
+                // What starts the page can be below what floats at its top.
+                let u = &self.stream.units[i];
+                let (at, empty) = match &view.sections[si].flow.blocks[u.block] {
+                    BlockBox::Para(p) => p.layout.lines.get(u.text.0).map_or((p.y, true), |l| (p.y + l.top, l.frags.is_empty())),
+                    _ => (u.top, false),
+                };
+                let block = u.block;
+                let down = placing && starts_page && at > top + 0.01;
+                if u.row.is_some() && split != Some(i) && above - top + notes_h <= below + 0.01 {
+                    // What fits of a row stays, and the rest goes on on the next page.
+                    let mut seen = page_notes.clone();
+                    seen.extend(carry.iter().map(|c| c.0).chain(row_notes.iter().copied()));
+                    if defer {
+                        seen.extend(&new_notes);
+                    }
+                    // (One that starts the page is cut wherever it has to be, but not to level the columns.)
+                    let force = over && starts_page && !joined && !down;
+                    let bottom = top + (below - notes_h).min(if force { f64::INFINITY } else { most });
+                    let room = RowRoom { first, bottom, sep, seen: &seen, note_w, ids };
+                    if self.stream.split(view, host, si, i, &room, force) {
+                        split = Some(i);
+                        continue;
+                    }
+                }
+                if over && joined {
+                    let read = self.stream.units.last().map_or(block, |u| u.block);
+                    self.tried = self.read.max(self.stream.sheet.as_ref().map_or(read, |s| s.read.max(read)));
+                }
+                if over && joined && slot == (0, 0) && (starts_page || keep_back(&self.stream.units, i, first) <= first) {
+                    // What starts the section doesn't fit under the one before: it takes a new page.
+                    (self.under, self.moved_on) = (None, true);
+                    self.page = None;
+                    self.stream.restart(&mut self.view.sections[self.si].flow, start.at);
+                    return Filled::Again;
+                }
+                if over && joined && starts_page {
+                    // Nor does it fit in what's left of this column: it goes on to the next page.
+                    let u = &self.stream.units[first];
+                    let cut = (u.block, if u.sub == 0 { 0 } else { u.text.0 });
+                    let filled = self.page.as_ref().is_some_and(|p| self.pages.len() > p.1);
+                    if filled && !self.close(&frame, Some(cut)) {
+                        return Filled::Again;
+                    }
+                    self.next.slot = (0, 1);
+                    self.stream.restart(&mut self.view.sections[self.si].flow, start.at);
+                    return Filled::Again;
+                }
+                if !starts_page {
+                    let units = &self.stream.units;
+                    let mut cut = adjust(units, i, first);
+                    // (A drop cap goes with its paragraph even when all before them belongs together.)
+                    let beside =
+                        |c: usize| units[c].sub == 0 && c > first && cap_beside(&view.sections[si].flow.blocks, units[c].block - 1);
+                    if cut == i && beside(cut) && (cut > first + 1 || carried > 0 || joined) {
+                        cut -= 1;
+                    }
+                    if cut == i && self.stream.postpone(&view.sections[si].flow, self.stream.units[i].block) {
+                        // It can't take what it floats beside along.
+                        self.stream.fill_again();
+                        self.back_to_page();
+                        return Filled::Again;
+                    }
+                    break Some((cut, false));
+                }
+                // (What's there can be gone on the next page, or in the next column. An empty line's own drawings
+                // go along with it, though, and it can be below the page's room without anything getting lost.)
+                let own = down && floor == f64::MIN && self.stream.sheet.as_ref().is_some_and(|s| !s.others_above(block, at));
+                let tries = if own && empty { ncols - 1 } else { 2 * ncols };
+                let stuck = start.going.is_empty()
+                    && !joined
+                    && empty_before(&self.checkpoints[self.from..], start.at, self.under.is_some()) >= tries;
+                if over && (floor > f64::MIN || down) && !stuck && used + notes_h > below + 0.01 {
+                    // What floats there leaves it no room: the page has only that.
+                    break Some((first, false));
+                }
+                if over && (left >= -0.01 || carried > 0) {
+                    // What starts the page leaves its first note no room: it waits for the next page.
+                    (defer, add) = (true, 0.0);
+                }
+            }
+            notes_h += add;
+            for &n in &new_notes {
+                if defer {
+                    carry.push((n, 0.0));
+                } else {
+                    let nh = view.note_cached(host, n, note_w).map_or(0.0, |c| c.flow.height);
+                    slices.push(NoteSlice { note: n, top: 0.0, bottom: nh, x, width });
+                }
+            }
+            page_notes.extend(new_notes.into_iter().chain(row_notes));
+            // A page break goes on to a new page; a column break to the next column.
+            if breaks.0 || breaks.1 {
+                break Some((i + 1, breaks.0));
+            }
+            i += 1;
+        };
+
+        let cut = ends.map_or(self.stream.units.len(), |e| e.0);
+        let has_next = ends.is_some() && self.stream.ensure(cut, view, host, si, ids);
+        if has_next && cut > first {
+            self.stream.cut_above(view, si, first, cut, ids);
+        }
+        let on_page = &self.stream.units[first.min(cut)..cut];
+        // The notes of lines that go on the next page go with them, those waiting for it too.
+        if !slices.is_empty() || !carry.is_empty() {
+            let here = notes_of(on_page);
+            let floating = self.stream.sheet.as_ref().map_or(&[][..], |s| &s.float_notes);
+            let stays = |n: usize| here.contains(&n) || start.carry.iter().any(|c| c.0 == n) || floating.contains(&n);
+            slices.retain(|s| stays(s.note));
+            carry.retain(|c| stays(c.0));
+        }
+        if across {
+            // Kept with the column until the page is full.
+            let floating = self.stream.sheet.as_ref().map_or(&[][..], |s| &s.float_notes);
+            let here = notes_of(on_page).into_iter().chain(floating.iter().copied());
+            slices = here.map(|note| NoteSlice { note, top: 0.0, bottom: 0.0, x, width }).collect();
+            carry = start.carry.clone();
+        }
+        let last = on_page.last();
+        let content = last.map_or(top, |_| lowest(on_page)).max(floor);
+        let broke = last.is_some_and(|u| u.break_after || u.col_break);
+        let next = self.stream.units.get(cut).filter(|_| has_next);
+        let read = self.stream.units.get(cut.max(i)).map_or(self.total.saturating_sub(1), |u| u.block);
+        self.read = self.read.max(self.stream.sheet.as_ref().map_or(read, |s| s.read.max(read)));
+        let end = if placing { floats::height(&self.flow().blocks) } else { self.flow().height };
+        // (A table that floats is on the page its anchor is on: the next starts below that.)
+        // (With a drop cap that's left after it, too.)
+        let anchor = on_page.iter().rev().map(|u| &self.flow().blocks[u.block]).find(|b| !matches!(b, BlockBox::Para(p) if p.spec.floats));
+        let anchor = anchor.and_then(|b| if let BlockBox::Table(t) = b { t.anchor } else { None });
+        let next_top = match next {
+            Some(u) => u.top,
+            None if ends.is_some() => last.map_or(top, |u| u.bottom),
+            // (A frame can be the last of a section, with nothing after it.)
+            None => anchor.map_or(end, |a| end.max(a + 0.2)).max(content),
+        };
+        let at = next.map_or((self.total, 0), |u| (u.block, u.sub));
+        let spot = if placing && has_next { self.stream.spot(&self.view.sections[self.si].flow, cut) } else { None };
+        // (Drawings above the line they're placed from can be on this page without it.)
+        let same = |u: &Unit| cut > 0 && u.sub > 0 && self.stream.units[cut - 1].text.0 == u.text.0;
+        let line = next.map(|u| (u.block, if u.sub == 0 { 0 } else { u.text.0 + usize::from(same(u)) }));
+        if ends.is_none()
+            && some
+            && self.pages.len() > self.from
+            && next_top <= top + 0.01
+            && top >= end - 0.01
+            && !self.broke
+            && floor == f64::MIN
+        {
+            // (Nothing left but trailing spacing after a page that ended on the last line takes no page.)
+            return Filled::End;
+        }
+        let (start_block, start_sub) = start.at;
+        let before = self.widths_before(&start.carry);
+        let start_block_y = if placing { top } else { self.flow().blocks.get(start_block).map_or(0.0, BlockBox::top_y) };
+        self.stream.leave(line, content);
+        let going = self.stream.sheet.as_ref().map_or(Vec::new(), |s| s.going.clone());
+        // (Its room for notes is the frame's; what floats low on the page keeps clear of them.)
+        self.make_page(&frame, slot, (top, next_top.max(top)), content, repeat, slices);
+        let to = next_slot(slot, ncols, ends.is_some_and(|e| e.1));
+        // Below a page with only parts of tables that float, the text goes on below those. (A page with
+        // only a table's anchor has some of the flow too.)
+        let least = if cut <= first {
+            floor.max(top + 0.2)
+        } else if placing && next_top < top + 0.2 {
+            top + 0.2
+        } else {
+            0.0
+        };
+        let least = going.iter().map(|g| g.end).fold(least, f64::max);
+        let least = anchor.map_or(least, |a| least.max(a + 0.2));
+        let least = self.stream.sheet.as_ref().map_or(least, |s| least.max(s.lowest + 0.2));
+        self.checkpoints.push(PageCheckpoint {
+            start_block,
+            start_sub,
+            max_block_read: self.read,
+            next_block: at.0,
+            next_sub: at.1,
+            ended_with_break_after: broke,
+            start_block_y,
+            widths: before,
+            carry_in: start.carry,
+            carry_out: carry.clone(),
+            going_in: start.going,
+            going_out: going.clone(),
+            spot_out: spot,
+            least: start.least,
+            least_out: least,
+            refs: self.before.clone(),
+            again: self.stream.sheet.as_ref().is_some_and(|s| s.tries > 0) || self.moved_on && slot.1 == 0,
+            is_body_page: true,
+            is_endnote_page: false,
+            slot,
+            next: to,
+        });
+        self.next = Start { slot: to, at, spot, carry, going, least };
+        self.broke = broke;
+        if (to.1 != slot.1 || ends.is_none()) && !self.close(&frame, line.filter(|_| ends.is_some())) {
+            return Filled::Again;
+        }
+        if ends.is_none() && self.next.going.is_empty() {
+            Filled::End
+        } else {
+            Filled::Column
+        }
+    }
+
+    /// Finishes the page being filled, which ends before `cut`, a block and a line of it. Answers whether it's
+    /// right: with the room its header and its notes turned out to take, it can have to be filled again.
+    fn close(&mut self, frame: &Frame, cut: Option<(usize, usize)>) -> bool {
+        let heads = self.heads_fit(frame);
+        if heads && (self.across.is_empty() || self.notes_across(frame)) {
+            // What its text goes around has to be on it, and clear of its notes.
+            let low = self.covers_notes();
+            if !low && !self.stream.left_page(cut) {
+                return true;
+            }
+        }
+        self.stream.fill_again();
+        self.back_to_page();
+        if !heads && frame.under {
+            self.page = None;
+        }
+        false
+    }
+
+    /// Places the notes of the page that's been filled in their columns across it. Answers whether they had the
+    /// room: if not, it has to be filled again with less text.
+    fn notes_across(&mut self, frame: &Frame) -> bool {
+        let Some((_, at, start)) = &self.page else { return true };
+        let (at, mut queue) = (*at, start.carry.clone());
+        let carried = queue.len();
+        queue.extend(self.pages[at..].iter().flat_map(|p| &p.footnotes).map(|s| (s.note, 0.0)));
+        let column = |p: &mut Page| std::mem::take(&mut p.footnotes);
+        self.pages[at..].iter_mut().for_each(|p| drop(column(p)));
+        if queue.is_empty() {
+            return true;
+        }
+        let bottom = |p: &Page| p.body_y + p.content_bottom - p.top;
+        let text = self.pages[at..].iter().map(bottom).fold(frame.top, f64::max);
+        let place = |c: &mut Self, room: f64| {
+            let (mut rest, mut out) = (queue.clone(), Vec::new());
+            for k in 0..c.across.len() {
+                place_notes(c.view, c.host, &c.pages[..at], c.across[k], &mut rest, room, false, &mut out);
+            }
+            (out, rest)
+        };
+        // As in a column: every note starts on its reference's page, and only the last goes on on the next.
+        let last = queue.len() - 1;
+        let enough = |rest: &[(usize, f64)]| rest.is_empty() || last >= carried && rest.len() == 1 && rest[0].1 > 0.0;
+        // (A few lines of text stay, whatever the notes.)
+        let most = frame.bottom - frame.top - NOTE_SEPARATOR - 48.0;
+        let mut room = frame.bottom - text - NOTE_SEPARATOR;
+        let (mut out, mut rest) = place(self, room);
+        if !enough(&rest) && self.reserve < most {
+            let (mut lo, mut hi) = (room.max(0.0), most);
+            while hi - lo > 1.0 {
+                let mid = (lo + hi) / 2.0;
+                let fits = enough(&place(self, mid).1);
+                (lo, hi) = if fits { (lo, mid) } else { (mid, hi) };
+            }
+            self.reserve = (hi + NOTE_SEPARATOR).max(self.reserve + 1.0);
+            return false;
+        }
+        if rest.is_empty() && self.across.len() > 1 {
+            // Level.
+            let mut lo = 0.0;
+            while room - lo > 1.0 {
+                let mid = (lo + room) / 2.0;
+                if place(self, mid).1.is_empty() {
+                    room = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            (out, rest) = place(self, room);
+        }
+        if let Some(p) = self.pages.get_mut(at) {
+            p.footnotes = out;
+        }
+        if let Some(cp) = self.checkpoints.last_mut() {
+            cp.carry_out = rest.clone();
+        }
+        self.next.carry = rest;
+        true
+    }
+
+    /// Whether a table placed on the paper that keeps clear of the page's notes covers some, and has to
+    /// leave them more room.
+    fn covers_notes(&mut self) -> bool {
+        let (Some(s), Some((_, at, _))) = (&mut self.stream.sheet, &self.page) else { return false };
+        let mut more = s.notes;
+        for p in self.pages[*at..].iter().filter(|p| !p.footnotes.is_empty()) {
+            let height = notes_height(p);
+            let over = |t: &Gap| p.footnotes.iter().any(|n| t.x.0 < n.x + n.width && n.x < t.x.1);
+            if s.low.iter().any(|t| over(t) && t.y.1 > p.notes_bottom - height + 0.01) {
+                more = more.max(height);
+            }
+        }
+        let grew = more > s.notes + 0.01;
+        s.notes = more;
+        grew
+    }
+
+    /// Keeps a page and what's known of it from the last time.
+    fn reuse(&mut self, page: &Page, cp: &PageCheckpoint, endnotes: bool) {
+        let mut p = page.clone();
+        p.number = next_number(&self.pages, p.joins);
+        p.shown = next_shown(&self.pages, self.si, &self.section, p.joins);
+        if !endnotes {
+            p.endnotes.clear();
+        }
+        if !endnotes || cp.is_body_page && p.endnotes.is_empty() {
+            p.endnotes_y = 0.0;
+        }
+        if self.pages.len() == self.from && !p.joins {
+            // It found no room under the section before.
+            self.under = None;
+        }
+        self.pages.push(p);
+        self.checkpoints.push(cp.clone());
+        self.next = Start {
+            slot: cp.next,
+            at: (cp.next_block, cp.next_sub),
+            carry: cp.carry_out.clone(),
+            going: cp.going_out.clone(),
+            spot: cp.spot_out,
+            least: cp.least_out,
+        };
+        self.broke = cp.ended_with_break_after;
+    }
+
+    /// Whether the pages from `old` on would come out as they did, as far as the page before them goes.
+    fn same_from(&self, old: &PageCheckpoint, page: &Page, under: Option<Join>, level: Option<usize>, even: bool) -> bool {
+        let (start, slot) = (&self.next, self.next.slot);
+        let shown = next_shown(&self.pages, self.si, &self.section, page.joins);
+        (!even || (shown ^ page.shown).is_multiple_of(2))
+            // In the same column, on a page whose place in the section counts the same.
+            && old.slot.0 == slot.0
+            && (old.slot.1 == 0) == (slot.1 == 0)
+            && (slot.1 > 0 || Join::same(self.under, under))
+            && (slot.0 == 0 || level != Some(old.slot.1))
+            && carry_eq(&start.carry, &old.carry_in)
+            && (self.across.is_empty() || slot.0 == 0)
+            // (What a note goes on from can be laid out another way.)
+            && self.widths_before(&start.carry) == old.widths
+            && self.refs() == old.refs
+            && (slot.0 == 0 || old.refs.is_empty())
+            // (Text that goes on from the column before depends on what was in its way there.)
+            && (self.stream.sheet.is_none() || start.at.1 == 0 && start.going.is_empty() && old.going_in.is_empty() && slot.0 == 0)
+            && start.least == 0.0
+            && old.least == 0.0
+    }
+
+    /// Puts the blocks from `next` on back as they were, for the pages from `old` on. Answers how far
+    /// down they moved, or nothing when they aren't the same after all.
+    fn put_back(&mut self, old: &PageCheckpoint, page: &Page, old_height: f64) -> Option<f64> {
+        let (block, sub) = self.next.at;
+        let (view, host, si) = (&mut *self.view, &mut *self.host, self.si);
+        if self.stream.sheet.is_some() {
+            let blocks = &view.sections[si].flow.blocks;
+            if block > 0 && block < blocks.len() && cap_beside(blocks, block - 1) && block <= self.stream.keep_from {
+                // (A drop cap that was edited isn't kept as it was, and it's placed with this block.)
+                return None;
+            }
+            let width = self.columns[self.next.slot.0].1;
+            let top = self.stream.open(view, host, si, (block, sub), self.next.spot, width, self.ids);
+            if self.pages.last().is_some_and(|p| top < p.top + 0.2) {
+                return None;
+            }
+            let dy = top - page.top;
+            let flow = &mut view.sections[si].flow;
+            self.stream.put_back_placed(flow, block, dy);
+            flow.height = old_height + dy;
+            if let Some(p) = self.pages.last_mut() {
+                p.bottom = top;
+            }
+            return Some(dy);
+        }
+        let i = self.stream.index((block, sub));
+        if !self.stream.ensure(i, view, host, si, self.ids) {
             return None;
         }
-        let (mut lo, mut hi) = (tallest, longest.max(tallest));
-        fits(view, host, &mut stream, hi)?;
-        if fits(view, host, &mut stream, lo).is_some() {
-            hi = lo;
+        let top = self.stream.units[i].top;
+        let flow = &mut view.sections[si].flow;
+        let dy = flow.blocks[block].top_y() - old.start_block_y;
+        let back = self.stream.put_back_by(flow, block);
+        let same = ((page.top + dy) - top).abs() < 1e-4
+            && self.stream.same_cuts(flow, block, top)
+            && ((old_height + dy) - flow.height - back).abs() < 1e-4;
+        if !same {
+            return None;
         }
+        self.stream.put_back(flow, block);
+        self.stream.finish(flow);
+        Some(dy)
+    }
+
+    /// Ends the section after its text: a page for a break at its end, level columns, and pages for
+    /// the notes still going on.
+    fn finish(&mut self) {
+        let placing = self.stream.sheet.is_some();
+        let flow = &mut self.view.sections[self.si].flow;
+        self.stream.finish(flow);
+        if placing {
+            flow.height = floats::height(&flow.blocks);
+        }
+        if self.pages.len() == self.from || self.broke {
+            let (slot, carry) = (self.next.slot, self.next.carry.clone());
+            let (frame, end) = (self.frame(slot), self.flow().height);
+            let top = self.pages[self.from..].last().map_or(0.0, |p| p.bottom).min(end);
+            self.make_page(&frame, slot, (top, end), top, None, Vec::new());
+            let next = next_slot(slot, self.columns.len(), false);
+            self.checkpoints.push(non_body_checkpoint(self.total, carry.clone(), carry, slot, next));
+            self.next.slot = next;
+            self.page = None;
+        }
+        // Columns on the page before a continuous section break end level, as in Word.
+        if self.balances() {
+            self.level();
+            let flow = &mut self.view.sections[self.si].flow;
+            self.stream.finish(flow);
+            if placing {
+                flow.height = floats::height(&flow.blocks);
+            }
+        }
+        // Footnotes still continuing after the section's last line get pages of their own.
+        while !self.next.carry.is_empty() {
+            let carry_in = self.next.carry.clone();
+            if !self.across.is_empty() && self.next.slot.0 > 0 {
+                // Across the page, they need one of their own.
+                self.next.slot = (0, self.next.slot.1 + 1);
+            }
+            self.next.slot = self.note_slot(self.next.slot, carry_in[0]);
+            let frame = self.frame(self.next.slot);
+            let room = frame.bottom - frame.top - NOTE_SEPARATOR;
+            let columns = if self.across.is_empty() { vec![self.column(self.next.slot)] } else { self.across.clone() };
+            let mut notes = Vec::new();
+            for (k, column) in columns.into_iter().enumerate() {
+                place_notes(self.view, self.host, &self.pages, column, &mut self.next.carry, room, k == 0, &mut notes);
+            }
+            self.notes_page(notes, carry_in, false);
+        }
+    }
+
+    /// Whether the section's columns end level on its last page: when the section after it goes on
+    /// under it (a continuous break), as in Word. The document's last section's columns don't.
+    fn balances(&self) -> bool {
+        balances(self.view, self.si)
+    }
+
+    /// Makes the columns on the section's last page as level as they go: the shortest height all that's
+    /// on it fits in. What comes before a column break stays where it is.
+    fn level(&mut self) {
+        let Some((n, page, start)) = self.page.clone() else { return };
+        let body = |k: &usize| self.checkpoints[*k].is_body_page;
+        if !(page..self.pages.len()).all(|k| body(&k)) || page >= self.pages.len() {
+            return;
+        }
+        let k0 = (page + 1..self.pages.len()).rev().find(|&k| self.checkpoints[k - 1].ended_with_break_after).unwrap_or(page);
+        let from = self.checkpoints[k0].slot;
+        let heights = |c: &Self| -> Vec<f64> {
+            let on = |p: &Page| p.content_bottom - p.top + p.repeat.map_or(0.0, |r| r.1);
+            c.pages[page..].iter().filter(|p| p.column as usize >= from.0).map(on).collect()
+        };
+        let was = heights(self);
+        // (Notes that don't fit go on past the page all the same, as far as before.)
+        let rest = self.next.carry.clone();
+        let longest = was.iter().copied().fold(0.0, f64::max);
+        let fits = |c: &mut Self, h: f64| {
+            c.most = Some((from, h));
+            c.page = Some((n, page, start.clone()));
+            c.back_to_page();
+            c.page = None;
+            loop {
+                match c.fill() {
+                    Filled::End => break,
+                    _ if c.next.slot.1 != n && c.pages.len() > page => return false,
+                    _ => {}
+                }
+            }
+            carry_eq(&c.next.carry, &rest) && c.next.going.is_empty() && heights(c).iter().all(|on| *on <= h + 0.01)
+        };
+        if was.len() > self.columns.len() - from.0 || !self.next.going.is_empty() {
+            return;
+        }
+        let (mut lo, mut hi) = (was.iter().sum::<f64>() / (self.columns.len() - from.0) as f64 / 2.0, longest);
         while hi - lo > 0.5 {
             let mid = (lo + hi) / 2.0;
-            if fits(view, host, &mut stream, mid).is_some() {
+            if fits(self, mid) {
                 hi = mid;
             } else {
                 lo = mid;
             }
         }
-        fits(view, host, &mut stream, hi)
-    };
-    let starts = level(view);
-    if fitted {
-        if starts.is_none() {
-            view.sections[si].flow.blocks.splice(start_block.., before);
+        if !fits(self, hi) {
+            // As they were, then.
+            fits(self, f64::INFINITY);
         }
-        view.stack(si);
+        self.most = None;
+        // (Their blocks can have been tried in columns of other widths.)
+        let placing = self.stream.sheet.is_some();
+        self.checkpoints[page..].iter_mut().for_each(|c| c.again |= placing);
     }
-    let (starts, units) = (starts?, stream.units);
-    let flow_height = view.sections[si].flow.height;
-    pages.truncate(k0);
-    checkpoints.truncate(k0);
-    let mut next = slot;
-    for (c, &a) in starts.iter().enumerate() {
-        let end = starts.get(c + 1).copied();
-        let on = &units[a..end.unwrap_or(units.len())];
-        let at = (slot.0 + c, slot.1);
-        let (top, bottom) = (units[a].top, end.map_or(flow_height.max(units[a].top), |b| units[b].top));
-        let start_block_y = view.sections[si].flow.blocks[units[a].block].top_y();
-        let notes = notes_of(on).0;
-        let notes = notes.into_iter().map(|n| NoteSlice { note: n, top: 0.0, bottom: heights[&n] }).collect();
-        make(view, host, top, bottom, at, on, notes, pages);
-        next = next_slot(at, ncols, false);
-        checkpoints.push(PageCheckpoint {
-            start_block: units[a].block,
-            start_sub: units[a].sub,
-            max_block_read: total.saturating_sub(1),
-            next_block: end.map_or(total, |b| units[b].block),
-            next_sub: end.map_or(0, |b| units[b].sub),
-            ended_with_break_after: on.last().is_some_and(|u| u.break_after),
-            start_block_y,
-            carry_in: Vec::new(),
-            carry_out: Vec::new(),
-            is_body_page: true,
-            is_endnote_page: false,
-            slot: at,
-            next,
-        });
-    }
-    Some(next)
 }
 
 /// Header and footer story indexes for each kind a section has: (`default`, `first`, `even`).
@@ -978,17 +1516,21 @@ fn non_body_checkpoint(
         next_sub: 0,
         ended_with_break_after: false,
         start_block_y: 0.0,
+        widths: Vec::new(),
         carry_in,
         carry_out,
+        going_in: Vec::new(),
+        going_out: Vec::new(),
+        spot_out: None,
+        least: 0.0,
+        least_out: 0.0,
+        refs: String::new(),
+        again: false,
         is_body_page: false,
         is_endnote_page: false,
         slot,
         next,
     }
-}
-
-fn endnote_checkpoint(total_blocks: usize, slot: Slot, next: Slot) -> PageCheckpoint {
-    PageCheckpoint { is_endnote_page: true, ..non_body_checkpoint(total_blocks, Vec::new(), Vec::new(), slot, next) }
 }
 
 /// Full pagination without reusing previous pages or cached story flows (used on initial layout,
@@ -1014,10 +1556,10 @@ pub(super) fn paginate_incremental(
         }
     }
     let (pages, mut cache) = paginate_sections(view, host, dirty_hint, body_dirty_span);
-    if !pages.iter().any(|p| p.joins) {
+    if !pages.iter().any(|p| p.joins) && !view.sections.iter().any(|s| starts_on(&s.section).is_some()) {
         return (pages, cache);
     }
-    let joined = join_pages(&pages);
+    let joined = add_blanks(join_pages(&pages), view);
     cache.split_pages = Some(pages);
     (joined, cache)
 }
@@ -1048,6 +1590,7 @@ fn paginate_sections(
     let mut checkpoints: Vec<PageCheckpoint> = Vec::with_capacity(old_pages.len().max(1));
     let mut section_page_counts: Vec<usize> = Vec::with_capacity(view.sections.len());
     let mut joins: Vec<Option<Join>> = Vec::with_capacity(view.sections.len());
+    let mut placed: Vec<Vec<Gap>> = Vec::new();
     let mut inherited: [Vec<(String, usize)>; 2] = [Vec::new(), Vec::new()];
     let mut old_sec_offset = 0usize;
     let mut next_cached_endnotes: Option<CachedEndnotes> = None;
@@ -1065,7 +1608,6 @@ fn paginate_sections(
         old_sec_offset += old_sec_count;
 
         let section = view.sections[si].section.clone();
-        let (w, h) = (emu_px(section.page_width), emu_px(section.page_height));
         let text_w = emu_px(section.text_width()).max(24.0);
         // Its columns of text: each one's left edge and width. Notes go across the narrowest.
         let columns: Vec<(f64, f64)> = section.column_boxes().into_iter().map(|(x, w)| (emu_px(x), emu_px(w).max(24.0))).collect();
@@ -1096,9 +1638,12 @@ fn paginate_sections(
         let old_join = old_cache.joins.get(si).copied().flatten();
         let same_join = Join::same(join, old_join);
         joins.push(join);
-        // The room it starts in, unless it turns out not to fit there.
-        let under = std::cell::Cell::new(join);
-        let shown = |pages: &[Page], joins: bool| next_shown(pages, si, section.page_start, joins);
+        let old_placed = old_cache.placed.get(si).cloned().unwrap_or_default();
+        // The first page's header can show text from before the section.
+        let refs = || view.style_refs_before(PagePart { section: si, ..NO_PART }, 0);
+        let same_join = same_join && (view.style_index.is_empty() || old_sec_cps.first().is_some_and(|cp| cp.refs == refs()));
+        let same_join = same_join && (join.is_none() || si == 0 || old_cache.placed.get(si - 1) == placed.last());
+        let shown = |pages: &[Page], joins: bool| next_shown(pages, si, &section, joins);
         let start_parity_ok = old_sec_pages.first().is_some_and(|p| !has_even_hf || (shown(&pages, p.joins) ^ p.shown).is_multiple_of(2));
 
         let sec_start_page = pages.len();
@@ -1107,6 +1652,7 @@ fn paginate_sections(
 
         // Fast path: completely untouched section whose starting page parity and endnotes still match.
         if clean_parity_ok && endnotes_same_as_old {
+            find_floats(&mut view.sections[si].flow);
             for (old_p, old_cp) in old_sec_pages.iter().zip(old_sec_cps) {
                 let mut p = old_p.clone();
                 p.number = next_number(&pages, p.joins);
@@ -1121,128 +1667,52 @@ fn paginate_sections(
                     endnote_slice_reuses += 1;
                 }
             }
+            placed.push(old_placed);
             section_page_counts.push(pages.len() - sec_start_page);
             continue;
         }
 
-        let pick = |list: &[(String, usize)], first: bool, even: bool| -> Option<usize> {
-            let find = |t: &str| list.iter().find(|(ty, _)| ty == t).map(|(_, i)| *i);
-            if first && section.title_page {
-                return find("first");
-            }
-            find(if even && has_even_hf { "even" } else { "default" })
-        };
-        let mut flow_height = view.sections[si].flow.height;
-        let fitted = super::uneven(&section);
+        let inherited = placed.last().filter(|_| join.is_some()).cloned().unwrap_or_default();
+        let placing = super::uneven(&section) || view.sections[si].flow.may_float;
         let total_blocks = view.sections[si].flow.blocks.len();
-
-        // The body's height on a page of this section (headers and footers measured on the
-        // first page; they're the same height on nearly every page).
-        let first_header = pick(&stories[0], true, false);
-        let first_footer = pick(&stories[1], true, false);
-        let hh = view.story_height_cached(host, first_header, text_w);
-        let fh = view.story_height_cached(host, first_footer, text_w);
-        let top_margin = emu_px(section.margin_top).max(if hh > 0.0 { emu_px(section.header) + hh } else { 0.0 });
-        let bottom_margin = emu_px(section.margin_bottom).max(if fh > 0.0 { emu_px(section.footer) + fh } else { 0.0 });
-        let avail = (h - top_margin - bottom_margin).max(24.0);
-
-        let notes_in = |units: &[Unit]| -> Vec<usize> {
-            let mut out: Vec<usize> = Vec::new();
-            for &n in units.iter().flat_map(|u| &u.notes) {
-                if !out.contains(&n) {
-                    out.push(n);
-                }
-            }
-            out
+        let mut c = Cutter {
+            si,
+            ids: &footnotes,
+            stories,
+            columns,
+            across: section.note_boxes().into_iter().map(|(x, w)| (emu_px(section.margin_left + x), emu_px(w).max(24.0))).collect(),
+            reserve: 0.0,
+            heads: None,
+            head_tries: 0,
+            before: String::new(),
+            read: 0,
+            total: total_blocks,
+            pages: std::mem::take(&mut pages),
+            checkpoints: std::mem::take(&mut checkpoints),
+            from: sec_start_page,
+            under: join,
+            inherited,
+            moved_on: false,
+            tried: 0,
+            stream: UnitStream::new((0, 0), total_blocks, placing.then_some(ncols > 1)),
+            next: Start::default(),
+            page: None,
+            most: None,
+            broke: false,
+            section,
+            view: &mut *view,
+            host: &mut *host,
         };
-
-        // The body's height in a column on the section's page `n`: less on one it shares.
-        let height_on = |n: usize| under.get().filter(|_| n == 0).map_or(avail, |j| j.bottom - j.y);
-        // Where a note goes on when the next column is at `slot`: on the next page when what's
-        // left of a shared page is too short for a line of it.
-        let note_slot = |view: &mut WordView, host: &mut dyn Measurer, slot: Slot, (note, from): (usize, f64)| -> Slot {
-            let room = (height_on(slot.1) - NOTE_SEPARATOR).max(0.0);
-            let fits = |n: &super::CachedNote| n.cut(from, room).is_some_and(|cut| cut > from + 1e-6 || cut >= n.flow.height - 0.01);
-            let shared = slot.1 == 0 && under.get().is_some();
-            if shared && view.note_cached(host, note, note_w).is_some_and(|n| !fits(&n)) {
-                (0, 1)
-            } else {
-                slot
-            }
-        };
-
-        let make_page = |view: &mut WordView,
-                         host: &mut dyn Measurer,
-                         top: f64,
-                         bottom: f64,
-                         (col, n): Slot,
-                         on_page: &[Unit],
-                         footnotes_out: Vec<NoteSlice>,
-                         pages: &mut Vec<Page>| {
-            let joined = under.get().filter(|_| n == 0);
-            let joins = joined.is_some() || col > 0;
-            let number = next_number(pages, joins);
-            let shown = shown(pages, joins);
-            let header = pick(&stories[0], n == 0, shown.is_multiple_of(2));
-            let footer = pick(&stories[1], n == 0, shown.is_multiple_of(2));
-            let hh = view.story_height_cached(host, header, text_w);
-            let repeat = on_page.first().and_then(|first| repeated_rows(view, host, si, first, height_on(n), note_w));
-            let repeat_h = repeat.map_or(0.0, |(_, height)| height);
-            let own_y = emu_px(section.margin_top).max(if hh > 0.0 { emu_px(section.header) + hh } else { 0.0 }) + repeat_h;
-            let body_y = joined.map_or(own_y, |j| j.y + repeat_h);
-            pages.push(Page {
-                section: si,
-                number,
-                shown,
-                width: w,
-                height: h,
-                top,
-                bottom,
-                body_x: emu_px(section.margin_left) + columns[col.min(ncols - 1)].0,
-                body_y,
-                repeat,
-                header,
-                footer,
-                footnotes: footnotes_out,
-                notes_bottom: joined.map_or(h - bottom_margin, |j| j.bottom),
-                content_bottom: if on_page.is_empty() { top } else { lowest(on_page) },
-                endnotes: Vec::new(),
-                endnotes_y: 0.0,
-                notes_w: note_w,
-                column: col as u32,
-                more: Vec::new(),
-                joins,
-            });
-        };
-
-        let mut index_in_section = 0usize;
-        // The column the next stretch of the section goes in.
-        let mut slot: Slot = (0, 0);
         let mut converged = false;
         let mut need_endnotes = false;
 
         // Clean last section whose endnote reference list changed in an earlier section:
         // keep all body/footnote pages, strip old endnotes, and only re-place endnotes.
         if clean_parity_ok && !endnotes_same_as_old {
-            for (old_p, old_cp) in old_sec_pages.iter().zip(old_sec_cps) {
-                if old_cp.is_endnote_page {
-                    break;
-                }
-                let mut p = old_p.clone();
-                p.number = next_number(&pages, p.joins);
-                p.shown = shown(&pages, p.joins);
-                p.endnotes.clear();
-                p.endnotes_y = 0.0;
-                pages.push(p);
-                checkpoints.push(old_cp.clone());
-                slot = old_cp.next;
+            for (old_p, old_cp) in old_sec_pages.iter().zip(old_sec_cps).take_while(|p| !p.1.is_endnote_page) {
+                c.reuse(old_p, old_cp, false);
             }
-            index_in_section = pages.len() - sec_start_page;
-            converged = true;
-            need_endnotes = true;
-            if pages.get(sec_start_page).is_some_and(|p| !p.joins) {
-                under.set(None);
-            }
+            (converged, need_endnotes) = (true, true);
         }
 
         // Determine prefix reuse and suffix convergence parameters for partial edits in this section.
@@ -1250,542 +1720,149 @@ fn paginate_sections(
             match sec_dirty {
                 Some(SectionDirty::Partial { dirty_lo, dirty_hi, delta, old_height }) => Some((*dirty_lo, *dirty_hi, *delta, *old_height)),
                 // Only where it starts moved: its later pages can still come out the same.
-                Some(SectionDirty::Clean) if !same_join => Some((0, 0, 0, flow_height)),
+                Some(SectionDirty::Clean) if !same_join => Some((0, 0, 0, c.flow().height)),
                 _ => None,
             }
         } else {
             None
         };
-
-        let mut resume_block = 0usize;
-        let mut resume_sub = 0usize;
-        let mut carry: Vec<(usize, f64)> = Vec::new();
-        let mut prev_ended_with_break = false;
-        let mut prev_page_bottom = 0.0f64;
+        c.stream.keep_from = partial.map_or(usize::MAX, |p| p.1);
 
         if let Some((dirty_lo, _, _, _)) = partial {
             // Only reuse prefix pages when starting page parity of this section still matches
             // (or the section has no even header/footer).
             if start_parity_ok && same_join {
-                let mut keep = 0usize;
-                while keep < old_sec_cps.len() {
-                    let cp = &old_sec_cps[keep];
-                    if !cp.is_body_page || cp.is_endnote_page || cp.max_block_read >= dirty_lo || !old_sec_pages[keep].endnotes.is_empty() {
-                        break;
-                    }
-                    keep += 1;
-                }
-                // (A block that goes on past them might have to be narrower in them.)
-                while fitted && keep > 0 && old_sec_cps[keep - 1].next_sub > 0 {
+                let read = |(cp, p): &(&PageCheckpoint, &Page)| cp.is_body_page && cp.max_block_read < dirty_lo && p.endnotes.is_empty();
+                let mut keep = old_sec_cps.iter().zip(old_sec_pages).take_while(read).count();
+                // (What's placed on a page is known only from its first column on, and level columns are
+                // made as one. In a paragraph with drawings of its own, the lines before a page depend on
+                // what's on it too.)
+                let whole = placing || c.balances() || !c.across.is_empty() || !c.view.style_index.is_empty();
+                let blocks = &c.view.sections[si].flow.blocks;
+                let drawn = |b: usize| matches!(blocks.get(b), Some(BlockBox::Para(p)) if !p.spec.drawings.is_empty());
+                let inside = |cp: &PageCheckpoint| whole && cp.next.0 > 0 || placing && cp.next_sub > 0 && drawn(cp.next_block);
+                while keep > 0 && inside(&old_sec_cps[keep - 1]) {
                     keep -= 1;
                 }
-                if keep > 0 {
-                    for (old_p, old_cp) in old_sec_pages[..keep].iter().zip(&old_sec_cps[..keep]) {
-                        let mut p = old_p.clone();
-                        p.number = next_number(&pages, p.joins);
-                        p.shown = shown(&pages, p.joins);
-                        p.endnotes_y = 0.0;
-                        pages.push(p);
-                        checkpoints.push(old_cp.clone());
-                    }
-                    let last_kept_cp = &old_sec_cps[keep - 1];
-                    let last_kept_page = &old_sec_pages[keep - 1];
-                    index_in_section = keep;
-                    // It found no room under the section before.
-                    if !pages[sec_start_page].joins {
-                        under.set(None);
-                    }
-                    slot = last_kept_cp.next;
-                    resume_block = last_kept_cp.next_block;
-                    resume_sub = last_kept_cp.next_sub;
-                    carry = last_kept_cp.carry_out.clone();
-                    prev_ended_with_break = last_kept_cp.ended_with_break_after;
-                    prev_page_bottom = last_kept_page.bottom;
+                for (old_p, old_cp) in old_sec_pages[..keep].iter().zip(&old_sec_cps[..keep]) {
+                    c.reuse(old_p, old_cp, true);
                 }
+                let at = c.next.at;
+                c.stream.restart(&mut c.view.sections[si].flow, at);
             }
         }
 
-        let mut stream = UnitStream::new(resume_block, total_blocks, fitted);
-        stream.start_column(view, si, 0, columns[slot.0.min(ncols - 1)].1);
-        let has_first = !converged && stream.ensure(resume_sub, view, host, si, &footnotes);
-        let mut first_unit = if has_first { resume_sub } else { stream.units.len() };
-        let mut i = first_unit;
-        let mut page_top = if has_first { stream.units[first_unit].top } else { prev_page_bottom };
-
-        // The page's footnotes so far: the height they take (separator included), their stretches
-        // (the first `carried` continuing from the page before), and the notes started here.
-        let mut notes_h = 0.0;
-        let mut slices: Vec<NoteSlice> = Vec::new();
-        let mut carried = 0;
-        let mut page_notes: Vec<usize> = Vec::new();
-        let mut page_carry_in: Vec<(usize, f64)> = Vec::new();
-        let mut fresh = true;
-        // The body's height below the header rows the page repeats.
-        let mut below = avail;
-
-        // Pre-compute the slice of body-page checkpoints in `old_sec_cps` for O(log P) convergence lookup.
-        let old_body_len = old_sec_cps.iter().take_while(|cp| cp.is_body_page).count();
         // Where the section's first page was shared, and its last page, whose columns were made
         // level together: they're kept or made again as one.
         let old_under = old_join.filter(|_| old_sec_pages.first().is_some_and(|p| p.joins));
-        let old_level = old_sec_cps.last().map(|cp| cp.slot.1).filter(|_| balances(view, si));
+        let old_level = old_sec_cps.last().map(|cp| cp.slot.1).filter(|_| c.balances());
+        let old_body_len = old_sec_cps.iter().take_while(|cp| cp.is_body_page).count();
 
         while !converged {
-            if fresh && stream.start_column(view, si, i, columns[slot.0.min(ncols - 1)].1) {
-                // Back to the column where the block that's too wide starts.
-                while let (Some(cp), Some(_)) = (checkpoints.pop(), pages.pop()) {
-                    index_in_section -= 1;
-                    (slot, carry) = (cp.slot, cp.carry_in);
-                    i = stream.units.partition_point(|u| (u.block, u.sub) < (cp.start_block, cp.start_sub));
-                    if i < stream.units.len() || cp.start_sub == 0 {
+            // Check suffix convergence at the start of a fresh page past `dirty_hi`.
+            if let Some((_, _, delta, old_height)) = partial.filter(|p| c.next.at.0 >= p.1 && c.pages.len() > sec_start_page) {
+                let (block, sub) = c.next.at;
+                let target = (block as isize - delta, sub);
+                let start = |cp: &PageCheckpoint| (cp.start_block as isize, cp.start_sub);
+                let found =
+                    old_sec_cps[..old_body_len].binary_search_by_key(&target, start).ok().filter(|k| *k > 0 && block < total_blocks);
+                if let Some(old_k) = found.filter(|k| c.same_from(&old_sec_cps[*k], &old_sec_pages[*k], old_under, old_level, has_even_hf))
+                {
+                    if let Some(dy) = c.put_back(&old_sec_cps[old_k], &old_sec_pages[old_k], old_height) {
+                        let pages_on = c.next.slot.1 as isize - old_sec_cps[old_k].slot.1 as isize;
+                        for (sp, scp) in old_sec_pages[old_k..].iter().zip(&old_sec_cps[old_k..]) {
+                            if !endnotes_same_as_old && scp.is_endnote_page {
+                                break;
+                            }
+                            let mut p = sp.clone();
+                            p.top += dy;
+                            p.bottom += dy;
+                            p.content_bottom += dy;
+                            if let Some((y, _)) = &mut p.repeat {
+                                *y += dy;
+                            }
+                            let mut cp = scp.clone();
+                            cp.slot.1 = (cp.slot.1 as isize + pages_on) as usize;
+                            cp.next.1 = (cp.next.1 as isize + pages_on) as usize;
+                            if cp.is_body_page {
+                                cp.start_block = (cp.start_block as isize + delta) as usize;
+                                cp.max_block_read = (cp.max_block_read as isize + delta) as usize;
+                                cp.next_block = (cp.next_block as isize + delta) as usize;
+                                cp.start_block_y += dy;
+                            } else {
+                                cp.max_block_read = total_blocks.saturating_sub(1);
+                                cp.next_block = total_blocks;
+                            }
+                            if !cp.going_in.is_empty() || !cp.going_out.is_empty() {
+                                let moved = |g: &mut Going| g.block = (g.block as isize + delta) as usize;
+                                cp.going_in.iter_mut().chain(&mut cp.going_out).for_each(moved);
+                            }
+                            c.reuse(&p, &cp, endnotes_same_as_old);
+                        }
+                        converged = true;
+                        if endnotes_same_as_old {
+                            if is_last_section && !endnotes.is_empty() {
+                                next_cached_endnotes = old_cache.endnotes.clone();
+                                #[cfg(test)]
+                                {
+                                    endnote_slice_reuses += 1;
+                                }
+                            }
+                        } else {
+                            need_endnotes = true;
+                        }
                         break;
                     }
                 }
-                first_unit = i;
-                continue;
             }
-            if !stream.ensure(i, view, host, si, &footnotes) {
+            if c.fill() == Filled::End {
                 break;
             }
-            if fresh {
-                page_top = stream.units[i].top;
-                if fitted && index_in_section > 0 {
-                    // (Out of the way of the drawings in the column before, it can start higher up.)
-                    pages[sec_start_page + index_in_section - 1].bottom = page_top;
-                }
-                // Check suffix convergence at the start of a fresh page past `dirty_hi`.
-                if let Some((_, dirty_hi, delta, old_height)) = partial {
-                    let u0 = &stream.units[i];
-                    if u0.block >= dirty_hi && (index_in_section > 0) && !(fitted && u0.sub > 0) {
-                        if let Ok(old_start_block) = usize::try_from(u0.block as isize - delta) {
-                            let target = (old_start_block, u0.sub);
-                            if let Ok(old_k) =
-                                old_sec_cps[..old_body_len].binary_search_by_key(&target, |cp| (cp.start_block, cp.start_sub))
-                            {
-                                if old_k > 0 {
-                                    let old_cp = &old_sec_cps[old_k];
-                                    let old_p = &old_sec_pages[old_k];
-                                    let parity_ok = !has_even_hf || (shown(&pages, old_p.joins) ^ old_p.shown).is_multiple_of(2);
-                                    // In the same column, on a page whose place in the section counts the same.
-                                    let same_slot = old_cp.slot.0 == slot.0
-                                        && (old_cp.slot.1 == 0) == (slot.1 == 0)
-                                        && (slot.1 > 0 || Join::same(under.get(), old_under))
-                                        && (slot.0 == 0 || old_level != Some(old_cp.slot.1));
-                                    let pages_on = slot.1 as isize - old_cp.slot.1 as isize;
-                                    let new_y = view.sections[si].flow.blocks[u0.block].top_y();
-                                    let dy = new_y - old_cp.start_block_y;
-                                    if parity_ok
-                                        && same_slot
-                                        && carry_eq(&carry, &old_cp.carry_in)
-                                        && ((old_p.top + dy) - page_top).abs() < 1e-4
-                                        && (fitted || ((old_height + dy) - flow_height).abs() < 1e-4)
-                                    {
-                                        if fitted {
-                                            stream
-                                                .fitting
-                                                .iter_mut()
-                                                .for_each(|f| f.put_back(&mut view.sections[si].flow.blocks, u0.block));
-                                            flow_height = view.stack(si);
-                                            debug_assert!(((old_height + dy) - flow_height).abs() < 1e-4);
-                                        }
-                                        for (sp, scp) in old_sec_pages[old_k..].iter().zip(&old_sec_cps[old_k..]) {
-                                            if !endnotes_same_as_old && scp.is_endnote_page {
-                                                break;
-                                            }
-                                            let mut p = sp.clone();
-                                            p.number = next_number(&pages, p.joins);
-                                            p.shown = shown(&pages, p.joins);
-                                            p.top += dy;
-                                            p.bottom += dy;
-                                            p.content_bottom += dy;
-                                            if let Some((y, _)) = &mut p.repeat {
-                                                *y += dy;
-                                            }
-                                            if !endnotes_same_as_old {
-                                                p.endnotes.clear();
-                                                p.endnotes_y = 0.0;
-                                            }
-                                            pages.push(p);
-                                            let mut cp = scp.clone();
-                                            cp.slot.1 = (cp.slot.1 as isize + pages_on) as usize;
-                                            cp.next.1 = (cp.next.1 as isize + pages_on) as usize;
-                                            slot = cp.next;
-                                            if cp.is_body_page {
-                                                cp.start_block = (cp.start_block as isize + delta) as usize;
-                                                cp.max_block_read = (cp.max_block_read as isize + delta) as usize;
-                                                cp.next_block = (cp.next_block as isize + delta) as usize;
-                                                cp.start_block_y += dy;
-                                            } else {
-                                                cp.max_block_read = total_blocks.saturating_sub(1);
-                                                cp.next_block = total_blocks;
-                                            }
-                                            checkpoints.push(cp);
-                                        }
-                                        index_in_section = pages.len() - sec_start_page;
-                                        converged = true;
-                                        if endnotes_same_as_old {
-                                            if is_last_section && !endnotes.is_empty() {
-                                                next_cached_endnotes = old_cache.endnotes.clone();
-                                                #[cfg(test)]
-                                                {
-                                                    endnote_slice_reuses += 1;
-                                                }
-                                            }
-                                        } else {
-                                            need_endnotes = true;
-                                        }
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // A new page's footnote area starts with what the page before couldn't fit.
-                fresh = false;
-                page_carry_in = carry.clone();
-                let u_h = stream.units[i].bottom - stream.units[i].top;
-                let height = height_on(slot.1);
-                let repeat_h = repeated_rows(view, host, si, &stream.units[i], height, note_w).map_or(0.0, |(_, height)| height);
-                below = height - repeat_h;
-                let room = below - u_h - NOTE_SEPARATOR;
-                slices.extend(place_notes(view, host, note_w, &mut carry, room, false));
-                carried = slices.len();
-                if carried > 0 {
-                    notes_h = NOTE_SEPARATOR + slices_height(&slices);
-                }
-            }
-
-            let u_top = stream.units[i].top;
-            // Beside a table that floats, what's on the page goes down as far as the table.
-            let u_bottom = if !view.sections[si].flow.may_float { stream.units[i].bottom } else { lowest(&stream.units[first_unit..=i]) };
-            let u_line = stream.units[i].line;
-            let u_page_break_before = stream.units[i].keep.page_break_before;
-            let u_break_after = stream.units[i].break_after;
-            let u_col_break = stream.units[i].col_break;
-            let u_block = stream.units[i].block;
-            let u_sub = stream.units[i].sub;
-            let starts_page = i == first_unit;
-            // On a page of its own, or in the room under the section before.
-            let joined = under.get().filter(|_| slot.1 == 0);
-
-            if !starts_page && u_line == 0 && u_page_break_before {
-                let start_u = &stream.units[first_unit];
-                let start_block = start_u.block;
-                let start_sub = start_u.sub;
-                let start_block_y = view.sections[si].flow.blocks[start_block].top_y();
-                let ended_break = stream.units[i - 1].break_after;
-                make_page(view, host, page_top, u_top, slot, &stream.units[first_unit..i], std::mem::take(&mut slices), &mut pages);
-                let next = next_slot(slot, ncols, true);
-                checkpoints.push(PageCheckpoint {
-                    start_block,
-                    start_sub,
-                    max_block_read: u_block,
-                    next_block: u_block,
-                    next_sub: u_sub,
-                    ended_with_break_after: ended_break,
-                    start_block_y,
-                    carry_in: std::mem::take(&mut page_carry_in),
-                    carry_out: carry.clone(),
-                    is_body_page: true,
-                    is_endnote_page: false,
-                    slot,
-                    next,
-                });
-                slot = next;
-                index_in_section += 1;
-                page_top = u_top;
-                first_unit = i;
-                (notes_h, carried, page_notes, fresh) = (0.0, 0, Vec::new(), true);
-                continue;
-            }
-
-            let new_notes: Vec<usize> = if stream.units[i].notes.is_empty() {
-                Vec::new()
-            } else {
-                notes_in(std::slice::from_ref(&stream.units[i]))
-                    .into_iter()
-                    .filter(|n| !page_notes.contains(n) && !carry.iter().any(|(c, _)| c == n))
-                    .collect()
-            };
-            // While an earlier note still continues past this page, new ones queue behind it.
-            let mut defer = !carry.is_empty();
-            let sep = if slices.is_empty() && !new_notes.is_empty() && !defer { NOTE_SEPARATOR } else { 0.0 };
-            let mut add = sep;
-            for &n in new_notes.iter().filter(|_| !defer) {
-                add += view.note_cached(host, n, note_w).map_or(0.0, |c| c.flow.height);
-            }
-            if u_bottom - page_top + notes_h + add > below + 0.01 {
-                // Word keeps a reference on the page with at least its note's first line, and
-                // continues the rest of the note on the next page.
-                let room = below - (u_bottom - page_top) - notes_h - sep;
-                let first_fits = new_notes
-                    .first()
-                    .is_some_and(|&n| view.note_cached(host, n, note_w).and_then(|c| c.cut(0.0, room)).is_some_and(|c| c > 0.0));
-                if carry.is_empty() && first_fits {
-                    carry = new_notes.iter().map(|&n| (n, 0.0)).collect();
-                    slices.extend(place_notes(view, host, note_w, &mut carry, room, false));
-                    page_notes.extend(new_notes);
-                    let has_next = stream.ensure(i + 1, view, host, si, &footnotes);
-                    let (next_top, next_block, next_sub, max_block_read) = if has_next {
-                        let nu = &stream.units[i + 1];
-                        (nu.top, nu.block, nu.sub, nu.block)
-                    } else {
-                        (u_bottom, total_blocks, 0, total_blocks.saturating_sub(1))
-                    };
-                    let start_u = &stream.units[first_unit];
-                    let start_block = start_u.block;
-                    let start_sub = start_u.sub;
-                    let start_block_y = view.sections[si].flow.blocks[start_block].top_y();
-                    make_page(view, host, page_top, next_top, slot, &stream.units[first_unit..=i], std::mem::take(&mut slices), &mut pages);
-                    let next = next_slot(slot, ncols, u_break_after);
-                    checkpoints.push(PageCheckpoint {
-                        start_block,
-                        start_sub,
-                        max_block_read,
-                        next_block,
-                        next_sub,
-                        ended_with_break_after: u_break_after || u_col_break,
-                        start_block_y,
-                        carry_in: std::mem::take(&mut page_carry_in),
-                        carry_out: carry.clone(),
-                        is_body_page: true,
-                        is_endnote_page: false,
-                        slot,
-                        next,
-                    });
-                    slot = next;
-                    index_in_section += 1;
-                    page_top = next_top;
-                    first_unit = i + 1;
-                    (notes_h, carried, page_notes, fresh) = (0.0, 0, Vec::new(), true);
-                    i += 1;
-                    continue;
-                }
-                if joined.is_some() && slot == (0, 0) && (starts_page || keep_back(&stream.units, i, first_unit) <= first_unit) {
-                    // What starts the section doesn't fit under the one before: it takes a new page.
-                    under.set(None);
-                    slices.clear();
-                    carry.clear();
-                    i = first_unit;
-                    (notes_h, carried, page_notes, fresh) = (0.0, 0, Vec::new(), true);
-                    continue;
-                }
-                if joined.is_some() && starts_page {
-                    // Nor does it fit in what's left of this column: it goes on to the next page.
-                    slot = (0, 1);
-                    slices.clear();
-                    carry = std::mem::take(&mut page_carry_in);
-                    (notes_h, carried, page_notes, fresh) = (0.0, 0, Vec::new(), true);
-                    continue;
-                }
-                if !starts_page {
-                    let cut = adjust(&stream.units, i, first_unit);
-                    // The notes of lines moved to the next page go with them (including deferred notes in `carry`).
-                    let on_page = if slices.is_empty() && carry.is_empty() {
-                        Vec::new()
-                    } else {
-                        let keep = notes_in(&stream.units[first_unit..cut]);
-                        let moved = notes_in(&stream.units[cut..i]);
-                        carry.retain(|(n, from)| *from > 0.0 || !moved.contains(n) || keep.contains(n));
-                        slices.iter().enumerate().filter(|(k, s)| *k < carried || keep.contains(&s.note)).map(|(_, s)| *s).collect()
-                    };
-                    let cut_top = stream.units[cut].top;
-                    let cut_block = stream.units[cut].block;
-                    let cut_sub = stream.units[cut].sub;
-                    let ended_break = stream.units[cut - 1].break_after;
-                    let start_u = &stream.units[first_unit];
-                    let start_block = start_u.block;
-                    let start_sub = start_u.sub;
-                    let start_block_y = view.sections[si].flow.blocks[start_block].top_y();
-                    make_page(view, host, page_top, cut_top, slot, &stream.units[first_unit..cut], on_page, &mut pages);
-                    let next = next_slot(slot, ncols, false);
-                    checkpoints.push(PageCheckpoint {
-                        start_block,
-                        start_sub,
-                        max_block_read: u_block,
-                        next_block: cut_block,
-                        next_sub: cut_sub,
-                        ended_with_break_after: ended_break,
-                        start_block_y,
-                        carry_in: std::mem::take(&mut page_carry_in),
-                        carry_out: carry.clone(),
-                        is_body_page: true,
-                        is_endnote_page: false,
-                        slot,
-                        next,
-                    });
-                    slot = next;
-                    slices.clear();
-                    index_in_section += 1;
-                    page_top = cut_top;
-                    first_unit = cut;
-                    i = cut;
-                    (notes_h, carried, page_notes, fresh) = (0.0, 0, Vec::new(), true);
-                    continue;
-                }
-            }
-            if starts_page && carried > 0 && notes_h + add > below - (u_bottom - page_top) + 0.01 {
-                // The notes going on from the page before leave its first line's no room: they wait.
-                (defer, add) = (true, 0.0);
-            }
-            notes_h += add;
-            for &n in &new_notes {
-                if defer {
-                    carry.push((n, 0.0));
-                } else {
-                    let nh = view.note_cached(host, n, note_w).map_or(0.0, |c| c.flow.height);
-                    slices.push(NoteSlice { note: n, top: 0.0, bottom: nh });
-                }
-            }
-            page_notes.extend(new_notes);
-            // A page break goes on to a new page; a column break to the next column.
-            if u_break_after || u_col_break {
-                let has_next = stream.ensure(i + 1, view, host, si, &footnotes);
-                let (next_top, next_block, next_sub, max_block_read) = if has_next {
-                    let nu = &stream.units[i + 1];
-                    (nu.top, nu.block, nu.sub, nu.block)
-                } else {
-                    (u_bottom, total_blocks, 0, total_blocks.saturating_sub(1))
-                };
-                let start_u = &stream.units[first_unit];
-                let start_block = start_u.block;
-                let start_sub = start_u.sub;
-                let start_block_y = view.sections[si].flow.blocks[start_block].top_y();
-                make_page(view, host, page_top, next_top, slot, &stream.units[first_unit..=i], std::mem::take(&mut slices), &mut pages);
-                let next = next_slot(slot, ncols, u_break_after);
-                checkpoints.push(PageCheckpoint {
-                    start_block,
-                    start_sub,
-                    max_block_read,
-                    next_block,
-                    next_sub,
-                    ended_with_break_after: true,
-                    start_block_y,
-                    carry_in: std::mem::take(&mut page_carry_in),
-                    carry_out: carry.clone(),
-                    is_body_page: true,
-                    is_endnote_page: false,
-                    slot,
-                    next,
-                });
-                slot = next;
-                index_in_section += 1;
-                page_top = next_top;
-                first_unit = i + 1;
-                (notes_h, carried, page_notes, fresh) = (0.0, 0, Vec::new(), true);
-            }
-            i += 1;
         }
-
         if !converged {
-            if fitted {
-                flow_height = view.stack(si);
-            }
-            let last_break_after = stream.units.last().map_or(prev_ended_with_break, |u| u.break_after || u.col_break);
-            // (Nothing left but trailing spacing after a page that ended on the last line takes no page.)
-            let rest = first_unit < stream.units.len() && page_top < flow_height - 0.01;
-            if index_in_section == 0 || rest || last_break_after {
-                let on_page = if first_unit < stream.units.len() { &stream.units[first_unit..] } else { &[] };
-                let cp = if let Some(start_u) = on_page.first() {
-                    PageCheckpoint {
-                        start_block: start_u.block,
-                        start_sub: start_u.sub,
-                        max_block_read: total_blocks.saturating_sub(1),
-                        next_block: total_blocks,
-                        next_sub: 0,
-                        ended_with_break_after: on_page.last().is_some_and(|u| u.break_after),
-                        start_block_y: view.sections[si].flow.blocks[start_u.block].top_y(),
-                        carry_in: std::mem::take(&mut page_carry_in),
-                        carry_out: carry.clone(),
-                        is_body_page: true,
-                        is_endnote_page: false,
-                        slot,
-                        next: next_slot(slot, ncols, false),
-                    }
-                } else {
-                    non_body_checkpoint(total_blocks, carry.clone(), carry.clone(), slot, next_slot(slot, ncols, false))
-                };
-                // (Of a flow with tables that float, as far down as this page's: one on the page
-                // before can reach further.)
-                let flow = &view.sections[si].flow;
-                let end = match flow.blocks.last().filter(|_| !flow.floats.is_empty() && !on_page.is_empty()) {
-                    Some(b) => b.hit_bottom().max(lowest(on_page)),
-                    None => flow_height,
-                };
-                make_page(view, host, page_top, end.max(page_top), slot, on_page, std::mem::take(&mut slices), &mut pages);
-                slot = cp.next;
-                checkpoints.push(cp);
-            }
-            // Columns on the page before a continuous section break end level, as in Word.
-            if carry.is_empty() && balances(view, si) {
-                let mut column =
-                    |view: &mut WordView, host: &mut dyn Measurer, top, bottom, at, on: &[Unit], notes, pages: &mut Vec<Page>| {
-                        make_page(view, host, top, bottom, at, on, notes, pages)
-                    };
-                let notes = (&footnotes, note_w);
-                if let Some(next) =
-                    balance_last_page(view, host, si, sec_start_page, &columns, notes, &mut pages, &mut checkpoints, &mut column)
-                {
-                    slot = next;
-                }
-            }
-            // Footnotes still continuing after the section's last line get pages of their own.
-            while !carry.is_empty() {
-                let c_in = carry.clone();
-                slot = note_slot(view, host, slot, carry[0]);
-                let on_page = place_notes(view, host, note_w, &mut carry, height_on(slot.1) - NOTE_SEPARATOR, true);
-                make_page(view, host, flow_height, flow_height, slot, &[], on_page, &mut pages);
-                let next = next_slot(slot, ncols, false);
-                checkpoints.push(non_body_checkpoint(total_blocks, c_in, carry.clone(), slot, next));
-                slot = next;
-            }
+            c.finish();
             need_endnotes = true;
         }
-
+        if placing {
+            find_floats(&mut c.view.sections[si].flow);
+        }
+        placed.push(if converged && c.stream.sheet.is_some() { old_placed } else { c.stream.on_page() });
         // Endnotes follow the document's last line, above that page's footnotes, continuing on
         // new pages when they run out of room.
         if is_last_section && need_endnotes && !endnotes.is_empty() {
-            let y0 = pages.last().map_or(0.0, |p| p.body_y + p.content_bottom - p.top + NOTE_SEPARATOR);
-            let first_room = pages
-                .last()
-                .map_or(0.0, |p| {
-                    let below = if p.footnotes.is_empty() { 0.0 } else { slices_height(&p.footnotes) + NOTE_SEPARATOR };
-                    p.notes_bottom - below - y0
-                })
-                .max(0.0);
-            let next_extra_even = shown(&pages, false).is_multiple_of(2);
-            let first_extra_slot = (slot.0, slot.1 == 0, under.get().filter(|_| slot.1 == 0));
+            let y0 = c.pages.last().map_or(0.0, |p| p.body_y + p.content_bottom - p.top + NOTE_SEPARATOR);
+            let first_room = c.pages.last().map_or(0.0, |p| p.notes_bottom - notes_height(p) - y0).max(0.0);
+            let next_extra_even = next_shown(&c.pages, si, &c.section, false).is_multiple_of(2);
+            let first_extra_slot = (c.next.slot.0, c.next.slot.1 == 0, c.under.filter(|_| c.next.slot.1 == 0));
             let can_reuse_slices = old_cache.endnotes.as_ref().is_some_and(|ce| {
-                ce.order == endnotes
+                !super::uneven(&c.section)
+                    && ce.order == endnotes
                     && ce.text_w_bits == note_w.to_bits()
                     && (ce.extra_pages.is_empty() || !has_even_hf || ce.first_extra_even == next_extra_even)
                     && (ce.extra_pages.is_empty() || ce.first_extra_slot == first_extra_slot)
                     && ((ce.first_room - first_room).abs() < 1e-4
                         || (ce.first_page_slices.is_empty()
                             && (first_room <= ce.first_room + 1e-4
-                                || view
-                                    .note_cached(host, endnotes[0], note_w)
+                                || c.view
+                                    .note_cached(c.host, endnotes[0], note_w)
                                     .is_some_and(|n| n.cut(0.0, first_room).is_none_or(|c| c <= 1e-6 && c < n.flow.height - 0.01)))))
             });
 
             if can_reuse_slices {
                 let ce = old_cache.endnotes.as_ref().unwrap();
-                if let Some(p) = pages.last_mut() {
+                if let Some(p) = c.pages.last_mut() {
                     p.endnotes_y = y0;
                     p.endnotes = ce.first_page_slices.clone();
                 }
                 for extra_slices in &ce.extra_pages {
-                    slot = extra_slices.first().map_or(slot, |s| note_slot(view, host, slot, (s.note, s.top)));
-                    make_page(view, host, flow_height, flow_height, slot, &[], Vec::new(), &mut pages);
-                    if let Some(p) = pages.last_mut() {
+                    if let Some(s) = extra_slices.first() {
+                        c.next.slot = c.note_slot(c.next.slot, (s.note, s.top));
+                    }
+                    c.notes_page(Vec::new(), Vec::new(), true);
+                    if let Some(p) = c.pages.last_mut() {
                         p.endnotes_y = p.body_y + NOTE_SEPARATOR;
                         p.endnotes = extra_slices.clone();
                     }
-                    let next = next_slot(slot, ncols, false);
-                    checkpoints.push(endnote_checkpoint(total_blocks, slot, next));
-                    slot = next;
                 }
                 next_cached_endnotes = Some(CachedEndnotes { first_room, ..ce.clone() });
                 #[cfg(test)]
@@ -1799,16 +1876,17 @@ fn paginate_sections(
                 let mut first_page_slices = Vec::new();
                 let mut extra_pages = Vec::new();
                 while !pending.is_empty() {
-                    let Some(p) = pages.last() else { break };
-                    let below = if p.footnotes.is_empty() { 0.0 } else { slices_height(&p.footnotes) + NOTE_SEPARATOR };
-                    let room = p.notes_bottom - below - y;
-                    let placed = place_notes(view, host, note_w, &mut pending, room, fresh_en);
+                    let Some(p) = c.pages.last() else { break };
+                    let room = p.notes_bottom - notes_height(p) - y;
+                    let column = c.column((p.column as usize, 0));
+                    let mut placed = Vec::new();
+                    place_notes(c.view, c.host, &c.pages, column, &mut pending, room, fresh_en, &mut placed);
                     if !fresh_en {
                         first_page_slices = placed.clone();
                     } else {
                         extra_pages.push(placed.clone());
                     }
-                    if let Some(p) = pages.last_mut() {
+                    if let Some(p) = c.pages.last_mut() {
                         if p.endnotes.is_empty() {
                             p.endnotes_y = y;
                         }
@@ -1817,13 +1895,10 @@ fn paginate_sections(
                     if pending.is_empty() {
                         break;
                     }
-                    slot = note_slot(view, host, slot, pending[0]);
-                    make_page(view, host, flow_height, flow_height, slot, &[], Vec::new(), &mut pages);
-                    let next = next_slot(slot, ncols, false);
-                    checkpoints.push(endnote_checkpoint(total_blocks, slot, next));
-                    slot = next;
+                    c.next.slot = c.note_slot(c.next.slot, pending[0]);
+                    c.notes_page(Vec::new(), Vec::new(), true);
                     fresh_en = true;
-                    y = pages.last().map_or(0.0, |p| p.body_y + NOTE_SEPARATOR);
+                    y = c.pages.last().map_or(0.0, |p| p.body_y + NOTE_SEPARATOR);
                 }
                 next_cached_endnotes = Some(CachedEndnotes {
                     order: endnotes.clone(),
@@ -1841,6 +1916,7 @@ fn paginate_sections(
             }
         }
 
+        (pages, checkpoints) = (c.pages, c.checkpoints);
         section_page_counts.push(pages.len() - sec_start_page);
     }
 
@@ -1864,10 +1940,10 @@ fn paginate_sections(
             content_bottom: 0.0,
             endnotes: Vec::new(),
             endnotes_y: 0.0,
-            notes_w: emu_px(s.text_width()),
             column: 0,
             more: Vec::new(),
             joins: false,
+            blank: false,
         });
         checkpoints.push(non_body_checkpoint(0, Vec::new(), Vec::new(), (0, 0), (0, 1)));
         if section_page_counts.is_empty() {
@@ -1881,6 +1957,7 @@ fn paginate_sections(
         pages: checkpoints,
         section_page_counts,
         joins,
+        placed,
         split_pages: None,
         endnotes: next_cached_endnotes,
         block_endnote_refs,
@@ -1895,6 +1972,8 @@ fn paginate_sections(
 
 #[cfg(test)]
 mod tests {
+    use office_engine::flow::Keep;
+
     use super::super::PagePart;
     use super::*;
 
@@ -1911,6 +1990,7 @@ mod tests {
             break_after: false,
             col_break: false,
             notes: Vec::new(),
+            row: None,
         }
     }
 

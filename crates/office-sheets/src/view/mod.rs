@@ -1803,7 +1803,7 @@ impl SheetsView {
                 height: layout.height,
                 floats: Vec::new(),
                 may_float: false,
-                blocks: vec![BlockBox::Para(ParaBox { path: Path::top(0), spec, layout, keep: Keep::default(), y: 0.0, wrapped: false })],
+                blocks: vec![BlockBox::Para(ParaBox { path: Path::top(0), spec, layout, keep: Keep::default(), y: 0.0, around: None })],
             };
             let dy = match f.alignment.vertical.as_deref() {
                 Some("top") => 1.0,

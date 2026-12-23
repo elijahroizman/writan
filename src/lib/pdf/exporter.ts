@@ -1,5 +1,6 @@
 import { gradientInk } from '../../engine/gradient'
 import { mediaOf, pictureOf } from '../../engine/media'
+import { drawShadows, shadowReach, type TextShadow } from '../../engine/textShadows'
 import type { PaintItem, PaintStyle, StyleSheet } from '../../engine/paint'
 import type { ChartView, PictureView, SheetsEngine } from '../../engine/sheets/engine'
 import type { SlidesEngine } from '../../engine/slides/engine'
@@ -92,6 +93,7 @@ interface PaintStyleInput {
   letterSpacing?: number
   scale?: number
   outline?: number
+  shadows?: TextShadow[]
   ascent?: number
   descent?: number
 }
@@ -511,6 +513,7 @@ function buildStyleTable(styleSheet: PaintStyles, usedStyleIds: Set<number>): { 
         letterSpacing: resolved.style.letterSpacing,
         scale: resolved.style.scale,
         outline: resolved.style.outline,
+        shadows: resolved.style.shadows,
         ascent: resolved.ascent,
         descent: resolved.descent,
       }
@@ -667,6 +670,8 @@ async function renderTextOverlay(
   letterSpacing: number,
   stretch: number,
   outline: number,
+  shadows: TextShadow[],
+  shadowsOnly: boolean,
   ink?: TextInk,
 ): Promise<{ bytes: Uint8Array; offsetX: number; offsetY: number; width: number; height: number }> {
   const scale = 4
@@ -684,10 +689,11 @@ async function renderTextOverlay(
     if (measuredW > widthPx * 1.005) sx = Math.max(0.5, widthPx / measuredW)
     else if (rtl && widthPx - measuredW > 0.5) drawX = widthPx - measuredW
   }
-  const padLeft = Math.max(0, Math.ceil((metrics.actualBoundingBoxLeft ?? 0) * stretch * sx + outline / 2 + 1))
-  const padRight = Math.max(0, Math.ceil(Math.max(drawX + ((metrics.actualBoundingBoxRight ?? metrics.width) * stretch + letters.length * letterSpacing) * sx + outline / 2, boxW) - boxW + 1))
-  const topPx = Math.max(ascent, Math.ceil((metrics.actualBoundingBoxAscent ?? ascent) + 1))
-  const botPx = Math.max(descent, Math.ceil((metrics.actualBoundingBoxDescent ?? descent) + 1))
+  const reach = shadowReach(shadows)
+  const padLeft = reach + Math.max(0, Math.ceil((metrics.actualBoundingBoxLeft ?? 0) * stretch * sx + outline / 2 + 1))
+  const padRight = reach + Math.max(0, Math.ceil(Math.max(drawX + ((metrics.actualBoundingBoxRight ?? metrics.width) * stretch + letters.length * letterSpacing) * sx + outline / 2, boxW) - boxW + 1))
+  const topPx = reach + Math.max(ascent, Math.ceil((metrics.actualBoundingBoxAscent ?? ascent) + 1))
+  const botPx = reach + Math.max(descent, Math.ceil((metrics.actualBoundingBoxDescent ?? descent) + 1))
   const width = boxW + padLeft + padRight
   const height = topPx + botPx
   const cw = Math.max(1, Math.ceil(width * scale))
@@ -707,8 +713,10 @@ async function renderTextOverlay(
     ctx.fillStyle = ctx.strokeStyle = (ink && gradientInk(ctx, ...ink)) || color || '#000000'
     ctx.lineWidth = outline
     ctx.textBaseline = 'alphabetic'
-    const draw = (s: string, x: number) => (outline ? ctx.strokeText(s, x, 0) : ctx.fillText(s, x, 0))
-    if (letters.length) {
+    let hollow = false
+    const draw = (s: string, x: number) => (hollow ? ctx.strokeText(s, x, 0) : ctx.fillText(s, x, 0))
+    const drawAll = () => {
+      if (!letters.length) return draw(text, 0)
       // The space between letters isn't stretched with them.
       const space = letterSpacing / stretch
       let before = ''
@@ -717,7 +725,10 @@ async function renderTextOverlay(
         before += letter
         draw(letter, rtl ? measuredW / stretch - at - space - ctx.measureText(letter).width : at)
       }
-    } else draw(text, 0)
+    }
+    drawShadows(ctx, shadows, scale, drawAll)
+    hollow = outline > 0
+    if (!shadowsOnly) drawAll()
     encoded = textMask(ctx, cw, ch) ?? ('convertToBlob' in canvas
       ? canvas.convertToBlob({ type: 'image/png' }).then(async (blob) => new Uint8Array(await blob.arrayBuffer()))
       : encodeCanvas(canvas, 'image/png'))
@@ -747,11 +758,13 @@ interface PendingTextOverlay {
   letterSpacing: number
   stretch: number
   outline: number
+  shadows: TextShadow[]
+  shadowsOnly: boolean
   ink?: TextInk
 }
 
 const overlayKey = (item: Extract<PaintItem, { t: 'text' }>, style?: PaintStyle, ink?: TextInk) =>
-  [item.text, style?.font, style?.color, item.w, item.rtl ? 1 : 0, style?.letterSpacing, style?.scale, style?.outline, ink].join('\0')
+  [item.text, style?.font, style?.color, item.w, item.rtl ? 1 : 0, style?.letterSpacing, style?.scale, style?.outline, style?.shadows?.join(), ink].join('\0')
 
 function collectPendingTextOverlays(
   items: PaintItem[],
@@ -767,8 +780,10 @@ function collectPendingTextOverlays(
       collectPendingTextOverlays(item.items, styleSheet, overlayCache, seen, pending, nextIndex, item.ink ? item : inked)
       continue
     }
-    if (item.t !== 'text' || !RASTER_TEXT_RE.test(item.text)) continue
+    if (item.t !== 'text') continue
     const resolved = styleSheet.style(item.s)
+    const raster = RASTER_TEXT_RE.test(item.text)
+    if (!raster && !resolved?.style.shadows) continue
     const color = resolved?.style.color ?? '#000000'
     if (color === 'transparent') continue
     const font = resolved?.style.font ?? '16px sans-serif'
@@ -792,6 +807,8 @@ function collectPendingTextOverlays(
       letterSpacing: resolved?.style.letterSpacing ?? 0,
       stretch: resolved?.style.scale ?? 1,
       outline: resolved?.style.outline ?? 0,
+      shadows: resolved?.style.shadows ?? [],
+      shadowsOnly: !raster,
       ink,
     })
   }
@@ -810,11 +827,12 @@ function applyTextOverlays(
       out.push({ ...item, items: applyTextOverlays(item.items, styleSheet, ctx, overlayCache, item.ink ? item : inked) })
       continue
     }
-    if (item.t !== 'text' || !RASTER_TEXT_RE.test(item.text)) {
+    const resolved = item.t === 'text' ? styleSheet.style(item.s) : undefined
+    const raster = item.t === 'text' && RASTER_TEXT_RE.test(item.text)
+    if (item.t !== 'text' || (!raster && !resolved?.style.shadows)) {
       out.push(item)
       continue
     }
-    const resolved = styleSheet.style(item.s)
     const color = resolved?.style.color ?? '#000000'
     if (color === 'transparent') {
       out.push(item)
@@ -832,7 +850,7 @@ function applyTextOverlays(
       w: meta.width,
       h: meta.height,
     })
-    out.push({ ...item, invisible: true })
+    out.push(raster ? { ...item, invisible: true } : item)
   }
   return out
 }
@@ -857,7 +875,7 @@ async function prepareTextOverlays(
           await yieldToMain()
           lastYield = performance.now()
         }
-        return renderTextOverlay(job.text, job.font, job.color, job.widthPx, job.ascent, job.descent, job.rtl, job.letterSpacing, job.stretch, job.outline, job.ink)
+        return renderTextOverlay(job.text, job.font, job.color, job.widthPx, job.ascent, job.descent, job.rtl, job.letterSpacing, job.stretch, job.outline, job.shadows, job.shadowsOnly, job.ink)
       },
       signal,
     )
