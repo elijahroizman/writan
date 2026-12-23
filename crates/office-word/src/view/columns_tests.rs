@@ -876,7 +876,9 @@ fn random_table(next: &mut dyn FnMut(u32) -> u32, id: &mut u32, notes: &mut Vec<
 
 #[test]
 fn random_tables_in_columns_of_different_widths_hide_no_text() {
-    super::layout_tests::on_seeds((1..=300u64).map(|s| (s, false)).collect(), |seed, more| {
+    // (The last one is rare: a row that's high in the column before, with room for the heading above it here.)
+    let all = (1..=300u64).map(|s| (s, false)).chain([(32421, true)]);
+    super::layout_tests::on_seeds(all.collect(), |seed, more| {
         let mut next = super::layout_tests::random(seed * 2 + u64::from(more));
         let (mut body, mut id, mut notes) = (String::new(), 0, Vec::new());
         for _ in 0..3 + next(6) {

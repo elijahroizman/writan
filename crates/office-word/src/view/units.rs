@@ -840,35 +840,37 @@ impl UnitStream {
         block
     }
 
-    /// Notes how the header rows of the table in block `b` look above a page that starts at `top` in it, and
-    /// answers how high they are when that's not as they are in the table.
+    /// Lays the table in block `b` out for `column`, where that goes on with it `top` down the flow, and answers
+    /// how high its header rows are above it when that's not as they are in the table. (First of all: whether
+    /// they fit there depends on it.)
     pub(super) fn head(
         &mut self,
         view: &mut WordView,
         host: &mut dyn Measurer,
         si: usize,
-        b: usize,
-        top: f64,
+        (b, top): (usize, f64),
         column: Column,
+        ids: &HashMap<String, usize>,
     ) -> Option<f64> {
         self.sheet.as_mut()?.column = column;
         let BlockBox::Table(t) = &view.sections[si].flow.blocks[b] else { return None };
-        let (fits, from) = (self.fits(t), top - t.y);
-        if fits && t.heads.is_empty() {
+        let (fits, across, from) = (self.fits(t), t.across, top - t.y);
+        if t.anchor.is_some() || fits && !t.spliced {
             return None;
         }
-        let next = if fits { None } else { Some(self.laid(view, host, si, b, column.width)) };
-        let BlockBox::Table(t) = &mut view.sections[si].flow.blocks[b] else { return None };
-        let head = next.and_then(|n| match &*n {
-            BlockBox::Table(n) => {
-                let known = t.heads.iter().find_map(|h| h.1.as_ref().filter(|h| h.across == n.across).cloned());
-                Some(known.unwrap_or_else(|| Arc::new(n.head(n.rows.iter().take_while(|r| r.header).count()))))
-            }
-            _ => None,
+        let next = self.laid(view, host, si, b, if fits { across } else { column.width });
+        let larger = !view.extras.adds_spacing;
+        let WordView { sections, measure, styles, cache, .. } = &mut *view;
+        let (BlockBox::Table(t), BlockBox::Table(next)) = (&mut sections[si].flow.blocks[b], &*next) else { return None };
+        t.go_on_as(&mut Ctx { host, measure, styles }, cache, next, next.x - t.x, from, column.bottom - column.top, larger);
+        let head = (!fits).then(|| {
+            let known = t.heads.iter().find_map(|h| h.1.as_ref().filter(|h| h.across == next.across).cloned());
+            known.unwrap_or_else(|| Arc::new(next.head(next.rows.iter().take_while(|r| r.header).count())))
         });
         t.heads.retain(|h| h.0 < from - 0.01);
         t.heads.push((from, head.clone()));
-        t.spliced = true;
+        self.units.clear();
+        self.push_units(view, si, b, ids);
         head.map(|h| h.height)
     }
 
@@ -931,15 +933,8 @@ impl UnitStream {
         // (With only the text of that line, its drawings are on the page before.)
         let from = line + usize::from(spot.is_some_and(|s| s.text));
         self.on_paper(view, si, b, model, line, from);
-        // A table that's too wide here, and what's in a content control, laid out for this column.
-        let next = match &view.sections[si].flow.blocks[b] {
-            BlockBox::Table(t) if t.anchor.is_none() => {
-                let fits = self.fits(t);
-                (!fits || t.spliced).then_some(if fits { t.across } else { column.width })
-            }
-            BlockBox::Preview { .. } => Some(column.width),
-            _ => None,
-        };
+        // What's in a content control, laid out for this column.
+        let next = matches!(view.sections[si].flow.blocks[b], BlockBox::Preview { .. }).then_some(column.width);
         let next = next.map(|width| self.laid(view, host, si, b, width));
         let Some(s) = &mut self.sheet else { return };
         let larger = !view.extras.adds_spacing;
@@ -960,10 +955,6 @@ impl UnitStream {
                 let at = self.units.get(sub).map_or(column.top, |u| u.top);
                 if to > at + 1e-6 {
                     t.move_rest(self.units[sub].row.unwrap_or(0), at - t.y, to - t.y);
-                }
-                if let Some(BlockBox::Table(next)) = next.as_deref() {
-                    let from = if to > at + 1e-6 { to } else { at } - t.y;
-                    t.go_on_as(&mut ctx, cache, next, next.x - t.x, from, column.bottom - column.top, larger);
                 }
             }
             BlockBox::Preview { y, flow, across, parted, .. } => {

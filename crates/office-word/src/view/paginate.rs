@@ -723,9 +723,13 @@ impl Cutter<'_> {
         let height = frame.bottom - frame.top - self.reserve;
         let repeat = match self.stream.units.get(first) {
             Some(u) => {
-                let u = u.clone();
-                let column = Column { top, bottom: top + height, x, y: frame.top, width };
-                let head = if placing && u.row.is_some() { self.stream.head(view, host, si, u.block, u.top, column) } else { None };
+                let mut u = u.clone();
+                let mut head = None;
+                if placing && u.row.is_some() {
+                    let column = Column { top, bottom: top + height, x, y: frame.top, width };
+                    head = self.stream.head(view, host, si, (u.block, u.top), column, ids);
+                    u = self.stream.units.get(first).cloned().unwrap_or(u);
+                }
                 repeated_rows(view, host, si, &u, height, (ids, note_w), head)
             }
             None => None,
