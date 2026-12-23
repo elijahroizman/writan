@@ -370,6 +370,14 @@ fn find_floats(flow: &mut FlowLayout) {
     }
 }
 
+/// How many of the section's last columns ended where they started, at `at`. Those on a page it shares
+/// (`under`) don't count: they have less room.
+fn empty_before(columns: &[PageCheckpoint], at: (usize, usize), under: bool) -> usize {
+    let whole = |c: &PageCheckpoint| c.is_body_page && !(under && c.slot.1 == 0);
+    let empty = |c: &&PageCheckpoint| whole(c) && (c.start_block, c.start_sub) == at && (c.next_block, c.next_sub) == at;
+    columns.iter().rev().take_while(empty).count()
+}
+
 /// Whether section `si`'s columns end level on its last page: when the section after it goes on
 /// under it (a continuous break), as in Word. The document's last section's columns don't.
 fn balances(view: &WordView, si: usize) -> bool {
@@ -837,10 +845,11 @@ impl Cutter<'_> {
                 }
                 // What starts the page can be below what floats at its top.
                 let u = &self.stream.units[i];
-                let at = match &view.sections[si].flow.blocks[u.block] {
-                    BlockBox::Para(p) => p.y + p.layout.lines.get(u.text.0).map_or(0.0, |l| l.top),
-                    _ => u.top,
+                let (at, empty) = match &view.sections[si].flow.blocks[u.block] {
+                    BlockBox::Para(p) => p.layout.lines.get(u.text.0).map_or((p.y, true), |l| (p.y + l.top, l.frags.is_empty())),
+                    _ => (u.top, false),
                 };
+                let block = u.block;
                 let down = placing && starts_page && at > top + 0.01;
                 if u.row.is_some() && split != Some(i) && above - top + notes_h <= below + 0.01 {
                     // What fits of a row stays, and the rest goes on on the next page.
@@ -886,7 +895,14 @@ impl Cutter<'_> {
                     }
                     break Some((cut, false));
                 }
-                if over && (floor > f64::MIN || down) && used + notes_h > below + 0.01 {
+                // (What's there can be gone on the next page, or in the next column. An empty line's own drawings
+                // go along with it, though, and it can be below the page's room without anything getting lost.)
+                let own = down && floor == f64::MIN && self.stream.sheet.as_ref().is_some_and(|s| !s.others_above(block, at));
+                let tries = if own && empty { ncols - 1 } else { 2 * ncols };
+                let stuck = start.going.is_empty()
+                    && !joined
+                    && empty_before(&self.checkpoints[self.from..], start.at, self.under.is_some()) >= tries;
+                if over && (floor > f64::MIN || down) && !stuck && used + notes_h > below + 0.01 {
                     // What floats there leaves it no room: the page has only that.
                     break Some((first, false));
                 }
