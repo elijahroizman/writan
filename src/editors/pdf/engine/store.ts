@@ -630,7 +630,7 @@ export class DocStore {
       const scale = (THUMB_WIDTH * devicePixelRatioCapped()) / page.width
       pending = this.engine
         .call('render', [page.key, scale, null, dark && { page: dark.page, ink: dark.ink }, null, this.layers], { priority, signal: ctrl.signal })
-        .then((bitmap) => this.storeThumb(page.key, page.rotation, rev, colors, bitmap, Math.round(page.width * scale), real))
+        .then((bitmap) => this.storeThumb(page.key, page.rotation, rev, colors, bitmap, real))
         .catch((err) => {
           if (!isCancelled(err)) console.warn(err)
           return null
@@ -662,24 +662,25 @@ export class DocStore {
     if (have && have.rotation === page.rotation && have.rev === rev && have.colors === colors) return
     const job = `${page.key}:${page.rotation}:${rev}:${colors}`
     this.thumbAborters.get(job)?.abort()
-    const canvas = shrunk(source, Math.round(THUMB_WIDTH * devicePixelRatioCapped()))
+    const w = Math.round(THUMB_WIDTH * devicePixelRatioCapped())
+    const h = Math.max(1, Math.round((w * source.height) / source.width))
+    const canvas = document.createElement('canvas')
+    canvas.width = w
+    canvas.height = h
+    const ctx = canvas.getContext('2d')!
+    ctx.imageSmoothingQuality = 'high'
+    ctx.drawImage(source, 0, 0, w, h)
     // Shrinking a page and encoding it each take a while, so breathe in between.
     await yieldToMain()
     const blob = await this.encode(canvas)
     if (blob) this.putThumb(page.key, page.rotation, rev, colors, blob)
   }
 
-  private async storeThumb(key: number, rotation: number, rev: number, colors: string, bitmap: Bitmap, width: number, real: boolean): Promise<Thumb | null> {
-    let canvas = document.createElement('canvas')
+  private async storeThumb(key: number, rotation: number, rev: number, colors: string, bitmap: Bitmap, real: boolean): Promise<Thumb | null> {
+    const canvas = document.createElement('canvas')
     canvas.width = bitmap.width
     canvas.height = bitmap.height
     drawBitmap(canvas, bitmap)
-    // A page with a picture that can't be decoded this small comes bigger.
-    if (width > 0 && bitmap.width > width) {
-      const full = canvas
-      canvas = shrunk(full, width)
-      full.width = full.height = 0
-    }
     const blob = await this.encode(canvas)
     return blob ? this.putThumb(key, rotation, rev, colors, blob, real) : null
   }
@@ -729,17 +730,6 @@ export class DocStore {
 /** Retina is plenty for page images; higher ratios just cost memory. */
 export function devicePixelRatioCapped() {
   return Math.min(2, window.devicePixelRatio || 1)
-}
-
-/** A smaller copy of a drawing, `width` pixels wide. */
-function shrunk(source: HTMLCanvasElement, width: number): HTMLCanvasElement {
-  const canvas = document.createElement('canvas')
-  canvas.width = width
-  canvas.height = Math.max(1, Math.round((width * source.height) / source.width))
-  const ctx = canvas.getContext('2d')!
-  ctx.imageSmoothingQuality = 'high'
-  ctx.drawImage(source, 0, 0, canvas.width, canvas.height)
-  return canvas
 }
 
 /** Paint a worker bitmap into a canvas of the same size. */

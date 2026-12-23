@@ -451,6 +451,33 @@ try {
   assert.equal(await page.getByText('PDF recovery was incomplete').count(), 0)
   await until(2, { Name_2: ['after the redo', true] }, 'the answer typed after the redo is back')
   await until(1, { Name: ['first', true] })
+
+  // Many fields, and one without a drawing: showing the page adds an object, so a copy made again after
+  // a crash has its fields under other numbers. Each answer comes back in the field it was typed in.
+  const many = 20
+  const crowded = join(TMP, 'duplicate-many.pdf')
+  writeFileSync(crowded, makePdf([
+    `<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [${Array.from({ length: many }, (_, i) => `${6 + i} 0 R`).join(' ')}] /DR << /Font << /H 4 0 R >> >> /DA (/H 12 Tf 0 g) >> >>`,
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [${Array.from({ length: many }, (_, i) => `${6 + i} 0 R`).join(' ')}] >>`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /Type /XObject /Subtype /Form /BBox [0 0 228 20] /Length 0 >>\nstream\n\nendstream',
+    ...Array.from({ length: many }, (_, i) => widget(740 - i * 30, `/FT /Tx /T (F${i}) /DA (/H 12 Tf 0 g) ${i ? '/AP << /N 5 0 R >>' : ''}`)),
+  ]), 'latin1')
+  await open(page, crowded)
+  await on1(1).locator('.form-field').first().waitFor()
+  await view.getByRole('button', { name: 'Duplicate', exact: true }).click()
+  await on1(2).locator('.form-field').nth(4).waitFor()
+  const typed = () => on1(2).locator('.form-field').evaluateAll((all) => all.filter((el) => el.value).map((el) => `${el.getAttribute('aria-label')}=${el.value}`))
+  for (const i of [0, 4]) {
+    await on1(2).locator('.form-field').nth(i).fill(`typed in ${i}`)
+    await on1(2).locator('.form-field').nth(i).press('Tab')
+  }
+  await page.waitForTimeout(2500)
+  await page.reload()
+  await on1(2).locator('.form-field').first().waitFor()
+  await page.waitForTimeout(800)
+  assert.deepEqual(await typed(), ['F0_2=typed in 0', 'F4_2=typed in 4'], 'after a crash')
   console.log('Fields on a duplicated page show and keep their own answers.')
 } finally {
   await done(browser, logs)

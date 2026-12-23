@@ -13,8 +13,8 @@ const state = '<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Length 14 >>\
 const pdf = makePdf([
   '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R 7 0 R] /DR << /Font << /H 4 0 R >> >> /DA (/H 12 Tf 0 g) >> >>',
   '<< /Type /Pages /Kids [3 0 R 9 0 R] /Count 2 >>',
-  // The last field is written in the list itself: PDFium makes it an object when it shows the page.
-  `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [5 0 R 6 0 R 7 0 R 10 0 R 11 0 R ${widget(550, '/FT /Tx /T (Written in) /DA (/H 12 Tf 0 g)')}] >>`,
+  // The last field and box are written in the list itself: PDFium makes them objects when it shows the page.
+  `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [5 0 R 6 0 R 7 0 R 10 0 R 11 0 R ${widget(550, '/FT /Tx /T (Written in) /DA (/H 12 Tf 0 g)')} ${mark('Square', [400, 250, 500, 300], '/F 4 /T (Ada) /Contents (Also in the list) /IC [0 1 0] /C [0 1 0]')}] >>`,
   '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
   widget(700, '/FT /Tx /T (First) /DA (/H 12 Tf 0 g)'),
   widget(650, '/FT /Tx /T (Second) /DA (/H 12 Tf 0 g)'),
@@ -74,9 +74,28 @@ const sleep = async () => {
   await page.clock.runFor(31_000)
   await page.waitForFunction(() => [...window.__pdfEngines].at(-1).suspended)
   await page.clock.resume()
+  // A big file takes a while to open again: what's on the page meanwhile is from before.
+  await page.evaluate(() => {
+    const engine = [...window.__pdfEngines].at(-1)
+    const call = engine.call.bind(engine)
+    engine.call = async (method, ...rest) => {
+      if (method === 'open') await new Promise((resolve) => setTimeout(resolve, 2500))
+      return call(method, ...rest)
+    }
+  })
   await page.evaluate((id) => window.__workspace.useWorkspace.setState({ activeId: id }), id)
 }
+/** Drags the mark that's selected. */
+const drag = async (dx, dy) => {
+  const box = await view.locator('.annot-selection').boundingBox()
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + dx, y + dy, { steps: 4 })
+  await page.mouse.up()
+}
 const noError = async (why) => {
+  await page.waitForFunction(() => { const e = [...window.__pdfEngines].at(-1); return !e.resuming && !e.acting })
   await page.waitForTimeout(700)
   assert.deepEqual(await page.locator('[role=dialog]:not(.annot-note), [role=alertdialog]').allInnerTexts(), [], why)
 }
@@ -147,10 +166,10 @@ const cases = {
     await card.getByRole('button', { name: 'Edit comment' }).click()
     await card.locator('textarea').fill('It is now')
     await page.keyboard.press('ControlOrMeta+Enter')
-    await has({ comments: ['It is now', 'A box'] })
+    await has({ comments: ['It is now', 'A box', 'Also in the list'] })
     await page.keyboard.press('Escape')
     await view.getByRole('button', { name: /^Undo/ }).click()
-    await has({ comments: ['Is this right?', 'A box'] })
+    await has({ comments: ['Is this right?', 'A box', 'Also in the list'] })
   },
   'a mark that was selected before': async () => {
     await nap(async () => {
@@ -159,9 +178,25 @@ const cases = {
     })
     await view.locator('.annot-selection').waitFor()
     await page.keyboard.press('Delete')
-    await has({ comments: ['Is this right?'] })
+    await has({ comments: ['Is this right?', 'Also in the list'] })
     await view.getByRole('button', { name: /^Undo/ }).click()
-    await has({ comments: ['Is this right?', 'A box'] })
+    await has({ comments: ['Is this right?', 'A box', 'Also in the list'] })
+  },
+  'moving a mark the page’s list had written in it': async () => {
+    await nap(async () => {
+      // Its first move makes it an object, which the save keeps.
+      await view.locator('.annot-hit').nth(2).click()
+      await drag(20, 10)
+      await noError()
+      assert.equal(await page.evaluate(() => window.__workspace.useWorkspace.getState().save()), true)
+    })
+    // It's still selected, and moved before the file is open again.
+    const before = await view.locator('.annot-selection').boundingBox()
+    await drag(30, 20)
+    await noError()
+    if (!(await view.locator('.annot-selection').count())) await view.locator('.annot-hit').nth(2).click()
+    const after = await view.locator('.annot-selection').boundingBox()
+    assert.ok(Math.abs(after.x - before.x - 30) < 3 && Math.abs(after.y - before.y - 20) < 3, `from ${before.x}, ${before.y} to ${after.x}, ${after.y}`)
   },
   'a copied page at once': async () => {
     await nap()

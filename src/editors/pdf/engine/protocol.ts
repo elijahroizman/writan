@@ -159,6 +159,9 @@ export interface Annot {
   raw: PdfAnnotationObject
 }
 
+/** What the names begin with that the worker makes up for annotations without one (nameMarks). Crash recovery can't go by those: a page copied again can have other numbers. */
+export const GIVEN_NAME = 'Writan '
+
 /** Which mark on a page: its /NM, and its object number for a file that uses an /NM twice. */
 export interface MarkRef {
   id: string
@@ -385,7 +388,8 @@ export interface Api {
    */
   formFields(keys: number[]): FormFieldState[][]
   createAnnotation(key: number, annot: PdfAnnotationObject, image: ArrayBuffer | null): string
-  updateAnnotation(key: number, annot: PdfAnnotationObject): void
+  /** `was`: how it is now, to find it by when its made-up name isn't its name any more. */
+  updateAnnotation(key: number, annot: PdfAnnotationObject, was?: PdfAnnotationObject): void
   /** Remove an annotation; the returned token restores it (see restoreAnnotation). */
   removeAnnotation(key: number, annot: PdfAnnotationObject): number
   restoreAnnotation(token: number): string

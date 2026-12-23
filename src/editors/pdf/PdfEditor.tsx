@@ -921,7 +921,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         const apply = (from: PdfAnnotationObject, to: PdfAnnotationObject) => async () => {
           const pageIdx = indexOfKey(key)
           const target = await recoveryTarget(key, pageIdx, from)
-          await call((s) => s.engine.call('updateAnnotation', [key, to]))
+          await call((s) => s.engine.call('updateAnnotation', [key, to, from]))
           if (target) {
             walRef.current.record({
               t: 'updateAnnot',
@@ -1845,7 +1845,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         ) : (
           <Outline
             store={store}
-            pages={pageKeys}
+            pages={layoutSig}
             onNavigate={(item: OutlineItem) => {
               if (item.page !== undefined) viewer.current?.goTo(item.page, item.y)
               else if (item.url && /^(https?:|mailto:)/i.test(item.url)) void platform.openExternal(item.url)

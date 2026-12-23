@@ -53,7 +53,7 @@ PDFium draws the layers a file shows but can't list or switch them: its function
 
 ## Pictures too big to decode
 
-PDFium's memory stops at 2 GB, and decoding a JPEG 2000 picture takes about 13 bytes a pixel. PDFium decodes one at half size, a quarter and so on when it's drawn that much smaller. So a whole page with a JPEG 2000 picture that would need more than 60 million pixels, as for printing, is drawn at a scale where it doesn't (`scales`). Nor does PDFium draw one smaller than its codestream goes: it leaves the picture out, which made a blank thumbnail. So such a page is drawn no smaller than that either, and the thumbnail is made from the drawing. A tile of a zoomed-in page isn't limited, since PDFium decodes only the part it draws. The check for see-through pictures on a dark page, which decodes a picture whole, skips one that big.
+PDFium's memory stops at 2 GB, and decoding a JPEG 2000 picture takes about 13 bytes a pixel. PDFium decodes one at half size, a quarter and so on when the bitmap it draws in is that much smaller, however small the picture is on the page. So a whole page with a JPEG 2000 picture that would need more than 60 million pixels, as for printing, is drawn at a scale where it doesn't (`fitPictures`). And PDFium leaves out a picture that doesn't hold itself at a size that small, which made a blank thumbnail: then the bitmap has room beside the page, which is cut off again. A tile of a zoomed-in page isn't limited, since PDFium decodes only the part it draws. The check for see-through pictures on a dark page, which decodes a picture whole, skips one that big.
 
 ## What a saved PDF leaves out
 
@@ -91,7 +91,7 @@ Fields that came in with inserted pages join the form only when a save writes th
 
 PDFium also adds an overlay (`/RO`) to marks to redact when it draws them, which `settleDrawings` takes out too. An annotation kept in the page's list itself, not as an object of its own, has no number until PDFium makes it an object, so those are noted by their place in the list.
 
-The editor knows an annotation by its name (`/NM`), which many files leave out or use twice on a page. `nameMarks` gives those a name in the open document before a page's annotations are read, and `ownNames` puts the old ones back in every copy the worker writes. The names come from what's in the file, its object numbers and places, so they're the same when a tab that was in the background opens its file again (`PdfEngine.suspend`): what the editor held on to still works. An edit can be the first thing asked then, so those that name a mark have the page named first (`BY_NAME`). So looking at a page changes none of its annotations in the file.
+The editor knows an annotation by its name (`/NM`), which many files leave out or use twice on a page. `nameMarks` gives those a name in the open document before a page's annotations are read, and `ownNames` puts the old ones back in every copy the worker writes. The names come from what's in the file, its object numbers and places, so they're the same when a tab that was in the background opens its file again (`PdfEngine.suspend`): what the editor held on to still works. An edit can be the first thing asked then, so those that name a mark have the page named first (`BY_NAME`). Crash recovery doesn't go by these names: a page that's copied again can have other object numbers. So looking at a page changes none of its annotations in the file.
 
 ## Comments
 
