@@ -256,8 +256,12 @@ pub fn paint_flow(ctx: &mut Ctx, flow: &FlowLayout, x: f64, y: f64, rows: (f64, 
     // Over the shading of the text that goes around them.
     for &i in &flow.floats {
         let BlockBox::Table(t) = &flow.blocks[i] else { continue };
-        if t.anchor.is_some_and(|at| at >= rows.0 - 0.01 && at < rows.1 - 0.01) {
-            paint_table(ctx, t, x, y, (f64::MIN, f64::MAX), sink);
+        if let Some((top, bottom)) = t.piece_in(rows) {
+            let header = t.repeats_above(top);
+            if header > 0.0 {
+                paint_table(ctx, t, x, y + top - header - t.y, (t.y, t.y + header), sink);
+            }
+            paint_table(ctx, t, x, y, (top, bottom), sink);
         }
     }
     for b in &flow.blocks[start..] {
@@ -309,7 +313,11 @@ fn paint_frame(p: &ParaBox, next: Option<&BlockBox>, x: f64, y: f64, rows: (f64,
     let [over, end_side, under, start_side] = &frame.sides;
     let reach = |side: &Option<para::FrameSide>| FRAME_OUTSET + side.as_ref().map_or(0.0, |s| s.space + s.line.width);
     let x0 = x + left - reach(start_side);
-    let x1 = x + p.layout.width - right + reach(end_side);
+    // (Each column it's in has a width of its own.)
+    let columns = p.around.as_ref().map_or(&[][..], |a| &a.columns);
+    let (width, by) = columns.iter().rev().find(|c| p.y + c.0 <= rows.0.max(p.y) + 0.01).map_or((p.layout.width, 0.0), |c| (c.1, c.3));
+    let (x0, x) = (x0 + by, x + by);
+    let x1 = x + width - right + reach(end_side);
     if x1 <= x0 {
         return;
     }
@@ -484,29 +492,23 @@ pub fn paint_line(ctx: &mut Ctx, p: &ParaBox, line: &crate::para::Line, x: f64, 
                 });
             }
             FragKind::Atomic { text, style, inline } => {
-                out.push(Item::Text {
-                    x: r(x + f.x),
-                    y: r(baseline),
-                    w: r(f.width),
-                    s: style.0,
-                    text: text.clone(),
-                    ws: 0.0,
-                    link: if ctx.styles.get(*style).link { links(&p.path, f.end) } else { None },
-                    rtl: f.rtl && !text.is_ascii(),
-                });
-                // Over the piece that holds the text, when it wraps.
-                if let Some(ruby) = p.spec.rubies.iter().find(|ruby| ruby.inline == *inline).filter(|_| f.end > f.start) {
-                    let w = ctx.width(ruby.style, &ruby.text);
-                    out.push(Item::Text {
-                        x: r(x + f.x + (f.width - w) / 2.0),
-                        y: r(baseline - ruby.raise),
-                        w: r(w),
-                        s: ruby.style.0,
-                        text: ruby.text.clone(),
-                        ws: 0.0,
-                        link: None,
-                        rtl: false,
-                    });
+                // A phonetic guide goes over the piece that holds the text, when it wraps.
+                let ruby = p.spec.rubies.iter().find(|ruby| ruby.inline == *inline).filter(|_| f.end > f.start);
+                let link = if ctx.styles.get(*style).link { links(&p.path, f.end) } else { None };
+                let mut add = |s: StyleId, text: &str, at: f64, y: f64, w: f64, link: Option<String>, rtl: bool| {
+                    out.push(Item::Text { x: r(x + f.x + at), y: r(y), w: r(w), s: s.0, text: text.to_string(), ws: 0.0, link, rtl });
+                };
+                let rtl = f.rtl && !text.is_ascii();
+                let Some(ruby) = ruby else {
+                    add(*style, text, 0.0, baseline, f.width, link, rtl);
+                    continue;
+                };
+                for (s, text, y) in [(*style, text, baseline), (ruby.style, &ruby.text, baseline - ruby.raise)] {
+                    let w = ctx.width(s, text);
+                    let pieces = ruby.align.place(text, w, f.width);
+                    let each = w / pieces.len() as f64;
+                    let link = link.as_ref().filter(|_| s == *style);
+                    pieces.into_iter().for_each(|(at, text)| add(s, text, at, y, each, link.cloned(), rtl && s == *style));
                 }
             }
             FragKind::Object { inline, height, depth } => {
@@ -561,20 +563,16 @@ pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64)
         if bottom <= rows.0 + 0.01 || top >= rows.1 - 0.01 {
             return;
         }
-        let (cx, cy) = (tx + cell.x, ty + cell.y);
+        // (Where it is in this column. Its text is moved there already.)
+        let (at, width) = cell.across(top.max(rows.0) - t.y);
+        let (cx, cy) = (tx + at, ty + cell.y);
         // Only the part of the cell on this page.
         let vis_top = top.max(rows.0) - t.y;
         let vis_bottom = bottom.min(rows.1) - t.y;
         if let Some(fill) = &cell.look.fill {
-            sink.out.push(Item::Rect {
-                x: r(cx),
-                y: r(ty + vis_top),
-                w: r(cell.width),
-                h: r(vis_bottom - vis_top),
-                fill: Some(fill.clone()),
-            });
+            sink.out.push(Item::Rect { x: r(cx), y: r(ty + vis_top), w: r(width), h: r(vis_bottom - vis_top), fill: Some(fill.clone()) });
         } else {
-            sink.objects.cell(cell, (cx, ty + vis_top, cell.width, vis_bottom - vis_top), sink.out);
+            sink.objects.cell(cell, (cx, ty + vis_top, width, vis_bottom - vis_top), sink.out);
         }
         if cell.look.turn != 0 {
             // Drawn unturned in a frame along the cell's height, which turns a quarter about the
@@ -604,23 +602,28 @@ pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64)
                 items,
             };
             let rot = 90.0 * f64::from(cell.look.turn);
-            let whole = top >= rows.0 - 0.01 && bottom <= rows.1 + 0.01;
+            // One that's cut has all its text on its first page.
+            let cut = cell.room.is_some();
+            let whole = top >= rows.0 - 0.01 && (cut || bottom <= rows.1 + 0.01);
+            if cut && !whole {
+                items.clear();
+            }
             if whole && cell.content.height <= across + 0.5 {
                 sink.out.push(group(tx + fx, ty + fy - cell.content_y, along, across, rot, false, items));
             } else {
                 // Only what's in the part of the cell on this page.
                 let (x, y) = (cx, ty + vis_top);
                 let inner = group(tx + fx - x, ty + fy - cell.content_y - y, along, across, rot, false, items);
-                sink.out.push(group(x, y, cell.width, vis_bottom - vis_top, 0.0, true, vec![inner]));
+                sink.out.push(group(x, y, width, vis_bottom - vis_top, 0.0, true, vec![inner]));
             }
         } else {
-            let inner_x = cx + cell.look.margins[3];
+            let inner_x = tx + cell.x + cell.look.margins[3];
             let inner_y = cy + cell.content_y;
             let inner_rows = (rows.0 - (t.y + cell.y + cell.content_y), rows.1 - (t.y + cell.y + cell.content_y));
             paint_flow(ctx, &cell.content, inner_x, inner_y, inner_rows, sink);
         }
         let [bt, br, bb, bl] = &cell.look.borders;
-        let (x0, x1) = (cx, cx + cell.width);
+        let (x0, x1) = (cx, cx + width);
         let (y0, y1) = (ty + vis_top, ty + vis_bottom);
         let mut line = |b: &Option<BorderLine>, x1: f64, y1: f64, x2: f64, y2: f64| {
             if let Some(b) = b {
@@ -668,7 +671,7 @@ pub fn selection_rects(ctx: &mut Ctx, p: &ParaBox, x: f64, y: f64, from: u32, to
         }
         let a = from.max(line.start);
         let b = to.min(line.end);
-        if line.bidi {
+        if line.bidi || !line.splits.is_empty() {
             out.extend(bidi_line_rects(ctx, p, line, (x, y), (a, b), (from, to, to_end)));
             continue;
         }
@@ -687,8 +690,8 @@ pub fn selection_rects(ctx: &mut Ctx, p: &ParaBox, x: f64, y: f64, from: u32, to
     out
 }
 
-/// [`selection_rects`] for a line with right-to-left text: a selection in text order covers
-/// pieces scattered across the line, so each frag gets its own rectangle (merged where they
+/// [`selection_rects`] for a line with right-to-left text, or one that goes on past something in its
+/// way: a selection in text order covers pieces scattered across the line, so each frag gets its own rectangle (merged where they
 /// touch).
 fn bidi_line_rects(
     ctx: &mut Ctx,
@@ -807,7 +810,7 @@ mod tests {
                 layout: layout.clone(),
                 keep: Keep::default(),
                 y,
-                wrapped: false,
+                around: None,
             })
         };
         let flow = FlowLayout { blocks: vec![para(0, 0.0), para(1, 7.0)], height: 14.0, ..Default::default() };

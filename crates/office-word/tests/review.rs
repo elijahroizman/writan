@@ -126,14 +126,15 @@ fn word_all_style_toggles_and_direct_formatting() {
             |name: &str| styles.resolve_run(&ParaProps { style: Some(name.into()), ..Default::default() }, &RunProps::default(), None);
         let on = resolved("Base");
         let off = resolved("Derived");
-        assert_eq!(resolved("NoToggle"), on);
+        // (Turned off over a style that's on, it's off: Word's own PDF of a World Bank contract shows so.)
+        let none = resolved("NoToggle");
         match property {
-            "b" => assert_eq!((on.bold, off.bold), (Some(true), Some(false))),
-            "i" => assert_eq!((on.italic, off.italic), (Some(true), Some(false))),
-            "caps" => assert_eq!((on.caps, off.caps), (Some(true), Some(false))),
-            "smallCaps" => assert_eq!((on.small_caps, off.small_caps), (Some(true), Some(false))),
-            "strike" => assert_eq!((on.strike, off.strike), (Some(Strike::Single), Some(Strike::None))),
-            _ => assert_eq!((on.strike, off.strike), (Some(Strike::Double), Some(Strike::None))),
+            "b" => assert_eq!((on.bold, off.bold, none.bold), (Some(true), Some(false), Some(false))),
+            "i" => assert_eq!((on.italic, off.italic, none.italic), (Some(true), Some(false), Some(false))),
+            "caps" => assert_eq!((on.caps, off.caps, none.caps), (Some(true), Some(false), Some(false))),
+            "smallCaps" => assert_eq!((on.small_caps, off.small_caps, none.small_caps), (Some(true), Some(false), Some(false))),
+            "strike" => assert_eq!((on.strike, off.strike, none.strike), (Some(Strike::Single), Some(Strike::None), Some(Strike::None))),
+            _ => assert_eq!((on.strike, off.strike, none.strike), (Some(Strike::Double), Some(Strike::None), Some(Strike::None))),
         }
         let direct = RunProps {
             bold: Some(true),

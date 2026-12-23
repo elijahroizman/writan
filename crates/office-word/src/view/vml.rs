@@ -223,21 +223,39 @@ fn drawing(shape: &Element, pict: &Element) -> Option<Element> {
         }
     };
     let z = style.get("z-index").and_then(|z| z.parse::<i64>().ok()).unwrap_or(0);
-    let wrap = match child(shape, "wrap").and_then(|w| w.attr("type")) {
-        Some("square") => "wrapSquare",
-        Some("tight") => "wrapTight",
-        Some("through") => "wrapThrough",
-        Some("topAndBottom") => "wrapTopAndBottom",
-        _ => "wrapNone",
-    };
+    let around = child(shape, "wrap");
+    let mut wrap = Element::new(
+        ns::WP,
+        match around.and_then(|w| w.attr("type")) {
+            Some("square") => "wrapSquare",
+            Some("tight") => "wrapTight",
+            Some("through") => "wrapThrough",
+            Some("topAndBottom") => "wrapTopAndBottom",
+            _ => "wrapNone",
+        },
+    );
+    if let Some(side) = around.and_then(|w| w.attr("side")) {
+        wrap.set_attr("", "wrapText", side);
+    }
+    if let Some(points) = shape.attr("wrapcoords") {
+        let numbers: Vec<&str> = points.split([' ', ',']).filter(|n| !n.is_empty()).collect();
+        let point = |p: &[&str]| Element::new(ns::WP, "lineTo").with_attr("", "x", p[0]).with_attr("", "y", p[1]);
+        wrap.push(numbers.as_chunks::<2>().0.iter().map(|p| point(p)).fold(Element::new(ns::WP, "wrapPolygon"), Element::with_child));
+    }
+    let mut anchor = Element::new(ns::WP, "anchor");
+    // How far text stays from it, which is an eighth of an inch at the sides unless it says.
+    for (k, side, default) in [("distL", "left", 12.0), ("distR", "right", 12.0), ("distT", "top", 0.0), ("distB", "bottom", 0.0)] {
+        let gap = style.px(&format!("mso-wrap-distance-{side}")).unwrap_or(default);
+        anchor.set_attr("", k, emu(gap));
+    }
     Some(
-        Element::new(ns::WP, "anchor")
+        anchor
             .with_attr("", "behindDoc", if z < 0 { "1" } else { "0" })
             .with_attr("", "relativeHeight", z.to_string())
             .with_child(position("positionH", "horizontal", x, "column"))
             .with_child(position("positionV", "vertical", y, "paragraph"))
             .with_child(extent)
-            .with_child(Element::new(ns::WP, wrap))
+            .with_child(wrap)
             .with_child(graphic),
     )
 }

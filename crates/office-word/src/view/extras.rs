@@ -31,6 +31,45 @@ pub struct ParaExtras {
     pub shading: Option<Option<Color>>,
     /// Top, right, bottom, left, and between paragraphs in the same box (`w:pBdr`).
     pub borders: [Option<ParaBorder>; 5],
+    /// Where the frame it's in goes (`w:framePr`).
+    pub frame: Option<Box<FrameProps>>,
+}
+
+/// What `w:framePr` says, by attribute ([`FrameProps::KEYS`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FrameProps([Option<String>; 13]);
+
+impl FrameProps {
+    const KEYS: [&'static str; 13] =
+        ["w", "h", "hRule", "x", "xAlign", "y", "yAlign", "hAnchor", "vAnchor", "hSpace", "vSpace", "wrap", "dropCap"];
+
+    pub fn read(el: &Element) -> FrameProps {
+        FrameProps(Self::KEYS.map(|k| el.attr_ns(ns::W, k).map(str::to_string)))
+    }
+
+    pub fn overlay(&mut self, over: &FrameProps) {
+        for (own, over) in self.0.iter_mut().zip(&over.0).filter(|(_, over)| over.is_some()) {
+            own.clone_from(over);
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.0[Self::KEYS.iter().position(|k| *k == key)?].as_deref()
+    }
+
+    /// A length of it in pixels, unless it's 0.
+    pub fn px(&self, key: &str) -> Option<f64> {
+        self.get(key).and_then(|v| v.parse::<i64>().ok()).filter(|v| *v != 0).map(twips_px)
+    }
+
+    /// Whether it takes the paragraph out of the text. Word writes one that says nothing for a style
+    /// that isn't in a frame though the one it's based on is.
+    pub fn places(&self) -> bool {
+        let other = |key: &str, plain: &str| self.get(key).is_some_and(|v| v != plain);
+        let said = ["w", "h", "x", "y"].iter().any(|k| self.px(k).is_some());
+        (said || other("xAlign", "left") || other("yAlign", "inline") || other("hAnchor", "text") || other("vAnchor", "margin"))
+            && !other("dropCap", "none")
+    }
 }
 
 /// One of a paragraph's borders, and its distance from the text in pixels.
@@ -43,7 +82,7 @@ pub struct ParaBorder {
 /// What text has that the model leaves out, as a style or a run sets it: shading (`w:shd`), a
 /// border (`w:bdr`), the space between letters (`w:spacing`, in pixels), how far it's raised
 /// (`w:position`, in pixels), how wide its letters are (`w:w`, a share) and outlined letters
-/// (`w:outline`).
+/// (`w:outline`), and Word's shadow and glow (`w14`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunExtras {
     pub shading: Option<Option<Color>>,
@@ -52,6 +91,39 @@ pub struct RunExtras {
     pub raise: Option<f64>,
     pub scale: Option<f64>,
     pub outline: Option<bool>,
+    pub shadow: Option<Effect>,
+    pub glow: Option<Effect>,
+}
+
+/// A shadow or glow: how far across and down it is, how blurred, and its color.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Effect {
+    pub x: f64,
+    pub y: f64,
+    pub blur: f64,
+    pub color: Color,
+}
+
+impl Effect {
+    /// `w14:shadow` or `w14:glow`.
+    fn read(el: &Element) -> Option<Effect> {
+        // Lengths are in EMU and angles in 60,000ths of a degree.
+        let number = |k: &str| el.attr_ns(ns::W14, k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+        let (far, turn) = (number("dist") / 9525.0, (number("dir") / 60_000.0).to_radians());
+        // Its color is written as in a drawing, except that Word's alpha says how much shows through.
+        fn plain(el: &Element) -> Element {
+            let mut out = Element::new(ns::A, el.local.as_str());
+            for a in el.attrs.iter().filter(|a| !a.is_ns_decl()) {
+                let through = || a.value.parse::<i64>().ok().map(|v| (100_000 - v).to_string());
+                let value = if el.local.as_str() == "alpha" { through() } else { None };
+                out = out.with_attr("", a.local.as_str(), value.unwrap_or_else(|| a.value.clone()));
+            }
+            el.elements().fold(out, |out, e| out.with_child(plain(e)))
+        }
+        let color = el.elements().find_map(|c| Color::from_drawingml(&plain(c)))?;
+        let blur = if el.local.as_str() == "glow" { number("rad") } else { number("blurRad") } / 9525.0;
+        Some(Effect { x: far * turn.cos(), y: far * turn.sin(), blur, color })
+    }
 }
 
 impl RunExtras {
@@ -67,6 +139,8 @@ impl RunExtras {
             // A percentage; Word allows 1 to 600.
             scale: number("w").map(|v| (v / 100.0).clamp(0.01, 6.0)).filter(|v| v.is_finite()),
             outline: toggle(rpr, "outline"),
+            shadow: rpr.child(ns::W14, "shadow").and_then(Effect::read),
+            glow: rpr.child(ns::W14, "glow").and_then(Effect::read),
         }
     }
 
@@ -81,6 +155,11 @@ impl RunExtras {
         self.raise = over.raise.or(self.raise);
         self.scale = over.scale.or(self.scale);
         self.outline = over.outline.or(self.outline);
+        for (own, over) in [(&mut self.shadow, &over.shadow), (&mut self.glow, &over.glow)] {
+            if over.is_some() {
+                own.clone_from(over);
+            }
+        }
     }
 }
 
@@ -130,6 +209,7 @@ impl ParaExtras {
             suppress_line_numbers: flag("suppressLineNumbers"),
             outline: ppr.child(ns::W, "outlineLvl").and_then(val).and_then(|l| l.parse().ok()),
             tabs,
+            frame: ppr.child(ns::W, "framePr").map(|f| Box::new(FrameProps::read(f))),
         }
     }
 
@@ -146,6 +226,11 @@ impl ParaExtras {
             if over.is_some() {
                 *side = over.clone();
             }
+        }
+        match (&mut self.frame, &over.frame) {
+            (Some(own), Some(over)) => own.overlay(over),
+            (own, Some(over)) => *own = Some(over.clone()),
+            _ => {}
         }
         for (tab, clear) in &over.tabs {
             self.tabs.retain(|(t, _)| (t.pos - tab.pos).abs() > 0.5);
@@ -176,6 +261,30 @@ pub struct Border {
     pub width: f64,
     /// `RRGGBB`, or `None` for automatic (black).
     pub color: Option<String>,
+}
+
+/// The picture a page's border is made of, by name, when it isn't lines, and how wide that is.
+pub fn art(el: &Element) -> Option<(&str, f64)> {
+    let name = el.attr_ns(ns::W, "val")?;
+    (!is_line(name)).then(|| (name, art_size(el)))
+}
+
+/// Whether a border by this name is made of lines.
+pub fn is_line(name: &str) -> bool {
+    ["dash", "dot", "thick", "thin", "threeD"].iter().any(|l| name.starts_with(l))
+        || matches!(name, "nil" | "none" | "single" | "double" | "triple" | "wave" | "doubleWave" | "outset" | "inset")
+}
+
+/// How wide the pictures of a page's border are, in pixels: the file has it in points, not in eighths of one.
+pub fn art_size(el: &Element) -> f64 {
+    el.attr_ns(ns::W, "sz").and_then(|v| v.parse::<f64>().ok()).unwrap_or(12.0).clamp(4.0, 31.0) * 96.0 / 72.0
+}
+
+/// The relationships of the document's own pictures along a side of the page's border: the side's, and those
+/// of the corners it starts and ends with.
+pub fn own_art(el: &Element) -> [Option<&str>; 3] {
+    let id = |keys: [&str; 2]| keys.iter().find_map(|k| el.attr_ns(ns::R, k));
+    [el.attr_ns(ns::R, "id"), id(["topLeft", "bottomLeft"]), id(["topRight", "bottomRight"])]
 }
 
 impl Border {
@@ -365,6 +474,8 @@ pub struct Extras {
     /// By paragraph style id, with the style's chain already applied.
     pub para_styles: HashMap<String, ParaExtras>,
     pub default_para: ParaExtras,
+    /// Some of the styles put their paragraphs in a frame.
+    pub framing_styles: bool,
     /// By paragraph and character style id, with the style's chain already applied: only the
     /// styles that shade or box text.
     pub run_styles: HashMap<String, RunExtras>,
@@ -466,6 +577,7 @@ impl Extras {
                                 e.overlay(&ParaExtras::read(ppr));
                             }
                         }
+                        out.framing_styles |= e.frame.is_some();
                         out.para_styles.insert(id.to_string(), e);
                     }
                     "table" => {

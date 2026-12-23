@@ -202,7 +202,7 @@ pub(super) fn block(ctx: &mut Ctx, runs: &[(String, StyleId)], align: Align, wid
     let layout = para::layout(ctx, &spec, width);
     let h = layout.height;
     let w = layout.lines.iter().map(|l| l.frags.iter().map(|f| f.width).sum::<f64>()).fold(0., f64::max);
-    let para = ParaBox { path: Path::top(0), spec: spec.into(), layout: layout.into(), keep: Keep::default(), y: 0., wrapped: false };
+    let para = ParaBox { path: Path::top(0), spec: spec.into(), layout: layout.into(), keep: Keep::default(), y: 0., around: None };
     Some(Block { para, width, w, h })
 }
 

@@ -575,7 +575,7 @@ pub fn layout_body(
             layout,
             keep: Keep::default(),
             y: 0.0,
-            wrapped: false,
+            around: None,
         }));
     }
     let height = office_engine::flow::restack(&mut blocks, false);
@@ -806,12 +806,15 @@ fn para_spec(
         mark,
         line_gap: true,
         drawings: Vec::new(),
+        on_paper: Vec::new(),
         nowrap: !body.wrap,
         frame: None,
         grid: None,
         beside: None,
         floats: false,
         around: Vec::new(),
+        columns: Vec::new(),
+        stays: Vec::new(),
         rubies: Vec::new(),
     }
 }

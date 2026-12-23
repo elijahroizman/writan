@@ -7,6 +7,7 @@ import { boxCoverage } from '../../engine/shadows'
 import { fillRect, gradientInk } from '../../engine/gradient'
 import { mediaOf } from '../../engine/media'
 import type { MediaCache, PaintItem, StyleSheet } from '../../engine/paint'
+import { drawShadows } from '../../engine/textShadows'
 
 /** A box to mark on the picture with a label, in the drawing's pixels. */
 export interface Mark {
@@ -207,6 +208,13 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: Styles
         ctx.fillStyle = ctx.strokeStyle = ink ?? style.color
         ctx.lineWidth = style.outline ?? 1
         ctx.save()
+        if (style.shadows) {
+          ctx.save()
+          ctx.translate(x, baseline)
+          ctx.scale(scale, 1)
+          drawShadows(ctx, style.shadows, ctx.getTransform().a / scale, () => ctx.fillText(it.text, 0, 0))
+          ctx.restore()
+        }
         // A gradient would move along, so only what's stretched is drawn from a place of its own.
         if (scale !== 1) {
           ctx.translate(x, baseline)

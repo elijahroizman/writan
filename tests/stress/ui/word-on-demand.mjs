@@ -36,6 +36,7 @@ const chart = await docx(
 )
 const WPS = 'http://schemas.microsoft.com/office/word/2010/wordprocessingShape'
 const box = await docx(para('Before') + drawing(`<a:graphicData uri="${WPS}"><wps:wsp xmlns:wps="${WPS}"><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="4572000" cy="1828800"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent>${para('Boxed')}</w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData>`) + para('After'))
+const star = await docx(para('Before') + drawing(`<a:graphicData uri="${WPS}"><wps:wsp xmlns:wps="${WPS}"><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="4572000" cy="1828800"/></a:xfrm><a:prstGeom prst="star5"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FFC000"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData>`) + para('After'))
 const equation = await docx(para('Before') + '<w:p><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:f><m:num><m:r><m:t>a+b</m:t></m:r></m:num><m:den><m:r><m:t>c</m:t></m:r></m:den></m:f></m:oMath></w:p>' + para('After'))
 /**
  * What each kind of document shows once its code is here, and not before, and whether a box holds
@@ -97,6 +98,12 @@ const watch = (page) => page.evaluate(() => {
       check(`${name} shows whole from the first paint`, shown.length > 0 && shown.every((t) => t.includes(word)), JSON.stringify(shown))
     }
     check('it is fetched once', fetched.length === 1, fetched.join(', '))
+    // The outlines of preset shapes come with the code: a star has ten corners, and anything not in the table is a rectangle.
+    await put(page, [['/docs/star.docx', star]])
+    await open(page, '/docs/star.docx')
+    await shows(page, 'After')
+    const outlines = await page.evaluate(() => [...document.querySelectorAll('.view[data-active="true"] .docx-page-content svg path')].map((p) => p.getAttribute('d')))
+    check('a preset shape has its own outline', outlines.some((d) => d.match(/[ML]/g)?.length === 10), outlines.join(' | '))
   } finally {
     await done(browser, logs)
   }
@@ -193,6 +200,8 @@ for (const [name, bytes, word, held] of KINDS) {
     await page.evaluate(() => window.__docxEditor.run({ cmd: 'insertText', text: 'Still editable. ' }))
     await shows(page, 'Still editable.')
   } finally {
+    // The app keeps asking for the file: a request can still be waiting for its answer here.
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
     await done(browser, logs.filter((l) => !/different builds/.test(l)))
   }
 }
