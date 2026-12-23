@@ -685,7 +685,7 @@ impl<'a> Shapes<'a> {
                 props.push(Element::new(ns::A, "solidFill").with_child(Element::new(ns::A, "srgbClr").with_attr("", "val", "FFFFFF")));
             }
             let area = Area { w, h, rot, flip_h: flips.0, flip_v: flips.1 };
-            items = on_demand::framed(self.doc, ctx, part, &shape, area, items.remove(0));
+            items = on_demand::cut_out(self.doc, ctx, part, &shape, area, items.remove(0));
         }
         Some(if rot != 0.0 || flips != (false, false) { vec![group(items, w, h, rot, flips)] } else { items })
     }

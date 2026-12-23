@@ -306,6 +306,16 @@ pub struct Border {
     pub color: Option<String>,
 }
 
+/// The picture a page's border is made of, by name, when it isn't lines, and how wide that is.
+pub fn art(el: &Element) -> Option<(&str, f64)> {
+    let name = el.attr_ns(ns::W, "val")?;
+    let lines = ["dash", "dot", "thick", "thin", "threeD"].iter().any(|l| name.starts_with(l))
+        || matches!(name, "nil" | "none" | "single" | "double" | "triple" | "wave" | "doubleWave" | "outset" | "inset" | "custom");
+    // In points, not eighths of one.
+    let size = el.attr_ns(ns::W, "sz").and_then(|v| v.parse::<f64>().ok()).unwrap_or(12.0).clamp(4.0, 31.0);
+    (!lines).then_some((name, size * 96.0 / 72.0))
+}
+
 impl Border {
     pub fn read(el: &Element) -> Border {
         let style = match el.attr_ns(ns::W, "val").unwrap_or("single") {
