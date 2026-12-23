@@ -133,19 +133,22 @@ fn write_items<F>(
                 out.push_str("\"></div>");
             }
             Item::Line { x1, y1, x2, y2, color, w, dash } => {
-                let dash = match *dash {
-                    "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset" | "none" | "hidden" => *dash,
-                    _ => "solid",
+                // A border has only CSS's dashes. DrawingML's are drawn as SVG.
+                let border = match *dash {
+                    "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset" | "none" | "hidden" => Some(*dash),
+                    _ => dashes(dash).is_empty().then_some("solid"),
                 };
-                if (*y1 - *y2).abs() < 0.01 {
+                if let Some(dash) = border.filter(|_| (*y1 - *y2).abs() < 0.01) {
                     let at = [x1.min(*x2), *y1 - *w / 2.0, (*x2 - *x1).abs(), *w];
                     put(out, "<div class=\"ln-h\" style=\"left:~px;top:~px;width:~px;border-top:~px ^ ^\"></div>", &at, &[dash, color]);
-                } else if (*x1 - *x2).abs() < 0.01 {
+                } else if let Some(dash) = border.filter(|_| (*x1 - *x2).abs() < 0.01) {
                     let at = [*x1 - *w / 2.0, y1.min(*y2), (*y2 - *y1).abs(), *w];
                     put(out, "<div class=\"ln-v\" style=\"left:~px;top:~px;height:~px;border-left:~px ^ ^\"></div>", &at, &[dash, color]);
                 } else {
-                    let line = "<svg class=\"pa\"><line x1=\"~\" y1=\"~\" x2=\"~\" y2=\"~\" stroke=\"^\" stroke-width=\"~\"/></svg>";
+                    let line = "<svg class=\"pa\"><line x1=\"~\" y1=\"~\" x2=\"~\" y2=\"~\" stroke=\"^\" stroke-width=\"~\"";
                     put(out, line, &[*x1, *y1, *x2, *y2, *w], &[color]);
+                    push_dashes(out, dash, *w, "\"");
+                    out.push_str("/></svg>");
                 }
             }
             Item::Image { x, y, w, h, media: media_id, crop, .. } if role.tint().is_some() => {
@@ -179,11 +182,6 @@ fn write_items<F>(
             Item::Path { x, y, d, fill, stroke, sw, dash, ink } => {
                 let own = |c: &'_ Option<String>| c.as_deref().map(|c| role.tint().unwrap_or(c).to_string());
                 let (fill, stroke) = (own(fill), own(stroke));
-                let dash_attr = match *dash {
-                    "dash" | "dashed" => " stroke-dasharray=\"6 4\"",
-                    "dot" | "sysDot" | "dotted" => " stroke-dasharray=\"1.5 3\"",
-                    _ => "",
-                };
                 out.push_str("<svg class=\"pa\" style=\"left:");
                 push_num(out, *x);
                 out.push_str("px;top:");
@@ -214,7 +212,7 @@ fn write_items<F>(
                     push_num(out, *sw);
                     out.push('"');
                 }
-                out.push_str(dash_attr);
+                push_dashes(out, dash, *sw, "\"");
                 out.push_str("/></svg>");
             }
             Item::Group { x, y, w, h, rot, fh, fv, clip, id, items: children } => {
@@ -273,13 +271,43 @@ fn write_items<F>(
     }
 }
 
-/// A path's dashes, as an attribute in quotes `q`.
-fn dash_attr(dash: &str, q: &str) -> String {
+/// Dashes and gaps in turn, in line widths: DrawingML's presets, and CSS's two for a line that isn't a
+/// border. As src/engine/dashes.ts has them, and `set_dash` in crates/office-pdf/src/writer.rs.
+fn dashes(dash: &str) -> &'static [f64] {
     match dash {
-        "dash" | "dashed" => format!(" stroke-dasharray={q}6 4{q}"),
-        "dot" | "sysDot" | "dotted" => format!(" stroke-dasharray={q}1.5 3{q}"),
-        _ => String::new(),
+        "dash" => &[4.0, 3.0],
+        "lgDash" => &[8.0, 3.0],
+        "dashDot" => &[4.0, 3.0, 1.0, 3.0],
+        "lgDashDot" => &[8.0, 3.0, 1.0, 3.0],
+        "lgDashDotDot" => &[8.0, 3.0, 1.0, 3.0, 1.0, 3.0],
+        "dot" => &[1.0, 3.0],
+        "sysDash" => &[3.0, 1.0],
+        "sysDot" => &[1.0, 1.0],
+        "sysDashDot" => &[3.0, 1.0, 1.0, 1.0],
+        "sysDashDotDot" => &[3.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        "dashed" => &[3.0, 2.0],
+        "dotted" => &[1.0, 1.0],
+        _ => &[],
     }
+}
+
+/// The dashes of a line `width` wide, as an attribute in quotes `q`. SVG draws a line with no width
+/// given 1 wide.
+fn push_dashes(out: &mut String, dash: &str, width: f64, q: &str) {
+    let lengths = dashes(dash);
+    if lengths.is_empty() {
+        return;
+    }
+    let width = if width == 0.0 { 1.0 } else { width };
+    out.push_str(" stroke-dasharray=");
+    out.push_str(q);
+    for (i, length) in lengths.iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        push_num(out, length * width);
+    }
+    out.push_str(q);
 }
 
 /// Writes `text` with the next of `numbers` for each `~` and the next of `strings`, escaped, for each
@@ -352,7 +380,7 @@ fn push_layer(out: &mut String, l: &Layer) {
         );
     } else if l.sw > 0.0 {
         put(out, "%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%22~%22", &[l.sw], &[]);
-        out.push_str(&dash_attr(l.dash, "%22"));
+        push_dashes(out, l.dash, l.sw, "%22");
         put(out, " d=%22^%22/%3E%3C/svg%3E') 0 0/~px ~px no-repeat", &[w, h], &[d]);
     } else {
         put(out, ";clip-path:path('^')", &[], &[d]);
@@ -452,7 +480,7 @@ fn cast(out: &mut String, l: &Layer, box_shadows: bool, media: &mut dyn FnMut(&s
         }
         if stroke.is_some() {
             put(out, " stroke=%22currentColor%22 stroke-width=%22~%22", &[*sw], &[]);
-            out.push_str(&dash_attr(dash, "%22"));
+            push_dashes(out, dash, *sw, "%22");
         }
         out.push_str("/%3E");
     }
@@ -746,13 +774,13 @@ mod tests {
         assert!(html.contains("<svg class=\"pa\"><line x1=\"0\" y1=\"0\" x2=\"10\" y2=\"10\" stroke=\"#f00\" stroke-width=\"1.5\"/></svg>"));
         assert!(html.contains("<div class=\"im\" style=\"left:5px;top:6px;width:100px;height:50px\" data-id=\"i1\"><img src=\"blob:ok\" draggable=\"false\" style=\"left:-12.5px;top:0px;width:125px;height:50px\" alt=\"\"></div>"));
         assert!(html.contains("<div class=\"im missing\" style=\"left:5px;top:6px;width:20px;height:20px\"></div>"));
-        assert!(html.contains("stroke-dasharray=\"1.5 3\""));
+        assert!(html.contains("stroke-dasharray=\"2 6\""));
         assert!(html.contains("<div class=\"gr clip dim\" style=\"left:1px;top:2px;width:3px;height:4px;transform:rotate(45deg) scale(-1,1)\" data-id=\"hf-dim\"><div class=\"rc\" style=\"left:0px;top:0px;width:1px;height:1px\"></div></div>"));
         assert!(html.contains(
             "<div class=\"im\" style=\"left:1px;top:2px;width:30px;height:40px;background:url('blob:ok') -5px 0px/10px 8px\"></div>"
         ));
         assert!(html.contains("<div class=\"gr\" style=\"left:1px;top:2px;width:3px;height:4px;clip-path:path('M0 0L3 4Z')\"><div class=\"rc\" style=\"left:0px;top:0px;width:3px;height:4px;background:linear-gradient(90deg,#fff,#000)\"></div></div>"));
-        assert!(html.contains("<div class=\"gr\" style=\"left:0px;top:0px;width:3px;height:4px;opacity:0.5;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%223%22 height=%224%22%3E%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%221.5%22 stroke-dasharray=%226 4%22 d=%22M0 0L3 4%22/%3E%3C/svg%3E') 0 0/3px 4px no-repeat\"><div class=\"rc ik\" style=\"left:0px;top:0px;width:3px;height:4px;background:#123456\"></div></div>"));
+        assert!(html.contains("<div class=\"gr\" style=\"left:0px;top:0px;width:3px;height:4px;opacity:0.5;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%223%22 height=%224%22%3E%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%221.5%22 stroke-dasharray=%226 4.5%22 d=%22M0 0L3 4%22/%3E%3C/svg%3E') 0 0/3px 4px no-repeat\"><div class=\"rc ik\" style=\"left:0px;top:0px;width:3px;height:4px;background:#123456\"></div></div>"));
         // As tests/properties/frontend.test.mjs has them from paint.ts.
         assert!(html.contains(EFFECTS), "{html}");
         let boxed = items.iter().find_map(|i| if let Item::Layer(l) = i { l.round.map(|_| l) } else { None }).unwrap();
@@ -773,6 +801,49 @@ mod tests {
         assert_eq!(made(&Layer { h: 20.0, ..(**boxed).clone() }), BOX_MADE_WHOLE);
         assert_eq!(asked, ["shadow:abcdef,0.4,55,50,7.67,8.67,6.67,1.78", "shadow:abcdef,0.4,104,34,7.67,8.67,6.67,1.78"]);
     }
+
+    #[test]
+    fn dashes_grow_with_the_line() {
+        let presets = [
+            "dash",
+            "lgDash",
+            "dashDot",
+            "lgDashDot",
+            "lgDashDotDot",
+            "dot",
+            "sysDash",
+            "sysDot",
+            "sysDashDot",
+            "sysDashDotDot",
+            "dashed",
+            "dotted",
+        ];
+        let line = |y2: f64, w: f64, dash| Item::Line { x1: 0.0, y1: 0.0, x2: 9.0, y2, color: "#000".into(), w, dash };
+        // Slanted, as a level "dashed" or "dotted" one is a border.
+        let mut items: Vec<_> = presets.map(|dash| line(9.0, 1.33, dash)).into();
+        items.extend([line(0.0, 6.0, "dash"), line(0.0, 6.0, "dashed")]);
+        let (mut measure, mut host) = (Measure::new(), crate::measure::FixedMeasurer::default());
+        let html = render_items_html(&items, "w0_", &Styles::default(), &mut measure, &mut host, &mut |_| None);
+        // As tests/properties/frontend.test.mjs has them from paint.ts.
+        assert_eq!(html, DASHED);
+    }
+
+    const DASHED: &str = concat!(
+        "<svg class=\"pa\"><line x1=\"0\" y1=\"0\" x2=\"9\" y2=\"9\" stroke=\"#000\" stroke-width=\"1.33\" stroke-dasharray=\"5.32 3.99\"/></svg>",
+        "<svg class=\"pa\"><line x1=\"0\" y1=\"0\" x2=\"9\" y2=\"9\" stroke=\"#000\" stroke-width=\"1.33\" stroke-dasharray=\"10.64 3.99\"/></svg>",
+        "<svg class=\"pa\"><line x1=\"0\" y1=\"0\" x2=\"9\" y2=\"9\" stroke=\"#000\" stroke-width=\"1.33\" stroke-dasharray=\"5.32 3.99 1.33 3.99\"/></svg>",
+        "<svg class=\"pa\"><line x1=\"0\" y1=\"0\" x2=\"9\" y2=\"9\" stroke=\"#000\" stroke-width=\"1.33\" stroke-dasharray=\"10.64 3.99 1.33 3.99\"/></svg>",
+        "<svg class=\"pa\"><line x1=\"0\" y1=\"0\" x2=\"9\" y2=\"9\" stroke=\"#000\" stroke-width=\"1.33\" stroke-dasharray=\"10.64 3.99 1.33 3.99 1.33 3.99\"/></svg>",
+        "<svg class=\"pa\"><line x1=\"0\" y1=\"0\" x2=\"9\" y2=\"9\" stroke=\"#000\" stroke-width=\"1.33\" stroke-dasharray=\"1.33 3.99\"/></svg>",
+        "<svg class=\"pa\"><line x1=\"0\" y1=\"0\" x2=\"9\" y2=\"9\" stroke=\"#000\" stroke-width=\"1.33\" stroke-dasharray=\"3.99 1.33\"/></svg>",
+        "<svg class=\"pa\"><line x1=\"0\" y1=\"0\" x2=\"9\" y2=\"9\" stroke=\"#000\" stroke-width=\"1.33\" stroke-dasharray=\"1.33 1.33\"/></svg>",
+        "<svg class=\"pa\"><line x1=\"0\" y1=\"0\" x2=\"9\" y2=\"9\" stroke=\"#000\" stroke-width=\"1.33\" stroke-dasharray=\"3.99 1.33 1.33 1.33\"/></svg>",
+        "<svg class=\"pa\"><line x1=\"0\" y1=\"0\" x2=\"9\" y2=\"9\" stroke=\"#000\" stroke-width=\"1.33\" stroke-dasharray=\"3.99 1.33 1.33 1.33 1.33 1.33\"/></svg>",
+        "<svg class=\"pa\"><line x1=\"0\" y1=\"0\" x2=\"9\" y2=\"9\" stroke=\"#000\" stroke-width=\"1.33\" stroke-dasharray=\"3.99 2.66\"/></svg>",
+        "<svg class=\"pa\"><line x1=\"0\" y1=\"0\" x2=\"9\" y2=\"9\" stroke=\"#000\" stroke-width=\"1.33\" stroke-dasharray=\"1.33 1.33\"/></svg>",
+        "<svg class=\"pa\"><line x1=\"0\" y1=\"0\" x2=\"9\" y2=\"0\" stroke=\"#000\" stroke-width=\"6\" stroke-dasharray=\"24 18\"/></svg>",
+        "<div class=\"ln-h\" style=\"left:0px;top:-3px;width:9px;border-top:6px dashed #000\"></div>",
+    );
 
     const BOX_MADE: &str = concat!(
         "<div class=\"rc\" style=\"left:-5px;top:-7px;width:104px;height:54.5px;transform-origin:7px 7px;transform:matrix(1.02,0,0,1,3,4);box-sizing:border-box;border:solid transparent;border-width:20px 22px;",
@@ -795,7 +866,7 @@ mod tests {
         "<div class=\"rc\" style=\"left:1px;top:2px;width:80px;height:50px;-webkit-mask:url('blob:ok') -20px 0px/100px 50px no-repeat;background:#abcdef\"></div></div>",
         "<div class=\"rc\" style=\"left:-8px;top:-9px;width:27px;height:27px;transform-origin:9px 9px;transform:matrix(1,0,0,1,3,4);background:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2227%22 height=%2227%22%3E",
         "%3Cfilter id=%22f%22 filterUnits=%22userSpaceOnUse%22 x=%22-9%22 y=%22-9%22 width=%2227%22 height=%2227%22%3E%3CfeGaussianBlur stdDeviation=%222.5%22/%3E%3C/filter%3E%3Cg filter=%22url(%23f)%22 transform=%22translate(9 9)%22 stroke-linejoin=%22round%22 opacity=%220.4%22 fill=%22currentColor%22 color=%22%23abcdef%22%3E",
-        "%3Cpath transform=%22translate(0 0)%22 d=%22M0 0L9 9%22/%3E%3Cpath transform=%22translate(1 2)%22 d=%22M0 0%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%221.5%22 stroke-dasharray=%226 4%22/%3E",
+        "%3Cpath transform=%22translate(0 0)%22 d=%22M0 0L9 9%22/%3E%3Cpath transform=%22translate(1 2)%22 d=%22M0 0%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%221.5%22 stroke-dasharray=%226 4.5%22/%3E",
         "%3C/g%3E%3C/svg%3E') 0 0/27px 27px no-repeat\"></div>",
         "<div class=\"gr\" style=\"left:-5px;top:-7px;width:104px;height:54.5px;transform-origin:7px 7px;transform:matrix(1.02,0,0,1,3,4);overflow:hidden\">",
         "<div class=\"rc\" style=\"left:-96.33px;top:7.67px;width:88.66px;height:39.16px;border-radius:8.67px/6.67px;box-shadow:104px 0 3.56px;color:#abcdef66\"></div></div>",
