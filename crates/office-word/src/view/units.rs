@@ -325,6 +325,7 @@ pub(super) const TABLE: usize = usize::MAX;
 
 /// The drawings of a paragraph that count from its place, after the ones placed on the page.
 pub(super) const OWN: usize = 1 << 20;
+const OWNS: std::ops::Range<usize> = OWN..TABLE / 2;
 
 /// Something in the way of text on a page, on the paper, and the line of its paragraph it goes with.
 #[derive(Clone, Debug)]
@@ -395,13 +396,13 @@ pub struct Sheet {
     pub(super) low: Vec<Gap>,
     /// How much room those leave for the notes.
     pub(super) notes: f64,
-    /// Tables and content controls that go on in a narrower column, with its width.
-    narrow: Vec<(usize, f64)>,
     /// The last block that was looked at for this page.
     pub(super) read: usize,
     /// The last of the blocks that start at the column's top, with what floats beside it.
     start: Option<usize>,
     pub(super) paper: PaperSize,
+    /// The column is what's left of a page under another section: what doesn't fit there needn't be cut.
+    pub(super) shared: bool,
     /// The section has several columns.
     pub(super) columns: bool,
 }
@@ -532,6 +533,8 @@ impl UnitStream {
 
     /// [`Self::put_back`], for blocks placed as their columns fill, which are `dy` further down now.
     pub(super) fn put_back_placed(&mut self, flow: &mut FlowLayout, from: usize, dy: f64) {
+        // (With the drop cap that's beside the first, which can be the last block of the page before.)
+        let from = from - usize::from(from > 0 && from < flow.blocks.len() && cap_beside(&flow.blocks, from - 1));
         for (i, was) in std::mem::take(&mut self.before).into_iter().filter(|b| b.0 >= from) {
             flow.blocks[i] = was;
         }
@@ -737,13 +740,6 @@ impl UnitStream {
         }
     }
 
-    /// Forgets what filling a page that's done now found out about blocks that go on the next, from `at` on.
-    pub(super) fn done(&mut self, at: (usize, usize)) {
-        if let Some(s) = &mut self.sheet {
-            s.narrow.retain(|n| (n.0, 1) <= at);
-        }
-    }
-
     /// Fills the page again, with what's known of it now.
     pub(super) fn fill_again(&mut self) {
         let Some(s) = &mut self.sheet else { return };
@@ -752,8 +748,7 @@ impl UnitStream {
         s.tries += 1;
     }
 
-    /// Works out where in the flow the column that starts at `at` starts, across `width`. `Err` with
-    /// the block it goes on with when that has to be cut again, laid out across this column.
+    /// Works out where in the flow the column that starts at `at` starts, across `width`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn open(
         &mut self,
@@ -764,12 +759,12 @@ impl UnitStream {
         spot: Option<Spot>,
         width: f64,
         ids: &HashMap<String, usize>,
-    ) -> Result<f64, usize> {
+    ) -> f64 {
         self.restart(&mut view.sections[si].flow, at);
         let (b, sub) = at;
         if b >= self.total_blocks {
             let flow = &view.sections[si].flow;
-            return Ok(floats::end_of(&flow.blocks, b));
+            return floats::end_of(&flow.blocks, b);
         }
         if sub == 0 {
             // At the first block that takes room there, with what floats beside it.
@@ -777,23 +772,16 @@ impl UnitStream {
             if let Some(s) = &mut self.sheet {
                 s.start = Some(k);
             }
-            return Ok(floats::start_of(&view.sections[si].flow.blocks, k, !view.extras.adds_spacing).0);
+            return floats::start_of(&view.sections[si].flow.blocks, k, !view.extras.adds_spacing).0;
         }
         if let Some(s) = &mut self.sheet {
             s.start = None;
         }
-        let across = view.sections[si].flow.blocks[b].across();
-        let whole = !matches!(view.sections[si].flow.blocks[b], BlockBox::Para(_));
-        if let Some(s) = self.sheet.as_mut().filter(|_| whole && across.is_some_and(|w| w > width + 0.01)) {
-            s.narrow.retain(|n| n.0 != b);
-            s.narrow.push((b, width));
-            return Err(b);
-        }
         self.keep(&view.sections[si].flow, b);
         self.push_units(view, si, b, ids);
-        let Some(u) = self.units.get(sub) else { return Ok(floats::end_of(&view.sections[si].flow.blocks, b + 1)) };
+        let Some(u) = self.units.get(sub) else { return floats::end_of(&view.sections[si].flow.blocks, b + 1) };
         self.spot = spot;
-        Ok(spot.map_or(u.top, |s| s.y))
+        spot.map_or(u.top, |s| s.y)
     }
 
     /// Where unit `i` starts, when that's inside a paragraph.
@@ -865,6 +853,7 @@ impl UnitStream {
         let model = body.get(first + b);
         self.on_paper(view, si, b, model, line);
         let Some(s) = &mut self.sheet else { return };
+        let larger = !view.extras.adds_spacing;
         let WordView { sections, measure, styles, cache, .. } = view;
         let blocks = &mut sections[si].flow.blocks;
         let mut ctx = Ctx { host, measure, styles };
@@ -882,6 +871,15 @@ impl UnitStream {
                 let at = self.units.get(sub).map_or(column.top, |u| u.top);
                 if to > at + 1e-6 {
                     t.move_rest(self.units[sub].row.unwrap_or(0), at - t.y, to - t.y);
+                }
+            }
+            BlockBox::Preview { y, flow, across, parted, .. } => {
+                let at = self.units.get(sub).map_or(column.top, |u| u.top);
+                let clear = s.gaps.iter().all(|g| !g.meets((0.0, column.width), (column.top, *y + flow.height)));
+                if *parted || !clear || (*across - column.width).abs() > 0.01 || (column.top - at).abs() > 0.01 {
+                    let gaps: Vec<Gap> = s.gaps.iter().map(|g| g.down(-*y)).collect();
+                    floats::go_on_in(&mut ctx, cache, flow, at - *y, column.top - *y, column.width, larger, &gaps);
+                    *parted = true;
                 }
             }
             _ => {}
@@ -919,16 +917,15 @@ impl UnitStream {
         k
     }
 
-    /// Lays block `k` out across the column, or the narrower one it goes on in.
+    /// Lays block `k` out across the column.
     fn lay(&mut self, view: &mut WordView, host: &mut dyn Measurer, si: usize, k: usize, width: f64) {
-        let Some(s) = &self.sheet else { return };
-        let width = s.narrow.iter().find(|n| n.0 == k).map_or(width, |n| width.min(n.1));
         self.keep(&view.sections[si].flow, k);
         if let Some(s) = &mut self.sheet {
             s.read = s.read.max(k);
         }
         let block = &view.sections[si].flow.blocks[k];
-        if block.across().is_none_or(|w| (w - width).abs() > 0.01) {
+        // (One that went on in another column is laid out for that from there on.)
+        if matches!(block, BlockBox::Preview { parted: true, .. }) || block.across().is_none_or(|w| (w - width).abs() > 0.01) {
             view.lay_across(host, si, k, width);
         }
         // (It takes no room until it turns out to sit in the text.)
@@ -1019,9 +1016,13 @@ impl UnitStream {
         let WordView { sections, measure, styles, cache, .. } = view;
         let flow = &mut sections[si].flow;
         let mut ctx = Ctx { host, measure, styles };
+        // (Its own drawings are in its layout already, and don't move it or its drop cap.)
+        let own = |w: &InWay| w.key.0 == k && OWNS.contains(&w.key.1);
+        let others: Option<Vec<Gap>> =
+            s.placed.iter().any(own).then(|| s.placed.iter().filter(|w| !own(w)).flat_map(|w| &w.gaps).map(|g| column.gap(g)).collect());
         // (A table that can't float in its own place goes in the text.)
         let start = if float.is_some() { bottom.map(|b| b.0) } else { start };
-        floats::place(&mut ctx, cache, &mut flow.blocks, k, start, larger, &s.gaps, float, column.width);
+        floats::place(&mut ctx, cache, &mut flow.blocks, k, start, larger, others.as_ref().unwrap_or(&s.gaps), float, column.width);
         flow.may_float |= floats::any(std::slice::from_ref(&flow.blocks[k]));
         self.push_units(view, si, k, ids);
         let body = doc_blocks(&view.doc);
@@ -1125,7 +1126,7 @@ impl UnitStream {
             if up + t.height <= c.bottom + 0.01 {
                 return (x, up, whole, false);
             }
-            let first = at <= c.top + 0.01;
+            let first = at <= c.top + 0.01 && !s.shared;
             let y = Some(clear(at, c.bottom)).filter(|y| !first || *y + 24.0 < c.bottom).unwrap_or(at);
             let stop = t.stop(0.0, c.bottom - y, first);
             return (x, y, if stop.end.is_some() { stop } else { whole }, false);
@@ -1222,6 +1223,16 @@ impl UnitStream {
         if let Some(w) = known.map(|i| &mut s.known[i]).filter(|w| same(w)) {
             w.line = line;
             s.placed.iter_mut().filter(|w| w.key == key).for_each(|w| w.line = line);
+            return;
+        }
+        if moves > MOST_MOVES + 2 && OWNS.contains(&key.1) {
+            // It moves along with the text before it that it's in the way of: that goes through it then.
+            if let Some(w) = known.map(|i| &mut s.known[i]).filter(|w| !w.gaps.is_empty() && s.tries < MOST_TRIES) {
+                (w.gaps, w.moves, s.again) = (Vec::new(), moves, true);
+            }
+            s.gaps.extend(gaps.iter().map(|g| c.gap(g)));
+            s.placed.retain(|w| w.key != key);
+            s.placed.push(InWay { key, line, gaps, moves, from: c.x });
             return;
         }
         // Text that's on the page already goes around it too: the page is filled again.
