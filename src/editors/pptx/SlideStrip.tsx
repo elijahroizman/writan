@@ -19,6 +19,15 @@ const ITEM_PAD_Y = 8
 const ITEM_GAP = 2
 const OVERSCAN = 4
 
+/**
+ * Has a thumbnail kept as it's drawn (pptx.css) once it has been there a moment: when many come at once,
+ * as on a jump down the strip, that would take longer than it saves.
+ */
+const keepSoon = (el: HTMLDivElement) => {
+  const timer = setTimeout(() => el.classList.add('kept'), 300)
+  return () => clearTimeout(timer)
+}
+
 const thumbnailWidth = (listWidth: number) => Math.max(80, Math.floor(listWidth - 26))
 
 /**
@@ -261,7 +270,7 @@ export const SlideStrip = memo(function SlideStrip({
           )}
           <PeerDots peers={peers} />
         </span>
-        <div className={webKit ? 'slide-thumb kept' : 'slide-thumb'}>
+        <div className="slide-thumb" ref={webKit ? keepSoon : undefined}>
           <SlideImage engine={engine} index={i} revision={slide.revision} width={thumbWidth} lazy={false} />
         </div>
       </div>,
