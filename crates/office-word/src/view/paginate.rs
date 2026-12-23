@@ -53,7 +53,6 @@ pub(crate) struct PageCheckpoint {
     pub(crate) going_in: Vec<Going>,
     pub(crate) going_out: Vec<Going>,
     /// See [`Spot`].
-    pub(crate) spot_in: Option<Spot>,
     pub(crate) spot_out: Option<Spot>,
     /// The least place in the flow for it.
     pub(crate) least: f64,
@@ -120,12 +119,16 @@ pub(crate) struct PaginationCache {
 }
 
 impl PaginationCache {
-    /// Whether body blocks `from..to` are on a page that was filled again, by the first block of each
-    /// section. How the lines broke before that counts too, so they can't just be swapped.
-    pub(crate) fn filled_again(&self, firsts: &[u32], (from, to): (u32, u32)) -> bool {
+    /// Whether body blocks `from..to` are on a page that was filled again, or were tried in a column
+    /// before the one they're in, by the first block of each section, and whether its blocks are placed as
+    /// their columns fill. How the lines broke there counts too, so they can't just be swapped.
+    pub(crate) fn tried_elsewhere(&self, sections: &[(u32, bool)], (from, to): (u32, u32)) -> bool {
         let mut pages = self.pages.iter();
-        firsts.iter().zip(&self.section_page_counts).any(|(first, n)| {
-            let on = |p: &PageCheckpoint| p.again && (first + p.start_block as u32) < to && first + p.max_block_read as u32 >= from;
+        sections.iter().zip(&self.section_page_counts).any(|((first, placing), n)| {
+            let holds = |a: usize, b: usize| first + (a as u32) < to && first + b as u32 >= from;
+            let on = |p: &PageCheckpoint| {
+                *placing && (p.again && holds(p.start_block, p.max_block_read) || holds(p.next_block, p.max_block_read))
+            };
             pages.by_ref().take(*n).filter(|p| on(p)).count() > 0
         })
     }
@@ -423,6 +426,8 @@ struct Cutter<'a> {
     inherited: Vec<Gap>,
     /// It turned out not to.
     moved_on: bool,
+    /// The last block that was read for a page that was given up for the next one.
+    tried: usize,
     stream: UnitStream,
     /// The column to fill next.
     next: Start,
@@ -551,7 +556,7 @@ impl Cutter<'_> {
             if now.0 <= room.0 + 0.01 && now.1 >= room.1 - 0.01 {
                 return true;
             }
-            (self.under, self.moved_on) = (None, true);
+            (self.under, self.moved_on, self.tried) = (None, true, self.read);
             return false;
         }
         if ![frame.header, frame.footer].iter().flatten().any(|&s| self.view.style_index.has(s)) {
@@ -666,25 +671,6 @@ impl Cutter<'_> {
         self.stream.restart(&mut self.view.sections[self.si].flow, self.next.at);
     }
 
-    /// Goes back to the page where block `b` starts.
-    fn back_to_block(&mut self, b: usize) {
-        while self.checkpoints.len() > self.from {
-            let (Some(cp), Some(_)) = (self.checkpoints.pop(), self.pages.pop()) else { break };
-            self.next = Start {
-                slot: cp.slot,
-                at: (cp.start_block, cp.start_sub),
-                carry: cp.carry_in,
-                going: cp.going_in,
-                spot: cp.spot_in,
-                least: cp.least,
-            };
-            if self.next.slot.0 == 0 && (cp.start_block, cp.start_sub) <= (b, 0) {
-                break;
-            }
-        }
-        self.page = None;
-    }
-
     /// Fills the column at `next`.
     fn fill(&mut self) -> Filled {
         let start = self.next.clone();
@@ -704,7 +690,7 @@ impl Cutter<'_> {
             let paper = PaperSize { size: (width, height), margins, odd: !frame.shown.is_multiple_of(2) };
             let inherited = if slot.1 == 0 && self.under.is_some() { &self.inherited[..] } else { &[] };
             self.stream.new_page(paper, inherited);
-            (self.reserve, self.read) = (0.0, 0);
+            (self.reserve, self.read) = (0.0, std::mem::take(&mut self.tried));
             self.before = self.refs();
         }
         let across = !self.across.is_empty();
@@ -714,17 +700,13 @@ impl Cutter<'_> {
         // The first unit, and where in the flow the column starts.
         if let Some(s) = &mut self.stream.sheet {
             s.going = start.going.clone();
+            s.shared = self.under.is_some() && slot.1 == 0;
         }
         let mut first = self.stream.index(start.at);
         let mut top = if placing {
-            match self.stream.open(view, host, si, start.at, start.spot, width, ids) {
-                // (Each column has some of the flow to itself.)
-                Ok(top) => self.pages[self.from..].last().map_or(top, |p| top.max(p.top + 0.2)).max(start.least),
-                Err(block) => {
-                    self.back_to_block(block);
-                    return Filled::Again;
-                }
-            }
+            let top = self.stream.open(view, host, si, start.at, start.spot, width, ids);
+            // (Each column has some of the flow to itself.)
+            self.pages[self.from..].last().map_or(top, |p| top.max(p.top + 0.2)).max(start.least)
         } else if self.stream.ensure(first, view, host, si, ids) {
             self.stream.units[first].top
         } else {
@@ -867,6 +849,10 @@ impl Cutter<'_> {
                         continue;
                     }
                 }
+                if over && joined {
+                    let read = self.stream.units.last().map_or(block, |u| u.block);
+                    self.tried = self.read.max(self.stream.sheet.as_ref().map_or(read, |s| s.read.max(read)));
+                }
                 if over && joined && slot == (0, 0) && (starts_page || keep_back(&self.stream.units, i, first) <= first) {
                     // What starts the section doesn't fit under the one before: it takes a new page.
                     (self.under, self.moved_on) = (None, true);
@@ -876,6 +862,12 @@ impl Cutter<'_> {
                 }
                 if over && joined && starts_page {
                     // Nor does it fit in what's left of this column: it goes on to the next page.
+                    let u = &self.stream.units[first];
+                    let cut = (u.block, if u.sub == 0 { 0 } else { u.text.0 });
+                    let filled = self.page.as_ref().is_some_and(|p| self.pages.len() > p.1);
+                    if filled && !self.close(&frame, Some(cut)) {
+                        return Filled::Again;
+                    }
                     self.next.slot = (0, 1);
                     self.stream.restart(&mut self.view.sections[self.si].flow, start.at);
                     return Filled::Again;
@@ -1018,7 +1010,6 @@ impl Cutter<'_> {
             carry_out: carry.clone(),
             going_in: start.going,
             going_out: going.clone(),
-            spot_in: start.spot,
             spot_out: spot,
             least: start.least,
             least_out: least,
@@ -1031,36 +1022,33 @@ impl Cutter<'_> {
         });
         self.next = Start { slot: to, at, spot, carry, going, least };
         self.broke = broke;
-        if to.1 != slot.1 || ends.is_none() {
-            if !self.heads_fit(&frame) {
-                self.stream.fill_again();
-                self.back_to_page();
-                if frame.under {
-                    self.page = None;
-                }
-                return Filled::Again;
-            }
-            if across && !self.notes_across(&frame) {
-                self.stream.fill_again();
-                self.back_to_page();
-                return Filled::Again;
-            }
-            // The page is full: what its text goes around has to be on it, and clear of its notes.
-            let low = self.covers_notes();
-            if low || self.stream.left_page(line.filter(|_| ends.is_some())) {
-                self.stream.fill_again();
-                self.back_to_page();
-                return Filled::Again;
-            }
-        }
-        if to.1 != slot.1 {
-            self.stream.done(self.next.at);
+        if (to.1 != slot.1 || ends.is_none()) && !self.close(&frame, line.filter(|_| ends.is_some())) {
+            return Filled::Again;
         }
         if ends.is_none() && self.next.going.is_empty() {
             Filled::End
         } else {
             Filled::Column
         }
+    }
+
+    /// Finishes the page being filled, which ends before `cut`, a block and a line of it. Answers whether it's
+    /// right: with the room its header and its notes turned out to take, it can have to be filled again.
+    fn close(&mut self, frame: &Frame, cut: Option<(usize, usize)>) -> bool {
+        let heads = self.heads_fit(frame);
+        if heads && (self.across.is_empty() || self.notes_across(frame)) {
+            // What its text goes around has to be on it, and clear of its notes.
+            let low = self.covers_notes();
+            if !low && !self.stream.left_page(cut) {
+                return true;
+            }
+        }
+        self.stream.fill_again();
+        self.back_to_page();
+        if !heads && frame.under {
+            self.page = None;
+        }
+        false
     }
 
     /// Places the notes of the page that's been filled in their columns across it. Answers whether they had the
@@ -1197,8 +1185,13 @@ impl Cutter<'_> {
         let (block, sub) = self.next.at;
         let (view, host, si) = (&mut *self.view, &mut *self.host, self.si);
         if self.stream.sheet.is_some() {
+            let blocks = &view.sections[si].flow.blocks;
+            if block > 0 && block < blocks.len() && cap_beside(blocks, block - 1) && block <= self.stream.keep_from {
+                // (A drop cap that was edited isn't kept as it was, and it's placed with this block.)
+                return None;
+            }
             let width = self.columns[self.next.slot.0].1;
-            let top = self.stream.open(view, host, si, (block, sub), self.next.spot, width, self.ids).ok()?;
+            let top = self.stream.open(view, host, si, (block, sub), self.next.spot, width, self.ids);
             if self.pages.last().is_some_and(|p| top < p.top + 0.2) {
                 return None;
             }
@@ -1328,12 +1321,13 @@ impl Cutter<'_> {
             }
         }
         if !fits(self, hi) {
-            // As they were, then: or on more pages, when a table is narrower for it now.
-            if !fits(self, f64::INFINITY) {
-                while self.fill() != Filled::End {}
-            }
+            // As they were, then.
+            fits(self, f64::INFINITY);
         }
         self.most = None;
+        // (Their blocks can have been tried in columns of other widths.)
+        let placing = self.stream.sheet.is_some();
+        self.checkpoints[page..].iter_mut().for_each(|c| c.again |= placing);
     }
 }
 
@@ -1516,7 +1510,6 @@ fn non_body_checkpoint(
         carry_out,
         going_in: Vec::new(),
         going_out: Vec::new(),
-        spot_in: None,
         spot_out: None,
         least: 0.0,
         least_out: 0.0,
@@ -1689,6 +1682,7 @@ fn paginate_sections(
             under: join,
             inherited,
             moved_on: false,
+            tried: 0,
             stream: UnitStream::new((0, 0), total_blocks, placing.then_some(ncols > 1)),
             next: Start::default(),
             page: None,

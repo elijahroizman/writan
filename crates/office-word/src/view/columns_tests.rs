@@ -432,7 +432,7 @@ fn text_in_uneven_columns_never_passes_its_column_and_an_edit_lays_out_as_openin
         for part in v.pages.iter().flat_map(Page::parts).filter(|q| q.section == 1) {
             let column = [384.0, 192.0][part.column as usize];
             for b in blocks.iter().filter(|b| b.top_y() < part.bottom - 0.01 && b.bottom_y() > part.top + 0.01) {
-                assert!(!wider(b, &part, column), "{label}: {:?} is wider than its column, {column}", b.path());
+                assert!(!wider(b, 0.0, &part, column), "{label}: {:?} is wider than its column, {column}", b.path());
             }
         }
         let edited = block_widths(v, 1);
@@ -474,16 +474,19 @@ fn noted_para(text: &str, kind: &str, id: usize) -> String {
     format!(r#"<w:p><w:pPr><w:spacing w:after="0"/></w:pPr><w:r><w:t>{text}</w:t></w:r><w:r><w:{kind}Reference w:id="{id}"/></w:r></w:p>"#)
 }
 
-/// Whether what a column shows of a block is wider than it: a paragraph's lines there, or a table.
-fn wider(b: &BlockBox, part: &PagePart, width: f64) -> bool {
+/// Whether what a column shows of a block, which is `dy` further down, is wider than it: a paragraph's
+/// lines there, in a content control too, or a table that starts there.
+fn wider(b: &BlockBox, dy: f64, part: &PagePart, width: f64) -> bool {
     match b {
         BlockBox::Para(p) => p.layout.lines.iter().any(|l| {
-            let here = p.y + l.top >= part.top - 0.01 && p.y + l.top < part.bottom - 0.01;
+            let here = dy + p.y + l.top >= part.top - 0.01 && dy + p.y + l.top < part.bottom - 0.01;
             // (The space after a line's last word hangs over its end.)
             let text = |f: &&office_engine::para::Frag| f.x + f.width - 12.0 > width;
             here && l.frags.iter().any(|f| text(&f))
         }),
-        _ => b.across().is_some_and(|w| w > width + 0.01),
+        BlockBox::Preview { y, flow, .. } => flow.blocks.iter().any(|b| wider(b, dy + y, part, width)),
+        BlockBox::Table(t) => dy + t.y >= part.top - 0.01 && b.across().is_some_and(|w| w > width + 0.01),
+        BlockBox::Empty { .. } => false,
     }
 }
 
@@ -512,7 +515,8 @@ fn check_pages(v: &mut WordView, host: &mut FixedMeasurer, label: &str) {
     assert_eq!(shape(&kept), shape(&v.pages), "{label}: laid out differently on opening");
     assert_eq!(kept_widths, widths(v), "{label}: other widths on opening");
     // Each column starts at the top of a block, or partway through one.
-    for part in v.pages.iter().flat_map(Page::parts).filter(|p| p.bottom > p.top + 0.01) {
+    // (One that notes fill, as they do from the page before, has only a little of the flow.)
+    for part in v.pages.iter().flat_map(Page::parts).filter(|p| p.bottom > p.top + 0.21) {
         let starts = |b: &BlockBox| b.top_y() <= part.top + 0.01 && b.bottom_y() > part.top + 0.01;
         assert!(v.sections[part.section].flow.blocks.iter().any(starts), "{label}: a column starts at {}", part.top);
     }
@@ -525,7 +529,7 @@ fn check_pages(v: &mut WordView, host: &mut FixedMeasurer, label: &str) {
             // (A drop cap can be left above its paragraph, though they're beside each other.)
             let blocks = s.flow.blocks.iter().filter(|b| !matches!(b, BlockBox::Para(p) if p.spec.floats));
             let mut inside = blocks.filter(|b| b.top_y() < part.bottom - 0.01 && b.bottom_y() > part.top + 0.01);
-            let wide = inside.find(|b| wider(b, &part, columns[part.column as usize]));
+            let wide = inside.find(|b| wider(b, 0.0, &part, columns[part.column as usize]));
             assert!(wide.is_none(), "{label}: {:?} is wider than its column", wide.map(BlockBox::path));
         }
     }
@@ -538,7 +542,7 @@ fn check_pages(v: &mut WordView, host: &mut FixedMeasurer, label: &str) {
         assert!((of[of.len() - 1].bottom - note.flow.height).abs() < 0.01, "{label}: {of:?} of {}", note.flow.height);
         for s in &of {
             let part = PagePart { top: s.top, bottom: s.bottom, ..kept[0].part() };
-            let wide = note.flow.blocks.iter().find(|b| wider(b, &part, s.width));
+            let wide = note.flow.blocks.iter().find(|b| wider(b, 0.0, &part, s.width));
             assert!(wide.is_none(), "{label}: note {n} is wider than its column: {of:?}");
         }
     }
@@ -787,9 +791,55 @@ fn columns_end_level_above_a_note_from_the_page_before() {
 /// opened and edited: [`check_pages`] after each step. Then mostly of two or three columns of
 /// different widths, with drop caps, content controls and paragraphs longer than a column too.
 #[test]
+fn a_content_control_is_as_wide_as_each_column_it_goes_on_in() {
+    let inside = [para(&"control ".repeat(200)), para(&"more ".repeat(500)), para("last")].concat();
+    let cols = r#"<w:cols w:num="2" w:equalWidth="0"><w:col w:w="5760" w:space="720"/><w:col w:w="2880"/></w:cols>"#;
+    let body = para("Before") + &format!("<w:sdt><w:sdtContent>{inside}</w:sdtContent></w:sdt>") + &para("After") + &sect(cols);
+    let mut host = FixedMeasurer::default();
+    let mut v = open_noted(&body, "footnote", &[]);
+    check_pages(&mut v, &mut host, "control");
+    let BlockBox::Preview { y, flow, .. } = &v.sections[0].flow.blocks[1] else { panic!() };
+    // How far the lines go across in each column of the first page.
+    let far = |part: PagePart| {
+        let paras = flow.blocks.iter().filter_map(|b| if let BlockBox::Para(p) = b { Some(p) } else { None });
+        let lines = paras.flat_map(|p| p.layout.lines.iter().map(move |l| (y + p.y + l.top, l)));
+        let here = lines.filter(|(top, _)| *top >= part.top - 0.01 && *top < part.bottom - 0.01);
+        here.flat_map(|(_, l)| &l.frags).map(|f| f.x + f.width).fold(0.0, f64::max)
+    };
+    let across: Vec<f64> = v.pages[0].parts().map(far).collect();
+    assert!((330.0..400.0).contains(&across[0]) && (140.0..205.0).contains(&across[1]), "{across:?}");
+}
+
+#[test]
+fn a_table_keeps_its_width_in_a_narrower_column() {
+    // As wide as the wider column, by its own width or as a share of it.
+    for width in [r#"w:w="5760" w:type="dxa""#, r#"w:w="5000" w:type="pct""#] {
+        let row = |i: u32| format!(r#"<w:tr><w:tc><w:p><w:r><w:t>row {i}</w:t></w:r></w:p></w:tc><w:tc><w:p/></w:tc></w:tr>"#);
+        let rows: String = (0..70).map(row).collect();
+        let grid = r#"<w:tblGrid><w:gridCol w:w="2880"/><w:gridCol w:w="2880"/></w:tblGrid>"#;
+        let cols = r#"<w:cols w:num="2" w:equalWidth="0"><w:col w:w="5760" w:space="720"/><w:col w:w="2880"/></w:cols>"#;
+        let body =
+            format!("<w:tbl><w:tblPr><w:tblW {width}/></w:tblPr>{grid}{rows}</w:tbl>") + &para(&"after it ".repeat(40)) + &sect(cols);
+        let mut host = FixedMeasurer::default();
+        let mut v = open_noted(&body, "footnote", &[]);
+        check_pages(&mut v, &mut host, width);
+        let blocks = &v.sections[0].flow.blocks;
+        let BlockBox::Table(t) = &blocks[0] else { panic!() };
+        let parts: Vec<PagePart> = v.pages[0].parts().collect();
+        assert!(parts[1].top > t.y && parts[1].top < t.y + t.height, "{width}: it goes on in the second column");
+        assert_eq!((t.width, t.cols[1]), (384.0, 192.0), "{width}");
+        // What comes after it is as wide as its own column.
+        let on = v.part_at(0, blocks[1].top_y()).1.column;
+        assert_eq!(blocks[1].across(), Some([384.0, 192.0][on as usize]), "{width}");
+    }
+}
+
+#[test]
 fn random_documents_with_columns_keep_their_pages_right() {
-    // The last one broke levelling a page that starts partway through a paragraph.
-    let all = (1..=250u64).chain([16281]).map(|s| (s, false)).chain((1..=250).map(|s| (s, true)));
+    // (The last ones are rare: levelling a page that starts partway through a paragraph, a drop cap with no
+    // room beside it in its column, blocks that were tried in a column of another width, and notes across a
+    // page whose next column has no room for a section that starts on it.)
+    let all = (1..=250u64).chain([16281]).map(|s| (s, false)).chain((1..=250).chain([6077, 9032, 12259]).map(|s| (s, true)));
     super::layout_tests::on_seeds(all.collect(), |seed, uneven| {
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
         let mut random = move |n: u64| {

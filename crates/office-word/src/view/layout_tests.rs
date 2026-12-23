@@ -1359,37 +1359,40 @@ fn random_documents_with_boxes_lay_out_the_same_after_edits_and_cover_nothing() 
     let in_uneven = std::sync::atomic::AtomicUsize::new(0);
     // (The last ones are rare: boxes that push the line before theirs, or a line placed from below an
     // earlier box, and a table with no room to float after one that does. In 568 and 3380 a line before the
-    // page's end met what's on the next page.)
-    let seeds = (1..=300u64).chain([385, 393, 856, 1781, 2643, 6391, 3380]).map(|s| (s, false));
-    on_seeds(seeds.chain((1..=300).chain([436, 1408, 4907, 6187, 568, 10419, 11017]).map(|s| (s, true))).collect(), |seed, more| {
-        let mut next = random(seed);
-        let (bytes, paras) = random_document(&mut next, more, true);
-        let (mut v, mut host) = laid_out(&bytes);
-        let boxed = |s: &&SectionFlow| s.flow.blocks.iter().any(|b| matches!(b, BlockBox::Para(p) if !p.spec.drawings.is_empty()));
-        let boxed = v.sections.iter().filter(|s| uneven(&s.section)).filter(boxed).count();
-        in_uneven.fetch_add(boxed, std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(misplaced(&mut v, &mut host, paras), None, "seed {seed}, {more}");
-        assert_eq!(misplaced_boxes(&mut v, &mut host, paras), None, "seed {seed}, {more}");
-        for step in 0..4 {
-            let block = next(v.body_block_count() as u32);
-            let path = match v.blocks(StoryId::Body)[block as usize] {
-                Block::Table(_) => Path(vec![block, 0, 0, 0]),
-                _ => Path::top(block),
-            };
-            v.set_selection(Selection::caret(Pos::new(path, 0)));
-            match next(4) {
-                0 => drop(v.undo()),
-                1 => v.enter(),
-                2 => v.insert_text(&"more words in it ".repeat(1 + next(12) as usize)),
-                _ => v.insert_text("x"),
+    // page's end met what's on the next page, and in 12326 and 16015 a box pushes its own paragraph.)
+    let seeds = (1..=300u64).chain([385, 393, 856, 1781, 2643, 6391, 3380, 6658, 22527]).map(|s| (s, false));
+    on_seeds(
+        seeds.chain((1..=300).chain([436, 1408, 4907, 6187, 568, 10419, 11017, 12326, 16015]).map(|s| (s, true))).collect(),
+        |seed, more| {
+            let mut next = random(seed);
+            let (bytes, paras) = random_document(&mut next, more, true);
+            let (mut v, mut host) = laid_out(&bytes);
+            let boxed = |s: &&SectionFlow| s.flow.blocks.iter().any(|b| matches!(b, BlockBox::Para(p) if !p.spec.drawings.is_empty()));
+            let boxed = v.sections.iter().filter(|s| uneven(&s.section)).filter(boxed).count();
+            in_uneven.fetch_add(boxed, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(misplaced(&mut v, &mut host, paras), None, "seed {seed}, {more}");
+            assert_eq!(misplaced_boxes(&mut v, &mut host, paras), None, "seed {seed}, {more}");
+            for step in 0..4 {
+                let block = next(v.body_block_count() as u32);
+                let path = match v.blocks(StoryId::Body)[block as usize] {
+                    Block::Table(_) => Path(vec![block, 0, 0, 0]),
+                    _ => Path::top(block),
+                };
+                v.set_selection(Selection::caret(Pos::new(path, 0)));
+                match next(4) {
+                    0 => drop(v.undo()),
+                    1 => v.enter(),
+                    2 => v.insert_text(&"more words in it ".repeat(1 + next(12) as usize)),
+                    _ => v.insert_text("x"),
+                }
+                v.layout(&mut host);
+                let typed: Vec<_> = (0..v.page_count()).map(|p| v.paint(&mut host, p).items).collect();
+                v.layout_full(&mut host);
+                let opened: Vec<_> = (0..v.page_count()).map(|p| v.paint(&mut host, p).items).collect();
+                assert!(typed == opened, "seed {seed}, {more}, step {step}: an edit lays out differently from opening");
             }
-            v.layout(&mut host);
-            let typed: Vec<_> = (0..v.page_count()).map(|p| v.paint(&mut host, p).items).collect();
-            v.layout_full(&mut host);
-            let opened: Vec<_> = (0..v.page_count()).map(|p| v.paint(&mut host, p).items).collect();
-            assert!(typed == opened, "seed {seed}, {more}, step {step}: an edit lays out differently from opening");
-        }
-    });
+        },
+    );
     let in_uneven = in_uneven.into_inner();
     assert!(in_uneven > 100, "only {in_uneven} sections with boxes in columns of different widths");
 }
@@ -1507,8 +1510,8 @@ fn random_documents_lay_out_the_same_after_edits_and_cover_nothing() {
     // looked at for one column kept that column's width in the next. In 956, a continuous section with
     // columns of two widths starts with a page break, and in 1377 a table is only in the way of drop caps
     // in the margin. In 6837 and 8624 one goes back and forth between two columns.)
-    let seeds = (1..=300u64).chain([1253, 11249, 5381, 8793, 956, 8624]).map(|s| (s, false));
-    on_seeds(seeds.chain((1..=300).chain([1377, 6837]).map(|s| (s, true))).collect(), |seed, more| {
+    let seeds = (1..=300u64).chain([1253, 11249, 5381, 8793, 956, 8624, 6812]).map(|s| (s, false));
+    on_seeds(seeds.chain((1..=300).chain([1377, 6837, 8728]).map(|s| (s, true))).collect(), |seed, more| {
         let mut next = random(seed);
         let document = random_document(&mut next, more, false);
         edits_lay_out_as_opening_does(&mut next, document, (seed, more));

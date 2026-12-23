@@ -311,7 +311,7 @@ fn misplaced_rows(v: &mut WordView, host: &mut FixedMeasurer, paras: u32) -> Opt
         }
         for n in super::note_places(p) {
             // (The space after its last line can go below the page's.)
-            let last = v.note_cached(host, n.slice.note, n.width).and_then(|c| c.lines.last().map(|l| l.1)).unwrap_or(0.0);
+            let last = v.note_shown(host, n.slice.note, Some(i)).and_then(|c| c.lines.last().map(|l| l.1)).unwrap_or(0.0);
             let low = n.y + n.slice.bottom.min(last) - p.notes_bottom;
             if low > 0.6 {
                 return Some(format!("page {i}'s footnote {} runs {low:.1} past its bottom", n.slice.note));
