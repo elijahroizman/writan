@@ -81,6 +81,8 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
     { id: 'annotate', label: 'Annotate' },
     { id: 'sign', label: 'Sign' },
     { id: 'form', label: 'Form', when: 'When a PDF has a form' },
+    { id: 'attachments', label: 'Attached files', when: 'When a PDF has attached files' },
+    { id: 'layers', label: 'Layers', when: 'When a PDF has layers' },
     { id: 'page', label: 'Page' },
     { id: 'edit', label: 'Edit' },
     { id: 'document', label: 'Document' },

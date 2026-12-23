@@ -36,6 +36,24 @@ PDFium draws text in a font the file doesn't have with a font from the system, a
 
 The file is opened once, so nothing someone does in it is interrupted. The fonts stay in the worker, which goes with the document, and a file that needs none loads nothing more. `tests/stress/ui/pdf-missing-fonts.mjs` and `tests/repo/pdf-font-scan.test.mjs` check this.
 
+## Attached files
+
+The page check that looks for scans after opening (`statsForIndex` in `src/editors/pdf/engine/worker.ts`) also lists the files that marks hold, so opening doesn't wait for them. The document's own files are listed from PDFium, and a file is read only when it's opened or saved. PDFium doesn't find a file named under `/UF` but kept under `/F`. That one is read from a copy PDFium saves (`attachedFile` in `src/editors/pdf/engine/layers.ts`), up to 512 MB.
+
+## Layers
+
+PDFium draws the layers a file shows but can't list or switch them: its functions can set only plain values in a layer's dictionary, and hiding one takes a dictionary in it. So `src/editors/pdf/engine/layers.ts` works layers out itself, by PDFium's rules (`States`). It reads the file's own bytes with the reader `fontScan.ts` has, and `crypt.ts` for an encrypted file, whatever its size. A file whose catalog can be read as it opens says at once whether it has layers. When its objects are packed, `hasLayers` looks after the page check.
+
+- **Switching.** While a layer is switched, pages are drawn from a second PDFium document (`switchedView`). It has no copy of the file: PDFium reads it through a callback (`LayeredFile`) that gives the open file's bytes from where they are, then what changed since, then a section with the switched layers' states. The changes are what an incremental save writes after the file. PDFium writes every stream it has read once more there, so those that are still the same as in the file are read from the file instead. On an edited 59 MB map that leaves 87 KB. What it still costs is PDFium reading a drawn page's content twice, once for each document. An edit makes the second document again, and switching every layer back closes it. The open document never changes, so neither does the saved file.
+- **Marks.** PDFium shows an annotation whatever its layer (`/OC`). In the second document those in a hidden layer get the hidden flag. A page with such marks is always drawn from it, also with no layer switched.
+- **Copies.** `Save flattened copy…` writes the states on screen into the copy, for PDFium and in the default configuration that other readers go by, and leaves marks in hidden layers out (`keepLayers`). For a Word or Markdown copy, `open` gets the switched layers and reads a marked copy (`hideLayers`): forms and pictures in a hidden layer aren't drawn, and `takeOutHidden` takes the content that a hidden layer marks out of each page before anything reads it.
+
+`tests/properties/pdf-layers.test.mjs`, `tests/stress/ui/pdf-layers.mjs` and `tests/stress/ui/pdf-notes-files-layers.mjs` check this.
+
+## Pictures too big to decode
+
+PDFium's memory stops at 2 GB, and decoding a JPEG 2000 picture takes about 13 bytes a pixel. PDFium decodes one at half size, a quarter and so on when it's drawn that much smaller. So a whole page with a JPEG 2000 picture that would need more than 60 million pixels, as for printing, is drawn at a scale where it doesn't (`maxScale`). A tile of a zoomed-in page isn't limited, since PDFium decodes only the part it draws. The check for see-through pictures on a dark page, which decodes a picture whole, skips one that big.
+
 ## What a saved PDF leaves out
 
 PDFium writes a picture again for each stamp that shows it, and keeps objects nothing uses any more, such as drawings an edit replaced and what a deleted page drew. `compact` (`src/editors/pdf/engine/compact.ts`) takes both out of each saved, extracted and flattened file, in the same buffer. Pictures count as the same only when their bytes, settings and masks all match. In an encrypted file they're compared in a decrypted copy, made only when pictures or pages were added since it was opened and two pictures have the same size and settings. A file PDFium didn't lay out as expected is saved as PDFium wrote it, and so is one with a certificate signature whose byte range still fits. An unchanged document never gets this far: the editor saves its original bytes. `tests/properties/pdf-compact.test.mjs` checks this.
