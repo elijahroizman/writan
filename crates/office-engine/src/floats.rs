@@ -300,20 +300,26 @@ pub fn go_on(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, k: usize, text: 
     let at = top - p.y;
     own.gaps.retain(|g| g.y.0 < at - 0.01);
     own.gaps.iter_mut().for_each(|g| g.y.1 = g.y.1.min(at));
+    let k = k.min(p.layout.lines.len() - 1);
+    let lines = |p: &ParaBox| p.layout.lines.iter().take(k).map(|l| (l.start, l.top)).collect::<Vec<_>>();
+    let before = if cfg!(debug_assertions) { lines(p) } else { Vec::new() };
+    // (Only from that line on: one before it can reach down that far while it's laid out, and would go
+    // along, with the page counting on it being where it was.)
     let after = p.layout.lines[k].start;
+    let gaps: Vec<Gap> = gaps.iter().map(|g| Gap { after, ..*g }).collect();
     let natural = p.layout.lines[k].page_from.min(k.checked_sub(1).map_or(f64::MAX, |k| p.layout.lines[k].top + p.layout.lines[k].height));
     if at > natural + 0.01 {
         // It starts further down: the page before had no room beside what floats there.
-        own.gaps.push(Gap { x: (f64::MIN, f64::MAX), y: (natural, at), table: true, at: None, after: 0 });
+        own.gaps.push(Gap { x: (f64::MIN, f64::MAX), y: (natural, at), table: true, at: None, after });
     }
     let same = at <= natural + 0.01 && own.columns.last().map_or(p.layout.width, |c| c.1) == width;
     let clear = |g: &Gap| !g.meets((0.0, width), (top, p.y + p.layout.height));
     // (One of its drawings can be in the way of the lines before the column's end only.)
-    let before = |(i, f): &(usize, &Float)| p.layout.float_line(*i, f) < k + usize::from(text);
+    let stay = |(i, f): &(usize, &Float)| p.layout.float_line(*i, f) < k + usize::from(text);
     let own_after = p.spec.drawings.iter().enumerate().any(|(i, f)| p.layout.float_line(i, f) < k);
-    let from = p.spec.drawings.iter().enumerate().filter(before).map(|(_, f)| f.at + 1).fold(after, u32::max);
+    let from = p.spec.drawings.iter().enumerate().filter(stay).map(|(_, f)| f.at + 1).fold(after, u32::max);
     let place = |i: usize| p.layout.anchor_lines.iter().zip(&p.layout.page_tops).find(|(a, _)| a.0 == i).map(|(a, top)| (i, a.1, *top));
-    let stays: Vec<(usize, f64, f64)> = p.spec.drawings.iter().enumerate().filter(before).filter_map(|(i, _)| place(i)).collect();
+    let stays: Vec<(usize, f64, f64)> = p.spec.drawings.iter().enumerate().filter(stay).filter_map(|(i, _)| place(i)).collect();
     if same && !own_after && p.around.is_none() && gaps.iter().all(clear) {
         return;
     }
@@ -323,7 +329,8 @@ pub fn go_on(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, k: usize, text: 
     let spec = ParaSpec { around: own.gaps.clone(), columns: own.columns.clone(), stays: own.stays.clone(), ..(*p.spec).clone() };
     p.layout = cache.layout_by_key(ctx, &spec, p.layout.width);
     p.around = Some(Arc::new(own.clone()));
-    go_around(ctx, cache, p, p.y, gaps, own);
+    go_around(ctx, cache, p, p.y, &gaps, own);
+    debug_assert!(!p.spec.drawings.is_empty() || lines(p) == before, "lines moved to the next page: {before:?} {:?}", lines(p));
 }
 
 /// Goes on with the text of a content control, `flow`, from `at` down in it, at the top of another column
