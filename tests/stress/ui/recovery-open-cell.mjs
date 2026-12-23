@@ -1,6 +1,6 @@
 // Crash recovery with something still open: a workbook's cell, or a PDF's form field. What's already
-// in the document is kept anyway, and the entry stays open. A cell is open again after the crash with
-// what was typed in it, which is never put in for the person.
+// in the document is kept anyway, and the entry stays open. It’s open again after the crash with what
+// was typed in it, which is never put in for the person.
 import { copyFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { launch, start, open, check, done, settled, TMP } from './harness.mjs'
@@ -73,32 +73,92 @@ try {
     await page.waitForFunction(() => !window.__workspace.useWorkspace.getState().tabs.length)
   }
 
-  // A form field that keeps the keyboard: what else was done in the PDF is kept.
+  // A form field, on the first of four pages and on the last.
   const pdf = join(TMP, 'open-field.pdf')
-  const objects = ['<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 10 Tf 0 g) >> >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>', '<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /Rect [72 700 272 720] /P 3 0 R /F 4 >>']
+  const kids = [3, 4, 5, 6]
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [7 0 R 8 0 R] /DA (/Helv 10 Tf 0 g) >> >>',
+    `<< /Type /Pages /Kids [${kids.map((n) => `${n} 0 R`).join(' ')}] /Count 4 >>`,
+    ...kids.map((n) => `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] ${n === 3 ? '/Annots [7 0 R]' : n === 6 ? '/Annots [8 0 R]' : ''} >>`),
+    '<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /Rect [72 700 272 720] /P 3 0 R /F 4 >>',
+    '<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 4096 /T (Remarks) /V (as it was) /Rect [72 100 272 160] /P 6 0 R /F 4 >>',
+  ]
   let bytes = '%PDF-1.7\n'
   const offsets = objects.map((o, i) => {
     const at = bytes.length
     bytes += `${i + 1} 0 obj\n${o}\nendobj\n`
     return at
   })
-  bytes += `xref\n0 5\n0000000000 65535 f \n${offsets.map((v) => `${String(v).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n${bytes.length}\n%%EOF\n`
+  bytes += `xref\n0 9\n0000000000 65535 f \n${offsets.map((v) => `${String(v).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n${bytes.length}\n%%EOF\n`
   writeFileSync(pdf, bytes, 'latin1')
   await open(page, [pdf])
-  const field = page.locator('.view[data-active="true"] .form-field[aria-label="Name"]')
-  await field.waitFor({ timeout: 20_000 })
+  const field = (name) => page.locator(`.view[data-active="true"] .form-field[aria-label="${name}"]`)
+  /** The text of the field that has the keyboard, if it's this one. */
+  const inOpen = (name) => page.evaluate((n) => (document.activeElement?.getAttribute('aria-label') === n ? document.activeElement.value : null), name)
+  /** The PDF without what's still being typed. */
+  const inPdf = () =>
+    page.evaluate(async () => {
+      const { useWorkspace, getEditor } = window.__workspace
+      // None while an answer is on its way in.
+      return new TextDecoder('latin1').decode(await getEditor(useWorkspace.getState().tabs[0].id).committedBytes?.())
+    })
+  await field('Name').waitFor({ timeout: 20_000 })
   await page.getByRole('button', { name: 'Rotate right', exact: true }).click()
-  await field.click()
+  await field('Name').click()
   await page.keyboard.type('half')
   await page.waitForTimeout(2500)
-  check('a PDF: the field keeps the keyboard', await page.evaluate(() => document.activeElement?.getAttribute('aria-label') === 'Name' && document.activeElement.value === 'half'))
+  check('a PDF: the field keeps the keyboard', (await inOpen('Name')) === 'half')
   await crash()
-  await field.waitFor({ timeout: 20_000 })
-  const turned = await page.evaluate(async () => {
-    const { useWorkspace, getEditor } = window.__workspace
-    return /\/Rotate 90/.test(new TextDecoder('latin1').decode(await getEditor(useWorkspace.getState().tabs[0].id).getBytes()))
-  })
-  check('a PDF: a page turned before that is still turned after a crash', turned)
+  check('a PDF: the field is open again with what was typed', (await settled(() => inOpen('Name'), (t) => t === 'half')) === 'half', await inOpen('Name'))
+  const kept = await inPdf()
+  check('a PDF: which isn’t in it', !kept.includes('half'))
+  check('a PDF: a page turned before that is still turned', /\/Rotate 90/.test(kept))
+  await crash()
+  check('a PDF: also after another crash', (await settled(() => inOpen('Name'), (t) => t === 'half')) === 'half', await inOpen('Name'))
+  await page.keyboard.type(' more')
+  await page.waitForTimeout(2000)
+  await crash()
+  check('a PDF: with what was typed since', (await settled(() => inOpen('Name'), (t) => t === 'half more')) === 'half more', await inOpen('Name'))
+  await page.keyboard.press('Escape')
+  check('a PDF: Escape drops it', (await field('Name').inputValue()) === '' && !(await inPdf()).includes('half'))
+  await page.waitForTimeout(2000)
+  await crash()
+  await field('Name').waitFor({ timeout: 20_000 })
+  await page.waitForTimeout(500)
+  check('a PDF: and it stays dropped after a crash', (await field('Name').inputValue()) === '' && (await inOpen('Name')) === null)
+  await field('Name').click()
+  await page.keyboard.type('Ada')
+  await page.waitForTimeout(2000)
+  await crash()
+  await settled(() => inOpen('Name'), (t) => t === 'Ada')
+  await page.keyboard.press('Enter')
+  check('a PDF: Enter puts in what came back', /\(Ada\)/.test(await settled(inPdf, (t) => t.includes('(Ada)'))))
+  await page.evaluate(() => void window.__workspace.useWorkspace.getState().closeTab(window.__workspace.useWorkspace.getState().tabs[0].id))
+  await page.getByRole('button', { name: 'Don’t Save' }).click({ timeout: 5000 })
+  await page.waitForFunction(() => !window.__workspace.useWorkspace.getState().tabs.length)
+
+  // Nothing else was changed, and the field is pages away from where a PDF opens.
+  await open(page, [pdf])
+  await field('Name').waitFor({ timeout: 20_000 })
+  await page.locator('.view[data-active="true"] .pdf-container').evaluate((el) => (el.scrollTop = el.scrollHeight))
+  await field('Remarks').click()
+  await page.keyboard.press('Control+End')
+  await page.keyboard.type(', then\nmore')
+  await page.waitForTimeout(2000)
+  await crash()
+  const remarks = 'as it was, then\nmore'
+  check('a PDF: a field further down is open again', (await settled(() => inOpen('Remarks'), (t) => t === remarks)) === remarks, await inOpen('Remarks'))
+  check('a PDF: and in view', await field('Remarks').evaluate((el) => {
+    const [a, b] = [el.getBoundingClientRect(), el.closest('.pdf-container').getBoundingClientRect()]
+    return a.top >= b.top && a.bottom <= b.bottom
+  }))
+  // Scrolled away from, its page isn't there any more, but what's typed in it is.
+  await page.locator('.view[data-active="true"] .pdf-container').evaluate((el) => (el.scrollTop = 0))
+  await field('Remarks').waitFor({ state: 'detached' })
+  await page.evaluate(() => void window.__workspace.useWorkspace.getState().save())
+  await page.waitForFunction((p) => window.__fake.files.has(p), pdf)
+  const saved = await page.evaluate((p) => new TextDecoder('latin1').decode(window.__fake.files.get(p)), pdf)
+  check('a PDF: saving puts it in from another page', saved.includes('as it was, then'))
 } catch (err) {
   check('the run finished', false, String(err?.stack ?? err))
 }

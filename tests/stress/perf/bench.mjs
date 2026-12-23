@@ -2169,7 +2169,11 @@ try {
             })
             const el = document.querySelector(`.form-field.text[aria-label="Field ${i + 1}"]`)
             el.focus()
-            el.value = text
+            // A key at a time, which the app hears about.
+            for (let n = 1; n <= text.length; n++) {
+              el.value = text.slice(0, n)
+              el.dispatchEvent(new InputEvent('input', { bubbles: true }))
+            }
             el.blur()
             await drawn
           }

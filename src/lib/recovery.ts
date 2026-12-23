@@ -459,7 +459,7 @@ async function store(tabId: string, asRecovered = false) {
 const entries = new Map<string, string>()
 
 /**
- * Keeps what's still being typed in a cell beside the tab's copy: one small record in slot 0 of the
+ * Keeps what's still being typed in a cell or form field beside the tab's copy: one small record in slot 0 of the
  * op-log, written over each time, that goes when the copy does. It's never put in the document.
  */
 async function storeEntry(tabId: string) {
