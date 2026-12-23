@@ -43,7 +43,7 @@ pub struct ParaBorder {
 /// What text has that the model leaves out, as a style or a run sets it: shading (`w:shd`), a
 /// border (`w:bdr`), the space between letters (`w:spacing`, in pixels), how far it's raised
 /// (`w:position`, in pixels), how wide its letters are (`w:w`, a share) and outlined letters
-/// (`w:outline`).
+/// (`w:outline`), and Word's shadow and glow (`w14`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunExtras {
     pub shading: Option<Option<Color>>,
@@ -52,6 +52,39 @@ pub struct RunExtras {
     pub raise: Option<f64>,
     pub scale: Option<f64>,
     pub outline: Option<bool>,
+    pub shadow: Option<Effect>,
+    pub glow: Option<Effect>,
+}
+
+/// A shadow or glow: how far across and down it is, how blurred, and its color.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Effect {
+    pub x: f64,
+    pub y: f64,
+    pub blur: f64,
+    pub color: Color,
+}
+
+impl Effect {
+    /// `w14:shadow` or `w14:glow`.
+    fn read(el: &Element) -> Option<Effect> {
+        // Lengths are in EMU and angles in 60,000ths of a degree.
+        let number = |k: &str| el.attr_ns(ns::W14, k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+        let (far, turn) = (number("dist") / 9525.0, (number("dir") / 60_000.0).to_radians());
+        // Its color is written as in a drawing, except that Word's alpha says how much shows through.
+        fn plain(el: &Element) -> Element {
+            let mut out = Element::new(ns::A, el.local.as_str());
+            for a in el.attrs.iter().filter(|a| !a.is_ns_decl()) {
+                let through = || a.value.parse::<i64>().ok().map(|v| (100_000 - v).to_string());
+                let value = if el.local.as_str() == "alpha" { through() } else { None };
+                out = out.with_attr("", a.local.as_str(), value.unwrap_or_else(|| a.value.clone()));
+            }
+            el.elements().fold(out, |out, e| out.with_child(plain(e)))
+        }
+        let color = el.elements().find_map(|c| Color::from_drawingml(&plain(c)))?;
+        let blur = if el.local.as_str() == "glow" { number("rad") } else { number("blurRad") } / 9525.0;
+        Some(Effect { x: far * turn.cos(), y: far * turn.sin(), blur, color })
+    }
 }
 
 impl RunExtras {
@@ -67,6 +100,8 @@ impl RunExtras {
             // A percentage; Word allows 1 to 600.
             scale: number("w").map(|v| (v / 100.0).clamp(0.01, 6.0)).filter(|v| v.is_finite()),
             outline: toggle(rpr, "outline"),
+            shadow: rpr.child(ns::W14, "shadow").and_then(Effect::read),
+            glow: rpr.child(ns::W14, "glow").and_then(Effect::read),
         }
     }
 
@@ -81,6 +116,11 @@ impl RunExtras {
         self.raise = over.raise.or(self.raise);
         self.scale = over.scale.or(self.scale);
         self.outline = over.outline.or(self.outline);
+        for (own, over) in [(&mut self.shadow, &over.shadow), (&mut self.glow, &over.glow)] {
+            if over.is_some() {
+                own.clone_from(over);
+            }
+        }
     }
 }
 
