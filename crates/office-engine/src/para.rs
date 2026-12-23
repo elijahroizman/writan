@@ -453,7 +453,7 @@ impl ParaSpec {
         (self.on_paper.len(), self.mark, self.line_gap, self.rtl, self.nowrap, self.grid.map(f64::to_bits)).hash(&mut h);
         (self.beside.map(|(n, w)| (n, w.to_bits())), self.floats).hash(&mut h);
         for g in &self.around {
-            ([g.x.0, g.x.1, g.y.0, g.y.1].map(f64::to_bits), g.table).hash(&mut h);
+            ([g.x.0, g.x.1, g.y.0, g.y.1].map(f64::to_bits), g.table, g.at, g.after).hash(&mut h);
         }
         for (y, w) in &self.columns {
             (y.to_bits(), w.to_bits()).hash(&mut h);
@@ -680,10 +680,13 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
         |f: &Float| bytes.iter().take(f.at as usize).any(|b| [crate::text::PAGE_BREAK, crate::text::COLUMN_BREAK].contains(&(*b as char)));
     let waits: Vec<bool> = spec.drawings.iter().map(|f| f.from_line || broken(f)).collect();
     let mut gaps = spec.around.clone();
-    // (One that reaches past the end of its column isn't in the way in the next.)
-    let clipped = |g: Gap, from: f64| match spec.columns.iter().find(|c| c.0 > from + 0.01) {
-        Some(c) => Gap { y: (g.y.0, g.y.1.min(c.0)), ..g },
-        None => g,
+    // (One that reaches past the end of its column isn't in the way in the next, nor one that reaches up
+    // over its start in the one before.)
+    let clipped = |g: Gap, from: f64| {
+        let next = spec.columns.partition_point(|c| c.0 <= from + 0.01);
+        let start = next.checked_sub(1).map_or(f64::MIN, |k| spec.columns[k].0);
+        let end = spec.columns.get(next).map_or(f64::MAX, |c| c.0);
+        Gap { y: (g.y.0.max(start), g.y.1.clamp(start, end)), ..g }
     };
     let own = |f: &Float, after: u32, from: f64| f.gaps().map(|g| clipped(Gap { at: Some(f.at), after, ..g }, from)).collect::<Vec<_>>();
     for (f, _) in spec.drawings.iter().zip(&waits).filter(|(_, waits)| !**waits) {

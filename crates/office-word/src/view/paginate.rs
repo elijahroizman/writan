@@ -858,9 +858,11 @@ impl Cutter<'_> {
                     if defer {
                         seen.extend(&new_notes);
                     }
-                    let bottom = top + (below - notes_h).min(most);
+                    // (One that starts the page is cut wherever it has to be, but not to level the columns.)
+                    let force = over && starts_page && !joined && !down;
+                    let bottom = top + (below - notes_h).min(if force { f64::INFINITY } else { most });
                     let room = RowRoom { first, bottom, sep, seen: &seen, note_w, ids };
-                    if self.stream.split(view, host, si, i, &room, starts_page && !joined && !down) {
+                    if self.stream.split(view, host, si, i, &room, force) {
                         split = Some(i);
                         continue;
                     }
