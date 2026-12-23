@@ -7,7 +7,7 @@
 
 import { isDict, isRef, valueAt, type Dict, type Pdf, type Value } from './fontScan.ts'
 import type { Layer } from './protocol'
-import { get, parse, put, readDict, refOf, rewrite, scanDict, type Text } from './relink.ts'
+import { get, objectsOf, parse, put, readDict, refOf, rewrite, scanDict, type Text } from './relink.ts'
 
 /** The dictionary entries that lead to a page's layers. */
 export const COPY_KEYS = 'Parent Properties Pattern OC OCGs VE'.split(' ')
@@ -241,24 +241,23 @@ export class LayerCopies {
   place(bytes: Uint8Array, live: (id: number) => boolean = () => true): Uint8Array {
     if (!this.any) return bytes
     try {
-      const p = parse(bytes)
+      const objects = objectsOf(bytes)
+      if (!objects) return bytes
       for (const num of this.holders) {
-        const o = p.byNum.get(num)
-        if (!o) continue
-        const d = readDict(bytes, o.start, o.end)
+        const start = objects.start(num)
+        if (start < 0) continue
+        const d = readDict(bytes, start, bytes.length)
         // Its layers aren't in a string. An array of its own has none either.
-        const from = d ? d.start : o.start + /^\s*\d+\s+\d+\s+obj/.exec(String.fromCharCode(...bytes.subarray(o.start, o.start + 40)))![0].length
-        const mask = d ? d.mask : String.fromCharCode(...bytes.subarray(from, o.end))
+        const from = d ? d.start : indexOf(bytes, 'obj', start) + 3
+        const mask = d ? d.mask : String.fromCharCode(...bytes.subarray(from, indexOf(bytes, 'endobj', from)))
         for (const m of mask.matchAll(/(?<![\d.])(\d+)(?=\s+\d+\s+R(?![^\s/<>[\](){}%]))/g)) {
           const to = this.of.get(Number(m[1]))
           // A copy has a higher number than what it's a copy of, so that fits.
           if (to !== undefined) for (let i = 0; i < m[1].length; i++) bytes[from + m.index + i] = String(to).padEnd(m[1].length).charCodeAt(i)
         }
       }
-      const used = this.joined((id) => live(id) && p.byNum.has(id))
-      const catalog = p.catalog
-      if (!used.length || !catalog) return bytes
-      return addToList(bytes, used)
+      const used = this.joined((id) => live(id) && objects.start(id) >= 0)
+      return used.length ? addToList(bytes, used) : bytes
     } catch {
       return bytes
     }
