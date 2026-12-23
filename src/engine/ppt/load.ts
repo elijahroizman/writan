@@ -1,5 +1,5 @@
-// Legacy binary PowerPoint conversion lives in its own WebAssembly module: office_oxide is large,
-// and nearly every document is already .pptx, so the editor's engine does not carry it.
+// Legacy binary PowerPoint conversion lives in its own WebAssembly module: nearly every document is
+// already .pptx, so the editor's engine does not carry it.
 
 import init, { convertLegacyPpt } from './wasm/office_ppt_wasm'
 import wasmUrl from './wasm/office_ppt_wasm_bg.wasm?url'
