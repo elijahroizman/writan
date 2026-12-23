@@ -1,7 +1,8 @@
 //! One slide's history across saved versions of the file (the app's version history keeps whole
 //! files). A slide is the same slide in every version where it's in the same part
 //! (`ppt/slides/slide3.xml`), which is its id here and in shared documents: saving keeps a
-//! slide in its part. A new slide has no part until it's saved.
+//! slide in its part. A new slide has no part until it's saved, unless the presentation is
+//! shared.
 
 use std::borrow::Cow;
 use std::sync::Arc;

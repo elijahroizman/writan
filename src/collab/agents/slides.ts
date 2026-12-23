@@ -958,15 +958,12 @@ export function slidesChanges(a: SlidesSnapshot, b: SlidesSnapshot): string {
   const out: string[] = []
   const before = new Map(a.slides.map((s, i) => [s.id, { s, i }]))
   const after = new Set(b.slides.map((s) => s.id))
-  // A slide made in Writan has no part yet, and its id follows its revision: such a slide that
-  // changed can't be told from a new one, so it isn't called deleted or new.
-  const made = (id: string) => id.startsWith('new-')
-  for (const [id, { i }] of before) if (!after.has(id) && !made(id)) out.push(`Slide ${i + 1} (as it was numbered) was deleted.`)
+  for (const [id, { i }] of before) if (!after.has(id)) out.push(`Slide ${i + 1} (as it was numbered) was deleted.`)
   if (a.slides.length !== b.slides.length) out.push(`There are ${plural(b.slides.length, 'slide')} now, ${a.slides.length} before.`)
   b.slides.forEach((s, i) => {
     const old = before.get(s.id)
     if (!old) {
-      out.push(made(s.id) ? `Slide ${i + 1} is new or changed (it was made in Writan, so it can’t be compared); read it again.` : `Slide ${i + 1} is new.`)
+      out.push(`Slide ${i + 1} is new.`)
       return
     }
     if (old.s.revision === s.revision && old.s.notes === s.notes) return

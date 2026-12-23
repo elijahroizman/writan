@@ -255,6 +255,9 @@ impl SlidesView {
         }
         for part in parts.iter().flatten() {
             let paras = crate::notes_for_part(&self.doc, part);
+            if paras.is_empty() {
+                continue;
+            }
             self.shared_extra(json!({ "notes": part, "after": send_content(&Vec::<Paragraph>::new(), &paras) }));
         }
     }
@@ -267,9 +270,7 @@ impl SlidesView {
     /// Undoes or redoes an entry's steps where the document is now, and returns them as applied:
     /// none when nothing of the entry is left to take back. What stays because someone else
     /// changed it since is noted (`undo_stays`).
-    /// `mixed` is whether someone else has changed something since.
-    pub(crate) fn shared_replay(&mut self, steps: Vec<SStep>, whole: bool, mixed: bool) -> Vec<SStep> {
-        self.mixed = mixed;
+    pub(crate) fn shared_replay(&mut self, steps: Vec<SStep>, whole: bool) -> Vec<SStep> {
         let collab::Replayed { done, stays } = collab::replay(self, &steps, whole);
         if stays {
             self.undo_stays = self.undo_stays.max(if done.is_empty() { Stays::All } else { Stays::Some });
@@ -279,9 +280,16 @@ impl SlidesView {
     }
 
     /// A seed for naming new slide parts, when shared: this copy's name, so another copy's part
-    /// names can't collide with it (see `crate::free_part_in`).
+    /// names can't collide with it (see `crate::free_part_in`), and a number that only goes up, so
+    /// a slide never gets the name of one that's gone, which someone may still be changing.
     pub(crate) fn new_part_seed(&self) -> Option<String> {
-        self.replica.as_ref().map(|r| format!("new-{}", r.tag()))
+        self.replica.as_ref().map(|r| format!("new-{}-{}", r.tag(), self.next_revision))
+    }
+
+    /// The part a new slide gets while shared, so that every copy knows it as the same slide.
+    /// Otherwise saving names it.
+    pub(crate) fn new_part(&self) -> Option<String> {
+        self.new_part_seed().map(|seed| crate::free_part_in(&self.doc, &[], Some(&seed)))
     }
 
     /// While shared, what picks this copy's range of ids for new frames (see
@@ -400,28 +408,6 @@ impl SlidesView {
         Some(self.put_slide(at, after))
     }
 
-    /// The slide that `was`, which undoing or redoing makes `to`, is now: by its part, or the one at
-    /// `index` when nobody else has changed anything since. Otherwise one without a part is told by
-    /// what it takes back being on it, if only one slide has that: a copy can't be told apart. It may
-    /// have got a part since, so any slide counts, but for one with a part that's as `to` has it.
-    fn slide_with(&self, was: &Slide, to: &Slide, index: usize) -> Option<usize> {
-        if was.part.is_some() || !self.mixed {
-            return self.slide_of(was, index);
-        }
-        let mine: Vec<&Frame> = was.frames.iter().filter(|f| !to.frames.iter().any(|t| merge::same(t, *f))).collect();
-        let on = |s: &Slide, f: &&Frame| s.frames.iter().any(|l| l.id == f.id && related(f, l));
-        let could = |s: &Slide| match mine.as_slice() {
-            // It only puts something on it, or changes the slide itself: any with something it had.
-            [] => merge::same(s, was) || was.frames.iter().any(|f| on(s, &f)),
-            mine => mine.iter().all(|f| on(s, f)),
-        };
-        let back: Vec<&Frame> = to.frames.iter().filter(|f| !was.frames.iter().any(|w| merge::same(w, *f))).collect();
-        let undone = |s: &Slide| !back.is_empty() && back.iter().all(|f| s.frames.iter().any(|l| merge::same(l, *f)));
-        let could = |s: &Slide| could(s) && (s.part.is_none() || !undone(s));
-        let mut found = self.slides().iter().enumerate().filter(|(_, s)| could(s)).map(|(i, _)| i);
-        found.next().filter(|_| found.next().is_none())
-    }
-
     /// Makes slide `at` be `after`, as a step.
     fn put_slide(&mut self, at: usize, after: Slide) -> SStep {
         let live = self.slides()[at].clone();
@@ -439,7 +425,11 @@ impl SlidesView {
         match step {
             SStep::Deck { before, after } => {
                 let live = self.slides();
-                match undo_deck(before, live, after) {
+                match merge_deck(before, live, after, false) {
+                    // Someone else took out the slides it would.
+                    Some(merged) if merge::same(&merged[..], live) && before.iter().any(|b| !after.iter().any(|a| a.part == b.part)) => {
+                        Back::Stays
+                    }
                     Some(merged) if merge::same(&merged[..], live) => Back::Gone,
                     Some(merged) => {
                         let before = std::mem::replace(self.slides_mut(), merged.clone());
@@ -649,7 +639,7 @@ impl Shared for SlidesView {
 
     fn take_back(&mut self, step: &SStep, whole: bool) -> Back<SStep> {
         if let SStep::Slide { index, before, after } = step {
-            let Some(at) = self.slide_with(before, after, *index) else { return Back::Stays };
+            let Some(at) = self.slide_of(before, *index) else { return Back::Stays };
             let live = &self.slides()[at];
             return match () {
                 _ if merge::same(live, &**before) => Back::Done(self.put_slide(at, (**after).clone())),
@@ -840,64 +830,6 @@ pub(crate) fn merge_deck(base: &[Slide], ours: &[Slide], theirs: &[Slide], prefe
     }
     let merged = merge::keyed(base, ours, theirs, |s| s.part.clone(), |b, o, t| merge_slide(b, o, t, prefer), prefer)?;
     (!merged.is_empty()).then_some(merged)
-}
-
-/// Whether `now` can be what became of `was`, a frame: the same, or with some of its text left.
-fn related(was: &Frame, now: &Frame) -> bool {
-    let paras = |f: &Frame| -> Vec<Paragraph> { f.paragraphs().into_iter().filter(|p| !p.plain_text().is_empty()).cloned().collect() };
-    merge::same(was, now) || paras(was).iter().any(|w| paras(now).iter().any(|n| merge::shares_text(w, n)))
-}
-
-/// Merges undoing a change to the list of slides, from `base` to `theirs`, with what the list is
-/// now. As [`merge_deck`] does, but slides without a part, as new ones have none, are told by what's
-/// on them.
-fn undo_deck(base: &[Slide], ours: &[Slide], theirs: &[Slide]) -> Option<Vec<Slide>> {
-    // By its part, by being the same, or by something on it.
-    fn test(how: usize, b: &Slide, s: &Slide) -> bool {
-        match how {
-            0 => b.part.is_some() && b.part == s.part,
-            1 => b.part.is_none() && merge::same(b, s),
-            _ => {
-                b.part.is_none() && b.layout == s.layout && b.frames.iter().any(|f| s.frames.iter().any(|g| f.id == g.id && related(f, g)))
-            }
-        }
-    }
-    // Which slide of `base` each of `list` is, if any.
-    fn find(base: &[Slide], list: &[Slide]) -> Vec<Option<usize>> {
-        let mut out: Vec<Option<usize>> = vec![None; list.len()];
-        for how in 0..3 {
-            for (i, s) in list.iter().enumerate() {
-                if out[i].is_none() {
-                    out[i] = (0..base.len()).find(|k| !out.contains(&Some(*k)) && test(how, &base[*k], s));
-                }
-            }
-        }
-        out
-    }
-    // One without a part that it takes out or changes has to be the only one it could be, or one of as
-    // many as there were: any other can be someone's copy. It may have got a part since.
-    let new = |s: &Slide| s.part.is_none() || !base.iter().any(|b| b.part == s.part);
-    let like = |list: &[Slide], b: &Slide| list.iter().filter(|s| new(s) && (0..3).any(|how| test(how, b, s))).count();
-    let kept = |b: &Slide| theirs.iter().any(|t| merge::same(t, b));
-    if base.iter().filter(|b| b.part.is_none() && !kept(b)).any(|b| ![0, like(base, b)].contains(&like(ours, b))) {
-        return None;
-    }
-    let with = |list: &[Slide], key: &dyn Fn(usize) -> String| -> Vec<(String, Slide)> {
-        list.iter().enumerate().map(|(i, s)| (key(i), s.clone())).collect()
-    };
-    let (now, undone, there) = (find(base, ours), find(base, theirs), find(ours, theirs));
-    let now_key = |i: usize| now[i].map_or_else(|| format!("now {i}"), |k| format!("base {k}"));
-    let base_keyed = with(base, &|k| format!("base {k}"));
-    let ours_keyed = with(ours, &now_key);
-    // One it puts back may be there already, when the change that took it out was lost.
-    let theirs_keyed = with(theirs, &|i| match (undone[i], there[i]) {
-        (Some(k), _) => format!("base {k}"),
-        (None, Some(o)) if now[o].is_none() => now_key(o),
-        _ => format!("undone {i}"),
-    });
-    let item = |b: &(String, Slide), o: &(String, Slide), t: &(String, Slide)| Some((b.0.clone(), merge_slide(&b.1, &o.1, &t.1, false)?));
-    let merged = merge::keyed(&base_keyed, &ours_keyed, &theirs_keyed, |s| s.0.clone(), item, false)?;
-    (!merged.is_empty()).then(|| merged.into_iter().map(|s| s.1).collect())
 }
 
 #[cfg(test)]
@@ -1418,17 +1350,37 @@ mod tests {
         assert_eq!(notes(&room.views[1]), ["Remember the demo"]);
     }
 
+    /// Every copy has to know a new slide as the same one, before it's saved too.
     #[test]
-    fn a_partless_slide_names_its_part_the_same_on_every_copy() {
-        let mut room = Room::new(&[&["One"]], 2);
-        // Deleting the only slide leaves a blank one, which has no part name until it needs one.
-        room.views[0].delete_slides(&[0]);
+    fn a_new_slide_has_a_part_of_its_own_on_every_copy() {
+        let mut room = Room::new(&[&["One"], &["Two"]], 2);
+        room.views[0].duplicate_slides(&[0, 1]);
+        room.views[1].duplicate_slides(&[0, 1]);
         room.sync();
-        assert!(room.views[0].slides()[0].part.is_none());
-        room.views[0].set_notes(0, "First notes");
+        let parts = |v: &SlidesView| v.slides().iter().map(|s| s.part.clone().unwrap()).collect::<Vec<_>>();
+        assert_eq!(room.agree().len(), 6);
+        assert_eq!(parts(&room.views[0]).into_iter().collect::<HashSet<_>>().len(), 6);
+        // Deleting them all leaves a blank one.
+        let old = parts(&room.views[0]);
+        room.views[0].delete_slides(&[0, 1, 2, 3, 4, 5]);
         room.sync();
-        room.agree();
-        assert!(room.views[1].slides()[0].part.is_some());
+        assert_eq!(room.agree(), [""]);
+        assert!(!old.contains(&parts(&room.views[1])[0]));
+    }
+
+    /// A slide isn't given the part of one that's gone, which someone may still be writing notes for.
+    #[test]
+    fn notes_for_a_slide_undone_dont_land_on_the_next_new_one() {
+        let mut room = Room::new(&[&["One"], &["Two"]], 2);
+        room.views[0].duplicate_slides(&[0]);
+        room.sync();
+        assert!(room.views[0].undo());
+        room.views[0].duplicate_slides(&[1]);
+        room.views[1].set_notes(1, "About One");
+        room.sync();
+        assert_eq!(room.agree(), ["One", "Two", "Two"]);
+        assert_eq!(notes_of(&room.views[0]), ["", "", ""]);
+        assert_eq!(room.views[1].collab_lost()[0]["what"], "notes");
     }
 
     #[test]
@@ -1520,12 +1472,11 @@ mod tests {
     }
 
     #[test]
-    fn notes_on_a_partless_slide_and_editing_it_at_once_both_count() {
+    fn notes_on_a_new_slide_and_editing_it_at_once_both_count() {
         let mut room = Room::new(&[&["One"]], 2);
         room.views[0].duplicate_slides(&[0]);
         room.sync();
         room.agree();
-        assert!(room.views[0].slides()[1].part.is_none());
 
         type_in(&mut room.views[0], 1, 2, 3, "!");
         room.views[1].set_notes(1, "hello");
@@ -1536,12 +1487,11 @@ mod tests {
     }
 
     #[test]
-    fn editing_a_deleted_partless_slide_behind_another_edit_doesnt_land_on_neighbor() {
+    fn editing_a_deleted_new_slide_behind_another_edit_doesnt_land_on_neighbor() {
         let mut room = Room::new(&[&["One"], &["Two"]], 2);
         room.views[0].duplicate_slides(&[0]);
         room.sync();
         room.agree();
-        assert!(room.views[0].slides()[1].part.is_none());
 
         type_in(&mut room.views[1], 0, 2, 3, "!");
         room.send(1);
@@ -2024,7 +1974,7 @@ mod tests {
     #[test]
     fn undo_leaves_a_copy_of_the_slide_alone() {
         for new in [true, false] {
-            // On a duplicated slide, which has no part yet, and on one that has.
+            // On a duplicated slide, which isn't saved yet, and on one from the file.
             let mut room = Room::new(&[&["One"], &["Two"]], 2);
             if new {
                 room.views[1].duplicate_slides(&[0]);
@@ -2039,58 +1989,44 @@ mod tests {
             text_box(&mut room.views[0], "Theirs");
             room.sync();
             // Its text, and then the box.
-            let undone = room.views[1].undo();
+            assert!(room.views[1].undo());
+            assert_eq!(room.views[1].undo_stays(), Stays::Nothing);
             room.sync();
             let now = room.agree();
             assert!(now[at + 1].contains("Mine") && !now[at + 1].contains("Theirs"), "{now:?}");
-            assert_eq!((undone, room.views[1].undo_stays() == Stays::All), (!new, new), "{now:?}");
-            assert_eq!(now[at].contains("Mine"), new, "{now:?}");
+            assert!(!now[at].contains("Mine") && now[at].contains("Theirs"), "{now:?}");
         }
-        // The same for adding the slide.
-        let mut room = Room::new(&[&["One"], &["Two"]], 2);
-        room.views[1].duplicate_slides(&[0]);
-        room.sync();
-        room.views[0].duplicate_slides(&[1]);
-        type_in(&mut room.views[0], 1, 2, 3, " theirs");
-        room.sync();
-        assert_eq!(room.agree(), ["One", "One theirs", "One", "Two"]);
-        assert!(!room.views[1].undo());
-        assert_eq!(room.views[1].undo_stays(), Stays::All);
-        room.sync();
-        assert_eq!(room.agree(), ["One", "One theirs", "One", "Two"]);
-    }
-
-    /// Notes give a new slide a part. When that's the original, the copy isn't the only one left.
-    #[test]
-    fn undo_leaves_a_copy_alone_when_the_original_got_a_part() {
-        for added in [false, true] {
+        // The same for adding the slide, which they went on in or deleted.
+        for deleted in [false, true] {
             let mut room = Room::new(&[&["One"], &["Two"]], 2);
             room.views[1].duplicate_slides(&[0]);
-            if !added {
-                room.views[1].set_active(1);
-                text_box(&mut room.views[1], "Mine");
-            }
             room.sync();
             room.views[0].duplicate_slides(&[1]);
-            room.views[0].set_notes(1, "Theirs");
+            if deleted {
+                room.views[0].delete_slides(&[1]);
+            } else {
+                type_in(&mut room.views[0], 1, 2, 3, " theirs");
+            }
             room.sync();
-            assert!(room.views[1].slides()[1].part.is_some() && room.views[1].slides()[2].part.is_none());
             let before = room.agree();
-            assert!(!room.views[1].undo(), "added {added}");
+            assert_eq!(before.len(), if deleted { 3 } else { 4 });
+            assert!(!room.views[1].undo());
             assert_eq!(room.views[1].undo_stays(), Stays::All);
             room.sync();
             assert_eq!(room.agree(), before);
         }
-        // A slide the new one was made from, just as undo would have it, is no doubt.
+    }
+
+    #[test]
+    fn two_people_duplicating_a_new_slide_at_once_both_keep_theirs() {
         let mut room = Room::new(&[&["One"], &["Two"]], 2);
-        room.views[1].duplicate_slides(&[0]);
-        type_in(&mut room.views[1], 1, 2, 3, " mine");
+        room.views[0].duplicate_slides(&[0]);
         room.sync();
-        type_in(&mut room.views[0], 2, 2, 3, " theirs");
+        room.views[0].duplicate_slides(&[1]);
+        room.views[1].duplicate_slides(&[1]);
         room.sync();
-        assert!(room.views[1].undo());
-        room.sync();
-        assert_eq!(room.agree(), ["One", "One", "Two theirs"]);
+        assert_eq!(room.agree(), ["One", "One", "One", "One", "Two"]);
+        assert!(room.views.iter().all(|v| v.collab_lost() == json!([])));
     }
 
     /// With nobody else changing anything, slides that look alike are no doubt.
@@ -2139,12 +2075,8 @@ mod tests {
                 (seed % n.max(1)) as usize
             };
             let mut room = Room::new(&[&["One", "Body"], &["Two", "Body"], &["Three", "Body"]], 2);
-            // Person 1's words on slides copied, by whom and whether from one without a part, and
-            // on those person 1 deleted.
-            let (copied, deleted) =
-                (std::cell::RefCell::new(Vec::<(usize, String, bool)>::new()), std::cell::RefCell::new(Vec::<String>::new()));
-            let there =
-                |v: &SlidesView, w: &str| v.slides().iter().zip(texts(v)).filter(|(s, t)| s.part.is_none() && t.contains(w)).count();
+            // Person 1's words on the copies person 0 made, by the copy's part.
+            let copied = std::cell::RefCell::new(Vec::<(String, String)>::new());
             let mine = |v: &SlidesView, slide: usize| -> Vec<String> {
                 texts(v)[slide].split_inclusive('.').filter_map(|w| w.find("w1-").map(|i| w[i..].to_string())).collect()
             };
@@ -2154,15 +2086,14 @@ mod tests {
                 let word = format!("w{who}-{step}.");
                 match next(9) {
                     0 if n < 7 => {
-                        let new = v.slides()[slide].part.is_none();
-                        copied.borrow_mut().extend(mine(v, slide).into_iter().map(|w| (who, w, new)));
                         v.duplicate_slides(&[slide]);
+                        if who == 0 {
+                            let part = v.slides()[slide + 1].part.clone().unwrap();
+                            copied.borrow_mut().extend(mine(v, slide).into_iter().map(|w| (part.clone(), w)));
+                        }
                     }
                     // Only one's own way of working: what's deleted is meant to go.
-                    1 if n > 2 && who == 1 && !texts(v)[slide].contains("w0-") => {
-                        deleted.borrow_mut().extend(mine(v, slide));
-                        v.delete_slides(&[slide]);
-                    }
+                    1 if n > 2 && who == 1 && !texts(v)[slide].contains("w0-") => v.delete_slides(&[slide]),
                     2 => v.move_slide(slide, next(n as u64)),
                     3 => v.toggle_hidden(&[slide]),
                     _ => {
@@ -2185,16 +2116,10 @@ mod tests {
             }
             room.sync();
             let before = room.agree().join("\n");
-            // Those whose copies are all there still, with the slide the word was typed on, and how many
-            // are person 0's. Two people's copies made at once can become one, as much person 1's.
-            let mut kept: std::collections::BTreeMap<String, usize> = Default::default();
-            for (_, w, first_new) in copied.borrow().iter() {
-                if !kept.contains_key(w) {
-                    let of: Vec<usize> = copied.borrow().iter().filter(|c| c.1 == *w).map(|c| c.0).collect();
-                    let all = there(&room.views[0], w) == of.len() + usize::from(*first_new);
-                    kept.insert(w.clone(), if all { of.iter().filter(|who| **who == 0).count() } else { 0 });
-                }
-            }
+            let on =
+                |v: &SlidesView, part: &str| v.slides().iter().position(|s| s.part.as_deref() == Some(part)).map(|i| texts(v)[i].clone());
+            // A copy can be lost to another change, or deleted.
+            copied.borrow_mut().retain(|(part, _)| on(&room.views[0], part).is_some());
             let mut n = 12;
             while room.views[1].undo() {
                 n += 1;
@@ -2209,8 +2134,9 @@ mod tests {
             room.sync();
             let after = room.agree().join("\n");
             // A slide person 0 copied is theirs, words and all.
-            for (w, n) in kept.iter().filter(|(w, _)| !deleted.borrow().contains(w)) {
-                assert!(after.matches(w.as_str()).count() >= *n, "round {round}: a copy lost {w}\n{before}\n--\n{after}");
+            for (part, w) in copied.borrow().iter() {
+                let there = on(&room.views[0], part).is_some_and(|t| t.contains(w.as_str()));
+                assert!(there, "round {round}: a copy lost {w}\n{before}\n--\n{after}");
             }
             for k in 0..12 {
                 let w = format!("w0-{k}.");
