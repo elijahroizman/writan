@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use office_core::drawing::{Color, Fill, Line, Rgb, Xfrm};
+use office_core::formats::common::{from_media_ref, media_ref, name_pictures};
 use office_core::formats::{
     common::names_parts,
     dml::{keep_link_color, PPR},
@@ -933,6 +934,16 @@ impl SlidesView {
             return "[]".into();
         }
         let mut ids = BTreeSet::new();
+        // Pictures in markup, as a shape's fill, are named by the slide's own relationships.
+        for f in &mut frames {
+            name_frame_pictures(f, &mut |id| {
+                let media = super::draw::related(self.doc.package.as_ref()?, s.relationship_part()?, id)?;
+                self.media(&media)?;
+                self.media_type(&media)?;
+                ids.insert(media.clone());
+                Some(media_ref(&media))
+            });
+        }
         for f in &mut frames {
             for_each_picture(f, &mut |image| {
                 ids.insert(image.media.clone());
@@ -951,7 +962,7 @@ impl SlidesView {
         for f in &mut frames {
             strip_raw_rel_attrs(f);
             for_each_origin(f, &mut |o| {
-                origins.push(o.get().filter(|el| !names_parts(el)).map(Element::to_xml_string));
+                origins.push(o.get().filter(|el| !names_parts_besides_media(el)).map(Element::to_xml_string));
             });
         }
         if origins.iter().all(Option::is_none) {
@@ -1004,6 +1015,13 @@ impl SlidesView {
             for_each_picture(f, &mut |image| {
                 ids.insert(image.media.clone());
             });
+            // A relationship's id is another slide's here.
+            name_frame_pictures(f, &mut |id| {
+                from_media_ref(id).map(|media| {
+                    ids.insert(media.to_string());
+                    id.to_string()
+                })
+            });
         }
         // Validate the whole payload before adding media or changing the slide.
         if ids.iter().any(|id| !media.contains_key(id)) {
@@ -1019,6 +1037,7 @@ impl SlidesView {
             .collect();
         for f in &mut frames {
             for_each_picture(f, &mut |image| image.media = remap[&image.media].clone());
+            name_frame_pictures(f, &mut |id| Some(media_ref(remap.get(from_media_ref(id)?)?)));
         }
         if let Some(slide) = self.slides().get(active) {
             for f in &mut frames {
@@ -2985,6 +3004,50 @@ fn drop_ns_decls(el: &mut Element) {
     el.elements_mut().for_each(drop_ns_decls);
 }
 
+/// Gives each picture a frame is filled with the id `name` gives for the one it has, or none.
+pub(super) fn name_fill_pictures(f: &mut Frame, name: &mut dyn FnMut(&str) -> Option<String>) {
+    let line = f.shape.line.as_mut().and_then(|l| l.fill.as_mut());
+    for fill in [f.shape.fill.as_mut(), line].into_iter().flatten() {
+        if let Fill::Other { xml } = fill {
+            name_pictures(xml, name);
+        }
+    }
+    if let FrameContent::Group { frames } = &mut f.content {
+        frames.iter_mut().for_each(|f| name_fill_pictures(f, name));
+    }
+}
+
+/// [`name_fill_pictures`], and the ones in its markup.
+fn name_frame_pictures(f: &mut Frame, name: &mut dyn FnMut(&str) -> Option<String>) {
+    name_fill_pictures(f, name);
+    for_each_origin(f, &mut |o| {
+        if let Some(el) = o.get().filter(|el| names_parts(el)) {
+            let mut el = el.clone();
+            name_pictures(&mut el, name);
+            drop_layers(&mut el);
+            *o = Origin::new(el);
+        }
+    });
+}
+
+/// Takes away what else a picture's extensions name: the one an artistic effect was made from, which
+/// only making another needs.
+fn drop_layers(el: &mut Element) {
+    let picture = el.is(ns::A, "blip");
+    if let Some(list) = el.child_mut(ns::A, "extLst").filter(|_| picture) {
+        list.children.retain(|n| !matches!(n, office_core::xml::Node::Element(e) if names_parts_besides_media(e)));
+    }
+    el.elements_mut().for_each(drop_layers);
+}
+
+/// Whether markup names other parts, not counting pictures that it names by their media.
+fn names_parts_besides_media(el: &Element) -> bool {
+    let named = |a: &office_core::xml::Attr| {
+        a.ns.as_deref().is_some_and(|n| ns::same(n, ns::R)) && !a.is_ns_decl() && from_media_ref(&a.value).is_none()
+    };
+    el.attrs.iter().any(named) || el.elements().any(names_parts_besides_media)
+}
+
 /// Every picture in a frame, including pictures inside nested groups.
 pub(super) fn for_each_picture(f: &mut Frame, cb: &mut dyn FnMut(&mut Image)) {
     match &mut f.content {
@@ -3233,11 +3296,11 @@ impl flow::Resolver for TableText<'_> {
                 x
             })
             .collect();
-        (std::sync::Arc::new(super::text::cell_spec(ctx, self.paint, p, &runs, part.color.as_ref())), flow::Keep::default())
+        (std::sync::Arc::new(super::text::cell_spec(ctx, self.paint, p, &runs, part.color.as_ref(), None)), flow::Keep::default())
     }
 
     fn table(&mut self, _: &Path, t: &Table, width: f64) -> flow::TableLook {
-        super::table_style::look(self.paint, t, self.style, width)
+        super::table_style::look(self.paint, t, self.style, width, "", &mut Default::default())
     }
 
     fn ephemeral_specs(&self) -> bool {

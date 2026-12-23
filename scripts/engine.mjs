@@ -175,13 +175,14 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
   try {
     // Keep rarely run functions out of the ones every file runs, so the first open or save
     // of a plain file doesn't compile them as part of their caller: chart::save out of a
-    // deck's write_frame (it holds the embedded Excel reader and writer), and xlsx's fast_row
-    // (rows the byte scanner can't read) out of read_rows. And each kind of chart out of
-    // chart::draw, which is 14 KB without them and 86 KB with. Binaryen needs the names to match
-    // these before -O3, then strips them with --strip-debug.
+    // deck's write_frame (it holds the embedded Excel reader and writer), charts, WordArt,
+    // tables and objects out of what draws every frame, and xlsx's fast_row (rows the byte
+    // scanner can't read) out of read_rows. In Word, each kind of chart stays out of chart::draw,
+    // which is 14 KB without them and 86 KB with. Binaryen needs the names to match these before
+    // -O3, then strips them with --strip-debug.
     const noInline = {
       'office-word-wasm': ['*::view::chart::*'],
-      'office-slides-wasm': ['*::pptx::chart::save*'],
+      'office-slides-wasm': ['*::pptx::chart::save*', '*::view::chart::draw*', '*::view::wordart::draw*', '*::view::draw::Drawer>::table*', '*::view::draw::Drawer>::raw*'],
       'office-sheets-wasm': ['*::xlsx::read::fast_row*'],
       'office-convert-wasm': ['*::xlsx::read::fast_row*'],
     }[job.pkg] ?? []
@@ -198,7 +199,10 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
       if (wasmOptPath) {
         const bgWasm = join(stageDir, `${job.name}_bg.wasm`)
         const optWasm = `${bgWasm}.opt`
-        await run(wasmOptPath, [...inlining, ...wasmOptFlags, splits ? '-g' : '--strip-debug', bgWasm, '-o', optWasm])
+        // Every document loads Word's, so functions that differ only in a constant are one there, which
+        // is 27 KB less. The others are read once their format is opened.
+        const smaller = job.pkg === 'office-word-wasm' ? ['--merge-similar-functions'] : []
+        await run(wasmOptPath, [...inlining, ...wasmOptFlags, ...smaller, splits ? '-g' : '--strip-debug', bgWasm, '-o', optWasm])
         renameSync(optWasm, bgWasm)
         didWasmOpt = true
       } else if (requireWasmOpt) {
@@ -243,12 +247,12 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
  * always resolve one unified feature graph, then runs wasm-bindgen for every module that was
  * marked stale or whose compiled raw `.wasm` digest changed (e.g. via Cargo feature unification).
  */
-async function build(staleJobs, workspaceJobs = staleJobs) {
+async function build(staleJobs, workspaceJobs = staleJobs, cargoArgs = []) {
   if (!staleJobs.length) return
   const { cwd, target } = workspaceJobs[0]
   await run(
     'cargo',
-    ['build', ...cargoProfileArgs, '--target', 'wasm32-unknown-unknown', ...workspaceJobs.flatMap(j => ['-p', j.pkg])],
+    ['build', ...cargoProfileArgs, ...cargoArgs, '--target', 'wasm32-unknown-unknown', ...workspaceJobs.flatMap(j => ['-p', j.pkg])],
     { cwd, env: wasmEnvFor(workspaceJobs[0]) },
   )
   const staleSet = new Set(staleJobs.map(j => j.pkg))
@@ -285,8 +289,11 @@ const wordSplit = {
   // Code no other part of Word may call, so that it can't end up in both or only the first.
   moved: ['office_slides::view::draw::', 'office_slides::view::chart::', 'office_word::view::drawings::Shapes>::shape', 'office_math::tex::', 'office_math::layout::', 'office_math::mhchem::'],
 }
+// Built on its own, as small as it can be in office-slides: what that draws in Word, it mostly draws
+// once, so compiling it takes the browser longer than running it. PowerPoint's module stays quick.
+const wordJobs = [makeJob('office-word-wasm', 'src/engine/wasm', [...sharedCrates, ...word], reset, { split: wordSplit })]
+const wordArgs = profile === 'release' ? ['--config', 'profile.release.package.office-slides.opt-level="z"'] : []
 const officeJobs = [
-  makeJob('office-word-wasm', 'src/engine/wasm', [...sharedCrates, ...word], reset, { split: wordSplit }),
   makeJob('office-slides-wasm', 'src/engine/wasm', [...sharedCrates, ...slides], reset),
   makeJob('office-sheets-wasm', 'src/engine/wasm', [...sharedCrates, ...sheets], reset),
   makeJob('office-convert-wasm', 'src/engine/wasm', [...sharedCrates, ...convert], []),
@@ -307,6 +314,7 @@ const idJson = `${JSON.stringify({ engine: engineId(root) })}\n`
 // Modules of another engine aren't this source's, whatever the files' times say.
 const sameEngine = existsSync(idFile) && readFileSync(idFile, 'utf8') === idJson
 const staleOffice = officeJobs.filter(job => !isFresh(job) || (!sameEngine && EDITORS.includes(job.pkg)))
+const staleWord = wordJobs.filter(job => !isFresh(job) || !sameEngine)
 const stalePdf = pdfJobs.filter(job => !isFresh(job))
 const staleMath = mathJobs.filter(job => !isFresh(job))
 
@@ -330,13 +338,14 @@ if (process.argv.includes('--web')) {
   staleWeb = webJobs.filter(job => !isFresh(job))
 }
 
-if (staleOffice.length) rmSync(idFile, { force: true })
+if (staleOffice.length || staleWord.length) rmSync(idFile, { force: true })
 
 // Run the workspace groups sequentially on the shared Cargo target dir while collab-wasm builds
 // in parallel in its own target dir.
 await Promise.all([
   (async () => {
     await build(staleOffice, officeJobs)
+    await build(staleWord, wordJobs, wordArgs)
     await build(stalePdf, pdfJobs)
     await build(staleMath, mathJobs)
   })(),

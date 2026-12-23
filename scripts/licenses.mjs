@@ -33,6 +33,8 @@ const BUNDLED_FONT_LICENSES = [
 const ADAPTED_CODE_LICENSES = [
   // Themes: the editor, custom CSS's safety checks, the Open VSX search and the agent tools.
   ['T3 Code (themes)', 'T3-Code-LICENSE.txt', 'https://github.com/pingdotgg/t3code'],
+  // Pattern fills on slides: the table in crates/office-slides/src/view/pattern.rs.
+  ['gowemf (fill patterns)', 'gowemf-LICENSE.txt', 'https://github.com/mgilbir/gowemf'],
 ]
 
 const BUNDLED_DATA_LICENSE = 'tessdata_fast-LICENSE.txt'
