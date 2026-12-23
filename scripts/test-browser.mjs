@@ -86,6 +86,7 @@ const all = [
   'tests/stress/ui/slides-keyboard.mjs',
   'tests/stress/ui/legacy-ppt.mjs',
   'tests/stress/ui/slides-objects.mjs',
+  'tests/stress/ui/slides-text.mjs',
   'tests/stress/ui/slides-presenter.mjs',
   'tests/stress/ui/slides-empty-bullet-output.mjs',
   'tests/stress/ui/updater-linux.mjs',

@@ -61,6 +61,14 @@ export class PdfEngineClient {
     return res.bytes
   }
 
+  /** The outlines of texts, `[{ font, text, rtl }]` as JSON, as `[{ width, d } | null]`, for WordArt. */
+  async textOutlines(requests: string, fontPack: Uint8Array): Promise<string> {
+    const f = toTransferOwned(fontPack)
+    const res = await this.rpc.call({ kind: 'textOutlines', requests, fontPack: f }, [f.buffer])
+    if (res.kind !== 'json') throw new Error('Unexpected response from PDF worker.')
+    return res.json
+  }
+
   /** A form field's or text box's text (office-pdf's `TextBoxInput`), and the letters no font in the pack has. */
   async textBox(boxJson: string, fontPack: Uint8Array): Promise<{ pdf: Uint8Array; missing: string }> {
     const f = toTransferOwned(fontPack)

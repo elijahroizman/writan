@@ -1,11 +1,13 @@
 // One slide, drawn from the engine's display list at slide size and scaled to `width`: the
 // thumbnails, the slideshow and transition previews use it. Lazy ones are drawn only when near the
 // screen. With a dark page (engine/pageColors.ts), a light slide shows in its colors, except in the
-// slideshow (`real`), which shows the slides as the audience sees them.
+// slideshow (`real`), which shows the slides as the audience sees them. The others show big pictures
+// as smaller copies (thumbs.ts), and the slideshow big photos on canvases (photos.ts).
 
-import { memo, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { SlidesEngine } from './engine'
 import { useDarkPage } from '../pageColors'
+import { usePhotos } from './photos'
 import './slides.css'
 
 const visibleCallbacks = new WeakMap<Element, (v: boolean) => void>()
@@ -39,6 +41,12 @@ export const SlideImage = memo(function SlideImage({ engine, index, revision, wi
   }, [lazy])
   const scale = width / engine.width
   const shown = visible ? (real ? { html: engine.html(index), paper: null } : engine.screenHtml(index)) : null
+  const drawn = shown?.html
+  const html = drawn === undefined ? drawn : real ? engine.photos.html(drawn) : engine.small.html(drawn, scale)
+  useLayoutEffect(() => {
+    if (html !== undefined && !real) engine.small.fill(ref.current!)
+  }, [engine, html, real])
+  usePhotos(engine.photos, ref, html, scale, real)
   return (
     <div
       ref={ref}
@@ -55,7 +63,7 @@ export const SlideImage = memo(function SlideImage({ engine, index, revision, wi
           // preview's, where it would show at the corners.
           style={{ width: engine.width, height: engine.height, transform: `scale(${scale})` }}
           // Drawn per revision, so this changes only when the slide does.
-          dangerouslySetInnerHTML={{ __html: shown.html }}
+          dangerouslySetInnerHTML={{ __html: html! }}
           data-revision={revision}
         />
       )}
