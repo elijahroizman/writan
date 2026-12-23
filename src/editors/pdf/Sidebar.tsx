@@ -215,7 +215,7 @@ const Thumb = memo(function Thumb({ store, index, page, priority }: { store: Doc
   priorityRef.current = priority
   const rev = useSyncExternalStore(
     (cb) => store.subscribeKey(page.key, cb),
-    () => store.rev(page.key),
+    () => store.thumbRev(page.key),
   )
   const thumb = useSyncExternalStore(
     (cb) => store.subscribeThumb(page.key, cb),

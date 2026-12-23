@@ -96,7 +96,7 @@ impl ParaExtras {
                         let kind = match tab.attr_ns(ns::W, "val").unwrap_or("left") {
                             "center" => TabKind::Center,
                             "right" | "end" => TabKind::Right,
-                            "decimal" => TabKind::Decimal,
+                            "decimal" => TabKind::Decimal('.'),
                             "clear" => return Some((Tab { pos: twips_px(pos), kind: TabKind::Left, leader: None }, true)),
                             _ => TabKind::Left,
                         };
@@ -156,8 +156,10 @@ impl ParaExtras {
         self.tabs.sort_by(|(a, _), (b, _)| a.pos.total_cmp(&b.pos));
     }
 
-    pub fn tab_stops(&self) -> Vec<Tab> {
-        self.tabs.iter().filter(|(_, clear)| !clear).map(|(tab, _)| *tab).collect()
+    /// The stops, with decimal ones on `mark` when the document has its own.
+    pub fn tab_stops(&self, mark: Option<char>) -> Vec<Tab> {
+        let kind = |k| if let (TabKind::Decimal(_), Some(m)) = (k, mark) { TabKind::Decimal(m) } else { k };
+        self.tabs.iter().filter(|(_, clear)| !clear).map(|(tab, _)| Tab { kind: kind(tab.kind), ..*tab }).collect()
     }
 }
 
@@ -374,6 +376,8 @@ pub struct Extras {
     pub levels: HashMap<String, Vec<LevelLook>>,
     /// The default tab stop interval, in pixels.
     pub default_tab: f64,
+    /// What decimal tabs line numbers up on (`w:decimalSymbol`), when it isn't a point.
+    pub decimal_mark: Option<char>,
     /// Two paragraphs are apart by the space after the first and the space before the second
     /// together, not by the larger of them (`w:doNotUseHTMLParagraphAutoSpacing`).
     pub adds_spacing: bool,
@@ -412,6 +416,7 @@ impl Extras {
                     out.default_tab = twips_px(v);
                 }
             }
+            out.decimal_mark = s.root.child(ns::W, "decimalSymbol").and_then(val).and_then(|v| v.chars().next());
             out.adds_spacing = s.root.child(ns::W, "compat").and_then(|c| toggle(c, "doNotUseHTMLParagraphAutoSpacing")).unwrap_or(false);
             out.even_headers = toggle(&s.root, "evenAndOddHeaders").unwrap_or(false);
             out.grid_in_tables = s.root.child(ns::W, "compat").and_then(|c| toggle(c, "adjustLineHeightInTable")).unwrap_or(false);
@@ -566,7 +571,7 @@ mod tests {
         let e = Extras::read(Some(&XmlDoc::new(styles)), None, None);
         let h1 = e.para(Some("Heading1"), None);
         assert_eq!(h1.keep_next, Some(true));
-        assert_eq!(h1.tab_stops(), vec![Tab { pos: 600.0, kind: TabKind::Right, leader: None }]);
+        assert_eq!(h1.tab_stops(None), vec![Tab { pos: 600.0, kind: TabKind::Right, leader: None }]);
         assert_eq!(e.para(Some("Heading2"), None).keep_next, Some(false));
         let grid = &e.table_styles["TableGrid"];
         assert_eq!(grid.borders.inside_h.as_ref().unwrap().color.as_deref(), Some("FF0000"));

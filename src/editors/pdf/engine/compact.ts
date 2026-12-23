@@ -3,7 +3,7 @@
 // takes both out of a file PDFium just wrote (whole objects and one classic cross-reference
 // table). It moves the objects down within the same buffer, so it doesn't need a second copy.
 
-import { entries, get, scanDict } from './relink.ts'
+import { entries, get, scanDict, tableRows } from './relink.ts'
 
 interface File {
   /** Where each object starts, by number; 0 for one that isn't in the file. */
@@ -28,7 +28,11 @@ const latin1 = (b: Uint8Array) => {
   for (const c of b) s += String.fromCharCode(c)
   return s
 }
-const ascii = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0))
+const ascii = (s: string) => {
+  const out = new Uint8Array(s.length)
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i)
+  return out
+}
 const isDigit = (c: number) => c >= 0x30 && c <= 0x39
 /** 1 for white space and delimiters, which end a name, number or keyword. */
 const BREAK = new Uint8Array(256)
@@ -92,45 +96,24 @@ function scan(b: Uint8Array, i: number, to: number, onRef: (num: number, at: num
 function read(b: Uint8Array): File | null {
   const xrefAt = Number(/startxref\s+(\d+)\s+%%EOF\s*$/.exec(latin1(b.subarray(Math.max(0, b.length - 64))))?.[1])
   if (!(xrefAt > 0 && xrefAt < b.length) || !startsWith(b, xrefAt, 'xref')) return null
-  let i = xrefAt + 4
-  const space = () => {
-    while (i < b.length && b[i] <= 0x20) i++
-  }
-  const int = () => {
-    space()
-    if (!isDigit(b[i])) return -1
-    let n = 0
-    while (isDigit(b[i])) n = n * 10 + b[i++] - 0x30
-    return n
-  }
-  const rows: [number, number][] = []
+  const table = tableRows(b, xrefAt)
+  if (!table?.rows.length) return null
+  const { rows, trailerAt } = table
   let size = 0
-  for (space(); isDigit(b[i]); space()) {
-    const first = int()
-    const count = int()
-    if (count < 0) return null
-    for (let k = 0; k < count; k++) {
-      const start = int()
-      const gen = int()
-      space()
-      const type = b[i++]
-      if (type === 0x66) continue
-      if (type !== 0x6e || gen !== 0 || !(start > 0 && start < xrefAt)) return null
-      rows.push([first + k, start])
-      size = Math.max(size, first + k + 1)
-    }
+  for (const { num, start, gen } of rows) {
+    if (gen !== 0 || !(start > 0 && start < xrefAt)) return null
+    size = Math.max(size, num + 1)
   }
-  if (!startsWith(b, i, 'trailer') || !rows.length || size > 1 << 24) return null
-  const trailerAt = i
-  rows.sort((x, y) => x[1] - y[1])
-  const order = rows.map((e) => e[0])
+  if (size > 1 << 24) return null
+  rows.sort((x, y) => x.start - y.start)
+  const order = rows.map((e) => e.num)
   const starts = new Uint32Array(size)
   const ends = new Uint32Array(size)
   for (let k = 0; k < rows.length; k++) {
-    const [num, start] = rows[k]
+    const { num, start } = rows[k]
     if (starts[num] || !startsWith(b, start, `${num} 0 obj`)) return null
     starts[num] = start
-    ends[num] = rows[k + 1]?.[1] ?? xrefAt
+    ends[num] = rows[k + 1]?.start ?? xrefAt
   }
 
   const live = new Uint8Array(size)

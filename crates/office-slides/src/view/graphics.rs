@@ -23,6 +23,8 @@ pub struct Graphics {
     kinds: VecDeque<(u64, bool)>,
     charts: VecDeque<(u64, Item)>,
     diagrams: VecDeque<(u64, Arc<Vec<Frame>>)>,
+    /// The letters of the document's WordArt.
+    pub outlines: super::wordart::Outlines,
     #[cfg(test)]
     pub chart_hits: usize,
     #[cfg(test)]

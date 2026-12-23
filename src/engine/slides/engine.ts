@@ -8,7 +8,10 @@ import type { PaintItem } from '../paint'
 import { itemsHtml } from '../paint'
 import { darkHtml, darkPage, slidePaper } from '../pageColors'
 import { BASE_FONTS } from '../preload'
-import { isLegacyPpt, legacyPptToPptx } from '../ppt/load'
+import { convertPpt } from '../ppt/client'
+import { isLegacyPpt } from '../ppt/load'
+import { SlidePhotos } from './photos'
+import { SmallPictures } from './thumbs'
 import { giveMathFont, sendMathFontIfWanted } from '../../math/mathFont'
 import type { SlidesDoc } from '../wasm/office_slides_wasm'
 
@@ -213,7 +216,13 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   private lastVersions = [-1, -1, -1, -1, -1]
   private drawn = new Map<string, { revision: number; html: string; mediaIds: Set<string>; screen?: ScreenSlide & { key: string; from: string } }>()
   private mediaListeners = new Set<() => void>()
+  /** Smaller copies of its pictures, for the thumbnails. */
+  readonly small = new SmallPictures(this.media)
+  /** Its big photos, for the slide itself and the slideshow. */
+  readonly photos = new SlidePhotos(this.media)
   private themeChoice = 0
+  /** Under way while WordArt's letters are read. */
+  private outlining: Promise<void> | null = null
   /** Goes up when a picture arrives after the slides were drawn (an equation, a converted metafile), so they draw again. */
   mediaVersion = 0
   /** Goes up when drawn slide HTML is invalidated without changing slide revisions (late media or font load). */
@@ -269,6 +278,8 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
 
   protected override beforeDispose() {
     this.inspectedChart = undefined
+    this.small.dispose()
+    this.photos.dispose()
     this.mediaListeners.clear()
   }
 
@@ -280,7 +291,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
       engineReady.catch(() => {})
       const fontsReady = preloadFonts(BASE_FONTS)
       const legacy = !!bytes && isLegacyPpt(bytes)
-      if (legacy) bytes = await legacyPptToPptx(bytes!)
+      if (legacy) bytes = await convertPpt(bytes!)
       const [engine] = await Promise.all([engineReady, fontsReady])
       const doc = trackDoc(new engine.SlidesDoc(bytes ?? new Uint8Array(), host))
       // Read initial metadata before super() registers font listeners and a stylesheet.
@@ -292,6 +303,10 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
       if (doc.hasMath()) await giveMathFont(engine).catch(() => {})
       const e = track(new SlidesEngine(doc, release, engine, { size, themeJson, theme, themes }))
       e.fromPpt = legacy
+      // WordArt is drawn from its letters' outlines, so a deck with any gets them before its first
+      // paint, unless their worker is busy (with a long export).
+      const outlined = e.outlined()
+      if (outlined) await Promise.race([outlined, new Promise((done) => setTimeout(done, 1500))])
       e.refresh()
       return e
     })
@@ -438,6 +453,16 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   }
 
   /**
+   * Has the photos of a slide that's likely to be next ready, if it has been drawn (its thumbnail
+   * has), for `pixels` screen pixels per slide pixel: the editor's, unless it's for a slideshow.
+   */
+  preparePhotos(index: number, pixels = this.photos.editorPixels) {
+    const info = this.slides[index]
+    const hit = info && this.drawn.get(info.id)
+    if (hit && hit.revision === info.revision) this.photos.prepare(hit.html, pixels)
+  }
+
+  /**
    * A slide as the screen shows it: with a dark page (pageColors.ts), a slide on white or a light
    * fill is drawn in its colors, and `paper` is its real background; a dark slide or one on a picture stays as it
    * is. Kept with the slide's HTML. Presenting and printing use `html`, the real colors.
@@ -482,14 +507,50 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     return p.items
   }
 
+  private async giveOutlines(wanted: string) {
+    // Without an answer the text stays flat.
+    const outlines = await import('./wordart').then((m) => m.textOutlines(wanted)).catch(() => '[]')
+    if (!this.disposed) this.doc.giveOutlines(wanted, outlines)
+  }
+
+  /**
+   * WordArt was drawn flat for want of its letters' outlines (typed, pasted): get them and redraw.
+   * `all` gets them for slides not drawn yet too.
+   */
+  private outlinesIfWanted(all = false) {
+    if (this.outlining || this.disposed) return
+    const wanted = this.doc.takeWantedOutlines(all)
+    if (!wanted) return
+    // Not for every letter typed. It shows flat while it's edited anyway.
+    const typed = this.state.editing && !all ? new Promise((done) => setTimeout(done, 150)) : null
+    this.outlining = Promise.resolve(typed)
+      .then(() => this.giveOutlines(wanted))
+      .then(() => {
+        this.outlining = null
+        if (this.disposed) return
+        if (this.state.editing) this.outlinesIfWanted()
+        else this.redraw()
+      })
+  }
+
+  /** Resolves once all the deck's WordArt has its letters' outlines, or null when it has: for drawing it once. */
+  outlined(): Promise<void> | null {
+    this.outlinesIfWanted(true)
+    return this.outlining && this.outlining.then(() => this.outlined() ?? undefined)
+  }
+
   /** An equation was drawn without the math font (pasted, from a collaborator): send it and redraw. */
   private mathFontIfWanted() {
+    this.outlinesIfWanted()
     sendMathFontIfWanted(this.module, this.mathFontArrived)
   }
 
   /** Draws the slides again once the math font arrives. */
   private readonly mathFontArrived = () => {
-    if (this.disposed) return
+    if (!this.disposed) this.redraw()
+  }
+
+  private redraw() {
     this.drawn.clear()
     this.paintVersion++
     this.mediaVersion++

@@ -212,7 +212,11 @@ const inspectActivePdf = () =>
     const pageCount = pageEls.length
     const p1Key = Number(pageEls[0]?.querySelector('.text-layer')?.getAttribute('data-key') ?? NaN)
     const annots = Number.isFinite(p1Key) && eng ? await eng.call('annotations', [p1Key]) : []
+    // Each page's turn as the engine has it, in quarter turns: in a file packed into object
+    // streams, as an encrypted one is when saved, /Rotate isn't in the bytes as text.
+    const rotations = eng ? (await eng.call('rotate', [[], 0])).map((p) => p.rotation) : []
     return {
+      rotations,
       dirty: !!tab?.dirty,
       pageCount,
       hasHighlight: annots.some((a) => a.type === 9) || /\/Subtype\s*\/Highlight\b/.test(text),
@@ -453,7 +457,7 @@ try {
   await waitForIdb((s) => s.docs.length === 0 && s.ops.length === 0, 'cleanup after fallback/corrupt test')
 
   // A file annotation has no /NM. Two identical squares require a snapshot at deletion,
-  // while a unique square requires one when undo restores its original appearance.
+  // while a unique one comes back from the journal alone.
   for (const count of [1, 2]) {
     const file = join(TMP, `pdf-wal-squares-${count}.pdf`)
     writeFileSync(file, buildOnePagePdf('File annotations', count))
@@ -469,9 +473,12 @@ try {
     if (count === 1) {
       await waitForIdb((s) => s.ops.length === 2, 'unique square deletion')
       await page.keyboard.press('Control+z')
+      await waitForIdb((s) => s.ops.length === 3, 'undo of the deletion')
+      assert.equal(await page.evaluate(() => window.__pdfSaveCalls), 0, 'undoing a deletion must not trigger PDFium save')
+    } else {
+      await waitForIdb((s) => s.docs.length === 1 && s.ops.length === 0, 'file annotation snapshot')
+      assert.ok(await page.evaluate(() => window.__pdfSaveCalls > 0))
     }
-    await waitForIdb((s) => s.docs.length === 1 && s.ops.length === 0, 'file annotation snapshot')
-    assert.ok(await page.evaluate(() => window.__pdfSaveCalls > 0))
     await page.reload()
     await waitPdfReady()
     assert.equal((await inspectActivePdf()).annotsCount, 1)
@@ -500,7 +507,7 @@ try {
   await page.waitForTimeout(250)
   const pwAfter = await inspectActivePdf()
   assert.equal(pwAfter.dirty, true, 'recovered password PDF must stay dirty after unlock')
-  assert.ok(/\/Rotate\s+90\b/.test(pwAfter.pdfText), 'password PDF WAL rotation must replay after unlock')
+  assert.equal(pwAfter.rotations[0], 1, 'password PDF WAL rotation must replay after unlock')
 
   console.log('PASS: pdf-recovery-wal')
 } finally {

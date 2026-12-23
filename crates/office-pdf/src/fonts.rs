@@ -17,6 +17,7 @@ use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::flate;
+use crate::writer::is_drawn;
 
 #[derive(Clone)]
 pub(crate) struct FontSpec {
@@ -329,6 +330,8 @@ pub(crate) struct ShapedText {
     pub width: f64,
     pub ascent: f64,
     pub descent: f64,
+    /// Some of it is in no font there is, and drawn as a placeholder.
+    pub missing: bool,
     clusters: Vec<Cluster>,
     // Keep all clusters' glyphs together, rather than allocating once per character.
     glyphs: Vec<Glyph>,
@@ -415,7 +418,10 @@ impl<'a> Fonts<'a> {
             let blob = &self.store.blobs[idx];
             let loaded = blob.resolve().and_then(|bytes| {
                 let face = rustybuzz::Face::from_slice(bytes, 0)?;
-                face.tables().glyf?;
+                let tables = face.tables();
+                if tables.glyf.is_none() && tables.cff.is_none() {
+                    return None;
+                }
                 if !embedding_allowed(&face) {
                     return None;
                 }
@@ -638,7 +644,7 @@ impl<'a> Fonts<'a> {
         spacing: f64,
         allow_fast_path: bool,
     ) -> Result<ShapedText, String> {
-        let mut shaped = ShapedText { width: 0., ascent: 0., descent: 0., clusters: Vec::new(), glyphs: Vec::new() };
+        let mut shaped = ShapedText { width: 0., ascent: 0., descent: 0., missing: false, clusters: Vec::new(), glyphs: Vec::new() };
         if text.is_empty() {
             return Ok(shaped);
         }
@@ -737,6 +743,19 @@ impl<'a> Fonts<'a> {
         Ok(shaped)
     }
 
+    /// Calls `place` with each glyph of `shaped`, for its outline: x to the right and y up from where the text starts.
+    pub fn outlines(&self, shaped: &ShapedText, mut place: impl FnMut(&Face<'_>, GlyphId, f64, f64, f64)) {
+        for cluster in &shaped.clusters {
+            let FontSlot::Loaded(font) = &self.slots[cluster.font] else {
+                continue;
+            };
+            let scale = cluster.size / f64::from(font.face.units_per_em());
+            for glyph in &shaped.glyphs[cluster.glyphs.clone()] {
+                place(&font.face, glyph.gid, scale, glyph.x, -glyph.y);
+            }
+        }
+    }
+
     /// Advance widths omit side bearings and marks can sit beyond the line metrics.
     pub fn ink_fits(&self, shaped: &ShapedText, [x, baseline, sx]: [f64; 3], [cx, cy, cw, ch]: [f64; 4]) -> bool {
         shaped.clusters.iter().all(|cluster| {
@@ -761,6 +780,22 @@ impl<'a> Fonts<'a> {
                     && gy - f64::from(bounds.y_min) * unit <= cy + ch
             })
         })
+    }
+
+    /// Every glyph of shaped text: where the middle of its cluster is, on the cluster's first one,
+    /// then its face, itself, where it goes and its scale.
+    #[allow(clippy::type_complexity)]
+    pub fn outline(&self, shaped: &ShapedText, each: &mut dyn FnMut(Option<f64>, &rustybuzz::Face<'_>, GlyphId, [f64; 2], f64)) {
+        for cluster in &shaped.clusters {
+            let FontSlot::Loaded(font) = &self.slots[cluster.font] else { continue };
+            let glyphs = &shaped.glyphs[cluster.glyphs.clone()];
+            let start = glyphs.iter().map(|g| g.x).fold(f64::MAX, f64::min);
+            let end = glyphs.iter().map(|g| g.x + g.nominal_advance).fold(f64::MIN, f64::max);
+            for (i, g) in glyphs.iter().enumerate() {
+                let middle = (i == 0).then_some((start + end) / 2.0);
+                each(middle, &font.face, g.gid, [g.x, g.y], cluster.size / f64::from(font.face.units_per_em()));
+            }
+        }
     }
 
     fn shape_run(&mut self, text: &str, run: Run, size: f64, rtl: bool, spacing: f64, shaped: &mut ShapedText) {
@@ -803,7 +838,7 @@ impl<'a> Fonts<'a> {
             rustybuzz::shape_with_plan(&font.face, plan, buffer)
         };
         let infos = result.glyph_infos();
-        let ShapedText { width: cursor, clusters, glyphs, .. } = shaped;
+        let ShapedText { width: cursor, clusters, glyphs, missing, .. } = shaped;
         clusters.reserve(infos.len());
         glyphs.reserve(infos.len());
         let positions = result.glyph_positions();
@@ -833,6 +868,7 @@ impl<'a> Fonts<'a> {
                         advance = i32::from(font.face.glyph_hor_advance(replacement).unwrap_or(0));
                     }
                     actual = true;
+                    *missing = true;
                 }
                 let nominal = f64::from(font.face.glyph_hor_advance(GlyphId(gid)).unwrap_or(0)) * unit;
                 let cid = font.remapper.remap(gid);
@@ -859,6 +895,19 @@ impl<'a> Fonts<'a> {
             });
             start = end;
         }
+    }
+
+    /// The letters of `text` that no font here has a glyph for, once each.
+    pub fn uncovered(&mut self, text: &str) -> Vec<char> {
+        let mut out = Vec::new();
+        for ch in text.chars().filter(|&ch| is_drawn(ch)) {
+            if !out.contains(&ch)
+                && !(0..self.slots.len()).any(|idx| self.ensure_loaded(idx).is_some_and(|f| f.face.glyph_index(ch).is_some()))
+            {
+                out.push(ch);
+            }
+        }
+        out
     }
 
     pub fn used(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
@@ -894,8 +943,14 @@ impl<'a> Fonts<'a> {
 
             let subset_face = Face::parse(&subset, 0).map_err(|e| e.to_string())?;
             let units = 1000. / f32::from(subset_face.units_per_em());
-            let subset_data = flate(&subset)?;
-            pdf.stream(file, &subset_data).filter(Filter::FlateDecode).pair(Name(b"Length1"), subset.len() as i32);
+            // CFF outlines, as Noto Sans CJK has them, go in as the bare table.
+            let cff = subset_face.raw_face().table(Tag::from_bytes(b"CFF "));
+            if let Some(cff) = cff {
+                pdf.stream(file, &flate(cff)?).filter(Filter::FlateDecode).pair(Name(b"Subtype"), Name(b"CIDFontType0C"));
+            } else {
+                let subset_data = flate(&subset)?;
+                pdf.stream(file, &subset_data).filter(Filter::FlateDecode).pair(Name(b"Length1"), subset.len() as i32);
+            }
 
             let info = SystemInfo { registry: Str(b"Adobe"), ordering: Str(b"Identity"), supplement: 0 };
             for (encoding, map) in font.unicode.iter().enumerate() {
@@ -916,12 +971,14 @@ impl<'a> Fonts<'a> {
             }
             let mut descendant = pdf.cid_font(cid);
             descendant
-                .subtype(CidFontType::Type2)
+                .subtype(if cff.is_some() { CidFontType::Type0 } else { CidFontType::Type2 })
                 .base_font(name)
                 .system_info(info)
                 .font_descriptor(descriptor)
-                .default_width(1000.)
-                .cid_to_gid_map_predefined(Name(b"Identity"));
+                .default_width(1000.);
+            if cff.is_none() {
+                descendant.cid_to_gid_map_predefined(Name(b"Identity"));
+            }
             descendant.widths().consecutive(
                 0,
                 (0..subset_face.number_of_glyphs()).map(|gid| f32::from(subset_face.glyph_hor_advance(GlyphId(gid)).unwrap_or(0)) * units),
@@ -932,7 +989,8 @@ impl<'a> Fonts<'a> {
             flags.set(FontFlags::FIXED_PITCH, font.face.is_monospaced());
             flags.set(FontFlags::ITALIC, font.face.is_italic());
             let bb = font.face.global_bounding_box();
-            pdf.font_descriptor(descriptor)
+            let mut about = pdf.font_descriptor(descriptor);
+            about
                 .name(name)
                 .flags(flags)
                 .bbox(Rect::new(
@@ -945,8 +1003,12 @@ impl<'a> Fonts<'a> {
                 .ascent(f32::from(font.face.ascender()) * units)
                 .descent(f32::from(font.face.descender()) * units)
                 .cap_height(f32::from(font.face.capital_height().unwrap_or(font.face.ascender())) * units)
-                .stem_v(if font.face.is_bold() { 120. } else { 80. })
-                .font_file2(file);
+                .stem_v(if font.face.is_bold() { 120. } else { 80. });
+            if cff.is_some() {
+                about.font_file3(file);
+            } else {
+                about.font_file2(file);
+            }
         }
         Ok(refs)
     }
@@ -978,7 +1040,7 @@ impl Font<'_> {
 }
 
 // Default-ignorable controls affect shaping or bidi, but do not need a cmap entry.
-fn is_format_only(ch: char) -> bool {
+pub(crate) fn is_format_only(ch: char) -> bool {
     matches!(ch, '\u{00ad}' | '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
 }
 

@@ -25,11 +25,17 @@ const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TABLE_BYTES: u32 = 1024 * 1024;
 
 /// The installed face of `family` closest to the style, as a TrueType file of its own. An empty
-/// reply means the computer doesn't have the family, or the face has no TrueType outlines.
+/// reply means the computer doesn't have the family, or the face has no TrueType outlines. With
+/// `cff`, one with CFF outlines comes too: PDFium draws those, though PDF export can't embed them.
 #[tauri::command]
-pub async fn system_font(family: String, bold: bool, italic: bool) -> Result<Response, String> {
+pub async fn system_font(
+    family: String,
+    bold: bool,
+    italic: bool,
+    cff: Option<bool>,
+) -> Result<Response, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        Response::new(find(&family, bold, italic).unwrap_or_default())
+        Response::new(find(&family, bold, italic, cff == Some(true)).unwrap_or_default())
     })
     .await
     .map_err(|e| e.to_string())
@@ -172,7 +178,7 @@ impl Fonts {
     }
 }
 
-fn find(family: &str, bold: bool, italic: bool) -> Option<Vec<u8>> {
+fn find(family: &str, bold: bool, italic: bool, cff: bool) -> Option<Vec<u8>> {
     static FONTS: Fonts = Fonts::new();
     let name = family.trim().trim_matches(['"', '\'']).trim();
     if name.is_empty() {
@@ -180,7 +186,7 @@ fn find(family: &str, bold: bool, italic: bool) -> Option<Vec<u8>> {
     }
     let (path, index) = FONTS.resolve(name, bold, italic, candidate_files)?;
     let data = std::fs::read(path).ok()?;
-    standalone_face(data, index)
+    standalone_face(data, index, cff)
 }
 
 /// The face CSS would draw `name` in: of the faces whose family is `name`, the closest in slant,
@@ -441,11 +447,12 @@ const TTC: &[u8; 4] = b"ttcf";
 
 /// The face as a TrueType file of its own: a collection's face is copied out, as PDF export reads
 /// the first face of what it gets. None when it has no TrueType outlines (glyf), which PDF export
-/// can't embed.
-fn standalone_face(data: Vec<u8>, index: u32) -> Option<Vec<u8>> {
+/// can't embed, unless `cff` allows CFF ones.
+fn standalone_face(data: Vec<u8>, index: u32, cff: bool) -> Option<Vec<u8>> {
     let raw = ttf_parser::RawFace::parse(&data, index).ok()?;
     let records: Vec<_> = raw.table_records.into_iter().collect();
-    if !records.iter().any(|r| r.tag == Tag::from_bytes(b"glyf")) {
+    let has = |tag| records.iter().any(|r| r.tag == Tag::from_bytes(tag));
+    if !has(b"glyf") && !(cff && has(b"CFF ")) {
         return None;
     }
     if !data.starts_with(TTC) {
@@ -621,10 +628,10 @@ mod tests {
             eprintln!("skipped: fontconfig doesn't list Liberation Serif");
             return;
         }
-        let bytes = find("\"Liberation Serif\"", true, true).unwrap();
+        let bytes = find("\"Liberation Serif\"", true, true, false).unwrap();
         let face = ttf_parser::Face::parse(&bytes, 0).unwrap();
         assert!(face.is_bold() && face.is_italic());
-        assert!(find("No Such Family", false, false).is_none());
+        assert!(find("No Such Family", false, false, false).is_none());
     }
 
     #[test]
@@ -706,7 +713,7 @@ mod tests {
         };
         let collection = collection(&files);
         for (index, file) in files.iter().enumerate() {
-            let copied = standalone_face(collection.clone(), index as u32).unwrap();
+            let copied = standalone_face(collection.clone(), index as u32, false).unwrap();
             let face = ttf_parser::Face::parse(&copied, 0).unwrap();
             let original = ttf_parser::Face::parse(file, 0).unwrap();
             assert_eq!(face.number_of_glyphs(), original.number_of_glyphs());
@@ -720,7 +727,7 @@ mod tests {
             assert!(face.outline_glyph(glyph, &mut Sink).is_some());
         }
         assert_eq!(
-            standalone_face(files[0].clone(), 0).as_deref(),
+            standalone_face(files[0].clone(), 0, false).as_deref(),
             Some(&files[0][..])
         );
     }
