@@ -97,6 +97,12 @@ pub trait Shared {
     fn undermines(&self, _steps: &[Self::Step], _others: &[&Self::Step]) -> bool {
         false
     }
+    /// Whether `arrived`, another copy's change that hadn't seen `made`, a change of this copy's, took
+    /// away what that made without anything in its way: cells merged across a row it deletes. Then
+    /// `made` is lost, though it was first. `since` is what was applied between the two.
+    fn takes_along(&self, _arrived: &[&Self::Step], _made: &[Self::Step], _since: &[&Self::Step]) -> bool {
+        false
+    }
     /// The step that takes `step` back.
     fn inverse(&self, step: &Self::Step) -> Self::Step;
     /// Whether what was made on top of `step` points elsewhere without it (rows it moved).
@@ -805,6 +811,22 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 (None, Some((steps, seq, ahead))) => r.note_lost(steps, seq, ahead, under, undoes.is_some(), cuts),
                 (Some(_), Some(_)) => r.lost_open = false,
                 _ => {}
+            }
+            if let Some((back, steps)) = applied.as_ref().filter(|_| !mine) {
+                let arrived: Vec<&V::Step> = back.iter().chain(steps).collect();
+                let unseen = r.recent.iter().enumerate().filter(|(_, a)| a.seq > base && a.client == r.client);
+                let taken = unseen.filter(|(i, a)| {
+                    let since: Vec<&V::Step> = r.recent.iter().skip(i + 1).flat_map(|a| a.steps.iter()).collect();
+                    v.takes_along(&arrived, &a.steps, &since)
+                });
+                // Told as one, as changes lost to the same one are.
+                let taken: Vec<(u64, Arc<Vec<V::Step>>)> = taken.map(|(_, a)| (a.seq, a.steps.clone())).collect();
+                if let Some((first, _)) = taken.first() {
+                    let steps = taken.iter().flat_map(|(_, s)| s.iter().cloned()).collect();
+                    r.lost_open = false;
+                    r.note_lost(steps, *first, Vec::new(), Vec::new(), false, Cuts::default());
+                    r.lost_open = false;
+                }
             }
             r.seq = seq;
             let applied = applied.map(|(back, steps)| {
