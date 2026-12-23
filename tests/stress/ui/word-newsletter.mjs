@@ -1,6 +1,6 @@
 // A newsletter in two columns never has text under its boxes, however it's typed in: one across both columns, one
 // over the section above, one at the top of a page a table goes on on, and two in the other column than their paragraph.
-// PDF=… and SHOT=… save the exported PDF and pictures of the pages, to look at.
+// PDF=… saves the exported PDF, to look at.
 // node tests/stress/ui/word-newsletter.mjs
 import JSZip from 'jszip'
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -77,6 +77,5 @@ await page.waitForFunction(() => window.__fake.files.has('/fake/newsletter.pdf')
 const size = await page.evaluate(() => window.__fake.files.get('/fake/newsletter.pdf').length)
 check('it exports to a PDF', size > 1000, `${size} bytes`)
 if (process.env.PDF) writeFileSync(process.env.PDF, Buffer.from(await page.evaluate(() => Array.from(window.__fake.files.get('/fake/newsletter.pdf')))))
-if (process.env.SHOT) for (let i = 0; i < pages.length; i++) await page.locator(`.docx-page[data-page-index="${i}"]`).screenshot({ path: `${process.env.SHOT}-${i + 1}.png` })
 
 await done(browser, logs)

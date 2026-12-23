@@ -1605,10 +1605,7 @@ impl UnitStream {
                     continue;
                 }
             }
-            // (It can be on the page without its text.)
-            let own = |l: &&Line| l.section == si;
-            let anchor = lines.iter().filter(own).find(|l| (l.block, l.line) >= (k, w.line)).or_else(|| lines.iter().rfind(own));
-            let column = anchor.map(|l| l.column);
+            let column = lines.iter().find(|l| l.section == si && (l.block, l.line) >= (k, w.line)).map(|l| l.column);
             for g in &w.gaps {
                 let (x, y) = ((g.x.0 + 0.5, g.x.1 - 0.5), (g.y.0 + 1.0, g.y.1 - 1.0));
                 for l in lines.iter().filter(|l| l.at.meets(x, y)) {
