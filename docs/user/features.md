@@ -19,6 +19,10 @@ Besides `.docx`, `.pptx` and `.xlsx`, Writan opens macro-enabled files (`.docm`,
 - **A template opens as a new document**, as in Office. The first save asks where to put it, and the template stays as it was. To change a template, open it, make the changes, pick **Save As** and save over it.
 - **A slide show opens for editing**, like a presentation.
 
+### Old PowerPoint files
+
+A PowerPoint 97–2003 `.ppt` opens converted to `.pptx`, with its backgrounds, slide masters, shapes, pictures, tables, text formatting, links, speaker notes and comments. The first save asks where to put the new `.pptx`, and the `.ppt` stays as it was. [What it leaves out](limitations.md) is listed with the other limits.
+
 ## Find and replace
 
 ⌘F finds text in the document in front of you. ⌃H (Ctrl+H on Windows and Linux) opens find with a **Replace with** field, or click the arrow at the left of the find box. **Replace** changes the highlighted match and moves to the next; **All** (⌘↩) changes every one. This works in Word documents, PowerPoint presentations, Excel workbooks, CSV files, Markdown and text files. PDFs can be searched but not replaced.
