@@ -387,7 +387,7 @@ fn alike_attrs(a: &[Attr], b: &[Attr]) -> bool {
 /// Whether text or paragraphs were put in `base` to make `now`, and nothing taken out.
 fn typed(base: &Element, now: &Element) -> bool {
     // (Marking text deleted takes it out.)
-    let stays = |b: &Piece, now: Option<&Piece>| now.is_some_and(|n| n.deleted() == b.deleted());
+    let stays = |b: &Piece, now: Option<&Piece>| now.is_some_and(|n| n.is_in("del") == b.is_in("del"));
     let more = |b: &[Piece], n: &[Piece]| n.len() > b.len() && kept(b, n).iter().zip(b).all(|(k, b)| stays(b, k.map(|k| &n[k])));
     if now.is(ns::W, "t") {
         let (b, n) = (base.text(), now.text());
@@ -461,17 +461,24 @@ fn children_merged<'a>(b: &'a [Node], o: &'a [Node], t: &'a [Node], twice: bool)
 /// first and the last change counts as replaced.
 const MOST_COMPARED: usize = 1 << 20;
 
-/// Where each of some pieces is in what they changed into, if it's still there. Of the same letters side by
-/// side, such as one in a link and one typed before it, that's the one that looks as it did.
+/// Where each of some pieces is in what they changed into, if it's still there. The same letter can be there
+/// more than once, such as in a link and typed before it, or deleted and in what was put in instead. It's the
+/// one that looks as it did, or else the one that keeps the most letters together that looked the same:
+/// accepting or rejecting changes takes or leaves all of one.
 fn kept(from: &[Piece], to: &[Piece]) -> Vec<Option<usize>> {
+    let count = |all: &[Option<usize>]| all.iter().flatten().count();
     let any = lined_up(from, to, |a, b| a.same(b));
     let alike = lined_up(from, to, |a, b| a.same(b) && a.looks_like(b));
-    let count = |all: &[Option<usize>]| all.iter().flatten().count();
     if count(&alike) == count(&any) {
-        alike
-    } else {
-        any
+        return alike;
     }
+    let accepted = lined_up(from, to, |a, b| a.same(b) && (b.is_in("del") || !a.is_in("del")));
+    let rejected = lined_up(from, to, |a, b| a.same(b) && (b.is_in("ins") || !a.is_in("ins")));
+    let splits = |all: &[Option<usize>]| {
+        (1..from.len()).filter(|&i| all[i - 1].is_some() != all[i].is_some() && from[i - 1].looks_like(&from[i])).count()
+    };
+    let most = count(&any);
+    [any, accepted, rejected].into_iter().filter(|all| count(all) == most).min_by_key(|all| splits(all)).unwrap_or_default()
 }
 
 /// The most of some pieces that are in others too, in order: where each is there.
@@ -634,9 +641,9 @@ impl<'a> Piece<'a> {
         }
     }
 
-    /// Whether it's marked deleted.
-    fn deleted(&self) -> bool {
-        matches!(self, Piece::Letter(.., Look { within: [.., Some(_)], .. }))
+    /// Whether it's a letter in one of the [`HOLDERS`].
+    fn is_in(&self, holder: &str) -> bool {
+        matches!(self, Piece::Letter(.., look) if look.within.iter().flatten().any(|e| e.local == *holder))
     }
 
     /// The name of the element it is, if it's one.
@@ -727,7 +734,7 @@ fn joined(pieces: &[Piece]) -> Vec<Node> {
                 let mut r = Element::new(ns::W, "r");
                 r.attrs = look.attrs.to_vec();
                 r.children.extend(look.props.map(|l| Node::Element(l.clone())));
-                let name = if run[0].deleted() { "delText" } else { "t" };
+                let name = if run[0].is_in("del") { "delText" } else { "t" };
                 for part in run.chunk_by(|a, b| a.mark().is_none() && b.mark().is_none()) {
                     r.push(part[0].mark().cloned().unwrap_or_else(|| {
                         let text: String = part.iter().filter_map(|p| if let Piece::Letter(c, ..) = p { Some(*c) } else { None }).collect();
@@ -901,6 +908,15 @@ mod tests {
             // One accepts what the other types in, and formats what the other takes out.
             (ins(4, &t("ab")), t("ab"), ins(4, &t("ab")) + &ins(5, &t("y")), Some(t("ab") + &ins(5, &t("y")))),
             (t("abc"), bold("abc"), t("a") + &del(5, "bc"), Some(bold("a") + &del(5, "bc").replace("<w:r>", "<w:r><w:rPr><w:b/></w:rPr>"))),
+            // One accepts or rejects a word put in instead of another, as the other one deletes or types in it.
+            (del(4, "cat") + &ins(5, &t("cart")), t("cart"), del(4, "cat"), Some(String::new())),
+            (
+                del(4, "cat") + &ins(5, &t("cart")),
+                t("cart"),
+                del(4, "cat") + &ins(5, &t("cxart")),
+                Some(t("c") + &ins(5, &t("x")) + &t("art")),
+            ),
+            (ins(5, &t("cart")) + &del(4, "cat"), t("cat"), ins(5, &t("cxart")) + &del(4, "cat"), Some(ins(5, &t("x")) + &t("cat"))),
             // Two delete the same text, which goes once.
             (t("abc"), del(4, "ab") + &t("c"), t("a") + &del(5, "bc"), Some(del(4, "ab") + &del(5, "c"))),
             // The letter put in is the one outside the link.
