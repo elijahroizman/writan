@@ -3,6 +3,7 @@
 // absolutely placed DOM. Built as one HTML string per page, which is the quickest way to make
 // a few thousand elements.
 
+import { dashes } from './dashes'
 import { host } from './host'
 import { mediaOf, pictureOf } from './media'
 import { darkPage, pageColor, subscribePageColors } from './pageColors'
@@ -239,8 +240,11 @@ const n = (v: number) => (Math.round(v * 100) / 100).toString()
 /** Pictures' URLs by media id. */
 export type MediaUrl = (id: string) => string | undefined
 
-const dashAttr = (dash: string | undefined, q: string) =>
-  dash === 'dash' || dash === 'dashed' ? ` stroke-dasharray=${q}6 4${q}` : dash === 'dot' || dash === 'sysDot' || dash === 'dotted' ? ` stroke-dasharray=${q}1.5 3${q}` : ''
+/** A line's dashes, as an attribute in quotes `q`. SVG draws a line with no width given 1 wide. */
+const dashAttr = (dash: string | undefined, width: number | undefined, q: string) => {
+  const lengths = dashes(dash, width || 1)
+  return lengths.length ? ` stroke-dasharray=${q}${lengths.map(n).join(' ')}${q}` : ''
+}
 
 /** A mask over a layer, drawn as SVG. */
 const mask = (it: { w: number; h: number }, svg: string) =>
@@ -285,7 +289,7 @@ function castHtml(it: Extract<PaintItem, { t: 'group' }>, media: MediaUrl): stri
   const box = it.round && `%3Crect x=%22${n(it.round[0])}%22 y=%22${n(it.round[0])}%22 width=%22${n(it.w - 2 * it.round[0])}%22 height=%22${n(it.h - 2 * it.round[0])}%22 rx=%22${n(it.round[1])}%22 ry=%22${n(it.round[2])}%22/%3E`
   const paths = it.items.map((p) =>
     p.t === 'path'
-      ? `%3Cpath transform=%22translate(${n(p.x)} ${n(p.y)})%22 d=%22${esc(p.d)}%22${p.fill ? '' : ' fill=%22none%22'}${p.stroke ? ` stroke=%22currentColor%22 stroke-width=%22${n(p.sw ?? 0)}%22${dashAttr(p.dash, '%22')}` : ''}/%3E`
+      ? `%3Cpath transform=%22translate(${n(p.x)} ${n(p.y)})%22 d=%22${esc(p.d)}%22${p.fill ? '' : ' fill=%22none%22'}${p.stroke ? ` stroke=%22currentColor%22 stroke-width=%22${n(p.sw ?? 0)}%22${dashAttr(p.dash, p.sw, '%22')}` : ''}/%3E`
       : '',
   )
   return (
@@ -316,7 +320,7 @@ function layerCss(it: Extract<PaintItem, { t: 'group' }>): string {
     return css + mask(it, `%3Cfilter id=%22f%22%3E%3CfeGaussianBlur stdDeviation=%22${n(it.soft / 4)}%22/%3E%3C/filter%3E%3Cmask id=%22m%22%3E%3Cpath fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%22${n(it.soft)}%22 d=%22${d}%22/%3E%3C/mask%3E%3Cg filter=%22url(%23f)%22%3E%3Cpath mask=%22url(%23m)%22 fill=%22%23fff%22 d=%22${d}%22/%3E%3C/g%3E`) + ';clip-path:inset(1px)'
   }
   if (!it.sw) return `${css};clip-path:path('${esc(it.path)}')`
-  return css + mask(it, `%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%22${n(it.sw)}%22${dashAttr(it.dash, '%22')} d=%22${esc(it.path)}%22/%3E`)
+  return css + mask(it, `%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%22${n(it.sw)}%22${dashAttr(it.dash, it.sw, '%22')} d=%22${esc(it.path)}%22/%3E`)
 }
 
 /**
@@ -345,15 +349,19 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
         out += `<div class="rc${line ? ' ik' : ''}" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px${it.fill ? `;background:${esc(it.fill)}` : ''}"></div>`
         break
       case 'line': {
-        const dash = it.dash && /^(solid|dashed|dotted|double|groove|ridge|inset|outset|none|hidden)$/.test(it.dash) ? it.dash : 'solid'
-        if (Math.abs(it.y1 - it.y2) < 0.01) {
+        // A border has only CSS's dashes. DrawingML's are drawn as SVG.
+        const css = it.dash && /^(solid|dashed|dotted|double|groove|ridge|inset|outset|none|hidden)$/.test(it.dash) ? it.dash : undefined
+        const lengths = dashAttr(it.dash, it.w, '"')
+        const border = !!css || !lengths
+        const dash = css ?? 'solid'
+        if (border && Math.abs(it.y1 - it.y2) < 0.01) {
           const x = Math.min(it.x1, it.x2)
           out += `<div class="ln-h" style="left:${n(x)}px;top:${n(it.y1 - it.w / 2)}px;width:${n(Math.abs(it.x2 - it.x1))}px;border-top:${n(it.w)}px ${dash} ${esc(it.color)}"></div>`
-        } else if (Math.abs(it.x1 - it.x2) < 0.01) {
+        } else if (border && Math.abs(it.x1 - it.x2) < 0.01) {
           const y = Math.min(it.y1, it.y2)
           out += `<div class="ln-v" style="left:${n(it.x1 - it.w / 2)}px;top:${n(y)}px;height:${n(Math.abs(it.y2 - it.y1))}px;border-left:${n(it.w)}px ${dash} ${esc(it.color)}"></div>`
         } else {
-          out += `<svg class="pa"><line x1="${n(it.x1)}" y1="${n(it.y1)}" x2="${n(it.x2)}" y2="${n(it.y2)}" stroke="${esc(it.color)}" stroke-width="${n(it.w)}"/></svg>`
+          out += `<svg class="pa"><line x1="${n(it.x1)}" y1="${n(it.y1)}" x2="${n(it.x2)}" y2="${n(it.y2)}" stroke="${esc(it.color)}" stroke-width="${n(it.w)}"${lengths}/></svg>`
         }
         break
       }
@@ -386,7 +394,7 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
         break
       }
       case 'path': {
-        const dash = dashAttr(it.dash, '"')
+        const dash = dashAttr(it.dash, it.sw, '"')
         const fill = esc((it.fill && tint) || it.fill || 'none')
         const stroke = esc((it.stroke && tint) || it.stroke || 'none')
         // A path drawn as text (an equation) says so before its fill, for dark pages (pageColors.ts), and so does one in a shadow.
