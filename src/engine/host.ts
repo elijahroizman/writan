@@ -143,7 +143,7 @@ function usableFont(font: string) {
 async function requestFont(font: string): Promise<FontFace[]> {
   try {
     const waiting = new Set([...document.fonts].filter((face) => face.status !== 'loaded'))
-    return waiting.size ? (await document.fonts.load(font)).filter((face) => waiting.has(face)) : []
+    return (await document.fonts.load(font)).filter((face) => waiting.has(face))
   } catch {
     return []
   }
