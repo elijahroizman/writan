@@ -9,4 +9,4 @@ mod write;
 
 pub use props::{patch_para_props, patch_run_props, read_para_props, read_run_props, read_shading, toggle, val, write_color, PPR, RPR};
 pub use read::{read, read_blocks_in, read_blocks_to_show, read_inlines_in};
-pub use write::{default_styles, write, write_blocks};
+pub use write::{declare_para_ids, default_styles, write, write_blocks};

@@ -51,14 +51,10 @@ pub fn write(doc: &Document) -> Result<Package> {
     for b in blocks {
         write_block(b, &mut ctx, &mut els)?;
     }
-    // Paragraph ids (`w14:paraId`) are declared once, on the root, as Word does, and marked
-    // ignorable for readers that don't know them.
-    if els.iter().any(uses_w14) {
-        declare_ignorable(&mut root, "w14", ns::W14);
-    }
     let body = root.child_or_insert(ns::W, "body");
     let at = body.children.iter().position(|n| matches!(n, Node::Element(e) if e.is(ns::W, "sectPr"))).unwrap_or(body.children.len());
     body.children.splice(at..at, els.into_iter().map(Node::Element));
+    declare_para_ids(&mut root);
 
     let Ctx { rels, out, .. } = ctx;
     rels.finish(&mut out.pkg);
@@ -66,6 +62,14 @@ pub fn write(doc: &Document) -> Result<Package> {
     put_if_changed(&mut out.pkg, &main, XmlDoc::new(root), &main_type)?;
     doc.properties.write(&mut out.pkg)?;
     Ok(std::mem::take(&mut out.pkg))
+}
+
+/// Declares paragraph ids (`w14:paraId`) once, on a part's root, as Word does, and marks them
+/// ignorable for readers that don't know them, if a paragraph in the part has one.
+pub fn declare_para_ids(root: &mut Element) {
+    if root.elements().any(|el| uses_w14(el) || el.elements().any(uses_w14)) {
+        declare_ignorable(root, "w14", ns::W14);
+    }
 }
 
 /// Whether a paragraph in `el` (a paragraph or a table) has a `w14:` attribute.

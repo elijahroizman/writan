@@ -405,7 +405,9 @@ impl WordView {
         }
         let notes = &mut word_mut(&mut self.doc).notes;
         notes.push(Note { kind, id: id.to_string(), blocks });
-        notes.len() - 1
+        let note = notes.len() - 1;
+        self.assign_story_ids(StoryId::Note(note), true);
+        note
     }
 
     pub(super) fn note_index(&self, kind: NoteKind, id: &str) -> Option<usize> {

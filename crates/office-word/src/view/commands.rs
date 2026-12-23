@@ -466,9 +466,9 @@ impl WordView {
 
     /// Notes what was changed in a story everywhere but in the history.
     fn made(&mut self, story: StoryId, mut splices: Vec<Splice>) -> Vec<WStep> {
+        // New paragraphs get their ids now, so undo and the others keep them (history.rs).
+        self.give_new_paragraphs_ids(story, &mut splices);
         if story == StoryId::Body {
-            // New paragraphs get their ids now, so undo and the others keep them (history.rs).
-            self.give_new_paragraphs_ids(&mut splices);
             for s in &splices {
                 self.dirty.note(s, false);
                 self.spell_dirty.note(s, false);
@@ -657,7 +657,8 @@ impl WordView {
                 let done = collab::undoing(self, e.undoes.clone(), |v| v.shared_replay(steps.clone(), whole));
                 let same = |(a, b): (&WStep, &WStep)| matches!((a, b), (WStep::Text(_, a), WStep::Text(_, b)) if a.container == b.container && a.index == b.index && a.inserted == b.inserted);
                 if done.len() != steps.len() || !done.iter().zip(&steps).all(same) {
-                    caret = done.last().and_then(super::collab::caret_after);
+                    let there = |s: &&WStep| matches!(s, WStep::Text(story, _) if *story == to.0);
+                    caret = done.last().filter(there).and_then(super::collab::caret_after);
                 }
                 // What puts the document back as it is now, wherever that is.
                 let mut kept = if undo { done.iter().rev().map(WStep::inverse).collect() } else { done.clone() };
@@ -2068,8 +2069,8 @@ impl WordView {
             let before = (self.story, self.sel.clone());
             for step in &mut steps {
                 self.redo_step(step);
-                if let WStep::Text(StoryId::Body, splice) = step {
-                    self.give_new_paragraphs_ids(std::slice::from_mut(splice));
+                if let WStep::Text(story, splice) = step {
+                    self.give_new_paragraphs_ids(*story, std::slice::from_mut(splice));
                 }
                 self.note_step(step, false);
             }
@@ -3054,10 +3055,12 @@ impl WordView {
         // The part was just written without the formatting, so saving writes it again with it.
         w.read.0.push(crate::Story { kind, part: part.clone(), blocks: vec![Block::Paragraph(Paragraph::default())] });
         w.headers.push(crate::Story { kind, part, blocks: vec![Block::Paragraph(Paragraph { mark, ..Default::default() })] });
+        let story = w.headers.len() - 1;
+        self.assign_story_ids(StoryId::Story(story), true);
         self.story_cache.clear();
         self.dirty = super::Dirty::Full;
         self.stale = true;
-        Some(w.headers.len() - 1)
+        Some(story)
     }
 }
 
