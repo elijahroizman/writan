@@ -124,12 +124,13 @@ pub enum Spacing {
     AtLeast(f64),
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TabKind {
     Left,
     Center,
     Right,
-    Decimal,
+    /// The text's first mark like this one goes at the stop, or its end when it has none.
+    Decimal(char),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -300,7 +301,7 @@ impl ParaSpec {
             Spacing::AtLeast(v) => (2u8, v.to_bits()).hash(&mut h),
         }
         for t in &self.tabs {
-            (t.pos.to_bits(), t.kind as u8, t.leader).hash(&mut h);
+            (t.pos.to_bits(), t.kind, t.leader).hash(&mut h);
         }
         self.label.as_ref().map(|l| (&l.text, l.style)).hash(&mut h);
         (self.mark, self.line_gap, self.rtl, self.nowrap, self.grid.map(f64::to_bits)).hash(&mut h);
@@ -1134,6 +1135,8 @@ impl Builder<'_, '_, '_> {
     }
 
     fn place_tab(&mut self, p: &Piece, style: StyleId) {
+        // The text after a tab before this one takes its place first: the next stop is past it.
+        self.resolve_tabs();
         let Tab { pos: stop, kind, leader } = self.next_stop(self.x);
         // A stop that's set can be past the right indent, up to the margin: a contents entry's page
         // number, with the text kept clear of the numbers.
@@ -1145,7 +1148,6 @@ impl Builder<'_, '_, '_> {
             self.start_line(false);
             return self.place_tab(p, style);
         }
-        self.resolve_tabs();
         let width = if kind == TabKind::Left { (stop - self.x).max(0.0) } else { 0.0 };
         if kind != TabKind::Left {
             self.pending_tabs.push((self.frags.len(), stop, kind));
@@ -1161,6 +1163,7 @@ impl Builder<'_, '_, '_> {
             let tab_x = self.frags[index].x;
             let want = match kind {
                 TabKind::Center => stop - after / 2.0,
+                TabKind::Decimal(mark) => stop - self.before_mark(index + 1, mark).unwrap_or(after),
                 _ => stop - after,
             };
             let width = (want - tab_x).max(0.0);
@@ -1172,6 +1175,23 @@ impl Builder<'_, '_, '_> {
             }
             self.x = x;
         }
+    }
+
+    /// How wide the frags from `from` on are, up to the first `mark` in them.
+    fn before_mark(&mut self, from: usize, mark: char) -> Option<f64> {
+        let mut before = 0.0;
+        for f in &self.frags[from..] {
+            let shown = match &f.kind {
+                FragKind::Text(s) => Some((*s, &self.spec.text[f.start as usize..f.end as usize])),
+                FragKind::Atomic { text, style, .. } => Some((*style, text.as_str())),
+                _ => None,
+            };
+            if let Some((style, number)) = shown.and_then(|(s, t)| Some((s, &t[..t.find(mark)?]))) {
+                return Some(before + self.ctx.width(style, number));
+            }
+            before += f.width;
+        }
+        None
     }
 
     /// Puts a finished line's frags in bidi order, then mirrors a right-to-left paragraph's
@@ -1910,6 +1930,34 @@ mod tests {
         spec.tabs = vec![right];
         let l = layout(&mut ctx, &spec, 200.0);
         assert!(l.lines.len() > 1 && l.lines[0].frags.iter().all(|f| f.x + f.width <= 165.0 + 0.01));
+    }
+
+    #[test]
+    fn each_tab_goes_to_a_stop_of_its_own() {
+        let (mut host, mut measure, mut styles, s) = setup();
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        // A header: left, centered at 100 and right-aligned at 200. Letters are 5 px wide.
+        let mut spec = ParaSpec::plain("ab\tcd\tef", s);
+        spec.tabs = vec![Tab { pos: 100.0, kind: TabKind::Center, leader: None }, Tab { pos: 200.0, kind: TabKind::Right, leader: None }];
+        let l = layout(&mut ctx, &spec, 200.0);
+        let x: Vec<f64> = l.lines[0].frags.iter().filter(|f| matches!(f.kind, FragKind::Text(_))).map(|f| f.x).collect();
+        assert_eq!((l.lines.len(), x), (1, vec![0.0, 95.0, 190.0]));
+    }
+
+    #[test]
+    fn a_decimal_tab_lines_up_the_points() {
+        let (mut host, mut measure, mut styles, s) = setup();
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        let mut start = |text: &str, mark: char| {
+            let mut spec = ParaSpec::plain(text, s);
+            spec.tabs = vec![Tab { pos: 100.0, kind: TabKind::Decimal(mark), leader: None }];
+            layout(&mut ctx, &spec, 200.0).lines[0].frags[1].x
+        };
+        // Letters are 5 px wide. A number without a point ends at the stop.
+        assert_eq!(
+            [start("\t3.14159", '.'), start("\t1,234.5", '.'), start("\t1.234,5", ','), start("\t42", '.')],
+            [95.0, 75.0, 75.0, 90.0]
+        );
     }
 
     #[test]

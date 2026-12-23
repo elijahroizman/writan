@@ -329,6 +329,8 @@ pub(crate) struct ShapedText {
     pub width: f64,
     pub ascent: f64,
     pub descent: f64,
+    /// Some of it is in no font there is, and drawn as a placeholder.
+    pub missing: bool,
     clusters: Vec<Cluster>,
     // Keep all clusters' glyphs together, rather than allocating once per character.
     glyphs: Vec<Glyph>,
@@ -638,7 +640,7 @@ impl<'a> Fonts<'a> {
         spacing: f64,
         allow_fast_path: bool,
     ) -> Result<ShapedText, String> {
-        let mut shaped = ShapedText { width: 0., ascent: 0., descent: 0., clusters: Vec::new(), glyphs: Vec::new() };
+        let mut shaped = ShapedText { width: 0., ascent: 0., descent: 0., missing: false, clusters: Vec::new(), glyphs: Vec::new() };
         if text.is_empty() {
             return Ok(shaped);
         }
@@ -763,6 +765,22 @@ impl<'a> Fonts<'a> {
         })
     }
 
+    /// Every glyph of shaped text: where the middle of its cluster is, on the cluster's first one,
+    /// then its face, itself, where it goes and its scale.
+    #[allow(clippy::type_complexity)]
+    pub fn outline(&self, shaped: &ShapedText, each: &mut dyn FnMut(Option<f64>, &rustybuzz::Face<'_>, GlyphId, [f64; 2], f64)) {
+        for cluster in &shaped.clusters {
+            let FontSlot::Loaded(font) = &self.slots[cluster.font] else { continue };
+            let glyphs = &shaped.glyphs[cluster.glyphs.clone()];
+            let start = glyphs.iter().map(|g| g.x).fold(f64::MAX, f64::min);
+            let end = glyphs.iter().map(|g| g.x + g.nominal_advance).fold(f64::MIN, f64::max);
+            for (i, g) in glyphs.iter().enumerate() {
+                let middle = (i == 0).then_some((start + end) / 2.0);
+                each(middle, &font.face, g.gid, [g.x, g.y], cluster.size / f64::from(font.face.units_per_em()));
+            }
+        }
+    }
+
     fn shape_run(&mut self, text: &str, run: Run, size: f64, rtl: bool, spacing: f64, shaped: &mut ShapedText) {
         let FontSlot::Loaded(font) = &mut self.slots[run.style.font] else {
             unreachable!("shape_run called for unloaded font slot");
@@ -803,7 +821,7 @@ impl<'a> Fonts<'a> {
             rustybuzz::shape_with_plan(&font.face, plan, buffer)
         };
         let infos = result.glyph_infos();
-        let ShapedText { width: cursor, clusters, glyphs, .. } = shaped;
+        let ShapedText { width: cursor, clusters, glyphs, missing, .. } = shaped;
         clusters.reserve(infos.len());
         glyphs.reserve(infos.len());
         let positions = result.glyph_positions();
@@ -833,6 +851,7 @@ impl<'a> Fonts<'a> {
                         advance = i32::from(font.face.glyph_hor_advance(replacement).unwrap_or(0));
                     }
                     actual = true;
+                    *missing = true;
                 }
                 let nominal = f64::from(font.face.glyph_hor_advance(GlyphId(gid)).unwrap_or(0)) * unit;
                 let cid = font.remapper.remap(gid);
