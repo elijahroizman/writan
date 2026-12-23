@@ -67,7 +67,7 @@ async function look(machine: Machine, path: string | null): Promise<Place> {
   // One shared folder can be inside another.
   const documents = found.some((f) => f) ? [...new Map(found.flatMap((f) => f ?? []).map((d) => [d.path, d])).values()] : null
   // A paired computer answers with links resolved, so what's in a linked folder has another path than was asked for.
-  const elsewhere = at && entries.length > 0 && !entries[0].path.startsWith(at)
+  const elsewhere = at && entries.length > 0 && !isIn(entries[0].path, at.replace(/[\\/]+$/, ''))
   return { path: elsewhere ? dirname(entries[0].path) : at, entries, documents }
 }
 
@@ -223,7 +223,7 @@ function Browse({ machine }: { machine: Machine }) {
   )
 }
 
-/** The folders a place's documents were looked for in: itself, or each shared one with its name. A drive's `D:\\` counts as `D:`. */
+/** The folders a place's documents were looked for in: itself, or each shared one with its name. A drive's `D:\` counts as `D:`. */
 const basesOf = (place: Place | null) =>
   (place?.path ? [{ path: place.path, name: '' }] : (place?.entries ?? [])).map(({ path, name }) => ({ base: path.replace(/[\\/]+$/, ''), name }))
 const isIn = (path: string, base: string) => path.startsWith(base) && /[\\/]/.test(path[base.length] ?? '')
