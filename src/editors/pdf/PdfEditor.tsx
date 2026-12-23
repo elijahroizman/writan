@@ -260,8 +260,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const recoveryOpsRef = useRef(tab.recoveryOps)
   recoveryOpsRef.current = tab.recoveryOps
   const isDocDirty = () => history.current.dirty || fieldsDirty.current || recoveredDirtyRef.current
-  /** What's being typed in a form field: the page's `nth`. It can be off the screen, after a crash or when it's scrolled away. */
-  const typing = useRef<{ key: number; nth: number; annot: Annot; text: string } | null>(null)
+  /** What's being typed in a form field: the page's `nth`. It can be off the screen, when it's scrolled away or `back` from a crash and not shown yet. */
+  const typing = useRef<{ key: number; nth: number; annot: Annot; text: string; back?: boolean } | null>(null)
   const isUnsaved = () => isDocDirty() || inFlightOpsRef.current > 0 || !!typing.current
   /** The file was damaged and opened repaired (recover.ts): saving it writes the repaired file, not the bytes it came from. */
   const repairedRef = useRef(false)
@@ -452,7 +452,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           if (storeRef.current !== s) return
           const annot = annots.filter((a) => a.field)[nth]
           if (annot?.field?.kind === 'text') {
-            typing.current = { key: page.key, nth, annot, text }
+            typing.current = { key: page.key, nth, annot, text, back: true }
             openAt(tab.id, index, (annot.box.y - 100) / page.height)
           }
           useWorkspace.setState((st) => ({ tabs: st.tabs.map((t) => (t.id === tab.id ? { ...t, openEntry: undefined } : t)) }))
@@ -1038,21 +1038,24 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         })
       },
       typing: (index, nth, annot, text) => {
-        const key = keyAt(index)
-        const same = typing.current?.key === key && typing.current.nth === nth
+        const same = !!typingIn(index, nth)
         if (text === null) {
           if (!same) return
           typing.current = null
         } else {
           if (!same) finishTyping()
-          typing.current = { key, nth, annot, text }
+          typing.current = { key: keyAt(index), nth, annot, text }
         }
         markDirty(tab.id, isUnsaved())
       },
       typedIn: (index, nth) => {
-        const at = typing.current
-        if (at?.key !== keyAt(index) || at.nth !== nth) return null
-        return { text: at.text, focus: useWorkspace.getState().activeId === tab.id && canAutoFocusEditor() && !isEditable(document.activeElement) }
+        const at = typingIn(index, nth)
+        if (!at) return null
+        // Scrolled back to, only when nothing else has the keyboard since.
+        const free = document.activeElement === document.body || (at.back && !isEditable(document.activeElement))
+        const focus = !!free && useWorkspace.getState().activeId === tab.id && canAutoFocusEditor()
+        if (focus) at.back = false
+        return { text: at.text, focus }
       },
       signField: (index, annot) => {
         void signIntoRef.current(keyAt(index), annot)
@@ -1073,12 +1076,22 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     [perform, run, refreshDirty],
   )
 
+  const typingIn = (index: number, nth: number) => {
+    const at = typing.current
+    return at?.nth === nth && indexOfKey(at.key) === index ? at : null
+  }
   /** Puts what's being typed in its field, when that's off the screen or doesn't have the keyboard. */
   const finishTyping = () => {
     const at = typing.current
     typing.current = null
     const index = at ? indexOfKey(at.key) : -1
     if (at && index >= 0) actions.setField(index, at.annot, { text: at.text })
+  }
+
+  /** They went to something else, which a field that's off the screen doesn't notice. One back from a crash waits until they've seen it. */
+  const leaveField = (to?: Element) => {
+    const at = typing.current
+    if (at && !at.back && to?.getAttribute('data-annot') !== at.annot.id) finishTyping()
   }
 
   // Highlights cover exactly the selected glyphs: one quad per line, saved as standard Highlight
@@ -1746,6 +1759,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     }
     commitInk()
     openNote.current?.()
+    leaveField()
     let shown = false
     const timer = window.setTimeout(async () => {
       setAwake(false)
@@ -2106,7 +2120,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         {ocrProgress && <span className="faint" title="Recognizing the text of scanned pages so it can be found and selected"> · Reading scans {ocrProgress.done}/{ocrProgress.total}</span>}
       </span>
     ) : undefined}>
-      <div ref={stageRef} className={`pdf-stage tool-${tool} ${hasForm && showFields ? 'show-fields' : ''}`}>
+      <div ref={stageRef} className={`pdf-stage tool-${tool} ${hasForm && showFields ? 'show-fields' : ''}`} onFocus={(e) => leaveField(e.target)}>
         {store && (
           <Viewer ref={viewer} store={store} pages={pages} awake={awake} onPageChange={onPageChange} onZoomChange={onZoomChange} renderPage={renderPage} positionKey={tab.id} />
         )}
