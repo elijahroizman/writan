@@ -97,26 +97,37 @@ const watch = (page) => page.evaluate(() => {
       check(`${name} shows whole from the first paint`, shown.length > 0 && shown.every((t) => t.includes(word)), JSON.stringify(shown))
     }
     check('it is fetched once', fetched.length === 1, fetched.join(', '))
-    // With no document open for a while the engine starts afresh, without its second file.
-    const [name, , word] = KINDS[0]
-    const memory = await page.evaluate(() => {
-      window.__oldDoc = window.__docxEditor.module
-      return window.__oldDoc.hasOnDemand()
-    })
+  } finally {
+    await done(browser, logs)
+  }
+}
+
+// With no document open for a while the engine starts afresh, without its second file.
+{
+  const { browser, page, logs } = await launch({ init })
+  try {
+    // Before the page loads: this clock can't cancel a timer it didn't start.
     await page.clock.install()
-    await page.evaluate(() => {
+    await start(page)
+    const [name, bytes, word] = KINDS[0]
+    await put(page, [['/docs/again.docx', bytes]])
+    await open(page, '/docs/again.docx')
+    await shows(page, word)
+    const had = await page.evaluate(() => {
+      window.__module = window.__docxEditor.module
       const ws = window.__workspace.useWorkspace.getState()
       for (const tab of [...ws.tabs]) ws.closeTab(tab.id)
+      return window.__module.hasOnDemand()
     })
+    await page.waitForFunction(() => !window.__docxEditor && !document.querySelector('.docx-page-content'))
     await page.clock.runFor(35_000)
-    const stopped = await page.evaluate(() => !window.__oldDoc.hasOnDemand())
-    await page.clock.resume()
-    check('an engine nothing uses is dropped with its second file', memory && stopped, `${memory} ${stopped}`)
-    await page.evaluate(() => window.__shown.splice(0))
-    await open(page, `/docs/${name}.docx`)
+    const has = await page.evaluate(() => window.__module.hasOnDemand())
+    check('an engine nothing uses is dropped with its second file', had && !has, `${had} ${has}`)
+    await watch(page)
+    await open(page, '/docs/again.docx')
     await shows(page, word)
-    const again = await page.evaluate(() => window.__shown.filter((t) => t.includes('Before')))
-    check('and the next document has it again, from the first paint', again.length > 0 && again.every((t) => t.includes(word)), JSON.stringify(again))
+    const shown = await page.evaluate(() => window.__shown.filter((t) => t.includes('Before')))
+    check(`and the next document with ${name} has it again, from the first paint`, shown.length > 0 && shown.every((t) => t.includes(word)), JSON.stringify(shown))
   } finally {
     await done(browser, logs)
   }

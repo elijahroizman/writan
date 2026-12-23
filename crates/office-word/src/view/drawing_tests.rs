@@ -371,6 +371,25 @@ fn charts_are_drawn_and_other_objects_leave_a_box() {
     assert!(drawn_text(&items, (0.0, 0.0)).iter().any(|t| t.2 == "Apples"), "{items:?}");
     let boxes = items.iter().filter(|i| matches!(i, Item::Group { items, .. } if matches!(&items[..], [Item::Path { dash: "dash", .. }])));
     assert_eq!(boxes.count(), 1);
+
+    // It's kept as drawn while the text is edited, and drawn again when the fonts change.
+    // From the first label, since what's typed before the chart moves all of it.
+    let labels = |items: &[Item]| {
+        let mut text = drawn_text(items, (0.0, 0.0));
+        text.retain(|t| t.2 != "Typed");
+        let first = text[0].0;
+        text.into_iter().map(|t| (display::r(t.0 - first), t.1, t.2)).collect::<Vec<_>>()
+    };
+    v.insert_text("Typed");
+    let before = labels(&v.paint(&mut host, 0).items);
+    let mut fresh = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    fresh.insert_text("Typed");
+    assert_eq!(before, labels(&fresh.paint(&mut host, 0).items));
+    let mut wide = FixedMeasurer { advance: 0.9, ..Default::default() };
+    v.fonts_changed();
+    let after = labels(&v.paint(&mut wide, 0).items);
+    assert_eq!(before.len(), after.len());
+    assert_ne!(before, after, "the labels were placed by the old font");
 }
 
 #[test]

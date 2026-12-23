@@ -16,8 +16,10 @@ use super::draw::{Boxed, SlideCtx};
 const CAPACITY: usize = 16;
 const MAX_ENTRY_BYTES: usize = 512 * 1024;
 
+/// Charts and SmartArt as last drawn, for one document while it's open: its parts, fonts and theme
+/// have to stay the same.
 #[derive(Default)]
-pub(super) struct Graphics {
+pub struct Graphics {
     kinds: VecDeque<(u64, bool)>,
     charts: VecDeque<(u64, Item)>,
     diagrams: VecDeque<(u64, Arc<Vec<Frame>>)>,
@@ -41,7 +43,7 @@ fn remember<T>(entries: &mut VecDeque<(u64, T)>, key: u64, value: T) {
 }
 
 impl Graphics {
-    pub fn is_chart(&mut self, doc: &Document, part: Option<&str>, content: &FrameContent) -> bool {
+    pub(super) fn is_chart(&mut self, doc: &Document, part: Option<&str>, content: &FrameContent) -> bool {
         let FrameContent::Raw { xml, chart_part, edits } = content else { return false };
         let Some(pkg) = doc.package.as_ref() else { return false };
         let Some(target) = chart_part.clone().or_else(|| pptx::chart_target(pkg, part?, xml)) else { return false };
@@ -56,7 +58,7 @@ impl Graphics {
         valid
     }
 
-    pub fn chart(
+    pub(super) fn chart(
         &mut self,
         sctx: &SlideCtx,
         target: &str,
@@ -83,7 +85,7 @@ impl Graphics {
         Some(item)
     }
 
-    pub fn diagram(&mut self, pkg: &Package, part: &str, data: &Element, size: (Emu, Emu)) -> Arc<Vec<Frame>> {
+    pub(super) fn diagram(&mut self, pkg: &Package, part: &str, data: &Element, size: (Emu, Emu)) -> Arc<Vec<Frame>> {
         // The data relationship is local to the containing part. The fallback
         // layout also depends on the original frame extent.
         let rid = data.child(ns::DGM, "relIds").and_then(|e| e.attr_ns(ns::R, "dm"));
