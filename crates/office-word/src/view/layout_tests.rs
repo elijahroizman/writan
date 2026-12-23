@@ -1419,3 +1419,18 @@ fn random_documents_lay_out_the_same_after_edits_and_cover_nothing() {
         }
     });
 }
+
+#[test]
+fn an_edit_beside_what_floats_levels_columns_as_opening_does() {
+    use office_engine::pos::{Path, Pos};
+    // The paragraph goes around something in level columns, and has as many lines after the edit.
+    let (bytes, _) = random_document(&mut random(978), false, true);
+    let (mut v, mut host) = laid_out(&bytes);
+    v.set_selection(Selection::caret(Pos::new(Path::top(12), 40)));
+    v.insert_text("more words in it ");
+    let parts = |v: &WordView| v.pages.iter().flat_map(Page::parts).collect::<Vec<_>>();
+    v.layout(&mut host);
+    let typed = parts(&v);
+    v.layout_full(&mut host);
+    assert_eq!(typed, parts(&v));
+}

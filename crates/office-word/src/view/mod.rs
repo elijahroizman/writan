@@ -2831,7 +2831,9 @@ fn relayout_in_place(
             if placing {
                 text_floats::place_as(ctx, cache, &mut new_box, prev);
             }
-            if was_cut || !block_matches_geometry(prev, &new_box, block, doc_has_notes) {
+            // (Going around the same, it can look as it did when it would go another way by itself.)
+            let around = matches!(prev, BlockBox::Para(p) if p.around.is_some());
+            if was_cut || around || !block_matches_geometry(prev, &new_box, block, doc_has_notes) {
                 same_breaks = false;
             }
             match (&*prev, &mut new_box) {
