@@ -3,6 +3,7 @@
 // for MCP without the DOM, and draws with the fonts the page has loaded, like the editor.
 
 import type { MediaCache, PaintItem, StyleSheet } from '../../engine/paint'
+import { drawShadows } from '../../engine/shadows'
 
 /** A box to mark on the picture with a label, in the drawing's pixels. */
 export interface Mark {
@@ -311,6 +312,7 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: Styles
         ctx.save()
         ctx.translate(x, baseline)
         ctx.scale(scale, 1)
+        drawShadows(ctx, style.shadows, ctx.getTransform().a / scale, () => ctx.fillText(it.text, 0, 0))
         if (style.outline) {
           ctx.strokeStyle = style.color
           ctx.lineWidth = style.outline

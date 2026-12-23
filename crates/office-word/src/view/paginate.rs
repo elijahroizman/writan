@@ -25,7 +25,7 @@ use office_engine::para::Gap;
 
 use super::resolve::emu_px;
 use super::units::*;
-use super::{NoteSlice, Page, WordView, NOTE_SEPARATOR};
+use super::{NoteSlice, Page, PagePart, WordView, NOTE_SEPARATOR};
 use crate::sections::Section;
 use crate::{word, NoteKind, StoryKind};
 
@@ -58,6 +58,8 @@ pub(crate) struct PageCheckpoint {
     /// The least place in the flow for it.
     pub(crate) least: f64,
     pub(crate) least_out: f64,
+    /// What the page's header could show from the text before the page.
+    pub(crate) refs: String,
     /// The page was filled again: something on it was in the way of text before it.
     pub(crate) again: bool,
     /// True for normal body-flowing pages; false for trailing notes-only or empty-section pages.
@@ -168,14 +170,26 @@ fn next_number(pages: &[Page], joins: bool) -> u32 {
 
 /// The number the page after `pages` shows in section `si`, or the last one's for a section going
 /// on under it: one more, unless it's the section's first page of its own and the section starts
-/// its numbers afresh. Odd and even pages go by it, as in Word.
-fn next_shown(pages: &[Page], si: usize, start: Option<u32>, joins: bool) -> u32 {
+/// its numbers afresh, or on an odd or an even page. Odd and even pages go by it, as in Word.
+fn next_shown(pages: &[Page], si: usize, section: &Section, joins: bool) -> u32 {
     // Whose page the last one is: what goes on it, in its next column or under it, joins it.
     let own = pages.iter().rev().find(|p| !p.joins).is_some_and(|p| p.section == si);
     match pages.last() {
         Some(p) if joins => p.shown,
         Some(p) if own => p.shown + 1,
-        last => start.unwrap_or(last.map_or(0, |p| p.shown) + 1),
+        last => {
+            let next = section.page_start.unwrap_or(last.map_or(0, |p| p.shown) + 1);
+            next + u32::from(last.is_some() && starts_on(section).is_some_and(|odd| next % 2 != odd))
+        }
+    }
+}
+
+/// What the number of a section's first page is by twos: 1 for an odd page, 0 for an even one.
+fn starts_on(section: &Section) -> Option<u32> {
+    match section.start.as_str() {
+        "oddPage" => Some(1),
+        "evenPage" => Some(0),
+        _ => None,
     }
 }
 
@@ -215,6 +229,37 @@ fn join_pages(split: &[Page]) -> Vec<Page> {
             }
             None => out.push(p.clone()),
         }
+    }
+    out
+}
+
+/// Puts an empty page before a section that starts on an odd or an even page when the one before it has a
+/// number of the same kind, as Word prints it.
+fn add_blanks(pages: Vec<Page>, view: &WordView) -> Vec<Page> {
+    let mut out: Vec<Page> = Vec::with_capacity(pages.len());
+    for mut p in pages {
+        let starts = |last: &&Page| last.last_part().section != p.section && starts_on(&view.sections[p.section].section).is_some();
+        if let Some(last) = out.last().filter(starts).filter(|last| last.shown % 2 == p.shown % 2) {
+            let part = last.last_part();
+            out.push(Page {
+                section: part.section,
+                number: last.number + 1,
+                shown: last.shown + 1,
+                top: part.bottom,
+                bottom: part.bottom,
+                content_bottom: part.bottom,
+                repeat: None,
+                header: None,
+                footer: None,
+                footnotes: Vec::new(),
+                endnotes: Vec::new(),
+                more: Vec::new(),
+                blank: true,
+                ..last.clone()
+            });
+        }
+        p.number = out.last().map_or(1, |l| l.number + 1);
+        out.push(p);
     }
     out
 }
@@ -373,6 +418,12 @@ struct Cutter<'a> {
     /// the page that's being filled.
     across: Vec<(f64, f64)>,
     reserve: f64,
+    /// Where the text can start and end on that page, for its header and footer as they are there, when they show
+    /// text from the page, and how often that has changed.
+    heads: Option<(f64, f64)>,
+    head_tries: u32,
+    /// What its header could show from the text before it ([`WordView::style_refs_before`]).
+    before: String,
     /// The last block that was looked at for that page, however often it's filled.
     read: usize,
     total: usize,
@@ -433,9 +484,25 @@ struct Frame {
     footer: Option<usize>,
     top: f64,
     bottom: f64,
-    /// The same without the section before it on the page.
+    /// The same without the section before it on the page, if one is.
     own: (f64, f64),
+    under: bool,
 }
+
+const NO_PART: PagePart = PagePart {
+    section: 0,
+    top: 0.0,
+    bottom: 0.0,
+    body_x: 0.0,
+    body_y: 0.0,
+    content_bottom: 0.0,
+    repeat: None,
+    notes_bottom: 0.0,
+    column: 0,
+    footnotes: (0, 0),
+    endnotes: (0, 0),
+    endnotes_y: 0.0,
+};
 
 impl Cutter<'_> {
     /// The frame of the page that `slot` is on.
@@ -443,7 +510,7 @@ impl Cutter<'_> {
         let joined = self.under.filter(|_| n == 0);
         let joins = joined.is_some() || col > 0;
         let s = &self.section;
-        let shown = next_shown(&self.pages, self.si, s.page_start, joins);
+        let shown = next_shown(&self.pages, self.si, s, joins);
         // Files keep even pages' headers and footers when the document stops using them.
         let even = shown.is_multiple_of(2) && self.view.extras.even_headers;
         let kind = if n == 0 && s.title_page {
@@ -454,16 +521,82 @@ impl Cutter<'_> {
             "default"
         };
         let [header, footer] = [0, 1].map(|k| self.stories[k].iter().find(|(ty, _)| ty == kind).map(|(_, i)| *i));
+        let own = match self.heads.filter(|_| self.page.as_ref().is_some_and(|p| p.0 == n)) {
+            Some(heads) => heads,
+            None => {
+                // What they show there isn't known yet: what the text before it says.
+                let section = self.section.clone();
+                let top = self.pages[self.from..].last().map_or(0.0, |p| p.bottom);
+                let part = PagePart { section: self.si, top, bottom: top, ..self.pages.last().map_or(NO_PART, Page::part) };
+                self.between(&section, [header, footer], &[part], self.next.at.0 + usize::from(self.next.at.1 > 0))
+            }
+        };
+        let (top, bottom) = joined.map_or(own, |j| (j.y, j.bottom));
+        Frame { joins, number: next_number(&self.pages, joins), shown, header, footer, top, bottom, own, under: joined.is_some() }
+    }
+
+    /// Where the text can start and end between this header and footer on a page made of `parts`, with this many of
+    /// the section's blocks in their place.
+    fn between(&mut self, s: &Section, [header, footer]: [Option<usize>; 2], parts: &[PagePart], placed: usize) -> (f64, f64) {
+        // (A page has the header and footer of the section it starts with.)
+        let si = parts.first().map_or(self.si, |p| p.section);
         let (top, header_y) = (emu_px(s.margin_top), emu_px(s.header));
         let (bottom, footer_y, height) = (emu_px(s.margin_bottom), emu_px(s.footer), emu_px(s.page_height));
         let mut reach = |story: Option<usize>, margin: f64, from: f64| {
-            let h = self.view.story_height_cached(self.host, story, self.si);
+            let h = self.view.story_height_on(self.host, story, si, parts, placed);
             margin.max(if h > 0.0 { from + h } else { 0.0 })
         };
         let top = reach(header, top, header_y);
-        let own = (top, (height - reach(footer, bottom, footer_y)).max(top + 24.0));
-        let (top, bottom) = joined.map_or(own, |j| (j.y, j.bottom));
-        Frame { joins, number: next_number(&self.pages, joins), shown, header, footer, top, bottom, own }
+        (top, (height - reach(footer, bottom, footer_y)).max(top + 24.0))
+    }
+
+    /// Whether the header and footer of the page that's been filled are as high as its text left room for, with what
+    /// they say there. If not, it has to be filled again.
+    fn heads_fit(&mut self, frame: &Frame) -> bool {
+        let Some(at) = self.page.as_ref().map(|p| p.1).filter(|_| self.head_tries < 3) else { return true };
+        if frame.under {
+            // It's the header of the section before. When what's under that makes it higher than there's room for, it
+            // takes a page of its own.
+            let first = self.pages[..at].iter().rposition(|p| !p.joins).unwrap_or(0);
+            let Some(page) = self.pages.get(first).filter(|_| first < at) else { return true };
+            let (section, stories) = (page.section, [page.header, page.footer]);
+            if !stories.iter().flatten().any(|&s| self.view.style_index.has(s)) {
+                return true;
+            }
+            let room = (page.body_y - page.repeat.map_or(0.0, |r| r.1), page.notes_bottom);
+            let parts: Vec<PagePart> = self.pages[first..].iter().map(Page::part).collect();
+            let section = self.view.sections[section].section.clone();
+            let now = self.between(&section, stories, &parts, self.stream.next_block);
+            if now.0 <= room.0 + 0.01 && now.1 >= room.1 - 0.01 {
+                return true;
+            }
+            (self.under, self.moved_on) = (None, true);
+            return false;
+        }
+        if ![frame.header, frame.footer].iter().flatten().any(|&s| self.view.style_index.has(s)) {
+            return true;
+        }
+        let parts: Vec<PagePart> = self.pages[at..].iter().map(Page::part).collect();
+        let section = self.section.clone();
+        let now = self.between(&section, [frame.header, frame.footer], &parts, self.stream.next_block);
+        if (now.0 - frame.own.0).abs() < 0.01 && (now.1 - frame.own.1).abs() < 0.01 {
+            return true;
+        }
+        self.head_tries += 1;
+        // (When less room takes away the text that needed it, the room stays.)
+        let most = (now.0.max(frame.own.0), now.1.min(frame.own.1));
+        if self.head_tries > 1 && most == frame.own {
+            return true;
+        }
+        self.heads = Some(if self.head_tries > 1 { most } else { now });
+        false
+    }
+
+    /// What the text before the page that starts at `next` says that its header can show.
+    fn refs(&self) -> String {
+        let top = self.pages[self.from..].last().map_or(0.0, |p| p.bottom);
+        let part = PagePart { section: self.si, top, bottom: top, ..self.pages.last().map_or(NO_PART, Page::part) };
+        self.view.style_refs_before(part, self.next.at.0 + usize::from(self.next.at.1 > 0))
     }
 
     fn flow(&self) -> &FlowLayout {
@@ -501,6 +634,7 @@ impl Cutter<'_> {
             column: slot.0 as u32,
             more: Vec::new(),
             joins: frame.joins,
+            blank: false,
         });
     }
 
@@ -574,7 +708,12 @@ impl Cutter<'_> {
     fn fill(&mut self) -> Filled {
         let start = self.next.clone();
         let (slot, ncols) = (start.slot, self.columns.len());
+        if self.page.as_ref().is_none_or(|p| p.0 != slot.1) {
+            (self.heads, self.head_tries) = (None, 0);
+        }
         let frame = self.frame(slot);
+        // (Its other columns have the same.)
+        self.heads = Some(frame.own);
         let placing = self.stream.sheet.is_some();
         if self.page.as_ref().is_none_or(|p| p.0 != slot.1) {
             self.page = Some((slot.1, self.pages.len(), start.clone()));
@@ -586,6 +725,7 @@ impl Cutter<'_> {
             let later = self.later.iter().find(|l| l.page == slot.1).map_or(&[][..], |l| &l.drawings);
             self.stream.new_page(paper, inherited, later);
             (self.reserve, self.read) = (0.0, 0);
+            self.before = self.refs();
         }
         let across = !self.across.is_empty();
         let column = self.column(slot);
@@ -837,22 +977,30 @@ impl Cutter<'_> {
         let read = self.stream.units.get(cut.max(i)).map_or(self.total.saturating_sub(1), |u| u.block);
         self.read = self.read.max(self.stream.sheet.as_ref().map_or(read, |s| s.read.max(read)));
         let end = if placing { floats::height(&self.flow().blocks) } else { self.flow().height };
-        let next_top = match next {
-            Some(u) => u.top,
-            None if ends.is_some() => last.map_or(top, |u| u.bottom),
-            None => end.max(content),
-        };
         // (A table that floats is on the page its anchor is on: the next starts below that.)
         let anchor = last.and_then(|u| match &self.flow().blocks[u.block] {
             BlockBox::Table(t) => t.anchor,
             _ => None,
         });
+        let next_top = match next {
+            Some(u) => u.top,
+            None if ends.is_some() => last.map_or(top, |u| u.bottom),
+            // (A frame can be the last of a section, with nothing after it.)
+            None => anchor.map_or(end, |a| end.max(a + 0.2)).max(content),
+        };
         let at = next.map_or((self.total, 0), |u| (u.block, u.sub));
         let spot = if placing && has_next { self.stream.spot(&self.view.sections[self.si].flow, cut) } else { None };
         // (Drawings above the line they're placed from can be on this page without it.)
         let same = |u: &Unit| cut > 0 && u.sub > 0 && self.stream.units[cut - 1].text.0 == u.text.0;
         let line = next.map(|u| (u.block, if u.sub == 0 { 0 } else { u.text.0 + usize::from(same(u)) }));
-        if ends.is_none() && some && self.pages.len() > self.from && top >= end - 0.01 && !self.broke && floor == f64::MIN {
+        if ends.is_none()
+            && some
+            && self.pages.len() > self.from
+            && next_top <= top + 0.01
+            && top >= end - 0.01
+            && !self.broke
+            && floor == f64::MIN
+        {
             // (Nothing left but trailing spacing after a page that ended on the last line takes no page.)
             return Filled::End;
         }
@@ -893,6 +1041,7 @@ impl Cutter<'_> {
             spot_out: spot,
             least: start.least,
             least_out: least,
+            refs: self.before.clone(),
             again: self.stream.sheet.as_ref().is_some_and(|s| s.tries > 0) || self.moved_on && slot.1 == 0,
             is_body_page: true,
             is_endnote_page: false,
@@ -902,6 +1051,14 @@ impl Cutter<'_> {
         self.next = Start { slot: to, at, spot, carry, going, least };
         self.broke = broke;
         if to.1 != slot.1 || ends.is_none() {
+            if !self.heads_fit(&frame) {
+                self.stream.fill_again();
+                self.back_to_page();
+                if frame.under {
+                    self.page = None;
+                }
+                return Filled::Again;
+            }
             if across && !self.notes_across(&frame) {
                 self.stream.fill_again();
                 self.back_to_page();
@@ -1010,7 +1167,7 @@ impl Cutter<'_> {
     fn reuse(&mut self, page: &Page, cp: &PageCheckpoint, endnotes: bool) {
         let mut p = page.clone();
         p.number = next_number(&self.pages, p.joins);
-        p.shown = next_shown(&self.pages, self.si, self.section.page_start, p.joins);
+        p.shown = next_shown(&self.pages, self.si, &self.section, p.joins);
         if !endnotes {
             p.endnotes.clear();
         }
@@ -1037,7 +1194,7 @@ impl Cutter<'_> {
     /// Whether the pages from `old` on would come out as they did, as far as the page before them goes.
     fn same_from(&self, old: &PageCheckpoint, page: &Page, under: Option<Join>, level: Option<usize>, even: bool) -> bool {
         let (start, slot) = (&self.next, self.next.slot);
-        let shown = next_shown(&self.pages, self.si, self.section.page_start, page.joins);
+        let shown = next_shown(&self.pages, self.si, &self.section, page.joins);
         (!even || (shown ^ page.shown).is_multiple_of(2))
             // In the same column, on a page whose place in the section counts the same.
             && old.slot.0 == slot.0
@@ -1048,6 +1205,8 @@ impl Cutter<'_> {
             && (self.across.is_empty() || slot.0 == 0)
             // (What a note goes on from can be laid out another way.)
             && self.widths_before(&start.carry) == old.widths
+            && self.refs() == old.refs
+            && (slot.0 == 0 || old.refs.is_empty())
             // (Text that goes on from the column before depends on what was in its way there.)
             && (self.stream.sheet.is_none() || start.at.1 == 0 && start.going.is_empty() && old.going_in.is_empty() && slot.0 == 0)
             && start.least == 0.0
@@ -1383,6 +1542,7 @@ fn non_body_checkpoint(
         spot_out: None,
         least: 0.0,
         least_out: 0.0,
+        refs: String::new(),
         again: false,
         is_body_page: false,
         is_endnote_page: false,
@@ -1424,10 +1584,10 @@ pub(super) fn paginate_incremental(
         (pages, cache) = paginate_sections(view, host, None, None, &later);
     }
     cache.later = later;
-    if !pages.iter().any(|p| p.joins) {
+    if !pages.iter().any(|p| p.joins) && !view.sections.iter().any(|s| starts_on(&s.section).is_some()) {
         return (pages, cache);
     }
-    let joined = join_pages(&pages);
+    let joined = add_blanks(join_pages(&pages), view);
     cache.split_pages = Some(pages);
     (joined, cache)
 }
@@ -1545,9 +1705,11 @@ fn paginate_sections(
         joins.push(join);
         let old_placed = old_cache.placed.get(si).cloned().unwrap_or_default();
         let old_over = old_cache.over.get(si).cloned().unwrap_or_default();
+        // The first page's header can show text from before the section.
+        let refs = || view.style_refs_before(PagePart { section: si, ..NO_PART }, 0);
+        let same_join = same_join && (view.style_index.is_empty() || old_sec_cps.first().is_some_and(|cp| cp.refs == refs()));
         let same_join = same_join && (join.is_none() || si == 0 || old_cache.placed.get(si - 1) == placed.last());
-        let page_start = section.page_start;
-        let shown = |pages: &[Page], joins: bool| next_shown(pages, si, page_start, joins);
+        let shown = |pages: &[Page], joins: bool| next_shown(pages, si, &section, joins);
         let start_parity_ok = old_sec_pages.first().is_some_and(|p| !has_even_hf || (shown(&pages, p.joins) ^ p.shown).is_multiple_of(2));
 
         let sec_start_page = pages.len();
@@ -1600,6 +1762,9 @@ fn paginate_sections(
             columns,
             across: section.note_boxes().into_iter().map(|(x, w)| (emu_px(section.margin_left + x), emu_px(w).max(24.0))).collect(),
             reserve: 0.0,
+            heads: None,
+            head_tries: 0,
+            before: String::new(),
             read: 0,
             total: total_blocks,
             pages: std::mem::take(&mut pages),
@@ -1652,7 +1817,10 @@ fn paginate_sections(
                 let mut keep = old_sec_cps.iter().zip(old_sec_pages).take_while(read).count();
                 // (What's placed on a page is known only from its first column on, and level columns are
                 // made as one.)
-                while (placing || c.balances() || !c.across.is_empty()) && keep > 0 && old_sec_cps[keep - 1].next.0 > 0 {
+                while (placing || c.balances() || !c.across.is_empty() || !c.view.style_index.is_empty())
+                    && keep > 0
+                    && old_sec_cps[keep - 1].next.0 > 0
+                {
                     keep -= 1;
                 }
                 for (old_p, old_cp) in old_sec_pages[..keep].iter().zip(&old_sec_cps[..keep]) {
@@ -1744,7 +1912,7 @@ fn paginate_sections(
         if is_last_section && need_endnotes && !endnotes.is_empty() {
             let y0 = c.pages.last().map_or(0.0, |p| p.body_y + p.content_bottom - p.top + NOTE_SEPARATOR);
             let first_room = c.pages.last().map_or(0.0, |p| p.notes_bottom - notes_height(p) - y0).max(0.0);
-            let next_extra_even = shown(&c.pages, false).is_multiple_of(2);
+            let next_extra_even = next_shown(&c.pages, si, &c.section, false).is_multiple_of(2);
             let first_extra_slot = (c.next.slot.0, c.next.slot.1 == 0, c.under.filter(|_| c.next.slot.1 == 0));
             let can_reuse_slices = old_cache.endnotes.as_ref().is_some_and(|ce| {
                 !super::uneven(&c.section)
@@ -1855,6 +2023,7 @@ fn paginate_sections(
             column: 0,
             more: Vec::new(),
             joins: false,
+            blank: false,
         });
         checkpoints.push(non_body_checkpoint(0, Vec::new(), Vec::new(), (0, 0), (0, 1)));
         if section_page_counts.is_empty() {

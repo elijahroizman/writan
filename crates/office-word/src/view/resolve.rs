@@ -11,10 +11,10 @@ use office_core::model::{Align, Block, Document, Inline, LineSpacing, ParaProps,
 use office_core::symbols;
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
-use office_engine::flow::{self, BorderLine, Cache, CellLook, FlowLayout, Keep, Resolver, TableLook};
+use office_engine::flow::{self, BlockBox, BorderLine, Cache, CellLook, FlowLayout, Keep, Resolver, TableLook};
 use office_engine::para::{self, Ctx, FrameSide, Item, ItemKind, Label, ParaFrame, ParaSpec, Spacing, StyleId, Tab};
 use office_engine::pos::{blocks_at, Path};
-use office_engine::style::TextStyle;
+use office_engine::style::{Shadow, TextStyle};
 use office_engine::{text, FxHashMap};
 
 use super::extras::{Border, Borders, Extras, ParaExtras, RunExtras, TableLookStyle};
@@ -233,7 +233,15 @@ impl<'a> WordResolver<'a> {
         // Word's default puts it just over the text.
         let base_px = base.size.map_or(14.67, |s| s.points() * 96.0 / 72.0);
         let raise = half_points("hpsRaise").map_or(base_px, |v| v * 2.0 / 3.0);
-        Some(para::Ruby { inline, text, style, raise })
+        let align = ruby.path(ns::W, &["rubyPr", "rubyAlign"]).and_then(|e| e.attr_ns(ns::W, "val"));
+        let align = match align {
+            Some("left") => para::RubyAlign::Left,
+            Some("right") => para::RubyAlign::Right,
+            Some("distributeLetter") => para::RubyAlign::Letters,
+            Some("distributeSpace") => para::RubyAlign::Space,
+            _ => para::RubyAlign::Center,
+        };
+        Some(para::Ruby { inline, text, style, raise, align })
     }
 
     /// [`Self::style`] with the shading, border and the rest of [`RunExtras`] the text has.
@@ -242,7 +250,14 @@ impl<'a> WordResolver<'a> {
         let shading = run.shading.as_ref().and_then(Option::as_ref).filter(|_| props.highlight.is_none());
         let frame = run.border.as_ref().and_then(border_line);
         let RunExtras { spacing, raise, scale, outline, .. } = *run;
-        let plain = spacing.is_none_or(|v| v == 0.0) && raise.is_none_or(|v| v == 0.0) && scale.is_none_or(|v| v == 1.0);
+        // A glow is as strong at the letters as it can be, and a shadow without size or color is none.
+        let effects = [run.glow.as_ref(), run.glow.as_ref(), run.shadow.as_ref()].into_iter().flatten();
+        let shadows: Vec<Shadow> = effects
+            .map(|e| Shadow { x: e.x, y: e.y, blur: e.blur, color: paint_color(self.theme(), &e.color) })
+            .filter(|s| s.x != 0.0 || s.y != 0.0 || s.blur > 0.0)
+            .collect();
+        let plain =
+            shadows.is_empty() && spacing.is_none_or(|v| v == 0.0) && raise.is_none_or(|v| v == 0.0) && scale.is_none_or(|v| v == 1.0);
         if shading.is_none() && frame.is_none() && plain && outline != Some(true) && run.art.is_none() {
             return id;
         }
@@ -259,6 +274,7 @@ impl<'a> WordResolver<'a> {
                 (_, line) => s.stroke = line,
             }
         }
+        s.shadows = shadows;
         if let Some(c) = shading {
             let behind = paint_color(self.theme(), c);
             s.highlight = Some(behind);
@@ -292,7 +308,8 @@ impl<'a> WordResolver<'a> {
             let q = self.sibling(path, delta)?;
             let other = self.extras.para(self.para_style_id(q).as_deref(), q.origin.get().and_then(|o| o.child(ns::W, "pPr")));
             let shaded = fill.is_some() && other.shading == extras.shading;
-            (other.borders == extras.borders && indents(q) == indents(p) && (shaded || !bare)).then_some(shaded)
+            (other.borders == extras.borders && other.frame == extras.frame && indents(q) == indents(p) && (shaded || !bare))
+                .then_some(shaded)
         };
         let next = joins(1);
         let joins_previous = joins(-1).is_some();
@@ -404,8 +421,13 @@ impl<'a> WordResolver<'a> {
     }
 
     fn para_style_id(&self, p: &Paragraph) -> Option<String> {
-        p.props.style.clone().or_else(|| word(self.doc)?.styles.default_of(StyleKind::Paragraph).map(|s| s.id.clone()))
+        style_of(self.doc, p)
     }
+}
+
+/// The id of a paragraph's style.
+pub(super) fn style_of(doc: &Document, p: &Paragraph) -> Option<String> {
+    p.props.style.clone().or_else(|| word(doc)?.styles.default_of(StyleKind::Paragraph).map(|s| s.id.clone()))
 }
 
 /// The style of the numbers beside lines: Word's Line Number style, over the document's defaults.
@@ -949,6 +971,10 @@ impl WordResolver<'_> {
 }
 
 impl Resolver for WordResolver<'_> {
+    fn frame(&mut self, ctx: &mut Ctx, cache: &mut Cache, path: &Path, block: &Block, width: f64) -> Option<BlockBox> {
+        self.frame_box(ctx, cache, path, block, width)
+    }
+
     fn preview(&mut self, ctx: &mut Ctx, cache: &mut Cache, path: &Path, blocks: &[Block], width: f64) -> FlowLayout {
         let prefix = [self.label_prefix, &path.0].concat();
         let mut resolver = WordResolver {
@@ -1207,10 +1233,11 @@ impl WordResolver<'_> {
                         continue;
                     }
                     let rpr = r.origin.get().and_then(|o| o.child(ns::W, "rPr"));
-                    let plain = !rpr.is_some_and(|e| {
-                        RUN_EXTRAS.iter().any(|x| e.child(ns::W, x).is_some())
-                            || e.child(ns::W14, "textFill").or(e.child(ns::W14, "textOutline")).is_some()
-                    });
+                    let effect = |e: &Element| {
+                        let known = |x: &str| matches!(x, "shadow" | "glow" | "textFill" | "textOutline");
+                        e.elements().any(|x| x.in_ns(ns::W14) && known(x.local.as_str()))
+                    };
+                    let plain = !rpr.is_some_and(|e| RUN_EXTRAS.iter().any(|x| e.child(ns::W, x).is_some()) || effect(e));
                     if let (Some((style, cs, is_rtl)), true) =
                         (base_default, plain && r.props.is_empty() && r.link.is_none() && (self.specs.hide_markup || r.tracked.is_empty()))
                     {

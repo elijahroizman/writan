@@ -24,6 +24,8 @@ pub struct TableFloat {
     pub align: (f64, f64),
     /// Room to keep between it and the text: top, right, bottom, left.
     pub gaps: [f64; 4],
+    /// Text goes through it, as if it weren't there.
+    pub through: bool,
 }
 
 impl TableFloat {
@@ -194,7 +196,7 @@ pub fn bottom_of(p: &ParaBox, i: usize) -> f64 {
     p.y + p.layout.lines[i].top + p.layout.lines[i].height
 }
 
-/// What a table that floats at (`x`, `y`) puts in the way, down to `bottom`.
+/// What a table that floats with its top at `y` puts in the way, down to `bottom`.
 pub fn around_table(t: &TableBox, y: f64, bottom: f64) -> Gap {
     let [above, right, below, left] = t.floats.as_deref().map_or([0.0; 4], |f| f.gaps);
     Gap { x: (t.x - left, t.x + t.width + right), y: (y - above, bottom + below), table: true, at: None, after: 0 }
@@ -233,7 +235,9 @@ pub fn settle(
         place(ctx, cache, blocks, i, None, larger_spacing, &gaps, float, width);
         match &blocks[i] {
             BlockBox::Table(t) if t.anchor.is_some() => {
-                gaps.push(around_table(t, t.y, t.y + t.height));
+                if t.floats.as_deref().is_some_and(|f| !f.through) {
+                    gaps.push(around_table(t, t.y, t.y + t.height));
+                }
                 if t.floats.as_deref().is_some_and(|f| !f.y_on_paper) {
                     lowest = lowest.max(t.y + t.height);
                 }
@@ -255,7 +259,8 @@ pub fn settle(
 /// The top of what table `i` is anchored to, when it floats there: the next block that doesn't.
 pub fn anchor(blocks: &[BlockBox], i: usize, larger_spacing: bool) -> f64 {
     let (y, after, _) = placed_above(blocks, i);
-    let on = blocks[i + 1..].iter().find(|b| !matches!(b, BlockBox::Table(t) if t.floats.is_some()));
+    let on =
+        blocks[i + 1..].iter().find(|b| !matches!(b, BlockBox::Table(t) if t.floats.is_some()) && !matches!(b, BlockBox::Empty { .. }));
     let before = if let Some(BlockBox::Para(p)) = on { p.spec.space_before } else { 0.0 };
     y + if larger_spacing { after.max(before) } else { after + before }
 }
