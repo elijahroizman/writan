@@ -100,6 +100,10 @@ export interface AnnotationActions {
   /** Say why something wasn't done. */
   refuse(why: string): void
   setField(index: number, annot: Annot, value: { text: string } | { checked: boolean } | { option: number; selected?: boolean }): void
+  /** What's being typed in the page's `nth` field, before it's an answer (setField). Null once it's one, or dropped. */
+  typing(index: number, nth: number, annot: Annot, text: string | null): void
+  /** What was being typed in that field when a crash or scrolling took it off the screen, and whether it gets the keyboard again. */
+  typedIn(index: number, nth: number): { text: string; focus: boolean } | null
   /** A signature field was clicked. */
   signField(index: number, annot: Annot): void
   openLink(link: NonNullable<Annot['link']>): void
@@ -196,7 +200,7 @@ export const AnnotationLayer = memo(function AnnotationLayer({
   return (
     <div ref={layerRef} className={`annot-layer ${interactive ? '' : 'inert'}`}>
       {annots?.map((a) => {
-        const nth = a.field && fields++
+        const nth = a.field ? fields++ : -1
         if (a.link) {
           return (
             <a
@@ -217,7 +221,17 @@ export const AnnotationLayer = memo(function AnnotationLayer({
           // A signature field with a signature already on it lets clicks through to that picture.
           if (a.field.kind === 'signature' && annots.some((o) => o.type === PdfAnnotationSubtype.STAMP && covers(o.box, a.box))) return null
           // By its place among them: what's being typed stays when a field gets another name.
-          return <FormField key={`field ${nth}`} annot={a} unit={unit} onChange={(value) => actions.setField(indexRef.current, a, value)} onSign={() => actions.signField(indexRef.current, a)} />
+          return (
+            <FormField
+              key={`field ${nth}`}
+              annot={a}
+              unit={unit}
+              onChange={(value) => actions.setField(indexRef.current, a, value)}
+              onTyping={(text) => actions.typing(indexRef.current, nth, a, text)}
+              typedBefore={() => actions.typedIn(indexRef.current, nth)}
+              onSign={() => actions.signField(indexRef.current, a)}
+            />
+          )
         }
         if (!selectable || a.id === selectedId || a.type === PdfAnnotationSubtype.POPUP || isHidden(a)) return null
         const root = rootOf(annots, a)
@@ -389,11 +403,15 @@ function FormField({
   annot,
   unit,
   onChange,
+  onTyping,
+  typedBefore,
   onSign,
 }: {
   annot: Annot
   unit: number
   onChange(value: { text: string } | { checked: boolean } | { option: number; selected?: boolean }): void
+  onTyping(text: string | null): void
+  typedBefore(): { text: string; focus: boolean } | null
   onSign(): void
 }) {
   const f = annot.field!
@@ -403,6 +421,8 @@ function FormField({
   const atFocus = useRef('')
   /** The answer given here that the page hasn't been read with yet. */
   const sent = useRef<string | null>(null)
+  /** It opened with what was typed in it before, so `atFocus` is already what it showed without that. */
+  const reopened = useRef(false)
   useEffect(() => {
     sent.current = null
   }, [annot])
@@ -410,8 +430,24 @@ function FormField({
   // Once typed in, a field keeps its text whatever `defaultValue` says: show an answer given on another page.
   useEffect(() => {
     const el = text.current
-    if (el && el !== document.activeElement) el.value = f.value
+    if (!el || el === document.activeElement) return
+    el.value = f.value
+    if (!reopened.current) return
+    reopened.current = false
+    setFocused(false)
   }, [f.value])
+  useEffect(() => {
+    const el = text.current
+    const typed = el && !reopened.current && typedBefore()
+    if (!typed) return
+    reopened.current = true
+    atFocus.current = el.value
+    el.value = typed.text
+    setFocused(true)
+    // Its page can be some way off the screen, with the person scrolling past.
+    if (typed.focus) el.focus({ preventScroll: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   if (f.readOnly || f.kind === 'button' || f.kind === 'other') return null
   const style = pos(annot.box)
   if (f.kind === 'signature') {
@@ -485,11 +521,12 @@ function FormField({
     ref: text,
     spellCheck: nativeSpelling && !f.password,
     onFocus: (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-      atFocus.current = e.currentTarget.value
+      if (!reopened.current) atFocus.current = e.currentTarget.value
       setFocused(true)
     },
     onBlur: (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       setFocused(false)
+      reopened.current = false
       const { value } = e.currentTarget
       // Left as it was: an answer given on another page meanwhile stays.
       const now = sent.current ?? f.value
@@ -498,6 +535,11 @@ function FormField({
         sent.current = value
         onChange({ text: value })
       }
+      onTyping(null)
+    },
+    onInput: (e: React.FormEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      const { value } = e.currentTarget
+      onTyping(value === atFocus.current ? null : value)
     },
     onKeyDown: (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       if (e.key === 'Enter' && !f.multiline) e.currentTarget.blur()

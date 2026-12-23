@@ -62,7 +62,9 @@ type Anchor = { index: number; u: number; v: number; px: number; py: number }
 const MIN_SEEN = 24
 
 /** The page at the top of the view, how far down it, and the zoom, by `positionKey`. */
-const positions = new Map<string, { index: number; v: number; zoom: number }>()
+const positions = new Map<string, { index: number; v: number; zoom?: number }>()
+/** Has the next viewer with this key open there, at the zoom it would have anyway. */
+export const openAt = (positionKey: string, index: number, v: number) => void positions.set(positionKey, { index, v })
 
 /** Scrolling, virtualized list of pages with pinch zoom. Only pages near the window exist in the DOM. */
 export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, pages, awake, className, onPageChange, onZoomChange, renderPage, positionKey, rebuilt }, ref) {
@@ -188,7 +190,7 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
       restore.current = undefined
       const i = Math.min(back.index, layout.tops.length - 1)
       const anchor = { index: i, u: 0.5, v: back.v, px: el.clientWidth / 2, py: 0 }
-      if (Math.abs(back.zoom - layout.zoom) < 1e-6) a = anchor
+      if (back.zoom === undefined || Math.abs(back.zoom - layout.zoom) < 1e-6) a = anchor
       else {
         // The zoom comes first; the next layout puts the spot back.
         pendingAnchor.current = anchor
