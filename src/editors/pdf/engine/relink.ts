@@ -430,15 +430,19 @@ export function parse(bytes: Uint8Array) {
     }
     return [...seen].flatMap((num) => byNum.get(num) ?? [])
   }
-  /** The top fields of the widgets on `pageNums`, in order. */
-  const topFields = (pageNums: number[]) => {
+  /** The top fields of the widgets on `pageNums`, in order. With `named`, the highest that have a name: a field's full name starts there. */
+  const topFields = (pageNums: number[], named = false) => {
     const tops = new Set<number>()
     for (const num of pageNums) {
       for (const annot of listOf(get(dictOf(num) ?? { text: '', mask: '' }, 'Annots'))) {
         if (!WIDGET.test(dictOf(annot)?.mask ?? '')) continue
         let top = annot
-        for (let depth = 0, up = 0; depth < 64 && (up = refOf(get(dictOf(top)!, 'Parent'))) && dictOf(up); depth++) top = up
-        tops.add(top)
+        let first = 0
+        for (let depth = 0, up = annot; depth < 64 && up && dictOf(up); depth++, up = refOf(get(dictOf(top)!, 'Parent'))) {
+          top = up
+          if (named && nameOf(up) !== null) first = up
+        }
+        tops.add(first || top)
       }
     }
     return [...tops]
@@ -494,7 +498,7 @@ export function parse(bytes: Uint8Array) {
  * a top field whose name the document uses gets a new one, and it carries the source form's /DA
  * and /DR, with a font that has another font's name in the document renamed. `join` gives the
  * document as PDFium saves it, without its encryption. `names` are new names to give, by the old
- * ones, and `used` ones not to; the names given come back, and `fields` has all of them. Returns null
+ * ones, and the names given come back. Returns null
  * when there is nothing to change, and throws when the file isn't laid out that way, since
  * copying its pages would break their fields. `joined` says whether any fields came along to
  * join the form.
@@ -503,8 +507,8 @@ export function prepareImport(
   bytes: Uint8Array,
   pages?: ReadonlySet<number>,
   join?: () => Uint8Array,
-  { names = {}, used = new Set() }: { names?: Readonly<Record<string, string>>; used?: ReadonlySet<string> } = {},
-): { bytes: Uint8Array; joined: boolean; names: Record<string, string>; fields: string[] } | null {
+  names: Readonly<Record<string, string>> = {},
+): { bytes: Uint8Array; joined: boolean; names: Record<string, string> } | null {
   const p = parse(bytes)
   const { objects, dictOf, listOf } = p
 
@@ -523,7 +527,6 @@ export function prepareImport(
   // A field that came in with earlier inserted pages may still be marked, with its form's fonts.
   const marks = new Map<number, Text>()
   const newNames = new Map<string, string>()
-  const fields = new Set<string>()
   for (const o of near) {
     const d = dictOf(o.num)
     if (d?.mask.includes(`/${JOIN}`)) {
@@ -541,7 +544,7 @@ export function prepareImport(
       // The document's top field names, on its pages and in its /AcroForm (a deleted page's field
       // stays there), and the fonts its form has or will have once a save merges what earlier
       // inserts carry.
-      const listed = new Set(used)
+      const listed = new Set<string>()
       const fonts = new Map<string, string>()
       let known = true
       try {
@@ -556,7 +559,7 @@ export function prepareImport(
         }
         const form = q.resolve(q.catalog ? get(q.catalog, 'AcroForm') : undefined)
         addFonts(form && get(form, 'DR'))
-        for (const num of [...q.listOf(form && get(form, 'Fields')), ...q.topFields(q.pages())]) {
+        for (const num of [...q.listOf(form && get(form, 'Fields')), ...q.topFields(q.pages(), true)]) {
           const name = q.nameOf(num)
           if (name !== null) listed.add(name)
           addFonts(get(q.dictOf(num) ?? EMPTY, JOIN))
@@ -568,14 +571,11 @@ export function prepareImport(
       // that can clash with fields under another top field.
       const taken = (name: string) => !known || listed.has(name) || [...listed].some((n) => n.startsWith(name + '.') || name.startsWith(n + '.'))
       // Top fields of one name in the source are one field there, so they get one new name.
-      const own = new Set(tops.map(p.nameOf))
-      for (const num of tops) {
+      const named = p.topFields(pages ? p.pages().filter((n) => pages.has(n)) : p.pages(), true)
+      const own = new Set(named.map(p.nameOf))
+      for (const num of named) {
         const name = p.nameOf(num)
-        if (name === null) continue
-        if (!taken(name)) {
-          fields.add(name)
-          continue
-        }
+        if (name === null || !taken(name)) continue
         let to = newNames.get(name) ?? (Object.hasOwn(names, name) ? names[name] : undefined)
         if (to === undefined) {
           let k = 2
@@ -584,7 +584,6 @@ export function prepareImport(
           own.add(to)
         }
         newNames.set(name, to)
-        fields.add(to)
         put(dictOf(num)!, 'T', encodeString(to))
       }
 
@@ -694,7 +693,7 @@ export function prepareImport(
 
   // For a copy, only the page tree and what comes along, so PDFium has little to open. It's never encrypted (see `join`).
   const kept = pages && join && !p.encrypted && new Set([...near.map((o) => o.num), refOf(get(p.trailer, 'Root')), ...p.tree()])
-  return { bytes: rewrite(bytes, p, (o) => (o.dict && !o.dict.stream ? o.dict.text : undefined), kept || undefined), joined, names: Object.fromEntries(newNames), fields: [...fields] }
+  return { bytes: rewrite(bytes, p, (o) => (o.dict && !o.dict.stream ? o.dict.text : undefined), kept || undefined), joined, names: Object.fromEntries(newNames) }
 }
 
 /** The file again, each object (or `only` some) in its place with `textOf` its new dictionary, and a new cross-reference table. */
@@ -732,6 +731,35 @@ function concat(parts: Uint8Array[]) {
     at += p.length
   }
   return out
+}
+
+/**
+ * In a file PDFium saved, have each field on a page listed by the field above it. Undo brings a
+ * deleted page back with new objects for its fields, and only the old ones are listed. Those go with
+ * pagesRemoved, and a top field joins the form with joinFields.
+ */
+export function adoptFields(bytes: Uint8Array): Uint8Array {
+  try {
+    const p = parse(bytes)
+    const added = new Map<number, number[]>()
+    for (const page of p.pages()) {
+      for (let num of p.listOf(get(p.dictOf(page) ?? EMPTY, 'Annots'))) {
+        if (!WIDGET.test(p.dictOf(num)?.mask ?? '')) continue
+        for (let depth = 0, up = 0; depth < 64 && (up = refOf(get(p.dictOf(num) ?? EMPTY, 'Parent'))) && p.dictOf(up); depth++, num = up) {
+          const kids = added.get(up) ?? p.listOf(get(p.dictOf(up)!, 'Kids'))
+          if (!kids.includes(num)) added.set(up, [...kids, num])
+        }
+      }
+    }
+    if (!added.size) return bytes
+    for (const [num, kids] of added) {
+      const list = `[${kids.map((n) => `${n} ${p.byNum.get(n)?.gen ?? 0} R`).join(' ')}]`
+      put(p.dictOf(num)!, 'Kids', { text: list, mask: list })
+    }
+    return rewrite(bytes, p, (o) => (added.has(o.num) ? o.dict!.text : undefined))
+  } catch {
+    return bytes
+  }
 }
 
 /**

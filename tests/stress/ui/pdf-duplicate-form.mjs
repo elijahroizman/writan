@@ -70,6 +70,15 @@ const ghost = makePdf([
   '<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>',
   widget(700, '/FT /Tx /T (Name_2) /V (on no page) /DA (/H 12 Tf 0 g)'),
 ])
+/** Its field sits under one that has no name. */
+const nameless = makePdf([
+  '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DR << /Font << /H 5 0 R >> >> /DA (/H 12 Tf 0 g) >> >>',
+  '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [6 0 R] >>',
+  '<< /FT /Tx /DA (/H 12 Tf 0 g) /Kids [6 0 R] >>',
+  '<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>',
+  widget(700, '/T (Kid) /Parent 4 0 R'),
+])
 const plain = makePdf(['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>'])
 /** The page's text is in a font only the page tree names, in an object of its own or in place. */
 const inherits = (own) => {
@@ -100,7 +109,12 @@ function formOf(bytes) {
     const kids = get(d, 'Kids') ? p.listOf(get(d, 'Kids')) : [n]
     out[p.nameOf(n)] = [decodeString(get(d, 'V')?.text.trim() ?? '()'), kids.length, kids.every((k) => onPages.has(k))]
   }
-  return { fields: out, fonts: [...entries(p.resolve(get(p.resolve(get(form, 'DR')) ?? { text: '<<>>', mask: '<<>>' }, 'Font')) ?? { text: '<<>>', mask: '<<>>' }).keys()] }
+  const under = {}
+  for (const n of onPages) {
+    const d = p.dictOf(n)
+    if (get(d, 'Parent') && get(d, 'T')) under[p.nameOf(n)] = decodeString(get(d, 'V')?.text.trim() ?? '()')
+  }
+  return { fields: out, under, fonts: [...entries(p.resolve(get(p.resolve(get(form, 'DR')) ?? { text: '<<>>', mask: '<<>>' }, 'Font')) ?? { text: '<<>>', mask: '<<>>' }).keys()] }
 }
 
 const { browser, page, logs } = await launch({
@@ -228,10 +242,12 @@ try {
           const engine = [...window.__pdfEngines].at(-1)
           const bytes = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0)).buffer
           let { pages } = await engine.call('open', [bytes(file), ''])
+          let token
           for (const [method, at, extra] of steps) {
             const key = pages[at]?.key
             if (method === 'duplicate') pages = (await engine.call('duplicate', [key])).pages
-            else if (method === 'delete') pages = (await engine.call('deletePages', [[key]])).pages
+            else if (method === 'delete') ({ pages, token } = await engine.call('deletePages', [[key]]))
+            else if (method === 'restore') pages = await engine.call('restorePages', [token])
             else if (method === 'insert') pages = (await engine.call('insertPdfs', [at, [{ name: 'other.pdf', bytes: bytes(others[extra]) }]])).pages
             else if (method === 'type') {
               const field = (await engine.call('annotations', [key])).find((a) => a.field)
@@ -251,6 +267,11 @@ try {
   // A name the form has for a field that's on no page isn't used either.
   saved = formOf(await run(ghost, [['duplicate', 0], ['type', 1, 'copy'], ['duplicate', 0]]))
   assert.deepEqual(saved.fields, { Name: ['', 1, true], Name_2: ['on no page', 1, false], Name_3: ['copy', 1, true], Name_4: ['', 1, true] })
+  // Fields brought back by an undo are in the form again, and the old ones aren't, however they're stored.
+  saved = formOf(await run(across, [['type', 0, 'before'], ['delete', 0], ['restore'], ['type', 0, 'after'], ['duplicate', 0], ['type', 1, 'copy'], ['delete', 1], ['restore'], ['type', 1, 'copy after']]))
+  assert.deepEqual(saved.fields, { Both: ['after', 2, true], 'Second page': ['a secret', 1, true], Both_2: ['copy after', 1, true] })
+  saved = formOf(await run(nameless, [['duplicate', 0], ['type', 1, 'copy']]))
+  assert.deepEqual(saved.under, { Kid: '', Kid_2: 'copy' })
   // A deleted page's answers stay out of the file.
   const kept = await run(across, [['type', 1, 'gone too'], ['delete', 1], ['duplicate', 0]])
   assert.deepEqual(Object.keys(formOf(kept).fields).sort(), ['Both', 'Both_2'])
@@ -328,38 +349,76 @@ try {
   await duplicate(1, 2)
   await on1(2).locator('.form-field').first().waitFor()
   await type(2, 0, 'typed on the copy')
-  // Not Name_2, which the saved file's form still has.
-  await until(2, { Name_3: ['typed on the copy', true] })
+  await until(2, { Name_2: ['typed on the copy', true] })
   await page.waitForTimeout(1500)
   await page.reload()
   await on1(2).locator('.form-field').first().waitFor()
   assert.equal(await page.getByText('PDF recovery was incomplete').count(), 0)
-  await until(2, { Name_3: ['typed on the copy', true] }, 'the answer is back after a crash')
+  await until(2, { Name_2: ['typed on the copy', true] }, 'the answer is back after a crash')
   await until(1, { Name: ['', false] })
-  // Undone, saved in between and redone, the copy's fields still have the names the file knows.
+  // Redo brings back the very page undo took away, with its answers: as it was saved, the tab has
+  // nothing to save, and what's typed after that is kept, also through a crash.
   const redoFile = join(TMP, 'duplicate-redo.pdf')
   writeFileSync(redoFile, simple, 'latin1')
+  const dirty = () =>
+    page.evaluate(() => {
+      const s = window.__workspace.useWorkspace.getState()
+      return s.tabs.find((t) => t.id === s.activeId).dirty
+    })
+  const press = async (name, pages) => {
+    await view.getByRole('button', { name }).click()
+    await view.locator('.canvas-bar').getByText(`/ ${pages}`, { exact: true }).waitFor()
+  }
+  const jump = async (n) => {
+    await view.getByLabel('Page number').fill(String(n))
+    await page.keyboard.press('Enter')
+    await view.locator('.block, section', { hasText: `Page ${n}` }).first().waitFor()
+  }
+  /** Saves, and returns the form in the file. */
+  const saveForm = async (path) => {
+    await page.evaluate(() => {
+      const s = window.__workspace.useWorkspace.getState()
+      return s.save(s.activeId)
+    })
+    return formOf(Uint8Array.from(await page.evaluate((p) => [...window.__fake.files.get(p)], path))).fields
+  }
   await open(page, redoFile)
   await on1(1).locator('.form-field').first().waitFor()
   await view.locator('.canvas-bar').getByText('/ 1', { exact: true }).waitFor()
   await duplicate(1, 2)
-  await page.evaluate(() => {
-    const s = window.__workspace.useWorkspace.getState()
-    return s.save(s.activeId)
-  })
-  await view.getByRole('button', { name: /^Undo/ }).click()
-  await view.locator('.canvas-bar').getByText('/ 1', { exact: true }).waitFor()
-  await view.getByRole('button', { name: /^Redo/ }).click()
-  await view.locator('.canvas-bar').getByText('/ 2', { exact: true }).waitFor()
   await on1(2).locator('.form-field').first().waitFor()
-  await until(2, { Name_2: ['', false] })
+  await type(2, 0, 'old')
+  await until(2, { Name_2: ['old', true] })
+  assert.deepEqual(await saveForm(redoFile), { Name: ['', 1, true], Name_2: ['old', 1, true] })
+  await press(/^Undo/, 1)
+  await press(/^Redo/, 2)
+  await on1(2).locator('.form-field').first().waitFor()
+  await until(2, { Name_2: ['old', true] }, 'redo brings the answer back')
+  // Deleting the first page and undoing that leaves both pages' fields working, in the file too.
+  await jump(1)
+  await view.getByRole('button', { name: 'Delete', exact: true }).click()
+  await view.locator('.canvas-bar').getByText('/ 1', { exact: true }).waitFor()
+  await press(/^Undo/, 2)
+  await on1(1).locator('.form-field').first().waitFor()
+  await type(1, 0, 'first')
+  await type(2, 0, 'second')
+  await until(1, { Name: ['first', true] })
+  await until(2, { Name_2: ['second', true] })
+  assert.deepEqual(await saveForm(redoFile), { Name: ['first', 1, true], Name_2: ['second', 1, true] })
+  assert.equal(await dirty(), false)
+  // Back past the duplicate, and to it again, though the page it's a copy of is another one by now.
+  await press(/^Undo/, 1)
+  await press(/^Redo/, 2)
+  await on1(2).locator('.form-field').first().waitFor()
+  await until(2, { Name_2: ['second', true] })
   await type(2, 0, 'after the redo')
   await until(2, { Name_2: ['after the redo', true] })
-  await page.waitForTimeout(1500)
+  await page.waitForTimeout(1800)
   await page.reload()
   await on1(2).locator('.form-field').first().waitFor()
   assert.equal(await page.getByText('PDF recovery was incomplete').count(), 0)
   await until(2, { Name_2: ['after the redo', true] }, 'the answer typed after the redo is back')
+  await until(1, { Name: ['first', true] })
   console.log('Fields on a duplicated page show and keep their own answers.')
 } finally {
   await done(browser, logs)

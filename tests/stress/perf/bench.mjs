@@ -2630,7 +2630,8 @@ try {
     const note = page.locator('.view[data-active="true"] .page[data-page-number="2"] .annot-hit').first()
     await note.waitFor()
     await note.dispatchEvent('pointerdown')
-    await card.waitFor()
+    await page.locator('.view[data-active="true"] .page[data-page-number="2"] .annot-selection').waitFor()
+    // Older builds show no comment beside the mark, or one that can't be changed.
     if (await card.locator('[data-opens]').count()) {
       await card.getByRole('button', { name: 'Edit comment' }).click()
       await card.locator('textarea').fill('Changed by the benchmark')
