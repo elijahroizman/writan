@@ -387,7 +387,7 @@ function peerOf(p: Record<string, unknown>): Peer {
   const agent = typeof p.agent === 'string' ? p.agent : undefined
   const owner = agent && typeof p.owner === 'string' && p.owner ? p.owner : undefined
   const name = owner && !ownAgents.has(client) ? `${owner}’s ${p.name as string}` : (p.name as string)
-  return { client, name, color: p.color as string, host: !!p.host, ...(agent ? { agent } : {}), ...(owner ? { owner } : {}) }
+  return { client, name, color: p.color as string, host: !!p.host, ...(agent ? { agent } : {}), ...(owner ? { owner } : {}), ...(agent && typeof p.person === 'string' ? { person: p.person } : {}) }
 }
 
 /** Someone's place, from a presence message or a welcome's peer. */
