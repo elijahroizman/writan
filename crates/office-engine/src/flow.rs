@@ -257,6 +257,8 @@ pub enum BlockBox {
         across: f64,
         /// As [`TableBox::from`].
         from: f64,
+        /// It goes on in another column, and is laid out for that from there on ([`floats::go_on_in`]).
+        parted: bool,
     },
     /// Markup with nothing to lay out.
     Empty {
@@ -701,7 +703,7 @@ pub fn layout_own(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver,
         }
         Block::Raw { preview, .. } if !preview.is_empty() => {
             let flow = resolver.preview(ctx, cache, &path, preview, width);
-            BlockBox::Preview { path, y: 0.0, flow, blocks: preview.clone(), across: width, from: 0.0 }
+            BlockBox::Preview { path, y: 0.0, flow, blocks: preview.clone(), across: width, from: 0.0, parted: false }
         }
         Block::Raw { .. } => BlockBox::Empty { path, y: 0.0 },
     }

@@ -1518,14 +1518,16 @@ impl WordResolver<'_> {
             // beside them, and stays on the page with them. One with more text than there's room
             // for is a paragraph like any other.
             let alone = ParaSpec { first_line: 0.0, indent_start: 0.0, indent_end: 0.0, label: None, ..spec.clone() };
-            let width = content_width(ctx, &alone) + cap.gap;
-            if width <= if cap.margin { self.page.map_or(MOST_CAP, |p| p.left) } else { MOST_CAP } {
-                let indent_start = if cap.margin { -width } else { 0.0 };
+            let own = content_width(ctx, &alone) + cap.gap;
+            // (Nor is one that leaves less than an inch of its column beside it.)
+            let most = if cap.margin { self.page.map_or(MOST_CAP, |p| p.left) } else { MOST_CAP.min(width - 96.0) };
+            if own <= most {
+                let indent_start = if cap.margin { -own } else { 0.0 };
                 spec = ParaSpec { floats: true, space_before: 0.0, space_after: 0.0, indent_start, ..alone };
                 keep = Keep { with_next: true, together: true, ..keep };
             }
         } else if let Some((cap, q)) = self.sibling(path, -1).and_then(|q| Some((drop_cap(q)?, q))) {
-            let (letter, _) = self.para(ctx, &path.sibling(path.block() - 1), q, 0.0);
+            let (letter, _) = self.para(ctx, &path.sibling(path.block() - 1), q, width);
             if letter.floats && !cap.margin && !keep.page_break_before && !self.framed(path, p) {
                 spec.beside = Some((cap.lines, content_width(ctx, &letter) + cap.gap));
             }
