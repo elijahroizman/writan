@@ -1249,9 +1249,13 @@ impl UnitStream {
             let Some(s) = &self.sheet else { return };
             // (One that goes with a later line, in another column, is where it was found to be.)
             let own_of = |n: usize| own.iter().any(|o: &Placed| o.0 == n);
-            // (Nor do those that count from its place move it or its drop cap: they're in its layout already.)
-            let own_line = |n: usize| line == 0 && OWNS.contains(&n);
-            let others = s.placed.iter().filter(|w| w.key.0 != k || !own_of(w.key.1) && !own_line(w.key.1)).flat_map(|w| &w.gaps);
+            // (Those that count from its place are in its layout already, and don't move it or its drop cap where it
+            // starts. Where it goes on, one can be over another column than its line is in.)
+            let others = s
+                .placed
+                .iter()
+                .filter(|w| w.key.0 != k || !own_of(w.key.1) && (line > 0 || !OWNS.contains(&w.key.1)))
+                .flat_map(|w| &w.gaps);
             let gaps: Vec<Gap> = others.chain(own.iter().flat_map(|o| &o.2.gaps)).map(|g| s.column.gap(g)).collect();
             let WordView { sections, measure, styles, cache, .. } = &mut *view;
             lay(&mut Ctx { host, measure, styles }, cache, &mut sections[si].flow.blocks, &gaps);

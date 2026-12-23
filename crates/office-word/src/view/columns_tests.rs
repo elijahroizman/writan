@@ -787,9 +787,29 @@ fn columns_end_level_above_a_note_from_the_page_before() {
     assert!(goes_on > 0, "no page had both");
 }
 
-/// Random sections of one, two, three and uneven columns with breaks, notes, tables and headings,
-/// opened and edited: [`check_pages`] after each step. Then mostly of two or three columns of
-/// different widths, with drop caps, content controls and paragraphs longer than a column too.
+#[test]
+fn columns_end_level_on_a_page_that_ends_with_endnotes() {
+    let mut host = FixedMeasurer::default();
+    let lines: String = (0..21).map(|i| para(&format!("Line {i}"))).collect();
+    let noted = |id: &str| format!(r#"<w:r><w:endnoteReference w:id="{id}"/></w:r></w:p>"#);
+    // Notes in the columns and after them, which all come under the text at the end.
+    let columns =
+        lines.replacen("</w:p>", &noted("1"), 1).replace("Line 20</w:t></w:r></w:p>", &format!("Line 20</w:t></w:r>{}", noted("2")));
+    let two = sect(r#"<w:type w:val="continuous"/><w:cols w:num="2" w:space="720"/>"#);
+    let last = para("After").replace("</w:p>", &noted("3")) + &sect(r#"<w:type w:val="continuous"/>"#);
+    let body = columns + &ends("End", &two) + &last;
+    let mut v = open_noted(&body, "endnote", &["one ".repeat(60).as_str(), "two", "three"]);
+    check_pages(&mut v, &mut host, "endnotes");
+    assert_eq!(v.pages.len(), 1);
+    let parts: Vec<PagePart> = v.pages[0].parts().collect();
+    let tall = |p: &PagePart| p.content_bottom - p.top;
+    assert_eq!(parts.len(), 3);
+    assert!((tall(&parts[0]) - tall(&parts[1])).abs() < 20.0, "{} and {}", tall(&parts[0]), tall(&parts[1]));
+    let end = parts[2].body_y + tall(&parts[2]);
+    let places = note_places(&v.pages[0]);
+    assert!(places.len() == 3 && places.iter().all(|n| n.y + n.slice.top >= end - 0.01), "{places:?} under {end}");
+}
+
 #[test]
 fn a_content_control_is_as_wide_as_each_column_it_goes_on_in() {
     let inside = [para(&"control ".repeat(200)), para(&"more ".repeat(500)), para("last")].concat();
@@ -834,6 +854,9 @@ fn a_table_keeps_its_width_in_a_narrower_column() {
     }
 }
 
+/// Random sections of one, two, three and uneven columns with breaks, notes, tables and headings,
+/// opened and edited: [`check_pages`] after each step. Then mostly of two or three columns of
+/// different widths, with drop caps, content controls and paragraphs longer than a column too.
 #[test]
 fn random_documents_with_columns_keep_their_pages_right() {
     // (The last ones are rare: levelling a page that starts partway through a paragraph, a drop cap with no

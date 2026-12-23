@@ -710,6 +710,7 @@ fn para_spec(
         floats: false,
         around: Vec::new(),
         columns: Vec::new(),
+        stays: Vec::new(),
         rubies: Vec::new(),
     }
 }
