@@ -27,6 +27,21 @@ for (const [who, { page }] of Object.entries({ host: a, lee: b, other: c })) {
   page.on('pageerror', (e) => logs.push(`[pageerror ${who}] ${e.message}`))
 }
 
+// What the relay tells the host, to say it again with whose agent it is: here an agent has a key of its
+// own, so the relay can't know (relay.rs, `an_agent_comes_with_its_persons_client_and_never_their_seat`).
+let toHost = null
+let agentJoin = null
+await a.page.routeWebSocket(/\/v1\//, (page) => {
+  toHost = page
+  const server = page.connectToServer()
+  page.onMessage((m) => server.send(m))
+  server.onMessage((m) => {
+    const msg = typeof m === 'string' ? JSON.parse(m) : null
+    if (msg?.t === 'join' && msg.agent) agentJoin = msg
+    page.send(m)
+  })
+})
+
 let session = null
 let id = 0
 async function mcp(method, params) {
@@ -81,8 +96,23 @@ try {
   check('everyone who joined can be removed', (await people.getByRole('button', { name: /^Remove Lee/ }).count()) === 3)
   const row = (name) => people.getByRole('listitem').filter({ has: a.page.getByRole('button', { name: `Remove ${name}`, exact: true }) })
   check('two people with one name are numbered', (await row('Lee').count()) === 1 && (await row('Lee (2)').getByText('Lee (2)', { exact: true }).count()) === 1)
+
+  // ── Whose agent it is.
   // Once the notes about who joined are gone.
   if (shots) await a.page.waitForTimeout(8000)
+  let whose = await remove(row('Lee’s Codex'))
+  if (shots) await a.page.screenshot({ path: `${shots}/agent-of-someone.png` })
+  check('an older relay doesn’t say whose an agent is', /Remove the person behind Lee’s Codex from/.test(await whose.innerText()), await whose.innerText())
+  await whose.getByRole('button', { name: 'Cancel' }).click()
+  for (const [page, name] of [[c.page, 'Lee (2)'], [b.page, 'Lee']]) {
+    toHost.send(JSON.stringify({ ...agentJoin, person: (await share(page)).you.client }))
+    await row(`${name}’s Codex`).waitFor()
+    whose = await remove(row(`${name}’s Codex`))
+    if (shots) await a.page.screenshot({ path: `${shots}/agent-of-${name}.png` })
+    check(`${name}’s agent is shown as theirs, and the question names them`, (await whose.innerText()).includes(`Remove ${name} from this document?`), await whose.innerText())
+    await whose.getByRole('button', { name: 'Cancel' }).click()
+  }
+
   if (shots) await a.page.screenshot({ path: `${shots}/people.png` })
 
   // ── Someone typing, with an agent.
