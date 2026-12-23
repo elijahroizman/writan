@@ -4,17 +4,17 @@
 
 import type { PdfAnnotationObject, PdfInkAnnoObject } from '@embedpdf/models'
 import { PdfAnnotationSubtype } from '@embedpdf/models'
-import { Download, Paperclip } from 'lucide-react'
 import type { CSSProperties } from 'react'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Button } from '../../../components/ui'
 import { matchIds, type Annot, type AttachedFile, type Box, type Match, type PageInfo } from '../engine/protocol'
 import type { DocStore } from '../engine/store'
 import { idBoxes, rangeBoxes, textOf, type PageText } from '../text/model'
 import type { TextSelection } from '../text/selection'
 import { useFieldSpelling } from '../../../lib/fieldSpelling'
 import { isWebLink } from '../../../lib/platform'
+import { canRemove, isHidden, isLoose, markRemoval, noteText, rootOf, threadOf, type Removal } from '../notes'
 import { resizeScale } from './layout'
+import { NotePopup } from './NotePopup'
 
 export const pos = (b: Box): CSSProperties => ({
   left: `calc(var(--u) * ${b.x}px)`,
@@ -87,7 +87,18 @@ const RESIZABLE = new Set<number>([PdfAnnotationSubtype.INK, PdfAnnotationSubtyp
 export interface AnnotationActions {
   select(sel: { key: number; id: string } | null): void
   update(index: number, before: PdfAnnotationObject, after: PdfAnnotationObject): void
-  remove(index: number, annot: Annot): void
+  /** Delete marks, or a comment. */
+  remove(index: number, removal: Removal): void
+  editNote(index: number, annot: Annot, text: string): void
+  reply(index: number, to: Annot, text: string, author: string): void
+  /** A comment is being written: `finish` keeps it, for a save or a tab that closes meanwhile. Null once it's done. */
+  writing(finish: (() => void) | null): void
+  /** The person's name, asked for the first time. Null if they'd rather not give one. */
+  signer(): Promise<string | null>
+  /** Whether the file's permissions let this mark be changed: its own may not be, one added here may. */
+  mayChange(key: number, id: string): boolean
+  /** Say why something wasn't done. */
+  refuse(why: string): void
   setField(index: number, annot: Annot, value: { text: string } | { checked: boolean } | { option: number; selected?: boolean }): void
   /** A signature field was clicked. */
   signField(index: number, annot: Annot): void
@@ -157,7 +168,7 @@ export const AnnotationLayer = memo(function AnnotationLayer({
       const y = (e.clientY - r.top) / unit
       const hit = annots.find((a) => MARKUP.has(a.type) && markupBoxes(a).some((b) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h))
       if (hit) {
-        actions.select({ key: page.key, id: hit.id })
+        actions.select({ key: page.key, id: rootOf(annots, hit).id })
       } else if (selectedId) actions.select(null)
     }
     pageEl.addEventListener('pointerdown', onDown)
@@ -169,6 +180,17 @@ export const AnnotationLayer = memo(function AnnotationLayer({
   }, [annots, selectable, unit, page.key, selectedId, actions])
 
   const selected = selectedId ? annots?.find((a) => a.id === selectedId) : undefined
+  const changeable = !!selected && isLoose(selected) && actions.mayChange(page.key, selected.id)
+
+  // Once a mark is let go from the keyboard, the focus goes back to it.
+  const wasSelected = useRef<string | null>(null)
+  useEffect(() => {
+    const was = wasSelected.current
+    wasSelected.current = selectedId
+    if (was && !selectedId && document.activeElement === document.body) {
+      layerRef.current?.querySelector<HTMLElement>(`[data-mark="${CSS.escape(was)}"]`)?.focus({ preventScroll: true })
+    }
+  }, [selectedId])
 
   return (
     <div ref={layerRef} className={`annot-layer ${interactive ? '' : 'inert'}`}>
@@ -194,109 +216,76 @@ export const AnnotationLayer = memo(function AnnotationLayer({
           if (a.field.kind === 'signature' && annots.some((o) => o.type === PdfAnnotationSubtype.STAMP && covers(o.box, a.box))) return null
           return <FormField key={a.id} annot={a} unit={unit} onChange={(value) => actions.setField(indexRef.current, a, value)} onSign={() => actions.signField(indexRef.current, a)} />
         }
-        if (selectable && (MOVABLE.has(a.type) || a.file || (SELECTABLE.has(a.type) && !MARKUP.has(a.type) && noteText(a))) && a.id !== selectedId) {
-          return (
-            <div
-              key={a.id}
-              className="annot-hit"
-              style={pos(a.box)}
-              title={a.file ? a.file.name : noteText(a) || undefined}
-              onPointerDown={(e) => {
-                e.preventDefault()
-                e.stopPropagation()
-                actions.select({ key: page.key, id: a.id })
-              }}
-            />
-          )
-        }
-        return null
+        if (!selectable || a.id === selectedId || a.type === PdfAnnotationSubtype.POPUP || isHidden(a)) return null
+        const root = rootOf(annots, a)
+        // A reply often lies over what it replies to.
+        const words = noteText(root)
+        const says = root === a && (a.file || threadOf(annots, a).some(noteText))
+        const clickable = !MARKUP.has(a.type) && (MOVABLE.has(a.type) || a.file || (SELECTABLE.has(a.type) && says))
+        if (!clickable && !says) return null
+        const select = () => actions.select({ key: page.key, id: root.id })
+        return (
+          <div
+            key={a.id}
+            // A highlight's text stays selectable: only the keyboard reaches it here.
+            className={clickable ? 'annot-hit' : 'annot-hit keys'}
+            data-mark={a.id}
+            style={pos(a.box)}
+            title={a.file ? a.file.name : words || undefined}
+            {...(says && { role: 'button', tabIndex: 0, 'aria-haspopup': 'dialog' as const, 'aria-label': markLabel(a) })}
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter' && e.key !== ' ') return
+              e.preventDefault()
+              select()
+            }}
+            onPointerDown={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+              select()
+            }}
+          />
+        )
       })}
       {selectable && selected && SELECTABLE.has(selected.type) && (
         <SelectionBox
           // A new box (after a move) starts a fresh drag.
           key={`${selected.id}:${selected.box.x}:${selected.box.y}:${selected.box.w}:${selected.box.h}`}
           annot={selected}
+          fixed={!changeable}
           unit={unit}
           page={page}
           onChange={(after) => actions.update(indexRef.current, selected.raw, after)}
-          onDelete={() => actions.remove(indexRef.current, selected)}
+          onDelete={() => {
+            const removal = markRemoval(annots!, selected)
+            if (!actions.mayChange(page.key, selected.id)) actions.refuse('This PDF doesn’t allow its marks and comments to be changed.')
+            else if (!canRemove(removal)) actions.refuse('This mark, or a reply to it, is locked in the PDF.')
+            else actions.remove(indexRef.current, removal)
+          }}
         />
       )}
-      {selectable && selected && annots && <NotePopup key={selected.id} annot={selected} annots={annots} page={page} unit={unit} actions={actions} />}
+      {selectable && selected && annots && <NotePopup key={selected.id} annot={selected} annots={annots} index={index} page={page} unit={unit} actions={actions} />}
     </div>
   )
 })
 
-/** What a mark says (/Contents). A text box's is the text on the page, so it has none here. */
-const noteText = (a: Annot) => (a.type === PdfAnnotationSubtype.FREETEXT || a.field || a.link ? '' : (a.raw.contents ?? '').trim())
-
-const NOTE_WIDTH = 260
-
-function noteDate(d: unknown): string {
-  const date = d instanceof Date ? d : null
-  return date && Number.isFinite(date.getTime()) ? date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : ''
+const MARK_NAMES: Partial<Record<number, string>> = {
+  [PdfAnnotationSubtype.TEXT]: 'Note',
+  [PdfAnnotationSubtype.HIGHLIGHT]: 'Highlight',
+  [PdfAnnotationSubtype.UNDERLINE]: 'Underlined text',
+  [PdfAnnotationSubtype.SQUIGGLY]: 'Underlined text',
+  [PdfAnnotationSubtype.STRIKEOUT]: 'Crossed-out text',
+  [PdfAnnotationSubtype.FILEATTACHMENT]: 'Attached file',
+  [PdfAnnotationSubtype.STAMP]: 'Picture',
+  [PdfAnnotationSubtype.INK]: 'Drawing',
+  [PdfAnnotationSubtype.FREETEXT]: 'Text box',
 }
 
-/**
- * Beside the selected mark: what it says, who wrote it and when, with the replies to it, and the
- * file it holds. Kept on the page (which cuts off what goes past its edges), right of the mark
- * when there's room, else left of it.
- */
-function NotePopup({ annot, annots, page, unit, actions }: { annot: Annot; annots: Annot[]; page: PageInfo; unit: number; actions: AnnotationActions }) {
-  // A reply shows its whole conversation, from the mark it replies to.
-  const byId = new Map(annots.map((a) => [a.id, a]))
-  let root = annot
-  for (let i = 0; i < 32 && root.raw.inReplyToId && byId.has(root.raw.inReplyToId); i++) root = byId.get(root.raw.inReplyToId)!
-  const thread = [root]
-  for (let i = 0; i < thread.length && thread.length < 200; i++) {
-    for (const a of annots) if (a.raw.inReplyToId === thread[i].id && a.type !== PdfAnnotationSubtype.POPUP && !thread.includes(a)) thread.push(a)
-  }
-  const entries = thread.filter((a) => noteText(a))
-  const file = root.file
-  if (!entries.length && !file) return null
-  const pageW = page.width * unit
-  const pageH = page.height * unit
-  const width = Math.min(NOTE_WIDTH, Math.max(120, pageW - 16))
-  const b = root.box
-  let left = (b.x + b.w) * unit + 8
-  if (left + width > pageW - 8) left = b.x * unit - 8 - width
-  left = Math.max(8, Math.min(left, pageW - 8 - width))
-  const top = Math.max(8, Math.min(b.y * unit, pageH - 48))
-  return (
-    <div
-      className="annot-note"
-      role="note"
-      aria-label={file && !entries.length ? 'Attached file' : 'Comment'}
-      style={{ left, top, width, maxHeight: Math.max(40, pageH - top - 8) }}
-      // A press here selects the note's text, not the page's.
-      onPointerDown={(e) => e.stopPropagation()}
-    >
-      {entries.map((a) => (
-        <div key={a.id} className="annot-note-entry">
-          {(a.raw.author || a.raw.modified) && (
-            <div className="annot-note-head">
-              {a.raw.author && <span className="annot-note-author">{a.raw.author}</span>}
-              <span className="annot-note-date">{noteDate(a.raw.modified)}</span>
-            </div>
-          )}
-          <p className="annot-note-text">{noteText(a)}</p>
-        </div>
-      ))}
-      {file && (
-        <div className="annot-note-file">
-          <span className="annot-note-file-name" title={file.description || file.name}>
-            <Paperclip size={13} aria-hidden /> {file.name}
-          </span>
-          <span className="annot-note-actions">
-            <Button onClick={() => actions.openFile(file)}>Open</Button>
-            <Button onClick={() => actions.saveFile(file)} title={`Save ${file.name}…`}>
-              <Download size={13} /> Save…
-            </Button>
-          </span>
-        </div>
-      )}
-    </div>
-  )
+/** A mark for a screen reader: what it is, who wrote its comment, and the comment. */
+function markLabel(a: Annot): string {
+  const by = a.raw.author?.trim()
+  const what = `${MARK_NAMES[a.type] ?? 'Mark'}${by ? ` by ${by}` : ''}`
+  const says = a.file?.name ?? noteText(a)
+  return says ? `${what}: ${says}` : what
 }
 
 /** Whether picture `a` signs field `b`: mostly inside it, and not a small mark (a check). */
@@ -312,11 +301,11 @@ function markupBoxes(a: Annot): Box[] {
 }
 
 /** Outline with a resize handle; drag to move, Delete to remove. */
-function SelectionBox({ annot, unit, page, onChange, onDelete }: { annot: Annot; unit: number; page: PageInfo; onChange(after: PdfAnnotationObject): void; onDelete(): void }) {
+function SelectionBox({ annot, fixed, unit, page, onChange, onDelete }: { annot: Annot; fixed: boolean; unit: number; page: PageInfo; onChange(after: PdfAnnotationObject): void; onDelete(): void }) {
   const [drag, setDrag] = useState<{ dx: number; dy: number; sw: number; sh: number } | null>(null)
   const ref = useRef<HTMLDivElement>(null)
-  const movable = MOVABLE.has(annot.type)
-  const resizable = RESIZABLE.has(annot.type)
+  const movable = !fixed && MOVABLE.has(annot.type)
+  const resizable = !fixed && RESIZABLE.has(annot.type)
   const b = annot.box
   const box = drag ? { x: b.x + drag.dx, y: b.y + drag.dy, w: Math.max(4, b.w * drag.sw), h: Math.max(4, b.h * drag.sh) } : b
 
@@ -365,6 +354,8 @@ function SelectionBox({ annot, unit, page, onChange, onDelete }: { annot: Annot;
       className={`annot-selection ${movable ? 'movable' : ''}`}
       style={pos(box)}
       tabIndex={-1}
+      role="group"
+      aria-label={markLabel(annot)}
       onPointerDown={movable ? (e) => start(e, 'move') : undefined}
       onKeyDown={(e) => {
         if (e.key === 'Backspace' || e.key === 'Delete') {

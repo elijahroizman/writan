@@ -56,6 +56,8 @@ export interface OpenResult {
   signed: boolean
   /** How many files are attached to the document itself (not to a mark on a page). */
   attachments: number
+  /** The file lets the person who opened it add and change comments. */
+  comments: boolean
   /** The file has layers. `maybe`: it has packed objects they could be in (see Api.hasLayers). */
   layered: 'yes' | 'maybe' | 'no'
   /** The file was damaged: it opened with the pages that were whole, and this many others were lost. `cut`: it ended early. */
@@ -149,8 +151,40 @@ export interface Annot {
   field?: Field
   /** A file-attachment mark's file. */
   file?: AttachedFile
+  /** Its object number, 0 when it has none (or for a link or form field). */
+  num?: number
   /** The engine's object, passed back when moving, resizing or deleting. */
   raw: PdfAnnotationObject
+}
+
+/** Which mark on a page: its /NM, and its object number for a file that uses an /NM twice. */
+export interface MarkRef {
+  id: string
+  num?: number
+}
+
+/** What a comment says, as the file has it: each entry is absent when the mark has none. */
+export interface NoteText {
+  contents?: string
+  /** When it was changed, as a PDF date. */
+  modified?: string
+  /** The same text with formatting (/RC), which readers show instead of `contents`. */
+  rich?: string
+}
+
+export interface NewReply {
+  id: string
+  author: string
+  contents: string
+  /** As a PDF date. */
+  date: string
+}
+
+/** What removeMarks took out, to put back. */
+export interface RemovedMarks {
+  marks: MarkRef[]
+  /** Replies to those marks that stayed, and what each replied to. */
+  moved: { mark: MarkRef; to: MarkRef }[]
 }
 
 /**
@@ -353,6 +387,13 @@ export interface Api {
   /** Remove an annotation; the returned token restores it (see restoreAnnotation). */
   removeAnnotation(key: number, annot: PdfAnnotationObject): number
   restoreAnnotation(token: number): string
+  /** Change what a comment says and nothing else about the mark. Returns what it said. */
+  setNote(key: number, mark: MarkRef, text: NoteText): NoteText
+  addReply(key: number, to: MarkRef, reply: NewReply): MarkRef
+  /** Take marks off the page, with their popups. A reply to one of them then replies to what that one replied to. */
+  removeMarks(key: number, marks: MarkRef[]): RemovedMarks
+  /** Put them back exactly as they were. */
+  restoreMarks(key: number, removed: RemovedMarks): void
   setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number; selected?: boolean }): false | 'drawn' | 'undrawn'
   /** Draw a filled-in field everywhere it shows, and get the keys of those pages. Goes after a setField that says 'undrawn'. */
   drawField(key: number, annot: PdfAnnotationObject): number[]
@@ -368,7 +409,11 @@ export interface Api {
   outline(): OutlineItem[]
   rotate(keys: number[], quarterTurns: number): PageInfo[]
   move(key: number, to: number): PageInfo[]
-  duplicate(key: number): PageInfo[]
+  /**
+   * Copy a page after itself. Its form fields get names of their own: `names`, by the ones they're
+   * copied from, or new ones, which come back so a recovered document can be given the same.
+   */
+  duplicate(key: number, names?: Record<string, string>): { pages: PageInfo[]; names: Record<string, string> }
   insertBlank(at: number, width: number, height: number): PageInfo[]
   insertPdf(at: number, bytes: ArrayBuffer, password?: string): { pages: PageInfo[]; count: number }
   insertPdfs(at: number, files: { name: string; bytes: ArrayBuffer }[]): { pages: PageInfo[]; count: number }

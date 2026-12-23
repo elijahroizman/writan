@@ -151,7 +151,7 @@ const close = () =>
     await w.closeTab(w.activeId)
   })
 
-/** Closes the message that a file is cut off, which is all there is to say. */
+/** Closes the message that a file was cut off or repaired, which is all there is to say. */
 const incomplete = async () => {
   await page.waitForFunction(() => document.querySelector('[role=dialog], [role=alertdialog]'))
   assert.match(await dialogText(page), /was (cut off|repaired)/)

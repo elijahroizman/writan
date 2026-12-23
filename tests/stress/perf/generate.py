@@ -1943,8 +1943,8 @@ def build_normal_paper(tagged=False):
         cmds = columns[1] + columns[0] + [f"BT /F1 9 Tf 300 30 Td ({p}) Tj ET"]
         annots = ""
         if tagged:
-            # Each line its own marked paragraph, a note with a reply, two highlights with comments
-            # and an attached file.
+            # Each line its own marked paragraph, a note with a reply, two highlights with comments,
+            # an attached file and a link.
             cmds = [f"/P << /MCID {i} >> BDC {c} EMC" for i, c in enumerate(cmds)]
             first = len(objs) + 3
             box = lambda y: f"/F 4 /Rect [54 {y} 294 {y + 12}] /P {pnum} 0 R /T (Reviewer) /M (D:20260301100000Z)"
@@ -1956,7 +1956,9 @@ def build_normal_paper(tagged=False):
                 f"<< /Type /Annot /Subtype /Highlight {box(500)} {quad(500)} /NM (d{p}) /Contents (Add a source.) >>",
                 f"<< /Type /Annot /Subtype /FileAttachment {box(400)} /NM (e{p}) /FS << /Type /Filespec /F (table{p}.csv) /UF (table{p}.csv) /EF << /F {first + 5} 0 R >> >> >>",
             ]
-            annots = " /Annots [" + " ".join(f"{first + i} 0 R" for i in range(5)) + "]"
+            # A link kept in the page's list itself, which PDFium only makes an object when it draws the page.
+            link = "<< /Type /Annot /Subtype /Link /Rect [318 400 378 412] /Border [0 0 0] /A << /S /URI /URI (https://example.com) >> >>"
+            annots = " /Annots [" + " ".join(f"{first + i} 0 R" for i in range(5)) + f" {link}]"
         stream_bytes = zlib.compress("\n".join(cmds).encode("latin-1"), 6)
         objs.append(
             f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {cnum} 0 R{annots} >>".encode("ascii")

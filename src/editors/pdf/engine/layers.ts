@@ -5,9 +5,10 @@
 // document is never changed, so neither is a save. A flattened copy keeps the states on screen
 // (keepLayers), and a conversion leaves out what they hide (hideLayers).
 
+import { REMOVED } from './marks.ts'
 import { isDict, isRef, Pdf, valueOf, type Dict, type Inflate, type Value } from './fontScan.ts'
 import type { Layer, Layers } from './protocol'
-import { decodeString, entries, get, parse, put, readDict, refOf, rewrite, scanDict, type Text } from './relink.ts'
+import { decodeString, entries, find, get, parse, put, readDict, refOf, rewrite, scanDict, type Text } from './relink.ts'
 
 /** The dictionary entries that say what shows. */
 const LAYER_KEYS = 'OCProperties OCGs D Configs ON OFF BaseState Order Name Intent Usage View ViewState OC P VE RBGroups Locked Names EmbeddedFiles Kids Limits Annots FS EF F UF DOS Mac Unix'.split(' ')
@@ -337,7 +338,7 @@ export async function attachedFile(pdf: Pdf, { index, key, nth }: { index?: numb
     const annots = isDict(page) ? await pdf.get(page.get('Annots')) : undefined
     for (const a of Array.isArray(annots) ? annots : []) {
       const annot = await pdf.get(a)
-      if (isDict(annot) && annot.get('Subtype') === '/FileAttachment' && annot.has('FS')) specs.push(annot.get('FS'))
+      if (isDict(annot) && annot.get('Subtype') === '/FileAttachment' && annot.has('FS') && !annot.has(REMOVED)) specs.push(annot.get('FS'))
     }
   }
   const spec = await pdf.get(specs[index ?? nth ?? 0])
@@ -496,14 +497,4 @@ export class LayeredFile {
   get own(): number {
     return this.parts.reduce((n, p) => n + ('data' in p ? p.length : 0), 0)
   }
-}
-
-/** Where `word` (ASCII) next is in a file, from `from`, or -1. */
-export function find(file: Uint8Array, word: string, from = 0): number {
-  const codes = Array.from(word, (c) => c.charCodeAt(0))
-  // By its second letter: the first is often a slash, which PDFs are full of.
-  for (let i = file.indexOf(codes[1], from + 1); i !== -1; i = file.indexOf(codes[1], i + 1)) {
-    if (codes.every((c, k) => file[i - 1 + k] === c)) return i - 1
-  }
-  return -1
 }

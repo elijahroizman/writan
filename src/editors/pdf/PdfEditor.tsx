@@ -42,10 +42,11 @@ import { isOwnFile, registerEditor, saveNear, useWorkspace } from '../../state/w
 import { documentFailed, documentReady, documentWaiting } from '../../lib/analytics/documents'
 import { isCancelled, PdfEngine, Priority } from './engine/client'
 import { scriptsOf } from './scripts'
-import { fieldFilled, fillable, matchIds, type Annot, type AttachedFile, type Box, type DocMeta, type Layers, type Match, type OutlineItem, type PageInfo } from './engine/protocol'
+import { fieldFilled, fillable, matchIds, type Annot, type AttachedFile, type Box, type DocMeta, type Layers, type MarkRef, type Match, type NoteText, type OutlineItem, type PageInfo, type RemovedMarks } from './engine/protocol'
 import { DocStore, drawBitmap } from './engine/store'
 import { History } from './history'
-import { encodeWalImage, locatorForAnnot, PdfRecoveryJournal, replayPdfWal, uniqueAnnotMatch } from './recoveryWal'
+import { pdfDate } from './notes'
+import { type AnnotLocator, encodeWalImage, locatorForAnnot, PdfRecoveryJournal, replayPdfWal, uniqueAnnotMatch } from './recoveryWal'
 import type { OcrProgress } from './ocr'
 import { isScannedPage, recognizePages, searchPageText } from './ocr'
 import { Outline, Thumbnails } from './Sidebar'
@@ -62,6 +63,7 @@ import type { PageSlot, ViewerHandle } from './viewer/Viewer'
 import { Viewer } from './viewer/Viewer'
 import './pdf.css'
 import { track } from '../../state/analytics'
+import { askName } from '../../state/name'
 
 const HIGHLIGHT_COLORS = ['#FFFF98', '#53FFBC', '#80EBFF', '#FFCBE6', '#FF4F5F']
 const INK_COLORS = ['#000000', '#E5484D', '#2F6FED', '#1F9D55', '#F5A524']
@@ -185,6 +187,8 @@ const PdfPageOverlay = memo(function PdfPageOverlay({
   )
 })
 
+/** Text as a comment in a PDF keeps it, with a carriage return between lines. */
+const pdfText = (text: string) => text.replace(/\r\n?|\n/g, '\r')
 const toRect = (b: Box) => ({ origin: { x: b.x, y: b.y }, size: { width: b.w, height: b.h } })
 const union = (boxes: Box[]): Box => {
   const x = Math.min(...boxes.map((b) => b.x))
@@ -230,6 +234,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const [findAt, setFindAt] = useState<{ key: number; n: number } | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; index: number } | null>(null)
   const [selected, setSelected] = useState<{ key: number; id: string } | null>(null)
+  const selectedRef = useRef(selected)
+  selectedRef.current = selected
   const [ink, setInk] = useState<{ key: number; strokes: Stroke[]; /** Those before, until the page shows them. */ drying?: Stroke[]; committing?: boolean } | null>(null)
   const [draft, setDraft] = useState<{ key: number; x: number; y: number } | null>(null)
   // For autosave's busy(): what's on screen, so updated once React commits it.
@@ -244,6 +250,10 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const recoveredDirtyRef = useRef(false)
   /** The file has a certificate signature, and the user hasn't agreed to a save that makes it invalid. */
   const signedRef = useRef(false)
+  /** The file lets comments be added and changed. */
+  const mayComment = useRef(true)
+  /** Finishes the comment being written, if there is one. */
+  const openNote = useRef<(() => void) | null>(null)
   const walRef = useRef(new PdfRecoveryJournal())
   const pdfRevisionRef = useRef(0)
   const inFlightOpsRef = useRef(0)
@@ -375,10 +385,12 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         passwordRef.current = pw
         setPassword(null)
         history.current = new History()
+        cameBack.current.clear()
         fieldsDirty.current = false
         // A copy of a tab with changes has them in its bytes, but not in a file.
         recoveredDirtyRef.current = !!tab.startsDirty && !!tab.dirty
         signedRef.current = result.signed
+        mayComment.current = result.comments
         cleanBytes.current = null
         lastWritten.current = null
         walRef.current.reset()
@@ -517,7 +529,18 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   )
 
   const call = useCallback(<T,>(fn: (s: DocStore) => Promise<T>) => fn(storeRef.current!), [])
-  const indexOfKey = (key: number) => storeRef.current?.pages.findIndex((p) => p.key === key) ?? -1
+  /** The keys that deleted pages have since undo or redo brought them back, by the ones they had. */
+  const cameBack = useRef(new Map<number, number>())
+  const indexOfKey = (key: number) => {
+    const pages = storeRef.current?.pages ?? []
+    for (let i = 0; i < 1000; i++) {
+      const index = pages.findIndex((p) => p.key === key)
+      const now = cameBack.current.get(key)
+      if (index >= 0 || now === undefined) return index
+      key = now
+    }
+    return -1
+  }
   /**
    * Call `fn`, which draws these pages again, once their text is ready to be. That can take a font
    * from the computer, and the edit is in by then, so what's on the pages is read again at once.
@@ -583,36 +606,58 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     void perform(move(to), move(from))
   }
 
-  /** Add pages with `add` (which returns the new page list and where the new pages are); undo deletes them. */
+  /**
+   * Add pages with `add` (which returns the new page list and where the new pages are). Undo deletes
+   * them, and redo brings those same pages back, with what was filled in on them.
+   */
   const addPages = (add: () => Promise<{ pages: PageInfo[]; at: number; count: number; wal?: () => void }>) => {
     let added: number[] = []
-    const doIt = async () => {
-      const r = await add()
-      setDocPages(r.pages)
-      added = r.pages.slice(r.at, r.at + r.count).map((p) => p.key)
-      if (r.wal) r.wal()
-      else walRef.current.invalidate()
-      goToKey(added[0])
-    }
-    void perform(doIt, async () => {
-      const indices = added.map(indexOfKey).filter((i) => i >= 0).sort((a, b) => a - b)
-      setDocPages((await call((s) => s.engine.call('deletePages', [added]))).pages)
-      if (indices.length === added.length && indices.length > 0) walRef.current.record({ t: 'deletePages', indices })
-      else walRef.current.invalidate()
-    })
+    let at: number[] = []
+    let token = 0
+    void perform(
+      async () => {
+        const r = await add()
+        setDocPages(r.pages)
+        added = r.pages.slice(r.at, r.at + r.count).map((p) => p.key)
+        if (r.wal) r.wal()
+        else walRef.current.invalidate()
+        goToKey(added[0])
+      },
+      async () => {
+        // In the pages' order now: they can have moved.
+        const order = added.map((key) => ({ key, index: indexOfKey(key) })).sort((a, b) => a.index - b.index)
+        added = order.map((p) => p.key)
+        at = order.flatMap((p) => (p.index >= 0 ? [p.index] : []))
+        const r = await call((s) => s.engine.call('deletePages', [added]))
+        token = r.token
+        setDocPages(r.pages)
+        if (at.length === added.length && at.length > 0) walRef.current.record({ t: 'deletePages', indices: at })
+        else walRef.current.invalidate()
+      },
+      async () => {
+        const restored = await call((s) => s.engine.call('restorePages', [token]))
+        setDocPages(restored)
+        // They come from the engine's copies of deleted pages, which a recovered document doesn't have.
+        walRef.current.invalidate()
+        added.forEach((key, i) => cameBack.current.set(key, restored[at[i]].key))
+        added = at.map((i) => restored[i].key)
+        goToKey(added[0])
+      },
+    )
   }
 
   const duplicatePage = (index: number) => {
     const key = keyAt(index)
     addPages(async () => {
       const pageIdx = indexOfKey(key)
-      const p = await call((s) => s.engine.call('duplicate', [key]))
+      const copy = await call((s) => s.engine.call('duplicate', [key]))
+      const p = copy.pages
       return {
         pages: p,
         at: p.findIndex((x) => x.key === key) + 1,
         count: 1,
         wal: () => {
-          if (pageIdx >= 0) walRef.current.record({ t: 'duplicatePage', page: pageIdx })
+          if (pageIdx >= 0) walRef.current.record({ t: 'duplicatePage', page: pageIdx, ...(Object.keys(copy.names).length && { names: copy.names }) })
           else walRef.current.invalidate()
         },
       }
@@ -665,6 +710,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       // Restored pages come from PDFium's in-memory trashDoc; fall back to full snapshot.
       walRef.current.invalidate()
       // Restored pages are copies with new keys.
+      cameBack.current.set(keys[0], restored[index].key)
       keys = [restored[index].key]
       goToKey(keys[0])
     })
@@ -787,6 +833,66 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     return uniqueAnnotMatch(list, target)?.id === target.id ? target : null
   }
 
+  /** Changing what a comment says, and changing it back. */
+  const noteEdit = (key: number, { id, num }: MarkRef, text: NoteText) => {
+    let before: NoteText = {}
+    const write = async (to: NoteText) => {
+      const pageIdx = indexOfKey(key)
+      const target = await markTarget(key, { id, num })
+      const was = await call((s) => s.engine.call('setNote', [key, { id, num }, to]))
+      if (target) walRef.current.record({ t: 'setNote', page: pageIdx, target, text: to })
+      else walRef.current.invalidate()
+      touch(key)
+      return was
+    }
+    return {
+      write: async () => {
+        before = await write(text)
+      },
+      undo: async () => {
+        await write(before)
+      },
+    }
+  }
+
+  /** Taking marks off a page, and putting them back. */
+  const marksRemoval = (key: number, refs: MarkRef[]) => {
+    const marks = refs.map(({ id, num }) => ({ id, num }))
+    const removal = nextRemoval.current++
+    let removed: RemovedMarks | null = null
+    return {
+      remove: async () => {
+        const pageIdx = indexOfKey(key)
+        const targets: AnnotLocator[] = []
+        for (const mark of marks) {
+          const target = await markTarget(key, mark)
+          if (target) targets.push(target)
+        }
+        removed = await call((s) => s.engine.call('removeMarks', [key, marks]))
+        if (targets.length === marks.length) walRef.current.record({ t: 'removeMarks', page: pageIdx, targets, removal })
+        else walRef.current.invalidate()
+        touch(key)
+      },
+      restore: async () => {
+        const pageIdx = indexOfKey(key)
+        await call((s) => s.engine.call('restoreMarks', [key, removed!]))
+        if (walRef.current.canRestore(removal)) walRef.current.record({ t: 'restoreMarks', page: pageIdx, removal })
+        else walRef.current.invalidate()
+        touch(key)
+      },
+    }
+  }
+  const nextRemoval = useRef(1)
+
+  /** `recoveryTarget` for a mark as it is on the page now. */
+  const markTarget = async (key: number, ref: MarkRef) => {
+    const index = indexOfKey(key)
+    if (index < 0) return null
+    const list = await call((s) => s.getAnnotations(index)).catch(() => [])
+    const annot = list.find((a) => a.id === ref.id && a.num === ref.num)
+    return annot ? recoveryTarget(key, index, annot) : null
+  }
+
   // Set below, once the signing helpers exist; the actions are made once and must see the latest.
   const signIntoRef = useRef<(key: number, annot: Annot) => Promise<void>>(async () => {})
   const actions = useMemo<AnnotationActions>(
@@ -815,35 +921,60 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         }
         void perform(apply(before, after), apply(after, before))
       },
-      remove: (index, annot) => {
+      remove: (index, { marks, clear }) => {
         const key = keyAt(index)
-        let token = 0
-        let currentRaw = annot.raw
-        setSelected(null)
-        const remove = async () => {
-          const pageIdx = indexOfKey(key)
-          const target = await recoveryTarget(key, pageIdx, currentRaw === annot.raw ? annot : currentRaw)
-          token = await call((s) => s.engine.call('removeAnnotation', [key, currentRaw]))
-          if (target) walRef.current.record({ t: 'removeAnnot', page: pageIdx, target })
-          else walRef.current.invalidate()
-          touch(key)
+        if (clear) {
+          const edit = noteEdit(key, clear, { modified: pdfDate(new Date()) })
+          const rest = marks.length ? marksRemoval(key, marks) : null
+          void perform(
+            async () => {
+              await rest?.remove()
+              await edit.write()
+            },
+            async () => {
+              await edit.undo()
+              await rest?.restore()
+            },
+          )
+          return
         }
-        void perform(remove, async () => {
-          const pageIdx = indexOfKey(key)
-          const restoredId = await call((s) => s.engine.call('restoreAnnotation', [token]))
-          currentRaw = { ...currentRaw, id: restoredId, pageIndex: pageIdx }
-          // File annotations can contain appearance data that createAnnot cannot reproduce.
-          const imageB64 = walRef.current.getStampImage(annot.id) ?? walRef.current.getStampImage(restoredId)
-          if (pageIdx < 0 || !walRef.current.createdHere(key, annot.id) || (annot.type === PdfAnnotationSubtype.STAMP && !imageB64)) {
-            walRef.current.invalidate()
-          } else {
-            walRef.current.rememberCreated(key, restoredId)
-            if (imageB64) walRef.current.rememberStampImage(restoredId, imageB64)
-            walRef.current.record({ t: 'createAnnot', page: pageIdx, annot: currentRaw, imageB64 })
-          }
-          touch(key)
-        })
+        if (marks.some((m) => m.id === selectedRef.current?.id)) {
+          setSelected(null)
+          // The mark had the focus: keys go to the pages again.
+          viewer.current?.scroller()?.focus({ preventScroll: true })
+        }
+        const { remove, restore } = marksRemoval(key, marks)
+        void perform(remove, restore)
       },
+      editNote: (index, annot, text) => {
+        const edit = noteEdit(keyAt(index), annot, { contents: pdfText(text), modified: pdfDate(new Date()) })
+        void perform(edit.write, edit.undo)
+      },
+      reply: (index, annot, text, author) => {
+        const key = keyAt(index)
+        const reply = { id: crypto.randomUUID(), author, contents: pdfText(text), date: pdfDate(new Date()) }
+        let added: ReturnType<typeof marksRemoval> | null = null
+        void perform(
+          async () => {
+            const pageIdx = indexOfKey(key)
+            const target = await recoveryTarget(key, pageIdx, annot)
+            const mark = await call((s) => s.engine.call('addReply', [key, { id: annot.id, num: annot.num }, reply]))
+            added = marksRemoval(key, [mark])
+            walRef.current.rememberCreated(key, mark.id)
+            if (target) walRef.current.record({ t: 'addReply', page: pageIdx, target, reply })
+            else walRef.current.invalidate()
+            touch(key)
+          },
+          () => added!.remove(),
+          () => added!.restore(),
+        )
+      },
+      writing: (finish) => {
+        openNote.current = finish
+      },
+      signer: () => askName('Your comments are signed with it.'),
+      mayChange: (key, id) => mayComment.current || walRef.current.createdHere(key, id),
+      refuse: (why) => void platform.showMessage(why, 'Nothing was changed'),
       setField: (index, annot, value) => {
         const key = keyAt(index)
         countOnce('pdf_form_fill')
@@ -1420,6 +1551,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
    */
   const commitPending = async () => {
     commitInk()
+    openNote.current?.()
+    // Only on the pages: an autosave mustn't take the focus from a dialog or the find bar.
     const focus = document.activeElement as HTMLElement | null
     if (stageRef.current?.contains(focus)) focus?.blur()
     await queue.current
@@ -1446,9 +1579,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         takeRecoveryDelta: () => walRef.current.takeDelta(),
         resetRecoveryJournal: () => walRef.current.reset(),
         getBytes: async () => {
-          commitInk()
-          ;(document.activeElement as HTMLElement | null)?.blur?.()
-          await queue.current
+          await commitPending()
           const bytes = await saveBytes()
           lastWritten.current = bytes
           return bytes
@@ -1464,7 +1595,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         // saving commits them (getBytes above) and would take the focus away mid-word.
         busy: () => {
           const focus = document.activeElement
-          return inFlightOpsRef.current > 0 || !!(inkRef.current && !inkRef.current.committing) || !!draftRef.current || (isEditable(focus) && !!stageRef.current?.contains(focus))
+          return inFlightOpsRef.current > 0 || !!(inkRef.current && !inkRef.current.committing) || !!draftRef.current || !!openNote.current || (isEditable(focus) && !!stageRef.current?.contains(focus))
         },
         beforeSnapshot: async () => {
           const engine = storeRef.current?.engine
@@ -1541,6 +1672,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       return
     }
     commitInk()
+    openNote.current?.()
     let shown = false
     const timer = window.setTimeout(async () => {
       setAwake(false)

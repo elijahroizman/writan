@@ -78,6 +78,32 @@ To show a page, PDFium draws each form field and mark that has no drawing (`/AP`
 
 Fields that came in with inserted pages join the form only when a save writes them into the `/AcroForm` (`joinFields`), and until then PDFium's form finds one only on a page it has been shown, and can't draw it elsewhere: its fonts are in the `/AcroForm` to be. So `restoreParents` notes each inserted widget that's part of a bigger field, with its parent and its page, and a field like that is filled in a form that's shown every page it's on (`fillEverywhere`), which draws the answer on each of them.
 
+**Duplicated pages.** PDFium copies a page's fields without telling the form, where the first field of that name then gets their answers. So the copies get names the form doesn't use (`Name_2`), join the form at the next save, and are answered on their own, starting with the same answers.
+
+- When each field is one object with its box, PDFium copies the page in place and `renameFields` gives the copies their names.
+- PDFium can't reach a field above its boxes. A page with such fields comes in as an inserted one does, from what PDFium saves of the document, of which only the page tree and what that page uses is opened again. That takes about as long as a save.
+- The journal of edits keeps the names given, so a recovered document has the same ones.
+
+**Pages that come back.** Undoing a deletion, and redoing a duplicate or an insertion, puts back PDFium's copy of the page from `trashDoc` (`restorePages`). Its fields are new objects. The deleted ones stay in the open document's form, so `deletePages` gives them another name, or they'd get the answers. A save lists the new ones where the old ones were (`adoptFields`, `joinFields`) and takes those out (`pagesRemoved`). A field that also shows on other pages is filled in as an inserted one is (`shareFields`). Edits from before the deletion find the page by the key it had (`cameBackAs`).
+
+`tests/stress/ui/pdf-duplicate-form.mjs` checks this.
+
+PDFium also adds an overlay (`/RO`) to marks to redact when it draws them, which `settleDrawings` takes out too. An annotation kept in the page's list itself, not as an object of its own, has no number until PDFium makes it an object, so those are noted by their place in the list.
+
+The editor knows an annotation by its name (`/NM`), which many files leave out or use twice on a page. `nameMarks` gives those a name in the open document before a page's annotations are read, and `ownNames` puts the old ones back in every copy the worker writes. So looking at a page changes none of its annotations in the file.
+
+## Comments
+
+A comment is a mark's `/Contents`, and each reply is a note of its own that names what it replies to (`/IRT`). `src/editors/pdf/notes.ts` has the rules: what's in a thread, what goes when something is deleted, and what the annotation's flags lock. The file's permissions (bit 6 of `/P`) come with `open`.
+
+- **Editing** (`setNote`) sets `/Contents` and `/M` and drops `/RC`, the formatted copy that Acrobat would show instead. It doesn't go through the engine's `updateAnnotation`, which rewrites the whole mark and draws it again.
+- **A reply** (`addReply`) is written as Acrobat writes one, with a popup. Its drawing is empty, so readers that draw replies don't put a second icon over the mark.
+- **Deleting** (`removeMarks`) leaves the marks in the open document, hidden and with the key `/WritanRemoved`, because PDFium can't put an annotation it took out back in as it was. Undo (`restoreMarks`) takes the key away. `dropRemoved` (`src/editors/pdf/engine/marks.ts`) takes those marks out of every file the worker writes, before `compact` drops what's left of them. Copies of a page carry the key along. The Delete key on any mark does the same.
+
+Moving or resizing a mark rewrites it as the editor last read it, so the worker puts back what it says (`markWords`) in case that changed since.
+
+`tests/properties/pdf-notes.test.mjs` and `tests/stress/ui/pdf-comments*.mjs` check this.
+
 ## XMP metadata
 
 PDFium writes every metadata stream (`/Type /Metadata`: the document's, a page's, a picture's) as the bytes it read, but drops its `/Filter`, so compressed metadata can't be read, and in an encrypted file it doesn't encrypt it, so readers decrypt plain metadata into garbage and anyone can read it without the password. After each save, extraction and flattening, `repairMetadata` (`src/editors/pdf/engine/metadata.ts`) finds those streams by the bytes of their name and checks each one's own dictionary. It puts `/Filter /FlateDecode` back when the bytes decompress and their checksum fits, and in an encrypted file it encrypts them with the file's key (Encryption, above), except the document's own when the file says `/EncryptMetadata false`. A stream that's neither compressed nor XML is taken to be encrypted already and stays as it is. It reads only what PDFium just wrote, never the file that was opened. `tests/properties/pdf-metadata.test.mjs` checks this, with PDFium as the reader that decrypts.
@@ -86,7 +112,7 @@ PDFium writes every metadata stream (`/Type /Metadata`: the document's, a page's
 
 The editor stores annotation, form and page edits in a write-ahead log. When a PDF opens, the editor replays the log in order after any password prompt. If an edit fails, the editor keeps the changes it already applied and warns the user before it clears the pending edits from the tab.
 
-A PDF annotation without a saved name can receive a new identifier on reload. Recovery uses the annotation type, position, contents and form field details only when they identify one annotation. Ambiguous edits and undoing deletion of a file annotation require a full snapshot. The editor also takes a snapshot for external page inserts, restored pages and stamp images larger than 256 KiB.
+A PDF annotation without a saved name can receive a new identifier on reload. Recovery uses the annotation type, position, contents and form field details only when they identify one annotation. Ambiguous edits require a full snapshot. So does undoing a deletion from before the last snapshot, which no longer has the mark. The editor also takes a snapshot for external page inserts, restored pages and stamp images larger than 256 KiB.
 
 ## Text recognition
 
