@@ -196,7 +196,7 @@ export function VersionHistory() {
   return (
     <Modal onClose={close} dim="light" className="vh-layer">
       <div ref={dialogRef} tabIndex={-1} className="vh" role="dialog" aria-modal="true" aria-label={`Version history of ${tab.title}`}>
-        <div className="vh-canvas" data-loading={loading || undefined} data-fill={fills || undefined}>
+        <div className="vh-canvas" tabIndex={fills ? undefined : 0} data-loading={loading || undefined} data-fill={fills || undefined}>
           {versions?.length === 0 ? (
             <div className="vh-center">
               <EmptyState>No versions yet. Each time you save (or autosave), Writan keeps a copy here.</EmptyState>
