@@ -295,10 +295,13 @@ pub fn go_on(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, k: usize, top: f
     let at = top - p.y;
     own.gaps.retain(|g| g.y.0 < at - 0.01);
     own.gaps.iter_mut().for_each(|g| g.y.1 = g.y.1.min(at));
+    // (Only from that line on: one before it can reach down that far while it's laid out.)
+    let after = p.layout.lines[k].start;
+    let gaps: Vec<Gap> = gaps.iter().map(|g| Gap { after, ..*g }).collect();
     let natural = p.layout.lines[k].page_from.min(k.checked_sub(1).map_or(f64::MAX, |k| p.layout.lines[k].top + p.layout.lines[k].height));
     if at > natural + 0.01 {
         // It starts further down: the page before had no room beside what floats there.
-        own.gaps.push(Gap { x: (f64::MIN, f64::MAX), y: (natural, at), table: true, at: None, after: 0 });
+        own.gaps.push(Gap { x: (f64::MIN, f64::MAX), y: (natural, at), table: true, at: None, after });
     }
     let same = at <= natural + 0.01 && own.columns.last().map_or(p.layout.width, |c| c.1) == width;
     let clear = |g: &Gap| !g.meets((0.0, width), (top, p.y + p.layout.height));
@@ -312,7 +315,7 @@ pub fn go_on(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, k: usize, top: f
     let spec = ParaSpec { around: own.gaps.clone(), columns: own.columns.clone(), ..(*p.spec).clone() };
     p.layout = cache.layout_by_key(ctx, &spec, p.layout.width);
     p.around = Some(Arc::new(own.clone()));
-    go_around(ctx, cache, p, p.y, gaps, own);
+    go_around(ctx, cache, p, p.y, &gaps, own);
 }
 
 /// Lays the paragraph out around what's in its way, more than what's in `own`, until it meets nothing new.
