@@ -403,17 +403,18 @@ impl WordView {
 
     fn drawn(&mut self, host: &mut dyn Measurer, id: &DrawingId) -> Option<(usize, Drawn)> {
         self.layout(host);
-        let page = match self.story {
-            StoryId::Story(_) => self.story_page,
+        let (from, page) = match self.story {
+            StoryId::Story(_) => (self.story_page, self.story_page),
             _ => {
                 let (pb, _, dy) = self.find_box(host, &id.path)?;
                 let p = pos::para(self.blocks(self.story), &id.path)?;
                 let line = pb.layout.line_of(text::flat(p).spans.get(id.inline)?.0, false);
-                self.box_page_origin(&id.path, dy + pb.y + pb.layout.lines[line].top).0
+                let page = |v: &Self, line: usize| v.box_page_origin(&id.path, dy + pb.y + pb.layout.lines[line].top).0;
+                (page(self, 0), page(self, line))
             }
         };
-        // Text that went around it can have gone on to the next page.
-        [Some(page), page.checked_sub(1)].into_iter().flatten().find_map(|page| {
+        // Text that went around it can have gone on to a later page, as far as from where its paragraph starts.
+        (from.min(page.saturating_sub(1))..=page).rev().find_map(|page| {
             let found = self.drawn_on(host, page).into_iter().find(|d| d.id == *id)?;
             Some((page, found))
         })
