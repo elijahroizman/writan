@@ -155,7 +155,7 @@ The app needs the base only to make a delta. It keeps hashes of the base's block
 - A write waits its turn, and the tab can be saved, moved or discarded meanwhile. So right before anything is stored it's asked again whether it's still the same round of edits (`watchLetGo`), and for a file from here, whether it still is one (`mustBeHere`).
 - When the op-log can't be read at launch, the rows that need it stay as they are and aren't opened, also for files from here. The person is told, and the next launch tries again.
 - When only part of the op-log can be put back, an entry a newer Writan wrote say, the person is told. The tab isn't autosaved and its log and key stay until they've looked and saved it themselves (`replay.ts`), also for files from here. What they type until then isn't kept.
-- A key that can't be deleted is tried again with the next one, and at the next launch.
+- A key that can't be deleted is tried again with the next one, and at the next launch, also when no server is left by then.
 - Nothing decrypts a row to store it again: `adopt` moves it to its new tab's id as it is.
 
 Two limits. A deleted key file can be recovered with forensic tools, or from a backup that has both the key and the database. And a document from this computer that Save As moves to a server was stored in the clear before that, as any file here is.

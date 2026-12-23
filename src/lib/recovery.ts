@@ -31,6 +31,7 @@ import type { DocTab, RecoveredDoc } from '../state/workspace'
 import { autosaveHooks, collabHooks, diskDigest, getEditor, recoveryHooks, saveNear, useWorkspace } from '../state/workspace'
 import { useServersOn } from '../state/servers'
 import { isServerPath } from './remote'
+import { keepKeys } from './unsaved'
 
 /** Copy this long after the last edit... */
 const DELAY = 1000
@@ -48,7 +49,9 @@ const WAL_KINDS = new Set<RecoveredDoc['kind']>(['docx', 'pptx', 'xlsx', 'pdf'])
  * one. Calls run in the order they're made, since they all wait for the same promise.
  */
 let serverCode: Promise<typeof import('./serverEdits')> | null = null
-const forServers = () => (serverCode ??= import('./serverEdits'))
+const forServers = () => (serverCode ??= clearing.then(() => import('./serverEdits')))
+/** Deletes the keys the last run left behind when that code isn't loaded. It waits for this, so that no key it makes is deleted. */
+let clearing: Promise<void> = Promise.resolve()
 /** Until it's loaded, nothing is held for anyone. */
 export const dropHolds = (owner: string) => void serverCode?.then((m) => m.dropHolds(owner))
 
@@ -57,7 +60,9 @@ export const dropKeys = async (...rows: { key: string }[]) => (await forServers(
 /** Tells it what the last run left behind: now if some of that is on a server, or else once there's a server. */
 function startHolds(edits: RecoveredDoc[]) {
   const start = () => void forServers().then((m) => m.startEdits(edits)).catch((err) => console.warn('Crash recovery:', err))
-  if (edits.some((d) => d.server) || useServersOn.getState().on) return start()
+  if (edits.some((d) => d.server) || useServersOn.getState().on || serverCode) return start()
+  // One that couldn't be deleted before may be left, though there's no server any more.
+  if (platform.isTauri) clearing = keepKeys([]).catch((err) => console.warn('Crash recovery:', err))
   const stop = useServersOn.subscribe(({ on }) => {
     if (!on) return
     stop()
