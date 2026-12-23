@@ -1552,7 +1552,7 @@ async function renderGrayscale(key: number, scale: number, rect: Box | null): Pr
   }
   const pc = ctx().acquirePage(p.index)
   // Smaller when a picture on the page is too big to decode at this size, as in render.
-  const most = rect ? Infinity : maxScale(key, pc.pagePtr)
+  const most = rect ? Infinity : scales(key, pc.pagePtr).most
   let flags = 0x01 | 0x10 | 0x200
   if (scale > most) {
     width = Math.max(1, Math.round(r.w * most))
@@ -2688,13 +2688,16 @@ const fieldKind: Record<number, Field['kind']> = {
   [PDF_FORM_FIELD_TYPE.SIGNATURE]: 'signature',
 }
 
+/** The page a link or bookmark leads to, and how high on it, in PDF space. */
+function destination(target: PdfLinkTarget | undefined): { index: number; y: number | undefined } | null {
+  const dest = target?.type === 'destination' ? target.destination : target?.type === 'action' && target.action.type === PdfActionType.Goto ? target.action.destination : null
+  return dest && { index: dest.pageIndex, y: dest.zoom.mode === PdfZoomMode.XYZ ? dest.zoom.params.y : undefined }
+}
+
 function linkTarget(target: PdfLinkTarget | undefined): Annot['link'] | undefined {
   if (!target) return undefined
-  const dest = target.type === 'destination' ? target.destination : target.action.type === PdfActionType.Goto ? target.action.destination : null
-  if (dest) {
-    const y = dest.zoom.mode === PdfZoomMode.XYZ ? dest.zoom.params.y : undefined
-    return { page: dest.pageIndex, y: topFromPdfY(dest.pageIndex, y) }
-  }
+  const dest = destination(target)
+  if (dest) return { page: dest.index, y: topFromPdfY(dest.index, dest.y) }
   if (target.type === 'action' && target.action.type === PdfActionType.URI) return { url: target.action.uri }
   return undefined
 }
@@ -4014,13 +4017,35 @@ async function readAttachment(file: AttachedFile): Promise<ArrayBuffer> {
   }
 }
 
-async function outline(): Promise<OutlineItem[]> {
-  const { bookmarks } = await task(engine.getBookmarks(doc!))
-  const convert = (b: PdfBookmarkObject): OutlineItem => {
-    const target = linkTarget(b.target)
-    return { title: b.title, page: target?.page, y: target?.y, url: target?.url, children: (b.children ?? []).map(convert) }
+/** A bookmark with the key of the page it leads to, and how high on it in PDF space. */
+interface Bookmark extends Pick<OutlineItem, 'id' | 'title' | 'url'> {
+  key?: number
+  y?: number
+  children: Bookmark[]
+}
+/** The file's bookmarks, read before a page is deleted: PDFium can't say later where those to it led, also once it's back. */
+let bookmarks: Bookmark[] | null = null
+
+async function readBookmarks(): Promise<Bookmark[]> {
+  if (bookmarks) return bookmarks
+  let id = 0
+  const convert = (b: PdfBookmarkObject): Bookmark => {
+    const dest = destination(b.target)
+    const to = dest && doc!.pages[dest.index]
+    return { id: id++, title: b.title, key: to ? info(to).key : undefined, y: dest?.y, url: linkTarget(b.target)?.url, children: (b.children ?? []).map(convert) }
   }
-  return bookmarks.map(convert)
+  return (bookmarks = (await task(engine.getBookmarks(doc!))).bookmarks.map(convert))
+}
+
+/** The bookmarks as a save would leave them: one to a deleted page goes, and its own take its place. */
+async function outline(): Promise<OutlineItem[]> {
+  const convert = ({ key, y, children, ...rest }: Bookmark): OutlineItem[] => {
+    const under = children.flatMap(convert)
+    if (key === undefined) return [{ ...rest, children: under }]
+    const page = byKey.get(cameBackAs(key))
+    return page === undefined ? under : [{ ...rest, page, y: topFromPdfY(page, y), children: under }]
+  }
+  return (await readBookmarks()).flatMap(convert)
 }
 
 // ── Page edits happen in place: no re-parsing or re-saving the file.
@@ -4445,6 +4470,7 @@ async function deletePages(keys: number[]) {
   const sorted = [...new Set(keys.map(indexOf))].sort((a, b) => a - b)
   if (sorted.length >= mod.FPDF_GetPageCount(c.docPtr)) throw new Error('A PDF needs at least one page.')
   const layers = await pageLayers(sorted)
+  await readBookmarks().catch((err) => console.warn('Couldn’t read the bookmarks', err))
   settleDrawings()
   // Keep a copy for undo.
   trashDoc ||= mod.FPDF_CreateNewDocument()
@@ -4672,6 +4698,7 @@ async function open(bytes: ArrayBuffer, password: string, shown?: Layers): Promi
   fieldsRestored = false
   xfaStale = false
   marksRemoved = false
+  bookmarks = null
   copies = new LayerCopies()
   copiedLayers.clear()
   givenNames.clear()

@@ -91,6 +91,8 @@ export interface Bitmap {
 }
 
 export interface OutlineItem {
+  /** Its place among all of the file's bookmarks, which stays when others go. */
+  id: number
   title: string
   page?: number
   y?: number
