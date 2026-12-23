@@ -207,8 +207,10 @@ fn keep_letter_widths() {
     let Some(settings) = gtk::Settings::default() else {
         return;
     };
-    let unhinted = settings.gtk_xft_hinting() == 0
-        || settings.gtk_xft_hintstyle().as_deref() == Some("hintnone");
+    // WebKit reads the style only when hinting is on, not when it's unset (-1).
+    let hinting = settings.gtk_xft_hinting();
+    let unhinted =
+        hinting == 0 || hinting == 1 && settings.gtk_xft_hintstyle().as_deref() == Some("hintnone");
     if !unhinted {
         settings.set_gtk_xft_hinting(1);
         settings.set_gtk_xft_hintstyle(Some("hintslight"));
