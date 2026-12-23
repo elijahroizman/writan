@@ -54,12 +54,12 @@ const withData = (segments) => {
   return bytes(HEADER, [5, 3, 1, 0, 2], [7, 5, 1, 1], 'm', [2, 0], [12, 1, segments.length], [11, data.length], data)
 }
 /** A module that only imports that memory. */
-const BARE = bytes(HEADER, [2, 13, 1, 5], 'first', [1], 'm', [2, 0, 2])
+const BARE = bytes(HEADER, [2, 12, 1, 5], 'first', [1], 'm', [2, 0, 2])
 
 test('a table that loads on demand is at the same address once the second half starts, and zeros before', () => {
-  // 8000 and 9000 would read as negative if written without their sign.
-  for (const [address, before, after] of [[4096, 'before ', ' after'], [8000, '', ' after'], [200, 'before ', '']]) {
-    const whole = withData([[address, `${before}TABLE${after}`], [9000, 'other']])
+  // 9000 and 12000 would read as negative if written without their sign.
+  for (const [address, before, after] of [[4096, 'before ', ' after'], [9000, '', ' after'], [200, 'before ', '']]) {
+    const whole = withData([[address, `${before}TABLE${after}`], [12000, 'other']])
     const [first, second] = moveData(whole, bytes(BARE, [10, 1, 0]), Buffer.from('TABLE'))
     const { m } = new WebAssembly.Instance(new WebAssembly.Module(first)).exports
     const at = address + before.length
