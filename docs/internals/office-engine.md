@@ -16,6 +16,7 @@ Shared layout, drawing and editing engine (`crates/office-engine`) over the [off
 
 - **Word's second file (`office_word_on_demand.wasm`):** Every start downloads Word's module when a recent file is a Word document, so drawing that only some documents need (charts, shapes and text boxes, SmartArt, equations) is in a file of its own. `crates/office-word/src/view/on_demand.rs` lists the functions that lead to it, and `scripts/engine.mjs` moves whatever only they reach, with Binaryen's `wasm-split`. Both files run in one memory. `WordEngine.open` loads the second before the first layout when `on_demand::needed` says the document has such a drawing. If one comes in later, or the file can't be fetched, a box of the same size holds its place until `src/engine/onDemand.ts` has it. To put code there:
   - Add a function to `on_demand!` and call it as `on_demand::name`. Never call the code behind it from anywhere else in Word, or it stays in the first file. The build fails when code named in `moved` (`scripts/engine.mjs`) does.
+  - A table that only such code reads can go along: list its file under `data` in `scripts/engine.mjs`, and the functions that read it under `moved`. Until the second file is there, zeros are in its place.
   - Have `needed` recognize the documents that need it, and give a stand-in of the same size after `else`.
   - Only lay out and draw there. Commands, undo, saving and other people's edits must do the same whether or not it has loaded.
   - Local builds are split only when `wasm-split` is on `PATH` beside `wasm-opt`.

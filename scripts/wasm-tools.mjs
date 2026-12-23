@@ -150,16 +150,121 @@ export function checkSplit({ entries, always }, split, source) {
   }
 }
 
+/** An unsigned number as WebAssembly writes it. */
+function leb(n) {
+  const out = []
+  do {
+    out.push((n & 127) | (n > 127 ? 128 : 0))
+    n >>>= 7
+  } while (n)
+  return Buffer.from(out)
+}
+
+/** A signed one, for an address in `i32.const`. */
+function signedLeb(n) {
+  const out = []
+  for (;;) {
+    const byte = n & 127
+    n >>= 7
+    const last = (n === 0 && !(byte & 64)) || (n === -1 && byte & 64)
+    out.push(last ? byte : byte | 128)
+    if (last) return Buffer.from(out)
+  }
+}
+
+/** A module's sections, as [id, contents]. */
+function sectionsOf(bytes) {
+  const out = []
+  for (let at = 8; at < bytes.length; ) {
+    const id = bytes[at++]
+    const [length, start] = readLeb(bytes, at)
+    out.push([id, bytes.subarray(start, start + length)])
+    at = start + length
+  }
+  return out
+}
+
+/** The number at `at`, and where it ends. `signed` as in `i32.const`. */
+function readLeb(bytes, at, signed = false) {
+  let value = 0
+  let shift = 0
+  let byte
+  do {
+    byte = bytes[at++]
+    value |= (byte & 127) << shift
+    shift += 7
+  } while (byte & 128)
+  if (signed && shift < 32 && byte & 64) value |= -1 << shift
+  return [signed ? value : value >>> 0, at]
+}
+
+const module = (sections) => Buffer.concat([Buffer.from('\0asm\x01\0\0\0', 'latin1'), ...sections.flatMap(([id, body]) => [Buffer.from([id]), leb(body.length), body])])
+
+/** Data that's written at `address` when a module starts. */
+const segment = (address, data) => Buffer.concat([Buffer.from([0, 0x41]), signedLeb(address), Buffer.from([0x0b]), leb(data.length), data])
+
+/**
+ * Moves `data` (a table's bytes, exactly as they are in the module) from the module `first` to
+ * `second`, which shares its memory and writes them to the same address when it starts. Gives both.
+ */
+export function moveData(first, second, data) {
+  const DATA_COUNT = 12
+  const DATA = 11
+  const sections = sectionsOf(first)
+  const at = sections.findIndex(([id]) => id === DATA)
+  const body = at < 0 ? Buffer.alloc(0) : sections[at][1]
+  const found = body.indexOf(data)
+  if (found < 0 || body.indexOf(data, found + 1) >= 0) throw new Error(`A table that loads on demand is ${found < 0 ? 'not' : 'more than once'} in the module.`)
+  let [count, pos] = readLeb(body, 0)
+  const segments = []
+  let after = null
+  let address = null
+  for (let i = 0; i < count; i++) {
+    const start = pos
+    const [flags, afterFlags] = readLeb(body, pos)
+    pos = afterFlags
+    let base = null
+    if (flags === 0) {
+      if (body[pos] !== 0x41) throw new Error('A data segment has an address this cannot read.')
+      ;[base, pos] = readLeb(body, pos + 1, true)
+      pos++
+    } else if (flags !== 1) throw new Error('A data segment is of a kind this cannot read.')
+    const [length, from] = readLeb(body, pos)
+    pos = from + length
+    if (found < from || found + data.length > pos) {
+      segments.push(body.subarray(start, pos))
+      continue
+    }
+    if (base === null) throw new Error('A table that loads on demand is in data the module places itself.')
+    address = base + found - from
+    // What's before the table keeps the segment's number. What's after it goes last, so no other's changes.
+    segments.push(segment(base, body.subarray(from, found)))
+    after = segment(address + data.length, body.subarray(found + data.length, pos))
+  }
+  if (address === null) throw new Error('A table that loads on demand is not in one piece.')
+  segments.push(after)
+  sections[at][1] = Buffer.concat([leb(segments.length), ...segments])
+  const counted = sections.find(([id]) => id === DATA_COUNT)
+  if (counted) counted[1] = leb(segments.length)
+
+  const own = sectionsOf(second)
+  const existing = own.find(([id]) => id === DATA)
+  const added = segment(address, data)
+  if (existing) {
+    const [n, rest] = readLeb(existing[1], 0)
+    existing[1] = Buffer.concat([leb(n + 1), existing[1].subarray(rest), added])
+  } else {
+    // After the code, which only custom sections may follow besides.
+    const code = own.findIndex(([id]) => id === 10)
+    own.splice(code + 1, 0, [DATA, Buffer.concat([leb(1), added])])
+  }
+  const ownCount = own.find(([id]) => id === DATA_COUNT)
+  if (ownCount) ownCount[1] = leb(readLeb(ownCount[1], 0)[0] + 1)
+  return [module(sections), module(own)]
+}
+
 /** `bytes` with a custom section at the end. */
 function withSection(bytes, name, contents) {
-  const leb = (n) => {
-    const out = []
-    do {
-      out.push((n & 127) | (n > 127 ? 128 : 0))
-      n >>>= 7
-    } while (n)
-    return Buffer.from(out)
-  }
   const body = Buffer.concat([leb(Buffer.byteLength(name)), Buffer.from(name), contents])
   return Buffer.concat([bytes, Buffer.from([0]), leb(body.length), body])
 }
@@ -170,7 +275,9 @@ const SPLIT_SECTION = 'writan-split'
 /**
  * Takes what's only reached through `split.entries` (a Rust module's path) out of the module at
  * `first`, which still has its function names, and puts it in `second`. Both use the first one's
- * memory. `tools` null, for a build without Binaryen, leaves everything in the first.
+ * memory. The tables in `split.data` (files the source includes) go along: only functions in
+ * `split.moved` may read them, since until the second file is here there are zeros in their place.
+ * `tools` null, for a build without Binaryen, leaves everything in the first.
  */
 export function splitModule({ first, second, split, tools, features }) {
   const whole = readFileSync(first)
@@ -189,6 +296,8 @@ export function splitModule({ first, second, split, tools, features }) {
   writeFileSync(list, functions.join('\n'))
   binaryen(tools.split, ['--split', ...features, '--no-placeholders', '--import-namespace=first', '--export-prefix=%', `--split-funcs=@${list}`, '--strip-debug', first, '-o1', `${first}.split`, '-o2', second])
   rmSync(list)
-  for (const [from, to] of [[`${first}.split`, first], [second, second]]) writeFileSync(to, withSection(readFileSync(from), SPLIT_SECTION, id))
+  let halves = [readFileSync(`${first}.split`), readFileSync(second)]
+  for (const table of split.data) halves = moveData(...halves, readFileSync(table))
+  for (const [i, to] of [first, second].entries()) writeFileSync(to, withSection(halves[i], SPLIT_SECTION, id))
   rmSync(`${first}.split`)
 }
