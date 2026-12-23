@@ -11,6 +11,7 @@ use std::sync::Arc;
 use office_core::model::Block;
 
 use crate::flow::{cap_beside, cell_content_y, BlockBox, CellBox, FlowLayout, ParaBox, TableBox};
+use crate::para::{Align, Line};
 
 /// Where a table goes on on another page. All in the table's own y.
 #[derive(Clone, Debug)]
@@ -21,6 +22,12 @@ pub struct Cut {
     /// The row it's in, or that starts after it.
     pub row: usize,
     pub inside: bool,
+    /// When the table floats, the part after it is a part of its own, and this is the height of the
+    /// header rows repeated above that.
+    pub header: Option<f64>,
+    /// The page before started there, and more went on it than would.
+    from: f64,
+    force: bool,
     /// The cells and heights it changed, as they were.
     pub(crate) cells: Vec<(usize, CellBox)>,
     heights: Vec<(usize, f64)>,
@@ -42,6 +49,16 @@ enum At {
     InRow(usize, usize, f64, bool),
     /// In a content control.
     In(usize, Box<At>),
+}
+
+/// How much of a table goes on a page, in its own y.
+#[derive(Clone, Copy, Debug)]
+pub struct Stop {
+    /// The bottom of that, if anything does.
+    pub end: Option<f64>,
+    /// The row the rest starts with, if there's any, and where that's cut when it's cut too, and
+    /// whether with more than would fit.
+    pub row: Option<(usize, Option<(f64, bool)>)>,
 }
 
 /// How much of a flow fits.
@@ -85,6 +102,14 @@ fn keep_lines(p: &ParaBox, i: usize, first: usize) -> usize {
     }
 }
 
+/// The bottom of a block, with all of a table that floats.
+fn end_of(block: &BlockBox) -> f64 {
+    match block {
+        BlockBox::Table(t) => t.y + t.height,
+        _ => block.bottom_y(),
+    }
+}
+
 /// How much of a flow from `from` on goes above `limit`. With `force` something always does, however
 /// little room there is and whatever its text asks to be kept with.
 fn fit(flow: &FlowLayout, from: f64, limit: f64, force: bool) -> Fit {
@@ -94,7 +119,7 @@ fn fit(flow: &FlowLayout, from: f64, limit: f64, force: bool) -> Fit {
     let mut start = None;
     let mut bottoms: Vec<f64> = Vec::new();
     for (b, block) in blocks.iter().enumerate() {
-        if block.bottom_y() <= from + NEAR || matches!(block, BlockBox::Empty { .. }) {
+        if end_of(block) <= from + NEAR || matches!(block, BlockBox::Empty { .. }) {
             continue;
         }
         let start = *start.get_or_insert(b);
@@ -114,30 +139,16 @@ fn fit(flow: &FlowLayout, from: f64, limit: f64, force: bool) -> Fit {
                 over.filter(|_| end < p.layout.lines.len()).map(|_| if end == 0 { None } else { Some(At::Line(b, end)) })
             }
             BlockBox::Table(t) => {
-                let mut rest = None;
-                for (r, row) in t.rows.iter().enumerate().filter(|(_, r)| t.y + r.y + r.height > from + NEAR) {
-                    if t.y + row.y + row.height <= limit + NEAR {
-                        (out.bottom, out.some) = (out.bottom.max(t.y + row.y + row.height), true);
-                        continue;
-                    }
-                    let forced = (force && !out.some).then(|| t.force_row(r, from - t.y, limit - t.y));
-                    if forced.is_some_and(|(end, _)| end >= row.y + row.height - NEAR) {
-                        (out.bottom, out.some) = (t.y + row.y + row.height, true);
-                        continue;
-                    }
-                    rest = Some(match forced.or_else(|| Some((t.fit_row(r, from - t.y, limit - t.y)?, false))) {
-                        Some((end, forced)) => {
-                            (out.bottom, out.some) = (out.bottom.max(t.y + end), true);
-                            Some(At::InRow(b, r, end, forced))
-                        }
-                        // One that started before has nothing on this page.
-                        None if t.y + row.y < from - NEAR => Some(At::InRow(b, r, from - t.y, false)),
-                        None if r > 0 => Some(At::Row(b, r)),
-                        None => None,
-                    });
-                    break;
+                let stop = t.stop(from - t.y, limit - t.y, force && !out.some);
+                if let Some(end) = stop.end {
+                    (out.bottom, out.some) = (out.bottom.max(t.y + end), true);
                 }
-                rest
+                // (One that started before has nothing on this page.)
+                stop.row.map(|(r, inside)| match inside {
+                    None if r == 0 => None,
+                    None => Some(At::Row(b, r)),
+                    Some((end, force)) => Some(At::InRow(b, r, end, force)),
+                })
             }
             BlockBox::Preview { y, flow, .. } => {
                 let inner = fit(flow, from - y, limit - y, force && !out.some);
@@ -176,7 +187,7 @@ fn fit(flow: &FlowLayout, from: f64, limit: f64, force: bool) -> Fit {
 fn least(flow: &FlowLayout, from: f64) -> Option<f64> {
     let mut last = None;
     for block in &flow.blocks {
-        if block.bottom_y() <= from + NEAR {
+        if end_of(block) <= from + NEAR {
             continue;
         }
         let ends: Vec<f64> = match block {
@@ -216,6 +227,7 @@ fn push(flow: &mut FlowLayout, at: &At, from: f64, to: f64) -> f64 {
             let BlockBox::Table(t) = &mut flow.blocks[*b] else { return 0.0 };
             let was = t.height;
             t.push_rows(*r, from - t.y, to - t.y);
+            t.forget();
             (*b, t.height - was)
         }
         At::InRow(b, r, end, force) => {
@@ -304,6 +316,64 @@ impl BlockBox {
 }
 
 impl TableBox {
+    /// How much of it from `from` on goes above `limit`. With `force`, something does.
+    pub fn stop(&self, from: f64, limit: f64, force: bool) -> Stop {
+        let mut out = Stop { end: None, row: None };
+        for (r, row) in self.rows.iter().enumerate().filter(|(_, r)| r.y + r.height > from + NEAR) {
+            let bottom = row.y + row.height;
+            if bottom <= limit + NEAR {
+                out.end = Some(bottom);
+                continue;
+            }
+            let forced = (force && out.end.is_none()).then(|| self.force_row(r, from, limit));
+            if forced.is_some_and(|(end, _)| end >= bottom - NEAR) {
+                out.end = Some(bottom);
+                continue;
+            }
+            let cut = forced.or_else(|| Some((self.fit_row(r, from, limit)?, false)));
+            out.end = cut.map(|c| c.0).or(out.end);
+            out.row = Some((r, cut.or((row.y < from - NEAR).then_some((from, false)))));
+            break;
+        }
+        out
+    }
+
+    /// Goes on with the rest of it, from where it stopped on a page from `from` on, at `to`, below
+    /// header rows `header` high.
+    pub fn go_on(&mut self, (r, inside): (usize, Option<(f64, bool)>), from: f64, to: f64, header: f64) {
+        match inside {
+            Some((end, force)) => self.cut_row(r, from, end, to, force),
+            None => self.push_rows(r, from, to),
+        }
+        if let Some(cut) = self.cuts.last_mut() {
+            cut.header = Some(header);
+        }
+    }
+
+    /// Moves row `r`, or its rest, which starts a page at `y`, and what comes after it down to `to`.
+    pub fn move_rest(&mut self, r: usize, y: f64, to: f64) {
+        let last = self.cuts.last().filter(|c| (c.y - y).abs() < NEAR).map(|c| (c.row, c.inside, c.end, c.from, c.force));
+        if last.is_some() {
+            self.join(y - 3.0 * NEAR);
+        }
+        match last {
+            Some((r, true, end, from, force)) => self.cut_row(r, from, end, to, force),
+            Some((r, false, _, from, _)) => self.push_rows(r, from, to),
+            None => self.push_rows(r, self.cuts.last().map_or(f64::MIN, |c| c.y), to),
+        }
+    }
+
+    /// The height of its header rows, when row `r` comes after them.
+    pub fn headers_over(&self, r: usize) -> f64 {
+        let headers = self.rows.iter().take_while(|r| r.header);
+        let (n, height) = headers.fold((0, 0.0), |(n, h), r| (n + 1, h + r.height));
+        if r >= n {
+            height
+        } else {
+            0.0
+        }
+    }
+
     /// The cells row `r` runs through that have something in them after `from`.
     fn covering(&self, r: usize, from: f64) -> Vec<usize> {
         let through = |c: &CellBox| (c.row as usize..(c.row + c.row_span) as usize).contains(&r) && c.y + c.height > from + NEAR;
@@ -429,7 +499,7 @@ impl TableBox {
         let row = &mut self.rows[r];
         (row.natural_height, row.exact) = (bottom - row.y, false);
         let heights = self.restretch();
-        self.cuts.push(Cut { end, y: to, row: r, inside: true, cells, heights, row_was });
+        self.cuts.push(Cut { end, y: to, row: r, inside: true, header: None, from, force, cells, heights, row_was });
     }
 
     /// Moves what cells that run on from the rows before into row `r` have after its top down past
@@ -443,7 +513,7 @@ impl TableBox {
         if !cells.is_empty() {
             let heights = self.restretch();
             let row_was = (self.rows[r].natural_height, self.rows[r].exact);
-            self.cuts.push(Cut { end: at, y: at, row: r, inside: false, cells, heights, row_was });
+            self.cuts.push(Cut { end: at, y: at, row: r, inside: false, header: None, from, force: false, cells, heights, row_was });
         }
     }
 
@@ -462,10 +532,26 @@ impl TableBox {
         let cell = &mut self.cells[i];
         let m = cell.look.margins;
         let first = cell.room.is_none();
+        let along = cell.turned_room().0;
         if first {
             cell.room = Some(end - cell.y);
         }
         if cell.look.turn != 0 {
+            // Its lines end where the part of the cell on this page does.
+            let less = along - cell.turned_room().0;
+            for block in &mut cell.content.blocks {
+                if let BlockBox::Para(p) = block {
+                    let by = match p.spec.align {
+                        Align::Center => less / 2.0,
+                        Align::Right => less,
+                        _ => 0.0,
+                    };
+                    if by > 0.0 {
+                        let lines = &mut Arc::make_mut(&mut p.layout).lines;
+                        lines.iter_mut().flat_map(|l| &mut l.frags).for_each(|f| f.x -= by);
+                    }
+                }
+            }
             return;
         }
         if first {
@@ -488,10 +574,11 @@ impl TableBox {
     /// Moves row `r` and those after it down to `to`, on another page than the rows before.
     fn push_rows(&mut self, r: usize, from: f64, to: f64) {
         let end = self.rows[r].y;
-        self.cut_spans(r, from, to);
-        self.cuts.push(Cut { end, y: to, row: r, inside: false, cells: Vec::new(), heights: Vec::new(), row_was: (0.0, false) });
-        self.restretch();
-        self.forget();
+        let cells = self.cut_spans(r, from, to);
+        let row_was = (self.rows[r].natural_height, self.rows[r].exact);
+        self.cuts.push(Cut { end, y: to, row: r, inside: false, header: None, from, force: false, cells, heights: Vec::new(), row_was });
+        let heights = self.restretch();
+        self.cuts.last_mut().into_iter().for_each(|c| c.heights = heights.clone());
     }
 
     /// Forgets how to undo its cuts: it's in a cell, which remembers what it was.
@@ -511,7 +598,54 @@ impl TableBox {
 
     /// Undoes the cuts after `y`.
     pub fn join(&mut self, y: f64) {
-        while let Some(cut) = self.cuts.pop_if(|c| c.y > y + NEAR) {
+        while self.cuts.last().is_some_and(|c| c.y > y + NEAR) {
+            self.join_to(self.cuts.len() - 1);
+        }
+    }
+
+    /// Puts `new`, the paragraph in block `k` of cell `i` as an edit left it, in that cell and in what
+    /// the cuts keep of it, with its lines where the pages have them. Only when no line moved: answers
+    /// whether that's so.
+    pub(crate) fn swap_para(&mut self, i: usize, k: usize, new: &ParaBox) -> bool {
+        fn at(c: &CellBox, k: usize) -> Option<&ParaBox> {
+            c.content.blocks.get(k).and_then(|b| if let BlockBox::Para(p) = b { Some(p) } else { None })
+        }
+        // As it was before the first cut through it.
+        let whole = self.cuts.iter().flat_map(|c| &c.cells).find(|c| c.0 == i).map_or(&self.cells[i], |c| &c.1);
+        let Some(was) = at(whole, k).cloned() else { return false };
+        let (a, b) = (&was.layout, &new.layout);
+        let line = |(a, b): (&Line, &Line)| a.top == b.top && a.height == b.height && a.ends == b.ends;
+        let same = was.keep == new.keep
+            && (was.spec.space_before, was.spec.space_after) == (new.spec.space_before, new.spec.space_after)
+            && a.height == b.height
+            && a.lines.len() == b.lines.len()
+            && a.lines.iter().zip(&b.lines).all(line)
+            && was.around.is_none()
+            && was.spec.drawings.is_empty()
+            && new.spec.drawings.is_empty();
+        if !same {
+            return false;
+        }
+        let kept = self.cuts.iter_mut().flat_map(|c| &mut c.cells).filter(|c| c.0 == i).map(|c| &mut c.1);
+        for cell in kept.chain([&mut self.cells[i]]) {
+            let Some(BlockBox::Para(p)) = cell.content.blocks.get_mut(k) else { continue };
+            let mut layout = new.layout.clone();
+            let mut down = 0.0;
+            for (n, (cut, whole)) in p.layout.lines.iter().zip(&was.layout.lines).enumerate() {
+                let by = cut.top - whole.top - down;
+                if by != 0.0 {
+                    Arc::make_mut(&mut layout).move_lines(&new.spec, n, by);
+                    down += by;
+                }
+            }
+            (p.spec, p.layout) = (new.spec.clone(), layout);
+        }
+        true
+    }
+
+    /// Undoes all but the first `n` cuts.
+    pub fn join_to(&mut self, n: usize) {
+        while let Some(cut) = if self.cuts.len() > n { self.cuts.pop() } else { None } {
             cut.cells.into_iter().for_each(|(i, cell)| self.cells[i] = cell);
             cut.heights.into_iter().for_each(|(r, h)| self.rows[r].height = h);
             (self.rows[cut.row].natural_height, self.rows[cut.row].exact) = cut.row_was;

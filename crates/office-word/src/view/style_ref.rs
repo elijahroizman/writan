@@ -210,10 +210,10 @@ fn placed(block: &BlockBox, story: &[Block], styles: &[String], dy: f64, prefix:
                 let y = if c.look.turn == 0 { c.y + c.content_y } else { c.y };
                 let from = out.len();
                 c.content.blocks.iter().for_each(|b| placed(b, story, styles, dy + t.y + y, prefix, out));
-                // All of a turned cell starts where it does, and all of a table that floats is on
-                // the page it's anchored to.
-                if let Some(at) = t.anchor.map(|at| dy + at).or((c.look.turn != 0).then_some(dy + t.y + y)) {
-                    out[from..].iter_mut().for_each(|o| o.0 = at);
+                // All of a turned cell starts where it does, and what's in a table that floats is on the
+                // page that part of it is on.
+                for o in &mut out[from..] {
+                    o.0 = dy + t.page_y(if c.look.turn != 0 { t.y + y } else { o.0 - dy });
                 }
             }
         }

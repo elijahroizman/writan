@@ -983,6 +983,10 @@ impl Resolver for WordResolver<'_> {
         !self.extras.adds_spacing
     }
 
+    fn paper(&self) -> Option<(f64, f64)> {
+        self.page.and_then(|p| Some((p.left, p.story?)))
+    }
+
     fn hide_row(&self, row: &office_core::model::Row) -> bool {
         self.specs.hide_markup && row.origin.get().and_then(|o| o.path(ns::W, &["trPr", "del"])).is_some()
     }
@@ -1472,6 +1476,7 @@ impl WordResolver<'_> {
             beside: None,
             floats: false,
             around: Vec::new(),
+            columns: Vec::new(),
             rubies,
         };
         let mut keep = Keep {
@@ -1524,12 +1529,15 @@ impl WordResolver<'_> {
             (pct > 0.0).then_some(pct / 100.0)
         });
         let in_cell = path.cell().is_some();
+        let page = self.page.filter(|p| !in_cell || !p.floats);
+        // One that floats goes over the next column.
+        let floats = || super::floats::of_table(t, total, width, page).is_some_and(|p| p.1.is_some());
         if total <= 1.0 {
             columns = vec![room / ncols as f64; ncols];
         } else if let Some(share) = share {
             let k = width * share / total;
             columns.iter_mut().for_each(|c| *c *= k);
-        } else if (in_cell || self.page.is_some_and(|p| p.columns)) && total > room + 0.5 {
+        } else if (in_cell || self.page.is_some_and(|p| p.columns) && !floats()) && total > room + 0.5 {
             // Wider than the cell or the column of text it's in: shrink every column alike, as Word's
             // autofit does, so it doesn't cover what's beside it. Elsewhere a table keeps its widths
             // and sticks out past the margin, as in Word.
@@ -1660,7 +1668,7 @@ impl WordResolver<'_> {
         } else {
             indent
         };
-        let placed = self.page.filter(|_| !in_cell).and_then(|p| super::floats::of_table(t, columns.iter().sum(), width, p));
+        let placed = super::floats::of_table(t, columns.iter().sum(), width, page);
         let (indent, float) = placed.unwrap_or((indent, None));
         TableLook { columns, indent, cells, heights, whole, rtl, float }
     }
