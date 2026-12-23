@@ -1808,7 +1808,7 @@ impl WordView {
             if flow.blocks[k].top_y() < from - 0.01 {
                 if let BlockBox::Para(p) = &mut flow.blocks[k] {
                     if let Some(line) = p.layout.lines.iter().position(|l| p.y + l.top > from - 0.01) {
-                        text_floats::go_on(&mut ctx, cache, p, line, from, width, &[]);
+                        text_floats::go_on(&mut ctx, cache, p, line, false, from, width, &[]);
                     }
                 }
                 k += 1;
@@ -2776,6 +2776,12 @@ fn block_matches_geometry(prev: &BlockBox, next: &BlockBox, block: &Block, doc_h
                 && op.spec.space_before == np.spec.space_before
                 && op.spec.space_after == np.spec.space_after
                 && op.layout.height == np.layout.height
+                // What's anchored in it is in the way of the text after it.
+                && op.spec.drawings == np.spec.drawings
+                && op.spec.on_paper == np.spec.on_paper
+                && op.layout.anchor_lines == np.layout.anchor_lines
+                // So is how wide a drop cap is, in the margin.
+                && (!np.spec.floats || office_engine::floats::letters(op) == office_engine::floats::letters(np))
                 && op.layout.lines.len() == np.layout.lines.len()
                 && op.layout.lines.iter().zip(&np.layout.lines).all(|(a, b)| a.top == b.top && a.height == b.height && a.ends == b.ends)
         }
