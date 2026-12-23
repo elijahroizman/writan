@@ -470,11 +470,15 @@ function FormField({
       </select>
     )
   }
-  const fontSize = (f.fontSize > 0 ? f.fontSize : Math.min(12, annot.box.h * 0.7)) * unit
+  // Turned about its middle, so what's typed runs the way the page draws it.
+  const { x, y, w, h } = annot.box
+  const turns = f.turns ?? 0
+  const box = turns % 2 ? { x: x + (w - h) / 2, y: y + (h - w) / 2, w: h, h: w } : annot.box
+  const fontSize = (f.fontSize > 0 ? f.fontSize : Math.min(12, box.h * 0.7)) * unit
   const props = {
     className: `form-field text ${focused ? 'editing' : ''}`,
     'data-annot': annot.id,
-    style: { ...style, fontSize },
+    style: { ...pos(box), fontSize, ...(turns && { rotate: `${turns * 90}deg` }) },
     'aria-label': f.name,
     defaultValue: f.value,
     maxLength: f.maxLength,
