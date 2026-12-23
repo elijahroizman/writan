@@ -169,6 +169,8 @@ pub struct Page {
     pub more: Vec<PagePart>,
     /// While paginating: this one goes on the page before it, in its next column or under it.
     pub(crate) joins: bool,
+    /// Empty, for the next section to start on an odd or an even page.
+    pub blank: bool,
 }
 
 /// A stretch of a section on a page: one column of it.
@@ -257,6 +259,9 @@ impl Page {
         self.parts().map(|p| p.body_y + (p.bottom - p.top).max(0.0)).fold(self.body_y, f64::max)
     }
 }
+
+/// What fields show where a header or footer is only measured.
+const ANY_PAGE: PageFields<'static> = PageFields { page: 1, pages: 1, section_pages: 1, format: "decimal", chapter: "", styles: &[] };
 
 /// A stretch of a note's text on a page, in its flow's coordinates: all of it, or the part that
 /// fits before it continues on the next page.
@@ -1207,6 +1212,9 @@ impl WordView {
             Dirty::Blocks { first, end, delta, cell, .. } => (first, end, delta, cell),
             Dirty::Full => (0, u32::MAX, 0, None),
         };
+        // The first block of a frame has all of its text.
+        let frames = floats::Frames { doc: &self.doc, extras: &self.extras, story: body };
+        let keep_from = if matches!(dirty, Dirty::Blocks { cell: None, .. }) { frames.start(keep_from) } else { keep_from };
         let doc_has_notes = word(&self.doc).is_some_and(|w| !w.notes.is_empty());
         let reusable = dirty != Dirty::Full
             && self.sections.len() == sections.len()
@@ -1655,12 +1663,35 @@ impl WordView {
         {
             self.story_cache.header_misses += 1;
         }
-        let fields =
-            PageFields { page: 1, pages: 1, section_pages: 1, format: "decimal", chapter: "", styles: &self.style_index.longest(i) };
-        let Some((flow, dynamic)) = self.lay_story(host, i, si, fields) else { return 0.0 };
+        let Some((flow, dynamic)) = self.lay_story(host, i, si, ANY_PAGE) else { return 0.0 };
         let height = flow.height;
         let static_flow = (!dynamic).then(|| std::sync::Arc::new(flow));
         self.story_cache.insert_header(key, height, static_flow);
+        height
+    }
+
+    /// How high a header or footer is on a page made of `parts` ([`Self::style_refs`]).
+    pub(crate) fn story_height_on(
+        &mut self,
+        host: &mut dyn Measurer,
+        story: Option<usize>,
+        si: usize,
+        parts: &[PagePart],
+        placed: usize,
+    ) -> f64 {
+        let Some(i) = story.filter(|&i| self.style_index.has(i)) else { return self.story_height_cached(host, story, si) };
+        let styles = self.style_refs(i, parts, placed);
+        let mut h = fingerprint::Fnv::default();
+        std::hash::Hash::hash(&(&styles, self.story_key(i, si)), &mut h);
+        let key = (i, std::hash::Hasher::finish(&h));
+        let tick = self.story_cache.next_tick();
+        if let Some(entry) = self.story_cache.headers.get_mut(&key) {
+            entry.last_used = tick;
+            return entry.height;
+        }
+        let fields = PageFields { styles: &styles, ..ANY_PAGE };
+        let height = self.lay_story(host, i, si, fields).map_or(0.0, |(flow, _)| flow.height);
+        self.story_cache.insert_header(key, height, None);
         height
     }
 
@@ -1739,11 +1770,14 @@ impl WordView {
         let to = self.pages.partition_point(|p| p.section <= section);
         Shown {
             number,
-            pages: self.pages.len() as u32,
-            section_pages: (to - from) as u32,
+            pages: self.pages.iter().filter(|p| !p.blank).count() as u32,
+            section_pages: self.pages[from..to].iter().filter(|p| !p.blank).count() as u32,
             format,
             chapter: self.chapter(page).unwrap_or_default(),
-            styles: story.map(|s| self.style_refs(s, page)).unwrap_or_default(),
+            styles: story
+                .filter(|&s| self.style_index.has(s))
+                .map(|s| self.style_refs(s, &self.pages[page.min(self.pages.len() - 1)].parts().collect::<Vec<_>>(), usize::MAX))
+                .unwrap_or_default(),
         }
     }
 
@@ -2140,7 +2174,7 @@ impl WordView {
 
     /// The lines around a page (`w:pgBorders`), and whether they go over the text.
     fn page_borders(&self, page: usize) -> Option<(Vec<Item>, bool)> {
-        let p = self.pages.get(page)?;
+        let p = self.pages.get(page).filter(|p| !p.blank)?;
         let section = &self.sections.get(p.section)?.section;
         let el = section.page_borders.as_deref()?;
         let first = page == 0 || self.pages[page - 1].section != p.section;
@@ -2621,7 +2655,7 @@ impl WordView {
 
     /// Whether a point on a page is in its header or footer area (above the body or below it).
     pub fn in_header_footer(&self, page: usize, y: f64) -> Option<StoryKind> {
-        let p = self.pages.get(page)?;
+        let p = self.pages.get(page).filter(|p| !p.blank)?;
         if y < p.body_y - p.repeat.map_or(0.0, |(_, height)| height) {
             Some(StoryKind::Header)
         } else if y > p.body_bottom() && y > p.height - emu_px(self.sections[p.section].section.margin_bottom) {
@@ -2843,7 +2877,7 @@ fn relayout_in_place(
             let i = first + k as u32;
             // Neighbors outside `from..end` only need re-checking when they are paragraphs
             // (for contextual spacing); tables and raw blocks never depend on top-level siblings.
-            if (i < from || i >= end) && !matches!(block, Block::Paragraph(_)) {
+            if (i < from || i >= end) && !matches!(block, Block::Paragraph(_)) && r.frames().of(block).is_none() {
                 continue;
             }
             let prev = &mut old.flow.blocks[k];
@@ -2866,7 +2900,9 @@ fn relayout_in_place(
             if placing {
                 text_floats::place_as(ctx, cache, &mut new_box, prev);
             }
-            if was_cut || !block_matches_geometry(prev, &new_box, block, doc_has_notes) {
+            // (Going around the same, it can look as it did when it would go another way by itself.)
+            let around = matches!(prev, BlockBox::Para(p) if p.around.is_some());
+            if was_cut || around || !block_matches_geometry(prev, &new_box, block, doc_has_notes) {
                 same_breaks = false;
             }
             match (&*prev, &mut new_box) {
@@ -2914,7 +2950,7 @@ fn relayout(
         } else {
             None
         };
-        let near_edit = matches!(block, Block::Paragraph(_)) && (i + 1 == from || i == end);
+        let near_edit = (i + 1 == from || i == end) && (matches!(block, Block::Paragraph(_)) || r.frames().of(block).is_some());
         let oi = old_index.and_then(|oi| usize::try_from(oi - old_first as i64).ok());
         let mut candidate = if !near_edit { oi.and_then(|oi| old_blocks.get_mut(oi).and_then(Option::take)) } else { None };
         // Moved into place first, then compared: a list label is looked up by the block's path.
@@ -2980,6 +3016,7 @@ fn part_at(pages: &[Page], si: usize, y: f64) -> (usize, PagePart) {
     }
     let idx = start + pages[start..end].partition_point(|p| last(p).is_some_and(|part| y >= part.bottom - 0.01));
     let idx = idx.min(end - 1);
+    let idx = if pages[idx].blank && idx > start { idx - 1 } else { idx };
     let page = &pages[idx];
     let part = page.parts().find(|part| part.section == si && y < part.bottom - 0.01).or_else(|| last(page));
     (idx, part.unwrap_or_else(|| page.part()))
@@ -3298,6 +3335,8 @@ mod drawing_edit_tests;
 mod drawing_look_tests;
 #[cfg(test)]
 mod drawing_tests;
+#[cfg(test)]
+mod frame_tests;
 #[cfg(test)]
 mod layout_tests;
 #[cfg(test)]

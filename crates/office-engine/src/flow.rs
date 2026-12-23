@@ -118,6 +118,11 @@ pub trait Resolver {
     fn hide_row(&self, _row: &office_core::model::Row) -> bool {
         false
     }
+    /// The box of a block that's in a frame (Word's `w:framePr`): for the first one there a table that
+    /// floats, with all of them in its one cell ([`TableBox::framed`]), and for the others nothing.
+    fn frame(&mut self, _ctx: &mut Ctx, _cache: &mut Cache, _path: &Path, _block: &Block, _width: f64) -> Option<BlockBox> {
+        None
+    }
     /// Layout for preserved markup with a read-only preview. Its paths are local to the preview.
     fn preview(&mut self, _ctx: &mut Ctx, _cache: &mut Cache, _path: &Path, _blocks: &[Block], _width: f64) -> FlowLayout {
         FlowLayout::default()
@@ -371,7 +376,7 @@ impl CellBox {
 }
 
 /// How far a flow's lines need to run so none of them wraps, with their indents.
-fn longest_line(flow: &FlowLayout) -> f64 {
+pub fn longest_line(flow: &FlowLayout) -> f64 {
     let of = |b: &BlockBox| match b {
         BlockBox::Para(p) => {
             // From where each line starts, wherever its alignment puts it in all that room.
@@ -448,6 +453,53 @@ pub(crate) fn cell_content_y(cell_height: f64, need: f64, look: &CellLook) -> f6
 }
 
 impl TableBox {
+    /// A frame's text as a table that floats, with one cell. `height` is how tall it is, and whether
+    /// that's all it can be.
+    pub fn framed(path: Path, across: f64, width: f64, height: (f64, bool), float: TableFloat, content: FlowLayout) -> TableBox {
+        let tall = if height.1 { height.0 } else { height.0.max(content.height) };
+        let row = RowBox { y: 0.0, height: tall, header: false, min_height: height.0, natural_height: tall, exact: height.1, whole: false };
+        let cell = CellBox {
+            row: 0,
+            col: 0,
+            row_span: 1,
+            col_span: 1,
+            x: 0.0,
+            y: 0.0,
+            width,
+            height: tall,
+            look: CellLook::default(),
+            content,
+            content_y: 0.0,
+            room: None,
+            goes_on: false,
+        };
+        TableBox {
+            path,
+            x: if float.x_on_paper { 0.0 } else { float.x },
+            y: 0.0,
+            cols: vec![0.0, width],
+            rows: vec![row],
+            cells: vec![cell],
+            row_cell_starts: vec![0, 1],
+            spanning_cells: Vec::new(),
+            spanning_max_end: Vec::new(),
+            across,
+            whole: false,
+            cuts: Vec::new(),
+            floats: Some(Box::new(float)),
+            anchor: None,
+            from: 0.0,
+            width,
+            height: tall,
+        }
+    }
+
+    /// The blocks in it, when it's a frame: they're in its story, beside it.
+    pub fn frame(&self) -> Option<&FlowLayout> {
+        let content = &self.cells.first()?.content;
+        content.blocks.first().filter(|b| b.path().0.len() == self.path.0.len()).map(|_| content)
+    }
+
     /// How it floats when it does, as its layer says.
     pub fn float(&self) -> Option<&TableFloat> {
         self.floats.as_deref()
@@ -629,6 +681,14 @@ pub fn layout_table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolve
 
 /// Lays out one block at `path`, at the top of the flow (see [`restack`] for placing it).
 pub fn layout_block(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, block: &Block, path: Path, width: f64) -> BlockBox {
+    match resolver.frame(ctx, cache, &path, block, width) {
+        Some(framed) => framed,
+        None => layout_own(ctx, cache, resolver, block, path, width),
+    }
+}
+
+/// [`layout_block`], whatever frame it's in.
+pub fn layout_own(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, block: &Block, path: Path, width: f64) -> BlockBox {
     match block {
         Block::Paragraph(p) => {
             let (spec, keep) = resolver.para(ctx, &path, p, width);
@@ -1240,14 +1300,10 @@ impl FlowLayout {
     }
 
     fn find_from(&self, path: &Path, dx: f64, dy: f64) -> Option<(&ParaBox, f64, f64)> {
-        let depth = self.depth();
-        let index = *path.0.get(depth)? as usize;
-        let first = self.first_index();
-        match self.blocks.get(index.checked_sub(first)?)? {
+        match self.block_of(path)? {
             BlockBox::Para(p) if p.path == *path => Some((p, dx, dy)),
             BlockBox::Table(t) => {
-                let (r, c) = (*path.0.get(depth + 1)?, *path.0.get(depth + 2)?);
-                let cell = t.cell(r, c)?;
+                let cell = self.cell_in(t, path)?;
                 if cell.look.turn != 0 {
                     let ((fx, fy), _) = cell.turned_frame();
                     return cell.content.find_from(path, dx + t.x + fx, dy + t.y + fy);
@@ -1278,10 +1334,29 @@ impl FlowLayout {
 
     /// The outermost table and cell of this flow that `path` is in.
     fn cell_of(&self, path: &Path) -> Option<(&TableBox, &CellBox)> {
-        let depth = self.depth();
-        let index = *path.0.get(depth)? as usize;
-        let BlockBox::Table(t) = self.blocks.get(index.checked_sub(self.first_index())?)? else { return None };
-        Some((t, t.cell(*path.0.get(depth + 1)?, *path.0.get(depth + 2)?)?))
+        let BlockBox::Table(t) = self.block_of(path)? else { return None };
+        Some((t, self.cell_in(t, path)?))
+    }
+
+    /// The cell of table `t` of this flow that `path` is in.
+    fn cell_in<'a>(&self, t: &'a TableBox, path: &Path) -> Option<&'a CellBox> {
+        if t.frame().is_some() {
+            return t.cells.first();
+        }
+        let at = &path.0[self.depth() + 1..];
+        t.cell(*at.first()?, *at.get(1)?)
+    }
+
+    /// The block of this flow that `path` is in: for one in a frame, the frame's.
+    fn block_of(&self, path: &Path) -> Option<&BlockBox> {
+        let at = (*path.0.get(self.depth())? as usize).checked_sub(self.first_index())?;
+        let block = self.blocks.get(at)?;
+        if !matches!(block, BlockBox::Empty { .. }) {
+            return Some(block);
+        }
+        let from = self.blocks[..at].iter().rposition(|b| !matches!(b, BlockBox::Empty { .. }))?;
+        let holds = |t: &TableBox| t.frame().is_some_and(|f| f.blocks.len() > at - from);
+        Some(&self.blocks[from]).filter(|b| matches!(b, BlockBox::Table(t) if holds(t)))
     }
 
     /// The position at (`x`, `y`) in a table that floats, on the page showing `rows`.
@@ -1295,8 +1370,7 @@ impl FlowLayout {
     /// The place in the flow that says which page `y` of the block holding `path` is on: `y`, or for
     /// a table that floats, what [`TableBox::page_y`] says.
     pub fn page_y(&self, path: &Path, y: f64) -> f64 {
-        let block = || self.blocks.get((*path.0.get(self.depth())? as usize).checked_sub(self.first_index())?);
-        match if self.floats.is_empty() { None } else { block() } {
+        match if self.floats.is_empty() { None } else { self.block_of(path) } {
             Some(BlockBox::Table(t)) => t.page_y(y),
             _ => y,
         }

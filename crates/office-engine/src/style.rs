@@ -7,6 +7,7 @@ use office_core::model::{Baseline, RunProps, Strike};
 use office_core::symbols;
 use serde::Serialize;
 
+use crate::display;
 use crate::flow::BorderLine;
 use crate::measure::Font;
 
@@ -47,6 +48,17 @@ pub struct TextStyle {
     pub line: Option<f64>,
     /// Drawn over the letters: a line around them in another color, this wide (WordArt's outline).
     pub stroke: Option<(Rgba, f64)>,
+    /// What's drawn under the letters in their shape: Word's shadow and glow.
+    pub shadows: Vec<Shadow>,
+}
+
+/// The shape of some text drawn under it, moved, blurred and in a color of its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shadow {
+    pub x: f64,
+    pub y: f64,
+    pub blur: f64,
+    pub color: Rgba,
 }
 
 /// The size superscript and subscript text is drawn at, relative to the text around it (Word's).
@@ -85,6 +97,7 @@ impl TextStyle {
             outline: false,
             line: None,
             stroke: None,
+            shadows: Vec::new(),
         }
     }
 
@@ -153,6 +166,7 @@ impl TextStyle {
                 Some(w) => (w * 100.0).round() / 100.0,
                 None => (self.full_px / 24.0 * 100.0).round().max(50.0) / 100.0,
             },
+            shadows: self.shadows.iter().map(|s| (display::r(s.x), display::r(s.y), display::r(s.blur), s.color.css())).collect(),
         }
     }
 }
@@ -178,6 +192,9 @@ pub struct PaintStyle {
     /// The width of the line letters are drawn with, in pixels, for text drawn as outlines.
     #[serde(skip_serializing_if = "is_zero")]
     pub outline: f64,
+    /// What's drawn under the letters: how far across and down, how blurred, and in what color.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shadows: Vec<(f64, f64, f64, String)>,
 }
 
 fn is_zero(v: &f64) -> bool {

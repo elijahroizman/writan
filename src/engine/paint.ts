@@ -6,6 +6,7 @@
 import { host } from './host'
 import { darkPage, pageColor, subscribePageColors } from './pageColors'
 import { needsWebPicture, pictureFormat } from '../lib/images/formats'
+import type { TextShadow } from './shadows'
 
 export interface PaintStyle {
   font: string
@@ -20,6 +21,8 @@ export interface PaintStyle {
   scale?: number
   /** For letters drawn as outlines, the width of the line, in pixels. */
   outline?: number
+  /** What's drawn under the letters: a shadow or a glow. */
+  shadows?: TextShadow[]
 }
 
 /** What a group shows its items through (`Layer` in crates/office-engine/src/display.rs). */
@@ -150,6 +153,7 @@ export class StyleSheet {
     if (s.letterSpacing) rule += `;letter-spacing:${s.letterSpacing / (s.scale ?? 1)}px`
     if (s.scale && s.scale !== 1) rule += `;transform:scaleX(${s.scale});transform-origin:0 0`
     if (s.outline) rule += `;color:transparent;-webkit-text-stroke:${s.outline}px ${s.color};text-decoration-color:${s.color}`
+    if (s.shadows) rule += `;text-shadow:${s.shadows.map(([x, y, blur, color]) => `${x}px ${y}px ${blur}px ${color}`).join()}`
     return rule + '}'
   }
 

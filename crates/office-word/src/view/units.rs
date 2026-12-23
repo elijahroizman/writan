@@ -163,8 +163,10 @@ pub(super) fn push_block_units(
             let Some((float, at)) = t.floating() else { return };
             // One that floats is all on the page with the block it's anchored to.
             let mut notes = Vec::new();
-            if let Some(own) = office_engine::pos::blocks_at(body, t.path.container()).and_then(|b| b.get(t.path.block() as usize)) {
-                block_notes(std::slice::from_ref(own), FOOTNOTE, ids, &mut notes);
+            let first = t.path.block() as usize;
+            let end = first + t.frame().map_or(1, |f| f.blocks.len());
+            if let Some(own) = office_engine::pos::blocks_at(body, t.path.container()).and_then(|b| b.get(first..end)) {
+                block_notes(own, FOOTNOTE, ids, &mut notes);
             }
             let bottom = if float.y_on_paper { at } else { t.y + t.height };
             let keep = Keep { with_next: true, ..Keep::default() };
@@ -371,6 +373,8 @@ pub struct Sheet {
     pub(super) column: Column,
     /// What's in the way in that column, in the flow.
     gaps: Vec<Gap>,
+    /// How far into the margin its drop caps go.
+    margin: f64,
     placed: Vec<InWay>,
     /// What turned out to be in the way of text that was there before it: known from the start when
     /// the page is filled again.
@@ -885,7 +889,7 @@ impl UnitStream {
     pub(super) fn enter(&mut self, view: &mut WordView, host: &mut dyn Measurer, si: usize, column: Column, ids: &HashMap<String, usize>) {
         let (b, sub) = self.resume;
         let Some(mut s) = self.sheet.as_mut() else { return };
-        s.column = column;
+        (s.column, s.margin) = (column, 0.0);
         (s.floor, s.lowest, s.gaps) = (f64::MIN, f64::MIN, s.placed.iter().flat_map(|w| &w.gaps).map(|g| column.gap(g)).collect());
         s.float_notes.clear();
         let body = doc_blocks(&view.doc);
@@ -923,8 +927,8 @@ impl UnitStream {
             let BlockBox::Table(t) = &view.sections[si].flow.blocks[g.block] else { continue };
             s.going.extend(stop.row.map(|row| Going { row, from, parts: g.parts + 1, end: bottom, ..g }));
             let gap = floats::around_table(t, top, bottom);
-            let part = t.cuts.len();
-            self.register((g.block, TABLE - part), 0, vec![gap], f64::MIN);
+            let (part, through) = (t.cuts.len(), t.float().is_some_and(|f| f.through));
+            self.register((g.block, TABLE - part), 0, if through { Vec::new() } else { vec![gap] }, f64::MIN);
             let Some(back) = self.sheet.as_mut() else { return };
             s = back;
         }
@@ -972,7 +976,8 @@ impl UnitStream {
             let floats = match &view.sections[si].flow.blocks[k] {
                 BlockBox::Table(t) => t.float().is_some(),
                 BlockBox::Para(p) => p.spec.floats,
-                _ => false,
+                BlockBox::Empty { .. } => true,
+                BlockBox::Preview { .. } => false,
             };
             if !floats {
                 break;
@@ -1115,12 +1120,16 @@ impl UnitStream {
             // (One that was taken to the next page is in no one's way on this one.)
             // (Nor one with no room here: it's about to be.)
             let room = on_paper || end <= column.bottom + 0.1;
-            if (self.resume.0 == k || room) && !self.sheet.as_ref().is_some_and(|s| s.stops(k) || s.pinned_later(k, 0)) {
+            let through = t.float().is_some_and(|f| f.through);
+            if !through && (self.resume.0 == k || room) && !self.sheet.as_ref().is_some_and(|s| s.stops(k) || s.pinned_later(k, 0)) {
                 self.register((k, TABLE), 0, vec![gap], above);
             }
         }
         // A drop cap's drawings go with its paragraph.
         if let BlockBox::Para(p) = &flow.blocks[k] {
+            if let Some(s) = self.sheet.as_mut().filter(|_| p.spec.floats) {
+                s.margin = s.margin.max(-p.spec.indent_start);
+            }
             if !p.spec.floats {
                 self.own_drawings(&flow.blocks[k], k, 0);
             }
@@ -1319,7 +1328,7 @@ impl UnitStream {
             return;
         }
         // Text that's on the page already goes around it too: the page is filled again.
-        let text = [Gap { x: (c.x, c.x + c.width), y: (c.y, above - c.top + c.y), table: true, at: None, after: 0 }];
+        let text = [Gap { x: (c.x - s.margin, c.x + c.width), y: (c.y, above - c.top + c.y), table: true, at: None, after: 0 }];
         let meets = |g: &Gap| s.others.iter().chain(&text).any(|t| t.meets(g.x, g.y) && t.y.1 > g.y.0 + 0.5);
         let way = InWay { key, line, gaps, across, fixed, moves, from: c.x };
         if let Some(i) = known.filter(|_| moves == MOST_MOVES + 1) {
@@ -1351,7 +1360,7 @@ impl UnitStream {
         }
         let c = s.column;
         let end = |y: f64| y - c.top + c.y;
-        s.others.push(Gap { x: (c.x, c.x + c.width), y: (c.y, end(bottom)), table: true, at: None, after: 0 });
+        s.others.push(Gap { x: (c.x - s.margin, c.x + c.width), y: (c.y, end(bottom)), table: true, at: None, after: 0 });
     }
 
     /// Has the table that floats in block `k` start on the next page, though it's anchored on this one.
