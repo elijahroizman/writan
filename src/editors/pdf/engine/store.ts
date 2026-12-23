@@ -263,8 +263,9 @@ export class DocStore {
       this.changedIn.clear()
       this.ocrRevs.clear()
     }
-    // An annotation the file has no name for gets another one each time it's opened.
+    // Those on screen are read again: one that a save changed can have another name now (nameMarks).
     this.annots.clear()
+    for (const key of this.keyListeners.keys()) this.rereads.set(key, (this.rereads.get(key) ?? 0) + 1)
     this.setPages(pages)
     for (const key of this.keyListeners.keys()) this.emitKey(key)
     for (const key of this.thumbListeners.keys()) this.emitThumb(key)
