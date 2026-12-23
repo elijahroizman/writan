@@ -1409,8 +1409,12 @@ impl<'a, 'b> Floating<'a, 'b> {
                 if top < rows.0 - 0.01 || top >= rows.1 - 0.01 {
                     continue;
                 }
-                let line_y = pb.layout.anchor_lines.iter().find(|l| from_line && Some(l.0) == own).map_or(place.line_y, |l| y + pb.y + l.1);
-                let place = Place { line_y, ..place };
+                // (Its line can have gone on on the next page since.)
+                let place = match pb.layout.anchor_lines.iter().find(|l| Some(l.0) == own) {
+                    Some(l) if from_line => Place { line_y: y + pb.y + l.1, ..place },
+                    Some(l) => Place { para_y: y + (pb.y + l.1).max(rows.0), ..place },
+                    None => place,
+                };
                 // A drawing laid out in its table cell takes the cell for the page.
                 let off = |v: &str| matches!(v, "0" | "false" | "off");
                 let place = if in_cell && !anchor.attr("layoutInCell").is_some_and(off) {
