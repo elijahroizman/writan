@@ -891,7 +891,7 @@ fn two_people_type_in_the_same_paragraph_of_a_box() {
     room.views[0].backspace(false);
     room.sync();
     // In the middle of a word, in the same place, and over what the other one changed.
-    for (one, two) in [((6, "x"), (12, "y")), ((9, "here"), (9, "there")), ((0, "a\nb"), (14, "c"))] {
+    for (one, two) in [((6, "x"), (12, "y")), ((9, "here"), (9, "there")), ((9, "same"), (9, "same")), ((0, "a\nb"), (14, "c"))] {
         let (kept, was) = (body(&mut room.views[0]), room.views[0].revisions().len());
         for (v, (offset, text)) in room.views.iter_mut().zip([one, two]) {
             at(v, offset);
@@ -998,7 +998,6 @@ fn nothing_typed_in_a_box_at_once_gets_lost() {
                     let path = Path::top(next(blocks.len() as u32));
                     let len = pos::para(blocks, &path).map_or(0, office_engine::text::len);
                     v.set_selection(Selection::caret(Pos::new(path, next(len + 1))));
-                    // (The same letters typed in the same place by both are there once.)
                     if more && next(2) == 0 {
                         let end = Pos::new(v.selection().focus.path.clone(), next(len + 1));
                         v.set_selection(Selection { anchor: end, ..v.selection().clone() });
@@ -1009,7 +1008,7 @@ fn nothing_typed_in_a_box_at_once_gets_lost() {
                         }
                         continue;
                     }
-                    let text = [["a", "bc", "def ", "\n"], ["A", "BC", "DEF ", "\n"]][who][next(4) as usize];
+                    let text = ["a", "bc", "def ", "\n"][next(4) as usize];
                     if text == "\n" {
                         v.enter();
                     } else {
@@ -1065,4 +1064,72 @@ fn a_drawing_is_turned_in_every_version_of_its_markup() {
     // (From 230 to 270 across, and down to 170.)
     let beside: Vec<_> = lines.iter().filter(|t| t.1 < 165.0).collect();
     assert!(beside.iter().any(|t| t.0 >= 270.0 && t.0 < 275.0) && beside.iter().all(|t| t.0 < 230.0 || t.0 >= 270.0), "{beside:?}");
+}
+
+/// People type the same letters in a box on connections of different speeds.
+#[test]
+fn nothing_typed_in_a_box_on_slow_connections_gets_lost() {
+    let source = para("First") + &both(&text_box(20, 100)) + &para("Last");
+    let letters = |xml: &str| {
+        xml.split("<w:t").skip(1).filter_map(|t| t.split_once('>')?.1.split_once("</w:t>")).map(|t| t.0.chars().count()).sum::<usize>()
+    };
+    let bytes = doc(&source, "<w:p/>");
+    super::layout_tests::on_seeds((1..=30).flat_map(|s| [(s, false), (s, true)]).collect(), |seed, three| {
+        let mut next = super::layout_tests::random(seed);
+        let mut host = FixedMeasurer::default();
+        let mut views: Vec<WordView> = (0..if three { 3 } else { 2 }).map(|_| WordView::open(&bytes).unwrap()).collect();
+        for v in &mut views {
+            v.layout(&mut host);
+            click_text(v, &mut host, "Boxed");
+        }
+        let mut want = letters(&body(&mut views[0]));
+        let mut room = office_engine::collab::TestRoom::from_views(views);
+        let mut net = office_engine::collab::TestNet::new(&[0.1, 60.0, 250.0][..room.views.len()]);
+        for _ in 0..16 {
+            net.until(&mut room, net.now + f64::from(next(150)));
+            let who = next(room.views.len() as u32) as usize;
+            let v = &mut room.views[who];
+            let blocks = v.blocks(v.story());
+            let path = Path::top(next(blocks.len() as u32));
+            let len = pos::para(blocks, &path).map_or(0, office_engine::text::len);
+            v.set_selection(Selection::caret(Pos::new(path, next(len + 1))));
+            let text = ["a", "a", "aa", "b", ""][next(5) as usize];
+            if text.is_empty() {
+                v.enter();
+            } else {
+                v.insert_text(text);
+                want += 2 * text.len();
+            }
+            net.flush(&mut room, who);
+        }
+        net.settle(&mut room);
+        let a = body(&mut room.views[0]);
+        for v in &mut room.views[1..] {
+            assert_eq!(body(v), a, "seed {seed}");
+        }
+        assert_eq!(letters(&a), want, "seed {seed}: {a}");
+    });
+}
+
+#[test]
+fn text_an_agent_deleted_in_a_box_and_a_person_put_back_is_there_once() {
+    let mut room = share(&(para("First") + &text_box(20, 100)), "<w:p/>");
+    let mut host = FixedMeasurer::default();
+    room.views[0].collab_watch("c1");
+    for v in &mut room.views {
+        click_text(v, &mut host, "Boxed");
+    }
+    let at = |from, to| Selection { anchor: Pos::new(Path::top(0), from), focus: Pos::new(Path::top(0), to) };
+    room.views[1].set_selection(at(1, 3));
+    room.views[1].backspace(false);
+    room.sync();
+    room.views[0].set_selection(at(1, 1));
+    room.views[0].insert_text("ox");
+    room.sync();
+    room.views[0].collab_undo("c1", 0, false);
+    room.sync();
+    for v in &mut room.views {
+        let xml = body(v).replace("</w:t></w:r><w:r><w:t xml:space=\"preserve\">", "");
+        assert!(xml.contains(">Boxed<"), "{xml}");
+    }
 }

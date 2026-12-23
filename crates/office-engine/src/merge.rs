@@ -352,10 +352,10 @@ fn markup_merged(all: [&Paragraph; 3]) -> Option<[Paragraph; 3]> {
     }
     let mut out: Option<[Paragraph; 3]> = None;
     for (((i, b), (j, o)), (k, t)) in raw(all[0]).zip(raw(all[1])).zip(raw(all[2])) {
-        if b == o || b == t || o == t {
+        if b == o || b == t {
             continue;
         }
-        let Some(merged) = markup(b, o, t) else { continue };
+        let Some(merged) = markup(b, o, t, true).or_else(|| markup(b, o, t, false)) else { continue };
         let out = out.get_or_insert_with(|| all.map(Clone::clone));
         for (p, at) in out.iter_mut().zip([i, j, k]) {
             p.content[at] = Inline::Raw { xml: merged.clone() };
@@ -364,8 +364,17 @@ fn markup_merged(all: [&Paragraph; 3]) -> Option<[Paragraph; 3]> {
     out
 }
 
-/// Whether two elements are the same but for the namespaces they declare: markup that was sent declares more than
-/// what's in the file.
+/// [`same`] for two paragraphs, where the raw markup in them only has to be [`alike`].
+pub fn same_paragraph(a: &Paragraph, b: &Paragraph) -> bool {
+    let inline = |(a, b): (&Inline, &Inline)| match (a, b) {
+        (Inline::Raw { xml: a }, Inline::Raw { xml: b }) => alike(a, b),
+        _ => same(a, b),
+    };
+    same_shell(a, b) && a.content.len() == b.content.len() && a.content.iter().zip(&b.content).all(inline)
+}
+
+/// Whether two elements are the same but for the namespaces they declare, and whether they say to keep their
+/// spaces: markup that was sent declares more than what's in the file, and merged text always says so ([`joined`]).
 fn alike(a: &Element, b: &Element) -> bool {
     let inside = |(a, b): (&Node, &Node)| match (a, b) {
         (Node::Element(a), Node::Element(b)) => alike(a, b),
@@ -379,16 +388,44 @@ fn alike(a: &Element, b: &Element) -> bool {
 }
 
 fn alike_attrs(a: &[Attr], b: &[Attr]) -> bool {
-    a.iter().filter(|a| !a.is_ns_decl()).eq(b.iter().filter(|b| !b.is_ns_decl()))
+    let counts = |a: &&Attr| !a.is_ns_decl() && !(a.local == "space" && a.ns.as_deref() == Some(ns::XML));
+    a.iter().filter(counts).eq(b.iter().filter(counts))
 }
 
-/// Merges two changes to some markup that are in different parts of it.
-fn markup(base: &Element, ours: &Element, theirs: &Element) -> Option<Element> {
-    if alike(theirs, base) || alike(theirs, ours) {
+/// Whether text or paragraphs were put in `base` to make `now`, and nothing taken out.
+fn typed(base: &Element, now: &Element) -> bool {
+    let more = |b: &[Piece], n: &[Piece]| n.len() > b.len() && kept(b, n).iter().all(Option::is_some);
+    if now.is(ns::W, "t") {
+        let (b, n) = (base.text(), now.text());
+        let mut rest = n.chars();
+        return n.len() > b.len() && b.chars().all(|c| rest.any(|x| x == c));
+    }
+    if now.is(ns::W, "p") {
+        return more(&pieces(base), &pieces(now));
+    }
+    let inside = |(b, n): (&Node, &Node)| matches!((b, n), (Node::Element(b), Node::Element(n)) if typed(b, n));
+    [base, now].iter().all(|e| e.elements().any(|p| p.is(ns::W, "p"))) && more(&paragraphs(base), &paragraphs(now))
+        || base.children.len() == now.children.len() && base.children.iter().zip(&now.children).any(inside)
+}
+
+/// Merges two changes to some markup that are in different parts of it. The same change on both sides counts
+/// once, but with `twice`, the same text typed on both (and a paragraph
+/// both made) is there twice.
+fn markup(base: &Element, ours: &Element, theirs: &Element, twice: bool) -> Option<Element> {
+    if alike(theirs, base) {
         return Some(ours.clone());
     }
     if alike(ours, base) {
         return Some(theirs.clone());
+    }
+    if alike(theirs, ours) {
+        if !twice || !typed(base, ours) {
+            return Some(ours.clone());
+        }
+        // Letter by letter, in what the paragraph is in.
+        if ours.is(ns::W, "p") || ours.is(ns::W, "t") {
+            return None;
+        }
     }
     if [ours, theirs].iter().any(|e| e.local != base.local || e.ns != base.ns) {
         return None;
@@ -400,7 +437,7 @@ fn markup(base: &Element, ours: &Element, theirs: &Element) -> Option<Element> {
     } else {
         return None;
     };
-    let children = children_merged(&base.children, &ours.children, &theirs.children).or_else(|| {
+    let children = children_merged(&base.children, &ours.children, &theirs.children, twice).or_else(|| {
         // Both changed the same paragraph, or one split it.
         let all = [base, ours, theirs];
         if !all.iter().all(|e| e.elements().any(|p| p.is(ns::W, "p"))) {
@@ -412,13 +449,13 @@ fn markup(base: &Element, ours: &Element, theirs: &Element) -> Option<Element> {
     Some(Element { attrs, children, ..ours.clone() })
 }
 
-fn children_merged<'a>(b: &'a [Node], o: &'a [Node], t: &'a [Node]) -> Option<Vec<Node>> {
+fn children_merged<'a>(b: &'a [Node], o: &'a [Node], t: &'a [Node], twice: bool) -> Option<Vec<Node>> {
     if b.len() != o.len() || b.len() != t.len() {
         let whole = |side: &'a [Node]| side.iter().map(Piece::Whole).collect::<Vec<_>>();
         return Some(joined(&both(&whole(b), &whole(o), &whole(t))?));
     }
     let one = |((b, o), t): ((&Node, &Node), &Node)| match (b, o, t) {
-        (Node::Element(b), Node::Element(o), Node::Element(t)) => markup(b, o, t).map(Node::Element),
+        (Node::Element(b), Node::Element(o), Node::Element(t)) => markup(b, o, t, twice).map(Node::Element),
         _ if t == b || t == o => Some(o.clone()),
         _ if o == b => Some(t.clone()),
         _ => None,
@@ -664,8 +701,9 @@ mod tests {
     #[test]
     fn changes_to_the_same_markup_are_both_kept() {
         let w = |inside: &str| office_core::xml::word_markup(&format!(r#"<w:box xmlns:w="{}">{inside}</w:box>"#, ns::W));
-        let merged =
-            |b: &str, o: &str, t: &str| markup(&w(b), &w(o), &w(t)).map(|m| m.elements().map(|e| e.local.clone()).collect::<Vec<_>>());
+        let merged = |b: &str, o: &str, t: &str| {
+            markup(&w(b), &w(o), &w(t), true).map(|m| m.elements().map(|e| e.local.clone()).collect::<Vec<_>>())
+        };
         // There's one of a setting, unless what they put in are in different places.
         assert_eq!(merged("<w:b/>", r#"<w:b/><w:x w:v="1"/>"#, r#"<w:b/><w:x w:v="2"/>"#), None);
         assert_eq!(merged("<w:b/>", r#"<w:b/><w:x w:v="1"/>"#, r#"<w:b/><w:y w:v="2"/>"#).unwrap(), ["b", "x", "y"]);
@@ -677,6 +715,54 @@ mod tests {
         // A table put between two paragraphs that the other one made one.
         let p = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
         assert_eq!(merged(&(p("a") + &p("b")), &p("ab"), &(p("a!") + "<w:tbl/>" + &p("b"))).unwrap(), ["tbl", "p"]);
+    }
+
+    /// Text both typed is there twice, but anything else both did the same counts once.
+    #[test]
+    fn the_same_change_to_a_box_counts_once_unless_its_typing() {
+        let boxed = |at: u32, inside: &str| {
+            let xml = format!(r#"<w:r xmlns:w="{}"><w:at x="{at}"/><w:box>{inside}</w:box></w:r>"#, ns::W);
+            Paragraph { content: vec![Inline::Raw { xml: office_core::xml::word_markup(&xml) }], ..Default::default() }
+        };
+        let p = |look: &str, text: &str| format!("<w:p>{look}<w:r><w:t>{text}</w:t></w:r></w:p>");
+        let cell = |text: &str| format!("<w:tbl><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>{}", p("", text), p("", "z"));
+        let link = |text: &str| format!("<w:p><w:hyperlink><w:r><w:t>{text}</w:t></w:r></w:hyperlink></w:p>");
+        let merged = |b: &Paragraph, o: &Paragraph, t: &Paragraph| {
+            let m = paragraph(b, o, t).unwrap();
+            let Inline::Raw { xml } = &m.content[0] else { panic!("{m:?}") };
+            let x = xml.child(ns::W, "at").unwrap().attr("x").unwrap().to_string();
+            let mut texts = Vec::new();
+            fn walk(e: &Element, texts: &mut Vec<String>) {
+                if e.is(ns::W, "p") {
+                    texts.push(String::new());
+                }
+                if e.is(ns::W, "t") {
+                    texts.last_mut().unwrap().push_str(&e.text());
+                }
+                e.elements().for_each(|e| walk(e, texts));
+            }
+            walk(xml, &mut texts);
+            (x, texts.join("|"), xml.to_xml_string().matches("<w:jc").count())
+        };
+        let center = "<w:pPr><w:jc/></w:pPr>";
+        for (base, both, want) in [
+            (p("", "ab"), p("", "axb"), ("axxb", 0)),
+            (p("", ""), p("", "x"), ("xx", 0)),
+            (p("", "ab") + &p("", "cd"), p("", "ab") + &p("", "cdx"), ("ab|cdxx", 0)),
+            (cell("ab"), cell("abx"), ("abxx|z", 0)),
+            (p("", "ab"), p(center, "ab"), ("ab", 1)),
+            (p("", "abc"), p("", "ac"), ("ac", 0)),
+            // The same mistake put right.
+            (p("", "teh"), p("", "the"), ("the", 0)),
+            (link("ab"), link("abx"), ("abx", 0)),
+        ] {
+            let (b, o) = (boxed(1, &base), boxed(1, &both));
+            assert_eq!(merged(&b, &o, &o), ("1".into(), want.0.into(), want.1), "{both}");
+            // One or both moved it too.
+            for (ours, theirs) in [(5, 1), (1, 5), (5, 5)] {
+                assert_eq!(merged(&b, &boxed(ours, &both), &boxed(theirs, &both)), ("5".into(), want.0.into(), want.1), "{both}");
+            }
+        }
     }
 
     #[test]
