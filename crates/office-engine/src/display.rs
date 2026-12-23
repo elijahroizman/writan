@@ -243,7 +243,8 @@ fn paint_frame(p: &ParaBox, next: Option<&BlockBox>, x: f64, y: f64, rows: (f64,
     let x0 = x + left - reach(start_side);
     // (Each column it's in has a width of its own.)
     let columns = p.around.as_ref().map_or(&[][..], |a| &a.columns);
-    let width = columns.iter().rev().find(|c| p.y + c.0 <= rows.0 + 0.01).map_or(p.layout.width, |c| c.1);
+    let (width, by) = columns.iter().rev().find(|c| p.y + c.0 <= rows.0.max(p.y) + 0.01).map_or((p.layout.width, 0.0), |c| (c.1, c.3));
+    let (x0, x) = (x0 + by, x + by);
     let x1 = x + width - right + reach(end_side);
     if x1 <= x0 {
         return;
@@ -490,18 +491,14 @@ pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64)
         if bottom <= rows.0 + 0.01 || top >= rows.1 - 0.01 {
             return;
         }
-        let (cx, cy) = (tx + cell.x, ty + cell.y);
+        // (Where it is in this column. Its text is moved there already.)
+        let (at, width) = cell.across(top.max(rows.0) - t.y);
+        let (cx, cy) = (tx + at, ty + cell.y);
         // Only the part of the cell on this page.
         let vis_top = top.max(rows.0) - t.y;
         let vis_bottom = bottom.min(rows.1) - t.y;
         if let Some(fill) = &cell.look.fill {
-            sink.out.push(Item::Rect {
-                x: r(cx),
-                y: r(ty + vis_top),
-                w: r(cell.width),
-                h: r(vis_bottom - vis_top),
-                fill: Some(fill.clone()),
-            });
+            sink.out.push(Item::Rect { x: r(cx), y: r(ty + vis_top), w: r(width), h: r(vis_bottom - vis_top), fill: Some(fill.clone()) });
         }
         if cell.look.turn != 0 {
             // Drawn unturned in a frame along the cell's height, which turns a quarter about the
@@ -543,16 +540,16 @@ pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64)
                 // Only what's in the part of the cell on this page.
                 let (x, y) = (cx, ty + vis_top);
                 let inner = group(tx + fx - x, ty + fy - cell.content_y - y, along, across, rot, false, items);
-                sink.out.push(group(x, y, cell.width, vis_bottom - vis_top, 0.0, true, vec![inner]));
+                sink.out.push(group(x, y, width, vis_bottom - vis_top, 0.0, true, vec![inner]));
             }
         } else {
-            let inner_x = cx + cell.look.margins[3];
+            let inner_x = tx + cell.x + cell.look.margins[3];
             let inner_y = cy + cell.content_y;
             let inner_rows = (rows.0 - (t.y + cell.y + cell.content_y), rows.1 - (t.y + cell.y + cell.content_y));
             paint_flow(ctx, &cell.content, inner_x, inner_y, inner_rows, sink);
         }
         let [bt, br, bb, bl] = &cell.look.borders;
-        let (x0, x1) = (cx, cx + cell.width);
+        let (x0, x1) = (cx, cx + width);
         let (y0, y1) = (ty + vis_top, ty + vis_bottom);
         let mut line = |b: &Option<BorderLine>, x1: f64, y1: f64, x2: f64, y2: f64| {
             if let Some(b) = b {

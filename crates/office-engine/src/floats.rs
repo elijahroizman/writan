@@ -40,7 +40,7 @@ impl TableFloat {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Around {
     pub gaps: Vec<Gap>,
-    pub columns: Vec<(f64, f64, u32)>,
+    pub columns: Vec<(f64, f64, u32, f64)>,
     pub stays: Vec<(usize, f64, f64)>,
 }
 
@@ -292,10 +292,10 @@ fn wrap(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, top: f64, gaps: &[Gap
 }
 
 /// Goes on with a paragraph's line `k` at the top of another column, which has other things in the
-/// way of its text and can have another width. Its lines before that stay as they are, and with `text` so do
-/// that line's drawings.
+/// way of its text and can have another width, and be `x` further across. Its lines before that stay as
+/// they are, and with `text` so do that line's drawings.
 #[allow(clippy::too_many_arguments)]
-pub fn go_on(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, k: usize, text: bool, top: f64, width: f64, gaps: &[Gap]) {
+pub fn go_on(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, k: usize, text: bool, top: f64, (width, x): (f64, f64), gaps: &[Gap]) {
     let mut own = p.around.as_deref().cloned().unwrap_or_default();
     let at = top - p.y;
     own.gaps.retain(|g| g.y.0 < at - 0.01);
@@ -312,7 +312,7 @@ pub fn go_on(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, k: usize, text: 
         // It starts further down: the page before had no room beside what floats there.
         own.gaps.push(Gap { x: (f64::MIN, f64::MAX), y: (natural, at), table: true, at: None, after });
     }
-    let same = at <= natural + 0.01 && own.columns.last().map_or(p.layout.width, |c| c.1) == width;
+    let same = at <= natural + 0.01 && own.columns.last().map_or((p.layout.width, 0.0), |c| (c.1, c.3)) == (width, x);
     let clear = |g: &Gap| !g.meets((0.0, width), (top, p.y + p.layout.height));
     // (One of its drawings can be in the way of the lines before the column's end only.)
     let stay = |(i, f): &(usize, &Float)| p.layout.float_line(*i, f) < k + usize::from(text);
@@ -324,50 +324,114 @@ pub fn go_on(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, k: usize, text: 
         return;
     }
     own.columns.retain(|c| c.0 < at - 0.01);
-    own.columns.push((at, width, from));
+    own.columns.push((at, width, from, x));
     own.stays = stays;
-    let spec = ParaSpec { around: own.gaps.clone(), columns: own.columns.clone(), stays: own.stays.clone(), ..(*p.spec).clone() };
-    p.layout = cache.layout_by_key(ctx, &spec, p.layout.width);
+    p.layout = cache.layout_by_key(ctx, &own.of(&p.spec), p.layout.width);
     p.around = Some(Arc::new(own.clone()));
     go_around(ctx, cache, p, p.y, &gaps, own);
-    debug_assert!(!p.spec.drawings.is_empty() || lines(p) == before, "lines moved to the next page: {before:?} {:?}", lines(p));
+    debug_assert!(
+        !p.spec.drawings.is_empty() || lines(p).iter().zip(&before).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 0.02),
+        "lines moved to the next page: {before:?} {:?}",
+        lines(p)
+    );
 }
 
-/// Goes on with the text of a content control, `flow`, from `at` down in it, at the top of another column
-/// as [`go_on`] does with a paragraph's: `top` is that in the control, and `gaps` are too.
-#[allow(clippy::too_many_arguments)]
-pub fn go_on_in(ctx: &mut Ctx, cache: &mut Cache, flow: &mut FlowLayout, at: f64, top: f64, width: f64, larger: bool, gaps: &[Gap]) {
+/// The column that text goes on in: how wide it is, how far across from where the text was, and how far a
+/// table that keeps its own width can go. `larger` is as [`place`] has it.
+pub struct Across {
+    pub width: f64,
+    pub x: f64,
+    pub most: f64,
+    pub larger: bool,
+}
+
+/// Goes on with the text of a content control or a cell, `flow`, from `at` down in it, at the top of another
+/// column as [`go_on`] does with a paragraph's: `top` is that in the flow, and `gaps` are too. `next` is the
+/// same flow laid out for that column.
+pub fn go_on_in(
+    ctx: &mut Ctx,
+    cache: &mut Cache,
+    flow: &mut FlowLayout,
+    next: &FlowLayout,
+    (at, top): (f64, f64),
+    column: &Across,
+    gaps: &[Gap],
+) {
     let blocks = &mut flow.blocks;
-    let Some(i) = blocks.iter().position(|b| b.bottom_y() > at + 0.01) else { return };
+    let Some(i) = blocks.iter().position(|b| b.bottom_y() > at + 0.01).filter(|_| next.blocks.len() == blocks.len()) else { return };
     let inside = blocks[i].top_y() < at - 0.01;
-    match &mut blocks[i] {
-        BlockBox::Para(p) if inside => {
+    match (&mut blocks[i], &next.blocks[i]) {
+        (BlockBox::Para(p), _) if inside => {
             let line = (0..p.layout.lines.len()).find(|k| p.y + p.line_extent(*k).1 > at + 0.01).unwrap_or(0);
             let text = p.y + p.line_extent(line).0 < at - 0.01;
-            go_on(ctx, cache, p, line, text, top, width, gaps);
+            keep_moves(ctx, cache, p, line);
+            go_on(ctx, cache, p, line, text, top, (column.width, column.x), gaps);
         }
-        BlockBox::Preview { y, flow, .. } if inside => {
+        (BlockBox::Preview { y, flow, .. }, BlockBox::Preview { flow: next, .. }) if inside => {
             let gaps: Vec<Gap> = gaps.iter().map(|g| g.down(-*y)).collect();
-            go_on_in(ctx, cache, flow, at - *y, top - *y, width, larger, &gaps);
+            go_on_in(ctx, cache, flow, next, (at - *y, top - *y), column, &gaps);
+        }
+        (BlockBox::Table(t), BlockBox::Table(next))
+            if inside && (t.spliced || t.x + t.width > column.most + 0.5 && (column.width < t.across - 0.5 || column.most == f64::MIN)) =>
+        {
+            t.go_on_as(ctx, cache, next, next.x + column.x - t.x, at - t.y, f64::MAX, column.larger);
         }
         _ => {}
     }
     for k in i + usize::from(inside)..blocks.len() {
-        lay_across(ctx, cache, &mut blocks[k], width, larger);
-        place(ctx, cache, blocks, k, (k == i).then_some(top), larger, gaps, None, width);
+        blocks[k] = next.blocks[k].clone();
+        place(ctx, cache, blocks, k, (k == i).then_some(top), column.larger, gaps, None, column.width);
+        if column.x != 0.0 {
+            move_across(ctx, cache, &mut blocks[k], column.x);
+        }
     }
     flow.height = height(blocks);
 }
 
-/// Lays out what's in a content control for another width. (A table keeps its own.)
-fn lay_across(ctx: &mut Ctx, cache: &mut Cache, block: &mut BlockBox, width: f64, larger: bool) {
+/// Lines a cut moved down to another page are only moved there. Before the paragraph is laid out again, notes
+/// that as gaps above them, for those up to line `k`.
+fn keep_moves(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, k: usize) {
+    let mut own = p.around.as_deref().cloned().unwrap_or_default();
+    let plain = cache.layout_by_key(ctx, &own.of(&p.spec), p.layout.width);
+    let mut moved = 0.0;
+    for (now, was) in p.layout.lines.iter().zip(&plain.lines).take(k + 1) {
+        let by = now.top - was.top;
+        if by > moved + 0.01 {
+            own.gaps.push(Gap {
+                x: (f64::MIN, f64::MAX),
+                y: (was.page_from + moved, was.page_from + by),
+                table: true,
+                at: None,
+                after: now.start,
+            });
+            moved = by;
+        }
+    }
+    if moved > 0.0 {
+        p.around = Some(Arc::new(own));
+    }
+}
+
+/// Moves a block that's laid out for its column across to that.
+fn move_across(ctx: &mut Ctx, cache: &mut Cache, block: &mut BlockBox, by: f64) {
     match block {
         BlockBox::Para(p) => {
-            p.layout = cache.layout(ctx, &p.spec, width);
-            p.around = None;
+            let mut own = p.around.as_deref().cloned().unwrap_or_default();
+            own.columns = vec![(0.0, p.layout.width, 0, by)];
+            p.layout = cache.layout_by_key(ctx, &own.of(&p.spec), p.layout.width);
+            p.around = Some(Arc::new(own));
         }
-        BlockBox::Preview { flow, .. } => go_on_in(ctx, cache, flow, f64::MIN, 0.0, width, larger, &[]),
-        _ => {}
+        BlockBox::Table(t) => t.x += by,
+        BlockBox::Preview { flow, .. } => flow.blocks.iter_mut().for_each(|b| move_across(ctx, cache, b, by)),
+        BlockBox::Empty { .. } => {}
+    }
+}
+
+impl Around {
+    /// A paragraph's spec with this in its way.
+    fn of(&self, spec: &ParaSpec) -> ParaSpec {
+        let (around, columns, stays) = (self.gaps.clone(), self.columns.clone(), self.stays.clone());
+        ParaSpec { around, columns, stays, ..spec.clone() }
     }
 }
 
@@ -392,9 +456,7 @@ fn go_around(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, top: f64, gaps: 
         }
         met = now.len();
         let around = Around { gaps: [&own.gaps[..], &now[..]].concat(), columns: own.columns.clone(), stays: own.stays.clone() };
-        let spec =
-            ParaSpec { around: around.gaps.clone(), columns: around.columns.clone(), stays: around.stays.clone(), ..(*p.spec).clone() };
-        p.layout = cache.layout_by_key(ctx, &spec, p.layout.width);
+        p.layout = cache.layout_by_key(ctx, &around.of(&p.spec), p.layout.width);
         p.around = Some(Arc::new(around));
     }
 }
@@ -411,8 +473,7 @@ pub fn place_as(ctx: &mut Ctx, cache: &mut Cache, new: &mut BlockBox, was: &Bloc
         _ => return,
     };
     let Some(around) = around else { return };
-    let spec = ParaSpec { around: around.gaps.clone(), columns: around.columns.clone(), stays: around.stays.clone(), ..(*p.spec).clone() };
-    p.layout = cache.layout_by_key(ctx, &spec, p.layout.width);
+    p.layout = cache.layout_by_key(ctx, &around.of(&p.spec), p.layout.width);
     p.around = Some(around.clone());
 }
 

@@ -1361,13 +1361,22 @@ impl WordView {
         timing::report(&[("labels", t_labels - t0), ("flow", t_flow - t_labels), ("pages", t_pages - t_flow)]);
     }
 
-    /// Lays block `k` of section `si` out across a width.
+    /// Lays block `k` of section `si` out across a width, in its place.
     fn lay_across(&mut self, host: &mut dyn Measurer, si: usize, k: usize, width: f64) {
+        let block = self.lay_block(host, si, k, width);
+        let flow = &mut self.sections[si].flow;
+        // (On opening, this is the first that's known of a block.)
+        flow.may_float |= text_floats::any(std::slice::from_ref(&block));
+        flow.blocks[k] = block;
+    }
+
+    /// Block `k` of section `si` laid out across a width.
+    fn lay_block(&mut self, host: &mut dyn Measurer, si: usize, k: usize, width: f64) -> BlockBox {
         let body = match &self.doc.body {
             Body::Flow { blocks } => blocks.as_slice(),
             _ => &[],
         };
-        let SectionFlow { section, first, flow, .. } = &mut self.sections[si];
+        let SectionFlow { section, first, .. } = &self.sections[si];
         let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
         let mut r = WordResolver {
             doc: &self.doc,
@@ -1382,10 +1391,7 @@ impl WordView {
             specs: &mut self.specs,
         };
         let at = *first + k as u32;
-        let block = flow::layout_block(&mut ctx, &mut self.cache, &mut r, &body[at as usize], Path::top(at), width);
-        // (On opening, this is the first that's known of a block.)
-        flow.may_float |= text_floats::any(std::slice::from_ref(&block));
-        flow.blocks[k] = block;
+        flow::layout_block(&mut ctx, &mut self.cache, &mut r, &body[at as usize], Path::top(at), width)
     }
 
     /// See [`WordView::revision`]'s field.
@@ -1808,7 +1814,7 @@ impl WordView {
             if flow.blocks[k].top_y() < from - 0.01 {
                 if let BlockBox::Para(p) = &mut flow.blocks[k] {
                     if let Some(line) = p.layout.lines.iter().position(|l| p.y + l.top > from - 0.01) {
-                        text_floats::go_on(&mut ctx, cache, p, line, false, from, width, &[]);
+                        text_floats::go_on(&mut ctx, cache, p, line, false, from, (width, 0.0), &[]);
                     }
                 }
                 k += 1;
@@ -1969,7 +1975,10 @@ impl WordView {
                     sf.flow.blocks[at..].iter().find(|b| b.top_y() + 0.01 >= y && !matches!(b, BlockBox::Table(t) if t.anchor.is_some()))
                 {
                     let mut sink = display::Sink { objects: &mut objects, links: &links, out: &mut items };
-                    display::paint_table(&mut ctx, t, part.body_x, part.body_y - height - y, (y, y + height), &mut sink);
+                    match t.head_at(part.top - t.y) {
+                        Some(head) => display::paint_table(&mut ctx, head, part.body_x, part.body_y - height, (0.0, height), &mut sink),
+                        None => display::paint_table(&mut ctx, t, part.body_x, part.body_y - height - y, (y, y + height), &mut sink),
+                    }
                 }
             }
             display::paint_flow(
@@ -2615,7 +2624,15 @@ impl WordView {
                 if let Some((flow_y, dy)) = repeated {
                     let WordView { sections, measure, styles, .. } = self;
                     let mut ctx = Ctx { host, measure, styles };
-                    return hit_flow(&mut ctx, &sections[p.section].flow, x - p.body_x, flow_y + dy);
+                    let flow = &sections[p.section].flow;
+                    let head = flow.blocks.iter().find_map(|b| match b {
+                        BlockBox::Table(t) if t.anchor.is_none() && t.y == flow_y => t.head_at(p.top - t.y),
+                        _ => None,
+                    });
+                    return match head {
+                        Some(head) => flow::hit_table(&mut ctx, head, x - p.body_x, dy, f64::MAX),
+                        None => hit_flow(&mut ctx, flow, x - p.body_x, flow_y + dy),
+                    };
                 }
                 let fy = (y - p.body_y + p.top).clamp(p.top, (p.bottom - 0.01).max(p.top));
                 let fx = x - p.body_x;

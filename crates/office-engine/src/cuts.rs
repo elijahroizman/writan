@@ -10,8 +10,9 @@ use std::sync::Arc;
 
 use office_core::model::Block;
 
-use crate::flow::{cap_beside, cell_content_y, BlockBox, CellBox, FlowLayout, ParaBox, TableBox};
-use crate::para::{Align, Line};
+use crate::floats::{go_on_in, Across};
+use crate::flow::{cap_beside, cell_content_y, BlockBox, Cache, CellBox, FlowLayout, ParaBox, TableBox};
+use crate::para::{Align, Ctx, Line};
 
 /// Where a table goes on on another page. All in the table's own y.
 #[derive(Clone, Debug)]
@@ -32,6 +33,8 @@ pub struct Cut {
     pub(crate) cells: Vec<(usize, CellBox)>,
     heights: Vec<(usize, f64)>,
     row_was: (f64, bool),
+    /// The other rows it changed: their natural heights, as they were.
+    naturals: Vec<(usize, f64)>,
 }
 
 const NEAR: f64 = 0.01;
@@ -499,7 +502,7 @@ impl TableBox {
         let row = &mut self.rows[r];
         (row.natural_height, row.exact) = (bottom - row.y, false);
         let heights = self.restretch();
-        self.cuts.push(Cut { end, y: to, row: r, inside: true, header: None, from, force, cells, heights, row_was });
+        self.cuts.push(Cut { end, y: to, row: r, inside: true, header: None, from, force, cells, heights, row_was, naturals: Vec::new() });
     }
 
     /// Moves what cells that run on from the rows before into row `r` have after its top down past
@@ -513,7 +516,19 @@ impl TableBox {
         if !cells.is_empty() {
             let heights = self.restretch();
             let row_was = (self.rows[r].natural_height, self.rows[r].exact);
-            self.cuts.push(Cut { end: at, y: at, row: r, inside: false, header: None, from, force: false, cells, heights, row_was });
+            self.cuts.push(Cut {
+                end: at,
+                y: at,
+                row: r,
+                inside: false,
+                header: None,
+                from,
+                force: false,
+                cells,
+                heights,
+                row_was,
+                naturals: Vec::new(),
+            });
         }
     }
 
@@ -576,7 +591,19 @@ impl TableBox {
         let end = self.rows[r].y;
         let cells = self.cut_spans(r, from, to);
         let row_was = (self.rows[r].natural_height, self.rows[r].exact);
-        self.cuts.push(Cut { end, y: to, row: r, inside: false, header: None, from, force: false, cells, heights: Vec::new(), row_was });
+        self.cuts.push(Cut {
+            end,
+            y: to,
+            row: r,
+            inside: false,
+            header: None,
+            from,
+            force: false,
+            cells,
+            heights: Vec::new(),
+            row_was,
+            naturals: Vec::new(),
+        });
         let heights = self.restretch();
         self.cuts.last_mut().into_iter().for_each(|c| c.heights = heights.clone());
     }
@@ -643,13 +670,118 @@ impl TableBox {
         true
     }
 
+    /// Goes on from `from` down, where a column starts, as `next` has it: the same table laid out for that
+    /// column's width, `shift` further across. As many rows as fill `room` are taken from that.
+    #[allow(clippy::too_many_arguments)]
+    pub fn go_on_as(&mut self, ctx: &mut Ctx, cache: &mut Cache, next: &TableBox, shift: f64, from: f64, room: f64, larger: bool) {
+        let Some(r) = self.rows.iter().position(|w| w.y + w.height > from + NEAR).filter(|_| next.cells.len() == self.cells.len()) else {
+            return;
+        };
+        self.spliced = true;
+        let inside = self.rows[r].y < from - NEAR;
+        if !self.cuts.last().is_some_and(|c| (c.y - from).abs() < NEAR) {
+            let row_was = (self.rows[r].natural_height, self.rows[r].exact);
+            let (cells, heights, naturals) = (Vec::new(), Vec::new(), Vec::new());
+            self.cuts.push(Cut {
+                end: from,
+                y: from,
+                row: r,
+                inside: false,
+                header: None,
+                from,
+                force: false,
+                cells,
+                heights,
+                row_was,
+                naturals,
+            });
+        }
+        let Some(mut cut) = self.cuts.pop() else { return };
+        let mut keep = |t: &TableBox, i: usize| {
+            if !cut.cells.iter().any(|c| c.0 == i) {
+                cut.cells.push((i, t.cells[i].clone()));
+            }
+        };
+        // What's left of the cells that are on the page before too.
+        let mut bottom = from + (self.rows[r].min_height - (cut.end - self.rows[r].y)).max(0.0);
+        for i in self.covering(r, from) {
+            if self.cells[i].y >= from - NEAR {
+                continue;
+            }
+            keep(self, i);
+            let (top, new) = (self.text_top(i), &next.cells[i]);
+            let cell = &mut self.cells[i];
+            let (x, m) = (new.x + shift, cell.look.margins);
+            cell.parts.retain(|p| p.0 < from - NEAR);
+            cell.parts.push((from, x, new.width));
+            if cell.look.turn == 0 {
+                let at = from + m[0] - top;
+                let column = Across { width: (new.width - m[1] - m[3]).max(1.0), x: x - cell.x, most: f64::MIN, larger };
+                go_on_in(ctx, cache, &mut cell.content, &new.content, (at, at), &column, &[]);
+                if cell.row_span == 1 {
+                    bottom = bottom.max(cell.y + cell.need());
+                }
+            }
+        }
+        if inside {
+            self.rows[r].natural_height = bottom - self.rows[r].y;
+        }
+        let mut filled = 0.0;
+        for r in r + usize::from(inside)..self.rows.len() {
+            for i in self.row_cell_starts[r]..self.row_cell_starts[r + 1] {
+                keep(self, i);
+                self.cells[i] = next.cells[i].clone();
+                self.cells[i].x += shift;
+            }
+            if r != cut.row && !cut.naturals.iter().any(|n| n.0 == r) {
+                cut.naturals.push((r, self.rows[r].natural_height));
+            }
+            self.rows[r].natural_height = next.rows[r].natural_height;
+            filled += next.rows[r].height;
+            if filled > room {
+                break;
+            }
+        }
+        self.cuts.push(cut);
+        let heights = self.restretch();
+        if let Some(cut) = self.cuts.last_mut() {
+            for h in heights {
+                if !cut.heights.iter().any(|was| was.0 == h.0) {
+                    cut.heights.push(h);
+                }
+            }
+        }
+    }
+
+    /// Its first `n` rows, to repeat above a column of another width.
+    pub fn head(&self, n: usize) -> TableBox {
+        let mut out = self.clone();
+        (out.y, out.anchor) = (0.0, None);
+        out.rows.truncate(n);
+        out.cells.truncate(self.row_cell_starts[n]);
+        out.row_cell_starts.truncate(n + 1);
+        out.spanning_cells.retain(|i| *i < out.cells.len());
+        out.spanning_max_end.truncate(out.spanning_cells.len());
+        out.height = out.rows.last().map_or(0.0, |r| r.y + r.height);
+        out
+    }
+
+    /// The header rows repeated above a page that starts `from` down it, where those have another width.
+    pub fn head_at(&self, from: f64) -> Option<&TableBox> {
+        self.heads.iter().rev().find(|h| h.0 <= from + 1.0)?.1.as_deref()
+    }
+
     /// Undoes all but the first `n` cuts.
     pub fn join_to(&mut self, n: usize) {
         while let Some(cut) = if self.cuts.len() > n { self.cuts.pop() } else { None } {
             cut.cells.into_iter().for_each(|(i, cell)| self.cells[i] = cell);
             cut.heights.into_iter().for_each(|(r, h)| self.rows[r].height = h);
+            cut.naturals.into_iter().for_each(|(r, h)| self.rows[r].natural_height = h);
             (self.rows[cut.row].natural_height, self.rows[cut.row].exact) = cut.row_was;
             self.stack_rows();
+        }
+        if self.cuts.is_empty() {
+            (self.spliced, self.heads) = (false, Vec::new());
         }
     }
 

@@ -351,9 +351,10 @@ pub struct ParaSpec {
     /// What else its lines go around, from the paragraphs before it and the tables that float: from
     /// its box's left and its first line's top (see [`crate::floats`]).
     pub around: Vec<Gap>,
-    /// Where it goes on in another column, from its first line's top, how wide that one is, and from where in
-    /// the text what's anchored goes there. What it goes around before isn't in the way there.
-    pub columns: Vec<(f64, f64, u32)>,
+    /// Where it goes on in another column, from its first line's top, how wide that one is, from where in the
+    /// text what's anchored goes there, and how far across it's moved there. What it goes around before isn't in
+    /// the way there.
+    pub columns: Vec<(f64, f64, u32, f64)>,
     /// The drawings that stay in the columns before when their line goes on in the next, by index: what their
     /// place counts from, and where the page they're on is.
     pub stays: Vec<(usize, f64, f64)>,
@@ -462,8 +463,8 @@ impl ParaSpec {
         for (i, at, page) in &self.stays {
             (i, at.to_bits(), page.to_bits()).hash(&mut h);
         }
-        for (y, w, at) in &self.columns {
-            (y.to_bits(), w.to_bits(), at).hash(&mut h);
+        for (y, w, at, x) in &self.columns {
+            (y.to_bits(), w.to_bits(), at, x.to_bits()).hash(&mut h);
         }
         let (above, below) = self.frame_room();
         (above.to_bits(), below.to_bits()).hash(&mut h);
@@ -680,6 +681,18 @@ enum PieceKind {
 
 /// Lays `spec` out across `width` pixels.
 pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
+    let mut out = layout_in_place(ctx, spec, width);
+    if spec.columns.iter().any(|c| c.3 != 0.0) {
+        for l in &mut out.lines {
+            let by = spec.columns.iter().rev().find(|c| c.0 <= l.top + 0.01).map_or(0.0, |c| c.3);
+            l.origin += by;
+            l.frags.iter_mut().for_each(|f| f.x += by);
+        }
+    }
+    out
+}
+
+fn layout_in_place(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
     // Where it's placed from is known once there are lines: one after a page or column break in its
     // paragraph is placed from the top of what comes after the break.
     let bytes = spec.text.as_bytes();

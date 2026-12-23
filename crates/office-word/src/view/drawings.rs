@@ -978,8 +978,9 @@ impl<'a, 'b> Floating<'a, 'b> {
                     let rows = if t.anchor.is_some() { t.piece_in(rows).unwrap_or((0.0, 0.0)) } else { rows };
                     t.for_each_cell_in_y_range(rows.0 - t.y, rows.1 - t.y, |cell| {
                         let (dx, dy) = (t.x + cell.x + cell.look.margins[3], t.y + cell.y + cell.content_y);
-                        let w = cell.width - cell.look.margins[1] - cell.look.margins[3];
-                        let area = Area { x: x + dx, y: y + t.y + cell.y, w, h: cell.height };
+                        let (at, w) = cell.across(rows.0 - t.y);
+                        let w = w - cell.look.margins[1] - cell.look.margins[3];
+                        let area = Area { x: x + dx + at - cell.x, y: y + t.y + cell.y, w, h: cell.height };
                         self.flow(ctx, src, blocks, &cell.content, (x + dx, y + dy), (rows.0 - dy, rows.1 - dy), (area, true));
                     })
                 }

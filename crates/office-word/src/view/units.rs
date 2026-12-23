@@ -5,11 +5,12 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use office_core::model::{Block, Body, Inline, Table};
 use office_core::xml::{ns, Element};
 use office_engine::cuts::Stop;
-use office_engine::floats::{self, below, Column};
+use office_engine::floats::{self, below, Across, Column};
 use office_engine::flow::{cap_beside, BlockBox, CellBox, FlowLayout, Keep, ParaBox, TableBox};
 use office_engine::measure::Measurer;
 use office_engine::para::{Ctx, Float, Gap, LineEnd};
@@ -404,6 +405,10 @@ pub struct Sheet {
     pub(super) paper: PaperSize,
     /// The column is what's left of a page under another section: what doesn't fit there needn't be cut.
     pub(super) shared: bool,
+    /// How far across the paper a table that goes on in the column can be: up to the next column, or the edge.
+    pub(super) right: f64,
+    /// The block it was last asked for, laid out for the widths of the columns it goes on in.
+    laid: Vec<(usize, f64, Arc<BlockBox>)>,
     /// The section has several columns.
     pub(super) columns: bool,
 }
@@ -817,6 +822,56 @@ impl UnitStream {
         Some(Spot { line, text, y })
     }
 
+    /// Whether a table that goes on in the column keeps its width there: unless that's narrower than the one it
+    /// starts in, and it would cover the next or go off the paper.
+    fn fits(&self, t: &TableBox) -> bool {
+        self.sheet.as_ref().is_none_or(|s| s.column.width > t.across - 0.5 || s.column.x + t.x + t.width <= s.right + 0.5)
+    }
+
+    /// Block `b` laid out for a column of another width than the one it starts in.
+    fn laid(&mut self, view: &mut WordView, host: &mut dyn Measurer, si: usize, b: usize, width: f64) -> Arc<BlockBox> {
+        let Some(s) = &mut self.sheet else { return Arc::new(view.lay_block(host, si, b, width)) };
+        s.laid.retain(|l| l.0 == b);
+        if let Some(l) = s.laid.iter().find(|l| l.1 == width) {
+            return l.2.clone();
+        }
+        let block = Arc::new(view.lay_block(host, si, b, width));
+        s.laid.push((b, width, block.clone()));
+        block
+    }
+
+    /// Notes how the header rows of the table in block `b` look above a page that starts at `top` in it, and
+    /// answers how high they are when that's not as they are in the table.
+    pub(super) fn head(
+        &mut self,
+        view: &mut WordView,
+        host: &mut dyn Measurer,
+        si: usize,
+        b: usize,
+        top: f64,
+        column: Column,
+    ) -> Option<f64> {
+        self.sheet.as_mut()?.column = column;
+        let BlockBox::Table(t) = &view.sections[si].flow.blocks[b] else { return None };
+        let (fits, from) = (self.fits(t), top - t.y);
+        if fits && t.heads.is_empty() {
+            return None;
+        }
+        let next = if fits { None } else { Some(self.laid(view, host, si, b, column.width)) };
+        let BlockBox::Table(t) = &mut view.sections[si].flow.blocks[b] else { return None };
+        let head = next.and_then(|n| match &*n {
+            BlockBox::Table(n) => {
+                let known = t.heads.iter().find_map(|h| h.1.as_ref().filter(|h| h.across == n.across).cloned());
+                Some(known.unwrap_or_else(|| Arc::new(n.head(n.rows.iter().take_while(|r| r.header).count()))))
+            }
+            _ => None,
+        });
+        t.heads.retain(|h| h.0 < from - 0.01);
+        t.heads.push((from, head.clone()));
+        t.spliced = true;
+        head.map(|h| h.height)
+    }
+
     /// Fills `column`, from where it was opened: goes on with the tables that float and with the block
     /// it starts in, clear of what's on the page.
     pub(super) fn enter(&mut self, view: &mut WordView, host: &mut dyn Measurer, si: usize, column: Column, ids: &HashMap<String, usize>) {
@@ -876,6 +931,16 @@ impl UnitStream {
         // (With only the text of that line, its drawings are on the page before.)
         let from = line + usize::from(spot.is_some_and(|s| s.text));
         self.on_paper(view, si, b, model, line, from);
+        // A table that's too wide here, and what's in a content control, laid out for this column.
+        let next = match &view.sections[si].flow.blocks[b] {
+            BlockBox::Table(t) if t.anchor.is_none() => {
+                let fits = self.fits(t);
+                (!fits || t.spliced).then_some(if fits { t.across } else { column.width })
+            }
+            BlockBox::Preview { .. } => Some(column.width),
+            _ => None,
+        };
+        let next = next.map(|width| self.laid(view, host, si, b, width));
         let Some(s) = &mut self.sheet else { return };
         let larger = !view.extras.adds_spacing;
         let WordView { sections, measure, styles, cache, .. } = view;
@@ -883,7 +948,7 @@ impl UnitStream {
         let mut ctx = Ctx { host, measure, styles };
         match &mut blocks[b] {
             BlockBox::Para(p) => {
-                floats::go_on(&mut ctx, cache, p, line, spot.is_some_and(|s| s.text), column.top, column.width, &s.others(b));
+                floats::go_on(&mut ctx, cache, p, line, spot.is_some_and(|s| s.text), column.top, (column.width, 0.0), &s.others(b));
                 let p = &blocks[b];
                 self.own_drawings(p, b, line, from);
             }
@@ -896,13 +961,20 @@ impl UnitStream {
                 if to > at + 1e-6 {
                     t.move_rest(self.units[sub].row.unwrap_or(0), at - t.y, to - t.y);
                 }
+                if let Some(BlockBox::Table(next)) = next.as_deref() {
+                    let from = if to > at + 1e-6 { to } else { at } - t.y;
+                    t.go_on_as(&mut ctx, cache, next, next.x - t.x, from, column.bottom - column.top, larger);
+                }
             }
             BlockBox::Preview { y, flow, across, parted, .. } => {
                 let at = self.units.get(sub).map_or(column.top, |u| u.top);
                 let clear = s.gaps.iter().all(|g| !g.meets((0.0, column.width), (column.top, *y + flow.height)));
                 if *parted || !clear || (*across - column.width).abs() > 0.01 || (column.top - at).abs() > 0.01 {
                     let gaps: Vec<Gap> = s.gaps.iter().map(|g| g.down(-*y)).collect();
-                    floats::go_on_in(&mut ctx, cache, flow, at - *y, column.top - *y, column.width, larger, &gaps);
+                    let across = Across { width: column.width, x: 0.0, most: s.right - column.x, larger };
+                    if let Some(BlockBox::Preview { flow: next, .. }) = next.as_deref() {
+                        floats::go_on_in(&mut ctx, cache, flow, next, (at - *y, column.top - *y), &across, &gaps);
+                    }
                     *parted = true;
                 }
             }
