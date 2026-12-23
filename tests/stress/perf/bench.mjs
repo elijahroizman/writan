@@ -2568,8 +2568,8 @@ try {
     console.log(JSON.stringify({ type, file, firstPaintMs, checkedMs, pickMs, mainThread, errors: logs, failures }, null, 2))
   } else if (type === 'pdf-comment') {
     // A normal paper with comments on every page: read it through, so every page's comments have
-    // been looked at, delete a highlight, undo that, delete it for good, and save. Then edit a comment
-    // and save again. Only builds that can do that report editMs.
+    // been looked at, delete a highlight, undo that, delete it for good, and save. With --edit,
+    // edit a comment and save again.
     const file = target ?? `${root}generated/reviewed-paper.pdf`
     await watchPdfWorker(page)
     await open(page, file)
@@ -2625,14 +2625,13 @@ try {
       })
     const { saveMs, outputBytes } = await save()
     const actionsMT = await finishProbe(page)
+    // Older builds can't change a comment, so a comparison leaves this out: --edit adds it.
     const extra = {}
-    const card = page.locator('.view[data-active="true"] .annot-note')
-    const note = page.locator('.view[data-active="true"] .page[data-page-number="2"] .annot-hit').first()
-    await note.waitFor()
-    await note.dispatchEvent('pointerdown')
-    await page.locator('.view[data-active="true"] .page[data-page-number="2"] .annot-selection').waitFor()
-    // Older builds show no comment beside the mark, or one that can't be changed.
-    if (await card.locator('[data-opens]').count()) {
+    if (process.argv.includes('--edit')) {
+      const card = page.locator('.view[data-active="true"] .annot-note')
+      const note = page.locator('.view[data-active="true"] .page[data-page-number="2"] .annot-hit').first()
+      await note.waitFor()
+      await note.dispatchEvent('pointerdown')
       await card.getByRole('button', { name: 'Edit comment' }).click()
       await card.locator('textarea').fill('Changed by the benchmark')
       extra.editMs = await timed(() => page.keyboard.press('Control+Enter'))
