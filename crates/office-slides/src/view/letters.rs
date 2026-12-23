@@ -49,7 +49,23 @@ impl Looks {
         self.0.get((look as usize).checked_sub(1)?)
     }
 
+    /// Whether no text has had one yet.
+    pub fn none(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub fn number(&mut self, paint: &Paint, own: Option<&Element>, picked: bool, levels: &[&Element]) -> (u32, Option<Rgba>) {
+        // Nearly all text is one color and nothing more.
+        if own.into_iter().chain(levels.iter().filter_map(|l| l.child(ns::A, "defRPr"))).all(is_plain) {
+            return (0, None);
+        }
+        self.dressed(paint, own, picked, levels)
+    }
+
+    /// [`Looks::number`] for text with more than a color. Kept apart, as browsers compile a function whole
+    /// the first time it runs.
+    #[inline(never)]
+    fn dressed(&mut self, paint: &Paint, own: Option<&Element>, picked: bool, levels: &[&Element]) -> (u32, Option<Rgba>) {
         let inherited = levels.iter().rev().filter_map(|l| l.child(ns::A, "defRPr"));
         let props = || own.into_iter().chain(inherited.clone());
         let mut color = None;
@@ -91,6 +107,11 @@ impl Looks {
     }
 }
 
+/// Whether run properties say no more about how letters are drawn than a color.
+fn is_plain(p: &Element) -> bool {
+    p.elements().all(|e| !matches!(e.local.as_str(), "ln" | "noFill" | "gradFill" | "blipFill" | "pattFill" | "effectLst"))
+}
+
 /// What run properties fill letters with, if they say. Only a run's `own` picture is one of the slide's.
 fn ink(paint: &Paint, p: &Element, own: bool) -> Option<Ink> {
     p.elements().filter(|e| e.in_ns(ns::A)).find_map(|e| match e.local.as_str() {
@@ -119,6 +140,7 @@ struct LineBox {
 pub struct Lines(Vec<LineBox>);
 
 impl Lines {
+    #[inline(never)]
     pub fn flow(&mut self, ctx: &mut Ctx, flow: &FlowLayout, x: f64, y: f64, rows: (f64, f64)) {
         for b in &flow.blocks {
             match b {
@@ -172,6 +194,7 @@ impl Lines {
     }
 
     /// The items, with the text among them that a gradient fills in layers that fill it.
+    #[inline(never)]
     pub fn fill(&self, ctx: &Ctx, looks: &Looks, items: Vec<Item>) -> Vec<Item> {
         if self.0.is_empty() {
             return items;

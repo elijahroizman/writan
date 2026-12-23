@@ -530,7 +530,7 @@ async function recolorPictures(keys: Set<string>, lookup: MediaLookup, extra: Ma
     async (id) => {
       const { id: from, recolor } = pictureOf(id)
       const found = lookup(from)
-      const made = found?.bytes?.length ? await recolorPicture(found.bytes, found.type, recolor!, signal).catch(() => null) : null
+      const made = found?.bytes?.length ? await recolorPicture(found.bytes, found.type, recolor!, true, signal).catch(() => null) : null
       if (made) extra.set(id, made.bytes)
     },
     signal,

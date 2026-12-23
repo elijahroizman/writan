@@ -259,6 +259,7 @@ pub struct Bent {
 }
 
 /// The laid-out text bent into its shape, `w` by `h` pixels. `None` while an outline is missing.
+#[inline(never)]
 pub fn draw(ctx: &mut Ctx, flow: &TextFlow, warp: &Warp, w: f64, h: f64, outlines: &mut Outlines) -> Option<Bent> {
     let curves = geometry::warp(&warp.name, w, h, &warp.adjust)?;
     let (pieces, aligns) = pieces(ctx, flow, outlines)?;
