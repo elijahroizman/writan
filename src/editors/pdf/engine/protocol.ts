@@ -54,6 +54,10 @@ export interface OpenResult {
   hasForm: boolean
   /** The PDF has a certificate signature that fits its bytes, so any change to them makes it invalid. */
   signed: boolean
+  /** How many files are attached to the document itself (not to a mark on a page). */
+  attachments: number
+  /** The file has layers. `maybe`: it has packed objects they could be in (see Api.hasLayers). */
+  layered: 'yes' | 'maybe' | 'no'
   /** The file was damaged: it opened with the pages that were whole, and this many others were lost. `cut`: it ended early. */
   recovered?: { pages: number; lost: number; cut: boolean }
 }
@@ -73,6 +77,10 @@ export interface Band {
   data?: ArrayBuffer
 }
 
+/** Layers shown (true) or hidden (false) by id (see Layer), unlike the file shows them when it opens. */
+export type Layers = Record<number, boolean>
+
+/** A drawing. Its size can be smaller than asked for, when a picture on the page is too big to decode at that size: stretch it to fit. */
 export interface Bitmap {
   width: number
   height: number
@@ -106,6 +114,32 @@ export interface Field {
   options: { label: string; selected: boolean }[]
 }
 
+/**
+ * A file attached to the PDF: to the document itself (`index`, its place in the document's
+ * list), or to a mark on a page (`key`, the page's key, and `nth`, its place among the page's marks
+ * that hold files).
+ */
+export interface AttachedFile {
+  index?: number
+  key?: number
+  nth?: number
+  name: string
+  /** In bytes, when the PDF says. */
+  size?: number
+  description?: string
+}
+
+/** A layer (optional content group): its object number, its name (several can share one), and whether it shows when the file opens. */
+export interface Layer {
+  id: number
+  /** The layers that turn off when this one is turned on. */
+  others?: number[]
+  /** The file says it can't be switched. */
+  locked?: boolean
+  name: string
+  shown: boolean
+}
+
 export interface Annot {
   id: string
   type: number
@@ -113,6 +147,8 @@ export interface Annot {
   /** Links: an internal page (0-based) or a web address. */
   link?: { page?: number; y?: number; url?: string }
   field?: Field
+  /** A file-attachment mark's file. */
+  file?: AttachedFile
   /** The engine's object, passed back when moving, resizing or deleting. */
   raw: PdfAnnotationObject
 }
@@ -165,6 +201,8 @@ export interface PageTextStats {
   imageCoverage: number
   /** Share of the page (0–1) covered by its characters; measured only on pages that are mostly a picture. */
   textCoverage: number
+  /** The files that marks on the page hold, when any. */
+  files?: AttachedFile[]
 }
 
 /** A run of characters in one format, for rebuilding the page as a Word document. */
@@ -279,12 +317,15 @@ export interface TextDrawing {
 
 /** Methods take a page's `key` (see PageInfo), except where they take a position in the document. */
 export interface Api {
-  open(bytes: ArrayBuffer, password: string): OpenResult
+  /** With `shown`, to read what the pages show with those layers switched: content in hidden layers is left out. */
+  open(bytes: ArrayBuffer, password: string, shown?: Layers): OpenResult
   /**
    * Render `rect` (display points; whole page when omitted) at `scale` device pixels per point.
    * With `dark`, for a dark page: every color but the pictures' turned over (engine/pageColors.ts).
+   * `layers` shows (true) or hides (false) layers, unlike the file does when it opens.
+   * A whole page with a picture too big to decode at `scale` comes back smaller (see Bitmap).
    */
-  render(key: number, scale: number, rect: Box | null, dark?: DarkPage | null, highlight?: Box): Bitmap
+  render(key: number, scale: number, rect: Box | null, dark?: DarkPage | null, highlight?: Box | null, layers?: Layers | null): Bitmap
   /** Render a single-channel luminance buffer for OCR without main-thread canvas readback. */
   renderGrayscale(key: number, scale: number, rect: Box | null): GrayBitmap
   /** Every character's code, box and direction, for the selection (text/model.ts). */
@@ -335,9 +376,19 @@ export interface Api {
   deletePages(keys: number[]): { pages: PageInfo[]; token: number }
   restorePages(token: number): PageInfo[]
   extract(keys: number[]): ArrayBuffer
+  /** The files attached to the document itself. Those on marks come with each page's PageTextStats. */
+  attachments(): AttachedFile[]
+  /** An attached file's bytes. */
+  attachment(file: AttachedFile): ArrayBuffer
+  /** Whether the file has layers, for one whose objects are packed. */
+  hasLayers(): boolean
+  /** The document's layers, read from the file. */
+  layers(): Layer[]
+  /** Get drawings with these layers switched ready (see render), or say why that can't be done. With none switched, let go of what they needed. */
+  switchLayers(changes: Layers): void
   save(): ArrayBuffer
-  /** A copy with form fields and annotations made part of the page, so they can't be changed. */
-  flatten(saved?: ArrayBuffer): ArrayBuffer
+  /** A copy with form fields and annotations made part of the page, so they can't be changed, and the layers in `shown` switched. */
+  flatten(saved?: ArrayBuffer, shown?: Layers): ArrayBuffer
   /** Bytes of WebAssembly memory in use, for diagnostics. */
   memory(): number
 }

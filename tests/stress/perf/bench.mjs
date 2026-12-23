@@ -2539,6 +2539,33 @@ try {
       return performance.now() - start
     })
     console.log(JSON.stringify({ type, file, zoomMs, errors: logs, failures }, null, 2))
+  } else if (type === 'pdf-reviewed') {
+    // A normal tagged paper with notes, comments and attached files: open it, let the check of
+    // every page finish, and pick a note on the page in view.
+    const file = target ?? `${root}generated/reviewed-paper.pdf`
+    await watchPdfWorker(page)
+    await resetProbe(page)
+    const openedAt = await page.evaluate(() => performance.now())
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas.page-base', { timeout: 60000 })
+    const firstPaintMs = performance.now() - tOpen
+    await pdfWorkerIdle(page)
+    const checkedMs = (await page.evaluate(() => window.__pdfWorker.answeredAt())) - openedAt
+    const pickMs = await page.evaluate(async () => {
+      const times = []
+      for (let i = 0; i < 5; i++) {
+        const start = performance.now()
+        document.querySelector('.view[data-active="true"] .page[data-page-number="1"] .annot-hit').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }))
+        while (!document.querySelector('.annot-selection')) await new Promise(requestAnimationFrame)
+        times.push(performance.now() - start)
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+        while (document.querySelector('.annot-selection')) await new Promise(requestAnimationFrame)
+      }
+      return times.sort((a, b) => a - b)[2]
+    })
+    const mainThread = summarizeMainThread({ open: await finishProbe(page) })
+    console.log(JSON.stringify({ type, file, firstPaintMs, checkedMs, pickMs, mainThread, errors: logs, failures }, null, 2))
   } else if (type === 'pdf-select') {
     // A normal paper: open it, wait for its text, scroll to the middle, and drag a selection down
     // a column and into the next. Works with any build: the old text layer or the new one.

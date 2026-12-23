@@ -17,13 +17,14 @@ import { pagesRemoved } from './pages'
 import { recoverFile } from './recover'
 import { Priority, WESTERN } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
+import { attachedFile, find, hasLayers, HIDDEN_KEY, hideLayers, keepLayers, LayeredFile, openReader, readLayers, States } from './layers'
 import { ALIAS, dropXfa, joinFields, parse, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
 import liberationSansUrl from '../../../engine/fonts/pdf/LiberationSans-Regular.ttf?url'
 import { fontKey, scanFonts, unreadable, type FontScan } from './fontScan'
 import { byCode, glyphFonts, joinedSides, lastSection, otherFonts, withFonts, withoutFonts, type Placed, type Undo } from './otherScripts'
-import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, FontAnswer, FontAsk, FontWant, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageFont, PageTextStats, Request, Response, TextBox, TextDrawing, UndrawnText } from './protocol'
+import type { Annot, Api, AttachedFile, Band, Bitmap, Boot, Box, DocMeta, Field, FontAnswer, FontAsk, FontWant, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Layer, Layers, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageFont, PageTextStats, Request, Response, TextBox, TextDrawing, UndrawnText } from './protocol'
 
 type Module = Awaited<ReturnType<typeof init>>
 
@@ -134,9 +135,9 @@ const info = (p: PdfPageObject): PageInfo => ({ width: p.size.width, height: p.s
 
 let hasForms = false
 
-function openForm(pagePtr: number) {
+function openForm(pagePtr: number, docPtr = ctx().docPtr) {
   const info = mod.PDFiumExt_OpenFormFillInfo()
-  const handle = mod.PDFiumExt_InitFormFillEnvironment(ctx().docPtr, info)
+  const handle = mod.PDFiumExt_InitFormFillEnvironment(docPtr, info)
   mod.FORM_OnAfterLoadPage(pagePtr, handle)
   return {
     handle,
@@ -602,7 +603,9 @@ function watchPages() {
       })
       undrawn.set(key, nums)
     }
-    return acquire(index)
+    const pc = acquire(index)
+    if (onlyShown) takeOutHidden(pc.pagePtr)
+    return pc
   }
 }
 
@@ -897,12 +900,14 @@ const MAX_SEE_THROUGHS = 2048
  * Whether a picture lets the paper show through: a soft mask or an alpha channel, which
  * FPDFPageObj_HasTransparency doesn't see, shows in the picture drawn on its own.
  */
-function seeThrough(pagePtr: number, obj: number, id: string): boolean {
+function seeThrough(docPtr: number, pagePtr: number, obj: number, id: string): boolean {
   if (mod.FPDFPageObj_HasTransparency(obj)) return true
   const known = seeThroughs.get(id)
   if (known !== undefined) return known
   let found = false
-  const bitmap = mod.FPDFImageObj_GetRenderedBitmap(ctx().docPtr, pagePtr, obj)
+  // Decoding a huge JPEG 2000 picture whole can need more memory than PDFium has. One that big is
+  // nearly always a photo or a scan, without see-through parts.
+  const bitmap = hugeJpx(obj) ? 0 : mod.FPDFImageObj_GetRenderedBitmap(docPtr, pagePtr, obj)
   if (bitmap) {
     try {
       if (mod.FPDFBitmap_GetFormat(bitmap) === 4 /* FPDFBitmap_BGRA */) {
@@ -934,7 +939,7 @@ function seeThrough(pagePtr: number, obj: number, id: string): boolean {
  * leaves them in their real colors. Pictures inside drawings (form XObjects) count too. One with
  * see-through parts (a logo) shows the paper through them, so it's mapped with the page.
  */
-function pictureBoxes(pagePtr: number, p: PdfPageObject, key: number): [number, number, number, number][] {
+function pictureBoxes(pagePtr: number, p: PdfPageObject, key: number, docPtr = ctx().docPtr): [number, number, number, number][] {
   const out: [number, number, number, number][] = []
   const m = scratch(24)
   const rect = scratch(16)
@@ -960,7 +965,7 @@ function pictureBoxes(pagePtr: number, p: PdfPageObject, key: number): [number, 
       }
       if (type !== 3 /* FPDF_PAGEOBJ_IMAGE */ || !mod.FPDFPageObj_GetBounds(obj, rect, rect + 4, rect + 8, rect + 12)) return
       const [l, b, r, t] = [getF(rect), getF(rect + 4), getF(rect + 8), getF(rect + 12)]
-      if (seeThrough(pagePtr, obj, `${key}:${path}:${[l, b, r, t].join()}:${mod.FPDFImageObj_GetImageDataRaw(obj, 0, 0)}`)) return
+      if (seeThrough(docPtr, pagePtr, obj, `${key}:${path}:${[l, b, r, t].join()}:${mod.FPDFImageObj_GetImageDataRaw(obj, 0, 0)}`)) return
       const [ma, mb, mc, md, me, mf] = toPage
       const corners = [
         [l, b],
@@ -982,6 +987,354 @@ function pictureBoxes(pagePtr: number, p: PdfPageObject, key: number): [number, 
   }
 }
 
+// ── Layers (optional content)
+
+/** How deep drawings inside drawings are followed. */
+const MAX_NESTING = 16
+
+/**
+ * Calls `fn` with each picture on a page and inside its drawings (form XObjects), and the matrix
+ * from the picture's surroundings to the page.
+ */
+function eachPicture(pagePtr: number, fn: (obj: number, toPage: Matrix) => void) {
+  const m = scratch(24)
+  const visit = (obj: number, toPage: Matrix, depth: number) => {
+    const type = mod.FPDFPageObj_GetType(obj)
+    if (type === 3 /* FPDF_PAGEOBJ_IMAGE */) return fn(obj, toPage)
+    if (type !== 5 /* FPDF_PAGEOBJ_FORM */ || depth >= MAX_NESTING || !mod.FPDFPageObj_GetMatrix(obj, m)) return
+    const inner = compose(toPage, [0, 4, 8, 12, 16, 20].map((o) => getF(m + o)) as Matrix)
+    for (let i = 0, n = mod.FPDFFormObj_CountObjects(obj); i < n; i++) visit(mod.FPDFFormObj_GetObject(obj, i), inner, depth + 1)
+  }
+  try {
+    for (let i = 0, n = mod.FPDFPage_CountObjects(pagePtr); i < n; i++) visit(mod.FPDFPage_GetObject(pagePtr, i), [1, 0, 0, 1, 0, 0], 0)
+  } finally {
+    free(m)
+  }
+}
+
+/** The open file's bytes, which PDFium keeps in its memory. Good until PDFium runs again: the memory can move. */
+function fileBytesNow(): Uint8Array | null {
+  const { filePtr } = ctx() as DocCtx & { filePtr?: number }
+  return filePtr ? heap().HEAPU8.subarray(filePtr, filePtr + fileLength) : null
+}
+
+const reader = (bytes: Uint8Array, password: string) => openReader(bytes, inflate, password)
+
+/** The open document as PDFium saves it, without encryption, for reading and changing its objects. */
+function savedCopy(): Uint8Array {
+  const saved = saveDocument(ctx().docPtr)
+  return doc?.isEncrypted ? decrypted(saved) : saved
+}
+
+/** Whether the open file has layers. `maybe`: it has packed objects, and nobody has looked in them yet (isLayered). */
+let layered: OpenResult['layered'] = 'no'
+
+async function isLayered(): Promise<boolean> {
+  if (layered === 'maybe') {
+    const file = fileBytesNow()
+    const pdf = file && (await reader(file, openPassword).catch(() => null))
+    layered = pdf && (await hasLayers(pdf)) ? 'yes' : 'no'
+  }
+  return layered === 'yes'
+}
+
+async function layers(): Promise<Layer[]> {
+  const file = fileBytesNow()
+  const pdf = file && (await reader(file, openPassword))
+  if (!pdf) throw new Error('Couldn’t read the layers of this PDF.')
+  return readLayers(pdf)
+}
+
+/**
+ * The document pages are drawn from while layers are switched: the open one's bytes, read where
+ * they are, with what changed since and the layers' states (LayeredFile). `changes` is what's
+ * switched, as text, and `edits` how often the open document had changed. Pages used last stay
+ * open, at most VIEW_PAGES.
+ */
+let view: { changes: string; edits: number; docPtr: number; states: States | null; pages: Map<number, number>; close(): void } | null = null
+const VIEW_PAGES = 4
+/** How often the open document has changed. */
+let edits = 0
+
+function closeView() {
+  const old = view
+  view = null
+  if (!old) return
+  for (const pagePtr of old.pages.values()) mod.FPDF_ClosePage(pagePtr)
+  old.close()
+}
+
+/** What PDFium writes after the open file's own bytes, `length` of them, to save the changes since it was opened. */
+function changesSaved(length: number): Uint8Array {
+  const parts: Uint8Array[] = []
+  let at = 0
+  const { addFunction, removeFunction, setValue } = mod.pdfium
+  const write = addFunction((_: number, data: number, size: number) => {
+    const from = Math.max(0, length - at)
+    if (from < size) parts.push(heap().HEAPU8.slice(data + from, data + size))
+    at += size
+    return 1
+  }, 'iiii')
+  // FPDF_FILEWRITE: a version and the function.
+  const writer = scratch(8)
+  setValue(writer, 1, 'i32')
+  setValue(writer + 4, write, 'i32')
+  try {
+    if (!mod.FPDF_SaveAsCopy(ctx().docPtr, writer, 1 /* FPDF_INCREMENTAL */)) throw new Error('Couldn’t copy the changes')
+  } finally {
+    removeFunction(write)
+    free(writer)
+  }
+  const out = new Uint8Array(Math.max(0, at - length))
+  let to = 0
+  for (const part of parts) {
+    out.set(part, to)
+    to += part.length
+  }
+  return out
+}
+
+/** Opens a document PDFium reads through `file`, from the open one's bytes. */
+function openLayered(file: LayeredFile): { docPtr: number; close(): void } | null {
+  const { filePtr } = ctx() as DocCtx & { filePtr?: number }
+  if (!filePtr) return null
+  const { addFunction, removeFunction, setValue } = mod.pdfium
+  const read = addFunction((_: number, at: number, to: number, size: number) => (file.read(heap().HEAPU8, filePtr, at >>> 0, to, size) ? 1 : 0), 'iiiii')
+  // FPDF_FILEACCESS: the length, the function and what it's given.
+  const access = scratch(12)
+  setValue(access, file.length, 'i32')
+  setValue(access + 4, read, 'i32')
+  setValue(access + 8, 0, 'i32')
+  const docPtr = mod.FPDF_LoadCustomDocument(access, openPassword)
+  const release = () => {
+    removeFunction(read)
+    free(access)
+  }
+  if (!docPtr || mod.FPDF_GetPageCount(docPtr) !== doc?.pageCount) {
+    if (docPtr) mod.FPDF_CloseDocument(docPtr)
+    release()
+    return null
+  }
+  return {
+    docPtr,
+    close() {
+      mod.FPDF_CloseDocument(docPtr)
+      release()
+    },
+  }
+}
+
+/** The document to draw from with `changes`, made when there's none or it's out of date. */
+async function switchedView(changes: Layers) {
+  const key = JSON.stringify(changes)
+  if (view?.changes === key && view.edits === edits) return view
+  closeView()
+  const bytes = fileBytesNow()
+  const pdf = bytes && (await reader(bytes, openPassword).catch(() => null))
+  // The open document's pages, with their pictures, aren't drawn from meanwhile: their memory is for the other's.
+  ctx().pageCache.forceReleaseAll()
+  // PDFium leaves out what's before the header.
+  const make = (added: Uint8Array) => {
+    pdf!.use(fileBytesNow()!)
+    return LayeredFile.make(pdf!, added, changes)
+  }
+  // A file whose table is broken gets a whole one from PDFium, so that's asked for without edits too.
+  const file = pdf && ((edits ? null : await make(new Uint8Array())) ?? (await make(changesSaved(pdf.b.length))))
+  const states = pdf && (await States.read(pdf, changes))
+  const opened = (file && openLayered(file)) ?? (await openStates(changes))
+  view = { changes: key, edits, docPtr: opened.docPtr, states, pages: new Map(), close: opened.close }
+  return view
+}
+
+/** For a file that can't be read here though PDFium opens it: a whole copy with the states in it. */
+async function openStates(changes: Layers) {
+  const copy = savedCopy()
+  const pdf = await reader(copy, '')
+  return openSource(pdf ? await keepLayers(copy, pdf, changes) : copy, '')
+}
+
+/** A page of that document, like acquirePage's. */
+async function viewPage(changes: Layers, index: number) {
+  const v = await switchedView(changes)
+  let pagePtr = v.pages.get(index)
+  if (pagePtr) v.pages.delete(index)
+  else {
+    pagePtr = mod.FPDF_LoadPage(v.docPtr, index)
+    if (!pagePtr) throw new Error('Couldn’t show the page with those layers.')
+    await hideMarks(pagePtr, v.states)
+  }
+  v.pages.set(index, pagePtr)
+  for (const [oldest, ptr] of v.pages) {
+    if (v.pages.size <= VIEW_PAGES) break
+    v.pages.delete(oldest)
+    mod.FPDF_ClosePage(ptr)
+  }
+  return { docPtr: v.docPtr, pagePtr, release() {} }
+}
+
+/** Hides the marks on a page of that document that a hidden layer has. */
+async function hideMarks(pagePtr: number, states: States | null) {
+  for (let i = mod.FPDFPage_GetAnnotCount(pagePtr) - 1; i >= 0; i--) {
+    const annot = mod.FPDFPage_GetAnnot(pagePtr, i)
+    if (!annot) continue
+    const bytes = mod.FPDFAnnot_HasKey(annot, 'OC') ? fileBytesNow() : null
+    if (bytes && (await states?.hides(mod.EPDFAnnot_GetObjectNumber(annot), bytes))) mod.FPDFAnnot_SetFlags(annot, mod.FPDFAnnot_GetFlags(annot) | PdfAnnotationFlags.HIDDEN)
+    mod.FPDFPage_CloseAnnot(annot)
+  }
+}
+
+/** Whether each page has marks with a layer of their own, by key, until the pages change. */
+const layeredMarks = new Map<number, boolean>()
+
+/** Such a page is drawn from that document also when no layer is switched, since PDFium shows the marks in the open one whatever their layer. */
+function hasLayeredMarks(key: number, index: number): boolean {
+  let known = layeredMarks.get(key)
+  if (known === undefined) {
+    known = false
+    eachAnnot(index, (annot) => {
+      if (mod.FPDFAnnot_HasKey(annot, 'OC')) known = true
+    })
+    layeredMarks.set(key, known)
+  }
+  return known
+}
+
+/** Every layer was switched back: a drawing asked for before then must not keep a document it had to make. */
+let switchedBack = false
+
+async function switchLayers(changes: Layers) {
+  switchedBack = !Object.keys(changes).length
+  if (switchedBack) closeView()
+  else await switchedView(changes)
+}
+
+/** The document is open to be read as it looks (open's `shown`): what hidden layers hold is taken out of each page. */
+let onlyShown = false
+
+/** Takes the content of hidden layers out of a page, and out of the drawings on it (see hideLayers). */
+function takeOutHidden(pagePtr: number) {
+  const buf = scratch(72)
+  const hidden = (obj: number) => {
+    for (let i = mod.FPDFPageObj_CountMarks(obj) - 1; i >= 0; i--) {
+      const mark = mod.FPDFPageObj_GetMark(obj, i)
+      if (mark && mod.FPDFPageObjMark_GetName(mark, buf + 8, 64, buf) && mod.pdfium.UTF16ToString(buf + 8) === 'OC' && mod.FPDFPageObjMark_GetParamIntValue(mark, HIDDEN_KEY, buf + 4)) return true
+    }
+    return false
+  }
+  const visit = (count: number, at: (i: number) => number, remove: (obj: number) => boolean, depth: number) => {
+    for (let i = count - 1; i >= 0; i--) {
+      const obj = at(i)
+      if (hidden(obj)) {
+        if (remove(obj)) mod.FPDFPageObj_Destroy(obj)
+      } else if (mod.FPDFPageObj_GetType(obj) === 5 /* FPDF_PAGEOBJ_FORM */ && depth < MAX_NESTING) {
+        visit(mod.FPDFFormObj_CountObjects(obj), (k) => mod.FPDFFormObj_GetObject(obj, k), (o) => mod.FPDFFormObj_RemoveObject(obj, o), depth + 1)
+      }
+    }
+  }
+  try {
+    visit(mod.FPDFPage_CountObjects(pagePtr), (i) => mod.FPDFPage_GetObject(pagePtr, i), (o) => mod.FPDFPage_RemoveObject(pagePtr, o), 0)
+  } finally {
+    free(buf)
+  }
+}
+
+// ── Pictures too big to decode
+
+/**
+ * The most pixels a JPEG 2000 picture is decoded at. PDFium's decoder holds about 13 bytes a
+ * pixel while it works, and its memory stops at 2 GB: a 12,608 × 16,806 picture (212 million
+ * pixels) needs 2.6 GB at full size. PDFium decodes such a picture at a half, a quarter… of its
+ * size when it's drawn that much smaller, so a page with one is drawn small enough for that.
+ */
+const JPX_MAX_PIXELS = 60_000_000
+
+/** A JPEG 2000 picture's size when it has more than JPX_MAX_PIXELS, else null. */
+function hugeJpx(obj: number): { w: number; h: number } | null {
+  const buf = scratch(16)
+  try {
+    if (!mod.FPDFImageObj_GetImagePixelSize(obj, buf, buf + 4)) return null
+    const w = mod.pdfium.getValue(buf, 'i32') >>> 0
+    const h = mod.pdfium.getValue(buf + 4, 'i32') >>> 0
+    if (w * h <= JPX_MAX_PIXELS) return null
+    const filters = mod.FPDFImageObj_GetImageFilterCount(obj)
+    return filters > 0 && mod.FPDFImageObj_GetImageFilter(obj, filters - 1, buf, 16) === 10 && mod.pdfium.UTF8ToString(buf) === 'JPXDecode' ? { w, h } : null
+  } finally {
+    free(buf)
+  }
+}
+
+/** How many times a JPEG 2000 codestream can be halved: its number of decomposition levels, from its COD marker. */
+function jpxLevels(obj: number): number {
+  const size = mod.FPDFImageObj_GetImageDataRaw(obj, 0, 0)
+  if (!size) return 0
+  // The main header comes first, before any tile's data.
+  const take = Math.min(size, 64 * 1024)
+  const buf = scratch(size)
+  try {
+    mod.FPDFImageObj_GetImageDataRaw(obj, buf, size)
+    const b = heap().HEAPU8.subarray(buf, buf + take)
+    let i = 0
+    while (i + 1 < b.length && !(b[i] === 0xff && b[i + 1] === 0x4f)) i++
+    for (i += 2; i + 3 < b.length; ) {
+      if (b[i] !== 0xff) return 0
+      const marker = b[i + 1]
+      if (marker === 0x90 || marker === 0x93) return 0
+      if (marker === 0x52) return i + 9 < b.length ? b[i + 9] : 0
+      i += 2 + ((b[i + 2] << 8) | b[i + 3])
+    }
+    return 0
+  } finally {
+    free(buf)
+  }
+}
+
+/**
+ * The largest scale a page can be drawn at, or Infinity: one where each JPEG 2000 picture on it
+ * is decoded at JPX_MAX_PIXELS or fewer. `turned`: the page is shown a quarter turn round.
+ */
+function decodableScale(pagePtr: number, turned: boolean): number {
+  let out = Infinity
+  const rect = scratch(16)
+  try {
+    eachPicture(pagePtr, (obj, [a, b, c, d]) => {
+      const size = hugeJpx(obj)
+      if (!size || !mod.FPDFPageObj_GetBounds(obj, rect, rect + 4, rect + 8, rect + 12)) return
+      const { w, h } = size
+      // Its size on the page as shown, in points.
+      const width = Math.abs(getF(rect + 8) - getF(rect))
+      const height = Math.abs(getF(rect + 12) - getF(rect + 4))
+      const across = Math.abs(a) * width + Math.abs(c) * height
+      const down = Math.abs(b) * width + Math.abs(d) * height
+      const [bw, bh] = turned ? [down, across] : [across, down]
+      if (!(bw > 0 && bh > 0)) return
+      // PDFium skips floor(log2(min(w / drawn width, h / drawn height))) levels.
+      let skip = 0
+      while (Math.ceil(w / 2 ** skip) * Math.ceil(h / 2 ** skip) > JPX_MAX_PIXELS) skip++
+      skip = Math.min(skip, jpxLevels(obj))
+      // A little under, so PDFium's whole-pixel sizes still come to that many levels.
+      const fits = (Math.min(w / bw, h / bh) / 2 ** skip) * 0.97
+      if (fits < out) out = fits
+    })
+  } finally {
+    free(rect)
+  }
+  return out
+}
+
+/** decodableScale's answer for each page used so far, by key, until the pages change or turn. */
+const decodable = new Map<number, number>()
+const DECODABLE_PAGES = 4096
+
+function maxScale(key: number, pagePtr: number): number {
+  let known = decodable.get(key)
+  if (known === undefined) {
+    known = decodableScale(pagePtr, page(key).rotation % 2 === 1)
+    if (decodable.size >= DECODABLE_PAGES) decodable.clear()
+    decodable.set(key, known)
+  }
+  return known
+}
+
 /** Maps a band's pixels for a dark page, except where `boxes` (device pixels, in the band) are. */
 function darken(map: PixelMap, px: Uint8ClampedArray, width: number, rows: number, boxes: [number, number, number, number][]) {
   const stride = width * 4
@@ -999,29 +1352,50 @@ function darken(map: PixelMap, px: Uint8ClampedArray, width: number, rows: numbe
   }
 }
 
-async function render(key: number, scale: number, rect: Box | null, dark?: DarkPage | null, highlight?: Box): Promise<Bitmap> {
+/** A page of the open document, for drawing. */
+function ownPage(index: number) {
+  const pc = ctx().acquirePage(index)
+  return { docPtr: ctx().docPtr, pagePtr: pc.pagePtr, release: () => pc.release() }
+}
+
+async function render(key: number, scale: number, rect: Box | null, dark?: DarkPage | null, highlight?: Box | null, layerChanges?: Layers | null): Promise<Bitmap> {
   const p = page(key)
   const r = rect ?? { x: 0, y: 0, w: p.size.width, h: p.size.height }
-  const width = Math.max(1, Math.round(r.w * scale))
-  const height = Math.max(1, Math.round(r.h * scale))
-  const sx = width / r.w
-  const sy = height / r.h
+  let width = Math.max(1, Math.round(r.w * scale))
+  let height = Math.max(1, Math.round(r.h * scale))
+  let sx = width / r.w
+  let sy = height / r.h
   // A page that's one photo (a scan) is a picture: a dark page leaves it as it is.
-  const photo = await drawnPhoto(key, p, width, height, [sx, 0, 0, sy, -sx * r.x, -sy * r.y])
+  const changed = !!layerChanges && Object.keys(layerChanges).length > 0
+  const switched = changed ? layerChanges : layered === 'yes' && hasLayeredMarks(key, p.index) ? {} : null
+  const photo = switched ? null : await drawnPhoto(key, p, width, height, [sx, 0, 0, sy, -sx * r.x, -sy * r.y])
   if (photo) return { width, height, photo: true, bands: [{ y: 0, height, image: photo.transferToImageBitmap() }] }
+  const pc = switched ? await viewPage(switched, p.index) : ownPage(p.index)
+  // A picture too big to decode at this size: the page is drawn smaller, and its bands share one
+  // decoding of it (PDFium's limited image cache would decode it again for each). For part of a
+  // page (a tile), PDFium decodes only that part.
+  const most = rect ? Infinity : maxScale(key, pc.pagePtr)
+  let flags = 0x01 | 0x10 | 0x200
+  if (scale > most) {
+    width = Math.max(1, Math.round(r.w * most))
+    height = Math.max(1, Math.round(r.h * most))
+    sx = width / r.w
+    sy = height / r.h
+    highlight = null
+    flags = 0x01 | 0x10
+  }
   const bandRows = Math.max(1, Math.min(height, Math.floor(BAND_PIXELS / width)))
   const stride = width * 4
-  const pc = ctx().acquirePage(p.index)
   const buffer = scratch(stride * bandRows)
   const matrix = scratch(24)
   const clip = scratch(16)
   const bands: Band[] = []
   // Filled-in form values are drawn by the form layer, not the page's annotations.
-  const form = hasForms ? openForm(pc.pagePtr) : null
+  const form = hasForms ? openForm(pc.pagePtr, pc.docPtr) : null
   const map = dark ? pixelMap(dark) : null
-  // The pictures, in device pixels of the whole rendering.
-  const pictures = map ? pictureBoxes(pc.pagePtr, p, key).map(([l, t, rt, b]) => [sx * (l - r.x), sy * (t - r.y), sx * (rt - r.x), sy * (b - r.y)] as [number, number, number, number]) : []
   try {
+    // The pictures, in device pixels of the whole rendering.
+    const pictures = map ? pictureBoxes(pc.pagePtr, p, key, pc.docPtr).map(([l, t, rt, b]) => [sx * (l - r.x), sy * (t - r.y), sx * (rt - r.x), sy * (b - r.y)] as [number, number, number, number]) : []
     for (let y = 0; y < height; y += bandRows) {
       const rows = Math.min(bandRows, height - y)
       // A new highlight only changes the bands crossing its quads. Keep the original
@@ -1038,7 +1412,7 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
         new Float32Array(heap().HEAPF32.buffer, matrix, 6).set([sx, 0, 0, sy, -sx * r.x, -sy * r.y - y])
         new Float32Array(heap().HEAPF32.buffer, clip, 4).set([0, 0, width, rows])
         // FPDF_ANNOT | FPDF_REVERSE_BYTE_ORDER (RGBA, as canvases want it) | FPDF_RENDER_LIMITEDIMAGECACHE
-        mod.FPDF_RenderPageBitmapWithMatrix(bitmap, pc.pagePtr, matrix, clip, 0x01 | 0x10 | 0x200)
+        mod.FPDF_RenderPageBitmapWithMatrix(bitmap, pc.pagePtr, matrix, clip, flags)
         if (form) mod.FPDF_FFLDraw(form.handle, bitmap, pc.pagePtr, Math.round(-sx * r.x), Math.round(-sy * r.y - y), Math.round(p.size.width * sx), Math.round(p.size.height * sy), 0, 0x01 | 0x10)
       } finally {
         mod.FPDFBitmap_Destroy(bitmap)
@@ -1057,6 +1431,7 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
     free(matrix)
     free(clip)
     pc.release()
+    if (changed && switchedBack) closeView()
   }
 }
 
@@ -1064,10 +1439,10 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
 async function renderGrayscale(key: number, scale: number, rect: Box | null): Promise<GrayBitmap> {
   const p = page(key)
   const r = rect ?? { x: 0, y: 0, w: p.size.width, h: p.size.height }
-  const width = Math.max(1, Math.round(r.w * scale))
-  const height = Math.max(1, Math.round(r.h * scale))
-  const sx = width / r.w
-  const sy = height / r.h
+  let width = Math.max(1, Math.round(r.w * scale))
+  let height = Math.max(1, Math.round(r.h * scale))
+  let sx = width / r.w
+  let sy = height / r.h
   const photo = await drawnPhoto(key, p, width, height, [sx, 0, 0, sy, -sx * r.x, -sy * r.y])
   if (photo) {
     const rgba = photo.getContext('2d')!.getImageData(0, 0, width, height).data
@@ -1076,9 +1451,19 @@ async function renderGrayscale(key: number, scale: number, rect: Box | null): Pr
     for (let i = 0, src = 0; i < gray.length; i++, src += 4) gray[i] = (77 * rgba[src] + 150 * rgba[src + 1] + 29 * rgba[src + 2] + 128) >> 8
     return { width, height, data: gray.buffer }
   }
+  const pc = ctx().acquirePage(p.index)
+  // Smaller when a picture on the page is too big to decode at this size, as in render.
+  const most = rect ? Infinity : maxScale(key, pc.pagePtr)
+  let flags = 0x01 | 0x10 | 0x200
+  if (scale > most) {
+    width = Math.max(1, Math.round(r.w * most))
+    height = Math.max(1, Math.round(r.h * most))
+    sx = width / r.w
+    sy = height / r.h
+    flags = 0x01 | 0x10
+  }
   const bandRows = Math.max(1, Math.min(height, Math.floor(BAND_PIXELS / width)))
   const stride = width * 4
-  const pc = ctx().acquirePage(p.index)
   const buffer = scratch(stride * bandRows)
   const matrix = scratch(24)
   const clip = scratch(16)
@@ -1092,7 +1477,7 @@ async function renderGrayscale(key: number, scale: number, rect: Box | null): Pr
         mod.FPDFBitmap_FillRect(bitmap, 0, 0, width, rows, 0xffffffff)
         new Float32Array(heap().HEAPF32.buffer, matrix, 6).set([sx, 0, 0, sy, -sx * r.x, -sy * r.y - y])
         new Float32Array(heap().HEAPF32.buffer, clip, 4).set([0, 0, width, rows])
-        mod.FPDF_RenderPageBitmapWithMatrix(bitmap, pc.pagePtr, matrix, clip, 0x01 | 0x10 | 0x200)
+        mod.FPDF_RenderPageBitmapWithMatrix(bitmap, pc.pagePtr, matrix, clip, flags)
         if (form) mod.FPDF_FFLDraw(form.handle, bitmap, pc.pagePtr, Math.round(-sx * r.x), Math.round(-sy * r.y - y), Math.round(p.size.width * sx), Math.round(p.size.height * sy), 0, 0x01 | 0x10)
       } finally {
         mod.FPDFBitmap_Destroy(bitmap)
@@ -1325,6 +1710,9 @@ function statsForIndex(index: number, searchKey?: number, checkLayout = false): 
     if (searchKey !== undefined) rememberForSearch(searchKey, pc, tp, count)
     const stats: PageTextStats = { index, charCount: count, nonWhitespaceCount, imageCoverage, textCoverage }
     if (checkLayout) checkWordLayout(pc.pagePtr, stats)
+    // While the page is open: what the Attached files section lists.
+    const files = markedFiles(info(doc!.pages[index]).key, pc.pagePtr)
+    if (files.length) stats.files = files
     return stats
   } finally {
     pc.release()
@@ -2248,6 +2636,20 @@ async function annotations(key: number): Promise<Annot[]> {
     }
     out.push(a)
   }
+  // A file-attachment mark's file, found by the mark's /NM (its id).
+  const marks = out.filter((a) => a.type === PdfAnnotationSubtype.FILEATTACHMENT)
+  if (marks.length) {
+    const byId = new Map(marks.map((a) => [a.id, a]))
+    const pc = ctx().acquirePage(page(key).index)
+    try {
+      eachFileMark(pc.pagePtr, (annot, att, nth) => {
+        const a = byId.get(annotString(annot, 'NM'))
+        if (a) a.file = { key, nth, ...fileFacts(att) }
+      })
+    } finally {
+      pc.release()
+    }
+  }
   return out
 }
 
@@ -3062,11 +3464,116 @@ function forgetPage(key: number) {
 
 /** Forget what's remembered about every page: the pages changed, or another document opened. */
 function forgetPages() {
+  decodable.clear()
+  layeredMarks.clear()
   searchTexts.clear()
   modelPages.clear()
   searchTextBytes = 0
   photos.clear()
   photoBytes = 0
+}
+
+// ── Attached files
+
+/** An attachment's name, size and description, as AttachedFile has them. */
+function fileFacts(att: number): Pick<AttachedFile, 'name' | 'size' | 'description'> {
+  const name = wide((buf, len) => mod.FPDFAttachment_GetName(att, buf, len)).trim() || 'Attachment'
+  const description = wide((buf, len) => mod.EPDFAttachment_GetDescription(att, buf, len)).trim() || undefined
+  const out = scratch(4)
+  try {
+    const size = mod.EPDFAttachment_GetIntegerValue(att, 'Size', out) ? mod.pdfium.getValue(out, 'i32') : -1
+    return { name, description, size: size >= 0 ? size : undefined }
+  } finally {
+    free(out)
+  }
+}
+
+/** Calls `fn` with each annotation on a page that holds a file, the file, and its place among them, until it returns true. */
+function eachFileMark(pagePtr: number, fn: (annot: number, att: number, nth: number) => boolean | void) {
+  let nth = 0
+  for (let i = 0, n = mod.FPDFPage_GetAnnotCount(pagePtr); i < n; i++) {
+    const annot = mod.FPDFPage_GetAnnot(pagePtr, i)
+    if (!annot) continue
+    try {
+      if (mod.FPDFAnnot_GetSubtype(annot) !== PdfAnnotationSubtype.FILEATTACHMENT) continue
+      const att = mod.FPDFAnnot_GetFileAttachment(annot)
+      if (att && fn(annot, att, nth++)) return
+    } finally {
+      mod.FPDFPage_CloseAnnot(annot)
+    }
+  }
+}
+
+/** The files that marks on a page hold. */
+function markedFiles(key: number, pagePtr: number): AttachedFile[] {
+  const out: AttachedFile[] = []
+  eachFileMark(pagePtr, (annot, att, nth) => {
+    const facts = fileFacts(att)
+    out.push({ key, nth, ...facts, description: annotString(annot, 'Contents').trim() || facts.description })
+  })
+  return out
+}
+
+function attachments(): AttachedFile[] {
+  const { docPtr } = ctx()
+  const out: AttachedFile[] = []
+  for (let i = 0, n = mod.FPDFDoc_GetAttachmentCount(docPtr); i < n; i++) {
+    const att = mod.FPDFDoc_GetAttachment(docPtr, i)
+    if (att) out.push({ index: i, ...fileFacts(att) })
+  }
+  return out
+}
+
+/** The bytes of an attachment PDFium found. */
+function fileBytes(att: number): ArrayBuffer {
+  const len = scratch(4)
+  try {
+    if (!att || !mod.FPDFAttachment_GetFile(att, 0, 0, len)) throw new Error('Writan couldn’t read this file from the PDF.')
+    const size = mod.pdfium.getValue(len, 'i32') >>> 0
+    const buf = scratch(Math.max(1, size))
+    try {
+      if (!mod.FPDFAttachment_GetFile(att, buf, size, len)) throw new Error('Writan couldn’t read this file from the PDF.')
+      return heap().HEAPU8.slice(buf, buf + size).buffer
+    } finally {
+      free(buf)
+    }
+  } finally {
+    free(len)
+  }
+}
+
+function attachment(file: AttachedFile): ArrayBuffer {
+  if (file.index !== undefined) return fileBytes(mod.FPDFDoc_GetAttachment(ctx().docPtr, file.index))
+  const index = file.key === undefined ? undefined : byKey.get(file.key)
+  let bytes: ArrayBuffer | null = null
+  if (index !== undefined) {
+    const pc = ctx().acquirePage(index)
+    try {
+      eachFileMark(pc.pagePtr, (_, att, nth) => {
+        if (nth !== file.nth) return false
+        bytes = fileBytes(att)
+        return true
+      })
+    } finally {
+      pc.release()
+    }
+  }
+  if (!bytes) throw new Error('That attached file is no longer in the PDF.')
+  return bytes
+}
+
+/** An attached file that decompresses to more than this isn't read, so a hostile one can't take the memory. */
+const MAX_ATTACHED = 512 * 1024 * 1024
+
+async function readAttachment(file: AttachedFile): Promise<ArrayBuffer> {
+  try {
+    return attachment(file)
+  } catch (err) {
+    const pdf = await reader(savedCopy(), '')
+    const data = pdf && (await attachedFile(pdf, file, MAX_ATTACHED))
+    if (data) return data.slice().buffer
+    throw err
+  }
 }
 
 async function outline(): Promise<OutlineItem[]> {
@@ -3385,8 +3892,9 @@ async function openWithFonts(bytes: ArrayBuffer, password: string): Promise<PdfD
   }
 }
 
-async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
+async function open(bytes: ArrayBuffer, password: string, shown?: Layers): Promise<OpenResult> {
   // A preview opens each new version in the same worker; the old one goes first.
+  closeView()
   if (doc) {
     const old = doc
     doc = null
@@ -3396,6 +3904,9 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   forgetPages()
   forgetSecurity()
   seeThroughs.clear()
+  switchedBack = false
+  onlyShown = false
+  edits = 0
   awaitingText.clear()
   notPhotos.clear()
   plainStreams.clear()
@@ -3426,6 +3937,22 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   }
   doc = opened
   openPassword = password
+  const file = fileBytesNow()
+  layered = file && find(file, '/OCProperties') !== -1 ? 'yes' : file && find(file, '/ObjStm') !== -1 ? 'maybe' : 'no'
+  if (shown && (await isLayered())) {
+    // What's hidden is marked in a copy, which is opened instead.
+    const copy = savedCopy()
+    const pdf = await reader(copy, '')
+    const marked = pdf && (await hideLayers(copy, pdf, shown))
+    if (marked) {
+      doc = null
+      await task(engine.closeDocument(opened))
+      fileLength = marked.byteLength
+      doc = opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content: marked.slice().buffer }, { password: '' }))
+      openPassword = ''
+      onlyShown = true
+    }
+  }
   setPages(opened.pages)
   watchPages()
   hasForms = mod.FPDF_GetFormType(ctx().docPtr) !== 0
@@ -3451,7 +3978,7 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
     meta.version = `${Math.floor(v / 10)}.${v % 10}`
   }
   free(version)
-  return { pages, meta, encrypted: opened.isEncrypted, hasForm: hasForms, signed: isSigned(), recovered }
+  return { pages, meta, encrypted: opened.isEncrypted, hasForm: hasForms, signed: isSigned(), attachments: Math.max(0, mod.FPDFDoc_GetAttachmentCount(ctx().docPtr)), layered, recovered }
 }
 
 /**
@@ -3560,9 +4087,17 @@ function printShownMarks(pagePtr: number) {
  * into its content (what prints, plus marks shown on screen; hidden ones go), and save that.
  * The open document is untouched.
  */
-async function flatten(saved?: ArrayBuffer): Promise<ArrayBuffer> {
+async function flatten(saved?: ArrayBuffer, shown: Layers = {}): Promise<ArrayBuffer> {
   const bytes = saved ?? (await save())
-  const copy = await task(engine.openDocumentBuffer({ id: FLAT_ID, content: bytes }, { password: openPassword }))
+  let copy = await task(engine.openDocumentBuffer({ id: FLAT_ID, content: bytes }, { password: openPassword }))
+  if (await isLayered()) {
+    // The copy keeps the layers as they are on screen, and marks in hidden ones aren't made part of the page.
+    const raw = saveDocument(internals.cache.getContext(FLAT_ID)!.docPtr)
+    await task(engine.closeDocument(copy))
+    const pdf = await reader(raw, openPassword)
+    const kept = pdf ? await keepLayers(raw, pdf, shown) : raw
+    copy = await task(engine.openDocumentBuffer({ id: FLAT_ID, content: kept.slice().buffer }, { password: openPassword }))
+  }
   try {
     const c = internals.cache.getContext(FLAT_ID)
     if (!c) throw new Error('Couldn’t make the copy')
@@ -3617,10 +4152,18 @@ const api: { [M in Method]: (...args: never[]) => unknown } = {
   deletePages,
   restorePages,
   extract,
+  attachments,
+  attachment: readAttachment,
+  hasLayers: isLayered,
+  layers,
+  switchLayers,
   save,
   flatten,
   memory: () => heap().HEAPU8.length,
 } satisfies { [M in Method]: (...args: Parameters<Api[M]>) => ReturnType<Api[M]> | Promise<ReturnType<Api[M]>> }
+
+/** What changes the open document, so a copy of it made before is out of date (switchedView). */
+const CHANGES = new Set<Method>(['createAnnotation', 'updateAnnotation', 'removeAnnotation', 'restoreAnnotation', 'setField', 'drawField', 'drawText', 'rotate', 'move', 'duplicate', 'insertBlank', 'insertPdf', 'insertPdfs', 'deletePages', 'restorePages'])
 
 /** Requests can arrive before the boot message (the module compiles meanwhile); they wait for it. */
 let startBoot!: (msg: Boot) => void
@@ -3694,6 +4237,7 @@ async function runNext() {
       await fontsReady
       fontsReady = null
     }
+    if (CHANGES.has(req.method)) edits++
     const result = await (api[req.method] as (...a: unknown[]) => unknown)(...req.args)
     response.result = result
     if (result instanceof ArrayBuffer) transfer.push(result)

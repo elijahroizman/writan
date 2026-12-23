@@ -30,7 +30,7 @@ import {
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { EditorProps } from '../../App'
 import { CanvasBar, FindBar, formatZoom, Workbench, PageColorsButton } from '../../components/Workbench'
-import { Act, ActGrid, InspectorBlocks, Tools } from '../blocks'
+import { Act, ActGrid, Count, InspectorBlocks, Tools } from '../blocks'
 import type { MenuEntry } from '../../components/ui'
 import { Button, CenterState, IconButton, LinkButton, PopoverMenu, Section, Segmented, Switch, TextField } from '../../components/ui'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
@@ -42,13 +42,15 @@ import { isOwnFile, registerEditor, saveNear, useWorkspace } from '../../state/w
 import { documentFailed, documentReady, documentWaiting } from '../../lib/analytics/documents'
 import { isCancelled, PdfEngine, Priority } from './engine/client'
 import { scriptsOf } from './scripts'
-import { fieldFilled, fillable, matchIds, type Annot, type Box, type DocMeta, type Match, type OutlineItem, type PageInfo } from './engine/protocol'
+import { fieldFilled, fillable, matchIds, type Annot, type AttachedFile, type Box, type DocMeta, type Layers, type Match, type OutlineItem, type PageInfo } from './engine/protocol'
 import { DocStore, drawBitmap } from './engine/store'
 import { History } from './history'
 import { encodeWalImage, locatorForAnnot, PdfRecoveryJournal, replayPdfWal, uniqueAnnotMatch } from './recoveryWal'
 import type { OcrProgress } from './ocr'
 import { isScannedPage, recognizePages, searchPageText } from './ocr'
 import { Outline, Thumbnails } from './Sidebar'
+import { AttachedFiles, formatBytes, openAttached, saveAttached } from './AttachedFiles'
+import { LayerList } from './LayerList'
 import type { SavedSignature, SignChoice } from './signatures'
 import { markPng, PlaceLayer, pngBytes, SignaturePad, SignPanel, useSignatures } from './signatures'
 import type { AnnotationActions, Stroke } from './viewer/layers'
@@ -195,6 +197,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const wordJob = usePdfToWord((s) => s.jobs[tab.id])
   const viewer = useRef<ViewerHandle>(null)
   const storeRef = useRef<DocStore | null>(null)
+  const tabRef = useRef(tab)
+  tabRef.current = tab
   const [store, setStore] = useState<DocStore | null>(null)
   const selection = useTextSelection(store, viewer)
   const selectionRef = useRef(selection)
@@ -202,6 +206,12 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const [pages, setPages] = useState<PageInfo[]>([])
   const [meta, setMeta] = useState<DocMeta>({})
   const [hasForm, setHasForm] = useState(false)
+  /** How many files are attached to the document itself. */
+  const [docFiles, setDocFiles] = useState(0)
+  /** Layers switched since the file opened: true for shown. */
+  const [layerChanges, setLayerChanges] = useState<Layers>({})
+  /** The PDF has layers: the engine saw some in the file, or the page check found one. */
+  const [hasLayers, setHasLayers] = useState(false)
   const [pad, setPad] = useState<SavedSignature['kind'] | null>(null)
   const [showFields, setShowFields] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -263,10 +273,15 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const [ocrKick, setOcrKick] = useState(0)
   const [ocrProgress, setOcrProgress] = useState<OcrProgress | null>(null)
 
+  /** The files that marks on each page hold, by page key, as the page check found: only pages with some, and gone with the store. */
+  const fileMarksRef = useRef(new Map<number, AttachedFile[]>())
+  const [fileMarksVersion, setFileMarksVersion] = useState(0)
+
   useEffect(() => {
     statsCacheRef.current.clear()
     scannedKeysRef.current.clear()
     ocrGaveUpRef.current.clear()
+    fileMarksRef.current.clear()
   }, [store])
 
   // Once per list of pages: check page stats outward in small chunks so rendering and search win.
@@ -301,9 +316,16 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           if (job.signal.aborted) return
           i += Math.max(1, stats.length)
           let added = false
+          let found = false
           for (let j = 0; j < stats.length; j++) {
             const p = currentPages[stats[j].index]
             if (!p) continue
+            const { files } = stats[j]
+            if (files || fileMarksRef.current.has(p.key)) {
+              if (files) fileMarksRef.current.set(p.key, files)
+              else fileMarksRef.current.delete(p.key)
+              found = true
+            }
             const scanned = isScannedPage(stats[j])
             statsCacheRef.current.set(`${p.key}:${p.rotation}`, scanned)
             if (scanned && !scannedKeysRef.current.has(p.key)) {
@@ -312,6 +334,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
             }
           }
           if (added && !ocrActiveRef.current) setOcrKick((k) => k + 1)
+          if (found) setFileMarksVersion((v) => v + 1)
         } catch {
           return
         }
@@ -319,6 +342,19 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     })()
     return () => job.abort()
   }, [store, pageKeys])
+
+  /** Look for layers in a file whose objects are packed, after the pages are drawn and checked. */
+  const findLayers = async (s: DocStore) => {
+    try {
+      const found = await s.engine.call('hasLayers', [], { priority: Priority.thumbnails + 6 })
+      if (!found || storeRef.current !== s) return
+      setHasLayers(true)
+      // Drawn again: marks in a layer the file hides show until its layers are known.
+      s.setLayers(s.layers ?? {})
+    } catch (err) {
+      if (!isCancelled(err)) console.warn(err)
+    }
+  }
 
   const refreshDirty = useCallback(() => {
     markDirty(tab.id, isDocDirty() || inFlightOpsRef.current > 0)
@@ -376,6 +412,10 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         s.setPages(openedPages)
         setMeta(result.meta)
         setHasForm(result.hasForm)
+        setDocFiles(result.attachments)
+        setLayerChanges({})
+        setHasLayers(result.layered === 'yes')
+        if (result.layered === 'maybe') void findLayers(s)
         // With the store, so the form fields aren't counted once without pages and again with them.
         setPages(openedPages)
         setStore(s)
@@ -838,6 +878,12 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           if (/^(https?:|mailto:)/i.test(link.url)) void platform.openExternal(link.url)
         } else if (link.page !== undefined) viewer.current?.goTo(link.page, link.y)
       },
+      openFile: (file) => {
+        if (storeRef.current) void openAttached(storeRef.current, file, tabRef.current)
+      },
+      saveFile: (file) => {
+        if (storeRef.current) void saveAttached(storeRef.current, file, tabRef.current)
+      },
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [perform, run, refreshDirty],
@@ -1125,7 +1171,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       await queue.current
       // Transferring the saved buffer itself would detach the editor's clean copy.
       const saved = !isDocDirty() ? cleanBytes.current : null
-      const bytes = new Uint8Array(await call((s) => s.engine.call('flatten', [saved?.slice().buffer], { priority: Priority.action })))
+      const bytes = new Uint8Array(await call((s) => s.engine.call('flatten', [saved?.slice().buffer, s.layers ?? {}], { priority: Priority.action })))
       const path = await platform.pickSavePath(`${tab.title} (flattened)`, 'pdf', saveNear(tab))
       if (path) await writeCopy(path, bytes)
     } catch (err) {
@@ -1413,6 +1459,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           signedRef.current = false
         },
         getPassword: () => passwordRef.current,
+        getLayers: () => storeRef.current?.layers ?? {},
         // Autosave waits while you're drawing or typing into a form field or text box, since
         // saving commits them (getBytes above) and would take the focus away mid-word.
         busy: () => {
@@ -1504,7 +1551,11 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       if (!shown && s && store && !isDocDirty() && !inFlightOpsRef.current) {
         history.current = new History()
         refreshDirty()
-        s.engine.suspend(cleanBytes.current ?? tab.bytes ?? new Uint8Array(), passwordRef.current, (r) => s.reopened(r.pages))
+        s.engine.suspend(cleanBytes.current ?? tab.bytes ?? new Uint8Array(), passwordRef.current, (r) => {
+          s.reopened(r.pages)
+          // The engine starts over, also in knowing about layers.
+          if (r.layered === 'maybe') void findLayers(s)
+        })
       }
     }, SLEEP_AFTER_MS)
     return () => {
@@ -1589,6 +1640,29 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   )
 
   const numPages = pages.length
+  const markFiles = useMemo(
+    () => pages.flatMap((p) => fileMarksRef.current.get(p.key) ?? []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pages, fileMarksVersion],
+  )
+  const fileCount = docFiles + markFiles.length
+  // One switch at a time, each on what the last one left. The switches and the pages change together, once the engine has.
+  const switching = useRef(Promise.resolve())
+  const switchLayers = (change: (from: Layers) => Layers) => {
+    switching.current = switching.current.then(async () => {
+      const s = storeRef.current
+      if (!s) return
+      const next = change(s.layers ?? {})
+      try {
+        await s.engine.call('switchLayers', [next])
+        if (storeRef.current !== s) return
+        s.setLayers(next)
+        setLayerChanges(next)
+      } catch (err) {
+        if (!isCancelled(err)) await platform.showError(err instanceof Error ? err.message : String(err), 'Couldn’t switch the layer')
+      }
+    })
+  }
   const currentPage = pages[page]
   const hist = history.current
 
@@ -1702,6 +1776,16 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
               </div>
               <Act icon={<Stamp size={15} />} label="Save flattened copy…" disabled={!store} onClick={() => void saveFlattened()} title="A copy whose fields, signatures and marks are part of the page, so they can’t be changed" />
             </ActGrid>
+          </Section>
+        ),
+        attachments: store && fileCount > 0 && (
+          <Section title="Attached files" actions={<Count n={fileCount} />}>
+            <AttachedFiles store={store} own={docFiles} marks={markFiles} pageOf={(key) => pages.findIndex((p) => p.key === key)} tab={tab} />
+          </Section>
+        ),
+        layers: store && hasLayers && (
+          <Section title="Layers" collapsible defaultOpen={false}>
+            <LayerList store={store} changes={layerChanges} onChange={switchLayers} />
           </Section>
         ),
         page: (
@@ -1930,12 +2014,6 @@ function pageSizeName(w: number, h: number) {
   return `${Math.round((w / 72) * 25.4)} × ${Math.round((h / 72) * 25.4)} mm`
 }
 
-function formatBytes(n: number) {
-  if (n < 1024) return `${n} B`
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`
-  return `${(n / 1024 / 1024).toFixed(1)} MB`
-}
-
 /** PNG and JPEG go into the PDF as they are; anything else is converted to PNG. */
 async function imageForPdf(file: File): Promise<{ bytes: ArrayBuffer; width: number; height: number }> {
   const { openAsImage } = await import('../../lib/images/decode')
@@ -1968,7 +2046,7 @@ async function printPdf(store: DocStore) {
   try {
     for (const p of store.pages) {
       // 150 dpi is plenty for paper and keeps a long document's print job a sensible size.
-      const bitmap = await store.engine.call('render', [p.key, 150 / 72, null], { priority: Priority.action })
+      const bitmap = await store.engine.call('render', [p.key, 150 / 72, null, null, null, store.layers], { priority: Priority.action })
       canvas.width = bitmap.width
       canvas.height = bitmap.height
       drawBitmap(canvas, bitmap)

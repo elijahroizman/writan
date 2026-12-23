@@ -89,7 +89,7 @@ export class PageRenderer {
       const colors = dark && { page: dark.page, ink: dark.ink }
       const drawing = boxes
         ? this.drawBoxes(page, boxes, colors, priority, job.signal)
-        : this.store.engine.call('render', [page.key, baseScale, null, colors, highlight], { priority, signal: job.signal }).then((bitmap) => {
+        : this.store.engine.call('render', [page.key, baseScale, null, colors, highlight, this.store.layers], { priority, signal: job.signal }).then((bitmap) => {
             if (job.signal.aborted || this.destroyed) return discardBitmap(bitmap)
             if (highlight && this.base) drawBitmap(this.base, bitmap)
             else this.showBase(bitmap, page.rotation)
@@ -130,7 +130,7 @@ export class PageRenderer {
         const [right, bottom] = [Math.min(width, Math.ceil((x + w) * sx) + 2), Math.min(height, Math.ceil((y + h) * sy) + 2)]
         if (right <= left || bottom <= top) return null
         const rect = { x: left / sx, y: top / sy, w: (right - left) / sx, h: (bottom - top) / sy }
-        return { left, top, bitmap: await this.store.engine.call('render', [page.key, sx, rect, colors], { priority, signal }) }
+        return { left, top, bitmap: await this.store.engine.call('render', [page.key, sx, rect, colors, null, this.store.layers], { priority, signal }) }
       }),
     )
     for (const part of parts) {
@@ -314,7 +314,7 @@ export class PageRenderer {
       this.tileJobs.set(id, job)
       const distance = Math.hypot(rect.x + rect.w / 2 - cx, rect.y + rect.h / 2 - cy) / Math.max(page.width, page.height)
       this.store.engine
-        .call('render', [page.key, scale, rect, dark && { page: dark.page, ink: dark.ink }], { priority: Priority.tiles + distance, signal: job.signal })
+        .call('render', [page.key, scale, rect, dark && { page: dark.page, ink: dark.ink }, null, this.store.layers], { priority: Priority.tiles + distance, signal: job.signal })
         .then((bitmap) => {
           this.tileJobs.delete(id)
           if (job.signal.aborted || this.destroyed) return discardBitmap(bitmap)
