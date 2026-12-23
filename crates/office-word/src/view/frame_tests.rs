@@ -56,6 +56,25 @@ fn text_goes_around_a_frame_that_can_be_clicked_and_typed_in() {
 }
 
 #[test]
+fn typing_far_into_a_frame_lays_all_of_it_out_again() {
+    let at = r#"w:w="3000" w:wrap="around" w:vAnchor="text" w:hAnchor="text" w:y="1""#;
+    let body = para("Before") + &framed(at, &["One", "Two", "Three", "Four"]) + &para(&TEXT.repeat(16));
+    let (mut v, mut host) = laid_out(&markup(&body, Some(LETTER)));
+    let h = frame_at(&v, 1).3;
+    let items = |v: &mut WordView, host: &mut office_engine::measure::FixedMeasurer| v.paint(host, 0).items;
+    // Its first block, which has all of its text, is neither the one typed in nor beside it.
+    for (block, offset) in [(4, 4), (3, 0)] {
+        v.set_selection(Selection::caret(Pos::new(Path::top(block), offset)));
+        v.insert_text(&" and words that wrap in it".repeat(3));
+        v.layout(&mut host);
+        let typed = items(&mut v, &mut host);
+        v.layout_full(&mut host);
+        assert!(typed == items(&mut v, &mut host), "{block}");
+    }
+    assert!(frame_at(&v, 1).3 > h + 40.0);
+}
+
+#[test]
 fn a_page_number_in_a_frame_is_on_its_headers_line() {
     let at = |wrap: &str| format!(r#"w:wrap="{wrap}" w:vAnchor="text" w:hAnchor="margin" w:xAlign="right" w:y="1""#);
     let headed = LETTER.replace("<w:sectPr>", r#"<w:sectPr><w:headerReference w:type="default" r:id="rIdHead"/>"#);
