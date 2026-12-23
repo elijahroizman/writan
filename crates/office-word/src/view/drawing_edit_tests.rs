@@ -794,6 +794,27 @@ fn edits_around_old_drawings_do_not_wait_for_their_code() {
 }
 
 #[test]
+fn typing_in_an_old_box_does_not_wait_for_its_code() {
+    let source = format!("<w:p><w:r>{OLD}</w:r></w:p>{}", para("next"));
+    let edited = |here: bool| {
+        let mut v = WordView::open(&doc(&source, "<w:p/>")).unwrap();
+        on_demand::set_here(here);
+        v.layout(&mut FixedMeasurer::default());
+        v.pick(super::drawing_edit::DrawingId { path: Path::top(0), inline: 0, nth: 0 });
+        assert!(v.open_selected());
+        v.insert_text(" and\nmore");
+        v.set_tracking(true);
+        v.insert_text(" tracked");
+        v.layout(&mut FixedMeasurer::default());
+        v.save().unwrap()
+    };
+    let with = edited(true);
+    assert_eq!(edited(false), with);
+    let pkg = office_core::opc::Package::read(&with).unwrap();
+    assert!(String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap().contains("Boxed and"));
+}
+
+#[test]
 fn two_people_paste_different_pictures_at_once() {
     let picture = |x: i64, id: &str| anchored(OVER, &at(("column", x), ("paragraph", 100)), (60, 50), &PICTURE.replace("rIdPic", id));
     let mut pkg = office_core::opc::Package::read(&doc(&(picture(0, "rIdOne") + &picture(200, "rIdTwo")), &para("Header"))).unwrap();
