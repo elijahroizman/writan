@@ -37,8 +37,8 @@ export interface CollabDoc {
  * same moment, and the two couldn't merge. What it was depends on the format (the engines'
  * `collab_lost`): a paragraph (`text` is what this copy had written, or `deleted` the first pieces it took
  * out and how many `more`, when that's all it did), a slide, its notes or the list of slides (`slide`
- * numbers from 1), or cells (`at` is the first, `cells` how many; with `gone`, someone deleted them, and
- * `text` is what this copy had typed).
+ * numbers from 1), or cells (`at` is the first, `cells` how many; `text` is what this copy had typed,
+ * when someone deleted them (`gone`) or what a formula in them refers to).
  */
 export interface Lost {
   id: number
@@ -182,6 +182,7 @@ export function lostDetail(l: Lost): string {
     case 'cells': {
       const where = l.cells && l.cells > 1 ? `${l.at} and ${l.cells - 1} more ${l.cells === 2 ? 'cell' : 'cells'}` : (l.at ?? 'those cells')
       if (l.gone) return `Someone deleted ${where}${l.sheet ? ` on ${l.sheet}` : ''} at the same moment.${short(l.text) ? ` You typed “${short(l.text)}”.` : ''}`
+      if (l.text) return `Someone deleted what your change to ${where}${l.sheet ? ` on ${l.sheet}` : ''} refers to at the same moment. You typed “${short(l.text)}”.`
       return `Someone changed ${where}${l.sheet ? ` on ${l.sheet}` : ''} at the same moment.`
     }
     case 'sheet':
