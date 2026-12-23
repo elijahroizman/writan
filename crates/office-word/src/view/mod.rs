@@ -147,8 +147,10 @@ pub struct Page {
     /// Where the body's text starts on the page.
     pub body_x: f64,
     pub body_y: f64,
-    /// The table header rows shown again above the body's text, as (flow y, height).
+    /// The table header rows shown again above the body's text, as (flow y, height), and how much further down than
+    /// the room for text starts they are, below something that floats there.
     pub repeat: Option<(f64, f64)>,
+    pub lead: f64,
     pub header: Option<usize>,
     pub footer: Option<usize>,
     /// The footnotes on this page, in order: those continuing from the page before, then those
@@ -184,6 +186,7 @@ pub struct PagePart {
     pub body_y: f64,
     pub content_bottom: f64,
     pub repeat: Option<(f64, f64)>,
+    pub lead: f64,
     pub notes_bottom: f64,
     pub column: u32,
     /// Its footnotes and endnotes: where they are in the page's lists, from and to.
@@ -194,8 +197,8 @@ pub struct PagePart {
 
 impl PagePart {
     /// Where it starts on the page, with the header rows it repeats.
-    fn band(&self) -> f64 {
-        self.body_y - self.repeat.map_or(0.0, |(_, height)| height)
+    pub(crate) fn band(&self) -> f64 {
+        self.body_y - self.repeat.map_or(0.0, |(_, height)| height) - self.lead
     }
 }
 
@@ -219,11 +222,25 @@ impl Shown {
 impl Page {
     /// The page's own stretch: the first column of its section at the top.
     fn part(&self) -> PagePart {
-        let Page { section, top, bottom, body_x, body_y, content_bottom, repeat, notes_bottom, column, endnotes_y, .. } = *self;
+        let Page { section, top, bottom, body_x, body_y, content_bottom, repeat, lead, notes_bottom, column, endnotes_y, .. } = *self;
         let first = self.more.first();
         let footnotes = (0, first.map_or(self.footnotes.len() as u32, |m| m.footnotes.0));
         let endnotes = (0, first.map_or(self.endnotes.len() as u32, |m| m.endnotes.0));
-        PagePart { section, top, bottom, body_x, body_y, content_bottom, repeat, notes_bottom, column, footnotes, endnotes, endnotes_y }
+        PagePart {
+            section,
+            top,
+            bottom,
+            body_x,
+            body_y,
+            content_bottom,
+            repeat,
+            lead,
+            notes_bottom,
+            column,
+            footnotes,
+            endnotes,
+            endnotes_y,
+        }
     }
 
     /// Every stretch of a section on the page, from the top down and left to right.
@@ -2071,7 +2088,7 @@ impl WordView {
             let row = parts[..=i].iter().rev().take_while(|q| q.section == part.section && (q.band() - part.band()).abs() < 0.01);
             let height = row
                 .chain(parts[i + 1..].iter().take_while(|q| q.section == part.section && q.column > part.column))
-                .map(|q| q.content_bottom - q.top + q.repeat.map_or(0.0, |(_, h)| h))
+                .map(|q| q.content_bottom - q.top + q.body_y - q.band())
                 .fold(0.0, f64::max);
             if height <= 0.0 {
                 continue;
