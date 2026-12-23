@@ -2969,12 +2969,21 @@ fn relayout_in_place(
             }
             let width = prev.across().filter(|_| placing).unwrap_or(width);
             let mut new_box = flow::layout_block(ctx, cache, r, block, Path::top(i), width);
+            // Going around the same, it can look as it did when it would go another way by itself, as its page is
+            // filled first: it has to be as it was both ways, in one column.
+            let same_alone = match &*prev {
+                BlockBox::Para(p) if p.around.is_some() => {
+                    let one = p.around.as_ref().is_some_and(|a| a.columns.is_empty() && a.stays.is_empty());
+                    let layout = cache.layout(ctx, &p.spec, p.layout.width);
+                    let alone = BlockBox::Para(office_engine::flow::ParaBox { layout, around: None, ..p.clone() });
+                    one && block_matches_geometry(&alone, &new_box, block, doc_has_notes)
+                }
+                _ => true,
+            };
             if placing {
                 text_floats::place_as(ctx, cache, &mut new_box, prev);
             }
-            // (Going around the same, it can look as it did when it would go another way by itself.)
-            let around = matches!(prev, BlockBox::Para(p) if p.around.is_some());
-            if was_cut || around || !block_matches_geometry(prev, &new_box, block, doc_has_notes) {
+            if was_cut || !same_alone || !block_matches_geometry(prev, &new_box, block, doc_has_notes) {
                 same_breaks = false;
             }
             match (&*prev, &mut new_box) {

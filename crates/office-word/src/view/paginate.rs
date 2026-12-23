@@ -111,8 +111,10 @@ pub(crate) struct PaginationCache {
     over: Vec<Vec<InWay>>,
     /// Those of them that are in the way of the text of a section before.
     pub(crate) later: Vec<Later>,
-    /// Whether each section has drawings that go along with its text on a page it shares: where they go depends on the
-    /// text of the section before.
+    /// How often the pages were made again to find those.
+    steps: usize,
+    /// Whether each section has drawings that go along with its text, and reach into the section before on a page the two
+    /// share: where they go depends on the text there.
     loose: Vec<bool>,
     /// The pages as paginated, each showing one section, when some page shows several.
     split_pages: Option<Vec<Page>>,
@@ -164,6 +166,13 @@ impl PaginationCache {
     /// before the one they're in, by the first block of each section, and whether its blocks are placed as
     /// their columns fill. How the lines broke there counts too, so they can't just be swapped.
     pub(crate) fn tried_elsewhere(&self, sections: &[(u32, bool)], (from, to): (u32, u32)) -> bool {
+        // Nor can the text before a section whose drawings go along with it, over that: they keep clear of its lines as
+        // long as those are. And what's in the way of the section before can have been so in other places at first.
+        let loose = self.loose.iter().zip(sections).any(|(loose, s)| *loose && from < s.0);
+        let last = self.later.iter().map(|l| l.from + 1).max().unwrap_or(0);
+        if loose || self.steps > 1 && sections.get(last).is_none_or(|s| from < s.0) {
+            return true;
+        }
         let mut pages = self.pages.iter();
         sections.iter().zip(&self.section_page_counts).any(|((first, placing), n)| {
             let holds = |a: usize, b: usize| first + (a as u32) < to && first + b as u32 >= from;
@@ -471,7 +480,7 @@ struct Cutter<'a> {
     later: Vec<Later>,
     /// The drawings on its first page that stay where they are there, when that's shared.
     over: Vec<InWay>,
-    /// Some that go along with its text are there too.
+    /// Some that go along with its text reach into the section before there.
     loose: bool,
     /// It turned out not to.
     moved_on: bool,
@@ -1200,12 +1209,13 @@ impl Cutter<'_> {
 
     /// Whether a drawing on the page that's been filled ended up over text there: then it's filled anew clear of that.
     fn covers_text(&mut self) -> bool {
-        let (any, moves) = self.stream.sheet.as_ref().map_or((false, false), |s| s.draws());
+        let (any, top) = self.stream.sheet.as_ref().map_or((false, f64::MAX), |s| s.draws());
         if !any {
             return false;
         }
         let from = self.pages.iter().rposition(|p| !p.joins).unwrap_or(0);
-        self.loose |= moves && self.pages[from].section != self.si;
+        let start = self.pages[from..].iter().find(|p| p.section == self.si).filter(|_| self.pages[from].section != self.si);
+        self.loose |= start.is_some_and(|p| top < p.part().band());
         let mut lines = Vec::new();
         for (p, cp) in self.pages[from..].iter().zip(&self.checkpoints[from..]).filter(|p| p.1.is_body_page) {
             // (With a drop cap that's left after them.)
@@ -1650,12 +1660,14 @@ pub(super) fn paginate_incremental(
     FILLED.with(|n| n.set(0));
     // (When the edit can change which drawings are in the way of the section before theirs, that's found out afresh.)
     let was = &view.pagination_cache;
+    let mut steps = if dirty_hint.is_some() { was.steps } else { 0 };
     let (mut later, mut hints) = match dirty_hint {
         Some(h) if was.later_stands(h) => (was.later.clone(), (dirty_hint, body_dirty_span)),
         Some(_) => {
             let was = was.later.clone();
             let last = was.iter().map(|l| l.from).max().unwrap_or(0).min(view.sections.len().saturating_sub(1));
-            let now = later_up_to(view, host, last);
+            let now;
+            (now, steps) = later_up_to(view, host, last);
             let same = now == was;
             (now, if same { (dirty_hint, body_dirty_span) } else { (None, None) })
         }
@@ -1664,11 +1676,11 @@ pub(super) fn paginate_incremental(
     let (pages, mut cache) = loop {
         match paginate_sections(view, host, hints.0, hints.1, &later, None) {
             Ok(done) => break done,
-            Err(more) => later = more,
+            Err(more) => (later, steps) = (more, steps + 1),
         }
         hints = (None, None);
     };
-    cache.later = later;
+    (cache.later, cache.steps) = (later, steps);
     #[cfg(test)]
     (cache.filled = FILLED.with(|n| n.get()));
     if !pages.iter().any(|p| p.joins) && !view.sections.iter().any(|s| starts_on(&s.section).is_some()) {
@@ -1681,17 +1693,17 @@ pub(super) fn paginate_incremental(
 
 /// The drawings that are in the way of a section before theirs, up to section `last`, found by filling the pages up to its
 /// first one. The blocks stay where they are.
-fn later_up_to(view: &mut WordView, host: &mut dyn Measurer, last: usize) -> Vec<Later> {
+fn later_up_to(view: &mut WordView, host: &mut dyn Measurer, last: usize) -> (Vec<Later>, usize) {
     let was: Vec<FlowLayout> = view.sections[..=last].iter().map(|s| s.flow.clone()).collect();
-    let mut later = Vec::new();
+    let (mut later, mut steps) = (Vec::new(), 0);
     while let Err(more) = paginate_sections(view, host, None, None, &later, Some(last)) {
         if more == later {
             break;
         }
-        later = more;
+        (later, steps) = (more, steps + 1);
     }
     view.sections.iter_mut().zip(was).for_each(|(s, flow)| s.flow = flow);
-    later
+    (later, steps)
 }
 
 /// How many drawings can be in the way of a section before theirs.
@@ -2190,6 +2202,7 @@ fn paginate_sections(
         over,
         loose,
         later: Vec::new(),
+        steps: 0,
         split_pages: None,
         endnotes: next_cached_endnotes,
         block_endnote_refs,

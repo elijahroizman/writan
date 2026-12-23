@@ -1819,8 +1819,6 @@ fn under_boxes(v: &mut WordView, host: &mut FixedMeasurer) -> Vec<(&'static str,
 
 #[test]
 fn random_documents_with_boxes_on_the_page_cover_nothing() {
-    let (all, close) = (std::sync::atomic::AtomicUsize::new(0), std::sync::Mutex::new(Vec::new()));
-    let under = std::sync::Mutex::new(std::collections::BTreeMap::new());
     // (The last ones are rare: a drop cap in the margin that got wider, or was put back without its paragraph,
     // or that its paragraph's own box went down along with; a box that was taken to the next page still in the
     // way on this one, or that took its section along page after page; and one between two columns.)
@@ -1833,7 +1831,22 @@ fn random_documents_with_boxes_on_the_page_cover_nothing() {
     let moved = [(3743, false)];
     let boxes = [(7307, false), (19226, false), (44273, false), (46160, false), (60108, false), (31462, true), (56538, true)];
     let seeds = (1..=300u64).flat_map(|s| [(s, false), (s, true)]).chain(caps).chain(boxes).chain(text).chain(more_text).chain(moved);
-    on_seeds(seeds.collect(), |seed, more| {
+    boxes_on_the_page(seeds.collect(), false);
+}
+
+#[test]
+fn letters_typed_one_after_another_never_end_up_under_a_box() {
+    // (In the first, a box is back in the second column after it was tried in the first again.)
+    let seeds = (1..=30).flat_map(|s| [(s, false), (s, true)]);
+    boxes_on_the_page([(43, true)].into_iter().chain(seeds).collect(), true);
+}
+
+/// Checks documents with boxes on the page as they open and after edits: of all kinds, or `letters` in one place.
+fn boxes_on_the_page(seeds: Vec<(u64, bool)>, letters: bool) {
+    use office_engine::pos::{Path, Pos};
+    let (all, close) = (std::sync::atomic::AtomicUsize::new(0), std::sync::Mutex::new(Vec::new()));
+    let under = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    on_seeds(seeds, |seed, more| {
         let mut next = random(seed);
         let (bytes, paras) = random_document(&mut next, more, true);
         let bytes = with_boxes_on_the_page(&bytes, &mut next);
@@ -1844,7 +1857,8 @@ fn random_documents_with_boxes_on_the_page_cover_nothing() {
             String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap().matches("<wp:anchor").count()
         };
         assert_eq!((1..=paras).filter(|i| text.contains(&format!("b{i}z"))).count(), boxes(&mut v), "seed {seed}, {more}");
-        for step in 0..5 {
+        let mut spot = 0;
+        for step in 0..if letters { 40usize } else { 5 } {
             let tag = format!("seed {seed}, {more}, step {step}");
             // (A box can be placed off the paper. Text can't.)
             let wrong = misplaced(&mut v, &mut host, if step == 0 { paras } else { 0 });
@@ -1859,17 +1873,20 @@ fn random_documents_with_boxes_on_the_page_cover_nothing() {
             if !over.is_empty() {
                 close.lock().unwrap().push(format!("{tag}: {}", over[0]));
             }
-            let block = next(v.body_block_count() as u32);
+            // (Letters near the start, where sections share a page.)
+            let blocks = v.body_block_count() as u32;
+            let block = if letters && step > 0 { spot } else { next(if letters { (blocks / 3).max(1) } else { blocks }) };
+            spot = block;
             let path = match v.blocks(StoryId::Body)[block as usize] {
                 Block::Table(_) => Path(vec![block, 0, 0, 0]),
                 _ => Path::top(block),
             };
             v.set_selection(Selection::caret(Pos::new(path, 0)));
-            match next(4) {
+            match if letters { 3 } else { next(4) } {
                 0 => drop(v.undo()),
                 1 => v.enter(),
                 2 => v.insert_text(&"more words in it ".repeat(1 + next(12) as usize)),
-                _ => v.insert_text("x"),
+                _ => v.insert_text(if letters { ["x", "y", " ", "z", "w"][step % 5] } else { "x" }),
             }
             let items =
                 |v: &mut WordView, host: &mut FixedMeasurer| (0..v.page_count()).map(|p| v.paint(host, p).items).collect::<Vec<_>>();
@@ -1962,4 +1979,42 @@ fn a_key_in_a_long_newsletter_only_fills_the_columns_near_it() {
         v.layout_full(&mut host);
         assert!(typed == (0..v.page_count()).map(|p| v.paint(&mut host, p).items).collect::<Vec<_>>(), "block {block}");
     }
+}
+
+#[test]
+fn a_line_that_grows_under_a_box_of_the_section_below_moves_that() {
+    use office_engine::pos::{Path, Pos};
+    let sect = |more: &str| {
+        format!(
+            r#"<w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="12240" w:h="9000"/><w:pgMar w:top="1000" w:right="1440" w:bottom="1000" w:left="1440"/>{more}</w:sectPr>"#
+        )
+    };
+    // The box of the second section's first paragraph starts 40 pixels above that, 300 across: past the end of the line there.
+    let bx = random_box(&mut |_| 0, 7);
+    let place = |s: String, axis: &str, to: i64| {
+        let from = s.find(&format!("<wp:position{axis} ")).unwrap();
+        let at = from + s[from..].find("<wp:posOffset>").unwrap() + "<wp:posOffset>".len();
+        let end = at + s[at..].find('<').unwrap();
+        format!("{}{}{}", &s[..at], to * 9525, &s[end..])
+    };
+    let bx = place(place(bx, "H", 300), "V", -40);
+    let text = "some words of text here ".repeat(12);
+    let body = format!(
+        r#"<w:p><w:r><w:t>Title</w:t></w:r></w:p><w:p><w:pPr>{}</w:pPr><w:r><w:t>Short</w:t></w:r></w:p><w:p>{bx}<w:r><w:t>{text}</w:t></w:r></w:p>"#,
+        sect("")
+    );
+    let (mut v, mut host) = laid_out(&with_notes(&body, &[], &sect("")));
+    assert_eq!(v.page_count(), 1);
+    let start = |v: &WordView| v.sections[1].flow.blocks[0].top_y();
+    let was = start(&v);
+    for n in 0..70u32 {
+        v.set_selection(Selection::caret(Pos::new(Path::top(1), 5 + n)));
+        v.insert_text("x");
+        v.layout(&mut host);
+        assert_eq!(under_boxes(&mut v, &mut host), vec![], "{n} letters");
+        let typed = v.paint(&mut host, 0).items;
+        v.layout_full(&mut host);
+        assert!(typed == v.paint(&mut host, 0).items, "{n} letters: an edit lays out differently from opening");
+    }
+    assert!(start(&v) > was + 20.0 || v.page_count() > 1, "the box never got in the way");
 }
