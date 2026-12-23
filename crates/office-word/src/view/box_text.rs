@@ -274,7 +274,7 @@ impl WordView {
         let mut place = open.place.clone();
         let here = |v: &Self, p: &Path| pos::para(v.blocks(place.story), p).and_then(super::history::para_id).map(str::to_string);
         if open.para.is_some() && here(self, &place.id.path) != open.para {
-            if let Some(path) = open.para.as_deref().and_then(|id| self.para_path(id)) {
+            if let Some(path) = open.para.as_deref().and_then(|id| self.para_path_in(place.story, id)) {
                 place.id.path = path;
             }
         }

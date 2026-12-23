@@ -61,14 +61,15 @@ fn id_text(p: &Paragraph) -> Cow<'_, str> {
 }
 
 /// A new paragraph id, made from where the paragraph is and what it says, so the copies of a
-/// shared document make the same one, and none of `taken`. `copy` is for one only that copy makes, or 0.
-fn new_id(place: &[u32], copy: u32, text: &str, taken: &mut Ids) -> String {
+/// shared document make the same one, and none of `taken`. `salt` is for one only made in one story or
+/// by one copy ([`WordView::id_salt`]), or 0.
+fn new_id(place: &[u32], salt: u32, text: &str, taken: &mut Ids) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for n in place {
         fnv(&mut h, &n.to_le_bytes());
     }
-    if copy != 0 {
-        fnv(&mut h, &copy.to_le_bytes());
+    if salt != 0 {
+        fnv(&mut h, &salt.to_le_bytes());
     }
     fnv(&mut h, text.as_bytes());
     loop {
@@ -187,7 +188,7 @@ pub fn para_hash(p: &Paragraph) -> u64 {
     h
 }
 
-/// Every body paragraph (table cells included) in reading order, with its path.
+/// Every paragraph of a story (table cells included) in reading order, with its path.
 fn body_paras(blocks: &[Block]) -> Vec<(Path, &Paragraph)> {
     let mut out = Vec::new();
     let mut at = pos::story_start(blocks).map(|p| p.path);
@@ -267,38 +268,48 @@ impl WordView {
     /// (`give_new_paragraphs_ids`), so undo brings a paragraph back with its id; saving gives
     /// any still missing. Ids aren't content: this changes nothing undo or a shared copy sees.
     pub fn assign_para_ids(&mut self) {
-        let Body::Flow { blocks } = &mut self.doc.body else { return };
-        let mut taken = Ids::default();
-        let mut other = HashSet::new();
-        let mut repair = Vec::new();
-        let mut index = 0u32;
-        for_each_para_ref(blocks, &mut |p| {
-            index += 1;
-            let unique = para_id(p).is_some_and(|id| match generated_id(id) {
-                Some(n) => taken.insert(n),
-                None => other.insert(id),
-            });
-            if !unique {
-                repair.push(index);
-            }
-        });
-        if repair.is_empty() {
-            return;
+        if let Body::Flow { blocks } = &mut self.doc.body {
+            repair_ids(blocks, 0);
         }
-        let mut repair = repair.into_iter().peekable();
-        index = 0;
-        for_each_para(blocks, &mut |p| {
-            index += 1;
-            if repair.next_if_eq(&index).is_some() {
-                let id = new_id(&[index], 0, &id_text(p), &mut taken);
-                set_id(p, &id);
-            }
-        });
     }
 
-    /// Gives each paragraph an edit put in the body (`splices`, already applied) an id, in the
+    /// [`WordView::assign_para_ids`] for a header, footer or note: when it's made here, and for all
+    /// of them when sharing starts, since undo finds paragraphs by their ids then. One that's as
+    /// the file has it still counts as that, and isn't written for its ids alone.
+    pub(super) fn assign_story_ids(&mut self, story: StoryId) {
+        let salt = self.id_salt(story, None);
+        let w = crate::word_mut(&mut self.doc);
+        let (blocks, read) = match story {
+            StoryId::Story(i) => (w.headers.get_mut(i).map(|s| &mut s.blocks), w.read.0.get_mut(i).map(|s| &mut s.blocks)),
+            StoryId::Note(i) => (w.notes.get_mut(i).map(|n| &mut n.blocks), w.read.1.get_mut(i).map(|n| &mut n.blocks)),
+            StoryId::Body | StoryId::Box(_) => return,
+        };
+        let Some(blocks) = blocks else { return };
+        let read = read.filter(|r| crate::stories::unchanged(r, blocks));
+        if repair_ids(blocks, salt) {
+            if let Some(read) = read {
+                read.clone_from(blocks);
+            }
+        }
+    }
+
+    /// What ids made in `story` by the copy `client` start from: two stories, or two copies, can
+    /// have paragraphs that say the same in the same place. 0 for the body alone.
+    fn id_salt(&self, story: StoryId, client: Option<&str>) -> u32 {
+        if story == StoryId::Body && client.is_none() {
+            return 0;
+        }
+        let mut h = 0xcbf2_9ce4_8422_2325;
+        if story != StoryId::Body {
+            fnv(&mut h, super::collab::story_name(&self.doc, story).as_bytes());
+        }
+        fnv(&mut h, client.unwrap_or_default().as_bytes());
+        h as u32
+    }
+
+    /// Gives each paragraph an edit put in a story (`splices`, already applied) an id, in the
     /// document and in the edit, before the edit goes into undo and to the others when shared.
-    pub(super) fn give_new_paragraphs_ids(&mut self, splices: &mut [office_engine::edit::Splice]) {
+    pub(super) fn give_new_paragraphs_ids(&mut self, story: StoryId, splices: &mut [office_engine::edit::Splice]) {
         if !splices.iter().any(|s| {
             let mut missing = false;
             for_each_para_ref(&s.inserted, &mut |p| missing |= para_id(p).is_none());
@@ -306,19 +317,21 @@ impl WordView {
         }) {
             return;
         }
-        let Body::Flow { blocks } = &mut self.doc.body else { return };
+        // While shared, each copy makes ids of its own: two people can put paragraphs that say the
+        // same in one place at once.
+        let salt = self.id_salt(story, self.replica.as_ref().map(|r| r.client()));
+        // (Not `blocks_mut`: ids change nothing that's drawn.)
+        let blocks = match (story, &mut self.doc.body) {
+            (StoryId::Body, Body::Flow { blocks }) => blocks,
+            (StoryId::Story(i), _) => &mut crate::word_mut(&mut self.doc).headers[i].blocks,
+            (StoryId::Note(i), _) => &mut crate::word_mut(&mut self.doc).notes[i].blocks,
+            _ => return,
+        };
         let mut taken = Ids::with_capacity_and_hasher(blocks.len(), office_engine::FxBuildHasher);
         for_each_para_ref(blocks, &mut |p| {
             if let Some(id) = para_id(p).and_then(generated_id) {
                 taken.insert(id);
             }
-        });
-        // While shared, each copy makes ids of its own: two people can put paragraphs that say the
-        // same in one place at once.
-        let copy = self.replica.as_ref().map_or(0, |r| {
-            let mut h = 0xcbf2_9ce4_8422_2325;
-            fnv(&mut h, r.client().as_bytes());
-            h as u32
         });
         for i in 0..splices.len() {
             let (before, rest) = splices.split_at_mut(i);
@@ -328,7 +341,7 @@ impl WordView {
             for (i, b) in s.inserted.iter_mut().enumerate() {
                 let mut path = s.container.clone();
                 path.push(s.index + i as u32);
-                give_ids(b, path, blocks, copy, &mut taken);
+                give_ids(b, path, blocks, salt, &mut taken);
             }
         }
     }
@@ -345,7 +358,12 @@ impl WordView {
 
     /// Where the body paragraph with Word id `id` is.
     pub fn para_path(&self, id: &str) -> Option<Path> {
-        body_paras(body(&self.doc)).into_iter().find(|(_, p)| para_id(p) == Some(id)).map(|(path, _)| path)
+        self.para_path_in(StoryId::Body, id)
+    }
+
+    /// Where the paragraph with Word id `id` is in a story: two stories can have the same ids.
+    pub(crate) fn para_path_in(&self, story: StoryId, id: &str) -> Option<Path> {
+        body_paras(self.blocks(story)).into_iter().find(|(_, p)| para_id(p) == Some(id)).map(|(path, _)| path)
     }
 
     /// Puts back the paragraph with Word id `id` as it is in the Word file `version`, leaving the
@@ -453,9 +471,41 @@ impl WordView {
     }
 }
 
-/// Gives paragraphs in `b`, put in at `path` of the body `blocks`, ids: the one the body's
+/// Gives each paragraph in a story's `blocks` without an id, or with the id of one before it, an id
+/// of its own. Whether any needed one.
+fn repair_ids(blocks: &mut [Block], salt: u32) -> bool {
+    let mut taken = Ids::default();
+    let mut other = HashSet::new();
+    let mut repair = Vec::new();
+    let mut index = 0u32;
+    for_each_para_ref(blocks, &mut |p| {
+        index += 1;
+        let unique = para_id(p).is_some_and(|id| match generated_id(id) {
+            Some(n) => taken.insert(n),
+            None => other.insert(id),
+        });
+        if !unique {
+            repair.push(index);
+        }
+    });
+    if repair.is_empty() {
+        return false;
+    }
+    let mut repair = repair.into_iter().peekable();
+    index = 0;
+    for_each_para(blocks, &mut |p| {
+        index += 1;
+        if repair.next_if_eq(&index).is_some() {
+            let id = new_id(&[index], salt, &id_text(p), &mut taken);
+            set_id(p, &id);
+        }
+    });
+    true
+}
+
+/// Gives paragraphs in `b`, put in at `path` of a story's `blocks`, ids: the one the story's
 /// paragraph there already has, or a new one, set on both.
-fn give_ids(b: &mut Block, path: Vec<u32>, blocks: &mut Vec<Block>, copy: u32, taken: &mut Ids) {
+fn give_ids(b: &mut Block, path: Vec<u32>, blocks: &mut Vec<Block>, salt: u32, taken: &mut Ids) {
     match b {
         Block::Paragraph(p) if para_id(p).is_none() => {
             let path = Path(path);
@@ -465,7 +515,7 @@ fn give_ids(b: &mut Block, path: Vec<u32>, blocks: &mut Vec<Block>, copy: u32, t
                 set_id(p, id);
                 return;
             }
-            let id = new_id(&path.0, copy, &text, taken);
+            let id = new_id(&path.0, salt, &text, taken);
             if let Some(d) = there {
                 set_id(d, &id);
             }
@@ -477,7 +527,7 @@ fn give_ids(b: &mut Block, path: Vec<u32>, blocks: &mut Vec<Block>, copy: u32, t
                     for (k, inner) in cell.blocks.iter_mut().enumerate() {
                         let mut at = path.clone();
                         at.extend([r as u32, c as u32, k as u32]);
-                        give_ids(inner, at, blocks, copy, taken);
+                        give_ids(inner, at, blocks, salt, taken);
                     }
                 }
             }
@@ -594,7 +644,7 @@ mod tests {
         let mut splice = edit::replace(blocks, &[], 3, 0, vec![table]);
         let mut repeat = splice.clone();
         for s in [&mut splice, &mut repeat] {
-            v.give_new_paragraphs_ids(std::slice::from_mut(s));
+            v.give_new_paragraphs_ids(StoryId::Body, std::slice::from_mut(s));
             let nested = Path(vec![0, 0, 0, 0, 0, 0, 0]);
             assert_eq!(para_id(pos::para(&s.inserted, &nested).unwrap()), Some("4D569322"));
             assert_eq!(v.para_path("4D569322"), Some(Path(vec![3, 0, 0, 0, 0, 0, 0])));
