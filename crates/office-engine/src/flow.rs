@@ -297,12 +297,16 @@ pub struct TableBox {
     /// O(log S) pruning of vertically merged cells that end before a visible row range.
     pub(crate) spanning_max_end: Vec<u32>,
     /// The width it was given to lay out in.
-    pub(crate) across: f64,
+    pub across: f64,
     /// Laid out whole after a change: it has turned text, whose layout depends on its rows'
     /// heights.
     pub(crate) whole: bool,
     /// Where it goes on on other pages, from the top down ([`crate::cuts`]).
     pub cuts: Vec<Cut>,
+    /// Some of it is laid out for a column of another width ([`TableBox::go_on_as`]).
+    pub spliced: bool,
+    /// The header rows repeated above the pages from there on, where they have another width.
+    pub heads: Vec<(f64, Option<Arc<TableBox>>)>,
     /// How it floats when there's room for that, as its layer says. (Boxed: few tables do.)
     pub(crate) floats: Option<Box<TableFloat>>,
     /// Where in the flow it's anchored while it floats: the top of the block after it.
@@ -348,9 +352,17 @@ pub struct CellBox {
     /// Once a page ends in it, how much of it is on its first one, and whether its text goes on after.
     pub(crate) room: Option<f64>,
     pub(crate) goes_on: bool,
+    /// Where it goes on in a column of another width, from the table's top, and where it is across that and
+    /// how wide.
+    pub(crate) parts: Vec<(f64, f64, f64)>,
 }
 
 impl CellBox {
+    /// Where it is across the table, and how wide, `y` down that.
+    pub fn across(&self, y: f64) -> (f64, f64) {
+        self.parts.iter().rev().find(|p| p.0 <= y + 0.01).map_or((self.x, self.width), |p| (p.1, p.2))
+    }
+
     #[inline]
     pub(crate) fn need(&self) -> f64 {
         self.content.height + self.look.margins[0] + self.look.margins[2]
@@ -474,6 +486,7 @@ impl TableBox {
             content_y: 0.0,
             room: None,
             goes_on: false,
+            parts: Vec::new(),
         };
         TableBox {
             path,
@@ -488,6 +501,8 @@ impl TableBox {
             across,
             whole: false,
             cuts: Vec::new(),
+            spliced: false,
+            heads: Vec::new(),
             floats: Some(Box::new(float)),
             anchor: None,
             from: 0.0,
@@ -985,6 +1000,7 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
                 content_y: 0.0,
                 room: None,
                 goes_on: false,
+                parts: Vec::new(),
             });
         }
         heights.push(row_h);
@@ -1063,6 +1079,8 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
         spanning_cells,
         spanning_max_end,
         cuts: Vec::new(),
+        spliced: false,
+        heads: Vec::new(),
         across: 0.0,
         whole: turned,
         floats: look.float.map(Box::new),
@@ -1089,7 +1107,7 @@ pub fn update_table_cell(
     col: u32,
     inner_dirty: Option<(u32, u32)>,
 ) -> Option<bool> {
-    if tbox.rows.len() != t.rows.len() || tbox.whole {
+    if tbox.rows.len() != t.rows.len() || tbox.whole || tbox.spliced {
         return None;
     }
     let r = row as usize;
@@ -1431,7 +1449,7 @@ pub fn hit_above(ctx: &mut Ctx, flow: &FlowLayout, x: f64, y: f64, end: f64) -> 
 }
 
 /// The position nearest (`x`, `y`) of a flow in a table of it.
-fn hit_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, end: f64) -> Option<crate::pos::Pos> {
+pub fn hit_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, end: f64) -> Option<crate::pos::Pos> {
     let tx = x - t.x;
     let ty = y - t.y;
     let mut exact: Option<&CellBox> = None;
@@ -1444,10 +1462,11 @@ fn hit_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, end: f64) -> Option<cr
                     return;
                 }
                 if ty >= c.y && ty < c.y + c.height {
-                    if tx >= c.x && tx < c.x + c.width {
+                    let (x, width) = c.across(ty);
+                    if tx >= x && tx < x + width {
                         exact = Some(c);
                     } else {
-                        let dist = (c.x - tx).abs();
+                        let dist = (x - tx).abs();
                         if nearest.is_none_or(|(_, best)| dist < best) {
                             nearest = Some((c, dist));
                         }

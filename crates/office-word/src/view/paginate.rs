@@ -345,6 +345,7 @@ fn repeated_rows(
     first: &Unit,
     avail: f64,
     (ids, width): (&HashMap<String, usize>, f64),
+    head: Option<f64>,
 ) -> Option<(f64, f64)> {
     let WordView { sections, doc, .. } = &*view;
     let BlockBox::Table(t) = sections[si].flow.blocks.get(first.block)? else { return None };
@@ -353,7 +354,7 @@ fn repeated_rows(
     if headers == 0 || t.anchor.is_some() || row < headers {
         return None;
     }
-    let (y, height) = (t.y, t.rows[..headers].iter().map(|r| r.height).sum::<f64>());
+    let (y, height) = (t.y, head.unwrap_or_else(|| t.rows[..headers].iter().map(|r| r.height).sum()));
     let least = (t.splits(row) || height + first.bottom - first.top > avail + 0.01).then(|| t.y + t.least(row, first.top - t.y));
     let mut lines = Vec::new();
     if least.is_some() && !first.notes.is_empty() {
@@ -721,6 +722,8 @@ impl Cutter<'_> {
         if let Some(s) = &mut self.stream.sheet {
             s.going = start.going.clone();
             s.shared = self.under.is_some() && slot.1 == 0;
+            let next = (0..ncols).map(|k| self.columns[k].0 - self.columns[slot.0].0).filter(|x| *x > 0.01).fold(f64::MAX, f64::min);
+            s.right = (x + next).min(emu_px(self.section.page_width));
         }
         let mut first = self.stream.index(start.at);
         let mut top = if placing {
@@ -739,7 +742,16 @@ impl Cutter<'_> {
         }
         let height = frame.bottom - frame.top - self.reserve;
         let repeat = match self.stream.units.get(first) {
-            Some(u) => repeated_rows(view, host, si, &u.clone(), height, (ids, note_w)),
+            Some(u) => {
+                let mut u = u.clone();
+                let mut head = None;
+                if placing && u.row.is_some() {
+                    let column = Column { top, bottom: top + height, x, y: frame.top, width };
+                    head = self.stream.head(view, host, si, (u.block, u.top), column, ids);
+                    u = self.stream.units.get(first).cloned().unwrap_or(u);
+                }
+                repeated_rows(view, host, si, &u, height, (ids, note_w), head)
+            }
             None => None,
         };
         let repeat_h = repeat.map_or(0.0, |(_, height)| height);

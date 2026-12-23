@@ -9,6 +9,9 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+flate2.workspace = true
 js-sys.workspace = true
+# Only its compound file reader.
 office_oxide.workspace = true
 wasm-bindgen.workspace = true
+zip.workspace = true

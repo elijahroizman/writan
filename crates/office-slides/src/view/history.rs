@@ -6,13 +6,16 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use office_core::formats::common::names_parts;
+use office_core::drawing::Fill;
+use office_core::formats::common::{media_ref, names_parts};
 use office_core::formats::pptx::read_single_slide;
 use office_core::model::{Frame, FrameContent, Origin, Slide};
+use office_core::opc::Package;
+use office_core::xml::ns;
 use office_core::Document;
 use office_engine::Fnv;
 
-use super::commands::{for_each_origin, for_each_picture, strip_raw_rel_attrs};
+use super::commands::{for_each_origin, for_each_picture, name_fill_pictures, strip_raw_rel_attrs};
 use super::SlidesView;
 
 /// Why a slide couldn't be restored.
@@ -37,7 +40,19 @@ fn any_picture(f: &Frame, test: &impl Fn(&str) -> bool) -> bool {
 
 /// Keep the original JSON byte sequence, but feed it straight to the hash. A saved slide
 /// is ours to edit. A live slide only needs a copy if a picture id has to be replaced.
-fn hash_slide(mut slide: Cow<'_, Slide>, media: impl Fn(&str) -> Option<Arc<[u8]>>) -> u64 {
+fn hash_slide(mut slide: Cow<'_, Slide>, media: impl Fn(&str) -> Option<Arc<[u8]>>, pkg: Option<&Package>) -> u64 {
+    if slide.frames.iter().any(fills_with_picture) {
+        // The same one has another name once the slide it was pasted on is saved.
+        let part = slide.relationship_part().map(str::to_string);
+        for f in &mut slide.to_mut().frames {
+            name_fill_pictures(f, &mut |id| {
+                let found = pkg.zip(part.as_deref()).and_then(|(pkg, part)| super::draw::related(pkg, part, id));
+                let mut h = Fnv::default();
+                h.write_bytes(&found.and_then(|id| media(&id))?);
+                Some(format!("{:016x}", h.0))
+            });
+        }
+    }
     if slide.frames.iter().any(|f| any_picture(f, &|_| true)) {
         for f in &mut slide.to_mut().frames {
             for_each_picture(f, &mut |image| {
@@ -55,6 +70,12 @@ fn hash_slide(mut slide: Cow<'_, Slide>, media: impl Fn(&str) -> Option<Arc<[u8]
         return Fnv::default().0;
     }
     h.0
+}
+
+/// Whether a frame, or one in it, is filled with a picture.
+fn fills_with_picture(f: &Frame) -> bool {
+    matches!(&f.shape.fill, Some(Fill::Other { xml }) if xml.is(ns::A, "blipFill"))
+        || matches!(&f.content, FrameContent::Group { frames } if frames.iter().any(fills_with_picture))
 }
 
 /// Whether a frame is something the model keeps as markup that names other parts.
@@ -79,7 +100,7 @@ impl SlidesView {
     /// by their bytes, which saving can move.
     pub fn slide_hash(&self, part: &str) -> Option<u64> {
         let slide = &self.slides()[self.slide_index(part)?];
-        Some(hash_slide(Cow::Borrowed(slide), |id| self.media(id)))
+        Some(hash_slide(Cow::Borrowed(slide), |id| self.media(id), self.doc.package.as_ref()))
     }
 
     /// The frames already compare equal, so each picture has the same id in both documents.
@@ -122,6 +143,14 @@ impl SlidesView {
                     _ => missing = true,
                 }
             });
+            // The pictures shapes are filled with, which the version's own relationships name.
+            name_fill_pictures(f, &mut |id| {
+                let pkg = media.package.as_ref()?;
+                let id = super::draw::related(pkg, part, id)?;
+                let there = pkg.part_arc(&id).ok()?;
+                let same = self.media(&id).is_some_and(|now| now == there);
+                Some(media_ref(&if same { id } else { self.add_media(pkg.content_type(&id)?, there) }))
+            });
             if missing {
                 return Err(RestoreError::HasParts);
             }
@@ -145,13 +174,16 @@ impl SlidesView {
             self.sel.frames.clear();
         }
         self.change_slide(index, None, |s| *s = after);
+        // Its boxes are the sizes they were then.
+        self.to_fit.clear();
         Ok(true)
     }
 }
 
 /// `slide_hash` for slide `part` of the PowerPoint file `bytes`, or `None` if it hasn't got it.
 pub fn slide_state(bytes: &[u8], part: &str) -> office_core::Result<Option<u64>> {
-    Ok(read_single_slide(bytes, part)?.map(|(slide, media)| hash_slide(Cow::Owned(slide), |id| media.media_bytes(id).ok())))
+    Ok(read_single_slide(bytes, part)?
+        .map(|(slide, media)| hash_slide(Cow::Owned(slide), |id| media.media_bytes(id).ok(), media.package.as_ref())))
 }
 
 #[cfg(test)]

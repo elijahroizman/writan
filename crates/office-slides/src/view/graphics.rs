@@ -23,6 +23,12 @@ pub struct Graphics {
     kinds: VecDeque<(u64, bool)>,
     charts: VecDeque<(u64, Item)>,
     diagrams: VecDeque<(u64, Arc<Vec<Frame>>)>,
+    /// The letters of the document's WordArt.
+    pub outlines: super::wordart::Outlines,
+    /// What the deck's letters are drawn with, for its text styles.
+    pub looks: super::letters::Looks,
+    /// How big pictures that tile are, by media id.
+    sizes: VecDeque<(String, Option<(f64, f64)>)>,
     #[cfg(test)]
     pub chart_hits: usize,
     #[cfg(test)]
@@ -35,7 +41,7 @@ fn key(value: impl Hash) -> u64 {
     h.finish()
 }
 
-fn remember<T>(entries: &mut VecDeque<(u64, T)>, key: u64, value: T) {
+fn remember<K, T>(entries: &mut VecDeque<(K, T)>, key: K, value: T) {
     if entries.len() == CAPACITY {
         entries.pop_front();
     }
@@ -43,6 +49,10 @@ fn remember<T>(entries: &mut VecDeque<(u64, T)>, key: u64, value: T) {
 }
 
 impl Graphics {
+    pub fn of_deck() -> Graphics {
+        Graphics { looks: super::letters::Looks::of_deck(), ..Default::default() }
+    }
+
     pub(super) fn is_chart(&mut self, doc: &Document, part: Option<&str>, content: &FrameContent) -> bool {
         let FrameContent::Raw { xml, chart_part, edits } = content else { return false };
         let Some(pkg) = doc.package.as_ref() else { return false };
@@ -56,6 +66,16 @@ impl Graphics {
         let valid = pptx::chart::edited(pkg, &target, edits).is_some_and(|xml| super::chart::has_series(&xml.root));
         remember(&mut self.kinds, id, valid);
         valid
+    }
+
+    pub(super) fn picture_size(&mut self, doc: &Document, media: &str) -> Option<(f64, f64)> {
+        if let Some((_, size)) = self.sizes.iter().find(|(k, _)| k == media) {
+            return *size;
+        }
+        let bytes = doc.media_bytes(media).ok().or_else(|| doc.package.as_ref()?.part_arc(media).ok());
+        let size = bytes.and_then(|b| super::blip::size(&b));
+        remember(&mut self.sizes, media.to_string(), size);
+        size
     }
 
     pub(super) fn chart(
@@ -113,7 +133,9 @@ fn item_bytes(item: &Item) -> usize {
             Item::Path { d, fill, stroke, .. } => d.len() + fill.as_ref().map_or(0, String::len) + stroke.as_ref().map_or(0, String::len),
             Item::Rect { fill, .. } => fill.as_ref().map_or(0, String::len),
             Item::Line { color, .. } => color.len(),
-            Item::Image { media, .. } => media.len(),
-            Item::Layer(l) => l.path.as_ref().map_or(0, String::len) + l.items.iter().map(item_bytes).sum::<usize>(),
+            Item::Image { media, .. } | Item::Tile { media, .. } => media.len(),
+            Item::Layer(l) => {
+                std::mem::size_of_val(&**l) + l.path.as_ref().map_or(0, String::len) + l.items.iter().map(item_bytes).sum::<usize>()
+            }
         }
 }

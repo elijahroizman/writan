@@ -113,6 +113,27 @@ function familyBucket(raw: string): string | null {
   }
 }
 
+/** The bundled fonts' names on the page (src/engine/fonts/fonts.css). */
+const PAGE_NAMES: Record<string, string> = {
+  carlito: 'Carlito',
+  caladea: 'Caladea',
+  'liberation-sans': 'Liberation Sans',
+  'liberation-serif': 'Liberation Serif',
+  'liberation-mono': 'Liberation Mono',
+}
+
+/** A style's font as the PDF draws it: itself where it's installed, or the bundled one that stands in for it. */
+export async function pdfFont(css: string): Promise<string> {
+  const { buckets, families, bold, italic } = parseStyleFonts(css)
+  if (isTauri) {
+    const variant = bold && italic ? 'bold-italic' : bold ? 'bold' : italic ? 'italic' : 'regular'
+    for (const name of systemFamilies(families)) if (await systemFont(name, variant)) return css
+  }
+  const name = PAGE_NAMES[buckets[0]]
+  const size = /\d+(?:\.\d+)?(?:px|pt)/.exec(css)?.[0]
+  return name && size ? `${italic ? 'italic ' : ''}${bold ? 'bold ' : ''}${size} "${name}"` : css
+}
+
 function parseStyleFonts(css: string): { buckets: string[]; families: string; bold: boolean; italic: boolean } {
   let bold = false
   let italic = false
@@ -227,8 +248,8 @@ function trimSystemFonts() {
 }
 
 /** The installed face of `family` closest to the variant, from the app (src-tauri/src/system_fonts.rs). */
-function systemFont(family: string, variant: string): Promise<Uint8Array | null> {
-  const key = `${family.toLowerCase()}:${variant}`
+function systemFont(family: string, variant: string, cff = false): Promise<Uint8Array | null> {
+  const key = `${family.toLowerCase()}:${variant}${cff ? ':cff' : ''}`
   const cached = systemFontCache.get(key)
   if (cached) {
     systemFontCache.delete(key)
@@ -240,7 +261,7 @@ function systemFont(family: string, variant: string): Promise<Uint8Array | null>
   }
   const pending = (async () => {
     const { invoke } = await import('@tauri-apps/api/core')
-    const bytes = await invoke<ArrayBuffer>('system_font', { family, bold: variant.startsWith('bold'), italic: variant.endsWith('italic') })
+    const bytes = await invoke<ArrayBuffer>('system_font', { family, bold: variant.startsWith('bold'), italic: variant.endsWith('italic'), ...(cff ? { cff } : {}) })
     return bytes.byteLength ? new Uint8Array(bytes) : null
   })().catch(() => {
     // Retry a failed command on the next export. Only an empty reply means a missing face.
@@ -272,12 +293,12 @@ function systemFont(family: string, variant: string): Promise<Uint8Array | null>
 const SYSTEM_FONTS_PER_EXPORT = 64 * 1024 * 1024
 
 /** `system` maps each `system/<lower-case name>:<variant>` key to the family name as written. */
-export async function packFonts(keys: Iterable<string>, system: ReadonlyMap<string, string> = new Map()): Promise<Uint8Array> {
+export async function packFonts(keys: Iterable<string>, system: ReadonlyMap<string, string> = new Map(), cff = false): Promise<Uint8Array> {
   const unique = [...new Set(keys)].filter((k) => k in FONT_URLS).sort()
   const bundled = Promise.all(unique.map(async (k): Promise<[string, Uint8Array]> => [k, await fetchFont(k)]))
   const installed = Promise.all(
     [...system].sort(([a], [b]) => (a < b ? -1 : 1)).map(async ([key, family]): Promise<[string, Uint8Array] | null> => {
-      const bytes = await systemFont(family, key.slice(key.lastIndexOf(':') + 1))
+      const bytes = await systemFont(family, key.slice(key.lastIndexOf(':') + 1), cff)
       return bytes ? [key, bytes] : null
     }),
   )
@@ -340,4 +361,30 @@ export async function loadFontsForOcrLayers(layers: ReadonlyArray<{ words: Reado
     }
   }
   return packFonts(needed)
+}
+
+export type FontVariantName = 'regular' | 'bold' | 'italic' | 'bold-italic'
+
+/** The computer's regular face of `family`, or null. As for typed text, it can have CFF outlines. */
+export const installedFont = (family: string): Promise<Uint8Array | null> => systemFont(family, 'regular', true)
+
+/** Whether the computer has `family`, in this variant or at least the regular one. */
+export async function hasInstalledFont(family: string, variant: FontVariantName): Promise<boolean> {
+  return !!((await systemFont(family, variant, true)) ?? (variant === 'regular' ? null : await systemFont(family, 'regular', true)))
+}
+
+/**
+ * The fonts for a form field's or text box's text: the bundled one for `family`, the bundled ones
+ * for its letters, and `installed` families from the computer.
+ */
+export async function loadFontsForText(text: string, family: string, variant: FontVariantName, installed: string[]): Promise<Uint8Array> {
+  const bold = variant.startsWith('bold')
+  const needed = new Set<string>()
+  addVariant(needed, familyBucket(family) ?? 'liberation-sans', bold, variant.endsWith('italic'))
+  if (ARABIC_RE.test(text)) addVariant(needed, 'noto-arabic', bold, false)
+  if (MATH_RE.test(text)) needed.add('noto-math:regular')
+  if (EXTENDED_NON_LATIN_RE.test(text)) needed.add('noto-sans:regular')
+  const system = new Map<string, string>()
+  for (const name of installed) for (const v of new Set([variant, 'regular'])) system.set(`${SYSTEM_PREFIX}${keyName(name)}:${v}`, name)
+  return packFonts(needed, system, true)
 }

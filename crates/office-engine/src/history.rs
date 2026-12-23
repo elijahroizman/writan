@@ -208,12 +208,18 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         self.sealed = kind.is_none();
     }
 
-    /// Adds steps to the last entry: they follow from it, and are undone with it.
-    pub fn record_more(&mut self, steps: Vec<S>) {
+    /// Adds what the last change brought about (a text box growing with its text) to its entry.
+    pub fn join(&mut self, steps: Vec<S>) {
         if let Some(e) = self.group.as_mut().or(self.undo.back_mut()) {
+            self.undo_bytes = self.undo_bytes.saturating_sub(e.bytes);
             push_steps(&mut e.steps, steps);
-            e.version = self.next_version;
-            self.next_version += 1;
+            e.bytes = if e.version == 0 { 0 } else { Entry::<S, Sel>::measure(&e.steps) };
+            self.undo_bytes = self.undo_bytes.saturating_add(e.bytes);
+            // (Saved in between, it's changed again.)
+            if e.version != 0 {
+                e.version = self.next_version;
+                self.next_version += 1;
+            }
         }
     }
 

@@ -71,9 +71,23 @@ fn assert_item_finite(item: &office_engine::display::Item) {
                 assert_item_finite(child);
             }
         }
+        Item::Tile { x, y, w, h, tx, ty, tw, th, .. } => {
+            assert!([x, y, w, h, tx, ty].iter().all(|v| v.is_finite()) && *tw > 0.0 && *th > 0.0, "bad tile: {item:?}");
+        }
         Item::Layer(l) => {
-            assert!([l.x, l.y, l.w, l.h, l.blur].iter().chain(l.m.iter().flatten()).all(|v| v.is_finite()), "non-finite layer: {item:?}");
-            l.items.iter().for_each(assert_item_finite);
+            assert!(
+                [l.x, l.y, l.w, l.h, l.sw, l.blur, l.soft]
+                    .iter()
+                    .chain(l.m.iter().flatten())
+                    .chain(l.fade.iter().flatten())
+                    .all(|v| v.is_finite()),
+                "non-finite layer: {item:?}"
+            );
+            assert!(l.path.as_ref().is_none_or(|d| !d.contains("NaN") && !d.contains("inf")), "non-finite path: {item:?}");
+            assert!(l.ink.as_ref().is_none_or(|(css, _)| !css.contains("NaN") && !css.contains("inf")), "non-finite gradient: {item:?}");
+            for child in &l.items {
+                assert_item_finite(child);
+            }
         }
     }
 }

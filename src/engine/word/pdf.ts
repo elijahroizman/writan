@@ -1,3 +1,4 @@
+import { mediaOf, pictureOf } from '../media'
 import type { PaintItem, StyleSheet } from '../paint'
 import type { WordEngine } from './engine'
 
@@ -29,9 +30,11 @@ export function wordPdfSnapshot(editor: WordEngine | null): WordPdfSnapshot | un
         }
         item.s = id
       }
-      if (item.t === 'image' && !media.has(item.media)) {
-        const bytes = editor.doc.media(item.media)
-        if (bytes) media.set(item.media, { bytes, type: editor.doc.mediaType(item.media) ?? '' })
+      const shown = mediaOf(item)
+      const id = shown && pictureOf(shown).id
+      if (id && !media.has(id)) {
+        const bytes = editor.doc.media(id)
+        if (bytes) media.set(id, { bytes, type: editor.doc.mediaType(id) ?? '' })
       }
     }
   }

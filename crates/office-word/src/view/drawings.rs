@@ -23,7 +23,7 @@ use office_engine::para::{x_in_line, Band, Ctx, Float, FragKind};
 use office_engine::pos::Path;
 use office_engine::style::TextStyle;
 use office_engine::{pos, text};
-use office_slides::view::{reflected, Area, Cast, Graphics, ShapeArt, ShapeText};
+use office_slides::view::{Boxed, Graphics, ShapeArt, ShapeText};
 
 use super::box_text::{TextArea, Turn};
 use super::drawing_edit::DrawingId;
@@ -689,8 +689,8 @@ impl<'a> Shapes<'a> {
                 props.children.retain(|n| !matches!(n, Node::Element(e) if e.in_ns(ns::A) && e.local.ends_with("Fill")));
                 props.push(Element::new(ns::A, "solidFill").with_child(Element::new(ns::A, "srgbClr").with_attr("", "val", "FFFFFF")));
             }
-            let area = Area { w, h, rot, flip_h: flips.0, flip_v: flips.1 };
-            items = on_demand::cut_out(self.doc, ctx, part, &shape, area, items.remove(0));
+            let b = Boxed { w, h, rot, flip_h: flips.0, flip_v: flips.1, ..Default::default() };
+            items = on_demand::cut_out(self.doc, ctx, self.drawn, part, &shape, b, items.remove(0));
         }
         Some(if rot != 0.0 || flips != (false, false) { vec![group(items, w, h, rot, flips)] } else { items })
     }
@@ -698,7 +698,7 @@ impl<'a> Shapes<'a> {
     /// A shape's outline and fill, drawn the way a slide's are, with its shadow behind them.
     fn outline(&mut self, ctx: &mut Ctx, part: &str, shape: &Element, w: f64, h: f64) -> Option<ShapeArt> {
         let (rot, (flip_h, flip_v)) = turned(shape.elements().find(|e| e.local == "spPr"));
-        on_demand::outline(self.doc, ctx, part, &as_slides(shape), Area { w, h, rot, flip_h, flip_v })
+        on_demand::outline(self.doc, ctx, self.drawn, part, &as_slides(shape), Boxed { w, h, rot, flip_h, flip_v, ..Default::default() })
     }
 
     /// A shape (`wps:wsp`) and its text. Called through [`on_demand::shape`], and only there.
@@ -716,7 +716,9 @@ impl<'a> Shapes<'a> {
         let mut art = self.outline(ctx, part, shape, w, h)?;
         if let Some(letters) = find("wordArt") {
             let lines = letters.attr("text").unwrap_or("").lines().map(|l| l.trim().to_string()).collect();
-            let items = word_art(ctx, lines, &art_style(letters), (0.0, 0.0, w, h), &art.casts);
+            let letters = word_art(ctx, lines, &art_style(letters), (0.0, 0.0, w, h));
+            art.items.clear();
+            let items = art.with(ctx, letters);
             return Some(vec![group(items, w, h, rot, (false, false))]);
         }
         let empty = Element::new("", "");
@@ -775,7 +777,7 @@ impl<'a> Shapes<'a> {
             let warped = props.child(ns::A, "prstTxWarp").and_then(|w| w.attr("prst")).is_some_and(|w| w != "textNoShape");
             if let Some((lines, style)) = if warped { art_of(ctx, &flow) } else { None } {
                 let (x, y) = (l + settings.insets[0] + edge, t + settings.insets[1] + edge);
-                text = word_art(ctx, lines, &style, (x, y, inner_w, inner_h), &art.casts);
+                text = word_art(ctx, lines, &style, (x, y, inner_w, inner_h));
                 if let Some(areas) = self.areas.as_mut() {
                     let turn = Turn::NONE.moved(x, y);
                     let content = content.into_owned();
@@ -788,8 +790,7 @@ impl<'a> Shapes<'a> {
                         over,
                     });
                 }
-                let mut items = art.items;
-                items.append(&mut text);
+                let items = art.with(ctx, text);
                 self.turn_areas(before_text, |t| t.turned(rot, (w / 2.0, height / 2.0)));
                 return Some(if rot == 0.0 { items } else { vec![group(items, w, height, rot, (false, false))] });
             }
@@ -836,21 +837,20 @@ impl<'a> Shapes<'a> {
             text = vec![Item::Group { x, y, w: gw, h: gh, rot, fh: false, fv: false, clip: false, id: None, items }];
         }
         // Flipping a shape leaves its text the right way round.
-        let flipped = |items: Vec<Item>| if flips != (false, false) { vec![group(items, w, height, 0.0, flips)] } else { items };
+        let flipped = |items: Vec<Item>| {
+            if flips != (false, false) && !items.is_empty() {
+                vec![group(items, w, height, 0.0, flips)]
+            } else {
+                items
+            }
+        };
         let upright = rot != 0.0 && matches!(props.attr("upright"), Some("1" | "true"));
-        let mirror = art.reflection.as_ref().map(|el| {
-            let mut all = flipped(art.items[art.behind..].to_vec());
-            all.extend(text.iter().filter(|_| !upright).cloned());
-            reflected(el, &all, &Area { w, h: height, rot, ..Area::default() }, art.line_width)
-        });
-        let mut items = flipped(art.items);
-        items.splice(0..0, mirror);
+        let inside = if upright { Vec::new() } else { flipped(std::mem::take(&mut text)) };
+        let items = flipped(art.with(ctx, inside));
         if rot == 0.0 {
-            items.extend(text);
             return Some(items);
         }
         if !upright {
-            items.append(&mut text);
             self.turn_areas(before_text, |t| t.turned(rot, (w / 2.0, height / 2.0)));
         }
         let mut out = vec![group(items, w, height, rot, (false, false))];
@@ -957,7 +957,7 @@ fn art_of(ctx: &Ctx, flow: &FlowLayout) -> Option<(Vec<String>, TextStyle)> {
 
 /// Text drawn to fill a box (left, top, width, height): each line is as tall as its share of it, from the
 /// top of the tallest letters to the bottom of the lowest, and the longest is as wide.
-fn word_art(ctx: &mut Ctx, mut lines: Vec<String>, look: &TextStyle, (x, y, w, h): (f64, f64, f64, f64), casts: &[Cast]) -> Vec<Item> {
+fn word_art(ctx: &mut Ctx, mut lines: Vec<String>, look: &TextStyle, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Item> {
     while lines.last().is_some_and(String::is_empty) {
         lines.pop();
     }
@@ -994,15 +994,7 @@ fn word_art(ctx: &mut Ctx, mut lines: Vec<String>, look: &TextStyle, (x, y, w, h
         };
         lines.iter().enumerate().filter(|(_, t)| !t.is_empty()).map(line).collect()
     };
-    let mut out = Vec::new();
-    for cast in casts {
-        let color = Rgba { alpha: 1.0, ..cast.color };
-        let shadow = TextStyle { color, stroke: look.stroke.map(|(_, w)| (color, w + 2.0 * cast.grow)), ..look.clone() };
-        let mut items = draw(&shadow);
-        items.extend(shadow.stroked().map(|s| draw(&s)).unwrap_or_default());
-        out.push(cast.layer(items, w, h));
-    }
-    out.extend(draw(look));
+    let mut out = draw(look);
     out.extend(look.stroked().map(|s| draw(&s)).unwrap_or_default());
     out
 }
@@ -1349,8 +1341,9 @@ impl<'a, 'b> Floating<'a, 'b> {
                     let rows = if t.anchor.is_some() { t.piece_in(rows).unwrap_or((0.0, 0.0)) } else { rows };
                     t.for_each_cell_in_y_range(rows.0 - t.y, rows.1 - t.y, |cell| {
                         let (dx, dy) = (t.x + cell.x + cell.look.margins[3], t.y + cell.y + cell.content_y);
-                        let w = cell.width - cell.look.margins[1] - cell.look.margins[3];
-                        let area = Frame { x: x + dx, y: y + t.y + cell.y, w, h: cell.height };
+                        let (at, w) = cell.across(rows.0 - t.y);
+                        let w = w - cell.look.margins[1] - cell.look.margins[3];
+                        let area = Frame { x: x + dx + at - cell.x, y: y + t.y + cell.y, w, h: cell.height };
                         self.flow(ctx, src, blocks, &cell.content, (x + dx, y + dy), (rows.0 - dy, rows.1 - dy), (area, true));
                     })
                 }

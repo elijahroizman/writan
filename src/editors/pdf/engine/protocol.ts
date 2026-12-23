@@ -4,6 +4,7 @@
 import type { PdfAnnotationObject } from '@embedpdf/models'
 import type { DarkPage } from '../../../engine/pageColorMap'
 import type { PageGlyphs } from '../text/model'
+import type { GlyphFontInput } from '../../../lib/pdf/client'
 
 /** Lower runs first. */
 export const Priority = {
@@ -53,6 +54,14 @@ export interface OpenResult {
   hasForm: boolean
   /** The PDF has a certificate signature that fits its bytes, so any change to them makes it invalid. */
   signed: boolean
+  /** How many files are attached to the document itself (not to a mark on a page). */
+  attachments: number
+  /** The file lets the person who opened it add and change comments. */
+  comments: boolean
+  /** The file has layers. `maybe`: it has packed objects they could be in (see Api.hasLayers). */
+  layered: 'yes' | 'maybe' | 'no'
+  /** The file was damaged: it opened with the pages that were whole, and this many others were lost. `cut`: it ended early. */
+  recovered?: { pages: number; lost: number; cut: boolean }
 }
 
 export interface GrayBitmap {
@@ -70,6 +79,10 @@ export interface Band {
   data?: ArrayBuffer
 }
 
+/** Layers shown (true) or hidden (false) by id (see Layer), unlike the file shows them when it opens. */
+export type Layers = Record<number, boolean>
+
+/** A drawing. Its size can be smaller than asked for, when a picture on the page is too big to decode at that size: stretch it to fit. */
 export interface Bitmap {
   width: number
   height: number
@@ -78,6 +91,8 @@ export interface Bitmap {
 }
 
 export interface OutlineItem {
+  /** Its place among all of the file's bookmarks, which stays when others go. */
+  id: number
   title: string
   page?: number
   y?: number
@@ -103,6 +118,32 @@ export interface Field {
   options: { label: string; selected: boolean }[]
 }
 
+/**
+ * A file attached to the PDF: to the document itself (`index`, its place in the document's
+ * list), or to a mark on a page (`key`, the page's key, and `nth`, its place among the page's marks
+ * that hold files).
+ */
+export interface AttachedFile {
+  index?: number
+  key?: number
+  nth?: number
+  name: string
+  /** In bytes, when the PDF says. */
+  size?: number
+  description?: string
+}
+
+/** A layer (optional content group): its object number, its name (several can share one), and whether it shows when the file opens. */
+export interface Layer {
+  id: number
+  /** The layers that turn off when this one is turned on. */
+  others?: number[]
+  /** The file says it can't be switched. */
+  locked?: boolean
+  name: string
+  shown: boolean
+}
+
 export interface Annot {
   id: string
   type: number
@@ -110,8 +151,45 @@ export interface Annot {
   /** Links: an internal page (0-based) or a web address. */
   link?: { page?: number; y?: number; url?: string }
   field?: Field
+  /** A file-attachment mark's file. */
+  file?: AttachedFile
+  /** Its object number, 0 when it has none (or for a link or form field). */
+  num?: number
   /** The engine's object, passed back when moving, resizing or deleting. */
   raw: PdfAnnotationObject
+}
+
+/** What the names begin with that the worker makes up for annotations without one (nameMarks). Crash recovery can't go by those: a page copied again can have other numbers. */
+export const GIVEN_NAME = 'Writan '
+
+/** Which mark on a page: its /NM, and its object number for a file that uses an /NM twice. */
+export interface MarkRef {
+  id: string
+  num?: number
+}
+
+/** What a comment says, as the file has it: each entry is absent when the mark has none. */
+export interface NoteText {
+  contents?: string
+  /** When it was changed, as a PDF date. */
+  modified?: string
+  /** The same text with formatting (/RC), which readers show instead of `contents`. */
+  rich?: string
+}
+
+export interface NewReply {
+  id: string
+  author: string
+  contents: string
+  /** As a PDF date. */
+  date: string
+}
+
+/** What removeMarks took out, to put back. */
+export interface RemovedMarks {
+  marks: MarkRef[]
+  /** Replies to those marks that stayed, and what each replied to. */
+  moved: { mark: MarkRef; to: MarkRef }[]
 }
 
 /**
@@ -162,6 +240,8 @@ export interface PageTextStats {
   imageCoverage: number
   /** Share of the page (0–1) covered by its characters; measured only on pages that are mostly a picture. */
   textCoverage: number
+  /** The files that marks on the page hold, when any. */
+  files?: AttachedFile[]
 }
 
 /** A run of characters in one format, for rebuilding the page as a Word document. */
@@ -233,14 +313,58 @@ export interface PageLayout {
   boxes: LayoutBox[]
 }
 
+/** A form field's or text box's text and how it's set (office-pdf's `TextBoxInput` says what each means). */
+export interface TextBox {
+  text: string
+  width: number
+  height: number
+  family: 'Arial' | 'Times New Roman' | 'Courier New'
+  bold: boolean
+  italic: boolean
+  size: number
+  color: string
+  align: number
+  middle: boolean
+  wrap: boolean
+  /** Draw text that doesn't fit smaller, rather than cut it off. */
+  shrink?: boolean
+  pad: number
+  comb?: number
+  selected?: number[]
+  background?: string
+  border?: string
+  borderWidth?: number
+}
+
+/** Text an edit wrote that PDFium has no font for. `PdfEngine` draws it and answers with `drawText`. */
+export interface UndrawnText {
+  /** The page's key and the annotation's id. */
+  key: number
+  id: string
+  /** Which edit it was: a drawing that comes after a newer edit is dropped. */
+  token: number
+  box: TextBox
+}
+
+export interface TextDrawing {
+  key: number
+  id: string
+  token: number
+  /** One page, the size of the box. */
+  pdf: ArrayBuffer
+}
+
 /** Methods take a page's `key` (see PageInfo), except where they take a position in the document. */
 export interface Api {
-  open(bytes: ArrayBuffer, password: string): OpenResult
+  /** With `shown`, to read what the pages show with those layers switched: content in hidden layers is left out. */
+  open(bytes: ArrayBuffer, password: string, shown?: Layers): OpenResult
   /**
    * Render `rect` (display points; whole page when omitted) at `scale` device pixels per point.
    * With `dark`, for a dark page: every color but the pictures' turned over (engine/pageColors.ts).
+   * `layers` shows (true) or hides (false) layers, unlike the file does when it opens.
+   * A whole page with a picture too big to decode at `scale` comes back smaller (see Bitmap).
    */
-  render(key: number, scale: number, rect: Box | null, dark?: DarkPage | null, highlight?: Box): Bitmap
+  render(key: number, scale: number, rect: Box | null, dark?: DarkPage | null, highlight?: Box | null, layers?: Layers | null): Bitmap
   /** Render a single-channel luminance buffer for OCR without main-thread canvas readback. */
   renderGrayscale(key: number, scale: number, rect: Box | null): GrayBitmap
   /** Every character's code, box and direction, for the selection (text/model.ts). */
@@ -264,11 +388,23 @@ export interface Api {
    */
   formFields(keys: number[]): FormFieldState[][]
   createAnnotation(key: number, annot: PdfAnnotationObject, image: ArrayBuffer | null): string
-  updateAnnotation(key: number, annot: PdfAnnotationObject): void
+  /** `was`: how it is now, to find it by when its made-up name isn't its name any more. */
+  updateAnnotation(key: number, annot: PdfAnnotationObject, was?: PdfAnnotationObject): void
   /** Remove an annotation; the returned token restores it (see restoreAnnotation). */
   removeAnnotation(key: number, annot: PdfAnnotationObject): number
   restoreAnnotation(token: number): string
-  setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number; selected?: boolean }): boolean
+  /** Change what a comment says and nothing else about the mark. Returns what it said. */
+  setNote(key: number, mark: MarkRef, text: NoteText): NoteText
+  addReply(key: number, to: MarkRef, reply: NewReply): MarkRef
+  /** Take marks off the page, with their popups. A reply to one of them then replies to what that one replied to. */
+  removeMarks(key: number, marks: MarkRef[]): RemovedMarks
+  /** Put them back exactly as they were. */
+  restoreMarks(key: number, removed: RemovedMarks): void
+  setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number; selected?: boolean }): false | 'drawn' | 'undrawn'
+  /** Draw a filled-in field everywhere it shows, and get the keys of those pages. Goes after a setField that says 'undrawn'. */
+  drawField(key: number, annot: PdfAnnotationObject): number[]
+  /** Put drawings on the annotations whose text PDFium couldn't draw. */
+  drawText(drawings: TextDrawing[]): void
   search(key: number, query: string, matchCase: boolean): Match[]
   /**
    * Matches on the first of `keys` and on as many after it as fit in a short time. `searched` is
@@ -279,7 +415,11 @@ export interface Api {
   outline(): OutlineItem[]
   rotate(keys: number[], quarterTurns: number): PageInfo[]
   move(key: number, to: number): PageInfo[]
-  duplicate(key: number): PageInfo[]
+  /**
+   * Copy a page after itself. Its form fields get names of their own: `names`, by the ones they're
+   * copied from, or new ones, which come back so a recovered document can be given the same.
+   */
+  duplicate(key: number, names?: Record<string, string>): { pages: PageInfo[]; names: Record<string, string> }
   insertBlank(at: number, width: number, height: number): PageInfo[]
   insertPdf(at: number, bytes: ArrayBuffer, password?: string): { pages: PageInfo[]; count: number }
   insertPdfs(at: number, files: { name: string; bytes: ArrayBuffer }[]): { pages: PageInfo[]; count: number }
@@ -287,9 +427,19 @@ export interface Api {
   deletePages(keys: number[]): { pages: PageInfo[]; token: number }
   restorePages(token: number): PageInfo[]
   extract(keys: number[]): ArrayBuffer
+  /** The files attached to the document itself. Those on marks come with each page's PageTextStats. */
+  attachments(): AttachedFile[]
+  /** An attached file's bytes. */
+  attachment(file: AttachedFile): ArrayBuffer
+  /** Whether the file has layers, for one whose objects are packed. */
+  hasLayers(): boolean
+  /** The document's layers, read from the file. */
+  layers(): Layer[]
+  /** Get drawings with these layers switched ready (see render), or say why that can't be done. With none switched, let go of what they needed. */
+  switchLayers(changes: Layers): void
   save(): ArrayBuffer
-  /** A copy with form fields and annotations made part of the page, so they can't be changed. */
-  flatten(saved?: ArrayBuffer): ArrayBuffer
+  /** A copy with form fields and annotations made part of the page, so they can't be changed, and the layers in `shown` switched. */
+  flatten(saved?: ArrayBuffer, shown?: Layers): ArrayBuffer
   /** Bytes of WebAssembly memory in use, for diagnostics. */
   memory(): number
 }
@@ -298,7 +448,46 @@ export type Method = keyof Api
 
 export type Request = { id: number; method: Method; args: unknown[]; priority: number } | { cancel: number }
 
-export type Response = { id: number; result?: unknown; error?: { message: string; code?: number } }
+export type Response = { id: number; result?: unknown; error?: { message: string; code?: number }; undrawn?: UndrawnText[]; blank?: string }
+
+/** A `PageFont` charset: Latin beyond Western Europe, Greek, Cyrillic and Hebrew, all in one font. */
+export const WESTERN = 0
+
+/** A font the text of a PDF needs from outside the file. */
+export interface FontWant {
+  /** WESTERN, or PDFium's number for Japanese (128), Korean (129), simplified (134) or traditional Chinese (136). */
+  charset: number
+  /** The PDF font whose text needs it, when the file doesn't say what script that is in. */
+  face?: string
+}
+
+/** A font for text whose own isn't in the file. */
+export interface PageFont {
+  /** As in `FontWant`. */
+  charset: number
+  name: string
+  /** TrueType or OpenType. */
+  data: Uint8Array
+}
+
+/** A font to have made, and the bundled font its letters are drawn in when that has them. */
+export type GlyphsWanted = Omit<GlyphFontInput, 'font'> & { family: TextBox['family'] }
+
+/** The worker asks for the computer's fonts while it opens a file; `FontAnswer` gives them. */
+export interface FontAsk {
+  ask: number
+  /** As in `FontWant`, without WESTERN: the worker has that font's address. */
+  charsets: number[]
+  /** Fonts to have made, for text in other scripts (otherScripts.ts). */
+  make: GlyphsWanted[]
+}
+
+export interface FontAnswer {
+  answer: number
+  fonts: PageFont[]
+  /** Each font of `make`, and the letters it lacks because no font has them. Empty when they couldn't be made. */
+  made: { font: Uint8Array; missing: string }[]
+}
 
 export interface Boot {
   boot: true

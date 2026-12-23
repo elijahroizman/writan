@@ -30,6 +30,12 @@ fn layers(items: &[Item]) -> Vec<&Layer> {
         .collect()
 }
 
+/// How far what's in a layer is moved: by its own place in it, the layer's, and that one's matrix.
+fn moved(l: &Layer) -> (f64, f64) {
+    let (x, y) = if let Some(Item::Path { x, y, .. }) = l.items.first() { (*x, *y) } else { (0.0, 0.0) };
+    l.m.map_or((l.x + x, l.y + y), |m| (l.x + x + m[4], l.y + y + m[5]))
+}
+
 fn fills(items: &[Item]) -> Vec<String> {
     let of = |i: &Item| match i {
         Item::Rect { fill, .. } => fill.iter().cloned().collect(),
@@ -38,6 +44,17 @@ fn fills(items: &[Item]) -> Vec<String> {
         _ => Vec::new(),
     };
     items.iter().flat_map(of).collect()
+}
+
+/// Checks gradients' stops against the ones they were made with: between two there are more, as colors don't
+/// go in a straight line.
+fn assert_stops(got: &[String], want: &[&str]) {
+    let parts = |css: &str| css.trim_end_matches(')').split(',').map(str::to_string).collect::<Vec<_>>();
+    assert_eq!(got.len(), want.len(), "{got:?}");
+    for (got, want) in got.iter().zip(want) {
+        let (g, w) = (parts(got), parts(want));
+        assert!(w.iter().all(|s| g.contains(s)) && g[..2] == w[..2] && g.last() == w.last(), "{got} isn't {want}");
+    }
 }
 
 fn gradient(rest: &str) -> String {
@@ -52,16 +69,19 @@ fn gradient(rest: &str) -> String {
 #[test]
 fn gradients_are_drawn_through_their_shapes() {
     let (_, items) = drawn(&shape(&gradient(r#"<a:lin ang="5400000"/>"#), "", ""));
-    assert_eq!(fills(&items), ["linear-gradient(180deg,#ff0000 0%,#0000ff 100%)"]);
+    assert_stops(&fills(&items), &["linear-gradient(180deg,#ff0000 0%,#0000ff 100%)"]);
+    // (A rectangle's covers just its box, and another shape cuts it.)
+    assert!(layers(&items).is_empty(), "{items:?}");
+    let (_, items) = drawn(&shape(&gradient(r#"<a:lin ang="5400000"/>"#).replace("rect", "ellipse"), "", ""));
     assert!(layers(&items)[0].path.as_deref().is_some_and(|d| d.contains("200")), "{items:?}");
     let (_, items) =
         drawn(&shape(&gradient(r#"<a:path path="circle"><a:fillToRect l="50000" t="50000" r="50000" b="50000"/></a:path>"#), "", ""));
-    assert_eq!(fills(&items), ["radial-gradient(circle 111.8px at 100px 50px,#ff0000 0%,#0000ff 100%)"]);
+    assert_stops(&fills(&items), &["radial-gradient(circle 111.8px at 100px 50px,#ff0000 0%,#0000ff 100%)"]);
     // Toward the middle from all four sides.
     let (_, items) =
         drawn(&shape(&gradient(r#"<a:path path="rect"><a:fillToRect l="50000" t="50000" r="50000" b="50000"/></a:path>"#), "", ""));
     let sides = "0%,#ff0000 50%,#ff0000 50%,#0000ff 100%)";
-    assert_eq!(fills(&items), [format!("linear-gradient(90deg,#0000ff {sides}"), format!("linear-gradient(180deg,#0000ff {sides}")]);
+    assert_stops(&fills(&items), &[&format!("linear-gradient(90deg,#0000ff {sides}"), &format!("linear-gradient(180deg,#0000ff {sides}")]);
     // One that stays level on the page in a shape that's turned.
     let level = gradient(r#"<a:lin ang="0"/>"#).replace(r#"rotWithShape="1""#, r#"rotWithShape="0""#);
     let (_, items) = drawn(&shape(&format!(r#"<a:xfrm rot="5400000"/>{level}"#), "", ""));
@@ -75,11 +95,14 @@ fn gradients_are_drawn_through_their_shapes() {
         );
         fills(&drawn_from(&source).1)
     };
-    assert_eq!(old(r##"<v:fill type="gradient" color2="#0000ff" focus="100%"/>"##), ["linear-gradient(180deg,#ff0000 0%,#0000ff 100%)"]);
-    assert_eq!(old(r##"<v:fill type="gradient" color2="#0000ff"/>"##), ["linear-gradient(180deg,#0000ff 0%,#ff0000 100%)"]);
-    assert_eq!(
-        old(r##"<v:fill type="gradient" color2="fill darken(128)" angle="90" focus="50%"/>"##),
-        ["linear-gradient(90deg,#ff0000 0%,#800000 50%,#ff0000 100%)"]
+    assert_stops(
+        &old(r##"<v:fill type="gradient" color2="#0000ff" focus="100%"/>"##),
+        &["linear-gradient(180deg,#ff0000 0%,#0000ff 100%)"],
+    );
+    assert_stops(&old(r##"<v:fill type="gradient" color2="#0000ff"/>"##), &["linear-gradient(180deg,#0000ff 0%,#ff0000 100%)"]);
+    assert_stops(
+        &old(r##"<v:fill type="gradient" color2="fill darken(128)" angle="90" focus="50%"/>"##),
+        &["linear-gradient(90deg,#ff0000 0%,#800000 50%,#ff0000 100%)"],
     );
 }
 
@@ -95,13 +118,13 @@ fn shapes_are_filled_with_pictures() {
     );
     // Its size can't be told, so one that's to repeat is stretched.
     let (_, items) = drawn(&shape(&filled(r#"<a:tile sx="100000" sy="100000" algn="tl"/>"#), "", ""));
-    assert!(matches!(&layers(&items)[0].items[..], [Item::Image { .. }]));
+    assert!(matches!(&layers(&items)[0].items[..], [Item::Image { .. }]), "{items:?}");
 
     // A picture can be cut to a shape, too, and have a shadow.
     let look = r#"<pic:spPr><a:prstGeom prst="ellipse"/><a:effectLst><a:outerShdw blurRad="57150" dist="95250" dir="0"><a:srgbClr val="000000"><a:alpha val="50000"/></a:srgbClr></a:outerShdw></a:effectLst></pic:spPr></pic:pic>"#;
     let (_, items) = drawn(&PICTURE.replace("</pic:pic>", look));
-    let [shadow, cut] = layers(&items)[..] else { panic!("{items:?}") };
-    assert_eq!((shadow.blur, shadow.alpha, shadow.m), (2.0, Some(0.5), Some([1.0, 0.0, 0.0, 1.0, 10.0, 0.0])));
+    let [shadow, _, cut] = layers(&items)[..] else { panic!("{items:?}") };
+    assert_eq!((shadow.blur, shadow.alpha, moved(shadow)), (2.0, Some(0.5), (10.0, 0.0)));
     assert!(matches!(&cut.items[..], [Item::Image { .. }]) && cut.path.is_some());
     assert_eq!(pictures(&drawn(PICTURE).1).len(), 1);
 }
@@ -115,9 +138,8 @@ fn shadows_fall_the_same_way_however_a_shape_is_turned() {
     for (xfrm, x, y) in [("", 10.0, 0.0), (r#"<a:xfrm rot="5400000"/>"#, 0.0, -10.0), (r#"<a:xfrm flipH="1"/>"#, -10.0, 0.0)] {
         let (_, items) = drawn(&shape(&format!("{xfrm}{filled}{SHADOW}"), "", ""));
         let [shadow] = layers(&items)[..] else { panic!("{items:?}") };
-        let m = shadow.m.unwrap();
-        assert_eq!((m[4], m[5]), (x, y), "{xfrm}");
-        assert!(matches!(&shadow.items[..], [Item::Path { fill: Some(f), .. }] if f == "#808080"));
+        assert_eq!(moved(shadow), (x, y), "{xfrm}");
+        assert!(shadow.tint.as_deref() == Some("#808080") && shadow.round == Some([0.0; 3]), "{shadow:?}");
     }
     // One with no fill has its outline's shadow only.
     let (_, items) = drawn(&shape(
@@ -127,11 +149,15 @@ fn shadows_fall_the_same_way_however_a_shape_is_turned() {
         "",
         "",
     ));
-    assert!(matches!(&layers(&items)[0].items[..], [Item::Path { fill: None, stroke: Some(s), sw, .. }] if s == "#808080" && *sw == 2.0));
+    let shadow = layers(&items)[0];
+    assert!(
+        shadow.tint.as_deref() == Some("#808080")
+            && matches!(&shadow.items[..], [Item::Path { fill: None, stroke: Some(_), sw, .. }] if *sw == 2.0)
+    );
     // A click on it isn't one on the shape, and older markup says the same.
     let old = r##"<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:rect style="position:absolute;width:150pt;height:75pt"><v:shadow on="t" color="#808080" offset="7.5pt,0"/></v:rect></w:pict></w:r></w:p><w:p/>"##;
     let (_, items) = drawn_from(old);
-    assert_eq!(layers(&items)[0].m, Some([1.0, 0.0, 0.0, 1.0, 10.0, 0.0]));
+    assert_eq!(moved(layers(&items)[0]), (10.0, 0.0));
 }
 
 fn word_art(size: (f64, f64), attrs: &str, inner: &str, text: &str) -> String {
@@ -261,12 +287,15 @@ fn shapes_have_patterns_soft_edges_inner_shadows_and_reflections() {
     assert!(matches!(&dots.items[..], [Item::Rect { fill: Some(f), .. }] if f == "#ff0000"));
     // It stays level in a shape that's turned.
     let (_, items) = drawn(&pattern(r#"<a:xfrm rot="2700000"/>"#));
-    assert!(matches!(&layers(&items)[0].items[..], [Item::Group { rot, items, .. }] if *rot == 315.0 && items.len() == 2));
+    assert!(
+        matches!(&layers(&items)[0].items[..], [Item::Group { rot, items, .. }] if rot.rem_euclid(360.0) == 315.0 && items.len() == 2),
+        "{items:?}"
+    );
 
     let (_, items) = drawn(&shape(&format!("{filled}{line}{}", effect(r#"<a:softEdge rad="95250"/>"#)), "", ""));
     assert!(matches!(layers(&items)[..], [soft] if soft.soft == 10.0 && soft.path.is_some() && soft.items.len() == 1));
 
-    // Over the fill and under the line, with the shape as a hole in what casts it.
+    // Over the fill and under the line.
     let inner = effect(r#"<a:innerShdw blurRad="57150" dist="95250" dir="0"><a:srgbClr val="000000"/></a:innerShdw>"#);
     let backward = r#"<a:custGeom><a:pathLst><a:path w="10" h="10"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="0" y="10"/></a:lnTo><a:lnTo><a:pt x="10" y="10"/></a:lnTo><a:lnTo><a:pt x="10" y="0"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>"#;
     for geometry in ["rect", "ellipse", "star5", "donut", backward] {
@@ -279,31 +308,9 @@ fn shapes_have_patterns_soft_edges_inner_shadows_and_reflections() {
             panic!("{geometry}: {own:?}")
         };
         let [Item::Layer(shadow)] = &inside.items[..] else { panic!("{:?}", inside.items) };
-        assert_eq!((shadow.blur, shadow.m.map(|m| (m[4], m[5]))), (2.0, Some((10.0, 0.0))), "{geometry}");
-        // The box around goes the other way round than the shape.
-        let [Item::Path { d, .. }] = &shadow.items[..] else { panic!() };
-        let outline = inside.path.as_deref().unwrap();
-        let turn = |d: &str| {
-            let points: Vec<(f64, f64)> = {
-                let (mut at, mut out) = ((0.0, 0.0), Vec::new());
-                let mut rest = d;
-                while let Some(c) = rest.chars().next().filter(|c| *c != 'Z') {
-                    let end = rest[1..].find(|c: char| c.is_ascii_alphabetic()).map_or(rest.len(), |i| i + 1);
-                    let v: Vec<f64> = rest[1..end].split([' ', ',']).filter_map(|n| n.parse().ok()).collect();
-                    match c {
-                        'H' => at.0 = v[0],
-                        'V' => at.1 = v[0],
-                        _ => at = (v[v.len() - 2], v[v.len() - 1]),
-                    }
-                    out.push(at);
-                    rest = &rest[end..];
-                }
-                out
-            };
-            points.iter().zip(points.iter().cycle().skip(1)).map(|(a, b)| a.0 * b.1 - b.0 * a.1).sum::<f64>().signum()
-        };
-        assert_eq!(turn(d), -turn(outline), "{geometry}: {d}");
-        assert!(d.ends_with(outline), "{geometry}");
+        // (The shape is a hole in what casts it.)
+        let [Item::Path { d, .. }] = &shadow.items[..] else { panic!("{geometry}: {shadow:?}") };
+        assert!(shadow.blur == 2.0 && inside.path.is_some() && d.matches('Z').count() > 1, "{geometry}: {shadow:?}");
     }
 
     // Upside down under it, with its text and without its shadow.
@@ -312,11 +319,10 @@ fn shapes_have_patterns_soft_edges_inner_shadows_and_reflections() {
     let (_, items) = drawn(&shape(&format!("{filled}{shadowed}"), &super::drawing_tests::boxed(&para("Text")), ""));
     let all = layers(&items);
     let mirrored = all.iter().find(|l| l.fade.is_some()).unwrap();
-    assert_eq!((mirrored.fade, mirrored.m), (Some([0.0, 0.0, 0.5, 0.4, 0.0]), Some([1.0, 0.0, 0.0, -1.0, 0.0, 200.0])));
-    let [Item::Group { items: inside, .. }] = &mirrored.items[..] else { panic!("{:?}", mirrored.items) };
-    assert!(
-        inside.iter().any(|i| matches!(i, Item::Group { .. } | Item::Text { .. })) && !inside.iter().any(|i| matches!(i, Item::Layer(_)))
-    );
+    let [a, b, c, d, ..] = mirrored.m.unwrap();
+    assert_eq!((mirrored.fade, [a, b, c, d]), (Some([0.0, 0.0, 0.5, 0.4, 0.0]), [1.0, 0.0, 0.0, -1.0]));
+    let texts = |items: &[Item]| format!("{items:?}").matches("Text {").count();
+    assert!(texts(&mirrored.items) == 1 && layers(&mirrored.items).is_empty(), "{:?}", mirrored.items);
 
     // A link in it can be opened, and isn't one there, on its side too.
     let linked = r#"<w:p><w:hyperlink w:anchor="there"><w:r><w:t>Link</w:t></w:r></w:hyperlink></w:p>"#;

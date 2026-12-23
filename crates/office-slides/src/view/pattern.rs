@@ -1,10 +1,11 @@
-//! Pattern fills (`a:pattFill`): two colors in an 8 by 8 pattern, repeated.
+//! Pattern fills: two colors in an 8 by 8 pattern, repeated.
 
-use office_core::drawing::{Color, Rgb};
+use office_core::drawing::{Color, Rgba};
 use office_core::xml::{ns, Element};
 use office_engine::display::{r, Item, Layer};
 
 use super::fills::{themed, Area};
+use super::outline::text;
 use super::text::Paint;
 
 /// DrawingML's patterns, a byte for each row and its highest bit at the left. They're the hatches of
@@ -75,56 +76,87 @@ const DOT: f64 = 4.0 / 3.0;
 /// tiles that don't end on a whole one.
 const TIMES: usize = 3;
 
-/// The pattern `xml` names over a box, or `None` when there's none by that name. It stays level on the page
-/// when the shape turns. `with` is the color a theme's is used with.
-pub fn pattern(paint: &Paint, xml: &Element, with: Option<&Color>, a: &Area) -> Option<Vec<Item>> {
-    let name = xml.attr("prst")?;
-    let dots = &PATTERNS[PATTERNS.binary_search_by_key(&name, |(n, _)| n).ok()?].1;
-    let color = |which: &str, none: Rgb| {
-        let own = xml.child(ns::A, which).and_then(Color::in_drawingml).unwrap_or_else(|| Color::rgb(none));
-        Some(paint.color(&themed(own, with)).css())
-    };
-    // (Turned back, it has to cover the corners of the shape.)
-    let (sin, cos) = a.rot.to_radians().sin_cos();
-    let (w, h) = ((a.w * cos).abs() + (a.h * sin).abs(), (a.w * sin).abs() + (a.h * cos).abs());
-    let (w, h) = (r(w), r(h));
-    let fill = |color: Option<String>| Item::Rect { x: 0.0, y: 0.0, w, h, fill: color };
-    let front = Layer {
-        w,
-        h,
-        path: Some(outline(dots)),
-        tile: r((8 * TIMES) as f64 * DOT),
-        items: vec![fill(color("fgClr", Rgb::BLACK))],
-        ..Default::default()
-    };
-    let items = vec![fill(color("bgClr", Rgb(255, 255, 255))), Item::Layer(Box::new(front))];
-    if a.rot == 0.0 {
-        return Some(items);
-    }
-    let (x, y) = (r((a.w - w) / 2.0), r((a.h - h) / 2.0));
-    Some(vec![Item::Group { x, y, w, h, rot: r((-a.rot).rem_euclid(360.0)), fh: false, fv: false, clip: false, id: None, items }])
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pattern {
+    dots: [u8; 8],
+    front: Rgba,
+    back: Rgba,
 }
 
-/// The dots of a tile as an outline.
-fn outline(dots: &[u8; 8]) -> String {
-    let mut out = String::new();
-    let size = 8 * TIMES;
-    let at = |v: usize| r(v as f64 * DOT);
-    for y in 0..size {
-        let on = |x: usize| x < size && dots[y % 8] & (0x80 >> (x % 8)) != 0;
-        let mut x = 0;
-        while x < size {
-            let from = x;
-            while on(x) {
-                x += 1;
-            }
-            if x > from {
-                out += &format!("M{} {}H{}V{}H{}Z", at(from), at(y), at(x), at(y + 1), at(from));
-            }
-            x += 1;
+impl Pattern {
+    /// Reads an `a:pattFill`. `with` is the color a theme's is used with.
+    pub fn parse(paint: &Paint, xml: &Element, with: Option<&Color>) -> Option<Pattern> {
+        let name = xml.attr("prst")?;
+        let dots = PATTERNS[PATTERNS.binary_search_by_key(&name, |(n, _)| n).ok()?].1;
+        let color = |which: &str, none: &str| {
+            let own = xml
+                .child(ns::A, which)
+                .and_then(Color::in_drawingml)
+                .unwrap_or_else(|| Color::rgb(office_core::drawing::Rgb::parse(none).unwrap()));
+            paint.color(&themed(own, with))
+        };
+        Some(Pattern { dots, front: color("fgClr", "000000"), back: color("bgClr", "FFFFFF") })
+    }
+
+    pub fn shaded(&self, shade: impl Fn(Rgba) -> Rgba) -> Pattern {
+        Pattern { dots: self.dots, front: shade(self.front), back: shade(self.back) }
+    }
+
+    /// One color for all of it: as it looks from far away.
+    pub fn average(&self) -> Rgba {
+        let share = self.dots.iter().map(|d| d.count_ones()).sum::<u32>() as f64 / 64.0;
+        let mix = |a: f64, b: f64| b + (a - b) * share;
+        let ch = |a: u8, b: u8| mix(a as f64, b as f64).round() as u8;
+        let (f, b) = (self.front, self.back);
+        Rgba {
+            rgb: office_core::drawing::Rgb(ch(f.rgb.0, b.rgb.0), ch(f.rgb.1, b.rgb.1), ch(f.rgb.2, b.rgb.2)),
+            alpha: mix(f.alpha, b.alpha),
         }
     }
-    out
+
+    /// The pattern over `a`, and whether it reaches past it. It stays level when the shape turns.
+    pub fn items(&self, a: &Area) -> (Vec<Item>, bool) {
+        if a.turned() {
+            (vec![a.level(|a| self.over(a))], true)
+        } else {
+            (self.over(a), false)
+        }
+    }
+
+    fn over(&self, a: &Area) -> Vec<Item> {
+        let fill = |x: f64, y: f64, c: Rgba| Item::Rect { x: r(x), y: r(y), w: r(a.w), h: r(a.h), fill: Some(c.css()) };
+        let front = Layer {
+            x: r(a.x),
+            y: r(a.y),
+            w: r(a.w),
+            h: r(a.h),
+            path: Some(self.outline()),
+            tile: (8 * TIMES) as f64 * DOT,
+            items: vec![fill(0.0, 0.0, self.front)],
+            ..Default::default()
+        };
+        vec![fill(a.x, a.y, self.back), Item::Layer(Box::new(front))]
+    }
+
+    /// The dots of a tile as an outline.
+    fn outline(&self) -> String {
+        let mut out = String::new();
+        for y in 0..8 * TIMES {
+            let on = |x: usize| x < 8 * TIMES && self.dots[y % 8] & (0x80 >> (x % 8)) != 0;
+            let mut x = 0;
+            while x < 8 * TIMES {
+                let from = x;
+                while on(x) {
+                    x += 1;
+                }
+                if x > from {
+                    out += &text("M~ ~H~V~H~Z", &[from, y, x, y + 1, from].map(|v| v as f64 * DOT), &[]);
+                }
+                x += 1;
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]
@@ -132,10 +164,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn patterns_are_found_by_name_and_drawn_in_whole_pixels() {
+    fn patterns_can_be_found_by_name() {
         assert!(PATTERNS.windows(2).all(|p| p[0].0 < p[1].0));
-        let at = |name: &str| outline(&PATTERNS.iter().find(|p| p.0 == name).unwrap().1);
-        assert_eq!(at("horz"), "M0 0H32V1.33H0ZM0 10.67H32V12H0ZM0 21.33H32V22.67H0Z");
-        assert_eq!(at("pct5").matches('M').count(), 2 * 9);
+        let black = Rgba { rgb: office_core::drawing::Rgb::BLACK, alpha: 1.0 };
+        let white = Rgba { rgb: office_core::drawing::Rgb(255, 255, 255), alpha: 1.0 };
+        let at = |name: &str| {
+            let dots = PATTERNS.iter().find(|p| p.0 == name).unwrap().1;
+            Pattern { dots, front: black, back: white }
+        };
+        assert_eq!(at("horz").outline(), "M0 0H32V1.33H0ZM0 10.67H32V12H0ZM0 21.33H32V22.67H0Z");
+        assert!(at("pct5").outline().starts_with("M0 0H1.33V1.33H0ZM10.67 0H12V1.33H10.67Z"));
+        assert_eq!(at("pct5").outline().matches('M').count(), 2 * 9);
+        assert_eq!(at("pct50").average().rgb.0, 128);
     }
 }

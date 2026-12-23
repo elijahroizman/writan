@@ -86,12 +86,27 @@ export function pageColor(css: string, role: PageRole, dark = current): string {
 // rectangle's background, a line's border or stroke, and a path's fill and stroke. Text colors
 // are classes (the style sheet's). Characters in text and links are escaped, so `"` only ever
 // closes an attribute and `<` only ever opens an element.
-// A path marked `ik` is an equation's glyphs, so its fill is text.
-const COLORS = /(<div class="rc" style="[^"]*;background:)([^"<>]*)(")|(<div class="ln-[hv]" style="[^"]*;border-(?:top|left):[\d.]+px [a-z]+ )([^"<>]*)(")|(<path class="ik" fill=")([^"<>]*)(")|( fill=")([^"<>]*)(")|( stroke=")([^"<>]*)(")/g
+// A path marked `ik` is an equation's glyphs, so its fill is text; a rectangle marked `ik` is what a
+// line is filled with; a path marked `sh` is all shadow, its stroke too. Text says its
+// color itself only in a shadow, which text is drawn over, and so does a box
+// that's all shadow. A shadow that's a picture has its color in its
+// SVG or, for one made here (shadows.ts), after its URL; `media` gives the URL of another. Text filled
+// with a gradient has that behind it.
+const COLORS = /(url\(')blob:[^'#]*#(shadow:)([0-9a-f]{6})([^']*)('\))|(<div class="rc" style="[^"]* color=%22%23)([0-9a-f]{6})(%22)|(<span class="[^"]*" style="[^"]*;color:)([^";]*)(;background:none")|(<span class="[^"]*" style="[^"]*;color:transparent;background:)([^"]*?\))( -?[\d.]+px [^"]*;-webkit-background-clip:text")|(<path class="sh" fill=")([^"<>]*)(" d="[^"]*" stroke=")([^"<>]*)(")|(<div class="rc" style="[^"]*;(?:background|color):)([^"<>]*)(")|(<div class="rc ik" style="[^"]*;background:)([^"<>]*)(")|(<div class="ln-[hv]" style="[^"]*;border-(?:top|left):[\d.]+px [a-z]+ )([^"<>]*)(")|(<path class="ik" fill=")([^"<>]*)(")|( fill=")([^"<>]*)(")|( stroke=")([^"<>]*)(")/g
 
-function mapAll(html: string, dark: DarkPage, lines: PageRole): string {
-  return html.replace(COLORS, (all, bgA, bg, bgZ, lineA, line, lineZ, inkA, ink, inkZ, fillA, fill, fillZ, strokeA, stroke, strokeZ) => {
+function mapAll(html: string, dark: DarkPage, lines: PageRole, media?: (id: string) => string | undefined): string {
+  return html.replace(COLORS, (all, madeA, kind, made, look, madeZ, drawnA, drawn, drawnZ, castA, cast, castZ, textA, text, textZ, shA, sh, shB, edge, shZ, bgA, bg, bgZ, barA, bar, barZ, lineA, line, lineZ, inkA, ink, inkZ, fillA, fill, fillZ, strokeA, stroke, strokeZ) => {
+    if (madeA) {
+      const id = kind + pageColor(`#${made}`, 'fill', dark as typeof current).slice(1) + look
+      const url = media?.(id)
+      return url ? `${madeA}${url}#${id}${madeZ}` : all
+    }
+    if (drawnA) return drawnA + pageColor(`#${drawn}`, 'fill', dark as typeof current).slice(1) + drawnZ
+    if (castA) return castA + pageColor(cast, 'fill', dark as typeof current) + castZ
+    if (textA) return textA + pageColor(text, 'ink', dark as typeof current) + textZ
+    if (shA) return shA + pageColor(sh, 'fill', dark as typeof current) + shB + pageColor(edge, 'fill', dark as typeof current) + shZ
     if (bgA) return bgA + pageColor(bg, 'fill', dark as typeof current) + bgZ
+    if (barA) return barA + pageColor(bar, 'ink', dark as typeof current) + barZ
     if (lineA) return lineA + pageColor(line, lines, dark as typeof current) + lineZ
     if (inkA) return inkA + pageColor(ink, 'ink', dark as typeof current) + inkZ
     if (fillA) return fillA + pageColor(fill, 'fill', dark as typeof current) + fillZ
@@ -109,9 +124,9 @@ const CHART_ID = ' data-id="chart">'
  * what straight lines are: borders in Word and Excel, but on a slide a white one may be drawn over
  * a dark shape, so there they're ink.
  */
-export function darkHtml(html: string, dark = current, lines: 'border' | 'ink' = 'border'): string {
+export function darkHtml(html: string, dark = current, lines: 'border' | 'ink' = 'border', media?: (id: string) => string | undefined): string {
   if (!dark) return html
-  if (!html.includes(CHART_ID)) return mapAll(html, dark, lines)
+  if (!html.includes(CHART_ID)) return mapAll(html, dark, lines, media)
   let out = ''
   let at = 0
   for (;;) {
@@ -131,10 +146,10 @@ export function darkHtml(html: string, dark = current, lines: 'border' | 'ink' =
       }
     }
     if (start < at || end <= start) break
-    out += mapAll(html.slice(at, start), dark, lines) + html.slice(start, end)
+    out += mapAll(html.slice(at, start), dark, lines, media) + html.slice(start, end)
     at = end
   }
-  return out + mapAll(html.slice(at), dark, lines)
+  return out + mapAll(html.slice(at), dark, lines, media)
 }
 
 /**
