@@ -200,6 +200,80 @@ fn table_gradients_and_svg_vectors() {
     assert!(loaded(&bytes).extract_text(&[1]).unwrap().contains("Kept"));
 }
 
+#[test]
+fn radial_gradients_outlines_and_gradient_lines() {
+    let fill = |fill: &str| json!({"t":"rect","x":0,"y":0,"w":80,"h":40,"fill":fill});
+    let p = page(json!([
+        fill("radial-gradient(circle 44.72px at 40px 20px,#ff0000 0%,#0000ff 100%)"),
+        {"t":"group","x":10,"y":50,"w":80,"h":40,"path":"M0 0L80 0L40 40Z","items":[fill("radial-gradient(ellipse 40px 20px at 50% 50%,rgba(255, 0, 0, 0.5) 0%,#0000ff 100%)")]},
+        {"t":"group","x":10,"y":100,"w":80,"h":40,"path":"M5 5L75 5L75 35Z","sw":3,"dash":"dash","items":[fill("linear-gradient(90deg,rgba(255, 0, 0, 0.5) 0%,#0000ff 100%)")]}
+    ]));
+    let bytes = render_document_to_pdf(&doc(vec![p], json!([])), &HashMap::new(), &fonts()).unwrap();
+    let pdf = loaded(&bytes);
+    let first = pdf.get_pages()[&1];
+    let shades: Vec<_> = pdf.objects.values().filter_map(|o| o.as_dict().ok()?.get(b"ShadingType").ok()?.as_i64().ok()).collect();
+    // The clear ones have a second for how clear they are.
+    assert_eq!((shades.iter().filter(|t| **t == 3).count(), shades.iter().filter(|t| **t == 2).count()), (3, 2), "{shades:?}");
+    // All three have the same colors, and the clear ones are as clear as each other.
+    let ramps =
+        pdf.objects.values().filter(|o| o.as_dict().is_ok_and(|d| d.get(b"FunctionType").is_ok_and(|t| t.as_i64().is_ok_and(|t| t == 3))));
+    assert_eq!(ramps.count(), 2);
+    let operations = ops(&pdf, first);
+    assert!(operations.iter().any(|o| o.operator == "W") && operations.iter().any(|o| o.operator == "Do"));
+    // One mask for each clear gradient (the line's is in its own drawing), and one for the line.
+    let masks = pdf.objects.values().filter(|o| o.as_dict().is_ok_and(|d| d.has(b"SMask"))).count();
+    assert_eq!(masks, 3);
+    maybe_save("gradients.pdf", &bytes);
+}
+
+#[test]
+fn text_in_a_gradient_stays_text() {
+    let word = |ink: &str, y: i32| json!({"t":"group","x":10,"y":y,"w":180,"h":40,"ink":[ink, 8],"items":[{"t":"text","x":8,"y":28,"w":0,"s":0,"text":"Words"}]});
+    let p = page(json!([
+        word("linear-gradient(90deg,#ff0000 0%,#0000ff 100%)", 10),
+        word("linear-gradient(180deg,#ff0000 0%,rgba(0, 0, 255, 0) 100%)", 60),
+        {"t":"text","x":10,"y":130,"w":0,"s":0,"text":"plain"}
+    ]));
+    let styles = json!([{"font":"24px Arial","color":"#010203","decoration":"underline","smallCaps":false}]);
+    let bytes = render_document_to_pdf(&doc(vec![p], styles), &HashMap::new(), &fonts()).unwrap();
+    let pdf = loaded(&bytes);
+    let text = pdf.extract_text(&[1]).unwrap();
+    assert!(text.matches("Words").count() == 2 && text.contains("plain"), "{text}");
+    let operations = ops(&pdf, pdf.get_pages()[&1]);
+    // Its letters and its line are in the gradient, and only while it's drawn.
+    assert_eq!(operations.iter().filter(|o| o.operator == "scn").count(), 2);
+    assert_eq!(operations.iter().filter(|o| o.operator == "SCN").count(), 2);
+    let masks = pdf.objects.values().filter(|o| o.as_dict().is_ok_and(|d| d.has(b"SMask"))).count();
+    assert_eq!(masks, 1, "one of them fades out");
+    maybe_save("text-gradient.pdf", &bytes);
+}
+
+#[test]
+fn tiles_and_see_through_groups() {
+    let tile = |x: i32| json!({"t":"tile","x":x,"y":10,"w":100,"h":50,"media":"m","tx":-4,"tw":20,"th":10});
+    let p = page(json!([
+        tile(0),
+        {"t":"group","x":10,"y":70,"w":120,"h":60,"alpha":0.4,"items":[tile(5), {"t":"rect","x":0,"y":0,"w":60,"h":30,"fill":"#ff0000"}]},
+        {"t":"group","x":10,"y":140,"w":60,"h":30,"path":"M0 0H1V1H0Z","tile":8,"items":[{"t":"rect","x":0,"y":0,"w":60,"h":30,"fill":"#00f"}]}
+    ]));
+    let media = HashMap::from([("m".to_string(), JPEG.to_vec())]);
+    let bytes = render_document_to_pdf(&doc(vec![p], json!([])), &media, &fonts()).unwrap();
+    let pdf = loaded(&bytes);
+    let patterns: Vec<_> = pdf
+        .objects
+        .values()
+        .filter_map(|o| o.as_stream().ok())
+        .filter(|s| s.dict.get(b"PatternType").is_ok())
+        .map(|s| s.dict.get(b"Matrix").unwrap().as_array().unwrap().iter().map(|v| v.as_float().unwrap()).collect::<Vec<_>>())
+        .collect();
+    assert_eq!(patterns.len(), 3);
+    // On the page it's placed on the page; in the group's own drawing, in that.
+    assert!(patterns.contains(&vec![1.25, 0., 0., -0.75, -1., 164.5]), "{patterns:?}");
+    assert!(patterns.iter().any(|m| m[0] == 1. && m[3] == 1. && (m[4] - 1.).abs() < 0.01 && (m[5] - 10.).abs() < 0.01), "{patterns:?}");
+    assert!(ops(&pdf, pdf.get_pages()[&1]).iter().any(|o| o.operator == "scn"));
+    maybe_save("tiles.pdf", &bytes);
+}
+
 fn as_hex(s: &str) -> String {
     s.encode_utf16().map(|u| format!("{u:04X}")).collect()
 }
@@ -965,4 +1039,16 @@ fn deflated_tiff_strips_validate_size_and_preserve_bytes() {
         blob[4..12].fill(255);
         assert!(render(&blob).is_err());
     }
+}
+
+#[test]
+fn outlines_give_each_letter_and_say_when_a_font_has_none() {
+    let fonts = fonts();
+    let pack: HashMap<&str, &[u8]> = fonts.iter().map(|(k, v)| (k.as_str(), v.as_slice())).collect();
+    let ask = |font: &str, text: &str| serde_json::from_value(json!({"font": font, "text": text})).unwrap();
+    let out = office_pdf::text_outlines(&[ask("1000px Calibri", "il"), ask("1000px Calibri", "\u{827a}")], &pack);
+    let il = out[0].as_ref().unwrap();
+    assert_eq!(il.d.matches('G').count(), 2);
+    assert!((il.width - 459.0).abs() < 2.0, "{}", il.width);
+    assert!(out[1].is_none());
 }
