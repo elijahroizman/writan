@@ -48,6 +48,7 @@ const all = [
   'tests/stress/ui/image-formats.mjs',
   'tests/stress/ui/pdf-photo-pages.mjs',
   'tests/stress/ui/pdf-jpx-small.mjs',
+  'tests/stress/ui/pdf-nap.mjs',
   'tests/stress/ui/latex-math.mjs',
   'tests/stress/ui/image-set.mjs',
   'tests/stress/ui/new-presentation.mjs',
