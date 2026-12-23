@@ -9,6 +9,7 @@ mod write;
 pub use read::{diagram_frames, read, read_part_frames, read_single_slide, shape_frame};
 pub use write::write;
 
+use crate::drawing::Xfrm;
 use crate::opc::{rels::kind, Package};
 use crate::xml::{ns, Element};
 
@@ -39,6 +40,36 @@ pub fn chart_element_mut(frame: &mut Element) -> Option<&mut Element> {
         .child_mut(ns::A, "graphicData")?
         .elements_mut()
         .find(|e| e.is(ns::C, "chart") || e.is(ns::CX, "chart"))
+}
+
+/// Where a shape of any kind says it is: in its own `xfrm`, or its properties'.
+fn xfrm(shape: &Element) -> Option<&Element> {
+    shape.elements().find_map(|e| if e.local == "xfrm" { Some(e) } else { e.child(ns::A, "xfrm") })
+}
+
+/// The box of an object kept as markup: of the picture shown for it, when it's wrapped with one.
+fn raw_box(xml: &Element) -> Option<Xfrm> {
+    let shown = if xml.in_ns(ns::MC) { xml.child(ns::MC, "Fallback")?.elements().next()? } else { xml };
+    xfrm(shown).map(Xfrm::parse)
+}
+
+fn xfrm_mut(shape: &mut Element) -> Option<&mut Element> {
+    shape.elements_mut().find_map(|e| if e.local == "xfrm" { Some(e) } else { e.child_mut(ns::A, "xfrm") })
+}
+
+/// The equations PowerPoint keeps in the text under `el` (`a14:m`). One in an `mc:AlternateContent` of
+/// its own, as Writan writes them, isn't among them.
+fn equations(el: &Element) -> Vec<&Element> {
+    fn walk<'a>(el: &'a Element, out: &mut Vec<&'a Element>) {
+        if el.is(ns::A14, "m") {
+            out.push(el);
+        } else if !el.in_ns(ns::MC) {
+            el.elements().for_each(|e| walk(e, out));
+        }
+    }
+    let mut out = Vec::new();
+    walk(el, &mut out);
+    out
 }
 
 /// Resolves a chart's slide-local id without following an external relationship.

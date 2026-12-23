@@ -18,6 +18,7 @@ use office_engine::text;
 
 use super::art::{Art, ArtSet};
 use super::letters::Looks;
+use super::math::{self, Equations};
 
 pub(crate) const LVL_NAMES: [&str; 9] = ["lvl1pPr", "lvl2pPr", "lvl3pPr", "lvl4pPr", "lvl5pPr", "lvl6pPr", "lvl7pPr", "lvl8pPr", "lvl9pPr"];
 
@@ -159,6 +160,7 @@ pub struct TextFlow {
     pub flow: FlowLayout,
     /// Each column's stretch of the flow (from and to), and its left edge. Never empty.
     pub columns: Vec<(f64, f64, f64)>,
+    pub equations: Equations,
 }
 
 /// Where in `flow` the columns after the first start, of `n` that are `room` high: at the first line
@@ -215,7 +217,7 @@ impl TextFlow {
             columns.last_mut().unwrap().1 = y;
             columns.push((y, f64::MAX, left(columns.len())));
         }
-        TextFlow { flow, columns }
+        TextFlow { flow, columns, equations: Equations::default() }
     }
 
     /// The tallest column's height.
@@ -539,6 +541,7 @@ pub fn layout_body(
     width: f64,
     caret: Option<usize>,
     mut looks: Option<&mut Looks>,
+    mut equations: Option<&mut Equations>,
 ) -> FlowLayout {
     let (_, width) = body.column_size(width);
     let mut blocks = Vec::with_capacity(paragraphs.len());
@@ -567,6 +570,8 @@ pub fn layout_body(
             i == 0,
             caret == Some(i),
             looks.as_deref_mut(),
+            (&Path::top(i as u32), width),
+            equations.as_deref_mut(),
         );
         let layout = cache.layout_by_key(ctx, &spec, width);
         blocks.push(BlockBox::Para(ParaBox {
@@ -582,7 +587,9 @@ pub fn layout_body(
     FlowLayout { blocks, height, ..Default::default() }
 }
 
-/// One paragraph's spec with nothing inherited but `runs` (text in a table cell).
+/// One paragraph's spec with nothing inherited but `runs` (text in a table cell). `at` is where it is,
+/// and how wide.
+#[allow(clippy::too_many_arguments)]
 pub fn cell_spec(
     ctx: &mut Ctx,
     paint: &Paint,
@@ -590,6 +597,8 @@ pub fn cell_spec(
     runs: &[RunProps],
     text_color: Option<&Color>,
     looks: Option<&mut Looks>,
+    at: (&Path, f64),
+    equations: &mut Equations,
 ) -> ParaSpec {
     let body = Body { insets: [0.0; 4], ..Body::default() };
     let mut pp = p.props.clone();
@@ -597,7 +606,25 @@ pub fn cell_spec(
     let own = p.origin.get().and_then(|o| o.child(ns::A, "pPr"));
     let levels: Vec<&Element> = own.into_iter().collect();
     let bullet = bullet_of(&levels);
-    para_spec(ctx, paint, &body, p, &pp, runs, &levels, &bullet, &mut [0; 9], &mut None, 0, text_color, true, false, looks)
+    para_spec(
+        ctx,
+        paint,
+        &body,
+        p,
+        &pp,
+        runs,
+        &levels,
+        &bullet,
+        &mut [0; 9],
+        &mut None,
+        0,
+        text_color,
+        true,
+        false,
+        looks,
+        at,
+        Some(equations),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -617,8 +644,12 @@ fn para_spec(
     first: bool,
     caret: bool,
     mut looks: Option<&mut Looks>,
+    (at, width): (&Path, f64),
+    mut equations: Option<&mut Equations>,
 ) -> ParaSpec {
     let scale = body.font_scale;
+    let px = |e: Option<Emu>| e.map(emu_px).unwrap_or(0.0);
+    let room = if body.wrap { (width - px(pp.indent_start) - px(pp.indent_end)).max(1.0) } else { f64::MAX };
     let inherited_spacing = levels.iter().rev().find_map(|l| letter_spacing(l.child(ns::A, "defRPr")?));
     let casts = |p: &Element| p.child(ns::A, "effectLst").map(|_| super::effects::of_text(paint, p));
     let inherited_shadow = levels.iter().rev().find_map(|l| casts(l.child(ns::A, "defRPr")?)).flatten();
@@ -665,6 +696,7 @@ fn para_spec(
     let mut run_i = 0;
     let mut field_i = p.runs().count();
     let mut first_look = None;
+    let mut display_math = None;
     for (i, inline) in p.content.iter().enumerate() {
         let (start, end) = flat.spans[i];
         match inline {
@@ -699,6 +731,21 @@ fn para_spec(
             office_core::model::Inline::Break { .. } => items.push(Item { start, end, kind: ItemKind::Break(mark) }),
             office_core::model::Inline::Image(_) => items.push(Item { start, end, kind: ItemKind::Hidden }),
             office_core::model::Inline::Raw { xml } => {
+                if let Some((equation, all)) = math::equation(xml).zip(equations.as_deref_mut()) {
+                    let props = runs.get(field_i).cloned().unwrap_or_else(|| {
+                        let mut props = first_props.clone();
+                        props.overlay(&math::run_props(equation));
+                        props
+                    });
+                    field_i += 1;
+                    let style = style_of(ctx, &props, Link::No, None, (0, None));
+                    let (px, color) = (ctx.styles.get(style).full_px, ctx.styles.get(style).color);
+                    if let Some((width, height, depth)) = all.place(paint, (at, i as u32), equation, px, room, color) {
+                        display_math = math::display_align(equation);
+                        items.push(Item { start, end, kind: ItemKind::Object { width, height, depth, inline: i as u32 } });
+                        continue;
+                    }
+                }
                 // Fields (slide number, date) show their text.
                 let mut shown: String = xml.descendant(ns::A, "t").map(|t| t.text()).unwrap_or_default();
                 let mut style = mark;
@@ -764,7 +811,8 @@ fn para_spec(
         *prev_level = Some(level);
     }
 
-    let px = |e: Option<Emu>| e.map(emu_px).unwrap_or(0.0);
+    // An equation set apart keeps to its own place, unless there's text beside it.
+    let display_math = display_math.filter(|_| !items.iter().any(|i| matches!(i.kind, ItemKind::Text(_) | ItemKind::Atomic { .. })));
     let size_px = first_props.size.map(|s| s.points() * 96.0 / 72.0).unwrap_or(DEFAULT_PX) * scale;
     // Spacing in points, which shrinking the text to fit leaves alone, or as a share of a line.
     let line = size_px * LINE_EM;
@@ -779,12 +827,12 @@ fn para_spec(
     ParaSpec {
         text: flat.text,
         items,
-        align: match pp.align {
+        align: display_math.unwrap_or(match pp.align {
             Some(Align::Center) => para::Align::Center,
             Some(Align::Right) => para::Align::Right,
             Some(Align::Justify | Align::Distribute) => para::Align::Justify,
             _ => para::Align::Left,
-        },
+        }),
         // DrawingML's `algn` names sides, and `marL` is the start margin.
         rtl: pp.rtl == Some(true),
         indent_start: px(pp.indent_start),

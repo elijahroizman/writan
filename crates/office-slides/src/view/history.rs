@@ -125,8 +125,10 @@ impl SlidesView {
             }
             // Markup that points into the version's file can't come; the model is written anew.
             for_each_origin(f, &mut |o: &mut Origin| {
-                if o.get().is_some_and(names_parts) {
-                    *o = Origin::default();
+                if let Some(mut el) = o.get().filter(|el| names_parts(el)).cloned() {
+                    // All that does so in a shape with an equation is the old picture of it.
+                    el.remove_children(ns::MC, "AlternateContent");
+                    *o = if names_parts(&el) { Origin::default() } else { Origin::new(el) };
                 }
             });
             strip_raw_rel_attrs(f);
