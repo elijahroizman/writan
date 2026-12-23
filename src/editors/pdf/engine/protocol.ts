@@ -91,6 +91,8 @@ export interface Bitmap {
 }
 
 export interface OutlineItem {
+  /** Its place among all of the file's bookmarks, which stays when others go. */
+  id: number
   title: string
   page?: number
   y?: number
@@ -156,6 +158,9 @@ export interface Annot {
   /** The engine's object, passed back when moving, resizing or deleting. */
   raw: PdfAnnotationObject
 }
+
+/** What the names begin with that the worker makes up for annotations without one (nameMarks). Crash recovery can't go by those: a page copied again can have other numbers. */
+export const GIVEN_NAME = 'Writan '
 
 /** Which mark on a page: its /NM, and its object number for a file that uses an /NM twice. */
 export interface MarkRef {
@@ -383,7 +388,8 @@ export interface Api {
    */
   formFields(keys: number[]): FormFieldState[][]
   createAnnotation(key: number, annot: PdfAnnotationObject, image: ArrayBuffer | null): string
-  updateAnnotation(key: number, annot: PdfAnnotationObject): void
+  /** `was`: how it is now, to find it by when its made-up name isn't its name any more. */
+  updateAnnotation(key: number, annot: PdfAnnotationObject, was?: PdfAnnotationObject): void
   /** Remove an annotation; the returned token restores it (see restoreAnnotation). */
   removeAnnotation(key: number, annot: PdfAnnotationObject): number
   restoreAnnotation(token: number): string
