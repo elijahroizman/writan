@@ -2,7 +2,7 @@
 //! ([`super::units`]), or with the rest of a header, footer, note or cell. Text in a frame
 //! (`w:framePr`) is laid out as a table that floats with one cell.
 
-use office_core::model::{Block, Document, Table};
+use office_core::model::{Block, Document, Paragraph, Table};
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::floats::TableFloat;
@@ -169,14 +169,17 @@ impl Frames<'_> {
     /// Where the frame a block is in goes, by its style and its own markup, if it's in one. A content
     /// control is in one when all its paragraphs are.
     pub(super) fn of(&self, block: &Block) -> Option<FrameProps> {
-        let p = match block {
-            Block::Paragraph(p) => p,
+        match block {
+            Block::Paragraph(p) => self.of_para(p),
             Block::Raw { preview, .. } => {
                 let first = self.of(preview.first()?)?;
-                return preview[1..].iter().all(|b| self.of(b).as_ref() == Some(&first)).then_some(first);
+                preview[1..].iter().all(|b| self.of(b).as_ref() == Some(&first)).then_some(first)
             }
-            Block::Table(_) => return None,
-        };
+            Block::Table(_) => None,
+        }
+    }
+
+    pub(super) fn of_para(&self, p: &Paragraph) -> Option<FrameProps> {
         let own = p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "framePr"]));
         let of_style = || self.extras.para_styles.get(&style_of(self.doc, p)?)?.frame.as_deref();
         let style = if self.extras.framing_styles { of_style() } else { None };
@@ -211,6 +214,11 @@ impl Frames<'_> {
 impl WordResolver<'_> {
     pub(super) fn frames(&self) -> Frames<'_> {
         Frames { doc: self.doc, extras: self.extras, story: self.story }
+    }
+
+    /// Whether a paragraph is laid out in a frame, and not where its story goes on.
+    pub(super) fn framed(&self, path: &Path, p: &Paragraph) -> bool {
+        self.page.is_some_and(|page| page.floats) && path.0.len() == 1 && self.frames().of_para(p).is_some()
     }
 
     /// See [`Resolver::frame`]. (In a cell, a frame's markup is that of the table, which floats.)

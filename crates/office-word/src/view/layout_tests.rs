@@ -1281,14 +1281,15 @@ fn stretches(l: &office_engine::para::Line) -> Vec<(f64, f64)> {
     starts.zip(ends).map(|(a, b)| across(&l.frags[a..b])).filter(|x| x.0 < x.1).collect()
 }
 
-/// Runs a check on many seeds, a few at a time. `SEEDS=20000 cargo test random_documents` does more, and
-/// `ONLY=12t` one.
+/// Runs a check on many seeds, a few at a time. `SEEDS=20000 cargo test random_documents` does more,
+/// `SEEDS=5000-9000` some, and `ONLY=12t` one.
 pub(super) fn on_seeds(mut seeds: Vec<(u64, bool)>, check: impl Fn(u64, bool) + Sync) {
     if let Ok(o) = std::env::var("ONLY") {
         seeds = vec![(o.trim_end_matches(['t', 'f']).parse().unwrap(), o.ends_with('t'))];
     }
-    if let Some(n) = std::env::var("SEEDS").ok().and_then(|n| n.parse::<u64>().ok()) {
-        seeds.extend((301..=n).flat_map(|s| [(s, false), (s, true)]));
+    if let Ok(n) = std::env::var("SEEDS") {
+        let (from, to) = n.split_once('-').unwrap_or(("301", &n));
+        seeds.extend((from.parse().unwrap()..=to.parse().unwrap()).flat_map(|s: u64| [(s, false), (s, true)]));
     }
     // (All of them, to say which fail.)
     let (next, check, failed) = (std::sync::atomic::AtomicUsize::new(0), &check, std::sync::Mutex::new(Vec::new()));
@@ -1357,9 +1358,10 @@ fn random_documents_with_boxes_lay_out_the_same_after_edits_and_cover_nothing() 
     use office_engine::pos::{Path, Pos};
     let in_uneven = std::sync::atomic::AtomicUsize::new(0);
     // (The last ones are rare: boxes that push the line before theirs, or a line placed from below an
-    // earlier box, and a table with no room to float after one that does.)
-    let seeds = (1..=300u64).chain([385, 393, 856, 1781, 2643, 6391]).map(|s| (s, false));
-    on_seeds(seeds.chain((1..=300).chain([436, 1408, 4907, 6187]).map(|s| (s, true))).collect(), |seed, more| {
+    // earlier box, and a table with no room to float after one that does. In 568 and 3380 a line before the
+    // page's end met what's on the next page.)
+    let seeds = (1..=300u64).chain([385, 393, 856, 1781, 2643, 6391, 3380]).map(|s| (s, false));
+    on_seeds(seeds.chain((1..=300).chain([436, 1408, 4907, 6187, 568, 10419, 11017]).map(|s| (s, true))).collect(), |seed, more| {
         let mut next = random(seed);
         let (bytes, paras) = random_document(&mut next, more, true);
         let (mut v, mut host) = laid_out(&bytes);
@@ -1504,9 +1506,9 @@ fn random_documents_lay_out_the_same_after_edits_and_cover_nothing() {
     // (The last ones are rare: an edit in the next section left tables where they were, and a block
     // looked at for one column kept that column's width in the next. In 956, a continuous section with
     // columns of two widths starts with a page break, and in 1377 a table is only in the way of drop caps
-    // in the margin.)
-    let seeds = (1..=300u64).chain([1253, 11249, 5381, 8793, 956]).map(|s| (s, false));
-    on_seeds(seeds.chain((1..=300).chain([1377]).map(|s| (s, true))).collect(), |seed, more| {
+    // in the margin. In 6837 and 8624 one goes back and forth between two columns.)
+    let seeds = (1..=300u64).chain([1253, 11249, 5381, 8793, 956, 8624]).map(|s| (s, false));
+    on_seeds(seeds.chain((1..=300).chain([1377, 6837]).map(|s| (s, true))).collect(), |seed, more| {
         let mut next = random(seed);
         let document = random_document(&mut next, more, false);
         edits_lay_out_as_opening_does(&mut next, document, (seed, more));

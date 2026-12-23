@@ -1526,7 +1526,7 @@ impl WordResolver<'_> {
             }
         } else if let Some((cap, q)) = self.sibling(path, -1).and_then(|q| Some((drop_cap(q)?, q))) {
             let (letter, _) = self.para(ctx, &path.sibling(path.block() - 1), q, 0.0);
-            if letter.floats && !cap.margin && !keep.page_break_before {
+            if letter.floats && !cap.margin && !keep.page_break_before && !self.framed(path, p) {
                 spec.beside = Some((cap.lines, content_width(ctx, &letter) + cap.gap));
             }
         }

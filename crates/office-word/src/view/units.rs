@@ -338,7 +338,7 @@ pub(super) struct InWay {
     /// It stays where it is on the page when its text moves.
     fixed: bool,
     /// How often it has moved since it was first found to be in the way of text before it, and the left
-    /// edge of the column it was in.
+    /// edge of the last column it has been in.
     moves: usize,
     from: f64,
 }
@@ -1330,9 +1330,10 @@ impl UnitStream {
         // Text that's on the page already goes around it too: the page is filled again.
         let text = [Gap { x: (c.x - s.margin, c.x + c.width), y: (c.y, above - c.top + c.y), table: true, at: None, after: 0 }];
         let meets = |g: &Gap| s.others.iter().chain(&text).any(|t| t.meets(g.x, g.y) && t.y.1 > g.y.0 + 0.5);
-        let way = InWay { key, line, gaps, across, fixed, moves, from: c.x };
-        if let Some(i) = known.filter(|_| moves == MOST_MOVES + 1) {
-            s.pins.push(((key.0, line), c.x.max(s.known[i].from)));
+        let from = known.map_or(c.x, |i| c.x.max(s.known[i].from));
+        let way = InWay { key, line, gaps, across, fixed, moves, from };
+        if moves == MOST_MOVES + 1 {
+            s.pins.push(((key.0, line), from));
         }
         if s.tries < MOST_TRIES && moves <= MOST_MOVES + 4 && (known.is_some() || way.gaps.iter().any(meets)) {
             s.known.retain(|w| w.key != key);
