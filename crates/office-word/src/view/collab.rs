@@ -97,7 +97,7 @@ impl WordView {
         self.history = Default::default();
         self.trail = Some(Default::default());
         for story in self.stories() {
-            self.assign_story_ids(story);
+            self.assign_story_ids(story, false);
         }
         self.comments_start();
     }
