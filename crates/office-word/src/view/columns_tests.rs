@@ -831,6 +831,19 @@ fn a_content_control_is_as_wide_as_each_column_it_goes_on_in() {
 }
 
 #[test]
+fn a_row_of_one_line_is_not_cut_to_level_columns() {
+    let cell = r#"<w:tcPr><w:tcMar><w:top w:w="300" w:type="dxa"/><w:bottom w:w="300" w:type="dxa"/></w:tcMar></w:tcPr>"#;
+    let row = format!("<w:tr><w:tc>{cell}<w:p><w:r><w:t>only</w:t></w:r></w:p></w:tc></w:tr>");
+    let table = format!(r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>{row}</w:tbl>"#);
+    let body = table + &ends("End", &sect(TWO)) + &para("After") + &sect(ONE);
+    let mut host = FixedMeasurer::default();
+    let mut v = open_noted(&body, "footnote", &[]);
+    check_pages(&mut v, &mut host, "row");
+    let BlockBox::Table(t) = &v.sections[0].flow.blocks[0] else { panic!() };
+    assert!(t.cuts.is_empty(), "{:?}", t.cuts);
+}
+
+#[test]
 fn a_table_keeps_its_width_in_a_narrower_column() {
     // As wide as the wider column, by its own width or as a share of it.
     for width in [r#"w:w="5760" w:type="dxa""#, r#"w:w="5000" w:type="pct""#] {
