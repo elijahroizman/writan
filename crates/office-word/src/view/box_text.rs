@@ -278,9 +278,21 @@ impl WordView {
         if place == open.place && self.box_markup(&place).is_some_and(|c| c.children.as_ptr() as usize == open.from) {
             return;
         }
-        let sel = self.sel.clone();
+        let mut sel = self.sel.clone();
         let story = place.story;
+        let was = std::mem::take(&mut self.open).map_or(Vec::new(), |o| o.blocks);
         if self.open_box(place) {
+            // The caret goes along with what someone else typed before it.
+            for at in [&mut sel.anchor, &mut sel.focus] {
+                let text = |blocks: &[Block]| pos::para(blocks, &at.path).map(|p| office_engine::text::flat(p).text);
+                let (Some(was), Some(now)) = (text(&was), text(self.blocks(self.story))) else { continue };
+                let same = was.bytes().zip(now.bytes()).take_while(|(a, b)| a == b).count();
+                let after = was.len().min(now.len()) - same;
+                let after = was.bytes().rev().zip(now.bytes().rev()).take(after).take_while(|(a, b)| a == b).count();
+                if at.offset as usize > same || at.offset as usize >= was.len() - after && now.len() > was.len() && at.offset as usize > 0 {
+                    at.offset = (at.offset as usize + now.len()).saturating_sub(was.len()) as u32;
+                }
+            }
             self.sel = self.clamp(sel);
         } else {
             self.open = None;

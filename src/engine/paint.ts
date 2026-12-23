@@ -29,6 +29,12 @@ export interface PaintStyle {
 export interface LayerLook {
   /** They show only inside this outline. */
   path?: string
+  /** They show inside `path` over and over instead, in squares this big. */
+  tile?: number
+  /** The edges of `path` fade out over this far inside it. */
+  soft?: number
+  /** They fade in one direction (as a CSS gradient's angle): how far across and how solid that starts, and ends. */
+  fade?: [number, number, number, number, number]
   /** How solid they are together. */
   alpha?: number
   /** They're blurred, by this standard deviation. */
@@ -219,6 +225,22 @@ const n = (v: number) => (Math.round(v * 100) / 100).toString()
 /** Pictures' URLs by media id. */
 export type MediaUrl = (id: string) => string | undefined
 
+/** What a layer shows its items through, in CSS, as `push_mask` in crates/office-engine/src/html.rs writes it. */
+function maskOf(it: LayerLook & { w: number; h: number }): string {
+  if (it.fade) {
+    const [angle, from, solid, to, clear] = it.fade
+    return `;-webkit-mask:linear-gradient(${angle}deg,rgba(0,0,0,${solid}) ${from * 100}%,rgba(0,0,0,${clear}) ${to * 100}%)`
+  }
+  if (!it.path) return ''
+  if (!it.tile && !it.soft) return `;clip-path:path('${esc(it.path)}')`
+  const [w, h] = it.tile ? [it.tile, it.tile] : [it.w, it.h]
+  const d = `d=%22${it.path}%22`
+  const shown = it.tile
+    ? `%3Cpath ${d}/%3E`
+    : `%3Cfilter id=%22f%22%3E%3CfeGaussianBlur stdDeviation=%22${it.soft! / 4}%22/%3E%3C/filter%3E%3Cmask id=%22m%22%3E%3Cpath fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%22${it.soft}%22 ${d}/%3E%3C/mask%3E%3Cg filter=%22url(%23f)%22%3E%3Cpath mask=%22url(%23m)%22 fill=%22%23fff%22 ${d}/%3E%3C/g%3E`
+  return `;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22${w}%22 height=%22${h}%22%3E${shown}%3C/svg%3E') 0 0/${w}px ${h}px${it.tile ? '' : ' no-repeat;clip-path:inset(1px)'}`
+}
+
 export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUrl): string {
   let out = ''
   for (const it of items) {
@@ -272,7 +294,7 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
         const tf: string[] = []
         if (it.rot) tf.push(`rotate(${n(it.rot)}deg)`)
         if (it.fh || it.fv) tf.push(`scale(${it.fh ? -1 : 1},${it.fv ? -1 : 1})`)
-        const look = `${it.path ? `;clip-path:path('${esc(it.path)}')` : ''}${it.alpha !== undefined ? `;opacity:${n(it.alpha)}` : ''}${it.blur ? `;filter:blur(${n(it.blur)}px)` : ''}${it.m ? `;transform-origin:0 0;transform:matrix(${it.m.join(',')})` : ''}`
+        const look = `${maskOf(it)}${it.alpha !== undefined ? `;opacity:${n(it.alpha)}` : ''}${it.blur ? `;filter:blur(${n(it.blur)}px)` : ''}${it.m ? `;transform-origin:0 0;transform:matrix(${it.m.join(',')})` : ''}`
         const cls = `gr${it.clip ? ' clip' : ''}${it.id === 'hf-dim' ? ' dim' : ''}`
         const id = it.id ? ` data-id="${esc(it.id)}"` : ''
         out += `<div class="${cls}" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px${tf.length ? `;transform:${tf.join(' ')}` : ''}${look}"${id}>${itemsHtml(it.items, styles, media)}</div>`

@@ -155,7 +155,7 @@ type Styles = Pick<StyleSheet, 'style'>
 export type Layer = Extract<PaintItem, { t: 'group' }>
 
 /** Whether a group shows its items through something. */
-export const isLayer = (it: PaintItem): boolean => it.t === 'group' && !!(it.path || it.alpha !== undefined || it.blur || it.m)
+export const isLayer = (it: PaintItem): boolean => it.t === 'group' && !!(it.path || it.fade || it.alpha !== undefined || it.blur || it.m)
 
 /** A CSS gradient over a box, in the forms crates/office-slides/src/view/fills.rs writes. */
 function gradient(ctx: CanvasRenderingContext2D, css: string, { x, y, w, h }: Box): CanvasGradient | string {
@@ -186,9 +186,55 @@ function paintLayer(ctx: CanvasRenderingContext2D, it: Layer, styles: Styles, im
   ctx.save()
   ctx.translate(it.x, it.y)
   if (it.m) ctx.transform(...it.m)
-  if (it.path) ctx.clip(new Path2D(it.path))
+  if (it.path && !it.tile && !it.soft) ctx.clip(new Path2D(it.path))
   paint(ctx, it.items, styles, images)
+  if (it.tile || it.soft || it.fade) mask(ctx, it)
   ctx.restore()
+}
+
+/** Leaves of what's drawn on a canvas what a layer shows it through: its dots, its soft edges or its fading. */
+function mask(ctx: CanvasRenderingContext2D, it: Layer) {
+  const at = ctx.getTransform()
+  const scale = Math.max(0.01, Math.hypot(at.a, at.b))
+  const own = document.createElement('canvas')
+  const g = own.getContext('2d')!
+  ctx.globalCompositeOperation = 'destination-in'
+  if (it.fade) {
+    const [angle, from, solid, to, clear] = it.fade
+    ctx.fillStyle = gradient(ctx, `linear-gradient(${angle}deg,rgba(0,0,0,${solid}) ${from * 100}%,rgba(0,0,0,${clear}) ${to * 100}%)`, { x: 0, y: 0, w: it.w, h: it.h })
+    ctx.fillRect(0, 0, it.w, it.h)
+  } else if (it.tile) {
+    own.width = own.height = Math.max(1, Math.round(it.tile * scale))
+    g.scale(own.width / it.tile, own.height / it.tile)
+    g.fill(new Path2D(it.path))
+    const dots = ctx.createPattern(own, 'repeat')!
+    dots.setTransform(new DOMMatrix().scale(it.tile / own.width, it.tile / own.height))
+    ctx.fillStyle = dots
+    ctx.fillRect(0, 0, it.w, it.h)
+  } else {
+    // The outline drawn in by half of that far, then blurred out to it: as its own shadow, drawn off to the side.
+    const soft = it.soft!
+    own.width = ctx.canvas.width
+    own.height = ctx.canvas.height
+    const path = new Path2D(it.path)
+    g.setTransform(at)
+    g.fill(path)
+    g.globalCompositeOperation = 'destination-out'
+    g.lineWidth = soft
+    g.stroke(path)
+    const faded = document.createElement('canvas')
+    faded.width = own.width
+    faded.height = own.height
+    const f = faded.getContext('2d')!
+    f.shadowColor = '#000000'
+    f.shadowBlur = (soft / 2) * scale
+    f.shadowOffsetX = own.width * 2
+    f.drawImage(own, -own.width * 2, 0)
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.drawImage(faded, 0, 0)
+    faded.width = faded.height = 0
+  }
+  own.width = own.height = 0
 }
 
 /** A layer that's see-through or blurred: drawn on a canvas of its own first, then all of it at once. */
@@ -205,7 +251,11 @@ function paintTogether(ctx: CanvasRenderingContext2D, it: Layer, styles: Styles,
   ctx.globalAlpha *= it.alpha ?? 1
   const t = ctx.getTransform()
   ctx.setTransform(1, 0, 0, 1, 0, 0)
-  if (it.blur) {
+  if (it.blur && it.fade) {
+    // A reflection has colors of its own. Where a web view's canvas has no filters, it's sharp.
+    if ('filter' in ctx) ctx.filter = `blur(${it.blur * Math.hypot(t.a, t.b)}px)`
+    ctx.drawImage(own, 0, 0)
+  } else if (it.blur) {
     // As its own shadow, drawn off to the side: not every web view's canvas has filters. It's all one color.
     ctx.shadowColor = colorOf(it.items) ?? '#000000'
     ctx.shadowBlur = 2 * it.blur * Math.hypot(t.a, t.b)
@@ -392,7 +442,7 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: Styles
         break
       }
       case 'group': {
-        if (it.alpha !== undefined || it.blur) {
+        if (it.alpha !== undefined || it.blur || it.tile || it.soft || it.fade) {
           paintTogether(ctx, it, styles, images)
           break
         }

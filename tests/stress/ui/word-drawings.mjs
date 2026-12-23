@@ -22,6 +22,11 @@ writeFileSync(file, await zip.generateAsync({ type: 'nodebuffer' }))
 // The first box again, with a gradient and a soft shadow.
 const looks = `<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill><a:effectLst><a:outerShdw blurRad="76200" dist="57150" dir="2700000"><a:srgbClr val="000000"/></a:outerShdw></a:effectLst>`
 zip.file('word/document.xml', (await zip.file('word/document.xml').async('string')).replace(/<a:solidFill><a:srgbClr val="DCE6F1"\/><\/a:solidFill>/, looks))
+// The same text with more of them: a pattern with soft edges, and a reflection.
+const more = [[2, '<a:pattFill prst="ltUpDiag"><a:fgClr><a:srgbClr val="1F497D"/></a:fgClr><a:bgClr><a:srgbClr val="FFFFFF"/></a:bgClr></a:pattFill>', '<a:softEdge rad="63500"/>'], [3, '<a:solidFill><a:srgbClr val="4F81BD"/></a:solidFill>', '<a:innerShdw blurRad="63500" dist="38100" dir="2700000"><a:srgbClr val="000000"/></a:innerShdw><a:reflection stA="50000" endPos="40000" dir="5400000" sy="-100000" algn="bl" rotWithShape="0"/>']]
+const plainFill = '<a:solidFill><a:srgbClr val="DCE6F1"/></a:solidFill>'
+const effects = more.map(([id, fill, effect]) => box(id, 10 + id * 20, 200 * (id - 1), 160, 80, `Box ${id}`).replace(plainFill, fill).replace('</wps:spPr>', `<a:effectLst>${effect}</a:effectLst></wps:spPr>`))
+zip.file('word/document.xml', (await zip.file('word/document.xml').async('string')).replace('<w:body>', `<w:body>${effects.map((b) => `<w:p>${b}</w:p>`).join('')}`))
 const colorful = join(TMP, 'drawing-looks.docx')
 writeFileSync(colorful, await zip.generateAsync({ type: 'nodebuffer' }))
 
@@ -57,7 +62,7 @@ await page.waitForTimeout(80)
 check('the pointer says a drawing is under it', await page.locator('.docx-content-mount.over-drawing').count() === 1)
 await page.mouse.click(...(await point(0, bx + 2, by + 60)).slice(0, 2))
 check('a click selects the box', near(await frame(), [0, bx, by, 160, 80]), JSON.stringify(await frame()))
-check('its frame has eight handles', (await page.locator('.wp-drawing-frame [data-grip]').count()) === 8)
+check('its frame has eight handles, and one to turn it', (await page.locator('.wp-drawing-frame [data-grip]').count()) === 9)
 
 // Dragged: the box goes along with the pointer, and the text makes room where it lands.
 const text = page.getByText('First box')
@@ -85,6 +90,16 @@ check('the left edge leaves the right one', near(await frame(), [0, bx + 50, by,
 await page.keyboard.press('Control+z')
 await page.keyboard.press('Control+z')
 check('undo gives it its size back', near(await frame(), [0, bx, by, 160, 80]), JSON.stringify(await frame()))
+
+// Turned by the handle above it, by 15° at a time with Shift, about its middle.
+const angle = () => page.evaluate(() => window.__docxEditor.overlay.drawing?.[5])
+const knob = await page.locator('.wp-rotate').boundingBox()
+await page.keyboard.down('Shift')
+await drag([knob.x + 5, knob.y + 5], await point(0, bx + 80 + 120, by + 40 + 3))
+await page.keyboard.up('Shift')
+check('its handle turns it', (await angle()) === 90 && near(await frame(), [0, bx, by, 160, 80]), JSON.stringify([await angle(), await frame()]))
+await page.keyboard.press('Control+z')
+check('undo turns it back', (await angle()) === 0, String(await angle()))
 
 // The arrows nudge it, copies go beside it, and cutting takes it along.
 for (const key of ['ArrowRight', 'ArrowDown', 'Shift+ArrowDown']) await page.keyboard.press(key)
@@ -158,11 +173,13 @@ await page.locator('.view[data-active="true"]').getByText('First box').waitFor()
 const drawn = await page.locator('.view[data-active="true"] .docx-page-content').first().innerHTML()
 check('a gradient shows through the shape', /clip-path:path\([^)]*\)[^>]*><div class="rc"[^>]*linear-gradient\(90deg,#ff0000 0%,#0000ff 100%\)/.test(drawn))
 check('its shadow is blurred', /filter:blur\([\d.]+px\);transform-origin:0 0;transform:matrix\(/.test(drawn))
+const masks = await page.locator('.view[data-active="true"] .docx-page-content .gr').evaluateAll((all) => all.map((e) => getComputedStyle(e).webkitMaskImage).filter((m) => m && m !== 'none'))
+check('a pattern, soft edges and a reflection show through masks', masks.filter((m) => m.startsWith('url(')).length === 2 && masks.some((m) => m.startsWith('linear-gradient(')), JSON.stringify(masks.map((m) => m.slice(0, 40))))
 await page.evaluate(() => {
   window.__fake.savePath = '/fake/drawings.pdf'
   window.__fake.emit('menu', 'export-pdf')
 })
 await page.waitForFunction(() => window.__fake.files.has('/fake/drawings.pdf'), null, { timeout: 60000 })
 const pictures = await page.evaluate(() => new TextDecoder('latin1').decode(new Uint8Array(window.__fake.files.get('/fake/drawings.pdf'))).match(/\/Subtype\s*\/Image/g)?.length ?? 0)
-check('the exported PDF has both', pictures >= 2, `${pictures} pictures`)
+check('the exported PDF has them all', pictures >= 5, `${pictures} pictures`)
 await done(browser, logs)

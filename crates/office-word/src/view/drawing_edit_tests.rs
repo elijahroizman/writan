@@ -858,3 +858,122 @@ fn drawings_in(el: &Element, f: &mut dyn FnMut(&str)) {
     }
     el.elements().for_each(|e| drawings_in(e, f));
 }
+
+#[test]
+fn two_people_type_in_the_same_paragraph_of_a_box() {
+    let source = para("First") + &both(&text_box(20, 100)) + &para("Last");
+    let mut room = share(&source, "<w:p/>");
+    let mut host = FixedMeasurer::default();
+    for v in &mut room.views {
+        click_text(v, &mut host, "Boxed");
+    }
+    let at = |v: &mut WordView, offset: u32| v.set_selection(Selection::caret(Pos::new(Path::top(0), offset)));
+    at(&mut room.views[0], 0);
+    at(&mut room.views[1], 5);
+    room.views[0].insert_text("One ");
+    room.views[1].insert_text(" two");
+    room.sync();
+    // Each goes on where they were.
+    room.views[0].insert_text("more ");
+    room.views[1].insert_text("!");
+    room.sync();
+    let (a, b) = (body(&mut room.views[0]), body(&mut room.views[1]));
+    assert_eq!(a, b);
+    assert_eq!(a.replace("</w:t></w:r><w:r><w:t xml:space=\"preserve\">", "").matches("One more Boxed two!").count(), 2, "{a}");
+    // In the middle of a word, in the same place, and over what the other one changed.
+    for (one, two) in [((6, "x"), (12, "y")), ((9, "here"), (9, "there")), ((0, "a\nb"), (14, "c"))] {
+        let (kept, was) = (body(&mut room.views[0]), room.views[0].revisions().len());
+        for (v, (offset, text)) in room.views.iter_mut().zip([one, two]) {
+            at(v, offset);
+            v.insert_text(text);
+        }
+        room.sync();
+        let (a, b) = (body(&mut room.views[0]), body(&mut room.views[1]));
+        assert_eq!(a, b, "{one:?} {two:?}");
+        assert_eq!(a.matches("txbxContent").count(), kept.matches("txbxContent").count());
+        assert_eq!(room.views[0].revisions().len(), was);
+        let letters = |xml: &str| {
+            xml.split("<w:t").skip(1).filter_map(|t| t.split_once('>')?.1.split_once("</w:t>")).map(|t| t.0.len()).sum::<usize>()
+        };
+        let typed = one.1.replace('\n', "").len() + two.1.len();
+        assert_eq!(letters(&a), letters(&kept) + 2 * typed, "{one:?} {two:?}");
+    }
+}
+
+#[test]
+fn nothing_typed_in_a_box_at_once_gets_lost() {
+    let source = para("First") + &both(&text_box(20, 100)) + &para("Last");
+    let letters = |xml: &str| {
+        xml.split("<w:t").skip(1).filter_map(|t| t.split_once('>')?.1.split_once("</w:t>")).map(|t| t.0.chars().count()).sum::<usize>()
+    };
+    super::layout_tests::on_seeds((1..=120).map(|s| (s, false)).collect(), |seed, _| {
+        let mut next = super::layout_tests::random(seed);
+        let mut room = share(&source, "<w:p/>");
+        let mut host = FixedMeasurer::default();
+        for v in &mut room.views {
+            click_text(v, &mut host, "Boxed");
+        }
+        let mut want = letters(&body(&mut room.views[0]));
+        for round in 0..8 {
+            for (who, v) in room.views.iter_mut().enumerate() {
+                for _ in 0..next(3) {
+                    let blocks = v.blocks(v.story());
+                    let path = Path::top(next(blocks.len() as u32));
+                    let len = pos::para(blocks, &path).map_or(0, office_engine::text::len);
+                    v.set_selection(Selection::caret(Pos::new(path, next(len + 1))));
+                    // (The same letters typed in the same place by both are there once.)
+                    let text = [["a", "bc", "def ", "\n"], ["A", "BC", "DEF ", "\n"]][who][next(4) as usize];
+                    if text == "\n" {
+                        v.enter();
+                    } else {
+                        v.insert_text(text);
+                        // (In both versions of the markup.)
+                        want += 2 * text.len();
+                    }
+                }
+            }
+            room.sync();
+            let (a, b) = (body(&mut room.views[0]), body(&mut room.views[1]));
+            assert_eq!(a, b, "seed {seed}, round {round}");
+            assert_eq!(letters(&a), want, "seed {seed}, round {round}");
+        }
+    });
+}
+
+#[test]
+fn a_drawing_is_turned_in_every_version_of_its_markup() {
+    let picture = anchored(OVER, &at(("column", 20), ("paragraph", 100)), (100, 50), PICTURE);
+    for (what, source, writes) in [
+        ("new", text_box(20, 100), vec![r#"rot="5400000""#]),
+        ("both", both(&text_box(20, 100)), vec![r#"rot="5400000""#, "rotation:90"]),
+        ("old", format!("<w:p><w:r>{OLD}</w:r></w:p>"), vec!["rotation:90"]),
+        ("picture", picture, vec![r#"rot="5400000""#]),
+    ] {
+        let (mut v, mut host) = open(&(source + &para("next")), "<w:p/>");
+        let was = body(&mut v);
+        let place = click(&mut v, &mut host, 0, 121.0, 225.0).unwrap();
+        v.turn_drawing(450.0);
+        let DrawingBox(_, x, y, w, h, rot, _) = v.overlay_core(&mut host).drawing.unwrap();
+        // About its middle: its box stays where it is.
+        assert_eq!(((x, y, w, h), rot), (place, 90.0), "{what}");
+        let xml = body(&mut v);
+        assert!(writes.iter().all(|s| xml.contains(s)), "{what}: {xml}");
+        // It's clicked where it shows now, which is taller.
+        v.set_selection(Selection::caret(Pos::new(Path::top(1), 0)));
+        assert!(click(&mut v, &mut host, 0, 147.0, 252.0).is_some() || v.state().text_box, "{what}");
+        v.leave_box(false);
+        assert_eq!(click(&mut v, &mut host, 0, 121.0, 225.0), None, "{what}");
+        v.undo();
+        assert_eq!(body(&mut v), was, "{what}");
+    }
+    // Text goes around what it covers now.
+    let float = square(anchored(OVER, &at(("column", 100), ("paragraph", 0)), (100, 40), &shape(BOX, "", "")));
+    let source = float.replacen("</w:p>", &format!("<w:r><w:t>{}</w:t></w:r></w:p>", "word ".repeat(150)), 1);
+    let (mut v, mut host) = open(&source, "<w:p/>");
+    click(&mut v, &mut host, 0, 201.0, 120.0).unwrap();
+    v.turn_drawing(90.0);
+    let lines = drawn_text(&v.paint(&mut host, 0).items, (0.0, 0.0));
+    // (From 230 to 270 across, and down to 170.)
+    let beside: Vec<_> = lines.iter().filter(|t| t.1 < 165.0).collect();
+    assert!(beside.iter().any(|t| t.0 >= 270.0 && t.0 < 275.0) && beside.iter().all(|t| t.0 < 230.0 || t.0 >= 270.0), "{beside:?}");
+}

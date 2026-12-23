@@ -22,7 +22,7 @@ import type { DrawingBox, WordEngine } from './engine'
 import { spellingAt, watchSpelling } from './spelling'
 import { pageWindow } from './pageWindow'
 import { useDarkPage } from '../pageColors'
-import { cursorFor, handlePlace, HANDLES, resized, type FrameBox, type HandleName } from '../frame'
+import { cursorFor, handlePlace, HANDLES, resized, turnedTo, type FrameBox, type HandleName } from '../frame'
 
 /** Space above the first page and between pages, before zoom. */
 const TOP = 24
@@ -372,7 +372,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
     }
     const at = pagePoint(e.clientX, e.clientY)
     const drawn = engine.overlay.drawing
-    const grip = target.closest<HTMLElement>('[data-grip]')?.dataset.grip as HandleName | undefined
+    const grip = target.closest<HTMLElement>('[data-grip]')?.dataset.grip as DrawingDrag['grip'] | undefined
     if (grip && drawn) {
       setDrawing({ grip, from: drawn, startX: e.clientX, startY: e.clientY, page: drawn[0], box: boxOf(drawn), moved: false })
       return
@@ -412,6 +412,12 @@ export function Pages({ engine, zoom, scroller }: Props) {
     const [dx, dy] = [(e.clientX - d.startX) / zoom, (e.clientY - d.startY) / zoom]
     if (!d.moved && Math.hypot(dx, dy) * zoom <= 3) return d
     const was = boxOf(d.from)
+    if (d.grip === 'rot') {
+      const p = pagePoint(e.clientX, e.clientY)
+      // (The pointer can be over the page above or below.)
+      const y = p.y + (tops[p.page] - tops[d.from[0]]) / zoom
+      return { ...d, moved: true, box: { ...was, rot: turnedTo(was, p.x, y, e.shiftKey) } }
+    }
     if (d.grip) return { ...d, moved: true, box: resized(was, d.grip, dx, dy, e.shiftKey || d.from[6].picture) }
     const [start, now] = [pagePoint(d.startX, d.startY), pagePoint(e.clientX, e.clientY)]
     return { ...d, moved: true, page: now.page, box: { ...was, x: now.x - start.x + was.x, y: now.y - (start.y - was.y) } }
@@ -484,10 +490,11 @@ export function Pages({ engine, zoom, scroller }: Props) {
       pendingMove = null
       const { zoom, run } = pointer.current
       if (drawingRef.current) {
-        const { page, box, moved } = pointer.current.dragged(drawingRef.current, e)
+        const { grip, page, box, moved } = pointer.current.dragged(drawingRef.current, e)
         drawingRef.current = null
         setDrawing(null)
-        if (moved) run({ cmd: 'placeDrawing', page, x: box.x, y: box.y, w: box.w, h: box.h }, false)
+        if (moved && grip === 'rot') run({ cmd: 'turnDrawing', rot: box.rot }, false)
+        else if (moved) run({ cmd: 'placeDrawing', page, x: box.x, y: box.y, w: box.w, h: box.h }, false)
         return
       }
       if (resize.current) {
@@ -841,6 +848,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
               style={{ ...handlePlace(h, frame.box.w * zoom, frame.box.h * zoom), margin: '-6px 0 0 -6px', cursor: cursorFor(h, frame.box.rot) }}
             />
           ))}
+          <div className="wp-rotate" data-grip="rot" />
         </div>
       )}
       <textarea
@@ -879,10 +887,10 @@ export function Pages({ engine, zoom, scroller }: Props) {
   )
 }
 
-/** A drawing's frame while it's dragged (`grip` null) or sized: how it was, where the pointer went down,
+/** A drawing's frame while it's dragged (`grip` null), sized or turned: how it was, where the pointer went down,
  * and where the frame is now. */
 interface DrawingDrag {
-  grip: HandleName | null
+  grip: HandleName | 'rot' | null
   from: DrawingBox
   startX: number
   startY: number

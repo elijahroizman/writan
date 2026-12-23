@@ -177,6 +177,10 @@ commands! {
         height_emu: i64,
     },
     ResetImageSize,
+    /// Turns the selected drawing to this many degrees.
+    TurnDrawing {
+        rot: f64,
+    },
     /// Moves the selected drawing to a place on a page and gives it a size, in pixels.
     PlaceDrawing {
         page: usize,
@@ -907,6 +911,7 @@ impl WordDoc {
             Cmd::Click { page, x, y, extend, count } => out = serde_json::json!(v.click(&mut m, page, x, y, extend, count)),
             Cmd::Drag { page, x, y } => v.drag(&mut m, page, x, y),
             Cmd::PlaceDrawing { page, x, y, w, h } => v.place_drawing(&mut m, page, (x, y), (w, h)),
+            Cmd::TurnDrawing { rot } => v.turn_drawing(rot),
             Cmd::NudgeDrawing { dx, dy } => v.nudge_drawing(&mut m, dx, dy),
             Cmd::LeaveTextBox => v.leave_box(true),
             Cmd::Move { to, extend } => v.move_caret(&mut m, to, extend),

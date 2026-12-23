@@ -67,3 +67,10 @@ export function resized<B extends FrameBox>(b: B, h: HandleName, dx: number, dy:
   const moved = anchor(w, hh, b.x, b.y)
   return { ...b, x: b.x + fixed.x - moved.x, y: b.y + fixed.y - moved.y, w, h: hh }
 }
+
+/** How far a box is turned when its turning handle, above it, is dragged to a point. `snap` turns it by 15° at a time. */
+export function turnedTo(b: FrameBox, x: number, y: number, snap: boolean): number {
+  let rot = (Math.atan2(y - b.y - b.h / 2, x - b.x - b.w / 2) * 180) / Math.PI + 90
+  if (snap) rot = Math.round(rot / 15) * 15
+  return ((rot % 360) + 360) % 360
+}
