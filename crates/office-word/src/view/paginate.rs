@@ -1324,9 +1324,6 @@ impl Cutter<'_> {
             fits(self, f64::INFINITY);
         }
         self.most = None;
-        // (Their blocks can have been tried in columns of other widths.)
-        let placing = self.stream.sheet.is_some();
-        self.checkpoints[page..].iter_mut().for_each(|c| c.again |= placing);
     }
 }
 

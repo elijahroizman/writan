@@ -130,6 +130,16 @@ fn a_frame_goes_where_its_style_and_its_own_markup_say() {
 }
 
 #[test]
+fn a_frame_after_a_drop_cap_leaves_no_room_for_it() {
+    let at = r#"w:w="3000" w:wrap="around" w:vAnchor="text" w:hAnchor="text" w:x="1500" w:y="1""#;
+    let cap = r#"w:dropCap="drop" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text""#;
+    let body = framed(cap, &["T"]) + &framed(at, &["Inside"]) + &para(&TEXT.repeat(4));
+    let (mut v, mut host) = laid_out(&markup(&body, Some(LETTER)));
+    let (x, ..) = frame_at(&v, 1);
+    assert_eq!(body_lines(&mut v, &mut host, "Inside")[0].1, x);
+}
+
+#[test]
 fn nothing_goes_beside_a_frame_that_says_so_and_text_goes_through_another() {
     let tops = |wrap: &str| {
         let at = format!(r#"w:w="3000" w:wrap="{wrap}" w:vAnchor="text" w:hAnchor="text" w:y="1""#);
