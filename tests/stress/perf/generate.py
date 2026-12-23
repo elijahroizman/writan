@@ -1914,7 +1914,7 @@ with open(os.path.join(out, "dense-layout.pdf"), "wb") as f:
 # 9. A normal-sized paper: 12 pages of two columns, Times 10pt with bold
 #    headings, the right column written first, for selecting text
 # ---------------------------------------------------------------------------
-def build_normal_paper(tagged=False):
+def build_normal_paper(tagged=False, layered=False):
     num_pages = 12
     words = ("residual networks learn identity mappings with shortcut connections that "
              "make deeper models easier to optimize and gain accuracy from depth while "
@@ -1942,6 +1942,14 @@ def build_normal_paper(tagged=False):
             columns.append(cmds)
         cmds = columns[1] + columns[0] + [f"BT /F1 9 Tf 300 30 Td ({p}) Tj ET"]
         annots = ""
+        layers = ""
+        if layered:
+            # The columns each in a layer, a hidden one with remarks, and a combination of the two columns'.
+            remarks = [f"BT /F1 8 Tf {x} {y} Td (Remark {y} for the next draft) Tj ET" for x in (200, 460) for y in range(90, 740, 60)]
+            cmds = [f"/OC /L{i} BDC {' '.join(c)} EMC" for i, c in enumerate([columns[1], columns[0], remarks, [cmds[-1]]])]
+            # They come after the pages, which take two objects each.
+            at = 5 + 2 * num_pages
+            layers = f" /Properties << {' '.join(f'/L{i} {at + i} 0 R' for i in range(4))} >>"
         if tagged:
             # Each line its own marked paragraph, a note with a reply, two highlights with comments,
             # an attached file and a link.
@@ -1961,7 +1969,7 @@ def build_normal_paper(tagged=False):
             annots = " /Annots [" + " ".join(f"{first + i} 0 R" for i in range(5)) + f" {link}]"
         stream_bytes = zlib.compress("\n".join(cmds).encode("latin-1"), 6)
         objs.append(
-            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {cnum} 0 R{annots} >>".encode("ascii")
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>{layers} >> /Contents {cnum} 0 R{annots} >>".encode("ascii")
         )
         objs.append(f"<< /Length {len(stream_bytes)} /Filter /FlateDecode >>\nstream\n".encode("ascii") + stream_bytes + b"\nendstream")
         if tagged:
@@ -1970,7 +1978,13 @@ def build_normal_paper(tagged=False):
     if tagged:
         # Packed objects, as most new files have, so they're looked through for layers.
         objs.append(b"<< /Type /ObjStm /N 1 /First 5 /Length 9 >>\nstream\n1000 0 null\nendstream")
-    objs[0] = b"<< /Type /Catalog /Pages 2 0 R >>"
+    catalog = "/Pages 2 0 R"
+    if layered:
+        objs.extend(f"<< /Type /OCG /Name ({name}) >>".encode("ascii") for name in ("Right column", "Left column", "Remarks"))
+        objs.append(f"<< /Type /OCMD /OCGs [{at} 0 R {at + 1} 0 R] /P /AnyOn >>".encode("ascii"))
+        listed = f"{at} 0 R {at + 1} 0 R {at + 2} 0 R"
+        catalog += f" /OCProperties << /OCGs [{listed}] /D << /Order [{listed}] /OFF [{at + 2} 0 R] >> >>"
+    objs[0] = f"<< /Type /Catalog {catalog} >>".encode("ascii")
     kids = " ".join(f"{n} 0 R" for n in page_nums)
     objs[1] = f"<< /Type /Pages /Kids [{kids}] /Count {num_pages} >>".encode("ascii")
     body = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
@@ -1991,6 +2005,9 @@ with open(os.path.join(out, "normal-paper.pdf"), "wb") as f:
 
 with open(os.path.join(out, "reviewed-paper.pdf"), "wb") as f:
     f.write(build_normal_paper(tagged=True))
+
+with open(os.path.join(out, "layered-paper.pdf"), "wb") as f:
+    f.write(build_normal_paper(layered=True))
 
 
 # ---------------------------------------------------------------------------

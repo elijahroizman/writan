@@ -23,7 +23,7 @@ const PAGES_NODE = /\/Type\s*\/Pages(?![^\s/<>[\](){}%])/
 const WIDGET = /\/Subtype\s*\/Widget(?![^\s/<>[\](){}%])/
 const PARENT_REF = /\/Parent(\s*)(\d+)(\s+\d+\s+R)/g
 const REF = /(\d+)\s+(\d+)\s+R/g
-const SPACE = new Set([0x00, 0x09, 0x0a, 0x0c, 0x0d, 0x20])
+const isSpace = (c: number) => c === 0x20 || c === 0x0a || c === 0x0d || c === 0x09 || c === 0x0c || c === 0x00
 const DELIMITER = /[\s/<>[\](){}%]/
 
 const latin1 = (bytes: Uint8Array) => {
@@ -31,8 +31,15 @@ const latin1 = (bytes: Uint8Array) => {
   for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192))
   return s
 }
-const ascii = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0))
-const startsWith = (bytes: Uint8Array, at: number, word: string) => [...word].every((c, i) => bytes[at + i] === c.charCodeAt(0))
+const ascii = (s: string) => {
+  const out = new Uint8Array(s.length)
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i)
+  return out
+}
+const startsWith = (bytes: Uint8Array, at: number, word: string) => {
+  for (let i = 0; i < word.length; i++) if (bytes[at + i] !== word.charCodeAt(i)) return false
+  return true
+}
 const refs = (text: string) => [...text.matchAll(REF)].map((m) => Number(m[1]))
 
 /** Some PDF text, and the same with each string's content and each comment blanked out, so keys
@@ -101,12 +108,12 @@ export function readDict(bytes: Uint8Array, from: number, to: number): Dict | nu
   let i = from
   while (i < to && !startsWith(bytes, i, 'obj')) i++
   i += 3
-  while (i < to && SPACE.has(bytes[i])) i++
+  while (i < to && isSpace(bytes[i])) i++
   if (!startsWith(bytes, i, '<<')) return null
   const d = scanDict(bytes, i, to)
   if (!d) return null
   let after = d.end
-  while (after < to && SPACE.has(bytes[after])) after++
+  while (after < to && isSpace(bytes[after])) after++
   return { ...d, start: i, stream: startsWith(bytes, after, 'stream') }
 }
 
@@ -322,12 +329,78 @@ export function encodeString(s: string): Text {
 
 /** Where `word` (ASCII) next is in a file, from `from`, or -1. */
 export function find(file: Uint8Array, word: string, from = 0): number {
-  const codes = Array.from(word, (c) => c.charCodeAt(0))
+  const second = word.charCodeAt(1)
   // By its second letter: the first is often a slash, which PDFs are full of.
-  for (let i = file.indexOf(codes[1], from + 1); i !== -1; i = file.indexOf(codes[1], i + 1)) {
-    if (codes.every((c, k) => file[i - 1 + k] === c)) return i - 1
+  for (let i = file.indexOf(second, from + 1); i !== -1; i = file.indexOf(second, i + 1)) {
+    let k = 0
+    while (k < word.length && file[i - 1 + k] === word.charCodeAt(k)) k++
+    if (k === word.length) return i - 1
   }
   return -1
+}
+
+/**
+ * Finds the objects of a file PDFium saved one at a time, by its table: reading the whole table
+ * (parse) takes longer than changing the few that are asked for. Null when there's no such table.
+ */
+export function objectsOf(b: Uint8Array) {
+  const text = (from: number, to: number) => String.fromCharCode(...b.subarray(Math.max(0, from), to))
+  const xrefAt = Number(/startxref\s+(\d+)\s+%%EOF\s*$/.exec(text(b.length - 64, b.length))?.[1])
+  if (!(xrefAt > 0 && xrefAt < b.length) || text(xrefAt, xrefAt + 4) !== 'xref') return null
+  const sections: { first: number; count: number; rows: number }[] = []
+  for (let at = xrefAt + 4; ; ) {
+    const head = /^\s*(\d+) (\d+)\s+/.exec(text(at, at + 32))
+    if (!head) break
+    const [first, count] = [Number(head[1]), Number(head[2])]
+    sections.push({ first, count, rows: at + head[0].length })
+    at += head[0].length + count * 20
+  }
+  /** Where an object starts, or -1. */
+  const start = (num: number): number => {
+    const s = sections.find((s) => num >= s.first && num < s.first + s.count)
+    const row = s && /^(\d{10}) \d{5} n/.exec(text(s.rows + (num - s.first) * 20, s.rows + (num - s.first) * 20 + 18))
+    const at = row ? Number(row[1]) : -1
+    return text(at, at + 24).startsWith(`${num} 0 obj`) ? at : -1
+  }
+  /** The object that has the byte at `at` in it, or 0. */
+  const holder = (at: number): number => {
+    for (let i = b.lastIndexOf(0x6f, at); i > 0; i = b.lastIndexOf(0x6f, i - 1)) {
+      const num = b[i + 1] === 0x62 && b[i + 2] === 0x6a ? /(\d+) 0 $/.exec(text(i - 14, i)) : null
+      // A string can say that too, but the table doesn't lead there.
+      if (num && start(Number(num[1])) === i - num[0].length) return Number(num[1])
+    }
+    return 0
+  }
+  return { start, holder }
+}
+
+/**
+ * The rows of a classic cross-reference table for objects that are there, and where the trailer
+ * after it starts, or null when it isn't one. Rows take 20 bytes, and each number is read in one go:
+ * a save reads them more than once, with code that hasn't run before, and byte by byte that adds up.
+ */
+export function tableRows(bytes: Uint8Array, xrefAt: number): { rows: { num: number; start: number; gen: number }[]; trailerAt: number } | null {
+  if (!startsWith(bytes, xrefAt, 'xref')) return null
+  const table = new TextDecoder('latin1').decode(bytes.subarray(xrefAt))
+  const rows: { num: number; start: number; gen: number }[] = []
+  const section = /\s*(\d+)[ \t]+(\d+)\s+/y
+  let at = 4
+  for (section.lastIndex = at; ; section.lastIndex = at) {
+    const head = section.exec(table)
+    if (!head) break
+    at = section.lastIndex
+    const first = Number(head[1])
+    const count = Number(head[2])
+    if (at + count * 20 > table.length) return null
+    for (let k = 0; k < count; k++, at += 20) {
+      const type = table.charCodeAt(at + 17)
+      const start = Number(table.slice(at, at + 10))
+      if ((type !== 0x6e && type !== 0x66) || table.charCodeAt(at + 10) !== 0x20 || table.charCodeAt(at + 16) !== 0x20 || !(start >= 0)) return null
+      if (type === 0x6e) rows.push({ num: first + k, start, gen: Number(table.slice(at + 11, at + 16)) })
+    }
+  }
+  while (isSpace(table.charCodeAt(at))) at++
+  return table.startsWith('trailer', at) ? { rows, trailerAt: xrefAt + at } : null
 }
 
 /** A file PDFium saved (whole objects and one classic cross-reference table), read for editing. */
@@ -336,42 +409,17 @@ export function parse(bytes: Uint8Array) {
   const tail = latin1(bytes.subarray(Math.max(0, bytes.length - 64)))
   const xrefAt = Number(/startxref\s+(\d+)\s+%%EOF\s*$/.exec(tail)?.[1])
   if (!Number.isInteger(xrefAt) || xrefAt <= 0 || xrefAt >= bytes.length) throw unreadable()
-  if (!startsWith(bytes, xrefAt, 'xref')) throw unreadable()
-  // The table, read from its bytes: a string of it, split into rows, took longer than the rest.
-  const objects: { num: number; gen: number; start: number; end: number; dict?: Dict | null }[] = []
-  let i = xrefAt + 4
-  const space = () => {
-    while (i < bytes.length && SPACE.has(bytes[i])) i++
-  }
-  const int = () => {
-    space()
-    const from = i
-    let n = 0
-    while (i < bytes.length && bytes[i] >= 0x30 && bytes[i] <= 0x39) n = n * 10 + bytes[i++] - 0x30
-    return i > from ? n : -1
-  }
-  for (space(); i < bytes.length && bytes[i] >= 0x30 && bytes[i] <= 0x39; space()) {
-    const first = int()
-    const count = int()
-    if (first < 0 || count < 0) throw unreadable()
-    for (let k = 0; k < count; k++) {
-      const offset = int()
-      const gen = int()
-      space()
-      const type = bytes[i++]
-      if (offset < 0 || gen < 0 || (type !== 0x6e && type !== 0x66)) throw unreadable()
-      if (type === 0x6e) objects.push({ num: first + k, gen, start: offset, end: 0 })
-    }
-  }
-  if (!startsWith(bytes, i, 'trailer')) throw unreadable()
-  const trailerAt = i - xrefAt
+  const table = tableRows(bytes, xrefAt)
+  if (!table) throw unreadable()
+  const objects: { num: number; gen: number; start: number; end: number; dict?: Dict | null }[] = table.rows.map(({ num, gen, start }) => ({ num, gen, start, end: 0 }))
+  const trailerAt = table.trailerAt - xrefAt
   let tableText: string | undefined
   if (!objects.length) throw unreadable()
   objects.sort((a, b) => a.start - b.start)
   objects.forEach((o, i) => (o.end = objects[i + 1]?.start ?? xrefAt))
   if (objects.some((o) => !(o.start > 0 && o.start < o.end))) throw unreadable()
   let dictAt = xrefAt + trailerAt + 7
-  while (dictAt < bytes.length && SPACE.has(bytes[dictAt])) dictAt++
+  while (dictAt < bytes.length && isSpace(bytes[dictAt])) dictAt++
   const trailer = scanDict(bytes, dictAt, bytes.length)
   if (!trailer) throw unreadable()
 
@@ -706,8 +754,38 @@ export function prepareImport(
   return { bytes: rewrite(bytes, p, (o) => (o.dict && !o.dict.stream ? o.dict.text : undefined), kept || undefined), joined, names: Object.fromEntries(newNames) }
 }
 
-/** The file again, each object (or `only` some) in its place with `textOf` its new dictionary, and a new cross-reference table. */
-export function rewrite(bytes: Uint8Array, p: ReturnType<typeof parse>, textOf: (o: ReturnType<typeof parse>['objects'][number]) => string | undefined, only?: ReadonlySet<number>) {
+/** A file PDFium saved, with the resources these pages have from the page tree on the pages themselves. */
+export function ownResources(bytes: Uint8Array, pages: number[]): Uint8Array {
+  const p = parse(bytes)
+  const changed = new Set<number>()
+  // Those written out in the tree become an object, or each page would have its own copy.
+  const shared = new Map<number, string>()
+  const shares = new Map<Text, Text>()
+  let next = 0
+  for (const num of p.byNum.keys()) next = Math.max(next, num + 1)
+  for (const num of pages) {
+    const page = p.dictOf(num)
+    let from: Text | null | undefined = page
+    for (let up = 0; from && !get(from, 'Resources') && up < 64; up++) from = p.dictOf(refOf(get(from, 'Parent')))
+    if (!page || !from || from === page) continue
+    let resources = shares.get(from)
+    if (!resources) {
+      resources = get(from, 'Resources')!
+      if (!refOf(resources)) {
+        shared.set(next, resources.text)
+        resources = { text: `${next} 0 R`, mask: `${next} 0 R` }
+        next++
+      }
+      shares.set(from, resources)
+    }
+    put(page, 'Resources', resources)
+    changed.add(num)
+  }
+  return changed.size ? rewrite(bytes, p, (o) => (changed.has(o.num) ? o.dict!.text : undefined), undefined, shared) : bytes
+}
+
+/** The file again, each object (or `only` some) in its place with `textOf` its new dictionary, then the `added` ones, and a new cross-reference table. */
+export function rewrite(bytes: Uint8Array, p: ReturnType<typeof parse>, textOf: (o: ReturnType<typeof parse>['objects'][number]) => string | undefined, only?: ReadonlySet<number>, added?: ReadonlyMap<number, string>) {
   const parts: Uint8Array[] = [bytes.subarray(0, p.objects[0].start)]
   const objects = only ? p.objects.filter((o) => only.has(o.num)) : p.objects
   let length = parts[0].length
@@ -721,6 +799,12 @@ export function rewrite(bytes: Uint8Array, p: ReturnType<typeof parse>, textOf: 
       length += part.length
     }
   }
+  for (const [num, text] of added ?? []) {
+    offsets.set(num, [length, 0])
+    const part = ascii(`${num} 0 obj\r\n${text}\r\nendobj\r\n`)
+    parts.push(part)
+    length += part.length
+  }
   let size = 0
   for (const n of offsets.keys()) size = Math.max(size, n + 1)
   let xref = `xref\r\n0 ${size}\r\n`
@@ -728,7 +812,8 @@ export function rewrite(bytes: Uint8Array, p: ReturnType<typeof parse>, textOf: 
     const at = offsets.get(n)
     xref += at ? `${String(at[0]).padStart(10, '0')} ${String(at[1]).padStart(5, '0')} n\r\n` : `0000000000 ${n ? '00000' : '65535'} f\r\n`
   }
-  const trailer = p.table.slice(p.trailerAt, p.table.lastIndexOf('startxref')).replace(/\/Prev\s+\d+/, '')
+  let trailer = p.table.slice(p.trailerAt, p.table.lastIndexOf('startxref')).replace(/\/Prev\s+\d+/, '')
+  if (added?.size) trailer = trailer.replace(/\/Size\s+\d+/, `/Size ${size}`)
   parts.push(ascii(`${xref}${trailer}startxref\r\n${length}\r\n%%EOF\r\n`))
   return concat(parts)
 }

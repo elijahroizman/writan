@@ -79,19 +79,6 @@ async function deflate(data: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayB
   return out
 }
 
-/** How many decimal digits `n` has. */
-const digits = (n: number) => (n < 10 ? 1 : Math.floor(Math.log10(n)) + 1)
-
-/** `n` in decimal at `at`; returns where it ends. */
-function writeNumber(b: Uint8Array, at: number, n: number): number {
-  const end = at + digits(n)
-  for (let i = end - 1; i >= at; i--) {
-    b[i] = 0x30 + (n % 10)
-    n = Math.floor(n / 10)
-  }
-  return end
-}
-
 /** How many bytes it takes to write `n`, at least one. */
 const width = (n: number) => {
   let w = 1
@@ -128,17 +115,11 @@ export async function packObjects(buffer: ArrayBuffer, password = '', parsed?: R
   const kept: (typeof p.objects)[number][] = []
   const packed: { num: number; body: Uint8Array }[] = []
   for (const o of p.objects) {
-    // "N G obj", read by its bytes.
-    let from = o.start
-    let num = 0
-    while (from < o.end && b[from] >= 0x30 && b[from] <= 0x39) num = num * 10 + b[from++] - 0x30
-    while (from < o.end && isSpace(b[from])) from++
-    while (from < o.end && b[from] >= 0x30 && b[from] <= 0x39) from++
-    while (from < o.end && isSpace(b[from])) from++
-    if (num !== o.num || !startsWith(b, from, 'obj')) return buffer
-    from += 3
+    const heading = `${o.num} ${o.gen} obj`
+    if (!startsWith(b, o.start, heading)) return buffer
+    let from = o.start + heading.length
     let end = o.end
-    while (end > from && !startsWith(b, end - 6, 'endobj')) end--
+    while (end > from && !(b[end - 1] === 0x6a && startsWith(b, end - 6, 'endobj'))) end--
     if (end <= from) return buffer
     let to = end - 6
     while (from < to && isSpace(b[from])) from++
@@ -166,27 +147,19 @@ export async function packObjects(buffer: ArrayBuffer, password = '', parsed?: R
       bytes += packed[k].body.length + 1
       group.push(packed[k++])
     }
-    // The pairs of object number and place, written as digits straight into the bytes.
+    // The pairs of object number and place, then the objects.
     let offset = 0
-    let headLength = 0
-    const places = group.map((o) => {
-      const at = offset
+    let pairs = ''
+    for (const o of group) {
+      pairs += `${pairs && ' '}${o.num} ${offset}`
       offset += o.body.length + 1
-      headLength += digits(o.num) + digits(at) + 2
-      return at
-    })
-    const data = new Uint8Array(headLength + offset)
-    let at = 0
-    group.forEach((o, i) => {
-      at = writeNumber(data, at, o.num)
-      data[at++] = 0x20
-      at = writeNumber(data, at, places[i])
-      data[at++] = i === group.length - 1 ? 0x0a : 0x20
-    })
-    const head = { length: headLength }
+    }
+    const head = ascii(`${pairs}\n`)
+    const data = new Uint8Array(head.length + offset).fill(0x0a)
+    data.set(head)
+    let at = head.length
     for (const o of group) {
       data.set(o.body, at)
-      data[at + o.body.length] = 0x0a
       at += o.body.length + 1
     }
     groups.push({ nums: group.map((o) => o.num), data: deflate(data), first: head.length })
@@ -212,21 +185,26 @@ export async function packObjects(buffer: ArrayBuffer, password = '', parsed?: R
   const xrefNum = size + groups.length
   const xrefAt = length
   // Each object's row: type, then offset (or object stream), then generation (or place in it).
-  const inStream = new Map<number, [number, number]>()
-  groups.forEach((g, i) => g.nums.forEach((num, k) => inStream.set(num, [size + i, k])))
   const w = width(Math.max(xrefAt, xrefNum))
-  const rows = new Uint8Array((xrefNum + 1) * (1 + w + 2))
-  const gens = new Map(kept.map((o) => [o.num, o.gen]))
-  for (let num = 0; num <= xrefNum; num++) {
-    const row = num * (1 + w + 2)
-    const packedAt = inStream.get(num)
-    const at = num === xrefNum ? xrefAt : where.get(num)
-    const [type, field, last] = packedAt ? [2, packedAt[0], packedAt[1]] : at !== undefined ? [1, at, gens.get(num) ?? 0] : [0, 0, num ? 0 : 0xffff]
-    rows[row] = type
-    for (let k = 0; k < w; k++) rows[row + 1 + k] = Math.floor(field / 2 ** (8 * (w - 1 - k))) & 0xff
-    rows[row + 1 + w] = last >> 8
-    rows[row + 2 + w] = last & 0xff
+  const wide = 1 + w + 2
+  const rows = new Uint8Array((xrefNum + 1) * wide)
+  const row = (num: number, type: number, field: number, last: number) => {
+    const at = num * wide
+    rows[at] = type
+    for (let k = w; k > 0; k--) {
+      rows[at + k] = field & 0xff
+      field = Math.floor(field / 256)
+    }
+    rows[at + 1 + w] = last >> 8
+    rows[at + 2 + w] = last & 0xff
   }
+  row(0, 0, 0, 0xffff)
+  for (const o of kept) row(o.num, 1, where.get(o.num)!, o.gen)
+  groups.forEach((g, i) => {
+    row(size + i, 1, where.get(size + i)!, 0)
+    for (let k = 0; k < g.nums.length; k++) row(g.nums[k], 2, size + i, k)
+  })
+  row(xrefNum, 1, xrefAt, 0)
   const table = await deflate(rows)
   // The trailer's entries go in the stream's dictionary.
   let trailer = ''
