@@ -3044,7 +3044,7 @@ fn sparse_grid_handles_far_rows_hidden_shift_undo_frozen_and_print() {
     }
     small.set_row_height(0, 2, Some(48.0));
     let mut host = FixedMeasurer::default();
-    let (bytes, _) = small.print_page(&mut host, 0, 0, 10).expect("print_page succeeds with sparse Grid");
+    let (bytes, _) = small.print_page(&mut host, 0, 0..10, 0..1).expect("print_page succeeds with sparse Grid");
     assert!(bytes.windows(2).any(|w| w == b"r9"));
 }
 

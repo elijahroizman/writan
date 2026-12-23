@@ -246,7 +246,7 @@ impl Grid {
     }
 
     /// Where a chart is, in pixels: its anchor's box, or its part of its group's.
-    fn chart_box(&self, c: &Chart) -> (f64, f64, f64, f64) {
+    pub(super) fn chart_box(&self, c: &Chart) -> (f64, f64, f64, f64) {
         let (x, y, w, h) = self.chart_rect(&c.anchor);
         match c.source.as_ref().and_then(|s| s.within) {
             Some([left, top, width, height]) => (x + left * w, y + top * h, (width * w).max(8.0), (height * h).max(8.0)),

@@ -27,6 +27,13 @@ export interface GridInfo {
   filters?: FilterView[]
 }
 
+/**
+ * Cells to print: the first row and column, and the row and column after the last. From `filled` on,
+ * the columns only have text that runs past the cells. `text` is the size of most of the sheet's
+ * text, in points.
+ */
+export type PrintRange = [r0: number, c0: number, r1: number, c1: number, filled: number, text: number]
+
 /** A filter: its header row and columns, each with a button, and the last row it goes through. */
 export interface FilterView {
   row: number
@@ -580,6 +587,11 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     const g = new Geometry(JSON.parse(this.doc.grid(sheet)))
     this.geometry.set(sheet, { revision: this.gridRevision, g })
     return g
+  }
+
+  /** The parts of a sheet to print, each from a page of its own. None when it's empty. */
+  printRanges(sheet: number, measure: Pick<typeof host, 'width' | 'metrics'>): PrintRange[] {
+    return JSON.parse(this.doc.printRanges(sheet, measure)) as PrintRange[]
   }
 
   /** A sheet's pictures, placed once per change. */
