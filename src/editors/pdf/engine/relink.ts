@@ -320,6 +320,16 @@ export function encodeString(s: string): Text {
   return { text, mask: '(' + ' '.repeat(text.length - 2) + ')' }
 }
 
+/** Where `word` (ASCII) next is in a file, from `from`, or -1. */
+export function find(file: Uint8Array, word: string, from = 0): number {
+  const codes = Array.from(word, (c) => c.charCodeAt(0))
+  // By its second letter: the first is often a slash, which PDFs are full of.
+  for (let i = file.indexOf(codes[1], from + 1); i !== -1; i = file.indexOf(codes[1], i + 1)) {
+    if (codes.every((c, k) => file[i - 1 + k] === c)) return i - 1
+  }
+  return -1
+}
+
 /** A file PDFium saved (whole objects and one classic cross-reference table), read for editing. */
 export function parse(bytes: Uint8Array) {
   const unreadable = () => new Error('Couldn’t copy the form fields of that PDF.')

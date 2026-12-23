@@ -122,7 +122,7 @@ test('removed marks leave a saved file, and the others stay', () => {
       '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 99 99] /Annots ${apart ? '4 0 R' : list} >>`,
       apart ? list : '<< >>',
-      ...gone.map((g, i) => `<< /Type /Annot /Subtype /Text /Rect [0 0 9 9] /Contents (mark ${i} \\) >> ${REMOVED}) ${g ? `/${REMOVED} (28) ` : ''}>>`),
+      ...gone.map((g, i) => `<< /Type /Annot /Subtype /Text /Rect [0 0 9 9] /Contents (mark ${i} \\) >> 1 0 obj << /Annots [${5 + i} 0 R] /${REMOVED}) ${g ? `/${REMOVED} (28) ` : ''}>>`),
     ]
     let out = '%PDF-1.7\n'
     const at = objects.map((o, i) => {
@@ -148,7 +148,7 @@ test('removed marks leave a saved file, and the others stay', () => {
     }
     pdfium.FPDF_ClosePage(page)
     left.close()
-    assert.deepEqual(says, [...gone.flatMap((g, i) => (g ? [] : [`mark ${i} ) >> ${REMOVED}`])), 'in the list ] 5 0 R'])
+    assert.deepEqual(says, [...gone.flatMap((g, i) => (g ? [] : [`mark ${i} ) >> 1 0 obj << /Annots [${5 + i} 0 R] /${REMOVED}`])), 'in the list ] 5 0 R'])
     gone.forEach((g, i) => g && assert.ok(!Buffer.from(small).includes(`mark ${i} `)))
   })
 })
