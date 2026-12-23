@@ -45,6 +45,8 @@ pub(crate) struct PageCheckpoint {
     pub(crate) start_block_y: f64,
     /// Footnote carry entering this page.
     pub(crate) carry_in: Vec<(usize, f64)>,
+    /// How wide the first of those was laid out before this page ([`super::note_widths`]).
+    pub(crate) widths: Vec<(f64, f64)>,
     /// Footnote carry leaving this page.
     pub(crate) carry_out: Vec<(usize, f64)>,
     /// The tables that float and go on in this page from the one before, and in the next from this one.
@@ -178,9 +180,8 @@ fn join_of(view: &WordView, si: usize, pages: &[Page]) -> Option<Join> {
     // Under the longest column on the last page and what floats in it, and above every column's notes.
     let start = pages.iter().rposition(|p| !p.joins).unwrap_or(0);
     let on_page = pages.get(start..).filter(|p| !p.is_empty())?;
-    let notes = |p: &Page| if p.footnotes.is_empty() { 0.0 } else { slices_height(&p.footnotes) + NOTE_SEPARATOR };
     let y = on_page.iter().map(|p| p.body_y + (p.bottom.max(p.content_bottom) - p.top).max(0.0)).fold(f64::NEG_INFINITY, f64::max);
-    let bottom = on_page.iter().map(|p| p.notes_bottom - notes(p)).fold(f64::INFINITY, f64::min);
+    let bottom = on_page.iter().map(|p| p.notes_bottom - notes_height(p)).fold(f64::INFINITY, f64::min);
     Some(Join { y, bottom })
 }
 
@@ -211,22 +212,30 @@ pub(crate) enum SectionDirty {
     Partial { dirty_lo: usize, dirty_hi: usize, delta: isize, old_height: f64 },
 }
 
-/// The stretches of `pending` (notes, each from where it continues) that fit in `room`, in
-/// order; the rest stays in `pending`. With `force`, the first is placed whole
-/// even when not even its first line fits, so a page always takes something.
+/// Adds to `out` the stretches of `pending` (notes, each from where it continues) that fit in `room` in the
+/// column at `x`, `w` wide, after what's on `pages` and in `out`, in order; the rest stays in `pending`.
+/// With `force`, the first is placed whole even when not even its first line fits, so a page always takes
+/// something.
+#[allow(clippy::too_many_arguments)]
 fn place_notes(
     view: &mut WordView,
     host: &mut dyn Measurer,
-    w: f64,
+    pages: &[Page],
+    (x, w): (f64, f64),
     pending: &mut Vec<(usize, f64)>,
     mut room: f64,
     force: bool,
-) -> Vec<NoteSlice> {
-    let mut out = Vec::new();
+    out: &mut Vec<NoteSlice>,
+) {
     let queue = std::mem::take(pending);
     for (k, &(note, from)) in queue.iter().enumerate() {
-        let Some(size) = view.note_cached(host, note, w) else {
-            out.push(NoteSlice { note, top: from, bottom: from });
+        let slice = |bottom: f64| NoteSlice { note, top: from, bottom, x, width: w };
+        let mut widths = if from > 0.01 { super::note_widths(pages, out, note) } else { Vec::new() };
+        if widths.last().is_none_or(|l| l.1 != w) {
+            widths.push((if widths.is_empty() { 0.0 } else { from }, w));
+        }
+        let Some(size) = view.note_across(host, note, &widths) else {
+            out.push(slice(from));
             continue;
         };
         let height = size.flow.height;
@@ -237,22 +246,27 @@ fn place_notes(
             _ if force && k == 0 => height,
             _ => {
                 pending.extend_from_slice(&queue[k..]);
-                return out;
+                return;
             }
         };
-        out.push(NoteSlice { note, top: from, bottom: cut });
+        out.push(slice(cut));
         room -= cut - from;
         if cut < height - 0.01 {
             pending.push((note, cut));
             pending.extend_from_slice(&queue[k + 1..]);
-            return out;
+            return;
         }
     }
-    out
 }
 
 fn slices_height(slices: &[NoteSlice]) -> f64 {
     slices.iter().map(|s| s.bottom - s.top).sum()
+}
+
+/// The room a page's footnotes take, with the line above them: that of their tallest column.
+fn notes_height(p: &Page) -> f64 {
+    let columns = p.footnotes.chunk_by(|a, b| a.x == b.x).map(slices_height);
+    columns.reduce(f64::max).map_or(0.0, |h| h + NOTE_SEPARATOR)
 }
 
 fn carry_eq(a: &[(usize, f64)], b: &[(usize, f64)]) -> bool {
@@ -331,9 +345,14 @@ struct Cutter<'a> {
     ids: &'a HashMap<String, usize>,
     section: Section,
     stories: Stories,
-    /// Its columns of text: each one's left edge from the margin, and width. Notes go across the narrowest.
+    /// Its columns of text: each one's left edge from the margin, and width.
     columns: Vec<(f64, f64)>,
-    note_w: f64,
+    /// The columns its footnotes go in when that's across the page, on the paper, and the room they have on
+    /// the page that's being filled.
+    across: Vec<(f64, f64)>,
+    reserve: f64,
+    /// The last block that was looked at for that page, however often it's filled.
+    read: usize,
     total: usize,
     pages: Vec<Page>,
     checkpoints: Vec<PageCheckpoint>,
@@ -444,7 +463,7 @@ impl Cutter<'_> {
             height: emu_px(self.section.page_height),
             top,
             bottom,
-            body_x: emu_px(self.section.margin_left) + self.columns[slot.0.min(self.columns.len() - 1)].0,
+            body_x: self.column(slot).0,
             body_y: frame.top + repeat.map_or(0.0, |(_, height)| height),
             repeat,
             header: frame.header,
@@ -454,7 +473,6 @@ impl Cutter<'_> {
             content_bottom: content,
             endnotes: Vec::new(),
             endnotes_y: 0.0,
-            notes_w: self.note_w,
             column: slot.0 as u32,
             more: Vec::new(),
             joins: frame.joins,
@@ -477,12 +495,25 @@ impl Cutter<'_> {
     fn note_slot(&mut self, slot: Slot, (note, from): (usize, f64)) -> Slot {
         let Some(join) = self.under.filter(|_| slot.1 == 0) else { return slot };
         let room = (join.bottom - join.y - NOTE_SEPARATOR).max(0.0);
-        let fits = |n: &super::CachedNote| n.cut(from, room).is_some_and(|cut| cut > from + 1e-6 || cut >= n.flow.height - 0.01);
-        if self.view.note_cached(self.host, note, self.note_w).is_some_and(|n| !fits(&n)) {
+        let column = self.across.first().copied().unwrap_or_else(|| self.column(slot));
+        let mut out = Vec::new();
+        place_notes(self.view, self.host, &self.pages, column, &mut vec![(note, from)], room, false, &mut out);
+        if out.is_empty() {
             (0, 1)
         } else {
             slot
         }
+    }
+
+    /// How wide the note that goes on on the next page is on the ones before.
+    fn widths_before(&self, carry: &[(usize, f64)]) -> Vec<(f64, f64)> {
+        carry.first().filter(|c| c.1 > 0.01).map_or(Vec::new(), |c| super::note_widths(&self.pages, &[], c.0))
+    }
+
+    /// The column at `slot`, on the paper.
+    fn column(&self, slot: Slot) -> (f64, f64) {
+        let c = self.columns[slot.0.min(self.columns.len() - 1)];
+        (emu_px(self.section.margin_left) + c.0, c.1)
     }
 
     /// Goes back to where the page being filled starts.
@@ -528,9 +559,12 @@ impl Cutter<'_> {
             let paper = PaperSize { size: (width, height), margins, odd: !frame.shown.is_multiple_of(2) };
             let inherited = if slot.1 == 0 && self.under.is_some() { &self.inherited[..] } else { &[] };
             self.stream.new_page(paper, inherited);
+            (self.reserve, self.read) = (0.0, 0);
         }
-        let (view, host, si, ids, note_w) = (&mut *self.view, &mut *self.host, self.si, self.ids, self.note_w);
-        let width = self.columns[slot.0].1;
+        let across = !self.across.is_empty();
+        let column = self.column(slot);
+        let (x, width) = column;
+        let (view, host, si, ids, note_w) = (&mut *self.view, &mut *self.host, self.si, self.ids, width);
         // The first unit, and where in the flow the column starts.
         if let Some(s) = &mut self.stream.sheet {
             s.going = start.going.clone();
@@ -555,7 +589,7 @@ impl Cutter<'_> {
             let at = self.pages.len() - 1;
             self.pages[at].bottom = top;
         }
-        let height = frame.bottom - frame.top;
+        let height = frame.bottom - frame.top - self.reserve;
         let repeat = match self.stream.units.get(first) {
             Some(u) => repeated_rows(view, host, si, &u.clone(), height, (ids, note_w)),
             None => None,
@@ -563,16 +597,21 @@ impl Cutter<'_> {
         let repeat_h = repeat.map_or(0.0, |(_, height)| height);
         // The body's height below the header rows the page repeats.
         let below = height - repeat_h;
-        let mut carry = start.carry.clone();
+        // (Notes across the page are placed once all of it is filled.)
+        let mut carry = if across { Vec::new() } else { start.carry.clone() };
+        let mut page_notes: Vec<usize> = Vec::new();
         let mut floor = f64::MIN;
         if placing {
-            let x = emu_px(self.section.margin_left) + self.columns[slot.0].0;
             let column = Column { top, bottom: top + below, x, y: frame.top + repeat_h, width };
             self.stream.enter(view, host, si, column, ids);
             first = self.stream.first();
             if let Some(s) = &self.stream.sheet {
                 floor = s.floor;
-                carry.extend(s.float_notes.iter().map(|&n| (n, 0.0)));
+                if across {
+                    page_notes.extend(&s.float_notes);
+                } else {
+                    carry.extend(s.float_notes.iter().map(|&n| (n, 0.0)));
+                }
             }
         }
         let some = self.stream.ensure(first, view, host, si, ids);
@@ -590,10 +629,10 @@ impl Cutter<'_> {
         // The page's footnotes: the ones going on from the page before first.
         let least = if some { least_height(view, si, &self.stream.units[first]) } else { 0.0 };
         let room = below - least.max(floor - top) - NOTE_SEPARATOR;
-        let mut slices = place_notes(view, host, note_w, &mut carry, room, false);
+        let mut slices = Vec::new();
+        place_notes(view, host, &self.pages, column, &mut carry, room, false, &mut slices);
         let carried = slices.len();
         let mut notes_h = if carried > 0 { NOTE_SEPARATOR + slices_height(&slices) } else { 0.0 };
-        let mut page_notes: Vec<usize> = Vec::new();
         // The row that's cut on this page.
         let mut split: Option<usize> = None;
         let mut i = first;
@@ -633,6 +672,7 @@ impl Cutter<'_> {
             }
             let mut new_notes = notes_of(std::slice::from_ref(u));
             new_notes.retain(|n| !page_notes.contains(n) && !carry.iter().any(|(c, _)| c == n));
+            let row_notes = if across { std::mem::take(&mut new_notes) } else { Vec::new() };
             // While an earlier note still continues past this page, new ones queue behind it.
             let mut defer = !carry.is_empty();
             let sep = if slices.is_empty() && !defer { NOTE_SEPARATOR } else { 0.0 };
@@ -654,7 +694,7 @@ impl Cutter<'_> {
                         .is_some_and(|&n| view.note_cached(host, n, note_w).and_then(|c| c.cut(0.0, room)).is_some_and(|c| c > 0.0));
                 if carry.is_empty() && first_fits {
                     carry = new_notes.iter().map(|&n| (n, 0.0)).collect();
-                    slices.extend(place_notes(view, host, note_w, &mut carry, room, false));
+                    place_notes(view, host, &self.pages, column, &mut carry, room, false, &mut slices);
                     break Some((i + 1, breaks.0));
                 }
                 // What starts the page can be below what floats at its top.
@@ -667,7 +707,7 @@ impl Cutter<'_> {
                 if u.row.is_some() && split != Some(i) && above - top + notes_h <= below + 0.01 {
                     // What fits of a row stays, and the rest goes on on the next page.
                     let mut seen = page_notes.clone();
-                    seen.extend(carry.iter().map(|c| c.0));
+                    seen.extend(carry.iter().map(|c| c.0).chain(row_notes.iter().copied()));
                     if defer {
                         seen.extend(&new_notes);
                     }
@@ -723,10 +763,10 @@ impl Cutter<'_> {
                     carry.push((n, 0.0));
                 } else {
                     let nh = view.note_cached(host, n, note_w).map_or(0.0, |c| c.flow.height);
-                    slices.push(NoteSlice { note: n, top: 0.0, bottom: nh });
+                    slices.push(NoteSlice { note: n, top: 0.0, bottom: nh, x, width });
                 }
             }
-            page_notes.extend(new_notes);
+            page_notes.extend(new_notes.into_iter().chain(row_notes));
             // A page break goes on to a new page; a column break to the next column.
             if breaks.0 || breaks.1 {
                 break Some((i + 1, breaks.0));
@@ -748,12 +788,19 @@ impl Cutter<'_> {
             slices.retain(|s| stays(s.note));
             carry.retain(|c| stays(c.0));
         }
+        if across {
+            // Kept with the column until the page is full.
+            let floating = self.stream.sheet.as_ref().map_or(&[][..], |s| &s.float_notes);
+            let here = notes_of(on_page).into_iter().chain(floating.iter().copied());
+            slices = here.map(|note| NoteSlice { note, top: 0.0, bottom: 0.0, x, width }).collect();
+            carry = start.carry.clone();
+        }
         let last = on_page.last();
         let content = last.map_or(top, |_| lowest(on_page)).max(floor);
         let broke = last.is_some_and(|u| u.break_after || u.col_break);
         let next = self.stream.units.get(cut).filter(|_| has_next);
         let read = self.stream.units.get(cut.max(i)).map_or(self.total.saturating_sub(1), |u| u.block);
-        let read = self.stream.sheet.as_ref().map_or(read, |s| s.read.max(read));
+        self.read = self.read.max(self.stream.sheet.as_ref().map_or(read, |s| s.read.max(read)));
         let end = if placing { floats::height(&self.flow().blocks) } else { self.flow().height };
         let next_top = match next {
             Some(u) => u.top,
@@ -775,6 +822,7 @@ impl Cutter<'_> {
             return Filled::End;
         }
         let (start_block, start_sub) = start.at;
+        let before = self.widths_before(&start.carry);
         let start_block_y = if placing { top } else { self.flow().blocks.get(start_block).map_or(0.0, BlockBox::top_y) };
         self.stream.leave(line, content);
         let going = self.stream.sheet.as_ref().map_or(Vec::new(), |s| s.going.clone());
@@ -796,11 +844,12 @@ impl Cutter<'_> {
         self.checkpoints.push(PageCheckpoint {
             start_block,
             start_sub,
-            max_block_read: read,
+            max_block_read: self.read,
             next_block: at.0,
             next_sub: at.1,
             ended_with_break_after: broke,
             start_block_y,
+            widths: before,
             carry_in: start.carry,
             carry_out: carry.clone(),
             going_in: start.going,
@@ -818,6 +867,11 @@ impl Cutter<'_> {
         self.next = Start { slot: to, at, spot, carry, going, least };
         self.broke = broke;
         if to.1 != slot.1 || ends.is_none() {
+            if across && !self.notes_across(&frame) {
+                self.stream.fill_again();
+                self.back_to_page();
+                return Filled::Again;
+            }
             // The page is full: what its text goes around has to be on it, and clear of its notes.
             let low = self.covers_notes();
             if low || self.stream.left_page(line.filter(|_| ends.is_some())) {
@@ -826,11 +880,75 @@ impl Cutter<'_> {
                 return Filled::Again;
             }
         }
+        if to.1 != slot.1 {
+            self.stream.done(self.next.at);
+        }
         if ends.is_none() && self.next.going.is_empty() {
             Filled::End
         } else {
             Filled::Column
         }
+    }
+
+    /// Places the notes of the page that's been filled in their columns across it. Answers whether they had the
+    /// room: if not, it has to be filled again with less text.
+    fn notes_across(&mut self, frame: &Frame) -> bool {
+        let Some((_, at, start)) = &self.page else { return true };
+        let (at, mut queue) = (*at, start.carry.clone());
+        let carried = queue.len();
+        queue.extend(self.pages[at..].iter().flat_map(|p| &p.footnotes).map(|s| (s.note, 0.0)));
+        let column = |p: &mut Page| std::mem::take(&mut p.footnotes);
+        self.pages[at..].iter_mut().for_each(|p| drop(column(p)));
+        if queue.is_empty() {
+            return true;
+        }
+        let bottom = |p: &Page| p.body_y + p.content_bottom - p.top;
+        let text = self.pages[at..].iter().map(bottom).fold(frame.top, f64::max);
+        let place = |c: &mut Self, room: f64| {
+            let (mut rest, mut out) = (queue.clone(), Vec::new());
+            for k in 0..c.across.len() {
+                place_notes(c.view, c.host, &c.pages[..at], c.across[k], &mut rest, room, false, &mut out);
+            }
+            (out, rest)
+        };
+        // As in a column: every note starts on its reference's page, and only the last goes on on the next.
+        let last = queue.len() - 1;
+        let enough = |rest: &[(usize, f64)]| rest.is_empty() || last >= carried && rest.len() == 1 && rest[0].1 > 0.0;
+        // (A few lines of text stay, whatever the notes.)
+        let most = frame.bottom - frame.top - NOTE_SEPARATOR - 48.0;
+        let mut room = frame.bottom - text - NOTE_SEPARATOR;
+        let (mut out, mut rest) = place(self, room);
+        if !enough(&rest) && self.reserve < most {
+            let (mut lo, mut hi) = (room.max(0.0), most);
+            while hi - lo > 1.0 {
+                let mid = (lo + hi) / 2.0;
+                let fits = enough(&place(self, mid).1);
+                (lo, hi) = if fits { (lo, mid) } else { (mid, hi) };
+            }
+            self.reserve = (hi + NOTE_SEPARATOR).max(self.reserve + 1.0);
+            return false;
+        }
+        if rest.is_empty() && self.across.len() > 1 {
+            // Level.
+            let mut lo = 0.0;
+            while room - lo > 1.0 {
+                let mid = (lo + room) / 2.0;
+                if place(self, mid).1.is_empty() {
+                    room = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            (out, rest) = place(self, room);
+        }
+        if let Some(p) = self.pages.get_mut(at) {
+            p.footnotes = out;
+        }
+        if let Some(cp) = self.checkpoints.last_mut() {
+            cp.carry_out = rest.clone();
+        }
+        self.next.carry = rest;
+        true
     }
 
     /// Whether a table placed on the paper that keeps clear of the page's notes covers some, and has to
@@ -839,9 +957,9 @@ impl Cutter<'_> {
         let (Some(s), Some((_, at, _))) = (&mut self.stream.sheet, &self.page) else { return false };
         let mut more = s.notes;
         for p in self.pages[*at..].iter().filter(|p| !p.footnotes.is_empty()) {
-            let height = slices_height(&p.footnotes) + NOTE_SEPARATOR;
-            let notes = (p.body_x, p.body_x + p.notes_w);
-            if s.low.iter().any(|t| t.x.0 < notes.1 && notes.0 < t.x.1 && t.y.1 > p.notes_bottom - height + 0.01) {
+            let height = notes_height(p);
+            let over = |t: &Gap| p.footnotes.iter().any(|n| t.x.0 < n.x + n.width && n.x < t.x.1);
+            if s.low.iter().any(|t| over(t) && t.y.1 > p.notes_bottom - height + 0.01) {
                 more = more.max(height);
             }
         }
@@ -889,6 +1007,9 @@ impl Cutter<'_> {
             && (slot.1 > 0 || Join::same(self.under, under))
             && (slot.0 == 0 || level != Some(old.slot.1))
             && carry_eq(&start.carry, &old.carry_in)
+            && (self.across.is_empty() || slot.0 == 0)
+            // (What a note goes on from can be laid out another way.)
+            && self.widths_before(&start.carry) == old.widths
             // (Text that goes on from the column before depends on what was in its way there.)
             && (self.stream.sheet.is_none() || start.at.1 == 0 && start.going.is_empty() && old.going_in.is_empty() && slot.0 == 0)
             && start.least == 0.0
@@ -965,10 +1086,18 @@ impl Cutter<'_> {
         // Footnotes still continuing after the section's last line get pages of their own.
         while !self.next.carry.is_empty() {
             let carry_in = self.next.carry.clone();
+            if !self.across.is_empty() && self.next.slot.0 > 0 {
+                // Across the page, they need one of their own.
+                self.next.slot = (0, self.next.slot.1 + 1);
+            }
             self.next.slot = self.note_slot(self.next.slot, carry_in[0]);
             let frame = self.frame(self.next.slot);
             let room = frame.bottom - frame.top - NOTE_SEPARATOR;
-            let notes = place_notes(self.view, self.host, self.note_w, &mut self.next.carry, room, true);
+            let columns = if self.across.is_empty() { vec![self.column(self.next.slot)] } else { self.across.clone() };
+            let mut notes = Vec::new();
+            for (k, column) in columns.into_iter().enumerate() {
+                place_notes(self.view, self.host, &self.pages, column, &mut self.next.carry, room, k == 0, &mut notes);
+            }
             self.notes_page(notes, carry_in, false);
         }
     }
@@ -994,6 +1123,8 @@ impl Cutter<'_> {
             c.pages[page..].iter().filter(|p| p.column as usize >= from.0).map(on).collect()
         };
         let was = heights(self);
+        // (Notes that don't fit go on past the page all the same, as far as before.)
+        let rest = self.next.carry.clone();
         let longest = was.iter().copied().fold(0.0, f64::max);
         let fits = |c: &mut Self, h: f64| {
             c.most = Some((from, h));
@@ -1007,10 +1138,9 @@ impl Cutter<'_> {
                     _ => {}
                 }
             }
-            c.next.carry.is_empty() && c.next.going.is_empty() && heights(c).iter().all(|on| *on <= h + 0.01)
+            carry_eq(&c.next.carry, &rest) && c.next.going.is_empty() && heights(c).iter().all(|on| *on <= h + 0.01)
         };
-        // (With notes going on past the page, it's full.)
-        if was.len() > self.columns.len() - from.0 || !self.next.carry.is_empty() || !self.next.going.is_empty() {
+        if was.len() > self.columns.len() - from.0 || !self.next.going.is_empty() {
             return;
         }
         let (mut lo, mut hi) = (was.iter().sum::<f64>() / (self.columns.len() - from.0) as f64 / 2.0, longest);
@@ -1206,6 +1336,7 @@ fn non_body_checkpoint(
         next_sub: 0,
         ended_with_break_after: false,
         start_block_y: 0.0,
+        widths: Vec::new(),
         carry_in,
         carry_out,
         going_in: Vec::new(),
@@ -1367,7 +1498,9 @@ fn paginate_sections(
             ids: &footnotes,
             stories,
             columns,
-            note_w,
+            across: section.note_boxes().into_iter().map(|(x, w)| (emu_px(section.margin_left + x), emu_px(w).max(24.0))).collect(),
+            reserve: 0.0,
+            read: 0,
             total: total_blocks,
             pages: std::mem::take(&mut pages),
             checkpoints: std::mem::take(&mut checkpoints),
@@ -1417,7 +1550,7 @@ fn paginate_sections(
                 let mut keep = old_sec_cps.iter().zip(old_sec_pages).take_while(read).count();
                 // (What's placed on a page is known only from its first column on, and level columns are
                 // made as one.)
-                while (placing || c.balances()) && keep > 0 && old_sec_cps[keep - 1].next.0 > 0 {
+                while (placing || c.balances() || !c.across.is_empty()) && keep > 0 && old_sec_cps[keep - 1].next.0 > 0 {
                     keep -= 1;
                 }
                 for (old_p, old_cp) in old_sec_pages[..keep].iter().zip(&old_sec_cps[..keep]) {
@@ -1507,18 +1640,12 @@ fn paginate_sections(
         // new pages when they run out of room.
         if is_last_section && need_endnotes && !endnotes.is_empty() {
             let y0 = c.pages.last().map_or(0.0, |p| p.body_y + p.content_bottom - p.top + NOTE_SEPARATOR);
-            let first_room = c
-                .pages
-                .last()
-                .map_or(0.0, |p| {
-                    let below = if p.footnotes.is_empty() { 0.0 } else { slices_height(&p.footnotes) + NOTE_SEPARATOR };
-                    p.notes_bottom - below - y0
-                })
-                .max(0.0);
+            let first_room = c.pages.last().map_or(0.0, |p| p.notes_bottom - notes_height(p) - y0).max(0.0);
             let next_extra_even = shown(&c.pages, false).is_multiple_of(2);
             let first_extra_slot = (c.next.slot.0, c.next.slot.1 == 0, c.under.filter(|_| c.next.slot.1 == 0));
             let can_reuse_slices = old_cache.endnotes.as_ref().is_some_and(|ce| {
-                ce.order == endnotes
+                !super::uneven(&c.section)
+                    && ce.order == endnotes
                     && ce.text_w_bits == note_w.to_bits()
                     && (ce.extra_pages.is_empty() || !has_even_hf || ce.first_extra_even == next_extra_even)
                     && (ce.extra_pages.is_empty() || ce.first_extra_slot == first_extra_slot)
@@ -1559,9 +1686,10 @@ fn paginate_sections(
                 let mut extra_pages = Vec::new();
                 while !pending.is_empty() {
                     let Some(p) = c.pages.last() else { break };
-                    let below = if p.footnotes.is_empty() { 0.0 } else { slices_height(&p.footnotes) + NOTE_SEPARATOR };
-                    let room = p.notes_bottom - below - y;
-                    let placed = place_notes(c.view, c.host, note_w, &mut pending, room, fresh_en);
+                    let room = p.notes_bottom - notes_height(p) - y;
+                    let column = c.column((p.column as usize, 0));
+                    let mut placed = Vec::new();
+                    place_notes(c.view, c.host, &c.pages, column, &mut pending, room, fresh_en, &mut placed);
                     if !fresh_en {
                         first_page_slices = placed.clone();
                     } else {
@@ -1621,7 +1749,6 @@ fn paginate_sections(
             content_bottom: 0.0,
             endnotes: Vec::new(),
             endnotes_y: 0.0,
-            notes_w: emu_px(s.text_width()),
             column: 0,
             more: Vec::new(),
             joins: false,

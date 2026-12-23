@@ -297,9 +297,7 @@ impl WordView {
                 flow.find(path).map(|(p, x, y)| (p.clone(), x, y))
             }
             StoryId::Note(i) => {
-                let width =
-                    self.note_width(self.story_page, i).or_else(|| (0..self.pages.len()).find_map(|page| self.note_width(page, i)))?;
-                let cached = self.note_cached(host, i, width)?;
+                let cached = self.note_shown(host, i, None)?;
                 cached.flow.find(path).map(|(p, x, y)| (p.clone(), x, y))
             }
         }
