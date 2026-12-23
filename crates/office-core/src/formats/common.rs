@@ -91,6 +91,38 @@ pub fn names_parts(el: &Element) -> bool {
     el.attrs.iter().any(|a| a.ns.as_deref().is_some_and(|n| crate::xml::ns::same(n, crate::xml::ns::R))) || el.elements().any(names_parts)
 }
 
+/// What a picture in markup says in place of a relationship's id when it's one of the document's media,
+/// as one pasted from another slide is. It gets a relationship when the slide is saved.
+const MEDIA_REF: &str = "media:";
+
+pub fn media_ref(media: &str) -> String {
+    format!("{MEDIA_REF}{media}")
+}
+
+/// The media a picture's `r:embed` names itself, if it does.
+pub fn from_media_ref(embed: &str) -> Option<&str> {
+    embed.strip_prefix(MEDIA_REF)
+}
+
+/// Gives each picture in `el` the id `name` gives for the one it has (`r:embed`), or none.
+pub fn name_pictures(el: &mut Element, name: &mut dyn FnMut(&str) -> Option<String>) {
+    if matches!(el.local.as_str(), "blip" | "svgBlip") {
+        el.attrs.retain_mut(|a| {
+            if a.local.as_str() != "embed" || !a.ns.as_deref().is_some_and(|n| crate::xml::ns::same(n, crate::xml::ns::R)) {
+                return true;
+            }
+            match name(&a.value) {
+                Some(id) => {
+                    a.value = id;
+                    true
+                }
+                None => false,
+            }
+        });
+    }
+    el.elements_mut().for_each(|e| name_pictures(e, name));
+}
+
 /// A package being written, with where each of the document's media went.
 pub struct Out<'a> {
     pub doc: &'a Document,
@@ -184,6 +216,28 @@ impl PartCtx {
         self.targets.insert(key, id.clone());
         self.targets_len = self.rels.0.len();
         id
+    }
+
+    /// Relates the pictures `el` names by their media (see [`media_ref`]).
+    pub fn pictures(&mut self, out: &mut Out, el: &mut Element) -> crate::Result<()> {
+        let mut failed = None;
+        name_pictures(el, &mut |id| {
+            let media = from_media_ref(id).filter(|m| out.doc.media(m).is_some() || out.pkg.has(m));
+            let related = media.map(|m| match out.doc.media(m) {
+                Some(_) => self.image(out, m),
+                // One of a layout's, which the document doesn't list.
+                None => Ok(self.relate(kind::IMAGE, m)),
+            });
+            match related {
+                Some(Err(e)) => {
+                    failed = Some(e);
+                    None
+                }
+                Some(Ok(rid)) => Some(rid),
+                None => Some(id.to_string()),
+            }
+        });
+        failed.map_or(Ok(()), Err)
     }
 
     /// The id to use for picture `media`, from this part.

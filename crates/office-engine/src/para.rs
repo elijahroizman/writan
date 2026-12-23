@@ -74,10 +74,12 @@ fn style_hash(s: &TextStyle) -> u64 {
     let mut h = Fnv(0xcbf2_9ce4_8422_2325);
     s.font.hash(&mut h);
     (s.color.rgb, s.color.alpha.to_bits(), s.highlight.map(|c| (c.rgb, c.alpha.to_bits()))).hash(&mut h);
+    s.look.hash(&mut h);
     (&s.underline, s.strike.map(|x| x as u8), s.baseline.map(|x| x as u8), s.caps, s.small_caps, s.link, s.letter_spacing.to_bits())
         .hash(&mut h);
     (s.raise.to_bits(), s.scale.to_bits(), s.outline, s.line.map(f64::to_bits)).hash(&mut h);
     s.stroke.map(|(c, w)| (c.rgb, c.alpha.to_bits(), w.to_bits())).hash(&mut h);
+    s.shadow.map(|x| (x.dx.to_bits(), x.dy.to_bits(), x.blur.to_bits(), x.color.rgb, x.color.alpha.to_bits())).hash(&mut h);
     s.frame.as_ref().map(|f| (f.width.to_bits(), &f.color, f.style)).hash(&mut h);
     h.finish()
 }
@@ -181,12 +183,13 @@ pub enum Spacing {
     AtLeast(f64),
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TabKind {
     Left,
     Center,
     Right,
-    Decimal,
+    /// The text's first mark like this one goes at the stop, or its end when it has none.
+    Decimal(char),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -356,9 +359,10 @@ pub struct ParaSpec {
     /// What else its lines go around, from the paragraphs before it and the tables that float: from
     /// its box's left and its first line's top (see [`crate::floats`]).
     pub around: Vec<Gap>,
-    /// Where it goes on in another column, from its first line's top, how wide that one is, and from where in
-    /// the text what's anchored goes there. What it goes around before isn't in the way there.
-    pub columns: Vec<(f64, f64, u32)>,
+    /// Where it goes on in another column, from its first line's top, how wide that one is, from where in the
+    /// text what's anchored goes there, and how far across it's moved there. What it goes around before isn't in
+    /// the way there.
+    pub columns: Vec<(f64, f64, u32, f64)>,
     /// The drawings that stay in the columns before when their line goes on in the next, by index: what their
     /// place counts from, and where the page they're on is.
     pub stays: Vec<(usize, f64, f64)>,
@@ -450,7 +454,7 @@ impl ParaSpec {
             Spacing::AtLeast(v) => (2u8, v.to_bits()).hash(&mut h),
         }
         for t in &self.tabs {
-            (t.pos.to_bits(), t.kind as u8, t.leader).hash(&mut h);
+            (t.pos.to_bits(), t.kind, t.leader).hash(&mut h);
         }
         self.label.as_ref().map(|l| (&l.text, l.style)).hash(&mut h);
         for f in self.drawings.iter().chain(&self.on_paper) {
@@ -467,8 +471,8 @@ impl ParaSpec {
         for (i, at, page) in &self.stays {
             (i, at.to_bits(), page.to_bits()).hash(&mut h);
         }
-        for (y, w, at) in &self.columns {
-            (y.to_bits(), w.to_bits(), at).hash(&mut h);
+        for (y, w, at, x) in &self.columns {
+            (y.to_bits(), w.to_bits(), at, x.to_bits()).hash(&mut h);
         }
         let (above, below) = self.frame_room();
         (above.to_bits(), below.to_bits()).hash(&mut h);
@@ -685,6 +689,18 @@ enum PieceKind {
 
 /// Lays `spec` out across `width` pixels.
 pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
+    let mut out = layout_in_place(ctx, spec, width);
+    if spec.columns.iter().any(|c| c.3 != 0.0) {
+        for l in &mut out.lines {
+            let by = spec.columns.iter().rev().find(|c| c.0 <= l.top + 0.01).map_or(0.0, |c| c.3);
+            l.origin += by;
+            l.frags.iter_mut().for_each(|f| f.x += by);
+        }
+    }
+    out
+}
+
+fn layout_in_place(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
     // Where it's placed from is known once there are lines: one after a page or column break in its
     // paragraph is placed from the top of what comes after the break.
     let bytes = spec.text.as_bytes();
@@ -1679,6 +1695,7 @@ impl Builder<'_, '_, '_> {
             let tab_x = self.frags[index].x;
             let want = match kind {
                 TabKind::Center => stop - after / 2.0,
+                TabKind::Decimal(mark) => stop - self.before_mark(index + 1, mark).unwrap_or(after),
                 _ => stop - after,
             };
             let width = (want - tab_x).max(0.0);
@@ -1690,6 +1707,23 @@ impl Builder<'_, '_, '_> {
             }
             self.x = x;
         }
+    }
+
+    /// How wide the frags from `from` on are, up to the first `mark` in them.
+    fn before_mark(&mut self, from: usize, mark: char) -> Option<f64> {
+        let mut before = 0.0;
+        for f in &self.frags[from..] {
+            let shown = match &f.kind {
+                FragKind::Text(s) => Some((*s, &self.spec.text[f.start as usize..f.end as usize])),
+                FragKind::Atomic { text, style, .. } => Some((*style, text.as_str())),
+                _ => None,
+            };
+            if let Some((style, number)) = shown.and_then(|(s, t)| Some((s, &t[..t.find(mark)?]))) {
+                return Some(before + self.ctx.width(style, number));
+            }
+            before += f.width;
+        }
+        None
     }
 
     /// Puts a finished line's frags in bidi order, then mirrors a right-to-left paragraph's
@@ -2553,6 +2587,34 @@ mod tests {
         spec.tabs = vec![right];
         let l = layout(&mut ctx, &spec, 200.0);
         assert!(l.lines.len() > 1 && l.lines[0].frags.iter().all(|f| f.x + f.width <= 165.0 + 0.01));
+    }
+
+    #[test]
+    fn each_tab_goes_to_a_stop_of_its_own() {
+        let (mut host, mut measure, mut styles, s) = setup();
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        // A header: left, centered at 100 and right-aligned at 200. Letters are 5 px wide.
+        let mut spec = ParaSpec::plain("ab\tcd\tef", s);
+        spec.tabs = vec![Tab { pos: 100.0, kind: TabKind::Center, leader: None }, Tab { pos: 200.0, kind: TabKind::Right, leader: None }];
+        let l = layout(&mut ctx, &spec, 200.0);
+        let x: Vec<f64> = l.lines[0].frags.iter().filter(|f| matches!(f.kind, FragKind::Text(_))).map(|f| f.x).collect();
+        assert_eq!((l.lines.len(), x), (1, vec![0.0, 95.0, 190.0]));
+    }
+
+    #[test]
+    fn a_decimal_tab_lines_up_the_points() {
+        let (mut host, mut measure, mut styles, s) = setup();
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        let mut start = |text: &str, mark: char| {
+            let mut spec = ParaSpec::plain(text, s);
+            spec.tabs = vec![Tab { pos: 100.0, kind: TabKind::Decimal(mark), leader: None }];
+            layout(&mut ctx, &spec, 200.0).lines[0].frags[1].x
+        };
+        // Letters are 5 px wide. A number without a point ends at the stop.
+        assert_eq!(
+            [start("\t3.14159", '.'), start("\t1,234.5", '.'), start("\t1.234,5", ','), start("\t42", '.')],
+            [95.0, 75.0, 75.0, 90.0]
+        );
     }
 
     #[test]

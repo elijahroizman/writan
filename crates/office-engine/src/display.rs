@@ -7,7 +7,7 @@ use office_core::model::{Block, Image, Inline};
 use office_core::sort::sort_by;
 use serde::Serialize;
 
-use crate::flow::{BlockBox, BorderLine, FlowLayout, ParaBox, TableBox};
+use crate::flow::{BlockBox, BorderLine, CellBox, FlowLayout, ParaBox, TableBox};
 use crate::para::{self, Ctx, FragKind, LineEnd, StyleId};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -100,6 +100,20 @@ pub enum Item {
         id: Option<String>,
         items: Vec<Item>,
     },
+    /// A picture `tw` by `th` big, repeated over a box, with one at (`tx`, `ty`) from its corner.
+    Tile {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        media: String,
+        #[serde(skip_serializing_if = "is_zero")]
+        tx: f64,
+        #[serde(skip_serializing_if = "is_zero")]
+        ty: f64,
+        tw: f64,
+        th: f64,
+    },
     /// Items drawn through something. The app gets it as a group with more to it, so whatever only
     /// looks for what's in groups finds what's in it too.
     #[serde(rename = "group")]
@@ -116,9 +130,34 @@ pub struct Layer {
     /// They show only inside this outline, in the layer's own coordinates.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// They show only on a line this wide along `path` instead, which has to stay within the layer.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub sw: f64,
+    #[serde(skip_serializing_if = "is_solid")]
+    pub dash: &'static str,
     /// They show inside `path` over and over instead, in squares this big.
     #[serde(skip_serializing_if = "is_zero")]
     pub tile: f64,
+    /// It's (part of) a line, not a shape's fill: a dark page turns it light as it does other lines.
+    #[serde(skip_serializing_if = "is_false")]
+    pub line: bool,
+    /// How solid they are together, from 0 to 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alpha: Option<f64>,
+    /// They're drawn in this color, whatever theirs are: a shadow or a glow.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tint: Option<String>,
+    /// They're blurred, by this standard deviation.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub blur: f64,
+    /// Together they fill a box this far in from the layer's edges, with corners rounded this much
+    /// across and down. Chromium draws a box's own shadow with much less memory than one of an outline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<[f64; 3]>,
+    /// Text in them is filled with this CSS gradient, which covers the layer. The line it's worked out for
+    /// is this far in from the layer's edges, as letters can reach past their line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ink: Option<(String, f64)>,
     /// The edges of `path` fade out over this far inside it.
     #[serde(skip_serializing_if = "is_zero")]
     pub soft: f64,
@@ -126,12 +165,6 @@ pub struct Layer {
     /// starts, and ends, from 0 to 1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fade: Option<[f64; 5]>,
-    /// How solid they are together, from 0 to 1.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub alpha: Option<f64>,
-    /// They're blurred, by this standard deviation.
-    #[serde(skip_serializing_if = "is_zero")]
-    pub blur: f64,
     /// They're laid over the page by this matrix, about the layer's top left corner.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub m: Option<[f64; 6]>,
@@ -160,6 +193,9 @@ pub trait Objects {
     /// Draws the object at inline `inline` of the paragraph at `para` into `out`, in the box
     /// `rect` (x, y, width, height).
     fn object(&mut self, ctx: &mut Ctx, para: &crate::pos::Path, inline: u32, rect: Rect, out: &mut Vec<Item>);
+
+    /// Draws a table cell's fill over `rect`, when it isn't one CSS value.
+    fn cell(&mut self, _cell: &CellBox, _rect: Rect, _out: &mut Vec<Item>) {}
 
     /// Draws an image in preserved markup, without an editable object id.
     fn preview_image(&mut self, _image: &Image, _rect: Rect, _out: &mut Vec<Item>) {}
@@ -280,7 +316,8 @@ fn paint_frame(p: &ParaBox, next: Option<&BlockBox>, x: f64, y: f64, rows: (f64,
     let x0 = x + left - reach(start_side);
     // (Each column it's in has a width of its own.)
     let columns = p.around.as_ref().map_or(&[][..], |a| &a.columns);
-    let width = columns.iter().rev().find(|c| p.y + c.0 <= rows.0 + 0.01).map_or(p.layout.width, |c| c.1);
+    let (width, by) = columns.iter().rev().find(|c| p.y + c.0 <= rows.0.max(p.y) + 0.01).map_or((p.layout.width, 0.0), |c| (c.1, c.3));
+    let (x0, x) = (x0 + by, x + by);
     let x1 = x + width - right + reach(end_side);
     if x1 <= x0 {
         return;
@@ -527,18 +564,16 @@ pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64)
         if bottom <= rows.0 + 0.01 || top >= rows.1 - 0.01 {
             return;
         }
-        let (cx, cy) = (tx + cell.x, ty + cell.y);
+        // (Where it is in this column. Its text is moved there already.)
+        let (at, width) = cell.across(top.max(rows.0) - t.y);
+        let (cx, cy) = (tx + at, ty + cell.y);
         // Only the part of the cell on this page.
         let vis_top = top.max(rows.0) - t.y;
         let vis_bottom = bottom.min(rows.1) - t.y;
         if let Some(fill) = &cell.look.fill {
-            sink.out.push(Item::Rect {
-                x: r(cx),
-                y: r(ty + vis_top),
-                w: r(cell.width),
-                h: r(vis_bottom - vis_top),
-                fill: Some(fill.clone()),
-            });
+            sink.out.push(Item::Rect { x: r(cx), y: r(ty + vis_top), w: r(width), h: r(vis_bottom - vis_top), fill: Some(fill.clone()) });
+        } else {
+            sink.objects.cell(cell, (cx, ty + vis_top, width, vis_bottom - vis_top), sink.out);
         }
         if cell.look.turn != 0 {
             // Drawn unturned in a frame along the cell's height, which turns a quarter about the
@@ -583,16 +618,16 @@ pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64)
                 // Only what's in the part of the cell on this page.
                 let (x, y) = (cx, ty + vis_top);
                 let inner = group(tx + fx - x, ty + fy - cell.content_y - y, along, across, rot, false, items);
-                sink.out.push(group(x, y, cell.width, vis_bottom - vis_top, 0.0, true, vec![inner]));
+                sink.out.push(group(x, y, width, vis_bottom - vis_top, 0.0, true, vec![inner]));
             }
         } else {
-            let inner_x = cx + cell.look.margins[3];
+            let inner_x = tx + cell.x + cell.look.margins[3];
             let inner_y = cy + cell.content_y;
             let inner_rows = (rows.0 - (t.y + cell.y + cell.content_y), rows.1 - (t.y + cell.y + cell.content_y));
             paint_flow(ctx, &cell.content, inner_x, inner_y, inner_rows, sink);
         }
         let [bt, br, bb, bl] = &cell.look.borders;
-        let (x0, x1) = (cx, cx + cell.width);
+        let (x0, x1) = (cx, cx + width);
         let (y0, y1) = (ty + vis_top, ty + vis_bottom);
         let mut line = |b: &Option<BorderLine>, x1: f64, y1: f64, x2: f64, y2: f64| {
             if let Some(b) = b {

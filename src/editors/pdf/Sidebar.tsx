@@ -215,7 +215,7 @@ const Thumb = memo(function Thumb({ store, index, page, priority }: { store: Doc
   priorityRef.current = priority
   const rev = useSyncExternalStore(
     (cb) => store.subscribeKey(page.key, cb),
-    () => store.rev(page.key),
+    () => store.thumbRev(page.key),
   )
   const thumb = useSyncExternalStore(
     (cb) => store.subscribeThumb(page.key, cb),
@@ -246,7 +246,8 @@ const Thumb = memo(function Thumb({ store, index, page, priority }: { store: Doc
   )
 })
 
-export function Outline({ store, onNavigate }: { store: DocStore; onNavigate: (item: OutlineItem) => void }) {
+/** The bookmarks. `pages` changes with the pages: one to a deleted page goes, and undo brings it back. */
+export function Outline({ store, pages, onNavigate }: { store: DocStore; pages: string; onNavigate: (item: OutlineItem) => void }) {
   const [items, setItems] = useState<OutlineItem[] | null>(null)
   useEffect(() => {
     let live = true
@@ -257,14 +258,14 @@ export function Outline({ store, onNavigate }: { store: DocStore; onNavigate: (i
     return () => {
       live = false
     }
-  }, [store])
+  }, [store, pages])
 
   if (items === null) return null
   if (items.length === 0) return <p className="ed-empty">No outline</p>
   return (
     <nav className="list ed-list" aria-label="Outline">
-      {items.map((item, i) => (
-        <OutlineRow key={i} item={item} depth={0} onNavigate={onNavigate} />
+      {items.map((item) => (
+        <OutlineRow key={item.id} item={item} depth={0} onNavigate={onNavigate} />
       ))}
     </nav>
   )
@@ -288,7 +289,7 @@ function OutlineRow({ item, depth, onNavigate }: { item: OutlineItem; depth: num
         </span>
         <span className="label">{item.title}</span>
       </div>
-      {open && item.children.map((child, i) => <OutlineRow key={i} item={child} depth={depth + 1} onNavigate={onNavigate} />)}
+      {open && item.children.map((child) => <OutlineRow key={child.id} item={child} depth={depth + 1} onNavigate={onNavigate} />)}
     </>
   )
 }

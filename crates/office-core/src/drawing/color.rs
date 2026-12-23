@@ -69,7 +69,13 @@ pub struct Rgba {
 impl Rgba {
     pub fn css(&self) -> String {
         if self.alpha >= 1.0 {
-            format!("#{}", self.rgb.hex().to_ascii_lowercase())
+            // Written by hand, as a slide has hundreds and `format!` takes several times as long.
+            let mut out = String::with_capacity(7);
+            out.push('#');
+            for v in [self.rgb.0, self.rgb.1, self.rgb.2] {
+                out.extend([v >> 4, v & 15].map(|d| char::from(b"0123456789abcdef"[d as usize])));
+            }
+            out
         } else {
             format!("rgba({}, {}, {}, {})", self.rgb.0, self.rgb.1, self.rgb.2, (self.alpha * 1000.0).round() / 1000.0)
         }

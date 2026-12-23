@@ -20,10 +20,9 @@ use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::display::{r, Item};
 use office_engine::para::Ctx;
-use office_slides::view::{reflected, Area, Graphics, ShapeArt};
+use office_slides::view::{Boxed, Graphics, ShapeArt};
 
 use super::border_art;
-use super::commands::image_size;
 use super::drawings::Shapes;
 use super::resolve::resolved_latex_spec;
 use super::vml;
@@ -105,26 +104,20 @@ on_demand! {
     }
 
     /// The outline and fill of `shape`, a picture's say, drawn the way a slide's are.
-    fn outline(doc: &Document, ctx: &mut Ctx, part: &str, shape: &Element, area: Area) -> Option<ShapeArt>, else None;
+    fn outline(doc: &Document, ctx: &mut Ctx, drawn: &mut Graphics, part: &str, shape: &Element, b: Boxed) -> Option<ShapeArt>, else None;
     {
-        let size = |media: &str| {
-            let (w, h) = image_size(doc.package.as_ref()?.part(media).ok()?)?;
-            Some((f64::from(w), f64::from(h)))
-        };
-        office_slides::view::paint_shape(doc, ctx, part, shape, area, &size, None)
+        office_slides::view::paint_shape(doc, ctx, drawn, part, shape, b, None)
     }
 
-    /// A picture that's more than a rectangle: cut to `shape`'s outline, with that one's shadow and line.
-    fn cut_out(doc: &Document, ctx: &mut Ctx, part: &str, shape: &Element, area: Area, picture: Item) -> Vec<Item>, else vec![picture];
+    /// A picture that's more than a rectangle: cut to `shape`'s outline, with that one's effects and line.
+    fn cut_out(
+        doc: &Document, ctx: &mut Ctx, drawn: &mut Graphics, part: &str, shape: &Element, b: Boxed, picture: Item
+    ) -> Vec<Item>, else vec![picture];
     {
         // (Drawn as if it were what the shape is filled with.)
-        let art = office_slides::view::paint_shape(doc, ctx, part, shape, area, &|_| None, Some(picture.clone()));
-        let Some(art) = art else { return vec![picture] };
-        let mut items = art.items;
-        if let Some(el) = &art.reflection {
-            items.insert(0, reflected(el, &items[art.behind..], &area, art.line_width));
-        }
-        items
+        let Item::Image { media, crop, .. } = &picture else { return vec![picture] };
+        let art = office_slides::view::paint_shape(doc, ctx, drawn, part, shape, b, Some((media.clone(), *crop)));
+        art.map_or_else(|| vec![picture], |art| art.with(ctx, Vec::new()))
     }
 
     /// An equation laid out, from its LaTeX or its Office Math (`eq`). `None` without the math font too.

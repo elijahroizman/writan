@@ -461,7 +461,7 @@ impl WordView {
     /// Records it as more of the last change.
     pub(super) fn record_more(&mut self, story: StoryId, splices: Vec<Splice>) {
         let steps = self.made(story, splices);
-        self.history.record_more(steps);
+        self.history.join(steps);
     }
 
     /// Notes what was changed in a story everywhere but in the history.

@@ -12,7 +12,7 @@ use office_core::symbols;
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::flow::{self, BlockBox, BorderLine, Cache, CellLook, FlowLayout, Keep, Resolver, TableLook};
-use office_engine::para::{self, Ctx, FrameSide, Item, ItemKind, Label, ParaFrame, ParaSpec, Spacing, StyleId, Tab};
+use office_engine::para::{self, Ctx, FrameSide, Item, ItemKind, Label, ParaFrame, ParaSpec, Spacing, StyleId};
 use office_engine::pos::{blocks_at, Path};
 use office_engine::style::{Shadow, TextStyle};
 use office_engine::{text, FxHashMap};
@@ -253,8 +253,8 @@ impl<'a> WordResolver<'a> {
         // A glow is as strong at the letters as it can be, and a shadow without size or color is none.
         let effects = [run.glow.as_ref(), run.glow.as_ref(), run.shadow.as_ref()].into_iter().flatten();
         let shadows: Vec<Shadow> = effects
-            .map(|e| Shadow { x: e.x, y: e.y, blur: e.blur, color: paint_color(self.theme(), &e.color) })
-            .filter(|s| s.x != 0.0 || s.y != 0.0 || s.blur > 0.0)
+            .map(|e| Shadow { dx: e.x, dy: e.y, blur: e.blur, color: paint_color(self.theme(), &e.color) })
+            .filter(|s| s.dx != 0.0 || s.dy != 0.0 || s.blur > 0.0)
             .collect();
         let plain =
             shadows.is_empty() && spacing.is_none_or(|v| v == 0.0) && raise.is_none_or(|v| v == 0.0) && scale.is_none_or(|v| v == 1.0);
@@ -1490,7 +1490,7 @@ impl WordResolver<'_> {
             space_after,
             spacing,
             line_em: None,
-            tabs: extras.tab_stops().into_iter().collect::<Vec<Tab>>(),
+            tabs: extras.tab_stops(self.extras.decimal_mark),
             default_tab: self.extras.default_tab,
             label,
             mark,

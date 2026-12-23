@@ -48,15 +48,21 @@ pub struct TextStyle {
     pub line: Option<f64>,
     /// Drawn over the letters: a line around them in another color, this wide (WordArt's outline).
     pub stroke: Option<(Rgba, f64)>,
-    /// What's drawn under the letters in their shape: Word's shadow and glow.
+    /// What's drawn under the letters in their shape: Word's shadow and glow. (Their blur is as in CSS: twice the
+    /// standard deviation.)
     pub shadows: Vec<Shadow>,
+    /// A shadow behind the text, which the layer that lays the text out draws.
+    pub shadow: Option<Shadow>,
+    /// What else its letters are drawn with, as the layer that lays the text out numbers it. 0 is
+    /// nothing: the color alone.
+    pub look: u32,
 }
 
-/// The shape of some text drawn under it, moved, blurred and in a color of its own.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A shadow behind text: how far it falls, its blur's standard deviation, and its color.
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Shadow {
-    pub x: f64,
-    pub y: f64,
+    pub dx: f64,
+    pub dy: f64,
     pub blur: f64,
     pub color: Rgba,
 }
@@ -98,6 +104,8 @@ impl TextStyle {
             line: None,
             stroke: None,
             shadows: Vec::new(),
+            shadow: None,
+            look: 0,
         }
     }
 
@@ -166,7 +174,7 @@ impl TextStyle {
                 Some(w) => (w * 100.0).round() / 100.0,
                 None => (self.full_px / 24.0 * 100.0).round().max(50.0) / 100.0,
             },
-            shadows: self.shadows.iter().map(|s| (display::r(s.x), display::r(s.y), display::r(s.blur), s.color.css())).collect(),
+            shadows: self.shadows.iter().map(|s| (display::r(s.dx), display::r(s.dy), display::r(s.blur), s.color.css())).collect(),
         }
     }
 }

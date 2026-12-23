@@ -5,7 +5,7 @@ import { Priority } from '../engine/client'
 import type { Box, PageInfo } from '../engine/protocol'
 import type { DocStore } from '../engine/store'
 import type { Layout, ZoomMode } from './layout'
-import { clampZoom, computeLayout, fitZoom, mostVisible, pageAt, pageLeft, pagesIn, stepZoom } from './layout'
+import { autoFitPage, clampZoom, computeLayout, fitWidth, fitZoom, mostVisible, pageAt, pageLeft, pagesIn, stepZoom } from './layout'
 import { PageRenderer } from './PageRenderer'
 import { usePdfDarkPage } from '../../../engine/pageColors'
 
@@ -58,6 +58,9 @@ interface Props {
 
 type Anchor = { index: number; u: number; v: number; px: number; py: number }
 
+/** A page with less of its width than this in the window (CSS pixels) is as good as out of it. */
+const MIN_SEEN = 24
+
 /** The page at the top of the view, how far down it, and the zoom, by `positionKey`. */
 const positions = new Map<string, { index: number; v: number; zoom: number }>()
 
@@ -70,8 +73,9 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
   const [zoomState, setZoomState] = useState<{ zoom: number; mode: ZoomMode | null; fitIndex: number }>({ zoom: 1, mode: 'auto', fitIndex: 0 })
   const [range, setRange] = useState<[number, number]>([0, -1])
   const [current, setCurrent] = useState(0)
-  const fitPage = pages[Math.min(zoomState.fitIndex, pages.length - 1)]
-  const widest = useMemo(() => pages.reduce((w, p) => Math.max(w, p.width), 0), [pages])
+  const widest = useMemo(() => fitWidth(pages), [pages])
+  const fitIndex = Math.min(zoomState.fitIndex, pages.length - 1)
+  const fitPage = zoomState.mode === 'auto' ? autoFitPage(pages, fitIndex, widest) : pages[fitIndex]
   const zoom = zoomState.mode && viewport.width ? fitZoom(zoomState.mode, fitPage, viewport, widest) : zoomState.zoom
   const layout = useMemo(() => computeLayout(pages, zoom, viewport.width), [pages, zoom, viewport.width])
   const layoutRef = useRef(layout)
@@ -95,6 +99,17 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
   useEffect(() => onZoomChange(zoom), [zoom, onZoomChange])
 
   // ── Track what's on screen.
+
+  /** How many CSS pixels of a page's width are in the window. */
+  const seenAcross = (l: Layout, el: HTMLElement, index: number) => {
+    const left = pageLeft(l, index)
+    return Math.min(left + l.widths[index], el.scrollLeft + el.clientWidth) - Math.max(left, el.scrollLeft)
+  }
+  /** Brings a page to the middle of the window, sideways: beside a much wider page, another can be out of it. */
+  const centerAcross = (l: Layout, el: HTMLElement, index: number) => {
+    el.scrollLeft = pageLeft(l, index) + (l.widths[index] - el.clientWidth) / 2
+  }
+
   const update = useCallback(() => {
     const el = scrollRef.current
     const l = layoutRef.current
@@ -115,6 +130,11 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
       setCurrent(now)
       onPageChange(now)
     }
+    // Past the end of a wide page, there'd be nothing in the window but the space beside the others.
+    const [from, to] = pagesIn(l, top, bottom)
+    let seen = false
+    for (let i = from; i <= to && !seen; i++) seen = l.tops[i] + l.heights[i] > top && seenAcross(l, el, i) >= Math.min(MIN_SEEN, l.widths[i])
+    if (!seen && el.clientWidth) centerAcross(l, el, now)
     const i = pageAt(l, top + 1)
     topAnchor.current = { index: i, u: 0.5, v: (top - l.tops[i]) / l.heights[i], px: el.clientWidth / 2, py: 0 }
     // Until the old position is back, scrolling hasn't started from it, so don't overwrite it.
@@ -323,6 +343,7 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
         // already at the top), may stop short (near the end), or a held page would win.
         select(index)
         el.scrollTop = l.tops[index] + (y !== undefined ? y * l.unit - 8 : -8)
+        if (seenAcross(l, el, index) < Math.min(l.widths[index], el.clientWidth) / 2) centerAcross(l, el, index)
       },
       reveal(index, box) {
         const el = scrollRef.current
@@ -389,6 +410,18 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
     [zoomTo, viewport, onPageChange],
   )
 
+  useEffect(() => {
+    const onScreen = (key: number) => {
+      const el = scrollRef.current
+      const i = store.pages.findIndex((p) => p.key === key)
+      return !!el && i >= 0 && isOnScreen(i, layoutRef.current, el)
+    }
+    store.onScreen = onScreen
+    return () => {
+      if (store.onScreen === onScreen) store.onScreen = null
+    }
+  }, [store])
+
   const slots: number[] = []
   if (awake && viewport.width) for (let i = range[0]; i <= range[1] && i < pages.length; i++) slots.push(i)
 
@@ -421,10 +454,11 @@ function scrollToAnchor(el: HTMLElement, l: Layout, a: Anchor) {
   el.scrollTop = l.tops[i] + a.v * l.heights[i] - a.py
 }
 
+const isOnScreen = (i: number, l: Layout, el: HTMLElement) => l.tops[i] < el.scrollTop + el.clientHeight && l.tops[i] + l.heights[i] > el.scrollTop
+
 function pagePriority(i: number, current: number, l: Layout, el: HTMLElement | null) {
   if (!el) return Priority.visible + Math.abs(i - current)
-  const onScreen = l.tops[i] < el.scrollTop + el.clientHeight && l.tops[i] + l.heights[i] > el.scrollTop
-  return (onScreen ? Priority.visible : Priority.nearby) + Math.min(9, Math.abs(i - current))
+  return (isOnScreen(i, l, el) ? Priority.visible : Priority.nearby) + Math.min(9, Math.abs(i - current))
 }
 
 const PageView = memo(function PageView({
