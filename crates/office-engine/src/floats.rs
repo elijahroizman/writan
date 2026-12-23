@@ -41,6 +41,7 @@ impl TableFloat {
 pub struct Around {
     pub gaps: Vec<Gap>,
     pub columns: Vec<(f64, f64, u32)>,
+    pub stays: Vec<(usize, f64, f64)>,
 }
 
 /// A column of text that's being filled: where its first line is in the flow, where its room ends,
@@ -313,12 +314,15 @@ pub fn go_on(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, k: usize, text: 
     let before = |(i, f): &(usize, &Float)| p.layout.float_line(*i, f) < k + usize::from(text);
     let own_after = p.spec.drawings.iter().enumerate().any(|(i, f)| p.layout.float_line(i, f) < k);
     let from = p.spec.drawings.iter().enumerate().filter(before).map(|(_, f)| f.at + 1).fold(after, u32::max);
+    let place = |i: usize| p.layout.anchor_lines.iter().zip(&p.layout.page_tops).find(|(a, _)| a.0 == i).map(|(a, top)| (i, a.1, *top));
+    let stays: Vec<(usize, f64, f64)> = p.spec.drawings.iter().enumerate().filter(before).filter_map(|(i, _)| place(i)).collect();
     if same && !own_after && p.around.is_none() && gaps.iter().all(clear) {
         return;
     }
     own.columns.retain(|c| c.0 < at - 0.01);
     own.columns.push((at, width, from));
-    let spec = ParaSpec { around: own.gaps.clone(), columns: own.columns.clone(), ..(*p.spec).clone() };
+    own.stays = stays;
+    let spec = ParaSpec { around: own.gaps.clone(), columns: own.columns.clone(), stays: own.stays.clone(), ..(*p.spec).clone() };
     p.layout = cache.layout_by_key(ctx, &spec, p.layout.width);
     p.around = Some(Arc::new(own.clone()));
     go_around(ctx, cache, p, p.y, &gaps, own);
@@ -382,8 +386,9 @@ fn go_around(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, top: f64, gaps: 
             break;
         }
         met = now.len();
-        let around = Around { gaps: [&own.gaps[..], &now[..]].concat(), columns: own.columns.clone() };
-        let spec = ParaSpec { around: around.gaps.clone(), columns: around.columns.clone(), ..(*p.spec).clone() };
+        let around = Around { gaps: [&own.gaps[..], &now[..]].concat(), columns: own.columns.clone(), stays: own.stays.clone() };
+        let spec =
+            ParaSpec { around: around.gaps.clone(), columns: around.columns.clone(), stays: around.stays.clone(), ..(*p.spec).clone() };
         p.layout = cache.layout_by_key(ctx, &spec, p.layout.width);
         p.around = Some(Arc::new(around));
     }
@@ -401,7 +406,7 @@ pub fn place_as(ctx: &mut Ctx, cache: &mut Cache, new: &mut BlockBox, was: &Bloc
         _ => return,
     };
     let Some(around) = around else { return };
-    let spec = ParaSpec { around: around.gaps.clone(), columns: around.columns.clone(), ..(*p.spec).clone() };
+    let spec = ParaSpec { around: around.gaps.clone(), columns: around.columns.clone(), stays: around.stays.clone(), ..(*p.spec).clone() };
     p.layout = cache.layout_by_key(ctx, &spec, p.layout.width);
     p.around = Some(around.clone());
 }

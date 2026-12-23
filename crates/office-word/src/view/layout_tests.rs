@@ -41,6 +41,9 @@ pub(super) fn table(tbl_pr: &str, widths: &[u32], cell: &str) -> String {
     format!(r#"<w:tbl><w:tblPr>{tbl_pr}</w:tblPr><w:tblGrid>{grid}</w:tblGrid><w:tr>{cells}</w:tr></w:tbl>"#)
 }
 
+/// A paragraph's start, without space around it.
+const TIGHT: &str = r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr>"#;
+
 /// Letter paper with one-inch margins: 624 px of text across.
 pub(super) const LETTER: &str = r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#;
 
@@ -173,6 +176,32 @@ fn a_repeated_header_leaves_room_for_the_first_rows_footnote() {
 }
 
 #[test]
+fn a_footnote_at_the_end_of_a_nearly_full_row_starts_on_its_page() {
+    // 864 px of body, and a row of 52 or 53 lines of 15.8 px, with a note from the last of them.
+    for lines in [51, 52, 53] {
+        let cell: String = (1..lines).map(|i| para(&format!("Line{i}")).replace("<w:p>", TIGHT)).collect();
+        let last = noted_para("Noted", "1").replace("<w:p>", TIGHT);
+        let body = format!(
+            r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="9000" w:type="dxa"/></w:tcPr>{cell}{last}</w:tc></w:tr></w:tbl>{}"#,
+            para("After")
+        );
+        let note = format!("{} END", "word ".repeat(300));
+        let (mut v, mut host) = laid_out(&with_notes(&body, &[("1", &note)], LETTER));
+        let pages = |v: &mut WordView, host: &mut _, word: &str| body_lines(v, host, word).iter().map(|l| l.0).collect::<Vec<_>>();
+        let on = pages(&mut v, &mut host, "Noted");
+        assert_eq!(v.pages.iter().position(|p| !p.footnotes.is_empty()), Some(on[0]), "{lines}: the note starts with its reference");
+        assert_eq!((on.len(), pages(&mut v, &mut host, "END").len()), (1, 1), "{lines}");
+        // Every line of the row shows once, above the notes on its page.
+        assert_eq!(pages(&mut v, &mut host, "Line").len(), lines - 1, "{lines}");
+        for p in &v.pages.clone() {
+            let part = p.last_part();
+            let notes = super::note_places(p).iter().map(|n| n.y + n.slice.top).fold(p.notes_bottom, f64::min);
+            assert!(part.body_y + part.content_bottom - part.top <= notes + 0.5, "{lines}");
+        }
+    }
+}
+
+#[test]
 fn page_borders_are_drawn_on_the_pages_the_section_says() {
     let borders = |attrs: &str| {
         let side = |s: &str| format!(r#"<w:{s} w:val="single" w:sz="8" w:space="24" w:color="C00000"/>"#);
@@ -259,12 +288,60 @@ fn a_page_border_of_art_is_its_pictures_all_around() {
     }
 }
 
+/// A PNG's start, which says how big it is.
+fn png(w: u32, h: u32) -> Vec<u8> {
+    [&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..], &w.to_be_bytes(), &h.to_be_bytes(), &[8, 6, 0, 0, 0]].concat()
+}
+
+#[test]
+fn a_page_border_can_be_the_documents_own_pictures() {
+    // A side twice as wide as high, a corner of its own, and one whose picture isn't there.
+    let sides = [
+        r#"<w:top w:val="custom" w:sz="15" w:space="0" r:id="rIdSide" r:topRight="rIdCorner"/>"#,
+        r#"<w:left w:val="custom" w:sz="15" w:space="0" r:id="rIdSide"/>"#,
+        r#"<w:bottom w:val="custom" w:sz="15" w:space="0" r:id="rIdGone"/>"#,
+        r#"<w:right w:val="basicBlackDots" w:sz="15" w:space="0" r:id="rIdGone"/>"#,
+    ];
+    let mut pkg = office_core::opc::Package::read(&bordered(&sides.concat())).unwrap();
+    let main = "word/document.xml";
+    let mut rels = pkg.rels(main).unwrap();
+    let mut text = String::from_utf8(pkg.part(main).unwrap().to_vec()).unwrap();
+    for (name, w, h) in [("Side", 200, 100), ("Corner", 50, 50)] {
+        let id = rels.add("http://schemas.openxmlformats.org/officeDocument/2006/relationships/image", format!("media/{name}.png"), false);
+        text = text.replace(&format!("rId{name}"), &id);
+        pkg.put(&format!("word/media/{name}.png"), png(w, h), "image/png");
+    }
+    pkg.put_rels(main, &rels);
+    let text = text.replacen("<w:document ", &format!(r#"<w:document xmlns:r="{}" "#, ns::R), usize::from(!text.contains("xmlns:r=")));
+    pkg.replace(main, text.into_bytes()).unwrap();
+    let (mut v, mut host) = laid_out(&pkg.to_bytes().unwrap());
+    assert!(on_demand::needed(&v.doc));
+    let pictures: Vec<(String, [f64; 4])> = v
+        .paint(&mut host, 0)
+        .items
+        .into_iter()
+        .filter_map(|i| if let Item::Image { media, x, y, w, h, .. } = i { Some((media, [x, y, x + w, y + h])) } else { None })
+        .collect();
+    let of = |name: &str| pictures.iter().filter(|p| p.0.ends_with(&format!("{name}.png"))).map(|p| p.1).collect::<Vec<_>>();
+    // 15 points are 20 px. The top's is 40 px long there and the left's 10, and both fill the top left corner.
+    assert_eq!(of("Corner"), [[796.0, 0.0, 816.0, 20.0]]);
+    let sides = of("Side");
+    assert!(sides.contains(&[0.0, 0.0, 20.0, 20.0]), "{sides:?}");
+    let (top, left): (Vec<[f64; 4]>, Vec<[f64; 4]>) = sides.iter().filter(|p| **p != [0.0, 0.0, 20.0, 20.0]).partition(|p| p[1] == 0.0);
+    assert!(top.len() == 19 && top.iter().all(|p| (p[2] - p[0] - 40.0).abs() < 0.01 && p[3] == 20.0 && p[2] <= 796.0), "{top:?}");
+    assert!(left.len() == 101 && left.iter().all(|p| p[2] == 20.0 && (p[3] - p[1] - 10.0).abs() < 0.01), "{left:?}");
+    // The right has the border it names instead, and the bottom nothing.
+    let art = art_around(&mut v, &mut host);
+    assert!(art.len() == 1 && art[0].1[0] > 796.0, "{art:?}");
+    assert!(!v.paint(&mut host, 0).items.iter().any(|i| matches!(i, Item::Line { .. })));
+}
+
 #[test]
 fn every_page_border_word_names_has_its_picture() {
     let names: Vec<_> = border_art::names().collect();
     assert_eq!(names.len(), 165);
     for name in names {
-        let art = border_art::Art { name: name.to_string(), size: 20.0, color: "#000000".into() };
+        let art = border_art::Art { name: name.to_string(), size: 20.0, color: "#000000".into(), own: Default::default() };
         let items = border_art::paint(&[0; 4].map(|_| Some(art.clone())), (0.0, 0.0, 400.0, 300.0)).unwrap();
         assert!(!items.is_empty(), "{name}");
         for i in items {
@@ -1360,9 +1437,11 @@ fn random_documents_with_boxes_lay_out_the_same_after_edits_and_cover_nothing() 
     // (The last ones are rare: boxes that push the line before theirs, or a line placed from below an
     // earlier box, and a table with no room to float after one that does. In 568 and 3380 a line before the
     // page's end met what's on the next page, and in 12326 and 16015 a box pushes its own paragraph.)
-    let seeds = (1..=300u64).chain([385, 393, 856, 1781, 2643, 6391, 3380, 6658, 8456, 22527, 34386, 38476]).map(|s| (s, false));
+    let seeds = (1..=300u64).chain([385, 393, 856, 1781, 2643, 6391, 3380, 6658, 8456, 22527, 34386, 36324, 38476]).map(|s| (s, false));
     on_seeds(
-        seeds.chain((1..=300).chain([436, 1408, 4907, 6187, 568, 10419, 11017, 12326, 16015, 24522, 15774]).map(|s| (s, true))).collect(),
+        seeds
+            .chain((1..=300).chain([436, 1408, 4907, 6187, 568, 10419, 11017, 12326, 16015, 24522, 15774, 44878, 49242]).map(|s| (s, true)))
+            .collect(),
         |seed, more| {
             let mut next = random(seed);
             let (bytes, paras) = random_document(&mut next, more, true);
@@ -1422,6 +1501,10 @@ pub(super) fn misplaced(v: &mut WordView, host: &mut FixedMeasurer, paras: u32) 
             for (page, part) in v.pages.iter().enumerate().flat_map(|(n, p)| p.parts().map(move |q| (n, q))).filter(|q| q.1.section == si) {
                 let Some((top, bottom)) = t.piece_in((part.top, part.bottom)) else { continue };
                 rows += bottom - top;
+                if bottom - top < 0.5 {
+                    // (All of it is on the next.)
+                    continue;
+                }
                 // One placed on the page can end in its bottom margin.
                 let on_paper = |y: f64| part.body_y + y - part.top;
                 let low = if float.y_on_paper { v.pages[page].height } else { part.notes_bottom };
