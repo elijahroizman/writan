@@ -40,7 +40,7 @@ impl TableFloat {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Around {
     pub gaps: Vec<Gap>,
-    pub columns: Vec<(f64, f64)>,
+    pub columns: Vec<(f64, f64, u32)>,
 }
 
 /// A column of text that's being filled: where its first line is in the flow, where its room ends,
@@ -291,8 +291,10 @@ fn wrap(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, top: f64, gaps: &[Gap
 }
 
 /// Goes on with a paragraph's line `k` at the top of another column, which has other things in the
-/// way of its text and can have another width. Its lines before that stay as they are.
-pub fn go_on(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, k: usize, top: f64, width: f64, gaps: &[Gap]) {
+/// way of its text and can have another width. Its lines before that stay as they are, and with `text` so do
+/// that line's drawings.
+#[allow(clippy::too_many_arguments)]
+pub fn go_on(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, k: usize, text: bool, top: f64, width: f64, gaps: &[Gap]) {
     let mut own = p.around.as_deref().cloned().unwrap_or_default();
     let at = top - p.y;
     own.gaps.retain(|g| g.y.0 < at - 0.01);
@@ -308,12 +310,14 @@ pub fn go_on(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, k: usize, top: f
     let same = at <= natural + 0.01 && own.columns.last().map_or(p.layout.width, |c| c.1) == width;
     let clear = |g: &Gap| !g.meets((0.0, width), (top, p.y + p.layout.height));
     // (One of its drawings can be in the way of the lines before the column's end only.)
+    let before = |(i, f): &(usize, &Float)| p.layout.float_line(*i, f) < k + usize::from(text);
     let own_after = p.spec.drawings.iter().enumerate().any(|(i, f)| p.layout.float_line(i, f) < k);
+    let from = p.spec.drawings.iter().enumerate().filter(before).map(|(_, f)| f.at + 1).fold(after, u32::max);
     if same && !own_after && p.around.is_none() && gaps.iter().all(clear) {
         return;
     }
     own.columns.retain(|c| c.0 < at - 0.01);
-    own.columns.push((at, width));
+    own.columns.push((at, width, from));
     let spec = ParaSpec { around: own.gaps.clone(), columns: own.columns.clone(), ..(*p.spec).clone() };
     p.layout = cache.layout_by_key(ctx, &spec, p.layout.width);
     p.around = Some(Arc::new(own.clone()));
@@ -329,8 +333,9 @@ pub fn go_on_in(ctx: &mut Ctx, cache: &mut Cache, flow: &mut FlowLayout, at: f64
     let inside = blocks[i].top_y() < at - 0.01;
     match &mut blocks[i] {
         BlockBox::Para(p) if inside => {
-            let line = (0..p.layout.lines.len()).find(|k| p.y + p.line_extent(*k).1 > at + 0.01);
-            go_on(ctx, cache, p, line.unwrap_or(0), top, width, gaps);
+            let line = (0..p.layout.lines.len()).find(|k| p.y + p.line_extent(*k).1 > at + 0.01).unwrap_or(0);
+            let text = p.y + p.line_extent(line).0 < at - 0.01;
+            go_on(ctx, cache, p, line, text, top, width, gaps);
         }
         BlockBox::Preview { y, flow, .. } if inside => {
             let gaps: Vec<Gap> = gaps.iter().map(|g| g.down(-*y)).collect();

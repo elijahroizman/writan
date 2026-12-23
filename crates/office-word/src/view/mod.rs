@@ -1849,7 +1849,7 @@ impl WordView {
             if flow.blocks[k].top_y() < from - 0.01 {
                 if let BlockBox::Para(p) = &mut flow.blocks[k] {
                     if let Some(line) = p.layout.lines.iter().position(|l| p.y + l.top > from - 0.01) {
-                        text_floats::go_on(&mut ctx, cache, p, line, from, width, &[]);
+                        text_floats::go_on(&mut ctx, cache, p, line, false, from, width, &[]);
                     }
                 }
                 k += 1;
