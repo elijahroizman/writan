@@ -493,11 +493,9 @@ impl Drawer<'_, '_, '_> {
             Vec::new()
         };
         let filled = rich.and_then(|_| {
-            if let ([only], [runs]) = (&g.paths[..], &runs[..]) {
-                return outline::bounds(runs).filter(|_| only.fill != PathFill::None);
-            }
             let filled = g.paths.iter().zip(&runs).filter(|(p, _)| p.fill != PathFill::None);
-            outline::bounds(&filled.flat_map(|(_, runs)| runs).cloned().collect::<Vec<_>>())
+            let boxes = filled.filter_map(|(_, runs)| outline::bounds(runs));
+            boxes.reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
         });
         let area =
             |[x0, y0, x1, y1]: [f64; 4]| Area { x: x0, y: y0, w: x1 - x0, h: y1 - y0, rot: b.rot, flip_h: b.flip_h, flip_v: b.flip_v };
@@ -603,8 +601,6 @@ impl Drawer<'_, '_, '_> {
         let insets = settings.text_insets();
         let width = (rr - l - insets[0] - insets[2]).max(1.0);
         let caret = self.caret.filter(|(id, _)| *id == f.id).map(|(_, i)| i as usize);
-        let looks = &mut self.graphics.looks;
-        let mut number = |paint: &Paint, own: Option<&Element>, picked: bool, levels: &[&Element]| looks.number(paint, own, picked, levels);
         let flow = text::layout_body(
             self.ctx,
             self.cache,
@@ -616,7 +612,7 @@ impl Drawer<'_, '_, '_> {
             look.text_color.as_ref(),
             width,
             caret,
-            if DIAGRAM { None } else { Some(&mut number) },
+            Some(&mut self.graphics.looks),
         );
         let room = bb - t - insets[1] - insets[3];
         let flow = TextFlow::new(flow, &settings, width, room);
@@ -646,10 +642,13 @@ impl Drawer<'_, '_, '_> {
         let mut items = Vec::new();
         let links = |_: &Path, _: u32| None;
         // WordArt fills the whole box. The one being edited shows flat, but its outlines are asked for.
-        let warp = if DIAGRAM { None } else { super::wordart::of(&c.bodies) };
-        let bent = warp
-            .and_then(|w| super::wordart::draw(self.ctx, &flow, &w, space.w, space.h, &mut self.graphics.outlines))
-            .filter(|_| self.caret.is_none_or(|(id, _)| id != f.id));
+        let bent = if DIAGRAM {
+            None
+        } else {
+            super::wordart::of(&c.bodies)
+                .and_then(|w| super::wordart::draw(self.ctx, &flow, &w, space.w, space.h, &mut self.graphics.outlines))
+                .filter(|_| self.caret.is_none_or(|(id, _)| id != f.id))
+        };
         // Where the lines with gradients are, which SmartArt doesn't have.
         let dressed = !DIAGRAM && !self.graphics.looks.none();
         let mut lines = Lines::default();
@@ -966,7 +965,7 @@ pub(super) fn rich_stroke(
         _ => out.push(Item::Layer(Box::new(Layer { path: Some(outline::write(runs, -left, -top)), sw: r(w), dash, ..at.clone() }))),
     }
     if !ends.is_empty() {
-        let heads: Vec<_> = ends.iter().flat_map(|e| outline::parse(&e.0)).collect();
+        let heads = outline::parse(&ends.iter().map(|e| e.0.as_str()).collect::<String>());
         out.push(Item::Layer(Box::new(Layer { path: Some(outline::write(&heads, -left, -top)), ..at })));
     }
     out
@@ -1167,9 +1166,7 @@ impl Resolver for CellText<'_> {
                 x
             })
             .collect();
-        let looks = &mut *self.looks;
-        let mut number = |paint: &Paint, own: Option<&Element>, picked: bool, levels: &[&Element]| looks.number(paint, own, picked, levels);
-        let spec = std::sync::Arc::new(text::cell_spec(ctx, self.paint, p, &resolved, part.color.as_ref(), Some(&mut number)));
+        let spec = std::sync::Arc::new(text::cell_spec(ctx, self.paint, p, &resolved, part.color.as_ref(), Some(&mut *self.looks)));
         (spec, Keep::default())
     }
 
@@ -1186,7 +1183,10 @@ impl Resolver for CellText<'_> {
 /// stays out of [`Drawer::outline`], which every deck runs.
 #[inline(never)]
 fn ends(heads: &heads::Heads, line: &mut Vec<outline::Run>, width: f64) -> Vec<(String, [f64; 2], f64)> {
-    let ends = line.iter_mut().flat_map(|run| heads.put(run, width)).collect();
+    let mut ends = Vec::new();
+    for run in line.iter_mut() {
+        heads.put(run, width, &mut ends);
+    }
     line.retain(heads::left);
     ends
 }

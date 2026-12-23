@@ -34,38 +34,51 @@ pub struct Look {
 
 /// The looks a deck's text has, numbered from 1 for its styles (`TextStyle::look`).
 #[derive(Default)]
-pub struct Looks(Vec<Look>);
+pub struct Looks {
+    list: Vec<Look>,
+    /// [`Looks::dress`], for a deck. Word's engine goes without the code it needs, as SmartArt hardly has
+    /// any such text.
+    dress: Option<Dress>,
+}
+
+type Dress = fn(&mut Looks, &Paint, Option<&Element>, bool, &[&Element]) -> (u32, Option<Rgba>);
 
 /// Past this many, more text than any deck has, letters are one color.
 const MAX_LOOKS: usize = 4096;
 
-/// Numbers the look of a run: its `a:rPr`, whether a color was picked for it, and the properties its
-/// paragraph inherits, least specific first. Gives the color that's nearest to it too, when that isn't
-/// the run's own. Word's engine goes without what this needs, as SmartArt hardly has any.
-pub type Numbering<'a> = &'a mut dyn FnMut(&Paint, Option<&Element>, bool, &[&Element]) -> (u32, Option<Rgba>);
-
 impl Looks {
+    pub fn of_deck() -> Looks {
+        Looks { list: Vec::new(), dress: Some(Looks::dress) }
+    }
+
+    /// Numbers the look of a run: its `a:rPr`, whether a color was picked for it, and the properties its
+    /// paragraph inherits, least specific first. Gives the color that's nearest to it too, when that isn't
+    /// the run's own.
+    pub fn number(&mut self, paint: &Paint, own: Option<&Element>, picked: bool, levels: &[&Element]) -> (u32, Option<Rgba>) {
+        self.dress.map_or((0, None), |dress| dress(self, paint, own, picked, levels))
+    }
+
     pub fn get(&self, look: u32) -> Option<&Look> {
-        self.0.get((look as usize).checked_sub(1)?)
+        self.list.get((look as usize).checked_sub(1)?)
     }
 
     /// Whether no text has had one yet.
     pub fn none(&self) -> bool {
-        self.0.is_empty()
+        self.list.is_empty()
     }
 
-    pub fn number(&mut self, paint: &Paint, own: Option<&Element>, picked: bool, levels: &[&Element]) -> (u32, Option<Rgba>) {
+    fn dress(&mut self, paint: &Paint, own: Option<&Element>, picked: bool, levels: &[&Element]) -> (u32, Option<Rgba>) {
         // Nearly all text is one color and nothing more.
         if own.into_iter().chain(levels.iter().filter_map(|l| l.child(ns::A, "defRPr"))).all(is_plain) {
             return (0, None);
         }
-        self.dressed(paint, own, picked, levels)
+        self.dress_up(paint, own, picked, levels)
     }
 
-    /// [`Looks::number`] for text with more than a color. Kept apart, as browsers compile a function whole
-    /// the first time it runs.
+    /// A number for text with more than a color. It's apart, as browsers compile a function whole the
+    /// first time it runs.
     #[inline(never)]
-    fn dressed(&mut self, paint: &Paint, own: Option<&Element>, picked: bool, levels: &[&Element]) -> (u32, Option<Rgba>) {
+    fn dress_up(&mut self, paint: &Paint, own: Option<&Element>, picked: bool, levels: &[&Element]) -> (u32, Option<Rgba>) {
         let inherited = levels.iter().rev().filter_map(|l| l.child(ns::A, "defRPr"));
         let props = || own.into_iter().chain(inherited.clone());
         let mut color = None;
@@ -97,10 +110,10 @@ impl Looks {
         if look == Look::default() {
             return (0, color);
         }
-        let at = self.0.iter().position(|l| *l == look).or_else(|| {
-            (self.0.len() < MAX_LOOKS).then(|| {
-                self.0.push(look);
-                self.0.len() - 1
+        let at = self.list.iter().position(|l| *l == look).or_else(|| {
+            (self.list.len() < MAX_LOOKS).then(|| {
+                self.list.push(look);
+                self.list.len() - 1
             })
         });
         (at.map_or(0, |i| i as u32 + 1), color)

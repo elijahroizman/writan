@@ -349,7 +349,7 @@ impl SlidesView {
             measure: Measure::new(),
             styles: Styles::new(),
             cache: flow::Cache::new(),
-            graphics: Default::default(),
+            graphics: graphics::Graphics::of_deck(),
             sel: Sel::default(),
             history: History::new(),
             saved: 0,

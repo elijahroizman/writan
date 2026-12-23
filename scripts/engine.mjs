@@ -188,7 +188,10 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
       if (wasmOptPath) {
         const bgWasm = join(stageDir, `${job.name}_bg.wasm`)
         const optWasm = `${bgWasm}.opt`
-        await run(wasmOptPath, [...inlining, ...wasmOptFlags, bgWasm, '-o', optWasm])
+        // Every document loads Word's, so functions that differ only in a constant are one there, which
+        // is 27 KB less. The others are read once their format is opened.
+        const smaller = job.pkg === 'office-word-wasm' ? ['--merge-similar-functions'] : []
+        await run(wasmOptPath, [...inlining, ...wasmOptFlags, ...smaller, bgWasm, '-o', optWasm])
         renameSync(optWasm, bgWasm)
         didWasmOpt = true
       } else if (requireWasmOpt) {

@@ -26,7 +26,7 @@ pub(super) struct Graphics {
     /// What the deck's letters are drawn with, for its text styles.
     pub looks: super::letters::Looks,
     /// How big pictures that tile are, by media id.
-    sizes: VecDeque<(u64, Option<(f64, f64)>)>,
+    sizes: VecDeque<(String, Option<(f64, f64)>)>,
     #[cfg(test)]
     pub chart_hits: usize,
     #[cfg(test)]
@@ -39,7 +39,7 @@ fn key(value: impl Hash) -> u64 {
     h.finish()
 }
 
-fn remember<T>(entries: &mut VecDeque<(u64, T)>, key: u64, value: T) {
+fn remember<K, T>(entries: &mut VecDeque<(K, T)>, key: K, value: T) {
     if entries.len() == CAPACITY {
         entries.pop_front();
     }
@@ -47,6 +47,10 @@ fn remember<T>(entries: &mut VecDeque<(u64, T)>, key: u64, value: T) {
 }
 
 impl Graphics {
+    pub fn of_deck() -> Graphics {
+        Graphics { looks: super::letters::Looks::of_deck(), ..Default::default() }
+    }
+
     pub fn is_chart(&mut self, doc: &Document, part: Option<&str>, content: &FrameContent) -> bool {
         let FrameContent::Raw { xml, chart_part, edits } = content else { return false };
         let Some(pkg) = doc.package.as_ref() else { return false };
@@ -63,13 +67,12 @@ impl Graphics {
     }
 
     pub fn picture_size(&mut self, doc: &Document, media: &str) -> Option<(f64, f64)> {
-        let id = key(media);
-        if let Some((_, size)) = self.sizes.iter().find(|(k, _)| *k == id) {
+        if let Some((_, size)) = self.sizes.iter().find(|(k, _)| k == media) {
             return *size;
         }
         let bytes = doc.media_bytes(media).ok().or_else(|| doc.package.as_ref()?.part_arc(media).ok());
         let size = bytes.and_then(|b| super::blip::size(&b));
-        remember(&mut self.sizes, id, size);
+        remember(&mut self.sizes, media.to_string(), size);
         size
     }
 

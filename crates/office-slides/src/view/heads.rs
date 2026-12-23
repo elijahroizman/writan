@@ -47,12 +47,11 @@ impl Heads {
         self.start.is_some() || self.end.is_some()
     }
 
-    /// Shortens a line `w` wide to end in its heads, and gives their outlines and how far around the
-    /// line's ends a gradient on it goes. A closed line has no ends.
-    pub fn put(&self, run: &mut Run, w: f64) -> Vec<(String, Pt, f64)> {
-        let mut out = Vec::new();
+    /// Shortens a line `w` wide to end in its heads, and adds their outlines to `out`, with how far around
+    /// the line's ends a gradient on it goes. A closed line has no ends.
+    pub fn put(&self, run: &mut Run, w: f64, out: &mut Vec<(String, Pt, f64)>) {
         if run.closed || run.segs.is_empty() || run.segs.iter().all(|s| dist(run.start, s.end()) < 0.01) {
-            return out;
+            return;
         }
         // A line too short for a head points it from its other end.
         let ends = [run.end(), run.start];
@@ -69,7 +68,6 @@ impl Heads {
                 *run = run.reversed();
             }
         }
-        out
     }
 }
 
@@ -174,6 +172,12 @@ mod tests {
     use super::*;
     use crate::view::outline::{bounds, parse};
 
+    fn heads(heads: Heads, run: &mut Run, w: f64) -> Vec<(String, Pt, f64)> {
+        let mut out = Vec::new();
+        heads.put(run, w, &mut out);
+        out
+    }
+
     fn head(kind: Kind) -> Head {
         Head { kind, width: 1, length: 1 }
     }
@@ -183,7 +187,7 @@ mod tests {
     fn put(kind: Kind, points: f64) -> (Run, [f64; 4]) {
         let w = points * 4.0 / 3.0;
         let mut run = parse("M0 100L200 100").remove(0);
-        let shapes = Heads { start: None, end: Some(head(kind)) }.put(&mut run, w);
+        let shapes = heads(Heads { start: None, end: Some(head(kind)) }, &mut run, w);
         let b = bounds(&parse(&shapes[0].0)).unwrap();
         (run, [200.0 - b[0], 100.0 - b[1], b[2] - 200.0, b[3] - 100.0].map(|v| v * 0.75))
     }
@@ -213,18 +217,18 @@ mod tests {
     #[test]
     fn both_ends_of_a_line_have_their_own() {
         let mut run = parse("M0 0L0 60").remove(0);
-        let shapes = Heads { start: Some(head(Kind::Triangle)), end: Some(head(Kind::Oval)) }.put(&mut run, 4.0);
+        let shapes = heads(Heads { start: Some(head(Kind::Triangle)), end: Some(head(Kind::Oval)) }, &mut run, 4.0);
         assert!(shapes[0].0.starts_with("M0 0L-6 12L6 12Z") || shapes[0].0.starts_with("M0 0L6 12L-6 12Z"), "{shapes:?}");
         assert_eq!(shapes[1].1, [0.0, 60.0]);
         assert!((run.start[1] - 10.0).abs() < 0.01 && (run.end()[1] - 55.0).abs() < 0.01, "{run:?}");
         // One shorter than its head is only the head, still pointing along it.
         let mut short = parse("M0 0L5 0").remove(0);
-        let shapes = Heads { start: None, end: Some(head(Kind::Triangle)) }.put(&mut short, 4.0);
+        let shapes = heads(Heads { start: None, end: Some(head(Kind::Triangle)) }, &mut short, 4.0);
         assert!(!left(&short));
         let b = bounds(&parse(&shapes[0].0)).unwrap();
         assert_eq!((b[0], b[2]), (-7.0, 5.0));
         // A closed one has none.
         let mut closed = parse("M0 0L9 0L9 9Z").remove(0);
-        assert!(Heads { start: Some(head(Kind::Oval)), end: None }.put(&mut closed, 4.0).is_empty());
+        assert!(heads(Heads { start: Some(head(Kind::Oval)), end: None }, &mut closed, 4.0).is_empty());
     }
 }

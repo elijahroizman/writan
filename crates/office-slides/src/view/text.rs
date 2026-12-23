@@ -17,7 +17,7 @@ use office_engine::style::TextStyle;
 use office_engine::text;
 
 use super::art::{Art, ArtSet};
-use super::letters::Numbering;
+use super::letters::Looks;
 
 pub(crate) const LVL_NAMES: [&str; 9] = ["lvl1pPr", "lvl2pPr", "lvl3pPr", "lvl4pPr", "lvl5pPr", "lvl6pPr", "lvl7pPr", "lvl8pPr", "lvl9pPr"];
 
@@ -531,7 +531,7 @@ pub fn layout_body(
     text_color: Option<&Color>,
     width: f64,
     caret: Option<usize>,
-    mut looks: Option<Numbering>,
+    mut looks: Option<&mut Looks>,
 ) -> FlowLayout {
     let (_, width) = body.column_size(width);
     let mut blocks = Vec::with_capacity(paragraphs.len());
@@ -559,7 +559,7 @@ pub fn layout_body(
             text_color,
             i == 0,
             caret == Some(i),
-            looks.as_mut().map(|l| &mut **l as Numbering),
+            looks.as_deref_mut(),
         );
         let layout = cache.layout_by_key(ctx, &spec, width);
         blocks.push(BlockBox::Para(ParaBox { path: Path::top(i as u32), spec: Arc::new(spec), layout, keep: Keep::default(), y: 0.0 }));
@@ -575,7 +575,7 @@ pub fn cell_spec(
     p: &Paragraph,
     runs: &[RunProps],
     text_color: Option<&Color>,
-    looks: Option<Numbering>,
+    looks: Option<&mut Looks>,
 ) -> ParaSpec {
     let body = Body { insets: [0.0; 4], ..Body::default() };
     let mut pp = p.props.clone();
@@ -602,14 +602,14 @@ fn para_spec(
     text_color: Option<&Color>,
     first: bool,
     caret: bool,
-    mut looks: Option<Numbering>,
+    mut looks: Option<&mut Looks>,
 ) -> ParaSpec {
     let scale = body.font_scale;
     let inherited_spacing = levels.iter().rev().find_map(|l| letter_spacing(l.child(ns::A, "defRPr")?));
     let casts = |p: &Element| p.child(ns::A, "effectLst").map(|_| super::effects::of_text(paint, p));
     let inherited_shadow = levels.iter().rev().find_map(|l| casts(l.child(ns::A, "defRPr")?)).flatten();
     // What a run's letters are drawn with, from its `a:rPr` and whether a color was picked for it here.
-    let mut look_of = |own: Option<&Element>, picked: bool| looks.as_mut().map_or((0, None), |l| l(paint, own, picked, levels));
+    let mut look_of = |own: Option<&Element>, picked: bool| looks.as_mut().map_or((0, None), |l| l.number(paint, own, picked, levels));
     // `own` is a run's or field's `a:rPr`, for what the model doesn't hold.
     let style_of = |ctx: &mut Ctx, props: &RunProps, link: Link, own: Option<&Element>, (look, near): (u32, Option<Rgba>)| -> StyleId {
         let mut props = props.clone();
@@ -862,8 +862,12 @@ fn tab_stops(list: &Element, mark: char) -> Vec<Tab> {
         };
         Some(Tab { pos: emu_attr(t, "pos")?, kind, leader: None })
     };
-    let mut out: Vec<Tab> = list.children_named(ns::A, "tab").filter_map(stop).collect();
-    out.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+    // Put in order one by one: they're few, and a sort is 4 KB of code in Word's engine too.
+    let mut out: Vec<Tab> = Vec::new();
+    for tab in list.children_named(ns::A, "tab").take(256).filter_map(stop) {
+        let at = out.iter().rposition(|t| t.pos <= tab.pos).map_or(0, |i| i + 1);
+        out.insert(at, tab);
+    }
     out
 }
 
