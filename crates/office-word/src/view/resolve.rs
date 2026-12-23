@@ -12,7 +12,7 @@ use office_core::symbols;
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::flow::{self, BorderLine, Cache, CellLook, FlowLayout, Keep, Resolver, TableLook};
-use office_engine::para::{self, Ctx, FrameSide, Item, ItemKind, Label, ParaFrame, ParaSpec, Spacing, StyleId, Tab};
+use office_engine::para::{self, Ctx, FrameSide, Item, ItemKind, Label, ParaFrame, ParaSpec, Spacing, StyleId};
 use office_engine::pos::{blocks_at, Path};
 use office_engine::style::TextStyle;
 use office_engine::{text, FxHashMap};
@@ -1414,7 +1414,7 @@ impl WordResolver<'_> {
             space_after,
             spacing,
             line_em: None,
-            tabs: extras.tab_stops().into_iter().collect::<Vec<Tab>>(),
+            tabs: extras.tab_stops(self.extras.decimal_mark),
             default_tab: self.extras.default_tab,
             label,
             mark,

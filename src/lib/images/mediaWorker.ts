@@ -37,12 +37,14 @@ export type MediaWorkerReq =
   | { id: number; kind: 'tiffPng'; bytes: Uint8Array }
   | { id: number; kind: 'metafile'; bytes: Uint8Array }
   | { id: number; kind: 'convertRaster'; bytes: Uint8Array; mime: string; photo: boolean }
+  | { id: number; kind: 'shrink'; blob: Blob; width: number; height: number }
 
 export type MediaWorkerRes =
   | { id: number; kind: 'tiff'; data: Uint8ClampedArray<ArrayBuffer>; width: number; height: number }
   | { id: number; kind: 'tiffPng'; bytes: Uint8Array<ArrayBuffer>; width: number; height: number }
   | { id: number; kind: 'metafile'; svg: Uint8Array<ArrayBuffer> | null; width: number; height: number }
   | { id: number; kind: 'convertRaster'; bytes: Uint8Array<ArrayBuffer>; mime: 'image/png' | 'image/jpeg'; width: number; height: number }
+  | { id: number; kind: 'shrink'; blob: Blob }
   /** createImageBitmap refused the bytes: the main thread's would too. */
   | { id: number; kind: 'undecodable' }
   | { id: number; kind: 'error'; error: string }
@@ -68,6 +70,23 @@ self.onmessage = async (event: MessageEvent<MediaWorkerReq>) => {
         const res: MediaWorkerRes = drawn ? { id: msg.id, kind: 'metafile', ...drawn } : { id: msg.id, kind: 'metafile', svg: null, width: 0, height: 0 }
         self.postMessage(res, drawn ? [drawn.svg.buffer] : [])
         return
+      }
+      case 'shrink': {
+        const { width, height } = msg
+        const bitmap = await createImageBitmap(msg.blob, { resizeWidth: width, resizeHeight: height, resizeQuality: 'medium' })
+        const canvas = new OffscreenCanvas(width, height)
+        try {
+          const ctx = canvas.getContext('2d')
+          if (!ctx) throw new Error('2D context unavailable in worker.')
+          ctx.drawImage(bitmap, 0, 0, width, height)
+          const type = isOpaqueCanvas(ctx, width, height) ? 'image/jpeg' : 'image/png'
+          const res: MediaWorkerRes = { id: msg.id, kind: 'shrink', blob: await canvas.convertToBlob({ type, quality: 0.9 }) }
+          self.postMessage(res)
+          return
+        } finally {
+          bitmap.close()
+          canvas.width = canvas.height = 0
+        }
       }
       case 'convertRaster': {
         if (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas === 'undefined') {
