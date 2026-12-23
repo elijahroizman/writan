@@ -200,6 +200,8 @@ for (const [name, bytes, word, held] of KINDS) {
     await page.evaluate(() => window.__docxEditor.run({ cmd: 'insertText', text: 'Still editable. ' }))
     await shows(page, 'Still editable.')
   } finally {
+    // The app keeps asking for the file: a request can still be waiting for its answer here.
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
     await done(browser, logs.filter((l) => !/different builds/.test(l)))
   }
 }
