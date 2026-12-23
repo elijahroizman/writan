@@ -3462,3 +3462,140 @@ fn a_new_decks_shapes_are_written_in_schema_order() {
         }
     }
 }
+/// A deck whose slide has a text box as PowerPoint writes one with an equation: wrapped, beside a
+/// picture of it for older versions.
+fn deck_with_equation(math: &str) -> Vec<u8> {
+    let part = "ppt/slides/slide1.xml";
+    let mut pkg = office_core::opc::Package::read(&deck(&[&["Title"], &["Other"]])).unwrap();
+    pkg.put("ppt/media/image9.png", CLIPBOARD_PNG.to_vec(), "image/png");
+    let rid = pkg.relate(part, "image", "ppt/media/image9.png").unwrap();
+    let sp = |fill: &str, text: &str| {
+        format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="7" name="Formula"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="952500" y="1905000"/><a:ext cx="3810000" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>{fill}</p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p>{text}</a:p></p:txBody></p:sp>"#
+        )
+    };
+    let shape = format!(
+        r#"<mc:AlternateContent xmlns:mc="{}" xmlns:a14="{}"><mc:Choice Requires="a14">{}</mc:Choice><mc:Fallback>{}</mc:Fallback></mc:AlternateContent>"#,
+        ns::MC,
+        ns::A14,
+        sp("", &format!(r#"<a:r><a:rPr lang="en-US"/><a:t>So </a:t></a:r><a14:m>{math}</a14:m>"#)),
+        sp(
+            &format!(r#"<a:blipFill><a:blip xmlns:r="{}" r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>"#, ns::R),
+            r#"<a:r><a:rPr lang="en-US"><a:noFill/></a:rPr><a:t> </a:t></a:r>"#
+        ),
+    );
+    let slide = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+    pkg.replace(part, slide.replace("</p:spTree>", &format!("{shape}</p:spTree>")).into_bytes()).unwrap();
+    pkg.to_bytes().unwrap()
+}
+
+/// `x` squared, 40 points big, the `x` in the theme's first accent color.
+fn x_squared() -> String {
+    let run = |fill: &str, t: &str| format!(r#"<m:r><a:rPr sz="4000">{fill}</a:rPr><m:t>{t}</m:t></m:r>"#);
+    let accent = r#"<a:solidFill><a:schemeClr val="accent1"/></a:solidFill>"#;
+    format!(r#"<m:oMath xmlns:m="{}"><m:sSup><m:e>{}</m:e><m:sup>{}</m:sup></m:sSup></m:oMath>"#, ns::M, run(accent, "x"), run("", "2"))
+}
+
+/// The one wrapped shape on a saved slide, checked to be as PowerPoint wants it: what it's in, the
+/// shape and the old picture of it.
+fn wrapped(bytes: &[u8], part: &str) -> [office_core::xml::Element; 3] {
+    let root = office_core::opc::Package::read(bytes).unwrap().xml(part).unwrap().root;
+    let tree = root.path(ns::P, &["cSld", "spTree"]).unwrap();
+    let all: Vec<_> = tree.children_named(ns::MC, "AlternateContent").collect();
+    assert_eq!(all.len(), 1, "{}", tree.to_xml_string());
+    assert!(!tree.children_named(ns::P, "sp").any(|s| s.descendant(ns::A14, "m").is_some()), "an equation outside a wrapper");
+    let choice = all[0].child(ns::MC, "Choice").unwrap();
+    assert_eq!(choice.attr("Requires"), Some("a14"));
+    assert!(choice.attrs.iter().any(|a| a.is_ns_decl() && a.local.as_str() == "a14"), "`Requires` names a prefix");
+    let shape = choice.child(ns::P, "sp").unwrap().clone();
+    assert!(shape.child(ns::MC, "AlternateContent").is_none());
+    let old = all[0].path(ns::MC, &["Fallback"]).and_then(|f| f.child(ns::P, "sp")).cloned();
+    [all[0].clone(), shape, old.unwrap_or_else(|| office_core::xml::Element::new(ns::P, "none"))]
+}
+
+fn saved_xml(v: &mut SlidesView, part: &str) -> String {
+    String::from_utf8(office_core::opc::Package::read(&v.save().unwrap()).unwrap().part(part).unwrap().to_vec()).unwrap()
+}
+
+fn has_picture(items: &[Item]) -> bool {
+    format!("{items:?}").contains("ppt/media/image9.png")
+}
+
+#[test]
+fn a_shape_with_an_equation_is_drawn_and_saved_as_powerpoint_has_it() {
+    office_math::set_font(include_bytes!("../../../../src/engine/fonts/math/latinmodern-math.otf").to_vec());
+    let part = "ppt/slides/slide1.xml";
+    let mut host = FixedMeasurer::default();
+    let mut v = SlidesView::open(&deck_with_equation(&x_squared())).unwrap();
+    let painted = v.paint(&mut host, 0).items;
+    assert!(texts(&painted).contains(&"So ".into()), "{painted:?}");
+    assert!(!has_picture(&painted));
+    let Some(Item::Group { items: shape, .. }) = painted.last() else { panic!("{painted:?}") };
+    let Some(Item::Group { h, items: math, .. }) = shape.iter().find(|i| matches!(i, Item::Group { .. })) else { panic!("{shape:?}") };
+    let fills: Vec<_> =
+        math.iter().map(|i| if let Item::Path { fill, .. } = i { fill.clone().unwrap().to_lowercase() } else { panic!() }).collect();
+    let paint = super::text::Paint::new(&v.doc, &v.slides()[0]);
+    let ink = |name: &str| paint.color(&office_core::drawing::Color::scheme(name)).css();
+    assert_eq!(fills.len(), 2, "{math:?}");
+    assert!(fills.contains(&ink("accent1")) && fills.contains(&ink("tx1")), "{fills:?}");
+    assert!((25.0..90.0).contains(h), "40 points, not the 18 of the text beside it: {h}");
+
+    // Moved, and typed in: both versions of it move, and the wrapper stays.
+    let before = wrapped(&v.save().unwrap(), part);
+    v.move_frames(&mut host, &[7], 10.0, 0.0);
+    assert!(v.begin_edit(&mut host, 7, Some((110.0, 210.0))));
+    v.insert_text("!");
+    let bytes = v.save().unwrap();
+    let after = wrapped(&bytes, part);
+    let x = |e: &office_core::xml::Element| e.descendant(ns::A, "off").unwrap().attr("x").unwrap().to_string();
+    assert_eq!([x(&before[1]), x(&after[1]), x(&after[2])], ["952500", "1047750", "1047750"]);
+    assert!(after[1].to_xml_string().contains('!'));
+    assert_eq!(before[1].descendant(ns::A14, "m"), after[1].descendant(ns::A14, "m"));
+    assert_eq!(before[2].descendant(ns::A, "blip"), after[2].descendant(ns::A, "blip"));
+
+    // Typed over, it's a shape like any other.
+    v.select_all_text();
+    v.insert_text("Gone");
+    assert!(!saved_xml(&mut v, part).contains("AlternateContent"));
+
+    // Pasted on another slide, it takes its old picture along.
+    let mut v = SlidesView::open(&bytes).unwrap();
+    v.select_frames(vec![7]);
+    let copied = v.copy_frames();
+    v.sel.active = 1;
+    assert!(v.paste_frames(&copied));
+    let saved = v.save().unwrap();
+    let pasted = wrapped(&saved, "ppt/slides/slide2.xml");
+    let rid = pasted[2].descendant(ns::A, "blip").unwrap().attr_ns(ns::R, "embed").unwrap().to_string();
+    let pkg = office_core::opc::Package::read(&saved).unwrap();
+    assert!(pkg.rels("ppt/slides/slide2.xml").unwrap().get(&rid).is_some_and(|r| r.is("image")), "{rid}");
+
+    // An equation in a shape that had none, as when text is pasted, gets a wrapper too.
+    let Body::Slides { slides, .. } = &mut v.doc.body else { panic!() };
+    slides[1].frames.last_mut().unwrap().origin = Default::default();
+    assert_eq!(wrapped(&v.save().unwrap(), "ppt/slides/slide2.xml")[2].local.as_str(), "none");
+}
+
+#[test]
+fn a_shape_with_an_equation_that_cant_be_read_shows_its_picture() {
+    let mut host = FixedMeasurer::default();
+    let mut v = SlidesView::open(&deck_with_equation("<x/>")).unwrap();
+    assert!(has_picture(&v.paint(&mut host, 0).items));
+    v.move_frames(&mut host, &[7], 10.0, 0.0);
+    let [_, shape, old] = wrapped(&v.save().unwrap(), "ppt/slides/slide1.xml");
+    for version in [shape, old] {
+        assert_eq!(version.descendant(ns::A, "off").unwrap().attr("x"), Some("1047750"));
+    }
+}
+
+#[test]
+fn moved_smartart_stays_moved_when_saved() {
+    let mut host = FixedMeasurer::default();
+    let mut v = SlidesView::open(&deck_with_diagram(true)).unwrap();
+    let mut left = |v: &mut SlidesView| {
+        v.elements(&mut host, 0).into_iter().find(|e| e.kind == "other").map(|e| (e.id.parse().unwrap(), e.x)).unwrap()
+    };
+    let (id, x) = left(&mut v);
+    v.move_frames(&mut FixedMeasurer::default(), &[id], 50.0, 0.0);
+    assert_eq!(left(&mut SlidesView::open(&v.save().unwrap()).unwrap()), (id, x + 50.0));
+}

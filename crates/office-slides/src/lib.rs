@@ -364,11 +364,12 @@ pub(crate) fn resolve_with_templates(doc: &Document, layout: Option<&Template>, 
                 props
             };
             let mut runs: Vec<RunProps> = p.runs().map(|r| resolve_run(&r.props)).collect();
-            // After the text's, each field's (a slide number, a date).
+            // After the text's, each field's (a slide number, a date) and equation's.
             runs.extend(p.content.iter().filter_map(|i| match i {
                 Inline::Raw { xml } if xml.is(ns::A, "fld") => {
                     Some(resolve_run(&xml.child(ns::A, "rPr").map(office_core::formats::dml::read_run_props).unwrap_or_default()))
                 }
+                Inline::Raw { xml } => view::math::equation(xml).map(|e| resolve_run(&view::math::run_props(e))),
                 _ => None,
             }));
             if p.content.is_empty() {

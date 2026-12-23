@@ -6,13 +6,10 @@
 
 use std::rc::Rc;
 
-use office_core::drawing::{Rgb, Rgba};
-use office_core::model::RunProps;
 use office_core::xml::{ns, Element};
 use office_engine::display::{self, Item};
 use office_engine::para::Ctx;
-use office_engine::style::TextStyle;
-use office_math::{Layout, Prim};
+use office_math::Layout;
 
 /// Equations are laid out at this size and scaled: layout is linear in size, so one cached
 /// layout serves every size an equation shows at.
@@ -65,47 +62,8 @@ pub fn size(l: &Layout, px: f64) -> (f64, f64, f64) {
 
 /// Draws an equation into the box `(x, y, w, h)` it was given (its top left, width, and ascent
 /// plus descent), as a group of paths `id` names for selecting.
-pub fn paint(ctx: &mut Ctx, key: u64, l: &Layout, color: &str, (x, y, w, h): display::Rect, id: Option<String>) -> Item {
-    let total = l.ascent + l.descent;
-    let k = if total > 0.0 {
-        h / total
-    } else if l.width > 0.0 {
-        w / l.width
-    } else {
-        1.0
-    };
-    let mut items: Vec<Item> = super::on_demand::equation_paths(key, k, l)
-        .iter()
-        .map(|(c, d)| Item::Path {
-            x: 0.0,
-            y: display::r(l.ascent * k),
-            d: d.clone(),
-            fill: Some(c.map(|c| format!("#{c:06X}")).unwrap_or_else(|| color.to_string())),
-            stroke: None,
-            sw: 0.0,
-            dash: "",
-            ink: true,
-        })
-        .collect();
-    // What the math font lacks, in Word's own font for equations or whichever the system has.
-    for p in &l.prims {
-        let Prim::Text { x, y, w, ch, size, color: own } = *p else { continue };
-        let rgb = own.map(|c| Rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)).or_else(|| Rgb::parse(color.trim_start_matches('#')));
-        let props = RunProps { font: Some("Cambria Math".into()), ..Default::default() };
-        let mut style = TextStyle::from_props(&props, size * k, &|_| Rgba { rgb: Rgb::BLACK, alpha: 1.0 });
-        style.color.rgb = rgb.unwrap_or(Rgb::BLACK);
-        items.push(Item::Text {
-            x: display::r(x * k),
-            y: display::r((l.ascent + y) * k),
-            w: display::r(w * k),
-            s: ctx.styles.add(ctx.measure, style).0,
-            text: ch.to_string(),
-            ws: 0.0,
-            link: None,
-            rtl: false,
-        });
-    }
-    Item::Group { x, y, w: display::r(w), h: display::r(h), rot: 0.0, fh: false, fv: false, clip: false, id, items }
+pub fn paint(ctx: &mut Ctx, key: u64, l: &Layout, color: &str, rect: display::Rect, id: Option<String>) -> Item {
+    office_slides::view::paint_equation(ctx, l, &|k| super::on_demand::equation_paths(key, k, l), color, rect, id)
 }
 
 /// Whether `el` is an equation, inline (`m:oMath`) or a display block (`m:oMathPara`).
