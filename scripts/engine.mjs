@@ -283,9 +283,10 @@ const wordSplit = {
   source: join(crates, 'office-word/src/view/on_demand.rs'),
   entries: 'office_word::view::on_demand::split::',
   // Code no other part of Word may call, so that it can't end up in both or only the first.
-  moved: ['office_slides::view::draw::', 'office_slides::view::chart::', 'office_word::view::drawings::Shapes>::shape', 'office_math::tex::', 'office_math::layout::', 'office_math::mhchem::', 'office_engine::geometry::preset', 'office_engine::geometry::read_table', 'office_engine::geometry::Definition>::'],
-  // The preset shapes' outlines, 111 KB, which only the geometry functions above read.
-  data: [join(crates, 'office-engine/src/geometry/presets.dat')],
+  moved: ['office_slides::view::draw::', 'office_slides::view::chart::', 'office_word::view::drawings::Shapes>::shape', 'office_word::view::border_art::', 'office_math::tex::', 'office_math::layout::', 'office_math::mhchem::', 'office_engine::geometry::preset', 'office_engine::geometry::read_table', 'office_engine::geometry::Definition>::'],
+  // The preset shapes' outlines, 111 KB, which only the geometry functions above read, and the
+  // pictures page borders are made of.
+  data: [join(crates, 'office-engine/src/geometry/presets.dat'), join(crates, 'office-word/src/view/border_art.dat')],
 }
 const officeJobs = [
   makeJob('office-word-wasm', 'src/engine/wasm', [...sharedCrates, ...word], reset, { split: wordSplit }),
