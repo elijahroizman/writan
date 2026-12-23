@@ -278,6 +278,33 @@ rich = (
 with open(os.path.join(out, "drawings-document.docx"), "wb") as f:
     f.write(docx("".join(box_paras).replace(plain, rich)))
 
+# A newsletter of six pages: a title across the page and two columns under it, with a picture box beside
+# the title, one between the columns of each page, and figures in one column.
+def newsletter():
+    column = '<wp:positionH relativeFrom="column"><wp:posOffset>3600000</wp:posOffset></wp:positionH>'
+    paragraph = '<wp:positionV relativeFrom="paragraph"><wp:posOffset>100000</wp:posOffset></wp:positionV>'
+
+    def box(i, across, down, wrap="Square"):
+        placed = text_box(i, "Square").replace(column, across).replace(paragraph, down)
+        return placed.replace('<wp:wrapSquare wrapText="bothSides"/>', f"<wp:wrap{wrap}/>") if wrap != "Square" else placed
+
+    def at(axis, what, align):
+        return f'<wp:position{axis} relativeFrom="{what}"><wp:align>{align}</wp:align></wp:position{axis}>'
+
+    end = '<w:p><w:pPr><w:sectPr><w:type w:val="continuous"/></w:sectPr></w:pPr></w:p>'
+    body = [*pages[:3], end, box(900, at("H", "margin", "right"), at("V", "margin", "top"))]
+    for i, p in enumerate(pages[: 11 * 8]):
+        if i % 16 == 4:
+            body.append(box(901 + i, at("H", "page", "center"), at("V", "page", "center")))
+        elif i % 16 == 12:
+            body.append(box(901 + i, column.replace("3600000", "0"), paragraph, "TopAndBottom"))
+        body.append(p)
+    return "".join(body).replace('<w:r><w:br w:type="page"/></w:r>', "")
+
+
+with open(os.path.join(out, "newsletter-document.docx"), "wb") as f:
+    f.write(docx(newsletter(), '<w:sectPr><w:type w:val="continuous"/><w:cols w:num="2" w:space="720"/></w:sectPr>'))
+
 # A short report. Typing in its heading also exercises repainting a page full of cells and borders.
 borders = ''.join(f'<w:{side} w:val="single" w:sz="4" w:color="888888"/>' for side in ('top', 'bottom', 'left', 'right', 'insideH', 'insideV'))
 grid = '<w:gridCol w:w="2100"/>' * 4
