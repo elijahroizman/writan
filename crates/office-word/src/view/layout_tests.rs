@@ -1443,7 +1443,7 @@ fn random_documents_with_boxes_lay_out_the_same_after_edits_and_cover_nothing() 
         seeds
             .chain(
                 (1..=300)
-                    .chain([436, 1408, 4907, 6187, 568, 10419, 11017, 12326, 16015, 24522, 15774, 7490, 44878, 49242])
+                    .chain([436, 1408, 4907, 6187, 568, 10419, 11017, 12326, 5902, 16015, 24522, 15774, 7490, 44878, 49242])
                     .map(|s| (s, true)),
             )
             .collect(),
