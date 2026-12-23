@@ -815,9 +815,11 @@ dependencies = [
 name = "office-ppt-wasm"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "js-sys",
  "office_oxide",
  "wasm-bindgen",
+ "zip 4.6.1",
 ]
 
 [[package]]
