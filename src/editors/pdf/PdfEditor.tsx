@@ -1091,7 +1091,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   /** They went to something else, which a field that's off the screen doesn't notice. One back from a crash waits until they've seen it. */
   const leaveField = (to?: Element) => {
     const at = typing.current
-    if (at && !at.back && to?.getAttribute('data-annot') !== at.annot.id) finishTyping()
+    if (at && to?.getAttribute('data-annot') === at.annot.id) at.back = false
+    else if (!at?.back) finishTyping()
   }
 
   // Highlights cover exactly the selected glyphs: one quad per line, saved as standard Highlight
