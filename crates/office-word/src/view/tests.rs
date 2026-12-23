@@ -1416,6 +1416,54 @@ fn smartart_in_text_is_drawn_and_takes_its_room() {
     assert!(office_core::opc::Package::read(&v.save().unwrap()).unwrap().has("word/diagrams/drawing1.xml"));
 }
 
+/// Its code loads on demand (`on_demand`): until it has, a box the diagram's size holds its place.
+#[test]
+fn smartart_waits_for_its_code_without_moving_the_text() {
+    fn shown(page: &PagePaint) -> (Vec<(String, f64)>, usize) {
+        fn walk(items: &[Item], dy: f64, texts: &mut Vec<(String, f64)>, boxes: &mut usize) {
+            for i in items {
+                match i {
+                    Item::Text { text, y, .. } => texts.push((text.clone(), dy + y)),
+                    Item::Group { items, y, .. } => walk(items, dy + y, texts, boxes),
+                    Item::Path { dash: "dash", .. } => *boxes += 1,
+                    _ => {}
+                }
+            }
+        }
+        let (mut texts, mut boxes) = (Vec::new(), 0);
+        walk(&page.items, 0.0, &mut texts, &mut boxes);
+        (texts, boxes)
+    }
+    let mut host = FixedMeasurer::default();
+    let bytes = office_core::formats::diagram::test_diagram(&doc_bytes(&["After"]), "word/document.xml", true, |xml, data| {
+        let run = format!(
+            r#"<w:p><w:r><w:drawing><wp:inline xmlns:wp="{}"><wp:extent cx="3048000" cy="1524000"/><wp:docPr id="1" name="Diagram 1"/><a:graphic xmlns:a="{}">{data}</a:graphic></wp:inline></w:drawing></w:r></w:p>"#,
+            ns::WP,
+            ns::A
+        );
+        xml.replacen("<w:body>", &format!("<w:body>{run}"), 1)
+    });
+    let mut v = WordView::open(&bytes).unwrap();
+    assert!(on_demand::needed(&v.doc));
+    assert!(!on_demand::needed(&WordView::open(&doc_bytes(&["Text"])).unwrap().doc));
+
+    on_demand::set_here(false);
+    let (early, boxes) = shown(&v.paint(&mut host, 0));
+    assert_eq!(early.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["After"]);
+    assert_eq!(boxes, 1);
+    assert!(on_demand::wanted());
+    let saved = v.save().unwrap();
+
+    on_demand::arrived();
+    assert!(!on_demand::wanted());
+    v.fonts_changed();
+    let (late, boxes) = shown(&v.paint(&mut host, 0));
+    assert_eq!(late.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["Cached", "After"]);
+    assert_eq!(boxes, 0);
+    assert_eq!(early[0], late[1]);
+    assert_eq!(v.save().unwrap(), saved);
+}
+
 #[test]
 fn smartart_in_a_block_content_control_is_drawn() {
     let mut host = FixedMeasurer::default();
@@ -1748,10 +1796,11 @@ fn footnote_text_can_be_edited_undone_and_saved() {
     let mut v = WordView::open(&footnoted_doc(&footnote_para("Foo", "1"), &[("1", "bar")])).unwrap();
     v.layout(&mut host);
     let p = v.pages[0].clone();
-    let (s, oy) = super::note_places(&p)[0];
+    let n = super::note_places(&p)[0];
+    let (s, oy) = (n.slice, n.y);
     let y = oy + (s.top + s.bottom) / 2.0;
-    assert_eq!(v.note_at(0, y), Some(0));
-    assert_eq!(v.note_at(0, p.body_y + 1.0), None);
+    assert_eq!(v.note_at(0, p.width - 1.0, y), Some(0));
+    assert_eq!(v.note_at(0, p.width - 1.0, p.body_y + 1.0), None);
     assert!(v.edit_note(&mut host, 0, p.width - 1.0, y));
     assert_eq!(v.state().note, Some(0));
     assert!(v.overlay(&mut host).caret.is_some_and(|c| c.0 == 0 && c.2 > oy));
@@ -1778,7 +1827,8 @@ fn selecting_all_in_a_footnote_and_typing_keeps_its_mark() {
     let mut v = WordView::open(&footnoted_doc(&footnote_para("Foo", "1"), &[("1", "bar")])).unwrap();
     v.layout(&mut host);
     let p = v.pages[0].clone();
-    let (s, oy) = super::note_places(&p)[0];
+    let n = super::note_places(&p)[0];
+    let (s, oy) = (n.slice, n.y);
     let y = oy + (s.top + s.bottom) / 2.0;
     assert!(v.edit_note(&mut host, 0, p.width - 1.0, y));
     // Cmd+A in the note, then typing: the note's own mark stays, the text is replaced.
@@ -2045,7 +2095,7 @@ fn inline_latex_math_insert_update_undo_and_round_trip() {
 }
 
 /// The math font the app sends, so equations lay out as built-up math.
-fn math_font() {
+pub(super) fn math_font() {
     office_math::set_font(include_bytes!("../../../../src/engine/fonts/math/latinmodern-math.otf").to_vec());
 }
 
