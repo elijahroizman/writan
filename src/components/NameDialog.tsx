@@ -16,15 +16,8 @@ function Ask({ why }: { why: string }) {
   useEffect(() => {
     const before = document.activeElement
     box.current?.querySelector('input')?.focus()
-    // Heard before anything under the dialog, so Escape closes only this and Tab stays in it.
+    // Heard before anything under the dialog, so Escape closes only this.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Tab') {
-        const fields = [...(box.current?.querySelectorAll<HTMLElement>('input, button:not(:disabled)') ?? [])]
-        const at = fields.indexOf(document.activeElement as HTMLElement)
-        e.preventDefault()
-        fields.at((at + (e.shiftKey ? -1 : 1)) % fields.length)?.focus()
-        return
-      }
       if (e.key !== 'Escape' || e.isComposing) return
       e.preventDefault()
       e.stopImmediatePropagation()

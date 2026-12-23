@@ -74,13 +74,15 @@ export function NewFilePicker() {
             <X size={15} />
           </IconButton>
         </div>
-        <div className="new-file-list" role="listbox" aria-label="Kind" tabIndex={-1} ref={list} aria-activedescendant={selected ? `new-${selected.id}` : undefined}>
+        <div className="new-file-list" role="listbox" aria-label="Kind" tabIndex={0} ref={list} aria-activedescendant={selected ? `new-${selected.id}` : undefined}>
           {items.map((k, i) => (
             <button
               key={k.id}
               id={`new-${k.id}`}
               type="button"
               role="option"
+              // The arrow keys choose, and Enter makes what they chose, so Tab stops at the list.
+              tabIndex={-1}
               aria-selected={i === index}
               aria-label={k.title}
               title={k.hint}
