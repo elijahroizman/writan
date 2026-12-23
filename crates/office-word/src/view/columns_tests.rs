@@ -810,6 +810,122 @@ fn columns_end_level_on_a_page_that_ends_with_endnotes() {
     assert!(places.len() == 3 && places.iter().all(|n| n.y + n.slice.top >= end - 0.01), "{places:?} under {end}");
 }
 
+/// What's wrong with where the text of a page is, if anything is: off the paper, or over other text.
+fn hidden(v: &mut WordView, host: &mut FixedMeasurer) -> Option<String> {
+    for page in 0..v.page_count() {
+        let paper = v.pages[page].width;
+        // (Turned text is in a box of its own. A space at the end hangs past it.)
+        let mut at: Vec<(f64, f64, f64, String)> = Vec::new();
+        for i in v.paint(host, page).items {
+            match i {
+                Item::Text { x, y, w, text, .. } if !text.trim().is_empty() => at.push((x, x + w - 8.0, y, text)),
+                Item::Group { x, w, h, rot, .. } if rot != 0.0 && (x + w / 2.0 - h / 2.0 < -0.5 || x + w / 2.0 + h / 2.0 > paper + 0.5) => {
+                    return Some(format!("turned text is off page {page}"));
+                }
+                _ => {}
+            }
+        }
+        if let Some(t) = at.iter().find(|t| t.0 < -0.5 || t.1 > paper + 0.5) {
+            return Some(format!("{:?} is off page {page}: {:.1}..{:.1}", t.3, t.0, t.1));
+        }
+        for (k, a) in at.iter().enumerate() {
+            let over = |b: &&(f64, f64, f64, String)| (a.2 - b.2).abs() < 11.0 && a.0 < b.1 - 0.5 && b.0 < a.1 - 0.5;
+            if let Some(b) = at[k + 1..].iter().find(over) {
+                return Some(format!("{:?} covers {:?} on page {page} at {:.1},{:.1}", a.3, b.3, a.0, a.2));
+            }
+        }
+    }
+    None
+}
+
+/// A character for a cell to be found by. (A narrow cell breaks words up.)
+fn mark(id: u32) -> char {
+    char::from_u32(0x4E00 + id).unwrap()
+}
+
+/// A table of any width, with cells that go on over columns and tables and turned text in some of them.
+fn random_table(next: &mut dyn FnMut(u32) -> u32, id: &mut u32, notes: &mut Vec<String>, deep: bool) -> String {
+    let cols = 1 + next(if deep { 2 } else { 4 });
+    let total = [1500, 3000, 5000, 5760, 8000, 11000][next(6) as usize] / if deep { 4 } else { 1 };
+    let grid: String = (0..cols).map(|_| format!(r#"<w:gridCol w:w="{}"/>"#, total / cols)).collect();
+    let width = if next(4) == 0 { r#"w:w="5000" w:type="pct""#.to_string() } else { format!(r#"w:w="{total}" w:type="dxa""#) };
+    let mut rows = String::new();
+    if !deep && next(2) == 0 {
+        let head = format!("<w:tc>{}</w:tc>", para("a heading")).repeat(cols as usize);
+        rows += &format!("<w:tr><w:trPr><w:tblHeader/></w:trPr>{head}</w:tr>");
+    }
+    for _ in 0..1 + next(if deep { 3 } else { 14 }) {
+        rows += "<w:tr>";
+        let turned = !deep && next(12) == 0;
+        for _ in 0..cols {
+            *id += 1;
+            let words = if turned { next(4) } else { next(8) * next(8) };
+            let mut text = para(&format!("{} {}", mark(*id), "word ".repeat(words as usize)));
+            if !deep && !turned && next(20) == 0 {
+                notes.push("note ".repeat(1 + next(30) as usize));
+                text += &noted_para("N", "footnote", notes.len());
+            }
+            let inner = if !deep && !turned && next(10) == 0 { random_table(next, id, notes, true) + &para("") } else { String::new() };
+            let turn = if turned { r#"<w:tcPr><w:textDirection w:val="btLr"/></w:tcPr>"# } else { "" };
+            rows += &format!("<w:tc>{turn}{text}{inner}</w:tc>");
+        }
+        rows += "</w:tr>";
+    }
+    format!("<w:tbl><w:tblPr><w:tblW {width}/></w:tblPr><w:tblGrid>{grid}</w:tblGrid>{rows}</w:tbl>")
+}
+
+#[test]
+fn random_tables_in_columns_of_different_widths_hide_no_text() {
+    super::layout_tests::on_seeds((1..=300u64).map(|s| (s, false)).collect(), |seed, more| {
+        let mut next = super::layout_tests::random(seed * 2 + u64::from(more));
+        let (mut body, mut id, mut notes) = (String::new(), 0, Vec::new());
+        for _ in 0..3 + next(6) {
+            body += &match next(5) {
+                0 => {
+                    id += 1;
+                    para(&format!("{} {}", mark(id), "word ".repeat(next(200) as usize)))
+                }
+                1 => format!(
+                    "<w:sdt><w:sdtContent>{}{}</w:sdtContent></w:sdt>",
+                    random_table(&mut next, &mut id, &mut notes, false),
+                    para("in it")
+                ),
+                _ => random_table(&mut next, &mut id, &mut notes, false) + &para(""),
+            };
+        }
+        let widths: [&[u32]; 5] = [&[5760, 2880], &[2880, 5760], &[4000, 2600, 1960], &[2000, 3500, 3000], &[7000, 1640]];
+        let cols: String = widths[next(5) as usize].iter().map(|w| format!(r#"<w:col w:w="{w}" w:space="400"/>"#)).collect();
+        let body = body
+            + &para("End")
+            + &sect(&format!(r#"<w:cols w:num="{}" w:equalWidth="0">{cols}</w:cols>"#, cols.matches("<w:col ").count()));
+        let mut host = FixedMeasurer::default();
+        let mut v = open_noted(&body, "footnote", &notes.iter().map(String::as_str).collect::<Vec<_>>());
+        v.layout(&mut host);
+        for step in 0..5 {
+            let label = format!("seed {seed}, {more}, step {step}");
+            assert_eq!(hidden(&mut v, &mut host), None, "{label}");
+            let text = super::layout_tests::all_text(&mut v, &mut host).concat();
+            let times = (1..=id).map(|i| (i, text.matches(mark(i)).count())).find(|t| t.1 != 1);
+            assert_eq!(times, None, "{label}: cell and how often it shows");
+            assert_eq!(text.matches('w').count(), body.matches("word ").count(), "{label}: words");
+            let block = next(v.body_block_count() as u32);
+            let path = match &v.blocks(StoryId::Body)[block as usize] {
+                Block::Table(t) => Path(vec![block, next(t.rows.len() as u32), 0, 0]),
+                Block::Raw { .. } => continue,
+                _ => Path::top(block),
+            };
+            v.set_selection(Selection::caret(Pos::new(path, 0)));
+            v.insert_text(&"more ".repeat(1 + next(30) as usize));
+            v.layout(&mut host);
+            let items =
+                |v: &mut WordView, host: &mut FixedMeasurer| (0..v.page_count()).map(|p| v.paint(host, p).items).collect::<Vec<_>>();
+            let typed = items(&mut v, &mut host);
+            v.layout_full(&mut host);
+            assert!(typed == items(&mut v, &mut host), "{label}: an edit lays out differently from opening");
+        }
+    });
+}
+
 #[test]
 fn a_content_control_is_as_wide_as_each_column_it_goes_on_in() {
     let inside = [para(&"control ".repeat(200)), para(&"more ".repeat(500)), para("last")].concat();
@@ -843,27 +959,62 @@ fn a_row_of_one_line_is_not_cut_to_level_columns() {
     assert!(t.cuts.is_empty(), "{:?}", t.cuts);
 }
 
+/// A table with a heading row and 70 more, `width` wide, in columns of `cols` (twentieths of a point).
+fn long_table(width: &str, cols: &[u32]) -> String {
+    let row = |t: String| format!(r#"<w:tr>{t}<w:tc><w:p/></w:tc></w:tr>"#);
+    let cell = |t: String| format!("<w:tc><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>");
+    let head = row("<w:trPr><w:tblHeader/></w:trPr>".to_string() + &cell("a heading".into()));
+    let rows: String = (0..90).map(|i| row(cell(format!("row {i}")))).collect();
+    let half = width.split('"').nth(1).and_then(|w| w.parse::<u32>().ok()).unwrap() / 2;
+    let grid = format!(r#"<w:tblGrid><w:gridCol w:w="{half}"/><w:gridCol w:w="{half}"/></w:tblGrid>"#);
+    let of: String = cols.iter().map(|w| format!(r#"<w:col w:w="{w}" w:space="400"/>"#)).collect();
+    let cols = format!(r#"<w:cols w:num="{}" w:equalWidth="0">{of}</w:cols>"#, cols.len());
+    format!("<w:tbl><w:tblPr><w:tblW {width}/></w:tblPr>{grid}{head}{rows}</w:tbl>") + &para(&"after it ".repeat(40)) + &sect(&cols)
+}
+
 #[test]
-fn a_table_keeps_its_width_in_a_narrower_column() {
-    // As wide as the wider column, by its own width or as a share of it.
-    for width in [r#"w:w="5760" w:type="dxa""#, r#"w:w="5000" w:type="pct""#] {
-        let row = |i: u32| format!(r#"<w:tr><w:tc><w:p><w:r><w:t>row {i}</w:t></w:r></w:p></w:tc><w:tc><w:p/></w:tc></w:tr>"#);
-        let rows: String = (0..70).map(row).collect();
-        let grid = r#"<w:tblGrid><w:gridCol w:w="2880"/><w:gridCol w:w="2880"/></w:tblGrid>"#;
-        let cols = r#"<w:cols w:num="2" w:equalWidth="0"><w:col w:w="5760" w:space="720"/><w:col w:w="2880"/></w:cols>"#;
-        let body =
-            format!("<w:tbl><w:tblPr><w:tblW {width}/></w:tblPr>{grid}{rows}</w:tbl>") + &para(&"after it ".repeat(40)) + &sect(cols);
+fn a_table_keeps_its_width_in_a_narrower_column_while_that_hides_nothing() {
+    let (own, share) = (|w: u32| format!(r#"w:w="{w}" w:type="dxa""#), r#"w:w="5000" w:type="pct""#.to_string());
+    // The table's width, the columns' and how wide the table is in the first three it's in.
+    let cases: [(String, &[u32], [f64; 3]); 7] = [
+        // It would go off the paper.
+        (own(5760), &[5760, 2880], [384.0, 192.0, 384.0]),
+        (share.clone(), &[5760, 2880], [384.0, 192.0, 384.0]),
+        // It sticks out into the margin.
+        (own(4000), &[5760, 2880], [4000.0 / 15.0; 3]),
+        // It would cover the next column, and then there's room again.
+        (own(3400), &[3400, 1960, 3200], [3400.0 / 15.0, 1960.0 / 15.0, 3400.0 / 15.0]),
+        // It fits a wider one.
+        (share.clone(), &[2880, 5760], [192.0; 3]),
+        // It's too wide where it starts already: in columns it's made to fit, and in one it isn't.
+        (own(9000), &[4000, 4000], [4000.0 / 15.0; 3]),
+        (own(20000), &[9360], [20000.0 / 15.0; 3]),
+    ];
+    for (width, cols, wide) in cases {
         let mut host = FixedMeasurer::default();
-        let mut v = open_noted(&body, "footnote", &[]);
-        check_pages(&mut v, &mut host, width);
-        let blocks = &v.sections[0].flow.blocks;
-        let BlockBox::Table(t) = &blocks[0] else { panic!() };
-        let parts: Vec<PagePart> = v.pages[0].parts().collect();
-        assert!(parts[1].top > t.y && parts[1].top < t.y + t.height, "{width}: it goes on in the second column");
-        assert_eq!((t.width, t.cols[1]), (384.0, 192.0), "{width}");
+        let mut v = open_noted(&long_table(&width, cols), "footnote", &[]);
+        check_pages(&mut v, &mut host, &width);
+        let parts: Vec<PagePart> = v.pages.iter().flat_map(|p| p.parts()).collect();
+        let BlockBox::Table(t) = &v.sections[0].flow.blocks[0] else { panic!() };
+        // (Its cells, and those of the heading row above.)
+        let row = |t: &office_engine::flow::TableBox, y: f64| {
+            let mut to = 0.0f64;
+            t.for_each_cell_in_y_range(y + 2.0, y + 3.0, |c| to = to.max(c.across(y + 2.0).0 + c.across(y + 2.0).1));
+            to
+        };
+        for (k, part) in parts.iter().take(3).enumerate().filter(|(_, p)| p.top < t.y + t.height) {
+            let y = part.top - t.y;
+            let head = t.head_at(y).map_or_else(|| row(t, 0.0), |t| row(t, 0.0));
+            for got in [row(t, y), head] {
+                assert!((got - wide[k]).abs() < 0.5, "{width} in {cols:?}, column {k}: {got} for {}", wide[k]);
+            }
+        }
+        let after = &v.sections[0].flow.blocks[1];
         // What comes after it is as wide as its own column.
-        let on = v.part_at(0, blocks[1].top_y()).1.column;
-        assert_eq!(blocks[1].across(), Some([384.0, 192.0][on as usize]), "{width}");
+        let y = after.top_y() + 1.0;
+        let on = parts.iter().find(|p| p.top <= y && y < p.bottom).unwrap().column;
+        assert!((after.across().unwrap() - f64::from(cols[on as usize]) / 15.0).abs() < 0.01, "{width} in {cols:?}");
+        assert!(cols.len() == 1 || hidden(&mut v, &mut host).is_none(), "{width} in {cols:?}");
     }
 }
 
