@@ -364,35 +364,50 @@ fn markup_merged(all: [&Paragraph; 3]) -> Option<[Paragraph; 3]> {
     out
 }
 
+/// Whether two elements are the same but for the namespaces they declare: markup that was sent declares more than
+/// what's in the file.
+fn alike(a: &Element, b: &Element) -> bool {
+    let inside = |(a, b): (&Node, &Node)| match (a, b) {
+        (Node::Element(a), Node::Element(b)) => alike(a, b),
+        _ => a == b,
+    };
+    a.local == b.local
+        && a.ns == b.ns
+        && alike_attrs(&a.attrs, &b.attrs)
+        && a.children.len() == b.children.len()
+        && a.children.iter().zip(&b.children).all(inside)
+}
+
+fn alike_attrs(a: &[Attr], b: &[Attr]) -> bool {
+    a.iter().filter(|a| !a.is_ns_decl()).eq(b.iter().filter(|b| !b.is_ns_decl()))
+}
+
 /// Merges two changes to some markup that are in different parts of it.
 fn markup(base: &Element, ours: &Element, theirs: &Element) -> Option<Element> {
-    if theirs == base || theirs == ours {
+    if alike(theirs, base) || alike(theirs, ours) {
         return Some(ours.clone());
     }
-    if ours == base {
+    if alike(ours, base) {
         return Some(theirs.clone());
     }
     if [ours, theirs].iter().any(|e| e.local != base.local || e.ns != base.ns) {
         return None;
     }
-    let attrs = if theirs.attrs == base.attrs || theirs.attrs == ours.attrs {
+    let attrs = if alike_attrs(&theirs.attrs, &base.attrs) || alike_attrs(&theirs.attrs, &ours.attrs) {
         ours.attrs.clone()
-    } else if ours.attrs == base.attrs {
+    } else if alike_attrs(&ours.attrs, &base.attrs) {
         theirs.attrs.clone()
     } else {
         return None;
     };
     let children = children_merged(&base.children, &ours.children, &theirs.children).or_else(|| {
-        // Both typed in the same paragraph, or one split it.
+        // Both changed the same paragraph, or one split it.
         let all = [base, ours, theirs];
-        let pieces = if all.iter().all(|e| e.is(ns::W, "p")) {
-            all.map(pieces)
-        } else if all.iter().all(|e| e.elements().any(|p| p.is(ns::W, "p"))) {
-            all.map(paragraphs)
-        } else {
+        if !all.iter().all(|e| e.elements().any(|p| p.is(ns::W, "p"))) {
             return None;
-        };
-        joined(&both(&pieces[0], &pieces[1], &pieces[2])?)
+        }
+        let pieces = all.map(paragraphs);
+        Some(joined(&both(&pieces[0], &pieces[1], &pieces[2])?))
     })?;
     Some(Element { attrs, children, ..ours.clone() })
 }
@@ -400,101 +415,134 @@ fn markup(base: &Element, ours: &Element, theirs: &Element) -> Option<Element> {
 fn children_merged<'a>(b: &'a [Node], o: &'a [Node], t: &'a [Node]) -> Option<Vec<Node>> {
     if b.len() != o.len() || b.len() != t.len() {
         let whole = |side: &'a [Node]| side.iter().map(Piece::Whole).collect::<Vec<_>>();
-        return joined(&both(&whole(b), &whole(o), &whole(t))?);
+        return Some(joined(&both(&whole(b), &whole(o), &whole(t))?));
     }
     let one = |((b, o), t): ((&Node, &Node), &Node)| match (b, o, t) {
+        (Node::Element(b), Node::Element(o), Node::Element(t)) => markup(b, o, t).map(Node::Element),
         _ if t == b || t == o => Some(o.clone()),
         _ if o == b => Some(t.clone()),
-        (Node::Element(b), Node::Element(o), Node::Element(t)) => markup(b, o, t).map(Node::Element),
         _ => None,
     };
     b.iter().zip(o).zip(t).map(one).collect()
 }
 
 /// The most two lists are compared item by item, as the product of their lengths. Past it, all between the
-/// first and the last change counts as changed.
+/// first and the last change counts as replaced.
 const MOST_COMPARED: usize = 1 << 20;
 
-/// What some pieces changed into others by: each stretch of the first that's gone, and of the second that's there
-/// instead.
-fn changes(from: &[Piece], to: &[Piece]) -> Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> {
-    let start = from.iter().zip(to).take_while(|(a, b)| a == b).count();
+/// Where each of some pieces is in what they changed into, if it's still there.
+fn kept(from: &[Piece], to: &[Piece]) -> Vec<Option<usize>> {
+    let start = from.iter().zip(to).take_while(|(a, b)| a.same(b)).count();
     let rest = from.len().min(to.len()) - start;
-    let end = from.iter().rev().zip(to.iter().rev()).take(rest).take_while(|(a, b)| a == b).count();
+    let end = from.iter().rev().zip(to.iter().rev()).take(rest).take_while(|(a, b)| a.same(b)).count();
     let (a, b) = (&from[start..from.len() - end], &to[start..to.len() - end]);
-    let mut out = Vec::new();
-    if a.is_empty() && b.is_empty() {
-        return out;
-    }
-    if a.is_empty() || b.is_empty() || a.len() * b.len() > MOST_COMPARED {
-        out.push((start..start + a.len(), start..start + b.len()));
-        return out;
-    }
-    // How long what they share is from each place in both on.
-    let wide = b.len() + 1;
-    let mut shared = vec![0u32; (a.len() + 1) * wide];
-    for i in (0..a.len()).rev() {
-        for k in (0..b.len()).rev() {
-            shared[i * wide + k] =
-                if a[i] == b[k] { shared[(i + 1) * wide + k + 1] + 1 } else { shared[(i + 1) * wide + k].max(shared[i * wide + k + 1]) };
-        }
-    }
-    let (mut i, mut k) = (0, 0);
-    while i < a.len() || k < b.len() {
-        let (i0, k0) = (i, k);
-        while i < a.len() || k < b.len() {
-            if i < a.len() && k < b.len() && a[i] == b[k] {
-                break;
+    let mut out: Vec<Option<usize>> = (0..start).map(Some).collect();
+    if a.len() * b.len() <= MOST_COMPARED {
+        // How long what they share is from each place in both on.
+        let wide = b.len() + 1;
+        let mut shared = vec![0u32; (a.len() + 1) * wide];
+        for i in (0..a.len()).rev() {
+            for k in (0..b.len()).rev() {
+                let skip = shared[(i + 1) * wide + k].max(shared[i * wide + k + 1]);
+                shared[i * wide + k] = if a[i].same(&b[k]) { shared[(i + 1) * wide + k + 1] + 1 } else { skip };
             }
-            if k == b.len() || i < a.len() && shared[(i + 1) * wide + k] >= shared[i * wide + k + 1] {
-                i += 1;
-            } else {
+        }
+        let mut k = 0;
+        for i in 0..a.len() {
+            while k < b.len() && !a[i].same(&b[k]) && shared[i * wide + k + 1] > shared[(i + 1) * wide + k] {
                 k += 1;
             }
-        }
-        if (i0, k0) != (i, k) {
-            out.push((start + i0..start + i, start + k0..start + k));
-        }
-        while i < a.len() && k < b.len() && a[i] == b[k] {
-            (i, k) = (i + 1, k + 1);
+            let here = k < b.len() && a[i].same(&b[k]);
+            out.push(here.then_some(start + k));
+            k += here as usize;
         }
     }
+    out.resize(from.len() - end, None);
+    out.extend((to.len() - end..to.len()).map(Some));
     out
 }
 
-/// What each side put in or took out of some pieces, in one: `None` when they changed the same of it.
+/// Some pieces with what each side put in, took out and formatted: `None` when both changed the same thing in
+/// them that isn't text.
 #[inline(never)]
 fn both<'a>(base: &[Piece<'a>], ours: &[Piece<'a>], theirs: &[Piece<'a>]) -> Option<Vec<Piece<'a>>> {
-    let (o, t) = (changes(base, ours), changes(base, theirs));
-    let (mut o, mut t) = (o.into_iter().peekable(), t.into_iter().peekable());
-    let (mut out, mut at) = (Vec::new(), 0);
-    loop {
+    let sides = [(ours, kept(base, ours)), (theirs, kept(base, theirs))];
+    let (mut out, mut at) = (Vec::new(), [0, 0]);
+    // The elements each side put in since the last piece it kept.
+    let mut put: [Vec<&str>; 2] = Default::default();
+    for i in 0..=base.len() {
         // (What both put in the same place is in both, ours first.)
-        let first = match (o.peek(), t.peek()) {
-            (None, None) => break,
-            (Some(a), Some(b)) => a.0.end <= b.0.start,
-            (a, _) => a.is_some(),
-        };
-        let (side, (gone, new)) = if first { (ours, o.next()?) } else { (theirs, t.next()?) };
-        if gone.start < at || !first && o.peek().is_some_and(|a| a.0.start < gone.end) {
+        for (n, (side, kept)) in sides.iter().enumerate() {
+            let next = kept[i..].iter().flatten().next().copied().unwrap_or(side.len());
+            put[n].extend(side[at[n]..next].iter().filter_map(|p| p.element()));
+            out.extend_from_slice(&side[at[n]..next]);
+            at[n] = next;
+        }
+        let was = base.get(i);
+        let here = [0, 1].map(|n| sides[n].1.get(i).copied().flatten());
+        // One changed what the other changed or took out, or both put in something there's only one of.
+        let gone = here == [None, None] && was.is_some_and(|w| w.element().is_some());
+        let again = |name: &&str| !matches!(*name, "p" | "r" | "tbl") && put[1].contains(name);
+        if gone && put.iter().any(|p| !p.is_empty()) || put[0].iter().any(again) {
             return None;
         }
-        out.extend_from_slice(&base[at..gone.start]);
-        out.extend_from_slice(&side[new]);
-        at = gone.end;
+        let Some(was) = was else { break };
+        if let [Some(o), Some(t)] = here {
+            out.push(if ours[o].looks_like(was) { theirs[t] } else { ours[o] });
+        }
+        for n in 0..2 {
+            if let Some(k) = here[n] {
+                at[n] = k + 1;
+                put[n].clear();
+            }
+        }
     }
-    out.extend_from_slice(&base[at..]);
     Some(out)
 }
 
 /// A letter in a run of a paragraph's markup, with that run without its text, or anything else in it.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 enum Piece<'a> {
     Letter(char, &'a [Attr], Option<&'a Element>),
     Whole(&'a Node),
     /// The end of a paragraph, with its settings, and something between two paragraphs.
     End(&'a [Attr], Option<&'a Element>),
     Between(&'a Node),
+}
+
+impl Piece<'_> {
+    /// Whether it's the same piece, however it looks.
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Piece::Letter(a, ..), Piece::Letter(b, ..)) => a == b,
+            (Piece::End(..), Piece::End(..)) => true,
+            (Piece::Whole(a), Piece::Whole(b)) | (Piece::Between(a), Piece::Between(b)) => match (a, b) {
+                (Node::Element(a), Node::Element(b)) => alike(a, b),
+                _ => a == b,
+            },
+            _ => false,
+        }
+    }
+
+    /// Whether two that are the same look the same too.
+    fn looks_like(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Piece::Letter(_, a, x) | Piece::End(a, x), Piece::Letter(_, b, y) | Piece::End(b, y)) => {
+                alike_attrs(a, b) && x.zip(*y).map_or(x.is_none() && y.is_none(), |(x, y)| alike(x, y))
+            }
+            _ => true,
+        }
+    }
+}
+
+impl<'a> Piece<'a> {
+    /// The name of the element it is, if it's one.
+    fn element(&self) -> Option<&'a str> {
+        match self {
+            Piece::Whole(Node::Element(e)) | Piece::Between(Node::Element(e)) => Some(e.local.as_str()),
+            _ => None,
+        }
+    }
 }
 
 /// The pieces of the paragraphs in some markup.
@@ -536,15 +584,14 @@ fn pieces(p: &Element) -> Vec<Piece<'_>> {
     out
 }
 
-/// The markup of some pieces: letters that look the same are a run. `None` when what's between two
-/// paragraphs is in one now.
-fn joined(pieces: &[Piece]) -> Option<Vec<Node>> {
-    let alike = |a: &Piece, b: &Piece| matches!((a, b), (Piece::Letter(_, a, x), Piece::Letter(_, b, y)) if a == b && x == y);
+/// The markup of some pieces: letters that look the same are a run. What was between two paragraphs that are
+/// one now goes before it.
+fn joined(pieces: &[Piece]) -> Vec<Node> {
+    let one = |a: &Piece, b: &Piece| matches!((a, b), (Piece::Letter(..), Piece::Letter(..))) && a.looks_like(b);
     let (mut done, mut out) = (Vec::new(), Vec::new());
-    for run in pieces.chunk_by(alike) {
+    for run in pieces.chunk_by(one) {
         match &run[0] {
             Piece::Whole(node) => out.push((*node).clone()),
-            Piece::Between(_) if !out.is_empty() => return None,
             Piece::Between(node) => done.push((*node).clone()),
             Piece::End(attrs, look) => {
                 let mut p = Element::new(ns::W, "p");
@@ -564,7 +611,7 @@ fn joined(pieces: &[Piece]) -> Option<Vec<Node>> {
         }
     }
     done.append(&mut out);
-    Some(done)
+    done
 }
 
 /// The inlines for a merged paragraph's atoms. Atoms from one inline go back into one run; a run
@@ -612,6 +659,24 @@ mod tests {
 
     fn text(p: &Paragraph) -> String {
         crate::text::flat(p).text
+    }
+
+    #[test]
+    fn changes_to_the_same_markup_are_both_kept() {
+        let w = |inside: &str| office_core::xml::word_markup(&format!(r#"<w:box xmlns:w="{}">{inside}</w:box>"#, ns::W));
+        let merged =
+            |b: &str, o: &str, t: &str| markup(&w(b), &w(o), &w(t)).map(|m| m.elements().map(|e| e.local.clone()).collect::<Vec<_>>());
+        // There's one of a setting, unless what they put in are in different places.
+        assert_eq!(merged("<w:b/>", r#"<w:b/><w:x w:v="1"/>"#, r#"<w:b/><w:x w:v="2"/>"#), None);
+        assert_eq!(merged("<w:b/>", r#"<w:b/><w:x w:v="1"/>"#, r#"<w:b/><w:y w:v="2"/>"#).unwrap(), ["b", "x", "y"]);
+        assert_eq!(merged("<w:b/><w:c/>", r#"<w:x w:v="1"/><w:b/><w:c/>"#, r#"<w:b/><w:x w:v="2"/><w:c/>"#).unwrap(), ["x", "b", "x", "c"]);
+        assert_eq!(merged("<w:b/>", r#"<w:b/><w:r w:v="1"/>"#, r#"<w:b/><w:r w:v="2"/>"#).unwrap(), ["b", "r", "r"]);
+        // Markup that was sent declares more namespaces than what's in the file.
+        let sent = r#"<w:b><w:c xmlns:q="urn:q"/></w:b>"#;
+        assert_eq!(merged("<w:b><w:c/></w:b>", &format!("{sent}<w:x/>"), &format!("<w:y/>{sent}")).unwrap(), ["y", "b", "x"]);
+        // A table put between two paragraphs that the other one made one.
+        let p = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+        assert_eq!(merged(&(p("a") + &p("b")), &p("ab"), &(p("a!") + "<w:tbl/>" + &p("b"))).unwrap(), ["tbl", "p"]);
     }
 
     #[test]

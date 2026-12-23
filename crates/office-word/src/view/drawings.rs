@@ -808,13 +808,18 @@ impl<'a> Shapes<'a> {
                 });
             }
             let mut objects = super::PageObjects { doc: self.doc, story: StoryId::Body, part: Some(part.into()), shapes: self };
+            // (All of the text is in one preview.)
+            let links = |path: &Path, offset: u32| match flow.blocks.first() {
+                Some(BlockBox::Preview { blocks, .. }) => super::link_at(blocks, &Path(path.0.get(1..)?.to_vec()), offset),
+                _ => None,
+            };
             display::paint_flow(
                 ctx,
                 &flow,
                 x,
                 y - rows.0,
                 (rows.0, rows.1.min(bottom)),
-                &mut display::Sink { objects: &mut objects, links: &|_, _| None, out: &mut text },
+                &mut display::Sink { objects: &mut objects, links: &links, out: &mut text },
             );
         }
         if vertical && (!text.is_empty() || self.areas.is_some()) {

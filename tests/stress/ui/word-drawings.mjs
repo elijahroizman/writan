@@ -25,7 +25,7 @@ zip.file('word/document.xml', (await zip.file('word/document.xml').async('string
 // The same text with more of them: a pattern with soft edges, and a reflection.
 const more = [[2, '<a:pattFill prst="ltUpDiag"><a:fgClr><a:srgbClr val="1F497D"/></a:fgClr><a:bgClr><a:srgbClr val="FFFFFF"/></a:bgClr></a:pattFill>', '<a:softEdge rad="63500"/>'], [3, '<a:solidFill><a:srgbClr val="4F81BD"/></a:solidFill>', '<a:innerShdw blurRad="63500" dist="38100" dir="2700000"><a:srgbClr val="000000"/></a:innerShdw><a:reflection stA="50000" endPos="40000" dir="5400000" sy="-100000" algn="bl" rotWithShape="0"/>']]
 const plainFill = '<a:solidFill><a:srgbClr val="DCE6F1"/></a:solidFill>'
-const effects = more.map(([id, fill, effect]) => box(id, 10 + id * 20, 200 * (id - 1), 160, 80, `Box ${id}`).replace(plainFill, fill).replace('</wps:spPr>', `<a:effectLst>${effect}</a:effectLst></wps:spPr>`))
+const effects = more.map(([id, fill, effect]) => box(id, 10 + id * 20, 200 * (id - 1), 160, 80, `Box ${id}`).replace(`Box ${id}</w:t></w:r>`, `Box ${id}</w:t></w:r><w:hyperlink w:anchor="there"><w:r><w:t>, linked</w:t></w:r></w:hyperlink>`).replace(plainFill, fill).replace('</wps:spPr>', `<a:effectLst>${effect}</a:effectLst></wps:spPr>`))
 zip.file('word/document.xml', (await zip.file('word/document.xml').async('string')).replace('<w:body>', `<w:body>${effects.map((b) => `<w:p>${b}</w:p>`).join('')}`))
 const colorful = join(TMP, 'drawing-looks.docx')
 writeFileSync(colorful, await zip.generateAsync({ type: 'nodebuffer' }))
@@ -174,6 +174,7 @@ const drawn = await page.locator('.view[data-active="true"] .docx-page-content')
 check('a gradient shows through the shape', /clip-path:path\([^)]*\)[^>]*><div class="rc"[^>]*linear-gradient\(90deg,#ff0000 0%,#0000ff 100%\)/.test(drawn))
 check('its shadow is blurred', /filter:blur\([\d.]+px\);transform-origin:0 0;transform:matrix\(/.test(drawn))
 const masks = await page.locator('.view[data-active="true"] .docx-page-content .gr').evaluateAll((all) => all.map((e) => getComputedStyle(e).webkitMaskImage).filter((m) => m && m !== 'none'))
+check('a link in a box can be opened, and not in its reflection', (await page.locator('.view[data-active="true"] .docx-page-content .ln[data-link="#there"]').count()) === 2)
 check('a pattern, soft edges and a reflection show through masks', masks.filter((m) => m.startsWith('url(')).length === 2 && masks.some((m) => m.startsWith('linear-gradient(')), JSON.stringify(masks.map((m) => m.slice(0, 40))))
 await page.evaluate(() => {
   window.__fake.savePath = '/fake/drawings.pdf'
