@@ -262,6 +262,21 @@ try {
   check('what was typed in a deleted cell is kept', /You typed “County rate”/.test(await note(b.page).innerText()) && /Copy text/.test(await note(b.page).innerText()), await note(b.page).innerText())
   check('and isn’t put in another', (await agree(cell(5, 1))) === '')
   if (shots) await note(b.page).screenshot({ path: `${shots}/sheets-typed-in-deleted.png` })
+  await note(b.page).getByRole('button', { name: 'Dismiss' }).click()
+
+  // The guest, whose changes are held back, writes a formula about a row the host deletes.
+  await run(a.page, { cmd: 'input', sheet: 0, row: 6, col: 0, text: 'rate' })
+  await b.page.waitForFunction(() => JSON.parse(window.__sheets.doc.cell(0, 6, 0)).input === 'rate')
+  hold = true
+  await run(b.page, { cmd: 'input', sheet: 0, row: 1, col: 3, text: '=A7*2' })
+  await run(a.page, { cmd: 'shiftRows', sheet: 0, at: 6, n: -1 })
+  await b.page.waitForFunction(() => JSON.parse(window.__sheets.doc.cell(0, 6, 0)).input === '')
+  release()
+  await note(b.page).waitFor()
+  const said = await note(b.page).innerText()
+  check('a formula about a deleted row is kept to copy', /your change to D2 on Sheet1 refers to/.test(said) && /You typed “=A7\*2”/.test(said) && /Copy text/.test(said) && !/Put back/.test(said), said)
+  check('and isn’t left on #REF!', (await agree(cell(1, 3))) === '', JSON.stringify(await agree(cell(1, 3))))
+  if (shots) await note(b.page).screenshot({ path: `${shots}/sheets-formula-lost.png` })
 } catch (err) {
   check('the run finished', false, String(err?.stack ?? err))
 }
