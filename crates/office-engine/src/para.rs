@@ -714,9 +714,12 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
         // (Without what floats there, its line can end up above the column it goes on in.)
         let starts = if f.from_line { f.at } else { line.start };
         let start = spec.columns.iter().rev().find(|c| c.2 <= starts).map_or(f64::MIN, |c| c.0);
-        let top = top.max(start);
+        // (Only its line's text went on in the next column: it's where that line would have been in this one.)
+        let next = spec.columns.iter().find(|c| c.2 > starts).filter(|c| f.from_line && top > c.0 - 0.01);
+        let stays = next.map(|c| gaps.iter().find(|g| g.table && (g.y.1 - c.0).abs() < 0.01).map_or(c.0, |g| g.y.0));
+        let top = stays.unwrap_or(top).max(start);
         anchor_lines.push((i, top));
-        page_tops.push(if f.from_line { line.page_from.max(start) } else { top });
+        page_tops.push(if f.from_line { stays.unwrap_or(line.page_from).max(start) } else { top });
         let after = before.part_start(on).checked_sub(1).map_or(0, |k| before.lines[k].end);
         gaps.extend(own(&f.down(top), after, top));
     }
