@@ -378,11 +378,14 @@ impl SheetsView {
         Value::Array(r.lost().map(item).collect())
     }
 
-    /// Whether a formula a lost change wrote would lose something it refers to where it goes now.
+    /// Whether a formula a lost change left in its cells would lose something it refers to where it goes
+    /// now. What was typed over since doesn't count.
     fn lost_breaks(&self, lost: &Lost<CStep>, others: &[(bool, &CStep)]) -> bool {
-        lost.steps.iter().any(|step| {
+        let mut seen = std::collections::HashSet::new();
+        lost.steps.iter().rev().any(|step| {
             let CStep::Cells { sheet, cells } = step else { return false };
-            self.cells_now(*sheet, cells.clone(), others).is_some_and(|(_, now)| breaks(cells, &now))
+            let last: Vec<CellChange> = cells.iter().filter(|c| seen.insert((*sheet, c.0))).map(|c| (c.0, None, c.2.clone())).collect();
+            self.cells_now(*sheet, last.clone(), others).is_some_and(|(_, now)| breaks(&last, &now))
         })
     }
 
@@ -4711,6 +4714,22 @@ mod tests {
         let lost = room.views[1].collab_lost();
         assert_eq!((&lost[0]["restore"], &lost[0]["text"]), (&json!(false), &json!("=A5")));
         assert!(!room.views[1].collab_restore(1));
+
+        // One that was typed over before it came back doesn't count.
+        let mut room = items();
+        room.views[1].set_input(0, at("C2"), "=A5");
+        room.send(1);
+        room.views[1].set_input(0, at("C2"), "=A3");
+        room.views[0].shift_rows(0, 4, -1);
+        room.send(0);
+        room.reorder();
+        room.sync();
+        let lost = room.views[1].collab_lost();
+        assert_eq!((&lost[0]["restore"], &lost[0]["text"]), (&json!(true), &json!(null)), "{lost}");
+        assert!(room.views[1].collab_restore(1));
+        room.sync();
+        room.agree();
+        assert_eq!(says(&room.views[0], "C2"), "=A3");
     }
 
     #[test]
