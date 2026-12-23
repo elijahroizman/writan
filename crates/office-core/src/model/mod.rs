@@ -9,6 +9,7 @@ mod chart;
 mod sheet;
 mod slide;
 mod table;
+pub(crate) mod tagged;
 mod text;
 pub mod wire;
 
@@ -16,7 +17,8 @@ use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::de::Error;
+use serde::{Deserialize, Deserializer, Serialize};
 
 pub use chart::{
     make_ref, parse_ref, quote_sheet, ref_cells, ref_numbers, ref_texts, rename_in_ref, AnchorPoint, AxisLook, Chart, ChartAnchor,
@@ -138,7 +140,7 @@ pub enum Body {
 
 // Paragraphs are nearly every block, as runs are nearly every inline.
 #[allow(clippy::large_enum_variant)]
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", tag = "type")]
 pub enum Block {
     Paragraph(Paragraph),
@@ -148,9 +150,30 @@ pub enum Block {
     Raw {
         xml: Element,
         /// Decoded content for display only; the XML is still the source for saving.
-        #[serde(default, skip_serializing_if = "crate::model::wire::off", with = "crate::model::wire::shared_slice")]
+        #[serde(skip_serializing_if = "crate::model::wire::off", serialize_with = "crate::model::wire::shared_slice::serialize")]
         preview: Arc<[Block]>,
     },
+}
+
+impl<'de> Deserialize<'de> for Block {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Block, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            xml: Element,
+            #[serde(default, with = "crate::model::wire::shared_slice")]
+            preview: Arc<[Block]>,
+        }
+        let (kind, fields) = tagged::open(d)?;
+        Ok(match kind.as_str() {
+            "paragraph" => Block::Paragraph(tagged::read(fields)?),
+            "table" => Block::Table(tagged::read(fields)?),
+            "raw" => {
+                let Raw { xml, preview } = tagged::read(fields)?;
+                Block::Raw { xml, preview }
+            }
+            _ => return Err(D::Error::unknown_variant(&kind, &["paragraph", "table", "raw"])),
+        })
+    }
 }
 
 /// A picture, wherever it sits: inline in text, on a slide, in a table cell.

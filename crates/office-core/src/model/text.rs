@@ -5,9 +5,10 @@
 //! `\n` for a line break (Word's `w:br`, PowerPoint's `a:br`), U+2011 for a non-breaking hyphen
 //! and U+00AD for a soft hyphen. Page and column breaks are [`Inline::Break`].
 
-use serde::{Deserialize, Serialize};
+use serde::de::Error;
+use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{Image, Origin};
+use super::{tagged, Image, Origin};
 use crate::drawing::Color;
 use crate::units::{Emu, FontSize, Percent};
 use crate::xml::{ns, Element, Node};
@@ -29,7 +30,7 @@ pub struct Paragraph {
 
 // Runs are nearly every inline; boxing them to shrink the rare ones would cost more than it saves.
 #[allow(clippy::large_enum_variant)]
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", tag = "type")]
 pub enum Inline {
     Text(Run),
@@ -37,7 +38,7 @@ pub enum Inline {
         kind: BreakKind,
         /// The run it was read from, so an untouched break (and its run's formatting) goes back
         /// as it was.
-        #[serde(default, skip_serializing_if = "crate::model::wire::off", with = "crate::model::wire::origin")]
+        #[serde(skip_serializing_if = "crate::model::wire::off", serialize_with = "crate::model::wire::origin::serialize")]
         origin: Origin,
     },
     Image(Image),
@@ -46,6 +47,32 @@ pub enum Inline {
     Raw {
         xml: Element,
     },
+}
+
+impl<'de> Deserialize<'de> for Inline {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Inline, D::Error> {
+        #[derive(Deserialize)]
+        struct Break {
+            kind: BreakKind,
+            #[serde(default, with = "crate::model::wire::origin")]
+            origin: Origin,
+        }
+        #[derive(Deserialize)]
+        struct Raw {
+            xml: Element,
+        }
+        let (kind, fields) = tagged::open(d)?;
+        Ok(match kind.as_str() {
+            "text" => Inline::Text(tagged::read(fields)?),
+            "break" => {
+                let Break { kind, origin } = tagged::read(fields)?;
+                Inline::Break { kind, origin }
+            }
+            "image" => Inline::Image(tagged::read(fields)?),
+            "raw" => Inline::Raw { xml: tagged::read::<Raw, _>(fields)?.xml },
+            _ => return Err(D::Error::unknown_variant(&kind, &["text", "break", "image", "raw"])),
+        })
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
