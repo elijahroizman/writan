@@ -9,11 +9,15 @@ import { AppearanceMode, PDF_FORM_FIELD_FLAG, PDF_FORM_FIELD_TYPE, PdfActionType
 import { init } from '@embedpdf/pdfium'
 import { mergeBoxes, mergeFigureRows, overlaps, unionBox } from './boxes'
 import { compact } from './compact'
+import { forgetSecurity } from './crypt'
 import { canDrawPhotos, compose, drawPhoto, forgetPhotos, jpegFacts, jpegStreams, plainImageStream, type JpegStream, type Matrix, type Photo } from './photo'
-import { restoreFilter } from './metadata'
+import { repairMetadata } from './metadata'
+import { packObjects, usesObjectStreams } from './pack'
+import { pagesRemoved } from './pages'
+import { recoverFile } from './recover'
 import { Priority } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
-import { ALIAS, dropXfa, joinFields, prepareImport } from './relink'
+import { ALIAS, dropXfa, joinFields, parse, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
 import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageTextStats, Request, Response } from './protocol'
@@ -51,7 +55,7 @@ let doc: PdfDocumentObject | null = null
 /** Holds deleted pages so undo can put them back. */
 let trashDoc = 0
 let nextToken = 1
-const deletedPages = new Map<number, { at: number[]; trashIndices: number[] }>()
+const deletedPages = new Map<number, { at: number[]; trashIndices: number[]; nums: number[] }>()
 const removedAnnots = new Map<number, { page: number; annot: PdfAnnotationObject; appearance: ArrayBuffer | null }>()
 
 const ctx = () => {
@@ -175,6 +179,8 @@ function eachAnnot(index: number, fn: (annot: number, num: number) => void) {
 /** Have every page looked at for annotations without a drawing before PDFium first uses it. */
 function watchPages() {
   undrawn.clear()
+  insertedParents.clear()
+  insertedFieldPages.clear()
   filledFields.clear()
   toRedraw.clear()
   const c = ctx()
@@ -192,6 +198,21 @@ function watchPages() {
     return acquire(index)
   }
 }
+
+/**
+ * Fields that came in with inserted pages join the /AcroForm only when a save writes them there
+ * (joinFields), and until then PDFium's form finds one only on a page it has been shown. Filling
+ * one in then reaches only that page, and drawing its answer again elsewhere (redrawFilled) finds
+ * no font, since the field's resources are in the /AcroForm-to-be too. So each inserted widget
+ * that's part of a bigger field is noted here, by object number, when restoreParents links it to
+ * its parent, and fillEverywhere fills such a field in a form shown every page it's on.
+ */
+const insertedParents = new Map<number, number>()
+/** The keys of the pages each of those parents has widgets on. */
+const insertedFieldPages = new Map<number, Set<number>>()
+
+/** The object number of the field a widget belongs to, if it came in with inserted pages, or 0. */
+const insertedField = (annot: number) => insertedParents.get(mod.EPDFAnnot_GetObjectNumber(annot)) ?? 0
 
 /** Draw the answer on every page a filled-in field is on. A button keeps its own drawings, which it only switches between. */
 function redrawFilled(form: number) {
@@ -218,7 +239,7 @@ function settleDrawings() {
       eachAnnot(index, (annot, num) => {
         if (!nums.has(num)) return
         if (mod.EPDFAnnot_GetAvailableAppearanceModes(annot)) {
-          if (form && mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.WIDGET && filledFields.has(mod.EPDFAnnot_GetFormFieldObjectNumber(form, annot))) return
+          if (form && mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.WIDGET && filledFields.has(mod.EPDFAnnot_GetFormFieldObjectNumber(form, annot) || insertedField(annot))) return
           mod.FPDFAnnot_SetAP(annot, AppearanceMode.Normal, 0)
         }
         // PDFium marks a link too, though it draws nothing for it.
@@ -2101,14 +2122,74 @@ function fieldState(key: number, id: string): string {
   }
 }
 
+type FieldValue = { kind: 'text'; text: string } | { kind: 'checked'; checked: boolean } | { kind: 'selection'; index: number; isSelected: boolean }
+
+/** The other pages an inserted field is on, if the widget `id` on page `key` belongs to one (see insertedParents). */
+function insertedPagesOf(key: number, id: string): number[] {
+  if (!insertedFieldPages.size) return []
+  const pc = ctx().acquirePage(indexOf(key))
+  const annot = internals.getAnnotationByName(pc.pagePtr, id)
+  try {
+    const pages = annot ? insertedFieldPages.get(insertedField(annot)) : undefined
+    return pages ? [...pages].filter((k) => k !== key && byKey.has(k)) : []
+  } finally {
+    if (annot) mod.FPDFPage_CloseAnnot(annot)
+    pc.release()
+  }
+}
+
+/**
+ * Fill in a field as the engine does, but in a form shown every page in `others` too, so the
+ * answer reaches the field's widgets there, drawn as on this page. For a field PDFium's form only
+ * finds on the pages it has been shown (see insertedParents).
+ */
+function fillEverywhere(key: number, id: string, v: FieldValue, others: number[]) {
+  const info = mod.PDFiumExt_OpenFormFillInfo()
+  const form = mod.PDFiumExt_InitFormFillEnvironment(ctx().docPtr, info)
+  const shown = [key, ...others].map((k) => {
+    const pc = ctx().acquirePage(indexOf(k))
+    mod.FORM_OnAfterLoadPage(pc.pagePtr, form)
+    return pc
+  })
+  const pagePtr = shown[0].pagePtr
+  const annot = internals.getAnnotationByName(pagePtr, id)
+  try {
+    if (!annot || !mod.FORM_SetFocusedAnnot(form, annot)) throw new Error('Couldn’t fill in that field')
+    if (v.kind === 'text') {
+      if (mod.FORM_SelectAllText(form, pagePtr)) {
+        const length = 2 * (v.text.length + 1)
+        const text = scratch(length)
+        mod.pdfium.stringToUTF16(v.text, text, length)
+        mod.FORM_ReplaceSelection(form, pagePtr, text)
+        free(text)
+      }
+    } else if (v.kind === 'selection') mod.FORM_SetIndexSelected(form, pagePtr, v.index, v.isSelected)
+    // Return toggles a check box or picks a radio button, as a click does.
+    else if (!!mod.FPDFAnnot_IsChecked(form, annot) !== v.checked) mod.FORM_OnChar(form, pagePtr, 13, 0)
+    mod.FORM_ForceToKillFocus(form)
+  } finally {
+    if (annot) mod.FPDFPage_CloseAnnot(annot)
+    for (const pc of shown) {
+      mod.FORM_OnBeforeClosePage(pc.pagePtr, form)
+      pc.release()
+    }
+    mod.PDFiumExt_ExitFormFillEnvironment(form)
+    mod.PDFiumExt_CloseFormFillInfo(info)
+  }
+}
+
 /** Fill in a form field. Returns whether that changed it: picking a radio button again doesn't. */
 async function setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number; selected?: boolean }): Promise<boolean> {
   forgetPage(key)
-  const v = 'text' in value ? { kind: 'text' as const, text: value.text } : 'checked' in value ? { kind: 'checked' as const, checked: value.checked } : { kind: 'selection' as const, index: value.option, isSelected: value.selected ?? true }
+  const v: FieldValue = 'text' in value ? { kind: 'text', text: value.text } : 'checked' in value ? { kind: 'checked', checked: value.checked } : { kind: 'selection', index: value.option, isSelected: value.selected ?? true }
   const before = fieldState(key, annot.id)
   // PDFium draws the button again even when it's already so, over the form's own drawing.
   if ('checked' in value && before.startsWith(value.checked ? '1' : '0')) return false
-  await task(engine.setFormFieldValue(doc!, page(key), annot as PdfWidgetAnnoObject, v))
+  const others = insertedPagesOf(key, annot.id)
+  if (others.length) {
+    for (const k of others) forgetPage(k)
+    fillEverywhere(key, annot.id, v, others)
+  } else await task(engine.setFormFieldValue(doc!, page(key), annot as PdfWidgetAnnoObject, v))
   const changed = fieldState(key, annot.id) !== before
   if (changed) {
     xfaStale = true
@@ -2442,6 +2523,13 @@ function restoreParents(docPtr: number, from: number, count: number) {
             if (pass === 'relink') {
               if (mod.FPDFAnnot_HasKey(annot, ALIAS)) {
                 next = mod.FPDFAnnot_GetLinkedAnnot(annot, ALIAS)
+                // A widget without a name of its own is one of its parent field's (see insertedParents).
+                if (next && depth === 0 && docPtr === ctx().docPtr && !mod.FPDFAnnot_HasKey(annot, 'T')) {
+                  const field = mod.EPDFAnnot_GetObjectNumber(next)
+                  insertedParents.set(mod.EPDFAnnot_GetObjectNumber(annot), field)
+                  const pages = insertedFieldPages.get(field) ?? new Set<number>()
+                  insertedFieldPages.set(field, pages.add(mod.EPDFDoc_GetPageObjectNumberByIndex(docPtr, index)))
+                }
                 if (next) mod.EPDFAnnot_SetLinkedAnnot(annot, 'Parent', next)
                 mod.EPDFAnnot_SetLinkedAnnot(annot, ALIAS, 0)
               }
@@ -2484,6 +2572,14 @@ let joinOnSave = false
 let xfaStale = false
 /** Whether pictures or pages were added to the open document, so a picture may be in it twice. */
 let picturesAdded = false
+/** Whether the file had its small objects in object streams when it opened: each save puts them back (packObjects). */
+let packOnSave = false
+/** The pages' object numbers in order when the document opened, and those deleted since: each save takes out what still refers to them (pagesRemoved). */
+let openedPages: number[] = []
+/** The annotations' object numbers on each page deleted since, by the page's, also when undo brought it back. */
+const removedPages = new Map<number, number[]>()
+/** Deleted pages that undo brought back, each as the copy it put in its place. */
+const restoredPages = new Map<number, number>()
 
 /**
  * Copy pages (all, or `indices`) of the PDF in `bytes` into `destPtr` at `at`; returns how many.
@@ -2562,9 +2658,16 @@ function deletePages(keys: number[]) {
   trashDoc ||= mod.FPDF_CreateNewDocument()
   const base = mod.FPDF_GetPageCount(trashDoc)
   withIndices(sorted, (ptr) => mod.FPDF_ImportPagesByIndex(trashDoc, c.docPtr, ptr, sorted.length, base))
+  const nums = sorted.map((i) => mod.EPDFDoc_GetPageObjectNumberByIndex(c.docPtr, i))
+  sorted.forEach((i, k) => {
+    // PDFium doesn't write a deleted page's list of annotations, so it's noted now.
+    const annots: number[] = []
+    eachAnnot(i, (_, num) => annots.push(num))
+    if (nums[k] > 0) removedPages.set(nums[k], annots)
+  })
   for (const i of [...sorted].reverse()) mod.FPDFPage_Delete(c.docPtr, i)
   const token = nextToken++
-  deletedPages.set(token, { at: sorted, trashIndices: sorted.map((_, i) => base + i) })
+  deletedPages.set(token, { at: sorted, trashIndices: sorted.map((_, i) => base + i), nums })
   return { pages: readPages(), token }
 }
 
@@ -2575,7 +2678,12 @@ function restorePages(token: number) {
   const docPtr = ctx().docPtr
   picturesAdded = true
   // Ascending order, so each page lands where it was.
-  saved.at.forEach((at, i) => withIndices([saved.trashIndices[i]], (ptr) => mod.FPDF_ImportPagesByIndex(docPtr, trashDoc, ptr, 1, at)))
+  saved.at.forEach((at, i) => {
+    withIndices([saved.trashIndices[i]], (ptr) => mod.FPDF_ImportPagesByIndex(docPtr, trashDoc, ptr, 1, at))
+    // A copy comes back: to a save, it's the page that was deleted (pagesRemoved).
+    const was = saved.nums[i]
+    if (was > 0 && removedPages.has(was)) restoredPages.set(was, mod.EPDFDoc_GetPageObjectNumberByIndex(docPtr, at))
+  })
   return readPages()
 }
 
@@ -2596,6 +2704,12 @@ async function extract(keys: number[]) {
 
 // ── Open and save
 
+/** PDFium's errors for a wrong password (FPDF_ERR_PASSWORD) and an unsupported security handler (FPDF_ERR_SECURITY). */
+const PASSWORD_ERROR = 4
+const SECURITY_ERROR = 5
+/** A damaged file with nothing in it that can be shown. */
+const INCOMPLETE = 1001
+
 async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   // A preview opens each new version in the same worker; the old one goes first.
   if (doc) {
@@ -2605,12 +2719,34 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   }
   forgetPhotos()
   forgetPages()
+  forgetSecurity()
   seeThroughs.clear()
   notPhotos.clear()
   plainStreams.clear()
   fileJpegs = null
   fileLength = bytes.byteLength
-  const opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content: bytes }, { password }))
+  packOnSave = usesObjectStreams(new Uint8Array(bytes))
+  let recovered: OpenResult['recovered']
+  let opened: PdfDocumentObject
+  try {
+    opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content: bytes }, { password }))
+  } catch (err) {
+    // A file cut off before its end, or that lost its table: open what's whole in it (recover.ts).
+    // PDFium can also "repair" a damaged file itself and then fail on a page, so any error but a
+    // wrong password is worth a try; if nothing comes of it, the error stays the first one.
+    if ((err as { code?: number }).code === PASSWORD_ERROR || (err as { code?: number }).code === SECURITY_ERROR) throw err
+    const fixed = await recoverFile(new Uint8Array(bytes), password).catch(() => null)
+    if (fixed === 'not-mine') throw err
+    if (fixed === 'password') throw Object.assign(new Error('This PDF is password protected.'), { code: PASSWORD_ERROR })
+    if (fixed === 'no-pages') throw Object.assign(new Error('This PDF is cut off before its first whole page, so there’s nothing in it to show.'), { code: INCOMPLETE })
+    if (fixed === 'locked') throw Object.assign(new Error('This PDF is password protected and cut off before its end, without the part that unlocks it.'), { code: INCOMPLETE })
+    if (!fixed) throw err
+    fileLength = fixed.bytes.byteLength
+    recovered = { pages: fixed.pages, lost: fixed.lost, cut: fixed.cut }
+    opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content: fixed.bytes.buffer }, { password })).catch(() => {
+      throw err
+    })
+  }
   doc = opened
   openPassword = password
   setPages(opened.pages)
@@ -2619,6 +2755,9 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   joinOnSave = false
   xfaStale = false
   picturesAdded = false
+  openedPages = opened.pages.map((p) => p.objectNumber)
+  removedPages.clear()
+  restoredPages.clear()
   const pages = opened.pages.map(info)
   const meta: DocMeta = {}
   try {
@@ -2635,7 +2774,7 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
     meta.version = `${Math.floor(v / 10)}.${v % 10}`
   }
   free(version)
-  return { pages, meta, encrypted: opened.isEncrypted, hasForm: hasForms, signed: isSigned() }
+  return { pages, meta, encrypted: opened.isEncrypted, hasForm: hasForms, signed: isSigned(), recovered }
 }
 
 /**
@@ -2659,11 +2798,28 @@ function isSigned(): boolean {
   }
 }
 
-function save(): Promise<ArrayBuffer> {
+async function save(): Promise<ArrayBuffer> {
   settleDrawings()
-  const bytes = saveDocument(ctx().docPtr)
-  if (xfaStale) dropXfa(bytes)
-  return trimmed(joinOnSave ? joinFields(bytes) : bytes)
+  let bytes = saveDocument(ctx().docPtr)
+  const pages = doc!.pages
+  const moved = removedPages.size || pages.length !== openedPages.length || pages.some((p, i) => p.objectNumber !== openedPages[i])
+  // One reading of the file serves both steps that need one here, while the bytes stay in place.
+  let parsed: ReturnType<typeof parse> | undefined
+  if (xfaStale && moved) {
+    try {
+      parsed = parse(bytes)
+    } catch {
+      // Each step reads it itself, and gives up.
+    }
+  }
+  if (xfaStale) dropXfa(bytes, parsed)
+  if (joinOnSave) {
+    const joined = joinFields(bytes)
+    if (joined !== bytes) parsed = undefined
+    bytes = joined
+  }
+  if (moved) bytes = await pagesRemoved(bytes, { removed: removedPages, restored: restoredPages, opened: openedPages, current: pages.map((p) => p.objectNumber) }, openPassword, parsed)
+  return trimmed(bytes)
 }
 
 /** The bytes of a file PDFium saved, ready to hand out: without what nothing in it uses, and with readable metadata. They're changed in place. */
@@ -2672,7 +2828,9 @@ async function trimmed(bytes: Uint8Array): Promise<ArrayBuffer> {
   const length = compact(bytes, picturesAdded ? decrypted : undefined)
   const buffer = bytes.buffer as ArrayBuffer & { transfer?: (length: number) => ArrayBuffer }
   // Shrinks the buffer without a second copy, where the browser can.
-  return restoreFilter(length === buffer.byteLength ? buffer : (buffer.transfer?.(length) ?? buffer.slice(0, length)))
+  const read: { parsed?: Parameters<typeof packObjects>[2] } = {}
+  const repaired = await repairMetadata(length === buffer.byteLength ? buffer : (buffer.transfer?.(length) ?? buffer.slice(0, length)), openPassword, read)
+  return packOnSave ? packObjects(repaired, openPassword, read.parsed) : repaired
 }
 
 /** Whether a field's widget has a value, its own or one of the fields above it. */

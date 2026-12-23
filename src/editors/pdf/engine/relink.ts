@@ -39,7 +39,7 @@ const refs = (text: string) => [...text.matchAll(REF)].map((m) => Number(m[1]))
 /** Some PDF text, and the same with each string's content and each comment blanked out, so keys
  *  are found by pattern without matching what a field's value says. Strings keep their brackets
  *  in the mask as ( ), hex strings too. */
-interface Text {
+export interface Text {
   text: string
   mask: string
 }
@@ -168,13 +168,13 @@ function splice(d: Text, start: number, end: number, v: Text) {
 }
 
 /** Set `key` to `v`, in place of its value or at the end. */
-function put(d: Text, key: string, v: Text) {
+export function put(d: Text, key: string, v: Text) {
   const e = entries(d).get(key)
   if (e) splice(d, e[1], e[2], v)
   else splice(d, d.mask.length - 2, d.mask.length - 2, { text: `/${key} ${v.text}`, mask: `/${key} ${v.mask}` })
 }
 
-function drop(d: Text, key: string) {
+export function drop(d: Text, key: string) {
   const e = entries(d).get(key)
   if (e) splice(d, e[0], e[2], { text: '', mask: '' })
 }
@@ -197,8 +197,8 @@ function edit(d: Text, re: RegExp, fn: (m: RegExpMatchArray) => string) {
   d.mask = mask + d.mask.slice(last)
 }
 
-/** A PDF string (literal or hex) as text, or null when `text` isn't one. */
-export function decodeString(text: string): string | null {
+/** A PDF string's bytes (literal or hex), or null when `text` isn't one. */
+export function stringBytes(text: string): Uint8Array<ArrayBuffer> | null {
   const bytes: number[] = []
   if (text.startsWith('(') && text.endsWith(')')) {
     const escapes: Record<string, number> = { n: 10, r: 13, t: 9, b: 8, f: 12 }
@@ -223,13 +223,81 @@ export function decodeString(text: string): string | null {
     if (/[^0-9a-f]/i.test(hex)) return null
     for (let i = 0; i < hex.length; i += 2) bytes.push(parseInt(hex.slice(i, i + 2).padEnd(2, '0'), 16))
   } else return null
+  return Uint8Array.from(bytes)
+}
+
+/** A PDF string (literal or hex) as text, or null when `text` isn't one. */
+export function decodeString(text: string): string | null {
+  const bytes = stringBytes(text)
+  if (!bytes) return null
   if (bytes[0] === 0xfe && bytes[1] === 0xff) {
     let s = ''
     for (let i = 2; i + 1 < bytes.length; i += 2) s += String.fromCharCode((bytes[i] << 8) | bytes[i + 1])
     return s
   }
-  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return new TextDecoder().decode(new Uint8Array(bytes.slice(3)))
-  return bytes.map((b) => PDF_DOC[b] ?? String.fromCharCode(b)).join('')
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return new TextDecoder().decode(bytes.subarray(3))
+  return Array.from(bytes, (b) => PDF_DOC[b] ?? String.fromCharCode(b)).join('')
+}
+
+const HEX = '0123456789ABCDEF'
+
+/**
+ * An object's value with each string in it changed by `change` (as when it's decrypted) and
+ * written in hex, or null when one can't be. Comments and names stay as they are; a string is a
+ * literal in parentheses or hex in angle brackets, not a dictionary's double ones.
+ */
+export function mapStrings(body: Uint8Array, change: (data: Uint8Array) => Uint8Array | null): Uint8Array | null {
+  const parts: Uint8Array[] = []
+  let last = 0
+  let length = 0
+  const emit = (to: number, decrypted?: Uint8Array) => {
+    parts.push(body.subarray(last, to))
+    length += to - last
+    if (decrypted) {
+      const hex = new Uint8Array(decrypted.length * 2 + 2)
+      hex[0] = 0x3c
+      decrypted.forEach((v, i) => {
+        hex[1 + 2 * i] = HEX.charCodeAt(v >> 4)
+        hex[2 + 2 * i] = HEX.charCodeAt(v & 15)
+      })
+      hex[hex.length - 1] = 0x3e
+      parts.push(hex)
+      length += hex.length
+    }
+  }
+  for (let i = 0; i < body.length; ) {
+    const c = body[i]
+    if (c === 0x25) {
+      while (i < body.length && body[i] !== 0x0a && body[i] !== 0x0d) i++
+    } else if (c === 0x28 || (c === 0x3c && body[i + 1] !== 0x3c)) {
+      const start = i
+      if (c === 0x28) {
+        for (let depth = 0; i < body.length; i++) {
+          if (body[i] === 0x5c) i++
+          else if (body[i] === 0x28) depth++
+          else if (body[i] === 0x29 && --depth === 0) break
+        }
+      } else while (i < body.length && body[i] !== 0x3e) i++
+      if (i >= body.length) return null
+      i++
+      let text = ''
+      for (let k = start; k < i; k++) text += String.fromCharCode(body[k])
+      const data = stringBytes(text)
+      const plain = data && change(data)
+      if (!plain) return null
+      emit(start, plain)
+      last = i
+    } else i += c === 0x3c ? 2 : 1
+  }
+  if (!last) return body
+  emit(body.length)
+  const out = new Uint8Array(length)
+  let at = 0
+  for (const part of parts) {
+    out.set(part, at)
+    at += part.length
+  }
+  return out
 }
 
 /** PDFDocEncoding, where it differs from Latin-1. */
@@ -257,19 +325,36 @@ export function parse(bytes: Uint8Array) {
   const tail = latin1(bytes.subarray(Math.max(0, bytes.length - 64)))
   const xrefAt = Number(/startxref\s+(\d+)\s+%%EOF\s*$/.exec(tail)?.[1])
   if (!Number.isInteger(xrefAt) || xrefAt <= 0 || xrefAt >= bytes.length) throw unreadable()
-  const table = latin1(bytes.subarray(xrefAt))
-  const trailerAt = table.indexOf('trailer')
-  if (!table.startsWith('xref') || trailerAt < 0) throw unreadable()
+  if (!startsWith(bytes, xrefAt, 'xref')) throw unreadable()
+  // The table, read from its bytes: a string of it, split into rows, took longer than the rest.
   const objects: { num: number; gen: number; start: number; end: number; dict?: Dict | null }[] = []
-  const rows = table.slice(4, trailerAt).trim().split(/\r?\n|\r/)
-  for (let i = 0; i < rows.length; ) {
-    const [first, count] = rows[i++].trim().split(/\s+/).map(Number)
-    if (!Number.isInteger(first) || !Number.isInteger(count)) throw unreadable()
-    for (let k = 0; k < count; k++, i++) {
-      const [offset, gen, type] = (rows[i] ?? '').trim().split(/\s+/)
-      if (type === 'n') objects.push({ num: first + k, gen: Number(gen), start: Number(offset), end: 0 })
+  let i = xrefAt + 4
+  const space = () => {
+    while (i < bytes.length && SPACE.has(bytes[i])) i++
+  }
+  const int = () => {
+    space()
+    const from = i
+    let n = 0
+    while (i < bytes.length && bytes[i] >= 0x30 && bytes[i] <= 0x39) n = n * 10 + bytes[i++] - 0x30
+    return i > from ? n : -1
+  }
+  for (space(); i < bytes.length && bytes[i] >= 0x30 && bytes[i] <= 0x39; space()) {
+    const first = int()
+    const count = int()
+    if (first < 0 || count < 0) throw unreadable()
+    for (let k = 0; k < count; k++) {
+      const offset = int()
+      const gen = int()
+      space()
+      const type = bytes[i++]
+      if (offset < 0 || gen < 0 || (type !== 0x6e && type !== 0x66)) throw unreadable()
+      if (type === 0x6e) objects.push({ num: first + k, gen, start: offset, end: 0 })
     }
   }
+  if (!startsWith(bytes, i, 'trailer')) throw unreadable()
+  const trailerAt = i - xrefAt
+  let tableText: string | undefined
   if (!objects.length) throw unreadable()
   objects.sort((a, b) => a.start - b.start)
   objects.forEach((o, i) => (o.end = objects[i + 1]?.start ?? xrefAt))
@@ -294,7 +379,8 @@ export function parse(bytes: Uint8Array) {
     const own = refOf(v) ? byNum.get(refOf(v)) : undefined
     return refs(own ? latin1(bytes.subarray(own.start, own.end)).replace(/^\s*\d+\s+\d+\s+obj/, '') : (v?.mask.startsWith('[') ? v.mask : ''))
   }
-  const catalog = dictOf(refOf(get(trailer, 'Root')))
+  const root = refOf(get(trailer, 'Root'))
+  const catalog = dictOf(root)
   /** The page objects, in order, by the page tree. */
   const pages = () => {
     const out: number[] = []
@@ -331,7 +417,35 @@ export function parse(bytes: Uint8Array) {
   const nameOf = (num: number) => decodeString(direct(get(dictOf(num) ?? EMPTY, 'T')) ?? '')
   /** The /BaseFont of a font in a /DR, or '' when it has none. */
   const baseFont = (v: Text) => (get(resolve(v) ?? EMPTY, 'BaseFont')?.mask ?? '').trim()
-  return { objects, byNum, xrefAt, table, trailerAt, trailer, dictOf, resolve, listOf, catalog, pages, topFields, nameOf, baseFont, encrypted: !!get(trailer, 'Encrypt') }
+  return {
+    bytes,
+    objects,
+    byNum,
+    xrefAt,
+    /** The table and trailer as text, read only when asked for. */
+    get table() {
+      return (tableText ??= latin1(bytes.subarray(xrefAt)))
+    },
+    trailerAt,
+    trailer,
+    dictOf,
+    resolve,
+    listOf,
+    /** The catalog, read again after `forget`. */
+    get catalog() {
+      return dictOf(root)
+    },
+    /** Read an object's dictionary again: it changed in place since (as dropXfa changes it). */
+    forget(num: number) {
+      const o = byNum.get(num)
+      if (o) o.dict = undefined
+    },
+    pages,
+    topFields,
+    nameOf,
+    baseFont,
+    encrypted: !!get(trailer, 'Encrypt'),
+  }
 }
 
 /**
@@ -504,7 +618,7 @@ export function prepareImport(
 }
 
 /** The file again, each object in its place with `textOf` its new dictionary, and a new cross-reference table. */
-function rewrite(bytes: Uint8Array, p: ReturnType<typeof parse>, textOf: (o: ReturnType<typeof parse>['objects'][number]) => string | undefined) {
+export function rewrite(bytes: Uint8Array, p: ReturnType<typeof parse>, textOf: (o: ReturnType<typeof parse>['objects'][number]) => string | undefined) {
   const { objects } = p
   const parts: Uint8Array[] = [bytes.subarray(0, objects[0].start)]
   let length = parts[0].length
@@ -561,9 +675,10 @@ export function joinFields(bytes: Uint8Array): Uint8Array {
  * readers to draw the pages from the XFA. A form with no fields of its own is only XFA and keeps
  * it, and a file that can't be read stays as it is.
  */
-export function dropXfa(bytes: Uint8Array): void {
+export function dropXfa(bytes: Uint8Array, parsed?: ReturnType<typeof parse>): void {
   try {
-    const { catalog, dictOf, listOf } = parse(bytes)
+    const p = parsed ?? parse(bytes)
+    const { catalog, dictOf, listOf } = p
     const at = catalog && entries(catalog).get('AcroForm')
     if (!at) return
     const value = get(catalog, 'AcroForm')!
@@ -573,6 +688,9 @@ export function dropXfa(bytes: Uint8Array): void {
     bytes.fill(0x20, form.start + xfa[0], form.start + xfa[2])
     const rendering = entries(catalog).get('NeedsRendering')
     if (rendering) bytes.fill(0x20, catalog.start + rendering[0], catalog.start + rendering[2])
+    // Whoever reads the file next with the same parse reads these two again.
+    if (refOf(value)) p.forget(refOf(value))
+    p.forget(refOf(get(p.trailer, 'Root')))
   } catch {
     // Left as PDFium wrote it.
   }

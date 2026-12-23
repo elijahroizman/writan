@@ -16,6 +16,12 @@ pub struct PathInfo {
     pub modified_ms: u64,
 }
 
+/// Whether two paths lead to one file: through a link, a hard link, or another way of writing the
+/// name. Paths that don't lead to a file don't.
+pub fn same_file(a: impl AsRef<Path>, b: impl AsRef<Path>) -> bool {
+    same_file::is_same_file(a, b).unwrap_or(false)
+}
+
 /// What `path` is. One that isn't there or can't be looked at counts as missing.
 pub fn info_of(path: impl AsRef<Path>) -> PathInfo {
     match fs::metadata(path) {

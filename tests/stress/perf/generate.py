@@ -2394,7 +2394,45 @@ def build_jpeg_album():
     return pdf_pages(objs, pages)
 
 
-def build_form_pdf(num_pages=80, filled_pages=50):
+def object_streams_pdf(objs):
+    # The objects (1-based, as bytes) in a PDF that keeps its small ones in object streams, 200 to
+    # a stream, with a cross-reference stream, as tax forms and most PDFs written since 2005 are.
+    small = [n for n, o in enumerate(objs, 1) if b"\nstream\n" not in o]
+    body = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    rows = {}
+    for n, o in enumerate(objs, 1):
+        if n in small:
+            continue
+        rows[n] = (1, len(body), 0)
+        body += f"{n} 0 obj\n".encode("ascii") + o + b"\nendobj\n"
+    next_num = len(objs) + 1
+    for start in range(0, len(small), 200):
+        group = small[start:start + 200]
+        data = bytearray()
+        index = []
+        for k, n in enumerate(group):
+            index.append(f"{n} {len(data)}")
+            rows[n] = (2, next_num, k)
+            data += objs[n - 1] + b"\n"
+        head = (" ".join(index) + "\n").encode("ascii")
+        packed = zlib.compress(bytes(head + data), 6)
+        rows[next_num] = (1, len(body), 0)
+        body += f"{next_num} 0 obj\n<< /Type /ObjStm /N {len(group)} /First {len(head)} /Filter /FlateDecode /Length {len(packed)} >>\nstream\n".encode("ascii") + packed + b"\nendstream\nendobj\n"
+        next_num += 1
+    xref_num = next_num
+    rows[xref_num] = (1, len(body), 0)
+    table = bytearray()
+    for n in range(xref_num + 1):
+        kind, field, last = rows.get(n, (0, 0, 65535 if n == 0 else 0))
+        table += bytes([kind]) + field.to_bytes(4, "big") + last.to_bytes(2, "big")
+    packed = zlib.compress(bytes(table), 6)
+    xref_pos = len(body)
+    body += (f"{xref_num} 0 obj\n<< /Type /XRef /Size {xref_num + 1} /W [1 4 2] /Root 1 0 R /Filter /FlateDecode /Length {len(packed)} >>\nstream\n").encode("ascii") + packed + b"\nendstream\nendobj\n"
+    body += f"startxref\n{xref_pos}\n%%EOF\n".encode("ascii")
+    return bytes(body)
+
+
+def build_form_pdf(num_pages=80, filled_pages=50, object_streams=False):
     # An 80-page application form for counting and filling fields. Each page has six text fields,
     # a check box, a combo box and a list box, which the Form section counts, and a push button and
     # a read-only field, which it doesn't. One "applicant" field has a widget on every page and
@@ -2502,6 +2540,8 @@ def build_form_pdf(num_pages=80, filled_pages=50):
                f"/NeedAppearances true /DA (/F1 10 Tf 0 g) /DR << /Font << /F1 3 0 R >> >> >> >>").encode("latin-1")
     kids = " ".join(f"{n} 0 R" for n in page_nums)
     objs[1] = f"<< /Type /Pages /Kids [{kids}] /Count {len(page_nums)} >>".encode("ascii")
+    if object_streams:
+        return object_streams_pdf(objs)
     body = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
     offsets = []
     for i, o in enumerate(objs, 1):
@@ -2517,6 +2557,9 @@ def build_form_pdf(num_pages=80, filled_pages=50):
 
 with open(os.path.join(out, "form-document.pdf"), "wb") as f:
     f.write(build_form_pdf())
+# The same form with its small objects in object streams, which a save has to keep that way.
+with open(os.path.join(out, "form-objects.pdf"), "wb") as f:
+    f.write(build_form_pdf(object_streams=True))
 with open(os.path.join(out, "dense-grid.pdf"), "wb") as f:
     f.write(build_dense_grid())
 with open(os.path.join(out, "jpeg-album.pdf"), "wb") as f:
