@@ -581,7 +581,7 @@ fn hindi_counting(n: u32) -> String {
             out.extend([word(count), unit]);
         }
     }
-    if n == 0 || n % 100 > 0 {
+    if n == 0 || !n.is_multiple_of(100) {
         out.push(word(n % 100));
     }
     out.join(" ")

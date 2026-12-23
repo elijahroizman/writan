@@ -3563,9 +3563,9 @@ fn cross_references_that_cant_be_worked_out_are_left_and_counted() {
     for (part, from, to) in [
         // Locked against updating, by whoever wrote it.
         ("word/document.xml", begin, r#"<w:fldChar w:fldCharType="begin" w:fldLock="1"/>"#),
-        // Page numbers with the chapter's in front, and clause numbers in Thai letters, aren't drawn yet.
+        // Page numbers with the chapter's in front, and clause numbers in a custom format, aren't drawn yet.
         ("word/document.xml", "<w:pgSz ", r#"<w:pgNumType w:chapStyle="1"/><w:pgSz "#),
-        ("word/numbering.xml", r#"<w:numFmt w:val="decimal"/>"#, r#"<w:numFmt w:val="thaiLetters"/>"#),
+        ("word/numbering.xml", r#"<w:numFmt w:val="decimal"/>"#, r#"<w:numFmt w:val="custom"/>"#),
         // Past the last letter its format has.
         (
             "word/numbering.xml",
