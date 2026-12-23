@@ -1636,7 +1636,9 @@ fn covered(v: &mut WordView, host: &mut FixedMeasurer) -> Vec<String> {
 #[test]
 fn random_documents_with_boxes_on_the_page_cover_nothing() {
     let (all, bad) = (std::sync::atomic::AtomicUsize::new(0), std::sync::Mutex::new(Vec::new()));
-    on_seeds((1..=300u64).flat_map(|s| [(s, false), (s, true)]).collect(), |seed, more| {
+    // (The last ones are rare: a drop cap in the margin that got wider, or was put back without its paragraph.)
+    let seeds = (1..=300u64).flat_map(|s| [(s, false), (s, true)]).chain([(13902, true), (13564, false), (19804, true)]);
+    on_seeds(seeds.collect(), |seed, more| {
         let mut next = random(seed);
         let (bytes, paras) = random_document(&mut next, more, true);
         let bytes = with_boxes_on_the_page(&bytes, &mut next);

@@ -1228,7 +1228,9 @@ impl Cutter<'_> {
             }
             let dy = top - page.top;
             let flow = &mut view.sections[si].flow;
-            self.stream.put_back_placed(flow, block, dy);
+            // (Its drop cap goes with it.)
+            let cap = if sub == 0 { floats::start_of(&flow.blocks, block, false).1 } else { None };
+            self.stream.put_back_placed(flow, cap.unwrap_or(block), dy);
             flow.height = old_height + dy;
             if let Some(p) = self.pages.last_mut() {
                 p.bottom = top;
