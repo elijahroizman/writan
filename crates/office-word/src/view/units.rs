@@ -856,9 +856,20 @@ impl UnitStream {
         }
         self.keep(&view.sections[si].flow, b);
         self.push_units(view, si, b, ids);
-        let Some(u) = self.units.get(sub) else { return floats::end_of(&view.sections[si].flow.blocks, b + 1) };
+        if let (Some(u), BlockBox::Table(t)) = (self.units.get(sub), &mut view.sections[si].flow.blocks[b]) {
+            // From where the page before ended, not from below what was in its way here the last time.
+            let (row, at) = (u.row.unwrap_or(0), u.top - t.y);
+            let moved = t.cuts.iter().find(|c| (c.y - at).abs() < 0.01 && c.y > c.end + 0.01).map(|c| c.end);
+            if let Some(end) = moved.filter(|_| t.anchor.is_none()) {
+                t.move_rest(row, at, end);
+                self.units.clear();
+                self.push_units(view, si, b, ids);
+            }
+        }
         self.spot = spot;
-        spot.map_or(u.top, |s| s.y)
+        // (By its place where there is one: it can have fewer units now, as in `enter`.)
+        let top = spot.map(|s| s.y).or_else(|| self.units.get(sub).map(|u| u.top));
+        top.unwrap_or_else(|| floats::end_of(&view.sections[si].flow.blocks, b + 1))
     }
 
     /// Where unit `i` starts, when that's inside a paragraph.
@@ -926,9 +937,12 @@ impl UnitStream {
         // The block it goes on with: its drawings on this page, then its text around everything.
         let spot = self.spot;
         let line = spot.map_or_else(|| self.units.get(sub).map_or(0, |u| u.text.0), |s| s.line);
-        self.clear_of_paper(view, host, si, b, line, &mut |ctx, cache, blocks, gaps| {
+        let text = spot.is_some_and(|s| s.text);
+        // (With only the text of that line, its drawings are on the page before.)
+        let from = line + usize::from(text);
+        self.clear_of_paper(view, host, si, b, line, from, &mut |ctx, cache, blocks, gaps| {
             if let BlockBox::Para(p) = &mut blocks[b] {
-                floats::go_on(ctx, cache, p, line, column.top, column.width, gaps);
+                floats::go_on(ctx, cache, p, line, text, column.top, column.width, gaps);
             }
         });
         let Some(s) = &mut self.sheet else { return };
@@ -937,7 +951,7 @@ impl UnitStream {
         let blocks = &mut sections[si].flow.blocks;
         let mut ctx = Ctx { host, measure, styles };
         match &mut blocks[b] {
-            BlockBox::Para(_) => self.own_drawings(&blocks[b], b, line),
+            BlockBox::Para(_) => self.own_drawings(&blocks[b], b, line, from),
             BlockBox::Table(t) if t.anchor.is_none() => {
                 // Its next row goes below what's in its way.
                 let least = self.units.get(sub).map_or(0.0, |u| u.bottom - u.top).min(column.bottom - column.top);
@@ -1087,7 +1101,7 @@ impl UnitStream {
         self.uncut(&mut view.sections[si].flow, k, doc_blocks(&view.doc));
         // (A table that can't float in its own place goes in the text.)
         let start = if float.is_some() { bottom.map(|b| b.0) } else { start };
-        self.clear_of_paper(view, host, si, k, 0, &mut |ctx, cache, blocks, gaps| {
+        self.clear_of_paper(view, host, si, k, 0, 0, &mut |ctx, cache, blocks, gaps| {
             floats::place(ctx, cache, blocks, k, start, larger, gaps, float, column.width);
         });
         let flow = &mut view.sections[si].flow;
@@ -1130,7 +1144,7 @@ impl UnitStream {
                 s.margin = s.margin.max(-p.spec.indent_start);
             }
             if !p.spec.floats {
-                self.own_drawings(&flow.blocks[k], k, 0);
+                self.own_drawings(&flow.blocks[k], k, 0, 0);
             }
         }
         if self.sheet.as_ref().is_some_and(|s| s.stop.contains(&k)) {
@@ -1225,8 +1239,9 @@ impl UnitStream {
     }
 
     /// Lays block `k` out from line `line` on with `lay`, clear of what's in the way in the column and of
-    /// its own drawings that are placed on the page, and puts those in the way.
-    fn clear_of_paper(&mut self, view: &mut WordView, host: &mut dyn Measurer, si: usize, k: usize, line: usize, lay: Lay) {
+    /// its own drawings that are placed on the page, and puts those in the way: the ones anchored from line `from` on.
+    #[allow(clippy::too_many_arguments)]
+    fn clear_of_paper(&mut self, view: &mut WordView, host: &mut dyn Measurer, si: usize, k: usize, line: usize, from: usize, lay: Lay) {
         let mut own = Vec::new();
         // Where a drawing goes can depend on where its line is, and that on what the line goes around: the
         // text goes clear of the rest first, however it was before.
@@ -1240,7 +1255,7 @@ impl UnitStream {
             let gaps: Vec<Gap> = others.chain(own.iter().flat_map(|o| &o.2.gaps)).map(|g| s.column.gap(g)).collect();
             let WordView { sections, measure, styles, cache, .. } = &mut *view;
             lay(&mut Ctx { host, measure, styles }, cache, &mut sections[si].flow.blocks, &gaps);
-            let now = self.on_paper(view, si, k, line);
+            let now = self.on_paper(view, si, k, line, from);
             if own.len() == now.len() && own.iter().zip(&now).all(|(a, b)| a.1 == b.1 && same_gaps(&a.2.gaps, &b.2.gaps)) {
                 break;
             }
@@ -1258,8 +1273,9 @@ impl UnitStream {
         }
     }
 
-    /// The drawings of paragraph `k` that are placed on the page and anchored from line `line` on.
-    fn on_paper(&self, view: &WordView, si: usize, k: usize, line: usize) -> Vec<Placed> {
+    /// The drawings of paragraph `k` that are placed on the page and anchored from line `from` on, with the column
+    /// starting at `line`.
+    fn on_paper(&self, view: &WordView, si: usize, k: usize, line: usize, from: usize) -> Vec<Placed> {
         let mut out = Vec::new();
         let (Some(s), BlockBox::Para(p)) = (&self.sheet, &view.sections[si].flow.blocks[k]) else { return out };
         let model = doc_blocks(&view.doc).get(view.sections[si].first as usize + k);
@@ -1268,7 +1284,7 @@ impl UnitStream {
         let y = |y: f64| y - c.top + c.y;
         for (n, f) in p.spec.on_paper.iter().enumerate() {
             let on = p.layout.line_of(f.at, false);
-            if on < line || !self.in_column(p, line, on) || s.pinned_later(k, on) {
+            if on < from || !self.in_column(p, line, on) || s.pinned_later(k, on) {
                 continue;
             }
             let top = y(p.y.max(c.top));
@@ -1282,10 +1298,10 @@ impl UnitStream {
     }
 
     /// Puts the drawings of the paragraph in block `k` that count from its place in the way, from line
-    /// `line` on.
-    fn own_drawings(&mut self, block: &BlockBox, k: usize, line: usize) {
+    /// `from` on, with the column starting at `line`.
+    fn own_drawings(&mut self, block: &BlockBox, k: usize, line: usize, from: usize) {
         let BlockBox::Para(p) = block else { return };
-        for (n, (on, f)) in floats::own_floats(p).enumerate().filter(|(_, (on, _))| *on >= line) {
+        for (n, (on, f)) in floats::own_floats(p).enumerate().filter(|(_, (on, _))| *on >= from) {
             // (One that doesn't fit takes its line to the next column.)
             let first = on == line && (line > 0 || self.resume.0 == k);
             if self.sheet.as_ref().is_some_and(|s| s.pinned_later(k, on)) {

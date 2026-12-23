@@ -356,9 +356,9 @@ pub struct ParaSpec {
     /// What else its lines go around, from the paragraphs before it and the tables that float: from
     /// its box's left and its first line's top (see [`crate::floats`]).
     pub around: Vec<Gap>,
-    /// Where it goes on in another column, from its first line's top, and how wide that one is. What
-    /// it goes around before isn't in the way there.
-    pub columns: Vec<(f64, f64)>,
+    /// Where it goes on in another column, from its first line's top, how wide that one is, and from where in
+    /// the text what's anchored goes there. What it goes around before isn't in the way there.
+    pub columns: Vec<(f64, f64, u32)>,
     /// Small text over some of the [`ItemKind::Atomic`] items.
     pub rubies: Vec<Ruby>,
 }
@@ -460,8 +460,8 @@ impl ParaSpec {
         for g in &self.around {
             ([g.x.0, g.x.1, g.y.0, g.y.1].map(f64::to_bits), g.table, g.at, g.after).hash(&mut h);
         }
-        for (y, w) in &self.columns {
-            (y.to_bits(), w.to_bits()).hash(&mut h);
+        for (y, w, at) in &self.columns {
+            (y.to_bits(), w.to_bits(), at).hash(&mut h);
         }
         let (above, below) = self.frame_room();
         (above.to_bits(), below.to_bits()).hash(&mut h);
@@ -683,7 +683,9 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
     let bytes = spec.text.as_bytes();
     let broken =
         |f: &Float| bytes.iter().take(f.at as usize).any(|b| [crate::text::PAGE_BREAK, crate::text::COLUMN_BREAK].contains(&(*b as char)));
-    let waits: Vec<bool> = spec.drawings.iter().map(|f| f.from_line || broken(f)).collect();
+    // (Or from the top of a column, when none of the paragraph is before that.)
+    let whole = spec.columns.iter().any(|c| c.2 == 0);
+    let waits: Vec<bool> = spec.drawings.iter().map(|f| f.from_line || whole || broken(f)).collect();
     let mut gaps = spec.around.clone();
     // (One that reaches past the end of its column isn't in the way in the next, nor one that reaches up
     // over its start in the one before.)
@@ -709,8 +711,12 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
         let line = &before.lines[on];
         // (One placed from the paragraph, from where that starts on the page.)
         let top = if f.from_line { line.top + line.bar().0 } else { before.start_of(on) };
+        // (Without what floats there, its line can end up above the column it goes on in.)
+        let starts = if f.from_line { f.at } else { line.start };
+        let start = spec.columns.iter().rev().find(|c| c.2 <= starts).map_or(f64::MIN, |c| c.0);
+        let top = top.max(start);
         anchor_lines.push((i, top));
-        page_tops.push(if f.from_line { line.page_from } else { top });
+        page_tops.push(if f.from_line { line.page_from.max(start) } else { top });
         let after = before.part_start(on).checked_sub(1).map_or(0, |k| before.lines[k].end);
         gaps.extend(own(&f.down(top), after, top));
     }

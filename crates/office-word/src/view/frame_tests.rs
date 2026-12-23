@@ -202,7 +202,7 @@ fn random_frames(next: &mut dyn FnMut(u32) -> u32, body: String) -> String {
 fn random_documents_with_frames_lay_out_the_same_after_edits_and_cover_nothing() {
     // (The last ones broke a frame's text in letters after a drop cap, and a row to level its columns,
     // and one in what's left of a page. In 17881 a drop cap in the margin goes past what's in the text.)
-    let seeds = (1..=250u64).chain([4779, 7813, 12223, 17881]).flat_map(|s| [(s, false), (s, true)]);
+    let seeds = (1..=250u64).chain([4779, 7813, 12223, 17881, 33080]).flat_map(|s| [(s, false), (s, true)]);
     on_seeds(seeds.collect(), |seed, more| {
         let mut next = random(seed);
         let document = random_document_with(&mut next, more, false, random_frames);
