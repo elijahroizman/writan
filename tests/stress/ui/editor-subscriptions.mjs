@@ -140,7 +140,13 @@ try {
     const el = e.elements[e.elements.length - 1]
     e.run({ cmd: 'beginEdit', id: Number(el.id), x: null, y: null })
     e.run({ cmd: 'insertText', text: 'Hello subscription isolation' })
-    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+    // The slide strip draws its thumbnails in stages, each a frame and a timer after the last, so
+    // count only once nothing has rendered for a while.
+    for (let i = 0; i < 50; i++) {
+      window.__renderStats.reset()
+      await new Promise((r) => setTimeout(r, 100))
+      if (window.__renderStats.stop().totalCommits === 0) break
+    }
 
     window.__renderStats.reset()
     for (let i = 0; i < 10; i++) {
