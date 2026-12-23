@@ -92,6 +92,10 @@ const mt = !webkit
     ]
   : []
 
+// A metric with `mainCannot` may be missing on main's side, and only there, when main's own output says it can't do what
+// that measures yet: here, edit the text in a box. This build still has to have it.
+const noBoxes = (main) => main.inBox === null
+
 // Each scenario carries a relative `weight` (1..4) so --shard=k/n packs shards to finish
 // in roughly equal wall-clock time.
 const ALL_SCENARIOS = [
@@ -111,7 +115,7 @@ const ALL_SCENARIOS = [
   { name: 'Word document with equations', type: 'docx', file: 'equations-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'Word document with text boxes', type: 'docx', file: 'text-boxes-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'Word newsletter with boxes placed on the page', type: 'docx-columns', file: 'newsletter-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('firstColumnKeyMs', 1), ms('secondColumnKeyMs', 1), ms('keyP95Ms', 2, 1.35), ms('caretMoveMedianMs', 1), ...mt, ...mem] },
-  { name: 'Word typing in text boxes with gradients and shadows', type: 'docx-drawings', file: 'drawings-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('boxKeyMs', 1), ms('boxKeyP95Ms', 2, 1.35), ...mt, ...mem] },
+  { name: 'Word typing in text boxes with gradients and shadows', type: 'docx-drawings', file: 'drawings-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), { ...ms('boxKeyMs', 1), mainCannot: noBoxes }, { ...ms('boxKeyP95Ms', 2, 1.35), mainCannot: noBoxes }, ...mt, ...mem] },
   { name: 'Word document with SmartArt', type: 'docx', file: 'smartart-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'Word document with a chart', type: 'docx', file: 'chart-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'Word table in a long report', type: 'docx-table', weight: 2, metrics: [ms('tabMs', 8), ms('enterMs', 8), ...mem] },
@@ -472,7 +476,7 @@ try {
       if (r.pairs.length && m.missing) failures.push(`${r.name}: ${m.key} is missing from too many runs`)
       const signed = (v, text) => `${v > 0 ? '+' : ''}${text}`
       const pct = m.change !== null ? signed(m.change, `${Math.round(m.change * 100)}%`) : m.diff !== null ? signed(m.diff, fmt(m.diff, m.unit)) : null
-      const change = m.subtleWorse ? `**${pct}, consistent slowdown**` : m.worse ? `**${pct}, worse**` : m.better ? `${pct}, better` : pct === null ? '' : `${pct}, within noise`
+      const change = m.subtleWorse ? `**${pct}, consistent slowdown**` : m.worse ? `**${pct}, worse**` : m.better ? `${pct}, better` : m.isNew ? 'new, main can’t do it yet' : pct === null ? '' : `${pct}, within noise`
       if (m.worse) regressions.push(`${r.name} ${m.key}: ${fmt(m.base, m.unit)} on main, ${fmt(m.head, m.unit)} here${m.subtleWorse ? ' (consistent across pairs)' : ''}`)
       const attempts = r.runs - r.replaced
       const count = m.subtleWorse ? `${m.subtleWorsePairs} of ${attempts} (subtle)` : `${m.worsePairs} of ${attempts}`

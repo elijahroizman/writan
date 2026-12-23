@@ -110,7 +110,7 @@ pub(crate) struct PaginationCache {
     /// one's text.
     over: Vec<Vec<InWay>>,
     /// Those of them that are in the way of the text of a section before.
-    later: Vec<Later>,
+    pub(crate) later: Vec<Later>,
     /// Whether each section has drawings that go along with its text on a page it shares: where they go depends on the
     /// text of the section before.
     loose: Vec<bool>,
@@ -120,6 +120,9 @@ pub(crate) struct PaginationCache {
     /// Sparse sorted `(top_level_block_idx, endnote_indices)` for incremental endnote-reference updates.
     pub(crate) block_endnote_refs: Vec<(u32, Vec<usize>)>,
     pub(crate) endnote_refs_valid: bool,
+    /// How many columns were filled, some of them more than once.
+    #[cfg(test)]
+    pub(crate) filled: usize,
     #[cfg(test)]
     pub(crate) endnote_slice_reuses: usize,
     #[cfg(test)]
@@ -127,15 +130,36 @@ pub(crate) struct PaginationCache {
 }
 
 /// What the sections after this one put in the way of its text on a page they share: the section, which of
-/// its pages, and the drawings.
+/// its pages, the drawings, and the last section one of those is from.
 #[derive(Clone, Debug, PartialEq)]
-struct Later {
+pub(crate) struct Later {
     si: usize,
     page: usize,
     drawings: Vec<InWay>,
+    from: usize,
 }
 
 impl PaginationCache {
+    /// Whether `later` still holds after an edit: nothing changed up to the first page of the last section it comes
+    /// from.
+    fn later_stands(&self, dirty: &[SectionDirty]) -> bool {
+        if self.later.is_empty() {
+            return true;
+        }
+        let last = self.later.iter().map(|l| l.from).max().unwrap_or(0);
+        if last >= dirty.len().min(self.section_page_counts.len()) {
+            return false;
+        }
+        let from: usize = self.section_page_counts[..last].iter().sum();
+        let first = self.pages[from..from + self.section_page_counts[last]].iter().take_while(|cp| cp.slot.1 == 0);
+        let read = first.map(|cp| cp.max_block_read).max().unwrap_or(usize::MAX);
+        dirty[..last].iter().all(|d| matches!(d, SectionDirty::Clean))
+            && match &dirty[last] {
+                SectionDirty::Clean => true,
+                SectionDirty::Partial { dirty_lo, .. } => read < *dirty_lo,
+            }
+    }
+
     /// Whether body blocks `from..to` are on a page that was filled again, or were tried in a column
     /// before the one they're in, by the first block of each section, and whether its blocks are placed as
     /// their columns fill. How the lines broke there counts too, so they can't just be swapped.
@@ -501,6 +525,9 @@ struct Frame {
     under: bool,
 }
 
+#[cfg(test)]
+thread_local!(static FILLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
 const NO_PART: PagePart = PagePart {
     section: 0,
     top: 0.0,
@@ -701,6 +728,8 @@ impl Cutter<'_> {
 
     /// Fills the column at `next`.
     fn fill(&mut self) -> Filled {
+        #[cfg(test)]
+        FILLED.with(|n| n.set(n.get() + 1));
         let start = self.next.clone();
         let (slot, ncols) = (start.slot, self.columns.len());
         if self.page.as_ref().is_none_or(|p| p.0 != slot.1) {
@@ -1617,23 +1646,52 @@ pub(super) fn paginate_incremental(
             view.pages = split;
         }
     }
-    // (Pages where a box was in the way of the section before it are all made again.)
-    let mut hints = (dirty_hint.filter(|_| view.pagination_cache.later.is_empty()), body_dirty_span);
-    let mut later = Vec::new();
+    #[cfg(test)]
+    FILLED.with(|n| n.set(0));
+    // (When the edit can change which drawings are in the way of the section before theirs, that's found out afresh.)
+    let was = &view.pagination_cache;
+    let (mut later, mut hints) = match dirty_hint {
+        Some(h) if was.later_stands(h) => (was.later.clone(), (dirty_hint, body_dirty_span)),
+        Some(_) => {
+            let was = was.later.clone();
+            let last = was.iter().map(|l| l.from).max().unwrap_or(0).min(view.sections.len().saturating_sub(1));
+            let now = later_up_to(view, host, last);
+            let same = now == was;
+            (now, if same { (dirty_hint, body_dirty_span) } else { (None, None) })
+        }
+        None => (Vec::new(), (None, body_dirty_span)),
+    };
     let (pages, mut cache) = loop {
-        match paginate_sections(view, host, hints.0, hints.1, &later) {
+        match paginate_sections(view, host, hints.0, hints.1, &later, None) {
             Ok(done) => break done,
             Err(more) => later = more,
         }
         hints = (None, None);
     };
     cache.later = later;
+    #[cfg(test)]
+    (cache.filled = FILLED.with(|n| n.get()));
     if !pages.iter().any(|p| p.joins) && !view.sections.iter().any(|s| starts_on(&s.section).is_some()) {
         return (pages, cache);
     }
     let joined = add_blanks(join_pages(&pages), view);
     cache.split_pages = Some(pages);
     (joined, cache)
+}
+
+/// The drawings that are in the way of a section before theirs, up to section `last`, found by filling the pages up to its
+/// first one. The blocks stay where they are.
+fn later_up_to(view: &mut WordView, host: &mut dyn Measurer, last: usize) -> Vec<Later> {
+    let was: Vec<FlowLayout> = view.sections[..=last].iter().map(|s| s.flow.clone()).collect();
+    let mut later = Vec::new();
+    while let Err(more) = paginate_sections(view, host, None, None, &later, Some(last)) {
+        if more == later {
+            break;
+        }
+        later = more;
+    }
+    view.sections.iter_mut().zip(was).for_each(|(s, flow)| s.flow = flow);
+    later
 }
 
 /// How many drawings can be in the way of a section before theirs.
@@ -1670,15 +1728,16 @@ fn over_before(
                 // It pushes what's before it to the next page, and goes there with its section, on and on.
                 more.iter_mut().for_each(|l| l.drawings.retain(|d| !over.iter().any(|o| o.same(d))));
                 more.retain(|l| l.page == ALONE || !l.drawings.is_empty());
-                more.push(Later { si, page: ALONE, drawings: Vec::new() });
+                more.push(Later { si, page: ALONE, drawings: Vec::new(), from: si });
                 return Some(more);
             }
             let at = more.iter().position(|l| (l.si, l.page) == (p.section, cp.slot.1)).unwrap_or_else(|| {
-                more.push(Later { si: p.section, page: cp.slot.1, drawings: Vec::new() });
+                more.push(Later { si: p.section, page: cp.slot.1, drawings: Vec::new(), from: si });
                 more.len() - 1
             });
             if !more[at].drawings.iter().any(|d| d.same(drawing)) {
                 more[at].drawings.push(drawing.clone());
+                more[at].from = more[at].from.max(si);
                 found = true;
             }
         }
@@ -1688,13 +1747,15 @@ fn over_before(
 
 /// Paginates all sections, reusing unchanged prefix/suffix pages and endnote slices when
 /// `dirty_hint` is provided. Each page shows one section: one that goes on under the section before
-/// it starts with a page of its own that `joins` the last one.
+/// it starts with a page of its own that `joins` the last one. With `until`, it stops at that section's first page, and
+/// answers `later` when nothing more is in the way.
 fn paginate_sections(
     view: &mut WordView,
     host: &mut dyn Measurer,
     dirty_hint: Option<&[SectionDirty]>,
     body_dirty_span: Option<(u32, u32, i64)>,
     later: &[Later],
+    until: Option<usize>,
 ) -> Result<(Vec<Page>, PaginationCache), Vec<Later>> {
     let footnotes: HashMap<String, usize> = word(&view.doc)
         .map(|w| w.notes.iter().enumerate().filter(|(_, n)| n.kind == NoteKind::Footnote).map(|(i, n)| (n.id.clone(), i)).collect())
@@ -1968,7 +2029,8 @@ fn paginate_sections(
             let filled = c.fill();
             // (Found out as soon as its first page is full.)
             if c.pages.len() > sec_start_page && c.next.slot.1 == 1 {
-                if let Some(more) = over_before(&c.pages, &c.checkpoints, (si, sec_start_page), &c.over, later) {
+                let more = over_before(&c.pages, &c.checkpoints, (si, sec_start_page), &c.over, later);
+                if let Some(more) = more.or_else(|| (until == Some(si)).then(|| later.to_vec())) {
                     c.stream.finish(&mut c.view.sections[si].flow);
                     return Err(more);
                 }
@@ -1986,6 +2048,9 @@ fn paginate_sections(
         }
         if let Some(more) = over_before(&c.pages, &c.checkpoints, (si, sec_start_page), &c.over, later) {
             return Err(more);
+        }
+        if until == Some(si) {
+            return Err(later.to_vec());
         }
         over.push(std::mem::take(&mut c.over));
         loose.push(c.loose || converged && old_loose);
@@ -2129,6 +2194,8 @@ fn paginate_sections(
         endnotes: next_cached_endnotes,
         block_endnote_refs,
         endnote_refs_valid: true,
+        #[cfg(test)]
+        filled: 0,
         #[cfg(test)]
         endnote_slice_reuses,
         #[cfg(test)]

@@ -17,7 +17,8 @@ const median = (xs) => {
 /**
  * Per metric: the medians, the median change across pairs, and how many pairs were past the
  * primary and subtle thresholds. Votes only when at least 2 of every 3 attempted pairs have
- * the metric.
+ * the metric. One with `mainCannot` is new instead of missing when that many have it here and
+ * main's output says that main can't do it.
  */
 export function compare(r) {
   return r.metrics.map((m) => {
@@ -32,6 +33,8 @@ export function compare(r) {
     // A WebKit run of this build that failed once was replaced, so it isn't an attempt.
     const attempts = r.runs - r.replaced
     const enough = pairs.length > 0 && pairs.length * 3 >= attempts * 2
+    const alone = r.pairs.filter(([b, h]) => m.mainCannot?.(b) && value(b, m.key) === null && value(h, m.key) !== null)
+    const isNew = !pairs.length && alone.length > 0 && alone.length * 3 >= attempts * 2
     const vote = (n) => enough && n * 3 >= attempts * 2
     const primaryWorse = vote(worsePairs)
     // Across the full expanded run (6+ attempts), catch consistent smaller regressions that stay
@@ -42,13 +45,15 @@ export function compare(r) {
     return {
       ...m,
       base,
-      head,
+      head: isNew ? median(alone.map(([, h]) => value(h, m.key))) : head,
       change,
       diff,
       pairs: pairs.length,
       worsePairs,
       subtleWorsePairs,
-      missing: !enough,
+      isNew,
+      alone: alone.length,
+      missing: !enough && !isNew,
       worse: primaryWorse || subtleWorse,
       subtleWorse,
       suspect,
@@ -68,6 +73,8 @@ export function settled(r, left) {
   if (r.problems.length || r.baseProblems.length) return false
   const attempts = r.runs - r.replaced + left
   return compare(r).every((m) => {
+    // A new one can't get worse, but can still turn out missing here.
+    if (m.isNew) return m.alone * 3 >= attempts * 2
     if (m.pairs < r.pairs.length || !m.pairs) return false
     const primary = (m.worsePairs + left) * 3 >= attempts * 2
     const subtle = attempts >= 6 && m.subtleWorsePairs + left >= attempts - 1
