@@ -813,8 +813,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         <div className="deck-notice" role="note">
           <TriangleAlert size={15} />
           <span>
-            <b>This old .ppt file doesn’t look here as it does in PowerPoint.</b> Writan reads its text and pictures, but not its backgrounds, layout, shapes or tables, and some text can be missing. Saving makes a
-            new .pptx that looks like this one. Your .ppt file stays as it is.
+            <b>This is an old .ppt file, converted to open here.</b> Its animations, transitions, sounds and macros are left out, and embedded charts and objects are pictures. Saving makes a new .pptx. Your
+            .ppt file stays as it is.
           </span>
         </div>
       )}
