@@ -17,6 +17,7 @@ use office_engine::style::TextStyle;
 use office_engine::text;
 
 use super::art::{Art, ArtSet};
+use super::letters::Looks;
 
 pub(crate) const LVL_NAMES: [&str; 9] = ["lvl1pPr", "lvl2pPr", "lvl3pPr", "lvl4pPr", "lvl5pPr", "lvl6pPr", "lvl7pPr", "lvl8pPr", "lvl9pPr"];
 
@@ -256,6 +257,8 @@ pub struct Cascade<'a> {
     pub bodies: Vec<&'a Element>,
     /// Shape properties to fall back on for fill and line: master's, then layout's placeholder.
     pub sp_prs: Vec<&'a Element>,
+    /// The part each of those is in.
+    pub sp_parts: Vec<&'a str>,
     pub styles: Vec<&'a Element>,
 }
 
@@ -265,7 +268,7 @@ pub fn cascade<'a>(doc: &'a Document, art: &'a ArtSet, slide: &Slide, frame: &'a
 }
 
 pub fn cascade_with<'a>(doc: &'a Document, layout: Option<&'a Art>, master: Option<&'a Art>, frame: &'a Frame) -> Cascade<'a> {
-    let mut c = Cascade { lists: Vec::new(), bodies: Vec::new(), sp_prs: Vec::new(), styles: Vec::new() };
+    let mut c = Cascade { lists: Vec::new(), bodies: Vec::new(), sp_prs: Vec::new(), sp_parts: Vec::new(), styles: Vec::new() };
     let ph = frame.placeholder.as_ref().map(|p| (p.kind.as_deref().unwrap_or("obj"), p.index));
     match ph {
         Some((kind, index)) => {
@@ -281,10 +284,11 @@ pub fn cascade_with<'a>(doc: &'a Document, layout: Option<&'a Art>, master: Opti
             if let Some(s) = master.and_then(|m| m.tx_styles.as_ref()).and_then(|t| t.child(ns::P, style_name)) {
                 c.lists.push(s);
             }
-            for p in [from_master, from_layout].into_iter().flatten() {
+            for (p, art) in [(from_master, master), (from_layout, layout)].into_iter().filter_map(|(p, art)| p.zip(art)) {
                 c.lists.extend(p.lst_style.as_ref());
                 c.bodies.extend(p.body_pr.as_ref());
                 c.sp_prs.extend(p.sp_pr.as_ref());
+                c.sp_parts.extend(p.sp_pr.as_ref().map(|_| art.part.as_str()));
                 c.styles.extend(p.style.as_ref());
             }
         }
@@ -527,6 +531,7 @@ pub fn layout_body(
     text_color: Option<&Color>,
     width: f64,
     caret: Option<usize>,
+    mut looks: Option<&mut Looks>,
 ) -> FlowLayout {
     let (_, width) = body.column_size(width);
     let mut blocks = Vec::with_capacity(paragraphs.len());
@@ -554,6 +559,7 @@ pub fn layout_body(
             text_color,
             i == 0,
             caret == Some(i),
+            looks.as_deref_mut(),
         );
         let layout = cache.layout_by_key(ctx, &spec, width);
         blocks.push(BlockBox::Para(ParaBox { path: Path::top(i as u32), spec: Arc::new(spec), layout, keep: Keep::default(), y: 0.0 }));
@@ -563,14 +569,21 @@ pub fn layout_body(
 }
 
 /// One paragraph's spec with nothing inherited but `runs` (text in a table cell).
-pub fn cell_spec(ctx: &mut Ctx, paint: &Paint, p: &Paragraph, runs: &[RunProps], text_color: Option<&Color>) -> ParaSpec {
+pub fn cell_spec(
+    ctx: &mut Ctx,
+    paint: &Paint,
+    p: &Paragraph,
+    runs: &[RunProps],
+    text_color: Option<&Color>,
+    looks: Option<&mut Looks>,
+) -> ParaSpec {
     let body = Body { insets: [0.0; 4], ..Body::default() };
     let mut pp = p.props.clone();
     pp.level = Some(0);
     let own = p.origin.get().and_then(|o| o.child(ns::A, "pPr"));
     let levels: Vec<&Element> = own.into_iter().collect();
     let bullet = bullet_of(&levels);
-    para_spec(ctx, paint, &body, p, &pp, runs, &levels, &bullet, &mut [0; 9], &mut None, 0, text_color, true, false)
+    para_spec(ctx, paint, &body, p, &pp, runs, &levels, &bullet, &mut [0; 9], &mut None, 0, text_color, true, false, looks)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -589,11 +602,16 @@ fn para_spec(
     text_color: Option<&Color>,
     first: bool,
     caret: bool,
+    mut looks: Option<&mut Looks>,
 ) -> ParaSpec {
     let scale = body.font_scale;
     let inherited_spacing = levels.iter().rev().find_map(|l| letter_spacing(l.child(ns::A, "defRPr")?));
+    let casts = |p: &Element| p.child(ns::A, "effectLst").map(|_| super::effects::of_text(paint, p));
+    let inherited_shadow = levels.iter().rev().find_map(|l| casts(l.child(ns::A, "defRPr")?)).flatten();
+    // What a run's letters are drawn with, from its `a:rPr` and whether a color was picked for it here.
+    let mut look_of = |own: Option<&Element>, picked: bool| looks.as_mut().map_or((0, None), |l| l.number(paint, own, picked, levels));
     // `own` is a run's or field's `a:rPr`, for what the model doesn't hold.
-    let style_of = |ctx: &mut Ctx, props: &RunProps, link: Link, own: Option<&Element>| -> StyleId {
+    let style_of = |ctx: &mut Ctx, props: &RunProps, link: Link, own: Option<&Element>, (look, near): (u32, Option<Rgba>)| -> StyleId {
         let mut props = props.clone();
         if props.font.is_none() {
             props.font = Some(paint.body_font());
@@ -612,6 +630,11 @@ fn para_spec(
         let mut s = TextStyle::from_props(&props, DEFAULT_PX * scale, &|c| paint.color(c));
         s.link = link != Link::No;
         s.letter_spacing = own.and_then(letter_spacing).or(inherited_spacing).unwrap_or(0.0);
+        s.shadow = own.and_then(casts).unwrap_or(inherited_shadow);
+        if link != Link::Themed {
+            s.look = look;
+            s.color = near.unwrap_or(s.color);
+        }
         ctx.styles.add(ctx.measure, s)
     };
     let first_props = runs.first().cloned().unwrap_or_default();
@@ -622,11 +645,12 @@ fn para_spec(
         }
         m
     };
-    let mark = style_of(ctx, &mark_props, Link::No, None);
+    let mark = style_of(ctx, &mark_props, Link::No, None, (0, None));
     let flat = text::flat(p);
     let mut items: Vec<Item> = Vec::with_capacity(p.content.len() + 2);
     let mut run_i = 0;
     let mut field_i = p.runs().count();
+    let mut first_look = None;
     for (i, inline) in p.content.iter().enumerate() {
         let (start, end) = flat.spans[i];
         match inline {
@@ -635,12 +659,14 @@ fn para_spec(
                 run_i += 1;
                 let own = r.origin.get().and_then(|o| o.child(ns::A, "rPr"));
                 let link = Link::of(r);
-                let style = style_of(ctx, &props, link, own);
+                let look = look_of(own, r.props.color.is_some());
+                first_look.get_or_insert(look);
+                let style = style_of(ctx, &props, link, own, look);
                 // Characters of a symbol font (an arrow in Wingdings) have a font of their own.
                 let symbol = own
                     .and_then(|o| o.child(ns::A, "sym")?.attr("typeface"))
                     .filter(|f| symbols::text_font(f).is_some() && r.text.contains(is_symbol))
-                    .map(|f| style_of(ctx, &RunProps { font: Some(f.to_string()), ..props.clone() }, link, own))
+                    .map(|f| style_of(ctx, &RunProps { font: Some(f.to_string()), ..props.clone() }, link, own, look))
                     .unwrap_or(style);
                 let first = items.len();
                 for (k, c) in r.text.char_indices() {
@@ -664,7 +690,8 @@ fn para_spec(
                 let mut style = mark;
                 if xml.is(ns::A, "fld") {
                     if let Some(props) = runs.get(field_i) {
-                        style = style_of(ctx, props, Link::No, xml.child(ns::A, "rPr"));
+                        let own = xml.child(ns::A, "rPr");
+                        style = style_of(ctx, props, Link::No, own, look_of(own, false));
                     }
                     field_i += 1;
                     if let Some(n) = paint.slide_number().filter(|_| xml.attr("type") == Some("slidenum")) {
@@ -687,6 +714,8 @@ fn para_spec(
             *c = 0;
         }
     }
+    // A bullet without a color of its own is drawn as the first run is.
+    let bullet_look = first_look.filter(|_| bullet.color.is_none()).unwrap_or_default();
     let label = if !has_text {
         None
     } else if let Some(ch) = &bullet.char {
@@ -704,7 +733,7 @@ fn para_spec(
         }
         props.underline = None;
         props.bold = None;
-        Some(Label { text: symbol_bullet(bullet.font.as_deref(), ch), style: style_of(ctx, &props, Link::No, None) })
+        Some(Label { text: symbol_bullet(bullet.font.as_deref(), ch), style: style_of(ctx, &props, Link::No, None, bullet_look) })
     } else if let Some((scheme, start)) = &bullet.auto {
         counters[level] = counters[level].saturating_add(1);
         let n = start.saturating_add(counters[level] - 1);
@@ -713,7 +742,7 @@ fn para_spec(
             props.color = Some(c.clone());
         }
         props.underline = None;
-        Some(Label { text: auto_number(n, scheme), style: style_of(ctx, &props, Link::No, None) })
+        Some(Label { text: auto_number(n, scheme), style: style_of(ctx, &props, Link::No, None, bullet_look) })
     } else {
         None
     };
@@ -833,8 +862,12 @@ fn tab_stops(list: &Element, mark: char) -> Vec<Tab> {
         };
         Some(Tab { pos: emu_attr(t, "pos")?, kind, leader: None })
     };
-    let mut out: Vec<Tab> = list.children_named(ns::A, "tab").filter_map(stop).collect();
-    out.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+    // Put in order one by one: they're few, and a sort is 4 KB of code in Word's engine too.
+    let mut out: Vec<Tab> = Vec::new();
+    for tab in list.children_named(ns::A, "tab").take(256).filter_map(stop) {
+        let at = out.iter().rposition(|t| t.pos <= tab.pos).map_or(0, |i| i + 1);
+        out.insert(at, tab);
+    }
     out
 }
 

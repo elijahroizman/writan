@@ -2,11 +2,14 @@ use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap};
 
 use pdf_writer::{
-    types::{ActionType, AnnotationType, FunctionShadingType, LineCapStyle, LineJoinStyle, MaskType, TextRenderingMode},
+    types::{
+        ActionType, AnnotationType, ColorSpaceOperand, FunctionShadingType, LineCapStyle, LineJoinStyle, MaskType, PaintType,
+        TextRenderingMode, TilingType,
+    },
     Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr,
 };
 
-use crate::color::{Color, Gradient};
+use crate::color::{Color, Gradient, Shape};
 use crate::fonts::{FontSpec, FontStore, Fonts};
 use crate::model::{PaintItemInput, PaintStyleInput, PdfDocumentInput, PdfMetadata};
 use crate::svg_path::{self, Geometry, Matrix};
@@ -107,7 +110,31 @@ pub(crate) struct PageDrawing {
     xobjects: BTreeMap<Ref, String>,
     states: BTreeMap<Ref, String>,
     shadings: BTreeMap<Ref, String>,
+    patterns: BTreeMap<Ref, String>,
     annots: Vec<Ref>,
+    /// From the page to this drawing: patterns are placed in the space of what they're drawn in.
+    space: Matrix,
+    /// The gradient text is filled with.
+    ink: Option<Ink>,
+}
+
+/// How a drawing of its own is put on the page.
+#[derive(Clone, Copy, PartialEq)]
+enum Group {
+    /// As if it were drawn there.
+    None,
+    /// As one picture.
+    Together,
+    /// In gray, for how solid something else is.
+    Mask,
+}
+
+/// A gradient as a pattern: its name, how solid it is, and what makes it more or less so along it.
+#[derive(Clone)]
+struct Ink {
+    pattern: String,
+    alpha: f32,
+    mask: Option<Ref>,
 }
 
 impl PageDrawing {
@@ -122,7 +149,10 @@ impl PageDrawing {
             xobjects: BTreeMap::new(),
             states: BTreeMap::new(),
             shadings: BTreeMap::new(),
+            patterns: BTreeMap::new(),
             annots: Vec::new(),
+            space: Matrix::IDENTITY,
+            ink: None,
         })
     }
 }
@@ -134,6 +164,8 @@ pub(crate) struct Engine<'a> {
     media: HashMap<&'a str, &'a [u8]>,
     images: HashMap<String, (Ref, u8)>,
     opacities: HashMap<(u32, u32), Ref>,
+    ramps: HashMap<Vec<u32>, Ref>,
+    dots: HashMap<String, Ref>,
     pub fonts: Fonts<'a>,
     pub font_names: BTreeMap<usize, String>,
 }
@@ -145,7 +177,18 @@ impl<'a> Engine<'a> {
         let media = media.iter().map(|(k, v)| (k.borrow(), v.as_ref())).collect();
         let fonts = Fonts::new(store);
         let font_names = (0..fonts.len()).map(|id| (id, format!("F{id}"))).collect();
-        Self { pdf, next: Ref::new(5), pages: Vec::new(), media, images: HashMap::new(), opacities: HashMap::new(), fonts, font_names }
+        Self {
+            pdf,
+            next: Ref::new(5),
+            pages: Vec::new(),
+            media,
+            images: HashMap::new(),
+            opacities: HashMap::new(),
+            ramps: HashMap::new(),
+            dots: HashMap::new(),
+            fonts,
+            font_names,
+        }
     }
 
     pub fn add_page(&mut self, drawing: PageDrawing) -> Result<(), String> {
@@ -168,6 +211,9 @@ impl<'a> Engine<'a> {
         }
         if !drawing.shadings.is_empty() {
             resources.shadings().pairs(drawing.shadings.iter().map(|(&id, name)| (Name(name.as_bytes()), id)));
+        }
+        if !drawing.patterns.is_empty() {
+            resources.patterns().pairs(drawing.patterns.iter().map(|(&id, name)| (Name(name.as_bytes()), id)));
         }
         resources.finish();
         page.finish();
@@ -442,13 +488,21 @@ impl<'a> Engine<'a> {
         if !invisible {
             self.draw_rect(drawing, rect, style.background.as_deref())?;
         }
-        if invisible || color.alpha() > 0. {
-            if !invisible {
-                if cell.is_some() && color.alpha() == 1. && style.decoration.is_none() {
-                    fill_rgb(&mut drawing.content, color);
-                } else {
-                    self.path_style(drawing, Some(color), Some(color), spec.size / 16., None);
+        if invisible || color.alpha() > 0. || drawing.ink.is_some() {
+            if invisible {
+                // Only for searching: no color.
+            } else if let Some(ink) = drawing.ink.clone() {
+                self.set_opacity(drawing, ink.alpha, ink.alpha);
+                if let Some(mask) = ink.mask {
+                    self.set_mask(drawing, mask);
                 }
+                let name = Name(ink.pattern.as_bytes());
+                drawing.content.set_fill_color_space(ColorSpaceOperand::Pattern).set_fill_pattern(None, name);
+                drawing.content.set_stroke_color_space(ColorSpaceOperand::Pattern).set_stroke_pattern(None, name);
+            } else if cell.is_some() && color.alpha() == 1. && style.decoration.is_none() {
+                fill_rgb(&mut drawing.content, color);
+            } else {
+                self.path_style(drawing, Some(color), Some(color), spec.size / 16., None);
             }
             drawing.content.begin_text();
             if invisible {
@@ -517,6 +571,15 @@ impl<'a> Engine<'a> {
                     }
                     self.draw_image(drawing, media, [*x, *y, *w, *h], *crop)?;
                 }
+                PaintItemInput::Tile { x, y, w, h, media, tx, ty, tw, th } => {
+                    valid_coords([*x, *y, *w, *h, *tx, *ty, *tw, *th])?;
+                    if *w > 0. && *h > 0. && *tw > 0. && *th > 0. {
+                        let mut one = PageDrawing::new(drawing.width, drawing.height)?;
+                        self.draw_image(&mut one, media, [0., 0., *tw, *th], None)?;
+                        let at = drawing.space.then_local(transform).then_local(Matrix::translate(x + tx, y + ty));
+                        self.fill_tiled(drawing, one, [*tw, *th], 0., at, [*x, *y, *w, *h])?;
+                    }
+                }
                 PaintItemInput::Path { x, y, d, fill, stroke, sw, dash, fill_rule } => {
                     let width = sw.unwrap_or(1.);
                     valid_coords([*x, *y, width])?;
@@ -531,7 +594,7 @@ impl<'a> Engine<'a> {
                         drawing.content.restore_state();
                     }
                 }
-                PaintItemInput::Group { x, y, w, h, rot, fh, fv, clip, items, .. } => {
+                PaintItemInput::Group { x, y, w, h, rot, fh, fv, clip, path, sw, dash, alpha, tile, ink, items, .. } => {
                     valid_coords([*x, *y, *w, *h, rot.unwrap_or(0.)])?;
                     // The header/footer dimming group is editor chrome. Groups have no export opacity.
                     let local = Matrix::translate(x + w / 2., y + h / 2.)
@@ -543,7 +606,51 @@ impl<'a> Engine<'a> {
                     if *clip {
                         clip_rect(&mut drawing.content, [0., 0., *w, *h]);
                     }
-                    self.draw_items(drawing, items, styles, specs, transform.then_local(local))?;
+                    let inner = transform.then_local(local);
+                    let outer = drawing.ink.clone();
+                    if let Some((css, _)) = ink {
+                        drawing.ink = self.ink(drawing, css, [*w, *h], inner)?;
+                    }
+                    match (path, sw.filter(|w| *w > 0.)) {
+                        (Some(d), _) if tile.is_some_and(|t| t > 0.) => {
+                            // Dots all over a box, in its color.
+                            let size = tile.unwrap_or(1.);
+                            valid_coords([size])?;
+                            for item in items {
+                                let PaintItemInput::Rect { x, y, w, h, fill } = item else { continue };
+                                valid_coords([*x, *y, *w, *h])?;
+                                let Some(color) = visible(fill.as_deref().and_then(Color::parse)) else { continue };
+                                let tile = self.dots(drawing, d, color, size)?;
+                                let mut dots = PageDrawing::new(drawing.width, drawing.height)?;
+                                dots.content.x_object(Name(b"D"));
+                                dots.xobjects.insert(tile, "D".into());
+                                self.fill_tiled(drawing, dots, [size; 2], size / 32., drawing.space.then_local(inner), [*x, *y, *w, *h])?;
+                            }
+                        }
+                        (Some(d), Some(width)) => {
+                            // What the line is filled with, showing only where the line is.
+                            valid_coords([width])?;
+                            let mut mask = PageDrawing::new(drawing.width, drawing.height)?;
+                            mask.content.set_stroke_gray(1.).set_line_width(width as f32);
+                            set_dash(&mut mask.content, dash.as_deref(), width);
+                            svg_path::path(&mut mask.content, d)?;
+                            mask.content.stroke();
+                            let mask = self.form(mask, [0., 0., *w, *h], Group::Mask)?;
+                            self.set_mask(drawing, mask);
+                            self.draw_together(drawing, items, styles, specs, inner, [0., 0., *w, *h])?;
+                        }
+                        (Some(d), None) => {
+                            svg_path::path(&mut drawing.content, d)?;
+                            drawing.content.clip_nonzero().end_path();
+                            self.draw_items(drawing, items, styles, specs, inner)?;
+                        }
+                        (None, _) if alpha.is_some_and(|a| a < 1.) => {
+                            self.set_opacity(drawing, alpha.unwrap_or(1.) as f32, 1.);
+                            self.draw_together(drawing, items, styles, specs, inner, [0., 0., *w, *h])?;
+                        }
+                        (None, _) => self.draw_items(drawing, items, styles, specs, inner)?,
+                    }
+                    drawing.ink = outer;
                     drawing.content.restore_state();
                 }
                 PaintItemInput::Text { x, y, w, s, text, ws, link, rtl, invisible } => {
@@ -556,6 +663,120 @@ impl<'a> Engine<'a> {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Draws items as one picture, which a mask or an opacity set before it goes for as a whole.
+    fn draw_together(
+        &mut self,
+        drawing: &mut PageDrawing,
+        items: &[PaintItemInput],
+        styles: &[PaintStyleInput],
+        specs: &[ParsedStyle],
+        transform: Matrix,
+        rect: [f64; 4],
+    ) -> Result<(), String> {
+        let mut inner = PageDrawing::new(drawing.width, drawing.height)?;
+        inner.space = transform.undone().unwrap_or(Matrix::IDENTITY);
+        self.draw_items(&mut inner, items, styles, specs, transform)?;
+        drawing.annots.append(&mut inner.annots);
+        let id = self.form(inner, rect, Group::Together)?;
+        let name = drawing.xobjects.entry(id).or_insert_with(|| format!("Fm{}", id.get()));
+        drawing.content.x_object(Name(name.as_bytes()));
+        Ok(())
+    }
+
+    /// The CSS gradient over a box at `at` as what fills text there.
+    fn ink(&mut self, page: &mut PageDrawing, css: &str, [w, h]: [f64; 2], at: Matrix) -> Result<Option<Ink>, String> {
+        let Some(gradient) = Gradient::parse(css, w, h) else { return Ok(None) };
+        let (space, coords) = placed(&gradient, [0., 0., w, h]);
+        let at = page.space.then_local(at).then_local(space);
+        if !coords.iter().chain(&at.0).all(|&v| finite_f32(v)) {
+            return Ok(None);
+        }
+        let Some(shading) = self.shading(&gradient, coords, false) else { return Ok(None) };
+        let id = self.next.bump();
+        self.pdf.shading_pattern(id).shading_ref(shading).matrix(at.0.map(|v| v as f32));
+        let pattern = format!("Pa{}", id.get());
+        page.patterns.insert(id, pattern.clone());
+        let alpha = gradient.stops[0].1.alpha();
+        if gradient.stops.iter().all(|(_, c)| c.alpha() == alpha) {
+            return Ok(Some(Ink { pattern, alpha, mask: None }));
+        }
+        let mask = self.gradient_mask(page, &gradient, space, coords, [0., 0., w, h])?;
+        Ok(Some(Ink { pattern, alpha: 1., mask }))
+    }
+
+    /// How solid a gradient is along it, to mask what's drawn over `rect` with.
+    fn gradient_mask(
+        &mut self,
+        page: &PageDrawing,
+        gradient: &Gradient,
+        space: Matrix,
+        coords: [f64; 4],
+        rect: [f64; 4],
+    ) -> Result<Option<Ref>, String> {
+        let [x, y, w, h] = rect;
+        let Some(shade) = self.shading(gradient, coords, true).filter(|_| finite_f32(x + w) && finite_f32(y + h)) else { return Ok(None) };
+        let mut mask = PageDrawing::new(page.width, page.height)?;
+        space.apply(&mut mask.content);
+        mask.content.shading(Name(b"S"));
+        mask.shadings.insert(shade, "S".into());
+        self.form(mask, rect, Group::Mask).map(Some)
+    }
+
+    /// One of a pattern's squares, `size` big. A deck's cells and shapes share a few, so each is written once.
+    fn dots(&mut self, page: &PageDrawing, d: &str, color: Color, size: f64) -> Result<Ref, String> {
+        let key = format!("{:?} {size} {d}", color.0);
+        if let Some(&id) = self.dots.get(&key) {
+            return Ok(id);
+        }
+        let mut dots = PageDrawing::new(page.width, page.height)?;
+        self.path_style(&mut dots, Some(color), None, 0., None);
+        // It goes on a little over the next ones, with what they have there: some viewers show a line
+        // between squares that only meet.
+        for [right, down] in [[0., 0.], [size, 0.], [0., size], [size, size]] {
+            dots.content.save_state();
+            Matrix::translate(right, down).apply(&mut dots.content);
+            svg_path::path(&mut dots.content, d)?;
+            dots.content.fill_nonzero().restore_state();
+        }
+        let id = self.form(dots, [0., 0., size * 1.05, size * 1.05], Group::None)?;
+        if self.dots.len() < MAX_SHARED {
+            self.dots.insert(key, id);
+        }
+        Ok(id)
+    }
+
+    /// Fills `rect` with `tile`, `size` big and reaching `over` the next ones, repeated from where `at`
+    /// puts it.
+    fn fill_tiled(
+        &mut self,
+        page: &mut PageDrawing,
+        tile: PageDrawing,
+        size: [f64; 2],
+        over: f64,
+        at: Matrix,
+        rect: [f64; 4],
+    ) -> Result<(), String> {
+        let id = self.next.bump();
+        let data = flate(&tile.content.finish())?;
+        let [w, h] = size.map(|v| v as f32);
+        let mut pattern = self.pdf.tiling_pattern(id, &data);
+        pattern.filter(Filter::FlateDecode);
+        pattern.tiling_type(TilingType::ConstantSpacing).paint_type(PaintType::Colored);
+        pattern.bbox(Rect::new(0., 0., w + over as f32, h + over as f32)).x_step(w).y_step(h).matrix(at.0.map(|v| v as f32));
+        let mut resources = pattern.resources();
+        resources.x_objects().pairs(tile.xobjects.iter().map(|(&id, name)| (Name(name.as_bytes()), id)));
+        resources.ext_g_states().pairs(tile.states.iter().map(|(&id, name)| (Name(name.as_bytes()), id)));
+        resources.finish();
+        pattern.finish();
+        let name = format!("Pa{}", id.get());
+        page.content.save_state();
+        page.content.set_fill_color_space(ColorSpaceOperand::Pattern).set_fill_pattern(None, Name(name.as_bytes()));
+        rectangle(&mut page.content, rect);
+        page.content.fill_nonzero().restore_state();
+        page.patterns.insert(id, name);
         Ok(())
     }
 
@@ -582,7 +803,7 @@ impl<'a> Engine<'a> {
         let Some(fill) = fill else {
             return Ok(());
         };
-        let [x, y, w, h] = rect;
+        let [_, _, w, h] = rect;
         if !rect.iter().all(|&v| finite_f32(v)) || w <= 0. || h <= 0. {
             return Ok(());
         }
@@ -592,11 +813,8 @@ impl<'a> Engine<'a> {
             rectangle(&mut page.content, rect);
             page.content.fill_nonzero().restore_state();
         } else if let Some(gradient) = Gradient::parse(fill, w, h) {
-            let [dx, dy] = gradient.direction;
-            let length = (dx.abs() * w + dy.abs() * h) / 2.;
-            let center = [x + w / 2., y + h / 2.];
-            let coords = [center[0] - dx * length, center[1] - dy * length, center[0] + dx * length, center[1] + dy * length];
-            if !length.is_finite() || !coords.iter().all(|&v| finite_f32(v)) {
+            let (space, coords) = placed(&gradient, rect);
+            if !coords.iter().chain(&space.0).all(|&v| finite_f32(v)) {
                 return Ok(());
             }
             let Some(id) = self.shading(&gradient, coords, false) else {
@@ -608,30 +826,55 @@ impl<'a> Engine<'a> {
             let alpha = gradient.stops[0].1.alpha();
             if gradient.stops.iter().all(|(_, c)| c.alpha() == alpha) {
                 self.set_opacity(page, alpha, 1.);
-            } else if let Some(shade) = self.shading(&gradient, coords, true) {
-                if finite_f32(x + w) && finite_f32(y + h) {
-                    let form_ref = self.next.bump();
-                    let mut mask = Content::new();
-                    mask.shading(Name(b"S"));
-                    let data = flate(&mask.finish())?;
-                    let mut form = self.pdf.form_xobject(form_ref, &data);
-                    form.filter(Filter::FlateDecode);
-                    form.bbox(Rect::new(x as f32, y as f32, (x + w) as f32, (y + h) as f32));
-                    form.resources().shadings().pair(Name(b"S"), shade);
-                    form.group().transparency().isolated(true).color_space().device_gray();
-                    form.finish();
-                    let state = self.next.bump();
-                    self.pdf.ext_graphics(state).soft_mask().subtype(MaskType::Luminosity).group(form_ref);
-                    apply_state(page, state);
-                }
+            } else if let Some(mask) = self.gradient_mask(page, &gradient, space, coords, rect)? {
+                self.set_mask(page, mask);
             }
+            space.apply(&mut page.content);
             page.content.shading(Name(name.as_bytes())).restore_state();
             page.shadings.insert(id, name);
         }
         Ok(())
     }
 
+    /// A drawing as a picture of its own, showing what's in `rect`.
+    fn form(&mut self, drawing: PageDrawing, [x, y, w, h]: [f64; 4], group: Group) -> Result<Ref, String> {
+        let id = self.next.bump();
+        let data = flate(&drawing.content.finish())?;
+        let mut form = self.pdf.form_xobject(id, &data);
+        form.filter(Filter::FlateDecode);
+        form.bbox(Rect::new(x as f32, y as f32, (x + w) as f32, (y + h) as f32));
+        let mut resources = form.resources();
+        resources.pair(Name(b"Font"), Ref::new(4));
+        resources.x_objects().pairs(drawing.xobjects.iter().map(|(&id, name)| (Name(name.as_bytes()), id)));
+        resources.ext_g_states().pairs(drawing.states.iter().map(|(&id, name)| (Name(name.as_bytes()), id)));
+        resources.shadings().pairs(drawing.shadings.iter().map(|(&id, name)| (Name(name.as_bytes()), id)));
+        resources.patterns().pairs(drawing.patterns.iter().map(|(&id, name)| (Name(name.as_bytes()), id)));
+        resources.finish();
+        if group != Group::None {
+            let mut attributes = form.group();
+            attributes.transparency().isolated(true);
+            if group == Group::Mask {
+                attributes.color_space().device_gray();
+            } else {
+                attributes.color_space().device_rgb();
+            }
+            attributes.finish();
+        }
+        form.finish();
+        Ok(id)
+    }
+
+    /// Shows what's drawn next only as much as `form` is white.
+    fn set_mask(&mut self, page: &mut PageDrawing, form: Ref) {
+        let state = self.next.bump();
+        self.pdf.ext_graphics(state).soft_mask().subtype(MaskType::Luminosity).group(form);
+        apply_state(page, state);
+    }
+
+    /// A gradient's shading. `coords` are where a linear one starts and ends; a radial one goes out
+    /// from (0, 0) to the circle of radius 1.
     fn shading(&mut self, gradient: &Gradient, [x1, y1, x2, y2]: [f64; 4], alpha: bool) -> Option<Ref> {
+        let radial = matches!(gradient.shape, Shape::Radial { .. });
         let mut stops = gradient.stops.clone();
         let first = stops[0];
         let last = stops[stops.len() - 1];
@@ -672,25 +915,17 @@ impl<'a> Engine<'a> {
                 color.0[..3].to_vec()
             }
         };
-        let mut functions = Vec::with_capacity(segments.len());
-        let mut bounds = Vec::with_capacity(segments.len());
-        for (end, a, b) in segments {
-            let id = self.next.bump();
-            self.pdf.exponential_function(id).domain([0., 1.]).c0(components(a)).c1(components(b)).n(1.);
-            functions.push(id);
-            bounds.push(end);
-        }
-        bounds.pop();
-        let function = self.next.bump();
-        self.pdf
-            .stitching_function(function)
-            .domain([0., 1.])
-            .functions(functions.iter().copied())
-            .bounds(bounds)
-            .encode((0..functions.len()).flat_map(|_| [0., 1.]));
+        let segments: Vec<_> = segments.into_iter().map(|(end, a, b)| (end, components(a), components(b))).collect();
+        let function = self.ramp(&segments);
         let id = self.next.bump();
         let mut shading = self.pdf.function_shading(id);
-        shading.shading_type(FunctionShadingType::Axial).function(function).coords(raw_coords.map(|v| v as f32)).extend([true, true]);
+        if radial {
+            let circles = [0., 0., min.max(0.), 0., 0., max];
+            shading.shading_type(FunctionShadingType::Radial).function(function).coords(circles.map(|v| v as f32));
+        } else {
+            shading.shading_type(FunctionShadingType::Axial).function(function).coords(raw_coords.map(|v| v as f32));
+        }
+        shading.extend([true, true]);
         if alpha {
             shading.color_space().device_gray();
         } else {
@@ -698,7 +933,53 @@ impl<'a> Engine<'a> {
         }
         Some(id)
     }
+
+    /// The function from how far along a gradient is to its color: from each segment's first color to
+    /// its second, by where the segment ends. A document's shapes share a few looks, so each is written once.
+    fn ramp(&mut self, segments: &[(f32, Vec<f32>, Vec<f32>)]) -> Ref {
+        let mut key = vec![segments.len() as u32];
+        key.extend(segments.iter().flat_map(|(end, a, b)| std::iter::once(end).chain(a).chain(b)).map(|v| v.to_bits()));
+        if let Some(&function) = self.ramps.get(&key) {
+            return function;
+        }
+        let mut functions = Vec::with_capacity(segments.len());
+        for (_, a, b) in segments {
+            let id = self.next.bump();
+            self.pdf.exponential_function(id).domain([0., 1.]).c0(a.iter().copied()).c1(b.iter().copied()).n(1.);
+            functions.push(id);
+        }
+        let function = self.next.bump();
+        self.pdf
+            .stitching_function(function)
+            .domain([0., 1.])
+            .functions(functions.iter().copied())
+            .bounds(segments[..segments.len() - 1].iter().map(|s| s.0))
+            .encode(functions.iter().flat_map(|_| [0., 1.]));
+        if self.ramps.len() < MAX_SHARED {
+            self.ramps.insert(key, function);
+        }
+        function
+    }
 }
+
+/// Where a gradient over a box is drawn, and the space it's drawn in: a radial one is a circle of
+/// radius 1 there.
+fn placed(gradient: &Gradient, [x, y, w, h]: [f64; 4]) -> (Matrix, [f64; 4]) {
+    match gradient.shape {
+        Shape::Linear([dx, dy]) => {
+            let length = (dx.abs() * w + dy.abs() * h) / 2.;
+            let center = [x + w / 2., y + h / 2.];
+            let ends = [center[0] - dx * length, center[1] - dy * length, center[0] + dx * length, center[1] + dy * length];
+            (Matrix::IDENTITY, ends)
+        }
+        Shape::Radial { center, radii } => {
+            (Matrix::translate(x + center[0], y + center[1]).then_local(Matrix::scale(radii[0], radii[1])), [0., 0., 1., 0.])
+        }
+    }
+}
+
+/// The most gradients, and the most patterns, kept to use again. One past that is written again each time.
+const MAX_SHARED: usize = 1024;
 
 const MAX_COORD: f64 = 1e12;
 

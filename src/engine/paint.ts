@@ -4,8 +4,10 @@
 // a few thousand elements.
 
 import { host } from './host'
+import { mediaOf, pictureOf } from './media'
 import { darkPage, pageColor, subscribePageColors } from './pageColors'
 import { needsWebPicture, pictureFormat, rasterDimensions } from '../lib/images/formats'
+import { isShadow, shadowPicture } from './shadows'
 
 export interface PaintStyle {
   font: string
@@ -24,8 +26,38 @@ export type PaintItem =
   | { t: 'rect'; x: number; y: number; w: number; h: number; fill?: string }
   | { t: 'line'; x1: number; y1: number; x2: number; y2: number; color: string; w: number; dash?: string }
   | { t: 'image'; x: number; y: number; w: number; h: number; media: string; crop?: [number, number, number, number]; id?: string }
+  | { t: 'tile'; x: number; y: number; w: number; h: number; media: string; tx?: number; ty?: number; tw: number; th: number }
   | { t: 'path'; x: number; y: number; d: string; fill?: string; stroke?: string; sw?: number; dash?: string; ink?: boolean }
-  | { t: 'group'; x: number; y: number; w: number; h: number; rot?: number; fh?: boolean; fv?: boolean; clip?: boolean; id?: string; items: PaintItem[] }
+  | ({ t: 'group'; x: number; y: number; w: number; h: number; rot?: number; fh?: boolean; fv?: boolean; clip?: boolean; id?: string; items: PaintItem[] } & LayerLook)
+
+/** What a group that's one of the engine's layers (`Layer` in crates/office-engine/src/display.rs) does to its items. */
+export interface LayerLook {
+  /** They show only inside this path. */
+  path?: string
+  /** They show only on a line this wide along `path` instead. */
+  sw?: number
+  dash?: string
+  /** They show inside `path` over and over instead, in squares this big. */
+  tile?: number
+  /** It's (part of) a line, not a shape's fill. */
+  line?: boolean
+  /** How solid they are together. */
+  alpha?: number
+  /** They're drawn in this color, whatever theirs are: a shadow or a glow. */
+  tint?: string
+  /** They're blurred, by this standard deviation. */
+  blur?: number
+  /** Together they fill a box this far in from the group's edges, with corners rounded this much across and down. */
+  round?: [inset: number, rx: number, ry: number]
+  /** Text in them is filled with this CSS gradient, which covers the group. Its line is this far in from the group's edges. */
+  ink?: [css: string, past: number]
+  /** The edges of `path` fade out over this far inside it. */
+  soft?: number
+  /** They fade in one direction (a CSS gradient's angle): how far across and how solid that starts, and ends. */
+  fade?: [angle: number, from: number, solid: number, to: number, clear: number]
+  /** They're laid over the page by this matrix, about the layer's top left corner. */
+  m?: [number, number, number, number, number, number]
+}
 
 export interface Painted {
   width: number
@@ -193,22 +225,109 @@ const n = (v: number) => (Math.round(v * 100) / 100).toString()
 /** Pictures' URLs by media id. */
 export type MediaUrl = (id: string) => string | undefined
 
-export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUrl): string {
+const dashAttr = (dash: string | undefined, q: string) =>
+  dash === 'dash' || dash === 'dashed' ? ` stroke-dasharray=${q}6 4${q}` : dash === 'dot' || dash === 'sysDot' || dash === 'dotted' ? ` stroke-dasharray=${q}1.5 3${q}` : ''
+
+/** A mask over a layer, drawn as SVG. */
+const mask = (it: { w: number; h: number }, svg: string) =>
+  `;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22${n(it.w)}%22 height=%22${n(it.h)}%22%3E${svg}%3C/svg%3E') 0 0/${n(it.w)}px ${n(it.h)}px no-repeat`
+
+const SVG = "url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22"
+
+/** A layer's matrix, about the point `past` in from its element's corner both ways. */
+const matrixCss = (it: LayerLook, past = 0) =>
+  // A share of the size needs more than hundredths.
+  it.m ? `;transform-origin:${past ? `${n(past)}px ${n(past)}px` : '0 0'};transform:matrix(${it.m.map((v) => (Math.round(v * 1e4) / 1e4).toString()).join(',')})` : ''
+
+/**
+ * A shadow or glow of outlines alone, which most are: its color, through a picture of them blurred.
+ * WebKit without a graphics card takes many times as long to blur elements.
+ */
+function castHtml(it: Extract<PaintItem, { t: 'group' }>, media: MediaUrl): string {
+  const past = Math.ceil(it.blur! * 3) + 1
+  const [w, h] = [n(it.w + 2 * past), n(it.h + 2 * past)]
+  const round = host.boxShadows && it.round
+  // The style sheets place what's in a `gr`.
+  const start = `<div class="${round ? 'gr' : 'rc'}" style="left:${n(it.x - past)}px;top:${n(it.y - past)}px;width:${w}px;height:${h}px${matrixCss(it, past)}`
+  const alpha = it.alpha ?? 1
+  if (round) {
+    const [inset, rx, ry] = round
+    const at = past + inset
+    // How solid the shadow is is in its color, as `opacity` would have it drawn apart first.
+    const color = esc(it.tint!) + Math.round(alpha * 255).toString(16).padStart(2, '0')
+    return `${start};overflow:hidden"><div class="rc" style="left:${n(at - it.w - 2 * past)}px;top:${n(at)}px;width:${n(it.w - 2 * inset)}px;height:${n(it.h - 2 * inset)}px;border-radius:${n(rx)}px/${n(ry)}px;box-shadow:${w}px 0 ${n(2 * it.blur!)}px;color:${color}"></div></div>`
+  }
+  if (it.round) {
+    const [inset, rx, ry] = [past + it.round[0], it.round[1], it.round[2]]
+    // How far each corner's curve and blur reach. Between them it's the same all along.
+    const [cx, cy] = [rx, ry].map((v) => Math.ceil(inset + v + 3 * it.blur!))
+    const nine = it.w + 2 * past >= 2 * cx && it.h + 2 * past >= 2 * cy
+    const [pw, ph] = nine ? [2.5 * cx, 2.5 * cy] : [it.w + 2 * past, it.h + 2 * past]
+    const id = `shadow:${it.tint!.replace('#', '')},${[alpha, pw, ph, inset, rx, ry, it.blur!].map(n).join()}`
+    const url = media(id)
+    if (url && nine) return `${start};box-sizing:border-box;border:solid transparent;border-width:${cy}px ${cx}px;border-image:url('${esc(url)}#${esc(id)}') 40% fill"></div>`
+    if (url) return `${start};background:url('${esc(url)}#${esc(id)}') 0 0/100% 100%"></div>`
+  }
+  const box = it.round && `%3Crect x=%22${n(it.round[0])}%22 y=%22${n(it.round[0])}%22 width=%22${n(it.w - 2 * it.round[0])}%22 height=%22${n(it.h - 2 * it.round[0])}%22 rx=%22${n(it.round[1])}%22 ry=%22${n(it.round[2])}%22/%3E`
+  const paths = it.items.map((p) =>
+    p.t === 'path'
+      ? `%3Cpath transform=%22translate(${n(p.x)} ${n(p.y)})%22 d=%22${esc(p.d)}%22${p.fill ? '' : ' fill=%22none%22'}${p.stroke ? ` stroke=%22currentColor%22 stroke-width=%22${n(p.sw ?? 0)}%22${dashAttr(p.dash, '%22')}` : ''}/%3E`
+      : '',
+  )
+  return (
+    `${start};background:${SVG} width=%22${w}%22 height=%22${h}%22%3E%3Cfilter id=%22f%22 filterUnits=%22userSpaceOnUse%22 x=%22${-past}%22 y=%22${-past}%22 width=%22${w}%22 height=%22${h}%22%3E%3CfeGaussianBlur stdDeviation=%22${n(it.blur!)}%22/%3E%3C/filter%3E` +
+    `%3Cg filter=%22url(%23f)%22 transform=%22translate(${past} ${past})%22 stroke-linejoin=%22round%22 ${box ? 'fill-' : ''}opacity=%22${n(alpha)}%22 fill=%22currentColor%22 color=%22%23${esc(it.tint!.replace('#', ''))}%22%3E` +
+    `${box ?? paths.join('')}%3C/g%3E%3C/svg%3E') 0 0/${w}px ${h}px no-repeat"></div>`
+  )
+}
+
+/** What a layer does to its items, in CSS. Nothing refers to an element by id: the page has a slide's HTML several times. */
+function layerCss(it: Extract<PaintItem, { t: 'group' }>): string {
+  let css = it.alpha === undefined ? '' : `;opacity:${n(it.alpha)}`
+  css += matrixCss(it)
+  if (it.blur) css += `;filter:blur(${n(it.blur)}px)`
+  if (it.fade) {
+    const [angle, from, solid, to, clear] = it.fade
+    return `${css};-webkit-mask:linear-gradient(${n(angle)}deg,rgba(0,0,0,${n(solid)}) ${n(from * 100)}%,rgba(0,0,0,${n(clear)}) ${n(to * 100)}%)`
+  }
+  if (!it.path) return css
+  const d = esc(it.path)
+  if (it.tile) {
+    const size = n(it.tile)
+    return `${css};-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22${size}%22 height=%22${size}%22%3E%3Cpath d=%22${d}%22/%3E%3C/svg%3E') 0 0/${size}px ${size}px`
+  }
+  if (it.soft) {
+    // The outline drawn in by half of that far, then blurred out to it.
+    return css + mask(it, `%3Cfilter id=%22f%22%3E%3CfeGaussianBlur stdDeviation=%22${n(it.soft / 4)}%22/%3E%3C/filter%3E%3Cmask id=%22m%22%3E%3Cpath fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%22${n(it.soft)}%22 d=%22${d}%22/%3E%3C/mask%3E%3Cg filter=%22url(%23f)%22%3E%3Cpath mask=%22url(%23m)%22 fill=%22%23fff%22 d=%22${d}%22/%3E%3C/g%3E`)
+  }
+  if (!it.sw) return `${css};clip-path:path('${esc(it.path)}')`
+  return css + mask(it, `%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%22${n(it.sw)}%22${dashAttr(it.dash, '%22')} d=%22${esc(it.path)}%22/%3E`)
+}
+
+/**
+ * The items as HTML. `line` says they're what a line is filled with, for dark pages (pageColors.ts),
+ * `tint` is the one color a shadow or glow is all drawn in, and `inked` the group whose gradient fills text.
+ */
+export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUrl, line = false, tint?: string, inked?: Extract<PaintItem, { t: 'group' }>): string {
   let out = ''
   for (const it of items) {
     switch (it.t) {
       case 'text': {
-        const top = styles.top(it.s, it.y)
-        let style = `left:${n(it.x)}px;top:${n(top)}px`
+        const ink = tint ? undefined : inked?.ink
+        // The gradient shows in the text's own box, so that has room for what reaches past it.
+        const [left, top] = [it.x, styles.top(it.s, it.y)].map((v) => v - (ink?.[1] ?? 0))
+        let style = `left:${n(left)}px;top:${n(top)}px`
         if (it.ws) style += `;word-spacing:${n(it.ws)}px`
         // The engine orders mixed-direction text into pieces that each run one way.
         if (it.rtl) style += ';direction:rtl'
+        if (tint) style += `;color:${esc(tint)};background:none`
+        if (ink) style += `;box-sizing:content-box;padding:${n(ink[1])}px;color:transparent;background:${esc(ink[0])} ${n(-left)}px ${n(-top)}px/${n(inked!.w)}px ${n(inked!.h)}px no-repeat;-webkit-background-clip:text`
         const link = it.link ? ` data-link="${esc(it.link)}"` : ''
         out += `<span class="${styles.prefix}${it.s}${it.link ? ' ln' : ''}" style="${style}"${link}>${esc(it.text)}</span>`
         break
       }
       case 'rect':
-        out += `<div class="rc" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px${it.fill ? `;background:${esc(it.fill)}` : ''}"></div>`
+        out += `<div class="rc${line ? ' ik' : ''}" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px${it.fill ? `;background:${esc(it.fill)}` : ''}"></div>`
         break
       case 'line': {
         const dash = it.dash && /^(solid|dashed|dotted|double|groove|ridge|inset|outset|none|hidden)$/.test(it.dash) ? it.dash : 'solid'
@@ -225,6 +344,15 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
       }
       case 'image': {
         const src = media(it.media)
+        if (tint) {
+          // The color, where the picture isn't clear.
+          if (!src) break
+          const [l, t, r, b] = it.crop ?? [0, 0, 0, 0]
+          const iw = it.w / Math.max(0.01, 1 - l - r)
+          const ih = it.h / Math.max(0.01, 1 - t - b)
+          out += `<div class="rc" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px;-webkit-mask:url('${esc(src)}') ${n(-l * iw)}px ${n(-t * ih)}px/${n(iw)}px ${n(ih)}px no-repeat;background:${esc(tint)}"></div>`
+          break
+        }
         const id = it.id ? ` data-id="${esc(it.id)}"` : ''
         if (!src) {
           out += `<div class="im missing" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px"${id}></div>`
@@ -236,19 +364,31 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
         out += `<div class="im" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px"${id}><img src="${esc(src)}" draggable="false" style="left:${n(-l * iw)}px;top:${n(-t * ih)}px;width:${n(iw)}px;height:${n(ih)}px" alt=""></div>`
         break
       }
+      case 'tile': {
+        const src = media(it.media)
+        const at = src ? `;background:url('${esc(src)}') ${n(it.tx ?? 0)}px ${n(it.ty ?? 0)}px/${n(it.tw)}px ${n(it.th)}px` : ''
+        out += `<div class="im${src ? '' : ' missing'}" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px${at}"></div>`
+        break
+      }
       case 'path': {
-        const dash = it.dash === 'dash' || it.dash === 'dashed' ? ' stroke-dasharray="6 4"' : it.dash === 'dot' || it.dash === 'sysDot' || it.dash === 'dotted' ? ' stroke-dasharray="1.5 3"' : ''
-        // A path drawn as text (an equation) says so before its fill, for dark pages (pageColors.ts).
-        out += `<svg class="pa" style="left:${n(it.x)}px;top:${n(it.y)}px">${it.ink ? `<path class="ik" fill="${esc(it.fill ?? 'none')}" d="${esc(it.d)}"` : `<path d="${esc(it.d)}" fill="${esc(it.fill ?? 'none')}"`} stroke="${esc(it.stroke ?? 'none')}"${it.sw ? ` stroke-width="${n(it.sw)}"` : ''}${dash}/></svg>`
+        const dash = dashAttr(it.dash, '"')
+        const fill = esc((it.fill && tint) || it.fill || 'none')
+        const stroke = esc((it.stroke && tint) || it.stroke || 'none')
+        // A path drawn as text (an equation) says so before its fill, for dark pages (pageColors.ts), and so does one in a shadow.
+        out += `<svg class="pa" style="left:${n(it.x)}px;top:${n(it.y)}px">${it.ink || tint ? `<path class="${tint ? 'sh' : 'ik'}" fill="${fill}" d="${esc(it.d)}"` : `<path d="${esc(it.d)}" fill="${fill}"`} stroke="${stroke}"${it.sw ? ` stroke-width="${n(it.sw)}"` : ''}${dash}/></svg>`
         break
       }
       case 'group': {
+        if (it.tint && it.blur && it.items.every((p) => p.t === 'path')) {
+          out += castHtml(it, media)
+          break
+        }
         const tf: string[] = []
         if (it.rot) tf.push(`rotate(${n(it.rot)}deg)`)
         if (it.fh || it.fv) tf.push(`scale(${it.fh ? -1 : 1},${it.fv ? -1 : 1})`)
         const cls = `gr${it.clip ? ' clip' : ''}${it.id === 'hf-dim' ? ' dim' : ''}`
         const id = it.id ? ` data-id="${esc(it.id)}"` : ''
-        out += `<div class="${cls}" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px${tf.length ? `;transform:${tf.join(' ')}` : ''}"${id}>${itemsHtml(it.items, styles, media)}</div>`
+        out += `<div class="${cls}" style="left:${n(it.x)}px;top:${n(it.y)}px;width:${n(it.w)}px;height:${n(it.h)}px${tf.length ? `;transform:${tf.join(' ')}` : ''}${layerCss(it)}"${id}>${itemsHtml(it.items, styles, media, line || !!it.line, it.tint ?? tint, it.ink ? it : inked)}</div>`
         break
       }
     }
@@ -258,8 +398,8 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
 
 /**
  * Blob URLs for a document's pictures, made on first use and freed with the document. A picture
- * the web view can't show itself (a Windows metafile, a TIFF or HEIC outside Safari's engine) is
- * converted first: until it is, it has no URL, and `late` runs when it arrives so the document
+ * the web view can't show itself (a Windows metafile, a TIFF or HEIC outside Safari's engine) or that's
+ * recolored is converted first: until it is, it has no URL, and `late` runs when it arrives so the document
  * draws it.
  */
 const DEFAULT_MEDIA_MAX_BYTES = 64 * 1024 * 1024
@@ -346,7 +486,8 @@ export class MediaCache {
     }
     const done = this.converted.get(id)
     if (done instanceof Promise) return undefined
-    const m = done ?? this.read(id)
+    const { id: from, recolor } = pictureOf(id)
+    const m = done ?? (isShadow(id) ? shadowPicture(id) : this.read(from))
     if (!m) {
       if (this.pinDepth === 0) {
         this.lastActive.clear()
@@ -354,8 +495,8 @@ export class MediaCache {
       }
       return undefined
     }
-    if (done === undefined && needsWebPicture(pictureFormat(m.bytes, m.type))) {
-      this.convert(id, m)
+    if (done === undefined && (recolor || needsWebPicture(pictureFormat(m.bytes, m.type)))) {
+      this.convert(id, m, recolor)
       return undefined
     }
     const size = m.bytes.byteLength
@@ -433,6 +574,13 @@ export class MediaCache {
     }
   }
 
+  /** The URL of a picture to show beside what the last pass drew, whose own stay as they are. */
+  beside = (id: string): string | undefined =>
+    this.withPinned(() => {
+      for (const shown of this.lastActive) this.pinned.add(shown)
+      return this.url(id)
+    })
+
   /** The picture a URL from here shows, and its size when it's known: for making a smaller copy. */
   source(url: string): { id: string; blob: Blob; width?: number; height?: number } | undefined {
     for (const [id, entry] of this.urls) if (entry.url === url) return { id, ...entry }
@@ -461,7 +609,8 @@ export class MediaCache {
     const ids: string[] = []
     const walk = (list: readonly PaintItem[]) => {
       for (const it of list) {
-        if (it.t === 'image') ids.push(it.media)
+        const media = mediaOf(it)
+        if (media) ids.push(media)
         else if (it.t === 'group') walk(it.items)
       }
     }
@@ -488,9 +637,11 @@ export class MediaCache {
     return ids
   }
 
-  private convert(id: string, m: { bytes: Uint8Array; type: string }) {
-    const job = import('../lib/images/decode')
-      .then(({ webPicture }) => webPicture(m.bytes, m.type))
+  private convert(id: string, m: { bytes: Uint8Array; type: string }, recolor?: string) {
+    // A recolored one takes the page's thread a few milliseconds, which the slides being drawn need first.
+    const turn = recolor && typeof requestIdleCallback === 'function' ? new Promise((done) => requestIdleCallback(done, { timeout: 200 })) : null
+    const job = Promise.all([import('../lib/images/decode'), turn])
+      .then(([{ recolorPicture, webPicture }]) => (recolor ? recolorPicture(m.bytes, m.type, recolor) : webPicture(m.bytes, m.type)))
       .catch(() => null)
       .then((shown) => {
         if (this.disposed || this.converted.get(id) !== job) return

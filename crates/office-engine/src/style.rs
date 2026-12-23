@@ -36,6 +36,20 @@ pub struct TextStyle {
     pub rtl: bool,
     /// Extra space after each character, in pixels.
     pub letter_spacing: f64,
+    /// A shadow behind the text, which the layer that lays the text out draws.
+    pub shadow: Option<Shadow>,
+    /// What else its letters are drawn with, as the layer that lays the text out numbers it. 0 is
+    /// nothing: the color alone.
+    pub look: u32,
+}
+
+/// A shadow behind text: how far it falls, its blur's standard deviation, and its color.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Shadow {
+    pub dx: f64,
+    pub dy: f64,
+    pub blur: f64,
+    pub color: Rgba,
 }
 
 /// The size superscript and subscript text is drawn at, relative to the text around it (Word's).
@@ -69,6 +83,8 @@ impl TextStyle {
             full_px,
             rtl: props.rtl == Some(true),
             letter_spacing: 0.0,
+            shadow: None,
+            look: 0,
         }
     }
 
