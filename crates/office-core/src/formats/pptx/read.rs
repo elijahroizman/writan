@@ -173,8 +173,8 @@ fn read_frame(el: &Element, rels: &PartRels, doc: &mut Document) -> Frame {
         // Newer charts sit in mc:Choice alongside a fallback picture.
         if super::chart_element(el).is_some() {
             frame.shape.xfrm = el.descendant(ns::P, "xfrm").map(Xfrm::parse);
-        } else if let Some(old) = el.child(ns::MC, "Fallback").and_then(|f| f.elements().next()) {
-            frame.shape.xfrm = super::xfrm(old).map(Xfrm::parse);
+        } else {
+            frame.shape.xfrm = super::raw_box(el);
         }
         frame.content = FrameContent::Raw { xml: el.clone(), chart_part: None, edits: Vec::new() };
         return frame;

@@ -9,6 +9,7 @@ mod write;
 pub use read::{diagram_frames, read, read_part_frames, read_single_slide, shape_frame};
 pub use write::write;
 
+use crate::drawing::Xfrm;
 use crate::opc::{rels::kind, Package};
 use crate::xml::{ns, Element};
 
@@ -44,6 +45,12 @@ pub fn chart_element_mut(frame: &mut Element) -> Option<&mut Element> {
 /// Where a shape of any kind says it is: in its own `xfrm`, or its properties'.
 fn xfrm(shape: &Element) -> Option<&Element> {
     shape.elements().find_map(|e| if e.local == "xfrm" { Some(e) } else { e.child(ns::A, "xfrm") })
+}
+
+/// The box of an object kept as markup: of the picture shown for it, when it's wrapped with one.
+fn raw_box(xml: &Element) -> Option<Xfrm> {
+    let shown = if xml.in_ns(ns::MC) { xml.child(ns::MC, "Fallback")?.elements().next()? } else { xml };
+    xfrm(shown).map(Xfrm::parse)
 }
 
 fn xfrm_mut(shape: &mut Element) -> Option<&mut Element> {
