@@ -7,17 +7,22 @@
 //! own color and `w` white. In a path, `O` is an ellipse: its center and how far it goes across and
 //! down. `=` before a color is a band all around instead, from and to so far in from the outside. What
 //! follows `^` goes in the top left corner, and turned in the others.
+//!
+//! A document can have pictures of its own for a side and its corners instead (`r:id`, `r:topLeft`…).
 
 use office_engine::display::{r, Item};
 
 const TABLE: &str = include_str!("border_art.dat");
 
-/// A side's art: its name, how wide it is, and its color.
+/// A side's art: its name, how wide it is, and its color. Pictures of the document's own (`own`) go before
+/// the one by that name: the side's, and those of the corners it starts and ends with, each with how many
+/// times as wide as high it is. A corner without one has the side's.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Art {
     pub(super) name: String,
     pub(super) size: f64,
     pub(super) color: String,
+    pub(super) own: [Option<(String, f64)>; 3],
 }
 
 /// A tile on the page: its middle, its size there, and how many quarters it's turned.
@@ -37,22 +42,36 @@ pub(super) fn paint(sides: &[Option<Art>; 4], (x0, y0, x1, y1): (f64, f64, f64, 
         // (Sides alike are drawn as one.)
         let Some(art) = art.as_ref().filter(|a| !sides[..i].iter().flatten().any(|b| b == *a)) else { continue };
         let of = |i: usize| sides[i].as_ref() == Some(art);
-        let line = TABLE.lines().find(|l| l[1..].split('|').next() == Some(&art.name))?;
+        let line = match TABLE.lines().find(|l| l[1..].split('|').next() == Some(&art.name)) {
+            Some(line) => line,
+            // (Word shows nothing for one of the document's own that isn't there.)
+            None if art.name == "custom" || art.own.iter().any(Option::is_some) => "*",
+            None => return None,
+        };
+        let [own, ends @ ..] = &art.own;
         let (line, corner) = line.split_once('^').map_or((line, None), |(l, c)| (l, Some(c)));
         let pattern = line.starts_with('~');
         let (mut tiles, mut corners) = (Vec::new(), Vec::new());
         for i in (0..4).filter(|&i| of(i)) {
             let across = i % 2 == 0;
+            // (A corner can have a picture where no side goes down from it.)
+            let end = |wide: f64, k: usize| if wide == 0.0 && ends[k].is_some() { art.size } else { wide };
+            let (left, right) = (end(left, 0), end(right, 1));
             let (from, to) = if across { (x0 + left, x1 - right) } else { (y0 + top, y1 - bottom) };
             let room = (to - from).max(0.0);
+            let whole = match own {
+                Some((_, ratio)) if across => art.size * ratio,
+                Some((_, ratio)) => art.size / ratio,
+                None => art.size,
+            };
             // As many as fit, each a little longer in a pattern and with a little room around it otherwise.
-            let count = if pattern { (room / art.size).round().max(1.0) } else { (room / art.size).floor() };
+            let count = if pattern && own.is_none() { (room / whole).round().max(1.0) } else { (room / whole).floor() };
             let step = room / count.max(1.0);
             let half = art.size / 2.0;
             let line = [y0 + half, x1 - half, y1 - half, x0 + half][i];
             for n in 0..count as usize {
                 let at = from + (n as f64 + 0.5) * step;
-                let long = if pattern { step } else { art.size };
+                let long = if pattern && own.is_none() { step } else { whole };
                 tiles.push(Tile {
                     middle: if across { (at, line) } else { (line, at) },
                     size: if across { (long, art.size) } else { (art.size, long) },
@@ -60,12 +79,21 @@ pub(super) fn paint(sides: &[Option<Art>; 4], (x0, y0, x1, y1): (f64, f64, f64, 
                 });
             }
             // A corner goes with the side across the page.
-            for (turn, x, wide) in [(if i == 0 { 0 } else { 3 }, x0, left), (if i == 0 { 1 } else { 2 }, x1, right)] {
+            let turns = if i == 0 { [0, 1] } else { [3, 2] };
+            for (k, x, wide) in [(0, x0, left), (1, x1, right)] {
                 if across && wide > 0.0 {
-                    let middle = (if x == x0 { x + wide / 2.0 } else { x - wide / 2.0 }, line);
+                    let (turn, middle) = (turns[k], (if k == 0 { x + wide / 2.0 } else { x - wide / 2.0 }, line));
+                    if let Some((media, _)) = ends[k].as_ref().or(own.as_ref()) {
+                        out.push(picture(media, middle, (wide, art.size)));
+                        continue;
+                    }
                     corners.push(Tile { middle, size: (wide, art.size), turn: if pattern { turn } else { 0 } });
                 }
             }
+        }
+        if let Some((media, _)) = own {
+            out.extend(tiles.iter().map(|t| picture(media, t.middle, t.size)));
+            continue;
         }
         if corner.is_none() {
             tiles.append(&mut corners);
@@ -91,6 +119,11 @@ pub(super) fn paint(sides: &[Option<Art>; 4], (x0, y0, x1, y1): (f64, f64, f64, 
         }
     }
     Some(out)
+}
+
+fn picture(media: &str, middle: (f64, f64), size: (f64, f64)) -> Item {
+    let (x, y) = (r(middle.0 - size.0 / 2.0), r(middle.1 - size.1 / 2.0));
+    Item::Image { x, y, w: r(size.0), h: r(size.1), media: media.to_string(), crop: None, id: None }
 }
 
 /// One layer of a tile, everywhere it goes, as one path.

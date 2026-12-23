@@ -354,6 +354,9 @@ pub struct ParaSpec {
     /// Where it goes on in another column, from its first line's top, how wide that one is, and from where in
     /// the text what's anchored goes there. What it goes around before isn't in the way there.
     pub columns: Vec<(f64, f64, u32)>,
+    /// The drawings that stay in the columns before when their line goes on in the next, by index: what their
+    /// place counts from, and where the page they're on is.
+    pub stays: Vec<(usize, f64, f64)>,
     /// Small text over some of the [`ItemKind::Atomic`] items.
     pub rubies: Vec<Ruby>,
 }
@@ -404,6 +407,7 @@ impl ParaSpec {
             floats: false,
             around: Vec::new(),
             columns: Vec::new(),
+            stays: Vec::new(),
             rubies: Vec::new(),
         }
     }
@@ -454,6 +458,9 @@ impl ParaSpec {
         (self.beside.map(|(n, w)| (n, w.to_bits())), self.floats).hash(&mut h);
         for g in &self.around {
             ([g.x.0, g.x.1, g.y.0, g.y.1].map(f64::to_bits), g.table, g.at, g.after).hash(&mut h);
+        }
+        for (i, at, page) in &self.stays {
+            (i, at.to_bits(), page.to_bits()).hash(&mut h);
         }
         for (y, w, at) in &self.columns {
             (y.to_bits(), w.to_bits(), at).hash(&mut h);
@@ -595,7 +602,7 @@ pub struct ParaLayout {
     /// placed from the paragraph's top: the lines as they were before text moved out of their way.
     pub anchor_lines: Vec<(usize, f64)>,
     /// And where each of those counts from for the page it goes on.
-    page_tops: Vec<f64>,
+    pub(crate) page_tops: Vec<f64>,
 }
 
 /// What laying out needs: the host's measurer, the engine's cache in front of it, and the styles.
@@ -709,9 +716,12 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
         // (Without what floats there, its line can end up above the column it goes on in.)
         let starts = if f.from_line { f.at } else { line.start };
         let start = spec.columns.iter().rev().find(|c| c.2 <= starts).map_or(f64::MIN, |c| c.0);
-        let top = top.max(start);
+        let (mut top, mut page_top) = (top.max(start), if f.from_line { line.page_from.max(start) } else { top.max(start) });
+        if let Some(&(_, at, page)) = spec.stays.iter().find(|s| s.0 == i) {
+            (top, page_top) = (at, page);
+        }
         anchor_lines.push((i, top));
-        page_tops.push(if f.from_line { line.page_from.max(start) } else { top });
+        page_tops.push(page_top);
         let after = before.part_start(on).checked_sub(1).map_or(0, |k| before.lines[k].end);
         gaps.extend(own(&f.down(top), after, top));
     }
