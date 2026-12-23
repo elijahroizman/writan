@@ -194,20 +194,28 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: Styles
         ctx.font = style.font
         ctx.fontKerning = 'normal'
         ;(ctx as CanvasRenderingContext2D & { fontVariantCaps?: string }).fontVariantCaps = style.smallCaps ? 'small-caps' : 'normal'
-        ;(ctx as CanvasRenderingContext2D & { wordSpacing?: string }).wordSpacing = it.ws ? `${it.ws}px` : '0px'
-        ;(ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = `${style.letterSpacing ?? 0}px`
+        // The space between letters and words isn't stretched with them.
+        const scale = style.scale ?? 1
+        ;(ctx as CanvasRenderingContext2D & { wordSpacing?: string }).wordSpacing = it.ws ? `${it.ws / scale}px` : '0px'
+        ;(ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = `${(style.letterSpacing ?? 0) / scale}px`
         ctx.direction = it.rtl ? 'rtl' : 'ltr'
-        const width = ctx.measureText(it.text).width
+        const width = ctx.measureText(it.text).width * scale
         // With rtl, canvas measures from the right; the editor places the run's left edge at x.
         const left = it.x
         const x = it.rtl ? it.x + width : it.x
         ctx.textAlign = it.rtl ? 'right' : 'left'
-        if (style.background) {
-          ctx.fillStyle = style.background
-          ctx.fillRect(left, baseline - ascent, width, ascent + descent)
+        ctx.fillStyle = ctx.strokeStyle = ink ?? style.color
+        ctx.lineWidth = style.outline ?? 1
+        ctx.save()
+        // A gradient would move along, so only what's stretched is drawn from a place of its own.
+        if (scale !== 1) {
+          ctx.translate(x, baseline)
+          ctx.scale(scale, 1)
         }
-        ctx.fillStyle = ink ?? style.color
-        ctx.fillText(it.text, x, baseline)
+        const at = scale === 1 ? ([x, baseline] as const) : ([0, 0] as const)
+        if (style.outline) ctx.strokeText(it.text, ...at)
+        else ctx.fillText(it.text, ...at)
+        ctx.restore()
         const deco = style.decoration ?? ''
         if (deco.includes('underline') || deco.includes('line-through')) {
           const thick = Math.max(1, (ascent + descent) / 18)

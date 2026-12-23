@@ -10,7 +10,7 @@ use office_engine::edit::{self, Edit, Splice};
 use office_engine::flow::ParaBox;
 use office_engine::measure::Measurer;
 use office_engine::para::{self, Ctx, LineEnd};
-use office_engine::pos::{self, Path, Pos, Selection};
+use office_engine::pos::{self, Path, Pos, Press, Selection};
 use office_engine::text;
 use serde::Deserialize;
 
@@ -131,6 +131,7 @@ impl WordView {
         self.pending = None;
         self.goal_x = None;
         self.caret_near = None;
+        self.pressed = None;
         self.history.seal();
     }
 
@@ -182,6 +183,7 @@ impl WordView {
                 // into adjacent punctuation via word selection.
                 if let Some(sel) = self.image_at(host, page, x, y) {
                     self.set_selection(sel);
+                    self.pressed = Some(Press::new(self.sel.clone(), 1));
                     return true;
                 }
                 let (a, b) = para::word_at(&flat.text, at.offset);
@@ -195,12 +197,14 @@ impl WordView {
                 // A picture under the pointer is selected whole.
                 if let Some(sel) = self.image_at(host, page, x, y) {
                     self.set_selection(sel);
+                    self.pressed = Some(Press::new(self.sel.clone(), 1));
                     return true;
                 }
                 self.set_selection(Selection::caret(at));
                 self.caret_near = Some((page, x));
             }
         }
+        self.pressed = Some(Press::new(self.sel.clone(), count));
         true
     }
 
@@ -265,8 +269,8 @@ impl WordView {
     /// Drags the selection's focus to a point.
     pub fn drag(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) {
         if let Some(at) = self.hit(host, page, x, y) {
-            let anchor = self.sel.anchor.clone();
-            self.sel = Selection { anchor, focus: at };
+            let text = pos::para(self.blocks(self.story), &at.path).map(|p| text::flat(p).text).unwrap_or_default();
+            self.sel = Press::drag(&mut self.pressed, &self.sel, at, &text);
             self.caret_near = None;
             self.pending = None;
         }

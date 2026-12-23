@@ -252,7 +252,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
           // Until it moves, a double-click keeps the word it picked.
           if (!d.moved && Math.hypot(p.x - d.x0, p.y - d.y0) * px <= 3) break
           if (!d.moved) setDrag({ ...d, moved: true })
-          run({ cmd: 'textClick', x: p.x, y: p.y, extend: true, count: 1 })
+          run({ cmd: 'textDrag', x: p.x, y: p.y })
           break
       }
     }
@@ -276,7 +276,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
       else if (d.kind === 'marquee' && (Math.abs(d.x1 - d.x0) > 2 || Math.abs(d.y1 - d.y0) > 2)) run({ cmd: 'selectIn', x0: d.x0, y0: d.y0, x1: d.x1, y1: d.y1, additive: d.additive })
       else if (d.kind === 'text' && d.moved) {
         const p = toSlide(e.clientX, e.clientY)
-        run({ cmd: 'textClick', x: p.x, y: p.y, extend: true, count: 1 })
+        run({ cmd: 'textDrag', x: p.x, y: p.y })
       }
     }
     window.addEventListener('mousemove', move)

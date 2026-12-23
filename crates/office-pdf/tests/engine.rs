@@ -101,7 +101,7 @@ fn word_pages_and_transformed_safe_links() {
         ],
         json!([
             {"font":"bold italic 14.67px \"Calibri\", \"Carlito\", sans-serif","color":"#123","ascent":8,"descent":2},
-            {"font":"16px Calibri","color":"#222", "smallCaps":true,"shift":2,"decoration":"underline wavy", "background":"yellow"},
+            {"font":"16px Calibri","color":"#222", "smallCaps":true,"shift":2,"decoration":"underline wavy"},
             {"font":"12px Calibri","color":"black","decoration":"line-through underline dashed"},
             {"font":"12px Calibri","color":"black","decoration":"underline dotted"},
         ]),
@@ -136,6 +136,24 @@ fn word_pages_and_transformed_safe_links() {
     let coords: Vec<_> = link.get(b"Rect").unwrap().as_array().unwrap().iter().map(|o| o.as_float().unwrap()).collect();
     assert_eq!(coords, [123.375, 84.625, 135.875, 133.375]);
     assert_eq!(inspect_pdf(&bytes).unwrap().annotation_count, 2);
+}
+
+#[test]
+fn wide_and_outlined_text() {
+    let mut wide = text(10., 20., 0, "Wide");
+    wide["w"] = json!(0);
+    let input = doc(
+        vec![page(json!([wide, text(10., 50., 1, "Hollow")]))],
+        json!([
+            {"font":"16px Calibri","color":"#000","scale":1.5},
+            {"font":"16px Calibri","color":"#c00","outline":0.67},
+        ]),
+    );
+    let pdf = loaded(&render_document_to_pdf(&input, &HashMap::new(), &fonts()).unwrap());
+    let operations = ops(&pdf, pdf.get_pages()[&1]);
+    let number = |o: &Operation| o.operands[0].as_float().unwrap();
+    assert!(operations.iter().any(|o| o.operator == "Tz" && (number(o) - 150.).abs() < 0.01), "drawn half as wide again");
+    assert!(operations.iter().any(|o| o.operator == "Tr" && number(o) == 1.), "drawn as outlines");
 }
 
 #[test]

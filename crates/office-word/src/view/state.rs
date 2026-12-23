@@ -62,6 +62,8 @@ pub struct WordState {
     pub math_tag: Option<String>,
     /// Edits are recorded as tracked changes.
     pub tracking: bool,
+    /// Tracked changes have been made here with no name to sign them (see `set_author`).
+    pub unsigned: bool,
     /// Tracked changes show with their marks (not as the text would be with them accepted).
     pub markup: bool,
 }
@@ -150,6 +152,7 @@ impl WordView {
             note: self.editing_note(),
             link: self.link(),
             tracking: self.tracking(),
+            unsigned: !self.unsigned.borrow().is_empty(),
             markup: self.markup_shown(),
             ..Default::default()
         };

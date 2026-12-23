@@ -17,6 +17,7 @@ mod paginate;
 pub mod parts;
 mod resolve;
 mod state;
+mod style_ref;
 mod toc;
 mod track;
 
@@ -120,7 +121,10 @@ pub struct SplitParagraph {
 #[derive(Clone, Debug)]
 pub struct Page {
     pub section: usize,
+    /// Its place in the document, from 1.
     pub number: u32,
+    /// The number it shows, which sections can start afresh.
+    pub shown: u32,
     pub width: f64,
     pub height: f64,
     /// The stretch of the section's flow on this page.
@@ -224,6 +228,10 @@ pub struct WordView {
     /// Where the caret was clicked (page, x), for drawing it on that side of a change of text
     /// direction, where one offset shows in two places.
     pub(crate) caret_near: Option<(usize, f64)>,
+    /// See `index_styles`.
+    pub(crate) style_index: style_ref::StyleRefs,
+    /// The click a drag carries on from.
+    pub(crate) pressed: Option<pos::Press>,
     pub(crate) saved: u64,
     pub(crate) stale: bool,
     /// Styles the host has been sent.
@@ -275,6 +283,9 @@ pub struct WordView {
     pub(crate) external_steps: Vec<String>,
     /// Whose edits these are, for the tracked changes they make (see `track`).
     pub(crate) author: String,
+    /// The tracked changes made here with no name to sign them, by id, lowest first, until there's
+    /// one.
+    pub(crate) unsigned: std::cell::RefCell<Vec<u64>>,
     /// The time now, for the tracked changes edits make; the host sets it.
     pub(crate) now: Option<String>,
     /// A document setting outside the undo history (tracking changes) changed since saving.
@@ -774,6 +785,8 @@ impl WordView {
             pending: None,
             goal_x: None,
             caret_near: None,
+            style_index: Default::default(),
+            pressed: None,
             saved: 0,
             stale: true,
             styles_sent: 0,
@@ -800,6 +813,7 @@ impl WordView {
             comments: None,
             external_steps: Vec::new(),
             author: String::new(),
+            unsigned: Default::default(),
             now: None,
             settings_changed: false,
             next_change_id: Default::default(),
@@ -860,6 +874,7 @@ impl WordView {
                 self.unrecorded = true;
             }
             StoryId::Story(i) => {
+                self.style_index = Default::default();
                 self.pagination_cache.pages.clear();
                 self.pagination_cache.endnotes = None;
                 self.story_cache.invalidate_header(i);
@@ -1165,6 +1180,14 @@ impl WordView {
             (Some(refs), None) if dirty == Dirty::Clean => refs,
             _ => (0..body.len() as u32).filter(|&i| paginate::block_has_note_ref(&body[i as usize])).collect(),
         });
+        let edited = match dirty {
+            // Sections came or went, and with them headers and chapter numbers.
+            _ if !reusable => None,
+            Dirty::Clean => Some((0..0, 0)),
+            Dirty::Blocks { first, end, delta, .. } => Some((first..end, delta)),
+            Dirty::Full => None,
+        };
+        same_pagination &= !self.index_styles(edited);
         let t_flow = timing::now();
         if same_pagination {
             if let Some(span) = body_dirty_span {
@@ -1448,62 +1471,19 @@ impl WordView {
         {
             self.story_cache.header_misses += 1;
         }
-        let WordView { doc, extras, measure, styles, cache, specs, .. } = self;
-        let Some(blocks) = word(doc).and_then(|wd| wd.headers.get(i)).map(|s| s.blocks.as_slice()) else {
-            return 0.0;
-        };
-        let dynamic = blocks_have_page_fields(blocks);
-        let labels = HashMap::new();
-        let mut ctx = Ctx { host, measure, styles };
-        let mut r = WordResolver {
-            doc,
-            extras,
-            story: blocks,
-            labels: &labels,
-            label_prefix: &[],
-            fields: Some(PageFields { page: 1, pages: 1, format: "decimal" }),
-            note: None,
-            grid: None,
-            specs,
-        };
-        let flow = flow::layout(&mut ctx, cache, &mut r, blocks, &[], width);
+        let fields =
+            PageFields { page: 1, pages: 1, section_pages: 1, format: "decimal", chapter: "", styles: &self.style_index.longest(i) };
+        let Some((flow, dynamic)) = self.lay_story(host, i, width, fields) else { return 0.0 };
         let height = flow.height;
         let static_flow = (!dynamic).then(|| std::sync::Arc::new(flow));
         self.story_cache.insert_header(key, height, static_flow);
         height
     }
 
-    /// The number a page shows and how it's written: counted through the document, except where a
-    /// section starts its own.
-    pub(crate) fn page_shown(&self, page: usize) -> (u32, &'static str) {
-        let (mut number, mut section) = (0, usize::MAX);
-        for p in &self.pages[..=page.min(self.pages.len() - 1)] {
-            let start = if p.section == section { None } else { self.sections[p.section].section.page_start };
-            number = start.unwrap_or(number + 1);
-            section = p.section;
-        }
-        let format = self.sections[section].section.page_format.as_deref().unwrap_or("decimal");
-        (number, crate::numbering::FORMATS.into_iter().find(|f| *f == format).unwrap_or("decimal"))
-    }
-
-    /// A header or footer laid out for a page (its fields show that page's number).
-    /// Static headers/footers (no page fields) reuse the cached `FlowLayout` across all pages.
-    pub(crate) fn story_flow(&mut self, host: &mut dyn Measurer, story: usize, page: usize) -> Option<std::sync::Arc<FlowLayout>> {
-        let p = self.pages.get(page)?;
-        let width = emu_px(self.sections[p.section].section.text_width()).max(24.0);
-        let (number, format) = self.page_shown(page);
-        let fields = PageFields { page: number, pages: self.pages.len() as u32, format };
-        let key = (story, width.to_bits());
-        let tick = self.story_cache.next_tick();
-        if let Some(entry) = self.story_cache.headers.get_mut(&key) {
-            entry.last_used = tick;
-            if let Some(ref flow) = entry.static_flow {
-                return Some(flow.clone());
-            }
-        }
+    /// Lays out a header or footer with its fields as given. Says whether it has any.
+    fn lay_story(&mut self, host: &mut dyn Measurer, story: usize, width: f64, fields: PageFields) -> Option<(FlowLayout, bool)> {
         let WordView { doc, extras, measure, styles, cache, specs, .. } = self;
         let blocks = word(doc)?.headers.get(story)?.blocks.as_slice();
-        let dynamic = blocks_have_page_fields(blocks);
         let labels = HashMap::new();
         let mut ctx = Ctx { host, measure, styles };
         let mut r = WordResolver {
@@ -1517,7 +1497,44 @@ impl WordView {
             grid: None,
             specs,
         };
-        let flow = std::sync::Arc::new(flow::layout(&mut ctx, cache, &mut r, blocks, &[], width));
+        Some((flow::layout(&mut ctx, cache, &mut r, blocks, &[], width), blocks_have_page_fields(blocks)))
+    }
+
+    /// The number a page shows and how it's written: counted through the document, except where a
+    /// section starts its own.
+    pub(crate) fn page_shown(&self, page: usize) -> (u32, &'static str) {
+        let p = &self.pages[page.min(self.pages.len() - 1)];
+        let format = self.sections[p.section].section.page_format.as_deref().unwrap_or("decimal");
+        (p.shown, crate::numbering::FORMATS.into_iter().find(|f| *f == format).unwrap_or("decimal"))
+    }
+
+    /// A header or footer laid out for a page (its fields show that page's number).
+    /// Static headers/footers (no page fields) reuse the cached `FlowLayout` across all pages.
+    pub(crate) fn story_flow(&mut self, host: &mut dyn Measurer, story: usize, page: usize) -> Option<std::sync::Arc<FlowLayout>> {
+        let p = self.pages.get(page)?;
+        let width = emu_px(self.sections[p.section].section.text_width()).max(24.0);
+        let (number, format) = self.page_shown(page);
+        let section = p.section;
+        let key = (story, width.to_bits());
+        let tick = self.story_cache.next_tick();
+        if let Some(entry) = self.story_cache.headers.get_mut(&key) {
+            entry.last_used = tick;
+            if let Some(ref flow) = entry.static_flow {
+                return Some(flow.clone());
+            }
+        }
+        let style_refs = self.style_refs(story, page);
+        let chapter = self.chapter(page).unwrap_or_default();
+        let fields = PageFields {
+            page: number,
+            pages: self.pages.len() as u32,
+            section_pages: self.pages.iter().filter(|p| p.parts().any(|part| part.section == section)).count() as u32,
+            format,
+            chapter: &chapter,
+            styles: &style_refs,
+        };
+        let (flow, dynamic) = self.lay_story(host, story, width, fields)?;
+        let flow = std::sync::Arc::new(flow);
         if !dynamic {
             self.story_cache.insert_header(key, flow.height, Some(flow.clone()));
         }

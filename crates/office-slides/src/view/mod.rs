@@ -36,7 +36,7 @@ use office_engine::history::{History, Step};
 use office_engine::measure::{Measure, Measurer};
 use office_engine::merge;
 use office_engine::para::{Ctx, Styles};
-use office_engine::pos::Selection;
+use office_engine::pos::{Press, Selection};
 use serde::Serialize;
 
 use crate::Decks;
@@ -285,6 +285,8 @@ pub struct SlidesView {
     pub(crate) flat_shown: Option<(usize, u32)>,
     /// Where the up and down arrows aim while editing text.
     pub(crate) goal_x: Option<f64>,
+    /// The click in the text being edited that a drag carries on from.
+    pub(crate) pressed: Option<Press>,
     /// Formatting picked with a caret while editing, for the next text typed.
     pub(crate) pending: Option<RunProps>,
     /// Chart clipboard payloads can only refer to the deck they were copied from.
@@ -364,6 +366,7 @@ impl SlidesView {
             caret_shown: None,
             flat_shown: None,
             goal_x: None,
+            pressed: None,
             pending: None,
             chart_clipboard_scope: Default::default(),
             others_changed: false,

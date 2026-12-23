@@ -188,7 +188,7 @@ impl Effects {
         for (color, blur, m, grow) in [shadow, glow].into_iter().flatten() {
             let mut items = silhouette(&shape, grow);
             if !filled && !builds {
-                items.extend(silhouette(&text, grow));
+                items.extend(silhouette(&letters(&text), grow));
             }
             let (within, round) = rounded(&items).unzip();
             let look = Layer { tint: Some(hex(color)), blur: r(blur), alpha: solid(color.alpha), m, round, ..Default::default() };
@@ -348,6 +348,25 @@ fn extent(items: &[Item], size: &dyn Fn(u32) -> f64) -> Option<[f64; 4]> {
         }
     }
     out.filter(|b| b.iter().all(|v| v.is_finite()) && b[2] > b[0] && b[3] > b[1])
+}
+
+/// Text without the highlights behind it, which cast nothing.
+fn letters(text: &[Item]) -> Vec<Item> {
+    let mut out = Vec::with_capacity(text.len());
+    for item in text {
+        match item {
+            Item::Rect { .. } => {}
+            Item::Group { items, .. } => {
+                let mut group = item.clone();
+                if let Item::Group { items: inside, .. } = &mut group {
+                    *inside = letters(items);
+                }
+                out.push(group);
+            }
+            _ => out.push(item.clone()),
+        }
+    }
+    out
 }
 
 /// What casts a shadow: the items' shapes, `grow` pixels bigger all around. They're drawn in one

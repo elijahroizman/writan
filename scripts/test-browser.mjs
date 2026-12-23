@@ -106,6 +106,7 @@ const all = [
   'tests/stress/ui/row-header-menu.mjs',
   'tests/stress/ui/slides-clipboard.mjs',
   'tests/stress/ui/slides-chart.mjs',
+  'tests/stress/ui/word-double-click.mjs',
   'tests/stress/ui/slides-shadows.mjs',
   'tests/stress/ui/slides-looks.mjs',
   'tests/stress/ui/word-spelling.mjs',
