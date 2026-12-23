@@ -250,7 +250,7 @@ const { browser, context, page, logs } = await launch({
         case 'write_file_supports_cas':
           return true
         case 'remote_status':
-          return { name: 'laptop', allFolders: true, folders: [], machines: [{ id, name: 'bbb', kind: 'ssh' }] }
+          return { name: 'laptop', allFolders: true, folders: [], machines: sessionStorage.getItem('noServers') ? [] : [{ id, name: 'bbb', kind: 'ssh' }] }
         case 'remote_folders':
           return []
         case 'remote_events':
@@ -1023,6 +1023,24 @@ try {
     await ready(MD)
     await storedUntil((s) => !s.keys, 'the launch deletes it')
     check('or at the next launch', !(await tab(MD)).dirty)
+
+    // The last server is removed before that launch.
+    await page.evaluate(() => sessionStorage.setItem('noServers', '1'))
+    await typeMd('KEYEDIT ')
+    await storedUntil((s) => s.docs.length === 1, 'the edit is stored')
+    laptop.keys.set('f'.repeat(32), randomBytes(32))
+    await crash(MD)
+    await storedUntil((s) => s.keys === 1, 'the key nothing needs is deleted')
+    check('without servers, the key of edits that are still stored is kept', laptop.keys.has((await stored()).docs[0].key))
+    await clean()
+    await page.waitForFunction(() => !localStorage.getItem('workspace.session')?.includes('remote:'))
+    laptop.keys.set('f'.repeat(32), randomBytes(32))
+    await crash()
+    await storedUntil((s) => !s.keys, 'the launch deletes it')
+    const loaded = await page.evaluate(() => performance.getEntriesByType('resource').some((r) => r.name.includes('serverEdits')))
+    check('a launch without servers or edits deletes a key that was left, and doesn’t load the code for servers', !loaded)
+    await page.evaluate(() => sessionStorage.removeItem('noServers'))
+    await crash()
   })
 
   await part('pdf', async () => {
