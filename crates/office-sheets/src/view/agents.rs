@@ -17,8 +17,8 @@ use office_engine::merge::same;
 use office_engine::trail::{Undoes, Undone};
 
 use super::commands::{
-    adjust_formula_on, apply_row_origin, formula_references_sheet, put_cell, rename_sheet_references, sheet_origin_references_sheet,
-    sheet_references_sheet, Axis, SheetRename,
+    adjust_formula_on, apply_row_origin, clear_attr, formula_references_sheet, overlaps, put_cell, rename_sheet_references,
+    sheet_origin_references_sheet, sheet_references_sheet, shift_span, Axis, SheetRename,
 };
 use super::{CStep, SheetsView, Shift};
 
@@ -61,6 +61,16 @@ impl Shift {
     /// Where a cell from before this shift is after it: `None` for one it took out.
     pub(super) fn cell_after(&self, c: CellRef) -> Option<CellRef> {
         Shift { n: -self.n, ..*self }.cell_before(c)
+    }
+
+    /// Where a range from before this shift is after it: `None` when it's all taken out.
+    fn range_after(&self, mut r: Range) -> Option<Range> {
+        if self.rows {
+            (r.start.row, r.end.row) = shift_span(r.start.row, r.end.row, self.at, self.n, crate::MAX_ROWS)?;
+        } else {
+            (r.start.col, r.end.col) = shift_span(r.start.col, r.end.col, self.at, self.n, crate::MAX_COLS)?;
+        }
+        Some(r)
     }
 
     /// `later`, made after this shift, as if it had been made before it, and this shift as it is
@@ -167,17 +177,31 @@ pub(super) fn cell_back(was: Option<&SheetCell>, now: Option<&SheetCell>, to: Op
 }
 
 /// Undoing rows or columns deleted from a sheet, which left `base` of `to`, when it's `now`: `to`
-/// with the cells that differ now from `base`, moved to where they were. `None` when more than
-/// cells differ. `s` puts the rows or columns back.
+/// with what differs now from `base`, moved to where it was. `None` when more than cells, row
+/// heights, column widths and merges differ, or when both can't be kept. `s` puts the rows or
+/// columns back.
 pub(super) fn put_rows_back(base: &Sheet, now: &Sheet, to: &Sheet, s: Shift) -> Option<Sheet> {
-    if super::collab::pushes_off(now, s) {
-        return None;
-    }
-    let rest = |s: &Sheet| Sheet { rows: Vec::new(), ..s.clone() };
-    if !same_sheet(&rest(base), &rest(now)) || !different_rows(base, now).is_empty() {
+    // Widths are the only markup that differs without saying anything about rows or columns that move.
+    let markup = |s: &Sheet| -> Vec<String> {
+        let all = s.origin.get().into_iter().flat_map(Element::elements);
+        all.filter(|e| !matches!(&*e.local, "cols" | "sheetData")).map(Element::to_xml_string).collect()
+    };
+    let rest = |s: &Sheet| Sheet { rows: Vec::new(), merges: Vec::new(), origin: Origin::default(), ..s.clone() };
+    if super::collab::pushes_off(now, s) || !same_sheet(&rest(base), &rest(now)) || markup(base) != markup(now) {
         return None;
     }
     let mut out = to.clone();
+    let mut kept = 0;
+    out.origin = merge_markup(&base.origin, &to.origin, &now.origin, &mut kept);
+    if kept > 0 {
+        return None;
+    }
+    for (row, _, height) in different_rows(base, now) {
+        let to = s.cell_after(CellRef::new(row, 0))?.row;
+        // What a row's markup says about where it is only holds where it was.
+        let height = height.map(|o| if to == row { o } else { clear_attr(&o, "r") });
+        apply_row_origin(&mut out, to, height.as_ref());
+    }
     for at in different_cells(base, now) {
         let mut cell = now.cell(at).cloned();
         if let Some(c) = &mut cell {
@@ -194,7 +218,46 @@ pub(super) fn put_rows_back(base: &Sheet, now: &Sheet, to: &Sheet, s: Shift) -> 
         }
         put_cell(&mut out, to, cell);
     }
+    out.merges = merges_back(&base.merges, &now.merges, &to.merges, |m| Shift { n: -s.n, ..s }.range_after(m), |m| s.range_after(m))?;
+    // Merged cells show only the first: nothing may end up under them.
+    let under = covered(to);
+    covered(&out).is_subset(&under).then_some(out)
+}
+
+/// The merged cells `to`, of which deleted rows or columns left `base`, with what someone did to those:
+/// `now`. `left` tells what was left of one, and `back` where one of theirs is with the rows or columns
+/// back. `None` when one of theirs runs into one that's there again.
+pub(super) fn merges_back(
+    base: &[Range],
+    now: &[Range],
+    to: &[Range],
+    left: impl Fn(Range) -> Option<Range>,
+    back: impl Fn(Range) -> Option<Range>,
+) -> Option<Vec<Range>> {
+    let apart = |m: &Range| left(*m).is_some_and(|m| base.contains(&m) && !now.contains(&m));
+    let mut out: Vec<Range> = to.iter().filter(|m| !apart(m)).copied().collect();
+    for m in now.iter().filter(|m| !base.contains(m)) {
+        let m = back(*m)?;
+        if out.iter().any(|o| overlaps(o, &m)) {
+            return None;
+        }
+        out.push(m);
+    }
     Some(out)
+}
+
+/// The cells with something in them that merged cells hide.
+fn covered(s: &Sheet) -> BTreeSet<CellRef> {
+    let mut out = BTreeSet::new();
+    for m in &s.merges {
+        let from = s.rows.partition_point(|r| r.index < m.start.row);
+        for r in s.rows[from..].iter().take_while(|r| r.index <= m.end.row) {
+            let filled = r.cells.iter().filter(|c| crate::cell_has_formula(c) || !c.value.is_empty());
+            let here = filled.filter(|c| (m.start.col..=m.end.col).contains(&c.col)).map(|c| CellRef::new(r.index, c.col));
+            out.extend(here.filter(|at| *at != m.start));
+        }
+    }
+    out
 }
 
 /// What's typed in a cell, when it's not a formula, to compare.
@@ -246,7 +309,7 @@ pub(super) fn same_sheet(a: &Sheet, b: &Sheet) -> bool {
 /// A person's change to a sheet's markup, `base` to `theirs`, made to `ours`: column widths,
 /// conditional formatting and the like each as a whole. `kept` counts those that hold something of
 /// the agent's too.
-fn merge_markup(base: &Origin, ours: &Origin, theirs: &Origin, kept: &mut usize) -> Origin {
+pub(super) fn merge_markup(base: &Origin, ours: &Origin, theirs: &Origin, kept: &mut usize) -> Origin {
     if same_origin(ours, base) || same_origin(ours, theirs) {
         return theirs.clone();
     }
