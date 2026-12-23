@@ -42,8 +42,10 @@ use serde::Serialize;
 use crate::Decks;
 pub use chart::data::ChartInfo;
 pub use commands::{LinkedCell, RangeBoxes, TextOverlay, TextPatch, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
-pub use draw::{paint_diagram, Boxed};
+pub use draw::{paint_chart, paint_diagram, paint_shape, Boxed, ShapeArt};
 pub use elements::{Element, SlideInfo};
+pub use graphics::Graphics;
+pub use text::Body as ShapeText;
 pub use wordart::{Answer as OutlineAnswer, Request as OutlineRequest};
 
 /// Text being edited in a frame: which frame (and table cell), and the selection in its text.

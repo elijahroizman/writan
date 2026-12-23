@@ -1,0 +1,376 @@
+//! VML, the drawing markup of Word 2007 and earlier (`w:pict`), read into the DrawingML that newer
+//! Word writes for the same drawing, so both are drawn the same way. Word itself still writes VML
+//! for watermarks. Only for drawing: the document keeps its own markup.
+
+use office_core::xml::{ns, Element};
+
+/// The namespace of Word's shapes (`wps`), and of the pieces here that have no DrawingML.
+pub const WPS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
+
+/// DrawingML's names for VML's numbered shape types (`#_x0000_t202`).
+const PRESETS: &[(u32, &str)] = &[
+    (1, "rect"),
+    (2, "roundRect"),
+    (3, "ellipse"),
+    (4, "diamond"),
+    (5, "triangle"),
+    (6, "rtTriangle"),
+    (7, "parallelogram"),
+    (8, "trapezoid"),
+    (9, "hexagon"),
+    (10, "octagon"),
+    (11, "plus"),
+    (12, "star5"),
+    (13, "rightArrow"),
+    (15, "homePlate"),
+    (16, "cube"),
+    (20, "line"),
+    (32, "straightConnector1"),
+    (34, "bentConnector3"),
+    (38, "curvedConnector3"),
+    (61, "wedgeRectCallout"),
+    (62, "wedgeRoundRectCallout"),
+    (63, "wedgeEllipseCallout"),
+    (66, "leftArrow"),
+    (67, "downArrow"),
+    (68, "upArrow"),
+    (75, "rect"),
+    (85, "leftBracket"),
+    (86, "rightBracket"),
+    (87, "leftBrace"),
+    (88, "rightBrace"),
+    (109, "flowChartProcess"),
+    (110, "flowChartDecision"),
+    (202, "rect"),
+];
+
+/// Pixels in a VML length (`12pt`, `.5in`); a bare number is `unit` pixels each.
+fn length(v: &str, unit: f64) -> Option<f64> {
+    let v = v.trim();
+    let digits = v.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+'))).unwrap_or(v.len());
+    let n: f64 = v[..digits].parse().ok().filter(|n: &f64| n.is_finite())?;
+    Some(
+        n * match v[digits..].trim() {
+            "pt" => 96.0 / 72.0,
+            "in" => 96.0,
+            "cm" => 96.0 / 2.54,
+            "mm" => 96.0 / 25.4,
+            "pc" => 16.0,
+            "px" => 1.0,
+            _ => unit,
+        },
+    )
+}
+
+/// A share written as a fraction, a percentage or in 65536ths (`.5`, `50%`, `32768f`).
+fn share(v: &str) -> Option<f64> {
+    let v = v.trim();
+    if let Some(n) = v.strip_suffix('f') {
+        return n.parse::<f64>().ok().map(|n| n / 65536.0);
+    }
+    if let Some(n) = v.strip_suffix('%') {
+        return n.parse::<f64>().ok().map(|n| n / 100.0);
+    }
+    v.parse().ok()
+}
+
+fn off(v: Option<&str>) -> bool {
+    matches!(v, Some("f" | "false" | "0"))
+}
+
+/// A color as `RRGGBB`: Word adds the theme color it came from after it (`#4f81bd [3204]`).
+fn color(v: &str) -> Option<String> {
+    let v = v.split_whitespace().next()?.to_ascii_lowercase();
+    if let Some(hex) = v.strip_prefix('#') {
+        return match hex.len() {
+            6 => Some(hex.to_string()),
+            3 => Some(hex.chars().flat_map(|c| [c, c]).collect()),
+            _ => None,
+        };
+    }
+    const NAMES: &[(&str, &str)] = &[
+        ("black", "000000"),
+        ("white", "ffffff"),
+        ("window", "ffffff"),
+        ("windowtext", "000000"),
+        ("red", "ff0000"),
+        ("green", "008000"),
+        ("lime", "00ff00"),
+        ("blue", "0000ff"),
+        ("yellow", "ffff00"),
+        ("aqua", "00ffff"),
+        ("fuchsia", "ff00ff"),
+        ("silver", "c0c0c0"),
+        ("gray", "808080"),
+        ("maroon", "800000"),
+        ("olive", "808000"),
+        ("navy", "000080"),
+        ("purple", "800080"),
+        ("teal", "008080"),
+    ];
+    NAMES.iter().find(|(n, _)| *n == v).map(|(_, hex)| hex.to_string())
+}
+
+/// A shape's `style`: CSS-like declarations.
+struct Style<'a>(Vec<(&'a str, &'a str)>);
+
+impl<'a> Style<'a> {
+    fn of(el: &'a Element) -> Style<'a> {
+        let style = el.attr("style").unwrap_or("");
+        Style(style.split(';').filter_map(|d| d.split_once(':')).map(|(k, v)| (k.trim(), v.trim())).collect())
+    }
+
+    fn get(&self, key: &str) -> Option<&'a str> {
+        self.0.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
+    }
+
+    fn px(&self, key: &str) -> Option<f64> {
+        length(self.get(key)?, 1.0)
+    }
+}
+
+fn child<'a>(el: &'a Element, local: &str) -> Option<&'a Element> {
+    el.elements().find(|e| e.local == local)
+}
+
+fn emu(px: f64) -> String {
+    ((px * 9525.0).round() as i64).to_string()
+}
+
+fn a(local: &str) -> Element {
+    Element::new(ns::A, local)
+}
+
+fn solid(hex: &str, opacity: f64) -> Element {
+    let mut c = a("srgbClr").with_attr("", "val", hex.to_ascii_uppercase());
+    if opacity < 1.0 {
+        c = c.with_child(a("alpha").with_attr("", "val", ((opacity * 100_000.0) as i64).to_string()));
+    }
+    a("solidFill").with_child(c)
+}
+
+/// The drawings in a `w:pict` or `w:object`, as `wp:anchor` and `wp:inline`.
+pub fn drawings(pict: &Element) -> Vec<Element> {
+    pict.elements().filter(|e| e.local != "shapetype").filter_map(|e| drawing(e, pict)).collect()
+}
+
+/// A shape's box: its left, top, width and height.
+fn frame(shape: &Element) -> Option<(f64, f64, f64, f64)> {
+    let style = Style::of(shape);
+    let first = |a: &str, b: &str| style.px(a).or_else(|| style.px(b)).unwrap_or(0.0);
+    if let Some(((x1, y1), (x2, y2))) = ends(shape) {
+        return Some((x1.min(x2), y1.min(y2), (x2 - x1).abs(), (y2 - y1).abs()));
+    }
+    Some((first("margin-left", "left"), first("margin-top", "top"), style.px("width")?, style.px("height")?))
+}
+
+/// A line's ends, which it has instead of a box.
+fn ends(shape: &Element) -> Option<((f64, f64), (f64, f64))> {
+    let point = |k: &str| {
+        let (x, y) = shape.attr(k)?.split_once(',')?;
+        Some((length(x, 1.0)?, length(y, 1.0)?))
+    };
+    (shape.local == "line").then(|| (point("from").unwrap_or_default(), point("to").unwrap_or_default()))
+}
+
+fn drawing(shape: &Element, pict: &Element) -> Option<Element> {
+    let style = Style::of(shape);
+    let ends = ends(shape);
+    let (x, y, w, h) = frame(shape)?;
+    let flip = style.get("flip").unwrap_or("");
+    let flips = match ends {
+        Some(((x1, y1), (x2, y2))) => (x2 < x1, y2 < y1),
+        None => (flip.contains('x'), flip.contains('y')),
+    };
+    let rotation = style.get("rotation").and_then(|r| match r.strip_suffix("fd") {
+        Some(n) => n.parse::<f64>().ok().map(|n| n / 65536.0),
+        None => r.parse::<f64>().ok(),
+    });
+    let mut xfrm = a("xfrm")
+        .with_child(a("off").with_attr("", "x", "0").with_attr("", "y", "0"))
+        .with_child(a("ext").with_attr("", "cx", emu(w)).with_attr("", "cy", emu(h)));
+    if let Some(r) = rotation.filter(|r| *r != 0.0) {
+        xfrm.set_attr("", "rot", ((r.rem_euclid(360.0) * 60_000.0) as i64).to_string());
+    }
+    for (on, k) in [(flips.0, "flipH"), (flips.1, "flipV")] {
+        if on {
+            xfrm.set_attr("", k, "1");
+        }
+    }
+    let content = if shape.local == "group" { group(shape, pict, xfrm) } else { graphic(shape, pict, &style, xfrm)? };
+    let graphic = a("graphic").with_child(a("graphicData").with_child(content));
+    let extent = Element::new(ns::WP, "extent").with_attr("", "cx", emu(w)).with_attr("", "cy", emu(h));
+    if style.get("position") != Some("absolute") {
+        return Some(Element::new(ns::WP, "inline").with_child(extent).with_child(graphic));
+    }
+    let position = |name: &str, axis: &str, offset: f64, text: &str| {
+        let from = style.get(&format!("mso-position-{axis}-relative")).unwrap_or("text");
+        let from = match from {
+            "text" => text,
+            "char" => "character",
+            "left-margin-area" => "leftMargin",
+            "right-margin-area" => "rightMargin",
+            "top-margin-area" => "topMargin",
+            "bottom-margin-area" => "bottomMargin",
+            "inner-margin-area" => "insideMargin",
+            "outer-margin-area" => "outsideMargin",
+            other => other,
+        };
+        let el = Element::new(ns::WP, name).with_attr("", "relativeFrom", from);
+        match style.get(&format!("mso-position-{axis}")).filter(|p| *p != "absolute") {
+            Some(align) => el.with_child(Element::new(ns::WP, "align").with_text(align)),
+            None => el.with_child(Element::new(ns::WP, "posOffset").with_text(emu(offset))),
+        }
+    };
+    let z = style.get("z-index").and_then(|z| z.parse::<i64>().ok()).unwrap_or(0);
+    let wrap = match child(shape, "wrap").and_then(|w| w.attr("type")) {
+        Some("square") => "wrapSquare",
+        Some("tight") => "wrapTight",
+        Some("through") => "wrapThrough",
+        Some("topAndBottom") => "wrapTopAndBottom",
+        _ => "wrapNone",
+    };
+    Some(
+        Element::new(ns::WP, "anchor")
+            .with_attr("", "behindDoc", if z < 0 { "1" } else { "0" })
+            .with_attr("", "relativeHeight", z.to_string())
+            .with_child(position("positionH", "horizontal", x, "column"))
+            .with_child(position("positionV", "vertical", y, "paragraph"))
+            .with_child(extent)
+            .with_child(Element::new(ns::WP, wrap))
+            .with_child(graphic),
+    )
+}
+
+/// A `v:group`, whose shapes are placed in units of its own (`coordorigin`, `coordsize`).
+fn group(el: &Element, pict: &Element, mut xfrm: Element) -> Element {
+    let pair = |k: &str, default: f64| {
+        let mut parts = el.attr(k).unwrap_or("").split(',').map(|v| v.trim().parse::<f64>().unwrap_or(0.0));
+        el.attr(k).map_or((default, default), |_| (parts.next().unwrap_or(0.0), parts.next().unwrap_or(0.0)))
+    };
+    let (origin, size) = (pair("coordorigin", 0.0), pair("coordsize", 1000.0));
+    // One unit is a pixel to the shapes' own reader; only their places are in units.
+    xfrm.push(a("chOff").with_attr("", "x", emu(origin.0)).with_attr("", "y", emu(origin.1)));
+    xfrm.push(a("chExt").with_attr("", "cx", emu(size.0)).with_attr("", "cy", emu(size.1)));
+    let mut out = Element::new(WPS, "wgp").with_child(Element::new(WPS, "grpSpPr").with_child(xfrm));
+    for child in el.elements().filter(|e| e.local != "shapetype") {
+        let Some((x, y, _, _)) = frame(child) else { continue };
+        let Some(mut content) =
+            drawing(child, pict).and_then(|d| d.path(ns::A, &["graphic", "graphicData"]).and_then(|g| g.elements().next().cloned()))
+        else {
+            continue;
+        };
+        if content.local == "wgp" {
+            content.local = "grpSp".into();
+        }
+        let props = content.elements_mut().find(|e| matches!(e.local.as_str(), "spPr" | "grpSpPr"));
+        if let Some(at) = props.and_then(|p| p.child_mut(ns::A, "xfrm")).and_then(|x| x.child_mut(ns::A, "off")) {
+            at.set_attr("", "x", emu(x));
+            at.set_attr("", "y", emu(y));
+        }
+        out.push(content);
+    }
+    out
+}
+
+/// What a VML shape is: a picture, or a shape with its text.
+fn graphic(shape: &Element, pict: &Element, style: &Style, xfrm: Element) -> Option<Element> {
+    if let Some(data) = child(shape, "imagedata") {
+        let id = data.attr_ns(ns::R, "id")?;
+        let crop = |k: &str| ((data.attr(k).and_then(share).unwrap_or(0.0) * 100_000.0) as i64).to_string();
+        let rect = [("l", "cropleft"), ("t", "croptop"), ("r", "cropright"), ("b", "cropbottom")]
+            .iter()
+            .fold(a("srcRect"), |el, (side, k)| el.with_attr("", side, crop(k)));
+        let fill = Element::new(ns::PIC, "blipFill").with_child(a("blip").with_attr(ns::R, "embed", id)).with_child(rect);
+        return Some(Element::new(ns::PIC, "pic").with_child(fill).with_child(Element::new(ns::PIC, "spPr").with_child(xfrm)));
+    }
+    let of_type = shape.attr("type").and_then(|t| t.strip_prefix('#'));
+    let kind = shape
+        .attr_ns("urn:schemas-microsoft-com:office:office", "spt")
+        .or_else(|| of_type?.strip_prefix("_x0000_t"))
+        .and_then(|n| n.parse::<f64>().ok())
+        .map(|n| n as u32);
+    let inherited = of_type.and_then(|id| pict.elements().find(|e| e.local == "shapetype" && e.attr("id") == Some(id)));
+    let word_art = child(shape, "textpath").and_then(|t| Some((t, t.attr("string")?)));
+    let preset = match shape.local.as_str() {
+        "rect" => "rect",
+        "roundrect" => "roundRect",
+        "oval" => "ellipse",
+        "line" => "line",
+        "shape" if word_art.is_some() => "rect",
+        "shape" => PRESETS.iter().find(|(n, _)| Some(*n) == kind).map(|(_, p)| *p)?,
+        _ => return None,
+    };
+    let is_line = matches!(preset, "line" | "straightConnector1" | "bentConnector3" | "curvedConnector3");
+    let attr = |k: &str| shape.attr(k).or_else(|| inherited.and_then(|t| t.attr(k)));
+    let fill = child(shape, "fill");
+    let opacity = fill.and_then(|f| f.attr("opacity")).and_then(share).unwrap_or(1.0).clamp(0.0, 1.0);
+    let filled = !is_line && !off(attr("filled")) && !off(fill.and_then(|f| f.attr("on")));
+    let fill_color = attr("fillcolor").and_then(color).unwrap_or_else(|| "ffffff".into());
+    let mut props = Element::new(WPS, "spPr").with_child(xfrm).with_child(a("prstGeom").with_attr("", "prst", preset));
+    let mut shown = Element::new(WPS, "wsp");
+    let stroke = child(shape, "stroke");
+    let stroked = !off(attr("stroked")) && !off(stroke.and_then(|s| s.attr("on")));
+    let stroke_color = attr("strokecolor").and_then(color).unwrap_or_else(|| "000000".into());
+    if let Some((path, text)) = word_art {
+        // Text drawn to fill the shape: its color is the shape's fill.
+        let font = Style::of(path);
+        let family = font.get("font-family").map(|f| f.replace("&quot;", "").replace('"', "")).unwrap_or_default();
+        // White letters are only seen by their outline, which isn't drawn around text here.
+        let hollow = stroked && (!filled || fill_color == "ffffff");
+        let set = |k: &str, on: &str| if font.get(k) == Some(on) { "1" } else { "0" };
+        shown.push(
+            Element::new(WPS, "wordArt")
+                .with_attr("", "text", text)
+                .with_attr("", "font", family)
+                .with_attr("", "bold", set("font-weight", "bold"))
+                .with_attr("", "italic", set("font-style", "italic"))
+                .with_child(if hollow { solid(&stroke_color, 1.0) } else { solid(&fill_color, opacity) }),
+        );
+        props.push(a("noFill"));
+        shown.push(props);
+        return Some(shown);
+    }
+    props.push(if filled { solid(&fill_color, opacity) } else { a("noFill") });
+    let line = if !stroked {
+        a("ln").with_child(a("noFill"))
+    } else {
+        let weight = attr("strokeweight").and_then(|w| length(w, 1.0)).unwrap_or(1.0);
+        let mut ln = a("ln").with_attr("", "w", emu(weight)).with_child(solid(&stroke_color, 1.0));
+        if let Some(dash) = stroke.and_then(|s| s.attr("dashstyle")) {
+            let dots = dash.starts_with("1 ") || matches!(dash.to_ascii_lowercase().as_str(), "dot" | "shortdot");
+            ln.push(a("prstDash").with_attr("", "val", if dots { "dot" } else { "dash" }));
+        }
+        ln
+    };
+    props.push(line);
+    shown.push(if is_line { Element::new(WPS, "cNvCnPr") } else { Element::new(WPS, "cNvSpPr") });
+    shown.push(props);
+    if let Some(text_box) = child(shape, "textbox") {
+        let layout = Style::of(text_box);
+        let mut body = Element::new(WPS, "bodyPr");
+        // Left, top, right, bottom; a tenth of an inch at the sides and half that above and below.
+        let mut inset = text_box.attr("inset").unwrap_or("").split(',');
+        for (k, default) in [("lIns", 9.6), ("tIns", 4.8), ("rIns", 9.6), ("bIns", 4.8)] {
+            body.set_attr("", k, emu(inset.next().and_then(|v| length(v, 1.0)).unwrap_or(default)));
+        }
+        let anchor = match style.get("v-text-anchor") {
+            Some(v) if v.starts_with("middle") => "ctr",
+            Some(v) if v.starts_with("bottom") => "b",
+            _ => "t",
+        };
+        body.set_attr("", "anchor", anchor);
+        if layout.get("layout-flow").is_some_and(|f| f.starts_with("vertical")) {
+            let up = layout.get("mso-layout-flow-alt") == Some("bottom-to-top");
+            body.set_attr("", "vert", if up { "vert270" } else { "vert" });
+        }
+        if layout.get("mso-fit-shape-to-text") == Some("t") {
+            body.push(a("spAutoFit"));
+        }
+        if let Some(content) = child(text_box, "txbxContent") {
+            shown.push(Element::new(WPS, "txbx").with_child(content.clone()));
+        }
+        shown.push(body);
+    }
+    Some(shown)
+}

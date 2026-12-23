@@ -164,6 +164,36 @@ def smartart():
 with open(os.path.join(out, "smartart-document.docx"), "wb") as f:
     f.write(smartart())
 
+# The same with a chart, whose drawing code loads on demand too: two series of a year's figures.
+def charted():
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    c = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+    wp = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+    points = lambda values: f'<c:ptCount val="{len(values)}"/>' + "".join(f'<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>' for i, v in enumerate(values))
+    series = "".join(
+        f'<c:ser><c:idx val="{n}"/><c:order val="{n}"/><c:tx><c:v>{name}</c:v></c:tx><c:cat><c:strLit>{points(months)}</c:strLit></c:cat>'
+        f'<c:val><c:numLit><c:formatCode>#,##0</c:formatCode>{points([(m * 37 + n * 53) % 90 * 100 + 1000 for m in range(12)])}</c:numLit></c:val></c:ser>'
+        for n, name in enumerate(["Budget", "Actual"]))
+    chart = (f'{DECL}<c:chartSpace xmlns:c="{c}" xmlns:a="{a}"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>{series}'
+             '<c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx>'
+             '<c:valAx><c:axId val="2"/><c:axPos val="l"/><c:majorGridlines/><c:crossAx val="1"/></c:valAx></c:plotArea><c:legend><c:legendPos val="b"/></c:legend></c:chart></c:chartSpace>')
+    drawing = (f'<w:p><w:r><w:drawing><wp:inline xmlns:wp="{wp}"><wp:extent cx="5486400" cy="2743200"/><wp:docPr id="1" name="Chart 1"/>'
+               f'<a:graphic xmlns:a="{a}"><a:graphicData uri="{c}"><c:chart xmlns:c="{c}" r:id="rIdChart"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>')
+    main = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+    body = pages[0] + drawing + "".join(pages[1:12 * 4])
+    return zipped([
+        ("[Content_Types].xml", types([("/word/document.xml", main), ("/word/charts/chart1.xml", "application/vnd.openxmlformats-officedocument.drawingml.chart+xml")])),
+        ("_rels/.rels", rels([("rId1", OD, "word/document.xml")])),
+        ("word/_rels/document.xml.rels", rels([("rIdChart", f"{R}/chart", "charts/chart1.xml")])),
+        ("word/document.xml", f'{DECL}<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>{body}<w:sectPr/></w:body></w:document>'),
+        ("word/charts/chart1.xml", chart),
+    ])
+
+
+with open(os.path.join(out, "chart-document.docx"), "wb") as f:
+    f.write(charted())
+
 # A normal-sized document with equations: the same 6 pages, with a display equation after every
 # few paragraphs and an inline one in others. Half are Word's own Office Math, half Writan's LaTeX
 # equations (a content control tagged with the LaTeX), so both ways of drawing them are measured.
@@ -214,6 +244,32 @@ for i, p in enumerate(pages[: 6 * 8]):
         n += 1
 with open(os.path.join(out, "equations-document.docx"), "wb") as f:
     f.write(docx("".join(eq_paras)))
+
+# The same text with text boxes and shapes: every page has some that text goes around, and one over it.
+WPS = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+
+
+def text_box(i, wrap):
+    x, w, h = (3_600_000, 2_200_000, 1_100_000) if wrap == "Square" else (-300_000, 1_300_000, 400_000)
+    side = ' wrapText="bothSides"' if wrap == "Square" else ""
+    text = f"Note {i}: this box has a border, a fill and a few lines of text of its own."
+    return (
+        f'<w:p><w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distL="114300" distR="114300" relativeHeight="{i}" behindDoc="0">'
+        f'<wp:positionH relativeFrom="column"><wp:posOffset>{x}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>100000</wp:posOffset></wp:positionV>'
+        f'<wp:extent cx="{w}" cy="{h}"/><wp:wrap{wrap}{side}/><wp:docPr id="{i}" name="Box {i}"/>'
+        f'<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="{WPS}"><wps:wsp xmlns:wps="{WPS}"><wps:cNvSpPr txBox="1"/>'
+        f'<wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{w}" cy="{h}"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="EAF1DD"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="4F6228"/></a:solidFill></a:ln></wps:spPr>'
+        f'<wps:txbx><w:txbxContent><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>'
+    )
+
+
+box_paras = []
+for i, p in enumerate(pages[: 6 * 8]):
+    if i % 3 == 1:
+        box_paras.append(text_box(i, "None" if i % 9 == 4 else "Square"))
+    box_paras.append(p)
+with open(os.path.join(out, "text-boxes-document.docx"), "wb") as f:
+    f.write(docx("".join(box_paras)))
 
 # A short report. Typing in its heading also exercises repainting a page full of cells and borders.
 borders = ''.join(f'<w:{side} w:val="single" w:sz="4" w:color="888888"/>' for side in ('top', 'bottom', 'left', 'right', 'insideH', 'insideV'))

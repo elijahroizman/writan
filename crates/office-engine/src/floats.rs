@@ -1,11 +1,13 @@
 //! Tables that float (Word's `w:tblpPr`): each sits where its layer says, takes no room of its own
-//! in the flow, and the text beside it goes around it, on whichever side has more room.
+//! in the flow, and the text beside it goes around it, on whichever side has more room. So does the
+//! text after a drawing it's to go around ([`ParaSpec::drawings`]).
 //!
 //! A flow without any is stacked by [`crate::flow::restack`] alone. One with some goes through
-//! [`place`] after, which lays out again only the paragraphs a table is in the way of.
+//! [`place`] after, which lays out again only the paragraphs something is in the way of.
 
-use crate::flow::{cap_beside, BlockBox, Cache, ParaBox};
-use crate::para::{Ctx, LineEnd, ParaSpec};
+use crate::flow::{cap_beside, placed_above, BlockBox, Cache, ParaBox, TableBox};
+use crate::para::{Ctx, Gap, LineEnd, ParaSpec};
+use crate::text::{COLUMN_BREAK, PAGE_BREAK};
 
 /// How a table floats, as its layer resolves it.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
@@ -31,24 +33,17 @@ pub struct Fixed {
     pub in_text: bool,
 }
 
-/// Something in the way of text: left, right, top, bottom, in the flow.
-#[derive(Copy, Clone, Debug)]
-struct Gap {
-    x: (f64, f64),
-    y: (f64, f64),
-}
-
 impl Gap {
     fn meets(&self, x: (f64, f64), y: (f64, f64)) -> bool {
         self.x.0 < x.1 - 0.01 && self.x.1 > x.0 + 0.01 && self.y.0 < y.1 - 0.01 && self.y.1 > y.0 + 0.01
     }
 }
 
-/// Whether [`place`] has work to do: a table floats, or did and text still goes around it.
+/// Whether [`place`] has work to do: something floats, or did and text still goes around it.
 pub fn any(blocks: &[BlockBox]) -> bool {
     blocks.iter().any(|b| match b {
         BlockBox::Table(t) => t.floats.is_some(),
-        BlockBox::Para(p) => p.wrapped,
+        BlockBox::Para(p) => p.wrapped || !p.spec.drawings.is_empty(),
         _ => false,
     })
 }
@@ -64,113 +59,211 @@ pub fn place(
     larger_spacing: bool,
     fixed: &[(usize, Fixed)],
 ) -> (f64, Vec<usize>) {
-    let fixed = |i: usize| fixed.iter().find(|f| f.0 == i).map(|f| f.1);
-    let around = |i: usize, t: &crate::flow::TableBox, y: f64| {
-        let page = fixed(i).map_or((f64::MIN, f64::MAX), |f| f.page);
-        let [above, right, below, left] = t.floats.as_deref().map_or([0.0; 4], |f| f.gaps);
-        Gap { x: (t.x - left, t.x + t.width + right), y: ((y - above).max(page.0), (y + t.height + below).min(page.1)) }
-    };
-    let mut gaps: Vec<Gap> = Vec::new();
-    for (i, b) in blocks.iter().enumerate() {
-        if let (BlockBox::Table(t), Some(y)) = (b, fixed(i).and_then(|f| f.y)) {
-            if t.floats.is_some() {
-                gaps.push(around(i, t, y));
+    let mut sits: Vec<usize> = Vec::new();
+    'again: loop {
+        let mut p = Placer { fixed, larger_spacing, width, sits: std::mem::take(&mut sits), ..Placer::default() };
+        for (i, b) in blocks.iter().enumerate() {
+            if let (BlockBox::Table(t), Some(y)) = (b, p.fixed(i).and_then(|f| f.y)) {
+                if t.floats.is_some() {
+                    p.gaps.push(p.around(i, t, y));
+                }
             }
         }
-    }
-    let mut floats = Vec::new();
-    let (mut y, mut prev_after) = (0.0f64, 0.0f64);
-    // The lowest any table reaches. A page that ends early is as long as the tables on it.
-    let mut lowest = 0.0f64;
-    // A drop cap, waiting for the top of the paragraph it's beside.
-    let mut cap: Option<usize> = None;
-    let space = |after: f64, before: f64| if larger_spacing { after.max(before) } else { after + before };
-    let below = |gaps: &[Gap], x: (f64, f64), mut y: f64, height: f64| {
-        while let Some(g) = gaps.iter().find(|g| g.meets(x, (y, y + height))) {
-            y = g.y.1;
+        for i in 0..blocks.len() {
+            p.step(ctx, cache, blocks, i);
+            if p.anchors_moved(blocks, i) {
+                p.sits.push(i);
+                sits = p.sits;
+                continue 'again;
+            }
         }
-        y
-    };
-    for i in 0..blocks.len() {
+        return ((p.y + p.after).max(p.lowest), p.floats);
+    }
+}
+
+/// Places block `i` under the ones before it, as [`place`] does in text without tables that float.
+/// Only the drawings anchored from block `from` on are in its way: the ones before are in another
+/// column.
+pub fn place_block(ctx: &mut Ctx, cache: &mut Cache, blocks: &mut [BlockBox], from: usize, i: usize, larger_spacing: bool) {
+    let (y, after, cap) = placed_above(blocks, i);
+    let width = blocks[i].across().unwrap_or(0.0);
+    let mut p = Placer { larger_spacing, width, y, after, cap, ..Placer::default() };
+    for b in &blocks[from.min(i)..i] {
+        if let BlockBox::Para(b) = b {
+            p.drawn = p.drawn.max(push_drawings(b, &mut p.gaps));
+        }
+    }
+    p.step(ctx, cache, blocks, i);
+}
+
+/// Where the next block goes, and what's in its way.
+#[derive(Default)]
+struct Placer<'a> {
+    fixed: &'a [(usize, Fixed)],
+    larger_spacing: bool,
+    width: f64,
+    y: f64,
+    /// The space after the last paragraph.
+    after: f64,
+    gaps: Vec<Gap>,
+    floats: Vec<usize>,
+    /// The lowest any table reaches. A page that ends early is as long as the tables on it.
+    lowest: f64,
+    /// And the lowest any drawing does.
+    drawn: f64,
+    /// A drop cap, waiting for the top of the paragraph it's beside.
+    cap: Option<usize>,
+    /// Tables known to sit in the text for want of room to float.
+    sits: Vec<usize>,
+}
+
+/// The first place at or below `y` for something this wide and tall that's clear of the gaps.
+fn below<'a>(gaps: impl IntoIterator<Item = &'a Gap> + Clone, x: (f64, f64), mut y: f64, height: f64) -> f64 {
+    while let Some(g) = gaps.clone().into_iter().find(|g| g.meets(x, (y, y + height))) {
+        y = g.y.1;
+    }
+    y
+}
+
+impl Placer<'_> {
+    fn fixed(&self, i: usize) -> Option<Fixed> {
+        self.fixed.iter().find(|f| f.0 == i).map(|f| f.1)
+    }
+
+    fn space(&self, before: f64) -> f64 {
+        if self.larger_spacing {
+            self.after.max(before)
+        } else {
+            self.after + before
+        }
+    }
+
+    /// Whether table `i` turned out to sit in the text, below a drawing, with a floating one before
+    /// it that's anchored to it and was placed as if it floated too.
+    fn anchors_moved(&self, blocks: &[BlockBox], i: usize) -> bool {
+        let floated = |b: &BlockBox| matches!(b, BlockBox::Table(TableBox { anchor: Some(_), .. }));
+        let BlockBox::Table(t) = &blocks[i] else { return false };
+        let new = t.floats.is_some() && t.anchor.is_none() && !self.in_text(i);
+        new && i > 0 && floated(&blocks[i - 1]) && self.gaps.iter().any(|g| !g.table)
+    }
+
+    fn in_text(&self, i: usize) -> bool {
+        self.sits.contains(&i) || self.fixed(i).is_some_and(|f| f.in_text)
+    }
+
+    /// Where a block that isn't text goes if no table floats.
+    fn under_drawings(&self, x: (f64, f64), height: f64) -> f64 {
+        below(self.gaps.iter().filter(|g| !g.table), x, self.y + self.after, height)
+    }
+
+    /// What a table that floats at `y` puts in the way.
+    fn around(&self, i: usize, t: &TableBox, y: f64) -> Gap {
+        let page = self.fixed(i).map_or((f64::MIN, f64::MAX), |f| f.page);
+        let [above, right, below, left] = t.floats.as_deref().map_or([0.0; 4], |f| f.gaps);
+        Gap {
+            x: (t.x - left, t.x + t.width + right),
+            y: ((y - above).max(page.0), (y + t.height + below).min(page.1)),
+            table: true,
+            at: None,
+            after: 0,
+        }
+    }
+
+    fn step(&mut self, ctx: &mut Ctx, cache: &mut Cache, blocks: &mut [BlockBox], i: usize) {
         let beside = cap_beside(blocks, i);
         // What it's anchored to, and the space above that. A table can't float beside what starts
         // the next page.
-        let anchor = blocks[i + 1..].iter().find_map(|b| match b {
-            BlockBox::Table(t) if t.floats.is_some() => None,
-            BlockBox::Para(p) => Some((!p.keep.page_break_before).then(|| space(prev_after, p.spec.space_before))),
-            _ => Some(Some(prev_after)),
+        let anchor = blocks.iter().enumerate().skip(i + 1).find_map(|(k, b)| match b {
+            BlockBox::Table(t) if t.floats.is_some() && !self.in_text(k) => None,
+            BlockBox::Para(p) => Some((!p.keep.page_break_before).then(|| self.space(p.spec.space_before))),
+            BlockBox::Table(t) => Some(Some(self.under_drawings((t.x, t.x + t.width), t.height) - self.y)),
+            BlockBox::Preview { flow, .. } => Some(Some(self.under_drawings((0.0, self.width), flow.height) - self.y)),
+            BlockBox::Empty { .. } => Some(Some(self.after)),
         });
         if let BlockBox::Table(t) = &mut blocks[i] {
             let place = |f: TableFloat, space: f64| {
-                if fixed(i).is_some_and(|f| f.in_text) {
+                if self.in_text(i) {
                     return None;
                 }
-                let at = y + space;
+                let at = self.y + space;
                 if f.on_page {
-                    return Some((f, at, fixed(i).and_then(|f| f.y).unwrap_or(at)));
+                    return Some((f, at, self.fixed(i).and_then(|f| f.y).unwrap_or(at)));
                 }
-                let top = below(&gaps, (t.x, t.x + t.width), at + f.down.min(f.most - t.height).max(0.0), t.height);
+                let top = below(&self.gaps, (t.x, t.x + t.width), at + f.down.min(f.most - t.height).max(0.0), t.height);
                 // Under others that float from the same place, it can be too far down for one page.
                 (top + t.height - at <= f.most + 0.01).then_some((f, at, top))
             };
-            let placed = t.floats.as_deref().copied().zip(anchor.unwrap_or(Some(prev_after))).and_then(|(f, space)| place(f, space));
+            let placed = t.floats.as_deref().copied().zip(anchor.unwrap_or(Some(self.after))).and_then(|(f, space)| place(f, space));
             t.anchor = placed.map(|(_, at, _)| at);
             if let Some((f, at, top)) = placed {
                 t.y = top;
                 // (Past its anchor, so that's on a page even with nothing after it.)
-                lowest = lowest.max(at + 0.1);
+                self.lowest = self.lowest.max(at + 0.1);
                 if !f.on_page {
-                    gaps.push(around(i, t, top));
-                    lowest = lowest.max(top + t.height);
+                    self.gaps.push(self.around(i, t, top));
+                    self.lowest = self.lowest.max(top + t.height);
                 }
-                floats.push(i);
-                continue;
+                self.floats.push(i);
+                return;
             }
         }
         let top = match &mut blocks[i] {
             BlockBox::Para(p) if beside => {
-                p.y = y + prev_after;
-                cap = Some(i);
-                continue;
+                p.y = self.y + self.after;
+                self.cap = Some(i);
+                return;
             }
             BlockBox::Para(p) => {
-                if p.keep.page_break_before && lowest > y {
-                    (y, prev_after) = (lowest, 0.0);
+                if p.keep.page_break_before && self.lowest.max(self.drawn) > self.y {
+                    (self.y, self.after) = (self.lowest.max(self.drawn), 0.0);
                 }
-                y += space(prev_after, p.spec.space_before);
-                prev_after = p.spec.space_after;
-                wrap(ctx, cache, p, y, &gaps);
-                p.y = y;
-                y += p.layout.height;
-                if lowest > y && p.layout.lines.last().is_some_and(|l| l.ends == LineEnd::PageBreak) {
-                    (y, prev_after) = (lowest, 0.0);
+                self.y += self.space(p.spec.space_before);
+                self.after = p.spec.space_after;
+                wrap(ctx, cache, p, self.y, &self.gaps);
+                p.y = self.y;
+                self.y += p.layout.height;
+                self.drawn = self.drawn.max(push_drawings(p, &mut self.gaps));
+                if self.lowest.max(self.drawn) > self.y && p.layout.lines.last().is_some_and(|l| l.ends == LineEnd::PageBreak) {
+                    (self.y, self.after) = (self.lowest.max(self.drawn), 0.0);
                 }
                 p.y
             }
             BlockBox::Table(t) => {
-                t.from = y + prev_after;
-                t.y = below(&gaps, (t.x, t.x + t.width), t.from, t.height);
-                (y, prev_after) = (t.y + t.height, 0.0);
+                t.from = self.under_drawings((t.x, t.x + t.width), t.height);
+                t.y = below(&self.gaps, (t.x, t.x + t.width), self.y + self.after, t.height);
+                (self.y, self.after) = (t.y + t.height, 0.0);
                 t.y
             }
             BlockBox::Preview { y: top, flow, from, .. } => {
-                *from = y + prev_after;
-                *top = below(&gaps, (0.0, width), *from, flow.height);
-                (y, prev_after) = (*top + flow.height, 0.0);
+                *from = self.under_drawings((0.0, self.width), flow.height);
+                *top = below(&self.gaps, (0.0, self.width), self.y + self.after, flow.height);
+                (self.y, self.after) = (*top + flow.height, 0.0);
                 *top
             }
             BlockBox::Empty { y: top, .. } => {
-                *top = y;
-                continue;
+                *top = self.y;
+                return;
             }
         };
-        if let Some(BlockBox::Para(p)) = cap.take().map(|c| &mut blocks[c]) {
-            wrap(ctx, cache, p, top, &gaps);
+        if let Some(BlockBox::Para(p)) = self.cap.take().map(|c| &mut blocks[c]) {
+            wrap(ctx, cache, p, top, &self.gaps);
             p.y = top;
-            y = y.max(top + p.layout.height);
+            self.drawn = self.drawn.max(push_drawings(p, &mut self.gaps));
+            self.y = self.y.max(top + p.layout.height);
         }
     }
-    ((y + prev_after).max(lowest), floats)
+}
+
+/// Puts the drawings anchored in a placed paragraph in the way of the text after it. Answers the
+/// lowest any reaches.
+fn push_drawings(p: &ParaBox, gaps: &mut Vec<Gap>) -> f64 {
+    let from = gaps.len();
+    gaps.extend(
+        p.spec
+            .placed_floats(&p.layout.anchor_lines)
+            .map(|f| Gap { x: (f.left, f.right), y: (f.top, f.bottom), table: false, at: None, after: 0 }.down(p.y)),
+    );
+    gaps[from..].iter().map(|g| g.y.1).fold(0.0, f64::max)
 }
 
 /// Lays the paragraph out around what's in its way with its first line at `top`, or as it is when
@@ -181,19 +274,19 @@ fn wrap(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, top: f64, gaps: &[Gap
         p.layout = cache.layout(ctx, &p.spec, width);
         p.wrapped = false;
     }
-    let mut met: Vec<[f64; 4]> = Vec::new();
+    // After a break in it the text goes below every float before, even one below all of the
+    // paragraph. (A table's gap ends with its page or column: see [`Fixed::page`].)
+    let breaks = p.spec.text.contains([PAGE_BREAK, COLUMN_BREAK]);
+    let mut met = 0;
     // Going around one makes it longer, so it can meet the next.
     for _ in 0..8 {
-        let now: Vec<[f64; 4]> = gaps
-            .iter()
-            .filter(|g| g.meets((0.0, width), (top, top + p.layout.height)))
-            .map(|g| [g.x.0, g.x.1, g.y.0 - top, g.y.1 - top])
-            .collect();
-        if now.len() <= met.len() {
+        let meets = |g: &&Gap| g.meets((0.0, width), (top, top + p.layout.height)) || breaks && !g.table && g.y.1 > top;
+        let now: Vec<Gap> = gaps.iter().filter(meets).map(|g| g.down(-top)).collect();
+        if now.len() <= met {
             break;
         }
         p.layout = cache.layout_by_key(ctx, &ParaSpec { around: now.clone(), ..(*p.spec).clone() }, width);
         p.wrapped = true;
-        met = now;
+        met = now.len();
     }
 }

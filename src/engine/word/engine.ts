@@ -5,10 +5,10 @@
 import { host, preloadFonts } from '../host'
 import { OfficeEngineBase, openHeldEngine } from '../base'
 import { expectKind, loadEngine, timer } from '../load'
-import { loadOnDemand, loadOnDemandToOpen, sendOnDemandIfWanted, stopWaiting } from '../onDemand'
+import { loadOnDemand, loadOnDemandToOpen, sendOnDemandIfWanted, startOnDemand, stopWaiting } from '../onDemand'
 import { BASE_FONTS } from '../preload'
 import { darkHtml } from '../pageColors'
-import { giveMathFont, sendMathFontIfWanted } from '../../math/mathFont'
+import { giveMathFont, mathFont, sendMathFontIfWanted } from '../../math/mathFont'
 import { letterPaper } from '../../lib/region'
 import type { CommentOp } from '../../editors/docx/sharedComments'
 import type { WordDoc } from '../wasm/office_word_wasm'
@@ -154,6 +154,12 @@ const EMPTY_STATE: WordState = {
   page: { current: 1, total: 1 },
 }
 
+/** Gives the module the math font, fetched meanwhile, once `code` has loaded what takes it. */
+async function sendMathFont(engine: typeof import('../wasm/office_word_wasm'), code: Promise<void> | null) {
+  await Promise.all([engine.hasMathFont() ? null : mathFont(), code])
+  if (engine.hasOnDemand()) await giveMathFont(engine)
+}
+
 export class WordEngine extends OfficeEngineBase<WordDoc> {
   /** Every page's size, in pixels. */
   sizes: [number, number][] = []
@@ -229,19 +235,17 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
       expectKind(bytes, 'word')
       // A new document takes the paper of where the computer is, as Word's do.
       const blank = !bytes?.length
+      if (bytes) startOnDemand(bytes)
       const [engine, , letter] = await Promise.all([loadEngine('word'), preloadFonts(BASE_FONTS), blank ? letterPaper() : false])
       t('engine+fonts')
       const doc = trackDoc(new engine.WordDoc(bytes ?? new Uint8Array(), host, letter))
       t('read')
       const fonts = (JSON.parse(doc.documentFonts()) as string[]).slice(0, 12).map((f) => `"${f.replace(/"/g, '')}"`)
       // Equations lay out with the math font, so a document with any gets it before its first
-      // layout. Without it they show as text, and the next layout asks again. Code that only some
-      // documents need comes the same way.
-      await Promise.all([
-        fonts.length ? preloadFonts(fonts) : null,
-        doc.hasMath() ? giveMathFont(engine).catch(() => {}) : null,
-        doc.needsOnDemand() ? loadOnDemandToOpen(engine) : null,
-      ])
+      // layout. Without it they show as text, and the next layout asks again. Their code comes
+      // first (onDemand.ts).
+      const code = doc.needsOnDemand() ? loadOnDemandToOpen(engine) : null
+      await Promise.all([fonts.length ? preloadFonts(fonts) : null, doc.hasMath() ? sendMathFont(engine, code).catch(() => {}) : null])
       t('doc fonts')
       const e = track(new WordEngine(doc, release, engine))
       // Keep short documents on a single layout pass, but draw a smaller prefix before first paint.
@@ -249,6 +253,10 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
       e.progressive = progressiveSizes !== 'null'
       e.refresh(true, e.progressive ? progressiveSizes : undefined)
       t('layout')
+      // Everything else that comes on demand has its room in the layout already, and only has to be
+      // here to be drawn.
+      await code
+      t('drawing code')
       return e
     })
   }
@@ -430,7 +438,8 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
       }
     }
     // An equation came in without the math font (typed, pasted, from a collaborator): send it.
-    sendMathFontIfWanted(this.module, this.mathFontArrived)
+    // The code that takes it comes on demand, and laying out again then asks for the font.
+    if (this.module.hasOnDemand()) sendMathFontIfWanted(this.module, this.mathFontArrived)
     sendOnDemandIfWanted(this.module, this.onDemandArrived)
     this.loadOverlay()
     const state = JSON.parse(this.doc.state()) as WordState & { pages: number }
@@ -498,6 +507,8 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     if (!this.waitsForCode) return true
     try {
       await loadOnDemand(this.module)
+      // What was drawn without its code can have equations, which were waiting to ask for their font.
+      if (!this.disposed && this.doc.hasMath()) await giveMathFont(this.module)
     } catch (err) {
       throw new Error('Something in this document couldn’t be drawn. Check your connection and try again.', { cause: err })
     }

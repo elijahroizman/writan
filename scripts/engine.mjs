@@ -177,9 +177,11 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
     // of a plain file doesn't compile them as part of their caller: chart::save out of a
     // deck's write_frame (it holds the embedded Excel reader and writer), charts, WordArt,
     // tables and objects out of what draws every frame, and xlsx's fast_row (rows the byte
-    // scanner can't read) out of read_rows. Binaryen needs the names to match these before -O3,
-    // then strips them with --strip-debug.
+    // scanner can't read) out of read_rows. In Word, each kind of chart stays out of chart::draw,
+    // which is 14 KB without them and 86 KB with. Binaryen needs the names to match these before
+    // -O3, then strips them with --strip-debug.
     const noInline = {
+      'office-word-wasm': ['*::view::chart::*'],
       'office-slides-wasm': ['*::pptx::chart::save*', '*::view::chart::draw*', '*::view::wordart::draw*', '*::view::draw::Drawer>::table*', '*::view::draw::Drawer>::raw*'],
       'office-sheets-wasm': ['*::xlsx::read::fast_row*'],
       'office-convert-wasm': ['*::xlsx::read::fast_row*'],
@@ -285,7 +287,7 @@ const wordSplit = {
   source: join(crates, 'office-word/src/view/on_demand.rs'),
   entries: 'office_word::view::on_demand::split::',
   // Code no other part of Word may call, so that it can't end up in both or only the first.
-  moved: ['office_slides::view::draw::'],
+  moved: ['office_slides::view::draw::', 'office_slides::view::chart::', 'office_word::view::drawings::Shapes>::shape', 'office_math::tex::', 'office_math::layout::', 'office_math::mhchem::'],
 }
 // Built on its own, as small as it can be in office-slides: what that draws in Word, it mostly draws
 // once, so compiling it takes the browser longer than running it. PowerPoint's module stays quick.

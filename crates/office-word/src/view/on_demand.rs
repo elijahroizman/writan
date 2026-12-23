@@ -11,13 +11,18 @@
 //! different documents.
 
 use std::cell::Cell;
+use std::rc::Rc;
 
-use office_core::formats::diagram;
+use office_core::formats::{diagram, pptx};
 use office_core::model::{Block, Body, Document, Inline};
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::display::{r, Item};
 use office_engine::para::Ctx;
+use office_slides::view::{Graphics, ShapeArt};
+
+use super::drawings::Shapes;
+use super::resolve::resolved_latex_spec;
 
 thread_local! {
     /// Whether the second file is here. Everywhere but in the app the code is all in one.
@@ -64,14 +69,73 @@ macro_rules! on_demand {
 
 on_demand! {
     /// The shapes of the SmartArt diagram `data`, which sits in `part`.
-    fn diagram(doc: &Document, ctx: &mut Ctx, part: &str, data: &Element, size: (Emu, Emu), w: f64, h: f64) -> Vec<Item>, else placeholder(w, h);
+    fn diagram(
+        doc: &Document, ctx: &mut Ctx, drawn: &mut Graphics, part: &str, data: &Element, size: (Emu, Emu), box_size: (f64, f64)
+    ) -> Vec<Item>, else placeholder(box_size.0, box_size.1);
     {
-        office_slides::view::paint_diagram(doc, ctx, part, data, size, w, h)
+        office_slides::view::paint_diagram(doc, ctx, drawn, part, data, size, box_size)
+    }
+
+    /// The chart in `data`, which sits in `part`; `None` for one that can't be read.
+    fn chart(
+        doc: &Document, ctx: &mut Ctx, drawn: &mut Graphics, part: &str, data: &Element, w: f64, h: f64
+    ) -> Option<Vec<Item>>, else Some(placeholder(w, h));
+    {
+        let chart = data.elements().find(|e| e.local == "chart")?;
+        let target = pptx::chart_part(doc.package.as_ref()?, part, chart)?;
+        Some(vec![office_slides::view::paint_chart(doc, ctx, drawn, &target, false, w, h)?])
+    }
+
+    /// A shape or text box (`wps:wsp`) and its text. `kept` is as for [`Shapes::drawing`].
+    fn shape(
+        shapes: &mut Shapes<'_>, ctx: &mut Ctx, part: &str, story: &[Block], shape: &Element, size: (f64, f64), kept: bool
+    ) -> Option<Vec<Item>>, else Some(placeholder(size.0, size.1));
+    {
+        shapes.shape(ctx, part, story, shape, size, kept)
+    }
+
+    /// The outline and fill of `shape`, a picture's say, drawn the way a slide's are.
+    fn outline(doc: &Document, ctx: &mut Ctx, part: &str, shape: &Element, w: f64, h: f64) -> Option<ShapeArt>, else None;
+    {
+        office_slides::view::paint_shape(doc, ctx, part, shape, w, h)
+    }
+
+    /// An equation laid out, from its LaTeX or its Office Math (`eq`). `None` without the math font too.
+    fn equation(raw: &Element, eq: &Element, px: f64) -> Option<office_math::Layout>, else None;
+    {
+        let math = resolved_latex_spec(raw)
+            .and_then(|(latex, display, _)| office_math::tex::parse(&latex, display).ok())
+            .or_else(|| office_math::omml::read(eq))?;
+        office_math::layout(&math, px)
+    }
+
+    /// The outlines of an equation, by its key in the layout cache.
+    fn equation_paths(key: u64, scale: f64, layout: &office_math::Layout) -> office_math::CachedPaths, else Rc::new([]);
+    {
+        office_math::cached_paths(key, scale, layout)
+    }
+
+    /// The LaTeX of an equation in Office Math, and whether it's on a line of its own.
+    fn equation_tex(eq: &Element) -> Option<(String, bool)>, else None;
+    {
+        let math = office_math::omml::read(eq)?;
+        Some((office_math::omml::to_tex(&math), math.display))
+    }
+
+    /// Takes the math font. The app sends it once this code is here.
+    fn math_font(bytes: Vec<u8>) -> bool, else false;
+    {
+        office_math::set_font(bytes)
     }
 }
 
-/// A quiet box where something is that isn't drawn yet.
-fn placeholder(w: f64, h: f64) -> Vec<Item> {
+/// For the app, which has the font's bytes.
+pub fn set_math_font(bytes: Vec<u8>) -> bool {
+    math_font(bytes)
+}
+
+/// A quiet box where something is that isn't drawn, or not yet.
+pub(super) fn placeholder(w: f64, h: f64) -> Vec<Item> {
     if w <= 4.0 || h <= 4.0 {
         return Vec::new();
     }
@@ -106,7 +170,14 @@ fn any(blocks: &[Block]) -> bool {
 }
 
 fn draws(el: &Element) -> bool {
-    (el.is(ns::A, "graphicData") && diagram::is_diagram(el)) || el.elements().any(draws)
+    let this = match el.local.as_str() {
+        "graphicData" => diagram::is_diagram(el),
+        "wsp" | "wgp" | "wpc" | "chart" | "pict" | "object" | "oMath" | "oMathPara" => true,
+        // A picture's border.
+        "ln" => el.child(ns::A, "solidFill").is_some(),
+        _ => false,
+    };
+    this || el.elements().any(draws)
 }
 
 #[cfg(test)]

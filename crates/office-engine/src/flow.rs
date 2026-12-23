@@ -291,7 +291,7 @@ pub struct TableBox {
     pub(crate) floats: Option<Box<TableFloat>>,
     /// Where in the flow it's anchored while it floats: the top of the block after it.
     pub anchor: Option<f64>,
-    /// Where it would start if nothing floated, when it was placed among what does.
+    /// Where it would start if no table floated, when it was placed among what does.
     pub from: f64,
     pub width: f64,
     pub height: f64,
@@ -559,7 +559,7 @@ pub fn layout_from(
         path.push(first + i as u32);
         out.push(layout_block(ctx, cache, resolver, block, Path(path), width));
     }
-    let height = restack(&mut out, resolver.larger_spacing());
+    let height = settle(ctx, cache, &mut out, width, resolver.larger_spacing());
     FlowLayout { blocks: out, height, ..Default::default() }
 }
 
@@ -592,6 +592,17 @@ pub fn layout_block(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolve
     }
 }
 
+/// [`restack`], with text placed around the drawings anchored in it. Tables stay in the text: only
+/// the document's own text has tables that float (see [`crate::floats::place`]).
+pub fn settle(ctx: &mut Ctx, cache: &mut Cache, blocks: &mut [BlockBox], width: f64, larger_spacing: bool) -> f64 {
+    if !blocks.iter().any(|b| matches!(b, BlockBox::Para(p) if p.wrapped || !p.spec.drawings.is_empty())) {
+        return restack(blocks, larger_spacing);
+    }
+    let sits = crate::floats::Fixed { y: None, page: (0.0, 0.0), in_text: true };
+    let fixed = blocks.iter().enumerate().filter(|(_, b)| matches!(b, BlockBox::Table(_))).map(|(i, _)| (i, sits)).collect::<Vec<_>>();
+    crate::floats::place(ctx, cache, blocks, width, larger_spacing, &fixed).0
+}
+
 /// Whether block `i` is a drop cap that sits beside the next one: a paragraph on the same page.
 pub(crate) fn cap_beside(blocks: &[BlockBox], i: usize) -> bool {
     matches!(&blocks[i], BlockBox::Para(p) if p.spec.floats)
@@ -611,6 +622,13 @@ pub fn restack(blocks: &mut [BlockBox], larger_spacing: bool) -> f64 {
 /// Places block `i` under the ones before it, where [`restack`] does.
 pub fn stack_block(blocks: &mut [BlockBox], i: usize, larger_spacing: bool) {
     Stack::under(blocks, i).place(blocks, i, larger_spacing);
+}
+
+/// How far down the placed blocks before `i` go, the space after them, and the drop cap waiting for
+/// block `i`, if one is.
+pub fn placed_above(blocks: &[BlockBox], i: usize) -> (f64, f64, Option<usize>) {
+    let Stack { y, after, cap } = Stack::under(blocks, i);
+    (y, after, cap)
 }
 
 /// How far down blocks placed one under another go.
@@ -698,7 +716,7 @@ impl BlockBox {
         }
     }
 
-    /// Where a table or a content control in the text would start if nothing floated.
+    /// Where a table or a content control in the text would start if no table floated.
     pub fn from(&self) -> Option<f64> {
         match self {
             BlockBox::Table(t) if t.anchor.is_none() => Some(t.from),
@@ -993,8 +1011,9 @@ pub fn update_table_cell(
                 }
                 *prev = new_box;
             }
-            if !same_inner {
-                cell.content.height = restack(&mut cell.content.blocks, resolver.larger_spacing());
+            let drawn = |b: &BlockBox| matches!(b, BlockBox::Para(p) if p.wrapped || !p.spec.drawings.is_empty());
+            if !same_inner || cell.content.blocks.iter().any(drawn) {
+                cell.content.height = settle(ctx, cache, &mut cell.content.blocks, inner_width, resolver.larger_spacing());
             }
         } else {
             cell.content = layout(ctx, cache, resolver, &cell_model.blocks, &container, inner_width);

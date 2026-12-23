@@ -1000,9 +1000,10 @@ fn editing_a_cell_places_the_floating_tables_of_other_sections_afresh() {
 }
 
 /// A small random document with every layout here in it, and how many paragraphs it numbers. Each
-/// starts with its number, as `p7q`.
+/// starts with its number, as `p7q`. With `boxes`, some paragraphs have a text box that text goes
+/// around, which says `b7z` in paragraph 7.
 /// `more`: with page and column breaks in paragraphs, and tables in the text with a repeated header row.
-fn random_document(next: &mut dyn FnMut(u32) -> u32, more: bool) -> (Vec<u8>, u32) {
+fn random_document(next: &mut dyn FnMut(u32) -> u32, more: bool, boxes: bool) -> (Vec<u8>, u32) {
     let (mut id, mut notes, mut body, mut last) = (0, Vec::new(), String::new(), String::new());
     let p = |ppr: &str, id: &mut u32, n: u32, note: Option<usize>| {
         *id += 1;
@@ -1071,7 +1072,12 @@ fn random_document(next: &mut dyn FnMut(u32) -> u32, more: bool) -> (Vec<u8>, u3
                 }
                 k => {
                     let ppr = ["", "<w:keepNext/>", "<w:pageBreakBefore/>", r#"<w:jc w:val="both"/>"#, "<w:keepLines/>"][k as usize - 4];
-                    body += &p(ppr, &mut id, 1 + next(25), note);
+                    let mut para = p(ppr, &mut id, 1 + next(25), note);
+                    if boxes && next(2) == 0 {
+                        let at = [para.find("<w:r>").unwrap(), para.rfind("</w:p>").unwrap()][next(2) as usize];
+                        para.insert_str(at, &random_box(next, id));
+                    }
+                    body += &para;
                     if more && next(5) == 0 {
                         let kind = ["page", "page", "column"][next(3) as usize];
                         body.truncate(body.len() - "</w:p>".len());
@@ -1086,6 +1092,103 @@ fn random_document(next: &mut dyn FnMut(u32) -> u32, more: bool) -> (Vec<u8>, u3
     let notes: Vec<(String, String)> = notes.into_iter().enumerate().map(|(i, n)| ((i + 1).to_string(), n)).collect();
     let notes: Vec<(&str, &str)> = notes.iter().map(|(i, n)| (i.as_str(), n.as_str())).collect();
     (with_notes(&body, &notes, &last), id)
+}
+
+/// A text box anchored in paragraph `id`, sometimes after a page or column break.
+fn random_box(next: &mut dyn FnMut(u32) -> u32, id: u32) -> String {
+    let br = ["", "", "", r#"<w:r><w:br w:type="page"/></w:r>"#, r#"<w:r><w:br w:type="column"/></w:r>"#][next(5) as usize];
+    let from = ["paragraph", "paragraph", "line"][next(3) as usize];
+    let wrap = [r#"<wp:wrapSquare wrapText="bothSides"/>"#, "<wp:wrapTopAndBottom/>"][next(2) as usize];
+    let (x, y) = (i64::from(next(400)) - 20, i64::from(next(160)) - 20);
+    let (w, h) = ([40, 120, 250][next(3) as usize], 20 + next(200));
+    let gap = next(12) * 9525;
+    let (wp, a) =
+        ("http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing", "http://schemas.openxmlformats.org/drawingml/2006/main");
+    let wps = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
+    format!(
+        r#"{br}<w:r><w:drawing><wp:anchor xmlns:wp="{wp}" distT="{gap}" distB="{gap}" distL="{gap}" distR="{gap}" behindDoc="0"><wp:positionH relativeFrom="column"><wp:posOffset>{}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="{from}"><wp:posOffset>{}</wp:posOffset></wp:positionV><wp:extent cx="{}" cy="{}"/>{wrap}<a:graphic xmlns:a="{a}"><a:graphicData uri="{wps}"><wps:wsp xmlns:wps="{wps}"><wps:cNvSpPr txBox="1"/><wps:spPr><a:prstGeom prst="rect"/></wps:spPr><wps:txbx><w:txbxContent><w:p><w:r><w:t>b{id}z</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"#,
+        x * 9525,
+        y * 9525,
+        w * 9525,
+        h * 9525
+    )
+}
+
+/// What's wrong with where the boxes of a [`random_document`] went, if anything is.
+fn misplaced_boxes(v: &mut WordView, host: &mut FixedMeasurer, paras: u32) -> Option<String> {
+    let text = all_text(v, host).concat();
+    let boxes = v.sections.iter().flat_map(|s| &s.flow.blocks).filter(|b| matches!(b, BlockBox::Para(p) if !p.spec.drawings.is_empty()));
+    let (want, got) = (boxes.count(), (1..=paras).map(|i| text.matches(&format!("b{i}z")).count()).collect::<Vec<_>>());
+    if got.iter().sum::<usize>() != want || got.iter().any(|n| *n > 1) {
+        return Some(format!("{want} boxes, drawn {got:?} times"));
+    }
+    for (si, s) in v.sections.iter().enumerate() {
+        for (k, b) in s.flow.blocks.iter().enumerate() {
+            let BlockBox::Para(own) = b else { continue };
+            let (spec, layout) = (&own.spec, &own.layout);
+            for ((n, f), placed) in spec.drawings.iter().enumerate().zip(spec.placed_floats(&layout.anchor_lines)) {
+                let part = v.part_at(si, own.y + layout.anchor_top(spec, layout.float_line(n, f)));
+                let (top, bottom) = (own.y + placed.top, own.y + placed.bottom);
+                // (Text before the paragraph a box is anchored in doesn't go around it.)
+                for p in s.flow.blocks[k..].iter().filter_map(|b| if let BlockBox::Para(p) = b { Some(p) } else { None }) {
+                    for (i, l) in p.layout.lines.iter().enumerate() {
+                        let y = p.y + l.top;
+                        let x = l.frags.iter().fold((f64::MAX, f64::MIN), |x, f| (x.0.min(f.x), x.1.max(f.x + f.width - 8.0)));
+                        let beside = x.1 <= placed.left + 0.5 || x.0 >= placed.right - 0.5;
+                        let meets = y + l.height > top + 1.0 && y < bottom - 1.0;
+                        if x.0 < x.1 && !beside && meets && v.part_at(si, p.y + p.layout.anchor_top(&p.spec, i)) == part {
+                            return Some(format!("the box in {:?} of section {si} covers {:?}, line {i}", own.path, p.path));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn random_documents_with_boxes_lay_out_the_same_after_edits_and_cover_nothing() {
+    use office_engine::pos::{Path, Pos};
+    let mut in_uneven = 0;
+    // (The last ones are rare: boxes that push the line before theirs, or a line placed from below an
+    // earlier box, and a table with no room to float after one that does.)
+    let seeds = (1..=300u64).chain([385, 393, 856, 1781, 2643, 6391]).map(|s| (s, false));
+    for (seed, more) in seeds.chain((1..=300).chain([436, 1408, 4907, 6187]).map(|s| (s, true))) {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut next = move |n: u32| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            ((state >> 11) % u64::from(n)) as u32
+        };
+        let (bytes, paras) = random_document(&mut next, more, true);
+        let (mut v, mut host) = laid_out(&bytes);
+        let boxed = |s: &&SectionFlow| s.flow.blocks.iter().any(|b| matches!(b, BlockBox::Para(p) if !p.spec.drawings.is_empty()));
+        in_uneven += v.sections.iter().filter(|s| uneven(&s.section)).filter(boxed).count();
+        assert_eq!(misplaced(&mut v, &mut host, paras), None, "seed {seed}, {more}");
+        assert_eq!(misplaced_boxes(&mut v, &mut host, paras), None, "seed {seed}, {more}");
+        for step in 0..4 {
+            let block = next(v.body_block_count() as u32);
+            let path = match v.blocks(StoryId::Body)[block as usize] {
+                Block::Table(_) => Path(vec![block, 0, 0, 0]),
+                _ => Path::top(block),
+            };
+            v.set_selection(Selection::caret(Pos::new(path, 0)));
+            match next(4) {
+                0 => drop(v.undo()),
+                1 => v.enter(),
+                2 => v.insert_text(&"more words in it ".repeat(1 + next(12) as usize)),
+                _ => v.insert_text("x"),
+            }
+            v.layout(&mut host);
+            let typed: Vec<_> = (0..v.page_count()).map(|p| v.paint(&mut host, p).items).collect();
+            v.layout_full(&mut host);
+            let opened: Vec<_> = (0..v.page_count()).map(|p| v.paint(&mut host, p).items).collect();
+            assert!(typed == opened, "seed {seed}, {more}, step {step}: an edit lays out differently from opening");
+        }
+    }
+    assert!(in_uneven > 100, "only {in_uneven} sections with boxes in columns of different widths");
 }
 
 /// What's wrong with where a laid-out document's text went, if anything is.
@@ -1153,7 +1256,7 @@ fn random_documents_lay_out_the_same_after_edits_and_cover_nothing() {
             state ^= state << 17;
             ((state >> 11) % u64::from(n)) as u32
         };
-        let (bytes, paras) = random_document(&mut next, more);
+        let (bytes, paras) = random_document(&mut next, more, false);
         let (mut v, mut host) = laid_out(&bytes);
         assert_eq!(misplaced(&mut v, &mut host, paras), None, "seed {seed}, {more}");
         for step in 0..6 {

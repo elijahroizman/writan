@@ -319,7 +319,7 @@ fn delete_object(origin: &mut Origin, ids: &mut ChangeIds) {
 
 /// Marks the selection deleted. Returns the bytes removed outright, such as
 /// text the same author inserted.
-fn delete_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) -> u32 {
+fn delete_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) -> i64 {
     if a >= b {
         return 0;
     }
@@ -370,10 +370,31 @@ fn delete_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) -> u32
                 s.breaks();
                 false
             }
-            Inline::Raw { xml } if xml.is(ns::W, "ins") && ids.own_mark(xml) => true,
+            // Floating drawings stay: their anchors don't show, so nothing says they'd go.
+            Inline::Raw { xml } if xml.is(ns::W, "ins") && ids.own_mark(xml) => match super::drawings::only_floating(xml).pop() {
+                Some(kept) => {
+                    s.breaks();
+                    *xml = kept;
+                    false
+                }
+                None => true,
+            },
+            Inline::Raw { xml } if super::drawings::only_floating(xml).first() == Some(xml) => {
+                s.breaks();
+                false
+            }
             Inline::Raw { xml } if can_wrap(xml) => {
                 s.breaks();
+                let kept = super::drawings::only_floating(xml);
+                if !kept.is_empty() {
+                    super::drawings::strip_floating(xml);
+                }
                 *xml = wrap_deleted(xml, &ids.take());
+                // Ones beside something that's deleted go before it, on their own.
+                let more = kept.len();
+                p.content.splice(k..k, kept.into_iter().map(|xml| Inline::Raw { xml }));
+                (k, end) = (k + more, end + more);
+                removed -= more as i64 * i64::from(n);
                 false
             }
             Inline::Image(office_core::model::Image { origin, .. }) | Inline::Break { origin, .. } => {
@@ -381,12 +402,25 @@ fn delete_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) -> u32
                 delete_object(origin, ids);
                 false
             }
-            Inline::Raw { .. } => true,
+            Inline::Raw { xml } => {
+                let kept = super::drawings::only_floating(xml);
+                let Some(more) = kept.len().checked_sub(1) else {
+                    p.content.remove(k);
+                    end -= 1;
+                    removed += i64::from(n);
+                    continue;
+                };
+                s.breaks();
+                p.content.splice(k..=k, kept.into_iter().map(|xml| Inline::Raw { xml }));
+                (k, end) = (k + more, end + more);
+                removed -= more as i64 * i64::from(n);
+                false
+            }
         };
         if goes {
             p.content.remove(k);
             end -= 1;
-            removed += n;
+            removed += i64::from(n);
         } else {
             k += 1;
         }
@@ -859,7 +893,7 @@ impl WordView {
                 splices.push(s);
             }
             if last {
-                end.offset = end.offset.saturating_sub(removed);
+                end.offset = (i64::from(end.offset) - removed).max(0) as u32;
             }
             if let (true, Some(next)) = (join, next) {
                 // A paragraph mark this author inserted goes: the paragraphs join, taking the
