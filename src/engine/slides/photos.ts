@@ -22,8 +22,8 @@ const KEEPS_PHOTOS = typeof navigator !== 'undefined' && 'userAgentData' in navi
 
 interface Copy {
   bitmap: ImageBitmap
-  /** What shows it, to show it at once when the slide is drawn again. */
-  canvas?: HTMLCanvasElement
+  /** What shows it, to show it at once when the slide is drawn again. A slide can have it twice, as a reflection does. */
+  canvases: Set<HTMLCanvasElement>
 }
 
 interface Job {
@@ -163,12 +163,12 @@ export class SlidePhotos {
   private place(el: HTMLElement, key: string, copy: Copy) {
     this.use(key)
     const doc = el.ownerDocument
-    let { canvas } = copy
     // The slide before can still show it, in a transition or another window.
-    if (!canvas || canvas.isConnected || canvas.ownerDocument !== doc) {
+    let canvas = [...copy.canvases].find((c) => !c.isConnected && c.ownerDocument === doc)
+    if (!canvas) {
       canvas = doc.createElement('canvas')
       draw(canvas, copy.bitmap, copy.bitmap.width, copy.bitmap.height, key.endsWith('w'))
-      copy.canvas = canvas
+      copy.canvases.add(canvas)
     }
     canvas.style.cssText = el.style.cssText
     canvas.dataset.photo = el.dataset.photo
@@ -205,8 +205,9 @@ export class SlidePhotos {
     }
     this.sizes.set(id, { width: made.width, height: made.height })
     const key = keyOf(id, halvings(made.width, made.height, width, height), wide)
-    const copy: Copy = { bitmap: made.bitmap }
-    this.copies.get(key)?.bitmap.close()
+    const known = this.copies.get(key)
+    const copy: Copy = { bitmap: made.bitmap, canvases: known?.canvases ?? new Set() }
+    known?.bitmap.close()
     this.copies.set(key, copy)
     for (const el of shown()) this.place(el, key, copy)
     // The newest stays, however big it is.
@@ -216,12 +217,12 @@ export class SlidePhotos {
   /** Lets go of canvases that don't show now, and of the photos shown longest ago down to `bytes`. */
   trim(bytes = MAX_BYTES) {
     if (!bytes) this.ahead = []
-    const spare = [...this.copies].filter(([, copy]) => !copy.canvas?.isConnected)
     let held = 0
-    for (const [, copy] of spare) {
+    const spare = [...this.copies].filter(([, copy]) => {
       release(copy)
-      held += bytesOf(copy)
-    }
+      if (!copy.canvases.size) held += bytesOf(copy)
+      return !copy.canvases.size
+    })
     for (const [key, copy] of spare) {
       if (held <= bytes) break
       this.copies.delete(key)
@@ -234,7 +235,7 @@ export class SlidePhotos {
     this.disposed = true
     this.ahead = []
     for (const copy of this.copies.values()) {
-      release(copy)
+      release(copy, true)
       copy.bitmap.close()
     }
     this.copies.clear()
@@ -248,10 +249,13 @@ const keyOf = (id: string, halved: number, wide: boolean) => `${id}/${halved}${w
 
 const bytesOf = ({ bitmap }: Copy) => bitmap.width * bitmap.height * 4
 
-/** A copy's canvas goes, its pixels at once and not with the next garbage collection. */
-function release(copy: Copy) {
-  if (copy.canvas) copy.canvas.width = copy.canvas.height = 0
-  copy.canvas = undefined
+/** A copy's canvases that don't show go, their pixels at once and not with the next garbage collection. */
+function release(copy: Copy, all = false) {
+  for (const canvas of copy.canvases) {
+    if (canvas.isConnected && !all) continue
+    canvas.width = canvas.height = 0
+    copy.canvases.delete(canvas)
+  }
 }
 
 /** Draws in main memory: a canvas on the graphics card would be a layer of its own on the page. */
@@ -312,7 +316,10 @@ async function halve(blob: Blob, w: number, h: number, wide: boolean): Promise<{
 function isTurned(el: HTMLElement, root: HTMLElement): boolean {
   for (let at = el.parentElement; at && at !== root; at = at.parentElement) {
     const turn = /rotate\((-?[\d.]+)deg/.exec(at.style.transform)
-    if ((turn && Number(turn[1]) % 90 !== 0) || /matrix|skew/.test(at.style.transform)) return true
+    if (turn && Number(turn[1]) % 90 !== 0) return true
+    // A reflection is only upside down, and no bigger.
+    const [a, b, c, d] = /matrix\(([^)]*)\)/.exec(at.style.transform)?.[1].split(',').map((v) => Math.abs(Number(v))) ?? [1, 0, 0, 1]
+    if (b > 0.001 || c > 0.001 || a > 1.001 || d > 1.001) return true
   }
   return false
 }

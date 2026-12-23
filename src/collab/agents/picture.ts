@@ -2,6 +2,10 @@
 // an agent can see it. The editor shows the same items as DOM; a canvas turns into a picture
 // for MCP without the DOM, and draws with the fonts the page has loaded, like the editor.
 
+import { blurAlpha } from '../../engine/blur'
+import { boxCoverage } from '../../engine/shadows'
+import { fillRect, gradientInk } from '../../engine/gradient'
+import { mediaOf } from '../../engine/media'
 import type { MediaCache, PaintItem, StyleSheet } from '../../engine/paint'
 
 /** A box to mark on the picture with a label, in the drawing's pixels. */
@@ -22,20 +26,35 @@ export interface Drawing {
   media: MediaCache
 }
 
+type Styles = Pick<StyleSheet, 'style'>
+type Layer = Extract<PaintItem, { t: 'group' }>
+type Pictures = Map<string, HTMLImageElement | ImageBitmap>
+
 /** A picture with more pixels than this is a bitmap here: Chromium keeps an `<img>` decoded long after. */
 const MANY_PIXELS = 512 * 1024
 
-/** Loads the pictures the items show. Close the bitmaps among them. */
-async function pictures(items: PaintItem[], media: MediaCache): Promise<Map<string, HTMLImageElement | ImageBitmap>> {
+/** What `draw` gives with the pictures the items show, which last only while it runs. */
+async function withPictures<T>(items: PaintItem[], media: MediaCache, draw: (images: Pictures) => T): Promise<T> {
+  const images = await pictures(items, media)
+  try {
+    return draw(images)
+  } finally {
+    for (const img of images.values()) if (img instanceof ImageBitmap) img.close()
+  }
+}
+
+/** Loads the pictures the items show, for `withPictures`. */
+async function pictures(items: PaintItem[], media: MediaCache): Promise<Pictures> {
   const ids = new Set<string>()
   const walk = (list: PaintItem[]) => {
     for (const it of list) {
-      if (it.t === 'image') ids.add(it.media)
+      const id = mediaOf(it)
+      if (id) ids.add(id)
       else if (it.t === 'group') walk(it.items)
     }
   }
   walk(items)
-  const out = new Map<string, HTMLImageElement | ImageBitmap>()
+  const out: Pictures = new Map()
   await Promise.all(
     [...ids].map(async (id) => {
       // A metafile, TIFF or HEIC is converted first, as the editor does.
@@ -69,22 +88,22 @@ const DASHES: Record<string, number[]> = { dashed: [6, 4], dash: [6, 4], dotted:
  * given, with `marks` outlined and labelled on top.
  */
 export async function draw(d: Drawing, scale: number, marks: Mark[] = [], view?: { x: number; y: number; w: number; h: number }): Promise<HTMLCanvasElement> {
-  const images = await pictures(d.items, d.media)
   const area = view ?? { x: 0, y: 0, w: d.width, h: d.height }
-  const canvas = document.createElement('canvas')
-  canvas.width = Math.max(1, Math.round(area.w * scale))
-  canvas.height = Math.max(1, Math.round(area.h * scale))
-  const ctx = canvas.getContext('2d')!
-  ctx.fillStyle = '#ffffff'
-  ctx.fillRect(0, 0, canvas.width, canvas.height)
-  ctx.scale(scale, scale)
-  ctx.translate(-area.x, -area.y)
-  ctx.textBaseline = 'alphabetic'
-  ctx.textAlign = 'left'
-  paint(ctx, d.items, d.styles, images)
-  for (const img of images.values()) if (img instanceof ImageBitmap) img.close()
-  if (marks.length) markAll(ctx, marks, textBoxes(ctx, d.items, d.styles), 1 / scale, area)
-  return canvas
+  return withPictures(d.items, d.media, (images) => {
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(area.w * scale))
+    canvas.height = Math.max(1, Math.round(area.h * scale))
+    const ctx = canvas.getContext('2d')!
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.scale(scale, scale)
+    ctx.translate(-area.x, -area.y)
+    ctx.textBaseline = 'alphabetic'
+    ctx.textAlign = 'left'
+    paint(ctx, d.items, d.styles, images)
+    if (marks.length) markAll(ctx, marks, textBoxes(ctx, d.items, d.styles), 1 / scale, area)
+    return canvas
+  })
 }
 
 /** A box in the drawing's pixels. */
@@ -101,6 +120,7 @@ export function textBoxes(ctx: CanvasRenderingContext2D, items: PaintItem[], sty
   const walk = (list: PaintItem[], at: DOMMatrix) => {
     for (const it of list) {
       if (it.t === 'group') {
+        if (it.tint || it.fade) continue
         const inner = at.translate(it.x + it.w / 2, it.y + it.h / 2).rotate(it.rot ?? 0).scale(it.fh ? -1 : 1, it.fv ? -1 : 1).translate(-it.w / 2, -it.h / 2)
         walk(it.items, inner)
         continue
@@ -162,7 +182,8 @@ export function markAll(ctx: CanvasRenderingContext2D, marks: Mark[], text: Box[
   marks.forEach((m, i) => tag(ctx, m.label, tags[i], px))
 }
 
-function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: StyleSheet, images: Map<string, HTMLImageElement | ImageBitmap>) {
+/** Draws items. `ink` fills text in place of its color. */
+function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: Styles, images: Pictures, ink?: CanvasGradient) {
   for (const it of items) {
     switch (it.t) {
       case 'text': {
@@ -183,22 +204,22 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: StyleS
         const left = it.x
         const x = it.rtl ? it.x + width : it.x
         ctx.textAlign = it.rtl ? 'right' : 'left'
-        ctx.fillStyle = style.color
+        ctx.fillStyle = ctx.strokeStyle = ink ?? style.color
+        ctx.lineWidth = style.outline ?? 1
         ctx.save()
-        ctx.translate(x, baseline)
-        ctx.scale(scale, 1)
-        if (style.outline) {
-          ctx.strokeStyle = style.color
-          ctx.lineWidth = style.outline
-          ctx.strokeText(it.text, 0, 0)
-        } else {
-          ctx.fillText(it.text, 0, 0)
+        // A gradient would move along, so only what's stretched is drawn from a place of its own.
+        if (scale !== 1) {
+          ctx.translate(x, baseline)
+          ctx.scale(scale, 1)
         }
+        const at = scale === 1 ? ([x, baseline] as const) : ([0, 0] as const)
+        if (style.outline) ctx.strokeText(it.text, ...at)
+        else ctx.fillText(it.text, ...at)
         ctx.restore()
         const deco = style.decoration ?? ''
         if (deco.includes('underline') || deco.includes('line-through')) {
           const thick = Math.max(1, (ascent + descent) / 18)
-          ctx.fillStyle = style.color
+          ctx.fillStyle = ink ?? style.color
           if (deco.includes('underline')) ctx.fillRect(left, baseline + Math.max(1, descent * 0.35), width, thick)
           if (deco.includes('line-through')) ctx.fillRect(left, baseline - ascent * 0.32, width, thick)
         }
@@ -207,10 +228,7 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: StyleS
         break
       }
       case 'rect':
-        if (it.fill) {
-          ctx.fillStyle = it.fill
-          ctx.fillRect(it.x, it.y, it.w, it.h)
-        }
+        if (it.fill) fillRect(ctx, it.fill, it.x, it.y, it.w, it.h)
         break
       case 'line': {
         ctx.save()
@@ -240,6 +258,11 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: StyleS
         ctx.clip()
         ctx.drawImage(img, it.x - l * iw, it.y - t * ih, iw, ih)
         ctx.restore()
+        break
+      }
+      case 'tile': {
+        const img = images.get(it.media)
+        if (img) tile(ctx, it, img)
         break
       }
       case 'path': {
@@ -277,12 +300,203 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: StyleS
           ctx.rect(0, 0, it.w, it.h)
           ctx.clip()
         }
-        paint(ctx, it.items, styles, images)
+        if (it.m) ctx.transform(...it.m)
+        if (it.path && !it.sw && !it.soft && !it.tile) ctx.clip(new Path2D(it.path))
+        const text = it.ink ? gradientInk(ctx, it.ink[0], 0, 0, it.w, it.h) : ink
+        if (it.sw || it.tile || it.soft || it.fade || it.tint || it.blur || it.alpha !== undefined) apart(ctx, it, (on) => paint(on, it.items, styles, images, text))
+        else paint(ctx, it.items, styles, images, text)
         ctx.restore()
         break
       }
     }
   }
+}
+
+/** Draws a layer's items on a canvas of their own, then shows that as the layer says. */
+function apart(ctx: CanvasRenderingContext2D, it: Layer, draw: (ctx: CanvasRenderingContext2D) => void) {
+  const whole = ctx.getTransform()
+  // One picture pixel for each of the layer's, on average.
+  const scale = Math.sqrt(Math.abs(whole.a * whole.d - whole.b * whole.c))
+  // Only where the layer is, as a slide can have a hundred: its box, and the blur around it.
+  const past = Math.ceil((it.blur ?? 0) * scale * 3) + 2
+  const corners = [[0, 0], [it.w, 0], [0, it.h], [it.w, it.h]].map(([x, y]) => whole.transformPoint({ x, y }))
+  const span = (values: number[], end: number) => {
+    const from = Math.max(-past, Math.floor(Math.min(...values)) - past)
+    return [from, Math.min(end + past, Math.ceil(Math.max(...values)) + past) - from]
+  }
+  const [left, width] = span(corners.map((p) => p.x), ctx.canvas.width)
+  const [top, height] = span(corners.map((p) => p.y), ctx.canvas.height)
+  if (!(width > 0 && height > 0)) return
+  const at = new DOMMatrix().translate(-left, -top).multiply(whole)
+  let canvas = like({ width, height }, !!it.tint)
+  const on = canvas.getContext('2d')!
+  on.setTransform(at)
+  draw(on)
+  on.setTransform(at)
+  if (it.sw) {
+    on.globalCompositeOperation = 'destination-in'
+    on.lineWidth = it.sw
+    on.setLineDash(DASHES[it.dash ?? ''] ?? [])
+    on.stroke(new Path2D(it.path))
+  }
+  if (it.tile && it.path) {
+    const dots = like({ width: Math.max(1, Math.round(it.tile * scale)), height: Math.max(1, Math.round(it.tile * scale)) })
+    const one = dots.getContext('2d')!
+    one.scale(dots.width / it.tile, dots.height / it.tile)
+    one.fill(new Path2D(it.path))
+    const pattern = on.createPattern(dots, 'repeat')!
+    pattern.setTransform(new DOMMatrix().scale(it.tile / dots.width, it.tile / dots.height))
+    on.globalCompositeOperation = 'destination-in'
+    on.fillStyle = pattern
+    on.fillRect(0, 0, it.w, it.h)
+  }
+  if (it.soft && it.path) {
+    // The outline drawn in by half of that far, then blurred out to it.
+    const shape = like(canvas, true)
+    const g = shape.getContext('2d')!
+    g.setTransform(at)
+    const path = new Path2D(it.path)
+    g.fill(path)
+    g.globalCompositeOperation = 'destination-out'
+    g.lineWidth = it.soft
+    g.stroke(path)
+    const mask = cast(shape, (it.soft / 4) * scale, '#000')
+    on.resetTransform()
+    on.globalCompositeOperation = 'destination-in'
+    on.drawImage(mask, 0, 0)
+    mask.width = 0
+  }
+  if (it.tint) canvas = cast(canvas, (it.blur ?? 0) * scale, it.tint)
+  if (it.fade) {
+    const [angle, from, solid, to, clear] = it.fade
+    const g = canvas.getContext('2d')!
+    g.setTransform(at)
+    g.globalCompositeOperation = 'destination-in'
+    fillRect(g, `linear-gradient(${angle}deg,rgba(0,0,0,${solid}) ${from * 100}%,rgba(0,0,0,${clear}) ${to * 100}%)`, 0, 0, it.w, it.h, it.w + it.h)
+  }
+  ctx.save()
+  ctx.resetTransform()
+  ctx.globalAlpha *= it.alpha ?? 1
+  // Safari's canvas has no filters: a reflection there is as sharp as what it reflects.
+  if (it.blur && !it.tint && 'filter' in ctx) ctx.filter = `blur(${it.blur * scale}px)`
+  ctx.drawImage(canvas, left, top)
+  ctx.restore()
+  canvas.width = canvas.height = 0
+}
+
+/** An empty canvas. One whose pixels are `read` back is kept in plain memory, not the graphics card's. */
+function like(size: { width: number; height: number }, read = false) {
+  const canvas = document.createElement('canvas')
+  canvas.width = size.width
+  canvas.height = size.height
+  if (read) canvas.getContext('2d', { willReadFrequently: true })
+  return canvas
+}
+
+/**
+ * What `from` draws, in one color and blurred by `blur` pixels: its shadow. Frees `from`. A canvas has
+ * shadows of its own, but WebKit without a graphics card takes a tenth of a second for each.
+ */
+function cast(from: HTMLCanvasElement, blur: number, color: string) {
+  // A wide blur has nothing fine in it, so it's worked out smaller and drawn back up.
+  const down = Math.max(1, blur / 3)
+  const [w, h] = [Math.max(1, Math.ceil(from.width / down)), Math.max(1, Math.ceil(from.height / down))]
+  let small = from
+  if (down > 1) {
+    small = like({ width: w, height: h }, true)
+    small.getContext('2d')!.drawImage(from, 0, 0, from.width / down, from.height / down)
+  }
+  const ctx = small.getContext('2d')!
+  const alpha = blurAlpha((y, rows) => ctx.getImageData(0, y, w, rows).data, w, h, blur / down)
+  const px = ctx.createImageData(w, h)
+  for (let i = 0; i < alpha.length; i++) px.data[i * 4 + 3] = alpha[i]
+  ctx.globalCompositeOperation = 'source-over'
+  ctx.putImageData(px, 0, 0)
+  ctx.resetTransform()
+  ctx.globalCompositeOperation = 'source-in'
+  ctx.fillStyle = color
+  ctx.fillRect(0, 0, w, h)
+  ctx.globalCompositeOperation = 'source-over'
+  if (small === from) return from
+  const out = like(from, true)
+  out.getContext('2d')!.drawImage(small, 0, 0, w * down, h * down)
+  from.width = from.height = small.width = small.height = 0
+  return out
+}
+
+/** The most pixels a side of a layer's own picture has. */
+const MAX_LAYER = 4096
+
+/** Where a layer's own picture goes. Null when there's nothing to see. */
+export function layerBox(it: Layer): Box | null {
+  const past = (it.blur ?? 0) * 3
+  const m = new DOMMatrix(it.m)
+  const corners = [[-past, -past], [it.w + past, -past], [-past, it.h + past], [it.w + past, it.h + past]].map(([x, y]) => m.transformPoint({ x, y }))
+  const [xs, ys] = [corners.map((p) => it.x + p.x), corners.map((p) => it.y + p.y)]
+  const box = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) }
+  return box.w > 0 && box.h > 0 ? box : null
+}
+
+/** What a layer looks like alone, in its `layerBox`, for a PDF. */
+export async function layerPicture(it: Layer, box: Box, styles: Styles, media: MediaCache): Promise<HTMLCanvasElement> {
+  return withPictures(it.items, media, (images) => {
+    // Its edges are as sharp as a good print.
+    const scale = Math.min(2, MAX_LAYER / box.w, MAX_LAYER / box.h)
+    const canvas = like({ width: Math.max(1, Math.ceil(box.w * scale)), height: Math.max(1, Math.ceil(box.h * scale)) }, true)
+    const ctx = canvas.getContext('2d')!
+    ctx.scale(canvas.width / box.w, canvas.height / box.h)
+    ctx.translate(-box.x, -box.y)
+    ctx.textBaseline = 'alphabetic'
+    paint(ctx, [it], styles, images)
+    return canvas
+  })
+}
+
+/**
+ * How solid a shadow or glow is over its `layerBox`, row by row, which is all a PDF needs besides
+ * its color. The more it's blurred, the fewer pixels that takes.
+ */
+export async function layerCoverage(it: Layer, box: Box, styles: Styles, media: MediaCache): Promise<{ alpha: Uint8Array<ArrayBuffer>; width: number; height: number }> {
+  const [a, b, c, d, e, f] = it.m ?? [1, 0, 0, 1, 0, 0]
+  const blur = (it.blur ?? 0) * Math.sqrt(Math.abs(a * d - b * c))
+  // Not all PDF viewers smooth a picture's pixels, so none gets big enough to see.
+  const scale = Math.min(2, blur ? Math.max(0.75, 1.6 / blur) : 2, MAX_LAYER / box.w, MAX_LAYER / box.h)
+  // A box's is worked out without a canvas, which takes more memory and time.
+  const made = it.round && !it.m ? boxCoverage(box.w, box.h, [blur * 3 + it.round[0], it.round[1], it.round[2]], blur, scale) : await drawn()
+  if (it.alpha !== undefined) for (let i = 0; i < made.alpha.length; i++) made.alpha[i] = made.alpha[i] * it.alpha + 0.5
+  return made
+
+  function drawn() {
+    return withPictures(it.items, media, (images) => {
+      const [width, height] = [Math.max(1, Math.ceil(box.w * scale)), Math.max(1, Math.ceil(box.h * scale))]
+      const canvas = like({ width, height }, true)
+      const ctx = canvas.getContext('2d')!
+      ctx.scale(width / box.w, height / box.h)
+      ctx.translate(-box.x, -box.y)
+      ctx.transform(a, b, c, d, e, f)
+      ctx.textBaseline = 'alphabetic'
+      paint(ctx, it.items, styles, images)
+      const alpha = blurAlpha((y, rows) => ctx.getImageData(0, y, width, rows).data, width, height, blur * scale)
+      canvas.width = canvas.height = 0
+      return { alpha, width, height }
+    })
+  }
+}
+
+/** Repeats a picture over a box. It's drawn once at the size it shows, so a big one scaled down stays smooth. */
+function tile(ctx: CanvasRenderingContext2D, it: Extract<PaintItem, { t: 'tile' }>, img: CanvasImageSource) {
+  const m = ctx.getTransform()
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.min(4096, Math.max(1, Math.round(it.tw * Math.hypot(m.a, m.b))))
+  canvas.height = Math.min(4096, Math.max(1, Math.round(it.th * Math.hypot(m.c, m.d))))
+  canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height)
+  const pattern = ctx.createPattern(canvas, 'repeat')!
+  pattern.setTransform(new DOMMatrix([it.tw / canvas.width, 0, 0, it.th / canvas.height, it.tx ?? 0, it.ty ?? 0]))
+  ctx.save()
+  ctx.translate(it.x, it.y)
+  ctx.fillStyle = pattern
+  ctx.fillRect(0, 0, it.w, it.h)
+  ctx.restore()
 }
 
 /** A box outlined, with its label in a tag at its top left. `px` is one picture pixel. */

@@ -67,6 +67,10 @@ pub trait Measurer {
     fn monotonic_ascii(&self) -> bool {
         false
     }
+    /// Whether the page draws a box's own shadow fast. WebKit doesn't.
+    fn box_shadows(&self) -> bool {
+        true
+    }
 }
 
 /// A font's number in a [`Measure`]'s table.

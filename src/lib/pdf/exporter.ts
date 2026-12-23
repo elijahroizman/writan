@@ -1,15 +1,18 @@
+import { gradientInk } from '../../engine/gradient'
+import { mediaOf, pictureOf } from '../../engine/media'
 import type { PaintItem, PaintStyle, StyleSheet } from '../../engine/paint'
 import type { ChartView, PictureView, SheetsEngine } from '../../engine/sheets/engine'
 import type { SlidesEngine } from '../../engine/slides/engine'
 import type { SlidesPdfSnapshot } from '../../engine/slides/pdf'
 import type { WordEngine } from '../../engine/word/engine'
 import type { WordPdfSnapshot } from '../../engine/word/pdf'
-import { decodePicture, drawPicture, encodeCanvas, isOpaqueRgba } from '../images/decode'
+import { decodePicture, drawPicture, encodeCanvas, isOpaqueRgba, recolorPicture } from '../images/decode'
 import { isVector, PICTURE_MIME, pictureFormat, rasterDimensions } from '../images/formats'
 import { callMediaWorker, yieldToMain } from '../images/mediaClient'
 import { toTransferCopy } from '../workerRpc'
 import { packBlobs } from './blobs'
 import { pdfEngineClient } from './client'
+import { EffectPictures } from './effects'
 import { loadFontsForDocument, loadFontsForOcrLayers } from './fonts'
 
 const PX_TO_PT = 72 / 96
@@ -446,6 +449,29 @@ async function resolveImageDimensions(bytes: Uint8Array, mime: string): Promise<
 
 type PaintStyles = Pick<StyleSheet, 'style'>
 
+/** Draws the items' shadows and other effects as pictures (effects.ts), once any has one. */
+function effectsFor(styles: PaintStyles, lookup: MediaLookup, extra: Map<string, Uint8Array>) {
+  let drawer: EffectPictures | undefined
+  return {
+    /** The items with pictures in their place, which `draw` then draws. */
+    replace(items: PaintItem[]): PaintItem[] {
+      if (!drawer) {
+        if (!hasEffects(items)) return items
+        pdfEngineClient.start()
+        drawer = new EffectPictures(styles, lookup, extra, (text) => !RASTER_TEXT_RE.test(text), packMask)
+      }
+      return drawer.replace(items)
+    },
+    draw: async (signal?: AbortSignal) => drawer?.draw(signal),
+    dispose: () => drawer?.dispose(),
+  }
+}
+
+const hasEffects = (items: PaintItem[]): boolean =>
+  items.some((it) => it.t === 'group' && (!!(it.tint || it.blur || it.soft || it.fade) || hasEffects(it.items)))
+
+type MediaLookup = (id: string) => { bytes: Uint8Array | undefined; type: string } | null
+
 interface CollectContext {
   usedStyleIds: Set<number>
   texts: string[]
@@ -458,10 +484,11 @@ function walkItems(items: PaintItem[], ctx: CollectContext) {
     if (it.t === 'text') {
       ctx.usedStyleIds.add(it.s)
       if (it.text) ctx.texts.push(it.text)
-    } else if (it.t === 'image') {
-      ctx.mediaKeys.add(it.media)
     } else if (it.t === 'group') {
       walkItems(it.items, ctx)
+    } else {
+      const media = mediaOf(it)
+      if (media) ctx.mediaKeys.add(media)
     }
   }
 }
@@ -496,9 +523,25 @@ function buildStyleTable(styleSheet: PaintStyles, usedStyleIds: Set<number>): { 
   return { all, used }
 }
 
+/** Puts the recolored pictures among `keys` in `extra`. */
+async function recolorPictures(keys: Set<string>, lookup: MediaLookup, extra: Map<string, Uint8Array>, signal?: AbortSignal) {
+  const recolored = [...keys].filter((id) => pictureOf(id).recolor)
+  await mapWithConcurrency(
+    recolored,
+    MEDIA_CONCURRENCY,
+    async (id) => {
+      const { id: from, recolor } = pictureOf(id)
+      const found = lookup(from)
+      const made = found?.bytes?.length ? await recolorPicture(found.bytes, found.type, recolor!, true, signal).catch(() => null) : null
+      if (made) extra.set(id, made.bytes)
+    },
+    signal,
+  )
+}
+
 async function resolveMediaPack(
   keys: Set<string>,
-  lookup: (id: string) => { bytes: Uint8Array | undefined; type: string } | null,
+  lookup: MediaLookup,
   extraEntries: ReadonlyMap<string, Uint8Array> = new Map(),
   signal?: AbortSignal,
 ): Promise<{ pack: Uint8Array; hasSvg: boolean }> {
@@ -509,7 +552,8 @@ async function resolveMediaPack(
     async (id): Promise<{ entry: [string, Uint8Array] | null; hasSvg: boolean }> => {
       const extra = extraEntries.get(id)
       if (extra) return { entry: [id, extra], hasSvg: false }
-      const found = lookup(id)
+      // A recolored one that's here couldn't be, so it shows as it is, if it does at all.
+      const found = lookup(pictureOf(id).id)
       if (!found?.bytes?.length) return { entry: null, hasSvg: false }
       let raw = { bytes: found.bytes, type: found.type }
       // A Windows metafile goes in as the SVG it's drawn as.
@@ -565,7 +609,6 @@ let textProbeCtx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D |
 
 type TextOverlayMeta = { key: string; offsetX: number; offsetY: number; width: number; height: number }
 
-// WAM1, little-endian width and height, RGB ink, then zlib-compressed 8-bit coverage.
 // Check the painted pixels too. A color font can supply its own colors even in a mixed run.
 function textMask(
   ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
@@ -573,11 +616,8 @@ function textMask(
   height: number,
 ): Promise<Uint8Array> | undefined {
   const fill = ctx.fillStyle
-  if (typeof CompressionStream === 'undefined' || typeof fill !== 'string' || !/^#[0-9a-f]{6}$/i.test(fill)) return
-  const rgb = parseInt(fill.slice(1), 16)
-  const r = rgb >> 16
-  const g = (rgb >> 8) & 255
-  const b = rgb & 255
+  if (typeof fill !== 'string' || !INK_RE.test(fill)) return
+  const [r, g, b] = rgbOf(fill)
   const pixels = ctx.getImageData(0, 0, width, height).data
   // Compact in place before handing the coverage to the compressor.
   const alpha = new Uint8Array(pixels.buffer, pixels.byteOffset, width * height)
@@ -587,6 +627,19 @@ function textMask(
     if (a && (Math.abs(pixels[i] - r) * a > 255 || Math.abs(pixels[i + 1] - g) * a > 255 || Math.abs(pixels[i + 2] - b) * a > 255)) return
     alpha[j++] = a
   }
+  return packMask(alpha, width, height, fill)
+}
+
+const INK_RE = /^#[0-9a-f]{6}$/i
+
+function rgbOf(ink: string): [number, number, number] {
+  const rgb = parseInt(ink.slice(1), 16)
+  return [rgb >> 16, (rgb >> 8) & 255, rgb & 255]
+}
+
+// WAM1, little-endian width and height, RGB ink, then zlib-compressed 8-bit coverage.
+function packMask(alpha: Uint8Array<ArrayBuffer>, width: number, height: number, ink: string): Promise<Uint8Array> | undefined {
+  if (typeof CompressionStream === 'undefined' || !INK_RE.test(ink)) return
   // Keep only compressed coverage while collecting the document's media.
   const stream = new CompressionStream('deflate')
   const writer = stream.writable.getWriter()
@@ -597,7 +650,7 @@ function textMask(
     const header = new DataView(mask.buffer)
     header.setUint32(4, width, true)
     header.setUint32(8, height, true)
-    mask.set([r, g, b], 12)
+    mask.set(rgbOf(ink), 12)
     mask.set(new Uint8Array(compressed), 15)
     return mask
   })
@@ -614,6 +667,7 @@ async function renderTextOverlay(
   letterSpacing: number,
   stretch: number,
   outline: number,
+  ink?: TextInk,
 ): Promise<{ bytes: Uint8Array; offsetX: number; offsetY: number; width: number; height: number }> {
   const scale = 4
   const probe = (textProbeCtx ??= (typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas')).getContext('2d')!)
@@ -650,7 +704,7 @@ async function renderTextOverlay(
     ctx.translate(padLeft + drawX, topPx)
     if (sx * stretch !== 1) ctx.scale(sx * stretch, 1)
     ctx.font = font
-    ctx.fillStyle = ctx.strokeStyle = color || '#000000'
+    ctx.fillStyle = ctx.strokeStyle = (ink && gradientInk(ctx, ...ink)) || color || '#000000'
     ctx.lineWidth = outline
     ctx.textBaseline = 'alphabetic'
     const draw = (s: string, x: number) => (outline ? ctx.strokeText(s, x, 0) : ctx.fillText(s, x, 0))
@@ -673,6 +727,13 @@ async function renderTextOverlay(
   return { bytes: await encoded, offsetX: -padLeft, offsetY: -topPx, width, height }
 }
 
+/** The gradient that fills text, and the box it goes over from where the text starts, on its baseline. */
+type TextInk = [css: string, x: number, y: number, w: number, h: number]
+type InkedGroup = Extract<PaintItem, { t: 'group' }>
+
+const inkOf = (group: InkedGroup | undefined, item: { x: number }, baseline: number): TextInk | undefined =>
+  group?.ink && [group.ink[0], -item.x, -baseline, group.w, group.h]
+
 interface PendingTextOverlay {
   cacheKey: string
   mediaKey: string
@@ -686,10 +747,11 @@ interface PendingTextOverlay {
   letterSpacing: number
   stretch: number
   outline: number
+  ink?: TextInk
 }
 
-const overlayKey = (item: Extract<PaintItem, { t: 'text' }>, style?: PaintStyle) =>
-  [item.text, style?.font, style?.color, item.w, item.rtl ? 1 : 0, style?.letterSpacing, style?.scale, style?.outline].join('\0')
+const overlayKey = (item: Extract<PaintItem, { t: 'text' }>, style?: PaintStyle, ink?: TextInk) =>
+  [item.text, style?.font, style?.color, item.w, item.rtl ? 1 : 0, style?.letterSpacing, style?.scale, style?.outline, ink].join('\0')
 
 function collectPendingTextOverlays(
   items: PaintItem[],
@@ -698,10 +760,11 @@ function collectPendingTextOverlays(
   seen: Set<string>,
   pending: PendingTextOverlay[],
   nextIndex: { value: number },
+  inked?: InkedGroup,
 ) {
   for (const item of items) {
     if (item.t === 'group') {
-      collectPendingTextOverlays(item.items, styleSheet, overlayCache, seen, pending, nextIndex)
+      collectPendingTextOverlays(item.items, styleSheet, overlayCache, seen, pending, nextIndex, item.ink ? item : inked)
       continue
     }
     if (item.t !== 'text' || !RASTER_TEXT_RE.test(item.text)) continue
@@ -709,7 +772,8 @@ function collectPendingTextOverlays(
     const color = resolved?.style.color ?? '#000000'
     if (color === 'transparent') continue
     const font = resolved?.style.font ?? '16px sans-serif'
-    const cacheKey = overlayKey(item, resolved?.style)
+    const ink = inkOf(inked, item, item.y - (resolved?.style.shift ?? 0))
+    const cacheKey = overlayKey(item, resolved?.style, ink)
     if (overlayCache.has(cacheKey) || seen.has(cacheKey)) continue
     seen.add(cacheKey)
     const fontSize = parseFloat(/(\d+(?:\.\d+)?)px/.exec(font)?.[1] ?? '16') || 16
@@ -728,6 +792,7 @@ function collectPendingTextOverlays(
       letterSpacing: resolved?.style.letterSpacing ?? 0,
       stretch: resolved?.style.scale ?? 1,
       outline: resolved?.style.outline ?? 0,
+      ink,
     })
   }
 }
@@ -737,11 +802,12 @@ function applyTextOverlays(
   styleSheet: PaintStyles,
   ctx: CollectContext,
   overlayCache: Map<string, TextOverlayMeta>,
+  inked?: InkedGroup,
 ): PdfPaintItem[] {
   const out: PdfPaintItem[] = []
   for (const item of items) {
     if (item.t === 'group') {
-      out.push({ ...item, items: applyTextOverlays(item.items, styleSheet, ctx, overlayCache) })
+      out.push({ ...item, items: applyTextOverlays(item.items, styleSheet, ctx, overlayCache, item.ink ? item : inked) })
       continue
     }
     if (item.t !== 'text' || !RASTER_TEXT_RE.test(item.text)) {
@@ -755,7 +821,7 @@ function applyTextOverlays(
       continue
     }
     const baseline = item.y - (resolved?.style.shift ?? 0)
-    const cacheKey = overlayKey(item, resolved?.style)
+    const cacheKey = overlayKey(item, resolved?.style, inkOf(inked, item, baseline))
     const meta = overlayCache.get(cacheKey)!
     ctx.mediaKeys.add(meta.key)
     out.push({
@@ -791,7 +857,7 @@ async function prepareTextOverlays(
           await yieldToMain()
           lastYield = performance.now()
         }
-        return renderTextOverlay(job.text, job.font, job.color, job.widthPx, job.ascent, job.descent, job.rtl, job.letterSpacing, job.stretch, job.outline)
+        return renderTextOverlay(job.text, job.font, job.color, job.widthPx, job.ascent, job.descent, job.rtl, job.letterSpacing, job.stretch, job.outline, job.ink)
       },
       signal,
     )
@@ -815,6 +881,7 @@ function itemYBounds(item: Exclude<PdfPaintItem, { t: 'text' | 'group' }>): [num
   switch (item.t) {
     case 'rect':
     case 'image':
+    case 'tile':
       return [item.y, item.y + item.h]
     case 'line':
       return [Math.min(item.y1, item.y2) - item.w, Math.max(item.y1, item.y2) + item.w]
@@ -1040,11 +1107,17 @@ export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, titl
     const { WordEngine } = await import('../../engine/word/engine')
     word = await WordEngine.open(source.length ? source : null)
   }
+  const lookup: MediaLookup = (id) => {
+    if ('pages' in word) return word.media.get(id) ?? null
+    const b = word.doc.media(id)
+    return b ? { bytes: b, type: word.doc.mediaType(id) ?? '' } : null
+  }
+  const extraMedia = new Map<string, Uint8Array>()
+  const effects = effectsFor(word.styles, lookup, extraMedia)
   try {
     const count = 'pages' in word ? word.pages.length : word.sizes.length
     const styleSheet = word.styles
     const ctx: CollectContext = { usedStyleIds: new Set(), texts: [], mediaKeys: new Set(), hasSvg: false }
-    const extraMedia = new Map<string, Uint8Array>()
     const overlayCache = new Map<string, TextOverlayMeta>()
     const pages: PdfPageInput[] = []
     // Opening the file already took a while, so breathe before the first page too.
@@ -1058,8 +1131,9 @@ export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, titl
       let p = 'pages' in word ? word.pages[i] : word.paintStandalone(i)
       // Better no PDF than one with an empty box for a picture.
       if ('drewWhole' in word && !(await word.drewWhole())) p = word.paintStandalone(i)
-      walkItems(p.items, ctx)
-      const items = await prepareTextOverlays(p.items, styleSheet, ctx, extraMedia, overlayCache, signal)
+      const drawn = effects.replace(p.items)
+      walkItems(drawn, ctx)
+      const items = await prepareTextOverlays(drawn, styleSheet, ctx, extraMedia, overlayCache, signal)
       pages.push({
         widthPt: p.width * PX_TO_PT,
         heightPt: p.height * PX_TO_PT,
@@ -1074,16 +1148,7 @@ export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, titl
     if (!pages.length) throw new Error('This document has no pages to export.')
     const { all: styles, used } = buildStyleTable(styleSheet, ctx.usedStyleIds)
     const [{ pack: mediaPack, hasSvg }, fontPack] = await Promise.all([
-      resolveMediaPack(
-        ctx.mediaKeys,
-        (id) => {
-          if ('pages' in word) return word.media.get(id) ?? null
-          const b = word.doc.media(id)
-          return b ? { bytes: b, type: word.doc.mediaType(id) ?? '' } : null
-        },
-        extraMedia,
-        signal,
-      ),
+      Promise.all([effects.draw(signal), recolorPictures(ctx.mediaKeys, lookup, extraMedia, signal)]).then(() => resolveMediaPack(ctx.mediaKeys, lookup, extraMedia, signal)),
       loadFontsForDocument(used, ctx.texts, ctx.hasSvg),
     ])
     const finalFontPack = hasSvg && !ctx.hasSvg ? await loadFontsForDocument(used, ctx.texts, true) : fontPack
@@ -1094,6 +1159,7 @@ export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, titl
     })
     return await pdfEngineClient.renderDocument(docJson, mediaPack, finalFontPack, signal)
   } finally {
+    effects.dispose()
     if ('dispose' in word) word.dispose()
   }
 }
@@ -1107,9 +1173,15 @@ export async function exportSlidesToPdf(source: Uint8Array | SlidesPdfSnapshot, 
     const { SlidesEngine } = await import('../../engine/slides/engine')
     engine = await SlidesEngine.open(source.length ? source : null)
   }
+  const lookup: MediaLookup = (id) => {
+    if ('pages' in engine) return engine.media.get(id) ?? null
+    const b = engine.doc.media(id)
+    return b ? { bytes: b, type: engine.doc.mediaType(id) ?? '' } : null
+  }
+  const extraMedia = new Map<string, Uint8Array>()
+  const effects = effectsFor(engine.styles, lookup, extraMedia)
   try {
     const ctx: CollectContext = { usedStyleIds: new Set(), texts: [], mediaKeys: new Set(), hasSvg: false }
-    const extraMedia = new Map<string, Uint8Array>()
     const overlayCache = new Map<string, TextOverlayMeta>()
     const wPt = engine.width * PX_TO_PT
     const hPt = engine.height * PX_TO_PT
@@ -1123,7 +1195,7 @@ export async function exportSlidesToPdf(source: Uint8Array | SlidesPdfSnapshot, 
         lastYield = performance.now()
       }
       signal?.throwIfAborted()
-      const rawItems = 'pages' in engine ? engine.pages[i] : engine.paintItems(i)
+      const rawItems = effects.replace('pages' in engine ? engine.pages[i] : engine.paintItems(i))
       const firstText = ctx.texts.length
       walkItems(rawItems, ctx)
       // Keep the original display list and nested groups unless this slide needs text masks.
@@ -1147,16 +1219,7 @@ export async function exportSlidesToPdf(source: Uint8Array | SlidesPdfSnapshot, 
     if (!pages.length) throw new Error('This presentation has no visible slides.')
     const { all: styles, used } = buildStyleTable(engine.styles, ctx.usedStyleIds)
     const [{ pack: mediaPack, hasSvg }, fontPack] = await Promise.all([
-      resolveMediaPack(
-        ctx.mediaKeys,
-        (id) => {
-          if ('pages' in engine) return engine.media.get(id) ?? null
-          const b = engine.doc.media(id)
-          return b ? { bytes: b, type: engine.doc.mediaType(id) ?? '' } : null
-        },
-        extraMedia,
-        signal,
-      ),
+      Promise.all([effects.draw(signal), recolorPictures(ctx.mediaKeys, lookup, extraMedia, signal)]).then(() => resolveMediaPack(ctx.mediaKeys, lookup, extraMedia, signal)),
       loadFontsForDocument(used, ctx.texts, ctx.hasSvg),
     ])
     const finalFontPack = hasSvg && !ctx.hasSvg ? await loadFontsForDocument(used, ctx.texts, true) : fontPack
@@ -1167,6 +1230,7 @@ export async function exportSlidesToPdf(source: Uint8Array | SlidesPdfSnapshot, 
     })
     return pdfEngineClient.renderDocument(docJson, mediaPack, finalFontPack, signal)
   } finally {
+    effects.dispose()
     if ('dispose' in engine) engine.dispose()
   }
 }

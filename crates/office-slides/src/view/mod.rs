@@ -6,14 +6,21 @@
 mod agents;
 mod art;
 mod autofit;
+mod blip;
 mod chart;
 mod collab;
 mod commands;
 mod design;
 mod draw;
+mod effects;
 mod elements;
+mod fills;
 mod graphics;
+mod heads;
 pub mod history;
+mod letters;
+mod outline;
+mod pattern;
 mod placeholder;
 mod table_style;
 mod templates;
@@ -344,7 +351,7 @@ impl SlidesView {
             measure: Measure::new(),
             styles: Styles::new(),
             cache: flow::Cache::new(),
-            graphics: Default::default(),
+            graphics: graphics::Graphics::of_deck(),
             sel: Sel::default(),
             history: History::new(),
             saved: 0,
@@ -456,8 +463,9 @@ impl SlidesView {
     pub(crate) fn touch_all(&mut self) {
         // Cached items refer to this view's append-only styles and measured text.
         // A theme, package or font change starts a fresh generation.
-        // Letters' outlines are by font and text, so they stay.
-        self.graphics.outlines = std::mem::take(&mut self.graphics).outlines;
+        // Letters' outlines are by font and text, so they stay, and so do the looks styles have.
+        let old = std::mem::take(&mut self.graphics);
+        (self.graphics.outlines, self.graphics.looks) = (old.outlines, old.looks);
         let n = self.slides().len();
         self.revisions = (0..n as u64).map(|i| self.next_revision + i).collect();
         self.next_revision += n as u64;
@@ -751,5 +759,7 @@ pub(crate) fn free_id(frames: &[Frame]) -> u32 {
     (2..=u32::MAX).find(|id| !used.contains(id)).unwrap_or(u32::MAX)
 }
 
+#[cfg(test)]
+mod look_tests;
 #[cfg(test)]
 mod tests;
