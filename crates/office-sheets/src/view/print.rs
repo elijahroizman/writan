@@ -8,25 +8,31 @@
 //!   `x, y, w`), the text's byte length as a u32, then its UTF-8 bytes. Only single-line ASCII
 //!   cells in plain grid order qualify; anything richer stays on the conversion worker's path.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range as Span;
 
 use office_core::model::{CellRef, Kind, Range, SheetCell, Value};
 use office_engine::display::{r, Item};
 use office_engine::measure::Measurer;
+use office_engine::para::{Ctx, ParaSpec};
 
-use super::{fill_css, SheetsView, DEFAULT_PT};
+use super::{fill_css, rich, style_of, SheetsView, DEFAULT_PT};
+use crate::CellFormat;
 
-/// The ranges in a print area's formula (`'Q1, final'!$A$1:$F$20,'Q1, final'!$H:$J`). Empty where
-/// any of it isn't a plain range, such as a formula that works the area out.
-fn parse_areas(formula: &str) -> Vec<Range> {
+/// The ranges in a print area's formula (`'Q1, final'!$A$1:$F$20,'Q1, final'!$H:$J`), if it's
+/// `sheet`'s. Empty where any of it isn't a plain range, such as a formula that works the area out.
+fn parse_areas(formula: &str, sheet: &str) -> Vec<Range> {
     let mut quoted = false;
     let pieces = formula.trim_start_matches('=').split(|c| {
         quoted ^= c == '\'';
         c == ',' && !quoted
     });
     let range = |piece: &str| {
-        let text = piece.rsplit('!').next()?.trim();
+        let (name, text) = piece.trim().rsplit_once('!')?;
+        let name = name.strip_prefix('\'').and_then(|n| n.strip_suffix('\'')).map_or(name.into(), |n| n.replace("''", "'"));
+        if name.to_lowercase() != sheet.to_lowercase() {
+            return None;
+        }
         // Whole rows and columns leave out where they start and end.
         let (a, b) = text.split_once(':').unwrap_or((text, text));
         let whole = |a: &str, b: &str| Range::parse(&format!("{a}:{b}"));
@@ -70,8 +76,10 @@ impl SheetsView {
     pub fn print_ranges(&mut self, host: &mut dyn Measurer, sheet: usize) -> Vec<PrintRange> {
         let Some(Shown { last, filled, text }) = self.shown(host, sheet) else { return Vec::new() };
         let print = |r: Range| PrintRange { range: r, filled: filled.clamp(r.start.col, r.end.col), text };
-        let named = |n: &&crate::DefinedName| n.sheet == Some(sheet) && n.name.eq_ignore_ascii_case("_xlnm.Print_Area");
-        let areas = crate::names(&self.doc).iter().find(named).map(|n| parse_areas(&n.formula)).unwrap_or_default();
+        // By the sheet the area names: a name's own sheet number is where the sheet was when the file was opened.
+        let name = &self.sheets()[sheet].name;
+        let named = crate::names(&self.doc).iter().filter(|n| n.name.eq_ignore_ascii_case("_xlnm.Print_Area"));
+        let areas = named.map(|n| parse_areas(&n.formula, name)).find(|areas| !areas.is_empty()).unwrap_or_default();
         let areas: Vec<Range> = areas
             .into_iter()
             .map(|a| Range { start: a.start, end: CellRef::new(a.end.row.min(last.row), a.end.col.min(last.col)) })
@@ -88,7 +96,8 @@ impl SheetsView {
     fn shown(&mut self, host: &mut dyn Measurer, sheet: usize) -> Option<Shown> {
         self.grid(sheet);
         let (grid, doc) = (&self.grids[&sheet], &self.doc);
-        let s = self.sheets().get(sheet)?;
+        let office_core::model::Body::Workbook { sheets } = &doc.body else { return None };
+        let s = sheets.get(sheet)?;
         let mut last: Option<CellRef> = None;
         let mut reach = |at: CellRef| last = Some(last.map_or(at, |l| CellRef::new(l.row.max(at.row), l.col.max(at.col))));
 
@@ -143,9 +152,11 @@ impl SheetsView {
         // Text running past the last column, into empty cells. Only a row's last text can, and
         // only text that could be wide enough is measured.
         let edge = grid.x(last.col + 1);
-        let long: Vec<CellRef> = s
+        let merged: HashSet<CellRef> = s.merges.iter().map(|m| m.start).collect();
+        let long: Vec<(CellRef, &SheetCell)> = s
             .rows
             .iter()
+            .filter(|row| grid.height(row.index) > 0.0)
             .filter_map(|row| {
                 let c = row.cells.iter().rev().find(|c| !c.value.is_empty())?;
                 let widest = match &c.value {
@@ -153,22 +164,36 @@ impl SheetsView {
                     Value::Rich(_) => f64::INFINITY,
                     _ => 0.0,
                 };
-                (grid.x(c.col) + widest > edge).then_some(CellRef::new(row.index, c.col))
+                let at = CellRef::new(row.index, c.col);
+                (grid.x(c.col) + widest > edge && !merged.contains(&at)).then_some((at, c))
             })
             .collect();
         let mut right = edge;
-        for at in long {
-            for item in self.paint_inner(host, sheet, at.row..at.row + 1, at.col..at.col + 1, false).items {
-                let Item::Group { x, w, rot: 0.0, items, .. } = item else { continue };
-                for item in items {
-                    if let Item::Text { x: tx, w: tw, .. } = item {
-                        right = right.max(x + w.min(tx + tw));
-                    }
-                }
+        let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
+        let mut formats: HashMap<u32, CellFormat> = HashMap::new();
+        for (at, c) in long {
+            let style = c.style.unwrap_or(0);
+            let f = formats.entry(style).or_insert_with(|| excel.map(|x| x.styles.format(style)).unwrap_or_default());
+            let align = f.alignment.horizontal.as_deref().unwrap_or("left");
+            if f.alignment.wrap || f.alignment.rotation != 0 || !matches!(align, "left" | "general" | "center") {
+                continue;
             }
+            let id = style_of(doc, ctx.styles, ctx.measure, f);
+            let spec = match &c.value {
+                Value::Rich(runs) => {
+                    let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+                    rich::para(&text, runs, &rich::styles(doc, ctx.styles, ctx.measure, f, None, runs), id)
+                }
+                value => ParaSpec::plain(&value.display(), id),
+            };
+            // The padding on both sides, and no further than the painter lets text run.
+            let w = rich::width(&mut ctx, &spec) + f64::from(f.alignment.indent) * 9.0 + 7.0;
+            let (x, cell) = (grid.x(at.col), grid.width(at.col));
+            let end = if align == "center" { x + (cell + w) / 2.0 } else { x + w };
+            right = right.max(end.min(x + 4000.0).min(grid.x((at.col + 40).min(grid.cols))));
         }
         if right > edge {
-            last.col = last.col.max(self.grids[&sheet].col_at(right - 1.0));
+            last.col = last.col.max(grid.col_at(right - 1.0));
         }
         Some(Shown { last, filled, text })
     }
@@ -368,15 +393,23 @@ mod tests {
         };
         assert!(all.end.col > 3 && all.end.row == 8 && filled == 3 && text == 11.0, "{all} {filled} {text}");
 
+        view.rename_sheet(0, "it's, b");
         let mut area = |formula: &str| {
             crate::excel_mut(&mut view.doc).names =
                 vec![crate::DefinedName { name: "_xlnm.Print_Area".into(), sheet: Some(0), formula: formula.into(), hidden: false }];
             ranges(&mut view)
         };
-        assert_eq!(area("'a, b'!$B$2:$C$4,'a, b'!$A:$B"), [range("B2:C4"), range("A1:B9")]);
-        assert_eq!(area("Sheet1!$2:$3")[0].start, CellRef::new(1, 0));
-        assert_eq!(area("OFFSET(Sheet1!$A$1,0,0,3,3)"), [all], "a formula isn't a range");
-        assert_eq!(area("Sheet1!$A$50:$B$60"), [all], "an area with nothing in it");
+        assert_eq!(area("'it''s, b'!$B$2:$C$4,'it''s, b'!$A:$B"), [range("B2:C4"), range("A1:B9")]);
+        assert_eq!(area("'it''s, b'!$2:$3")[0].start, CellRef::new(1, 0));
+        assert_eq!(area("OFFSET('it''s, b'!$A$1,0,0,3,3)"), [all], "a formula isn't a range");
+        assert_eq!(area("'it''s, b'!$A$50:$B$60"), [all], "an area with nothing in it");
+        // A sheet keeps its own area when another takes its place in the workbook.
+        area("'it''s, b'!$B$2:$C$4");
+        view.add_sheet();
+        view.move_sheet(1, 0);
+        view.set_input(0, CellRef::new(0, 0), "other");
+        assert_eq!(view.print_ranges(&mut FixedMeasurer::default(), 0)[0].range, range("A1:A1"));
+        assert_eq!(view.print_ranges(&mut FixedMeasurer::default(), 1)[0].range, range("B2:C4"));
     }
 
     #[test]
