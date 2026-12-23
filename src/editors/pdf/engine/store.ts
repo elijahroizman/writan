@@ -334,8 +334,7 @@ export class DocStore {
   /** Before a page's rev goes up: notes where the field `group` shows on it, if a new answer to that is all that changed. */
   private noteChange(page: PageInfo, group?: string) {
     this.changedIn.delete(page.key)
-    // On a turned page, PDFium's box for a field isn't turned.
-    const fields = group && !page.rotation ? this.fieldBoxes.get(`${page.key}:${page.rotation}`) : undefined
+    const fields = group ? this.fieldBoxes.get(`${page.key}:${page.rotation}`) : undefined
     const boxes = fields?.flatMap((f) => (f.name === group ? [f.box] : [])) ?? []
     if (boxes.length && boxes.length <= MAX_CHANGED_BOXES) this.changedIn.set(page.key, { rev: this.rev(page.key) + 1, boxes })
   }
