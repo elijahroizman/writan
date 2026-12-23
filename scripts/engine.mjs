@@ -4,6 +4,10 @@
 // modules. Each loads on demand. The wasm-bindgen CLI version must match the pin in
 // crates/Cargo.toml.
 //
+// Word's module is in two files: drawing that only some documents need is in
+// office_word_on_demand.wasm, which loads when such a document opens (src/engine/onDemand.ts,
+// crates/office-word/src/view/on_demand.rs).
+//
 // Pass --fast (or WRITAN_WASM_PROFILE=wasm-fast) to use the `wasm-fast` profile for local dev and
 // non-perf CI checks. Production builds default to full fat-LTO `release`.
 //
@@ -18,7 +22,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, s
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EDITORS, engineId } from './engine-id.mjs'
-import { findExecutable } from './wasm-tools.mjs'
+import { findExecutable, splitModule } from './wasm-tools.mjs'
 
 const script = fileURLToPath(import.meta.url)
 const root = join(dirname(script), '..')
@@ -49,9 +53,9 @@ const rustflagsOverride = env.CARGO_ENCODED_RUSTFLAGS || env.RUSTFLAGS || ''
 const simdEnabled =
   process.env.WRITAN_WASM_SIMD !== '0' && (!rustflagsOverride || simdOverrideState(rustflagsOverride) === '+')
 const wasmOptPath = profile === 'release' ? findExecutable('wasm-opt', env) : null
+const wasmSplitPath = wasmOptPath ? findExecutable('wasm-split', env) : null
 const requireWasmOpt = profile === 'release' && process.env.WRITAN_REQUIRE_WASM_OPT === '1'
-const wasmOptFlags = [
-  '-O3',
+const wasmFeatures = [
   '--enable-simd',
   '--enable-bulk-memory',
   '--enable-nontrapping-float-to-int',
@@ -59,11 +63,10 @@ const wasmOptFlags = [
   '--enable-mutable-globals',
   '--enable-reference-types',
   '--enable-multivalue',
-  '--strip-debug',
-  '--strip-producers',
 ]
+const wasmOptFlags = ['-O3', ...wasmFeatures, '--strip-producers']
 let warnedMissingWasmOpt = false
-const sharedOffice = Math.max(...[script, join(crates, 'Cargo.toml'), join(crates, 'Cargo.lock')].map(path => statSync(path).mtimeMs))
+const sharedOffice = Math.max(...[script, join(dirname(script), 'wasm-tools.mjs'), join(crates, 'Cargo.toml'), join(crates, 'Cargo.lock')].map(path => statSync(path).mtimeMs))
 const scriptMtime = statSync(script).mtimeMs
 
 function wasmEnvFor(job) {
@@ -112,19 +115,20 @@ function makeJob(
   output,
   sources,
   flags = [],
-  { cwd = crates, target = env.CARGO_TARGET_DIR, shared = sharedOffice, simd = simdEnabled, optimize = true } = {},
+  { cwd = crates, target = env.CARGO_TARGET_DIR, shared = sharedOffice, simd = simdEnabled, optimize = true, split = null } = {},
 ) {
   const name = pkg.replaceAll('-', '_')
   const out = join(root, output)
-  const requiredFiles = [name + '_bg.wasm', name + '.js', name + '.d.ts']
+  const requiredFiles = [name + '_bg.wasm', name + '.js', name + '.d.ts', ...(split ? [split.output] : [])]
   const stampPath = join(out, `${name}.stamp.json`)
-  return { pkg, name, output, out, requiredFiles, stampPath, sources, flags, cwd, target, shared, simd, optimize }
+  return { pkg, name, output, out, requiredFiles, stampPath, sources, flags, cwd, target, shared, simd, optimize, split }
 }
 
 function stampMatches(job, stamp) {
   if (!stamp || !profileSatisfied(stamp.profile)) return false
   if (Boolean(stamp.simd) !== job.simd) return false
   if (job.optimize && profile === 'release' && (wasmOptPath || requireWasmOpt) && stamp.wasmOpt !== true) return false
+  if (job.split && profile === 'release' && (wasmSplitPath || requireWasmOpt) && stamp.split !== true) return false
   return true
 }
 
@@ -180,6 +184,11 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
       'office-sheets-wasm': ['*::xlsx::read::fast_row*'],
       'office-convert-wasm': ['*::xlsx::read::fast_row*'],
     }[job.pkg] ?? []
+    // The split goes by names too, and by calls to the functions it splits at.
+    const splits = job.split && profile === 'release' && wasmSplitPath
+    if (job.split && requireWasmOpt && !wasmSplitPath) throw new Error('wasm-split is required (WRITAN_REQUIRE_WASM_OPT=1) but was not found on PATH.')
+    if (job.split && wasmOptPath && !splits) console.warn(`wasm-split not found on PATH beside wasm-opt; all of ${job.pkg} loads at once, so its size isn't a release's.`)
+    if (splits) noInline.push(`${job.split.entries.replace('::', '*::')}*`)
     const inlining = job.optimize && profile === 'release' && wasmOptPath ? noInline.map((name) => `--no-inline=${name}`) : []
     const strip = inlining.length ? [] : ['--remove-name-section']
     await run('wasm-bindgen', ['--target', 'web', ...strip, ...job.flags, '--out-dir', stageDir, rawWasm])
@@ -191,7 +200,7 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
         // Every document loads Word's, so functions that differ only in a constant are one there, which
         // is 27 KB less. The others are read once their format is opened.
         const smaller = job.pkg === 'office-word-wasm' ? ['--merge-similar-functions'] : []
-        await run(wasmOptPath, [...inlining, ...wasmOptFlags, ...smaller, bgWasm, '-o', optWasm])
+        await run(wasmOptPath, [...inlining, ...wasmOptFlags, ...smaller, splits ? '-g' : '--strip-debug', bgWasm, '-o', optWasm])
         renameSync(optWasm, bgWasm)
         didWasmOpt = true
       } else if (requireWasmOpt) {
@@ -200,6 +209,15 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
         warnedMissingWasmOpt = true
         console.warn('wasm-opt not found on PATH; skipping Binaryen post-optimization for release WASM.')
       }
+    }
+    if (job.split) {
+      splitModule({
+        first: join(stageDir, `${job.name}_bg.wasm`),
+        second: join(stageDir, job.split.output),
+        split: job.split,
+        tools: splits ? { opt: wasmOptPath, split: wasmSplitPath } : null,
+        features: wasmFeatures,
+      })
     }
     const generatedFiles = readdirSync(stageDir).filter(f => !f.startsWith('.')).sort()
     const outputs = {}
@@ -213,9 +231,9 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
       renameSync(join(stageDir, file), join(job.out, file))
     }
     const stampTmp = `${job.stampPath}.tmp-${process.pid}`
-    writeFileSync(stampTmp, JSON.stringify({ profile, simd: job.simd, wasmOpt: didWasmOpt, rawWasmSha256, outputs }, null, 2) + '\n')
+    writeFileSync(stampTmp, JSON.stringify({ profile, simd: job.simd, wasmOpt: didWasmOpt, ...(job.split ? { split: !!splits } : {}), rawWasmSha256, outputs }, null, 2) + '\n')
     renameSync(stampTmp, job.stampPath)
-    const tags = [profile, ...(job.simd ? ['simd128'] : []), ...(didWasmOpt ? ['wasm-opt'] : [])].join(', ')
+    const tags = [profile, ...(job.simd ? ['simd128'] : []), ...(didWasmOpt ? ['wasm-opt'] : []), ...(splits ? ['split'] : [])].join(', ')
     console.log(`Built ${job.pkg} (${tags}) into ${job.output}`)
   } finally {
     rmSync(stageDir, { recursive: true, force: true })
@@ -262,9 +280,16 @@ const convert = ['office-sheets', 'office-slides', 'office-word', 'office-conver
 // its format uses it, and start a fresh instance from the compiled code. The conversion worker
 // is ended instead (src/lib/workerRpc.ts), so its module doesn't need one.
 const reset = ['--experimental-reset-state-function']
-// Built on its own, as small as it can be in office-slides: SmartArt is a small part of what that
-// draws, and few documents have any, but every one loads it. PowerPoint's module stays quick.
-const wordJobs = [makeJob('office-word-wasm', 'src/engine/wasm', [...sharedCrates, ...word], reset)]
+const wordSplit = {
+  output: 'office_word_on_demand.wasm',
+  source: join(crates, 'office-word/src/view/on_demand.rs'),
+  entries: 'office_word::view::on_demand::split::',
+  // Code no other part of Word may call, so that it can't end up in both or only the first.
+  moved: ['office_slides::view::draw::'],
+}
+// Built on its own, as small as it can be in office-slides: what that draws in Word, it mostly draws
+// once, so compiling it takes the browser longer than running it. PowerPoint's module stays quick.
+const wordJobs = [makeJob('office-word-wasm', 'src/engine/wasm', [...sharedCrates, ...word], reset, { split: wordSplit })]
 const wordArgs = profile === 'release' ? ['--config', 'profile.release.package.office-slides.opt-level="z"'] : []
 const officeJobs = [
   makeJob('office-slides-wasm', 'src/engine/wasm', [...sharedCrates, ...slides], reset),

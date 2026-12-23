@@ -211,13 +211,20 @@ impl WordView {
     /// The selection for a picture under a point, if there is one.
     fn image_at(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> Option<Selection> {
         let at = self.hit(host, page, x, y)?;
+        if self.turn_of(host, &at.path) != 0 {
+            return None;
+        }
         let p = pos::para(self.blocks(self.story), &at.path)?.clone();
         let p = &p;
         let (pb, dx, dy) = self.find_box(host, &at.path)?;
-        let (_, py0) = self.box_page_origin(&at.path, dy + pb.y);
-        let fx = x - self.page_body_x(page) - dx;
-        let fy = y - py0 - pb.y;
         for line in &pb.layout.lines {
+            // The paragraph can go on in another column or on another page.
+            let (at_page, px0, py0) = self.box_page_origin(&at.path, dy + pb.y + line.top + line.height / 2.0);
+            if at_page != page {
+                continue;
+            }
+            let fx = x - px0 - dx;
+            let fy = y - py0 - pb.y;
             for f in &line.frags {
                 if let para::FragKind::Object { inline, height, depth } = f.kind {
                     let top = line.top + line.baseline - height;
@@ -232,32 +239,26 @@ impl WordView {
         None
     }
 
-    fn page_body_x(&self, page: usize) -> f64 {
-        match self.story {
-            StoryId::Body => self.pages.get(page).map(|p| p.body_x).unwrap_or(0.0),
-            StoryId::Story(_) | StoryId::Note(_) => self.pages.get(page).map(|p| p.body_x).unwrap_or(0.0),
-        }
-    }
-
-    /// The top of the flow containing `path` on the page showing flow y `y`: (page, page y of
-    /// flow y 0).
-    fn box_page_origin(&self, path: &Path, y: f64) -> (usize, f64) {
+    /// The top left of the flow containing `path` on the page showing flow y `y`: (page, page x
+    /// and y of the flow's x and y 0).
+    fn box_page_origin(&self, path: &Path, y: f64) -> (usize, f64, f64) {
         match self.story {
             StoryId::Body => {
                 let si = self.sections.iter().position(|s| path.0[0] >= s.first && path.0[0] <= s.last).unwrap_or(0);
-                let (page, p) = self.part_at(si, y);
-                (page, p.body_y - p.top)
+                let (page, p) = self.part_at(si, self.sections[si].flow.page_y(path, y));
+                (page, p.body_x, p.body_y - p.top)
             }
-            StoryId::Story(_) => (self.story_page, 0.0),
+            StoryId::Story(_) => (self.story_page, self.pages.get(self.story_page).map_or(0.0, |p| p.body_x), 0.0),
             StoryId::Note(note) => {
-                let places =
-                    self.pages.iter().enumerate().flat_map(|(i, p)| {
-                        super::note_places(p).into_iter().filter(|(s, _)| s.note == note).map(move |(s, oy)| (i, s, oy))
-                    });
-                let mut best = (self.story_page, 0.0);
-                for (i, s, oy) in places {
-                    best = (i, oy);
-                    if y < s.bottom - 0.01 {
+                let places = self
+                    .pages
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, p)| super::note_places(p).into_iter().filter(|n| n.slice.note == note).map(move |n| (i, n)));
+                let mut best = (self.story_page, 0.0, 0.0);
+                for (i, n) in places {
+                    best = (i, n.x, n.y);
+                    if y < n.slice.bottom - 0.01 {
                         break;
                     }
                 }
@@ -296,16 +297,38 @@ impl WordView {
                 flow.find(path).map(|(p, x, y)| (p.clone(), x, y))
             }
             StoryId::Note(i) => {
-                let width = self.pages.get(self.story_page).or(self.pages.first()).map(|p| self.note_width(p))?;
+                let width =
+                    self.note_width(self.story_page, i).or_else(|| (0..self.pages.len()).find_map(|page| self.note_width(page, i)))?;
                 let cached = self.note_cached(host, i, width)?;
                 cached.flow.find(path).map(|(p, x, y)| (p.clone(), x, y))
             }
         }
     }
 
+    /// Which way the text at `path` in the current story is turned (see `FlowLayout::turn_of`).
+    fn turn_of(&mut self, host: &mut dyn Measurer, path: &Path) -> i8 {
+        if path.cell().is_none() {
+            return 0;
+        }
+        self.layout(host);
+        match self.story {
+            StoryId::Body => self.sections.iter().find(|s| path.0[0] >= s.first && path.0[0] <= s.last).map_or(0, |s| s.flow.turn_of(path)),
+            StoryId::Story(i) => self.story_flow(host, i, self.story_page).map_or(0, |f| f.turn_of(path)),
+            StoryId::Note(_) => 0,
+        }
+    }
+
     /// Moves the caret, or the selection's focus with `extend`.
     pub fn move_caret(&mut self, host: &mut dyn Measurer, m: Move, extend: bool) {
         let focus = self.sel.focus.clone();
+        // In turned text the arrows go the way they point: along the lines is up and down.
+        let m = match (m, self.turn_of(host, &focus.path)) {
+            (Move::Down, 1) | (Move::Up, -1) => Move::Right,
+            (Move::Up, 1) | (Move::Down, -1) => Move::Left,
+            (Move::Left, 1) | (Move::Right, -1) => Move::Down,
+            (Move::Right, 1) | (Move::Left, -1) => Move::Up,
+            (m, _) => m,
+        };
         // In a right-to-left paragraph the text goes on to the left: the arrows swap.
         let rtl = pos::para(self.blocks(self.story), &focus.path).is_some_and(|p| self.is_rtl(&p.props));
         let m = match (m, rtl) {
@@ -2085,6 +2108,16 @@ impl WordView {
         }
     }
 
+    /// How wide the table at `path` can get without sticking out of the text more than it does.
+    fn table_room(&self, path: &Path, t: &Table) -> Emu {
+        let body = (self.story == StoryId::Body).then(|| self.sections.iter().find(|s| path.0[0] >= s.first && path.0[0] <= s.last));
+        let section = body.flatten().or(self.pages.get(self.story_page).and_then(|p| self.sections.get(p.section)));
+        let text = section.map_or(Emu::from_inches(6.5), |s| s.section.column_boxes().iter().map(|c| c.1).min().unwrap_or_default());
+        let indent = t.origin.get().and_then(|o| o.path(ns::W, &["tblPr", "tblInd"])?.attr_ns(ns::W, "w")?.parse::<i64>().ok());
+        let now: i64 = t.columns.iter().map(|c| c.0).sum();
+        Emu((text.0 - Emu::from_twips(indent.unwrap_or(0)).0).max(now))
+    }
+
     /// Changes the caret's table.
     pub fn table_op(&mut self, op: TableOp) {
         let Some((path, row, col, t)) = self.table_at_caret() else { return };
@@ -2151,6 +2184,7 @@ impl WordView {
             TableOp::InsertColumn { right } => {
                 let at = if right { col + t.rows[row].cells[col].col_span.max(1) as usize } else { col };
                 let width = t.columns.get(col).copied().unwrap_or(Emu::from_inches(1.0));
+                let room = self.table_room(&path, &t);
                 t.columns.insert(at.min(t.columns.len()), width);
                 // Inside a cell spanning across, the new column is covered in every row the cell
                 // spans, and its span grows. Owners are those of the table before the insert.
@@ -2171,6 +2205,7 @@ impl WordView {
                         t.rows[r].cells.insert(pos, empty_cell(mark));
                     }
                 }
+                fit_columns(&mut t, room);
                 caret = (row, at);
             }
             TableOp::DeleteColumn => {
@@ -2767,7 +2802,7 @@ impl WordView {
     /// Starts editing the footnote or endnote at a point on a page, with the caret there.
     pub fn edit_note(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> bool {
         self.layout(host);
-        let Some(note) = self.note_at(page, y) else { return false };
+        let Some(note) = self.note_at(page, x, y) else { return false };
         self.story = StoryId::Note(note);
         self.story_page = page;
         let at = self.hit(host, page, x, y).or_else(|| pos::story_start(self.blocks(self.story))).unwrap_or(Pos::start());
@@ -2943,6 +2978,26 @@ fn cell_look(cell: &Cell) -> Option<Box<RunProps>> {
     let Some(Block::Paragraph(p)) = cell.blocks.first() else { return None };
     let look = only_look(&text::props_at(p, 0));
     (!look.is_empty()).then(|| Box::new(look))
+}
+
+/// Narrows a table's columns alike to fit in `room`, and the widths its cells have in the file.
+fn fit_columns(t: &mut Table, room: Emu) {
+    let total: i64 = t.columns.iter().map(|c| c.0).sum();
+    if total > room.0 {
+        t.columns.iter_mut().for_each(|c| c.0 = (c.0 as f64 * room.0 as f64 / total as f64) as i64);
+        for (r, c) in (0..t.rows.len()).flat_map(|r| (0..t.rows[r].cells.len()).map(move |c| (r, c))).collect::<Vec<_>>() {
+            let Some(mut tc) = t.rows[r].cells[c].origin.get().cloned() else { continue };
+            // One merged with the cell above is as wide as that one.
+            let (or, oc) = t.owner(r, c).unwrap_or((r, c));
+            let span = t.rows[or].cells[oc].col_span.max(1) as usize;
+            let width: i64 = t.columns.iter().skip(c).take(span).map(|w| w.twips()).sum();
+            let Some(tcw) = tc.child_mut(ns::W, "tcPr").and_then(|p| p.child_mut(ns::W, "tcW")) else { continue };
+            if tcw.attr_ns(ns::W, "type") == Some("dxa") {
+                tcw.set_attr(ns::W, "w", width.to_string());
+                t.rows[r].cells[c].origin = Origin::new(tc);
+            }
+        }
+    }
 }
 
 fn empty_cell(mark: Option<Box<RunProps>>) -> Cell {

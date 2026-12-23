@@ -4,7 +4,7 @@
 mod command;
 
 use office_engine::pos::{Path, Pos, Selection};
-use office_word::view::{BorderScope, Move, ParaIndents, SpellDelta, TableOp, Toggle, WordView};
+use office_word::view::{on_demand, BorderScope, Move, ParaIndents, SpellDelta, TableOp, Toggle, WordView};
 use office_word::{ListKind, NoteKind, StoryKind};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
@@ -469,6 +469,8 @@ impl WordDoc {
         struct Core<'a> {
             #[serde(skip_serializing_if = "Option::is_none")]
             caret: Option<(usize, f64, f64, f64)>,
+            #[serde(rename = "caretW", skip_serializing_if = "Option::is_none")]
+            caret_w: Option<f64>,
             rects: &'a [(usize, f64, f64, f64, f64)],
             #[serde(skip_serializing_if = "Option::is_none")]
             image: Option<(usize, f64, f64, f64, f64)>,
@@ -480,7 +482,14 @@ impl WordDoc {
         let mut m = JsMeasurer(&self.host);
         let ov = self.view.overlay_core(&mut m);
         let marks_key = self.view.marks_key().map(|(r, v)| format!("{r}:{v}"));
-        json(&Core { caret: ov.caret, rects: &ov.rects, image: ov.image, paragraph: &ov.paragraph, marks_key })
+        json(&Core {
+            caret: ov.caret,
+            caret_w: (ov.caret_w > 0.0).then_some(ov.caret_w),
+            rects: &ov.rects,
+            image: ov.image,
+            paragraph: &ov.paragraph,
+            marks_key,
+        })
     }
 
     /// Body marks intersecting pages `from_page..=to_page` (0-based), as
@@ -535,6 +544,13 @@ impl WordDoc {
         json(&self.view.page_setup_state())
     }
 
+    /// Whether the document shows something whose code loads on demand: the app loads it before
+    /// laying the document out.
+    #[wasm_bindgen(js_name = needsOnDemand)]
+    pub fn needs_on_demand(&self) -> bool {
+        on_demand::needed(&self.view.doc)
+    }
+
     /// Whether the document has an equation: the app sends the math font before laying it out.
     #[wasm_bindgen(js_name = hasMath)]
     pub fn has_math(&self) -> bool {
@@ -579,14 +595,14 @@ impl WordDoc {
 
     /// The footnote or endnote painted at a point on a page, by index.
     #[wasm_bindgen(js_name = noteAt)]
-    pub fn note_at(&self, page: usize, y: f64) -> Option<usize> {
-        self.view.note_at(page, y)
+    pub fn note_at(&self, page: usize, x: f64, y: f64) -> Option<usize> {
+        self.view.note_at(page, x, y)
     }
 
     /// The table of contents or of figures at a point on a page, by the block of the body it's in.
     #[wasm_bindgen(js_name = contentsAt)]
-    pub fn contents_at(&self, page: usize, y: f64) -> Option<usize> {
-        self.view.table_at(page, y)
+    pub fn contents_at(&self, page: usize, x: f64, y: f64) -> Option<usize> {
+        self.view.table_at(page, x, y)
     }
 
     /// Whether a point on a page is in its header (`header`) or footer (`footer`) area.
@@ -1152,4 +1168,23 @@ pub fn has_math_font() -> bool {
 #[wasm_bindgen(js_name = mathFontWanted)]
 pub fn math_font_wanted() -> bool {
     office_math::font_wanted()
+}
+
+/// Whether the module's second file is here (`office_word::view::on_demand`).
+#[wasm_bindgen(js_name = hasOnDemand)]
+pub fn has_on_demand() -> bool {
+    on_demand::is_here()
+}
+
+/// Whether something was drawn before the second file arrived: the app then loads it and lays the
+/// document out again.
+#[wasm_bindgen(js_name = onDemandWanted)]
+pub fn on_demand_wanted() -> bool {
+    on_demand::wanted()
+}
+
+/// The app has started the second file. Only true once it has: calling into it would fail.
+#[wasm_bindgen(js_name = onDemandArrived)]
+pub fn on_demand_arrived() {
+    on_demand::arrived();
 }

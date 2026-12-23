@@ -1028,8 +1028,11 @@ impl WordView {
     }
 
     /// The top-level block of the table of contents at a point on a page.
-    pub fn table_at(&self, page: usize, y: f64) -> Option<usize> {
-        let p = self.pages.get(page).filter(|p| y >= p.body_y && y < p.body_y + p.bottom - p.top)?;
+    pub fn table_at(&self, page: usize, x: f64, y: f64) -> Option<usize> {
+        let p = self.pages.get(page)?.part_at(x, y);
+        if y < p.body_y || y >= p.body_y + p.bottom - p.top {
+            return None;
+        }
         let y = y - p.body_y + p.top;
         let section = &self.sections[p.section];
         let nth = section.flow.blocks.iter().take_while(|b| b.top_y() <= y).count().checked_sub(1)?;

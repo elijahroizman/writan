@@ -1128,7 +1128,9 @@ export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, titl
         lastYield = performance.now()
       }
       signal?.throwIfAborted?.()
-      const p = 'pages' in word ? word.pages[i] : word.paintStandalone(i)
+      let p = 'pages' in word ? word.pages[i] : word.paintStandalone(i)
+      // Better no PDF than one with an empty box for a picture.
+      if ('drewWhole' in word && !(await word.drewWhole())) p = word.paintStandalone(i)
       const drawn = effects.replace(p.items)
       walkItems(drawn, ctx)
       const items = await prepareTextOverlays(drawn, styleSheet, ctx, extraMedia, overlayCache, signal)

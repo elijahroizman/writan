@@ -76,6 +76,8 @@ pub struct WordResolver<'a> {
     pub note: Option<(&'a str, crate::NoteKind)>,
     /// The section's line grid, in pixels.
     pub grid: Option<f64>,
+    /// The page the body is on, for the tables the file places on it. Elsewhere they sit in the text.
+    pub page: Option<super::floats::PageRoom>,
     /// Specs worked out before, by what they were worked out from (see [`spec_key`]).
     pub specs: &'a mut SpecCache,
 }
@@ -372,9 +374,56 @@ impl<'a> WordResolver<'a> {
     }
 }
 
+/// The style of the numbers beside lines: Word's Line Number style, over the document's defaults.
+pub(super) fn line_number_style(doc: &Document, ctx: &mut Ctx) -> StyleId {
+    let theme = doc.theme.as_ref();
+    let direct = RunProps { style: Some("LineNumber".into()), ..Default::default() };
+    let mut props = word(doc).map_or_else(RunProps::default, |w| w.styles.resolve_run(&ParaProps::default(), &direct, theme));
+    if props.font.is_none() {
+        props.font = Some(DEFAULT_FONT.into());
+    }
+    let s = TextStyle::from_props(&props, DEFAULT_PX, &|c| paint_color(theme, c));
+    ctx.styles.add(ctx.measure, s)
+}
+
+/// A paragraph that's a drop cap (`w:framePr w:dropCap`): the big first letter that the next
+/// paragraph's first lines go beside.
+#[derive(Copy, Clone, Debug)]
+pub(super) struct DropCap {
+    /// In the margin, rather than in the text.
+    pub margin: bool,
+    /// How many of the next paragraph's lines go beside it.
+    pub lines: u32,
+    /// From it to the text, in pixels.
+    pub gap: f64,
+}
+
+/// The widest a drop cap in the text can be: three inches.
+const MOST_CAP: f64 = 288.0;
+
+pub(super) fn drop_cap(p: &Paragraph) -> Option<DropCap> {
+    let frame = p.origin.get()?.path(ns::W, &["pPr", "framePr"])?;
+    let margin = match frame.attr_ns(ns::W, "dropCap")? {
+        "drop" => false,
+        "margin" => true,
+        _ => return None,
+    };
+    let lines = frame.attr_ns(ns::W, "lines").and_then(|v| v.parse::<u32>().ok()).unwrap_or(3).clamp(1, 10);
+    let gap = frame.attr_ns(ns::W, "hSpace").and_then(|v| v.parse::<i64>().ok()).map_or(0.0, super::extras::twips_px).max(0.0);
+    Some(DropCap { margin, lines, gap })
+}
+
+/// How wide a paragraph's longest line is, without wrapping.
+fn content_width(ctx: &mut Ctx, spec: &ParaSpec) -> f64 {
+    let layout = para::layout(ctx, &ParaSpec { beside: None, ..spec.clone() }, 1e5);
+    let frags = || layout.lines.iter().flat_map(|l| &l.frags);
+    let (left, right) = (frags().map(|f| f.x).fold(f64::MAX, f64::min), frags().map(|f| f.x + f.width).fold(f64::MIN, f64::max));
+    (right - left).max(0.0)
+}
+
 /// A paragraph's or text's border as it's drawn, unless it's set to none. Word gives each line of
 /// a double border the width the file names.
-fn border_line(b: &Border) -> Option<BorderLine> {
+pub(super) fn border_line(b: &Border) -> Option<BorderLine> {
     let style = b.style?;
     let width = if style == "double" { b.width * 3.0 } else { b.width };
     let color = b.color.as_ref().map_or_else(|| "#000000".into(), |c| format!("#{}", c.to_ascii_lowercase()));
@@ -825,6 +874,13 @@ impl WordResolver<'_> {
         for delta in [-1, 1] {
             self.sibling(path, delta).map(|q| (&q.props.style, q.origin.id(), indents(q))).hash(&mut h);
         }
+        if drop_cap(p).is_some() {
+            self.page.map(|p| p.key()).hash(&mut h);
+        }
+        // The drop cap before it, whose width its first lines leave room for.
+        if let Some(q) = self.sibling(path, -1).filter(|q| drop_cap(q).is_some()) {
+            super::fingerprint::paragraph(&mut h, q);
+        }
         self.fields.map(|f| (f.page, f.pages, f.section_pages, f.format, f.chapter, f.styles)).hash(&mut h);
         self.note.map(|(id, kind)| (id, kind, self.extras.note_label(kind, id))).hash(&mut h);
         for inline in &p.content {
@@ -866,6 +922,7 @@ impl Resolver for WordResolver<'_> {
             fields: self.fields,
             note: self.note,
             grid: self.grid,
+            page: self.page.map(|p| super::floats::PageRoom { floats: false, ..p }),
             specs: self.specs,
         };
         flow::layout(ctx, cache, &mut resolver, blocks, &[], width)
@@ -897,6 +954,7 @@ impl Resolver for WordResolver<'_> {
         // A table looks the same while its shape, style, markup and cells' markup and fills do.
         let mut h = super::fingerprint::Fnv::default();
         (t.origin.id(), &t.style, t.columns.iter().map(|c| c.0).collect::<Vec<_>>(), width.to_bits()).hash(&mut h);
+        self.page.map(|p| p.key()).hash(&mut h);
         for row in &t.rows {
             (row.origin.id(), row.height.map(|e| e.0), row.cells.len()).hash(&mut h);
             for c in &row.cells {
@@ -1337,7 +1395,7 @@ impl WordResolver<'_> {
         });
         let rtl = resolved.rtl == Some(true);
         let display_math = display_math.filter(|_| !items.iter().any(|it| matches!(it.kind, ItemKind::Text(_) | ItemKind::Atomic { .. })));
-        let spec = ParaSpec {
+        let mut spec = ParaSpec {
             text: flat.text,
             items,
             // Word's left and right are the start and end: in a right-to-left paragraph,
@@ -1364,19 +1422,39 @@ impl WordResolver<'_> {
             nowrap: false,
             frame: self.para_frame(path, p, &extras),
             grid: self.grid.filter(|_| extras.snap_to_grid != Some(false) && (self.extras.grid_in_tables || path.cell().is_none())),
+            beside: None,
+            floats: false,
+            around: Vec::new(),
             rubies,
         };
-        let keep = Keep {
+        let mut keep = Keep {
             with_next: extras.keep_next.unwrap_or(false),
             together: extras.keep_lines.unwrap_or(false),
             page_break_before: extras.page_break_before.unwrap_or(false),
             widows: extras.widow_control.unwrap_or(true),
+            uncounted: extras.suppress_line_numbers.unwrap_or(false),
         };
+        if let Some(cap) = drop_cap(p) {
+            // A drop cap sits at the start of the next paragraph's first lines, or in the margin
+            // beside them, and stays on the page with them. One with more text than there's room
+            // for is a paragraph like any other.
+            let alone = ParaSpec { first_line: 0.0, indent_start: 0.0, indent_end: 0.0, label: None, ..spec.clone() };
+            let width = content_width(ctx, &alone) + cap.gap;
+            if width <= if cap.margin { self.page.map_or(MOST_CAP, |p| p.left) } else { MOST_CAP } {
+                let indent_start = if cap.margin { -width } else { 0.0 };
+                spec = ParaSpec { floats: true, space_before: 0.0, space_after: 0.0, indent_start, ..alone };
+                keep = Keep { with_next: true, together: true, ..keep };
+            }
+        } else if let Some((cap, q)) = self.sibling(path, -1).and_then(|q| Some((drop_cap(q)?, q))) {
+            let (letter, _) = self.para(ctx, &path.sibling(path.block() - 1), q, 0.0);
+            if letter.floats && !cap.margin && !keep.page_break_before {
+                spec.beside = Some((cap.lines, content_width(ctx, &letter) + cap.gap));
+            }
+        }
         (spec, keep)
     }
 
     fn table_look(&mut self, path: &Path, t: &Table, width: f64) -> TableLook {
-        let _ = path;
         let style = self.table_style(t);
         let ncols = t.columns.len().max(t.rows.iter().map(|r| r.cells.len()).max().unwrap_or(0)).max(1);
         let tbl_pr = t.origin.get().and_then(|o| o.child(ns::W, "tblPr"));
@@ -1389,10 +1467,25 @@ impl WordResolver<'_> {
         let mut columns: Vec<f64> = (0..ncols).map(|c| t.columns.get(c).map(|e| emu_px(*e)).unwrap_or(0.0)).collect();
         let total: f64 = columns.iter().sum();
         let room = (width - indent).max(24.0);
+        // A share of the text's width (`w:tblW w:type="pct"`, in fiftieths of a percent or as "80%").
+        let share = tbl_pr.and_then(|p| p.child(ns::W, "tblW")).filter(|w| w.attr_ns(ns::W, "type") == Some("pct")).and_then(|w| {
+            let v = w.attr_ns(ns::W, "w")?;
+            let pct = match v.strip_suffix('%') {
+                Some(p) => p.trim().parse::<f64>().ok()?,
+                None => v.parse::<f64>().ok()? / 50.0,
+            };
+            (pct > 0.0).then_some(pct / 100.0)
+        });
+        let in_cell = path.cell().is_some();
         if total <= 1.0 {
             columns = vec![room / ncols as f64; ncols];
-        } else if total > room + 0.5 {
-            // Wider than the page: shrink every column alike, as Word's autofit does.
+        } else if let Some(share) = share {
+            let k = width * share / total;
+            columns.iter_mut().for_each(|c| *c *= k);
+        } else if (in_cell || self.page.is_some_and(|p| p.columns)) && total > room + 0.5 {
+            // Wider than the cell or the column of text it's in: shrink every column alike, as Word's
+            // autofit does, so it doesn't cover what's beside it. Elsewhere a table keeps its widths
+            // and sticks out past the margin, as in Word.
             let k = room / total;
             columns.iter_mut().for_each(|c| *c *= k);
         }
@@ -1483,6 +1576,12 @@ impl WordResolver<'_> {
                             diagonals: [line(&borders.down), line(&borders.up)],
                             margins,
                             valign,
+                            // (The second names are Office's strict ones.)
+                            turn: match tc_pr.and_then(|p| p.child(ns::W, "textDirection")).and_then(val) {
+                                Some("btLr" | "lr") => -1,
+                                Some("tbRl" | "rl" | "tbRlV" | "rlV" | "tbLrV" | "lrV") => 1,
+                                _ => 0,
+                            },
                         }
                     })
                     .collect()
@@ -1500,8 +1599,19 @@ impl WordResolver<'_> {
             .collect();
         // A right-to-left table starts at the right, its indent from the right edge.
         let rtl = tbl_pr.and_then(|p| office_core::formats::docx::toggle(p, "bidiVisual")).unwrap_or(false);
-        let indent = if rtl { (width - indent - columns.iter().sum::<f64>()).max(0.0) } else { indent };
-        TableLook { columns, indent, cells, heights, rtl }
+        let indent = if rtl {
+            let from_right = width - indent - columns.iter().sum::<f64>();
+            if in_cell {
+                from_right.max(0.0)
+            } else {
+                from_right
+            }
+        } else {
+            indent
+        };
+        let placed = self.page.filter(|_| !in_cell).and_then(|p| super::floats::of_table(t, columns.iter().sum(), width, p));
+        let (indent, float) = placed.unwrap_or((indent, None));
+        TableLook { columns, indent, cells, heights, rtl, float }
     }
 }
 

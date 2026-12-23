@@ -370,7 +370,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
     }
     const at = pagePoint(e.clientX, e.clientY)
     const area = engine.doc.headerFooterAt(at.page, at.y)
-    const note = engine.doc.noteAt(at.page, at.y) ?? null
+    const note = engine.doc.noteAt(at.page, at.x, at.y) ?? null
     const editingNote = engine.state.note
     if (note != null && note !== editingNote) {
       run({ cmd: 'editNote', page: at.page, x: at.x, y: at.y }, false)
@@ -652,6 +652,9 @@ export function Pages({ engine, zoom, scroller }: Props) {
   const overlay = engine.overlay
   const place = (page: number, x: number, y: number, w: number, h: number) =>
     sizes[page] ? { left: pageX(page, x), top: tops[page] + y * zoom, width: w * zoom, height: h * zoom } : { display: 'none' }
+  // A caret is as wide as its CSS says; in turned text it lies across, that thick.
+  const caretStyle = ([page, x, y, h]: readonly [number, number, number, number], w?: number) =>
+    w ? { ...place(page, x, y, w, 0), height: 2, marginLeft: 0, marginTop: -1 } : { ...place(page, x, y, 0, h), width: undefined }
   // Focus mode's dimming: every page veiled but for a band across the caret's paragraph (an empty
   // paragraph has no text boxes, so the caret's line). Shown by CSS only while dimming is on.
   const c = overlay.caret
@@ -667,9 +670,9 @@ export function Pages({ engine, zoom, scroller }: Props) {
   const focusByPage = focusDim && focusBoxes.length ? new Map(focusBoxes.map((b) => [b[0], b])) : null
   // Everyone else's carets and selections; people whose carets are at one place share a marker.
   const { remote, peerCarets } = useMemo(() => {
-    if (!places.length) return { remote: [] as { place: (typeof places)[number]; o: ReturnType<WordEngine['remoteOverlay']> }[], peerCarets: [] as ReturnType<typeof together<readonly [number, number, number, number]>> }
+    if (!places.length) return { remote: [] as { place: (typeof places)[number]; o: ReturnType<WordEngine['remoteOverlay']> }[], peerCarets: [] as ReturnType<typeof together<{ at: [number, number, number, number]; w?: number }>> }
     const rem = places.map((place) => ({ place, o: engine.remoteOverlay(place.at) }))
-    const carets = together(rem.flatMap(({ place, o }) => (o.caret && sizes[o.caret[0]] ? [{ place, key: o.caret.join(), item: o.caret }] : [])))
+    const carets = together(rem.flatMap(({ place, o }) => (o.caret && sizes[o.caret[0]] ? [{ place, key: o.caret.join(), item: { at: o.caret, w: o.caretW } }] : [])))
     return { remote: rem, peerCarets: carets }
   }, [places, engine, engine.revision, sizes])
 
@@ -709,11 +712,11 @@ export function Pages({ engine, zoom, scroller }: Props) {
         {!overlay.image &&
           overlay.rects.map((r, k) => (r[0] >= winStart && r[0] <= winEnd ? <div key={k} className="wp-sel" style={place(r[0], r[1], r[2], r[3], r[4])} /> : null))}
         {remote.map(({ place: { peer }, o }) => o.rects.map((r, k) => <PeerSelection key={`${peer.client}:${k}`} peer={peer} style={place(r[0], r[1], r[2], r[3], r[4])} />))}
-        {peerCarets.map(({ peers, moves, item: pc }) => (
-          <PeerCaret key={peers[0].client} peers={peers} moves={moves} style={{ ...place(pc[0], pc[1], pc[2], 0, pc[3]), width: undefined }} />
+        {peerCarets.map(({ peers, moves, item: { at, w } }) => (
+          <PeerCaret key={peers[0].client} peers={peers} moves={moves} style={caretStyle(at, w)} />
         ))}
         {overlay.caret && !engine.state.hasSelection && !overlay.image && (
-          <div ref={caretRef} className="wp-caret" style={{ ...place(overlay.caret[0], overlay.caret[1], overlay.caret[2], 0, overlay.caret[3]), width: undefined }} />
+          <div ref={caretRef} className="wp-caret" style={caretStyle(overlay.caret, overlay.caretW)} />
         )}
       </div>
       {overlay.image && sizes[overlay.image[0]] && (
@@ -775,8 +778,8 @@ function paragraphAtPoint(engine: WordEngine, x: number, y: number) {
 
 /** "History" for the paragraph at a point, for the right-click menu. */
 /** What can be done with the table of contents under the pointer. */
-function contentsItems(engine: WordEngine, at: { page: number; y: number }): MenuEntry[] {
-  const block = !engine.state.headerFooter && engine.state.note === null ? engine.doc.contentsAt(at.page, at.y) : undefined
+function contentsItems(engine: WordEngine, at: { page: number; x: number; y: number }): MenuEntry[] {
+  const block = !engine.state.headerFooter && engine.state.note === null ? engine.doc.contentsAt(at.page, at.x, at.y) : undefined
   if (block === undefined) return []
   return [
     { label: 'Update table', onSelect: () => updateContents(engine, block, false) },

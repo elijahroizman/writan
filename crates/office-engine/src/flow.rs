@@ -10,6 +10,8 @@ use std::sync::Arc;
 
 use office_core::model::{Block, Paragraph, Table};
 
+use crate::display::Rect;
+use crate::floats::TableFloat;
 use crate::para::{self, Ctx, ParaLayout, ParaSpec};
 use crate::pos::Path;
 use crate::FxHashMap;
@@ -25,6 +27,8 @@ pub struct Keep {
     pub page_break_before: bool,
     /// Avoid a paragraph's first or last line alone on a page.
     pub widows: bool,
+    /// Its lines aren't counted where lines are numbered.
+    pub uncounted: bool,
 }
 
 /// A line around a table cell.
@@ -50,6 +54,8 @@ pub struct TableLook {
     /// The first column is at the right (Word's `w:bidiVisual`). Each cell's look is mirrored
     /// with it: its start margin and border go on the right.
     pub rtl: bool,
+    /// It floats, with text around it ([`crate::floats`]), rather than sitting in the text.
+    pub float: Option<TableFloat>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -63,6 +69,39 @@ pub struct CellLook {
     pub margins: [f64; 4],
     /// 0 top, 1 middle, 2 bottom.
     pub valign: u8,
+    /// Its text turned a quarter: 1 clockwise, reading down (Word's `tbRl`), -1 the other way,
+    /// reading up (`btLr`). Its lines run along the cell's height.
+    pub turn: i8,
+}
+
+/// Where the text of a cell with turned text is drawn: turned a quarter about (`cx`, `cy`),
+/// clockwise for 1 and the other way for -1.
+#[derive(Copy, Clone)]
+struct Turn {
+    cx: f64,
+    cy: f64,
+    quarter: i8,
+}
+
+impl Turn {
+    /// Where a point of the unturned text goes.
+    fn point(&self, x: f64, y: f64) -> (f64, f64) {
+        let q = f64::from(self.quarter);
+        (self.cx - q * (y - self.cy), self.cy + q * (x - self.cx))
+    }
+
+    /// Where a point of the page is in the unturned text.
+    fn back(&self, x: f64, y: f64) -> (f64, f64) {
+        let q = f64::from(self.quarter);
+        (self.cx + q * (y - self.cy), self.cy - q * (x - self.cx))
+    }
+
+    /// Where a rectangle (x, y, width, height) of the unturned text goes.
+    fn rect(&self, (x, y, w, h): (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+        let (ax, ay) = self.point(x, y);
+        let (bx, by) = self.point(x + w, y + h);
+        (ax.min(bx), ay.min(by), (ax - bx).abs(), (ay - by).abs())
+    }
 }
 
 /// What a layer tells the flow about its blocks.
@@ -202,6 +241,10 @@ pub enum BlockBox {
         y: f64,
         flow: FlowLayout,
         blocks: Arc<[Block]>,
+        /// The width it was given to lay out in.
+        across: f64,
+        /// As [`TableBox::from`].
+        from: f64,
     },
     /// Markup with nothing to lay out.
     Empty {
@@ -218,6 +261,8 @@ pub struct ParaBox {
     pub keep: Keep,
     /// From the flow's top to the first line's top (the space before is above it).
     pub y: f64,
+    /// Laid out around a table that floats, so `layout` isn't what `spec` alone gives.
+    pub wrapped: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -237,6 +282,17 @@ pub struct TableBox {
     /// Prefix maximum of `cells[ci].row + cells[ci].row_span` across `spanning_cells`, enabling
     /// O(log S) pruning of vertically merged cells that end before a visible row range.
     pub(crate) spanning_max_end: Vec<u32>,
+    /// The width it was given to lay out in.
+    pub(crate) across: f64,
+    /// Laid out whole after a change: it has turned text, whose layout depends on its rows'
+    /// heights, or floats, which depends on its own.
+    pub(crate) whole: bool,
+    /// How it floats when there's room for that, as its layer says. (Boxed: few tables do.)
+    pub(crate) floats: Option<Box<TableFloat>>,
+    /// Where in the flow it's anchored while it floats: the top of the block after it.
+    pub anchor: Option<f64>,
+    /// Where it would start if nothing floated, when it was placed among what does.
+    pub from: f64,
     pub width: f64,
     pub height: f64,
 }
@@ -278,7 +334,87 @@ impl CellBox {
     fn need(&self) -> f64 {
         self.content.height + self.look.margins[0] + self.look.margins[2]
     }
+
+    /// For turned text: the room inside the margins, (along its lines, across them).
+    pub(crate) fn turned_room(&self) -> (f64, f64) {
+        let m = &self.look.margins;
+        ((self.height - m[0] - m[2]).max(1.0), (self.width - m[1] - m[3]).max(1.0))
+    }
+
+    /// For turned text: its frame's top left as if it weren't turned, from the table's top left,
+    /// and the center it turns about.
+    pub(crate) fn turned_frame(&self) -> ((f64, f64), (f64, f64)) {
+        let (along, across) = self.turned_room();
+        let m = &self.look.margins;
+        let (cx, cy) = (self.x + m[3] + across / 2.0, self.y + m[0] + along / 2.0);
+        ((cx - along / 2.0, cy - across / 2.0 + self.content_y), (cx, cy))
+    }
 }
+
+/// How far a flow's lines need to run so none of them wraps, with their indents.
+fn longest_line(flow: &FlowLayout) -> f64 {
+    let of = |b: &BlockBox| match b {
+        BlockBox::Para(p) => {
+            // From where each line starts, wherever its alignment puts it in all that room.
+            let long = |l: &para::Line| {
+                let (from, to) = l.frags.iter().fold((f64::MAX, f64::MIN), |(a, b), f| (a.min(f.x), b.max(f.x + f.width)));
+                (to - from).max(0.0)
+            };
+            let first = p.spec.first_line.max(0.0);
+            p.layout.lines.iter().map(long).fold(0.0, f64::max) + (p.spec.indent_start + first + p.spec.indent_end).max(0.0)
+        }
+        BlockBox::Table(t) => t.x + t.width,
+        BlockBox::Preview { flow, .. } => longest_line(flow),
+        BlockBox::Empty { .. } => 0.0,
+    };
+    flow.blocks.iter().map(of).fold(0.0, f64::max)
+}
+
+/// Whether a line of the flow ends inside a word, for want of room.
+fn cuts_a_word(flow: &FlowLayout) -> bool {
+    flow.blocks.iter().any(|b| match b {
+        BlockBox::Para(p) => {
+            let wraps = || p.layout.lines.iter().filter(|l| l.ends == para::LineEnd::Wrap).map(|l| l.end as usize);
+            wraps().next().is_some() && {
+                let breaks = para::break_offsets(&p.spec.text);
+                wraps().any(|end| !breaks.contains(&end))
+            }
+        }
+        _ => false,
+    })
+}
+
+/// How long the lines of turned text are when its rows give them `have`: that, or as much more as
+/// it takes for the lines to fit `across` the cell without cutting a word.
+#[allow(clippy::too_many_arguments)]
+fn turned_length(
+    ctx: &mut Ctx,
+    cache: &mut Cache,
+    resolver: &mut dyn Resolver,
+    blocks: &[Block],
+    container: &[u32],
+    have: f64,
+    across: f64,
+) -> f64 {
+    let mut lay = |along: f64| layout(ctx, cache, resolver, blocks, container, along);
+    let fits = |flow: &FlowLayout| flow.height <= across + 0.5 && !cuts_a_word(flow);
+    if have > 1.0 && fits(&lay(have)) {
+        return have;
+    }
+    let (mut short, mut long) = (have.max(1.0), (longest_line(&lay(MOST_TURNED)).min(MOST_TURNED) + 0.5).max(have));
+    while long - short > 2.0 {
+        let middle = (short + long) / 2.0;
+        if fits(&lay(middle)) {
+            long = middle;
+        } else {
+            short = middle;
+        }
+    }
+    long
+}
+
+/// The longest a line of turned text makes its row (9 inches: about a page).
+const MOST_TURNED: f64 = 864.0;
 
 #[inline]
 fn cell_content_y(cell_height: f64, need: f64, look: &CellLook) -> f64 {
@@ -293,6 +429,11 @@ fn cell_content_y(cell_height: f64, need: f64, look: &CellLook) -> f64 {
 }
 
 impl TableBox {
+    /// How it floats and where in the flow it's anchored, if it does.
+    pub fn floating(&self) -> Option<(&TableFloat, f64)> {
+        Some((self.floats.as_deref()?, self.anchor?))
+    }
+
     /// Cells whose top row is `row` (in ascending `col` order).
     pub fn row_cells(&self, row: usize) -> &[CellBox] {
         let Some(&start) = self.row_cell_starts.get(row) else { return &[] };
@@ -384,6 +525,10 @@ impl TableBox {
 pub struct FlowLayout {
     pub blocks: Vec<BlockBox>,
     pub height: f64,
+    /// The blocks that float, by index. Each is drawn whole, on the page it's anchored on.
+    pub floats: Vec<usize>,
+    /// Some of them could, whether or not any does now: where they go is worked out on each layout.
+    pub may_float: bool,
 }
 
 /// Lays out `blocks` (at `container` in the story) across `width`.
@@ -415,7 +560,7 @@ pub fn layout_from(
         out.push(layout_block(ctx, cache, resolver, block, Path(path), width));
     }
     let height = restack(&mut out, resolver.larger_spacing());
-    FlowLayout { blocks: out, height }
+    FlowLayout { blocks: out, height, ..Default::default() }
 }
 
 /// Lays out a single borrowed [`Table`] at `path` (e.g. `Path::top(0)`) without cloning it into
@@ -424,7 +569,7 @@ pub fn layout_table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolve
     let look = resolver.table(&path, t, width);
     let boxed = table(ctx, cache, resolver, t, &look, &path, 0.0);
     let height = boxed.height;
-    FlowLayout { blocks: vec![BlockBox::Table(boxed)], height }
+    FlowLayout { blocks: vec![BlockBox::Table(boxed)], height, ..Default::default() }
 }
 
 /// Lays out one block at `path`, at the top of the flow (see [`restack`] for placing it).
@@ -433,50 +578,105 @@ pub fn layout_block(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolve
         Block::Paragraph(p) => {
             let (spec, keep) = resolver.para(ctx, &path, p, width);
             let layout = if resolver.ephemeral_specs() { cache.layout_by_key(ctx, &spec, width) } else { cache.layout(ctx, &spec, width) };
-            BlockBox::Para(ParaBox { path, spec, layout, keep, y: 0.0 })
+            BlockBox::Para(ParaBox { path, spec, layout, keep, y: 0.0, wrapped: false })
         }
         Block::Table(t) => {
             let look = resolver.table(&path, t, width);
-            BlockBox::Table(table(ctx, cache, resolver, t, &look, &path, 0.0))
+            BlockBox::Table(TableBox { across: width, ..table(ctx, cache, resolver, t, &look, &path, 0.0) })
         }
         Block::Raw { preview, .. } if !preview.is_empty() => {
             let flow = resolver.preview(ctx, cache, &path, preview, width);
-            BlockBox::Preview { path, y: 0.0, flow, blocks: preview.clone() }
+            BlockBox::Preview { path, y: 0.0, flow, blocks: preview.clone(), across: width, from: 0.0 }
         }
         Block::Raw { .. } => BlockBox::Empty { path, y: 0.0 },
     }
 }
 
+/// Whether block `i` is a drop cap that sits beside the next one: a paragraph on the same page.
+pub(crate) fn cap_beside(blocks: &[BlockBox], i: usize) -> bool {
+    matches!(&blocks[i], BlockBox::Para(p) if p.spec.floats)
+        && matches!(blocks.get(i + 1), Some(BlockBox::Para(p)) if !p.spec.floats && !p.keep.page_break_before)
+}
+
 /// Places laid-out blocks one under another, with the space between two paragraphs as
 /// [`Resolver::larger_spacing`] says, and answers the flow's height.
 pub fn restack(blocks: &mut [BlockBox], larger_spacing: bool) -> f64 {
-    let mut y = 0.0;
-    let mut prev_after: f64 = 0.0;
-    for b in blocks {
-        match b {
+    let mut stack = Stack::default();
+    for i in 0..blocks.len() {
+        stack.place(blocks, i, larger_spacing);
+    }
+    stack.y + stack.after
+}
+
+/// Places block `i` under the ones before it, where [`restack`] does.
+pub fn stack_block(blocks: &mut [BlockBox], i: usize, larger_spacing: bool) {
+    Stack::under(blocks, i).place(blocks, i, larger_spacing);
+}
+
+/// How far down blocks placed one under another go.
+#[derive(Default)]
+struct Stack {
+    y: f64,
+    /// The space after the last paragraph.
+    after: f64,
+    /// A drop cap, waiting for the top of the paragraph it's beside.
+    cap: Option<usize>,
+}
+
+impl Stack {
+    /// The blocks before `i`, which are placed.
+    fn under(blocks: &[BlockBox], i: usize) -> Stack {
+        let cap = i.checked_sub(1).filter(|&k| cap_beside(blocks, k));
+        let last = blocks[..cap.unwrap_or(i)].iter().rposition(|b| !matches!(b, BlockBox::Empty { .. }));
+        let Some(last) = last else { return Stack { cap, ..Stack::default() } };
+        let mut y = blocks[last].bottom_y();
+        if let Some(BlockBox::Para(f)) = last.checked_sub(1).filter(|&k| cap_beside(blocks, k)).map(|k| &blocks[k]) {
+            y = y.max(f.y + f.layout.height);
+        }
+        let after = if let BlockBox::Para(p) = &blocks[last] { p.spec.space_after } else { 0.0 };
+        Stack { y, after, cap }
+    }
+
+    fn place(&mut self, blocks: &mut [BlockBox], i: usize, larger_spacing: bool) {
+        let beside = cap_beside(blocks, i);
+        let top = match &mut blocks[i] {
+            BlockBox::Para(p) if beside => {
+                p.y = self.y + self.after;
+                self.cap = Some(i);
+                return;
+            }
             BlockBox::Para(p) => {
                 let before = p.spec.space_before;
-                y += if larger_spacing { prev_after.max(before) } else { prev_after + before };
-                prev_after = p.spec.space_after;
-                p.y = y;
-                y += p.layout.height;
+                self.y += if larger_spacing { self.after.max(before) } else { self.after + before };
+                self.after = p.spec.space_after;
+                p.y = self.y;
+                self.y += p.layout.height;
+                p.y
             }
             BlockBox::Table(t) => {
-                y += prev_after;
-                prev_after = 0.0;
-                t.y = y;
-                y += t.height;
+                self.y += std::mem::take(&mut self.after);
+                t.y = self.y;
+                self.y += t.height;
+                t.y
             }
             BlockBox::Preview { y: top, flow, .. } => {
-                y += prev_after;
-                prev_after = 0.0;
-                *top = y;
-                y += flow.height;
+                self.y += std::mem::take(&mut self.after);
+                *top = self.y;
+                self.y += flow.height;
+                *top
             }
-            BlockBox::Empty { y: top, .. } => *top = y,
+            BlockBox::Empty { y: top, .. } => {
+                *top = self.y;
+                return;
+            }
+        };
+        if let Some(BlockBox::Para(f)) = self.cap.take().map(|f| &mut blocks[f]) {
+            // It sits at the top of the block it floats beside, and what comes after starts
+            // below it even when that block is shorter.
+            f.y = top;
+            self.y = self.y.max(top + f.layout.height);
         }
     }
-    y + prev_after
 }
 
 impl BlockBox {
@@ -488,20 +688,41 @@ impl BlockBox {
         }
     }
 
+    /// The width it was given to lay out in: none without anything to lay out.
+    pub fn across(&self) -> Option<f64> {
+        match self {
+            BlockBox::Para(p) => Some(p.layout.width),
+            BlockBox::Table(t) => Some(t.across),
+            BlockBox::Preview { across, .. } => Some(*across),
+            BlockBox::Empty { .. } => None,
+        }
+    }
+
+    /// Where a table or a content control in the text would start if nothing floated.
+    pub fn from(&self) -> Option<f64> {
+        match self {
+            BlockBox::Table(t) if t.anchor.is_none() => Some(t.from),
+            BlockBox::Preview { from, .. } => Some(*from),
+            _ => None,
+        }
+    }
+
     /// Top y of this block within its flow. Monotonically non-decreasing across [`FlowLayout::blocks`].
+    /// A table that floats counts as a point where it's anchored.
     pub fn top_y(&self) -> f64 {
         match self {
             BlockBox::Para(p) => p.y,
-            BlockBox::Table(t) => t.y,
+            BlockBox::Table(t) => t.anchor.unwrap_or(t.y),
             BlockBox::Preview { y, .. } | BlockBox::Empty { y, .. } => *y,
         }
     }
 
     /// Bottom y of this block within its flow (excluding trailing spacing).
+    /// A table that floats ends just past its anchor, to be on the page that starts there.
     pub fn bottom_y(&self) -> f64 {
         match self {
             BlockBox::Para(p) => p.y + p.layout.height,
-            BlockBox::Table(t) => t.y + t.height,
+            BlockBox::Table(t) => t.anchor.map_or(t.y + t.height, |at| at + 0.1),
             BlockBox::Preview { y, flow, .. } => *y + flow.height,
             BlockBox::Empty { y, .. } => *y,
         }
@@ -511,7 +732,7 @@ impl BlockBox {
     pub fn hit_bottom(&self) -> f64 {
         match self {
             BlockBox::Para(p) => p.y + p.layout.height + p.spec.space_after,
-            BlockBox::Table(t) => t.y + t.height,
+            BlockBox::Table(t) => t.anchor.map_or(t.y + t.height, |at| at + 0.1),
             BlockBox::Preview { y, flow, .. } => *y + flow.height,
             BlockBox::Empty { y, .. } => *y,
         }
@@ -555,6 +776,7 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
     let mut spanning_cells = Vec::new();
     let mut spanning_max_end = Vec::new();
     let mut max_span_end = 0u32;
+    let mut turned = false;
     let mut min_heights = Vec::with_capacity(t.rows.len());
     let mut exacts = Vec::with_capacity(t.rows.len());
     let mut heights = Vec::with_capacity(t.rows.len());
@@ -585,8 +807,15 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
             let inner = (width - cl.margins[1] - cl.margins[3]).max(1.0);
             let mut container = path.0.clone();
             container.extend([r as u32, c as u32]);
-            let content = layout(ctx, cache, resolver, &cell.blocks, &container, inner);
-            let need = content.height + cl.margins[0] + cl.margins[2];
+            // Turned text is laid out below, when the height the other cells give its rows is known.
+            let (content, need) = if cl.turn != 0 {
+                turned = true;
+                (FlowLayout::default(), 0.0)
+            } else {
+                let content = layout(ctx, cache, resolver, &cell.blocks, &container, inner);
+                let need = content.height + cl.margins[0] + cl.margins[2];
+                (content, need)
+            };
             if rs == 1 && !exact {
                 row_h = row_h.max(need);
             }
@@ -622,6 +851,20 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
             heights[r1 - 1] += cell.height - have;
         }
     }
+    for cell in cells.iter_mut().filter(|c| c.look.turn != 0) {
+        let (r0, r1) = (cell.row as usize, (cell.row + cell.row_span) as usize);
+        let margins = cell.look.margins[0] + cell.look.margins[2];
+        let have = heights[r0..r1].iter().sum::<f64>() - margins;
+        if exacts[r1 - 1] {
+            continue;
+        }
+        let mut container = path.0.clone();
+        container.extend([cell.row, cell.col]);
+        let blocks = &t.rows[r0].cells[cell.col as usize].blocks;
+        let across = (cell.width - cell.look.margins[1] - cell.look.margins[3]).max(1.0);
+        let along = turned_length(ctx, cache, resolver, blocks, &container, have, across);
+        heights[r1 - 1] += (along - have).max(0.0);
+    }
     let mut rows = Vec::with_capacity(t.rows.len());
     let mut ry = 0.0;
     for (r, h) in heights.iter().enumerate() {
@@ -641,6 +884,21 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
         cell.y = rows[r0].y;
         let need = cell.height;
         cell.height = heights[r0..r1].iter().sum();
+        if cell.look.turn != 0 {
+            let (along, across) = cell.turned_room();
+            let mut container = path.0.clone();
+            container.extend([cell.row, cell.col]);
+            let blocks = &t.rows[r0].cells[cell.col as usize].blocks;
+            cell.content = layout(ctx, cache, resolver, blocks, &container, along);
+            let room = across - cell.content.height;
+            cell.content_y = match cell.look.valign {
+                1 => room / 2.0,
+                2 => room,
+                _ => 0.0,
+            }
+            .max(0.0);
+            continue;
+        }
         cell.content_y = cell_content_y(cell.height, need, &cell.look);
     }
     TableBox {
@@ -654,6 +912,11 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
         row_cell_starts,
         spanning_cells,
         spanning_max_end,
+        across: 0.0,
+        whole: turned || look.float.is_some(),
+        floats: look.float.filter(|f| ry <= f.most).map(Box::new),
+        anchor: None,
+        from: 0.0,
         height: ry,
     }
 }
@@ -675,7 +938,7 @@ pub fn update_table_cell(
     col: u32,
     inner_dirty: Option<(u32, u32)>,
 ) -> Option<bool> {
-    if tbox.rows.len() != t.rows.len() {
+    if tbox.rows.len() != t.rows.len() || tbox.whole {
         return None;
     }
     let r = row as usize;
@@ -861,9 +1124,60 @@ impl FlowLayout {
             BlockBox::Table(t) => {
                 let (r, c) = (*path.0.get(depth + 1)?, *path.0.get(depth + 2)?);
                 let cell = t.cell(r, c)?;
+                if cell.look.turn != 0 {
+                    let ((fx, fy), _) = cell.turned_frame();
+                    return cell.content.find_from(path, dx + t.x + fx, dy + t.y + fy);
+                }
                 cell.content.find_from(path, dx + t.x + cell.x + cell.look.margins[3], dy + t.y + cell.y + cell.content_y)
             }
             _ => None,
+        }
+    }
+
+    /// Where `rect` is drawn, one that [`Self::find`]'s box for `path` gives with the flow's top
+    /// left at (`x`, `y`): the same place, unless the text is turned.
+    pub fn placed(&self, path: &Path, x: f64, y: f64, rect: Rect) -> Rect {
+        let Some((t, cell)) = self.cell_of(path) else { return rect };
+        let (cx, cy) = (x + t.x, y + t.y);
+        if cell.look.turn == 0 {
+            return cell.content.placed(path, cx + cell.x + cell.look.margins[3], cy + cell.y + cell.content_y, rect);
+        }
+        let ((fx, fy), (mx, my)) = cell.turned_frame();
+        let turn = Turn { cx: cx + mx, cy: cy + my, quarter: cell.look.turn };
+        turn.rect(cell.content.placed(path, cx + fx, cy + fy, rect))
+    }
+
+    /// Which way the text at `path` is turned ([`CellLook::turn`]), 0 when it isn't.
+    pub fn turn_of(&self, path: &Path) -> i8 {
+        self.cell_of(path).map_or(0, |(_, cell)| if cell.look.turn != 0 { cell.look.turn } else { cell.content.turn_of(path) })
+    }
+
+    /// The outermost table and cell of this flow that `path` is in.
+    fn cell_of(&self, path: &Path) -> Option<(&TableBox, &CellBox)> {
+        let depth = self.depth();
+        let index = *path.0.get(depth)? as usize;
+        let BlockBox::Table(t) = self.blocks.get(index.checked_sub(self.first_index())?)? else { return None };
+        Some((t, t.cell(*path.0.get(depth + 1)?, *path.0.get(depth + 2)?)?))
+    }
+
+    /// The position at (`x`, `y`) in a table that floats, of those anchored between `rows`.
+    pub fn hit_float(&self, ctx: &mut Ctx, x: f64, y: f64, rows: (f64, f64)) -> Option<crate::pos::Pos> {
+        let on = |t: &&TableBox| {
+            t.anchor.is_some_and(|at| at >= rows.0 - 0.01 && at < rows.1 - 0.01)
+                && (t.x..t.x + t.width).contains(&x)
+                && (t.y..t.y + t.height).contains(&y)
+        };
+        let tables = self.floats.iter().rev().filter_map(|&i| if let BlockBox::Table(t) = &self.blocks[i] { Some(t) } else { None });
+        tables.into_iter().find(on).and_then(|t| hit_table(ctx, t, x, y))
+    }
+
+    /// The place in the flow that says which page `y` of the block holding `path` is on: `y`, or
+    /// where the block is anchored if it floats.
+    pub fn page_y(&self, path: &Path, y: f64) -> f64 {
+        let block = || self.blocks.get((*path.0.get(self.depth())? as usize).checked_sub(self.first_index())?);
+        match if self.floats.is_empty() { None } else { block() } {
+            Some(BlockBox::Table(TableBox { anchor: Some(at), .. })) => *at,
+            _ => y,
         }
     }
 
@@ -889,11 +1203,17 @@ pub fn hit(ctx: &mut Ctx, flow: &FlowLayout, x: f64, y: f64) -> Option<crate::po
     if idx >= flow.blocks.len() {
         idx = flow.blocks.len().checked_sub(1)?;
     }
+    // Beside a drop cap is the paragraph it floats beside.
+    if let Some(BlockBox::Para(p)) = flow.blocks.get(idx).filter(|_| cap_beside(&flow.blocks, idx)) {
+        let right = p.layout.lines.iter().flat_map(|l| &l.frags).map(|f| f.x + f.width).fold(f64::MIN, f64::max);
+        let left = p.layout.lines.iter().flat_map(|l| &l.frags).map(|f| f.x).fold(f64::MAX, f64::min);
+        if x > right || x < left {
+            idx += 1;
+        }
+    }
     // Skip any Empty blocks forward, or fall back backward to the nearest non-Empty block.
-    let best = flow.blocks[idx..]
-        .iter()
-        .find(|b| !matches!(b, BlockBox::Empty { .. }))
-        .or_else(|| flow.blocks[..idx].iter().rev().find(|b| !matches!(b, BlockBox::Empty { .. })))?;
+    let in_text = |b: &BlockBox| !matches!(b, BlockBox::Empty { .. }) && !matches!(b, BlockBox::Table(t) if t.anchor.is_some());
+    let best = flow.blocks[idx..].iter().find(|b| in_text(b)).or_else(|| flow.blocks[..idx].iter().rev().find(|b| in_text(b)))?;
     match best {
         BlockBox::Para(p) => {
             let ly = y - p.y;
@@ -901,36 +1221,44 @@ pub fn hit(ctx: &mut Ctx, flow: &FlowLayout, x: f64, y: f64) -> Option<crate::po
             let off = p.layout.offset_at(ctx, &p.spec, li, x);
             Some(crate::pos::Pos::new(p.path.clone(), off))
         }
-        BlockBox::Table(t) => {
-            let tx = x - t.x;
-            let ty = y - t.y;
-            let mut exact: Option<&CellBox> = None;
-            let mut nearest: Option<(&CellBox, f64)> = None;
-            if ty >= 0.0 && ty < t.height && !t.rows.is_empty() {
-                let r = t.rows.partition_point(|row| row.y + row.height <= ty);
-                if r < t.rows.len() {
-                    t.for_each_cell_at_row(r, |c| {
-                        if exact.is_some() {
-                            return;
-                        }
-                        if ty >= c.y && ty < c.y + c.height {
-                            if tx >= c.x && tx < c.x + c.width {
-                                exact = Some(c);
-                            } else {
-                                let dist = (c.x - tx).abs();
-                                if nearest.is_none_or(|(_, best)| dist < best) {
-                                    nearest = Some((c, dist));
-                                }
-                            }
-                        }
-                    });
-                }
-            }
-            let cell = exact.or_else(|| nearest.map(|(c, _)| c)).or_else(|| t.cells.last())?;
-            hit(ctx, &cell.content, tx - cell.x - cell.look.margins[3], ty - cell.y - cell.content_y)
-        }
+        BlockBox::Table(t) => hit_table(ctx, t, x, y),
         BlockBox::Preview { .. } | BlockBox::Empty { .. } => None,
     }
+}
+
+/// The position nearest (`x`, `y`) of a flow in a table of it.
+fn hit_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64) -> Option<crate::pos::Pos> {
+    let tx = x - t.x;
+    let ty = y - t.y;
+    let mut exact: Option<&CellBox> = None;
+    let mut nearest: Option<(&CellBox, f64)> = None;
+    if ty >= 0.0 && ty < t.height && !t.rows.is_empty() {
+        let r = t.rows.partition_point(|row| row.y + row.height <= ty);
+        if r < t.rows.len() {
+            t.for_each_cell_at_row(r, |c| {
+                if exact.is_some() {
+                    return;
+                }
+                if ty >= c.y && ty < c.y + c.height {
+                    if tx >= c.x && tx < c.x + c.width {
+                        exact = Some(c);
+                    } else {
+                        let dist = (c.x - tx).abs();
+                        if nearest.is_none_or(|(_, best)| dist < best) {
+                            nearest = Some((c, dist));
+                        }
+                    }
+                }
+            });
+        }
+    }
+    let cell = exact.or_else(|| nearest.map(|(c, _)| c)).or_else(|| t.cells.last())?;
+    if cell.look.turn != 0 {
+        let ((fx, fy), (cx, cy)) = cell.turned_frame();
+        let (ux, uy) = Turn { cx, cy, quarter: cell.look.turn }.back(tx, ty);
+        return hit(ctx, &cell.content, ux - fx, uy - fy);
+    }
+    hit(ctx, &cell.content, tx - cell.x - cell.look.margins[3], ty - cell.y - cell.content_y)
 }
 
 #[cfg(test)]

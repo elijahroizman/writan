@@ -247,6 +247,13 @@ pub struct ParaSpec {
     /// The page's line grid: each line takes a whole number of these heights, with its text in
     /// the middle, unless its height is set exactly.
     pub grid: Option<f64>,
+    /// The first this many lines leave this much room at their start, for a drop cap beside them.
+    pub beside: Option<(u32, f64)>,
+    /// Takes no room in the flow: it's drawn beside the start of the block after it (a drop cap).
+    pub floats: bool,
+    /// What its lines go around: left and right from its box's left, top and bottom from its first
+    /// line's top (see [`crate::floats`]).
+    pub around: Vec<[f64; 4]>,
     /// Small text over some of the [`ItemKind::Atomic`] items.
     pub rubies: Vec<Ruby>,
 }
@@ -291,6 +298,9 @@ impl ParaSpec {
             nowrap: false,
             frame: None,
             grid: None,
+            beside: None,
+            floats: false,
+            around: Vec::new(),
             rubies: Vec::new(),
         }
     }
@@ -332,6 +342,8 @@ impl ParaSpec {
         }
         self.label.as_ref().map(|l| (&l.text, l.style)).hash(&mut h);
         (self.mark, self.line_gap, self.rtl, self.nowrap, self.grid.map(f64::to_bits)).hash(&mut h);
+        (self.beside.map(|(n, w)| (n, w.to_bits())), self.floats).hash(&mut h);
+        self.around.iter().for_each(|g| g.map(f64::to_bits).hash(&mut h));
         let (above, below) = self.frame_room();
         (above.to_bits(), below.to_bits()).hash(&mut h);
         for r in &self.rubies {
@@ -543,7 +555,25 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
         top: 0.0,
         pending_tabs: Vec::new(),
         levels,
+        inset: (0.0, 0.0),
+        line_height: 0.0,
     };
+    if !spec.around.is_empty() {
+        let style = |i: &Item| match &i.kind {
+            ItemKind::Text(s) | ItemKind::Tab(s) | ItemKind::Break(s) | ItemKind::Atomic { style: s, .. } => Some(*s),
+            _ => None,
+        };
+        let styles = spec.items.iter().filter_map(style).chain([spec.mark]);
+        let mut height = 0.0f64;
+        for s in styles {
+            height = height.max(b.ctx.metrics(s).0.height());
+        }
+        b.line_height = match spec.spacing {
+            Spacing::Exactly(h) => h,
+            Spacing::AtLeast(h) => height.max(h),
+            Spacing::Multiple(m) => height * m.max(1.0),
+        };
+    }
     b.start_line(true);
     let mut i = 0;
     while i < pieces.len() {
@@ -586,6 +616,9 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
             let at = word[0].start;
             b.finish_line(at, at, LineEnd::Wrap, None);
             b.start_line(false);
+        }
+        if !spec.around.is_empty() {
+            b.fit_picture(word, word_width);
         }
         if b.x + word_width > b.right() + 0.01 && !b.has_content() {
             // Longer than a whole line: break it between characters.
@@ -867,6 +900,10 @@ struct Builder<'a, 'b, 'c> {
     /// Each byte's bidi embedding level, when the paragraph has any right-to-left text or
     /// direction (`None` for plain left-to-right text, which needs no reordering).
     levels: Option<Vec<u8>>,
+    /// Room the line leaves at its start and end for what it goes around, and how tall a line is
+    /// taken to be for that.
+    inset: (f64, f64),
+    line_height: f64,
 }
 
 /// The text as Word orders it. In a right-to-left run Word takes two numbers joined by a slash or a
@@ -952,21 +989,86 @@ fn visual_order(levels: &[u8]) -> Vec<usize> {
 
 impl Builder<'_, '_, '_> {
     fn left(&self, first: bool) -> f64 {
-        self.spec.indent_start + if first { self.spec.first_line } else { 0.0 }
+        let beside = self.spec.beside.filter(|(n, _)| self.lines.len() < *n as usize).map_or(0.0, |(_, w)| w);
+        self.spec.indent_start + beside + self.inset.0 + if first { self.spec.first_line } else { 0.0 }
     }
 
     fn right(&self) -> f64 {
         if self.spec.nowrap {
             return f64::INFINITY;
         }
-        (self.width - self.spec.indent_end).max(self.x.min(self.width))
+        (self.width - self.spec.indent_end - self.inset.1).max(self.x.min(self.width))
     }
 
     fn has_content(&self) -> bool {
         self.frags.iter().any(|f| !matches!(f.kind, FragKind::Label { .. }))
     }
 
+    /// Finds the next line's place beside what it goes around: on the side with more room, or
+    /// under it when neither has an inch, or room for a picture this size (width, height).
+    fn go_around(&mut self, picture: (f64, f64)) {
+        let (start, end) = (self.spec.indent_start, self.spec.indent_end);
+        let (left, right) = if self.spec.rtl { (end, self.width - start) } else { (start, self.width - end) };
+        let least = (right - left).min(picture.0.max(96.0));
+        let height = self.line_height.max(picture.1).max(1.0);
+        loop {
+            let (mut a, mut b, mut under) = (left, right, f64::MAX);
+            for &[l, r, top, bottom] in &self.spec.around {
+                if top < self.top + height && bottom > self.top + 0.01 && l < b && r > a {
+                    under = under.min(bottom);
+                    if l - a >= b - r {
+                        b = l;
+                    } else {
+                        a = r;
+                    }
+                }
+            }
+            if b - a >= least - 0.01 || under == f64::MAX {
+                let (a, b) = (a - left, right - b);
+                self.inset = if self.spec.rtl { (b, a) } else { (a, b) };
+                return;
+            }
+            self.top = under;
+        }
+    }
+
+    /// Before placing a word with a picture in it: that makes the line taller, so it can meet what
+    /// the text alone went past. The line gets the room beside that, or the picture a line below.
+    fn fit_picture(&mut self, word: &[Piece], width: f64) {
+        let line_height = self.line_height;
+        let tall = |height: f64, depth: f64| height + depth.max(line_height * 0.3);
+        let pictures =
+            word.iter().filter_map(|p| if let PieceKind::Object { height, depth, .. } = p.kind { Some(tall(height, depth)) } else { None });
+        let height = pictures.fold(0.0, f64::max);
+        if height <= line_height {
+            return;
+        }
+        let on_line = self.frags.iter().filter_map(|f| {
+            if let FragKind::Object { height, depth, .. } = f.kind {
+                Some(tall(height, depth))
+            } else {
+                None
+            }
+        });
+        let on_line = on_line.fold(height, f64::max);
+        let (top, mut inset) = (self.top, self.inset);
+        self.go_around((self.x - self.spec.indent_start - inset.0 + width, on_line));
+        if self.has_content() && (self.top > top || self.inset.0 != inset.0) {
+            (self.top, self.inset) = (top, inset);
+            self.finish_line(word[0].start, word[0].start, LineEnd::Wrap, None);
+            self.start_line(false);
+            inset = self.inset;
+            self.go_around((width, height));
+        }
+        let by = self.inset.0 - inset.0;
+        self.x += by;
+        self.frags.iter_mut().for_each(|f| f.x += by);
+    }
+
     fn start_line(&mut self, first: bool) {
+        if !self.spec.around.is_empty() {
+            self.go_around((0.0, 0.0));
+        }
         self.frags.clear();
         self.pending_tabs.clear();
         self.x = self.left(first);
@@ -1375,7 +1477,7 @@ impl Builder<'_, '_, '_> {
             }
         }
         let left = self.left(first);
-        let free = self.width - self.spec.indent_end - content_end;
+        let free = self.width - self.spec.indent_end - self.inset.1 - content_end;
         let free = if self.spec.nowrap { free } else { free.max(0.0) };
         // Lines are laid out from the start edge; a right-to-left paragraph is mirrored after,
         // so its right alignment is no shift at all.
@@ -2081,7 +2183,7 @@ mod tests {
         spec.spacing = Spacing::Multiple(1.5);
         let l = layout(&mut ctx, &spec, 500.0);
         assert_eq!((l.lines[0].height, l.lines[0].baseline), (63.0, 61.0));
-        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0 };
+        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0, wrapped: false };
         assert_eq!(caret_rect(&mut ctx, &p, 0.0, 0.0, 0, false), (0.0, 21.0, 40.0));
         assert_eq!(selection_rects(&mut ctx, &p, 0.0, 0.0, 0, 3, false), vec![(0.0, 21.0, 50.0, 40.0)]);
         // Text beside it: down to the bottom of the text.
@@ -2092,7 +2194,7 @@ mod tests {
         ];
         spec.spacing = Spacing::Multiple(1.5);
         let l = layout(&mut ctx, &spec, 500.0);
-        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0 };
+        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0, wrapped: false };
         assert_eq!(caret_rect(&mut ctx, &p, 0.0, 0.0, 4, false), (55.0, 21.0, 42.0));
         // Text taller than a small picture: the whole line, as before.
         let mut spec = ParaSpec::plain("a\u{FFFC}", s);
@@ -2103,7 +2205,7 @@ mod tests {
         spec.spacing = Spacing::Multiple(1.5);
         let l = layout(&mut ctx, &spec, 500.0);
         assert_eq!(l.lines[0].filled, None);
-        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0 };
+        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0, wrapped: false };
         assert_eq!(caret_rect(&mut ctx, &p, 0.0, 0.0, 0, false), (0.0, 0.0, 15.0));
     }
 
@@ -2148,6 +2250,7 @@ mod tests {
                         layout: Arc::new(l.clone()),
                         keep: Keep::default(),
                         y: 3.0,
+                        wrapped: false,
                     };
                     for (li, line) in l.lines.iter().enumerate().filter(|(_, line)| line.frags.is_empty()) {
                         let base = indent_start + if li == 0 { first_line } else { 0.0 };
@@ -2416,7 +2519,14 @@ mod tests {
         spec.rtl = true;
         spec.align = Align::Right;
         let l = layout(&mut ctx, &spec, 100.0);
-        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec.clone()), layout: Arc::new(l), keep: Keep::default(), y: 0.0 };
+        let p = ParaBox {
+            path: Path::top(0),
+            spec: Arc::new(spec.clone()),
+            layout: Arc::new(l),
+            keep: Keep::default(),
+            y: 0.0,
+            wrapped: false,
+        };
         // From the second Hebrew letter to the middle of the English: two pieces apart.
         let from = 2;
         let to = "אבג a".len() as u32;
@@ -2565,5 +2675,41 @@ mod tests {
         let l_single = layout(&mut ctx, &single, 1.0);
         assert_eq!(l_single.lines.len(), 1);
         assert_eq!((l_single.lines[0].start, l_single.lines[0].end), (0, 1));
+    }
+
+    #[test]
+    fn a_picture_doesnt_go_over_what_the_text_goes_around() {
+        let (mut host, mut measure, mut styles, s) = setup();
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        // 60 px of room above the gap at the right, 300 px beside it.
+        let gap = [300.0, 500.0, 60.0, 160.0];
+        for (before, (w, h)) in [
+            ("", (400.0, 120.0)),
+            ("", (200.0, 120.0)),
+            ("", (400.0, 40.0)),
+            ("some text ", (400.0, 120.0)),
+            ("some text ", (200.0, 120.0)),
+        ] {
+            for align in [Align::Left, Align::Right] {
+                for rtl in [false, true] {
+                    let mut spec = ParaSpec::plain(&format!("{before}\u{fffc} and more text after it"), s);
+                    let (a, b) = (before.len() as u32, before.len() as u32 + 3);
+                    let end = spec.text.len() as u32;
+                    let text = |start, end| Item { start, end, kind: ItemKind::Text(s) };
+                    let picture = Item { start: a, end: b, kind: ItemKind::Object { width: w, height: h, depth: 0.0, inline: 1 } };
+                    spec.items = [text(0, a), picture, text(b, end)].into_iter().filter(|i| i.start < i.end).collect();
+                    (spec.align, spec.rtl, spec.around) = (align, rtl, vec![gap]);
+                    let l = layout(&mut ctx, &spec, 500.0);
+                    for line in &l.lines {
+                        for f in &line.frags {
+                            let top = if matches!(f.kind, FragKind::Object { .. }) { line.top + line.baseline - h } else { line.top };
+                            // (A space at a line's end hangs past it.)
+                            let clear = f.x + f.width <= 303.0 || top + 0.5 >= gap[3] || line.top + line.height <= gap[2] + 0.5;
+                            assert!(clear, "{before:?} {w}x{h} {align:?} rtl {rtl}: {f:?} on a line at {}", line.top);
+                        }
+                    }
+                }
+            }
+        }
     }
 }

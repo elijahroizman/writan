@@ -8,7 +8,7 @@ use office_engine::pos::Path;
 use office_engine::text;
 
 use super::resolve::{raw_show, text_with_page_fields, RawShow};
-use super::{StoryId, WordView};
+use super::{PagePart, StoryId, WordView};
 use crate::numbering::format_number;
 use crate::word;
 
@@ -201,10 +201,17 @@ fn placed(block: &BlockBox, story: &[Block], styles: &[String], dy: f64, prefix:
         }
         BlockBox::Table(t) => {
             for c in &t.cells {
-                c.content.blocks.iter().for_each(|b| placed(b, story, styles, dy + t.y + c.y + c.content_y, prefix, out));
+                let y = if c.look.turn == 0 { c.y + c.content_y } else { c.y };
+                let from = out.len();
+                c.content.blocks.iter().for_each(|b| placed(b, story, styles, dy + t.y + y, prefix, out));
+                // All of a turned cell starts where it does, and all of a table that floats is on
+                // the page it's anchored to.
+                if let Some(at) = t.anchor.map(|at| dy + at).or((c.look.turn != 0).then_some(dy + t.y + y)) {
+                    out[from..].iter_mut().for_each(|o| o.0 = at);
+                }
             }
         }
-        BlockBox::Preview { path, y, flow, blocks } => {
+        BlockBox::Preview { path, y, flow, blocks, .. } => {
             let prefix = [prefix, &path.0].concat();
             flow.blocks.iter().for_each(|b| placed(b, blocks, styles, dy + y, &prefix, out));
         }
@@ -374,18 +381,31 @@ impl WordView {
         // Everything a page asks for is in the index.
         let Styled { ids: styles, blocks: known, .. } = self.style_index.styles.iter().find(|s| s.name == want.style)?;
         let body = self.blocks(StoryId::Body);
-        let p = self.pages.get(page)?;
-        let section = self.sections.get(p.section)?;
-        let boxes = &section.flow.blocks;
-        let start = boxes.partition_point(|b| b.bottom_y() <= p.top + 0.01);
-        let end = boxes.partition_point(|b| b.top_y() < p.bottom - 0.01).max(start);
-        let mut near = Vec::new();
-        boxes[start..end].iter().for_each(|b| placed(b, body, styles, 0.0, &[], &mut near));
-        let mut on_page = near.iter().filter(|(y, ..)| *y >= p.top - 0.01 && *y < p.bottom - 0.01);
-        let found = if want.last { on_page.next_back() } else { on_page.next() }
+        // From the page's top to its bottom: its columns, and the sections that go on under them.
+        let parts: Vec<PagePart> = self.pages.get(page)?.parts().collect();
+        let look = |part: &PagePart| {
+            let boxes = &self.sections[part.section].flow.blocks;
+            let start = boxes.partition_point(|b| b.bottom_y() <= part.top + 0.01);
+            let end = boxes.partition_point(|b| b.top_y() < part.bottom - 0.01).max(start);
+            let mut near = Vec::new();
+            boxes[start..end].iter().for_each(|b| placed(b, body, styles, 0.0, &[], &mut near));
+            (start, near)
+        };
+        let here = |part: &PagePart| {
+            let mut on_page = look(part).1.into_iter().filter(|(y, ..)| *y >= part.top - 0.01 && *y < part.bottom - 0.01);
+            if want.last {
+                on_page.next_back()
+            } else {
+                on_page.next()
+            }
+        };
+        let own = parts.first()?;
+        let (start, near) = look(own);
+        let found = if want.last { parts.iter().rev().find_map(here) } else { parts.iter().find_map(here) }
             // A paragraph or table that started on an earlier page.
-            .or_else(|| near.iter().rev().find(|(y, ..)| *y < p.top - 0.01))
-            .map(|(_, path, s)| (path.clone(), s.clone()));
+            .or_else(|| near.into_iter().rev().find(|(y, ..)| *y < own.top - 0.01))
+            .map(|(_, path, s)| (path, s));
+        let section = &self.sections[own.section];
         let before = section.first as usize + start;
         found.or_else(|| {
             // The last before the page, or else the first in the document.

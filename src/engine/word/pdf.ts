@@ -43,5 +43,8 @@ export function wordPdfSnapshot(editor: WordEngine | null): WordPdfSnapshot | un
     collect(page.items)
     pages.push(page)
   }
+  // Something was drawn as a box because its code is still loading: the exporter opens the file
+  // instead, and waits for it.
+  if (editor.waitsForCode) return
   return { pages, media, styles: { style: (id) => styles[id] } }
 }

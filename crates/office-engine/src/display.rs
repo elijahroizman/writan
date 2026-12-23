@@ -253,14 +253,22 @@ pub fn paint_flow(ctx: &mut Ctx, flow: &FlowLayout, x: f64, y: f64, rows: (f64, 
             paint_highlights(ctx, p, x, y, rows, sink.out);
         }
     }
+    // Over the shading of the text that goes around them.
+    for &i in &flow.floats {
+        let BlockBox::Table(t) = &flow.blocks[i] else { continue };
+        if t.anchor.is_some_and(|at| at >= rows.0 - 0.01 && at < rows.1 - 0.01) {
+            paint_table(ctx, t, x, y, (f64::MIN, f64::MAX), sink);
+        }
+    }
     for b in &flow.blocks[start..] {
         if rows.1 < f64::MAX / 2.0 && b.top_y() >= rows.1 + 0.01 {
             break;
         }
         match b {
             BlockBox::Para(p) => paint_lines(ctx, p, x, y, rows, sink),
-            BlockBox::Table(t) => paint_table(ctx, t, x, y, rows, sink),
-            BlockBox::Preview { path, y: top, flow, blocks } if *top < rows.1 && *top + flow.height > rows.0 => {
+            BlockBox::Table(t) if t.anchor.is_none() => paint_table(ctx, t, x, y, rows, sink),
+            BlockBox::Table(_) => {}
+            BlockBox::Preview { path, y: top, flow, blocks, .. } if *top < rows.1 && *top + flow.height > rows.0 => {
                 let mut objects = PreviewObjects { blocks, objects: sink.objects };
                 // Paths in it start from its own blocks.
                 let outer = sink.links;
@@ -568,10 +576,49 @@ pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64)
         } else {
             sink.objects.cell(cell, (cx, ty + vis_top, cell.width, vis_bottom - vis_top), sink.out);
         }
-        let inner_x = cx + cell.look.margins[3];
-        let inner_y = cy + cell.content_y;
-        let inner_rows = (rows.0 - (t.y + cell.y + cell.content_y), rows.1 - (t.y + cell.y + cell.content_y));
-        paint_flow(ctx, &cell.content, inner_x, inner_y, inner_rows, sink);
+        if cell.look.turn != 0 {
+            // Drawn unturned in a frame along the cell's height, which turns a quarter about the
+            // middle of the cell's room.
+            let (along, across) = cell.turned_room();
+            let ((fx, fy), _) = cell.turned_frame();
+            let mut items = Vec::new();
+            let all = (f64::MIN, f64::MAX);
+            paint_flow(
+                ctx,
+                &cell.content,
+                0.0,
+                cell.content_y,
+                all,
+                &mut Sink { objects: sink.objects, links: sink.links, out: &mut items },
+            );
+            let group = |x: f64, y: f64, w: f64, h: f64, rot: f64, clip: bool, items: Vec<Item>| Item::Group {
+                x: r(x),
+                y: r(y),
+                w: r(w),
+                h: r(h),
+                rot,
+                fh: false,
+                fv: false,
+                clip,
+                id: None,
+                items,
+            };
+            let rot = 90.0 * f64::from(cell.look.turn);
+            let whole = top >= rows.0 - 0.01 && bottom <= rows.1 + 0.01;
+            if whole && cell.content.height <= across + 0.5 {
+                sink.out.push(group(tx + fx, ty + fy - cell.content_y, along, across, rot, false, items));
+            } else {
+                // Only what's in the part of the cell on this page.
+                let (x, y) = (cx, ty + vis_top);
+                let inner = group(tx + fx - x, ty + fy - cell.content_y - y, along, across, rot, false, items);
+                sink.out.push(group(x, y, cell.width, vis_bottom - vis_top, 0.0, true, vec![inner]));
+            }
+        } else {
+            let inner_x = cx + cell.look.margins[3];
+            let inner_y = cy + cell.content_y;
+            let inner_rows = (rows.0 - (t.y + cell.y + cell.content_y), rows.1 - (t.y + cell.y + cell.content_y));
+            paint_flow(ctx, &cell.content, inner_x, inner_y, inner_rows, sink);
+        }
         let [bt, br, bb, bl] = &cell.look.borders;
         let (x0, x1) = (cx, cx + cell.width);
         let (y0, y1) = (ty + vis_top, ty + vis_bottom);
@@ -754,9 +801,16 @@ mod tests {
         let layout = std::sync::Arc::new(layout(&mut ctx, &spec, 500.0));
         let spec = std::sync::Arc::new(spec);
         let para = |i, y| {
-            BlockBox::Para(ParaBox { path: crate::pos::Path::top(i), spec: spec.clone(), layout: layout.clone(), keep: Keep::default(), y })
+            BlockBox::Para(ParaBox {
+                path: crate::pos::Path::top(i),
+                spec: spec.clone(),
+                layout: layout.clone(),
+                keep: Keep::default(),
+                y,
+                wrapped: false,
+            })
         };
-        let flow = FlowLayout { blocks: vec![para(0, 0.0), para(1, 7.0)], height: 14.0 };
+        let flow = FlowLayout { blocks: vec![para(0, 0.0), para(1, 7.0)], height: 14.0, ..Default::default() };
         let mut out = Vec::new();
         let mut sink = Sink { objects: &mut NoObjects, links: &|_, _| None, out: &mut out };
         paint_flow(&mut ctx, &flow, 0.0, 0.0, (f64::MIN, f64::MAX), &mut sink);

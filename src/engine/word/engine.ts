@@ -5,6 +5,7 @@
 import { host, preloadFonts } from '../host'
 import { OfficeEngineBase, openHeldEngine } from '../base'
 import { expectKind, loadEngine, timer } from '../load'
+import { loadOnDemand, loadOnDemandToOpen, sendOnDemandIfWanted, stopWaiting } from '../onDemand'
 import { BASE_FONTS } from '../preload'
 import { darkHtml } from '../pageColors'
 import { giveMathFont, sendMathFontIfWanted } from '../../math/mathFont'
@@ -89,6 +90,7 @@ const NO_REVISIONS: Revision[] = []
 
 class OverlayView implements Overlay {
   caret?: [number, number, number, number]
+  caretW?: number
   rects: [number, number, number, number, number][]
   image?: [number, number, number, number, number]
   paragraph?: [number, number, number, number, number][]
@@ -96,6 +98,7 @@ class OverlayView implements Overlay {
 
   constructor(raw: Omit<Overlay, 'marks'>, readMarks: () => OverlayMark[] | undefined) {
     this.caret = raw.caret
+    this.caretW = raw.caretW
     this.rects = raw.rects
     this.image = raw.image
     this.paragraph = raw.paragraph
@@ -109,6 +112,8 @@ class OverlayView implements Overlay {
 
 export interface Overlay {
   caret?: [number, number, number, number]
+  /** How wide the caret is in text turned a quarter, where it lies across with no height. */
+  caretW?: number
   rects: [number, number, number, number, number][]
   image?: [number, number, number, number, number]
   /** (page, x, y, width, height, set, id) */
@@ -187,6 +192,15 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     this.refresh(true)
   }
 
+  /** Lays the document out again once the code for something in it arrives (engine/onDemand.ts). */
+  private readonly onDemandArrived = () => {
+    if (this.disposed) return
+    this.finishProgressive()
+    this.doc.fontsChanged()
+    this.mediaVersion++
+    this.refresh(true)
+  }
+
   private constructor(
     doc: WordDoc,
     release: () => void,
@@ -221,8 +235,13 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
       t('read')
       const fonts = (JSON.parse(doc.documentFonts()) as string[]).slice(0, 12).map((f) => `"${f.replace(/"/g, '')}"`)
       // Equations lay out with the math font, so a document with any gets it before its first
-      // layout. Without it they show as text, and the next layout asks again.
-      await Promise.all([fonts.length ? preloadFonts(fonts) : null, doc.hasMath() ? giveMathFont(engine).catch(() => {}) : null])
+      // layout. Without it they show as text, and the next layout asks again. Code that only some
+      // documents need comes the same way.
+      await Promise.all([
+        fonts.length ? preloadFonts(fonts) : null,
+        doc.hasMath() ? giveMathFont(engine).catch(() => {}) : null,
+        doc.needsOnDemand() ? loadOnDemandToOpen(engine) : null,
+      ])
       t('doc fonts')
       const e = track(new WordEngine(doc, release, engine))
       // Keep short documents on a single layout pass, but draw a smaller prefix before first paint.
@@ -412,6 +431,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     }
     // An equation came in without the math font (typed, pasted, from a collaborator): send it.
     sendMathFontIfWanted(this.module, this.mathFontArrived)
+    sendOnDemandIfWanted(this.module, this.onDemandArrived)
     this.loadOverlay()
     const state = JSON.parse(this.doc.state()) as WordState & { pages: number }
     // The page the caret (or selected picture) is on.
@@ -458,10 +478,31 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   /** Draws a page directly as escaped HTML, with any new styles synced, for the screen. `null` when unchanged. */
   paintHtml(page: number, force = true): string | null {
     const html = this.media.renderPinned((peek, retry) => this.doc.paintHtml(page, force || retry, this.styles.prefix, peek))
+    sendOnDemandIfWanted(this.module, this.onDemandArrived)
     const newStyles = this.doc.takeNewStyles()
     if (newStyles) this.styles.add(JSON.parse(newStyles))
     // Mapped for a dark page while there is one; printing and exporting draw with paintStandalone.
     return html == null ? null : darkHtml(html, undefined, undefined, this.media.beside)
+  }
+
+  /** Whether something was drawn as a box, its code not being here yet. */
+  get waitsForCode(): boolean {
+    return !this.disposed && this.module.onDemandWanted()
+  }
+
+  /**
+   * Whether everything drawn so far was drawn whole. If not, the code for it is loaded first, so
+   * draw again: for what draws a page once, such as an export. Fails if it can't be loaded.
+   */
+  async drewWhole(): Promise<boolean> {
+    if (!this.waitsForCode) return true
+    try {
+      await loadOnDemand(this.module)
+    } catch (err) {
+      throw new Error('Something in this document couldn’t be drawn. Check your connection and try again.', { cause: err })
+    }
+    this.onDemandArrived()
+    return false
   }
 
   /** Draws a page: its items, with new paint styles added to the style sheet. `null` when it's
@@ -490,7 +531,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   }
 
   /** Where someone else's caret and selection show, from their `presence`. */
-  remoteOverlay(at: unknown): Pick<Overlay, 'caret' | 'rects'> {
+  remoteOverlay(at: unknown): Pick<Overlay, 'caret' | 'caretW' | 'rects'> {
     return (JSON.parse(this.doc.remoteOverlay(JSON.stringify(at))) as Overlay | null) ?? { rects: [] }
   }
 
@@ -549,6 +590,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   }
 
   protected override beforeDispose() {
+    stopWaiting(this.onDemandArrived)
     this.cancelProgressive?.()
     this.visiblePageListeners.clear()
     this.marksKey = null

@@ -42,12 +42,12 @@ def rels(items):
     return f'{DECL}<Relationships xmlns="{REL}">{r}</Relationships>'
 
 
-def docx(body):
+def docx(body, sect="<w:sectPr/>"):
     main = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
     return zipped([
         ("[Content_Types].xml", types([("/word/document.xml", main)])),
         ("_rels/.rels", rels([("rId1", OD, "word/document.xml")])),
-        ("word/document.xml", f'{DECL}<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>{body}<w:sectPr/></w:body></w:document>'),
+        ("word/document.xml", f'{DECL}<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>{body}{sect}</w:body></w:document>'),
     ])
 
 
@@ -95,6 +95,74 @@ with open(os.path.join(out, "large-document.docx"), "wb") as f:
 # the long one.
 with open(os.path.join(out, "normal-document.docx"), "wb") as f:
     f.write(docx("".join(pages[: 6 * 8])))
+
+# Normal-sized documents of the same prose in two columns of text, as a newsletter has it: columns
+# of one width, and of two. Without page breaks, so the text goes on from column to column. And a
+# long one with columns of two widths, where a key press can move the text of every page after it.
+uneven = '<w:cols w:num="2" w:equalWidth="0"><w:col w:w="5760" w:space="720"/><w:col w:w="2546"/></w:cols>'
+for name, length, cols in [
+    ("columns-document", 12 * 8, '<w:cols w:num="2" w:space="720"/>'),
+    ("uneven-columns-document", 12 * 8, uneven),
+    ("long-uneven-columns-document", len(pages), uneven),
+]:
+    body = "".join(pages[:length]).replace('<w:r><w:br w:type="page"/></w:r>', "")
+    with open(os.path.join(out, f"{name}.docx"), "wb") as f:
+        f.write(docx(body, f"<w:sectPr>{cols}</w:sectPr>"))
+# The same again as a designed report has it: each page starts with a drop cap and has a table with
+# text around it, every third one placed on the page, with turned text in its header cells. The
+# lines are numbered and the pages have borders.
+def designed():
+    cap = ('<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/>'
+           '<w:spacing w:after="0" w:line="828" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="96"/></w:rPr><w:t>T</w:t></w:r></w:p>')
+
+    def cell(w, text, turned=False):
+        turn = '<w:textDirection w:val="btLr"/>' if turned else ""
+        return f'<w:tc><w:tcPr><w:tcW w:w="{w}" w:type="dxa"/>{turn}</w:tcPr>{para(text)}</w:tc>'
+
+    def table(page):
+        place = ('w:vertAnchor="margin" w:tblpYSpec="bottom"' if page % 3 == 2 else 'w:vertAnchor="text" w:tblpY="600"')
+        rows = "<w:tr>" + "".join(cell(900, h, True) for h in ("Region", "Budget", "Actual")) + "</w:tr>"
+        rows += "".join("<w:tr>" + "".join(cell(900, str(page * r + c)) for c in range(3)) + "</w:tr>" for r in range(1, 6))
+        return ('<w:tbl><w:tblPr><w:tblpPr w:leftFromText="180" w:rightFromText="180" w:horzAnchor="margin" w:tblpXSpec="right" '
+                f'{place}/></w:tblPr><w:tblGrid>'
+                + '<w:gridCol w:w="900"/>' * 3 + f"</w:tblGrid>{rows}</w:tbl>")
+
+    body = "".join(cap + pages[p * 8] + table(p) + "".join(pages[p * 8 + 1: p * 8 + 8]) for p in range(6))
+    sides = "".join(f'<w:{s} w:val="single" w:sz="8" w:space="24" w:color="4472C4"/>' for s in ("top", "left", "bottom", "right"))
+    sect = f'<w:sectPr><w:pgBorders w:offsetFrom="page">{sides}</w:pgBorders><w:lnNumType w:countBy="5" w:restart="continuous"/></w:sectPr>'
+    return docx(body, sect)
+
+
+with open(os.path.join(out, "designed-document.docx"), "wb") as f:
+    f.write(designed())
+
+# A normal-sized document with a SmartArt diagram on its first page, whose drawing code loads on
+# demand (crates/office-word/src/view/on_demand.rs): the same 6 pages after it.
+def smartart():
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    dgm = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+    wp = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    steps = ["Plan", "Build", "Check", "Release"]
+    points = '<dgm:pt modelId="0" type="doc"><dgm:prSet loTypeId="urn:microsoft.com/office/officeart/2005/8/layout/process1"/></dgm:pt>'
+    points += "".join(f'<dgm:pt modelId="{i}"><dgm:t><a:bodyPr/><a:p><a:r><a:t>{s}</a:t></a:r></a:p></dgm:t></dgm:pt>' for i, s in enumerate(steps, 1))
+    links = "".join(f'<dgm:cxn modelId="{10 + i}" srcId="0" destId="{i}" srcOrd="{i - 1}"/>' for i in range(1, len(steps) + 1))
+    data = f'{DECL}<dgm:dataModel xmlns:dgm="{dgm}" xmlns:a="{a}"><dgm:ptLst>{points}</dgm:ptLst><dgm:cxnLst>{links}</dgm:cxnLst></dgm:dataModel>'
+    drawing = (f'<w:p><w:r><w:drawing><wp:inline xmlns:wp="{wp}"><wp:extent cx="5486400" cy="1828800"/><wp:docPr id="1" name="Diagram 1"/>'
+               f'<a:graphic xmlns:a="{a}"><a:graphicData uri="{dgm}"><dgm:relIds xmlns:dgm="{dgm}" r:dm="rIdData" r:lo="" r:qs="" r:cs=""/>'
+               '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>')
+    main = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+    body = pages[0] + drawing + "".join(pages[1:12 * 4])
+    return zipped([
+        ("[Content_Types].xml", types([("/word/document.xml", main), ("/word/diagrams/data1.xml", "application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml")])),
+        ("_rels/.rels", rels([("rId1", OD, "word/document.xml")])),
+        ("word/_rels/document.xml.rels", rels([("rIdData", f"{R}/diagramData", "diagrams/data1.xml")])),
+        ("word/document.xml", f'{DECL}<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>{body}<w:sectPr/></w:body></w:document>'),
+        ("word/diagrams/data1.xml", data),
+    ])
+
+
+with open(os.path.join(out, "smartart-document.docx"), "wb") as f:
+    f.write(smartart())
 
 # A normal-sized document with equations: the same 6 pages, with a display equation after every
 # few paragraphs and an inline one in others. Half are Word's own Office Math, half Writan's LaTeX
