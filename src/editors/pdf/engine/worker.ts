@@ -19,7 +19,7 @@ import { recoverFile } from './recover'
 import { Priority, WESTERN } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
 import { COPY_KEYS, LayerCopies, layersOn, LiveObjects, newLayers, type NewLayer, type Objects } from './layerCopies'
-import { attachedFile, hasLayers, HIDDEN_KEY, hideLayers, keepLayers, LAYER_KEYS, LayeredFile, openReader, readLayers, States } from './layers'
+import { attachedFile, hasLayers, HIDDEN_KEY, hideLayers, keepLayers, LAYER_KEYS, LayeredFile, openReader, readLayers, States, type Source } from './layers'
 import { adoptFields, ALIAS, dropXfa, find, JOIN, joinFields, ownResources, parse, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { readPdfDate } from '../notes'
@@ -1069,7 +1069,7 @@ async function layers(): Promise<Layer[]> {
   const file = fileBytesNow()
   const pdf = file && (await reader(file, openPassword))
   if (!pdf) throw new Error('Couldn’t read the layers of this PDF.')
-  return [...(await readLayers(pdf)), ...copies.joined(onPages).map(([id, { name, shown }]) => ({ id, name, shown }))]
+  return [...(await readLayers(pdf)), ...copies.joined(onPages).map(([id, layer]) => ({ id, ...layer }))]
 }
 
 /** Whether there's a layer to switch: the file's, or an inserted page's. */
@@ -1082,7 +1082,7 @@ const copiedLayers = new Map<number, Set<number>>()
 const onPages = (id: number) => [...copiedLayers].some(([key, ids]) => byKey.has(key) && ids.has(id))
 
 /** The open document's objects as they are now. */
-async function liveObjects(): Promise<Objects | null> {
+async function liveObjects(): Promise<(Objects & Source) | null> {
   const file = fileBytesNow()
   const pdf = file && (await openReader(file, inflate, openPassword, COPY_KEYS).catch(() => null))
   if (!pdf) return openReader(savedCopy(), inflate, '', COPY_KEYS)
@@ -1092,13 +1092,13 @@ async function liveObjects(): Promise<Objects | null> {
   return new LiveObjects(pdf, added, [...LAYER_KEYS, ...COPY_KEYS])
 }
 
-/** The layers on pages that are about to be copied or deleted, for `matchLayers`. Null when the document has none. */
-async function pageLayers(indices: number[]): Promise<number[][] | null> {
+/** The layers on pages that are about to be copied or deleted, for `matchLayers`. Null when the document has none. `written`: the copy is made from what's written (layersOn). */
+async function pageLayers(indices: number[], written = false): Promise<number[][] | null> {
   if (!(copies.any || (await isLayered()))) return null
   const pdf = await liveObjects()
   if (!pdf) return null
   const out: number[][] = []
-  for (const i of indices) out.push((await layersOn(pdf, mod.EPDFDoc_GetPageObjectNumberByIndex(ctx().docPtr, i))).layers)
+  for (const i of indices) out.push((await layersOn(pdf, mod.EPDFDoc_GetPageObjectNumberByIndex(ctx().docPtr, i), written)).layers)
   return out
 }
 
@@ -1107,6 +1107,8 @@ async function matchLayers(indices: number[], sources: number[][] | null) {
   if (!sources?.some((ids) => ids.length)) return
   const pdf = await liveObjects()
   if (!pdf) return
+  // Saving adds to the list, but the open document's stays as it is.
+  copies.listed ??= new Set((await States.read(pdf))?.groups)
   for (const [i, index] of indices.entries()) {
     const key = info(doc!.pages[index]).key
     const copy = await layersOn(pdf, key)
@@ -1202,17 +1204,17 @@ async function switchedView(changes: Layers) {
   const pdf = bytes && (await reader(bytes, openPassword).catch(() => null))
   // The open document's pages, with their pictures, aren't drawn from meanwhile: their memory is for the other's.
   ctx().pageCache.forceReleaseAll()
-  let all = changes
   // PDFium leaves out what's before the header.
   const make = (added: Uint8Array) => {
     pdf!.use(fileBytesNow()!)
     return LayeredFile.make(pdf!, added, all)
   }
-  if (pdf && copies.any) {
-    // Copies of layers show as the layers do.
-    const open = await States.read(pdf)
-    all = await copies.states(changes, async (id) => (await open?.layer(id)) ?? true)
-  }
+  const open = pdf && (await States.read(pdf))
+  // Only what's a layer in this document: its state is written over the object with that number.
+  const known = new Set([...(open?.groups ?? []), ...copies.added.keys(), ...copies.of.keys()])
+  let all: Layers = Object.fromEntries(Object.entries(changes).filter(([id]) => known.has(Number(id))))
+  // Copies of layers show as the layers do.
+  if (copies.any) all = await copies.states(all, async (id) => (await open?.layer(id)) ?? true)
   let added = pdf && edits ? changesSaved(pdf.b.length) : new Uint8Array()
   let file = pdf && (await make(added))
   // A file whose table is broken gets a whole one from PDFium, so that's asked for without edits too.
@@ -4037,22 +4039,29 @@ function move(key: number, to: number) {
  */
 async function duplicate(key: number, names?: Record<string, string>): Promise<{ pages: PageInfo[]; names: Record<string, string> }> {
   const index = indexOf(key)
-  const layers = await pageLayers([index])
+  const layers = await pageLayers([index], hasParents(index))
   const copy = copyPage(index, names)
   await matchLayers([index + 1], layers)
   return copy
+}
+
+/** Whether a field on a page has one above it. */
+function hasParents(index: number): boolean {
+  let parents = false
+  eachAnnot(index, (annot) => {
+    if (mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.WIDGET && mod.FPDFAnnot_HasKey(annot, 'Parent')) parents = true
+  })
+  return parents
 }
 
 function copyPage(index: number, names?: Record<string, string>): { pages: PageInfo[]; names: Record<string, string> } {
   const docPtr = ctx().docPtr
   picturesAdded = true
   let fields = false
-  let parents = false
   eachAnnot(index, (annot) => {
-    if (mod.FPDFAnnot_GetSubtype(annot) !== PdfAnnotationSubtype.WIDGET) return
-    fields = true
-    if (mod.FPDFAnnot_HasKey(annot, 'Parent')) parents = true
+    if (mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.WIDGET) fields = true
   })
+  const parents = hasParents(index)
   if (parents) numberMarks(index)
   settleDrawings()
   if (parents) {
@@ -4346,7 +4355,7 @@ async function insertPdf(at: number, bytes: ArrayBuffer, password = '') {
 /** The layers on each page of a PDF that's about to be inserted, and the ones it lists. Null when it has none. */
 async function sourceLayers(bytes: ArrayBuffer, password: string): Promise<{ pages: number[][]; list: Map<number, NewLayer> } | null> {
   const pdf = await openReader(new Uint8Array(bytes), inflate, password, COPY_KEYS).catch(() => null)
-  const list = pdf ? await readLayers(pdf) : []
+  const list = pdf ? await readLayers(pdf, Infinity) : []
   if (!pdf || !list.length) return null
   const src = openSource(new Uint8Array(bytes), password)
   let nums: number[]
@@ -4356,8 +4365,11 @@ async function sourceLayers(bytes: ArrayBuffer, password: string): Promise<{ pag
     src.close()
   }
   const pages: number[][] = []
-  for (const num of nums) pages.push((await layersOn(pdf, num)).layers)
-  return { pages, list: newLayers(list, copies.added.size) }
+  for (const num of nums) {
+    pdf.another()
+    pages.push((await layersOn(pdf, num)).layers)
+  }
+  return { pages, list: newLayers(list) }
 }
 
 /** Has the layers of the pages inserted at `at` join the document's. */
@@ -4366,10 +4378,11 @@ async function joinLayers(at: number, source: Awaited<ReturnType<typeof sourceLa
   const pdf = await liveObjects()
   if (!pdf) return
   const known = new Map<number, number>()
+  const from = Math.max(-1, ...[...copies.added.values()].map((l) => l.place)) + 1
   for (const [i, ids] of source.pages.entries()) {
     const key = info(doc!.pages[at + i]).key
     const copy = await layersOn(pdf, key)
-    if (ids.length && copies.join(copy, ids, known, (id) => source.list.get(id))) copiedLayers.set(key, new Set(ids.map((id) => known.get(id)!)))
+    if (ids.length && copies.join(copy, ids, known, source.list, from)) copiedLayers.set(key, new Set(ids.map((id) => known.get(id)!)))
   }
 }
 
@@ -4531,10 +4544,14 @@ async function withLayers(bytes: Uint8Array, pages: number[], written: Uint8Arra
   const source = await openReader(written, inflate, openPassword, COPY_KEYS)
   const file = source && (await openReader(bytes, inflate, '', COPY_KEYS))
   if (!file) return bytes
-  const list = newLayers(await readLayers(source))
+  const list = newLayers(await readLayers(source, Infinity))
   const known = new Map<number, number>()
   const own = new LayerCopies()
-  for (const [i, page] of pages.entries()) own.join(await layersOn(file, page), (await layersOn(source, from[i])).layers, known, (id) => list.get(id))
+  for (const [i, page] of pages.entries()) {
+    source.another()
+    file.another()
+    own.join(await layersOn(file, page), (await layersOn(source, from[i])).layers, known, list)
+  }
   return own.place(bytes)
 }
 
