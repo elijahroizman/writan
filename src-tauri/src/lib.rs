@@ -477,6 +477,7 @@ pub fn run() {
             remote::remote_set_name,
             remote::remote_forget,
             remote::remote_folders,
+            remote::remote_documents,
             remote::pair::remote_pair_show,
             remote::pair::remote_pair_answer,
             remote::pair::remote_pair_stop,

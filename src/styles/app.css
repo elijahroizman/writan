@@ -1209,6 +1209,10 @@ kbd.kbd {
   color: var(--fg);
 }
 
+.pill-tabs button.away {
+  color: color-mix(in srgb, var(--fg) 28%, transparent);
+}
+
 .pill-dot {
   width: 7px;
   height: 7px;

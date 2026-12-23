@@ -3,8 +3,9 @@
 //! those computers reach this app's page.
 //!
 //! A server is reached with `ssh` (`ssh.rs`) and a paired computer over iroh, dialed with this
-//! computer's client id (`Config::client_key`). Either way there's one connection to each, made on
-//! first use, and the same requests go over it. They run on a runtime of their own, so `files.rs`'s
+//! computer's client id (`Config::client_key`). Either way there's one connection to each, and the
+//! same requests go over it. A server's is made when the app starts and a paired computer's on
+//! first use. They run on a runtime of their own, so `files.rs`'s
 //! commands, which block, can wait for them from Tauri's.
 
 use std::collections::{HashMap, HashSet};
@@ -20,11 +21,12 @@ use tauri::ipc::Channel;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tokio::sync::{Notify, OnceCell};
+use writan_server::files::Document;
 use writan_server::history::{sha256_hex, Version};
 
 use super::proto::{
     self, Changed, Hello, Opened, Read, Request, Response, Save, Staged, ALPN, CHUNK, CONFLICT,
-    GONE, INLINE, MAX_ANSWER, MAX_BRIDGE, MAX_FILE, MAX_REQUEST,
+    GONE, INLINE, MAX_ANSWER, MAX_BRIDGE, MAX_FILE, MAX_REQUEST, PROTO,
 };
 use super::servers::{self, is_server, Server};
 use super::ssh::{self, Link};
@@ -636,16 +638,22 @@ async fn request_bytes(id: &str, req: &Request) -> Result<Vec<u8>, String> {
     .map_err(words)
 }
 
-/// Whether computer `id` takes `open` and `save`. A server's helper always does, since the app
-/// brought it.
-async fn new_proto(id: &str) -> Result<bool, String> {
+/// The number of the protocol computer `id` speaks. A server's helper speaks this app's, since the
+/// app brought it.
+async fn proto_of(id: &str) -> Result<u32, String> {
     if is_server(id) {
-        return Ok(true);
+        return Ok(PROTO);
     }
-    if let Some(proto) = state().protos.get(id) {
-        return Ok(*proto >= 2);
+    let known = state().protos.get(id).copied();
+    match known {
+        Some(proto) => Ok(proto),
+        None => Ok(hello(id.to_owned()).await?.proto),
     }
-    Ok(hello(id.to_owned()).await?.proto >= 2)
+}
+
+/// Whether computer `id` takes `open` and `save`.
+async fn new_proto(id: &str) -> Result<bool, String> {
+    Ok(proto_of(id).await? >= 2)
 }
 
 fn parse<T: DeserializeOwned>(value: Value) -> Result<T, String> {
@@ -869,22 +877,15 @@ pub async fn info(id: String, path: String) -> Result<PathInfo, String> {
 /// Whether two paths on computer `id` lead to one file there. A paired computer whose Writan is
 /// older than `SameFile` can't tell, which reads as no.
 pub async fn same_file(id: String, a: String, b: String) -> Result<bool, String> {
-    if !is_server(&id) {
-        let known = state().protos.get(&id).copied();
-        let proto = match known {
-            Some(proto) => proto,
-            None => hello(id.clone()).await?.proto,
-        };
-        if proto < 3 {
-            return Ok(false);
-        }
+    if proto_of(&id).await? < 3 {
+        return Ok(false);
     }
     parse(request(&id, &Request::SameFile { a, b }).await?)
 }
 
 /// A folder's entries, with paths this app opens.
-pub async fn list(id: String, path: String) -> Result<Vec<DirEntry>, String> {
-    let mut entries: Vec<DirEntry> = parse(request(&id, &Request::List { path }).await?)?;
+pub async fn list(id: String, path: String, hidden: bool) -> Result<Vec<DirEntry>, String> {
+    let mut entries: Vec<DirEntry> = parse(request(&id, &Request::List { path, hidden }).await?)?;
     for e in &mut entries {
         e.path = join(&id, &e.path);
     }
@@ -904,6 +905,34 @@ pub async fn walk(
     };
     let paths: Vec<String> = parse(request(&id, &req).await?)?;
     Ok(paths.into_iter().map(|p| join(&id, &p)).collect())
+}
+
+/// The documents under `root`, without those in folders of software. A paired computer whose Writan
+/// is older than `Documents` finds them all, and doesn't say when they changed.
+pub async fn documents(
+    id: String,
+    root: String,
+    extensions: Vec<String>,
+    limit: usize,
+) -> Result<Vec<Document>, String> {
+    if proto_of(&id).await? < 4 {
+        let paths = walk(id, root, extensions, limit).await?;
+        let found = paths.into_iter().map(|path| Document {
+            path,
+            modified_ms: 0,
+        });
+        return Ok(found.collect());
+    }
+    let req = Request::Documents {
+        root,
+        extensions,
+        limit,
+    };
+    let mut found: Vec<Document> = parse(request(&id, &req).await?)?;
+    for d in &mut found {
+        d.path = join(&id, &d.path);
+    }
+    Ok(found)
 }
 
 pub async fn history(id: String, path: String) -> Result<Vec<Version>, String> {
@@ -979,24 +1008,23 @@ pub fn remote_watch(paths: Vec<String>) {
     }
 }
 
-/// The window came back or the network did: servers that were unreachable may not be, and a
-/// connection from before a sleep may be gone.
-#[tauri::command]
+/// The app started, the window came back or the network did: every server gets connected, so its
+/// files are there at once. One that was unreachable may not be any more, and a connection from
+/// before a sleep may be gone. Nobody is asked anything: a server that needs a password waits.
+#[tauri::command(async)]
 pub fn remote_wake() {
     WAKE.notify_waiters();
-    let links: Vec<(String, Arc<Link>)> = {
-        let state = self::state();
-        let all = state.servers.iter();
-        all.filter_map(|(id, s)| Some((id.clone(), s.link.clone()?)))
-            .collect()
-    };
-    for (id, link) in links {
+    for id in servers::list().iter().map(Server::id) {
         RT.spawn(async move {
-            let alive = answers(&link.open).await;
-            let current = live(&id).is_some_and(|l| Arc::ptr_eq(&l, &link));
-            if !alive && current {
-                dropped(&id).await;
+            if let Some(link) = live(&id) {
+                if answers(&link.open).await {
+                    return;
+                }
+                if live(&id).is_some_and(|l| Arc::ptr_eq(&l, &link)) {
+                    dropped(&id).await;
+                }
             }
+            let _ = server(&id, false).await;
         });
     }
 }

@@ -98,6 +98,7 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
             Item("new", "New…", Some("CmdOrCtrl+N")),
             Item("open", "Open…", Some("CmdOrCtrl+O")),
             Item("open-folder", "Open Folder…", None),
+            Item("open-from-computer", "Open from Another Computer…", None),
             Item("close-folder", "Close Folder", None),
             Sep,
             Item("save", "Save", Some("CmdOrCtrl+S")),

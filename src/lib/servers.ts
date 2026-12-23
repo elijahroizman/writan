@@ -55,7 +55,11 @@ export async function addServer(host: string): Promise<Machine> {
 }
 
 /** Connects now, and lets ssh ask for what it needs. Rejects with what ssh said. */
-export const retryServer = (id: string) => call<void>('server_retry', { id })
+export async function retryServer(id: string): Promise<void> {
+  await call<void>('server_retry', { id })
+  // A failed save marks it offline (state/serverTabs.ts). If the connection was there all along, no event says so.
+  if (useServers.getState().states[id]?.state !== 'online') onEvent({ type: 'state', id, state: 'online' })
+}
 
 /** What ssh said, and what may be behind it when macOS could be the reason. The server could also just be off. */
 export const withNetworkHint = (said: string) =>
@@ -125,9 +129,11 @@ export function startServers(): () => void {
   }
   watch()
   const unsubscribe = useWorkspace.subscribe((now, before) => now.tabs !== before.tabs && watch())
+  // Connects them all, so that opening something from one never waits for it.
   const wake = () => {
-    if (document.visibilityState === 'visible' && watched) void call('remote_wake').catch(() => {})
+    if (document.visibilityState === 'visible') void call('remote_wake').catch(() => {})
   }
+  wake()
   window.addEventListener('focus', wake)
   window.addEventListener('online', wake)
   document.addEventListener('visibilitychange', wake)

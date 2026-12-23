@@ -1,12 +1,11 @@
 import './explorer.css'
-import { ChevronRight, ChevronsDownUp, Copy, File, Folder, FolderOpen, Monitor, MoreHorizontal, Plus, RotateCw, Search, X } from 'lucide-react'
+import { ChevronRight, ChevronsDownUp, Copy, File, Folder, FolderOpen, Monitor, MoreHorizontal, RotateCw, Search, X } from 'lucide-react'
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
-import { folderFiles, relativeDir, startFolderPalette } from '../lib/folderFiles'
+import { folderFiles, matchFiles, relativeDir, startFolderPalette } from '../lib/folderFiles'
 import { kindFromPath } from '../lib/kinds'
 import type { DirEntry } from '../lib/platform'
-import { showAddServer } from '../state/servers'
 import { basename, isTauri, listDir, revealInFinder, revealLabel } from '../lib/platform'
-import { copyablePath, displayPath, isOffline, isRemotePath, type Machine, machineName, parseRemotePath, useRemote } from '../lib/remote'
+import { copyablePath, displayPath, isOffline, isRemotePath, isServerPath, machineName, parseRemotePath, useRemote } from '../lib/remote'
 import { folderName, useFolder } from '../state/folder'
 import { keysFor } from '../state/shortcuts'
 import { useWorkspace } from '../state/workspace'
@@ -15,46 +14,46 @@ import { Resizer } from './Workbench'
 import type { MenuEntry } from './ui'
 import { IconButton, PopoverMenu } from './ui'
 
-const MachineFolders = lazy(() => import('./MachineFolders').then((m) => ({ default: m.MachineFolders })))
+const ServerAway = lazy(() => import('./Servers').then((m) => ({ default: m.ServerAway })))
 
 export { folderFiles, startFolderPalette }
 
 /** A folder's entries, read when it's first shown and again after a refresh. `null`: its server can't be reached. */
 const cache = new Map<string, Promise<DirEntry[] | null>>()
 let cacheRev = -1
-function entriesOf(path: string, rev: number) {
+function entriesOf(path: string, rev: number, hidden: boolean) {
   if (rev !== cacheRev) {
     cache.clear()
     cacheRev = rev
   }
-  const hit = cache.get(path)
+  const key = `${hidden} ${path}`
+  const hit = cache.get(key)
   if (hit) return hit
-  const asked: Promise<DirEntry[] | null> = listDir(path).catch((err) => (isOffline(err) ? null : []))
-  cache.set(path, asked)
+  const asked: Promise<DirEntry[] | null> = listDir(path, hidden).catch((err) => (isOffline(err) ? null : []))
+  cache.set(key, asked)
   return asked
 }
 
 /** What was there before the server went away stays. Once it's back, lib/servers.ts has the tree read again. */
-function useEntries(path: string) {
+function useEntries(path: string, hidden: boolean) {
   const rev = useFolder((s) => s.rev)
   const [read, setRead] = useState<{ path: string; entries: DirEntry[] | null; away: boolean } | null>(null)
   useEffect(() => {
     let live = true
-    void entriesOf(path, rev).then((entries) => live && setRead((was) => ({ path, entries: entries ?? (was?.path === path ? was.entries : null), away: !entries })))
+    void entriesOf(path, rev, hidden).then((entries) => live && setRead((was) => ({ path, entries: entries ?? (was?.path === path ? was.entries : null), away: !entries })))
     return () => {
       live = false
     }
-  }, [path, rev])
+  }, [path, rev, hidden])
   return read
 }
 
 type Menu = { x: number; y: number; entry: DirEntry }
 
-const NO_MACHINES: Machine[] = []
-
 export function Explorer() {
   const root = useFolder((s) => s.root)
-  const machines = useRemote((s) => s.status?.machines ?? NO_MACHINES)
+  // For the computer's name in the header.
+  useRemote((s) => s.status)
   const showAll = useFolder((s) => s.showAll)
   const rev = useFolder((s) => s.rev)
   const [filter, setFilter] = useState('')
@@ -81,65 +80,67 @@ export function Explorer() {
   const openPaths = useMemo(() => new Set(tabPathKey ? tabPathKey.split('\n').filter(Boolean) : []), [tabPathKey])
   const handleMenu = useCallback((m: Menu) => setMenu(m), [])
 
-  if (!root && !machines.length) return null
+  if (!root) return null
   const menuItems = (entry: DirEntry): MenuEntry[] => [
     ...(!entry.isDir && kindFromPath(entry.name) ? [{ label: 'Open', onSelect: () => void useWorkspace.getState().openPaths([entry.path]) }] : []),
     ...(isTauri && !isRemotePath(entry.path) ? [{ label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealInFinder(entry.path) }] : []),
     { label: 'Copy path', icon: <Copy size={14} />, onSelect: () => void navigator.clipboard?.writeText(copyablePath(entry.path)) },
   ]
-  const remoteRoot = root ? parseRemotePath(root) : null
+  const remoteRoot = isRemotePath(root)
 
   return (
     <aside className="pane explorer" aria-label="Folder">
-      {root && (
-        <div className="explorer-block">
-          <div className="explorer-head">
-            {remoteRoot ? <Monitor size={13} /> : <Folder size={13} />}
-            <span className="title" title={displayPath(root)}>
-              {remoteRoot ? `${folderName(remoteRoot.path)} on ${machineName(remoteRoot.id)}` : folderName(root)}
-            </span>
-            <IconButton
-              label="Folder options"
-              onClick={(e) => {
-                const r = e.currentTarget.getBoundingClientRect()
-                setMore({ x: r.right, y: r.bottom + 4, align: 'end' })
-              }}
-            >
-              <MoreHorizontal size={15} />
-            </IconButton>
-          </div>
-          <div className="explorer-filter">
-            <label className="field">
-              <Search size={13} />
-              <input
-                value={filter}
-                placeholder="Find a file"
-                spellCheck={false}
-                onChange={(e) => setFilter(e.currentTarget.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') setFilter('')
-                }}
-              />
-              {filter && (
-                <button type="button" className="explorer-clear" aria-label="Clear" onClick={() => setFilter('')}>
-                  <X size={12} />
-                </button>
-              )}
-            </label>
-          </div>
-          <div className="explorer-tree" role="tree">
-            {filter.trim() ? (
-              <Matches root={root} query={filter.trim()} rev={rev} activePath={activePath} openPaths={openPaths} onMenu={handleMenu} />
-            ) : (
-              <DirChildren path={root} depth={0} showAll={showAll} activePath={activePath} openPaths={openPaths} onMenu={handleMenu} />
-            )}
-          </div>
+      <div className="explorer-block">
+        <div className="explorer-head">
+          {remoteRoot ? <Monitor size={13} /> : <Folder size={13} />}
+          <span className="title" title={displayPath(root)}>
+            {folderName(root)}
+          </span>
+          <IconButton
+            label="Folder options"
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect()
+              setMore({ x: r.right, y: r.bottom + 4, align: 'end' })
+            }}
+          >
+            <MoreHorizontal size={15} />
+          </IconButton>
         </div>
-      )}
-      {machines.length > 0 && <Computers machines={machines} root={root} />}
+        <div className="explorer-filter">
+          <label className="field">
+            <Search size={13} />
+            <input
+              value={filter}
+              placeholder="Find a file"
+              spellCheck={false}
+              onChange={(e) => setFilter(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setFilter('')
+              }}
+            />
+            {filter && (
+              <button type="button" className="explorer-clear" aria-label="Clear" onClick={() => setFilter('')}>
+                <X size={12} />
+              </button>
+            )}
+          </label>
+        </div>
+        {isServerPath(root) && (
+          <Suspense fallback={null}>
+            <ServerAway id={parseRemotePath(root)!.id} />
+          </Suspense>
+        )}
+        <div className="explorer-tree" role="tree">
+          {filter.trim() ? (
+            <Matches root={root} query={filter.trim()} rev={rev} activePath={activePath} openPaths={openPaths} onMenu={handleMenu} />
+          ) : (
+            <DirChildren path={root} depth={0} showAll={showAll} activePath={activePath} openPaths={openPaths} onMenu={handleMenu} />
+          )}
+        </div>
+      </div>
       <Resizer side="explorer" />
       {menu && <PopoverMenu anchor={menu} onClose={() => setMenu(null)} items={menuItems(menu.entry)} />}
-      {more && root && (
+      {more && (
         <PopoverMenu
           anchor={more}
           onClose={() => setMore(null)}
@@ -172,7 +173,7 @@ const DirChildren = memo(function DirChildren({
   openPaths: ReadonlySet<string>
   onMenu(m: Menu): void
 }) {
-  const read = useEntries(path)
+  const read = useEntries(path, showAll)
   if (!read) return null
   const machine = parseRemotePath(path)?.id
   const shown = read.entries?.filter((e) => e.isDir || showAll || kindFromPath(e.name)) ?? []
@@ -299,25 +300,12 @@ const Matches = memo(function Matches({
       live = false
     }
   }, [root, rev])
-  const matches = useMemo(() => {
-    if (!files) return []
-    const q = query.toLowerCase()
-    const scored: { path: string; score: number }[] = []
-    for (const path of files) {
-      const name = basename(path).toLowerCase()
-      const rel = path.slice(root.length).toLowerCase()
-      const at = name.indexOf(q)
-      if (at !== -1) scored.push({ path, score: 1000 - at * 10 - name.length })
-      else if (rel.includes(q)) scored.push({ path, score: 100 - rel.length })
-      else if (subsequence(q, name)) scored.push({ path, score: -name.length })
-    }
-    return scored.sort((a, b) => b.score - a.score).slice(0, 200)
-  }, [files, query, root])
+  const matches = useMemo(() => (files ? matchFiles(files, query, root) : []), [files, query, root])
   if (!files) return <p className="explorer-empty faint">Looking…</p>
   if (!matches.length) return <p className="explorer-empty faint">No documents match “{query}”.</p>
   return (
     <>
-      {matches.map(({ path }) => (
+      {matches.map((path) => (
         <FileRow
           key={path}
           entry={{ name: basename(path), path, isDir: false }}
@@ -331,49 +319,3 @@ const Matches = memo(function Matches({
     </>
   )
 })
-
-/** The person's other computers, each with the folders it lets this one open. */
-function Computers({ machines, root }: { machines: Machine[]; root: string | null }) {
-  const [open, setOpen] = useState<Set<string>>(() => new Set(root && parseRemotePath(root) ? [parseRemotePath(root)!.id] : []))
-  const toggle = (id: string) =>
-    setOpen((was) => {
-      const next = new Set(was)
-      if (!next.delete(id)) next.add(id)
-      return next
-    })
-  return (
-    <div className="explorer-block explorer-computers">
-      <div className="explorer-head">
-        <Monitor size={13} />
-        <span className="title">Computers</span>
-        <IconButton label="Add a server" onClick={showAddServer}>
-          <Plus size={14} />
-        </IconButton>
-      </div>
-      <div className="explorer-tree" role="tree" aria-label="Computers">
-        {machines.map((m) => (
-          <div key={m.id}>
-            <button type="button" role="treeitem" aria-expanded={open.has(m.id)} className="explorer-row dir" style={{ paddingLeft: 8 }} onClick={() => toggle(m.id)}>
-              <ChevronRight size={13} className={`explorer-chevron ${open.has(m.id) ? 'open' : ''}`} />
-              <Monitor size={14} />
-              <span className="explorer-name">{m.name}</span>
-            </button>
-            {open.has(m.id) && (
-              <Suspense fallback={<p className="explorer-empty faint">Looking…</p>}>
-                <MachineFolders machine={m} root={root} />
-              </Suspense>
-            )}
-          </div>
-        ))}
-      </div>
-    </div>
-  )
-}
-
-function subsequence(q: string, text: string) {
-  let i = 0
-  for (const ch of text) {
-    if (ch === q[i] && ++i === q.length) return true
-  }
-  return i === q.length
-}

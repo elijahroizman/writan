@@ -19,14 +19,9 @@
   background: var(--block);
 }
 
-.explorer-block + .explorer-block {
-  margin-top: 8px;
-}
-
-/* The other computers sit under the folder and take only the room they need. */
-.explorer-computers {
-  flex: none;
-  max-height: 40%;
+/* ServerAway says why there's nothing to list. */
+.server-trouble + .explorer-tree .explorer-empty {
+  display: none;
 }
 
 .explorer-head {

@@ -167,6 +167,7 @@ function appMenuItems() {
       commandItem('new', 'New…'),
       commandItem('open', 'Open…'),
       commandItem('open-folder', 'Open Folder…'),
+      commandItem('open-from-computer', 'Open from Another Computer…'),
       commandItem('close-folder', 'Close Folder'),
       commandItem('save', 'Save', true),
       commandItem('save-as', 'Save As…'),
