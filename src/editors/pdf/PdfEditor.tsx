@@ -30,7 +30,7 @@ import {
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { EditorProps } from '../../App'
 import { CanvasBar, FindBar, formatZoom, Workbench, PageColorsButton } from '../../components/Workbench'
-import { Act, ActGrid, InspectorBlocks, Tools } from '../blocks'
+import { Act, ActGrid, Count, InspectorBlocks, Tools } from '../blocks'
 import type { MenuEntry } from '../../components/ui'
 import { Button, CenterState, IconButton, LinkButton, PopoverMenu, Section, Segmented, Switch, TextField } from '../../components/ui'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
@@ -41,13 +41,17 @@ import { usePdfToWord } from '../../state/pdfToWord'
 import { isOwnFile, registerEditor, saveNear, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady, documentWaiting } from '../../lib/analytics/documents'
 import { isCancelled, PdfEngine, Priority } from './engine/client'
-import { fieldFilled, fillable, matchIds, type Annot, type Box, type DocMeta, type Match, type OutlineItem, type PageInfo } from './engine/protocol'
+import { scriptsOf } from './scripts'
+import { fieldFilled, fillable, matchIds, type Annot, type AttachedFile, type Box, type DocMeta, type Layers, type MarkRef, type Match, type NoteText, type OutlineItem, type PageInfo, type RemovedMarks } from './engine/protocol'
 import { DocStore, drawBitmap } from './engine/store'
 import { History } from './history'
-import { encodeWalImage, locatorForAnnot, PdfRecoveryJournal, replayPdfWal, uniqueAnnotMatch } from './recoveryWal'
+import { pdfDate } from './notes'
+import { type AnnotLocator, encodeWalImage, locatorForAnnot, PdfRecoveryJournal, replayPdfWal, uniqueAnnotMatch } from './recoveryWal'
 import type { OcrProgress } from './ocr'
 import { isScannedPage, recognizePages, searchPageText } from './ocr'
 import { Outline, Thumbnails } from './Sidebar'
+import { AttachedFiles, formatBytes, openAttached, saveAttached } from './AttachedFiles'
+import { LayerList } from './LayerList'
 import type { SavedSignature, SignChoice } from './signatures'
 import { markPng, PlaceLayer, pngBytes, SignaturePad, SignPanel, useSignatures } from './signatures'
 import type { AnnotationActions, Stroke } from './viewer/layers'
@@ -59,6 +63,7 @@ import type { PageSlot, ViewerHandle } from './viewer/Viewer'
 import { Viewer } from './viewer/Viewer'
 import './pdf.css'
 import { track } from '../../state/analytics'
+import { askName } from '../../state/name'
 
 const HIGHLIGHT_COLORS = ['#FFFF98', '#53FFBC', '#80EBFF', '#FFCBE6', '#FF4F5F']
 const INK_COLORS = ['#000000', '#E5484D', '#2F6FED', '#1F9D55', '#F5A524']
@@ -182,6 +187,8 @@ const PdfPageOverlay = memo(function PdfPageOverlay({
   )
 })
 
+/** Text as a comment in a PDF keeps it, with a carriage return between lines. */
+const pdfText = (text: string) => text.replace(/\r\n?|\n/g, '\r')
 const toRect = (b: Box) => ({ origin: { x: b.x, y: b.y }, size: { width: b.w, height: b.h } })
 const union = (boxes: Box[]): Box => {
   const x = Math.min(...boxes.map((b) => b.x))
@@ -194,6 +201,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const wordJob = usePdfToWord((s) => s.jobs[tab.id])
   const viewer = useRef<ViewerHandle>(null)
   const storeRef = useRef<DocStore | null>(null)
+  const tabRef = useRef(tab)
+  tabRef.current = tab
   const [store, setStore] = useState<DocStore | null>(null)
   const selection = useTextSelection(store, viewer)
   const selectionRef = useRef(selection)
@@ -201,6 +210,12 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const [pages, setPages] = useState<PageInfo[]>([])
   const [meta, setMeta] = useState<DocMeta>({})
   const [hasForm, setHasForm] = useState(false)
+  /** How many files are attached to the document itself. */
+  const [docFiles, setDocFiles] = useState(0)
+  /** Layers switched since the file opened: true for shown. */
+  const [layerChanges, setLayerChanges] = useState<Layers>({})
+  /** The PDF has layers: the engine saw some in the file, or the page check found one. */
+  const [hasLayers, setHasLayers] = useState(false)
   const [pad, setPad] = useState<SavedSignature['kind'] | null>(null)
   const [showFields, setShowFields] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -219,7 +234,9 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const [findAt, setFindAt] = useState<{ key: number; n: number } | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; index: number } | null>(null)
   const [selected, setSelected] = useState<{ key: number; id: string } | null>(null)
-  const [ink, setInk] = useState<{ key: number; strokes: Stroke[]; committing?: boolean } | null>(null)
+  const selectedRef = useRef(selected)
+  selectedRef.current = selected
+  const [ink, setInk] = useState<{ key: number; strokes: Stroke[]; /** Those before, until the page shows them. */ drying?: Stroke[]; committing?: boolean } | null>(null)
   const [draft, setDraft] = useState<{ key: number; x: number; y: number } | null>(null)
   // For autosave's busy(): what's on screen, so updated once React commits it.
   const draftRef = useRef(draft)
@@ -233,12 +250,18 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const recoveredDirtyRef = useRef(false)
   /** The file has a certificate signature, and the user hasn't agreed to a save that makes it invalid. */
   const signedRef = useRef(false)
+  /** The file lets comments be added and changed. */
+  const mayComment = useRef(true)
+  /** Finishes the comment being written, if there is one. */
+  const openNote = useRef<(() => void) | null>(null)
   const walRef = useRef(new PdfRecoveryJournal())
   const pdfRevisionRef = useRef(0)
   const inFlightOpsRef = useRef(0)
   const recoveryOpsRef = useRef(tab.recoveryOps)
   recoveryOpsRef.current = tab.recoveryOps
   const isDocDirty = () => history.current.dirty || fieldsDirty.current || recoveredDirtyRef.current
+  /** The file was damaged and opened repaired (recover.ts): saving it writes the repaired file, not the bytes it came from. */
+  const repairedRef = useRef(false)
   /** Features already counted in this tab, so each counts once per document. */
   const counted = useRef(new Set<'pdf_form_fill' | 'pdf_sign' | 'ocr'>())
   const countOnce = (feature: 'pdf_form_fill' | 'pdf_sign' | 'ocr') => {
@@ -260,10 +283,15 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const [ocrKick, setOcrKick] = useState(0)
   const [ocrProgress, setOcrProgress] = useState<OcrProgress | null>(null)
 
+  /** The files that marks on each page hold, by page key, as the page check found: only pages with some, and gone with the store. */
+  const fileMarksRef = useRef(new Map<number, AttachedFile[]>())
+  const [fileMarksVersion, setFileMarksVersion] = useState(0)
+
   useEffect(() => {
     statsCacheRef.current.clear()
     scannedKeysRef.current.clear()
     ocrGaveUpRef.current.clear()
+    fileMarksRef.current.clear()
   }, [store])
 
   // Once per list of pages: check page stats outward in small chunks so rendering and search win.
@@ -298,9 +326,16 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           if (job.signal.aborted) return
           i += Math.max(1, stats.length)
           let added = false
+          let found = false
           for (let j = 0; j < stats.length; j++) {
             const p = currentPages[stats[j].index]
             if (!p) continue
+            const { files } = stats[j]
+            if (files || fileMarksRef.current.has(p.key)) {
+              if (files) fileMarksRef.current.set(p.key, files)
+              else fileMarksRef.current.delete(p.key)
+              found = true
+            }
             const scanned = isScannedPage(stats[j])
             statsCacheRef.current.set(`${p.key}:${p.rotation}`, scanned)
             if (scanned && !scannedKeysRef.current.has(p.key)) {
@@ -309,6 +344,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
             }
           }
           if (added && !ocrActiveRef.current) setOcrKick((k) => k + 1)
+          if (found) setFileMarksVersion((v) => v + 1)
         } catch {
           return
         }
@@ -317,8 +353,35 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     return () => job.abort()
   }, [store, pageKeys])
 
+  /** Look for layers in a file whose objects are packed, after the pages are drawn and checked. */
+  const findLayers = async (s: DocStore) => {
+    try {
+      const found = await s.engine.call('hasLayers', [], { priority: Priority.thumbnails + 6 })
+      if (!found || storeRef.current !== s) return
+      setHasLayers(true)
+      // Drawn again: marks in a layer the file hides show until its layers are known.
+      s.setLayers(s.layers ?? {})
+    } catch (err) {
+      if (!isCancelled(err)) console.warn(err)
+    }
+  }
+
+  /** Pages from other PDFs can bring layers, or take them away again. */
+  const inserted = useRef(false)
+  useEffect(() => {
+    if (!store || !inserted.current) return
+    let live = true
+    store.engine.call('hasLayers', []).then(
+      (found) => live && setHasLayers(found),
+      (err) => !isCancelled(err) && console.warn(err),
+    )
+    return () => {
+      live = false
+    }
+  }, [store, pageKeys])
+
   const refreshDirty = useCallback(() => {
-    markDirty(tab.id, isDocDirty())
+    markDirty(tab.id, isDocDirty() || inFlightOpsRef.current > 0)
     setHistoryVersion((v) => v + 1)
   }, [markDirty, tab.id])
 
@@ -336,9 +399,13 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         passwordRef.current = pw
         setPassword(null)
         history.current = new History()
+        cameBack.current.clear()
+        inserted.current = false
         fieldsDirty.current = false
-        recoveredDirtyRef.current = false
+        // A copy of a tab with changes has them in its bytes, but not in a file.
+        recoveredDirtyRef.current = !!tab.startsDirty && !!tab.dirty
         signedRef.current = result.signed
+        mayComment.current = result.comments
         cleanBytes.current = null
         lastWritten.current = null
         walRef.current.reset()
@@ -365,15 +432,32 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
             )
             if (storeRef.current !== s) return
           } else walRef.current.reset()
+          await s.engine.drawing
+          if (storeRef.current !== s) return
           useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId, { keepBytes: true })
         }
         s.setPages(openedPages)
         setMeta(result.meta)
         setHasForm(result.hasForm)
+        setDocFiles(result.attachments)
+        setLayerChanges({})
+        setHasLayers(result.layered === 'yes')
+        if (result.layered === 'maybe') void findLayers(s)
         // With the store, so the form fields aren't counted once without pages and again with them.
         setPages(openedPages)
         setStore(s)
         documentReady(tab.id)
+        const r = result.recovered
+        repairedRef.current = !!r
+        if (r) {
+          const pages = `${r.pages} page${r.pages === 1 ? '' : 's'}`
+          if (r.lost) {
+            const lost = r.lost === 1 ? 'One page' : `${r.lost} pages`
+            void platform.showMessage(`Part of “${tab.title}” is missing, as when a download stops before it’s done. Writan opened ${r.pages === 1 ? 'the page that was whole' : `the ${pages} that were whole`}. ${lost} couldn’t be read. Save a copy to keep what’s here.`, 'This PDF is incomplete')
+          } else if (r.cut) {
+            void platform.showMessage(`“${tab.title}” ends before it should, as when a download stops before it’s done. ${r.pages === 1 ? 'Its page was whole, and Writan opened it. Save a copy to keep it.' : `Its ${pages} were whole, and Writan opened them. Save a copy to keep them.`}`, 'This PDF was cut off')
+          } else void platform.showMessage(`“${tab.title}” was damaged, and Writan repaired it to open it. ${r.pages === 1 ? 'Its page is all there.' : `Its ${pages} are all there.`}`, 'This PDF was repaired')
+        }
       } catch (err) {
         if (isCancelled(err)) return
         const code = (err as { code?: number }).code
@@ -391,6 +475,20 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     let cancelled = false
     void PdfEngine.create().then((engine) => {
       if (cancelled) return engine.destroy()
+      engine.onMissingLetters = (letters) => {
+        const some = [...letters]
+        void platform.showMessage(
+          `What you typed is saved, but ${some.length > 1 ? 'these letters don’t' : 'this letter doesn’t'} show in the PDF. ${platform.isTauri ? 'Install a font that has them, then delete the text and type it again.' : 'The Writan app can use the fonts on your computer.'}`,
+          `Writan has no font for “${some.slice(0, 12).join('')}${some.length > 12 ? '…' : ''}”`,
+        )
+      }
+      engine.onBlankText = (letters) => {
+        const scripts = scriptsOf(letters)
+        void platform.showMessage(
+          `The PDF doesn’t include the font for ${scripts ? `its ${scripts} text` : 'some of its text'}, and this computer has no font that can show it. ${scripts ? 'Install one' : 'Install the PDF’s fonts'}, then open the PDF again.`,
+          'Some text in this PDF can’t be shown',
+        )
+      }
       s = new DocStore(engine)
       storeRef.current = s
       void openWith('')
@@ -415,6 +513,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const [busy, setBusy] = useState(false)
   const run = useCallback((fn: () => Promise<void>) => {
     inFlightOpsRef.current++
+    // It counts as a change from now, so closing the tab asks about it.
+    markDirty(tab.id, true)
     const next = queue.current.then(async () => {
       setBusy(true)
       try {
@@ -424,11 +524,12 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       } finally {
         inFlightOpsRef.current = Math.max(0, inFlightOpsRef.current - 1)
         setBusy(false)
+        refreshDirty()
       }
     })
     queue.current = next
     return next
-  }, [])
+  }, [markDirty, refreshDirty, tab.id])
 
   /** Do something, remember how to undo it, and mark the tab edited. */
   const perform = useCallback(
@@ -443,24 +544,50 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   )
 
   const call = useCallback(<T,>(fn: (s: DocStore) => Promise<T>) => fn(storeRef.current!), [])
-  const indexOfKey = (key: number) => storeRef.current?.pages.findIndex((p) => p.key === key) ?? -1
-  const touch = (key: number, highlight?: Box) => storeRef.current?.touch(indexOfKey(key), highlight)
+  /** The keys that deleted pages have since undo or redo brought them back, by the ones they had. */
+  const cameBack = useRef(new Map<number, number>())
+  const indexOfKey = (key: number) => {
+    const pages = storeRef.current?.pages ?? []
+    for (let i = 0; i < 1000; i++) {
+      const index = pages.findIndex((p) => p.key === key)
+      const now = cameBack.current.get(key)
+      if (index >= 0 || now === undefined) return index
+      key = now
+    }
+    return -1
+  }
+  /**
+   * Call `fn`, which draws these pages again, once their text is ready to be. That can take a font
+   * from the computer, and the edit is in by then, so what's on the pages is read again at once.
+   */
+  const onceDrawn = (keys: number[], fn: () => void) => {
+    const drawing = storeRef.current?.engine.drawingOn(keys)
+    if (!drawing) return fn()
+    storeRef.current?.reread(keys)
+    void drawing.then(fn)
+  }
+  /** Draw a page again, once its text is ready to be. */
+  const touch = (key: number, highlight?: Box, field?: string) => onceDrawn([key], () => storeRef.current?.touch(indexOfKey(key), highlight, field))
   const setDocPages = (p: PageInfo[]) => storeRef.current!.setPages(p)
 
   const undo = useCallback(
-    () =>
-      run(async () => {
+    async () => {
+      if (!history.current.canUndo && !inFlightOpsRef.current) return
+      await run(async () => {
         if (await history.current.undo()) pdfRevisionRef.current++
         refreshDirty()
-      }),
+      })
+    },
     [run, refreshDirty],
   )
   const redo = useCallback(
-    () =>
-      run(async () => {
+    async () => {
+      if (!history.current.canRedo && !inFlightOpsRef.current) return
+      await run(async () => {
         if (await history.current.redo()) pdfRevisionRef.current++
         refreshDirty()
-      }),
+      })
+    },
     [run, refreshDirty],
   )
 
@@ -494,36 +621,58 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     void perform(move(to), move(from))
   }
 
-  /** Add pages with `add` (which returns the new page list and where the new pages are); undo deletes them. */
+  /**
+   * Add pages with `add` (which returns the new page list and where the new pages are). Undo deletes
+   * them, and redo brings those same pages back, with what was filled in on them.
+   */
   const addPages = (add: () => Promise<{ pages: PageInfo[]; at: number; count: number; wal?: () => void }>) => {
     let added: number[] = []
-    const doIt = async () => {
-      const r = await add()
-      setDocPages(r.pages)
-      added = r.pages.slice(r.at, r.at + r.count).map((p) => p.key)
-      if (r.wal) r.wal()
-      else walRef.current.invalidate()
-      goToKey(added[0])
-    }
-    void perform(doIt, async () => {
-      const indices = added.map(indexOfKey).filter((i) => i >= 0).sort((a, b) => a - b)
-      setDocPages((await call((s) => s.engine.call('deletePages', [added]))).pages)
-      if (indices.length === added.length && indices.length > 0) walRef.current.record({ t: 'deletePages', indices })
-      else walRef.current.invalidate()
-    })
+    let at: number[] = []
+    let token = 0
+    void perform(
+      async () => {
+        const r = await add()
+        setDocPages(r.pages)
+        added = r.pages.slice(r.at, r.at + r.count).map((p) => p.key)
+        if (r.wal) r.wal()
+        else walRef.current.invalidate()
+        goToKey(added[0])
+      },
+      async () => {
+        // In the pages' order now: they can have moved.
+        const order = added.map((key) => ({ key, index: indexOfKey(key) })).sort((a, b) => a.index - b.index)
+        added = order.map((p) => p.key)
+        at = order.flatMap((p) => (p.index >= 0 ? [p.index] : []))
+        const r = await call((s) => s.engine.call('deletePages', [added]))
+        token = r.token
+        setDocPages(r.pages)
+        if (at.length === added.length && at.length > 0) walRef.current.record({ t: 'deletePages', indices: at })
+        else walRef.current.invalidate()
+      },
+      async () => {
+        const restored = await call((s) => s.engine.call('restorePages', [token]))
+        setDocPages(restored)
+        // They come from the engine's copies of deleted pages, which a recovered document doesn't have.
+        walRef.current.invalidate()
+        added.forEach((key, i) => cameBack.current.set(key, restored[at[i]].key))
+        added = at.map((i) => restored[i].key)
+        goToKey(added[0])
+      },
+    )
   }
 
   const duplicatePage = (index: number) => {
     const key = keyAt(index)
     addPages(async () => {
       const pageIdx = indexOfKey(key)
-      const p = await call((s) => s.engine.call('duplicate', [key]))
+      const copy = await call((s) => s.engine.call('duplicate', [key]))
+      const p = copy.pages
       return {
         pages: p,
         at: p.findIndex((x) => x.key === key) + 1,
         count: 1,
         wal: () => {
-          if (pageIdx >= 0) walRef.current.record({ t: 'duplicatePage', page: pageIdx })
+          if (pageIdx >= 0) walRef.current.record({ t: 'duplicatePage', page: pageIdx, ...(Object.keys(copy.names).length && { names: copy.names }) })
           else walRef.current.invalidate()
         },
       }
@@ -552,7 +701,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     // One step for all the files, in the order picked, so one undo takes them all out.
     addPages(async () => {
       const at = indexOfKey(key) + 1
-      // Fresh copies each time: redo inserts the files again.
+      inserted.current = true
       const r = await call((s) => s.engine.call('insertPdfs', [at, files.map((f) => ({ name: f.name, bytes: f.bytes.slice().buffer }))]))
       return { pages: r.pages, at, count: r.count }
     })
@@ -576,6 +725,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       // Restored pages come from PDFium's in-memory trashDoc; fall back to full snapshot.
       walRef.current.invalidate()
       // Restored pages are copies with new keys.
+      cameBack.current.set(keys[0], restored[index].key)
       keys = [restored[index].key]
       goToKey(keys[0])
     })
@@ -584,6 +734,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const extract = async (indices: number[]) => {
     try {
       const keys = indices.map(keyAt)
+      await queue.current
       const bytes = new Uint8Array(await call((s) => s.engine.call('extract', [keys])))
       const name = `${tab.title} (page${indices.length > 1 ? 's' : ''} ${indices.map((i) => i + 1).join(', ')})`
       const path = await platform.pickSavePath(name, 'pdf', saveNear(tab))
@@ -614,14 +765,20 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   /** Resolves once a page has been redrawn, so a preview can stay up until the real thing shows. */
   const afterRender = (key: number) =>
     new Promise<void>((resolve) => {
-      const timer = window.setTimeout(done, 1500)
+      let timer = window.setTimeout(late, 1500)
+      function late() {
+        // Its text can still be waiting for a font.
+        const drawing = storeRef.current?.engine.drawingOn([key])
+        if (drawing) void drawing.then(() => (timer = window.setTimeout(late, 1500)))
+        else done()
+      }
       function done() {
         window.clearTimeout(timer)
         document.removeEventListener('pagerendered', onRendered)
         resolve()
       }
       function onRendered(e: Event) {
-        if ((e as CustomEvent<{ key: number }>).detail.key === key) done()
+        if ((e as CustomEvent<{ key: number }>).detail.key === key && !storeRef.current?.engine.drawingOn([key])) done()
       }
       document.addEventListener('pagerendered', onRendered)
     })
@@ -691,6 +848,66 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     return uniqueAnnotMatch(list, target)?.id === target.id ? target : null
   }
 
+  /** Changing what a comment says, and changing it back. */
+  const noteEdit = (key: number, { id, num }: MarkRef, text: NoteText) => {
+    let before: NoteText = {}
+    const write = async (to: NoteText) => {
+      const pageIdx = indexOfKey(key)
+      const target = await markTarget(key, { id, num })
+      const was = await call((s) => s.engine.call('setNote', [key, { id, num }, to]))
+      if (target) walRef.current.record({ t: 'setNote', page: pageIdx, target, text: to })
+      else walRef.current.invalidate()
+      touch(key)
+      return was
+    }
+    return {
+      write: async () => {
+        before = await write(text)
+      },
+      undo: async () => {
+        await write(before)
+      },
+    }
+  }
+
+  /** Taking marks off a page, and putting them back. */
+  const marksRemoval = (key: number, refs: MarkRef[]) => {
+    const marks = refs.map(({ id, num }) => ({ id, num }))
+    const removal = nextRemoval.current++
+    let removed: RemovedMarks | null = null
+    return {
+      remove: async () => {
+        const pageIdx = indexOfKey(key)
+        const targets: AnnotLocator[] = []
+        for (const mark of marks) {
+          const target = await markTarget(key, mark)
+          if (target) targets.push(target)
+        }
+        removed = await call((s) => s.engine.call('removeMarks', [key, marks]))
+        if (targets.length === marks.length) walRef.current.record({ t: 'removeMarks', page: pageIdx, targets, removal })
+        else walRef.current.invalidate()
+        touch(key)
+      },
+      restore: async () => {
+        const pageIdx = indexOfKey(key)
+        await call((s) => s.engine.call('restoreMarks', [key, removed!]))
+        if (walRef.current.canRestore(removal)) walRef.current.record({ t: 'restoreMarks', page: pageIdx, removal })
+        else walRef.current.invalidate()
+        touch(key)
+      },
+    }
+  }
+  const nextRemoval = useRef(1)
+
+  /** `recoveryTarget` for a mark as it is on the page now. */
+  const markTarget = async (key: number, ref: MarkRef) => {
+    const index = indexOfKey(key)
+    if (index < 0) return null
+    const list = await call((s) => s.getAnnotations(index)).catch(() => [])
+    const annot = list.find((a) => a.id === ref.id && a.num === ref.num)
+    return annot ? recoveryTarget(key, index, annot) : null
+  }
+
   // Set below, once the signing helpers exist; the actions are made once and must see the latest.
   const signIntoRef = useRef<(key: number, annot: Annot) => Promise<void>>(async () => {})
   const actions = useMemo<AnnotationActions>(
@@ -719,48 +936,84 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         }
         void perform(apply(before, after), apply(after, before))
       },
-      remove: (index, annot) => {
+      remove: (index, { marks, clear }) => {
         const key = keyAt(index)
-        let token = 0
-        let currentRaw = annot.raw
-        setSelected(null)
-        const remove = async () => {
-          const pageIdx = indexOfKey(key)
-          const target = await recoveryTarget(key, pageIdx, currentRaw === annot.raw ? annot : currentRaw)
-          token = await call((s) => s.engine.call('removeAnnotation', [key, currentRaw]))
-          if (target) walRef.current.record({ t: 'removeAnnot', page: pageIdx, target })
-          else walRef.current.invalidate()
-          touch(key)
+        if (clear) {
+          const edit = noteEdit(key, clear, { modified: pdfDate(new Date()) })
+          const rest = marks.length ? marksRemoval(key, marks) : null
+          void perform(
+            async () => {
+              await rest?.remove()
+              await edit.write()
+            },
+            async () => {
+              await edit.undo()
+              await rest?.restore()
+            },
+          )
+          return
         }
-        void perform(remove, async () => {
-          const pageIdx = indexOfKey(key)
-          const restoredId = await call((s) => s.engine.call('restoreAnnotation', [token]))
-          currentRaw = { ...currentRaw, id: restoredId, pageIndex: pageIdx }
-          // File annotations can contain appearance data that createAnnot cannot reproduce.
-          const imageB64 = walRef.current.getStampImage(annot.id) ?? walRef.current.getStampImage(restoredId)
-          if (pageIdx < 0 || !walRef.current.createdHere(key, annot.id) || (annot.type === PdfAnnotationSubtype.STAMP && !imageB64)) {
-            walRef.current.invalidate()
-          } else {
-            walRef.current.rememberCreated(key, restoredId)
-            if (imageB64) walRef.current.rememberStampImage(restoredId, imageB64)
-            walRef.current.record({ t: 'createAnnot', page: pageIdx, annot: currentRaw, imageB64 })
-          }
-          touch(key)
-        })
+        if (marks.some((m) => m.id === selectedRef.current?.id)) {
+          setSelected(null)
+          // The mark had the focus: keys go to the pages again.
+          viewer.current?.scroller()?.focus({ preventScroll: true })
+        }
+        const { remove, restore } = marksRemoval(key, marks)
+        void perform(remove, restore)
       },
+      editNote: (index, annot, text) => {
+        const edit = noteEdit(keyAt(index), annot, { contents: pdfText(text), modified: pdfDate(new Date()) })
+        void perform(edit.write, edit.undo)
+      },
+      reply: (index, annot, text, author) => {
+        const key = keyAt(index)
+        const reply = { id: crypto.randomUUID(), author, contents: pdfText(text), date: pdfDate(new Date()) }
+        let added: ReturnType<typeof marksRemoval> | null = null
+        void perform(
+          async () => {
+            const pageIdx = indexOfKey(key)
+            const target = await recoveryTarget(key, pageIdx, annot)
+            const mark = await call((s) => s.engine.call('addReply', [key, { id: annot.id, num: annot.num }, reply]))
+            added = marksRemoval(key, [mark])
+            walRef.current.rememberCreated(key, mark.id)
+            if (target) walRef.current.record({ t: 'addReply', page: pageIdx, target, reply })
+            else walRef.current.invalidate()
+            touch(key)
+          },
+          () => added!.remove(),
+          () => added!.restore(),
+        )
+      },
+      writing: (finish) => {
+        openNote.current = finish
+      },
+      signer: () => askName('Your comments are signed with it.'),
+      mayChange: (key, id) => mayComment.current || walRef.current.createdHere(key, id),
+      refuse: (why) => void platform.showMessage(why, 'Nothing was changed'),
       setField: (index, annot, value) => {
         const key = keyAt(index)
         countOnce('pdf_form_fill')
         void run(async () => {
           const pageIdx = indexOfKey(key)
           const target = await recoveryTarget(key, pageIdx, annot)
-          if (!(await call((s) => s.engine.call('setField', [key, annot.raw, value])))) return
+          const filled = await call((s) => s.engine.call('setField', [key, annot.raw, value]))
+          if (!filled) return
           if (target) walRef.current.record({ t: 'setField', page: pageIdx, target, value })
           else walRef.current.invalidate()
           pdfRevisionRef.current++
           fieldsDirty.current = true
-          touch(key)
           refreshDirty()
+          touch(key, undefined, annot.field?.name)
+          if (filled === 'drawn') return
+          const shown = await call((s) => s.engine.call('drawField', [key, annot.raw])).catch((err) => {
+            if (!isCancelled(err)) console.error('Drawing an answer failed', err)
+            return []
+          })
+          // This page has its answer already, unless its letters needed a font.
+          const undrawn = !!storeRef.current?.engine.drawingOn([key])
+          const answer = 'text' in value && annot.field ? { group: annot.field.name, filled: !!value.text.trim() } : undefined
+          const again = undrawn ? shown : shown.filter((k) => k !== key)
+          onceDrawn(again, () => storeRef.current?.touchAll(again, answer))
         })
       },
       signField: (index, annot) => {
@@ -770,6 +1023,12 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         if (link.url) {
           if (/^(https?:|mailto:)/i.test(link.url)) void platform.openExternal(link.url)
         } else if (link.page !== undefined) viewer.current?.goTo(link.page, link.y)
+      },
+      openFile: (file) => {
+        if (storeRef.current) void openAttached(storeRef.current, file, tabRef.current)
+      },
+      saveFile: (file) => {
+        if (storeRef.current) void saveAttached(storeRef.current, file, tabRef.current)
       },
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -836,15 +1095,16 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       opacity: 1,
     } as PdfAnnotationObject).then(async () => {
       await afterRender(session.key)
-      setInk((cur) => (cur === null || cur.committing ? null : cur))
+      setInk((cur) => (cur === null || cur.committing ? null : { ...cur, drying: undefined }))
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inkColor, inkThickness])
 
   const addStroke = (key: number, stroke: Stroke) => {
     if (inkRef.current && inkRef.current.key !== key) commitInk()
-    const session = inkRef.current && inkRef.current.key === key && !inkRef.current.committing ? inkRef.current : { key, strokes: [] }
-    const next = { key, strokes: [...session.strokes, stroke] }
+    const last = inkRef.current?.key === key ? inkRef.current : { key, strokes: [] }
+    const session = last.committing ? { key, strokes: [], drying: [...(last.drying ?? []), ...last.strokes] } : last
+    const next = { ...session, strokes: [...session.strokes, stroke] }
     inkRef.current = next
     setInk(next)
     window.clearTimeout(inkTimer.current)
@@ -1057,7 +1317,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       await queue.current
       // Transferring the saved buffer itself would detach the editor's clean copy.
       const saved = !isDocDirty() ? cleanBytes.current : null
-      const bytes = new Uint8Array(await call((s) => s.engine.call('flatten', [saved?.slice().buffer], { priority: Priority.action })))
+      const bytes = new Uint8Array(await call((s) => s.engine.call('flatten', [saved?.slice().buffer, s.layers ?? {}], { priority: Priority.action })))
       const path = await platform.pickSavePath(`${tab.title} (flattened)`, 'pdf', saveNear(tab))
       if (path) await writeCopy(path, bytes)
     } catch (err) {
@@ -1300,9 +1560,14 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   }, [store, awake, layoutSig, ocrLangs, ocrKick])
 
   // ── Shell integration
-  /** Finish a drawing or an entry that's still being made, and wait for it to reach the engine. */
+  /**
+   * Finish a drawing or an entry that's still being made, and wait for it to reach the engine. Not
+   * for the drawing of its text, whose font may still be loading: the engine's save waits for that.
+   */
   const commitPending = async () => {
     commitInk()
+    openNote.current?.()
+    // Only on the pages: an autosave mustn't take the focus from a dialog or the find bar.
     const focus = document.activeElement as HTMLElement | null
     if (stageRef.current?.contains(focus)) focus?.blur()
     await queue.current
@@ -1310,6 +1575,13 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const saveBytes = async () => {
     // Rewriting an unchanged PDF breaks digital signatures and can alter unsupported content.
     // The clean bytes also cover repeated saves after an edit and undo back to the saved state.
+    // A damaged file that opened repaired saves the repaired file, once, which then counts as clean.
+    if (repairedRef.current && !isDocDirty()) {
+      const repaired = new Uint8Array(await call((s) => s.engine.call('save', [])))
+      repairedRef.current = false
+      cleanBytes.current = repaired
+      return repaired
+    }
     if (!isDocDirty()) {
       return cleanBytes.current ?? tab.bytes ?? new Uint8Array()
     }
@@ -1322,9 +1594,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         takeRecoveryDelta: () => walRef.current.takeDelta(),
         resetRecoveryJournal: () => walRef.current.reset(),
         getBytes: async () => {
-          commitInk()
-          ;(document.activeElement as HTMLElement | null)?.blur?.()
-          await queue.current
+          await commitPending()
           const bytes = await saveBytes()
           lastWritten.current = bytes
           return bytes
@@ -1335,11 +1605,19 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           signedRef.current = false
         },
         getPassword: () => passwordRef.current,
+        getLayers: () => storeRef.current?.layers ?? {},
         // Autosave waits while you're drawing or typing into a form field or text box, since
         // saving commits them (getBytes above) and would take the focus away mid-word.
         busy: () => {
           const focus = document.activeElement
-          return inFlightOpsRef.current > 0 || !!(inkRef.current && !inkRef.current.committing) || !!draftRef.current || (isEditable(focus) && !!stageRef.current?.contains(focus))
+          return inFlightOpsRef.current > 0 || !!(inkRef.current && !inkRef.current.committing) || !!draftRef.current || !!openNote.current || (isEditable(focus) && !!stageRef.current?.contains(focus))
+        },
+        beforeSnapshot: async () => {
+          const engine = storeRef.current?.engine
+          while (engine?.drawing || inFlightOpsRef.current > 0) {
+            await queue.current
+            await engine?.drawing
+          }
         },
         // Without the field or drawing that's still open. An operation on its way would be both in these
         // bytes and in the journal after them, so until it's through there are none.
@@ -1364,7 +1642,9 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           else viewer.current?.setZoom(1)
         },
         print: async () => {
+          await queue.current
           const s = storeRef.current
+          await s?.engine.drawing
           if (s) await printPdf(s)
         },
         preview: async () => {
@@ -1407,17 +1687,34 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       return
     }
     commitInk()
-    const timer = window.setTimeout(() => {
+    openNote.current?.()
+    let shown = false
+    const timer = window.setTimeout(async () => {
       setAwake(false)
+      await queue.current
       // With nothing unsaved, stop the engine too; it reopens the file when the tab is shown.
       const s = storeRef.current
-      if (s && store && !isDocDirty()) {
+      await s?.engine.drawing
+      if (!shown && s && store && !isDocDirty() && !inFlightOpsRef.current) {
         history.current = new History()
         refreshDirty()
-        s.engine.suspend(cleanBytes.current ?? tab.bytes ?? new Uint8Array(), passwordRef.current, (r) => s.reopened(r.pages))
+        s.engine.suspend(cleanBytes.current ?? tab.bytes ?? new Uint8Array(), passwordRef.current, (r) => {
+          s.reopened(r.pages)
+          // The engine starts over, also in knowing about layers.
+          if (r.layered === 'maybe') void findLayers(s)
+          // Its layers have the numbers of the file now. One that was inserted and undone is gone.
+          if (s.layers)
+            s.engine.call('layers', []).then(
+              (list) => switchLayers((from) => Object.fromEntries(Object.entries(from).filter(([id]) => list.some((l) => l.id === Number(id))))),
+              () => switchLayers(() => ({})),
+            )
+        })
       }
     }, SLEEP_AFTER_MS)
-    return () => window.clearTimeout(timer)
+    return () => {
+      shown = true
+      window.clearTimeout(timer)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, visible])
 
@@ -1477,7 +1774,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           hits={hits}
           currentHit={hits && currentMatch && currentMatch[0] === index ? currentMatch[1] : -1}
           selection={selection}
-          pendingInk={ink?.key === p.key ? ink.strokes : EMPTY_STROKES}
+          pendingInk={ink?.key !== p.key ? EMPTY_STROKES : ink.drying ? [...ink.drying, ...ink.strokes] : ink.strokes}
           tool={tool}
           selectedId={selected?.key === p.key ? selected.id : null}
           inkColor={inkColor}
@@ -1496,6 +1793,29 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   )
 
   const numPages = pages.length
+  const markFiles = useMemo(
+    () => pages.flatMap((p) => fileMarksRef.current.get(p.key) ?? []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pages, fileMarksVersion],
+  )
+  const fileCount = docFiles + markFiles.length
+  // One switch at a time, each on what the last one left. The switches and the pages change together, once the engine has.
+  const switching = useRef(Promise.resolve())
+  const switchLayers = (change: (from: Layers) => Layers) => {
+    switching.current = switching.current.then(async () => {
+      const s = storeRef.current
+      if (!s) return
+      const next = change(s.layers ?? {})
+      try {
+        await s.engine.call('switchLayers', [next])
+        if (storeRef.current !== s) return
+        s.setLayers(next)
+        setLayerChanges(next)
+      } catch (err) {
+        if (!isCancelled(err)) await platform.showError(err instanceof Error ? err.message : String(err), 'Couldn’t switch the layer')
+      }
+    })
+  }
   const currentPage = pages[page]
   const hist = history.current
 
@@ -1609,6 +1929,16 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
               </div>
               <Act icon={<Stamp size={15} />} label="Save flattened copy…" disabled={!store} onClick={() => void saveFlattened()} title="A copy whose fields, signatures and marks are part of the page, so they can’t be changed" />
             </ActGrid>
+          </Section>
+        ),
+        attachments: store && fileCount > 0 && (
+          <Section title="Attached files" actions={<Count n={fileCount} />}>
+            <AttachedFiles store={store} own={docFiles} marks={markFiles} pageOf={(key) => pages.findIndex((p) => p.key === key)} tab={tab} />
+          </Section>
+        ),
+        layers: store && hasLayers && (
+          <Section title="Layers" collapsible defaultOpen={false}>
+            <LayerList store={store} pages={pageKeys} changes={layerChanges} onChange={switchLayers} />
           </Section>
         ),
         page: (
@@ -1837,12 +2167,6 @@ function pageSizeName(w: number, h: number) {
   return `${Math.round((w / 72) * 25.4)} × ${Math.round((h / 72) * 25.4)} mm`
 }
 
-function formatBytes(n: number) {
-  if (n < 1024) return `${n} B`
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`
-  return `${(n / 1024 / 1024).toFixed(1)} MB`
-}
-
 /** PNG and JPEG go into the PDF as they are; anything else is converted to PNG. */
 async function imageForPdf(file: File): Promise<{ bytes: ArrayBuffer; width: number; height: number }> {
   const { openAsImage } = await import('../../lib/images/decode')
@@ -1875,7 +2199,7 @@ async function printPdf(store: DocStore) {
   try {
     for (const p of store.pages) {
       // 150 dpi is plenty for paper and keeps a long document's print job a sensible size.
-      const bitmap = await store.engine.call('render', [p.key, 150 / 72, null], { priority: Priority.action })
+      const bitmap = await store.engine.call('render', [p.key, 150 / 72, null, null, null, store.layers], { priority: Priority.action })
       canvas.width = bitmap.width
       canvas.height = bitmap.height
       drawBitmap(canvas, bitmap)

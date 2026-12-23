@@ -16,7 +16,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use office_core::drawing::Xfrm;
 use office_core::model::{Document, Frame, FrameContent, Paragraph, Slide};
+use office_core::units::Emu;
 use office_engine::collab::{self, fingerprint, send_content, take_content, Back, Lost, Replica, Shared, Stays};
 use office_engine::merge;
 use office_engine::trail::Trail;
@@ -125,6 +127,8 @@ impl SlidesView {
         }
         self.slides_meta_ver += 1;
         self.record(steps, sel, None);
+        // Its boxes go back as they were.
+        self.to_fit.clear();
         self.clamp_sel();
         true
     }
@@ -792,7 +796,15 @@ fn merge_frame(base: &Frame, ours: &Frame, theirs: &Frame, prefer: bool) -> Opti
         if b.len() != o.len() || b.len() != t.len() {
             return None;
         }
-        let mut merged = merge::pick(&bare(base), &bare(ours), &bare(theirs), false)?;
+        let (b0, mut o0, mut t0) = (bare(base), bare(ours), bare(theirs));
+        // Typing can resize a box (`autofit`), and that's no reason to lose it: both changes to its
+        // place and size count.
+        if b != o || b != t {
+            if let Some(x) = place_of_both(&b0, &o0, &t0) {
+                (o0.shape.xfrm, t0.shape.xfrm) = (Some(x.clone()), Some(x));
+            }
+        }
+        let mut merged = merge::pick(&b0, &o0, &t0, false)?;
         let text: Vec<Paragraph> = b.iter().zip(&o).zip(&t).map(|((b, o), t)| merge::paragraph(b, o, t)).collect::<Option<_>>()?;
         if let FrameContent::Shape { text: Some(body), .. } = &mut merged.content {
             body.paragraphs = text;
@@ -800,6 +812,24 @@ fn merge_frame(base: &Frame, ours: &Frame, theirs: &Frame, prefer: bool) -> Opti
         Some(merged)
     };
     text().or_else(|| prefer.then(|| theirs.clone()))
+}
+
+/// Where a frame is with two changes to its place and size, when both changed only those.
+fn place_of_both(base: &Frame, ours: &Frame, theirs: &Frame) -> Option<Xfrm> {
+    let (b, o, t) = (base.shape.xfrm.as_ref()?, ours.shape.xfrm.as_ref()?, theirs.shape.xfrm.as_ref()?);
+    if o == b || t == b || o == t {
+        return None;
+    }
+    let both = |v: fn(&Xfrm) -> Emu| Emu(v(o).0 + v(t).0 - v(b).0);
+    let sized = |v: fn(&Xfrm) -> Emu| Emu(both(v).0.max(1));
+    // Only one can have turned or flipped it.
+    let turned = |x: &Xfrm| Xfrm { x: b.x, y: b.y, width: b.width, height: b.height, ..x.clone() } != *b;
+    let rest = match (turned(o), turned(t)) {
+        (true, true) => return None,
+        (true, false) => o,
+        _ => t,
+    };
+    Some(Xfrm { x: both(|x| x.x), y: both(|x| x.y), width: sized(|x| x.width), height: sized(|x| x.height), ..rest.clone() })
 }
 
 /// Merges two changes to the list of slides: slides by part (every slide has to have one),
@@ -1056,6 +1086,80 @@ mod tests {
         room.sync();
         assert_eq!(room.agree(), ["BSameA", "Other"]);
         assert!(!room.views[1].collab_pending());
+    }
+
+    /// Makes the first slide's first text box one that fits its text.
+    fn fit_first(v: &mut SlidesView) {
+        v.set_active(0);
+        let Body::Slides { slides, .. } = &mut v.doc.body else { panic!() };
+        let FrameContent::Shape { text: Some(t), .. } = &mut slides[0].frames[0].content else { panic!() };
+        let pr = r#"<p:txBody xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:bodyPr><a:spAutoFit/></a:bodyPr></p:txBody>"#;
+        t.origin = office_core::model::Origin::new(office_core::xml::parse_element(pr).unwrap());
+    }
+
+    #[test]
+    fn two_people_typing_in_a_box_that_grows_both_keep_their_text() {
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        let mut room = Room::new(&[&["Same"], &["Other"]], 2);
+        room.views.iter_mut().for_each(fit_first);
+        let height = |v: &SlidesView| v.slides()[0].frames[0].shape.xfrm.as_ref().unwrap().height.0;
+        let was = height(&room.views[0]);
+        type_in(&mut room.views[0], 0, 2, 4, &" more".repeat(40));
+        room.views[0].fit_text(&mut host);
+        type_in(&mut room.views[1], 0, 2, 0, &"less ".repeat(60));
+        room.views[1].fit_text(&mut host);
+        let (a, b) = (height(&room.views[0]), height(&room.views[1]));
+        assert!(a > was && b > a, "{was} {a} {b}");
+        room.sync();
+        assert_eq!(room.agree()[0].len(), 4 + 5 * 100);
+        assert_eq!((height(&room.views[0]), height(&room.views[1])), (a + b - was, a + b - was));
+        // Turned by one while the other's typing makes it grow.
+        let at = crate::view::Boxed::of(room.views[0].slides()[0].frames[0].shape.xfrm.as_ref().unwrap());
+        room.views[0].set_box(&mut host, 2, crate::view::Boxed { rot: 30.0, ..at });
+        type_in(&mut room.views[1], 0, 2, 0, &"even ".repeat(60));
+        room.views[1].fit_text(&mut host);
+        room.sync();
+        room.agree();
+        let x = room.views[1].slides()[0].frames[0].shape.xfrm.clone().unwrap();
+        assert!(x.rotation.degrees() == 30.0 && x.height.0 > a + b - was, "{x:?}");
+        assert_eq!(room.views[1].collab_lost(), json!([]));
+    }
+
+    #[test]
+    fn a_box_that_grows_in_a_group_is_the_same_for_everyone() {
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        let mut room = Room::new(&[&["One", "Two", "Apart"]], 2);
+        room.views.iter_mut().for_each(fit_first);
+        room.views[0].select_frames(vec![2, 3]);
+        room.views[0].group(&mut host);
+        room.sync();
+        let grow = |v: &mut SlidesView, host: &mut office_engine::measure::FixedMeasurer, id: u32, text: &str| {
+            assert!(v.replace_text(id, Pos::new(Path::top(0), 0), Pos::new(Path::top(0), 0), text));
+            v.fit_text(host);
+        };
+        let height = |v: &SlidesView, id: u32| v.frame(id).unwrap().shape.xfrm.as_ref().unwrap().height.0;
+        let group = room.views[0].slides()[0].frames.iter().find(|f| matches!(f.content, FrameContent::Group { .. })).unwrap().id;
+        let was = height(&room.views[0], group);
+        // One in the group, the other beside it: both count.
+        grow(&mut room.views[0], &mut host, 2, &"more ".repeat(120));
+        type_in(&mut room.views[1], 0, 4, 0, "Far ");
+        let tall = height(&room.views[0], group);
+        assert!(tall > was);
+        room.sync();
+        assert!(room.agree()[0].contains("Far Apart") && room.agree()[0].contains("more more"));
+        assert_eq!((height(&room.views[0], group), height(&room.views[1], group)), (tall, tall));
+        // Both in the group: as ever, a group is one thing, and whoever's change is lost is told.
+        grow(&mut room.views[0], &mut host, 2, &"again ".repeat(80));
+        grow(&mut room.views[1], &mut host, 3, "Second ");
+        room.sync();
+        room.agree();
+        assert!(merge::same(&room.views[0].slides()[0], &room.views[1].slides()[0]));
+        assert!(room.views.iter().any(|v| v.collab_lost() != json!([])));
+        // Taking it back takes the group's size back with it.
+        assert!(room.views[0].undo());
+        room.sync();
+        room.agree();
+        assert_eq!((height(&room.views[0], group), height(&room.views[1], group)), (tall, tall));
     }
 
     /// Each frame's id and position on slide `i`.
@@ -1690,6 +1794,26 @@ mod tests {
         assert_eq!(room.agree(), ["Titleabcd\nBodyef", "Twog\nh"]);
         assert_eq!(notes_of(&room.views[0]), ["", "Say"]);
         assert_eq!(net.sent[1], 6);
+
+        // In a box that grows with each line, it's as many changes as in one that doesn't.
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        let mut sent = |fits: bool| {
+            let mut room = Room::new(&[&["Title"]], 2);
+            if fits {
+                room.views.iter_mut().for_each(fit_first);
+            }
+            let mut net = TestNet::new(&[0.1, 200.0]);
+            type_in(&mut room.views[1], 0, 2, 5, "a");
+            for c in "word ".repeat(40).chars() {
+                room.views[1].insert_text(&c.to_string());
+                room.views[1].fit_text(&mut host);
+                net.flush(&mut room, 1);
+            }
+            net.settle(&mut room);
+            room.agree();
+            net.sent[1]
+        };
+        assert_eq!(sent(true), sent(false));
     }
 
     #[test]

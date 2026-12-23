@@ -145,6 +145,8 @@ impl SlidesView {
             self.sel.frames.clear();
         }
         self.change_slide(index, None, |s| *s = after);
+        // Its boxes are the sizes they were then.
+        self.to_fit.clear();
         Ok(true)
     }
 }

@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import re
 import struct
 import zipfile
 import zlib
@@ -1698,6 +1699,18 @@ with open(os.path.join(out, "large-deck.pptx"), "wb") as f:
     f.write(build_large_deck(120))
 with open(os.path.join(out, "normal-deck.pptx"), "wb") as f:
     f.write(build_large_deck(12))
+with open(os.path.join(out, "photo-deck.pptx"), "wb") as f:
+    # The normal deck with photos as cameras take them, and text boxes that grow with their text.
+    with zipfile.ZipFile(io.BytesIO(build_large_deck(12))) as deck:
+        parts = {name: deck.read(name) for name in deck.namelist()}
+    for name in parts:
+        if name.startswith("ppt/media/"):
+            parts[name] = make_png(3600, 2400, int(re.search(r"\d+", name)[0]), level=1)
+        elif name.startswith("ppt/slides/slide"):
+            parts[name] = parts[name].replace(b'bIns="45720"/>', b'bIns="45720"><a:spAutoFit/></a:bodyPr>')
+    with zipfile.ZipFile(f, "w", zipfile.ZIP_STORED) as deck:
+        for name, data in parts.items():
+            deck.writestr(name, data)
 with open(os.path.join(out, "replace-deck.pptx"), "wb") as f:
     f.write(build_large_deck(20, labels=True))
 with open(os.path.join(out, "chart-slide.pptx"), "wb") as f:
@@ -2050,7 +2063,7 @@ with open(os.path.join(out, "dense-layout.pdf"), "wb") as f:
 # 9. A normal-sized paper: 12 pages of two columns, Times 10pt with bold
 #    headings, the right column written first, for selecting text
 # ---------------------------------------------------------------------------
-def build_normal_paper():
+def build_normal_paper(tagged=False, layered=False):
     num_pages = 12
     words = ("residual networks learn identity mappings with shortcut connections that "
              "make deeper models easier to optimize and gain accuracy from depth while "
@@ -2077,12 +2090,50 @@ def build_normal_paper():
                 y -= 11.5
             columns.append(cmds)
         cmds = columns[1] + columns[0] + [f"BT /F1 9 Tf 300 30 Td ({p}) Tj ET"]
+        annots = ""
+        layers = ""
+        if layered:
+            # The columns each in a layer, a hidden one with remarks, and a combination of the two columns'.
+            remarks = [f"BT /F1 8 Tf {x} {y} Td (Remark {y} for the next draft) Tj ET" for x in (200, 460) for y in range(90, 740, 60)]
+            cmds = [f"/OC /L{i} BDC {' '.join(c)} EMC" for i, c in enumerate([columns[1], columns[0], remarks, [cmds[-1]]])]
+            # They come after the pages, which take two objects each.
+            at = 5 + 2 * num_pages
+            layers = f" /Properties << {' '.join(f'/L{i} {at + i} 0 R' for i in range(4))} >>"
+        if tagged:
+            # Each line its own marked paragraph, a note with a reply, two highlights with comments,
+            # an attached file and a link.
+            cmds = [f"/P << /MCID {i} >> BDC {c} EMC" for i, c in enumerate(cmds)]
+            first = len(objs) + 3
+            box = lambda y: f"/F 4 /Rect [54 {y} 294 {y + 12}] /P {pnum} 0 R /T (Reviewer) /M (D:20260301100000Z)"
+            quad = lambda y: f"/C [1 1 0] /QuadPoints [54 {y + 12} 294 {y + 12} 54 {y} 294 {y}]"
+            notes = [
+                f"<< /Type /Annot /Subtype /Text {box(700)} /NM (a{p}) /Contents (Is this figure right?) >>",
+                f"<< /Type /Annot /Subtype /Text {box(700)} /NM (b{p}) /Contents (Yes, checked against the table.) /IRT {first} 0 R >>",
+                f"<< /Type /Annot /Subtype /Highlight {box(600)} {quad(600)} /NM (c{p}) /Contents (Shorten this.) >>",
+                f"<< /Type /Annot /Subtype /Highlight {box(500)} {quad(500)} /NM (d{p}) /Contents (Add a source.) >>",
+                f"<< /Type /Annot /Subtype /FileAttachment {box(400)} /NM (e{p}) /FS << /Type /Filespec /F (table{p}.csv) /UF (table{p}.csv) /EF << /F {first + 5} 0 R >> >> >>",
+            ]
+            # A link kept in the page's list itself, which PDFium only makes an object when it draws the page.
+            link = "<< /Type /Annot /Subtype /Link /Rect [318 400 378 412] /Border [0 0 0] /A << /S /URI /URI (https://example.com) >> >>"
+            annots = " /Annots [" + " ".join(f"{first + i} 0 R" for i in range(5)) + f" {link}]"
         stream_bytes = zlib.compress("\n".join(cmds).encode("latin-1"), 6)
         objs.append(
-            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {cnum} 0 R >>".encode("ascii")
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>{layers} >> /Contents {cnum} 0 R{annots} >>".encode("ascii")
         )
         objs.append(f"<< /Length {len(stream_bytes)} /Filter /FlateDecode >>\nstream\n".encode("ascii") + stream_bytes + b"\nendstream")
-    objs[0] = b"<< /Type /Catalog /Pages 2 0 R >>"
+        if tagged:
+            objs.extend(n.encode("ascii") for n in notes)
+            objs.append(b"<< /Type /EmbeddedFile /Length 8 >>\nstream\na,b\n1,2\n\nendstream")
+    if tagged:
+        # Packed objects, as most new files have, so they're looked through for layers.
+        objs.append(b"<< /Type /ObjStm /N 1 /First 5 /Length 9 >>\nstream\n1000 0 null\nendstream")
+    catalog = "/Pages 2 0 R"
+    if layered:
+        objs.extend(f"<< /Type /OCG /Name ({name}) >>".encode("ascii") for name in ("Right column", "Left column", "Remarks"))
+        objs.append(f"<< /Type /OCMD /OCGs [{at} 0 R {at + 1} 0 R] /P /AnyOn >>".encode("ascii"))
+        listed = f"{at} 0 R {at + 1} 0 R {at + 2} 0 R"
+        catalog += f" /OCProperties << /OCGs [{listed}] /D << /Order [{listed}] /OFF [{at + 2} 0 R] >> >>"
+    objs[0] = f"<< /Type /Catalog {catalog} >>".encode("ascii")
     kids = " ".join(f"{n} 0 R" for n in page_nums)
     objs[1] = f"<< /Type /Pages /Kids [{kids}] /Count {num_pages} >>".encode("ascii")
     body = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
@@ -2100,6 +2151,12 @@ def build_normal_paper():
 
 with open(os.path.join(out, "normal-paper.pdf"), "wb") as f:
     f.write(build_normal_paper())
+
+with open(os.path.join(out, "reviewed-paper.pdf"), "wb") as f:
+    f.write(build_normal_paper(tagged=True))
+
+with open(os.path.join(out, "layered-paper.pdf"), "wb") as f:
+    f.write(build_normal_paper(layered=True))
 
 
 # ---------------------------------------------------------------------------
@@ -2530,7 +2587,45 @@ def build_jpeg_album():
     return pdf_pages(objs, pages)
 
 
-def build_form_pdf(num_pages=80, filled_pages=50):
+def object_streams_pdf(objs):
+    # The objects (1-based, as bytes) in a PDF that keeps its small ones in object streams, 200 to
+    # a stream, with a cross-reference stream, as tax forms and most PDFs written since 2005 are.
+    small = [n for n, o in enumerate(objs, 1) if b"\nstream\n" not in o]
+    body = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    rows = {}
+    for n, o in enumerate(objs, 1):
+        if n in small:
+            continue
+        rows[n] = (1, len(body), 0)
+        body += f"{n} 0 obj\n".encode("ascii") + o + b"\nendobj\n"
+    next_num = len(objs) + 1
+    for start in range(0, len(small), 200):
+        group = small[start:start + 200]
+        data = bytearray()
+        index = []
+        for k, n in enumerate(group):
+            index.append(f"{n} {len(data)}")
+            rows[n] = (2, next_num, k)
+            data += objs[n - 1] + b"\n"
+        head = (" ".join(index) + "\n").encode("ascii")
+        packed = zlib.compress(bytes(head + data), 6)
+        rows[next_num] = (1, len(body), 0)
+        body += f"{next_num} 0 obj\n<< /Type /ObjStm /N {len(group)} /First {len(head)} /Filter /FlateDecode /Length {len(packed)} >>\nstream\n".encode("ascii") + packed + b"\nendstream\nendobj\n"
+        next_num += 1
+    xref_num = next_num
+    rows[xref_num] = (1, len(body), 0)
+    table = bytearray()
+    for n in range(xref_num + 1):
+        kind, field, last = rows.get(n, (0, 0, 65535 if n == 0 else 0))
+        table += bytes([kind]) + field.to_bytes(4, "big") + last.to_bytes(2, "big")
+    packed = zlib.compress(bytes(table), 6)
+    xref_pos = len(body)
+    body += (f"{xref_num} 0 obj\n<< /Type /XRef /Size {xref_num + 1} /W [1 4 2] /Root 1 0 R /Filter /FlateDecode /Length {len(packed)} >>\nstream\n").encode("ascii") + packed + b"\nendstream\nendobj\n"
+    body += f"startxref\n{xref_pos}\n%%EOF\n".encode("ascii")
+    return bytes(body)
+
+
+def build_form_pdf(num_pages=80, filled_pages=50, object_streams=False):
     # An 80-page application form for counting and filling fields. Each page has six text fields,
     # a check box, a combo box and a list box, which the Form section counts, and a push button and
     # a read-only field, which it doesn't. One "applicant" field has a widget on every page and
@@ -2638,6 +2733,8 @@ def build_form_pdf(num_pages=80, filled_pages=50):
                f"/NeedAppearances true /DA (/F1 10 Tf 0 g) /DR << /Font << /F1 3 0 R >> >> >> >>").encode("latin-1")
     kids = " ".join(f"{n} 0 R" for n in page_nums)
     objs[1] = f"<< /Type /Pages /Kids [{kids}] /Count {len(page_nums)} >>".encode("ascii")
+    if object_streams:
+        return object_streams_pdf(objs)
     body = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
     offsets = []
     for i, o in enumerate(objs, 1):
@@ -2653,6 +2750,9 @@ def build_form_pdf(num_pages=80, filled_pages=50):
 
 with open(os.path.join(out, "form-document.pdf"), "wb") as f:
     f.write(build_form_pdf())
+# The same form with its small objects in object streams, which a save has to keep that way.
+with open(os.path.join(out, "form-objects.pdf"), "wb") as f:
+    f.write(build_form_pdf(object_streams=True))
 with open(os.path.join(out, "dense-grid.pdf"), "wb") as f:
     f.write(build_dense_grid())
 with open(os.path.join(out, "jpeg-album.pdf"), "wb") as f:

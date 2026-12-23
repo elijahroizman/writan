@@ -843,7 +843,7 @@ impl WordView {
                     Some(_) => self.style_named("table of figures", "TableofFigures"),
                     None => self.style_named(&format!("toc {level}"), &format!("TOC{level}")),
                 };
-                let has = self.extras.para(Some(&id), None).tab_stops();
+                let has = self.extras.para(Some(&id), None).tab_stops(None);
                 let right = has.iter().any(|t| t.kind == office_engine::para::TabKind::Right);
                 let p = Paragraph {
                     props: office_core::model::ParaProps { style: Some(id.clone()), ..Default::default() },
