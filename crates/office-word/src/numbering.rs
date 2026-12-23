@@ -187,10 +187,8 @@ pub(crate) fn definition<'a>(root: &'a Element, list: &'a Element) -> &'a Elemen
 
 type Counted<'a> = (&'a str, &'a str, &'a [Level], usize, &'a [u32; 9]);
 
-/// The number formats [`format_number`] writes as Word does. It gives others as decimals: Hindi
-/// letters and number words (`hindiVowels`, `hindiConsonants`, `hindiCounting`), `thaiLetters`,
-/// `vietnameseCounting`, `koreanDigital2`, `bahtText`, `dollarText` and `custom`.
-pub(crate) const FORMATS: [&str; 54] = [
+/// The number formats [`format_number`] writes as Word does. It gives `custom` ones as decimals.
+pub(crate) const FORMATS: [&str; 62] = [
     "decimal",
     "lowerLetter",
     "upperLetter",
@@ -245,6 +243,14 @@ pub(crate) const FORMATS: [&str; 54] = [
     "russianUpper",
     "thaiNumbers",
     "thaiCounting",
+    "hindiVowels",
+    "hindiConsonants",
+    "hindiCounting",
+    "thaiLetters",
+    "vietnameseCounting",
+    "koreanDigital2",
+    "bahtText",
+    "dollarText",
 ];
 
 /// Where a paragraph stands in its list.
@@ -285,7 +291,7 @@ fn shown_format<'a>(own: &Level, level: &'a Level) -> &'a str {
 /// Whether [`format_number`] writes `n` as Word does, not in digits because the format has no more
 /// letters.
 fn writes(n: u32, format: &str) -> bool {
-    let digits = matches!(format, "decimal" | "decimalZero" | "decimalHalfWidth" | "hex");
+    let digits = matches!(format, "decimal" | "decimalZero" | "decimalHalfWidth" | "hex" | "bahtText" | "dollarText");
     FORMATS.contains(&format) && (digits || format_number(n, format) != n.to_string())
 }
 
@@ -426,9 +432,19 @@ pub fn format_number(n: u32, format: &str) -> String {
         "hindiNumbers" => digits(n, "٠١٢٣٤٥٦٧٨٩"),
         "thaiNumbers" => digits(n, "๐๑๒๓๔๕๖๗๘๙"),
         "thaiCounting" => thai_counting(n),
+        "thaiLetters" => repeated(n, "ก ข ค ง จ ฉ ช ซ ฌ ญ ฎ ฏ ฐ ฑ ฒ ณ ด ต ถ ท ธ น บ ป ผ ฝ พ ฟ ภ ม ย ร ล ว ศ ษ ส ห ฬ อ ฮ"),
+        // The names are the wrong way round in the standard, and Word follows its letters.
+        "hindiVowels" => repeated(n, "क ख ग घ ङ च छ ज झ ञ ट ठ ड ढ ण त थ द ध न ऩ प फ ब भ म य र ऱ ल ळ ऴ व श ष स ह"),
+        "hindiConsonants" => repeated(n, "अ आ इ ई उ ऊ ऋ ऌ ऍ ऎ ए ऐ ऑ ऒ ओ औ अं अः"),
+        "hindiCounting" => hindi_counting(n),
+        "vietnameseCounting" => vietnamese_counting(n),
+        // Word writes nothing past 999,999.
+        "koreanDigital2" if n > 999_999 => String::new(),
+        "koreanDigital2" => digits(n, "零一二三四五六七八九"),
         // Footnotes: *, †, ‡, §, then each twice.
         "chicago" if (1..=40).contains(&n) => sequence((n - 1) % 4 + 1, "*†‡§".chars()).repeat((n as usize - 1) / 4 + 1),
         "none" => String::new(),
+        // Word writes `bahtText` and `dollarText` in digits too.
         _ => n.to_string(),
     }
 }
@@ -540,6 +556,87 @@ fn thai_counting(n: u32) -> String {
         _ => out.push_str(DIGITS[ones as usize]),
     }
     out
+}
+
+/// `n` in Hindi words, up to 999,999: एक, … निन्यानबे, एक सौ, एक हज़ार, एक लाख. Every number under
+/// 100 has a word of its own.
+fn hindi_counting(n: u32) -> String {
+    const WORDS: &str = "शून्य एक दो तीन चार पाँच छः सात आठ नौ \
+                         दस ग्यारह बारह तेरह चौदह पन्द्रह सोलह सत्रह अठारह उन्नीस \
+                         बीस इक्कीस बाईस तेईस चौबीस पच्चीस छब्बीस सत्ताईस अट्ठाईस उनतीस \
+                         तीस इकतीस बत्तीस तैंतीस चौंतीस पैंतीस छत्तीस सैंतीस अड़तीस उनतालीस \
+                         चालीस इकतालीस बयालीस तैंतालीस चौवालीस पैंतालीस छियालीस सैंतालीस अड़तालीस उनचास \
+                         पचास इक्यावन बावन तिरेपन चौवन पचपन छप्पन सत्तावन अट्ठावन उनसठ \
+                         साठ इकसठ बासठ तिरेसठ चौंसठ पैंसठ छियासठ सड़सठ अड़सठ उनहत्तर \
+                         सत्तर इकहत्तर बहत्तर तिहत्तर चौहत्तर पचहत्तर छिहत्तर सतहत्तर अठहत्तर उनासी \
+                         अस्सी इक्यासी बयासी तिरासी चौरासी पचासी छियासी सत्तासी अट्ठासी नवासी \
+                         नब्बे इक्यानबे बानबे तिरानबे चौरानबे पंचानबे छियानबे सत्तानबे अट्ठानबे निन्यानबे";
+    if n > 999_999 {
+        return n.to_string();
+    }
+    let word = |n: u32| WORDS.split(' ').nth(n as usize).unwrap_or_default();
+    let mut out = Vec::new();
+    for (count, unit) in [(n / 100_000, "लाख"), (n / 1000 % 100, "हज़ार"), (n / 100 % 10, "सौ")] {
+        if count > 0 {
+            out.extend([word(count), unit]);
+        }
+    }
+    if n == 0 || !n.is_multiple_of(100) {
+        out.push(word(n % 100));
+    }
+    out.join(" ")
+}
+
+/// `n` in Vietnamese words, up to 999,999: một, mười lăm, hai mươi mốt, một trăm linh hai, một ngàn
+/// không trăm linh một.
+fn vietnamese_counting(n: u32) -> String {
+    const DIGITS: [&str; 10] = ["không", "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín"];
+    if n > 999_999 {
+        return n.to_string();
+    }
+    if n == 0 {
+        return DIGITS[0].into();
+    }
+    /// `hundreds`: say them even when there are none, as after a thousand.
+    fn under_1000(out: &mut Vec<&str>, n: u32, hundreds: bool) {
+        let (hundred, ten, one) = (n / 100, n / 10 % 10, n % 10);
+        let hundreds = hundreds || hundred > 0;
+        if hundreds {
+            out.extend([DIGITS[hundred as usize], "trăm"]);
+        }
+        match ten {
+            0 if hundreds && one > 0 => out.push("linh"),
+            0 => {}
+            1 => out.push("mười"),
+            _ => out.extend([DIGITS[ten as usize], "mươi"]),
+        }
+        match one {
+            0 => {}
+            1 if ten > 1 => out.push("mốt"),
+            5 if ten > 0 => out.push("lăm"),
+            _ => out.push(DIGITS[one as usize]),
+        }
+    }
+    let mut out = Vec::new();
+    if n >= 1000 {
+        under_1000(&mut out, n / 1000, false);
+        out.push("ngàn");
+    }
+    if !n.is_multiple_of(1000) {
+        under_1000(&mut out, n % 1000, n >= 1000);
+    }
+    out.join(" ")
+}
+
+/// The `n`th of `letters`, which have spaces between them. After the last they start again, each
+/// written once more: ก, … ฮ, กก, ขข.
+fn repeated(n: u32, letters: &str) -> String {
+    if n == 0 || n > MAX_LETTERS {
+        return n.to_string();
+    }
+    let letters: Vec<&str> = letters.split(' ').collect();
+    let i = n as usize - 1;
+    letters[i % letters.len()].repeat(i / letters.len() + 1)
 }
 
 fn hebrew_alphabet(n: u32) -> String {
@@ -768,8 +865,34 @@ mod tests {
             row("thaiCounting", &[1, 10, 11, 20, 21, 35, 100, 101, 1250]),
             "หนึ่ง สิบ สิบเอ็ด ยี่สิบ ยี่สิบเอ็ด สามสิบห้า หนึ่งร้อย หนึ่งร้อยเอ็ด หนึ่งพันสองร้อยห้าสิบ"
         );
-        for format in FORMATS.iter().filter(|f| !matches!(**f, "none" | "bullet")) {
-            assert!([0, 1, 1000, u32::MAX].iter().all(|n| (1..40).contains(&format_number(*n, format).chars().count())), "{format}");
+        // The sets and the way they repeat are ECMA-376's (17.18.59), as are its fields' examples: 123
+        // in Hindi letters and words, and 12 in Vietnamese (17.16.4.3.1).
+        assert_eq!(row("hindiVowels", &[1, 2, 3, 36, 37, 38, 74, 75, 123]), "क ख ग स ह कक हह ककक ठठठठ");
+        assert_eq!(row("hindiConsonants", &[1, 2, 3, 17, 18, 19, 35, 37, 123]), "अ आ इ अं अः अअ अंअं अअअ ओओओओओओओ");
+        assert_eq!(row("thaiLetters", &[1, 2, 3, 4, 30, 40, 41, 42, 82, 83]), "ก ข ค ง ม อ ฮ กก ฮฮ กกก");
+        assert_eq!(row("thaiLetters", &[0, 32_768]), "0 32768");
+        assert_eq!(row("hindiCounting", &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0]), "एक दो तीन चार पाँच छः सात आठ नौ दस शून्य");
+        let list = |format: &str, ns: &[u32]| ns.iter().map(|n| format_number(*n, format)).collect::<Vec<_>>().join(", ");
+        assert_eq!(
+            list("hindiCounting", &[99, 100, 123, 1000, 2024, 100_000, 999_999, 1_000_000]),
+            "निन्यानबे, एक सौ, एक सौ तेईस, एक हज़ार, दो हज़ार चौबीस, एक लाख, नौ लाख निन्यानबे हज़ार नौ सौ निन्यानबे, 1000000"
+        );
+        assert_eq!(row("vietnameseCounting", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), "không một hai ba bốn năm sáu bảy tám chín mười");
+        assert_eq!(
+            list("vietnameseCounting", &[12, 15, 20, 21, 24, 25, 100, 102, 105, 111, 121]),
+            "mười hai, mười lăm, hai mươi, hai mươi mốt, hai mươi bốn, hai mươi lăm, một trăm, một trăm linh hai, \
+             một trăm linh năm, một trăm mười một, một trăm hai mươi mốt"
+        );
+        assert_eq!(
+            list("vietnameseCounting", &[1000, 1001, 1010, 21_000, 105_300, 1_000_000]),
+            "một ngàn, một ngàn không trăm linh một, một ngàn không trăm mười, hai mươi mốt ngàn, một trăm linh năm ngàn ba trăm, 1000000"
+        );
+        assert_eq!(row("koreanDigital2", &[1, 9, 10, 11, 100, 999_999, 1_000_000]), "一 九 一零 一一 一零零 九九九九九九 ");
+        // Word writes the money formats in digits ([MS-OI29500] 2.1.548), so they're not near misses.
+        assert_eq!((row("bahtText", &[1, 12]), row("dollarText", &[1, 12])), ("1 12".into(), "1 12".into()));
+        assert!(writes(12, "bahtText") && writes(12, "dollarText") && !writes(12, "custom"));
+        for format in FORMATS.iter().filter(|f| !matches!(**f, "none" | "bullet" | "koreanDigital2")) {
+            assert!([0, 1, 1000, u32::MAX].iter().all(|n| (1..60).contains(&format_number(*n, format).chars().count())), "{format}");
         }
     }
 
