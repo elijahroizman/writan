@@ -121,7 +121,38 @@ impl ItemKind {
     }
 }
 
-/// Small text over other text (Word's phonetic guides, `w:ruby`), centered over it.
+/// Where the narrower of a phonetic guide and the text under it goes in the width of the other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RubyAlign {
+    #[default]
+    Center,
+    Left,
+    Right,
+    /// Spread out, from edge to edge.
+    Letters,
+    /// Spread out, with half as much space at the ends as between letters.
+    Space,
+}
+
+impl RubyAlign {
+    /// The pieces `text`, `w` wide, is drawn in across `width`, each with its left edge.
+    pub fn place(self, text: &str, w: f64, width: f64) -> Vec<(f64, &str)> {
+        let (n, room) = (text.chars().count(), (width - w).max(0.0));
+        let (first, between) = match self {
+            RubyAlign::Left => return vec![(0.0, text)],
+            _ if room < 0.05 => return vec![(0.0, text)],
+            RubyAlign::Right => return vec![(room, text)],
+            RubyAlign::Letters if n > 1 => (0.0, room / (n - 1) as f64),
+            RubyAlign::Space if n > 1 => (room / (2 * n) as f64, room / n as f64),
+            _ => return vec![(room / 2.0, text)],
+        };
+        // (Letters in such text are all about as wide.)
+        let step = w / n as f64 + between;
+        text.char_indices().enumerate().map(|(k, (i, c))| (first + step * k as f64, &text[i..i + c.len_utf8()])).collect()
+    }
+}
+
+/// Small text over other text (Word's phonetic guides, `w:ruby`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ruby {
     /// The [`ItemKind::Atomic`] it's over, by its `inline`.
@@ -130,6 +161,7 @@ pub struct Ruby {
     pub style: StyleId,
     /// From the baseline of the text under it up to its own.
     pub raise: f64,
+    pub align: RubyAlign,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -429,7 +461,7 @@ impl ParaSpec {
         let (above, below) = self.frame_room();
         (above.to_bits(), below.to_bits()).hash(&mut h);
         for r in &self.rubies {
-            (r.inline, &r.text, r.style, r.raise.to_bits()).hash(&mut h);
+            (r.inline, &r.text, r.style, r.raise.to_bits(), r.align).hash(&mut h);
         }
         h.finish()
     }
@@ -1085,10 +1117,13 @@ fn pieces(ctx: &mut Ctx, spec: &ParaSpec) -> Vec<Piece> {
                     }
                     _ => can_break(item.end),
                 };
+                // One wider than the text under it takes its own width.
+                let over = spec.rubies.iter().find(|r| r.inline == *inline && item.end > item.start);
+                let guide = over.map_or(0.0, |r| ctx.width(r.style, &r.text));
                 out.push(Piece {
                     start: item.start,
                     end: item.end,
-                    width: ctx.width(*style, body),
+                    width: ctx.width(*style, body).max(guide),
                     trailing: if spaces > 0 { space_width(ctx, *style) * spaces as f64 } else { 0.0 },
                     kind: PieceKind::Atomic { text: shown.clone(), style: *style, inline: *inline },
                     break_after,

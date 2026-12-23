@@ -419,29 +419,23 @@ pub fn paint_line(ctx: &mut Ctx, p: &ParaBox, line: &crate::para::Line, x: f64, 
                 });
             }
             FragKind::Atomic { text, style, inline } => {
-                out.push(Item::Text {
-                    x: r(x + f.x),
-                    y: r(baseline),
-                    w: r(f.width),
-                    s: style.0,
-                    text: text.clone(),
-                    ws: 0.0,
-                    link: if ctx.styles.get(*style).link { links(&p.path, f.end) } else { None },
-                    rtl: f.rtl && !text.is_ascii(),
-                });
-                // Over the piece that holds the text, when it wraps.
-                if let Some(ruby) = p.spec.rubies.iter().find(|ruby| ruby.inline == *inline).filter(|_| f.end > f.start) {
-                    let w = ctx.width(ruby.style, &ruby.text);
-                    out.push(Item::Text {
-                        x: r(x + f.x + (f.width - w) / 2.0),
-                        y: r(baseline - ruby.raise),
-                        w: r(w),
-                        s: ruby.style.0,
-                        text: ruby.text.clone(),
-                        ws: 0.0,
-                        link: None,
-                        rtl: false,
-                    });
+                // A phonetic guide goes over the piece that holds the text, when it wraps.
+                let ruby = p.spec.rubies.iter().find(|ruby| ruby.inline == *inline).filter(|_| f.end > f.start);
+                let link = if ctx.styles.get(*style).link { links(&p.path, f.end) } else { None };
+                let mut add = |s: StyleId, text: &str, at: f64, y: f64, w: f64, link: Option<String>, rtl: bool| {
+                    out.push(Item::Text { x: r(x + f.x + at), y: r(y), w: r(w), s: s.0, text: text.to_string(), ws: 0.0, link, rtl });
+                };
+                let rtl = f.rtl && !text.is_ascii();
+                let Some(ruby) = ruby else {
+                    add(*style, text, 0.0, baseline, f.width, link, rtl);
+                    continue;
+                };
+                for (s, text, y) in [(*style, text, baseline), (ruby.style, &ruby.text, baseline - ruby.raise)] {
+                    let w = ctx.width(s, text);
+                    let pieces = ruby.align.place(text, w, f.width);
+                    let each = w / pieces.len() as f64;
+                    let link = link.as_ref().filter(|_| s == *style);
+                    pieces.into_iter().for_each(|(at, text)| add(s, text, at, y, each, link.cloned(), rtl && s == *style));
                 }
             }
             FragKind::Object { inline, height, depth } => {

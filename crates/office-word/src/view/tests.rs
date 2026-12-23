@@ -1194,6 +1194,79 @@ fn text_under_a_phonetic_guide_shows_at_its_own_size() {
 }
 
 #[test]
+fn a_phonetic_guide_goes_where_its_alignment_says() {
+    let run = |size: u32, t: &str| format!(r#"<w:r><w:rPr><w:sz w:val="{size}"/></w:rPr><w:t>{t}</w:t></w:r>"#);
+    let shown = |align: &str, guide: &str, base: &str| -> Vec<(String, f64, f64, f64)> {
+        let ruby = format!(
+            r#"<w:ruby><w:rubyPr><w:rubyAlign w:val="{align}"/></w:rubyPr><w:rt>{}</w:rt><w:rubyBase>{}</w:rubyBase></w:ruby>"#,
+            run(12, guide),
+            run(24, base)
+        );
+        let body = format!("<w:p>{}<w:r>{ruby}</w:r>{}</w:p>", run(24, "駅"), run(24, "前"));
+        let mut v = WordView::open(&markup_bytes(&body)).unwrap();
+        let mut host = FixedMeasurer::default();
+        let items = v.paint(&mut host, 0).items;
+        items.into_iter().filter_map(|i| if let Item::Text { text, x, w, y, .. } = i { Some((text, x, x + w, y)) } else { None }).collect()
+    };
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 0.05, "{a} {b}");
+    for align in ["left", "right", "center", "distributeLetter", "distributeSpace"] {
+        let all = shown(align, "とう", "東京都");
+        let (base, next) = (all[1].clone(), all[all.len() - 1].clone());
+        let guide = &all[2..all.len() - 1];
+        let (from, to) = (guide[0].1 - base.1, base.2 - guide[guide.len() - 1].2);
+        assert_eq!(
+            (base.0.as_str(), next.0.as_str(), guide.len()),
+            ("東京都", "前", if align.starts_with('d') { 2 } else { 1 }),
+            "{align}"
+        );
+        near(base.2, next.1);
+        match align {
+            "left" | "distributeLetter" => near(from, 0.0),
+            _ => assert!(from > 3.9, "{align}: {from}"),
+        }
+        match align {
+            "right" | "distributeLetter" => near(to, 0.0),
+            "left" => assert!(to > 4.0),
+            _ => near(from, to),
+        }
+        if align == "distributeSpace" {
+            near(guide[1].1 - guide[0].2, from * 2.0);
+        }
+    }
+    // One wider than its text makes room for itself, with the text in the middle.
+    let all = shown("center", "とうきょうとちょう", "都");
+    near(all[2].1 - all[0].2, 0.0);
+    near(all[3].1, all[2].2);
+    near(all[1].1 - all[2].1, all[2].2 - all[1].2);
+}
+
+#[test]
+fn text_has_words_shadow_and_glow() {
+    let w14 = r#"xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml""#;
+    let run = |effects: &str| format!("<w:p><w:r><w:rPr><w:outline/>{effects}</w:rPr><w:t>Hollow</w:t></w:r></w:p>");
+    let shadow = format!(
+        r#"<w14:shadow {w14} w14:blurRad="38100" w14:dist="19050" w14:dir="5400000" w14:sx="100000" w14:sy="100000"><w14:srgbClr w14:val="000000"><w14:alpha w14:val="60000"/></w14:srgbClr></w14:shadow>"#
+    );
+    let glow = format!(r#"<w14:glow {w14} w14:rad="63500"><w14:schemeClr w14:val="accent1"/></w14:glow>"#);
+    let none = format!(r#"<w14:shadow {w14} w14:blurRad="0" w14:dist="0" w14:dir="0"><w14:srgbClr w14:val="000000"/></w14:shadow>"#);
+    let style = |effects: &str| {
+        let mut v = WordView::open(&markup_bytes(&run(effects))).unwrap();
+        let mut host = FixedMeasurer::default();
+        let items = v.paint(&mut host, 0).items;
+        let Some(Item::Text { s, .. }) = items.iter().find(|i| matches!(i, Item::Text { .. })) else { panic!() };
+        v.new_styles()[*s as usize].clone()
+    };
+    // 4 px of blur, 2 px straight down, and 60% of what's under it showing through.
+    let shadows = style(&shadow).shadows;
+    let [(x, y, blur, color)] = &shadows[..] else { panic!("{shadows:?}") };
+    assert_eq!((*x, *y, *blur), (0.0, 2.0, 4.0));
+    assert!(color.contains("0.4"), "{color}");
+    let shadows = style(&glow).shadows;
+    assert!(shadows.len() == 2 && shadows.iter().all(|s| (s.0, s.1) == (0.0, 0.0) && (s.2 - 6.67).abs() < 0.01), "{shadows:?}");
+    assert!(style(&none).shadows.is_empty() && style(&(shadow + &glow)).shadows.len() == 3);
+}
+
+#[test]
 fn any_selected_equation_opens_in_the_latex_editor() {
     math_font();
     let m = "http://schemas.openxmlformats.org/officeDocument/2006/math";
@@ -3835,6 +3908,69 @@ fn page_numbers_can_have_the_chapters_number_in_front() {
     v.index_styles(None);
     assert!(v.labels.values().any(|l| l == "2 — Chapter"));
     assert_eq!(v.chapter(1), Some("2.".to_string()));
+}
+
+#[test]
+fn a_header_shows_a_headings_number_and_place_as_its_switches_say() {
+    let level = |i: u32, text: &str| {
+        format!(
+            r#"<w:lvl w:ilvl="{i}"><w:start w:val="1"/><w:numFmt w:val="{}"/><w:lvlText w:val="{text}"/></w:lvl>"#,
+            ["decimal", "lowerLetter"][i as usize]
+        )
+    };
+    let head = |style: &str, text: &str| format!(r#"<w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#);
+    let page = r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#;
+    let sect = r#"<w:sectPr><w:headerReference w:type="default" r:id="rIdHead"/><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>"#;
+    let body = [
+        head("Part", "one part"),
+        head("Clause", "first clause"),
+        head("Clause", "second clause"),
+        page.into(),
+        "<w:p/>".into(),
+        sect.into(),
+    ]
+    .concat();
+    let mut pkg = office_core::opc::Package::read(&super::layout_tests::with_header(
+        &markup_bytes(&body),
+        &[
+            r"STYLEREF Part \n",
+            r"STYLEREF Part \n \t",
+            r"STYLEREF Clause \w \l",
+            r"STYLEREF Clause \n \p",
+            r"STYLEREF Part \p",
+            r"STYLEREF Part \* Upper",
+            r"STYLEREF Part \* Caps",
+        ],
+    ))
+    .unwrap();
+    let numbering = format!(
+        r#"<w:numbering xmlns:w="{0}"><w:abstractNum w:abstractNumId="0">{1}{2}</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#,
+        ns::W,
+        level(0, "Section %1."),
+        level(1, "(%2)")
+    );
+    let main = "word/document.xml";
+    let mut rels = pkg.rels(main).unwrap();
+    rels.add("http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering", "numbers.xml", false);
+    pkg.put_rels(main, &rels);
+    pkg.put("word/numbers.xml", numbering.into_bytes(), "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml");
+    let styles = String::from_utf8(pkg.part("word/styles.xml").unwrap().to_vec()).unwrap();
+    let own = |name: &str, level: u32| {
+        format!(
+            r#"<w:style w:type="paragraph" w:styleId="{name}"><w:name w:val="{name}"/><w:pPr><w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="1"/></w:numPr></w:pPr></w:style>"#
+        )
+    };
+    pkg.replace("word/styles.xml", styles.replacen("</w:styles>", &(own("Part", 0) + &own("Clause", 1) + "</w:styles>"), 1).into_bytes())
+        .unwrap();
+    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    let mut host = FixedMeasurer::default();
+    v.layout(&mut host);
+    let header = |v: &WordView, page: usize| -> Vec<String> {
+        let parts: Vec<PagePart> = v.pages[page].parts().collect();
+        v.style_refs(0, &parts, usize::MAX).into_iter().map(|r| r.1).collect()
+    };
+    assert_eq!(header(&v, 0), ["Section 1", "1", "Section 1.(b)", "(a) below", "below", "ONE PART", "One Part"]);
+    assert_eq!(header(&v, 1)[3..5], ["(b) above", "above"]);
 }
 
 #[test]
