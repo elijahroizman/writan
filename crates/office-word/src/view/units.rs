@@ -3,6 +3,7 @@
 //! section with something that floats or with columns of different widths, it places each block in
 //! the column that's being filled, clear of what's on that page ([`Sheet`]).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use office_core::model::{Block, Body, Inline, Table};
@@ -456,6 +457,16 @@ impl Sheet {
         self.placed.iter().any(|w| w.key.0 != k && w.gaps.iter().any(|g| g.meets(across, (c.y, y))))
     }
 
+    /// What's in the way of block `k` in this column. (Its own drawings are in its layout already, and don't
+    /// move it or its drop cap.)
+    fn others(&self, k: usize) -> Cow<'_, [Gap]> {
+        let own = |w: &InWay| w.key.0 == k && OWNS.contains(&w.key.1);
+        if !self.placed.iter().any(own) {
+            return Cow::Borrowed(&self.gaps);
+        }
+        self.placed.iter().filter(|w| !own(w)).flat_map(|w| &w.gaps).map(|g| self.column.gap(g)).collect()
+    }
+
     /// What the blocks before `k` put in the way.
     fn before(&self, k: usize) -> Vec<Gap> {
         let earlier = |w: &&InWay| w.key.0 < k || w.key.0 == usize::MAX;
@@ -872,7 +883,7 @@ impl UnitStream {
         let mut ctx = Ctx { host, measure, styles };
         match &mut blocks[b] {
             BlockBox::Para(p) => {
-                floats::go_on(&mut ctx, cache, p, line, spot.is_some_and(|s| s.text), column.top, column.width, &s.gaps);
+                floats::go_on(&mut ctx, cache, p, line, spot.is_some_and(|s| s.text), column.top, column.width, &s.others(b));
                 let p = &blocks[b];
                 self.own_drawings(p, b, line, from);
             }
@@ -1029,13 +1040,10 @@ impl UnitStream {
         let WordView { sections, measure, styles, cache, .. } = view;
         let flow = &mut sections[si].flow;
         let mut ctx = Ctx { host, measure, styles };
-        // (Its own drawings are in its layout already, and don't move it or its drop cap.)
-        let own = |w: &InWay| w.key.0 == k && OWNS.contains(&w.key.1);
-        let others: Option<Vec<Gap>> =
-            s.placed.iter().any(own).then(|| s.placed.iter().filter(|w| !own(w)).flat_map(|w| &w.gaps).map(|g| column.gap(g)).collect());
+        let gaps = s.others(k);
         // (A table that can't float in its own place goes in the text.)
         let start = if float.is_some() { bottom.map(|b| b.0) } else { start };
-        floats::place(&mut ctx, cache, &mut flow.blocks, k, start, larger, others.as_ref().unwrap_or(&s.gaps), float, column.width);
+        floats::place(&mut ctx, cache, &mut flow.blocks, k, start, larger, &gaps, float, column.width);
         flow.may_float |= floats::any(std::slice::from_ref(&flow.blocks[k]));
         self.push_units(view, si, k, ids);
         let body = doc_blocks(&view.doc);

@@ -264,11 +264,25 @@ pub struct Border {
 /// The picture a page's border is made of, by name, when it isn't lines, and how wide that is.
 pub fn art(el: &Element) -> Option<(&str, f64)> {
     let name = el.attr_ns(ns::W, "val")?;
-    let lines = ["dash", "dot", "thick", "thin", "threeD"].iter().any(|l| name.starts_with(l))
-        || matches!(name, "nil" | "none" | "single" | "double" | "triple" | "wave" | "doubleWave" | "outset" | "inset" | "custom");
-    // In points, not eighths of one.
-    let size = el.attr_ns(ns::W, "sz").and_then(|v| v.parse::<f64>().ok()).unwrap_or(12.0).clamp(4.0, 31.0);
-    (!lines).then_some((name, size * 96.0 / 72.0))
+    (!is_line(name)).then(|| (name, art_size(el)))
+}
+
+/// Whether a border by this name is made of lines.
+pub fn is_line(name: &str) -> bool {
+    ["dash", "dot", "thick", "thin", "threeD"].iter().any(|l| name.starts_with(l))
+        || matches!(name, "nil" | "none" | "single" | "double" | "triple" | "wave" | "doubleWave" | "outset" | "inset")
+}
+
+/// How wide the pictures of a page's border are, in pixels: the file has it in points, not in eighths of one.
+pub fn art_size(el: &Element) -> f64 {
+    el.attr_ns(ns::W, "sz").and_then(|v| v.parse::<f64>().ok()).unwrap_or(12.0).clamp(4.0, 31.0) * 96.0 / 72.0
+}
+
+/// The relationships of the document's own pictures along a side of the page's border: the side's, and those
+/// of the corners it starts and ends with.
+pub fn own_art(el: &Element) -> [Option<&str>; 3] {
+    let id = |keys: [&str; 2]| keys.iter().find_map(|k| el.attr_ns(ns::R, k));
+    [el.attr_ns(ns::R, "id"), id(["topLeft", "bottomLeft"]), id(["topRight", "bottomRight"])]
 }
 
 impl Border {

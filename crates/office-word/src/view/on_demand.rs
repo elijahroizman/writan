@@ -173,7 +173,7 @@ pub fn needed(doc: &Document) -> bool {
 /// Whether the section that `inside` of an element ends has pictures around its pages.
 fn framed(el: Option<&Element>, inside: &str) -> bool {
     let borders = el.and_then(|e| e.path(ns::W, &[inside, "sectPr", "pgBorders"]));
-    borders.is_some_and(|b| b.elements().any(|side| super::extras::art(side).is_some()))
+    borders.is_some_and(|b| b.elements().any(|side| super::extras::art(side).is_some() || super::extras::own_art(side) != [None; 3]))
 }
 
 fn any(blocks: &[Block]) -> bool {

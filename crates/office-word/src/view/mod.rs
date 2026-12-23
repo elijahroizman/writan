@@ -2159,9 +2159,17 @@ impl WordView {
         for (i, (name, edge, inward, margin)) in sides.into_iter().enumerate() {
             let b = el.child(ns::W, name);
             lines[i] = b.and_then(|b| resolve::border_line(&extras::Border::read(b)));
-            if let (Some(line), Some((name, size))) = (&mut lines[i], b.and_then(extras::art)) {
-                line.width = size;
-                art[i] = Some(border_art::Art { name: name.to_string(), size, color: line.color.clone() });
+            if let Some(b) = b {
+                let (named, own) = (extras::art(b).map(|a| a.0), extras::own_art(b).map(|id| self.border_picture(id?)));
+                if named.is_some() || own.iter().any(Option::is_some) {
+                    // (Its corners can be pictures when it's lines itself.)
+                    let color = lines[i].as_ref().map_or_else(|| "#000000".into(), |l| l.color.clone());
+                    let size = extras::art_size(b);
+                    if named.is_some() || own[0].is_some() {
+                        lines[i] = Some(flow::BorderLine { width: size, color: color.clone(), style: "solid" });
+                    }
+                    art[i] = Some(border_art::Art { name: named.unwrap_or_default().to_string(), size, color, own });
+                }
             }
             let points = b.filter(|_| lines[i].is_some()).and_then(|b| b.attr_ns(ns::W, "space")).and_then(|v| v.parse::<f64>().ok());
             let space = points.unwrap_or(0.0).clamp(0.0, 31.0) * 96.0 / 72.0 + lines[i].as_ref().map_or(0.0, |l| l.width / 2.0);
@@ -2181,13 +2189,25 @@ impl WordView {
                 }
             }
         }
-        for (i, l) in lines.iter().enumerate().filter(|(i, _)| art[*i].is_none()) {
+        let lined = |a: &border_art::Art| a.name.is_empty() && a.own[0].is_none();
+        for (i, l) in lines.iter().enumerate().filter(|(i, _)| art[*i].as_ref().is_none_or(lined)) {
             let Some(l) = l else { continue };
             let (x1, y1, x2, y2) = if i % 2 == 0 { (x0, at[i], x1, at[i]) } else { (at[i], y0, at[i], y1) };
             let r = display::r;
             out.push(Item::Line { x1: r(x1), y1: r(y1), x2: r(x2), y2: r(y2), color: l.color.clone(), w: r(l.width), dash: l.style });
         }
         Some((out, el.attr_ns(ns::W, "zOrder") != Some("back")))
+    }
+
+    /// A picture of the document's own that a page's border is made of, by its relationship: its file, and
+    /// how many times as wide as high it is.
+    fn border_picture(&self, id: &str) -> Option<(String, f64)> {
+        let pkg = self.doc.package.as_ref()?;
+        let main = pkg.main_part().ok()?;
+        let media = pkg.target(&main, pkg.rels_shared(&main).ok()?.get(id)?)?;
+        let size = commands::image_size(pkg.part(&media).ok()?);
+        let ratio = size.filter(|s| s.0 > 0 && s.1 > 0).map_or(1.0, |s| f64::from(s.0) / f64::from(s.1));
+        Some((media, ratio.clamp(0.05, 20.0)))
     }
 
     /// Bumps whenever pagination (`self.pages`) is recomputed.

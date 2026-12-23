@@ -1493,6 +1493,7 @@ impl WordResolver<'_> {
             floats: false,
             around: Vec::new(),
             columns: Vec::new(),
+            stays: Vec::new(),
             rubies,
         };
         let mut keep = Keep {
