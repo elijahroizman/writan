@@ -80,6 +80,8 @@ export interface Peer {
   /** For an AI agent: the person whose app it joined through. `name` already says so (“Yoav’s
    * Claude”), except for this app's own agents, which are just “Claude” here. */
   owner?: string
+  /** For an AI agent: that person’s client id, from the relay. One in an older Writan doesn’t say. */
+  person?: string
 }
 
 /** Where someone else is in a document: what their engine's `presence` gave. */
@@ -262,14 +264,25 @@ export function colorFor(client: string) {
 const nameOf = (peer: Peer) => peer.name || 'Someone'
 
 /** Numbers those with the same name as they join, this copy's own first. A number stays for as long
- * as its owner is listed, here or away, and then it's free again. */
+ * as its owner is listed, here or away, and then it's free again. An agent's name has its person's
+ * number: “Lee (2)’s Claude”. */
 export function numbered(share: Share): Record<string, { name: string; n: number }> {
-  const listed = new Map([...share.peers, ...(share.away ?? [])].map((p) => [p.client, nameOf(p)]))
-  const used = new Set(share.you ? [`1 ${nameOf(share.you)}`] : [])
+  const all = [...share.peers, ...(share.away ?? [])]
+  const people = numberedAs(share, new Map(all.filter((p) => !p.agent).map((p) => [p.client, nameOf(p)])))
+  const agentName = (p: Peer) => {
+    const person = p.person ? people[p.person] : undefined
+    const whose = `${p.owner}’s `
+    return person && person.n > 1 && p.name.startsWith(whose) ? `${withNumber(person)}’s ${p.name.slice(whose.length)}` : nameOf(p)
+  }
+  return { ...people, ...numberedAs(share, new Map(all.filter((p) => p.agent).map((p) => [p.client, agentName(p)])), people) }
+}
+
+function numberedAs(share: Share, listed: Map<string, string>, others: Record<string, { name: string; n: number }> = {}) {
+  const used = new Set([...(share.you ? [`1 ${nameOf(share.you)}`] : []), ...Object.values(others).map((o) => `${o.n} ${o.name}`)])
   const numbers: Record<string, { name: string; n: number }> = {}
   for (const [client, name] of listed) {
     const now = share.numbers?.[client]
-    if (now?.name !== name) continue
+    if (now?.name !== name || used.has(`${now.n} ${name}`)) continue
     numbers[client] = now
     used.add(`${now.n} ${name}`)
   }
@@ -283,10 +296,12 @@ export function numbered(share: Share): Record<string, { name: string; n: number
   return numbers
 }
 
+const withNumber = ({ name, n }: { name: string; n: number }) => (n > 1 ? `${name} (${n})` : name)
+
 /** Someone's name in the list of people, told apart from others with the same: “Lee (2)”. */
 export function shownName(share: Share, peer: Peer): string {
-  const n = share.numbers?.[peer.client]?.n ?? 1
-  return n > 1 ? `${nameOf(peer)} (${n})` : nameOf(peer)
+  const known = share.numbers?.[peer.client]
+  return known ? withNumber(known) : nameOf(peer)
 }
 
 /** Who keeps the file of a tab following someone else's shared document, while it follows. */

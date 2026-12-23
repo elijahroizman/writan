@@ -248,6 +248,26 @@ impl Session {
         })
     }
 
+    /// The client id of the person an agent joined through: whoever has the seat it came with, here
+    /// or, while they reconnect, gone. The others get this and never the seat, which is a secret.
+    fn person_of(&self, agent: &str) -> Option<&str> {
+        let Some(seat) = &self.claimed_clients.get(agent)?.seat else {
+            // From the host's computer.
+            return self.host_client.as_deref();
+        };
+        let here = self.members.iter().map(|m| (&m.client, &m.agent));
+        let gone = self.gone.iter().map(|g| (&g.client, &g.agent));
+        // The latest, in case they came back as a new copy.
+        here.rev()
+            .chain(gone.rev())
+            .filter(|(_, agent)| agent.is_none())
+            .map(|(client, _)| client.as_str())
+            .find(|c| {
+                let claim = self.claimed_clients.get(*c);
+                claim.is_some_and(|c| c.seat.as_ref() == Some(seat))
+            })
+    }
+
     /// Forgets what a connection that's gone still had held back.
     fn let_go(&mut self, conn: ConnId) {
         if let Some(held) = &mut self.held {
@@ -433,6 +453,9 @@ struct Peer<'a> {
     agent: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     owner: Option<&'a str>,
+    /// For an agent: its person's client id, as the relay knows it (`Session::person_of`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    person: Option<&'a str>,
     presence: Option<&'a RawValue>,
 }
 
@@ -456,6 +479,9 @@ struct Join<'a> {
     agent: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     owner: Option<&'a str>,
+    /// As in `Peer`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    person: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -554,8 +580,8 @@ fn leave(client: &str) -> Utf8Bytes {
     json(&Leave { t: "leave", client })
 }
 
-/// A member as a `join`, which takes the place of what the others had for them.
-fn rejoin(m: &Member) -> Utf8Bytes {
+/// A member as a `join`, which takes the place of anything the others had for them.
+fn join_of(session: &Session, m: &Member) -> Utf8Bytes {
     json(&Join {
         t: "join",
         client: &m.client,
@@ -564,6 +590,7 @@ fn rejoin(m: &Member) -> Utf8Bytes {
         host: m.host,
         agent: m.agent.as_deref(),
         owner: m.owner.as_deref(),
+        person: m.agent.as_ref().and_then(|_| session.person_of(&m.client)),
     })
 }
 
@@ -1256,6 +1283,7 @@ impl Relay {
                     host: m.host,
                     agent: m.agent.as_deref(),
                     owner: m.owner.as_deref(),
+                    person: m.agent.as_ref().and_then(|_| session.person_of(&m.client)),
                     presence: m.presence.as_deref(),
                 })
                 .collect(),
@@ -1278,17 +1306,7 @@ impl Relay {
             )),
             None => out.push(Outgoing::Send(conn, Utf8Bytes::from(welcome_header))),
         }
-        let join = json(&Join {
-            t: "join",
-            client: &hello.client,
-            name: &hello.name,
-            color: &color,
-            host,
-            agent: hello.agent.as_deref(),
-            owner: owner.as_deref(),
-        });
-        broadcast(session, None, &join, &mut out);
-        session.members.push(Member {
+        let member = Member {
             conn,
             client: hello.client.clone(),
             name: hello.name,
@@ -1297,7 +1315,9 @@ impl Relay {
             agent: hello.agent,
             owner,
             presence: None,
-        });
+        };
+        broadcast(session, None, &join_of(session, &member), &mut out);
+        session.members.push(member);
         self.conns.get_mut(&conn).expect("connected").joined = Some(Joined {
             client: hello.client,
             host,
@@ -1421,12 +1441,13 @@ impl Relay {
         let Some(session) = self.sessions.get_mut(&c.session) else {
             return vec![error(conn, "no-session", "The session has ended.")];
         };
-        let Some(m) = session.members.iter_mut().find(|m| m.conn == conn) else {
+        let Some(i) = session.members.iter().position(|m| m.conn == conn) else {
             return Vec::new();
         };
+        let m = &mut session.members[i];
         m.name = r.name;
         m.owner = owner_of(m.agent.as_deref(), r.owner.as_deref());
-        let join = rejoin(m);
+        let join = join_of(session, &session.members[i]);
         let mut out = Vec::new();
         broadcast(session, Some(conn), &join, &mut out);
         out
@@ -2288,6 +2309,46 @@ mod tests {
             assert_eq!(to(&out, conn)[0]["t"], "welcome");
         }
         r
+    }
+
+    #[test]
+    fn an_agent_comes_with_its_persons_client_and_never_their_seat() {
+        let mut r = two_lees(Policy::Registered);
+        // One of the host's own, which has no seat.
+        let out = join(&mut r, 5, &hello_as("hosts", "Host", Some("claude")));
+        assert_eq!(to(&out, 4)[0]["person"], "host");
+        // The other Lee's says it's the first's: only the name is its own to choose.
+        r.connect_guest(6, S, Some("s2".into()));
+        let out = r.handle(6, &hello_as("others", "Lee", Some("claude")));
+        assert_eq!(to(&out, 1)[0]["person"], "other");
+        let out = r.handle(6, r#"{"t":"rename","name":"Claude","owner":"Ada"}"#);
+        assert_eq!(to(&out, 1)[0]["person"], "other");
+        // Its person's connection drops, and someone joins meanwhile.
+        r.disconnect(4);
+        r.let_in(S, "s3", "Dana");
+        r.connect_guest(7, S, Some("s3".into()));
+        let out = r.handle(7, &hello_as("dana", "Dana", None));
+        let people: Vec<(Value, Value)> = to(&out, 7)[0]["peers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| (p["client"].clone(), p["person"].clone()))
+            .collect();
+        let expected = [
+            (json!("host"), Value::Null),
+            (json!("lee"), Value::Null),
+            (json!("lees"), json!("lee")),
+            (json!("hosts"), json!("host")),
+            (json!("others"), json!("other")),
+        ];
+        assert_eq!(people, expected);
+        for o in &out {
+            if let Outgoing::Send(_, text) = o {
+                assert!(!["\"s1\"", "\"s2\"", "\"s3\""]
+                    .iter()
+                    .any(|s| text.contains(s)));
+            }
+        }
     }
 
     fn remove(client: &str) -> String {

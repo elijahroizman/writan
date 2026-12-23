@@ -232,7 +232,7 @@ The app calls `collab_remove`, which also turns away the guest's agents that sti
 
 A guest who dials with a removed seat gets the error `removed`, not `no-seat`. Their tab stays, as an unsaved copy with everything they typed, and the bar says whether some of it wasn't sent. To come back they need the new code and to be let in, which gives them another seat.
 
-A client id is the guest's own choice, and so are the name and agent it shows. So the host's list says who someone says they are, and removing goes by the seat behind it. To tell two people with one name apart, the relay gives out colors against everyone with a seat, here or away, and the page numbers them as they join: “Lee”, “Lee (2)” (`numbered` in `state.ts`). An agent only says its person's name, so with two of them the question says “the person behind Lee’s Claude”.
+A client id is the guest's own choice, and so are the name and agent it shows. So the host's list says who someone says they are, and removing goes by the seat behind it. To tell two people with one name apart, the relay gives out colors against everyone with a seat, here or away, and the page numbers them as they join: “Lee”, “Lee (2)” (`numbered` in `state.ts`). An agent only says its person's name, so the relay adds that person's client id (`person`, from the seat it came with: `person_of` in `relay.rs`), and the page shows “Lee (2)’s Claude”. The seat itself is never sent. A relay in an older Writan doesn't say, and with two people of that name the question is then about “the person behind Lee’s Claude”.
 
 ## When sharing stops
 
