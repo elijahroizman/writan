@@ -595,6 +595,43 @@ try {
     const mainThread = summarizeMainThread({ open: openMT, ...phases })
     console.log(JSON.stringify({ type, file, appMs, firstPaintMs, fullLayoutMs, ...rest, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'docx-drawings') {
+    // A document with text boxes that have gradients and shadows: opening it, typing in a box, and
+    // moving one. (A build that can't edit boxes types in the text under them instead, which says
+    // nothing about typing in a box: it answers no key times, and `inBox` is null.)
+    const file = target ?? `${root}generated/drawings-document.docx`
+    await resetProbe(page)
+    await watchWordPaint(page)
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .docx-page-content span', { timeout: 30000 })
+    await page.waitForFunction(() => window.__docxEditor && !window.__docxEditor.progressive, null, { timeout: 30000 })
+    const firstPaintMs = await wordPaintMs(page)
+    const openMT = await finishProbe(page)
+    const words = page.getByText('Note 1:').first()
+    await words.waitFor()
+    const at = await words.boundingBox()
+    await page.mouse.click(at.x + 4, at.y + at.height / 2)
+    const text = 'Typed in the box while it is measured. '
+    const keys = await wordTyping(page, text)
+    const inBox = await page.evaluate(() => window.__docxEditor.state.textBox ?? null)
+    if (inBox === false) failures.push('the click didn’t go in the box')
+    const moves = await page.evaluate(async () => {
+      const e = window.__docxEditor
+      if (e.state.textBox === undefined) return null
+      e.run({ cmd: 'leaveTextBox' })
+      const runs = []
+      for (let i = 0; i < 10; i++) {
+        const [n, x, y, w, h] = e.overlay.drawing
+        const t = performance.now()
+        e.run({ cmd: 'placeDrawing', page: n, x: x - 5, y: y + 4, w, h })
+        runs.push(performance.now() - t)
+        await new Promise((r) => setTimeout(r, 0))
+      }
+      return runs.sort((a, b) => a - b)[5]
+    })
+    const mainThread = summarizeMainThread({ open: openMT })
+    console.log(JSON.stringify({ type, file, appMs, firstPaintMs, boxKeyMs: inBox === null ? null : keys[Math.floor(keys.length / 2)], boxKeyP95Ms: inBox === null ? null : keys[Math.floor(keys.length * 0.95)], moveMs: moves, inBox, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
   } else if (type === 'docx-typing') {
     await open(page, target ?? `${root}generated/table-document.docx`)
     const content = page.locator('.docx-page-content').first()

@@ -5,9 +5,11 @@
 
 mod agents;
 mod border_art;
+mod box_text;
 mod collab;
 mod commands;
 mod comments;
+mod drawing_edit;
 mod drawings;
 pub mod extras;
 mod fields;
@@ -30,6 +32,7 @@ mod vml;
 use std::collections::HashMap;
 
 use office_core::model::{Block, Body, Document, Inline, Paragraph};
+use office_core::sort::sort_by;
 use office_core::xml::ns;
 use office_core::{Compiler, Docx};
 use office_engine::display::{self, Item, Objects};
@@ -48,6 +51,7 @@ use crate::{word, StoryKind, Words};
 pub(crate) use commands::same_block;
 pub use commands::{image_size, BorderScope, LinkedCell, Move, TableOp, Toggle, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
 pub(crate) use comments::unmark;
+pub use drawing_edit::{DrawingBox, DrawingId, DrawingKind};
 use extras::Extras;
 pub use fields::FieldsUpdated;
 use resolve::{emu_px, PageFields, WordResolver};
@@ -61,6 +65,9 @@ pub enum StoryId {
     Story(usize),
     /// A footnote or endnote: its index in the layer's `notes`.
     Note(usize),
+    /// The text of a box: its place in the view's list of the ones opened (see [`box_text`]). A change to it
+    /// is one to the story it's in.
+    Box(u32),
 }
 
 /// One change, for undo.
@@ -140,8 +147,10 @@ pub struct Page {
     /// Where the body's text starts on the page.
     pub body_x: f64,
     pub body_y: f64,
-    /// The table header rows shown again above the body's text, as (flow y, height).
+    /// The table header rows shown again above the body's text, as (flow y, height), and how much further down than
+    /// the room for text starts they are, below something that floats there.
     pub repeat: Option<(f64, f64)>,
+    pub lead: f64,
     pub header: Option<usize>,
     pub footer: Option<usize>,
     /// The footnotes on this page, in order: those continuing from the page before, then those
@@ -177,6 +186,7 @@ pub struct PagePart {
     pub body_y: f64,
     pub content_bottom: f64,
     pub repeat: Option<(f64, f64)>,
+    pub lead: f64,
     pub notes_bottom: f64,
     pub column: u32,
     /// Its footnotes and endnotes: where they are in the page's lists, from and to.
@@ -187,8 +197,8 @@ pub struct PagePart {
 
 impl PagePart {
     /// Where it starts on the page, with the header rows it repeats.
-    fn band(&self) -> f64 {
-        self.body_y - self.repeat.map_or(0.0, |(_, height)| height)
+    pub(crate) fn band(&self) -> f64 {
+        self.body_y - self.repeat.map_or(0.0, |(_, height)| height) - self.lead
     }
 }
 
@@ -212,11 +222,25 @@ impl Shown {
 impl Page {
     /// The page's own stretch: the first column of its section at the top.
     fn part(&self) -> PagePart {
-        let Page { section, top, bottom, body_x, body_y, content_bottom, repeat, notes_bottom, column, endnotes_y, .. } = *self;
+        let Page { section, top, bottom, body_x, body_y, content_bottom, repeat, lead, notes_bottom, column, endnotes_y, .. } = *self;
         let first = self.more.first();
         let footnotes = (0, first.map_or(self.footnotes.len() as u32, |m| m.footnotes.0));
         let endnotes = (0, first.map_or(self.endnotes.len() as u32, |m| m.endnotes.0));
-        PagePart { section, top, bottom, body_x, body_y, content_bottom, repeat, notes_bottom, column, footnotes, endnotes, endnotes_y }
+        PagePart {
+            section,
+            top,
+            bottom,
+            body_x,
+            body_y,
+            content_bottom,
+            repeat,
+            lead,
+            notes_bottom,
+            column,
+            footnotes,
+            endnotes,
+            endnotes_y,
+        }
     }
 
     /// Every stretch of a section on the page, from the top down and left to right.
@@ -311,6 +335,13 @@ pub struct WordView {
     pub(crate) caret_near: Option<(usize, f64)>,
     /// See `index_styles`.
     pub(crate) style_index: style_ref::StyleRefs,
+    /// The drawing selected last (see [`drawing_edit`]).
+    pub(crate) picked: Option<DrawingId>,
+    /// The box whose text is being edited, and every one that was, which undo goes back to.
+    pub(crate) open: Option<box_text::OpenBox>,
+    pub(crate) box_places: Vec<box_text::BoxPlace>,
+    /// Where the open box's text was last found: its page, and where the text starts there.
+    last_area: Option<(usize, f64, f64)>,
     /// The click a drag carries on from.
     pub(crate) pressed: Option<pos::Press>,
     pub(crate) saved: u64,
@@ -648,7 +679,7 @@ impl StoryCache {
         let tick = self.next_tick();
         if self.headers.len() >= MAX_HEADER_STORY_CACHE && !self.headers.contains_key(&key) {
             let mut ticks: Vec<u64> = self.headers.values().map(|e| e.last_used).collect();
-            ticks.sort_unstable();
+            sort_by(&mut ticks, Ord::cmp);
             let cutoff = ticks[ticks.len() / 2];
             self.headers.retain(|_, e| e.last_used > cutoff);
             if self.headers.len() >= MAX_HEADER_STORY_CACHE {
@@ -662,7 +693,7 @@ impl StoryCache {
         let tick = self.next_tick();
         if self.notes.len() >= MAX_NOTE_STORY_CACHE && !self.notes.contains_key(&key) {
             let mut ticks: Vec<u64> = self.notes.values().map(|(_, t)| *t).collect();
-            ticks.sort_unstable();
+            sort_by(&mut ticks, Ord::cmp);
             let cutoff = ticks[ticks.len() / 2];
             self.notes.retain(|_, (_, t)| *t > cutoff);
             if self.notes.len() >= MAX_NOTE_STORY_CACHE {
@@ -807,6 +838,16 @@ pub struct Overlay {
     /// A selected picture: (page, x, y, width, height).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<(usize, f64, f64, f64, f64)>,
+    /// A selected drawing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drawing: Option<DrawingBox>,
+    /// The box whose text is being edited.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editing: Option<DrawingBox>,
+    /// Where that text is turned: its box if it weren't, and by how many degrees it is. The caret and the
+    /// selection are as if it weren't.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turned: Option<(f64, f64, f64, f64, f64)>,
     /// Marked text: (page, x, y, width, height, set, id).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<(usize, f64, f64, f64, f64, String, String)>,
@@ -881,6 +922,10 @@ impl WordView {
             goal_x: None,
             caret_near: None,
             style_index: Default::default(),
+            picked: None,
+            open: None,
+            box_places: Vec::new(),
+            last_area: None,
             pressed: None,
             saved: 0,
             stale: true,
@@ -959,6 +1004,7 @@ impl WordView {
             },
             StoryId::Story(i) => word(&self.doc).and_then(|w| w.headers.get(i)).map(|s| s.blocks.as_slice()).unwrap_or(&[]),
             StoryId::Note(i) => word(&self.doc).and_then(|w| w.notes.get(i)).map(|n| n.blocks.as_slice()).unwrap_or(&[]),
+            StoryId::Box(_) => self.box_blocks(),
         }
     }
 
@@ -981,6 +1027,7 @@ impl WordView {
                 self.pagination_cache.endnotes = None;
                 self.story_cache.invalidate_note(i);
             }
+            StoryId::Box(_) => {}
         }
         match story {
             StoryId::Body => match &mut self.doc.body {
@@ -989,6 +1036,7 @@ impl WordView {
             },
             StoryId::Story(i) => &mut crate::word_mut(&mut self.doc).headers[i].blocks,
             StoryId::Note(i) => &mut crate::word_mut(&mut self.doc).notes[i].blocks,
+            StoryId::Box(_) => &mut self.open.as_mut().expect("the box being edited").blocks,
         }
     }
 
@@ -1027,6 +1075,7 @@ impl WordView {
         if !self.stale && !force {
             return;
         }
+        self.follow_box();
         self.stale = false;
         self.revision += 1;
         self.boxes.clear();
@@ -1627,9 +1676,9 @@ impl WordView {
 
     /// Cached height of a header or footer story at `width`, laid out once per `(story, width)`
     /// and reused across body edits and repaginations.
-    pub(crate) fn story_height_cached(&mut self, host: &mut dyn Measurer, story: Option<usize>, width: f64) -> f64 {
+    pub(crate) fn story_height_cached(&mut self, host: &mut dyn Measurer, story: Option<usize>, si: usize) -> f64 {
         let Some(i) = story else { return 0.0 };
-        let key = (i, width.to_bits());
+        let key = self.story_key(i, si);
         let tick = self.story_cache.next_tick();
         if let Some(entry) = self.story_cache.headers.get_mut(&key) {
             entry.last_used = tick;
@@ -1639,7 +1688,7 @@ impl WordView {
         {
             self.story_cache.header_misses += 1;
         }
-        let Some((flow, dynamic)) = self.lay_story(host, i, width, ANY_PAGE) else { return 0.0 };
+        let Some((flow, dynamic)) = self.lay_story(host, i, si, ANY_PAGE) else { return 0.0 };
         let height = flow.height;
         let static_flow = (!dynamic).then(|| std::sync::Arc::new(flow));
         self.story_cache.insert_header(key, height, static_flow);
@@ -1651,14 +1700,14 @@ impl WordView {
         &mut self,
         host: &mut dyn Measurer,
         story: Option<usize>,
-        width: f64,
+        si: usize,
         parts: &[PagePart],
         placed: usize,
     ) -> f64 {
-        let Some(i) = story.filter(|&i| self.style_index.has(i)) else { return self.story_height_cached(host, story, width) };
+        let Some(i) = story.filter(|&i| self.style_index.has(i)) else { return self.story_height_cached(host, story, si) };
         let styles = self.style_refs(i, parts, placed);
         let mut h = fingerprint::Fnv::default();
-        std::hash::Hash::hash(&(&styles, width.to_bits()), &mut h);
+        std::hash::Hash::hash(&(&styles, self.story_key(i, si)), &mut h);
         let key = (i, std::hash::Hasher::finish(&h));
         let tick = self.story_cache.next_tick();
         if let Some(entry) = self.story_cache.headers.get_mut(&key) {
@@ -1666,18 +1715,18 @@ impl WordView {
             return entry.height;
         }
         let fields = PageFields { styles: &styles, ..ANY_PAGE };
-        let height = self.lay_story(host, i, width, fields).map_or(0.0, |(flow, _)| flow.height);
+        let height = self.lay_story(host, i, si, fields).map_or(0.0, |(flow, _)| flow.height);
         self.story_cache.insert_header(key, height, None);
         height
     }
 
     /// Lays out a header or footer with its fields as given. Says whether it has any.
-    fn lay_story(&mut self, host: &mut dyn Measurer, story: usize, width: f64, fields: PageFields) -> Option<(FlowLayout, bool)> {
-        let (flow, dynamic) = self.lay_story_at(host, story, width, fields, 0.0)?;
+    fn lay_story(&mut self, host: &mut dyn Measurer, story: usize, si: usize, fields: PageFields) -> Option<(FlowLayout, bool)> {
+        let (flow, dynamic) = self.lay_story_at(host, story, si, fields, 0.0)?;
         // Where a footer's text starts, and so what's placed on the page is to it, depends on its height.
         let footer = word(&self.doc)?.headers.get(story)?.kind == StoryKind::Footer;
         if footer && text_floats::any(&flow.blocks) {
-            return self.lay_story_at(host, story, width, fields, flow.height);
+            return self.lay_story_at(host, story, si, fields, flow.height);
         }
         Some((flow, dynamic))
     }
@@ -1686,11 +1735,11 @@ impl WordView {
         &mut self,
         host: &mut dyn Measurer,
         story: usize,
-        width: f64,
+        si: usize,
         fields: PageFields,
         height: f64,
     ) -> Option<(FlowLayout, bool)> {
-        let room = self.story_room(story, width, height);
+        let (width, room) = self.story_room(story, si, height);
         let WordView { doc, extras, measure, styles, cache, specs, .. } = self;
         let blocks = word(doc)?.headers.get(story)?.blocks.as_slice();
         let labels = HashMap::new();
@@ -1704,7 +1753,7 @@ impl WordView {
             fields: Some(fields),
             note: None,
             grid: None,
-            page: room,
+            page: Some(room),
             specs,
         };
         Some((flow::layout(&mut ctx, cache, &mut r, blocks, &[], width), blocks_have_page_fields(blocks)))
@@ -1718,13 +1767,23 @@ impl WordView {
         (p.shown, crate::numbering::FORMATS.into_iter().find(|f| *f == format).unwrap_or("decimal"))
     }
 
-    /// The page around a header or footer `width` wide, for drawings placed from its edges.
-    fn story_room(&self, story: usize, width: f64, height: f64) -> Option<floats::PageRoom> {
-        let section = self.sections.iter().map(|s| &s.section).find(|s| emu_px(s.text_width()).max(24.0) == width)?;
-        let footer = word(&self.doc)?.headers.get(story)?.kind == StoryKind::Footer;
+    /// The width of a header or footer in section `si`, `height` tall, and the page around it, for drawings
+    /// placed from its edges.
+    fn story_room(&self, story: usize, si: usize, height: f64) -> (f64, floats::PageRoom) {
+        let section = &self.sections[si].section;
+        let footer = word(&self.doc).and_then(|w| w.headers.get(story)).is_some_and(|s| s.kind == StoryKind::Footer);
         let bottom = emu_px(section.page_height) - emu_px(section.footer);
         let top = if footer { bottom - height } else { emu_px(section.header) };
-        Some(floats::PageRoom { columns: false, story: Some(top), ..floats::PageRoom::of(section) })
+        let room = floats::PageRoom { columns: false, story: Some(top), ..floats::PageRoom::of(section) };
+        (emu_px(section.text_width()).max(24.0), room)
+    }
+
+    /// What a header or footer's layout is kept by: sections with the same margins share it.
+    fn story_key(&self, story: usize, si: usize) -> (usize, u64) {
+        let (width, room) = self.story_room(story, si, 0.0);
+        let mut h = office_engine::Fnv::default();
+        std::hash::Hash::hash(&(width.to_bits(), room.key()), &mut h);
+        (story, std::hash::Hasher::finish(&h))
     }
 
     /// What fields show on a page: in header or footer `story`, or the body.
@@ -1750,9 +1809,8 @@ impl WordView {
     /// A header or footer laid out for a page (its fields show that page's number).
     /// Static headers/footers (no page fields) reuse the cached `FlowLayout` across all pages.
     pub(crate) fn story_flow(&mut self, host: &mut dyn Measurer, story: usize, page: usize) -> Option<std::sync::Arc<FlowLayout>> {
-        let p = self.pages.get(page)?;
-        let width = emu_px(self.sections[p.section].section.text_width()).max(24.0);
-        let key = (story, width.to_bits());
+        let si = self.pages.get(page)?.section;
+        let key = self.story_key(story, si);
         let tick = self.story_cache.next_tick();
         if let Some(entry) = self.story_cache.headers.get_mut(&key) {
             entry.last_used = tick;
@@ -1761,7 +1819,7 @@ impl WordView {
             }
         }
         let shown = self.shown_on(page, Some(story));
-        let (flow, dynamic) = self.lay_story(host, story, width, shown.fields())?;
+        let (flow, dynamic) = self.lay_story(host, story, si, shown.fields())?;
         let flow = std::sync::Arc::new(flow);
         if !dynamic {
             self.story_cache.insert_header(key, flow.height, Some(flow.clone()));
@@ -1863,7 +1921,7 @@ impl WordView {
         let WordView { doc, measure, styles, specs, extras, cache, boxes, drawn, .. } = self;
         for (slice, cached) in flows {
             let blocks = word(doc).and_then(|w| w.notes.get(slice.note)).map(|n| n.blocks.as_slice()).unwrap_or(&[]);
-            let mut shapes = drawings::Shapes { doc, extras, cache, specs, boxes, drawn, page, fields };
+            let mut shapes = drawings::Shapes::new(doc, extras, cache, specs, boxes, drawn, page, fields);
             let mut objects = PageObjects { doc, story: StoryId::Note(slice.note), part: None, shapes: &mut shapes };
             let mut ctx = Ctx { host, measure, styles };
             display::paint_flow(
@@ -1913,7 +1971,7 @@ impl WordView {
             let shown = self.shown_on(page, Some(story));
             let fields = shown.fields();
             let WordView { doc, extras, cache, specs, boxes, drawn, measure, styles, .. } = &mut *self;
-            let mut shapes = drawings::Shapes { doc, extras, cache, specs, boxes, drawn, page, fields };
+            let mut shapes = drawings::Shapes::new(doc, extras, cache, specs, boxes, drawn, page, fields);
             let mut ctx = Ctx { host, measure, styles };
             let blocks = word(doc).and_then(|w| w.headers.get(story)).map_or(&[][..], |s| &s.blocks);
             let mut floating = drawings::Floating::new(&mut shapes, &p, section, None, StoryId::Story(story));
@@ -1955,7 +2013,7 @@ impl WordView {
         };
         let links = |path: &Path, offset: u32| link_at(blocks, path, offset);
         let mut ctx = Ctx { host, measure, styles };
-        let mut shapes = drawings::Shapes { doc, extras, cache, specs, boxes, drawn, page, fields };
+        let mut shapes = drawings::Shapes::new(doc, extras, cache, specs, boxes, drawn, page, fields);
         let mut foreground = Vec::new();
         for part in p.parts() {
             let sf = &sections[part.section];
@@ -2030,7 +2088,7 @@ impl WordView {
             let row = parts[..=i].iter().rev().take_while(|q| q.section == part.section && (q.band() - part.band()).abs() < 0.01);
             let height = row
                 .chain(parts[i + 1..].iter().take_while(|q| q.section == part.section && q.column > part.column))
-                .map(|q| q.content_bottom - q.top + q.repeat.map_or(0.0, |(_, h)| h))
+                .map(|q| q.content_bottom - q.top + q.body_y - q.band())
                 .fold(0.0, f64::max);
             if height <= 0.0 {
                 continue;
@@ -2268,6 +2326,12 @@ impl WordView {
     /// or the visible page window changes.
     pub fn overlay_core(&mut self, host: &mut dyn Measurer) -> Overlay {
         self.layout(host);
+        if self.editing_box() {
+            return self.box_overlay(host);
+        }
+        if let Some(drawing) = self.selected_drawing_box(host) {
+            return Overlay { drawing: Some(drawing), ..Overlay::default() };
+        }
         let mut out = Overlay::default();
         if let StoryId::Story(story) = self.story {
             return self.story_overlay(host, story);
@@ -2548,25 +2612,7 @@ impl WordView {
         let WordView { doc, measure, styles, sel, .. } = self;
         let blocks: &[Block] = word(doc).and_then(|w| w.headers.get(story)).map(|s| s.blocks.as_slice()).unwrap_or(&[]);
         let mut ctx = Ctx { host, measure, styles };
-        let (from, to) = sel.ordered();
-        if !sel.is_collapsed() {
-            for path in pos::paras_between(blocks, &from.path, &to.path) {
-                let Some((pb, dx, dy)) = flow.find(&path) else { continue };
-                let len = pos::para(blocks, &path).map(text::len).unwrap_or(0);
-                let a = if path == from.path { from.offset } else { 0 };
-                let b = if path == to.path { to.offset } else { len };
-                for rect in display::selection_rects(&mut ctx, pb, ox + dx, oy + dy, a, b, path != to.path) {
-                    let (x, y, w, h) = flow.placed(&path, ox, oy, rect);
-                    out.rects.push((page, x, y, w, h));
-                }
-            }
-        }
-        if let Some((pb, dx, dy)) = flow.find(&sel.focus.path) {
-            let (x, y, h) = display::caret_rect(&mut ctx, pb, ox + dx, oy + dy, sel.focus.offset, false);
-            let (x, y, w, h) = flow.placed(&sel.focus.path, ox, oy, (x, y, 0.0, h));
-            out.caret_w = w;
-            out.caret = Some((page, x, y, h));
-        }
+        flow_overlay(&mut ctx, blocks, &flow, sel, page, (ox, oy), &mut out);
         out
     }
 
@@ -2582,21 +2628,29 @@ impl WordView {
         if at != from.offset || at + text::inline_len(&p.content[i]) != to.offset || !matches!(p.content[i], Inline::Image(_)) {
             return None;
         }
-        let si = self.sections.iter().position(|s| from.path.0[0] >= s.first && from.path.0[0] <= s.last)?;
-        let (pb, dx, dy) = self.sections[si].flow.find(&from.path)?;
+        self.object_box(host, &from.path, i)
+    }
+
+    /// Where something in the body's text is that takes room like a character: its page and box there.
+    pub(crate) fn object_box(&mut self, host: &mut dyn Measurer, path: &Path, i: usize) -> Option<(usize, f64, f64, f64, f64)> {
+        if self.story != StoryId::Body {
+            return None;
+        }
+        self.layout(host);
+        let si = self.sections.iter().position(|s| path.0[0] >= s.first && path.0[0] <= s.last)?;
+        let (pb, dx, dy) = self.sections[si].flow.find(path)?;
         // One in turned text shows as selected text: its handles would resize the wrong side.
-        if self.sections[si].flow.turn_of(&from.path) != 0 {
+        if self.sections[si].flow.turn_of(path) != 0 {
             return None;
         }
         let pb = pb.clone();
-        let _ = host;
         for line in &pb.layout.lines {
             for f in &line.frags {
                 if let office_engine::para::FragKind::Object { inline, height, depth } = f.kind {
                     if inline as usize == i {
                         let x = dx + f.x;
                         let y = dy + pb.y + line.top + line.baseline - height;
-                        let (page, px, py) = self.to_page(&from.path, si, x, y);
+                        let (page, px, py) = self.to_page(path, si, x, y);
                         return Some((page, display::r(px), display::r(py), display::r(f.width), display::r(height + depth)));
                     }
                 }
@@ -2648,6 +2702,7 @@ impl WordView {
                 let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
                 hit_flow(&mut ctx, &cached.flow, x - n.x, (y - n.y).clamp(n.slice.top, (n.slice.bottom - 0.01).max(n.slice.top)))
             }
+            StoryId::Box(_) => self.hit_box(host, (x, y)),
             StoryId::Story(story) => {
                 let flow = self.story_flow(host, story, page)?;
                 let (ox, oy) = self.story_origin(page, story, flow.height);
@@ -2659,7 +2714,8 @@ impl WordView {
 
     /// The page the caret is on.
     pub fn caret_page(&mut self, host: &mut dyn Measurer) -> usize {
-        self.overlay_core(host).caret.map(|c| c.0).or_else(|| self.selected_image_box(host).map(|b| b.0)).unwrap_or(0)
+        let shown = self.overlay_core(host);
+        shown.caret.map(|c| c.0).or(shown.drawing.map(|d| d.0)).or(shown.image.map(|b| b.0)).unwrap_or(0)
     }
 
     /// Whether a page shows a header or footer of this kind.
@@ -2677,6 +2733,29 @@ impl WordView {
         } else {
             None
         }
+    }
+}
+
+/// The caret and the selection in a flow drawn with its top left at (`ox`, `oy`) on a page.
+fn flow_overlay(ctx: &mut Ctx, blocks: &[Block], flow: &FlowLayout, sel: &Selection, page: usize, (ox, oy): (f64, f64), out: &mut Overlay) {
+    let (from, to) = sel.ordered();
+    if !sel.is_collapsed() {
+        for path in pos::paras_between(blocks, &from.path, &to.path) {
+            let Some((pb, dx, dy)) = flow.find(&path) else { continue };
+            let len = pos::para(blocks, &path).map(text::len).unwrap_or(0);
+            let a = if path == from.path { from.offset } else { 0 };
+            let b = if path == to.path { to.offset } else { len };
+            for rect in display::selection_rects(ctx, pb, ox + dx, oy + dy, a, b, path != to.path) {
+                let (x, y, w, h) = flow.placed(&path, ox, oy, rect);
+                out.rects.push((page, x, y, w, h));
+            }
+        }
+    }
+    if let Some((pb, dx, dy)) = flow.find(&sel.focus.path) {
+        let (x, y, h) = display::caret_rect(ctx, pb, ox + dx, oy + dy, sel.focus.offset, false);
+        let (x, y, w, h) = flow.placed(&sel.focus.path, ox, oy, (x, y, 0.0, h));
+        out.caret_w = w;
+        out.caret = Some((page, x, y, h));
     }
 }
 
@@ -2890,12 +2969,21 @@ fn relayout_in_place(
             }
             let width = prev.across().filter(|_| placing).unwrap_or(width);
             let mut new_box = flow::layout_block(ctx, cache, r, block, Path::top(i), width);
+            // Going around the same, it can look as it did when it would go another way by itself, as its page is
+            // filled first: it has to be as it was both ways, in one column.
+            let same_alone = match &*prev {
+                BlockBox::Para(p) if p.around.is_some() => {
+                    let one = p.around.as_ref().is_some_and(|a| a.columns.is_empty() && a.stays.is_empty());
+                    let layout = cache.layout(ctx, &p.spec, p.layout.width);
+                    let alone = BlockBox::Para(office_engine::flow::ParaBox { layout, around: None, ..p.clone() });
+                    one && block_matches_geometry(&alone, &new_box, block, doc_has_notes)
+                }
+                _ => true,
+            };
             if placing {
                 text_floats::place_as(ctx, cache, &mut new_box, prev);
             }
-            // (Going around the same, it can look as it did when it would go another way by itself.)
-            let around = matches!(prev, BlockBox::Para(p) if p.around.is_some());
-            if was_cut || around || !block_matches_geometry(prev, &new_box, block, doc_has_notes) {
+            if was_cut || !same_alone || !block_matches_geometry(prev, &new_box, block, doc_has_notes) {
                 same_breaks = false;
             }
             match (&*prev, &mut new_box) {
@@ -3045,6 +3133,10 @@ fn link_at(blocks: &[Block], path: &Path, offset: u32) -> Option<String> {
     }
 }
 
+pub(crate) fn has_drawing(xml: &office_core::xml::Element) -> bool {
+    drawings::count(xml) > 0
+}
+
 /// Draws pictures in Word text.
 struct PageObjects<'a, 'b> {
     doc: &'a Document,
@@ -3069,6 +3161,7 @@ impl Objects for PageObjects<'_, '_> {
                 Some(n) => &n.blocks,
                 None => return,
             },
+            StoryId::Box(_) => return,
         };
         let Some(p) = pos::para(blocks, para) else { return };
         if let Some(Inline::Raw { xml }) = p.content.get(inline as usize) {
@@ -3317,6 +3410,10 @@ mod timing {
 
 #[cfg(test)]
 mod columns_tests;
+#[cfg(test)]
+mod drawing_edit_tests;
+#[cfg(test)]
+mod drawing_look_tests;
 #[cfg(test)]
 mod drawing_tests;
 #[cfg(test)]

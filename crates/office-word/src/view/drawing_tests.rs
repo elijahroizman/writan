@@ -11,7 +11,7 @@ const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/
 
 /// A document with this body and default header, on a 600 by 800 pixel page with 100 pixel
 /// margins and the header 40 from the top. `rIdPic` is a picture in both.
-fn doc(body: &str, header: &str) -> Vec<u8> {
+pub(super) fn doc(body: &str, header: &str) -> Vec<u8> {
     let mut blank = Document::new(office_core::Kind::Word);
     blank.body = Body::Flow { blocks: Vec::new() };
     let bytes = Compiler::new().with_layer(Words).write(&blank, office_core::Kind::Word).unwrap();
@@ -35,7 +35,7 @@ fn doc(body: &str, header: &str) -> Vec<u8> {
 }
 
 /// A paragraph with a drawing anchored in it, `size` pixels big.
-fn anchored(attrs: &str, position: &str, (w, h): (i64, i64), graphic: &str) -> String {
+pub(super) fn anchored(attrs: &str, position: &str, (w, h): (i64, i64), graphic: &str) -> String {
     format!(
         r#"<w:p><w:r><w:drawing><wp:anchor simplePos="0" {attrs}>{position}<wp:extent cx="{}" cy="{}"/><wp:wrapNone/><a:graphic>{graphic}</a:graphic></wp:anchor></w:drawing></w:r></w:p>"#,
         w * 9525,
@@ -43,9 +43,9 @@ fn anchored(attrs: &str, position: &str, (w, h): (i64, i64), graphic: &str) -> S
     )
 }
 
-const OVER: &str = r#"behindDoc="0""#;
+pub(super) const OVER: &str = r#"behindDoc="0""#;
 
-fn at(h: (&str, i64), v: (&str, i64)) -> String {
+pub(super) fn at(h: (&str, i64), v: (&str, i64)) -> String {
     format!(
         r#"<wp:positionH relativeFrom="{}"><wp:posOffset>{}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="{}"><wp:posOffset>{}</wp:posOffset></wp:positionV>"#,
         h.0,
@@ -55,10 +55,10 @@ fn at(h: (&str, i64), v: (&str, i64)) -> String {
     )
 }
 
-const PICTURE: &str = r#"<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rIdPic"/></pic:blipFill></pic:pic></a:graphicData>"#;
+pub(super) const PICTURE: &str = r#"<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rIdPic"/></pic:blipFill></pic:pic></a:graphicData>"#;
 
 /// The pictures on a page, in the order they're drawn: x, y, width and height.
-fn pictures(items: &[Item]) -> Vec<(f64, f64, f64, f64)> {
+pub(super) fn pictures(items: &[Item]) -> Vec<(f64, f64, f64, f64)> {
     items
         .iter()
         .flat_map(|i| match i {
@@ -110,22 +110,22 @@ fn pictures_float_in_headers_and_cells_where_word_puts_them() {
 
 const SHAPE: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
 
-fn shape(props: &str, text: &str, body: &str) -> String {
+pub(super) fn shape(props: &str, text: &str, body: &str) -> String {
     format!(
         r#"<a:graphicData uri="{SHAPE}"><wps:wsp xmlns:wps="{SHAPE}"><wps:cNvSpPr txBox="1"/><wps:spPr>{props}</wps:spPr>{text}<wps:bodyPr {body}/></wps:wsp></a:graphicData>"#
     )
 }
 
-fn boxed(text: &str) -> String {
+pub(super) fn boxed(text: &str) -> String {
     format!("<wps:txbx><w:txbxContent>{text}</w:txbxContent></wps:txbx>")
 }
 
-fn para(text: &str) -> String {
+pub(super) fn para(text: &str) -> String {
     format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>")
 }
 
 /// The text on a page where it's drawn: x, baseline and the text, in the order it's drawn.
-fn drawn_text(items: &[Item], (dx, dy): (f64, f64)) -> Vec<(f64, f64, String)> {
+pub(super) fn drawn_text(items: &[Item], (dx, dy): (f64, f64)) -> Vec<(f64, f64, String)> {
     items
         .iter()
         .flat_map(|i| match i {
@@ -136,7 +136,7 @@ fn drawn_text(items: &[Item], (dx, dy): (f64, f64)) -> Vec<(f64, f64, String)> {
         .collect()
 }
 
-const BOX: &str = r#"<a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="FFFF00"/></a:solidFill><a:ln w="19050"><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:ln>"#;
+pub(super) const BOX: &str = r#"<a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="FFFF00"/></a:solidFill><a:ln w="19050"><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:ln>"#;
 
 #[test]
 fn text_boxes_show_their_shape_and_text() {
@@ -534,7 +534,7 @@ fn a_box_placed_from_its_paragraph_stays_above_the_text_it_moved() {
 }
 
 /// One that text goes around, in place of one it doesn't.
-fn square(drawing: String) -> String {
+pub(super) fn square(drawing: String) -> String {
     drawing.replace("<wp:wrapNone/>", r#"<wp:wrapSquare wrapText="bothSides"/>"#)
 }
 
@@ -903,82 +903,6 @@ fn a_box_after_a_break_stays_below_the_top_of_its_page() {
     assert_eq!((tall(&p[0], 252.0).len(), spans(&p[1], "after").len()), (1, 1));
 }
 
-/// The code that draws these loads on demand (`on_demand`). The app loads it before the first
-/// layout of a document that `needed` picks out, so that has to know of every one that's drawn,
-/// and the text around them has to be in the same place without it.
-#[test]
-fn what_loads_on_demand_is_known_of_on_opening_and_moves_no_text() {
-    let mut host = FixedMeasurer::default();
-    let boxed_shape = shape(BOX, &boxed("<w:p><w:r><w:t>Boxed</w:t></w:r></w:p>"), "");
-    let over = |graphic: &str| anchored(OVER, &at(("column", 10), ("paragraph", 5)), (120, 60), graphic);
-    let bordered = PICTURE.replace(
-        "</pic:pic>",
-        r#"<pic:spPr><a:prstGeom prst="rect"/><a:ln w="9525"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></pic:spPr></pic:pic>"#,
-    );
-    let chart = r#"<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="none"/></a:graphicData>"#;
-    let vml = r##"<w:p><w:r><w:pict><v:rect xmlns:v="urn:schemas-microsoft-com:vml" style="width:90pt;height:30pt" fillcolor="#ff0000"/></w:pict></w:r></w:p>"##;
-    let math =
-        r#"<w:p><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath></w:p>"#;
-    let after = "<w:p><w:r><w:t>After</w:t></w:r></w:p>";
-    let cell = |inside: &str| format!(r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>{inside}</w:tc></w:tr></w:tbl>"#);
-    let cases = [
-        ("text", after.to_string(), String::new(), false),
-        ("a floating picture", over(PICTURE), String::new(), false),
-        ("a picture with a border", over(&bordered), String::new(), true),
-        ("a box", over(&boxed_shape), String::new(), true),
-        ("a box in the text", over(&boxed_shape).replace("wp:anchor", "wp:inline"), String::new(), true),
-        ("a box in a header", String::new(), over(&boxed_shape), true),
-        ("a box in a cell", cell(&over(&boxed_shape)), String::new(), true),
-        ("a chart", over(chart), String::new(), true),
-        ("an old drawing", vml.to_string(), String::new(), true),
-        ("an equation", math.to_string(), String::new(), true),
-        ("an equation in a cell", cell(math), String::new(), true),
-    ];
-    for (name, body, header, needs) in cases {
-        let bytes = doc(&(body + after), &format!("{header}<w:p/>"));
-        let mut v = WordView::open(&bytes).unwrap();
-        assert_eq!(on_demand::needed(&v.doc), needs, "{name}");
-        let text = |v: &mut WordView, host: &mut FixedMeasurer| {
-            let mut text = drawn_text(&v.paint(host, 0).items, (0.0, 0.0));
-            text.retain(|t| t.2 == "After");
-            text
-        };
-        on_demand::set_here(false);
-        let early = text(&mut v, &mut host);
-        assert_eq!(early.len(), 1 + (name == "text") as usize, "{name}");
-        assert!(needs || !on_demand::wanted(), "{name} asks for code it isn't known to need");
-        // One that can't be drawn at all, like this chart, asks too: only its code can tell.
-        assert!(!needs || on_demand::wanted(), "{name} never asks");
-        let saved = v.save().unwrap();
-        on_demand::arrived();
-        v.fonts_changed();
-        // An equation shows as text meanwhile, so its line can grow.
-        if !name.starts_with("an equation") {
-            assert_eq!(text(&mut v, &mut host), early, "{name}");
-        }
-        assert_eq!(v.save().unwrap(), saved, "{name}");
-    }
-}
-
-/// Someone sharing the document may not have the code for equations yet: replacing one has to do
-/// the same for them.
-#[test]
-fn replacing_an_equation_does_not_wait_for_its_code() {
-    const M: &str = r#"xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math""#;
-    let bytes = doc(&format!("<w:p><m:oMath {M}><m:r><m:t>x</m:t></m:r></m:oMath></w:p>"), "<w:p/>");
-    let replaced = |here: bool| {
-        let mut v = WordView::open(&bytes).unwrap();
-        on_demand::set_here(here);
-        let end = office_engine::text::len(pos::para(v.blocks(StoryId::Body), &Path::top(0)).unwrap());
-        v.sel = Selection { anchor: Pos { path: Path::top(0), offset: 0 }, focus: Pos { path: Path::top(0), offset: end } };
-        assert_eq!(v.selected_math(), Some((Path::top(0), 0)));
-        assert_eq!(v.selected_math_raw().is_some(), here);
-        assert!(v.update_selected_math("writan:latex:{}", &format!("<m:oMath {M}><m:r><m:t>y</m:t></m:r></m:oMath>")));
-        v.save().unwrap()
-    };
-    assert_eq!(replaced(false), replaced(true));
-}
-
 #[test]
 fn text_goes_on_the_sides_the_file_says() {
     let mut host = FixedMeasurer::default();
@@ -1081,16 +1005,202 @@ fn a_drawing_placed_on_the_page_is_known_from_the_paper() {
             column: (100.0, 400.0),
             text: (100.0, 100.0),
         };
-        assert_eq!(sides(&drawings::on_paper(own, false, &paper)), want, "{position}");
+        assert_eq!(sides(&drawings::on_paper(own, false, &paper).into_iter().map(|f| f.0).collect::<Vec<_>>()), want, "{position}");
         (paper.margins.1, paper.margins.3) = (150.0, 550.0);
-        assert_eq!(drawings::on_paper(own, false, &paper)[0].top, y + moves, "{position}");
+        assert_eq!(drawings::on_paper(own, false, &paper)[0].0.top, y + moves, "{position}");
     }
 }
 
+#[test]
+fn a_box_after_a_page_break_in_a_cell_is_with_the_text_after_it() {
+    let mut host = FixedMeasurer::default();
+    let float = anchored(OVER, &at(("column", 0), ("paragraph", 0)), (150, 40), &shape(BOX, "", ""));
+    for float in [square(float.clone()), float] {
+        let around = float.contains("wrapSquare");
+        let content = float.replacen("<w:p>", r#"<w:p><w:r><w:t>before</w:t><w:br w:type="page"/></w:r>"#, 1);
+        let content = content.replacen("</w:p>", "<w:r><w:t>after</w:t></w:r></w:p>", 1);
+        let body = format!(
+            r#"<w:tbl><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="6000" w:type="dxa"/></w:tcPr>{content}</w:tc></w:tr></w:tbl><w:p/>"#
+        );
+        let mut v = WordView::open(&doc(&body, "<w:p/>")).unwrap();
+        v.layout(&mut host);
+        let pages: Vec<_> = (0..v.page_count()).map(|p| v.paint(&mut host, p).items).collect();
+        let find =
+            |word: &str| pages.iter().enumerate().flat_map(|(i, p)| spans(p, word).into_iter().map(move |l| (i, l.0))).collect::<Vec<_>>();
+        let boxes: Vec<(usize, f64)> = pages
+            .iter()
+            .enumerate()
+            .flat_map(|(i, p)| {
+                p.iter().filter_map(move |x| if let Item::Group { y, h, .. } = x { (*h == 40.0).then_some((i, *y)) } else { None })
+            })
+            .collect();
+        let (before, after) = (find("before")[0], find("after")[0]);
+        assert_eq!(boxes.len(), 1);
+        // Below the first line, at the top of the second, which is beside it when text goes around.
+        assert!(boxes[0] > before && boxes[0] < after, "{around}: {before:?} {boxes:?} {after:?}");
+    }
+}
+
+/// The code that draws these loads on demand (`on_demand`). The app loads it before the first
+/// layout of a document that `needed` picks out, so that has to know of every one that's drawn,
+/// and the text around them has to be in the same place without it.
+#[test]
+fn what_loads_on_demand_is_known_of_on_opening_and_moves_no_text() {
+    let mut host = FixedMeasurer::default();
+    let boxed_shape = shape(BOX, &boxed("<w:p><w:r><w:t>Boxed</w:t></w:r></w:p>"), "");
+    let over = |graphic: &str| anchored(OVER, &at(("column", 10), ("paragraph", 5)), (120, 60), graphic);
+    let bordered = PICTURE.replace(
+        "</pic:pic>",
+        r#"<pic:spPr><a:prstGeom prst="rect"/><a:ln w="9525"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></pic:spPr></pic:pic>"#,
+    );
+    let chart = r#"<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="none"/></a:graphicData>"#;
+    let vml = r##"<w:p><w:r><w:pict><v:rect xmlns:v="urn:schemas-microsoft-com:vml" style="width:90pt;height:30pt" fillcolor="#ff0000"/></w:pict></w:r></w:p>"##;
+    let math =
+        r#"<w:p><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath></w:p>"#;
+    let after = "<w:p><w:r><w:t>After</w:t></w:r></w:p>";
+    let cell = |inside: &str| format!(r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>{inside}</w:tc></w:tr></w:tbl>"#);
+    let cases = [
+        ("text", after.to_string(), String::new(), false),
+        ("a floating picture", over(PICTURE), String::new(), false),
+        ("a picture with a border", over(&bordered), String::new(), true),
+        ("a box", over(&boxed_shape), String::new(), true),
+        ("a box in the text", over(&boxed_shape).replace("wp:anchor", "wp:inline"), String::new(), true),
+        ("a box in a header", String::new(), over(&boxed_shape), true),
+        ("a box in a cell", cell(&over(&boxed_shape)), String::new(), true),
+        ("a chart", over(chart), String::new(), true),
+        ("an old drawing", vml.to_string(), String::new(), true),
+        ("an equation", math.to_string(), String::new(), true),
+        ("an equation in a cell", cell(math), String::new(), true),
+    ];
+    for (name, body, header, needs) in cases {
+        let bytes = doc(&(body + after), &format!("{header}<w:p/>"));
+        let mut v = WordView::open(&bytes).unwrap();
+        assert_eq!(on_demand::needed(&v.doc), needs, "{name}");
+        let text = |v: &mut WordView, host: &mut FixedMeasurer| {
+            let mut text = drawn_text(&v.paint(host, 0).items, (0.0, 0.0));
+            text.retain(|t| t.2 == "After");
+            text
+        };
+        on_demand::set_here(false);
+        let early = text(&mut v, &mut host);
+        assert_eq!(early.len(), 1 + (name == "text") as usize, "{name}");
+        assert!(needs || !on_demand::wanted(), "{name} asks for code it isn't known to need");
+        // One that can't be drawn at all, like this chart, asks too: only its code can tell.
+        assert!(!needs || on_demand::wanted(), "{name} never asks");
+        let saved = v.save().unwrap();
+        on_demand::arrived();
+        v.fonts_changed();
+        // An equation shows as text meanwhile, so its line can grow.
+        if !name.starts_with("an equation") {
+            assert_eq!(text(&mut v, &mut host), early, "{name}");
+        }
+        assert_eq!(v.save().unwrap(), saved, "{name}");
+    }
+}
+
+/// Someone sharing the document may not have the code for equations yet: replacing one has to do
+/// the same for them.
+#[test]
+fn replacing_an_equation_does_not_wait_for_its_code() {
+    const M: &str = r#"xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math""#;
+    let bytes = doc(&format!("<w:p><m:oMath {M}><m:r><m:t>x</m:t></m:r></m:oMath></w:p>"), "<w:p/>");
+    let replaced = |here: bool| {
+        let mut v = WordView::open(&bytes).unwrap();
+        on_demand::set_here(here);
+        let end = office_engine::text::len(pos::para(v.blocks(StoryId::Body), &Path::top(0)).unwrap());
+        v.sel = Selection { anchor: Pos { path: Path::top(0), offset: 0 }, focus: Pos { path: Path::top(0), offset: end } };
+        assert_eq!(v.selected_math(), Some((Path::top(0), 0)));
+        assert_eq!(v.selected_math_raw().is_some(), here);
+        assert!(v.update_selected_math("writan:latex:{}", &format!("<m:oMath {M}><m:r><m:t>y</m:t></m:r></m:oMath>")));
+        v.save().unwrap()
+    };
+    assert_eq!(replaced(false), replaced(true));
+}
+
+#[test]
+fn a_header_drawing_uses_its_own_sections_margins() {
+    let mut host = FixedMeasurer::default();
+    // 30 from the paper's left, 100 wide, with text on its right.
+    let float = square(anchored(OVER, &at(("page", 30), ("paragraph", 0)), (100, 60), &shape(BOX, "", "")));
+    let header = float.replacen("</w:p>", &format!("<w:r><w:t>{}</w:t></w:r></w:p>", "word ".repeat(80)), 1);
+    // The first section's text starts at 20 and the second's at 100, both 400 wide.
+    let first = r#"<w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="HEADER"/><w:pgSz w:w="9000" w:h="12000"/><w:pgMar w:top="1500" w:right="2700" w:bottom="1500" w:left="300" w:header="600" w:footer="600"/></w:sectPr></w:pPr></w:p>"#;
+    let bytes = doc(&format!("{first}{}", para("second")), &header);
+    let mut pkg = Package::read(&bytes).unwrap();
+    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let id = pkg.rels("word/document.xml").unwrap().first("header").unwrap().id.clone();
+    pkg.replace("word/document.xml", xml.replace("HEADER", &id).into_bytes()).unwrap();
+    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    v.layout(&mut host);
+    for (page, left) in [(0, 20.0), (1, 100.0)] {
+        let Some(Item::Group { items, .. }) = v.paint(&mut host, page).items.into_iter().next() else { panic!() };
+        let lines = spans(&items, "word");
+        let beside: Vec<_> = lines.iter().filter(|l| l.0 < 95.0).collect();
+        assert!(!beside.is_empty() && beside.iter().all(|l| l.1 == 130.0), "page {page}: {lines:?}");
+        assert_eq!(lines.last().unwrap().1, left, "page {page}");
+    }
+}
+
+/// The end of a section with these columns, whose next one starts as `next` says.
 fn section_end(cols: &str, start: &str) -> String {
     format!(
         r#"<w:p><w:pPr><w:sectPr><w:type w:val="{start}"/><w:pgSz w:w="9000" w:h="12000"/><w:pgMar w:top="1500" w:right="1500" w:bottom="1500" w:left="1500" w:header="600" w:footer="600"/>{cols}</w:sectPr></w:pPr></w:p>"#
     )
+}
+
+#[test]
+fn a_figure_with_text_above_and_below_leaves_the_other_column_alone() {
+    let mut host = FixedMeasurer::default();
+    // Columns 180 wide, at 100 and 320.
+    let cols = section_end(r#"<w:cols w:num="2" w:space="600"/>"#, "nextPage");
+    let figure = |x: &str| {
+        anchored(OVER, &at((x, if x == "page" { 330 } else { 10 }), ("paragraph", 40)), (150, 90), &shape(BOX, "", ""))
+            .replace("<wp:wrapNone/>", "<wp:wrapTopAndBottom/>")
+            .replacen("</w:p>", "<w:r><w:t>right</w:t></w:r></w:p>", 1)
+    };
+    let broken = r#"<w:p><w:r><w:t>left</w:t><w:br w:type="column"/></w:r></w:p>"#;
+    for (x, own) in [("column", true), ("page", true), ("page", false)] {
+        // Anchored in its own column, or in the other one.
+        let (left, right) = if own { (para("left"), figure(x)) } else { (figure(x).replace("right", "left"), para("right")) };
+        let body = left + &para("left").repeat(12) + broken + &right + &para("right").repeat(12) + &cols + &para("next");
+        let mut v = WordView::open(&doc(&body, "<w:p/>")).unwrap();
+        let items = v.paint(&mut host, 0).items;
+        let left: Vec<f64> = spans(&items, "left").windows(2).map(|l| l[1].0 - l[0].0).collect();
+        assert!(left.len() == 13 && left.iter().all(|d| (d - left[0]).abs() < 0.1), "{x}, {own}: {left:?}");
+        let Some(Item::Group { y, h, .. }) = items.iter().find(|i| matches!(i, Item::Group { .. })) else { panic!("{items:?}") };
+        let right = spans(&items, "right");
+        assert!(right.len() == 13 && right.iter().any(|l| l.0 > y + h), "{x}, {own}: {right:?}");
+        assert!(right.iter().all(|l| l.0 < y + 1.0 || l.0 > y + h + 10.0), "{x}, {own}: {y} {right:?}");
+    }
+}
+
+#[test]
+fn text_goes_around_a_box_of_another_section_on_its_page() {
+    let mut host = FixedMeasurer::default();
+    let float = square(anchored(OVER, &at(("page", 100), ("page", 180)), (100, 120), &shape(BOX, "", "")));
+    let words = |w: &str| para(&format!("{w} ").repeat(90));
+    let end = section_end("", "continuous");
+    let sections = |first: String, second: String| {
+        // (What the document ends with starts on a page of its own.)
+        format!("{first}{}{second}{end}{}", section_end("", "nextPage"), para("last"))
+    };
+    for (what, body) in
+        [("after", sections(words("one"), float.clone() + &words("two"))), ("before", sections(float + &words("one"), words("two")))]
+    {
+        let mut v = WordView::open(&doc(&body, "<w:p/>")).unwrap();
+        let items = v.paint(&mut host, 0).items;
+        for word in ["one", "two"] {
+            let lines = spans(&items, word);
+            let beside: Vec<_> = lines.iter().filter(|l| l.0 > 182.0 && l.0 < 310.0).collect();
+            assert!(!beside.is_empty() && beside.iter().all(|l| l.1 >= 200.0), "{what}, {word}: {lines:?}");
+        }
+        // Typing in either comes out as opening does.
+        v.set_selection(Selection::caret(pos::Pos::new(Path::top(0), 0)));
+        v.insert_text(&"one more ".repeat(12));
+        let typed = v.paint(&mut host, 0).items;
+        v.layout_full(&mut host);
+        assert!(typed == v.paint(&mut host, 0).items, "{what}");
+    }
 }
 
 /// From an appeal form of the UK Planning Inspectorate, which has an empty box to write in down a page.

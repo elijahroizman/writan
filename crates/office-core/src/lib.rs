@@ -22,6 +22,7 @@ pub mod layer;
 pub mod markdown;
 pub mod model;
 pub mod opc;
+pub mod sort;
 pub mod symbols;
 pub mod units;
 pub mod xml;

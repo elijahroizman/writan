@@ -5,8 +5,10 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::de::Error;
+use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::model::tagged;
 use crate::units::Percent;
 use crate::xml::{ns, Element};
 
@@ -88,7 +90,7 @@ pub struct Color {
     pub transforms: Vec<Transform>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase", tag = "type")]
 pub enum ColorBase {
     Rgb {
@@ -120,6 +122,24 @@ pub enum ColorBase {
         g: i32,
         b: i32,
     },
+}
+
+impl<'de> Deserialize<'de> for ColorBase {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<ColorBase, D::Error> {
+        let (kind, fields) = tagged::open(d)?;
+        let field = |name: &'static str| fields.get(name).cloned().ok_or_else(|| D::Error::missing_field(name));
+        let number = |name| tagged::read::<i32, D::Error>(field(name)?);
+        let name = || tagged::read::<String, D::Error>(field("name")?);
+        Ok(match kind.as_str() {
+            "rgb" => ColorBase::Rgb { value: tagged::read(field("value")?)? },
+            "scheme" => ColorBase::Scheme { name: name()? },
+            "system" => ColorBase::System { name: name()?, last: tagged::read(fields.get("last").cloned().unwrap_or_default())? },
+            "preset" => ColorBase::Preset { name: name()? },
+            "hsl" => ColorBase::Hsl { hue: number("hue")?, sat: number("sat")?, lum: number("lum")? },
+            "scRgb" => ColorBase::ScRgb { r: number("r")?, g: number("g")?, b: number("b")? },
+            _ => return Err(D::Error::unknown_variant(&kind, &["rgb", "scheme", "system", "preset", "hsl", "scRgb"])),
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

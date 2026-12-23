@@ -49,6 +49,10 @@ pub struct WordState {
     pub has_selection: bool,
     pub table: Option<TableState>,
     pub image: Option<ImageState>,
+    /// A drawing is selected.
+    pub drawing: bool,
+    /// The text of a box is being edited.
+    pub text_box: bool,
     /// `header` or `footer` while one is being edited.
     pub header_footer: Option<&'static str>,
     /// The footnote or endnote being edited, by index.
@@ -147,7 +151,12 @@ impl WordView {
             can_undo: self.can_undo(),
             can_redo: self.can_redo(),
             dirty: self.is_dirty(),
-            has_selection: !self.sel.is_collapsed() && self.selected_image().is_none() && self.selected_math().is_none(),
+            has_selection: !self.sel.is_collapsed()
+                && self.selected_image().is_none()
+                && self.selected_math().is_none()
+                && self.selected_drawing().is_none(),
+            drawing: self.selected_drawing().is_some(),
+            text_box: self.editing_box(),
             header_footer: self.editing_header_footer().map(|k| if k == StoryKind::Header { "header" } else { "footer" }),
             note: self.editing_note(),
             link: self.link(),

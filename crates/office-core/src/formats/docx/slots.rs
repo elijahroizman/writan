@@ -179,7 +179,7 @@ fn arrange(el: &mut Element, local: &str, order: &HashMap<String, usize>) -> (Op
     if !at.is_sorted() {
         moved = true;
         let places: Vec<usize> = at.iter().map(|(_, i)| *i).collect();
-        at.sort();
+        crate::sort::sort_by(&mut at, Ord::cmp);
         let nodes: Vec<Node> = at.iter().map(|(_, i)| el.children[*i].clone()).collect();
         places.into_iter().zip(nodes).for_each(|(i, n)| el.children[i] = n);
     }

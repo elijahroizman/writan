@@ -46,6 +46,10 @@ export interface WordState {
     rotationDegrees: number
     media: string
   } | null
+  /** A drawing is selected: a text box, a shape, or a picture that floats. */
+  drawing: boolean
+  /** The text of a box is being edited. */
+  textBox: boolean
   headerFooter: 'header' | 'footer' | null
   /** The footnote or endnote being edited, by index. */
   note: number | null
@@ -93,6 +97,9 @@ class OverlayView implements Overlay {
   caretW?: number
   rects: [number, number, number, number, number][]
   image?: [number, number, number, number, number]
+  drawing?: DrawingBox
+  editing?: DrawingBox
+  turned?: [number, number, number, number, number]
   paragraph?: [number, number, number, number, number][]
   private readonly readMarks: () => OverlayMark[] | undefined
 
@@ -101,6 +108,9 @@ class OverlayView implements Overlay {
     this.caretW = raw.caretW
     this.rects = raw.rects
     this.image = raw.image
+    this.drawing = raw.drawing
+    this.editing = raw.editing
+    this.turned = raw.turned
     this.paragraph = raw.paragraph
     this.readMarks = readMarks
   }
@@ -116,11 +126,22 @@ export interface Overlay {
   caretW?: number
   rects: [number, number, number, number, number][]
   image?: [number, number, number, number, number]
+  /** A selected drawing. */
+  drawing?: DrawingBox
+  /** The box whose text is being edited. */
+  editing?: DrawingBox
+  /** Where its text is turned: the text's box if it weren't, and by how many degrees it is. The caret and
+   * the selection are as if it weren't. */
+  turned?: [x: number, y: number, width: number, height: number, rot: number]
   /** (page, x, y, width, height, set, id) */
   marks?: OverlayMark[]
   /** The paragraph holding the caret, one box per page: (page, x, y, width, height). */
   paragraph?: [number, number, number, number, number][]
 }
+
+/** A drawing's page and box there before it's turned, and by how many degrees it is. `floating`: it can
+ * be dragged. `picture`: a corner keeps its proportions. */
+export type DrawingBox = [page: number, x: number, y: number, w: number, h: number, rot: number, kind: { floating: boolean; picture: boolean }]
 
 const EMPTY_STATE: WordState = {
   bold: false,
@@ -145,6 +166,8 @@ const EMPTY_STATE: WordState = {
   hasSelection: false,
   table: null,
   image: null,
+  drawing: false,
+  textBox: false,
   headerFooter: null,
   note: null,
   link: null,
@@ -444,7 +467,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     this.loadOverlay()
     const state = JSON.parse(this.doc.state()) as WordState & { pages: number }
     // The page the caret (or selected picture) is on.
-    const page = this.overlay.caret?.[0] ?? this.overlay.image?.[0] ?? this.overlay.rects[0]?.[0] ?? this.state.page.current - 1
+    const page = this.overlay.caret?.[0] ?? this.overlay.image?.[0] ?? this.overlay.drawing?.[0] ?? this.overlay.rects[0]?.[0] ?? this.state.page.current - 1
     state.page = { current: Math.min(page, state.pages - 1) + 1, total: state.pages }
     this.state = state
     const maxPage = Math.max(1, state.pages)

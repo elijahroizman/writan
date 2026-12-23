@@ -58,6 +58,10 @@ fn change_element(local: &str, c: &Change) -> Element {
 /// Deleted text in markup: `w:t` as `w:delText`, field codes as `w:delInstrText`.
 fn as_deleted(mut el: Element) -> Element {
     fn walk(e: &mut Element) {
+        // (The text in a box that's deleted is still text there.)
+        if e.local == "txbxContent" {
+            return;
+        }
         if e.in_ns(ns::W) {
             match e.local.as_str() {
                 "t" => e.local = "delText".into(),
@@ -294,7 +298,7 @@ fn insert_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) {
                 s.breaks();
                 *xml = field_change(xml, change_element("ins", &ids.take()));
             }
-            Inline::Raw { xml } if xml.is(ns::W, "r") && super::notes::note_ref(xml).is_some() => {
+            Inline::Raw { xml } if xml.is(ns::W, "r") && (super::notes::note_ref(xml).is_some() || super::has_drawing(xml)) => {
                 s.breaks();
                 *xml = change_element("ins", &ids.take()).with_child(xml.clone());
             }
@@ -756,7 +760,10 @@ impl WordView {
     pub fn select_revision(&mut self, index: usize) -> bool {
         let Some((story, _, Some(place))) = self.revision_at(index) else { return false };
         let at = |offset| Pos::new(Path(place.path.clone()), offset);
-        self.show_in(story, Selection { anchor: at(place.from), focus: at(place.to) })
+        let shown = self.show_in(story, Selection { anchor: at(place.from), focus: at(place.to) });
+        // (One in a box's text, or of a drawing.)
+        self.pick_selected();
+        shown
     }
 
     /// Selects something in any story; `false` if no page shows the story.
@@ -765,6 +772,7 @@ impl WordView {
             StoryId::Body => true,
             StoryId::Story(i) => p.header == Some(i) || p.footer == Some(i),
             StoryId::Note(i) => p.footnotes.iter().chain(&p.endnotes).any(|s| s.note == i),
+            StoryId::Box(_) => false,
         });
         if page.is_none() && !self.pages.is_empty() && !self.stale {
             return false;
@@ -837,6 +845,17 @@ impl WordView {
         o.child_or_insert(ns::W, "pPr").place(change_element("pPrChange", &ids.take()).with_child(old), PPR);
         self.ids_used(ids);
         after.origin = Origin::new(o);
+    }
+
+    /// A drawing's markup marked deleted, or `None` when its author is the one who put it in.
+    pub(super) fn deleted_markup(&self, own: &Element) -> Option<Element> {
+        let mut ids = self.change_ids();
+        if own.is(ns::W, "ins") && ids.own_mark(own) {
+            return None;
+        }
+        let xml = wrap_deleted(own, &ids.take());
+        self.ids_used(ids);
+        Some(xml)
     }
 
     /// Returns false when the author is deleting their own unaccepted row.

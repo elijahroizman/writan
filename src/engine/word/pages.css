@@ -204,6 +204,47 @@
   z-index: 3;
 }
 
+/* A selected drawing's, which can be turned. */
+.wp-drawing-frame {
+  position: absolute;
+  border: 1.5px solid var(--ws-accent, #4f8cff);
+  box-sizing: border-box;
+  pointer-events: none;
+  transform-origin: 50% 50%;
+  z-index: 3;
+}
+
+/* Turns a drawing, as `.sc-rotate` does a slide's shape. */
+.wp-rotate {
+  position: absolute;
+  left: 50%;
+  top: -26px;
+  width: 11px;
+  height: 11px;
+  margin-left: -6px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--ws-accent, #4f8cff);
+  border-radius: 50%;
+  background: #fff;
+  cursor: grab;
+  pointer-events: auto;
+}
+
+.wp-drawing-frame.editing {
+  border-style: dashed;
+}
+
+.over-drawing {
+  cursor: move;
+}
+
+/* The page a drawing is dragged from: it can be over the next one. */
+.docx-page.moving {
+  overflow: visible;
+  contain: layout style;
+  z-index: 1;
+}
+
 /* The same handles as a picture in a presentation (.sc-handle in slides.css). */
 .wp-handle {
   position: absolute;
@@ -331,7 +372,8 @@
   }
   .docx-overlay,
   .wp-input,
-  .wp-image-frame {
+  .wp-image-frame,
+  .wp-drawing-frame {
     display: none;
   }
 }

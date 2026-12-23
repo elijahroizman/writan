@@ -990,7 +990,7 @@ pub fn paint_chart(
     graphics.chart(&sctx, target, &[], has_picture, b, || super::chart::draw(ctx, doc, &sctx.paint, target, &[], has_picture, b))
 }
 
-/// A shape drawn on its own: its outline and fill at the origin, and what its text needs.
+/// A shape as [`paint_shape`] draws it, without its effects.
 pub struct ShapeArt {
     pub items: Vec<Item>,
     /// Where text goes: left, top, right, bottom, before the text's own insets.
@@ -999,27 +999,58 @@ pub struct ShapeArt {
     pub text_color: Option<Rgba>,
     /// The outline's, in pixels: 0 without one.
     pub line_width: f64,
+    filled: bool,
+    effects: Effects,
+    b: Boxed,
 }
 
-/// Draws `shape` (a `p:sp` or `p:cxnSp` in `part` of `doc`'s package), `w` by `h` pixels big, without its text. For documents
-/// other than presentations, whose shapes say how they look the way a slide's do.
-pub fn paint_shape(doc: &Document, ctx: &mut Ctx, part: &str, shape: &Element, w: f64, h: f64) -> Option<ShapeArt> {
+impl ShapeArt {
+    /// All the shape draws, with `text` in it: its shadow, glow, soft edges and reflection too.
+    pub fn with(self, ctx: &Ctx, text: Vec<Item>) -> Vec<Item> {
+        if self.effects.none() {
+            return self.items.into_iter().chain(text).collect();
+        }
+        let size = |s| ctx.styles.get(StyleId(s)).font.size as f64 / 100.0;
+        self.effects.draw::<false>(Drawn { shape: self.items, text, filled: self.filled, builds: false }, &self.b, &size)
+    }
+}
+
+/// Draws a shape of another kind of document (`shape` is a slide's, `p:sp`) in the box `b`, unturned and unflipped:
+/// whoever draws it does that. It's filled with `picture` (its media, and how it's cropped), if there's one,
+/// whatever it says.
+pub fn paint_shape(
+    doc: &Document,
+    ctx: &mut Ctx,
+    graphics: &mut Graphics,
+    part: &str,
+    shape: &Element,
+    b: Boxed,
+    picture: Option<(String, Option<[f64; 4]>)>,
+) -> Option<ShapeArt> {
     let frame = office_core::formats::pptx::shape_frame(doc.package.as_ref()?, part, shape)?;
     let (art, tables, mut cache) = (ArtSet { parts: Default::default() }, TableStyles::default(), flow::Cache::new());
     let slide = Slide::default();
     let sctx = SlideCtx::new(doc, &art, &slide);
-    let mut d = Drawer { doc, art: &art, tables: &tables, ctx, cache: &mut cache, graphics: &mut Default::default(), caret: None };
-    let b = Boxed { w, h, ..Default::default() };
-    let look = d.look_with(&sctx.paint, &frame, &text::cascade_with(doc, None, None, &frame));
-    let mut items = Vec::new();
+    let mut d = Drawer { doc, art: &art, tables: &tables, ctx, cache: &mut cache, graphics, caret: None };
+    let mut look = d.look_with(&sctx.paint, &frame, &text::cascade_with(doc, None, None, &frame));
     let connector = matches!(frame.content, FrameContent::Shape { connector: true, .. });
-    let found = look.rich_fill.as_ref().and_then(|rich| d.found(rich, Some(part), None));
+    let found = match picture {
+        Some((media, crop)) => {
+            look.rich_fill = Some(Rich::Picture(Picture::whole(crop)));
+            Some(Found { media, size: None })
+        }
+        None => look.rich_fill.as_ref().and_then(|rich| d.found(rich, Some(part), None)),
+    };
+    let mut items = Vec::new();
     let rect = d.outline(&frame, &b, &look, connector, found, &mut items);
     Some(ShapeArt {
         items,
         text_rect: rect.unwrap_or_else(|| d.text_rect(&frame, &b)),
         text_color: look.text_color.map(|c| sctx.paint.color(&c)),
         line_width: look.line.map_or(0.0, |l| l.1),
+        filled: !connector && (look.fill.is_some() || look.rich_fill.is_some()),
+        effects: look.effects,
+        b,
     })
 }
 

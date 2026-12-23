@@ -7,7 +7,7 @@ publish.workspace = true
 
 [features]
 # The officec command line (src/bin/officec.rs).
-cli = ["dep:serde_json"]
+cli = []
 
 [dependencies]
 quick-xml.workspace = true
@@ -15,7 +15,7 @@ fast-float2.workspace = true
 itoa.workspace = true
 zip.workspace = true
 serde.workspace = true
-serde_json = { workspace = true, optional = true }
+serde_json.workspace = true
 
 [[bin]]
 name = "officec"

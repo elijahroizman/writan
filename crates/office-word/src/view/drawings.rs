@@ -14,16 +14,19 @@ use office_core::drawing::{Fill, Rgb, Rgba, Xfrm};
 use office_core::formats::docx::{read_blocks_to_show, val};
 use office_core::formats::{diagram, dml};
 use office_core::model::{Block, Document, Inline, Paragraph, RunProps};
+use office_core::sort::sort_by;
 use office_core::units::Emu;
 use office_core::xml::{ns, Element, Node};
 use office_engine::display::{self, Item};
 use office_engine::flow::{self, BlockBox, FlowLayout, ParaBox};
-use office_engine::para::{x_in_line, Band, Ctx, Float};
+use office_engine::para::{x_in_line, Band, Ctx, Float, FragKind};
 use office_engine::pos::Path;
 use office_engine::style::TextStyle;
 use office_engine::{pos, text};
-use office_slides::view::{Graphics, ShapeArt, ShapeText};
+use office_slides::view::{Boxed, Graphics, ShapeArt, ShapeText};
 
+use super::box_text::{TextArea, Turn};
+use super::drawing_edit::DrawingId;
 use super::extras::Extras;
 use super::floats::PageRoom;
 use super::on_demand::placeholder;
@@ -34,7 +37,7 @@ use crate::{list_of, word};
 
 /// A box drawings are placed against: x, y, width and height, in page pixels.
 #[derive(Copy, Clone, Debug)]
-struct Area {
+struct Frame {
     x: f64,
     y: f64,
     w: f64,
@@ -46,11 +49,11 @@ struct Area {
 struct Place {
     /// Odd-numbered pages have their inside edge at the left.
     odd: bool,
-    page: Area,
+    page: Frame,
     /// Inside the page's margins.
-    margin: Area,
+    margin: Frame,
     /// The text column, or the table cell, the anchor is in.
-    column: Area,
+    column: Frame,
     /// The anchor's paragraph's top, and the line and the character it sits at.
     para_y: f64,
     line_y: f64,
@@ -58,12 +61,11 @@ struct Place {
 }
 
 impl Place {
-    /// Where a drawing `size` long goes along one axis (`wp:positionH`, `wp:positionV`).
-    fn along(&self, position: Option<&Element>, horizontal: bool, size: f64) -> f64 {
-        let Some(el) = position else { return if horizontal { self.column.x } else { self.para_y } };
+    /// What a drawing is placed from along one axis: where that starts, and how long it is.
+    fn span(&self, position: Option<&Element>, horizontal: bool) -> (f64, f64) {
         let (page, margin, column) = (self.page, self.margin, self.column);
-        let from = el.attr("relativeFrom").unwrap_or(if horizontal { "column" } else { "paragraph" });
-        let (start, extent) = if horizontal {
+        let from = position.and_then(|el| el.attr("relativeFrom")).unwrap_or("");
+        if horizontal {
             let left = (page.x, margin.x - page.x);
             let right = (margin.x + margin.w, page.x + page.w - margin.x - margin.w);
             match from {
@@ -89,7 +91,13 @@ impl Place {
                 "line" => (self.line_y, 0.0),
                 _ => (self.para_y, 0.0),
             }
-        };
+        }
+    }
+
+    /// Where a drawing `size` long goes along one axis (`wp:positionH`, `wp:positionV`).
+    fn along(&self, position: Option<&Element>, horizontal: bool, size: f64) -> f64 {
+        let (start, extent) = self.span(position, horizontal);
+        let Some(el) = position else { return start };
         if let Some(align) = el.child(ns::WP, "align").map(|a| a.text()) {
             let far = match align.trim() {
                 "center" => 0.5,
@@ -110,7 +118,7 @@ impl Place {
 }
 
 /// The first element named `local` in `el`, itself included, in whatever namespace.
-fn find<'a>(el: &'a Element, local: &str) -> Option<&'a Element> {
+pub(super) fn find<'a>(el: &'a Element, local: &str) -> Option<&'a Element> {
     if el.local == local {
         return Some(el);
     }
@@ -282,7 +290,7 @@ pub(super) fn inline_size(run: &Element) -> Option<(f64, f64, f64)> {
 
 /// Where a drawing is placed along one axis (`positionH`, `positionV`). Word 2010 wraps one placed by
 /// a share of the page, with another for its older selves.
-fn position<'a>(drawing: &'a Element, axis: &str) -> Option<&'a Element> {
+pub(super) fn position<'a>(drawing: &'a Element, axis: &str) -> Option<&'a Element> {
     drawing.child(ns::WP, axis).or_else(|| {
         let versions = drawing.elements().filter(|e| e.local == "AlternateContent").flat_map(Element::elements);
         versions.flat_map(Element::elements).find(|e| e.is(ns::WP, axis))
@@ -331,10 +339,10 @@ fn outline(wrap: &Element, w: f64, h: f64) -> Option<Vec<Band>> {
             reach = (reach.0.min(ends.0.min(ends.1)), reach.1.max(ends.0.max(ends.1)));
             let middle = (y.0 + y.1) / 2.0;
             if (a.1 <= middle) != (b.1 <= middle) {
-                crossings.push(at(middle));
+                let x = at(middle);
+                crossings.insert(crossings.partition_point(|c| *c < x), x);
             }
         }
-        crossings.sort_by(f64::total_cmp);
         let spans: Vec<(f64, f64)> = if wrap.local == "wrapThrough" && crossings.len() > 2 {
             crossings.as_chunks::<2>().0.iter().map(|x| (x[0], x[1])).collect()
         } else {
@@ -354,18 +362,18 @@ fn outline(wrap: &Element, w: f64, h: f64) -> Option<Vec<Band>> {
     Some(bands)
 }
 
+/// Whether a drawing is placed down the page, and not from its text.
+fn down_the_page(d: &Element) -> bool {
+    let el = position(d, "positionV");
+    let from = el.and_then(|e| e.attr("relativeFrom")).unwrap_or("paragraph");
+    !matches!(from, "paragraph" | "line") || el.is_some_and(|e| e.child(ns::WP, "align").is_some())
+}
+
 /// Whether a drawing's place is only known with its page: it's placed down the page, or across it from
 /// text in columns, which can be any of them.
-fn needs_page(d: &Element, wrap: &Element, columns: bool) -> bool {
-    let from = |axis: &str, default: &'static str| {
-        let el = position(d, axis);
-        (el.and_then(|e| e.attr("relativeFrom")).unwrap_or(default), el.is_some_and(|e| e.child(ns::WP, "align").is_some()))
-    };
-    let (down, aligned) = from("positionV", "paragraph");
-    let across = from("positionH", "column").0;
-    aligned
-        || !matches!(down, "paragraph" | "line")
-        || columns && wrap.local != "wrapTopAndBottom" && !matches!(across, "column" | "character")
+fn needs_page(d: &Element, columns: bool) -> bool {
+    let across = position(d, "positionH").and_then(|e| e.attr("relativeFrom")).unwrap_or("column");
+    down_the_page(d) || columns && !matches!(across, "column" | "character")
 }
 
 /// What a drawing anchored at `at` puts in the way of text, from where `place` measures from. `None`
@@ -374,6 +382,11 @@ fn in_the_way(d: &Element, wrap: &Element, at: u32, place: &Place) -> Option<Flo
     let (w, h) = extent(d);
     let (w, h) = (emu_px(w), emu_px(h));
     let (x, y) = (place.along(position(d, "positionH"), true, w), place.along(position(d, "positionV"), false, h));
+    // Text goes around the box around a turned one.
+    let props = content(d).and_then(|c| c.elements().find(|e| matches!(e.local.as_str(), "spPr" | "grpSpPr")));
+    let (sin, cos) = turned(props).0.to_radians().sin_cos();
+    let (tall, wide) = ((w * sin).abs() + (h * cos).abs(), (w * cos).abs() + (h * sin).abs());
+    let (x, y, w, h) = if sin == 0.0 { (x, y, w, h) } else { (x + (w - wide) / 2.0, y + (h - tall) / 2.0, wide, tall) };
     let gap = |k: &str| d.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 9525.0;
     // Damaged files can say anything; nothing real is past Word's biggest page.
     if ![x, y, w, h, gap("distT"), gap("distB"), gap("distL"), gap("distR")].iter().all(|v| v.abs() < MAX_REACH) {
@@ -391,8 +404,10 @@ fn in_the_way(d: &Element, wrap: &Element, at: u32, place: &Place) -> Option<Flo
     };
     let beside = |x: (f64, f64)| (if no_left { f64::MIN } else { x.0 }, if no_right { f64::MAX } else { x.1 });
     let outline = matches!(wrap.local.as_str(), "wrapTight" | "wrapThrough").then(|| outline(wrap, w, h)).flatten();
-    let (left, right) = beside((left, right));
-    let float = Float { at, top: y - gap("distT"), bottom: y + h + gap("distB"), left, right, from_line: false, outline: None };
+    let across = (left, right);
+    let (left, right) = beside(across);
+    let (top, bottom) = (y - gap("distT"), y + h + gap("distB"));
+    let float = Float { at, top, bottom, left, right, across, ..Float::default() };
     Some(match outline {
         // (The shape's own edges count from top to bottom, without room above and below.)
         Some(bands) => {
@@ -427,8 +442,8 @@ pub(super) fn floats(p: &Paragraph, in_cell: bool, width: f64, page: Option<Page
     let mut out = (Vec::new(), Vec::new());
     let page = page.filter(|_| !in_cell);
     each_wrapped(p, &mut |d, wrap, at| {
-        let column = Area { x: 0.0, y: 0.0, w: width, h: 0.0 };
-        if needs_page(d, wrap, page.is_some_and(|p| p.columns)) {
+        let column = Frame { x: 0.0, y: 0.0, w: width, h: 0.0 };
+        if needs_page(d, page.is_some_and(|p| p.columns)) {
             if let Some(page) = page {
                 let on = Paper {
                     odd: true,
@@ -441,7 +456,7 @@ pub(super) fn floats(p: &Paragraph, in_cell: bool, width: f64, page: Option<Page
             }
             return;
         }
-        let edges = page.map_or(column, |p| Area { x: -p.left, y: 0.0, w: p.width, h: 0.0 });
+        let edges = page.map_or(column, |p| Frame { x: -p.left, y: 0.0, w: p.width, h: 0.0 });
         let place = Place { odd: true, page: edges, margin: column, column, para_y: 0.0, line_y: 0.0, char_x: 0.0 };
         let from_line = position(d, "positionV").and_then(|v| v.attr("relativeFrom")) == Some("line");
         out.0.extend(in_the_way(d, wrap, at, &place).map(|f| Float { from_line, ..f }));
@@ -469,9 +484,9 @@ impl Paper {
         let (x, y, w, h) = self.margins;
         Place {
             odd: self.odd,
-            page: Area { x: 0.0, y: 0.0, w: self.size.0, h: self.size.1 },
-            margin: Area { x, y, w, h },
-            column: Area { x: self.column.0, y, w: self.column.1, h },
+            page: Frame { x: 0.0, y: 0.0, w: self.size.0, h: self.size.1 },
+            margin: Frame { x, y, w, h },
+            column: Frame { x: self.column.0, y, w: self.column.1, h },
             para_y: self.text.0,
             line_y: self.text.1,
             char_x,
@@ -480,13 +495,13 @@ impl Paper {
 }
 
 /// Where the drawings in [`office_engine::para::ParaSpec::on_paper`] go on the page their anchor is on, in the
-/// same order. `columns` says whether its section has columns, as [`PageRoom::columns`] does.
-#[allow(dead_code)] // For cutting pages, which will put them in the way of the text there.
-pub(super) fn on_paper(p: &Paragraph, columns: bool, paper: &Paper) -> Vec<Float> {
+/// same order, and whether each stays there when its text moves. `columns` says whether its section has
+/// columns, as [`PageRoom::columns`] does.
+pub(super) fn on_paper(p: &Paragraph, columns: bool, paper: &Paper) -> Vec<(Float, bool)> {
     let mut out = Vec::new();
     each_wrapped(p, &mut |d, wrap, at| {
-        if needs_page(d, wrap, columns) {
-            out.extend(in_the_way(d, wrap, at, &paper.place(paper.column.0)));
+        if needs_page(d, columns) {
+            out.extend(in_the_way(d, wrap, at, &paper.place(paper.column.0)).map(|f| (f, down_the_page(d))));
         }
     });
     out
@@ -520,25 +535,10 @@ pub(super) struct Shapes<'a> {
     /// The page being drawn, by index, and what fields show there.
     pub page: usize,
     pub fields: PageFields<'a>,
-}
-
-/// Every drawing in some blocks, at any depth.
-fn each_drawing<'a>(blocks: &'a [Block], f: &mut dyn FnMut(&Element)) {
-    for b in blocks {
-        match b {
-            Block::Paragraph(p) => {
-                for inline in &p.content {
-                    if let Inline::Raw { xml } = inline {
-                        let mut found = Vec::new();
-                        collect(xml, &mut found);
-                        found.iter().for_each(|d| f(d));
-                    }
-                }
-            }
-            Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).for_each(|c| each_drawing(&c.blocks, f)),
-            Block::Raw { preview, .. } => each_drawing(preview, f),
-        }
-    }
+    /// How tall the shape drawn last is: one that fits its text can be taller than the file says.
+    pub height: f64,
+    /// Where the text of the shapes drawn is, when that's asked for.
+    areas: Option<Vec<TextArea>>,
 }
 
 /// The top and bottom of each line and table row in a flow.
@@ -557,7 +557,41 @@ fn group(items: Vec<Item>, w: f64, h: f64, rot: f64, (fh, fv): (bool, bool)) -> 
     Item::Group { x: 0.0, y: 0.0, w: display::r(w), h: display::r(h), rot: display::r(rot), fh, fv, clip: false, id: None, items }
 }
 
-impl Shapes<'_> {
+impl<'a> Shapes<'a> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        doc: &'a Document,
+        extras: &'a Extras,
+        cache: &'a mut flow::Cache,
+        specs: &'a mut SpecCache,
+        boxes: &'a mut BoxCache,
+        drawn: &'a mut Graphics,
+        page: usize,
+        fields: PageFields<'a>,
+    ) -> Self {
+        Shapes { doc, extras, cache, specs, boxes, drawn, page, fields, height: 0.0, areas: None }
+    }
+
+    /// Where the texts of the `nth` drawing in some markup are, with the drawing's top left at the origin.
+    pub fn areas(&mut self, ctx: &mut Ctx, part: &str, story: &[Block], xml: &Element, nth: usize) -> Vec<TextArea> {
+        self.areas = Some(Vec::new());
+        if let Some(d) = found(xml).get(nth) {
+            self.drawing(ctx, part, story, d, matches!(d, Cow::Borrowed(_)));
+        }
+        self.areas.take().unwrap_or_default()
+    }
+
+    /// Moves the texts found since there were `from` of them, along with the shapes they're in.
+    fn turn_areas(&mut self, from: usize, f: impl Fn(Turn) -> Turn) {
+        for a in self.areas.iter_mut().flat_map(|a| &mut a[from..]) {
+            a.turn = f(a.turn);
+        }
+    }
+
+    fn area_count(&self) -> usize {
+        self.areas.as_ref().map_or(0, Vec::len)
+    }
+
     /// Draws the drawing a run in `part` has in its text into `rect`. `kept` is as for `drawing`.
     pub fn inline(&mut self, ctx: &mut Ctx, part: &str, run: &Element, kept: bool, rect: display::Rect, out: &mut Vec<Item>) {
         if let Some(drawing) = inline(run) {
@@ -575,6 +609,7 @@ impl Shapes<'_> {
         if diagram::is_diagram(data) {
             return on_demand::diagram(self.doc, ctx, self.drawn, part, data, size, (w, h));
         }
+        self.height = h;
         let shown = data.elements().find_map(|e| match e.local.as_str() {
             "pic" => self.picture(ctx, part, e, w, h),
             "wsp" => on_demand::shape(self, ctx, part, story, e, (w, h), kept),
@@ -599,7 +634,9 @@ impl Shapes<'_> {
         let units = pair("chExt", "cx", "cy");
         let (sx, sy) = (scale(w, units.map(|u| u.0)), scale(h, units.map(|u| u.1)));
         let mut items = Vec::new();
+        let all = self.area_count();
         for child in el.elements() {
+            let from = self.area_count();
             let props = child.elements().find(|e| matches!(e.local.as_str(), "spPr" | "grpSpPr" | "xfrm"));
             let xfrm = props.and_then(|p| if p.local == "xfrm" { Some(p) } else { p.child(ns::A, "xfrm") }).map(Xfrm::parse);
             let Some(x) = xfrm else { continue };
@@ -615,10 +652,14 @@ impl Shapes<'_> {
                 _ => continue,
             };
             let at = ((x.x.0 as f64 - ox) * sx, (x.y.0 as f64 - oy) * sy);
+            self.height = h;
+            self.turn_areas(from, |t| t.moved(at.0, at.1));
             place(shown.unwrap_or_else(|| placeholder(cw, ch)), (display::r(at.0), display::r(at.1)), (cw, ch), &mut items);
         }
         let (rot, flips) = turned(props);
+        self.areas.iter_mut().flat_map(|a| &mut a[all..]).for_each(|a| a.over = None);
         if rot != 0.0 || flips != (false, false) {
+            self.turn_areas(all, |t| t.turned(rot, (w / 2.0, h / 2.0)));
             items = vec![group(items, w, h, rot, flips)];
         }
         items
@@ -638,23 +679,26 @@ impl Shapes<'_> {
             id: None,
         }];
         let props = pic.elements().find(|e| e.local == "spPr");
-        if props.and_then(|p| p.child(ns::A, "ln")).is_some_and(|l| l.child(ns::A, "solidFill").is_some()) {
-            items.extend(self.outline(ctx, part, pic, w, h).map(|art| art.items).unwrap_or_default());
-        }
         let (rot, flips) = turned(props);
+        let has = |list: &str| props.and_then(|p| p.child(ns::A, list));
+        let cut = has("prstGeom").and_then(|g| g.attr("prst")).is_some_and(|p| p != "rect") || has("custGeom").is_some();
+        let cast = has("effectLst").is_some_and(|l| l.elements().next().is_some());
+        if cut || cast || has("ln").is_some_and(|l| l.child(ns::A, "solidFill").is_some()) {
+            let mut shape = as_slides(pic);
+            if let Some(props) = shape.child_mut(ns::P, "spPr") {
+                props.children.retain(|n| !matches!(n, Node::Element(e) if e.in_ns(ns::A) && e.local.ends_with("Fill")));
+                props.push(Element::new(ns::A, "solidFill").with_child(Element::new(ns::A, "srgbClr").with_attr("", "val", "FFFFFF")));
+            }
+            let b = Boxed { w, h, rot, flip_h: flips.0, flip_v: flips.1, ..Default::default() };
+            items = on_demand::cut_out(self.doc, ctx, self.drawn, part, &shape, b, items.remove(0));
+        }
         Some(if rot != 0.0 || flips != (false, false) { vec![group(items, w, h, rot, flips)] } else { items })
     }
 
-    /// A shape's outline and fill, drawn the way a slide's are.
+    /// A shape's outline and fill, drawn the way a slide's are, with its shadow behind them.
     fn outline(&mut self, ctx: &mut Ctx, part: &str, shape: &Element, w: f64, h: f64) -> Option<ShapeArt> {
-        let connector = shape.elements().any(|e| e.local == "cNvCnPr");
-        let mut slide_shape = Element::new(ns::P, if connector { "cxnSp" } else { "sp" });
-        for e in shape.elements().filter(|e| matches!(e.local.as_str(), "spPr" | "style")) {
-            let mut copy = Element::new(ns::P, &e.local);
-            copy.children = e.children.clone();
-            slide_shape.push(copy);
-        }
-        on_demand::outline(self.doc, ctx, part, &slide_shape, w, h)
+        let (rot, (flip_h, flip_v)) = turned(shape.elements().find(|e| e.local == "spPr"));
+        on_demand::outline(self.doc, ctx, self.drawn, part, &as_slides(shape), Boxed { w, h, rot, flip_h, flip_v, ..Default::default() })
     }
 
     /// A shape (`wps:wsp`) and its text. Called through [`on_demand::shape`], and only there.
@@ -669,14 +713,19 @@ impl Shapes<'_> {
     ) -> Option<Vec<Item>> {
         let find = |local: &str| shape.elements().find(|e| e.local == local);
         let (rot, flips) = turned(find("spPr"));
-        if let Some(art) = find("wordArt") {
-            return Some(vec![group(self.word_art(ctx, art, w, h), w, h, rot, (false, false))]);
-        }
         let mut art = self.outline(ctx, part, shape, w, h)?;
+        if let Some(letters) = find("wordArt") {
+            let lines = letters.attr("text").unwrap_or("").lines().map(|l| l.trim().to_string()).collect();
+            let letters = word_art(ctx, lines, &art_style(letters), (0.0, 0.0, w, h));
+            art.items.clear();
+            let items = art.with(ctx, letters);
+            return Some(vec![group(items, w, h, rot, (false, false))]);
+        }
         let empty = Element::new("", "");
         let props = find("bodyPr").unwrap_or(&empty);
         let settings = ShapeText::of(props);
         let vertical = settings.vertical != 0;
+        let before_text = self.area_count();
         let mut height = h;
         let mut text = Vec::new();
         let color = art.text_color;
@@ -693,7 +742,7 @@ impl Shapes<'_> {
         let (inner_w, inner_h) = room(art.text_rect);
         let (content, before) = match (own, link) {
             (Some(own), _) => (Some(own), Vec::new()),
-            (None, Some((id, seq))) => chain(story, id, seq),
+            (None, Some((id, seq))) => Chain::of(story, id, seq),
             _ => (None, Vec::new()),
         };
         if let Some(content) = content {
@@ -713,45 +762,96 @@ impl Shapes<'_> {
             } else {
                 (0.0, f64::MAX)
             };
-            if props.child(ns::A, "spAutoFit").is_some() && !vertical && !linked && flow.height > inner_h + 1.0 {
+            let over = (props.child(ns::A, "spAutoFit").is_some() && !vertical && !linked).then_some(flow.height - inner_h);
+            if over.is_some_and(|o| o > 1.0) {
                 // A shape that fits its text, with fonts that aren't the ones it was fitted to.
                 height = h + flow.height - inner_h;
                 art = self.outline(ctx, part, shape, w, height)?;
+                self.height = height;
             }
-            let (_, inner_h) = room(art.text_rect);
+            let (inner_w, inner_h) = room(art.text_rect);
             let (l, t, ..) = art.text_rect;
             let spare = (inner_h - flow.height).max(0.0);
             let dy = [0.0, spare / 2.0, spare][settings.anchor as usize % 3];
+            // WordArt of Word 2010 and later: text stretched to fill its box.
+            let warped = props.child(ns::A, "prstTxWarp").and_then(|w| w.attr("prst")).is_some_and(|w| w != "textNoShape");
+            if let Some((lines, style)) = if warped { art_of(ctx, &flow) } else { None } {
+                let (x, y) = (l + settings.insets[0] + edge, t + settings.insets[1] + edge);
+                text = word_art(ctx, lines, &style, (x, y, inner_w, inner_h));
+                if let Some(areas) = self.areas.as_mut() {
+                    let turn = Turn::NONE.moved(x, y);
+                    let content = content.into_owned();
+                    areas.push(TextArea {
+                        content,
+                        flow: flow.clone(),
+                        turn,
+                        rows: (0.0, flow.height),
+                        size: (inner_w, inner_h.max(1.0)),
+                        over,
+                    });
+                }
+                let items = art.with(ctx, text);
+                self.turn_areas(before_text, |t| t.turned(rot, (w / 2.0, height / 2.0)));
+                return Some(if rot == 0.0 { items } else { vec![group(items, w, height, rot, (false, false))] });
+            }
             let (x, y) = (l + settings.insets[0] + edge, t + settings.insets[1] + edge + dy);
             // Lines that start below the shape don't show, as in Word.
             let bottom = rows.0 + inner_h + settings.insets[3] - dy;
+            if let Some(areas) = self.areas.as_mut().filter(|_| link.is_none()) {
+                let turn = Turn::NONE.moved(x, y - rows.0);
+                areas.push(TextArea {
+                    content: content.into_owned(),
+                    flow: flow.clone(),
+                    turn,
+                    rows: (rows.0, rows.1.min(bottom)),
+                    size: (inner_w, inner_h.max(1.0)),
+                    over,
+                });
+            }
             let mut objects = super::PageObjects { doc: self.doc, story: StoryId::Body, part: Some(part.into()), shapes: self };
+            // (All of the text is in one preview.)
+            let links = |path: &Path, offset: u32| match flow.blocks.first() {
+                Some(BlockBox::Preview { blocks, .. }) => super::link_at(blocks, &Path(path.0.get(1..)?.to_vec()), offset),
+                _ => None,
+            };
             display::paint_flow(
                 ctx,
                 &flow,
                 x,
                 y - rows.0,
                 (rows.0, rows.1.min(bottom)),
-                &mut display::Sink { objects: &mut objects, links: &|_, _| None, out: &mut text },
+                &mut display::Sink { objects: &mut objects, links: &links, out: &mut text },
             );
         }
-        if vertical && !text.is_empty() {
+        if vertical && (!text.is_empty() || self.areas.is_some()) {
             let (tw, th) = (height, w);
             let Item::Group { items, w: gw, h: gh, rot, .. } = group(text, tw, th, settings.vertical as f64, (false, false)) else {
                 return None;
             };
             let (x, y) = (display::r((w - tw) / 2.0), display::r((height - th) / 2.0));
+            let mut items = items;
+            if props.attr("vert").is_some_and(|v| v.starts_with("ea")) {
+                display::upright(ctx, &mut items);
+            }
+            self.turn_areas(before_text, |t| t.turned(settings.vertical as f64, (tw / 2.0, th / 2.0)).moved(x, y));
             text = vec![Item::Group { x, y, w: gw, h: gh, rot, fh: false, fv: false, clip: false, id: None, items }];
         }
         // Flipping a shape leaves its text the right way round.
-        let mut items = if flips != (false, false) { vec![group(art.items, w, height, 0.0, flips)] } else { art.items };
+        let flipped = |items: Vec<Item>| {
+            if flips != (false, false) && !items.is_empty() {
+                vec![group(items, w, height, 0.0, flips)]
+            } else {
+                items
+            }
+        };
+        let upright = rot != 0.0 && matches!(props.attr("upright"), Some("1" | "true"));
+        let inside = if upright { Vec::new() } else { flipped(std::mem::take(&mut text)) };
+        let items = flipped(art.with(ctx, inside));
         if rot == 0.0 {
-            items.extend(text);
             return Some(items);
         }
-        let upright = matches!(props.attr("upright"), Some("1" | "true"));
         if !upright {
-            items.append(&mut text);
+            self.turn_areas(before_text, |t| t.turned(rot, (w / 2.0, height / 2.0)));
         }
         let mut out = vec![group(items, w, height, rot, (false, false))];
         out.extend(text);
@@ -810,43 +910,93 @@ impl Shapes<'_> {
         }
         flow
     }
+}
 
-    /// VML's WordArt (a watermark, mostly): a line of text as big as its shape.
-    fn word_art(&mut self, ctx: &mut Ctx, art: &Element, w: f64, h: f64) -> Vec<Item> {
-        let text = art.attr("text").unwrap_or("").trim().to_string();
-        let color = Fill::in_children(art).and_then(|f| if let Fill::Solid { color } = f { Some(color.resolve(&|_| None)) } else { None });
-        let styled = |ctx: &mut Ctx, px: f64| {
-            let props = RunProps {
-                font: art.attr("font").filter(|f| !f.is_empty()).map(str::to_string),
-                bold: Some(art.attr("bold") == Some("1")),
-                italic: Some(art.attr("italic") == Some("1")),
-                ..Default::default()
-            };
-            let mut style = TextStyle::from_props(&props, px, &|_| Rgba { rgb: Rgb::BLACK, alpha: 1.0 });
-            style.color = color.unwrap_or(style.color);
-            ctx.styles.add(ctx.measure, style)
-        };
-        let probe = styled(ctx, 100.0);
-        let width = ctx.text_width(probe, &text);
-        if text.is_empty() || width <= 0.0 {
-            return Vec::new();
-        }
-        // Capitals are about seven tenths of the font's size tall.
-        const CAPITAL: f64 = 0.7;
-        let px = (100.0 * w / width).min(h / CAPITAL).clamp(1.0, 2000.0);
-        let style = styled(ctx, px);
-        let width = ctx.text_width(style, &text);
-        vec![Item::Text {
-            x: display::r((w - width) / 2.0),
-            y: display::r((h + px * CAPITAL) / 2.0),
-            w: display::r(width),
-            s: style.0,
-            text,
-            ws: 0.0,
-            link: None,
-            rtl: false,
-        }]
+/// A shape's markup as a slide's, for the code that draws those.
+fn as_slides(shape: &Element) -> Element {
+    let connector = shape.elements().any(|e| e.local == "cNvCnPr");
+    let mut slide_shape = Element::new(ns::P, if connector { "cxnSp" } else { "sp" });
+    for e in shape.elements().filter(|e| matches!(e.local.as_str(), "spPr" | "style")) {
+        let mut copy = Element::new(ns::P, &e.local);
+        copy.children = e.children.clone();
+        slide_shape.push(copy);
     }
+    slide_shape
+}
+
+/// How VML's WordArt (a watermark, mostly) says its letters look.
+fn art_style(art: &Element) -> TextStyle {
+    let color = |e: &Element| match Fill::in_children(e) {
+        Some(Fill::Solid { color }) => Some(color.resolve(&|_| None)),
+        _ => None,
+    };
+    let props = RunProps {
+        font: art.attr("font").filter(|f| !f.is_empty()).map(str::to_string),
+        bold: Some(art.attr("bold") == Some("1")),
+        italic: Some(art.attr("italic") == Some("1")),
+        ..Default::default()
+    };
+    let mut style = TextStyle::from_props(&props, 100.0, &|_| Rgba { rgb: Rgb::BLACK, alpha: 1.0 });
+    let line = art.child(ns::A, "ln").and_then(|l| Some((color(l)?, l.attr("w")?.parse::<f64>().ok()? / 9525.0)));
+    match (color(art), line) {
+        (Some(fill), line) => (style.color, style.stroke) = (fill, line),
+        (None, Some((c, w))) => (style.color, style.outline, style.line) = (c, true, Some(w)),
+        (None, None) => style.color.alpha = 0.0,
+    }
+    style
+}
+
+/// The lines of text in a box, and how its first letters look, for text that fills it.
+fn art_of(ctx: &Ctx, flow: &FlowLayout) -> Option<(Vec<String>, TextStyle)> {
+    let Some(BlockBox::Preview { flow, .. }) = flow.blocks.first() else { return None };
+    let paras = || flow.blocks.iter().filter_map(|b| if let BlockBox::Para(p) = b { Some(p) } else { None });
+    let mut frags = paras().flat_map(|p| p.layout.lines.iter().flat_map(|l| &l.frags));
+    let style = frags.find_map(|f| if let FragKind::Text(s) = f.kind { Some(ctx.styles.get(s).clone()) } else { None })?;
+    Some((paras().map(|p| p.spec.text.trim().to_string()).collect(), style))
+}
+
+/// Text drawn to fill a box (left, top, width, height): each line is as tall as its share of it, from the
+/// top of the tallest letters to the bottom of the lowest, and the longest is as wide.
+fn word_art(ctx: &mut Ctx, mut lines: Vec<String>, look: &TextStyle, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Item> {
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    let sized = |px: f64, scale: f64, style: &TextStyle| {
+        let mut style = style.clone();
+        style.font.size = (px * 100.0).round().max(1.0) as u32;
+        (style.full_px, style.scale, style.letter_spacing, style.raise, style.baseline) = (px, scale, 0.0, 0.0, None);
+        style
+    };
+    let probe = ctx.styles.add(ctx.measure, sized(100.0, 1.0, look));
+    let (m, _) = ctx.metrics(probe);
+    let widths: Vec<f64> = lines.iter().map(|l| ctx.text_width(probe, l)).collect();
+    let widest = widths.iter().copied().fold(0.0, f64::max);
+    if widest <= 0.0 || w <= 0.0 || h <= 0.0 {
+        return Vec::new();
+    }
+    let step = h / lines.len() as f64;
+    let px = (100.0 * step / m.height().max(1.0)).clamp(1.0, 2000.0);
+    let scale = (w / widest * 100.0 / px).clamp(0.01, 100.0);
+    let mut draw = |style: &TextStyle| -> Vec<Item> {
+        let s = ctx.styles.add(ctx.measure, sized(px, scale, style)).0;
+        let line = |(i, text): (usize, &String)| {
+            let width = widths[i] * w / widest;
+            Item::Text {
+                x: display::r(x + (w - width) / 2.0),
+                y: display::r(y + step * i as f64 + px * m.ascent / 100.0),
+                w: display::r(width),
+                s,
+                text: text.clone(),
+                ws: 0.0,
+                link: None,
+                rtl: false,
+            }
+        };
+        lines.iter().enumerate().filter(|(_, t)| !t.is_empty()).map(line).collect()
+    };
+    let mut out = draw(look);
+    out.extend(look.stroked().map(|s| draw(&s)).unwrap_or_default());
+    out
 }
 
 /// A shape's rotation in degrees and its flips.
@@ -855,26 +1005,53 @@ fn turned(props: Option<&Element>) -> (f64, (bool, bool)) {
     (xfrm.rotation.degrees(), (xfrm.flip_h, xfrm.flip_v))
 }
 
-/// The text a box continues, and the height for text of each box in the chain before it.
-fn chain(story: &[Block], id: &str, seq: u32) -> (Option<Cow<'static, Element>>, Vec<f64>) {
-    let mut content = None;
-    let mut before: Vec<(u32, f64)> = Vec::new();
-    each_drawing(story, &mut |d| {
-        let Some(shape) = d.path(ns::A, &["graphic", "graphicData"]).and_then(|g| g.elements().find(|e| e.local == "wsp")) else { return };
+/// The box `seq` of a chain (`wps:linkedTxbx`): the text it continues, and the height for text of each
+/// box before it.
+struct Chain<'a> {
+    id: &'a str,
+    seq: u32,
+    content: Option<Cow<'static, Element>>,
+    before: Vec<(u32, f64)>,
+}
+
+impl Chain<'_> {
+    fn of(story: &[Block], id: &str, seq: u32) -> (Option<Cow<'static, Element>>, Vec<f64>) {
+        let mut chain = Chain { id, seq, content: None, before: Vec::new() };
+        chain.find(story);
+        sort_by(&mut chain.before, |a, b| a.0.cmp(&b.0));
+        (chain.content, chain.before.into_iter().map(|b| b.1).collect())
+    }
+
+    fn find(&mut self, blocks: &[Block]) {
+        for b in blocks {
+            match b {
+                Block::Paragraph(p) => {
+                    for inline in &p.content {
+                        if let Inline::Raw { xml } = inline {
+                            found(xml).iter().for_each(|d| self.add(d));
+                        }
+                    }
+                }
+                Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).for_each(|c| self.find(&c.blocks)),
+                Block::Raw { preview, .. } => self.find(preview),
+            }
+        }
+    }
+
+    fn add(&mut self, d: &Element) {
+        let Some(shape) = content(d).filter(|e| e.local == "wsp") else { return };
         let find = |local: &str| shape.elements().find(|e| e.local == local);
         let insets = find("bodyPr").map(ShapeText::of).unwrap_or_default().insets;
         let room = emu_px(extent(d).1) - insets[1] - insets[3];
-        if let Some(t) = find("txbx").filter(|t| t.attr("id") == Some(id)) {
-            content = t.child(ns::W, "txbxContent").cloned().map(Cow::Owned);
-            before.push((0, room));
-        } else if let Some(l) = find("linkedTxbx").filter(|l| l.attr("id") == Some(id)) {
-            if let Some(n) = l.attr("seq").and_then(|n| n.parse().ok()).filter(|n| *n < seq) {
-                before.push((n, room));
+        if let Some(t) = find("txbx").filter(|t| t.attr("id") == Some(self.id)) {
+            self.content = t.child(ns::W, "txbxContent").cloned().map(Cow::Owned);
+            self.before.push((0, room));
+        } else if let Some(l) = find("linkedTxbx").filter(|l| l.attr("id") == Some(self.id)) {
+            if let Some(n) = l.attr("seq").and_then(|n| n.parse().ok()).filter(|n| *n < self.seq) {
+                self.before.push((n, room));
             }
         }
-    });
-    before.sort_by_key(|b| b.0);
-    (content, before.into_iter().map(|b| b.1).collect())
+    }
 }
 
 /// Puts items drawn at the origin at (`x`, `y`) on the page.
@@ -887,16 +1064,184 @@ fn place(mut items: Vec<Item>, (x, y): (f64, f64), (w, h): (f64, f64), out: &mut
     }
 }
 
+/// What a floating drawing's element on the page is called.
+pub(super) fn drawing_name(path: &Path, inline: usize, nth: usize) -> String {
+    let path: Vec<String> = path.0.iter().map(u32::to_string).collect();
+    format!("d{}:{inline}:{nth}", path.join("."))
+}
+
 /// A story's floating drawings on one page: those behind its text, and those over it.
 pub(super) struct Floating<'a, 'b> {
     shapes: &'a mut Shapes<'b>,
     page: &'a Page,
     /// Inside the page's margins, and the column of text.
-    margin: Area,
-    column: Area,
+    margin: Frame,
+    column: Frame,
     story: StoryId,
     behind: Vec<(f64, Item)>,
     over: Vec<(f64, Item)>,
+    /// They're only looked for, not drawn.
+    found: Option<Vec<Drawn>>,
+}
+
+/// A floating drawing on a page, for selecting it.
+pub(super) struct Drawn {
+    pub id: DrawingId,
+    /// Its box before it's turned, and by how many degrees it is.
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub rot: f64,
+    /// What it's placed from, across and down.
+    pub from: (f64, f64),
+    pub behind: bool,
+    pub order: f64,
+    pub picture: bool,
+    /// Only what's drawn around its edge is there to click: a shape with no fill and no text.
+    hollow: bool,
+    /// It has text, which a click goes into: the drawing itself is clicked at its edge.
+    boxed: bool,
+    /// A straight line, from the top left or, if this says so, the bottom left.
+    line: Option<bool>,
+}
+
+/// How far from an edge or a line a click still counts, in pixels.
+const NEAR: f64 = 5.0;
+
+impl Drawn {
+    /// Whether a point on it is near its edge.
+    pub fn at_edge(&self, x: f64, y: f64) -> bool {
+        let inner = |by: f64| (self.w - 2.0 * by, self.h - 2.0 * by);
+        // (A small box has a thinner one, so there's room for its text.)
+        let by = NEAR.min(self.w / 6.0).min(self.h / 6.0);
+        let (sin, cos) = (-self.rot).to_radians().sin_cos();
+        let (dx, dy) = (x - self.x - self.w / 2.0, y - self.y - self.h / 2.0);
+        let (x, y) = (dx * cos - dy * sin, dx * sin + dy * cos);
+        let (w, h) = inner(by);
+        x.abs() > w / 2.0 || y.abs() > h / 2.0
+    }
+
+    /// Whether a point on the page is on it.
+    pub fn has(&self, x: f64, y: f64) -> bool {
+        let (sin, cos) = (-self.rot).to_radians().sin_cos();
+        let (dx, dy) = (x - self.x - self.w / 2.0, y - self.y - self.h / 2.0);
+        let (x, y) = (dx * cos - dy * sin + self.w / 2.0, dx * sin + dy * cos + self.h / 2.0);
+        let within = |by: f64| (-by..=self.w + by).contains(&x) && (-by..=self.h + by).contains(&y);
+        if self.boxed {
+            return within(NEAR);
+        }
+        match self.line {
+            Some(up) => {
+                let y = if up { self.h - y } else { y };
+                within(NEAR) && (x * self.h - y * self.w).abs() <= NEAR * self.w.hypot(self.h).max(1.0)
+            }
+            None if self.hollow => within(NEAR) && !within(-NEAR),
+            None => within(0.0),
+        }
+    }
+}
+
+/// A drawing's shape or picture, or what it has instead of one.
+fn content(drawing: &Element) -> Option<&Element> {
+    drawing.path(ns::A, &["graphic", "graphicData"])?.elements().next()
+}
+
+/// The drawings in some markup, as [`collect`] finds them.
+fn found(xml: &Element) -> Vec<Cow<'_, Element>> {
+    let mut found = Vec::new();
+    collect(xml, &mut found);
+    found
+}
+
+/// The size of the `nth` drawing in some markup, in pixels.
+pub(super) fn size(xml: &Element, nth: usize) -> Option<(f64, f64)> {
+    let (w, h) = extent(found(xml).get(nth)?);
+    Some((emu_px(w), emu_px(h)))
+}
+
+pub(super) fn count(xml: &Element) -> usize {
+    found(xml).len()
+}
+
+/// Whether the `nth` drawing in some markup floats.
+pub(super) fn floats_there(xml: &Element, nth: usize) -> bool {
+    found(xml).get(nth).is_some_and(|d| d.is(ns::WP, "anchor"))
+}
+
+/// Whether the `nth` drawing in some markup is placed from the text it's anchored in.
+pub(super) fn from_text(xml: &Element, nth: usize) -> bool {
+    let found = found(xml);
+    let Some(p) = found.get(nth).and_then(|d| position(d, "positionV")) else { return true };
+    matches!(p.attr("relativeFrom"), None | Some("paragraph" | "line")) && p.child(ns::WP, "align").is_none()
+}
+
+/// How far the `nth` drawing in some markup is from what it's placed from, in pixels, if it isn't aligned.
+pub(super) fn offsets(xml: &Element, nth: usize) -> Option<(f64, f64)> {
+    let found = found(xml);
+    let offset = |axis| position(found.get(nth)?, axis)?.child(ns::WP, "posOffset")?.text().trim().parse::<f64>().ok();
+    Some((offset("positionH")? / 9525.0, offset("positionV")? / 9525.0))
+}
+
+/// By how many degrees a drawing in the text is turned, and whether it's a picture.
+pub(super) fn inline_look(run: &Element) -> (f64, bool) {
+    let Some(d) = inline(run) else { return (0.0, false) };
+    let Some(shape) = content(&d) else { return (0.0, false) };
+    let props = shape.elements().find(|e| matches!(e.local.as_str(), "spPr" | "grpSpPr"));
+    (turned(props).0, shape.local == "pic")
+}
+
+/// Calls `f` with the raw markup in the text of some blocks, at any depth.
+pub(super) fn each_raw(blocks: &mut [Block], f: &mut dyn FnMut(&mut Element)) {
+    for b in blocks {
+        match b {
+            Block::Paragraph(p) => {
+                for i in &mut p.content {
+                    if let Inline::Raw { xml } = i {
+                        f(xml);
+                    }
+                }
+            }
+            Block::Table(t) => t.rows.iter_mut().flat_map(|r| &mut r.cells).for_each(|c| each_raw(&mut c.blocks, f)),
+            Block::Raw { .. } => {}
+        }
+    }
+}
+
+/// [`each_raw`], to look at it only.
+pub(super) fn each_raw_in(blocks: &[Block], f: &mut dyn FnMut(&Element)) {
+    for b in blocks {
+        match b {
+            Block::Paragraph(p) => p.content.iter().for_each(|i| match i {
+                Inline::Raw { xml } => f(xml),
+                Inline::Image(img) => img.origin.get().into_iter().for_each(&mut *f),
+                _ => {}
+            }),
+            Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).for_each(|c| each_raw_in(&c.blocks, f)),
+            Block::Raw { xml, .. } => f(xml),
+        }
+    }
+}
+
+/// The highest id a drawing in some markup has, if that's higher than `last`.
+pub(super) fn last_id(el: &Element, last: &mut u32) {
+    if el.is(ns::WP, "docPr") {
+        *last = el.attr("id").and_then(|i| i.parse().ok()).unwrap_or(0).max(*last);
+    }
+    el.elements().for_each(|e| last_id(e, last));
+}
+
+/// Gives the drawings in pasted markup ids of their own, after `last`: Word wants them all different.
+pub(super) fn new_ids(el: &mut Element, last: &mut u32) {
+    if el.is(ns::WP, "docPr") {
+        *last = last.saturating_add(1);
+        el.set_attr("", "id", last.to_string());
+    }
+    if el.is(ns::WP, "anchor") || el.is(ns::WP, "inline") {
+        // (Word's own ids for them, which it makes anew.)
+        el.attrs.retain(|a| !matches!(&*a.local, "anchorId" | "editId"));
+    }
+    el.elements_mut().for_each(|e| new_ids(e, last));
 }
 
 /// The part a story's markup is in, which its pictures' relationships belong to.
@@ -913,6 +1258,17 @@ pub(super) fn story_part(doc: &Document, story: StoryId) -> Option<String> {
             };
             pkg.related(&main, kind).ok()?.into_iter().next().map(|(_, part)| part)
         }
+        StoryId::Box(_) => None,
+    }
+}
+
+/// The blocks of a story of the document's.
+pub(super) fn story_blocks(doc: &Document, story: StoryId) -> &[Block] {
+    match (story, &doc.body) {
+        (StoryId::Body, office_core::model::Body::Flow { blocks }) => blocks,
+        (StoryId::Story(i), _) => word(doc).and_then(|w| w.headers.get(i)).map_or(&[], |s| &s.blocks),
+        (StoryId::Note(i), _) => word(doc).and_then(|w| w.notes.get(i)).map_or(&[], |n| &n.blocks),
+        _ => &[],
     }
 }
 
@@ -926,14 +1282,14 @@ impl<'a, 'b> Floating<'a, 'b> {
     pub fn new(shapes: &'a mut Shapes<'b>, page: &'a Page, section: &Section, part: Option<&PagePart>, story: StoryId) -> Self {
         let top = page.part().band();
         let h = page.height - top - emu_px(section.margin_bottom);
-        let mut margin = Area { x: page.body_x, y: top, w: emu_px(section.text_width()), h };
+        let mut margin = Frame { x: page.body_x, y: top, w: emu_px(section.text_width()), h };
         let mut column = margin;
         if let Some(part) = part {
             let (left, w) = section.column_boxes().get(part.column as usize).map_or((0.0, margin.w), |c| (emu_px(c.0), emu_px(c.1)));
             margin.x = part.body_x - left;
-            column = Area { x: part.body_x, w, ..margin };
+            column = Frame { x: part.body_x, w, ..margin };
         }
-        Floating { shapes, page, margin, column, story, behind: Vec::new(), over: Vec::new() }
+        Floating { shapes, page, margin, column, story, behind: Vec::new(), over: Vec::new(), found: None }
     }
 
     /// Finds the drawings anchored in the part of `flow` within `rows`, whose top left is at (`x`, `y`) on
@@ -944,10 +1300,17 @@ impl<'a, 'b> Floating<'a, 'b> {
         self.flow(ctx, &Source { part, story: blocks }, blocks, flow, at, rows, (self.column, false));
     }
 
+    /// [`Self::collect`], without drawing them: where they are.
+    pub fn find(&mut self, ctx: &mut Ctx, blocks: &[Block], flow: &FlowLayout, at: (f64, f64), rows: (f64, f64), out: &mut Vec<Drawn>) {
+        self.found = Some(std::mem::take(out));
+        self.collect(ctx, blocks, flow, at, rows);
+        *out = self.found.take().unwrap_or_default();
+    }
+
     /// The drawings behind the text and over it, each from the bottom one up.
     pub fn layers(mut self) -> (Vec<Item>, Vec<Item>) {
         for list in [&mut self.behind, &mut self.over] {
-            list.sort_by(|a, b| a.0.total_cmp(&b.0));
+            sort_by(list, |a, b| a.0.total_cmp(&b.0));
         }
         let items = |list: Vec<(f64, Item)>| list.into_iter().map(|(_, item)| item).collect();
         (items(self.behind), items(self.over))
@@ -962,7 +1325,7 @@ impl<'a, 'b> Floating<'a, 'b> {
         flow: &FlowLayout,
         (x, y): (f64, f64),
         rows: (f64, f64),
-        column: (Area, bool),
+        column: (Frame, bool),
     ) {
         let start = flow.blocks.partition_point(|b| b.bottom_y() <= rows.0 - 0.01);
         // (A table that floats can go on on this page from one before.)
@@ -980,7 +1343,7 @@ impl<'a, 'b> Floating<'a, 'b> {
                         let (dx, dy) = (t.x + cell.x + cell.look.margins[3], t.y + cell.y + cell.content_y);
                         let (at, w) = cell.across(rows.0 - t.y);
                         let w = w - cell.look.margins[1] - cell.look.margins[3];
-                        let area = Area { x: x + dx + at - cell.x, y: y + t.y + cell.y, w, h: cell.height };
+                        let area = Frame { x: x + dx + at - cell.x, y: y + t.y + cell.y, w, h: cell.height };
                         self.flow(ctx, src, blocks, &cell.content, (x + dx, y + dy), (rows.0 - dy, rows.1 - dy), (area, true));
                     })
                 }
@@ -1001,33 +1364,35 @@ impl<'a, 'b> Floating<'a, 'b> {
         pb: &ParaBox,
         (x, y): (f64, f64),
         rows: (f64, f64),
-        (column, in_cell): (Area, bool),
+        (column, in_cell): (Frame, bool),
     ) {
         let Some(p) = pos::para(blocks, &pb.path) else { return };
         let mut offset = 0;
-        for inline in &p.content {
+        for (k, inline) in p.content.iter().enumerate() {
             let at = offset;
             offset += text::inline_len(inline);
             let Inline::Raw { xml } = inline else { continue };
-            let mut found = Vec::new();
-            collect(xml, &mut found);
-            found.retain(|d| d.is(ns::WP, "anchor"));
-            if found.is_empty() {
+            // One that's marked deleted goes with the marks.
+            if self.shapes.specs.hide_markup && matches!(xml.local.as_str(), "del" | "moveFrom") {
+                continue;
+            }
+            let found = found(xml);
+            if !found.iter().any(|d| d.is(ns::WP, "anchor")) {
                 continue;
             }
             let on = pb.layout.line_of(at, false);
             let line = &pb.layout.lines[on];
-            let page = Area { x: 0.0, y: 0.0, w: self.page.width, h: self.page.height };
+            let page = Frame { x: 0.0, y: 0.0, w: self.page.width, h: self.page.height };
             let place = Place {
                 odd: self.page.shown % 2 == 1,
                 page,
                 margin: self.margin,
                 column,
-                para_y: y + pb.y.max(rows.0),
+                para_y: y + (pb.y + pb.layout.placed_from(on)).max(rows.0),
                 line_y: y + pb.y + line.top + line.bar().0,
                 char_x: x + x_in_line(ctx, &pb.spec, line, at),
             };
-            for anchor in &found {
+            for (nth, anchor) in found.iter().enumerate().filter(|(_, d)| d.is(ns::WP, "anchor")) {
                 // Drawn on the page with the line its anchor is on, or that text went around it from.
                 let from_line = position(anchor, "positionV").and_then(|v| v.attr("relativeFrom")) == Some("line");
                 let own =
@@ -1037,8 +1402,12 @@ impl<'a, 'b> Floating<'a, 'b> {
                 if top < rows.0 - 0.01 || top >= rows.1 - 0.01 {
                     continue;
                 }
-                let line_y = pb.layout.anchor_lines.iter().find(|l| from_line && Some(l.0) == own).map_or(place.line_y, |l| y + pb.y + l.1);
-                let place = Place { line_y, ..place };
+                // (Its line can have gone on on the next page since.)
+                let place = match pb.layout.anchor_lines.iter().find(|l| Some(l.0) == own) {
+                    Some(l) if from_line => Place { line_y: y + pb.y + l.1, ..place },
+                    Some(l) => Place { para_y: y + (pb.y + l.1).max(rows.0), ..place },
+                    None => place,
+                };
                 // A drawing laid out in its table cell takes the cell for the page.
                 let off = |v: &str| matches!(v, "0" | "false" | "off");
                 let place = if in_cell && !anchor.attr("layoutInCell").is_some_and(off) {
@@ -1046,22 +1415,68 @@ impl<'a, 'b> Floating<'a, 'b> {
                 } else {
                     place
                 };
-                self.anchor(ctx, src, anchor, matches!(anchor, Cow::Borrowed(_)), &place);
+                self.anchor(ctx, src, anchor, matches!(anchor, Cow::Borrowed(_)), &place, (&pb.path, k, nth));
             }
         }
     }
 
-    fn anchor(&mut self, ctx: &mut Ctx, src: &Source, anchor: &Element, kept: bool, at: &Place) {
+    fn anchor(
+        &mut self,
+        ctx: &mut Ctx,
+        src: &Source,
+        anchor: &Element,
+        kept: bool,
+        at: &Place,
+        (path, inline, nth): (&Path, usize, usize),
+    ) {
         let size = extent(anchor);
         let (w, h) = (emu_px(size.0), emu_px(size.1));
         let x = display::r(at.along(position(anchor, "positionH"), true, w));
         let y = display::r(at.along(position(anchor, "positionV"), false, h));
+        let order = anchor.attr("relativeHeight").and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        let behind = matches!(anchor.attr("behindDoc"), Some("1" | "true" | "on"));
+        if let Some(found) = &mut self.found {
+            let shape = content(anchor);
+            let find = |local: &str| shape.and_then(|s| s.elements().find(|e| e.local == local));
+            let props = find("spPr").or_else(|| find("grpSpPr"));
+            let (rot, flips) = turned(props);
+            let is = |s: &str| shape.is_some_and(|e| e.local == s);
+            let preset = props.and_then(|p| p.child(ns::A, "prstGeom")).and_then(|g| g.attr("prst")).unwrap_or("");
+            let straight = is("wsp") && (matches!(preset, "line" | "straightConnector1") || w.min(h) < 1.0);
+            let filled = props.and_then(Fill::in_children).map(|f| !matches!(f, Fill::None));
+            let styled = || find("style").and_then(|s| s.child(ns::A, "fillRef")).is_some_and(|f| f.attr("idx") != Some("0"));
+            let text = ["txbx", "linkedTxbx", "wordArt"].into_iter().any(|t| find(t).is_some());
+            let hollow = is("wsp") && !text && !filled.unwrap_or_else(styled);
+            let mut height = h;
+            if find("bodyPr").is_some_and(|b| b.child(ns::A, "spAutoFit").is_some()) {
+                self.shapes.drawing(ctx, &src.part, src.story, anchor, kept);
+                height = self.shapes.height;
+            }
+            found.push(Drawn {
+                id: DrawingId { path: path.clone(), inline, nth },
+                x,
+                y,
+                w,
+                h: height,
+                rot,
+                from: (at.span(position(anchor, "positionH"), true).0, at.span(position(anchor, "positionV"), false).0),
+                behind,
+                order,
+                picture: is("pic"),
+                hollow,
+                boxed: text && find("wordArt").is_none(),
+                line: straight.then_some(flips.0 != flips.1),
+            });
+            return;
+        }
         let items = self.shapes.drawing(ctx, &src.part, src.story, anchor, kept);
         let mut placed = Vec::new();
         place(items, (x, y), (w, h), &mut placed);
-        let Some(item) = placed.pop() else { return };
-        let order = anchor.attr("relativeHeight").and_then(|v| v.parse().ok()).unwrap_or(0.0);
-        let behind = matches!(anchor.attr("behindDoc"), Some("1" | "true" | "on"));
+        let Some(mut item) = placed.pop() else { return };
+        if let Item::Group { id, .. } | Item::Image { id, .. } = &mut item {
+            // For moving it on screen as it's dragged.
+            *id = Some(drawing_name(path, inline, nth));
+        }
         if behind { &mut self.behind } else { &mut self.over }.push((order, item));
     }
 }

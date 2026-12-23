@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use office_core::drawing::{Color, ColorBase};
 use office_core::formats::docx::{read_para_props, read_shading, toggle, val};
 use office_core::model::ParaProps;
+use office_core::sort::sort_by;
 use office_core::units::{parse_bool, Emu};
 use office_core::xml::{ns, Element, XmlDoc};
 use office_engine::para::{Tab, TabKind};
@@ -91,8 +92,48 @@ pub struct RunExtras {
     pub raise: Option<f64>,
     pub scale: Option<f64>,
     pub outline: Option<bool>,
+    /// WordArt's letters in Word 2010 and later.
+    pub art: Option<Letters>,
     pub shadow: Option<Effect>,
     pub glow: Option<Effect>,
+}
+
+/// How WordArt's letters are drawn (`w14:textFill`, `w14:textOutline`): their color, which is `None` for
+/// hollow ones, and the line around them, in pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Letters {
+    pub fill: Option<Option<Color>>,
+    pub line: Option<(Color, f64)>,
+}
+
+impl Letters {
+    fn read(rpr: &Element) -> Option<Letters> {
+        let (fill, line) = (rpr.child(ns::W14, "textFill"), rpr.child(ns::W14, "textOutline"));
+        // One color for a gradient: the first of its colors.
+        let color = |e: &Element| {
+            let from =
+                e.child(ns::W14, "solidFill").or_else(|| e.child(ns::W14, "gradFill")?.child(ns::W14, "gsLst")?.child(ns::W14, "gs"));
+            Color::in_drawingml(&drawingml(from?))
+        };
+        let width = |e: &Element| e.attr_ns(ns::W14, "w").and_then(|w| w.parse::<f64>().ok()).unwrap_or(9525.0) / 9525.0;
+        let letters = Letters {
+            fill: fill.and_then(|f| if f.child(ns::W14, "noFill").is_some() { Some(None) } else { color(f).map(Some) }),
+            line: line.and_then(|l| Some((color(l)?, width(l)))).filter(|l| l.1 > 0.0),
+        };
+        (letters.fill.is_some() || letters.line.is_some()).then_some(letters)
+    }
+}
+
+/// Word 2010's copy of some of DrawingML's markup, in its own namespace, as that.
+fn drawingml(el: &Element) -> Element {
+    let mut out = Element::new(ns::A, &el.local);
+    for a in &el.attrs {
+        out.set_attr("", &a.local, a.value.clone());
+    }
+    for e in el.elements() {
+        out.push(drawingml(e));
+    }
+    out
 }
 
 /// A shadow or glow: how far across and down it is, how blurred, and its color.
@@ -139,6 +180,7 @@ impl RunExtras {
             // A percentage; Word allows 1 to 600.
             scale: number("w").map(|v| (v / 100.0).clamp(0.01, 6.0)).filter(|v| v.is_finite()),
             outline: toggle(rpr, "outline"),
+            art: Letters::read(rpr),
             shadow: rpr.child(ns::W14, "shadow").and_then(Effect::read),
             glow: rpr.child(ns::W14, "glow").and_then(Effect::read),
         }
@@ -155,6 +197,9 @@ impl RunExtras {
         self.raise = over.raise.or(self.raise);
         self.scale = over.scale.or(self.scale);
         self.outline = over.outline.or(self.outline);
+        if over.art.is_some() {
+            self.art = over.art.clone();
+        }
         for (own, over) in [(&mut self.shadow, &over.shadow), (&mut self.glow, &over.glow)] {
             if over.is_some() {
                 own.clone_from(over);
@@ -238,7 +283,7 @@ impl ParaExtras {
                 self.tabs.push((*tab, false));
             }
         }
-        self.tabs.sort_by(|(a, _), (b, _)| a.pos.total_cmp(&b.pos));
+        sort_by(&mut self.tabs, |(a, _), (b, _)| a.pos.total_cmp(&b.pos));
     }
 
     /// The stops, with decimal ones on `mark` when the document has its own.

@@ -215,6 +215,11 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
             push_steps(&mut e.steps, steps);
             e.bytes = if e.version == 0 { 0 } else { Entry::<S, Sel>::measure(&e.steps) };
             self.undo_bytes = self.undo_bytes.saturating_add(e.bytes);
+            // (Saved in between, it's changed again.)
+            if e.version != 0 {
+                e.version = self.next_version;
+                self.next_version += 1;
+            }
         }
     }
 

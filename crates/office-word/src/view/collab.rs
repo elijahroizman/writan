@@ -49,6 +49,8 @@ fn story_name(doc: &office_core::model::Document, s: StoryId) -> String {
     match s {
         StoryId::Body => "b".into(),
         StoryId::Story(i) => format!("s{i}"),
+        // (Never sent: a change to a box's text is one to the story it's in.)
+        StoryId::Box(_) => String::new(),
         StoryId::Note(i) => match word(doc).and_then(|w| w.notes.get(i)) {
             Some(n) => format!("n{}{}", if n.kind == NoteKind::Footnote { 'f' } else { 'e' }, n.id),
             None => format!("n{i}"),
@@ -121,6 +123,7 @@ impl WordView {
             self.others_changed = true;
         }
         if changed {
+            self.follow_box();
             if let Some(j) = &mut self.journal {
                 j.invalidate();
             }
@@ -402,6 +405,7 @@ impl WordView {
             StoryId::Body => true,
             StoryId::Story(i) => word(&self.doc).is_some_and(|w| i < w.headers.len()),
             StoryId::Note(i) => word(&self.doc).is_some_and(|w| i < w.notes.len()),
+            StoryId::Box(i) => (i as usize) < self.box_places.len(),
         }
     }
 
@@ -738,6 +742,11 @@ impl Shared for WordView {
             }
         }
         self.story = if self.has_story(story) { story } else { StoryId::Body };
+        if !self.editing_box() {
+            self.open = None;
+        } else if self.open.is_none() {
+            self.settle_box();
+        }
         self.sel = self.clamp(sel);
     }
 
@@ -773,6 +782,18 @@ impl Shared for WordView {
             }
             if let Some(on) = e["track"].as_bool() {
                 self.take_tracking(on);
+            }
+            if let (Some(part), Some(id), Some(kind), Some(to)) =
+                (e["relate"].as_str(), e["id"].as_str(), e["type"].as_str(), e["to"].as_str())
+            {
+                let external = e["external"] == true;
+                let r = office_core::opc::rels::Relationship { id: id.into(), rel_type: kind.into(), target: to.into(), external };
+                // A picture put in there: its bytes came as the document's others do.
+                let sent = e["media"].as_str().and_then(|id| self.doc.media(id)).map(|m| m.content_type.clone());
+                if let (Some(kind), Ok(bytes)) = (sent, self.doc.media_bytes(e["media"].as_str().unwrap_or_default())) {
+                    self.put_part(&office_core::opc::names::resolve(part, to), &bytes, &kind);
+                }
+                self.relate(part, r);
             }
             if let (Some(index), Some(section), Some(kind)) = (e["story"].as_u64(), e["section"].as_u64(), e["kind"].as_str()) {
                 if word(&self.doc).is_some_and(|w| w.headers.len() == index as usize) {
