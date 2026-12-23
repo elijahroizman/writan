@@ -3,6 +3,7 @@
 // for MCP without the DOM, and draws with the fonts the page has loaded, like the editor.
 
 import { blurAlpha } from '../../engine/blur'
+import { dashes } from '../../engine/dashes'
 import { boxCoverage } from '../../engine/shadows'
 import { fillRect, gradientInk } from '../../engine/gradient'
 import { mediaOf } from '../../engine/media'
@@ -81,8 +82,6 @@ async function pictures(items: PaintItem[], media: MediaCache): Promise<Pictures
   )
   return out
 }
-
-const DASHES: Record<string, number[]> = { dashed: [6, 4], dash: [6, 4], dotted: [1.5, 3], dot: [1.5, 3], sysDot: [1.5, 3] }
 
 /**
  * Draws `d` scaled to `scale`, the part from `view` (x, y, w, h in the drawing's pixels) when
@@ -242,7 +241,7 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: Styles
         ctx.save()
         ctx.strokeStyle = it.color
         ctx.lineWidth = it.w
-        ctx.setLineDash(DASHES[it.dash ?? ''] ?? [])
+        ctx.setLineDash(dashes(it.dash, it.w))
         ctx.beginPath()
         ctx.moveTo(it.x1, it.y1)
         ctx.lineTo(it.x2, it.y2)
@@ -290,7 +289,7 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: Styles
         if (it.stroke && it.stroke !== 'none') {
           ctx.strokeStyle = it.stroke
           ctx.lineWidth = it.sw ?? 1
-          ctx.setLineDash(DASHES[it.dash ?? ''] ?? [])
+          ctx.setLineDash(dashes(it.dash, it.sw ?? 1))
           ctx.stroke(path)
         }
         ctx.restore()
@@ -344,7 +343,7 @@ function apart(ctx: CanvasRenderingContext2D, it: Layer, draw: (ctx: CanvasRende
   if (it.sw) {
     on.globalCompositeOperation = 'destination-in'
     on.lineWidth = it.sw
-    on.setLineDash(DASHES[it.dash ?? ''] ?? [])
+    on.setLineDash(dashes(it.dash, it.sw))
     on.stroke(new Path2D(it.path))
   }
   if (it.tile && it.path) {

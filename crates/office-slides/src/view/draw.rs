@@ -1130,13 +1130,11 @@ pub(super) fn line_css(paint: &Paint, l: &Line, style: Option<Color>) -> Option<
     Some((color, w, dash_name(l.dash.as_deref())))
 }
 
-/// The closest dash the app draws to one of DrawingML's.
+/// One of DrawingML's preset dashes, as what draws it knows it.
 pub(super) fn dash_name(preset: Option<&str>) -> &'static str {
-    match preset {
-        Some("dash" | "lgDash" | "sysDash" | "dashDot" | "lgDashDot" | "lgDashDotDot" | "sysDashDot" | "sysDashDotDot") => "dash",
-        Some("dot" | "sysDot") => "dot",
-        _ => "solid",
-    }
+    const DASHES: [&str; 10] =
+        ["dash", "lgDash", "dashDot", "lgDashDot", "lgDashDotDot", "dot", "sysDash", "sysDot", "sysDashDot", "sysDashDotDot"];
+    DASHES.into_iter().find(|d| preset == Some(d)).unwrap_or("solid")
 }
 
 /// A background's color: `p:bgPr`'s fill, or `p:bgRef`'s color.

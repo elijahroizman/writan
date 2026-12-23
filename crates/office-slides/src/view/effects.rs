@@ -391,7 +391,8 @@ fn silhouette(items: &[Item], grow: f64) -> Vec<Item> {
         fill: filled.then(|| INK.into()),
         stroke: (sw + grow > 0.0).then(|| INK.into()),
         sw: r(sw + 2.0 * grow),
-        dash,
+        // Dashes grow with the line, so a wider one's wouldn't be under its own. The gaps mostly close anyway.
+        dash: if grow > 0.0 { "solid" } else { dash },
         ink: false,
     };
     let mut out = Vec::new();
