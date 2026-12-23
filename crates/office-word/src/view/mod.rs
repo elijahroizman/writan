@@ -4,6 +4,7 @@
 //! and pages, headers and footers, styles and lists, fields and page numbers.
 
 mod agents;
+mod border_art;
 mod collab;
 mod commands;
 mod comments;
@@ -2152,10 +2153,15 @@ impl WordView {
         ];
         // Each side's line, and where its middle is.
         let mut lines: [Option<flow::BorderLine>; 4] = [None, None, None, None];
+        let mut art = [None, None, None, None];
         let mut at = [0.0; 4];
         for (i, (name, edge, inward, margin)) in sides.into_iter().enumerate() {
             let b = el.child(ns::W, name);
             lines[i] = b.and_then(|b| resolve::border_line(&extras::Border::read(b)));
+            if let (Some(line), Some((name, size))) = (&mut lines[i], b.and_then(extras::art)) {
+                line.width = size;
+                art[i] = Some(border_art::Art { name: name.to_string(), size, color: line.color.clone() });
+            }
             let points = b.filter(|_| lines[i].is_some()).and_then(|b| b.attr_ns(ns::W, "space")).and_then(|v| v.parse::<f64>().ok());
             let space = points.unwrap_or(0.0).clamp(0.0, 31.0) * 96.0 / 72.0 + lines[i].as_ref().map_or(0.0, |l| l.width / 2.0);
             at[i] = edge + inward * if from_page { space } else { emu_px(margin) - space };
@@ -2165,7 +2171,16 @@ impl WordView {
         let half = |i: usize| lines[i].as_ref().map_or(0.0, |l| l.width / 2.0);
         let (x0, x1, y0, y1) = (at[3] - half(3), at[1] + half(1), at[0] - half(0), at[2] + half(2));
         let mut out = Vec::new();
-        for (i, l) in lines.iter().enumerate() {
+        if art.iter().any(Option::is_some) {
+            match on_demand::border_art(&art, (x0, y0, x1, y1)) {
+                Some(items) => out = items,
+                None => {
+                    art = [None, None, None, None];
+                    lines.iter_mut().flatten().for_each(|l| l.width = l.width.min(4.0));
+                }
+            }
+        }
+        for (i, l) in lines.iter().enumerate().filter(|(i, _)| art[*i].is_none()) {
             let Some(l) = l else { continue };
             let (x1, y1, x2, y2) = if i % 2 == 0 { (x0, at[i], x1, at[i]) } else { (at[i], y0, at[i], y1) };
             let r = display::r;

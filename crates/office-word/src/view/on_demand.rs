@@ -21,6 +21,7 @@ use office_engine::display::{r, Item};
 use office_engine::para::Ctx;
 use office_slides::view::{Graphics, ShapeArt};
 
+use super::border_art;
 use super::drawings::Shapes;
 use super::resolve::resolved_latex_spec;
 
@@ -115,6 +116,14 @@ on_demand! {
         office_math::cached_paths(key, scale, layout)
     }
 
+    /// A page's borders when they're made of pictures. `None` for a name that isn't one's.
+    fn border_art(
+        sides: &[Option<border_art::Art>; 4], edges: (f64, f64, f64, f64)
+    ) -> Option<Vec<Item>>, else Some(Vec::new());
+    {
+        border_art::paint(sides, edges)
+    }
+
     /// The LaTeX of an equation in Office Math, and whether it's on a line of its own.
     fn equation_tex(eq: &Element) -> Option<(String, bool)>, else None;
     {
@@ -155,10 +164,16 @@ pub(super) fn placeholder(w: f64, h: f64) -> Vec<Item> {
 /// It may say yes to a document that turns out not to.
 pub fn needed(doc: &Document) -> bool {
     let body = match &doc.body {
-        Body::Flow { blocks } => any(blocks),
+        Body::Flow { blocks } => any(blocks) || blocks.iter().any(|b| matches!(b, Block::Paragraph(p) if framed(p.origin.get(), "pPr"))),
         _ => false,
-    };
+    } || framed(doc.origin.get(), "body");
     body || crate::word(doc).is_some_and(|w| w.headers.iter().any(|s| any(&s.blocks)) || w.notes.iter().any(|n| any(&n.blocks)))
+}
+
+/// Whether the section that `inside` of an element ends has pictures around its pages.
+fn framed(el: Option<&Element>, inside: &str) -> bool {
+    let borders = el.and_then(|e| e.path(ns::W, &[inside, "sectPr", "pgBorders"]));
+    borders.is_some_and(|b| b.elements().any(|side| super::extras::art(side).is_some()))
 }
 
 fn any(blocks: &[Block]) -> bool {
