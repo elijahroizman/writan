@@ -183,8 +183,7 @@ try {
       return a.reduce((n, v, i) => n + (v !== b[i]), 0)
     }
   })
-  for (const [name, text] of [['Notes', 'Smith, 7 Hill Road'], ['Notes', 'Чехов, улица Ленина'], ['Comb', 'Gjy']]) {
-    await type(name, text)
+  const shows = async (name, text) => {
     const undrawn = await page.evaluate(async ([name, text]) => {
       const from = performance.now()
       for (;;) {
@@ -194,6 +193,12 @@ try {
       }
     }, [name, text])
     assert.equal(undrawn, 0, `“${text}” shows the same as in a drawing of the whole page`)
+  }
+  await shows('Shared', 'Žofie')
+  await page.evaluate(() => void (window.__drawn.length = 0))
+  for (const [name, text] of [['Notes', 'Smith, 7 Hill Road'], ['Notes', 'Чехов, улица Ленина'], ['Comb', 'Gjy']]) {
+    await type(name, text)
+    await shows(name, text)
   }
   await page.waitForTimeout(1000)
   const parts = await page.evaluate(() => {
@@ -310,6 +315,16 @@ try {
       if (method === 'drawText') await window.__draws
       return call.call(this, method, ...rest)
     }
+    // Writan takes what's kept for a crash itself, a second after the last answer.
+    const { useWorkspace, getEditor } = window.__workspace
+    const editor = getEditor(useWorkspace.getState().activeId)
+    const take = editor.takeRecoveryDelta
+    window.__kept = ''
+    editor.takeRecoveryDelta = () => {
+      const delta = take()
+      window.__kept += delta ?? ''
+      return delta
+    }
   })
   // Replaced before its drawing is in, an answer shown on two pages leaves nothing behind on either.
   await type('Shared', 'Žofie Čapková')
@@ -324,14 +339,15 @@ try {
   await field('Emoji').blur()
   assert.equal(await field('Emoji').inputValue(), 'Ağa', 'a field keeps its answer while a font loads')
   await type('Emoji', '')
-  await page.waitForTimeout(300)
   const emoji = () => page.evaluate(async () => (await [...window.__pdfEngines].at(-1).call('annotations', [3])).find((a) => a.field?.name === 'Emoji').field.value)
+  for (let i = 0; i < 50 && (await emoji()) !== ''; i++) await page.waitForTimeout(100)
   assert.equal(await emoji(), '', 'an answer cleared while a font loads is gone')
   await page.waitForTimeout(500)
   const state = await page.evaluate(() => {
     const { useWorkspace, getEditor } = window.__workspace
     const { tabs, activeId } = useWorkspace.getState()
-    return { dirty: tabs.find((t) => t.id === activeId).dirty, kept: getEditor(activeId).takeRecoveryDelta(), busy: getEditor(activeId).busy() }
+    getEditor(activeId).takeRecoveryDelta()
+    return { dirty: tabs.find((t) => t.id === activeId).dirty, kept: window.__kept, busy: getEditor(activeId).busy() }
   })
   assert.ok(state.dirty, 'an answer whose font is loading counts as a change')
   assert.match(state.kept, /Dvořáček/, 'and is kept in case of a crash')
