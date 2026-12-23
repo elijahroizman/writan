@@ -463,7 +463,7 @@ pub(super) fn drop_cap(p: &Paragraph) -> Option<DropCap> {
 
 /// How wide a paragraph's longest line is, without wrapping.
 fn content_width(ctx: &mut Ctx, spec: &ParaSpec) -> f64 {
-    let layout = para::layout(ctx, &ParaSpec { beside: None, ..spec.clone() }, 1e5);
+    let layout = para::layout(ctx, &ParaSpec { beside: None, ..spec.copy() }, 1e5);
     let frags = || layout.lines.iter().flat_map(|l| &l.frags);
     let (left, right) = (frags().map(|f| f.x).fold(f64::MAX, f64::min), frags().map(|f| f.x + f.width).fold(f64::MIN, f64::max));
     (right - left).max(0.0)
@@ -1507,7 +1507,7 @@ impl WordResolver<'_> {
             // A drop cap sits at the start of the next paragraph's first lines, or in the margin
             // beside them, and stays on the page with them. One with more text than there's room
             // for is a paragraph like any other.
-            let alone = ParaSpec { first_line: 0.0, indent_start: 0.0, indent_end: 0.0, label: None, ..spec.clone() };
+            let alone = ParaSpec { first_line: 0.0, indent_start: 0.0, indent_end: 0.0, label: None, ..spec.copy() };
             let own = content_width(ctx, &alone) + cap.gap;
             // (Nor is one that leaves less than an inch of its column beside it.)
             let most = if cap.margin { self.page.map_or(MOST_CAP, |p| p.left) } else { MOST_CAP.min(width - 96.0) };
