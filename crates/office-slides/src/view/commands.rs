@@ -247,8 +247,7 @@ impl SlidesView {
         if self.replica.is_some() || self.history.is_mixed(&e) {
             let steps = if undo { e.steps.iter().rev().map(SStep::inverse).collect() } else { e.steps.clone() };
             let whole = e.undoes.is_some();
-            let mixed = self.history.is_mixed(&e);
-            let done = collab::undoing(self, e.undoes.clone(), |v| v.shared_replay(steps, whole, mixed));
+            let done = collab::undoing(self, e.undoes.clone(), |v| v.shared_replay(steps, whole));
             let nothing = done.is_empty();
             // What puts the slides back as they are now.
             if undo {
@@ -438,7 +437,8 @@ impl SlidesView {
         let added = match &layout {
             Some(l) => crate::add_slide_in(&mut self.doc, l, seed.as_deref()),
             None => {
-                self.slides_mut().push(Slide::default());
+                let part = self.new_part();
+                self.slides_mut().push(Slide { part, ..Default::default() });
                 Some(self.slides().len() - 1)
             }
         };
@@ -466,7 +466,7 @@ impl SlidesView {
         }
         let last = *idx.last().unwrap();
         // A copy is a new slide: its own part when saved, written from the model, named now
-        // when it takes its original's speaker notes.
+        // when it takes its original's speaker notes, or while shared.
         let seed = self.new_part_seed();
         let parts = crate::copy_notes_in(&mut self.doc, &idx, seed.as_deref());
         self.share_copied_notes(&parts);
@@ -525,7 +525,7 @@ impl SlidesView {
         }
         removed.reverse();
         let fallback = if self.slides().is_empty() {
-            let fb = Slide { layout: blank_layout, ..Default::default() };
+            let fb = Slide { layout: blank_layout, part: self.new_part(), ..Default::default() };
             let saved = before.is_none().then(|| Box::new(fb.clone()));
             self.slides_mut().push(fb);
             let rev = self.next_revision;
