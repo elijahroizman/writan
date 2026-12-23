@@ -97,6 +97,12 @@ pub trait Shared {
     fn undermines(&self, _steps: &[Self::Step], _others: &[&Self::Step]) -> bool {
         false
     }
+    /// The steps of `made`, a change of this copy's, that `arrived` took away without anything in its
+    /// way: cells merged across a row it deletes. It's another copy's, made without having seen them, so
+    /// they're lost, though they were first. `since` is what was applied between the two.
+    fn taken_along(&self, _arrived: &[&Self::Step], _made: &[Self::Step], _since: &[&Self::Step]) -> Vec<Self::Step> {
+        Vec::new()
+    }
     /// The step that takes `step` back.
     fn inverse(&self, step: &Self::Step) -> Self::Step;
     /// Whether what was made on top of `step` points elsewhere without it (rows it moved).
@@ -144,6 +150,8 @@ pub struct Replayed<S> {
 struct Pending<S> {
     id: String,
     base: u64,
+    /// The last change from the relay when it was made, which can be before `base`: it may have waited.
+    made: Option<u64>,
     /// As sent, once it's out with the relay.
     sent: Option<Value>,
     /// The layer's own changes that go with it (see [`Shared::send_extra`]).
@@ -172,6 +180,7 @@ impl<S> Pending<S> {
         Pending {
             id: String::new(),
             base: 0,
+            made: None,
             sent: None,
             extra,
             applied: Some(steps),
@@ -605,6 +614,9 @@ pub fn take<V: Shared>(v: &mut V) -> Option<Value> {
         if p.undoes.is_some() {
             body["undo"] = json!(true);
         }
+        if let Some(made) = p.made.filter(|made| *made < p.base) {
+            body["made"] = json!(made);
+        }
         out = Some(json!({ "id": p.id, "base": p.base, "steps": body }));
         p.sent = Some(body);
         break;
@@ -728,7 +740,7 @@ fn stage_outbox<V: Shared>(v: &mut V, r: &mut Replica<V::Step>) {
     r.staged += 1;
     let serial = r.staged;
     let cuts = std::mem::take(&mut r.cuts);
-    r.pending.push_back(Pending { cuts, ..Pending::new(steps, extra, serial, undoes) });
+    r.pending.push_back(Pending { cuts, made: Some(r.seq), ..Pending::new(steps, extra, serial, undoes) });
 }
 
 /// Applies a change from the relay: `{ seq, client, id, base, steps }`. Returns whether the
@@ -805,6 +817,25 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 (None, Some((steps, seq, ahead))) => r.note_lost(steps, seq, ahead, under, undoes.is_some(), cuts),
                 (Some(_), Some(_)) => r.lost_open = false,
                 _ => {}
+            }
+            if let Some((back, steps)) = applied.as_ref().filter(|_| !mine) {
+                let arrived: Vec<&V::Step> = back.iter().chain(steps).collect();
+                // It may have moved past changes of this copy's before it was sent, unseen when it was made.
+                let made = op["steps"]["made"].as_u64().unwrap_or(base);
+                let mut taken: Option<(u64, Vec<V::Step>)> = None;
+                for (i, a) in r.recent.iter().enumerate().filter(|(_, a)| a.seq > made && a.client == r.client) {
+                    let since: Vec<&V::Step> = r.recent.iter().skip(i + 1).flat_map(|a| a.steps.iter()).collect();
+                    let steps = v.taken_along(&arrived, &a.steps, &since);
+                    if !steps.is_empty() {
+                        // Told as one, as changes lost to the same one are.
+                        taken.get_or_insert((a.seq, Vec::new())).1.extend(steps);
+                    }
+                }
+                if let Some((first, steps)) = taken {
+                    r.lost_open = false;
+                    r.note_lost(steps, first, Vec::new(), Vec::new(), false, Cuts::default());
+                    r.lost_open = false;
+                }
             }
             r.seq = seq;
             let applied = applied.map(|(back, steps)| {
