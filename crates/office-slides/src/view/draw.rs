@@ -8,7 +8,7 @@ use office_core::formats::common::from_media_ref;
 use office_core::model::{Document, Frame, FrameContent, Slide, Table};
 use office_core::opc::Package;
 use office_core::xml::{ns, Element};
-use office_engine::display::{self, r, Item, Layer, Objects, Sink};
+use office_engine::display::{self, r, Item, Layer, NoObjects, Objects, Sink};
 use office_engine::flow::{self, CellBox, Keep, Resolver, TableLook};
 use office_engine::geometry::{self, PathFill};
 use office_engine::para::{Ctx, ParaSpec, StyleId};
@@ -723,7 +723,9 @@ impl Drawer<'_, '_, '_> {
         } else {
             for &(from, to, left) in &flow.columns {
                 let (x, y) = (x + left, y - from.max(0.0));
-                let sink = &mut Sink { objects: &mut &flow.equations, links: &links, out: &mut items };
+                // Word draws SmartArt, and whatever a `dyn` leads to is in the file it starts with.
+                let objects: &mut dyn Objects = if DIAGRAM { &mut NoObjects } else { &mut &flow.equations };
+                let sink = &mut Sink { objects, links: &links, out: &mut items };
                 display::paint_flow(self.ctx, &flow.flow, x, y, (from, to), sink);
                 if dressed {
                     lines.flow(self.ctx, &flow.flow, x, y, (from, to));
