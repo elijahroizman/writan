@@ -570,10 +570,11 @@ impl InWay {
 }
 
 impl Sheet {
-    /// Whether a drawing is in the way on the page, and whether one of this section's goes along with its text.
-    pub(super) fn draws(&self) -> (bool, bool) {
-        let mut drawings = self.placed.iter().filter(|w| w.across.is_some());
-        (drawings.clone().next().is_some(), drawings.any(|w| !w.fixed && w.key.0 != usize::MAX))
+    /// Whether a drawing is in the way on the page, and how far up those of this section go that go along with its text.
+    pub(super) fn draws(&self) -> (bool, f64) {
+        let drawings = self.placed.iter().filter(|w| w.across.is_some());
+        let moves = drawings.clone().filter(|w| !w.fixed && w.key.0 != usize::MAX);
+        (drawings.clone().next().is_some(), moves.flat_map(|w| &w.gaps).map(|g| g.y.0).fold(f64::MAX, f64::min))
     }
 
     /// Whether block `b` was taken to the next page by what floats from it.
@@ -1524,7 +1525,14 @@ impl UnitStream {
         let moves = known.map_or(0, |i| s.known[i].moves + 1);
         if let Some(w) = known.map(|i| &mut s.known[i]).filter(|w| same_gaps(&w.gaps, &gaps)) {
             w.line = line;
+            let w = w.clone();
             s.placed.iter_mut().filter(|w| w.key == key).for_each(|w| w.line = line);
+            // (It can have been tried in the column before since, where it didn't stay.)
+            if s.placed.iter().any(|p| p.key == key && !same_gaps(&p.gaps, &w.gaps)) {
+                s.placed.retain(|p| p.key != key);
+                s.placed.push(w);
+                s.gaps = s.placed.iter().flat_map(|w| &w.gaps).map(|g| c.gap(g)).collect();
+            }
             return;
         }
         if moves > MOST_MOVES + 2 && OWNS.contains(&key.1) {
