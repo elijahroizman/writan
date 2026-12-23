@@ -501,20 +501,20 @@ impl TableBox {
         }
         let row = &mut self.rows[r];
         (row.natural_height, row.exact) = (bottom - row.y, false);
-        let heights = self.restretch();
+        let heights = self.restretch(r);
         self.cuts.push(Cut { end, y: to, row: r, inside: true, header: None, from, force, cells, heights, row_was, naturals: Vec::new() });
     }
 
     /// Moves what cells that run on from the rows before into row `r` have after its top down past
-    /// it, when a page starts there.
-    pub fn cut_above(&mut self, r: usize, from: f64) {
+    /// it, when a page starts there. Answers whether there's any.
+    pub fn cut_above(&mut self, r: usize, from: f64) -> bool {
         let at = self.rows[r].y;
         if self.spanning_cells.is_empty() || self.cuts.iter().any(|c| c.y == at) {
-            return;
+            return false;
         }
         let cells = self.cut_spans(r, from, at);
         if !cells.is_empty() {
-            let heights = self.restretch();
+            let heights = self.restretch(r);
             let row_was = (self.rows[r].natural_height, self.rows[r].exact);
             self.cuts.push(Cut {
                 end: at,
@@ -529,7 +529,9 @@ impl TableBox {
                 row_was,
                 naturals: Vec::new(),
             });
+            return true;
         }
+        false
     }
 
     /// Cuts the cells that run on into row `r` above it, on a page from `from` on. Answers them as they were.
@@ -604,7 +606,7 @@ impl TableBox {
             row_was,
             naturals: Vec::new(),
         });
-        let heights = self.restretch();
+        let heights = self.restretch(r);
         self.cuts.last_mut().into_iter().for_each(|c| c.heights = heights.clone());
     }
 
@@ -625,9 +627,8 @@ impl TableBox {
 
     /// Undoes the cuts after `y`.
     pub fn join(&mut self, y: f64) {
-        while self.cuts.last().is_some_and(|c| c.y > y + NEAR) {
-            self.join_to(self.cuts.len() - 1);
-        }
+        let after = self.cuts.iter().rev().take_while(|c| c.y > y + NEAR).count();
+        self.join_to(self.cuts.len() - after);
     }
 
     /// Puts `new`, the paragraph in block `k` of cell `i` as an edit left it, in that cell and in what
@@ -743,7 +744,7 @@ impl TableBox {
             }
         }
         self.cuts.push(cut);
-        let heights = self.restretch();
+        let heights = self.restretch(r);
         if let Some(cut) = self.cuts.last_mut() {
             for h in heights {
                 if !cut.heights.iter().any(|was| was.0 == h.0) {
@@ -773,20 +774,25 @@ impl TableBox {
 
     /// Undoes all but the first `n` cuts.
     pub fn join_to(&mut self, n: usize) {
+        let mut from = self.rows.len();
         while let Some(cut) = if self.cuts.len() > n { self.cuts.pop() } else { None } {
+            from = cut.heights.iter().chain(&cut.naturals).map(|h| h.0).fold(from.min(cut.row), usize::min);
             cut.cells.into_iter().for_each(|(i, cell)| self.cells[i] = cell);
             cut.heights.into_iter().for_each(|(r, h)| self.rows[r].height = h);
             cut.naturals.into_iter().for_each(|(r, h)| self.rows[r].natural_height = h);
             (self.rows[cut.row].natural_height, self.rows[cut.row].exact) = cut.row_was;
-            self.stack_rows();
+        }
+        if from < self.rows.len() {
+            self.stack_rows(from);
         }
         if self.cuts.is_empty() {
             (self.spliced, self.heads) = (false, Vec::new());
         }
     }
 
-    /// Works the rows' heights out again from what's in them. Answers the ones that changed, as they were.
-    fn restretch(&mut self) -> Vec<(usize, f64)> {
+    /// Works the rows' heights out again from what's in them, after a change in row `from`. Answers the ones
+    /// that changed, as they were.
+    fn restretch(&mut self, from: usize) -> Vec<(usize, f64)> {
         let mut heights: Vec<f64> = self.rows.iter().map(|r| r.natural_height).collect();
         for &i in &self.spanning_cells {
             let cell = &self.cells[i];
@@ -802,20 +808,30 @@ impl TableBox {
                 was.push((r, std::mem::replace(&mut self.rows[r].height, h)));
             }
         }
-        self.stack_rows();
+        self.stack_rows(was.first().map_or(from, |w| w.0.min(from)));
         was
     }
 
-    /// Puts the rows one under another, and the cells in them.
-    fn stack_rows(&mut self) {
-        let mut y = 0.0;
-        for r in 0..self.rows.len() {
-            self.rows[r].y = y + self.gap(r);
-            y = self.rows[r].y + self.rows[r].height;
+    /// Puts the rows from `from` on one under another, and the cells in them. (Only those: a long table is
+    /// cut on every page it's on.)
+    fn stack_rows(&mut self, from: usize) {
+        let mut y = from.checked_sub(1).map_or(0.0, |r| self.rows[r].y + self.rows[r].height);
+        let mut cuts = self.cuts[self.cuts.partition_point(|c| c.row < from)..].iter().peekable();
+        for (r, row) in self.rows.iter_mut().enumerate().skip(from) {
+            while let Some(c) = cuts.next_if(|c| c.row == r) {
+                y += if c.inside { 0.0 } else { c.y - c.end };
+            }
+            row.y = y;
+            y += row.height;
         }
         self.height = y;
-        for cell in &mut self.cells {
+        let above = self.spanning_cells.iter().copied().filter(|&i| i < self.row_cell_starts[from]);
+        for i in above.chain(self.row_cell_starts[from]..self.cells.len()) {
+            let cell = &mut self.cells[i];
             let (r0, r1) = (cell.row as usize, (cell.row + cell.row_span) as usize);
+            if r1 <= from {
+                continue;
+            }
             cell.y = self.rows[r0].y;
             cell.height = self.rows[r1 - 1].y + self.rows[r1 - 1].height - cell.y;
             if cell.look.turn == 0 && !cell.goes_on {
