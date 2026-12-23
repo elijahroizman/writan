@@ -154,31 +154,53 @@ try {
   assert.equal(again, false, 'the same answer changes nothing')
   assert.ok((await ink(...PLACES.Name)) > 60, 'and still shows')
   // An answer is drawn over the picture of its page, only where its field is, and exactly as the whole page would be.
+  // The whole page is drawn if a change comes while the one before is still being drawn. So each answer waits for the
+  // last, and its letters, which are a second change, for the drawing without them.
   await page.evaluate(() => {
     const engine = [...window.__pdfEngines].at(-1)
     const call = engine.call
     window.__drawn = []
-    engine.call = function (method, args, ...rest) {
+    let shown
+    engine.call = async function (method, args, ...rest) {
       if (method === 'render' && args[0] === 3 && args[1] > 0.6) window.__drawn.push(args[2] ? 'field' : 'page')
+      if (method === 'setField') shown = new Promise((resolve) => document.addEventListener('pagerendered', function on(e) {
+        if (e.detail.key === 3) document.removeEventListener('pagerendered', on), resolve()
+      }))
+      if (method === 'drawText') await shown
       return call.call(this, method, args, ...rest)
     }
+    window.__undrawn = async (name, text) => {
+      const sheet = document.querySelector('.page[data-page-number="1"]')
+      const value = (await call.call(engine, 'annotations', [3])).find((a) => a.field?.name === name).field.value
+      if (value !== text || engine.drawingOn([3]) || sheet.dataset.loaded !== 'true') return 'on its way'
+      const shown = sheet.querySelector('canvas.page-base')
+      const scale = Number(getComputedStyle(sheet).getPropertyValue('--u')) * window.devicePixelRatio
+      const bitmap = await call.call(engine, 'render', [3, scale, null])
+      if (shown.width !== bitmap.width || shown.height !== bitmap.height) return 'another size'
+      const whole = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')
+      for (const band of bitmap.bands) whole.drawImage(band.image, 0, band.y)
+      const [a, b] = [shown.getContext('2d'), whole].map((c) => c.getImageData(0, 0, shown.width, shown.height).data)
+      return a.reduce((n, v, i) => n + (v !== b[i]), 0)
+    }
   })
-  await type('Notes', 'Smith, 7 Hill Road')
-  await type('Notes', 'Чехов, улица Ленина')
-  await type('Comb', 'Gjy')
+  for (const [name, text] of [['Notes', 'Smith, 7 Hill Road'], ['Notes', 'Чехов, улица Ленина'], ['Comb', 'Gjy']]) {
+    await type(name, text)
+    const undrawn = await page.evaluate(async ([name, text]) => {
+      const from = performance.now()
+      for (;;) {
+        const left = await window.__undrawn(name, text)
+        if (!left || performance.now() - from > 15000) return left
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+    }, [name, text])
+    assert.equal(undrawn, 0, `“${text}” shows the same as in a drawing of the whole page`)
+  }
   await page.waitForTimeout(1000)
-  const patched = await page.evaluate(async () => {
-    const sheet = document.querySelector('.page[data-page-number="1"]')
-    const shown = sheet.querySelector('canvas.page-base')
-    const drawn = [...new Set(window.__drawn)]
-    const scale = Number(getComputedStyle(sheet).getPropertyValue('--u')) * window.devicePixelRatio
-    const bitmap = await [...window.__pdfEngines].at(-1).call('render', [3, scale, null])
-    const whole = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')
-    for (const band of bitmap.bands) whole.drawImage(band.image, 0, band.y)
-    const [a, b] = [shown.getContext('2d'), whole].map((c) => c.getImageData(0, 0, shown.width, shown.height).data)
-    return { drawn, size: [shown.width, shown.height].join() === [bitmap.width, bitmap.height].join(), different: a.reduce((n, v, i) => n + (v !== b[i]), 0) }
+  const parts = await page.evaluate(() => {
+    delete [...window.__pdfEngines].at(-1).call
+    return [...new Set(window.__drawn)]
   })
-  assert.deepEqual(patched, { drawn: ['field'], size: true, different: 0 }, 'an answer draws only its field, and the same as the whole page')
+  assert.deepEqual(parts, ['field'], 'an answer draws only its field')
   await type('Notes', 'Иванов Пётр Сергеевич, улица Ленина')
   await type('Comb', 'Čšž')
   // Latin letters again: neither page may keep the drawing made for the ones before.
