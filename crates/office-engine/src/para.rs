@@ -1998,6 +1998,7 @@ impl Builder<'_, '_, '_> {
             descent = descent.max(m.descent);
             gap = gap.max(m.gap);
         }
+        let mut text_line = None;
         if let Some(em) = self.spec.line_em {
             // The biggest text sets the line, and its font only says how much is above the baseline.
             // A list label doesn't count: it's often in a symbol font.
@@ -2016,6 +2017,7 @@ impl Builder<'_, '_, '_> {
             descent = (px * em * m.descent / m.height().max(0.01)).max(object_depth);
             ascent = (px * em - descent).max(object);
             gap = 0.0;
+            text_line = Some(px * em);
         }
         // The line gap goes above the text, as Word puts it.
         let natural = ascent + descent + if self.spec.line_gap { gap } else { 0.0 };
@@ -2030,7 +2032,8 @@ impl Builder<'_, '_, '_> {
             Spacing::Multiple(m) if self.spec.line_em.is_some() && m > 1.0 => (natural * m, (natural * m * 0.75).max(ascent)),
             Spacing::Exactly(h) if self.spec.line_em.is_some() => (h, h * 0.75),
             Spacing::Multiple(m) => {
-                let h = single * m;
+                // PowerPoint tightens a line with an equation by as much as one of text alone.
+                let h = text_line.map_or(single * m, |text| single - text * (1.0 - m));
                 (h, h - under)
             }
             Spacing::Exactly(h) => (h, if natural > 0.0 { h * ascent / natural } else { h * 0.8 }),

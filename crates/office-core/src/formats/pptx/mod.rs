@@ -41,6 +41,30 @@ pub fn chart_element_mut(frame: &mut Element) -> Option<&mut Element> {
         .find(|e| e.is(ns::C, "chart") || e.is(ns::CX, "chart"))
 }
 
+/// Where a shape of any kind says it is: in its own `xfrm`, or its properties'.
+fn xfrm(shape: &Element) -> Option<&Element> {
+    shape.elements().find_map(|e| if e.local == "xfrm" { Some(e) } else { e.child(ns::A, "xfrm") })
+}
+
+fn xfrm_mut(shape: &mut Element) -> Option<&mut Element> {
+    shape.elements_mut().find_map(|e| if e.local == "xfrm" { Some(e) } else { e.child_mut(ns::A, "xfrm") })
+}
+
+/// The equations PowerPoint keeps in the text under `el` (`a14:m`). One in an `mc:AlternateContent` of
+/// its own, as Writan writes them, isn't among them.
+fn equations(el: &Element) -> Vec<&Element> {
+    fn walk<'a>(el: &'a Element, out: &mut Vec<&'a Element>) {
+        if el.is(ns::A14, "m") {
+            out.push(el);
+        } else if !el.in_ns(ns::MC) {
+            el.elements().for_each(|e| walk(e, out));
+        }
+    }
+    let mut out = Vec::new();
+    walk(el, &mut out);
+    out
+}
+
 /// Resolves a chart's slide-local id without following an external relationship.
 pub fn chart_target(pkg: &Package, slide_part: &str, frame: &Element) -> Option<String> {
     chart_part(pkg, slide_part, chart_element(frame)?)

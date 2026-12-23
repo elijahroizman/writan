@@ -2173,9 +2173,9 @@ impl SlidesView {
             FrameContent::Table { table } => {
                 let paint = super::text::Paint::new(doc, slide);
                 let style = super::table_style::style_for(tables, table);
-                let mut r = TableText { paint: &paint, style, table };
+                let mut r = TableText { paint: &paint, style, table, equations: Default::default() };
                 let flow = flow::layout_table(d.ctx, d.cache, &mut r, table, Path::top(0), b.w);
-                (0.0, 0.0, TextFlow { flow, columns: vec![(f64::MIN, f64::MAX, 0.0)] })
+                (0.0, 0.0, TextFlow { flow, columns: vec![(f64::MIN, f64::MAX, 0.0)], equations: r.equations })
             }
             _ => return None,
         };
@@ -3278,10 +3278,11 @@ struct TableText<'a> {
     paint: &'a super::text::Paint<'a>,
     style: &'a super::table_style::TableStyle,
     table: &'a Table,
+    equations: super::math::Equations,
 }
 
 impl flow::Resolver for TableText<'_> {
-    fn para(&mut self, ctx: &mut Ctx, path: &Path, p: &Paragraph, _: f64) -> (std::sync::Arc<para::ParaSpec>, flow::Keep) {
+    fn para(&mut self, ctx: &mut Ctx, path: &Path, p: &Paragraph, width: f64) -> (std::sync::Arc<para::ParaSpec>, flow::Keep) {
         let (row, col) = path.cell().map(|(_, r, c)| (r as usize, c as usize)).unwrap_or((0, 0));
         let part = super::table_style::text_for(self.table, self.style, row, col);
         let mut base = RunProps { size: Some(FontSize::from_points(18.0)), ..Default::default() };
@@ -3296,7 +3297,19 @@ impl flow::Resolver for TableText<'_> {
                 x
             })
             .collect();
-        (std::sync::Arc::new(super::text::cell_spec(ctx, self.paint, p, &runs, part.color.as_ref(), None)), flow::Keep::default())
+        (
+            std::sync::Arc::new(super::text::cell_spec(
+                ctx,
+                self.paint,
+                p,
+                &runs,
+                part.color.as_ref(),
+                None,
+                (path, width),
+                &mut self.equations,
+            )),
+            flow::Keep::default(),
+        )
     }
 
     fn table(&mut self, _: &Path, t: &Table, width: f64) -> flow::TableLook {

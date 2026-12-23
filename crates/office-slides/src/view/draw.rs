@@ -8,7 +8,7 @@ use office_core::formats::common::from_media_ref;
 use office_core::model::{Document, Frame, FrameContent, Slide, Table};
 use office_core::opc::Package;
 use office_core::xml::{ns, Element};
-use office_engine::display::{self, r, Item, Layer, NoObjects, Objects, Sink};
+use office_engine::display::{self, r, Item, Layer, Objects, Sink};
 use office_engine::flow::{self, CellBox, Keep, Resolver, TableLook};
 use office_engine::geometry::{self, PathFill};
 use office_engine::para::{Ctx, ParaSpec, StyleId};
@@ -21,6 +21,7 @@ use super::fills::{self, Area, Outline, Rich};
 use super::graphics::Graphics;
 use super::heads::{self, Heads};
 use super::letters::{self, Ink, Lines, Looks};
+use super::math::Equations;
 use super::outline;
 use super::table_style::{self, CellFills, TableStyles};
 use super::text::{self, emu_px, Body, Cascade, Paint, TextFlow};
@@ -602,6 +603,7 @@ impl Drawer<'_, '_, '_> {
         let insets = settings.text_insets();
         let width = (rr - l - insets[0] - insets[2]).max(1.0);
         let caret = self.caret.filter(|(id, _)| *id == f.id).map(|(_, i)| i as usize);
+        let mut equations = Equations::default();
         let flow = text::layout_body(
             self.ctx,
             self.cache,
@@ -614,9 +616,12 @@ impl Drawer<'_, '_, '_> {
             width,
             caret,
             Some(&mut self.graphics.looks),
+            // SmartArt has none.
+            (!DIAGRAM).then_some(&mut equations),
         );
         let room = bb - t - insets[1] - insets[3];
-        let flow = TextFlow::new(flow, &settings, width, room);
+        let mut flow = TextFlow::new(flow, &settings, width, room);
+        flow.equations = equations;
         let dy = match settings.anchor {
             1 => (room - flow.height()) / 2.0,
             2 => room - flow.height(),
@@ -697,7 +702,7 @@ impl Drawer<'_, '_, '_> {
                         x,
                         y,
                         (from, to),
-                        &mut Sink { objects: &mut NoObjects, links: &links, out: &mut words },
+                        &mut Sink { objects: &mut &flow.equations, links: &links, out: &mut words },
                     );
                     lines.para(self.ctx, p, x, y, (from, to));
                 }
@@ -718,7 +723,7 @@ impl Drawer<'_, '_, '_> {
         } else {
             for &(from, to, left) in &flow.columns {
                 let (x, y) = (x + left, y - from.max(0.0));
-                let sink = &mut Sink { objects: &mut NoObjects, links: &links, out: &mut items };
+                let sink = &mut Sink { objects: &mut &flow.equations, links: &links, out: &mut items };
                 display::paint_flow(self.ctx, &flow.flow, x, y, (from, to), sink);
                 if dressed {
                     lines.flow(self.ctx, &flow.flow, x, y, (from, to));
@@ -757,14 +762,22 @@ impl Drawer<'_, '_, '_> {
     fn table(&mut self, sctx: &SlideCtx<'_>, part: Option<&str>, t: &Table, b: &Boxed, out: &mut Vec<Item>) {
         let style = table_style::style_for(self.tables, t);
         let (part_of_styles, looks) = (self.tables.part.as_str(), &mut self.graphics.looks);
-        let mut resolver = CellText { paint: &sctx.paint, style, table: t, part: part_of_styles, looks, fills: Default::default() };
+        let mut resolver = CellText {
+            paint: &sctx.paint,
+            style,
+            table: t,
+            part: part_of_styles,
+            looks,
+            fills: Default::default(),
+            equations: Default::default(),
+        };
         let flow = flow::layout_table(self.ctx, self.cache, &mut resolver, t, Path::top(0), b.w);
-        let fills = std::mem::take(&mut resolver.fills);
+        let (fills, equations) = (std::mem::take(&mut resolver.fills), std::mem::take(&mut resolver.equations));
         let found = fills.iter().filter_map(|(at, rich)| Some((*at, self.found(rich, part, sctx.art_master)?))).collect();
         let links = |_: &Path, _: u32| None;
         let mut items = Vec::new();
         let all = (f64::MIN, f64::MAX);
-        let mut cells = RichCells { fills, found, b };
+        let mut cells = RichCells { fills, found, b, equations: &equations };
         display::paint_flow(self.ctx, &flow, 0.0, 0.0, all, &mut Sink { objects: &mut cells, links: &links, out: &mut items });
         if self.graphics.looks.none() {
             return out.extend(items);
@@ -798,6 +811,15 @@ impl Drawer<'_, '_, '_> {
     /// shapes, else their fallback picture if they have one, else a quiet box where they are.
     #[inline(never)]
     fn raw(&mut self, sctx: &SlideCtx<'_>, part: Option<&str>, xml: &Element, b: &Boxed, out: &mut Vec<Item>) {
+        let old = xml.child(ns::MC, "Fallback").and_then(|f| f.elements().next());
+        let old = old.and_then(|e| office_core::formats::pptx::shape_frame(self.doc.package.as_ref()?, part?, e));
+        if let Some(mut old) = old {
+            // In the box's own coordinates, which turns it.
+            let child = old.shape.xfrm.and_then(|x| x.child);
+            old.shape.xfrm =
+                Some(Xfrm { width: super::commands::px_emu(b.w), height: super::commands::px_emu(b.h), child, ..Default::default() });
+            return self.frame::<false>(sctx, part, &old, Map::IDENTITY, None, out);
+        }
         let diagram = xml.path(ns::A, &["graphic", "graphicData"]).filter(|d| office_core::formats::diagram::is_diagram(d));
         if let (Some(data), Some(pkg), Some(part)) = (diagram, self.doc.package.as_ref(), part) {
             let size = xml.child(ns::P, "xfrm").map(Xfrm::parse).map(|x| (x.width, x.height)).unwrap_or_default();
@@ -1204,18 +1226,22 @@ struct CellText<'a> {
     looks: &'a mut Looks,
     /// The fills it finds that aren't one color.
     fills: CellFills,
+    equations: Equations,
 }
 
-/// Draws the cells' fills that aren't one color.
+/// Draws the cells' equations, and their fills that aren't one color.
 struct RichCells<'a> {
     fills: CellFills,
     found: HashMap<(u32, u32), Found>,
     /// The table's box.
     b: &'a Boxed,
+    equations: &'a Equations,
 }
 
 impl Objects for RichCells<'_> {
-    fn object(&mut self, _: &mut Ctx, _: &Path, _: u32, _: display::Rect, _: &mut Vec<Item>) {}
+    fn object(&mut self, ctx: &mut Ctx, para: &Path, inline: u32, rect: display::Rect, out: &mut Vec<Item>) {
+        self.equations.object(ctx, para, inline, rect, out);
+    }
 
     fn cell(&mut self, cell: &CellBox, (x, y, w, h): display::Rect, out: &mut Vec<Item>) {
         let at = (cell.row, cell.col);
@@ -1232,7 +1258,6 @@ impl Objects for RichCells<'_> {
 
 impl Resolver for CellText<'_> {
     fn para(&mut self, ctx: &mut Ctx, path: &Path, p: &office_core::model::Paragraph, width: f64) -> (std::sync::Arc<ParaSpec>, Keep) {
-        let _ = width;
         let (row, col) = path.cell().map(|(_, r, c)| (r as usize, c as usize)).unwrap_or((0, 0));
         let part = table_style::text_for(self.table, self.style, row, col);
         let mut props = office_core::model::RunProps { size: Some(office_core::units::FontSize::from_points(18.0)), ..Default::default() };
@@ -1247,7 +1272,16 @@ impl Resolver for CellText<'_> {
                 x
             })
             .collect();
-        let spec = std::sync::Arc::new(text::cell_spec(ctx, self.paint, p, &resolved, part.color.as_ref(), Some(&mut *self.looks)));
+        let spec = std::sync::Arc::new(text::cell_spec(
+            ctx,
+            self.paint,
+            p,
+            &resolved,
+            part.color.as_ref(),
+            Some(&mut *self.looks),
+            (path, width),
+            &mut self.equations,
+        ));
         (spec, Keep::default())
     }
 
