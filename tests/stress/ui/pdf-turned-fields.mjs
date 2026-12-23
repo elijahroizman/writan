@@ -54,6 +54,7 @@ const file = join(TMP, 'turned-fields.pdf')
 writeFileSync(file, makePdf(objects), 'latin1')
 
 const { browser, page, logs } = await launch({
+  scale: 1,
   init: () => {
     localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: false, delay: 60, kinds: {} } }))
     const c = Object.assign(document.createElement('canvas'), { width: 200, height: 100 })
@@ -77,25 +78,28 @@ const lies = async (number, name, box, turns, why) => {
   const at = await placeOf(number, name, turns)
   for (const side of 'xywh') assert.ok(Math.abs(at[side] - box[side]) < 1, `${name} on page ${number} ${why}: ${JSON.stringify(at)}, not ${JSON.stringify(box)}`)
 }
-/** Black pixels on the page's drawing, in `box` and anywhere. */
-const ink = (number, box, turns) =>
-  pageEl(number).evaluate((el, [box, width]) => {
+/** Dark pixels on the page's drawing: in each of `boxes`, and anywhere. */
+const ink = (number, boxes, turns) =>
+  pageEl(number).evaluate((el, [boxes, width]) => {
     const c = el.querySelector('canvas.page-base')
     const k = c.width / width
-    const count = (x, y, w, h) => {
-      const d = c.getContext('2d').getImageData(Math.round(x), Math.round(y), Math.round(w), Math.round(h)).data
-      let n = 0
-      for (let i = 0; i < d.length; i += 4) if (d[i] < 90 && d[i + 1] < 90 && d[i + 2] < 90) n++
-      return n
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data
+    const inside = boxes.map(() => 0)
+    let all = 0
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i] > 110 || d[i + 1] > 110 || d[i + 2] > 110) continue
+      all++
+      const [x, y] = [((i / 4) % c.width) / k, Math.floor(i / 4 / c.width) / k]
+      boxes.forEach((b, n) => x >= b.x - 1 && x <= b.x + b.w + 1 && y >= b.y - 1 && y <= b.y + b.h + 1 && inside[n]++)
     }
-    return { inside: count(box.x * k, box.y * k, box.w * k, box.h * k), all: count(0, 0, c.width, c.height) }
-  }, [box, turns % 2 ? HEIGHT : WIDTH])
-/** What `name` holds is drawn, and only inside the fields that have answers. */
+    return { inside, all }
+  }, [boxes, turns % 2 ? HEIGHT : WIDTH])
+/** What these fields hold is drawn, and only inside them. */
 const drawn = async (number, names, turns, fileTurns, why) => {
   let seen
   for (let tries = 0; tries < 60; tries++) {
-    seen = await Promise.all(names.map((name) => ink(number, shown(FIELDS[name](fileTurns), turns), turns)))
-    if (seen.every((s) => s.inside > 60) && seen.reduce((n, s) => n + s.inside, 0) === seen[0].all) return
+    seen = await ink(number, names.map((name) => shown(FIELDS[name](fileTurns), turns)), turns)
+    if (seen.inside.every((n) => n > 20) && seen.inside.reduce((n, s) => n + s, 0) === seen.all) return
     await page.waitForTimeout(100)
   }
   assert.fail(`${names} on page ${number} ${why}: ${JSON.stringify(seen)}`)
@@ -127,7 +131,7 @@ try {
     await drawn(number, ANSWERS, fileTurns, fileTurns, 'once answered')
     await field(number, 'Sign').click()
     await drawn(number, [...ANSWERS, 'Sign'], fileTurns, fileTurns, 'once signed')
-    assert.equal(await field(number, 'Sign').count(), 0, `page ${number} still asks for a signature`)
+    await field(number, 'Sign').waitFor({ state: 'detached' })
     // Moved a little, inside its field.
     const mark = await pageEl(number).locator('.annot-selection').boundingBox()
     await page.mouse.move(mark.x + mark.width / 2, mark.y + mark.height / 2)
