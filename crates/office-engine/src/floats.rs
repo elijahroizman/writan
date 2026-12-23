@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use crate::flow::{cap_beside, placed_above, BlockBox, Cache, ParaBox, TableBox};
+use crate::flow::{cap_beside, placed_above, BlockBox, Cache, FlowLayout, ParaBox, TableBox};
 use crate::para::{Ctx, Float, Gap, LineEnd, ParaSpec};
 use crate::text::{COLUMN_BREAK, PAGE_BREAK};
 
@@ -137,7 +137,7 @@ pub fn place(
     let beside = cap_beside(blocks, i);
     let (at, cap) = start_of(blocks, i, larger_spacing);
     let at = start.unwrap_or(at);
-    let mut top = at;
+    let (mut top, mut cap_gaps) = (at, gaps);
     // A cap goes with its paragraph, clear of what's in the way of either: one in the margin too.
     if let Some(BlockBox::Para(p)) =
         Some(&mut blocks[cap.unwrap_or(i)]).filter(|b| !beside && matches!(b, BlockBox::Para(p) if p.spec.floats))
@@ -147,6 +147,8 @@ pub fn place(
         let (left, right) = letters(p);
         if left < 0.0 {
             top = below(gaps, (left, right), top, p.layout.height);
+            // What's in the way in the text isn't in the margin's.
+            cap_gaps = &[];
         }
     }
     match &mut blocks[i] {
@@ -156,7 +158,7 @@ pub fn place(
             p.y = at;
         }
         BlockBox::Para(p) => {
-            wrap(ctx, cache, p, top, gaps);
+            wrap(ctx, cache, p, top, if p.spec.floats { cap_gaps } else { gaps });
             p.y = top;
         }
         BlockBox::Table(t) => {
@@ -175,7 +177,7 @@ pub fn place(
         BlockBox::Empty { y, .. } => *y = at,
     }
     if let Some(BlockBox::Para(p)) = cap.map(|c| &mut blocks[c]) {
-        wrap(ctx, cache, p, top, gaps);
+        wrap(ctx, cache, p, top, cap_gaps);
         p.y = top;
     }
 }
@@ -316,6 +318,43 @@ pub fn go_on(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, k: usize, top: f
     p.layout = cache.layout_by_key(ctx, &spec, p.layout.width);
     p.around = Some(Arc::new(own.clone()));
     go_around(ctx, cache, p, p.y, &gaps, own);
+}
+
+/// Goes on with the text of a content control, `flow`, from `at` down in it, at the top of another column
+/// as [`go_on`] does with a paragraph's: `top` is that in the control, and `gaps` are too.
+#[allow(clippy::too_many_arguments)]
+pub fn go_on_in(ctx: &mut Ctx, cache: &mut Cache, flow: &mut FlowLayout, at: f64, top: f64, width: f64, larger: bool, gaps: &[Gap]) {
+    let blocks = &mut flow.blocks;
+    let Some(i) = blocks.iter().position(|b| b.bottom_y() > at + 0.01) else { return };
+    let inside = blocks[i].top_y() < at - 0.01;
+    match &mut blocks[i] {
+        BlockBox::Para(p) if inside => {
+            let line = (0..p.layout.lines.len()).find(|k| p.y + p.line_extent(*k).1 > at + 0.01);
+            go_on(ctx, cache, p, line.unwrap_or(0), top, width, gaps);
+        }
+        BlockBox::Preview { y, flow, .. } if inside => {
+            let gaps: Vec<Gap> = gaps.iter().map(|g| g.down(-*y)).collect();
+            go_on_in(ctx, cache, flow, at - *y, top - *y, width, larger, &gaps);
+        }
+        _ => {}
+    }
+    for k in i + usize::from(inside)..blocks.len() {
+        lay_across(ctx, cache, &mut blocks[k], width, larger);
+        place(ctx, cache, blocks, k, (k == i).then_some(top), larger, gaps, None, width);
+    }
+    flow.height = height(blocks);
+}
+
+/// Lays out what's in a content control for another width. (A table keeps its own.)
+fn lay_across(ctx: &mut Ctx, cache: &mut Cache, block: &mut BlockBox, width: f64, larger: bool) {
+    match block {
+        BlockBox::Para(p) => {
+            p.layout = cache.layout(ctx, &p.spec, width);
+            p.around = None;
+        }
+        BlockBox::Preview { flow, .. } => go_on_in(ctx, cache, flow, f64::MIN, 0.0, width, larger, &[]),
+        _ => {}
+    }
 }
 
 /// Lays the paragraph out around what's in its way, more than what's in `own`, until it meets nothing new.

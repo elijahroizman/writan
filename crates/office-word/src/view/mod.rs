@@ -1326,9 +1326,10 @@ impl WordView {
         // Blocks are placed another way where something floats.
         let same_floating = floated.iter().copied().eq(self.sections.iter().map(|s| s.flow.may_float));
         same_pagination &= same_floating;
-        if same_pagination && self.sections.iter().any(|s| s.flow.may_float) {
-            let firsts: Vec<u32> = self.sections.iter().map(|s| s.first).collect();
-            same_pagination = !self.pagination_cache.filled_again(&firsts, (keep_from.saturating_sub(1), keep_end + 1));
+        let placing = |s: &SectionFlow| (s.first, s.flow.may_float || uneven(&s.section));
+        if same_pagination && self.sections.iter().any(|s| placing(s).1) {
+            let sections: Vec<(u32, bool)> = self.sections.iter().map(placing).collect();
+            same_pagination = !self.pagination_cache.tried_elsewhere(&sections, (keep_from.saturating_sub(1), keep_end + 1));
         }
         self.note_ref_blocks = Some(match (self.note_ref_blocks.take(), body_dirty_span) {
             (Some(mut refs), Some(span)) => {
