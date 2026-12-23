@@ -901,12 +901,79 @@ fn two_people_type_in_the_same_paragraph_of_a_box() {
 }
 
 #[test]
+fn text_in_a_box_is_typed_deleted_and_formatted_at_once() {
+    let source = para("First") + &text_box(20, 100) + &para("Last");
+    let pick = |v: &mut WordView, from: u32, to: u32| {
+        v.set_selection(Selection { anchor: Pos::new(Path::top(0), from), focus: Pos::new(Path::top(0), to) })
+    };
+    type Edit = fn(&mut WordView);
+    let (delete, bold): (Edit, Edit) = (|v| v.backspace(false), |v| v.toggle(Toggle::Bold));
+    let (typed, enter): (Edit, Edit) = (|v| v.insert_text("!"), |v| v.enter());
+    let (middle, right): (Edit, Edit) = (|v| v.align("center"), |v| v.align("right"));
+    // What each does to which letters of "Boxed", and what's there then, with what's bold in brackets.
+    for (one, two, want) in [
+        ((0, 3, delete), (5, 5, typed), "ed!"),
+        ((0, 4, delete), (2, 2, typed), "!d"),
+        ((0, 3, delete), (2, 4, delete), "d"),
+        ((0, 5, bold), (2, 2, typed), "[Bo]![xed]"),
+        ((0, 5, bold), (1, 3, delete), "[Bed]"),
+        ((0, 3, bold), (0, 0, middle), "[Box]ed"),
+        ((5, 5, enter), (0, 0, middle), "Boxed|"),
+        ((2, 2, enter), (4, 4, typed), "Bo|xe!d"),
+        ((2, 2, enter), (0, 0, middle), "Bo|xed"),
+        ((0, 0, middle), (0, 0, right), "Boxed"),
+        ((0, 5, delete), (3, 3, typed), "!"),
+    ] {
+        for (one, two) in [(one, two), (two, one)] {
+            let mut room = share(&source, "<w:p/>");
+            let mut host = FixedMeasurer::default();
+            for (v, (from, to, edit)) in room.views.iter_mut().zip([one, two]) {
+                click_text(v, &mut host, "Boxed");
+                pick(v, from, to);
+                edit(v);
+            }
+            room.sync();
+            let (a, b) = (body(&mut room.views[0]), body(&mut room.views[1]));
+            assert_eq!(a, b, "{want}");
+            let inside = a.split_once("<w:txbxContent>").unwrap().1.split_once("</w:txbxContent>").unwrap().0;
+            let mut got = String::new();
+            for p in inside.split("</w:p>").filter(|p| p.contains("<w:p")) {
+                got += if got.is_empty() { "" } else { "|" };
+                for r in p.split("<w:r>").skip(1).filter(|r| r.contains("<w:t")) {
+                    let text = r.split_once("<w:t").unwrap().1.split_once('>').unwrap().1.split_once('<').unwrap().0;
+                    got += &if r.contains("<w:b/>") { format!("[{text}]") } else { text.to_string() };
+                }
+            }
+            assert_eq!(got.replace("][", ""), want, "{inside}");
+            let centered = inside.contains("<w:jc ");
+            assert_eq!(centered, [one, two].iter().any(|e| (e.0, e.1) == (0, 0)), "{inside}");
+        }
+    }
+}
+
+#[test]
+fn a_picture_turned_by_two_people_is_turned_once() {
+    let picture = anchored(OVER, &at(("column", 20), ("paragraph", 100)), (100, 50), PICTURE);
+    let mut room = share(&(picture + &para("next")), "<w:p/>");
+    let mut host = FixedMeasurer::default();
+    for (v, by) in room.views.iter_mut().zip([30.0, 60.0]) {
+        click(v, &mut host, 0, 121.0, 225.0).unwrap();
+        v.turn_drawing(by);
+    }
+    room.sync();
+    let (a, b) = (body(&mut room.views[0]), body(&mut room.views[1]));
+    assert_eq!(a, b);
+    assert_eq!((a.matches("<a:xfrm").count(), a.matches("rot=").count()), (1, 1), "{a}");
+}
+
+#[test]
 fn nothing_typed_in_a_box_at_once_gets_lost() {
     let source = para("First") + &both(&text_box(20, 100)) + &para("Last");
     let letters = |xml: &str| {
         xml.split("<w:t").skip(1).filter_map(|t| t.split_once('>')?.1.split_once("</w:t>")).map(|t| t.0.chars().count()).sum::<usize>()
     };
-    super::layout_tests::on_seeds((1..=120).map(|s| (s, false)).collect(), |seed, _| {
+    // (Then with deleting and formatting too, where both copies only have to be the same.)
+    super::layout_tests::on_seeds((1..=120).flat_map(|s| [(s, false), (s, true)]).collect(), |seed, more| {
         let mut next = super::layout_tests::random(seed);
         let mut room = share(&source, "<w:p/>");
         let mut host = FixedMeasurer::default();
@@ -922,6 +989,16 @@ fn nothing_typed_in_a_box_at_once_gets_lost() {
                     let len = pos::para(blocks, &path).map_or(0, office_engine::text::len);
                     v.set_selection(Selection::caret(Pos::new(path, next(len + 1))));
                     // (The same letters typed in the same place by both are there once.)
+                    if more && next(2) == 0 {
+                        let end = Pos::new(v.selection().focus.path.clone(), next(len + 1));
+                        v.set_selection(Selection { anchor: end, ..v.selection().clone() });
+                        match next(3) {
+                            0 => v.toggle(Toggle::Bold),
+                            1 => v.align(["center", "right"][who]),
+                            _ => v.backspace(false),
+                        }
+                        continue;
+                    }
                     let text = [["a", "bc", "def ", "\n"], ["A", "BC", "DEF ", "\n"]][who][next(4) as usize];
                     if text == "\n" {
                         v.enter();
@@ -935,7 +1012,7 @@ fn nothing_typed_in_a_box_at_once_gets_lost() {
             room.sync();
             let (a, b) = (body(&mut room.views[0]), body(&mut room.views[1]));
             assert_eq!(a, b, "seed {seed}, round {round}");
-            assert_eq!(letters(&a), want, "seed {seed}, round {round}");
+            assert!(more || letters(&a) == want, "seed {seed}, round {round}: {a}");
         }
     });
 }
@@ -958,6 +1035,8 @@ fn a_drawing_is_turned_in_every_version_of_its_markup() {
         assert_eq!(((x, y, w, h), rot), (place, 90.0), "{what}");
         let xml = body(&mut v);
         assert!(writes.iter().all(|s| xml.contains(s)), "{what}: {xml}");
+        // (Word doesn't open it otherwise.)
+        assert!(xml.find("<a:xfrm").zip(xml.find("<a:prstGeom")).is_none_or(|(place, look)| place < look), "{what}: {xml}");
         // It's clicked where it shows now, which is taller.
         v.set_selection(Selection::caret(Pos::new(Path::top(1), 0)));
         assert!(click(&mut v, &mut host, 0, 147.0, 252.0).is_some() || v.state().text_box, "{what}");

@@ -268,8 +268,10 @@ fn shapes_have_patterns_soft_edges_inner_shadows_and_reflections() {
 
     // Over the fill and under the line, with the shape as a hole in what casts it.
     let inner = effect(r#"<a:innerShdw blurRad="57150" dist="95250" dir="0"><a:srgbClr val="000000"/></a:innerShdw>"#);
-    for geometry in ["rect", "ellipse", "star5", "donut"] {
-        let (_, items) = drawn(&shape(&format!("{}{line}{inner}", filled.replace("rect", geometry)), "", ""));
+    let backward = r#"<a:custGeom><a:pathLst><a:path w="10" h="10"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="0" y="10"/></a:lnTo><a:lnTo><a:pt x="10" y="10"/></a:lnTo><a:lnTo><a:pt x="10" y="0"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>"#;
+    for geometry in ["rect", "ellipse", "star5", "donut", backward] {
+        let outline = if geometry == backward { backward.to_string() } else { format!(r#"<a:prstGeom prst="{geometry}"/>"#) };
+        let (_, items) = drawn(&shape(&format!("{}{line}{inner}", filled.replace(r#"<a:prstGeom prst="rect"/>"#, &outline)), "", ""));
         let own: Vec<&Item> =
             items.iter().flat_map(|i| if let Item::Group { items, .. } = i { items.iter().collect() } else { vec![i] }).collect();
         let [Item::Path { fill: Some(_), stroke: None, .. }, Item::Layer(inside), Item::Path { fill: None, stroke: Some(_), .. }] = own[..]
@@ -316,12 +318,26 @@ fn shapes_have_patterns_soft_edges_inner_shadows_and_reflections() {
         inside.iter().any(|i| matches!(i, Item::Group { .. } | Item::Text { .. })) && !inside.iter().any(|i| matches!(i, Item::Layer(_)))
     );
 
+    // A link in it can be opened, and isn't one there, on its side too.
+    let linked = r#"<w:p><w:hyperlink w:anchor="there"><w:r><w:t>Link</w:t></w:r></w:hyperlink></w:p>"#;
+    for settings in ["", r#"vert="vert""#] {
+        let (_, items) = drawn(&shape(&format!("{filled}{shadowed}"), &super::drawing_tests::boxed(linked), settings));
+        let mirrored = layers(&items).into_iter().find(|l| l.fade.is_some()).unwrap();
+        let links = |items: &[Item]| format!("{items:?}").matches(r##"link: Some("#there")"##).count();
+        assert_eq!((links(&items), links(&mirrored.items)), (1, 0), "{settings}");
+    }
+
     // Pictures too, which need the code that loads on demand then.
-    for (e, count) in [(r#"<a:softEdge rad="95250"/>"#, 1), (mirror, 1)] {
+    for (e, count) in [
+        (r#"<a:softEdge rad="95250"/>"#, 1),
+        (mirror, 1),
+        (r#"<a:innerShdw blurRad="57150" dist="95250" dir="0"><a:srgbClr val="000000"/></a:innerShdw>"#, 0),
+    ] {
         let look = format!(r#"<pic:spPr><a:prstGeom prst="rect"/>{}</pic:spPr></pic:pic>"#, effect(e));
         let graphic = PICTURE.replace("</pic:pic>", &look);
         let (v, items) = drawn(&graphic);
         assert!(on_demand::needed(&v.doc), "{e}");
+        assert!(!layers(&items).is_empty(), "{e}");
         assert_eq!(layers(&items).iter().filter(|l| l.soft > 0.0 || l.fade.is_some()).count(), count, "{e}: {items:?}");
     }
 }

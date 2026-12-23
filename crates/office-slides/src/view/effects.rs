@@ -149,7 +149,7 @@ pub fn reflected(el: &Element, items: &[Item], a: &Area, past: f64) -> Item {
         fv: false,
         clip: false,
         id: None,
-        items: unnamed(items),
+        items: unlinked(items),
     };
     Item::Layer(Box::new(Layer {
         x: r(-past),
@@ -164,14 +164,13 @@ pub fn reflected(el: &Element, items: &[Item], a: &Area, past: f64) -> Item {
     }))
 }
 
-/// A copy of some items that nothing on the page finds by name, or as a link.
-fn unnamed(items: &[Item]) -> Vec<Item> {
+/// A copy of some items without their links.
+fn unlinked(items: &[Item]) -> Vec<Item> {
     let mut out = items.to_vec();
     for item in &mut out {
         match item {
-            Item::Group { id, items, .. } => (*id, *items) = (None, unnamed(items)),
-            Item::Layer(l) => l.items = unnamed(&l.items),
-            Item::Image { id, .. } => *id = None,
+            Item::Group { items, .. } => *items = unlinked(items),
+            Item::Layer(l) => l.items = unlinked(&l.items),
             Item::Text { link, .. } => *link = None,
             _ => {}
         }
