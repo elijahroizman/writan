@@ -533,8 +533,12 @@ fn graphic(shape: &Element, pict: &Element, style: &Style, xfrm: Element) -> Opt
     } else {
         let mut ln = a("ln").with_attr("", "w", emu(weight)).with_child(solid(&stroke_color, 1.0));
         if let Some(dash) = stroke.and_then(|s| s.attr("dashstyle")) {
-            let dots = dash.starts_with("1 ") || matches!(dash.to_ascii_lowercase().as_str(), "dot" | "shortdot");
-            ln.push(a("prstDash").with_attr("", "val", if dots { "dot" } else { "dash" }));
+            let preset = match dash.to_ascii_lowercase().as_str() {
+                "dot" => "dot",
+                own if own == "shortdot" || own.starts_with("1 ") => "sysDot",
+                _ => "dash",
+            };
+            ln.push(a("prstDash").with_attr("", "val", preset));
         }
         ln
     };

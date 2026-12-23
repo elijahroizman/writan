@@ -49,6 +49,7 @@ interface NativeInternals {
   convertPagePointToDevicePoint(doc: PdfDocumentObject, page: PdfPageObject, p: { x: number; y: number }): { x: number; y: number }
   getAnnotationByName(pagePtr: number, id: string): number
   setAppearanceFromPdf(docPtr: number, annot: number, pdf: ArrayBuffer): boolean
+  setPageAnnoRect(doc: PdfDocumentObject, page: PdfPageObject, annot: number, rect: Rect): boolean
   exportAnnotationAppearanceAsPdf(doc: PdfDocumentObject, page: PdfPageObject, annot: PdfAnnotationObject): { toPromise(): Promise<ArrayBuffer> }
 }
 
@@ -65,7 +66,7 @@ let trashDoc = 0
 let nextToken = 1
 /** `annots`: the object numbers of each page's annotations, by their place. */
 const deletedPages = new Map<number, { at: number[]; trashIndices: number[]; nums: number[]; annots: number[][]; popups: [popup: number, mark: number][][]; layers: number[][] | null }>()
-const removedAnnots = new Map<number, { page: number; annot: PdfAnnotationObject; appearance: ArrayBuffer | null }>()
+const removedAnnots = new Map<number, { page: number; annot: PdfAnnotationObject; appearance: ArrayBuffer | null; turn?: number[] }>()
 
 const ctx = () => {
   const c = internals.cache.getContext(DOC_ID)
@@ -2712,11 +2713,31 @@ function topFromPdfY(index: number, y: number | undefined) {
   return p.rotation % 2 === 0 ? Math.max(0, point.y) : undefined
 }
 
+/**
+ * Where an annotation shows on its page. The engine turns only the top left corner of its box with
+ * the page, which is right just for one that stays upright (`noRotate`).
+ */
+function shownBox(p: PdfPageObject, { x, y, w, h }: Box, noRotate: boolean): Box {
+  const turns = noRotate ? 0 : p.rotation & 3
+  if (turns === 1) return { x: x - h, y, w: h, h: w }
+  if (turns === 2) return { x: x - w, y: y - h, w, h }
+  if (turns === 3) return { x, y: y - w, w: h, h: w }
+  return { x, y, w, h }
+}
+
 /** A page's annotations as the engine reads them, each with a name of its own on the page. */
 async function readAnnotations(key: number): Promise<PdfAnnotationObject[]> {
   // The engine's reader doesn't go through acquirePage, which this does.
   nameMarks(key)
-  return task(engine.getPageAnnotations(doc!, page(key)))
+  const p = page(key)
+  const list = await task(engine.getPageAnnotations(doc!, p))
+  for (const a of list) {
+    // Moving a text box writes its box back, and PDFium then lays its text out along the unturned page.
+    if (a.type === PdfAnnotationSubtype.FREETEXT) continue
+    const { x, y, w, h } = shownBox(p, toBox(a.rect), !!a.flags?.includes('noRotate'))
+    a.rect = { origin: { x, y }, size: { width: w, height: h } }
+  }
+  return list
 }
 
 async function annotations(key: number): Promise<Annot[]> {
@@ -2760,6 +2781,7 @@ async function annotations(key: number): Promise<Annot[]> {
     }
     out.push(a)
   }
+  textTurns(key, out)
   // A file-attachment mark's file, found by the mark's /NM (its id).
   const fileMarks = out.filter((a) => a.type === PdfAnnotationSubtype.FILEATTACHMENT)
   if (fileMarks.length) {
@@ -2775,6 +2797,32 @@ async function annotations(key: number): Promise<Annot[]> {
     }
   }
   return out
+}
+
+/** Sets which way the text of a page's text fields runs: with the page, unless the field turns its drawing (/MK /R). */
+function textTurns(key: number, annots: Annot[]) {
+  const fields = new Map(annots.flatMap((a) => (a.field?.kind === 'text' ? [[a.id, a.field] as const] : [])))
+  if (!fields.size) return
+  const p = page(key)
+  const pc = ctx().acquirePage(p.index)
+  const matrix = scratch(24)
+  try {
+    for (let i = mod.FPDFPage_GetAnnotCount(pc.pagePtr) - 1; i >= 0; i--) {
+      const annot = mod.FPDFPage_GetAnnot(pc.pagePtr, i)
+      if (!annot) continue
+      const field = mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.WIDGET ? fields.get(annotString(annot, 'NM')) : undefined
+      if (field) {
+        const [a, b] = mod.EPDFAnnot_GetAPMatrix(annot, AppearanceMode.Normal, matrix) ? [getF(matrix), getF(matrix + 4)] : [1, 0]
+        const back = Math.round(Math.atan2(b, a) / (Math.PI / 2))
+        const turns = mod.FPDFAnnot_GetFlags(annot) & ANNOT_NO_ROTATE ? 0 : p.rotation
+        field.turns = (turns - back + 4) & 3
+      }
+      mod.FPDFPage_CloseAnnot(annot)
+    }
+  } finally {
+    free(matrix)
+    pc.release()
+  }
 }
 
 /** A UTF-16 string PDFium writes into a buffer and returns the byte length of, like a field's name. */
@@ -2823,12 +2871,14 @@ function exportValue(annot: number): string {
 
 /** The annotation flag that makes a widget read-only, whatever its field says. */
 const ANNOT_READ_ONLY = 64
+/** The one that keeps an annotation upright, from its top left corner, when its page is turned. */
+const ANNOT_NO_ROTATE = 16
 
-/** An annotation's box as `annotations` gives it (the engine's own conversion), with `rect` 16 bytes of scratch. */
+/** An annotation's box as `annotations` gives it, with `rect` 16 bytes of scratch. */
 function annotBox(p: PdfPageObject, annot: number, rect: number): Box {
   const [l, t, r, b] = mod.EPDFAnnot_GetRect(annot, rect) ? [getF(rect), getF(rect + 4), getF(rect + 8), getF(rect + 12)] : [0, 0, 0, 0]
   const { x, y } = internals.convertPagePointToDevicePoint(doc!, p, { x: l, y: t })
-  return { x, y, w: Math.abs(r - l), h: Math.abs(t - b) }
+  return shownBox(p, { x, y, w: Math.abs(r - l), h: Math.abs(t - b) }, !!(mod.FPDFAnnot_GetFlags(annot) & ANNOT_NO_ROTATE))
 }
 
 /**
@@ -2933,11 +2983,55 @@ function printable(annot: PdfAnnotationObject): PdfAnnotationObject {
   return annot.flags ? annot : { ...annot, flags: ['print'] }
 }
 
+/**
+ * Writes a picture whose drawing is turned (`turn`, its /Matrix) in its box. The engine draws one
+ * outside its box on a turned page, and fits one to a new box as if its drawing weren't turned. So
+ * `write` has it do that on an upright page, and the picture gets its box and its turn after.
+ */
+async function writeTurned(p: PdfPageObject, annot: PdfAnnotationObject, turn: number[], write: (p: PdfPageObject, annot: PdfAnnotationObject) => Promise<unknown>): Promise<string> {
+  const { origin, size } = annot.rect
+  const sideways = (turn[0] === 0) !== (p.rotation % 2 === 1)
+  const upright = { origin, size: sideways ? { width: size.height, height: size.width } : size }
+  const made = await write({ ...p, rotation: 0 }, { ...annot, rect: upright })
+  const id = typeof made === 'string' ? made : annot.id
+  withAnnot(p, id, (a) => {
+    internals.setPageAnnoRect(doc!, p, a, annot.rect)
+    setMatrix(a, turn)
+  })
+  return id
+}
+
+function withAnnot<T>(p: PdfPageObject, id: string, fn: (annot: number) => T): T | undefined {
+  const pc = ctx().acquirePage(p.index)
+  const annot = internals.getAnnotationByName(pc.pagePtr, id)
+  try {
+    return annot ? fn(annot) : undefined
+  } finally {
+    if (annot) mod.FPDFPage_CloseAnnot(annot)
+    pc.release()
+  }
+}
+
+/** Leaves a picture's drawing unturned, for writeTurned to turn again. Returns how it was turned, if it was. */
+function unturn(annot: number): number[] | undefined {
+  const m = scratch(24)
+  try {
+    if (!mod.EPDFAnnot_GetAPMatrix(annot, AppearanceMode.Normal, m)) return undefined
+    const turn = Object.values(TURNS).find((t) => t.slice(0, 4).every((v, i) => Math.abs(v - getF(m + i * 4)) < 0.001))
+    if (turn) setMatrix(annot, [1, 0, 0, 1, 0, 0])
+    return turn
+  } finally {
+    free(m)
+  }
+}
+
 async function createAnnotation(key: number, annot: PdfAnnotationObject, image: ArrayBuffer | null) {
   const p = page(key)
   forgetPage(key)
   if (image) picturesAdded = true
-  const id = await task(engine.createPageAnnotation(doc!, p, printable(clean(annot, p.index)), (image ? { data: image } : undefined) as never))
+  const write = (p: PdfPageObject, a: PdfAnnotationObject) => task(engine.createPageAnnotation(doc!, p, printable(clean(a, p.index)), (image ? { data: image } : undefined) as never))
+  const turn = image && TURNS[p.rotation & 3]
+  const id = await (turn ? writeTurned(p, annot, turn, write) : write(p, annot))
   if (annot.type === PdfAnnotationSubtype.FREETEXT && ((p.rotation % 4) + 4) % 4 !== 0) {
     rotateFreeTextAppearance(p, annot, id as string)
   }
@@ -3152,6 +3246,14 @@ async function drawField(key: number, annot: PdfAnnotationObject): Promise<numbe
   return pages
 }
 
+/** Turns an annotation's drawing within its box. */
+function setMatrix(annot: number, matrix: number[]) {
+  const m = scratch(24)
+  matrix.forEach((v, i) => mod.pdfium.setValue(m + i * 4, v, 'float'))
+  mod.EPDFAnnot_SetAPMatrix(annot, AppearanceMode.Normal, m)
+  free(m)
+}
+
 function drawText(drawings: TextDrawing[]) {
   for (const { key, id, token, pdf } of drawings) {
     const waiting = awaitingText.get(`${key} ${id}`)
@@ -3162,12 +3264,7 @@ function drawText(drawings: TextDrawing[]) {
     try {
       if (!annot) continue
       if (!internals.setAppearanceFromPdf(ctx().docPtr, annot, pdf)) throw new Error('Couldn’t draw the text')
-      if (waiting.matrix) {
-        const m = scratch(24)
-        waiting.matrix.forEach((v, i) => mod.pdfium.setValue(m + i * 4, v, 'float'))
-        mod.EPDFAnnot_SetAPMatrix(annot, AppearanceMode.Normal, m)
-        free(m)
-      }
+      if (waiting.matrix) setMatrix(annot, waiting.matrix)
       if (mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.WIDGET) {
         const form = openForm(pc.pagePtr)
         try {
@@ -3222,24 +3319,18 @@ function rotateFreeTextAppearance(p: PdfPageObject, annot: PdfAnnotationObject, 
       mod.pdfium.setValue(rect + 12, bottom, 'float')
       mod.FPDFAnnot_SetRect(a, rect)
     }
-    const setMatrix = (m: number[]) => {
-      const mp = scratch(24)
-      m.forEach((v, i) => mod.pdfium.setValue(mp + i * 4, v, 'float'))
-      mod.EPDFAnnot_SetAPMatrix(a, 0, mp)
-      free(mp)
-    }
     const { x, y } = annot.rect.origin
     const { width: dw, height: dh } = annot.rect.size
     const DH = p.size.height
     if (r === 2) {
       mod.EPDFAnnot_GenerateAppearance(a)
-      setMatrix([-1, 0, 0, -1, l + rr, t + b])
+      setMatrix(a, [-1, 0, 0, -1, l + rr, t + b])
     } else {
       setRect(x, DH - y, x + dw, DH - y - dh)
       mod.EPDFAnnot_GenerateAppearance(a)
       setRect(l, t, rr, b)
-      if (r === 1) setMatrix([0, 1, -1, 0, l + DH - y, b - x])
-      else setMatrix([0, -1, 1, 0, l - (DH - y - dh), t + x + dw])
+      if (r === 1) setMatrix(a, [0, 1, -1, 0, l + DH - y, b - x])
+      else setMatrix(a, [0, -1, 1, 0, l - (DH - y - dh), t + x + dw])
     }
     mod.FPDFAnnot_UpdateObject(pc.pagePtr, a)
     free(rect)
@@ -3257,7 +3348,9 @@ async function updateAnnotation(key: number, annot: PdfAnnotationObject, was?: P
   // It also looks for what a reply answers on this page only, and takes the link out without it.
   const parent = withMarks(key, (marks) => mod.FPDFAnnot_GetLinkedAnnot(marks.find((m) => m.id === annot.id)?.annot ?? 0, 'IRT'))
   try {
-    await task(engine.updatePageAnnotation(doc!, p, clean({ ...annot, inReplyToId: undefined }, p.index)))
+    const write = (p: PdfPageObject, a: PdfAnnotationObject) => task(engine.updatePageAnnotation(doc!, p, clean({ ...a, inReplyToId: undefined }, p.index)))
+    const turn = annot.type === PdfAnnotationSubtype.STAMP ? withAnnot(p, annot.id, unturn) : undefined
+    await (turn ? writeTurned(p, annot, turn, write) : write(p, annot))
     if (parent) withMarks(key, (marks) => mod.EPDFAnnot_SetLinkedAnnot(findMark(marks, { id: annot.id }).annot, 'IRT', parent))
   } finally {
     if (parent) mod.FPDFPage_CloseAnnot(parent)
@@ -3272,7 +3365,9 @@ async function removeAnnotation(key: number, annot: PdfAnnotationObject) {
   forgetPage(key)
   // Images can't be rebuilt from the annotation object, so keep their drawing for undo.
   let appearance: ArrayBuffer | null = null
+  let turn: number[] | undefined
   if (annot.type === PdfAnnotationSubtype.STAMP) {
+    turn = withAnnot(p, annot.id, unturn)
     appearance = await internals
       .exportAnnotationAppearanceAsPdf(doc!, p, annot)
       .toPromise()
@@ -3280,7 +3375,7 @@ async function removeAnnotation(key: number, annot: PdfAnnotationObject) {
   }
   await task(engine.removePageAnnotation(doc!, p, annot))
   const token = nextToken++
-  removedAnnots.set(token, { page: key, annot, appearance })
+  removedAnnots.set(token, { page: key, annot, appearance, turn })
   return token
 }
 
@@ -3291,7 +3386,8 @@ async function restoreAnnotation(token: number) {
   forgetPage(saved.page)
   const p = page(saved.page)
   if (saved.appearance) picturesAdded = true
-  const id = await task(engine.createPageAnnotation(doc!, p, printable(clean(saved.annot, p.index)), (saved.appearance ? { appearance: saved.appearance } : undefined) as never))
+  const write = (p: PdfPageObject, a: PdfAnnotationObject) => task(engine.createPageAnnotation(doc!, p, printable(clean(a, p.index)), (saved.appearance ? { appearance: saved.appearance } : undefined) as never))
+  const id = await (saved.appearance && saved.turn ? writeTurned(p, saved.annot, saved.turn, write) : write(p, saved.annot))
   noteFreeText(saved.page, saved.annot, id as string)
   return id
 }
