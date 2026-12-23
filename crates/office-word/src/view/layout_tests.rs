@@ -1829,8 +1829,10 @@ fn random_documents_with_boxes_on_the_page_cover_nothing() {
     // above, a line in the column before, a box between two columns over a wider section, and after an edit there.)
     let text = [(1069, true), (1281, true), (1376, true), (1482, true), (1606, false), (2137, false), (2165, true), (2409, false)];
     let more_text = [(1292, true), (2620, false), (4820, false), (5020, true), (5799, true), (6959, false), (17667, false)];
+    // (Here a section that had a box over the one above starts a page after all.)
+    let moved = [(3743, false)];
     let boxes = [(7307, false), (19226, false), (44273, false), (46160, false), (60108, false), (31462, true), (56538, true)];
-    let seeds = (1..=300u64).flat_map(|s| [(s, false), (s, true)]).chain(caps).chain(boxes).chain(text).chain(more_text);
+    let seeds = (1..=300u64).flat_map(|s| [(s, false), (s, true)]).chain(caps).chain(boxes).chain(text).chain(more_text).chain(moved);
     on_seeds(seeds.collect(), |seed, more| {
         let mut next = random(seed);
         let (bytes, paras) = random_document(&mut next, more, true);
@@ -1917,4 +1919,47 @@ fn tables_and_text_in_content_controls_are_never_under_a_box() {
         let covered = under_boxes(&mut v, &mut host).into_iter().find(|u| u.0 == "text");
         assert_eq!(covered, None, "seed {seed}, {more}");
     });
+}
+
+#[test]
+fn a_key_in_a_long_newsletter_only_fills_the_columns_near_it() {
+    use office_engine::pos::{Path, Pos};
+    let para = |i: usize, more: &str| {
+        let words = "some words of text here ".repeat(4 + i * 7 % 13);
+        format!(r#"<w:p>{more}<w:r><w:t xml:space="preserve">{words}</w:t></w:r></w:p>"#)
+    };
+    let sect = |cols: u32| {
+        format!(
+            r#"<w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="12240" w:h="9000"/><w:pgMar w:top="1000" w:right="1440" w:bottom="1000" w:left="1440"/><w:cols w:num="{cols}" w:space="720"/></w:sectPr>"#
+        )
+    };
+    // A box in the columns that's beside the title, over the section above, and one on some of the pages.
+    let place = |at: &str| {
+        let bx = random_box(&mut |n| if n == 400 { 300 } else { 0 }, 7);
+        let from = bx.find("<wp:positionH").unwrap()..bx.find("</wp:positionV>").unwrap() + "</wp:positionV>".len();
+        let h = format!(r#"<wp:positionH relativeFrom="margin"><wp:align>{at}</wp:align></wp:positionH>"#);
+        let v = r#"<wp:positionV relativeFrom="margin"><wp:align>top</wp:align></wp:positionV>"#;
+        format!("{}{h}{v}{}", &bx[..from.start], &bx[from.end..])
+    };
+    let mut body = para(0, "") + &format!("<w:p><w:pPr>{}</w:pPr></w:p>", sect(1));
+    for i in 0..500 {
+        body += &para(i, &if i % 40 == 0 { place(if i == 0 { "right" } else { "center" }) } else { String::new() });
+    }
+    let (mut v, mut host) = laid_out(&with_notes(&body, &[], &sect(2)));
+    let pages = v.page_count();
+    assert!(pages > 25 && !v.pagination_cache.later.is_empty(), "{pages} pages");
+    for block in [0u32, 3, 250, 480] {
+        v.set_selection(Selection::caret(Pos::new(Path::top(block), 3)));
+        // (The first can move the box's page.)
+        for text in ["x", "y"] {
+            v.pagination_cache.filled = 0;
+            v.insert_text(text);
+            v.layout(&mut host);
+        }
+        let filled = v.pagination_cache.filled;
+        assert!(filled < 30, "a key in block {block} filled {filled} columns of {pages} pages");
+        let typed: Vec<_> = (0..v.page_count()).map(|p| v.paint(&mut host, p).items).collect();
+        v.layout_full(&mut host);
+        assert!(typed == (0..v.page_count()).map(|p| v.paint(&mut host, p).items).collect::<Vec<_>>(), "block {block}");
+    }
 }

@@ -597,7 +597,8 @@ try {
     if (failures.length) process.exitCode = 1
   } else if (type === 'docx-drawings') {
     // A document with text boxes that have gradients and shadows: opening it, typing in a box, and
-    // moving one. (A build that can't edit boxes types in the text under them instead.)
+    // moving one. (A build that can't edit boxes types in the text under them instead, which says
+    // nothing about typing in a box: it answers no key times, and `inBox` is null.)
     const file = target ?? `${root}generated/drawings-document.docx`
     await resetProbe(page)
     await watchWordPaint(page)
@@ -629,7 +630,7 @@ try {
       return runs.sort((a, b) => a - b)[5]
     })
     const mainThread = summarizeMainThread({ open: openMT })
-    console.log(JSON.stringify({ type, file, appMs, firstPaintMs, boxKeyMs: keys[Math.floor(keys.length / 2)], boxKeyP95Ms: keys[Math.floor(keys.length * 0.95)], moveMs: moves, inBox, mainThread, errors: logs, failures }, null, 2))
+    console.log(JSON.stringify({ type, file, appMs, firstPaintMs, boxKeyMs: inBox === null ? null : keys[Math.floor(keys.length / 2)], boxKeyP95Ms: inBox === null ? null : keys[Math.floor(keys.length * 0.95)], moveMs: moves, inBox, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
   } else if (type === 'docx-typing') {
     await open(page, target ?? `${root}generated/table-document.docx`)

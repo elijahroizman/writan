@@ -50,3 +50,49 @@ test('a failed run or a missing value so far means every pair is measured', () =
   assert.equal(replay(['a'], plan.with(1, ['missing'])), 0)
   assert.equal(replay(['a'], plan.with(1, 'main failed')), 0)
 })
+
+// Typing in a text box, which main can't do yet: its output has no figure and says so.
+const boxes = { ...metric('boxKeyMs'), mainCannot: (main) => main.inBox === null }
+const both = (main, here, pairs = 3) => ({ metrics: [boxes], pairs: Array.from({ length: pairs }, () => [main, here]), runs: pairs, replaced: 0, problems: [], baseProblems: [] })
+const cannot = { boxKeyMs: null, inBox: null }
+
+test('what main can’t do yet is new, not missing, and shows this build’s figure', () => {
+  const [m] = compare(both(cannot, { boxKeyMs: 3.2, inBox: true }))
+  assert.equal(m.missing, false)
+  assert.equal(m.worse, false)
+  assert.equal(m.isNew, true)
+  assert.equal(m.head, 3.2)
+  assert.equal(m.base, null)
+})
+
+test('it’s still missing when this build has no figure, or main doesn’t say it can’t', () => {
+  const missing = (r) => compare(r)[0].missing
+  assert.equal(missing(both(cannot, cannot)), true, 'on neither side')
+  assert.equal(missing(both({ boxKeyMs: null, inBox: true }, { boxKeyMs: 3.2, inBox: true })), true, 'main can edit boxes but has no figure')
+  assert.equal(missing(both({}, { boxKeyMs: 3.2, inBox: true })), true, 'main says nothing about it')
+  assert.equal(missing(both({ boxKeyMs: 2.6, inBox: true }, cannot)), true, 'only main has it')
+  // Of 3 runs, 2 have to have it, as for any metric.
+  const mixed = both(cannot, { boxKeyMs: 3.2, inBox: true })
+  mixed.pairs[0] = [cannot, cannot]
+  assert.equal(missing(mixed), false)
+  mixed.pairs[1] = [cannot, cannot]
+  assert.equal(missing(mixed), true)
+  // A metric that doesn't say what main can't do has no way out.
+  assert.equal(compare({ ...both(cannot, { boxKeyMs: 3.2, inBox: true }), metrics: [metric('boxKeyMs')] })[0].missing, true)
+})
+
+test('once main can do it too, it’s compared as any other', () => {
+  const [m] = compare(both({ boxKeyMs: 100, inBox: true }, { boxKeyMs: 130, inBox: true }))
+  assert.equal(m.isNew, false)
+  assert.equal(m.worse, true)
+})
+
+test('stopping early doesn’t change whether a new one is missing either', () => {
+  const step = { has: { boxKeyMs: 3.2, inBox: true }, lacks: cannot }
+  for (const plan of sequences(['has', 'lacks'], 8)) {
+    const take = (n) => ({ ...both(cannot, null, 0), pairs: plan.slice(0, n).map((s) => [cannot, step[s]]), runs: n })
+    let done = 3
+    while (done < 8 && !settled(take(done), 8 - done)) done++
+    assert.deepEqual(failing(take(done)), failing(take(8)), plan.join())
+  }
+})
