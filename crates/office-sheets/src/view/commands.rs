@@ -2278,31 +2278,18 @@ fn shift_sheet_tables(s: &mut Sheet, pkg: &mut office_core::opc::Package, shift:
 
     let mut steps = Vec::new();
     let mut removed = Vec::new();
-    let rewrite = |f: &str| {
-        let next = adjust_formula_on(f, shift.sheet_name, shift.local, shift.axis, shift.at, shift.n);
-        (next != f).then_some(next)
-    };
     for (id, part) in crate::tables::parts(pkg, s) {
         let Ok(mut xml) = pkg.xml(&part) else { continue };
         if !xml.root.is(ns::X, "table") {
             continue;
         }
-        let resized = if shift.local {
-            let res = match shift.axis {
-                Axis::Row => shift_table_rows(&mut xml.root, shift.at, shift.n),
-                Axis::Col => shift_table_cols(&mut xml.root, shift.at, shift.n),
-            };
-            let Some(resized) = res else {
+        match shift_table(&mut xml.root, shift) {
+            Some(true) => {}
+            Some(false) => continue,
+            None => {
                 removed.push(id);
                 continue;
-            };
-            resized
-        } else {
-            false
-        };
-        let rewritten = rewrite_formula_nodes(&mut xml.root, &rewrite, is_table_formula);
-        if !resized && !rewritten {
-            continue;
+            }
         }
         let after = xml.to_bytes();
         if let Ok(before) = pkg.xml_bytes(&part).map(<[u8]>::to_vec) {
@@ -2328,6 +2315,25 @@ fn shift_sheet_tables(s: &mut Sheet, pkg: &mut office_core::opc::Package, shift:
         }
     }
     steps
+}
+
+/// Moves a table, and what its formulas refer to. Whether that changed it: `None` when all of it is gone.
+fn shift_table(table: &mut Element, shift: &FormulaShift<'_>) -> Option<bool> {
+    let resized = match (shift.local, shift.axis) {
+        (false, _) => false,
+        (true, Axis::Row) => shift_table_rows(table, shift.at, shift.n)?,
+        (true, Axis::Col) => shift_table_cols(table, shift.at, shift.n)?,
+    };
+    let rewrite = |f: &str| {
+        let next = adjust_formula_on(f, shift.sheet_name, shift.local, shift.axis, shift.at, shift.n);
+        (next != f).then_some(next)
+    };
+    Some(rewrite_formula_nodes(table, &rewrite, is_table_formula) || resized)
+}
+
+/// [`shift_table`] for rows or columns on the sheet called `name`, which is the table's own when `local`.
+pub(super) fn move_table(table: &mut Element, s: super::Shift, name: &str, local: bool) -> Option<()> {
+    shift_table(table, &FormulaShift { sheet_name: name, local, axis: s.axis(), at: s.at, n: s.n }).map(drop)
 }
 
 fn shift_table_rows(table: &mut Element, at: u32, n: i64) -> Option<bool> {

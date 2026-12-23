@@ -24,7 +24,7 @@
 use std::sync::Arc;
 
 use office_core::model::{CellRef, Chart, Document, Origin, Range, Sheet, SheetCell, SheetPicture, SheetRow};
-use office_core::xml::{ns, Element};
+use office_core::xml::{ns, Element, XmlDoc};
 use office_engine::collab::Lost;
 use office_engine::collab::{self, fingerprint, send_content, take_content, Back, Replica, Shared, Stays};
 use office_engine::trail::Trail;
@@ -1202,19 +1202,31 @@ impl SheetsView {
     fn take_row_origin(&mut self, step: &Value, since: &[(bool, &CStep)]) -> Option<CStep> {
         let row = u32::try_from(step["row"].as_u64()?).ok()?;
         let made = CStep::RowOrigin { sheet: step["sheet"].as_u64()? as usize, row, before: None, after: None };
-        if matches!(past_all(&self.moves(since), made.clone()), CStep::RowOrigin { row: u32::MAX, .. }) {
-            return None;
-        }
         let check = step["before"].as_str()?;
         let is =
             |v: &SheetsView, s: &CStep| matches!(s, CStep::RowOrigin { before, .. } if v.row_origin_fingerprint(before.as_ref()) == check);
-        self.take_markup(made, since, is, |v, mut was| {
+        let to = |v: &mut SheetsView, mut was: CStep| {
             let CStep::RowOrigin { before, after, .. } = &mut was else { return None };
             let old = before.as_ref().map(|o| SentRowOrigin { origin: v.sent_row(o) });
             let sent: Option<SentRowOrigin> = take_content(&old, &step["after"])?;
             *after = sent.map(|r| v.real_row(r.origin));
             Some(was)
-        })
+        };
+        let moves = self.moves(since);
+        if matches!(past_all(&moves, made.clone()), CStep::RowOrigin { row: u32::MAX, .. }) {
+            // Someone deleted it, which does as well where it's only hidden or shown, as a filter does.
+            let was = self.was(&made, &moves, since, |s| is(self, s))?;
+            let CStep::RowOrigin { before, after, .. } = to(self, was)? else { return None };
+            let row = |o: &Option<Origin>| o.as_ref().and_then(Origin::get).cloned().unwrap_or_else(|| Element::new(ns::X, "row"));
+            let (before, after) = (row(&before), row(&after));
+            let rest = |e: &Element| {
+                let kept = e.attrs.iter().filter(|a| a.local != "hidden" && !a.is_ns_decl());
+                kept.map(|a| (a.local.clone(), a.value.clone())).collect::<Vec<_>>()
+            };
+            let same = before.children == after.children && rest(&before) == rest(&after);
+            return same.then(|| CStep::Cells { sheet: 0, cells: Vec::new() });
+        }
+        self.take_markup(made, since, is, to)
     }
 
     fn take_merges(&mut self, step: &Value, since: &[(bool, &CStep)]) -> Option<CStep> {
@@ -1547,21 +1559,86 @@ impl SheetsView {
     }
 
     fn take_part(&mut self, step: &Value, since: &[(bool, &CStep)]) -> Option<CStep> {
-        let name = step["name"].as_str()?.to_string();
+        let name = step["name"].as_str().filter(|n| !n.is_empty())?.to_string();
         // A part the step adds isn't there yet, and one it removes ends up empty.
         let pkg = self.doc.package.as_ref()?;
         let before = if pkg.has(&name) { pkg.part(&name).ok()?.to_vec() } else { Vec::new() };
-        if fingerprint(&collab::base64(&before)) != step["before"].as_str()? {
-            return None;
-        }
-        let after = collab::unbase64(step["after"].as_str()?)?;
-        // A table says where it is, which others may have moved.
-        if name.is_empty() || self.moves(since).iter().any(|by| self.tables_on(by).contains(&name) || by.refers(&after)) {
-            return None;
+        let check = step["before"].as_str()?;
+        let is = |part: &[u8]| fingerprint(&collab::base64(part)) == check;
+        let mut after = collab::unbase64(step["after"].as_str()?)?;
+        let moves = self.moves(since);
+        if moves.is_empty() || before.is_empty() || after.is_empty() || !is_table(&before) {
+            if !is(&before) || moves.iter().any(|by| self.tables_on(by).contains(&name) || by.refers(&after)) {
+                return None;
+            }
+        } else {
+            after = self.table_now(&name, &before, &after, &moves, since, is)?;
         }
         super::rules::put_part(self.doc.package.as_mut()?, &name, &after);
         Some(CStep::Part { name, before, after })
     }
+
+    /// `made`, what a change from before `moves` made of the table in the part `name`, as it is after
+    /// them. `is` tells the table it was made from. `None` when someone else changed more of the table
+    /// (now `live`) than where it is, or it's gone.
+    fn table_now(
+        &self,
+        name: &str,
+        live: &[u8],
+        made: &[u8],
+        moves: &[Moved],
+        since: &[(bool, &CStep)],
+        is: impl Fn(&[u8]) -> bool,
+    ) -> Option<Vec<u8>> {
+        let table = |part: &[u8]| office_core::xml::parse(part).ok();
+        let pkg = self.doc.package.as_ref()?;
+        // The sheet it's on, as each of `moves` has it.
+        let mut on = self.sheets().iter().position(|s| crate::tables::parts(pkg, s).iter().any(|(_, part)| part == name))?;
+        let mut moves: Vec<(&Moved, usize)> = moves
+            .iter()
+            .rev()
+            .map(|by| {
+                let after = on;
+                on = by.back().sheet(on);
+                (by, after)
+            })
+            .collect();
+        moves.reverse();
+        let moved = |mut xml: XmlDoc, by: &Moved, on: usize| {
+            match by {
+                Moved::Cells(s, sheet) => super::commands::move_table(&mut xml.root, *s, sheet, s.sheet == on)?,
+                Moved::Unclear(_) if by.lines_on(Some(on)) => return None,
+                _ => {}
+            }
+            Some(xml)
+        };
+        let now = |part: &[u8]| moves.iter().try_fold(table(part)?, |xml, (by, on)| moved(xml, by, *on));
+        // What it was made from is what's there now, or what one of the changes since replaced or, for
+        // the same copy's own, made. Otherwise it's from the same change, and is here only moved.
+        let seen = since.iter().filter_map(|(own, s)| match s {
+            CStep::Part { name: n, before, after } if n == name => Some(if *own { after } else { before }),
+            _ => None,
+        });
+        let was = match std::iter::once(live).chain(seen.map(Vec::as_slice)).find(|part| is(part)) {
+            Some(part) => now(part)?,
+            None => {
+                let back = moves.iter().rev().try_fold(table(live)?, |xml, (by, on)| moved(xml, &by.back(), *on))?.to_bytes();
+                now(&back).filter(|_| is(&back))?
+            }
+        };
+        let (live, after) = (table(live)?.to_bytes(), now(made)?);
+        // Without a column it's filtered by, or the header row, the rows that hides aren't the right ones.
+        let filtered = |xml: &XmlDoc| {
+            let filter = xml.root.child(ns::X, "autoFilter").filter(|_| xml.root.attr("headerRowCount") != Some("0"));
+            filter.map_or(0, |f| f.children_named(ns::X, "filterColumn").count())
+        };
+        let fits = was.to_bytes() == live && filtered(&after) == filtered(&table(made)?);
+        Some(after.to_bytes()).filter(|after| fits && *after != live)
+    }
+}
+
+fn is_table(part: &[u8]) -> bool {
+    office_core::xml::parse(part).is_ok_and(|xml| xml.root.is(ns::X, "table"))
 }
 
 /// Whether inserting rows or columns pushes something off the end of a sheet.
@@ -5173,6 +5250,105 @@ mod tests {
         room.sync();
         assert_eq!(room.views[1].typing_moved(["typed"]), Some((None, ["typed".into()])));
         room.views[1].typing_ended();
+    }
+
+    /// A table in C3:E8 whose column D says "yes" and "no" in turn, and a second sheet.
+    fn with_table(copies: usize) -> Room {
+        let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
+        for r in 0..6 {
+            for c in 0..3 {
+                let text = match (r, c) {
+                    (0, _) => format!("head{c}"),
+                    (_, 1) => if r % 2 == 1 { "yes" } else { "no" }.to_string(),
+                    _ => format!("v{r}{c}"),
+                };
+                v.set_input(0, CellRef::new(2 + r, 2 + c), &text);
+            }
+        }
+        v.add_sheet();
+        v.create_table(0, Range::parse("C3:E8").unwrap()).unwrap();
+        Room::new(&v.save().unwrap(), copies)
+    }
+
+    /// Where the table is, by its file part and as it's saved, and the rows that are hidden.
+    fn table_and_hidden(v: &mut SheetsView) -> (String, Vec<u32>) {
+        let saved = part(&v.save().unwrap(), "xl/tables/table1.xml");
+        assert_eq!(saved, v.doc.package.as_ref().unwrap().part("xl/tables/table1.xml").unwrap());
+        let range = office_core::xml::parse(&saved).unwrap().root.attr("ref").unwrap().to_string();
+        let hidden = v.sheets()[0].rows.iter().filter(|r| crate::view::filter::is_hidden(r)).map(|r| r.index + 1).collect();
+        (range, hidden)
+    }
+
+    #[test]
+    fn a_change_to_a_table_goes_through_past_rows_and_columns_someone_moved_first() {
+        type Edit = fn(&mut SheetsView);
+        let filter: Edit = |v| v.set_filter(0, at("D3"), &["no".to_string()], None).unwrap();
+        let sort: Edit = |v| v.sort(0, Range::parse("C4:E8").unwrap(), &[crate::view::SortKey { col: 2, desc: true }], None).unwrap();
+        let moves: [(&str, Edit, &str, &[u32]); 10] = [
+            ("rows in above", |v| v.shift_rows(0, 0, 2), "C5:E10", &[7, 9]),
+            ("a row in inside", |v| v.shift_rows(0, 5, 1), "C3:E9", &[5, 8]),
+            ("a row in below", |v| v.shift_rows(0, 10, 1), "C3:E8", &[5, 7]),
+            ("a row out above", |v| v.shift_rows(0, 0, -1), "C2:E7", &[4, 6]),
+            ("a shown row out", |v| v.shift_rows(0, 5, -1), "C3:E7", &[5, 6]),
+            ("a hidden row out", |v| v.shift_rows(0, 4, -1), "C3:E7", &[6]),
+            ("a column in before", |v| v.shift_cols(0, 0, 1), "D3:F8", &[5, 7]),
+            ("a column in inside", |v| v.shift_cols(0, 3, 1), "C3:F8", &[5, 7]),
+            ("a column out inside", |v| v.shift_cols(0, 4, -1), "C3:D8", &[5, 7]),
+            ("in and out", |v| (v.shift_rows(0, 5, 1), assert!(v.undo())).0, "C3:E8", &[5, 7]),
+        ];
+        for (how, change, range, rows) in moves {
+            for (what, edit) in [("filter", filter), ("sort", sort)] {
+                // A sorted cell that's gone can't be put anywhere.
+                if what == "sort" && ["a shown row out", "a hidden row out", "a column out inside"].contains(&how) {
+                    continue;
+                }
+                let mut room = with_table(3);
+                change(&mut room.views[0]);
+                edit(&mut room.views[1]);
+                room.send(0);
+                room.send(1);
+                room.sync();
+                room.agree();
+                let rows = if what == "filter" { rows } else { &[] };
+                for v in &mut room.views {
+                    assert_eq!(table_and_hidden(v), (range.to_string(), rows.to_vec()), "{what}, {how}");
+                    assert_eq!(v.collab_lost(), json!([]), "{what}, {how}");
+                }
+                // The same as when it's made first.
+                let mut alone = with_table(1);
+                edit(&mut alone.views[0]);
+                change(&mut alone.views[0]);
+                assert_eq!(room.normalized(2), alone.normalized(0), "{what}, {how}");
+                let table = |v: &mut SheetsView| String::from_utf8(part(&v.save().unwrap(), "xl/tables/table1.xml")).unwrap();
+                assert_eq!(table(&mut room.views[2]), table(&mut alone.views[0]), "{what}, {how}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_to_a_table_is_dropped_when_it_or_its_column_is_gone_or_someone_changed_it() {
+        type Edit = fn(&mut SheetsView);
+        let first: [(&str, Edit); 4] = [
+            ("the table is gone", |v| v.shift_rows(0, 2, -6)),
+            ("the column is gone", |v| v.shift_cols(0, 3, -1)),
+            ("the header is gone", |v| v.shift_rows(0, 2, -1)),
+            ("filtered too", |v| {
+                v.shift_rows(0, 0, 1);
+                v.set_filter(0, at("C4"), &["v10".to_string()], None).unwrap();
+            }),
+        ];
+        for (how, change) in first {
+            let mut room = with_table(2);
+            change(&mut room.views[0]);
+            room.views[1].set_filter(0, at("D3"), &["no".to_string()], None).unwrap();
+            let theirs = room.normalized(0);
+            room.send(0);
+            room.sync();
+            assert_eq!(room.agree(), theirs, "{how}");
+            assert_eq!(room.views[1].collab_lost().as_array().unwrap().len(), 1, "{how}");
+            let table = |v: &SheetsView| v.doc.package.as_ref().unwrap().part("xl/tables/table1.xml").unwrap().to_vec();
+            assert_eq!(table(&room.views[0]), table(&room.views[1]), "{how}");
+        }
     }
 
     /// Three copies, each getting the changes in its own time, type values and formulas, format,
