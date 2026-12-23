@@ -64,9 +64,11 @@ async function look(machine: Machine, path: string | null): Promise<Place> {
     at ? listDir(at, true) : shared,
     Promise.all((at ? [at] : shared.map((f) => f.path)).map((root) => remoteDocuments(root, OPENABLE).catch(() => null))),
   ])
-  const documents = found.some((f) => f) ? found.flatMap((f) => f ?? []) : null
+  // One shared folder can be inside another.
+  const documents = found.some((f) => f) ? [...new Map(found.flatMap((f) => f ?? []).map((d) => [d.path, d])).values()] : null
   // A paired computer answers with links resolved, so what's in a linked folder has another path than was asked for.
-  return { path: at && entries.length ? dirname(entries[0].path) : at, entries, documents }
+  const elsewhere = at && entries.length > 0 && !entries[0].path.startsWith(at)
+  return { path: elsewhere ? dirname(entries[0].path) : at, entries, documents }
 }
 
 function Browse({ machine }: { machine: Machine }) {
@@ -118,7 +120,7 @@ function Browse({ machine }: { machine: Machine }) {
   const named = typed ? dirs.filter((e) => e.name.toLowerCase().includes(typed.toLowerCase())) : []
   const matches = useMemo(() => {
     const paths = typed && place?.documents ? place.documents.map((d) => d.path) : []
-    return basesOf(place).flatMap((base) => matchFiles(paths.filter((p) => isIn(p, base)), typed, base))
+    return [...new Set(basesOf(place).flatMap(({ base }) => matchFiles(paths.filter((p) => isIn(p, base)), typed, base)))]
   }, [place, typed])
   // A whole home folder isn't something to keep in the sidebar.
   const keepable = !!root && !isOthersHome(root) && !(machine.kind === 'ssh' && !folder)
@@ -221,15 +223,15 @@ function Browse({ machine }: { machine: Machine }) {
   )
 }
 
-/** The folders a place's documents were looked for in: itself, or each shared one. */
-const basesOf = (place: Place | null) => (place?.path ? [place.path] : (place?.entries.map((e) => e.path) ?? []))
+/** The folders a place's documents were looked for in: itself, or each shared one with its name. A drive's `D:\\` counts as `D:`. */
+const basesOf = (place: Place | null) =>
+  (place?.path ? [{ path: place.path, name: '' }] : (place?.entries ?? [])).map(({ path, name }) => ({ base: path.replace(/[\\/]+$/, ''), name }))
 const isIn = (path: string, base: string) => path.startsWith(base) && /[\\/]/.test(path[base.length] ?? '')
 
 /** Where in a place a document is. In a list of shared folders, that starts with the folder's name. */
 function detailOf(place: Place | null, path: string) {
-  const base = basesOf(place).find((b) => isIn(path, b)) ?? ''
-  const dir = relativeDir(base, path)
-  return place?.path ? dir : [basename(base), dir].filter(Boolean).join('/')
+  const { base, name } = basesOf(place).find((b) => isIn(path, b.base)) ?? { base: '', name: '' }
+  return [name, relativeDir(base, path)].filter(Boolean).join('/')
 }
 
 /** What a place shows: what changed lately, the folders with documents, the other folders, and its own documents. */
