@@ -505,7 +505,10 @@ impl Sheet {
     fn in_way(&self, gaps: impl Iterator<Item = Gap>, across: (f64, f64), own: bool) -> Vec<Gap> {
         let here = |c: &(f64, f64)| (c.0 - self.column.x).abs() < 0.01;
         let meets = |c: &(f64, f64)| c.0 < across.1 && across.0 < c.1 || own && here(c);
-        let first = self.across.iter().position(meets).or_else(|| self.across.iter().position(here));
+        // (One that's in none of them is by the nearest, whichever is being filled.)
+        let apart = |i: &usize| (self.across[*i].0 - across.1).max(across.0 - self.across[*i].1);
+        let nearest = || (0..self.across.len()).min_by(|a, b| apart(a).total_cmp(&apart(b)));
+        let first = self.across.iter().position(meets).or_else(nearest);
         let last = self.across.iter().rposition(meets).or(first);
         // (Up to the middle of the room between two columns.)
         let middle = |i: usize| (self.across[i].1 + self.across[i + 1].0) / 2.0;
@@ -1253,7 +1256,10 @@ impl UnitStream {
             // from the column before can be over this one too.)
             let mine = |w: &InWay| w.key.0 == k && (own_of(w.key.1) || OWNS.contains(&w.key.1) && w.line >= from);
             let others = s.placed.iter().filter(|w| !mine(w)).flat_map(|w| &w.gaps);
-            let gaps: Vec<Gap> = others.chain(own.iter().flat_map(|o| &o.2.gaps)).map(|g| s.column.gap(g)).collect();
+            // (Those that go down with the paragraph say they're its own.)
+            let own_gap = |o: &Placed, g: &Gap| Gap { at: (!o.2.fixed).then_some(0), ..s.column.gap(g) };
+            let own_gaps = own.iter().flat_map(|o| o.2.gaps.iter().map(move |g| own_gap(o, g)));
+            let gaps: Vec<Gap> = others.map(|g| s.column.gap(g)).chain(own_gaps).collect();
             let WordView { sections, measure, styles, cache, .. } = &mut *view;
             lay(&mut Ctx { host, measure, styles }, cache, &mut sections[si].flow.blocks, &gaps);
             let now = self.on_paper(view, si, k, line, from);
@@ -1281,6 +1287,9 @@ impl UnitStream {
         let (Some(s), BlockBox::Para(p)) = (&self.sheet, &view.sections[si].flow.blocks[k]) else { return out };
         let model = doc_blocks(&view.doc).get(view.sections[si].first as usize + k);
         let Some(Block::Paragraph(model)) = model.filter(|_| !p.spec.on_paper.is_empty()) else { return out };
+        if self.goes_on(k, line) {
+            return out;
+        }
         let (c, size) = (s.column, s.paper);
         let y = |y: f64| y - c.top + c.y;
         for (n, f) in p.spec.on_paper.iter().enumerate() {
@@ -1302,6 +1311,9 @@ impl UnitStream {
     /// `from` on, with the column starting at `line`.
     fn own_drawings(&mut self, block: &BlockBox, k: usize, line: usize, from: usize) {
         let BlockBox::Para(p) = block else { return };
+        if self.goes_on(k, line) {
+            return;
+        }
         for (n, (on, f)) in floats::own_floats(p).enumerate().filter(|(_, (on, _))| *on >= from) {
             // (One that doesn't fit takes its line to the next column.)
             let first = on == line && (line > 0 || self.resume.0 == k);
@@ -1316,6 +1328,11 @@ impl UnitStream {
                 self.register_on_paper((k, OWN + n), on, What { gaps, across: Some(across), fixed: false }, above);
             }
         }
+    }
+
+    /// Whether block `k` is to start the next page, and what floats from it with it.
+    fn goes_on(&self, k: usize, line: usize) -> bool {
+        line == 0 && self.resume.0 != k && self.sheet.as_ref().is_some_and(|s| s.stops(k))
     }
 
     /// Whether line `on` of a paragraph that's in this column from line `line` on can be too: with no
