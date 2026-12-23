@@ -203,7 +203,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   state: DeckState = { active: 0, frames: [], editing: null, canUndo: false, canRedo: false, dirty: false, boxes: [], text: null, restack: [] }
   /** The active slide's frames. */
   elements: Element[] = []
-  /** Converted from an old .ppt file, which keeps its text and pictures but not its design. */
+  /** Converted from an old .ppt file, which leaves out its animations, sounds and macros. */
   fromPpt = false
   /** Bumped when the slide list's JSON changes (content, notes, transitions, order). */
   slidesVersion = 0
