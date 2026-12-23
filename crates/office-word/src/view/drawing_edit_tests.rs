@@ -369,7 +369,7 @@ fn random_documents_keep_their_drawings_as_theyre_moved_and_edited() {
                     }
                     let inside = v.state().text_box;
                     let was = body(&mut v);
-                    v.insert_text("more words in it ");
+                    v.insert_text(&format!("more words {step} in it "));
                     if next(2) == 0 {
                         v.enter();
                         v.backspace(false);
@@ -379,8 +379,8 @@ fn random_documents_keep_their_drawings_as_theyre_moved_and_edited() {
                         v.insert_text("tracked");
                         v.set_tracking(false);
                         assert_eq!(
-                            body(&mut v).matches("more words in it ").count(),
-                            was.matches("more words in it ").count() + 1,
+                            body(&mut v).matches(&format!("more words {step} in it ")).count(),
+                            was.matches(&format!("more words {step} in it ")).count() + 1,
                             "{tag}"
                         );
                     }
