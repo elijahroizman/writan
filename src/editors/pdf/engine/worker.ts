@@ -16,7 +16,7 @@ import { repairMetadata } from './metadata'
 import { packObjects, usesObjectStreams } from './pack'
 import { pagesRemoved } from './pages'
 import { recoverFile } from './recover'
-import { Priority, WESTERN } from './protocol'
+import { GIVEN_NAME, Priority, WESTERN } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
 import { COPY_KEYS, LayerCopies, layersOn, LiveObjects, newLayers, type NewLayer, type Objects } from './layerCopies'
 import { attachedFile, hasLayers, HIDDEN_KEY, hideLayers, keepLayers, LAYER_KEYS, LayeredFile, openReader, readLayers, States, type Source } from './layers'
@@ -944,7 +944,8 @@ function seeThrough(docPtr: number, pagePtr: number, obj: number, id: string): b
   let found = false
   // Decoding a huge JPEG 2000 picture whole can need more memory than PDFium has. One that big is
   // nearly always a photo or a scan, without see-through parts.
-  const bitmap = jpxSize(obj, JPX_MAX_PIXELS) ? 0 : mod.FPDFImageObj_GetRenderedBitmap(docPtr, pagePtr, obj)
+  const jpx = jpxSize(obj)
+  const bitmap = jpx && jpx.w * jpx.h > JPX_MAX_PIXELS ? 0 : mod.FPDFImageObj_GetRenderedBitmap(docPtr, pagePtr, obj)
   if (bitmap) {
     try {
       if (mod.FPDFBitmap_GetFormat(bitmap) === 4 /* FPDFBitmap_BGRA */) {
@@ -1340,17 +1341,14 @@ function takeOutHidden(pagePtr: number) {
  * size when it's drawn that much smaller, so a page with one is drawn small enough for that.
  */
 const JPX_MAX_PIXELS = 60_000_000
-/** A page isn't drawn bigger than this for the sake of a picture that can't be decoded any smaller. */
-const JPX_MOST_DRAWN = 4_200_000
 
-/** A picture's size when it's JPEG 2000 and has more than `over` pixels, else null. */
-function jpxSize(obj: number, over: number): { w: number; h: number } | null {
+/** A picture's size when it's JPEG 2000, else null. */
+function jpxSize(obj: number): { w: number; h: number } | null {
   const buf = scratch(16)
   try {
     if (!mod.FPDFImageObj_GetImagePixelSize(obj, buf, buf + 4)) return null
     const w = mod.pdfium.getValue(buf, 'i32') >>> 0
     const h = mod.pdfium.getValue(buf + 4, 'i32') >>> 0
-    if (w * h <= over) return null
     const filters = mod.FPDFImageObj_GetImageFilterCount(obj)
     return filters > 0 && mod.FPDFImageObj_GetImageFilter(obj, filters - 1, buf, 16) === 10 && mod.pdfium.UTF8ToString(buf) === 'JPXDecode' ? { w, h } : null
   } finally {
@@ -1383,55 +1381,52 @@ function jpxLevels(obj: number): number {
   }
 }
 
-/**
- * The scales a page can be drawn at, for the JPEG 2000 pictures on it. At `most`, or Infinity, each is
- * decoded at JPX_MAX_PIXELS or fewer. At `least`, or 0, PDFium doesn't ask for one smaller than its
- * levels go, which it leaves out of the drawing. `turned`: the page is shown a quarter turn round.
- */
-function decodableScale(pagePtr: number, turned: boolean, points: number): { least: number; most: number } {
-  const out = { least: 0, most: Infinity }
-  const rect = scratch(16)
-  try {
-    eachPicture(pagePtr, (obj, [a, b, c, d]) => {
-      const size = jpxSize(obj, 0)
-      if (!size || !mod.FPDFPageObj_GetBounds(obj, rect, rect + 4, rect + 8, rect + 12)) return
-      const { w, h } = size
-      // Its size on the page as shown, in points.
-      const width = Math.abs(getF(rect + 8) - getF(rect))
-      const height = Math.abs(getF(rect + 12) - getF(rect + 4))
-      const across = Math.abs(a) * width + Math.abs(c) * height
-      const down = Math.abs(b) * width + Math.abs(d) * height
-      const [bw, bh] = turned ? [down, across] : [across, down]
-      if (!(bw > 0 && bh > 0)) return
-      // PDFium skips floor(log2(min(w / drawn width, h / drawn height))) levels.
-      let skip = 0
-      while (Math.ceil(w / 2 ** skip) * Math.ceil(h / 2 ** skip) > JPX_MAX_PIXELS) skip++
-      const levels = jpxLevels(obj)
-      skip = Math.min(skip, levels)
-      // A little under, so PDFium's whole-pixel sizes still come to that many levels.
-      const fits = (Math.min(w / bw, h / bh) / 2 ** skip) * 0.97
-      if (w * h > JPX_MAX_PIXELS && fits < out.most) out.most = fits
-      // And a pixel over, so they come to no more than it has.
-      const shows = Math.min((w / 2 ** (levels + 1) + 1) / bw, (h / 2 ** (levels + 1) + 1) / bh) * 1.01
-      if (shows > out.least && shows ** 2 * points <= JPX_MOST_DRAWN) out.least = shows
-    })
-  } finally {
-    free(rect)
-  }
-  return out
+/** How a page has to be drawn for the JPEG 2000 pictures on it (see fitPictures). */
+interface PictureFit {
+  /** The largest scale, or Infinity. */
+  most: number
+  /** The fewest pixels across the bitmap it's drawn in, or 0. */
+  across: number
 }
 
-/** decodableScale's answer for each page used so far, by key, until the pages change or turn. */
-const decodable = new Map<number, { least: number; most: number }>()
-const DECODABLE_PAGES = 4096
+/**
+ * PDFium decodes a JPEG 2000 picture at a half, a quarter… of its size by comparing it with the bitmap
+ * it draws in, however small the picture is on the page: it skips
+ * floor(log2(min(w / bitmap width, h / bitmap height))) levels. Up to scale `most`, each comes to
+ * JPX_MAX_PIXELS or fewer. In a bitmap narrower than `across`, one would skip more levels than it has,
+ * and PDFium leaves it out.
+ */
+function fitPictures(pagePtr: number, { width, height }: { width: number; height: number }): PictureFit {
+  const fit = { most: Infinity, across: 0 }
+  let widest = Infinity
+  eachPicture(pagePtr, (obj) => {
+    const size = jpxSize(obj)
+    if (!size) return
+    const { w, h } = size
+    const levels = jpxLevels(obj)
+    fit.across = Math.max(fit.across, Math.floor(w / 2 ** (levels + 1)) + 1)
+    if (w * h <= JPX_MAX_PIXELS) return
+    let skip = 0
+    while (Math.ceil(w / 2 ** skip) * Math.ceil(h / 2 ** skip) > JPX_MAX_PIXELS) skip++
+    skip = Math.min(skip, levels)
+    // A little under, so PDFium's whole-pixel sizes still come to that many levels.
+    fit.most = Math.min(fit.most, (Math.min(w / width, h / height) / 2 ** skip) * 0.97)
+    widest = Math.min(widest, Math.floor(w / 2 ** skip))
+  })
+  fit.across = Math.min(fit.across, widest)
+  return fit
+}
 
-function scales(key: number, pagePtr: number): { least: number; most: number } {
-  let known = decodable.get(key)
+/** fitPictures' answer for each page used so far, by key, until the pages change or turn. */
+const fits = new Map<number, PictureFit>()
+const FIT_PAGES = 4096
+
+function pictureFit(key: number, pagePtr: number): PictureFit {
+  let known = fits.get(key)
   if (known === undefined) {
-    const { rotation, size } = page(key)
-    known = decodableScale(pagePtr, rotation % 2 === 1, size.width * size.height)
-    if (decodable.size >= DECODABLE_PAGES) decodable.clear()
-    decodable.set(key, known)
+    known = fitPictures(pagePtr, page(key).size)
+    if (fits.size >= FIT_PAGES) fits.clear()
+    fits.set(key, known)
   }
   return known
 }
@@ -1475,20 +1470,21 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
   // A picture too big to decode at this size: the page is drawn smaller, and its bands share one
   // decoding of it (PDFium's limited image cache would decode it again for each). For part of a
   // page (a tile), PDFium decodes only that part.
-  const { least, most } = rect ? { least: 0, most: Infinity } : scales(key, pc.pagePtr)
+  const { most, across } = pictureFit(key, pc.pagePtr)
   let flags = 0x01 | 0x10 | 0x200
-  if (scale > most || scale < least) {
-    // Or one that can't be decoded that small: the page is drawn bigger.
-    const fits = scale > most ? most : least
-    width = Math.max(1, Math.round(r.w * fits))
-    height = Math.max(1, Math.round(r.h * fits))
+  if (!rect && scale > most) {
+    width = Math.max(1, Math.round(r.w * most))
+    height = Math.max(1, Math.round(r.h * most))
     sx = width / r.w
     sy = height / r.h
     highlight = null
-    if (scale > most) flags = 0x01 | 0x10
+    flags = 0x01 | 0x10
   }
-  const bandRows = Math.max(1, Math.min(height, Math.floor(BAND_PIXELS / width)))
-  const stride = width * 4
+  // For a picture that can't be decoded that small, the bitmap has room beside the page.
+  const wide = Math.max(width, across)
+  if (wide > width) flags = 0x01 | 0x10
+  const bandRows = Math.max(1, Math.min(height, Math.floor(BAND_PIXELS / wide)))
+  const stride = wide * 4
   const buffer = scratch(stride * bandRows)
   const matrix = scratch(24)
   const clip = scratch(16)
@@ -1508,9 +1504,9 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
         const bottom = Math.ceil((highlight.y + highlight.h) * sy) + 2
         if (y + rows <= top || y >= bottom) continue
       }
-      const bitmap = mod.FPDFBitmap_CreateEx(width, rows, 4 /* BGRA */, buffer, stride)
+      const bitmap = mod.FPDFBitmap_CreateEx(wide, rows, 4 /* BGRA */, buffer, stride)
       try {
-        mod.FPDFBitmap_FillRect(bitmap, 0, 0, width, rows, 0xffffffff)
+        mod.FPDFBitmap_FillRect(bitmap, 0, 0, wide, rows, 0xffffffff)
         // Display points → device pixels. PDFium applies the page's own rotation first.
         new Float32Array(heap().HEAPF32.buffer, matrix, 6).set([sx, 0, 0, sy, -sx * r.x, -sy * r.y - y])
         new Float32Array(heap().HEAPF32.buffer, clip, 4).set([0, 0, width, rows])
@@ -1520,7 +1516,8 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
       } finally {
         mod.FPDFBitmap_Destroy(bitmap)
       }
-      const view = new Uint8ClampedArray(heap().HEAPU8.buffer, buffer, stride * rows)
+      if (wide > width) for (let row = 1; row < rows; row++) heap().HEAPU8.copyWithin(buffer + row * width * 4, buffer + row * stride, buffer + row * stride + width * 4)
+      const view = new Uint8ClampedArray(heap().HEAPU8.buffer, buffer, width * 4 * rows)
       if (map) darken(map, view, width, rows, pictures.flatMap(([l, t, rt, b]) => (b > y && t < y + rows ? [[l, t - y, rt, b - y] as [number, number, number, number]] : [])))
       let image: ImageBitmap | undefined
       if (canMakeBitmaps) image = await createImageBitmap(new ImageData(view, width, rows)).catch(() => undefined)
@@ -1556,17 +1553,19 @@ async function renderGrayscale(key: number, scale: number, rect: Box | null): Pr
   }
   const pc = ctx().acquirePage(p.index)
   // Smaller when a picture on the page is too big to decode at this size, as in render.
-  const most = rect ? Infinity : scales(key, pc.pagePtr).most
+  const { most, across } = pictureFit(key, pc.pagePtr)
   let flags = 0x01 | 0x10 | 0x200
-  if (scale > most) {
+  if (!rect && scale > most) {
     width = Math.max(1, Math.round(r.w * most))
     height = Math.max(1, Math.round(r.h * most))
     sx = width / r.w
     sy = height / r.h
     flags = 0x01 | 0x10
   }
-  const bandRows = Math.max(1, Math.min(height, Math.floor(BAND_PIXELS / width)))
-  const stride = width * 4
+  const wide = Math.max(width, across)
+  if (wide > width) flags = 0x01 | 0x10
+  const bandRows = Math.max(1, Math.min(height, Math.floor(BAND_PIXELS / wide)))
+  const stride = wide * 4
   const buffer = scratch(stride * bandRows)
   const matrix = scratch(24)
   const clip = scratch(16)
@@ -1575,9 +1574,9 @@ async function renderGrayscale(key: number, scale: number, rect: Box | null): Pr
   try {
     for (let y = 0; y < height; y += bandRows) {
       const rows = Math.min(bandRows, height - y)
-      const bitmap = mod.FPDFBitmap_CreateEx(width, rows, 4 /* BGRA */, buffer, stride)
+      const bitmap = mod.FPDFBitmap_CreateEx(wide, rows, 4 /* BGRA */, buffer, stride)
       try {
-        mod.FPDFBitmap_FillRect(bitmap, 0, 0, width, rows, 0xffffffff)
+        mod.FPDFBitmap_FillRect(bitmap, 0, 0, wide, rows, 0xffffffff)
         new Float32Array(heap().HEAPF32.buffer, matrix, 6).set([sx, 0, 0, sy, -sx * r.x, -sy * r.y - y])
         new Float32Array(heap().HEAPF32.buffer, clip, 4).set([0, 0, width, rows])
         mod.FPDF_RenderPageBitmapWithMatrix(bitmap, pc.pagePtr, matrix, clip, flags)
@@ -1586,11 +1585,10 @@ async function renderGrayscale(key: number, scale: number, rect: Box | null): Pr
         mod.FPDFBitmap_Destroy(bitmap)
       }
       const rgba = heap().HEAPU8
-      const pixels = width * rows
       let dst = y * width
-      let src = buffer
-      for (let i = 0; i < pixels; i++, src += 4) {
-        gray[dst++] = (77 * rgba[src] + 150 * rgba[src + 1] + 29 * rgba[src + 2] + 128) >> 8
+      for (let row = 0; row < rows; row++) {
+        let src = buffer + row * stride
+        for (let x = 0; x < width; x++, src += 4) gray[dst++] = (77 * rgba[src] + 150 * rgba[src + 1] + 29 * rgba[src + 2] + 128) >> 8
       }
     }
     return { width, height, data: gray.buffer }
@@ -3071,25 +3069,28 @@ function fieldValue(key: number, id: string): string {
 }
 
 /**
- * After setField: draw a field's new answer everywhere it shows. Returns the keys of those pages.
- * It's apart from setField so that an answer counts as soon as it's in, whatever happens to its drawing.
+ * `annot` as it's called now: one the page's list had written in it has another name once a save made
+ * it an object. `was` is how the page has it, when it's to change.
  */
-/** A field as it's called now: one the page's list had written in it has another name once a save made it an object. */
-async function asNamed(key: number, annot: PdfAnnotationObject): Promise<PdfAnnotationObject> {
+async function asNamed(key: number, annot: PdfAnnotationObject, was = annot): Promise<PdfAnnotationObject> {
   const pc = ctx().acquirePage(indexOf(key))
   const found = internals.getAnnotationByName(pc.pagePtr, annot.id)
   if (found) mod.FPDFPage_CloseAnnot(found)
   pc.release()
-  if (found) return annot
-  const { field, rect } = annot as PdfWidgetAnnoObject
+  if (found || !annot.id.startsWith(GIVEN_NAME)) return annot
+  const { field, rect } = was as PdfWidgetAnnoObject
   const same = (await readAnnotations(key)).filter((a) => {
     const at = a.rect
-    return a.type === PdfAnnotationSubtype.WIDGET && (a as PdfWidgetAnnoObject).field.name === field.name
+    return a.type === was.type && (a as PdfWidgetAnnoObject).field?.name === field?.name && (a.contents ?? '') === (was.contents ?? '')
       && Math.abs(at.origin.x - rect.origin.x) + Math.abs(at.origin.y - rect.origin.y) + Math.abs(at.size.width - rect.size.width) + Math.abs(at.size.height - rect.size.height) < 0.01
   })
   return same.length === 1 ? { ...annot, id: same[0].id } : annot
 }
 
+/**
+ * After setField: draw a field's new answer everywhere it shows. Returns the keys of those pages.
+ * It's apart from setField so that an answer counts as soon as it's in, whatever happens to its drawing.
+ */
 async function drawField(key: number, annot: PdfAnnotationObject): Promise<number[]> {
   const { id, field } = (await asNamed(key, annot)) as PdfWidgetAnnoObject
   const pages = fieldPages(key, id)
@@ -3247,7 +3248,8 @@ function rotateFreeTextAppearance(p: PdfPageObject, annot: PdfAnnotationObject, 
   }
 }
 
-async function updateAnnotation(key: number, annot: PdfAnnotationObject) {
+async function updateAnnotation(key: number, annot: PdfAnnotationObject, was?: PdfAnnotationObject) {
+  if (was) annot = await asNamed(key, annot, was)
   const p = page(key)
   forgetPage(key)
   // The engine writes the whole mark as the editor last read it. Its comment may have changed since.
@@ -3334,7 +3336,7 @@ function nameMarks(key: number) {
   const rename = (annot: number, was: string | undefined, place?: number) => {
     // PDFium gives those written in the page's list a number that depends on what was shown first.
     const num = place !== undefined && writtenIn.get(key)?.has(place) ? 0 : mod.EPDFAnnot_GetObjectNumber(annot)
-    const name = `Writan ${num || `${key} ${place}`}`
+    const name = `${GIVEN_NAME}${num || `${key} ${place}`}`
     setAnnotString(annot, 'NM', name)
     givenNames.set(name, was)
     givenPages.add(key)
@@ -3934,7 +3936,7 @@ function forgetPage(key: number) {
 
 /** Forget what's remembered about every page: the pages changed, or another document opened. */
 function forgetPages() {
-  decodable.clear()
+  fits.clear()
   layeredMarks.clear()
   searchTexts.clear()
   modelPages.clear()

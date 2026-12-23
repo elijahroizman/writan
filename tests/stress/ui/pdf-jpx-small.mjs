@@ -1,6 +1,6 @@
 // A JPEG 2000 picture holds itself at half its size, a quarter and so on, down to a smallest one.
-// PDFium leaves it out when it's drawn smaller than that: a page that's one big scan had a blank
-// thumbnail. It's drawn bigger instead, and the thumbnail made from that.
+// PDFium leaves it out when the drawing is too small for that: a page that's one big scan had a
+// blank thumbnail, and so were small parts of it. Every drawing has room enough for it now.
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -92,28 +92,38 @@ try {
   assert.deepEqual(await colors('canvas.page-base', PLACES).then(([, says]) => says), 'grb', 'the page')
   assert.deepEqual(await colors('.thumb-page img', PLACES), [150, 'grb'], 'its thumbnail, as wide as others')
 
-  // Drawn at any size, whatever else asks for it, and not needlessly big.
-  const sizes = await page.evaluate(async () => {
+  // The whole page at any size, a part of it, and what text recognition reads.
+  const drawn = await page.evaluate(async () => {
     const engine = [...window.__pdfEngines].at(-1)
     const { activeId } = window.__workspace.useWorkspace.getState()
     const bytes = await window.__workspace.getEditor(activeId).getBytes()
     const { pages } = await engine.call('open', [bytes.slice().buffer, ''])
     const out = []
-    for (const width of [20, 100, 150, 299, 400]) {
-      const drawn = await engine.call('render', [pages[0].key, width / 600, null])
-      const c = new OffscreenCanvas(drawn.width, drawn.height).getContext('2d')
-      for (const band of drawn.bands) c.drawImage(band.image, 0, band.y)
-      const [r, , b] = c.getImageData(drawn.width >> 1, Math.round(drawn.height * 0.3), 1, 1).data
-      out.push([width, r > 150 && b < 100, drawn.width < 400 || drawn.width === width])
+    const [key, dark] = [pages[0].key, { page: [20, 20, 20], ink: [230, 230, 230] }]
+    for (const [width, rect] of [[20, null], [100, null], [150, null], [299, null], [400, null], [1500, null], [600, { x: 200, y: 200, w: 60, h: 40 }], [1200, { x: 200, y: 200, w: 60, h: 40 }]]) {
+      const scale = width / 600
+      const want = Math.round((rect?.w ?? 600) * scale)
+      for (const colors of [null, dark]) {
+        const d = await engine.call('render', [key, scale, rect, colors])
+        const c = new OffscreenCanvas(d.width, d.height).getContext('2d')
+        for (const band of d.bands) c.drawImage(band.image, 0, band.y)
+        const at = (x, y) => [...c.getImageData(Math.round(d.width * x), Math.round(d.height * y), 1, 1).data]
+        // Red across the whole width, so no row is out of place either.
+        out.push([d.width === want, [0.05, 0.5, 0.95].every((x) => { const [r, g, b] = at(x, rect ? 0.5 : 0.3); return r > 150 && g < 100 && b < 100 })])
+      }
+      const gray = await engine.call('renderGrayscale', [key, scale, rect])
+      const px = new Uint8Array(gray.data)
+      const row = Math.round(gray.height * (rect ? 0.5 : 0.3)) * gray.width
+      out.push([gray.width === want, [0.05, 0.5, 0.95].every((x) => px[row + Math.round(gray.width * x)] < 130)])
     }
     return out
   })
-  assert.deepEqual(sizes, [20, 100, 150, 299, 400].map((width) => [width, true, true]))
+  assert.deepEqual(drawn, drawn.map(() => [true, true]))
 
-  // One too small to matter doesn't have the page drawn at many times its size.
+  // And a small one on the page.
   await open(page, logo)
   await view.locator('.thumb-page[data-ready] img').waitFor()
-  assert.deepEqual(await colors('.thumb-page img', PLACES), [150, 'gww'])
+  assert.deepEqual(await colors('.thumb-page img', [[300, 40], [10, 685], [10, 695], [300, 600]]), [150, 'grbw'])
   console.log('Pages with JPEG 2000 pictures show at any size.')
 } finally {
   await done(browser, logs)
