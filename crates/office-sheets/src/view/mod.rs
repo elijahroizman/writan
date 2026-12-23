@@ -43,6 +43,7 @@ pub(crate) use commands::parse_typed_date;
 pub use commands::{ClipboardRange, FormatPatch, PasteKind};
 pub use filter::{Condition, FilterColumn, FilterItem, FilterView};
 pub use lines::Stats;
+pub use print::PrintRange;
 pub use rules::{valid_table_name, TableView};
 pub use sort::{SortKey, SortPlan};
 

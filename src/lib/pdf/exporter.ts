@@ -2,7 +2,7 @@ import { gradientInk } from '../../engine/gradient'
 import { mediaOf, pictureOf } from '../../engine/media'
 import { drawShadows, shadowReach, type TextShadow } from '../../engine/textShadows'
 import type { PaintItem, PaintStyle, StyleSheet } from '../../engine/paint'
-import type { ChartView, PictureView, SheetsEngine } from '../../engine/sheets/engine'
+import type { ChartView, Geometry, PrintRange, SheetsEngine } from '../../engine/sheets/engine'
 import type { SlidesEngine } from '../../engine/slides/engine'
 import type { SlidesPdfSnapshot } from '../../engine/slides/pdf'
 import type { WordEngine } from '../../engine/word/engine'
@@ -895,22 +895,30 @@ async function prepareTextOverlays(
   return applyTextOverlays(items, styleSheet, ctx, overlayCache)
 }
 
-function itemYBounds(item: Exclude<PdfPaintItem, { t: 'text' | 'group' }>): [number, number] {
+function itemBounds(item: Exclude<PdfPaintItem, { t: 'text' }>): Box {
   switch (item.t) {
     case 'rect':
     case 'image':
     case 'tile':
-      return [item.y, item.y + item.h]
+      return [item.x, item.y, item.x + item.w, item.y + item.h]
+    case 'group': {
+      const pad = item.rot ? Math.hypot(item.w, item.h) * 0.5 : 0
+      return [item.x - pad, item.y - pad, item.x + item.w + pad, item.y + item.h + pad]
+    }
     case 'line':
-      return [Math.min(item.y1, item.y2) - item.w, Math.max(item.y1, item.y2) + item.w]
+      return [
+        Math.min(item.x1, item.x2) - item.w, Math.min(item.y1, item.y2) - item.w,
+        Math.max(item.x1, item.x2) + item.w, Math.max(item.y1, item.y2) + item.w,
+      ]
     case 'path': {
       const nums = item.d.match(/-?\d+(?:\.\d+)?/g)
-      if (!nums?.length) return [item.y - 64, item.y + 64]
       const hasRel = /[mlhvcsqt]/.test(item.d)
-      const radius = hasRel
-        ? nums.reduce((acc, n) => acc + Math.abs(Number(n)), 24)
-        : Math.max(24, ...nums.map((n) => Math.abs(Number(n))))
-      return [item.y - radius, item.y + radius]
+      const radius = !nums?.length
+        ? 64
+        : hasRel
+          ? nums.reduce((acc, n) => acc + Math.abs(Number(n)), 24)
+          : Math.max(24, ...nums.map((n) => Math.abs(Number(n))))
+      return [item.x - radius, item.y - radius, item.x + radius, item.y + radius]
     }
   }
 }
@@ -936,26 +944,6 @@ function groupTransform(item: Extract<PdfPaintItem, { t: 'group' }>): AffineTran
   let transform = thenLocal(translateTransform(item.x + item.w / 2, item.y + item.h / 2), [cos, sin, -sin, cos, 0, 0])
   transform = thenLocal(transform, [item.fh ? -1 : 1, 0, 0, item.fv ? -1 : 1, 0, 0])
   return thenLocal(transform, translateTransform(-item.w / 2, -item.h / 2))
-}
-
-function firstSliceWhereEndGt(slices: ReadonlyArray<[number, number]>, y: number, inclusive = false): number {
-  let lo = 0
-  let hi = slices.length
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1
-    const end = slices[mid][1]
-    if (inclusive ? end < y : end <= y) lo = mid + 1
-    else hi = mid
-  }
-  return lo
-}
-
-function textSliceIndex(slices: ReadonlyArray<[number, number]>, y: number): number {
-  const last = slices.length - 1
-  if (y < slices[0][1]) return 0
-  if (y >= slices[last][0]) return last
-  const k = firstSliceWhereEndGt(slices, y, false)
-  return k < slices.length && y >= slices[k][0] ? k : -1
 }
 
 type Point = [number, number]
@@ -1069,52 +1057,43 @@ function filterTextToRegion(items: readonly PdfPaintItem[], region: readonly Poi
   return out
 }
 
-/** A page slice as a polygon spanning far wider than any sheet. */
-function sliceRegion([start, end]: [number, number]): Point[] {
-  const wide = 1e9
-  return [[-wide, start], [wide, start], [wide, end], [-wide, end]]
-}
+const overlapsBox = (a: Box, b: Box) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]
 
 /**
- * Bucket sheet paint items across vertical page slices in a single pass with binary search.
- * Text nested in a cross-slice group is left out of slices it cannot paint in, counting the clip
- * of each group it sits in.
+ * A sheet's items that show on the page with `box` of the sheet. Text in a cell that crosses the
+ * page's edge is left out where it cannot paint, counting the clip of each group it sits in.
  */
-function bucketItemsBySlices(items: readonly PdfPaintItem[], slices: ReadonlyArray<[number, number]>, styleSheet: StyleSheet): PdfPaintItem[][] {
-  const n = slices.length
-  if (n === 1) return [items.slice()]
-  const buckets: PdfPaintItem[][] = Array.from({ length: n }, () => [])
-
+function itemsOnPage(items: readonly PdfPaintItem[], box: Box, styleSheet: StyleSheet): PdfPaintItem[] {
+  const [x0, y0, x1, y1] = box
+  const region: Point[] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+  const out: PdfPaintItem[] = []
   for (const item of items) {
     if (item.t === 'text') {
-      const k = textSliceIndex(slices, item.y)
-      if (k >= 0) buckets[k].push(item)
+      out.push(...filterTextToRegion([item], region, IDENTITY, styleSheet))
       continue
     }
-    if (item.t === 'group') {
-      const pad = item.rot ? Math.hypot(item.w, item.h) * 0.5 : 0
-      const loY = item.y - pad
-      const hiY = item.y + item.h + pad
-      let k = firstSliceWhereEndGt(slices, loY, false)
-      if (loY < slices[0][1]) k = 0
-      const crossesSlices = k < n - 1 && hiY > slices[k][1]
-      for (; k < n && (k === n - 1 || loY < slices[k][1]); k++) {
-        if (k === 0 || hiY > slices[k][0]) {
-          buckets[k].push(
-            crossesSlices ? filterTextToRegion([item], sliceRegion(slices[k]), IDENTITY, styleSheet)[0] : item,
-          )
-        }
-      }
+    const bounds = itemBounds(item)
+    if (!overlapsBox(bounds, box)) continue
+    const inside = bounds[0] >= x0 && bounds[1] >= y0 && bounds[2] <= x1 && bounds[3] <= y1
+    if (item.t !== 'group' || inside) {
+      out.push(item)
       continue
     }
-    const [minY, maxY] = itemYBounds(item)
-    const y0 = minY - 24
-    const y1 = maxY + 24
-    for (let k = firstSliceWhereEndGt(slices, y0, true); k < n && slices[k][0] <= y1; k++) {
-      buckets[k].push(item)
-    }
+    const [group] = filterTextToRegion([item], region, IDENTITY, styleSheet)
+    if (group.t === 'group' && group.items.length) out.push(group)
   }
-  return buckets
+  return out
+}
+
+/** Whether a page has more than gridlines and white cells. Lines on its edge belong to the next page. */
+function hasInk(items: readonly PdfPaintItem[], [x0, y0, x1, y1]: Box): boolean {
+  const inner: Box = [x0 + 2, y0 + 2, x1 - 2, y1 - 2]
+  return items.some((item) => {
+    if (item.t === 'text') return true
+    if (item.t === 'line' && item.color === GRIDLINE) return false
+    if (item.t === 'rect' && (!item.fill || item.fill === '#ffffff')) return false
+    return overlapsBox(itemBounds(item), inner)
+  })
 }
 
 export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, title?: string, signal?: AbortSignal): Promise<Uint8Array> {
@@ -1253,40 +1232,83 @@ export async function exportSlidesToPdf(source: Uint8Array | SlidesPdfSnapshot, 
   }
 }
 
-type RowSlice = [rowStart: number, rowEnd: number, yStart: number, yEnd: number]
+/** Sheet PDF pages are landscape letter with a small margin, whatever the export path. */
+const SHEET_PAGE_W = 792
+const SHEET_PAGE_H = 612
+const SHEET_PAGE_MARGIN = 28
+const SHEET_CONTENT_W = SHEET_PAGE_W - SHEET_PAGE_MARGIN * 2
+const SHEET_CONTENT_H = SHEET_PAGE_H - SHEET_PAGE_MARGIN * 2
+/** The smallest most of a sheet's text gets, in points, to fit its columns across a page. */
+const MIN_SHEET_TEXT = 4.5
+/** Past this many pages, a sheet with cells far to the right shrinks to one page across after all. */
+const MAX_SPLIT_PAGES = 10_000
+/** Cells drawn at once, so a big sheet leaves the window time to answer. */
+const PAINT_CELLS = 20_000
+/** The color the engine draws gridlines in (`paint_block` in crates/office-sheets/src/view/mod.rs). */
+const GRIDLINE = '#e1e1e1'
 
-function buildRowSlices(yForRow: (r: number) => number, rows: number, totalH: number, maxSlicePx: number): RowSlice[] {
-  const slices: RowSlice[] = []
-  let yStart = 0
-  let rowCursor = 0
-  while (yStart < totalH - 0.5) {
-    const rowStart = rowCursor
-    const gridEnd = yForRow(rows)
-    let yEnd = yStart
-    if (rowCursor < rows && yStart < gridEnd - 0.5) {
-      while (rowCursor < rows) {
-        const nextRowY = yForRow(rowCursor + 1)
-        if (nextRowY - yStart <= maxSlicePx) {
-          yEnd = nextRowY
-          rowCursor++
-        } else {
-          break
-        }
-      }
-    }
-    if (yEnd <= yStart + 0.5) {
-      yEnd = Math.min(totalH, yStart + maxSlicePx)
-      while (rowCursor < rows && yForRow(rowCursor) < yEnd) rowCursor++
-    }
-    // Extend final slice cleanly if trailing area fits below maxSlicePx.
-    if (yEnd >= gridEnd - 0.5 && totalH - yStart <= maxSlicePx) {
-      yEnd = totalH
-    }
-    slices.push([rowStart, rowCursor, yStart, yEnd])
-    yStart = yEnd
+/** The rows or columns `first..end` on one page, and the pixels of the sheet it shows of them. */
+interface Band {
+  first: number
+  end: number
+  from: number
+  to: number
+}
+
+/** Cuts rows or columns into pages `max` pixels long, between two of them unless one is longer than a page. */
+function pageBands(pos: (i: number) => number, first: number, end: number, max: number): Band[] {
+  const bands: Band[] = []
+  const limit = pos(end)
+  let from = pos(first)
+  while (from < limit - 0.5) {
+    while (first + 1 < end && pos(first + 1) <= from) first++
+    let last = first
+    while (last < end && pos(last + 1) - from <= max) last++
+    const to = pos(last) > from ? pos(last) : Math.min(limit, from + max)
+    bands.push({ first, end: Math.max(last, first + 1), from, to })
+    from = to
   }
-  if (!slices.length) slices.push([0, rows, 0, Math.max(1, totalH)])
-  return slices
+  return bands
+}
+
+/**
+ * How a range of a sheet is laid out on pages: its scale, and its columns and rows on each page. All
+ * of it fits across one page if it can, or else the cells do, and text running past them goes on over
+ * the next page.
+ */
+function pageLayout(g: Geometry, [r0, c0, r1, c1, filled, text]: PrintRange): { scale: number; across: Band[]; down: Band[] } {
+  const across = (scale: number, end = c1) => pageBands((c) => g.x(c), c0, end, SHEET_CONTENT_W / scale)
+  const down = (scale: number) => pageBands((r) => g.y(r), r0, r1, SHEET_CONTENT_H / scale)
+  // A hair under, so rounding can't push the last column off the page.
+  const fit = (end: number) => Math.min(PX_TO_PT, (SHEET_CONTENT_W / Math.max(1, g.x(end) - g.x(c0))) * (1 - 1e-9))
+  const smallest = PX_TO_PT * Math.min(1, MIN_SHEET_TEXT / text)
+  const whole = fit(c1)
+  if (whole < smallest) {
+    let scale = fit(filled)
+    if (scale < smallest) {
+      // As large as fits on no more pages than the smallest does.
+      scale = smallest
+      const fewest = across(scale, filled).length
+      for (let larger = scale; larger <= PX_TO_PT && across(larger, filled).length <= fewest; larger += PX_TO_PT / 20) scale = larger
+    }
+    const layout = { scale, across: across(scale), down: down(scale) }
+    if (layout.across.length * layout.down.length <= MAX_SPLIT_PAGES) return layout
+  }
+  return { scale: whole, across: across(whole), down: down(whole) }
+}
+
+function sheetPage(scale: number, col: Band, row: Band, items: PdfPaintItem[], svgs: SvgOverlayInput[]): PdfPageInput {
+  return {
+    widthPt: SHEET_PAGE_W,
+    heightPt: SHEET_PAGE_H,
+    scaleX: scale,
+    scaleY: scale,
+    offsetXPt: SHEET_PAGE_MARGIN - col.from * scale,
+    offsetYPt: SHEET_PAGE_MARGIN - row.from * scale,
+    clipRectPx: [col.from, row.from, col.to - col.from, row.to - row.from],
+    items,
+    svgs,
+  }
 }
 
 /**
@@ -1303,6 +1325,7 @@ export async function exportLiveSheetPdf(engine: SheetsEngine, name: string, sig
   check()
   const { printHost } = await import('../../engine/host')
   check()
+  if (!engine.doc.canPrintPages()) return
   const pages: PdfPageInput[] = []
   const data: Uint8Array[] = []
   const ids = new Set<number>()
@@ -1313,39 +1336,32 @@ export async function exportLiveSheetPdf(engine: SheetsEngine, name: string, sig
     check()
     const g = engine.geometryOf(i)
     const [rows, cols] = g.info.content
-    if (!rows || !cols || rows * cols > 1_000_000 || rows > 100_000 || !Number.isFinite(g.y(rows)) || g.y(rows) > 10_000_000) return
-    const usedW = Math.max(1, g.x(cols))
-    const usedH = Math.max(1, g.y(rows))
-    const scale = Math.min(PX_TO_PT, SHEET_CONTENT_W / usedW)
-    if (!Number.isFinite(scale) || scale <= 0 || g.info.defaultHeight > SHEET_CONTENT_H / scale) return
-    const slices = buildRowSlices((r) => g.y(r), rows, usedH, Math.max(1, SHEET_CONTENT_H / scale))
-    if (slices.length + pages.length > 4096) return
-    for (const [first, end, yStart, yEnd] of slices) {
-      check()
-      // A row taller than a page still needs the full path to clip across pages.
-      if (g.y(first) !== yStart || g.y(end) !== yEnd) return
-      const result = engine.doc.printPage(i, first, end, printHost) as [Uint8Array, Uint32Array] | undefined
-      if (!result) return
-      const [bytes, used] = result
-      size += bytes.length
-      if (size > 64 * 1024 * 1024) return
-      for (const id of used) ids.add(id)
-      data.push(bytes)
-      pages.push({
-        widthPt: SHEET_PAGE_W,
-        heightPt: SHEET_PAGE_H,
-        scaleX: scale,
-        scaleY: scale,
-        offsetXPt: SHEET_PAGE_MARGIN,
-        offsetYPt: SHEET_PAGE_MARGIN - yStart * scale,
-        clipRectPx: [0, yStart, usedW, yEnd - yStart],
-        items: [],
-        svgs: [],
-      })
-      if ((end < rows || i + 1 < engine.sheets.length) && performance.now() - lastYield > 10) {
-        await new Promise<void>((r) => setTimeout(r, 0))
-        lastYield = performance.now()
-        check()
+    if (rows * cols > 1_000_000 || rows > 100_000 || !Number.isFinite(g.y(rows)) || g.y(rows) > 10_000_000) return
+    for (const range of engine.printRanges(i, printHost)) {
+      const { scale, across, down } = pageLayout(g, range)
+      if (across.length * down.length + pages.length > 4096) return
+      for (const col of across) {
+        for (const row of down) {
+          check()
+          // A row or column longer than a page still needs the full path to clip across pages.
+          if (g.y(row.first) !== row.from || g.y(row.end) !== row.to || g.x(col.first) !== col.from || g.x(col.end) !== col.to) return
+          const result = engine.doc.printPage(i, row.first, row.end, col.first, col.end, printHost) as [Uint8Array, Uint32Array] | undefined
+          if (!result) return
+          const [bytes, used] = result
+          // No cell shows anything on this page.
+          if (used.length) {
+            size += bytes.length
+            if (size > 64 * 1024 * 1024) return
+            for (const id of used) ids.add(id)
+            data.push(bytes)
+            pages.push(sheetPage(scale, col, row, [], []))
+          }
+          if (performance.now() - lastYield > 10) {
+            await new Promise<void>((r) => setTimeout(r, 0))
+            lastYield = performance.now()
+            check()
+          }
+        }
       }
     }
   }
@@ -1364,30 +1380,20 @@ export async function exportLiveSheetPdf(engine: SheetsEngine, name: string, sig
   )
 }
 
-/** Sheet PDF pages are landscape letter with a small margin, whatever the export path. */
-const SHEET_PAGE_W = 792
-const SHEET_PAGE_H = 612
-const SHEET_PAGE_MARGIN = 28
-const SHEET_CONTENT_W = SHEET_PAGE_W - SHEET_PAGE_MARGIN * 2
-const SHEET_CONTENT_H = SHEET_PAGE_H - SHEET_PAGE_MARGIN * 2
-
 export async function exportSheetsToPdf(bytes: Uint8Array, name: string, signal?: AbortSignal): Promise<Uint8Array> {
   const { SheetsEngine } = await import('../../engine/sheets/engine')
+  const { printHost } = await import('../../engine/host')
   const engine = await SheetsEngine.open(bytes.length ? bytes : null, name)
   try {
     const visible = engine.sheets.map((s, i) => ({ s, i })).filter(({ s }) => !s.hidden)
     if (!visible.length) throw new Error('This workbook has no visible sheets.')
 
-    const pageW = SHEET_PAGE_W
-    const pageH = SHEET_PAGE_H
-    const margin = SHEET_PAGE_MARGIN
-    const contentW = SHEET_CONTENT_W
-    const contentH = SHEET_CONTENT_H
-
     const ctx: CollectContext = { usedStyleIds: new Set(), texts: [], mediaKeys: new Set(), hasSvg: false }
     const extraMedia = new Map<string, Uint8Array>()
     const overlayCache = new Map<string, TextOverlayMeta>()
-    const pages: PdfPageInput[] = []
+    // Each page as JSON, made as soon as it's drawn: a big workbook's pages together would stop the window.
+    const pages: string[] = []
+    let lastYield = performance.now()
     let chartTools: {
       createElement: typeof import('react').createElement
       renderToStaticMarkup: typeof import('react-dom/server').renderToStaticMarkup
@@ -1396,27 +1402,14 @@ export async function exportSheetsToPdf(bytes: Uint8Array, name: string, signal?
 
     for (const { i: sheetIdx } of visible) {
       signal?.throwIfAborted?.()
+      const ranges = engine.printRanges(sheetIdx, printHost)
+      if (!ranges.length) continue
       const g = engine.geometryOf(sheetIdx)
-      const [contentRows, contentCols] = g.info.content
-      const rows = Math.max(1, contentRows)
-      const cols = Math.max(1, contentCols)
-      const raw = JSON.parse(engine.doc.paint(sheetIdx, 0, rows, 0, cols)) as { items: PaintItem[]; styles: PaintStyle[] }
-      engine.styles.add(raw.styles)
-      const pictures: PictureView[] = engine.picturesOf(sheetIdx)
+      const pictures = engine.picturesOf(sheetIdx).map((p): PaintItem => ({ t: 'image', media: p.media, x: p.x, y: p.y, w: p.w, h: p.h, crop: p.crop }))
       const charts: ChartView[] = engine.chartsOf(sheetIdx)
-      const rawPaintItems: PaintItem[] = [
-        ...raw.items,
-        ...pictures.map((p): PaintItem => ({ t: 'image', media: p.media, x: p.x, y: p.y, w: p.w, h: p.h, crop: p.crop })),
-      ]
-      walkItems(rawPaintItems, ctx)
-      const preparedItems = await prepareTextOverlays(rawPaintItems, engine.styles, ctx, extraMedia, overlayCache, signal)
-
-      let usedW = Math.max(1, g.x(cols))
-      let usedH = Math.max(1, g.y(rows))
-      for (const b of [...pictures, ...charts]) {
-        usedW = Math.max(usedW, b.x + b.w)
-        usedH = Math.max(usedH, b.y + b.h)
-      }
+      // Charts drawn as pictures, and the sheet's own pictures: they go over the cells.
+      const over: PdfPaintItem[] = pictures
+      walkItems(pictures, ctx)
 
       const renderedCharts: Array<{ chart: ChartView; svg: string }> = []
       if (charts.length) {
@@ -1446,7 +1439,7 @@ export async function exportSheetsToPdf(bytes: Uint8Array, name: string, signal?
                 const key = `__wpdf_chart_${extraMedia.size}`
                 extraMedia.set(key, await rasterizeSvgToPng(utf8Encoder.encode(svg)))
                 ctx.mediaKeys.add(key)
-                preparedItems.push({ t: 'image', media: key, x: c.x, y: c.y, w: c.w, h: c.h })
+                over.push({ t: 'image', media: key, x: c.x, y: c.y, w: c.w, h: c.h })
                 continue
               } catch {
                 // Draw it as vectors below.
@@ -1458,31 +1451,40 @@ export async function exportSheetsToPdf(bytes: Uint8Array, name: string, signal?
         }
       }
 
-      const scale = Math.min(PX_TO_PT, contentW / usedW)
-      const maxSlicePx = Math.max(1, contentH / scale)
-      const slices = buildRowSlices((r) => g.y(r), rows, usedH, maxSlicePx)
-      const bucketed = bucketItemsBySlices(preparedItems, slices.map(([, , start, end]) => [start, end]), engine.styles)
-      for (const [index, [, , yStart, yEnd]] of slices.entries()) {
-        const sliceH = Math.max(1, yEnd - yStart)
-        const svgs: SvgOverlayInput[] = []
-        for (const rc of renderedCharts) {
-          if (rc.chart.y + rc.chart.h > yStart && rc.chart.y < yEnd) {
-            svgs.push({ xPx: rc.chart.x, yPx: rc.chart.y, wPx: rc.chart.w, hPx: rc.chart.h, svg: rc.svg })
-            ctx.hasSvg = true
+      for (const range of ranges) {
+        const { scale, across, down } = pageLayout(g, range)
+        // Text can run onto a page from any cell of its rows.
+        const cols = Math.max(g.info.content[1], range[3])
+        const columns: string[][] = across.map(() => [])
+        for (let i = 0, next: number; i < down.length; i = next) {
+          next = i + 1
+          while (next < down.length && (down[next].end - down[i].first) * cols <= PAINT_CELLS) next++
+          signal?.throwIfAborted?.()
+          const raw = JSON.parse(engine.doc.paint(sheetIdx, down[i].first, down[next - 1].end, 0, cols)) as { items: PaintItem[]; styles: PaintStyle[] }
+          engine.styles.add(raw.styles)
+          walkItems(raw.items, ctx)
+          const items = [...await prepareTextOverlays(raw.items, engine.styles, ctx, extraMedia, overlayCache, signal), ...over]
+          for (const row of down.slice(i, next)) {
+            for (const [k, col] of across.entries()) {
+              const box: Box = [col.from, row.from, col.to, row.to]
+              const shown = itemsOnPage(items, box, engine.styles)
+              const svgs = renderedCharts
+                .filter(({ chart: c }) => overlapsBox([c.x, c.y, c.x + c.w, c.y + c.h], box))
+                .map(({ chart: c, svg }): SvgOverlayInput => ({ xPx: c.x, yPx: c.y, wPx: c.w, hPx: c.h, svg }))
+              if (svgs.length || hasInk(shown, box)) columns[k].push(JSON.stringify(sheetPage(scale, col, row, shown, svgs)))
+            }
+          }
+          if (performance.now() - lastYield > 10) {
+            await yieldToMain()
+            lastYield = performance.now()
           }
         }
-        pages.push({
-          widthPt: pageW,
-          heightPt: pageH,
-          scaleX: scale,
-          scaleY: scale,
-          offsetXPt: margin,
-          offsetYPt: margin - yStart * scale,
-          clipRectPx: [0, yStart, usedW, sliceH],
-          items: bucketed[index],
-          svgs,
-        })
+        for (const column of columns) pages.push(...column)
       }
+    }
+    if (!pages.length) {
+      const blank = { first: 0, end: 1, from: 0, to: 1 }
+      pages.push(JSON.stringify(sheetPage(PX_TO_PT, blank, blank, [], [])))
     }
 
     const { all: styles, used } = buildStyleTable(engine.styles, ctx.usedStyleIds)
@@ -1499,11 +1501,8 @@ export async function exportSheetsToPdf(bytes: Uint8Array, name: string, signal?
       loadFontsForDocument(used, ctx.texts, ctx.hasSvg),
     ])
     const finalFontPack = hasSvg && !ctx.hasSvg ? await loadFontsForDocument(used, ctx.texts, true) : fontPack
-    const docJson = JSON.stringify({
-      pages,
-      styles,
-      metadata: { title: name.replace(/\.[^.]+$/, '') || undefined, creator: 'Writan' },
-    })
+    const metadata = { title: name.replace(/\.[^.]+$/, '') || undefined, creator: 'Writan' }
+    const docJson = `{"pages":[${pages.join(',')}],"styles":${JSON.stringify(styles)},"metadata":${JSON.stringify(metadata)}}`
     return await pdfEngineClient.renderDocument(docJson, mediaPack, finalFontPack, signal)
   } finally {
     engine.dispose()

@@ -229,6 +229,34 @@ function tallWorkbook(resized = false) {
       <sheetData>${rows}</sheetData></worksheet>`, 'spreadsheetml.worksheet'],
   ])
 }
+
+/**
+ * Forty columns, twice what fits across a page at a size that can be read, and a formatted cell far
+ * below that shows nothing. With `merged`, the export goes through the whole workbook, not the open one.
+ */
+function wideWorkbook(merged) {
+  const cells = (r) => Array.from({ length: 40 }, (_, i) => {
+    const at = `${i < 26 ? '' : 'A'}${String.fromCharCode(65 + (i % 26))}${r}`
+    return `<c r="${at}" t="inlineStr"><is><t>${wideLabel(r, i + 1)}</t></is></c>`
+  }).join('')
+  return packageFile('xl/workbook.xml', [
+    ['xl/workbook.xml', `<workbook xmlns="${sheetNs}" xmlns:r="${relNs}"><sheets>
+      <sheet name="Wide" sheetId="1" r:id="sheet"/><sheet name="Area" sheetId="2" r:id="area"/></sheets>
+      <definedNames><definedName name="_xlnm.Print_Area" localSheetId="1">Area!$B$2:$C$3</definedName></definedNames></workbook>`, 'spreadsheetml.sheet.main'],
+    ['xl/_rels/workbook.xml.rels', relationships([['sheet', 'worksheet', 'worksheets/sheet1.xml'], ['area', 'worksheet', 'worksheets/sheet2.xml'], ['styles', 'styles', 'styles.xml']])],
+    ['xl/styles.xml', `<styleSheet xmlns="${sheetNs}">
+      <fonts count="1"><font><sz val="11"/><name val="Arial"/></font></fonts>
+      <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+      <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+      <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+      <cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="2" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>
+    </styleSheet>`, 'spreadsheetml.styles'],
+    ['xl/worksheets/sheet1.xml', `<worksheet xmlns="${sheetNs}"><sheetData><row r="1">${cells(1)}</row><row r="2">${cells(2)}</row>
+      <row r="900"><c r="BZ900" s="1"/></row></sheetData>${merged ? '<mergeCells count="1"><mergeCell ref="A3:B3"/></mergeCells>' : ''}</worksheet>`, 'spreadsheetml.worksheet'],
+    ['xl/worksheets/sheet2.xml', `<worksheet xmlns="${sheetNs}"><sheetData>${[1, 2, 3, 4].map((r) => `<row r="${r}">${cells(r)}</row>`).join('')}</sheetData></worksheet>`, 'spreadsheetml.worksheet'],
+  ])
+}
+const wideLabel = (row, col) => `r${row}c${String(col).padStart(2, '0')}`
 const tallLabel = (n) => `Line ${String(n).padStart(3, '0')}`
 
 const mergedFirst = 'Merged alpha sentinel'
@@ -859,6 +887,18 @@ try {
         assert.equal(content.match(/^S$/gm)?.length, 3, 'Expected one grid stroke per page')
       },
     },
+    ...[false, true].map((merged) => ({
+      name: `Excel wide sheet goes on over more pages, and a print area alone is printed${merged ? ', with a merged cell' : ''}`,
+      file: `wide-${merged}.xlsx`, source: wideWorkbook(merged),
+      sizes: [landscape, landscape, landscape], expected: [[wideLabel(1, 1), wideLabel(2, 1)], [wideLabel(1, 40), wideLabel(2, 40)], [wideLabel(2, 2), wideLabel(3, 3)]],
+      absent: [wideLabel(4, 1)],
+      check({ details }) {
+        const pages = details.map(({ runs }) => runs.map(({ text }) => text).join('\n'))
+        const count = (page) => pages[page].match(/r\dc\d\d/g).length
+        assert.equal(count(0) + count(1), 80, 'Every cell of the wide sheet is on one page')
+        assert.equal(count(2), 4, 'Only the print area is printed')
+      },
+    })),
     {
       name: 'Excel merged cell text is searchable once across pages', file: 'merged.xlsx', source: mergedWorkbook(),
       sizes: [landscape, landscape], expected: [[mergedFirst, mergedSecond], [mergedLower, afterMerged]], searchEverywhere: [mergedFirst, mergedSecond, mergedLower],
