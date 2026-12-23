@@ -1183,7 +1183,7 @@ test('a gradient that fills a line is ink on a dark page, a shape’s is a fill'
   const line = itemsHtml([{ t: 'group', x: 0, y: 0, w: 3, h: 4, path: 'M0 0L3 4', sw: 1.5, dash: 'dash', line: true, items: [rect] }], {}, () => undefined)
   assert.equal(
     line,
-    `<div class="gr" style="left:0px;top:0px;width:3px;height:4px;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%223%22 height=%224%22%3E%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%221.5%22 stroke-dasharray=%226 4%22 d=%22M0 0L3 4%22/%3E%3C/svg%3E') 0 0/3px 4px no-repeat"><div class="rc ik" style="left:0px;top:0px;width:3px;height:4px;background:${rect.fill}"></div></div>`,
+    `<div class="gr" style="left:0px;top:0px;width:3px;height:4px;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%223%22 height=%224%22%3E%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%221.5%22 stroke-dasharray=%226 4.5%22 d=%22M0 0L3 4%22/%3E%3C/svg%3E') 0 0/3px 4px no-repeat"><div class="rc ik" style="left:0px;top:0px;width:3px;height:4px;background:${rect.fill}"></div></div>`,
   )
   // Effects, as crates/office-engine/src/html.rs has them in its test.
   const at = { t: 'group', x: 0, y: 0, w: 9, h: 9 }
@@ -1210,6 +1210,10 @@ test('a gradient that fills a line is ink on a dark page, a shape’s is a fill'
   const rust = readText(new URL('../../crates/office-engine/src/html.rs', import.meta.url), 'utf8')
   const wanted = (name) => [...new RegExp(`const ${name}: &str = concat!\\(([^]*?)\\n    \\);`).exec(rust)[1].matchAll(/"((?:[^"\\]|\\.)*)",/g)].map((m) => m[1].replaceAll('\\"', '"')).join('')
   assert.equal(effects, wanted('EFFECTS'))
+  // Dashes, slanted first, as a level "dashed" or "dotted" line is a border.
+  const dashed = (y2, w, dash) => ({ t: 'line', x1: 0, y1: 0, x2: 9, y2, color: '#000', w, dash })
+  const presets = ['dash', 'lgDash', 'dashDot', 'lgDashDot', 'lgDashDotDot', 'dot', 'sysDash', 'sysDot', 'sysDashDot', 'sysDashDotDot', 'dashed', 'dotted']
+  assert.equal(itemsHtml([...presets.map((dash) => dashed(9, 1.33, dash)), dashed(0, 6, 'dash'), dashed(0, 6, 'dashed')], {}, () => undefined), wanted('DASHED'))
   // For WebKit, a box's shadow is a picture too.
   host.boxShadows = false
   const box = { ...at, x: 2, w: 90, h: 40.5, tint: '#abcdef', blur: 1.78, alpha: 0.4, round: [0.67, 8.67, 6.67], m: [1.02, 0, 0, 1, 3, 4], items: [] }

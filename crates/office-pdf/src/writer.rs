@@ -1062,9 +1062,21 @@ fn line(content: &mut Content, [x1, y1, x2, y2]: [f64; 4]) {
 
 fn set_dash(content: &mut Content, dash: Option<&str>, width: f64) {
     let width = width as f32;
-    let pattern = match dash {
-        Some("dash" | "dashed") => vec![width * 3., width * 2.],
-        Some("dot" | "sysDot" | "dotted") => {
+    // As `dashes` in crates/office-engine/src/html.rs, but for round dots.
+    let widths = |lengths: &[f32]| lengths.iter().map(|l| l * width).collect();
+    let pattern: Vec<f32> = match dash {
+        Some("dash") => widths(&[4., 3.]),
+        Some("lgDash") => widths(&[8., 3.]),
+        Some("dashDot") => widths(&[4., 3., 1., 3.]),
+        Some("lgDashDot") => widths(&[8., 3., 1., 3.]),
+        Some("lgDashDotDot") => widths(&[8., 3., 1., 3., 1., 3.]),
+        Some("dot") => widths(&[1., 3.]),
+        Some("sysDash") => widths(&[3., 1.]),
+        Some("sysDot") => widths(&[1., 1.]),
+        Some("sysDashDot") => widths(&[3., 1., 1., 1.]),
+        Some("sysDashDotDot") => widths(&[3., 1., 1., 1., 1., 1.]),
+        Some("dashed") => widths(&[3., 2.]),
+        Some("dotted") => {
             content.set_line_cap(LineCapStyle::RoundCap);
             vec![0., width * 2.]
         }
