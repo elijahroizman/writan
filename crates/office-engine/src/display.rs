@@ -184,8 +184,12 @@ pub fn paint_flow(ctx: &mut Ctx, flow: &FlowLayout, x: f64, y: f64, rows: (f64, 
     // Over the shading of the text that goes around them.
     for &i in &flow.floats {
         let BlockBox::Table(t) = &flow.blocks[i] else { continue };
-        if t.anchor.is_some_and(|at| at >= rows.0 - 0.01 && at < rows.1 - 0.01) {
-            paint_table(ctx, t, x, y, (f64::MIN, f64::MAX), sink);
+        if let Some((top, bottom)) = t.piece_in(rows) {
+            let header = t.repeats_above(top);
+            if header > 0.0 {
+                paint_table(ctx, t, x, y + top - header - t.y, (t.y, t.y + header), sink);
+            }
+            paint_table(ctx, t, x, y, (top, bottom), sink);
         }
     }
     for b in &flow.blocks[start..] {
@@ -237,7 +241,10 @@ fn paint_frame(p: &ParaBox, next: Option<&BlockBox>, x: f64, y: f64, rows: (f64,
     let [over, end_side, under, start_side] = &frame.sides;
     let reach = |side: &Option<para::FrameSide>| FRAME_OUTSET + side.as_ref().map_or(0.0, |s| s.space + s.line.width);
     let x0 = x + left - reach(start_side);
-    let x1 = x + p.layout.width - right + reach(end_side);
+    // (Each column it's in has a width of its own.)
+    let columns = p.around.as_ref().map_or(&[][..], |a| &a.columns);
+    let width = columns.iter().rev().find(|c| p.y + c.0 <= rows.0 + 0.01).map_or(p.layout.width, |c| c.1);
+    let x1 = x + width - right + reach(end_side);
     if x1 <= x0 {
         return;
     }
@@ -530,7 +537,12 @@ pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64)
                 items,
             };
             let rot = 90.0 * f64::from(cell.look.turn);
-            let whole = top >= rows.0 - 0.01 && bottom <= rows.1 + 0.01;
+            // One that's cut has all its text on its first page.
+            let cut = cell.room.is_some();
+            let whole = top >= rows.0 - 0.01 && (cut || bottom <= rows.1 + 0.01);
+            if cut && !whole {
+                items.clear();
+            }
             if whole && cell.content.height <= across + 0.5 {
                 sink.out.push(group(tx + fx, ty + fy - cell.content_y, along, across, rot, false, items));
             } else {
@@ -733,7 +745,7 @@ mod tests {
                 layout: layout.clone(),
                 keep: Keep::default(),
                 y,
-                wrapped: false,
+                around: None,
             })
         };
         let flow = FlowLayout { blocks: vec![para(0, 0.0), para(1, 7.0)], height: 14.0, ..Default::default() };

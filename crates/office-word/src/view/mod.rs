@@ -23,6 +23,7 @@ mod state;
 mod style_ref;
 mod toc;
 mod track;
+mod units;
 mod vml;
 
 use std::collections::HashMap;
@@ -1210,16 +1211,10 @@ impl WordView {
             && !self.pages.is_empty()
             && !self.pagination_cache.pages.is_empty()
             && body_dirty_span.is_some_and(|span| !had_note_ref(self.note_ref_blocks.as_deref(), span));
-        // (Where columns have different widths, what's edited is laid out anew for the one it's in.)
-        let reached =
-            |(s, &(first, last)): (&crate::Section, &(u32, u32))| uneven(s) && first <= keep_end && last.saturating_add(1) >= keep_from;
-        same_pagination &= !sections.iter().zip(&ranges).any(reached);
         // Progressive opening is deliberately conservative: one flowing section whose tail can
         // be appended without changes to earlier section starts. Anything more exotic lays out whole.
         let prefix = max_blocks.filter(|_| sections.len() == 1);
-        // Where columns have different widths, a block's width depends on where it goes, which
-        // floating tables would keep changing: there they sit in the text.
-        let floats = !sections.iter().any(uneven);
+        let floated: Vec<bool> = old_flows.iter().map(|f| f.as_ref().is_some_and(|f| f.flow.may_float)).collect();
         for (i, section) in sections.into_iter().enumerate() {
             let (first, last) = ranges[i];
             let last = match prefix {
@@ -1238,7 +1233,7 @@ impl WordView {
                 fields: None,
                 note: None,
                 grid: section.line_pitch.map(emu_px),
-                page: Some(floats::PageRoom::of(&section, floats)),
+                page: Some(floats::PageRoom::of(&section)),
                 specs: &mut self.specs,
             };
             let flow = match old_flows.get_mut(i).and_then(Option::take) {
@@ -1285,22 +1280,26 @@ impl WordView {
                 }
                 None => {
                     same_pagination = false;
-                    let mut f = flow::layout_from(&mut ctx, &mut self.cache, &mut r, slice, &[], first, width);
-                    if text_floats::any(&f.blocks) {
-                        f.may_float = true;
-                        let larger = r.larger_spacing();
-                        (f.height, f.floats) = text_floats::place(&mut ctx, &mut self.cache, &mut f.blocks, width, larger, &[]);
-                    }
-                    f
+                    let mut lay = |(k, b): (usize, &Block)| {
+                        flow::layout_block(&mut ctx, &mut self.cache, &mut r, b, Path::top(first + k as u32), width)
+                    };
+                    let mut blocks: Vec<BlockBox> = slice.iter().enumerate().map(&mut lay).collect();
+                    // (With something that floats, they're placed as their pages fill.)
+                    let may_float = text_floats::any(&blocks);
+                    let height = if may_float { 0.0 } else { flow::restack(&mut blocks, r.larger_spacing()) };
+                    FlowLayout { blocks, height, may_float, ..Default::default() }
                 }
             };
             flows.push(SectionFlow { section, first, last, flow });
         }
         self.sections = flows;
-        // What floats can move any of the text on its page: those pages are always cut anew.
-        let floating = self.sections.iter().any(|s| s.flow.may_float);
-        let floated = std::mem::replace(&mut self.floating, floating);
-        same_pagination &= !floating && !floated;
+        // Blocks are placed another way where something floats.
+        let same_floating = floated.iter().copied().eq(self.sections.iter().map(|s| s.flow.may_float));
+        same_pagination &= same_floating;
+        if same_pagination && self.sections.iter().any(|s| s.flow.may_float) {
+            let firsts: Vec<u32> = self.sections.iter().map(|s| s.first).collect();
+            same_pagination = !self.pagination_cache.filled_again(&firsts, (keep_from.saturating_sub(1), keep_end + 1));
+        }
         self.note_ref_blocks = Some(match (self.note_ref_blocks.take(), body_dirty_span) {
             (Some(mut refs), Some(span)) => {
                 splice_note_ref_blocks(&mut refs, body, span);
@@ -1324,8 +1323,7 @@ impl WordView {
             }
         } else {
             let dirty_hint: Option<Vec<paginate::SectionDirty>> = if reusable
-                && !floating
-                && !floated
+                && same_floating
                 && !labels_changed_outside_dirty
                 && prefix.is_none()
                 && matches!(dirty, Dirty::Blocks { .. })
@@ -1356,10 +1354,7 @@ impl WordView {
             let (pages, cache) = paginate::paginate_incremental(self, host, dirty_hint.as_deref(), body_dirty_span);
             self.pages = pages;
             self.pagination_cache = cache;
-            if floating {
-                self.settle_floats(host);
-            }
-            // (On opening, columns of different widths learn of their drawings as the pages are cut.)
+            // (On opening, columns of different widths learn of what floats in them as the pages are cut.)
             self.floating = self.sections.iter().any(|s| s.flow.may_float);
             self.pagination_version += 1;
         }
@@ -1367,8 +1362,8 @@ impl WordView {
         timing::report(&[("labels", t_labels - t0), ("flow", t_flow - t_labels), ("pages", t_pages - t_flow)]);
     }
 
-    /// Lays block `k` of section `si` out across a width, and answers the box it had.
-    fn lay_across(&mut self, host: &mut dyn Measurer, si: usize, k: usize, width: f64) -> BlockBox {
+    /// Lays block `k` of section `si` out across a width.
+    fn lay_across(&mut self, host: &mut dyn Measurer, si: usize, k: usize, width: f64) {
         let body = match &self.doc.body {
             Body::Flow { blocks } => blocks.as_slice(),
             _ => &[],
@@ -1384,41 +1379,14 @@ impl WordView {
             fields: None,
             note: None,
             grid: section.line_pitch.map(emu_px),
-            page: Some(floats::PageRoom::of(section, false)),
+            page: Some(floats::PageRoom::of(section)),
             specs: &mut self.specs,
         };
         let at = *first + k as u32;
         let block = flow::layout_block(&mut ctx, &mut self.cache, &mut r, &body[at as usize], Path::top(at), width);
         // (On opening, this is the first that's known of a block.)
         flow.may_float |= text_floats::any(std::slice::from_ref(&block));
-        std::mem::replace(&mut flow.blocks[k], block)
-    }
-
-    /// Places block `k` of section `si` under the ones before it, in a column that starts in block
-    /// `from`.
-    fn stack_block(&mut self, host: &mut dyn Measurer, si: usize, from: usize, k: usize) {
-        let WordView { sections, cache, measure, styles, extras, .. } = self;
-        let (flow, larger) = (&mut sections[si].flow, !extras.adds_spacing);
-        if flow.may_float {
-            let mut ctx = Ctx { host, measure, styles };
-            text_floats::place_block(&mut ctx, cache, &mut flow.blocks, from, k, larger);
-        } else {
-            flow::stack_block(&mut flow.blocks, k, larger);
-        }
-    }
-
-    /// Places all of section `si`'s blocks one under another, and answers the flow's height.
-    fn stack(&mut self, si: usize) -> f64 {
-        let flow = &mut self.sections[si].flow;
-        flow.height = if flow.may_float {
-            // (Each was placed around the drawings in its column, which goes for all of them: with
-            // any, the pages are cut in full.)
-            let (y, after, _) = flow::placed_above(&flow.blocks, flow.blocks.len());
-            y + after
-        } else {
-            flow::restack(&mut flow.blocks, !self.extras.adds_spacing)
-        };
-        flow.height
+        flow.blocks[k] = block;
     }
 
     /// See [`WordView::revision`]'s field.
@@ -1676,7 +1644,24 @@ impl WordView {
 
     /// Lays out a header or footer with its fields as given. Says whether it has any.
     fn lay_story(&mut self, host: &mut dyn Measurer, story: usize, width: f64, fields: PageFields) -> Option<(FlowLayout, bool)> {
-        let room = self.story_room(width);
+        let (flow, dynamic) = self.lay_story_at(host, story, width, fields, 0.0)?;
+        // Where a footer's text starts, and so what's placed on the page is to it, depends on its height.
+        let footer = word(&self.doc)?.headers.get(story)?.kind == StoryKind::Footer;
+        if footer && text_floats::any(&flow.blocks) {
+            return self.lay_story_at(host, story, width, fields, flow.height);
+        }
+        Some((flow, dynamic))
+    }
+
+    fn lay_story_at(
+        &mut self,
+        host: &mut dyn Measurer,
+        story: usize,
+        width: f64,
+        fields: PageFields,
+        height: f64,
+    ) -> Option<(FlowLayout, bool)> {
+        let room = self.story_room(story, width, height);
         let WordView { doc, extras, measure, styles, cache, specs, .. } = self;
         let blocks = word(doc)?.headers.get(story)?.blocks.as_slice();
         let labels = HashMap::new();
@@ -1705,9 +1690,12 @@ impl WordView {
     }
 
     /// The page around a header or footer `width` wide, for drawings placed from its edges.
-    fn story_room(&self, width: f64) -> Option<floats::PageRoom> {
+    fn story_room(&self, story: usize, width: f64, height: f64) -> Option<floats::PageRoom> {
         let section = self.sections.iter().map(|s| &s.section).find(|s| emu_px(s.text_width()).max(24.0) == width)?;
-        Some(floats::PageRoom { columns: false, ..floats::PageRoom::of(section, false) })
+        let footer = word(&self.doc)?.headers.get(story)?.kind == StoryKind::Footer;
+        let bottom = emu_px(section.page_height) - emu_px(section.footer);
+        let top = if footer { bottom - height } else { emu_px(section.header) };
+        Some(floats::PageRoom { columns: false, story: Some(top), ..floats::PageRoom::of(section) })
     }
 
     /// What fields show on a page: in header or footer `story`, or the body.
@@ -1779,7 +1767,7 @@ impl WordView {
             specs,
         };
         let flow = flow::layout(&mut ctx, cache, &mut r, blocks, &[], width);
-        let lines = paginate::note_flow_lines(&flow);
+        let lines = units::note_flow_lines(&flow);
         let cached = std::sync::Arc::new(CachedNote { flow, lines });
         self.story_cache.insert_note(key, cached.clone());
         Some(cached)
@@ -2748,6 +2736,9 @@ fn relayout_in_place(
 ) -> (FlowLayout, bool) {
     let sec_end = first + slice.len() as u32;
     let mut same_breaks = true;
+    // Blocks that are placed as their pages fill stay where they are until then.
+    let old_float = old.flow.may_float;
+    let placing = old_float || uneven(&old.section);
     let mut changed = (0, 0);
     if !slice.is_empty() && from != u32::MAX && from <= sec_end && end >= first {
         // When only a single table cell changed, the top-level block is still a Table so adjacent
@@ -2755,11 +2746,7 @@ fn relayout_in_place(
         let single_cell_only = cell_dirty.filter(|cd| from == cd.table && end == cd.table + 1);
         let (lo, hi) = if let Some(cd) = single_cell_only {
             if cd.table < first || cd.table >= sec_end {
-                if !old.flow.may_float {
-                    return (old.flow, true);
-                }
-                // Its tables that float are placed again, on pages that can have moved.
-                (1, 0)
+                return (old.flow, true);
             } else {
                 (cd.table - first, cd.table - first)
             }
@@ -2780,14 +2767,20 @@ fn relayout_in_place(
             if let Some(cd) = cell_dirty.filter(|cd| cd.table == i) {
                 if let (BlockBox::Table(ot), Block::Table(t)) = (&mut *prev, block) {
                     if let Some(geom_unchanged) = flow::update_table_cell(ctx, cache, r, ot, t, cd.row, cd.col, cd.inner) {
-                        if !geom_unchanged || doc_has_notes {
+                        // (Notes in another cell stay with their lines.)
+                        let noted = || t.rows[cd.row as usize].cells[cd.col as usize].blocks.iter().any(paginate::block_has_note_ref);
+                        if !geom_unchanged || doc_has_notes && noted() {
                             same_breaks = false;
                         }
                         continue;
                     }
                 }
             }
+            let width = prev.across().filter(|_| placing).unwrap_or(width);
             let mut new_box = flow::layout_block(ctx, cache, r, block, Path::top(i), width);
+            if placing {
+                text_floats::place_as(ctx, cache, &mut new_box, prev);
+            }
             if was_cut || !block_matches_geometry(prev, &new_box, block, doc_has_notes) {
                 same_breaks = false;
             }
@@ -2799,17 +2792,15 @@ fn relayout_in_place(
             *prev = new_box;
         }
     }
+    let may_float = text_floats::any(&old.flow.blocks[if old_float { 0..slice.len() } else { changed.0..changed.1 }]);
+    if may_float || uneven(&old.section) {
+        return (FlowLayout { may_float, ..old.flow }, same_breaks && may_float == old_float);
+    }
+    same_breaks &= !old_float;
     // When every replaced block kept its exact height and break geometry, every block's `y` and
     // the total section height are unchanged, so restacking the whole section is unnecessary.
     let height = if same_breaks { old.flow.height } else { flow::restack(&mut old.flow.blocks, r.larger_spacing()) };
-    let blocks = &mut old.flow.blocks;
-    let (lo, hi) = changed;
-    if !old.flow.may_float && !text_floats::any(&blocks[lo.min(blocks.len())..hi.min(blocks.len())]) {
-        return (FlowLayout { blocks: old.flow.blocks, height, ..Default::default() }, same_breaks);
-    }
-    let (height, floats) = text_floats::place(ctx, cache, blocks, width, r.larger_spacing(), &[]);
-    let may_float = text_floats::any(&old.flow.blocks);
-    (FlowLayout { blocks: old.flow.blocks, height, floats, may_float }, false)
+    (FlowLayout { blocks: old.flow.blocks, height, ..Default::default() }, same_breaks)
 }
 #[allow(clippy::too_many_arguments)]
 fn relayout(
@@ -2869,13 +2860,13 @@ fn relayout(
         };
         out.push(b);
     }
+    let may_float = text_floats::any(&out);
+    if may_float || uneven(&old.section) {
+        return (FlowLayout { blocks: out, height: old_height, may_float, ..Default::default() }, false);
+    }
     let height = flow::restack(&mut out, r.larger_spacing());
     same_breaks &= height == old_height;
-    if !text_floats::any(&out) {
-        return (FlowLayout { blocks: out, height, ..Default::default() }, same_breaks);
-    }
-    let (height, floats) = text_floats::place(ctx, cache, &mut out, width, r.larger_spacing(), &[]);
-    (FlowLayout { blocks: out, height, floats, may_float: true }, false)
+    (FlowLayout { blocks: out, height, ..Default::default() }, same_breaks)
 }
 
 /// Whether a kept box's list labels are still the ones its paragraphs have.
