@@ -374,9 +374,9 @@ fn find_floats(flow: &mut FlowLayout) {
 }
 
 /// How many of the section's last columns ended where they started, at `at`. Those on a page it shares
-/// (`under`) don't count: they have less room.
+/// (`under`) don't count: they have less room. Nor do those that a table goes on in, which ends.
 fn empty_before(columns: &[PageCheckpoint], at: (usize, usize), under: bool) -> usize {
-    let whole = |c: &PageCheckpoint| c.is_body_page && !(under && c.slot.1 == 0);
+    let whole = |c: &PageCheckpoint| c.is_body_page && c.going_in.is_empty() && !(under && c.slot.1 == 0);
     let empty = |c: &&PageCheckpoint| whole(c) && (c.start_block, c.start_sub) == at && (c.next_block, c.next_sub) == at;
     columns.iter().rev().take_while(empty).count()
 }
@@ -951,10 +951,9 @@ impl Cutter<'_> {
         self.read = self.read.max(self.stream.sheet.as_ref().map_or(read, |s| s.read.max(read)));
         let end = if placing { floats::height(&self.flow().blocks) } else { self.flow().height };
         // (A table that floats is on the page its anchor is on: the next starts below that.)
-        let anchor = last.and_then(|u| match &self.flow().blocks[u.block] {
-            BlockBox::Table(t) => t.anchor,
-            _ => None,
-        });
+        // (With a drop cap that's left after it, too.)
+        let anchor = on_page.iter().rev().map(|u| &self.flow().blocks[u.block]).find(|b| !matches!(b, BlockBox::Para(p) if p.spec.floats));
+        let anchor = anchor.and_then(|b| if let BlockBox::Table(t) = b { t.anchor } else { None });
         let next_top = match next {
             Some(u) => u.top,
             None if ends.is_some() => last.map_or(top, |u| u.bottom),
@@ -1724,11 +1723,13 @@ fn paginate_sections(
                 let read = |(cp, p): &(&PageCheckpoint, &Page)| cp.is_body_page && cp.max_block_read < dirty_lo && p.endnotes.is_empty();
                 let mut keep = old_sec_cps.iter().zip(old_sec_pages).take_while(read).count();
                 // (What's placed on a page is known only from its first column on, and level columns are
-                // made as one.)
-                while (placing || c.balances() || !c.across.is_empty() || !c.view.style_index.is_empty())
-                    && keep > 0
-                    && old_sec_cps[keep - 1].next.0 > 0
-                {
+                // made as one. In a paragraph with drawings of its own, the lines before a page depend on
+                // what's on it too.)
+                let whole = placing || c.balances() || !c.across.is_empty() || !c.view.style_index.is_empty();
+                let blocks = &c.view.sections[si].flow.blocks;
+                let drawn = |b: usize| matches!(blocks.get(b), Some(BlockBox::Para(p)) if !p.spec.drawings.is_empty());
+                let inside = |cp: &PageCheckpoint| whole && cp.next.0 > 0 || placing && cp.next_sub > 0 && drawn(cp.next_block);
+                while keep > 0 && inside(&old_sec_cps[keep - 1]) {
                     keep -= 1;
                 }
                 for (old_p, old_cp) in old_sec_pages[..keep].iter().zip(&old_sec_cps[..keep]) {

@@ -1342,7 +1342,7 @@ pub(super) fn misplaced_boxes(v: &mut WordView, host: &mut FixedMeasurer, paras:
                             let beside = stretches(l).iter().all(|x| x.1 <= g.x.0 + 0.5 || x.0 >= g.x.1 - 0.5);
                             !beside && y + l.height > g.y.0 + 1.0 && y < g.y.1 - 1.0
                         };
-                        if gaps.iter().any(covers) && v.part_at(si, p.y + p.layout.anchor_top(&p.spec, i)) == part {
+                        if gaps.iter().any(covers) && v.part_at(si, y) == part {
                             return Some(format!("the box in {:?} of section {si} covers {:?}, line {i}", own.path, p.path));
                         }
                     }
@@ -1360,9 +1360,9 @@ fn random_documents_with_boxes_lay_out_the_same_after_edits_and_cover_nothing() 
     // (The last ones are rare: boxes that push the line before theirs, or a line placed from below an
     // earlier box, and a table with no room to float after one that does. In 568 and 3380 a line before the
     // page's end met what's on the next page, and in 12326 and 16015 a box pushes its own paragraph.)
-    let seeds = (1..=300u64).chain([385, 393, 856, 1781, 2643, 6391, 3380, 6658, 22527]).map(|s| (s, false));
+    let seeds = (1..=300u64).chain([385, 393, 856, 1781, 2643, 6391, 3380, 6658, 22527, 34386, 38476]).map(|s| (s, false));
     on_seeds(
-        seeds.chain((1..=300).chain([436, 1408, 4907, 6187, 568, 10419, 11017, 12326, 16015]).map(|s| (s, true))).collect(),
+        seeds.chain((1..=300).chain([436, 1408, 4907, 6187, 568, 10419, 11017, 12326, 16015, 24522]).map(|s| (s, true))).collect(),
         |seed, more| {
             let mut next = random(seed);
             let (bytes, paras) = random_document(&mut next, more, true);
@@ -1511,7 +1511,7 @@ fn random_documents_lay_out_the_same_after_edits_and_cover_nothing() {
     // columns of two widths starts with a page break, and in 1377 a table is only in the way of drop caps
     // in the margin. In 6837 and 8624 one goes back and forth between two columns.)
     let seeds = (1..=300u64).chain([1253, 11249, 5381, 8793, 956, 8624, 6812]).map(|s| (s, false));
-    on_seeds(seeds.chain((1..=300).chain([1377, 6837, 8728]).map(|s| (s, true))).collect(), |seed, more| {
+    on_seeds(seeds.chain((1..=300).chain([1377, 6837, 8728, 28060]).map(|s| (s, true))).collect(), |seed, more| {
         let mut next = random(seed);
         let document = random_document(&mut next, more, false);
         edits_lay_out_as_opening_does(&mut next, document, (seed, more));
