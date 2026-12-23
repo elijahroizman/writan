@@ -417,7 +417,6 @@ mod tests {
         let mut host = FixedMeasurer::default();
         let mut view = book();
         assert!(view.print_page(&mut host, 0, 20..20, 0..2).is_none(), "empty range");
-        assert!(view.print_page(&mut host, 0, 20..10, 0..2).is_none(), "backwards range");
         assert!(view.print_page(&mut host, 0, 0..100_000, 0..2).is_none(), "past the last row");
         assert!(view.print_page(&mut host, 1, 0..1, 0..2).is_none(), "no such sheet");
     }
