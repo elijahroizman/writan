@@ -19,15 +19,6 @@ const ITEM_PAD_Y = 8
 const ITEM_GAP = 2
 const OVERSCAN = 4
 
-/**
- * Has a thumbnail kept as it's drawn (pptx.css) once it has been there a moment: when many come at once,
- * as on a jump down the strip, that would take longer than it saves.
- */
-const keepSoon = (el: HTMLDivElement) => {
-  const timer = setTimeout(() => el.classList.add('kept'), 300)
-  return () => clearTimeout(timer)
-}
-
 const thumbnailWidth = (listWidth: number) => Math.max(80, Math.floor(listWidth - 26))
 
 /**
@@ -163,6 +154,8 @@ export const SlideStrip = memo(function SlideStrip({
   const rawEnd = count ? Math.ceil(Math.max(0, view.top + view.height - LIST_PAD_TOP) / stride) + overscan : -1
   const start = count ? Math.max(0, Math.min(count - 1, rawStart)) : 0
   const end = count ? Math.max(start, Math.min(count - 1, rawEnd)) : -1
+  // A deck this short has nearly all its thumbnails there wherever the strip is (pptx.css).
+  const kept = webKit && overscan > 0 && count <= Math.ceil(view.height / stride) + 2 * overscan
   const paddingTop = LIST_PAD_TOP + start * stride
   const paddingBottom = count ? LIST_PAD_BOTTOM + Math.max(0, count - 1 - end) * stride : LIST_PAD_BOTTOM
 
@@ -270,7 +263,7 @@ export const SlideStrip = memo(function SlideStrip({
           )}
           <PeerDots peers={peers} />
         </span>
-        <div className="slide-thumb" ref={webKit ? keepSoon : undefined}>
+        <div className={kept ? 'slide-thumb kept' : 'slide-thumb'}>
           <SlideImage engine={engine} index={i} revision={slide.revision} width={thumbWidth} lazy={false} />
         </div>
       </div>,

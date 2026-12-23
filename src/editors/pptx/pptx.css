@@ -78,8 +78,9 @@
 }
 
 /* Kept as it's drawn while the strip scrolls or slides move. WebKit draws every thumbnail again
-   otherwise, which took most of the time a reorder does. Only those near the view are mounted.
-   Chromium doesn't, and would only take more memory. */
+   otherwise, which took most of the time a reorder does. Only in a short deck: in a long one a jump
+   along the strip replaces them all, and takes three times as long with these. Chromium doesn't draw
+   them again, and would only take more memory. */
 .slide-thumb.kept {
   will-change: transform;
 }
