@@ -116,13 +116,13 @@ try {
   await page.keyboard.press('Escape')
   await view.getByRole('button', { name: /still/ }).waitFor()
 
-  // The copy has a field of its own, and a comment of its own. Its layers aren't the document's, so
-  // what a hidden one holds shows on it, as it always has: both are on here.
-  await view.getByRole('switch', { name: 'Show Red' }).click()
-  await stays(1, { red: true, blue: true, green: true, ink: true }, 'with both layers on')
+  // The copy has a field of its own, and a comment of its own, in the same layers.
   await view.getByRole('button', { name: 'Duplicate', exact: true }).click()
   await field(2).waitFor()
-  await stays(2, { red: true, blue: true, green: true, ink: true }, 'the copy looks the same')
+  await stays(2, { red: false, blue: true, green: true, ink: true }, 'the copy looks the same')
+  await view.getByRole('switch', { name: 'Show Red' }).click()
+  await stays(1, { red: true, blue: true, green: true, ink: true }, 'with both layers on')
+  await stays(2, { red: true, blue: true, green: true, ink: true }, 'on the copy too')
   await answer(2, '')
   await shows(2, { red: true, blue: true, green: true, ink: false }, 'an emptied copy')
   await stays(1, { red: true, blue: true, green: true, ink: true }, 'leaves the first page')

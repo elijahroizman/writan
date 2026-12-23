@@ -23,9 +23,9 @@ function switched(layers: Layer[], from: Layers, layer: Layer, on: boolean): Lay
 
 /**
  * The layers. Switching one changes what's shown and printed, not the file. `changes` are the
- * layers that differ from the file.
+ * layers that differ from the file. `pages` changes with the pages, which can bring layers of their own.
  */
-export function LayerList({ store, changes, onChange }: { store: DocStore; changes: Layers; onChange: (change: (from: Layers) => Layers) => void }) {
+export function LayerList({ store, pages, changes, onChange }: { store: DocStore; pages: string; changes: Layers; onChange: (change: (from: Layers) => Layers) => void }) {
   const [layers, setLayers] = useState<Layer[] | null>(null)
   const [failed, setFailed] = useState(false)
   useEffect(() => {
@@ -37,7 +37,7 @@ export function LayerList({ store, changes, onChange }: { store: DocStore; chang
     return () => {
       live = false
     }
-  }, [store])
+  }, [store, pages])
 
   if (failed) return <p className="ed-empty">The layers of this PDF couldn’t be read.</p>
   if (!layers) return null
