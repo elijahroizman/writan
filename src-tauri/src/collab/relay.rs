@@ -392,6 +392,13 @@ struct HoldIn {
     on: bool,
 }
 
+/// The host stops sharing, maybe before the last of its own changes went out.
+#[derive(Deserialize)]
+struct EndIn {
+    #[serde(default)]
+    missing: bool,
+}
+
 /// The host removes whoever this client is, and their agents.
 #[derive(Deserialize)]
 struct RemoveIn {
@@ -886,7 +893,8 @@ impl Relay {
             "end" => {
                 let (session, host) = self.place(conn);
                 if host {
-                    self.end_session(&session)
+                    let missing = serde_json::from_str::<EndIn>(text).is_ok_and(|e| e.missing);
+                    self.end(&session, missing)
                 } else {
                     vec![error(
                         conn,
@@ -971,11 +979,21 @@ impl Relay {
 
     /// Ends the session for everyone, as the host's `end` does: they're told why, then closed.
     pub fn end_session(&mut self, session: &str) -> Vec<Outgoing> {
+        self.end(session, false)
+    }
+
+    /// `end_session`, which also says whether the host's last changes are `missing` from the
+    /// others' copies.
+    fn end(&mut self, session: &str, missing: bool) -> Vec<Outgoing> {
         let mut out = Vec::new();
         if self.sessions.remove(session).is_none() {
             return out;
         }
-        let end = json(&serde_json::json!({ "t": "end", "reason": "host-stopped" }));
+        let mut end = serde_json::json!({ "t": "end", "reason": "host-stopped" });
+        if missing {
+            end["missing"] = true.into();
+        }
+        let end = json(&end);
         let mut ids: Vec<ConnId> = self
             .conns
             .iter()
@@ -1839,6 +1857,16 @@ mod tests {
         let out = r.end_session(S);
         assert_eq!(to(&out, 1)[0]["t"], "end");
         assert_eq!(r.session_count(), 0);
+    }
+
+    #[test]
+    fn guests_hear_that_the_hosts_last_changes_are_missing() {
+        let mut r = registered();
+        join(&mut r, 1, &host_hello("h"));
+        join(&mut r, 2, &guest_hello("g"));
+        let out = r.handle(1, r#"{"t":"end","missing":true}"#);
+        let end = json!({ "t": "end", "reason": "host-stopped", "missing": true });
+        assert_eq!(to(&out, 2), vec![end]);
     }
 
     #[test]

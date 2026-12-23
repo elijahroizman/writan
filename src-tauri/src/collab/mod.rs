@@ -655,6 +655,19 @@ fn running(slot: &mut Option<Server>, root: Option<PathBuf>) -> std::io::Result<
 /// over the internet or the network, so does that endpoint.
 #[tauri::command]
 pub async fn collab_unshare(session: String) {
+    // The page has just sent its last changes and `end`, and closed its connection. Those come
+    // through a socket, which this call can overtake: the others would then miss them, and not
+    // hear that some are missing. So the session ends by itself, unless that takes too long.
+    for _ in 0..100 {
+        let shared = {
+            let slot = SERVER.lock().unwrap();
+            slot.as_ref().is_some_and(|s| s.has_session(&session))
+        };
+        if !shared {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     // The relay first, so guests over the internet get its `end` before the endpoint closes.
     {
         let mut slot = SERVER.lock().unwrap();
@@ -997,5 +1010,39 @@ mod tests {
         client.close();
         let closed = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
         assert!(closed.starts_with("closed: "), "{closed}");
+    }
+
+    #[test]
+    fn collab_unsharing_doesnt_overtake_the_hosts_last_messages() {
+        let server = Server::start(Policy::Registered, &[0]).unwrap();
+        server.register("s", "t", "k");
+        let url = format!("ws://127.0.0.1:{}/v1/s", server.port());
+        *SERVER.lock().unwrap() = Some(server);
+        let join = |hello: &str| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let on_text = move |text: &str| drop(tx.send(text.to_owned()));
+            let client = client::connect(&url).unwrap();
+            let client = client.run(on_text, |_| {}).unwrap();
+            assert!(client.send(hello.into()));
+            let welcome = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(welcome.starts_with(r#"{"t":"welcome""#));
+            (client, rx)
+        };
+        let (host, _host_rx) = join(
+            r#"{"t":"hello","v":1,"token":"t","client":"h","hostKey":"k","snapshot":{"name":"a","kind":"docx","bytes":""}}"#,
+        );
+        let (_guest, rx) = join(r#"{"t":"hello","v":1,"token":"t","client":"g"}"#);
+
+        let picture = "x".repeat(4 << 20);
+        host.send(format!(
+            r#"{{"t":"op","id":"h:1","base":0,"steps":["{picture}"]}}"#
+        ));
+        host.send(r#"{"t":"end","missing":true}"#.into());
+        host.close();
+        tauri::async_runtime::block_on(collab_unshare("s".into()));
+
+        let next = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(next().starts_with(r#"{"t":"op""#));
+        assert!(next().contains(r#""missing":true"#));
     }
 }
