@@ -135,11 +135,17 @@ function usableFont(font: string) {
   return resolved
 }
 
-function requestFont(font: string): Promise<FontFace[]> {
+/**
+ * Loads the page's fonts that `font` names, and gives those that hadn't loaded yet. Not with
+ * `document.fonts.check`: Chromium answers yes when the computer has a font of the same name, as
+ * LibreOffice installs Carlito, though it draws with the page's, which still has to load.
+ */
+async function requestFont(font: string): Promise<FontFace[]> {
   try {
-    return document.fonts.check(font) ? Promise.resolve([]) : document.fonts.load(font).catch(() => [])
+    const waiting = new Set([...document.fonts].filter((face) => face.status !== 'loaded'))
+    return waiting.size ? (await document.fonts.load(font)).filter((face) => waiting.has(face)) : []
   } catch {
-    return Promise.resolve([])
+    return []
   }
 }
 
