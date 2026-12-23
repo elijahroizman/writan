@@ -8,7 +8,7 @@
 // It reads the file as PDFium saves it, whole and unencrypted, and adds to the original.
 
 import type { Security } from './crypt'
-import { OTHER_SCRIPTS } from './fontScan'
+import { hasOtherScripts } from './fontScan'
 import { encodedLetters, letterOf } from './glyphNames'
 import type { GlyphsWanted } from './protocol'
 import { drop, entries, get, parse, put, readDict, refOf, rewrite, scanDict, mapStrings, type Text } from './relink'
@@ -192,7 +192,7 @@ export async function otherFonts(file: Uint8Array, inflate: Inflate): Promise<Ot
       const first = Number(get(d, 'FirstChar')?.mask.trim() ?? 0)
       width = (c) => Number(w[c - first] ?? 0)
     } else continue
-    if (![...map.values()].some((s) => OTHER_SCRIPTS.test(s))) continue
+    if (![...map.values()].some(hasOtherScripts)) continue
     const codes = new Map<number, { text: string; width: number }>()
     // Shapes with a character of their own (ﺳ) stand for the plain letter: its place says which shape it is.
     for (const [code, s] of map) if (s) codes.set(code, { text: s.replace(/[\ufb50-\ufdff\ufe70-\ufefc]/g, (c) => c.normalize('NFKC')), width: width(code) })

@@ -529,7 +529,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     void drawing.then(fn)
   }
   /** Draw a page again, once its text is ready to be. */
-  const touch = (key: number, highlight?: Box) => onceDrawn([key], () => storeRef.current?.touch(indexOfKey(key), highlight))
+  const touch = (key: number, highlight?: Box, field?: string) => onceDrawn([key], () => storeRef.current?.touch(indexOfKey(key), highlight, field))
   const setDocPages = (p: PageInfo[]) => storeRef.current!.setPages(p)
 
   const undo = useCallback(
@@ -857,7 +857,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           pdfRevisionRef.current++
           fieldsDirty.current = true
           refreshDirty()
-          touch(key)
+          touch(key, undefined, annot.field?.name)
           if (filled === 'drawn') return
           const shown = await call((s) => s.engine.call('drawField', [key, annot.raw])).catch((err) => {
             if (!isCancelled(err)) console.error('Drawing an answer failed', err)
