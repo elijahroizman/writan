@@ -156,7 +156,12 @@ function setFont(font: string) {
   }
 }
 
+/** The engine of the Mac and Linux apps, and of Safari. Without a graphics card it's slow to draw what others do fast. */
+export const webKit = typeof navigator !== 'undefined' && /AppleWebKit(?!.*Chrom)/.test(navigator.userAgent)
+
 export const host = {
+  /** Whether the page draws a box's own shadow fast (`cast` in crates/office-engine/src/html.rs). WebKit doesn't. */
+  boxShadows: !webKit,
   width(font: string, text: string): number {
     // Text advances scale linearly with size, so cache a word once per face rather than once
     // per face and size. Body, headings, footnotes and captions then share the same entries.

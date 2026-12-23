@@ -978,3 +978,18 @@ fn replacing_an_equation_does_not_wait_for_its_code() {
     };
     assert_eq!(replaced(false), replaced(true));
 }
+
+/// Shapes here are filled by the code that fills a slide's.
+#[test]
+fn a_shape_can_be_filled_with_a_gradient_or_a_picture() {
+    let drawn = |fill: &str| {
+        let graphic = shape(&format!(r#"<a:prstGeom prst="ellipse"/>{fill}"#), "", "");
+        let mut v = WordView::open(&doc(&anchored(OVER, "", (200, 100), &graphic), "<w:p/>")).unwrap();
+        serde_json::to_string(&v.paint(&mut FixedMeasurer::default(), 0).items).unwrap()
+    };
+    let colors = r#"<a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs>"#;
+    let gradient = drawn(&format!(r#"<a:gradFill><a:gsLst>{colors}</a:gsLst><a:lin ang="0"/></a:gradFill>"#));
+    assert!(gradient.contains("linear-gradient("), "{gradient}");
+    let picture = drawn(r#"<a:blipFill><a:blip r:embed="rIdPic"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>"#);
+    assert!(picture.contains("word/media/p.png"), "{picture}");
+}
