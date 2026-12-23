@@ -431,8 +431,9 @@ fn move_across(ctx: &mut Ctx, cache: &mut Cache, block: &mut BlockBox, by: f64) 
 impl Around {
     /// A paragraph's spec with this in its way.
     fn of(&self, spec: &ParaSpec) -> ParaSpec {
-        let (around, columns, stays) = (self.gaps.clone(), self.columns.clone(), self.stays.clone());
-        ParaSpec { around, columns, stays, ..spec.clone() }
+        let mut out = spec.copy();
+        (out.around, out.columns, out.stays) = (self.gaps.clone(), self.columns.clone(), self.stays.clone());
+        out
     }
 }
 

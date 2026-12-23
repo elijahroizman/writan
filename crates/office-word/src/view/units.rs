@@ -633,8 +633,8 @@ impl UnitStream {
     }
 
     /// Changes the table of the row at unit `i` with `change`, given the row and where the table is
-    /// in the flow, and brings the units after it up to date, and the notes of all from unit `first` on.
-    /// With `new`, the row is one piece more.
+    /// in the flow, which answers whether it did. Then it brings the units after that up to date, and the
+    /// notes of all from unit `first` on. With `new`, the row is one piece more.
     #[allow(clippy::too_many_arguments)]
     fn change_row(
         &mut self,
@@ -643,7 +643,7 @@ impl UnitStream {
         (first, i): (usize, usize),
         ids: &HashMap<String, usize>,
         new: bool,
-        change: &mut dyn FnMut(&mut TableBox, usize, f64),
+        change: &mut dyn FnMut(&mut TableBox, usize, f64) -> bool,
     ) {
         let (k, at) = (self.units[i].block, self.units[i].top);
         let Some(r) = self.units[i].row else { return };
@@ -655,14 +655,17 @@ impl UnitStream {
         let flow = &mut sections[si].flow;
         let (was, y0) = (flow.blocks[k].bottom_y(), flow.blocks[k].top_y());
         let units = &mut self.units;
-        let mut rows = 0;
+        let mut rows = units.len();
         flow.blocks[k].each_table(&mut |t, dy, own| {
             let body = own.unwrap_or(body);
             let y = y0 + dy;
             if !holds(t, y, r, at) {
                 return true;
             }
-            change(t, r, y);
+            // (Most pages end between two rows of a long table, with nothing to move.)
+            if !change(t, r, y) {
+                return false;
+            }
             if new {
                 let rest = Unit { sub: units[i].sub + 1, notes: Vec::new(), ..units[i].clone() };
                 units.insert(i + 1, rest);
@@ -762,7 +765,10 @@ impl UnitStream {
             }
         }
         let Some(end) = cut else { return false };
-        self.change_row(view, si, (room.first, i), ids, true, &mut |t, r, y| t.cut_row(r, unit.top - y, end, end, forced));
+        self.change_row(view, si, (room.first, i), ids, true, &mut |t, r, y| {
+            t.cut_row(r, unit.top - y, end, end, forced);
+            true
+        });
         true
     }
 
@@ -773,9 +779,7 @@ impl UnitStream {
         if let Some(at) = self.units.get(i).filter(|u| u.row.is_some()).map(|u| u.top) {
             self.change_row(view, si, (first, i), ids, false, &mut |t, r, y| {
                 // (A row that's cut there is dealt with.)
-                if at <= y + t.rows[r].y + 0.01 {
-                    t.cut_above(r, top - y);
-                }
+                at <= y + t.rows[r].y + 0.01 && t.cut_above(r, top - y)
             });
         }
     }
