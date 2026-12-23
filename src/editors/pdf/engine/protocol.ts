@@ -115,6 +115,8 @@ export interface Field {
   /** A list where several options can be selected at once. */
   multiple: boolean
   fontSize: number
+  /** Text fields: how many quarter turns clockwise its text is drawn at, on the page as shown. */
+  turns?: number
   options: { label: string; selected: boolean }[]
 }
 
