@@ -331,7 +331,9 @@ fn anchors(v: &mut WordView) -> usize {
 
 #[test]
 fn random_documents_keep_their_drawings_as_theyre_moved_and_edited() {
-    super::layout_tests::on_seeds((1..=150).flat_map(|s| [(s, false), (s, true)]).collect(), |seed, more| {
+    // (In the last one a box is two pages before the line its anchor is in.)
+    let seeds = (1..=150).flat_map(|s| [(s, false), (s, true)]).chain([(10343, true)]);
+    super::layout_tests::on_seeds(seeds.collect(), |seed, more| {
         let mut next = super::layout_tests::random(seed);
         let (bytes, paras) = super::layout_tests::random_document(&mut next, more, true);
         let mut host = FixedMeasurer::default();
