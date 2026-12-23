@@ -651,6 +651,7 @@ impl Drawer<'_, '_, '_> {
             .and_then(|w| super::wordart::draw(self.ctx, &flow, &w, space.w, space.h, &mut self.graphics.outlines))
             .filter(|_| self.caret.is_none_or(|(id, _)| id != f.id));
         // Where the lines with gradients are, which SmartArt doesn't have.
+        let dressed = !DIAGRAM && !self.graphics.looks.none();
         let mut lines = Lines::default();
         if let Some(bent) = bent {
             let animated = sctx.animated_text.contains(&f.id);
@@ -719,7 +720,7 @@ impl Drawer<'_, '_, '_> {
                 let (x, y) = (x + left, y - from.max(0.0));
                 let sink = &mut Sink { objects: &mut NoObjects, links: &links, out: &mut items };
                 display::paint_flow(self.ctx, &flow.flow, x, y, (from, to), sink);
-                if !DIAGRAM {
+                if dressed {
                     lines.flow(self.ctx, &flow.flow, x, y, (from, to));
                 }
             }
@@ -728,7 +729,7 @@ impl Drawer<'_, '_, '_> {
         if settings.upright {
             items = super::upright::stand(self.ctx, items);
         }
-        if !DIAGRAM {
+        if dressed {
             items = lines.fill(self.ctx, &self.graphics.looks, items);
         }
         let mirrored = b.mirrored();
@@ -751,6 +752,8 @@ impl Drawer<'_, '_, '_> {
         }
     }
 
+    // Out of what every frame runs, as `chart::draw` is.
+    #[inline(never)]
     fn table(&mut self, sctx: &SlideCtx<'_>, part: Option<&str>, t: &Table, b: &Boxed, out: &mut Vec<Item>) {
         let style = table_style::style_for(self.tables, t);
         let (part_of_styles, looks) = (self.tables.part.as_str(), &mut self.graphics.looks);
@@ -763,6 +766,9 @@ impl Drawer<'_, '_, '_> {
         let all = (f64::MIN, f64::MAX);
         let mut cells = RichCells { fills, found, b };
         display::paint_flow(self.ctx, &flow, 0.0, 0.0, all, &mut Sink { objects: &mut cells, links: &links, out: &mut items });
+        if self.graphics.looks.none() {
+            return out.extend(items);
+        }
         let mut lines = Lines::default();
         lines.flow(self.ctx, &flow, 0.0, 0.0, all);
         out.extend(lines.fill(self.ctx, &self.graphics.looks, items));
@@ -790,6 +796,7 @@ impl Drawer<'_, '_, '_> {
 
     /// Objects the model keeps whole (charts, diagrams, embedded objects): a SmartArt diagram's
     /// shapes, else their fallback picture if they have one, else a quiet box where they are.
+    #[inline(never)]
     fn raw(&mut self, sctx: &SlideCtx<'_>, part: Option<&str>, xml: &Element, b: &Boxed, out: &mut Vec<Item>) {
         let diagram = xml.path(ns::A, &["graphic", "graphicData"]).filter(|d| office_core::formats::diagram::is_diagram(d));
         if let (Some(data), Some(pkg), Some(part)) = (diagram, self.doc.package.as_ref(), part) {

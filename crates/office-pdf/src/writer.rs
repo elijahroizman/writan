@@ -114,6 +114,17 @@ pub(crate) struct PageDrawing {
     ink: Option<Ink>,
 }
 
+/// How a drawing of its own is put on the page.
+#[derive(Clone, Copy, PartialEq)]
+enum Group {
+    /// As if it were drawn there.
+    None,
+    /// As one picture.
+    Together,
+    /// In gray, for how solid something else is.
+    Mask,
+}
+
 /// A gradient as a pattern: its name, how solid it is, and what makes it more or less so along it.
 #[derive(Clone)]
 struct Ink {
@@ -150,6 +161,7 @@ pub(crate) struct Engine<'a> {
     images: HashMap<String, (Ref, u8)>,
     opacities: HashMap<(u32, u32), Ref>,
     ramps: HashMap<Vec<u32>, Ref>,
+    dots: HashMap<String, Ref>,
     pub fonts: Fonts<'a>,
     pub font_names: BTreeMap<usize, String>,
 }
@@ -169,6 +181,7 @@ impl<'a> Engine<'a> {
             images: HashMap::new(),
             opacities: HashMap::new(),
             ramps: HashMap::new(),
+            dots: HashMap::new(),
             fonts,
             font_names,
         }
@@ -603,16 +616,10 @@ impl<'a> Engine<'a> {
                                 let PaintItemInput::Rect { x, y, w, h, fill } = item else { continue };
                                 valid_coords([*x, *y, *w, *h])?;
                                 let Some(color) = visible(fill.as_deref().and_then(Color::parse)) else { continue };
+                                let tile = self.dots(drawing, d, color, size)?;
                                 let mut dots = PageDrawing::new(drawing.width, drawing.height)?;
-                                self.path_style(&mut dots, Some(color), None, 0., None);
-                                // Each square goes on a little over the next ones, with what they have there:
-                                // some viewers show a line between squares that only meet.
-                                for [right, down] in [[0., 0.], [size, 0.], [0., size], [size, size]] {
-                                    dots.content.save_state();
-                                    Matrix::translate(right, down).apply(&mut dots.content);
-                                    svg_path::path(&mut dots.content, d)?;
-                                    dots.content.fill_nonzero().restore_state();
-                                }
+                                dots.content.x_object(Name(b"D"));
+                                dots.xobjects.insert(tile, "D".into());
                                 self.fill_tiled(drawing, dots, [size; 2], size / 32., drawing.space.then_local(inner), [*x, *y, *w, *h])?;
                             }
                         }
@@ -624,7 +631,7 @@ impl<'a> Engine<'a> {
                             set_dash(&mut mask.content, dash.as_deref(), width);
                             svg_path::path(&mut mask.content, d)?;
                             mask.content.stroke();
-                            let mask = self.form(mask, [0., 0., *w, *h], true)?;
+                            let mask = self.form(mask, [0., 0., *w, *h], Group::Mask)?;
                             self.set_mask(drawing, mask);
                             self.draw_together(drawing, items, styles, specs, inner, [0., 0., *w, *h])?;
                         }
@@ -669,7 +676,7 @@ impl<'a> Engine<'a> {
         inner.space = transform.undone().unwrap_or(Matrix::IDENTITY);
         self.draw_items(&mut inner, items, styles, specs, transform)?;
         drawing.annots.append(&mut inner.annots);
-        let id = self.form(inner, rect, false)?;
+        let id = self.form(inner, rect, Group::Together)?;
         let name = drawing.xobjects.entry(id).or_insert_with(|| format!("Fm{}", id.get()));
         drawing.content.x_object(Name(name.as_bytes()));
         Ok(())
@@ -711,7 +718,30 @@ impl<'a> Engine<'a> {
         space.apply(&mut mask.content);
         mask.content.shading(Name(b"S"));
         mask.shadings.insert(shade, "S".into());
-        self.form(mask, rect, true).map(Some)
+        self.form(mask, rect, Group::Mask).map(Some)
+    }
+
+    /// One of a pattern's squares, `size` big. A deck's cells and shapes share a few, so each is written once.
+    fn dots(&mut self, page: &PageDrawing, d: &str, color: Color, size: f64) -> Result<Ref, String> {
+        let key = format!("{:?} {size} {d}", color.0);
+        if let Some(&id) = self.dots.get(&key) {
+            return Ok(id);
+        }
+        let mut dots = PageDrawing::new(page.width, page.height)?;
+        self.path_style(&mut dots, Some(color), None, 0., None);
+        // It goes on a little over the next ones, with what they have there: some viewers show a line
+        // between squares that only meet.
+        for [right, down] in [[0., 0.], [size, 0.], [0., size], [size, size]] {
+            dots.content.save_state();
+            Matrix::translate(right, down).apply(&mut dots.content);
+            svg_path::path(&mut dots.content, d)?;
+            dots.content.fill_nonzero().restore_state();
+        }
+        let id = self.form(dots, [0., 0., size * 1.05, size * 1.05], Group::None)?;
+        if self.dots.len() < MAX_SHARED {
+            self.dots.insert(key, id);
+        }
+        Ok(id)
     }
 
     /// Fills `rect` with `tile`, `size` big and reaching `over` the next ones, repeated from where `at`
@@ -802,8 +832,8 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 
-    /// A drawing as a picture of its own, showing what's in `rect`. In `gray`, it's one to mask with.
-    fn form(&mut self, drawing: PageDrawing, [x, y, w, h]: [f64; 4], gray: bool) -> Result<Ref, String> {
+    /// A drawing as a picture of its own, showing what's in `rect`.
+    fn form(&mut self, drawing: PageDrawing, [x, y, w, h]: [f64; 4], group: Group) -> Result<Ref, String> {
         let id = self.next.bump();
         let data = flate(&drawing.content.finish())?;
         let mut form = self.pdf.form_xobject(id, &data);
@@ -816,14 +846,16 @@ impl<'a> Engine<'a> {
         resources.shadings().pairs(drawing.shadings.iter().map(|(&id, name)| (Name(name.as_bytes()), id)));
         resources.patterns().pairs(drawing.patterns.iter().map(|(&id, name)| (Name(name.as_bytes()), id)));
         resources.finish();
-        let mut group = form.group();
-        group.transparency().isolated(true);
-        if gray {
-            group.color_space().device_gray();
-        } else {
-            group.color_space().device_rgb();
+        if group != Group::None {
+            let mut attributes = form.group();
+            attributes.transparency().isolated(true);
+            if group == Group::Mask {
+                attributes.color_space().device_gray();
+            } else {
+                attributes.color_space().device_rgb();
+            }
+            attributes.finish();
         }
-        group.finish();
         form.finish();
         Ok(id)
     }
@@ -919,7 +951,7 @@ impl<'a> Engine<'a> {
             .functions(functions.iter().copied())
             .bounds(segments[..segments.len() - 1].iter().map(|s| s.0))
             .encode(functions.iter().flat_map(|_| [0., 1.]));
-        if self.ramps.len() < MAX_RAMPS {
+        if self.ramps.len() < MAX_SHARED {
             self.ramps.insert(key, function);
         }
         function
@@ -942,8 +974,8 @@ fn placed(gradient: &Gradient, [x, y, w, h]: [f64; 4]) -> (Matrix, [f64; 4]) {
     }
 }
 
-/// The most gradients kept to use again. One past that is written again each time.
-const MAX_RAMPS: usize = 1024;
+/// The most gradients, and the most patterns, kept to use again. One past that is written again each time.
+const MAX_SHARED: usize = 1024;
 
 const MAX_COORD: f64 = 1e12;
 

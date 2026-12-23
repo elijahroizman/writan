@@ -65,3 +65,41 @@ export function recolorCanvas(ctx: Ctx, width: number, height: number, how: stri
     ctx.putImageData(part, 0, y)
   }
 }
+
+/**
+ * An opaque canvas's pixels as a PDF takes them without unpacking them (WDF1 in crates/office-pdf/src/image_pdf.rs):
+ * a size, how many channels there are (one for gray), and those compressed. Nothing for one with clear parts.
+ */
+export async function deflatedPixels(ctx: Ctx, width: number, height: number): Promise<Uint8Array | undefined> {
+  if (typeof CompressionStream === 'undefined') return undefined
+  const rows = Math.max(1, Math.floor(AT_ONCE / width))
+  const bands = Array.from({ length: Math.ceil(height / rows) }, (_, i) => () => ctx.getImageData(0, i * rows, width, Math.min(rows, height - i * rows)).data)
+  let gray = true
+  for (const band of bands) {
+    const px = band()
+    for (let i = 0; i < px.length; i += 4) {
+      if (px[i + 3] !== 255) return undefined
+      if (gray && (px[i] !== px[i + 1] || px[i] !== px[i + 2])) gray = false
+    }
+  }
+  const channels = gray ? 1 : 3
+  const stream = new CompressionStream('deflate')
+  const writer = stream.writable.getWriter()
+  const packed = new Response(stream.readable).arrayBuffer()
+  for (const band of bands) {
+    const px = band()
+    const out = new Uint8Array((px.length / 4) * channels)
+    for (let i = 0, o = 0; i < px.length; i += 4) for (let c = 0; c < channels; c++) out[o++] = px[i + c]
+    await writer.write(out)
+  }
+  await writer.close()
+  const data = new Uint8Array(await packed)
+  const strip = new Uint8Array(13 + data.length)
+  strip.set([0x57, 0x44, 0x46, 0x31])
+  const header = new DataView(strip.buffer)
+  header.setUint32(4, width, true)
+  header.setUint32(8, height, true)
+  strip[12] = channels
+  strip.set(data, 13)
+  return strip
+}

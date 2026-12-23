@@ -1122,10 +1122,10 @@ test('an equation’s paths are text on a dark page, a shape’s are a fill', ()
   assert.ok(out.includes(`<path d="M0 0" fill="${mapCss('#000000', 'fill', DARK)}"`), out)
 })
 
-const { recolorPixels, recoloredSize } = await load('lib/images/recolor.ts')
+const { deflatedPixels, recolorPixels, recoloredSize } = await load('lib/images/recolor.ts')
 const { mediaOf, pictureOf } = await load('engine/media.ts')
 
-test('recolors pictures as PowerPoint does', () => {
+test('recolors pictures as PowerPoint does', async () => {
   const shown = (how, ...px) => {
     const data = Uint8ClampedArray.from(px.flatMap((c) => [...c, 200]))
     recolorPixels(data, how)
@@ -1144,6 +1144,13 @@ test('recolors pictures as PowerPoint does', () => {
   assert.deepEqual(shown('duo,102030,FFFFFF', [0, 0, 0], [255, 255, 255], [128, 128, 128]), [[16, 32, 48], [255, 255, 255], [136, 144, 152]])
   assert.deepEqual(shown('newer,1', [1, 2, 3]), [[1, 2, 3]])
   assert.deepEqual([recoloredSize(300, 200), recoloredSize(8192, 4096)], [{ width: 300, height: 200 }, { width: 2896, height: 1448 }])
+  // For a PDF, an opaque one is only its channels: one when it's gray.
+  const canvas = (...px) => ({ getImageData: (_, y, w, h) => ({ data: Uint8ClampedArray.from(px.flat()).subarray(y * w * 4, (y + h) * w * 4) }) })
+  const strip = await deflatedPixels(canvas([9, 9, 9, 255], [7, 7, 7, 255]), 1, 2)
+  assert.deepEqual([...strip.subarray(0, 13)], [...Buffer.from('WDF1'), 1, 0, 0, 0, 2, 0, 0, 0, 1])
+  assert.deepEqual([...inflateSync(strip.subarray(13))], [9, 7])
+  assert.deepEqual([...inflateSync((await deflatedPixels(canvas([9, 8, 7, 255]), 1, 1)).subarray(13))], [9, 8, 7])
+  assert.equal(await deflatedPixels(canvas([9, 9, 9, 254]), 1, 1), undefined)
   const id = mediaOf({ t: 'image', media: 'recolor:gray;lum,18,0|ppt/media/a|b.png' })
   assert.deepEqual([pictureOf(id), pictureOf('a|b')], [{ id: 'ppt/media/a|b.png', recolor: 'gray;lum,18,0' }, { id: 'a|b' }])
 })

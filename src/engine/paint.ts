@@ -638,8 +638,10 @@ export class MediaCache {
   }
 
   private convert(id: string, m: { bytes: Uint8Array; type: string }, recolor?: string) {
-    const job = import('../lib/images/decode')
-      .then(({ recolorPicture, webPicture }) => (recolor ? recolorPicture(m.bytes, m.type, recolor) : webPicture(m.bytes, m.type)))
+    // A recolored one takes the page's thread a few milliseconds, which the slides being drawn need first.
+    const turn = recolor && typeof requestIdleCallback === 'function' ? new Promise((done) => requestIdleCallback(done, { timeout: 200 })) : null
+    const job = Promise.all([import('../lib/images/decode'), turn])
+      .then(([{ recolorPicture, webPicture }]) => (recolor ? recolorPicture(m.bytes, m.type, recolor) : webPicture(m.bytes, m.type)))
       .catch(() => null)
       .then((shown) => {
         if (this.disposed || this.converted.get(id) !== job) return

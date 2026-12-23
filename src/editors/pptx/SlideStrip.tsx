@@ -138,9 +138,20 @@ export const SlideStrip = memo(function SlideStrip({
 
   useEffect(() => () => dragCleanupRef.current?.(), [])
 
+  // The slide itself and the thumbnails in view show first, then the ones just past them are drawn.
+  const [overscan, setOverscan] = useState(0)
+  useEffect(() => {
+    let timer = 0
+    const raf = requestAnimationFrame(() => (timer = window.setTimeout(() => setOverscan(OVERSCAN), 0)))
+    return () => {
+      cancelAnimationFrame(raf)
+      clearTimeout(timer)
+    }
+  }, [])
+
   const count = slides.length
-  const rawStart = count ? Math.floor(Math.max(0, view.top - LIST_PAD_TOP) / stride) - OVERSCAN : 0
-  const rawEnd = count ? Math.ceil(Math.max(0, view.top + view.height - LIST_PAD_TOP) / stride) + OVERSCAN : -1
+  const rawStart = count ? Math.floor(Math.max(0, view.top - LIST_PAD_TOP) / stride) - overscan : 0
+  const rawEnd = count ? Math.ceil(Math.max(0, view.top + view.height - LIST_PAD_TOP) / stride) + overscan : -1
   const start = count ? Math.max(0, Math.min(count - 1, rawStart)) : 0
   const end = count ? Math.max(start, Math.min(count - 1, rawEnd)) : -1
   const paddingTop = LIST_PAD_TOP + start * stride

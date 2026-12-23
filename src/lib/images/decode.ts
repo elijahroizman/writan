@@ -7,7 +7,7 @@
 
 import { isVector, needsWebPicture, PICTURE_MIME, pictureFormat, rasterDimensions, type PictureFormat } from './formats'
 import { callMediaWorker } from './mediaClient'
-import { MAX_PIXELS, recolorCanvas, recoloredSize } from './recolor'
+import { deflatedPixels, MAX_PIXELS, recolorCanvas, recoloredSize } from './recolor'
 
 /** The picture as the web view shows it, drawn once it has decoded. */
 async function withImage<T>(bytes: Uint8Array, type: string, use: (img: HTMLImageElement) => T): Promise<T> {
@@ -225,8 +225,11 @@ export async function toPngOrJpeg(bytes: Uint8Array, hint = ''): Promise<{ bytes
   }
 }
 
-/** The picture recolored as `how` says (recolor.ts), as a PNG or, for an opaque photo, a JPEG. */
-export async function recolorPicture(bytes: Uint8Array, hint: string, how: string, signal?: AbortSignal): Promise<{ bytes: Uint8Array; type: string }> {
+/**
+ * The picture recolored as `how` says (recolor.ts), as a PNG or, for an opaque photo, a JPEG. `pdf` gives an
+ * opaque picture that isn't a photo as `deflatedPixels` does.
+ */
+export async function recolorPicture(bytes: Uint8Array, hint: string, how: string, pdf = false, signal?: AbortSignal): Promise<{ bytes: Uint8Array; type: string }> {
   const format = pictureFormat(bytes, hint)
   // Black and white has edges a JPEG blurs.
   const photo = !!format && PHOTO_FORMATS.has(format) && !how.includes('bi')
@@ -235,19 +238,22 @@ export async function recolorPicture(bytes: Uint8Array, hint: string, how: strin
   if (format && size && size.width * size.height <= SMALL_PIXELS && typeof OffscreenCanvas !== 'undefined') {
     // Quicker here than a worker is to start, which also takes 10 MB while it's there. An <img> and a
     // canvas of the page's would wait for its frames.
-    const small = await recolorSmall(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: PICTURE_MIME[format] }), how, photo).catch(() => null)
+    const small = await recolorSmall(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: PICTURE_MIME[format] }), how, photo, pdf).catch(() => null)
     signal?.throwIfAborted()
     if (small) return small
   } else if (format && size) {
     const copy = bytes.slice()
-    const done = await callMediaWorker({ kind: 'recolor', bytes: copy, mime: PICTURE_MIME[format], how, photo, ...size }, [copy.buffer], signal).catch(() => null)
+    const done = await callMediaWorker({ kind: 'recolor', bytes: copy, mime: PICTURE_MIME[format], how, photo, pdf, ...size }, [copy.buffer], signal).catch(() => null)
     signal?.throwIfAborted()
     if (done?.kind === 'recolor') return { bytes: done.bytes, type: done.mime }
   }
   // A drawing, a kind only Writan reads, or no canvas in the worker (an older WebKit).
   const canvas = await decodePicture(bytes, hint, { maxSize: size ? Math.max(size.width, size.height) : Math.sqrt(MAX_PIXELS), vectorSize: 1024 })
   try {
-    recolorCanvas(canvas.getContext('2d')!, canvas.width, canvas.height, how)
+    const ctx = canvas.getContext('2d')!
+    recolorCanvas(ctx, canvas.width, canvas.height, how)
+    const strip = pdf && !photo ? await deflatedPixels(ctx, canvas.width, canvas.height) : undefined
+    if (strip) return { bytes: strip, type: 'image/x-writan-deflate' }
     const type = photo && isOpaque(canvas) ? 'image/jpeg' : 'image/png'
     return { bytes: await encodeCanvas(canvas, type), type }
   } finally {
@@ -258,7 +264,7 @@ export async function recolorPicture(bytes: Uint8Array, hint: string, how: strin
 /** A recolored picture with no more pixels than this is made on the page: a few milliseconds' work. */
 const SMALL_PIXELS = 1 << 18
 
-async function recolorSmall(blob: Blob, how: string, photo: boolean): Promise<{ bytes: Uint8Array; type: string }> {
+async function recolorSmall(blob: Blob, how: string, photo: boolean, pdf: boolean): Promise<{ bytes: Uint8Array; type: string }> {
   const bitmap = await createImageBitmap(blob)
   const { width, height } = bitmap
   const canvas = new OffscreenCanvas(width, height)
@@ -266,6 +272,8 @@ async function recolorSmall(blob: Blob, how: string, photo: boolean): Promise<{ 
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!
     ctx.drawImage(bitmap, 0, 0)
     recolorCanvas(ctx, width, height, how)
+    const strip = pdf && !photo ? await deflatedPixels(ctx, width, height) : undefined
+    if (strip) return { bytes: strip, type: 'image/x-writan-deflate' }
     const type = photo && isOpaqueRgba(ctx.getImageData(0, 0, width, height).data) ? 'image/jpeg' : 'image/png'
     return { bytes: new Uint8Array(await (await canvas.convertToBlob({ type, quality: 0.92 })).arrayBuffer()), type }
   } finally {
