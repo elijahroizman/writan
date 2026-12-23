@@ -3056,7 +3056,7 @@ impl WordView {
         w.read.0.push(crate::Story { kind, part: part.clone(), blocks: vec![Block::Paragraph(Paragraph::default())] });
         w.headers.push(crate::Story { kind, part, blocks: vec![Block::Paragraph(Paragraph { mark, ..Default::default() })] });
         let story = w.headers.len() - 1;
-        self.assign_story_ids(StoryId::Story(story));
+        self.assign_story_ids(StoryId::Story(story), true);
         self.story_cache.clear();
         self.dirty = super::Dirty::Full;
         self.stale = true;

@@ -269,15 +269,16 @@ impl WordView {
     /// any still missing. Ids aren't content: this changes nothing undo or a shared copy sees.
     pub fn assign_para_ids(&mut self) {
         if let Body::Flow { blocks } = &mut self.doc.body {
-            repair_ids(blocks, 0);
+            repair_ids(blocks, 0, Ids::default());
         }
     }
 
     /// [`WordView::assign_para_ids`] for a header, footer or note: when it's made here, and for all
     /// of them when sharing starts, since undo finds paragraphs by their ids then. One that's as
     /// the file has it still counts as that, and isn't written for its ids alone.
-    pub(super) fn assign_story_ids(&mut self, story: StoryId) {
+    pub(super) fn assign_story_ids(&mut self, story: StoryId, new: bool) {
         let salt = self.id_salt(story, None);
+        let taken = if new { self.ids_in_part(story) } else { Ids::default() };
         let w = crate::word_mut(&mut self.doc);
         let (blocks, read) = match story {
             StoryId::Story(i) => (w.headers.get_mut(i).map(|s| &mut s.blocks), w.read.0.get_mut(i).map(|s| &mut s.blocks)),
@@ -286,11 +287,29 @@ impl WordView {
         };
         let Some(blocks) = blocks else { return };
         let read = read.filter(|r| crate::stories::unchanged(r, blocks));
-        if repair_ids(blocks, salt) {
+        if repair_ids(blocks, salt, taken) {
             if let Some(read) = read {
                 read.clone_from(blocks);
             }
         }
+    }
+
+    /// The ids in a story and, for a note, in the others of its kind: they're saved in one part, and a
+    /// new note can get the number one had before it was undone or saved.
+    fn ids_in_part(&self, story: StoryId) -> Ids {
+        let mut ids = Ids::with_capacity_and_hasher(self.blocks(story).len(), office_engine::FxBuildHasher);
+        let mut add = |blocks: &[Block]| {
+            for_each_para_ref(blocks, &mut |p| {
+                if let Some(id) = para_id(p).and_then(generated_id) {
+                    ids.insert(id);
+                }
+            })
+        };
+        match (story, crate::word(&self.doc)) {
+            (StoryId::Note(i), Some(w)) => w.notes.iter().filter(|n| n.kind == w.notes[i].kind).for_each(|n| add(&n.blocks)),
+            _ => add(self.blocks(story)),
+        }
+        ids
     }
 
     /// What ids made in `story` by the copy `client` start from: two stories, or two copies, can
@@ -320,6 +339,7 @@ impl WordView {
         // While shared, each copy makes ids of its own: two people can put paragraphs that say the
         // same in one place at once.
         let salt = self.id_salt(story, self.replica.as_ref().map(|r| r.client()));
+        let mut taken = self.ids_in_part(story);
         // (Not `blocks_mut`: ids change nothing that's drawn.)
         let blocks = match (story, &mut self.doc.body) {
             (StoryId::Body, Body::Flow { blocks }) => blocks,
@@ -327,12 +347,6 @@ impl WordView {
             (StoryId::Note(i), _) => &mut crate::word_mut(&mut self.doc).notes[i].blocks,
             _ => return,
         };
-        let mut taken = Ids::with_capacity_and_hasher(blocks.len(), office_engine::FxBuildHasher);
-        for_each_para_ref(blocks, &mut |p| {
-            if let Some(id) = para_id(p).and_then(generated_id) {
-                taken.insert(id);
-            }
-        });
         for i in 0..splices.len() {
             let (before, rest) = splices.split_at_mut(i);
             let s = &mut rest[0];
@@ -472,9 +486,8 @@ impl WordView {
 }
 
 /// Gives each paragraph in a story's `blocks` without an id, or with the id of one before it, an id
-/// of its own. Whether any needed one.
-fn repair_ids(blocks: &mut [Block], salt: u32) -> bool {
-    let mut taken = Ids::default();
+/// of its own, none of `taken`. Whether any needed one.
+fn repair_ids(blocks: &mut [Block], salt: u32, mut taken: Ids) -> bool {
     let mut other = HashSet::new();
     let mut repair = Vec::new();
     let mut index = 0u32;
@@ -672,6 +685,27 @@ mod tests {
         // Saving again changes none of them.
         let again: Vec<_> = paragraph_states(&v.save().unwrap()).unwrap().into_iter().map(|(id, _)| id).collect();
         assert_eq!(again, ids);
+    }
+
+    /// A note made here can get the number another had before it was undone or saved.
+    #[test]
+    fn two_notes_never_have_one_id() {
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        let mut v = WordView::open(&doc_bytes(&["One"])).unwrap();
+        let note = |v: &mut WordView, host: &mut dyn office_engine::measure::Measurer| {
+            v.story = StoryId::Body;
+            v.set_selection(Selection::caret(Pos::new(Path::top(0), 3)));
+            assert!(v.insert_note(host, crate::NoteKind::Footnote));
+            v.enter();
+        };
+        note(&mut v, &mut host);
+        while v.undo() {}
+        note(&mut v, &mut host);
+        let mut v = WordView::open(&v.save().unwrap()).unwrap();
+        note(&mut v, &mut host);
+        let ids: Vec<_> = crate::word(&v.doc).unwrap().notes.iter().flat_map(|n| body_paras(&n.blocks)).map(|(_, p)| para_id(p)).collect();
+        assert_eq!(ids.len(), 4);
+        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 4, "{ids:?}");
     }
 
     #[test]

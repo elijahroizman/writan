@@ -406,7 +406,7 @@ impl WordView {
         let notes = &mut word_mut(&mut self.doc).notes;
         notes.push(Note { kind, id: id.to_string(), blocks });
         let note = notes.len() - 1;
-        self.assign_story_ids(StoryId::Note(note));
+        self.assign_story_ids(StoryId::Note(note), true);
         note
     }
 
