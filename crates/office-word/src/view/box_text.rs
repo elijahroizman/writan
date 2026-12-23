@@ -369,10 +369,10 @@ impl WordView {
         let part = drawings::story_part(&self.doc, story)?;
         let fields = self.shown_on(page, if let StoryId::Story(i) = story { Some(i) } else { None });
         let fields = fields.fields();
-        let WordView { doc, extras, cache, specs, boxes, measure, styles, .. } = self;
+        let WordView { doc, extras, cache, specs, boxes, drawn, measure, styles, .. } = self;
         let blocks = drawings::story_blocks(doc, story);
         let Inline::Raw { xml } = pos::para(blocks, &id.path)?.content.get(id.inline)? else { return None };
-        let mut shapes = Shapes::new(doc, extras, cache, specs, boxes, page, fields);
+        let mut shapes = Shapes::new(doc, extras, cache, specs, boxes, drawn, page, fields);
         let mut areas = shapes.areas(&mut Ctx { host, measure, styles }, &part, blocks, xml, id.nth);
         areas.iter_mut().for_each(|a| a.turn = a.turn.moved(x, y));
         Some((page, areas, shown))

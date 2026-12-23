@@ -300,6 +300,8 @@ pub struct WordView {
     pub(crate) specs: resolve::SpecCache,
     /// The text boxes laid out for painting, until the next change.
     boxes: drawings::BoxCache,
+    /// Charts and SmartArt as last drawn, until the fonts change: edits don't reach them.
+    drawn: office_slides::view::Graphics,
     pub(crate) story_cache: StoryCache,
     pub(crate) sections: Vec<SectionFlow>,
     pub(crate) pages: Vec<Page>,
@@ -895,6 +897,7 @@ impl WordView {
             cache: Cache::new(),
             specs: Default::default(),
             boxes: Default::default(),
+            drawn: Default::default(),
             story_cache: StoryCache::default(),
             sections: Vec::new(),
             pages: Vec::new(),
@@ -1661,6 +1664,7 @@ impl WordView {
     /// A font finished loading: measure everything again.
     pub fn fonts_changed(&mut self) {
         self.measure.clear();
+        self.drawn = Default::default();
         self.cache.clear();
         self.specs.clear();
         self.story_cache.clear();
@@ -1851,10 +1855,10 @@ impl WordView {
         let links = |_: &Path, _: u32| None;
         let shown = self.shown_on(page, None);
         let fields = shown.fields();
-        let WordView { doc, measure, styles, specs, extras, cache, boxes, .. } = self;
+        let WordView { doc, measure, styles, specs, extras, cache, boxes, drawn, .. } = self;
         for (slice, cached) in flows {
             let blocks = word(doc).and_then(|w| w.notes.get(slice.note)).map(|n| n.blocks.as_slice()).unwrap_or(&[]);
-            let mut shapes = drawings::Shapes::new(doc, extras, cache, specs, boxes, page, fields);
+            let mut shapes = drawings::Shapes::new(doc, extras, cache, specs, boxes, drawn, page, fields);
             let mut objects = PageObjects { doc, story: StoryId::Note(slice.note), part: None, shapes: &mut shapes };
             let mut ctx = Ctx { host, measure, styles };
             display::paint_flow(
@@ -1903,8 +1907,8 @@ impl WordView {
             // (Asked for by its boxes too, which the flow doesn't hold.)
             let shown = self.shown_on(page, Some(story));
             let fields = shown.fields();
-            let WordView { doc, extras, cache, specs, boxes, measure, styles, .. } = &mut *self;
-            let mut shapes = drawings::Shapes::new(doc, extras, cache, specs, boxes, page, fields);
+            let WordView { doc, extras, cache, specs, boxes, drawn, measure, styles, .. } = &mut *self;
+            let mut shapes = drawings::Shapes::new(doc, extras, cache, specs, boxes, drawn, page, fields);
             let mut ctx = Ctx { host, measure, styles };
             let blocks = word(doc).and_then(|w| w.headers.get(story)).map_or(&[][..], |s| &s.blocks);
             let mut floating = drawings::Floating::new(&mut shapes, &p, section, None, StoryId::Story(story));
@@ -1939,14 +1943,14 @@ impl WordView {
         }
         let hide_markup = self.specs.hide_markup;
         let fields = shown.fields();
-        let WordView { doc, extras, cache, specs, boxes, measure, styles, sections, .. } = &mut *self;
+        let WordView { doc, extras, cache, specs, boxes, drawn, measure, styles, sections, .. } = &mut *self;
         let blocks = match &doc.body {
             Body::Flow { blocks } => blocks.as_slice(),
             _ => &[],
         };
         let links = |path: &Path, offset: u32| link_at(blocks, path, offset);
         let mut ctx = Ctx { host, measure, styles };
-        let mut shapes = drawings::Shapes::new(doc, extras, cache, specs, boxes, page, fields);
+        let mut shapes = drawings::Shapes::new(doc, extras, cache, specs, boxes, drawn, page, fields);
         let mut foreground = Vec::new();
         for part in p.parts() {
             let sf = &sections[part.section];

@@ -38,6 +38,7 @@ pub use draw::{paint_chart, paint_diagram, paint_shape, Boxed, ShapeArt};
 pub use effects::Cast;
 pub use elements::{Element, SlideInfo};
 pub use fills::{through, Area, SizeOf};
+pub use graphics::Graphics;
 pub use text::Body as ShapeText;
 
 /// Text being edited in a frame: which frame (and table cell), and the selection in its text.

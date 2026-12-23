@@ -16,6 +16,7 @@ use office_engine::pos::Path;
 use super::art::{Art, ArtSet};
 use super::effects;
 use super::fills::{self, Area, SizeOf};
+use super::graphics::Graphics;
 use super::table_style::{self, TableStyles};
 use super::text::{self, emu_px, Body, Cascade, Paint, TextFlow};
 
@@ -100,7 +101,7 @@ pub struct Drawer<'a, 'b, 'c> {
     pub tables: &'a TableStyles,
     pub ctx: &'b mut Ctx<'c>,
     pub cache: &'b mut flow::Cache,
-    pub(super) graphics: &'b mut super::graphics::Graphics,
+    pub(super) graphics: &'b mut Graphics,
     /// The frame and paragraph the caret is in while editing: an empty paragraph there shows its
     /// bullet, as PowerPoint does.
     pub caret: Option<(u32, u32)>,
@@ -630,14 +631,14 @@ fn object_preview(pkg: &Package, part: &str, frame: &Element) -> Option<String> 
 pub fn paint_diagram(
     doc: &Document,
     ctx: &mut Ctx,
+    graphics: &mut Graphics,
     part: &str,
     graphic_data: &Element,
     size: (office_core::units::Emu, office_core::units::Emu),
-    w: f64,
-    h: f64,
+    (w, h): (f64, f64),
 ) -> Vec<Item> {
     let Some(pkg) = doc.package.as_ref() else { return Vec::new() };
-    let frames = office_core::formats::pptx::diagram_frames(pkg, part, graphic_data, size);
+    let frames = graphics.diagram(pkg, part, graphic_data, size);
     let mut out = Vec::new();
     if frames.is_empty() {
         return out;
@@ -645,7 +646,7 @@ pub fn paint_diagram(
     let (art, tables, mut cache) = (ArtSet { parts: Default::default() }, TableStyles::default(), flow::Cache::new());
     let slide = Slide::default();
     let sctx = SlideCtx::new(doc, &art, &slide);
-    let mut d = Drawer { doc, art: &art, tables: &tables, ctx, cache: &mut cache, graphics: &mut Default::default(), caret: None };
+    let mut d = Drawer { doc, art: &art, tables: &tables, ctx, cache: &mut cache, graphics, caret: None };
     d.diagram(&sctx, Some(part), &frames, size, &Boxed { w, h, ..Default::default() }, &mut out);
     out
 }
@@ -653,10 +654,19 @@ pub fn paint_diagram(
 /// Draws the chart in `target`, a part of `doc`'s package, `w` by `h` pixels big at the origin.
 /// `has_picture` says the document has a picture of it to fall back on. For documents other than
 /// presentations.
-pub fn paint_chart(doc: &Document, ctx: &mut Ctx, target: &str, has_picture: bool, w: f64, h: f64) -> Option<Item> {
+pub fn paint_chart(
+    doc: &Document,
+    ctx: &mut Ctx,
+    graphics: &mut Graphics,
+    target: &str,
+    has_picture: bool,
+    w: f64,
+    h: f64,
+) -> Option<Item> {
     let (art, slide) = (ArtSet { parts: Default::default() }, Slide::default());
     let sctx = SlideCtx::new(doc, &art, &slide);
-    super::chart::draw(ctx, doc, &sctx.paint, target, &[], has_picture, Boxed { w, h, ..Default::default() })
+    let b = Boxed { w, h, ..Default::default() };
+    graphics.chart(&sctx, target, &[], has_picture, b, || super::chart::draw(ctx, doc, &sctx.paint, target, &[], has_picture, b))
 }
 
 /// A shape drawn on its own: its outline and fill at the origin, and what its text needs.

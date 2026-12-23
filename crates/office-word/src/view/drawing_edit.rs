@@ -273,9 +273,9 @@ impl WordView {
         };
         let shown = self.shown_on(page, None);
         let fields = shown.fields();
-        let (which, WordView { doc, extras, cache, specs, boxes, measure, styles, sections, .. }) = (self.story, &mut *self);
+        let (which, WordView { doc, extras, cache, specs, boxes, drawn, measure, styles, sections, .. }) = (self.story, &mut *self);
         let mut ctx = office_engine::para::Ctx { host, measure, styles };
-        let mut shapes = Shapes::new(doc, extras, cache, specs, boxes, page, fields);
+        let mut shapes = Shapes::new(doc, extras, cache, specs, boxes, drawn, page, fields);
         let all = (f64::MIN, f64::MAX);
         let mut out = Vec::new();
         if let (Some((flow, at)), StoryId::Story(i)) = (story, which) {

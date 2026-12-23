@@ -23,7 +23,7 @@ use office_engine::para::{x_in_line, Band, Ctx, Float, FragKind};
 use office_engine::pos::Path;
 use office_engine::style::TextStyle;
 use office_engine::{pos, text};
-use office_slides::view::{Area, Cast, ShapeArt, ShapeText};
+use office_slides::view::{Area, Cast, Graphics, ShapeArt, ShapeText};
 
 use super::box_text::{TextArea, Turn};
 use super::drawing_edit::DrawingId;
@@ -524,6 +524,7 @@ pub(super) struct Shapes<'a> {
     pub cache: &'a mut flow::Cache,
     pub specs: &'a mut SpecCache,
     pub boxes: &'a mut BoxCache,
+    pub drawn: &'a mut Graphics,
     /// The page being drawn, by index, and what fields show there.
     pub page: usize,
     pub fields: PageFields<'a>,
@@ -550,16 +551,18 @@ fn group(items: Vec<Item>, w: f64, h: f64, rot: f64, (fh, fv): (bool, bool)) -> 
 }
 
 impl<'a> Shapes<'a> {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         doc: &'a Document,
         extras: &'a Extras,
         cache: &'a mut flow::Cache,
         specs: &'a mut SpecCache,
         boxes: &'a mut BoxCache,
+        drawn: &'a mut Graphics,
         page: usize,
         fields: PageFields<'a>,
     ) -> Self {
-        Shapes { doc, extras, cache, specs, boxes, page, fields, height: 0.0, areas: None }
+        Shapes { doc, extras, cache, specs, boxes, drawn, page, fields, height: 0.0, areas: None }
     }
 
     /// Where the texts of the `nth` drawing in some markup are, with the drawing's top left at the origin.
@@ -597,14 +600,14 @@ impl<'a> Shapes<'a> {
         let (w, h) = (emu_px(size.0), emu_px(size.1));
         let Some(data) = drawing.path(ns::A, &["graphic", "graphicData"]) else { return Vec::new() };
         if diagram::is_diagram(data) {
-            return on_demand::diagram(self.doc, ctx, part, data, size, w, h);
+            return on_demand::diagram(self.doc, ctx, self.drawn, part, data, size, (w, h));
         }
         self.height = h;
         let shown = data.elements().find_map(|e| match e.local.as_str() {
             "pic" => self.picture(ctx, part, e, w, h),
             "wsp" => on_demand::shape(self, ctx, part, story, e, (w, h), kept),
             "wgp" | "wpc" => Some(self.group(ctx, part, story, e, (w, h), kept)),
-            "chart" => on_demand::chart(self.doc, ctx, part, data, w, h),
+            "chart" => on_demand::chart(self.doc, ctx, self.drawn, part, data, w, h),
             _ => None,
         });
         shown.unwrap_or_else(|| placeholder(w, h))
@@ -637,7 +640,7 @@ impl<'a> Shapes<'a> {
                 "grpSp" => Some(self.group(ctx, part, story, child, (cw, ch), kept)),
                 "graphicFrame" => child
                     .path(ns::A, &["graphic", "graphicData"])
-                    .and_then(|data| on_demand::chart(self.doc, ctx, part, data, cw, ch))
+                    .and_then(|data| on_demand::chart(self.doc, ctx, self.drawn, part, data, cw, ch))
                     .or_else(|| Some(placeholder(cw, ch))),
                 _ => continue,
             };
