@@ -594,34 +594,48 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     void perform(move(to), move(from))
   }
 
-  /** Add pages with `add` (which returns the new page list and where the new pages are); undo deletes them. */
+  /**
+   * Add pages with `add` (which returns the new page list and where the new pages are). Undo deletes
+   * them, and redo brings those same pages back, with what was filled in on them.
+   */
   const addPages = (add: () => Promise<{ pages: PageInfo[]; at: number; count: number; wal?: () => void }>) => {
     let added: number[] = []
-    const doIt = async () => {
-      const r = await add()
-      setDocPages(r.pages)
-      added = r.pages.slice(r.at, r.at + r.count).map((p) => p.key)
-      if (r.wal) r.wal()
-      else walRef.current.invalidate()
-      goToKey(added[0])
-    }
-    void perform(doIt, async () => {
-      const indices = added.map(indexOfKey).filter((i) => i >= 0).sort((a, b) => a - b)
-      setDocPages((await call((s) => s.engine.call('deletePages', [added]))).pages)
-      if (indices.length === added.length && indices.length > 0) walRef.current.record({ t: 'deletePages', indices })
-      else walRef.current.invalidate()
-    })
+    let at: number[] = []
+    let token = 0
+    void perform(
+      async () => {
+        const r = await add()
+        setDocPages(r.pages)
+        added = r.pages.slice(r.at, r.at + r.count).map((p) => p.key)
+        if (r.wal) r.wal()
+        else walRef.current.invalidate()
+        goToKey(added[0])
+      },
+      async () => {
+        at = added.map(indexOfKey).filter((i) => i >= 0).sort((a, b) => a - b)
+        const r = await call((s) => s.engine.call('deletePages', [added]))
+        token = r.token
+        setDocPages(r.pages)
+        if (at.length === added.length && at.length > 0) walRef.current.record({ t: 'deletePages', indices: at })
+        else walRef.current.invalidate()
+      },
+      async () => {
+        const restored = await call((s) => s.engine.call('restorePages', [token]))
+        setDocPages(restored)
+        // They come from the engine's copies of deleted pages, which a recovered document doesn't have.
+        walRef.current.invalidate()
+        added = at.map((i) => restored[i].key)
+        goToKey(added[0])
+      },
+    )
   }
 
   const duplicatePage = (index: number) => {
     const key = keyAt(index)
-    // Redo gives the copy's form fields the names they had: a save since may have them.
-    let names: Record<string, string> | undefined
     addPages(async () => {
       const pageIdx = indexOfKey(key)
-      const copy = await call((s) => s.engine.call('duplicate', [key, names]))
+      const copy = await call((s) => s.engine.call('duplicate', [key]))
       const p = copy.pages
-      names = copy.names
       return {
         pages: p,
         at: p.findIndex((x) => x.key === key) + 1,

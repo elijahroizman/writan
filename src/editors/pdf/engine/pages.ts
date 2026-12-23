@@ -608,7 +608,8 @@ export async function pagesRemoved(bytes: Uint8Array, { removed, restored, opene
       if (moved.size) retargetNames(p, names, moved, crypt, updates)
       if (outline) pruneOutline(p, dead, moved, names, crypt.plain, updates)
     }
-    if (dead.size) pruneFields(p, new Set([...dead].flatMap((n) => removed.get(n) ?? [])), updates)
+    // Also of a page that came back, whose fields are new objects (adoptFields).
+    if (dead.size || moved.size) pruneFields(p, new Set([...dead, ...moved.keys()].flatMap((n) => removed.get(n) ?? [])), updates)
     relabel(p, opened, restored, live, crypt, updates)
     if (!updates.size) return bytes
     const dicts = [...updates].map(([num, d]) => ({ at: p.dictOf(num), text: d.text }))
