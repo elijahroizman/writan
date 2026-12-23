@@ -803,6 +803,13 @@ impl UnitStream {
         s.placed = s.known.clone();
     }
 
+    /// Forgets what filling a page that's done now found out about blocks that go on the next, from `at` on.
+    pub(super) fn done(&mut self, at: (usize, usize)) {
+        if let Some(s) = &mut self.sheet {
+            s.narrow.retain(|n| (n.0, 1) <= at);
+        }
+    }
+
     /// Fills the page again, with what's known of it now.
     pub(super) fn fill_again(&mut self) {
         let Some(s) = &mut self.sheet else { return };
