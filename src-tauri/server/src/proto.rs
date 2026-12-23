@@ -13,8 +13,7 @@ use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// The protocol's number, in `Hello`. A paired computer from before `Open` and `Save` sends none,
-/// one before `SameFile`
-/// sends 2, and one before `Documents` sends 3.
+/// one before `SameFile` sends 2, and one before `Documents` sends 3.
 pub const PROTO: u32 = 4;
 
 /// A request's JSON is at most this long.

@@ -56,9 +56,9 @@ const init = ({ id, docx }) => {
         remote.allFolders = args.all
         return { name: 'prodesk', allFolders: remote.allFolders, folders: [], machines: [{ id, name: 'bbb', kind: 'paired', bothWays: true }], letIn: [{ id, name: 'bbb', kind: 'paired', bothWays: true }] }
       case 'remote_folders':
-        return [{ name: 'reports', path: `remote:${id}:/home/eli/reports` }]
+        return ['reports', ...(remote.two ? ['plans'] : [])].map((name) => ({ name, path: `remote:${id}:/home/eli/${name}` }))
       case 'remote_documents':
-        return ['notes.md', 'plan.docx'].map((name) => ({ path: `remote:${id}:/home/eli/reports/${name}`, modifiedMs: 0 }))
+        return ['notes.md', '2026/plan.docx'].map((name) => ({ path: `${args.root}/${name}`, modifiedMs: Date.now() }))
       case 'remote_pair_show':
         remote.pairing = args.events
         remote.showing = args.showing
@@ -124,9 +124,18 @@ try {
   const button = page.getByRole('button', { name: 'Open from another computer…' })
   await button.waitFor()
   check('with no folder open there’s no sidebar', (await page.locator('.explorer').count()) === 0)
-  await button.click()
   const from = page.getByRole('dialog', { name: 'Open from another computer' })
-  await from.getByRole('button', { name: 'plan.docx' }).waitFor()
+  await page.evaluate(() => (window.__remote.two = true))
+  await button.click()
+  await from.getByRole('textbox').fill('home')
+  await from.getByText('No documents match').waitFor()
+  await from.getByRole('textbox').fill('plan.docx')
+  const details = await from.locator('.open-from-detail').allTextContents()
+  check('with several shared folders, a document’s folder starts with its shared one', details.join() === 'reports/2026,plans/2026', details.join())
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => (window.__remote.two = false))
+  await button.click()
+  await from.getByRole('button', { name: /^plan\.docx$/ }).waitFor()
   check('it starts in the only folder the paired computer shares', (await from.getByRole('tab', { name: 'bbb' }).count()) === 1 && (await from.textContent()).includes('notes.md'))
   await from.getByRole('button', { name: 'Open this folder' }).click()
   const head = page.locator('.explorer-head .title').first()

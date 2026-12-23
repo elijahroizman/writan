@@ -8,9 +8,9 @@ import { ChevronLeft, ChevronRight, Folder, Plus, Search } from 'lucide-react'
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { matchFiles, OPENABLE, relativeDir } from '../lib/folderFiles'
 import { kindFromPath } from '../lib/kinds'
-import { basename, type DirEntry, listDir, tildify } from '../lib/platform'
+import { basename, type DirEntry, dirname, listDir, tildify } from '../lib/platform'
 import { relativeTime } from '../lib/relativeTime'
-import { isOthersHome, type Machine, machineFolders, parseRemotePath, type RemoteDocument, remoteDocuments, useRemote } from '../lib/remote'
+import { isOffline, isOthersHome, type Machine, machineFolders, parseRemotePath, type RemoteDocument, remoteDocuments, useRemote } from '../lib/remote'
 import { retryServer, useServers } from '../lib/servers'
 import { useFolder } from '../state/folder'
 import { openFrom, showAddServer, useServersOn } from '../state/servers'
@@ -60,18 +60,20 @@ async function look(machine: Machine, path: string | null): Promise<Place> {
   if (machine.kind === 'ssh') await retryServer(machine.id)
   const shared = path ? [] : (await machineFolders(machine.id)).map((f): DirEntry => ({ ...f, isDir: true }))
   const at = path ?? (shared.length === 1 ? shared[0].path : null)
-  const [entries, documents] = await Promise.all([
+  const [entries, found] = await Promise.all([
     at ? listDir(at, true) : shared,
-    Promise.all((at ? [at] : shared.map((f) => f.path)).map((root) => remoteDocuments(root, OPENABLE))).then((all) => all.flat(), () => null),
+    Promise.all((at ? [at] : shared.map((f) => f.path)).map((root) => remoteDocuments(root, OPENABLE).catch(() => null))),
   ])
-  return { path: at, entries, documents }
+  const documents = found.some((f) => f) ? found.flatMap((f) => f ?? []) : null
+  // A paired computer answers with links resolved, so what's in a linked folder has another path than was asked for.
+  return { path: at && entries.length ? dirname(entries[0].path) : at, entries, documents }
 }
 
 function Browse({ machine }: { machine: Machine }) {
   /** The folders gone into, from where the computer starts. */
   const [into, setInto] = useState<string[]>([])
   const [place, setPlace] = useState<Place | null>(null)
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState<{ away: boolean; why: string } | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [query, setQuery] = useState('')
   const [all, setAll] = useState(false)
@@ -83,20 +85,20 @@ function Browse({ machine }: { machine: Machine }) {
   useEffect(() => {
     let live = true
     setPlace(null)
-    setFailed(false)
+    setFailed(null)
     look(machine, folder).then(
       (p) => live && setPlace(p),
-      () => live && setFailed(true),
+      (err) => live && setFailed({ away: isOffline(err), why: String((err as Error)?.message ?? err) }),
     )
     return () => {
       live = false
     }
   }, [machine, folder, attempt])
-  // It came back by itself.
-  const online = server?.state === 'online'
+  // It came back by itself. A folder it wouldn't open stays refused.
+  const back = !!failed?.away && server?.state === 'online'
   useEffect(() => {
-    if (online && failed) setAttempt((n) => n + 1)
-  }, [online, failed])
+    if (back) setAttempt((n) => n + 1)
+  }, [back])
 
   const go = (next: string[]) => {
     setInto(next)
@@ -114,7 +116,10 @@ function Browse({ machine }: { machine: Machine }) {
   const { recent, folders, others, files, dirs } = useMemo(() => sort(place), [place])
   // Every folder here counts, so typing its name finds a hidden one too.
   const named = typed ? dirs.filter((e) => e.name.toLowerCase().includes(typed.toLowerCase())) : []
-  const matches = useMemo(() => (typed && place?.documents ? matchFiles(place.documents.map((d) => d.path), typed, root) : []), [place, typed, root])
+  const matches = useMemo(() => {
+    const paths = typed && place?.documents ? place.documents.map((d) => d.path) : []
+    return basesOf(place).flatMap((base) => matchFiles(paths.filter((p) => isIn(p, base)), typed, base))
+  }, [place, typed])
   // A whole home folder isn't something to keep in the sidebar.
   const keepable = !!root && !isOthersHome(root) && !(machine.kind === 'ssh' && !folder)
 
@@ -128,11 +133,20 @@ function Browse({ machine }: { machine: Machine }) {
     e.preventDefault()
   }
 
-  const file = (path: string, end?: string) => <Row key={path} icon={<KindIcon kind={kindFromPath(path)!} />} name={basename(path)} detail={relativeDir(root, path)} end={end} onClick={() => open(path)} />
+  const file = (path: string, end?: string) => <Row key={path} icon={<KindIcon kind={kindFromPath(path)!} />} name={basename(path)} detail={detailOf(place, path)} end={end} onClick={() => open(path)} />
   const dir = (e: DirEntry) => <Row key={e.path} icon={<Folder size={14} />} name={e.name} end={<ChevronRight size={13} />} onClick={() => go([...into, e.path])} />
 
   let body: ReactNode
-  if (failed) body = <ServerTrouble name={machine.name} error={server?.error} onRetry={() => setAttempt(attempt + 1)} />
+  const retry = () => setAttempt((n) => n + 1)
+  if (failed?.away) body = <ServerTrouble name={machine.name} error={server?.error} onRetry={retry} />
+  else if (failed) {
+    body = (
+      <div className="server-trouble" role="alert">
+        <p>{failed.why}</p>
+        <Button onClick={retry}>Retry</Button>
+      </div>
+    )
+  }
   else if (!place) {
     body = (
       <p className="open-from-note">
@@ -205,6 +219,17 @@ function Browse({ machine }: { machine: Machine }) {
       </div>
     </div>
   )
+}
+
+/** The folders a place's documents were looked for in: itself, or each shared one. */
+const basesOf = (place: Place | null) => (place?.path ? [place.path] : (place?.entries.map((e) => e.path) ?? []))
+const isIn = (path: string, base: string) => path.startsWith(base) && /[\\/]/.test(path[base.length] ?? '')
+
+/** Where in a place a document is. In a list of shared folders, that starts with the folder's name. */
+function detailOf(place: Place | null, path: string) {
+  const base = basesOf(place).find((b) => isIn(path, b)) ?? ''
+  const dir = relativeDir(base, path)
+  return place?.path ? dir : [basename(base), dir].filter(Boolean).join('/')
 }
 
 /** What a place shows: what changed lately, the folders with documents, the other folders, and its own documents. */
