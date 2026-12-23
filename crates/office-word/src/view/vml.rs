@@ -161,8 +161,9 @@ pub fn is_drawing(shape: &Element) -> bool {
     shape.local != "shapetype" && frame(shape).is_some() && is_shown(shape)
 }
 
-/// Gives a shape another place, from what it's placed from, and size, in pixels.
-pub fn change(shape: &mut Element, x: Option<f64>, y: Option<f64>, size: Option<(f64, f64)>) {
+/// Gives a shape another place, from what it's placed from, and size, in pixels, and turns it. (A line can't
+/// be turned: it has two ends.)
+pub fn change(shape: &mut Element, x: Option<f64>, y: Option<f64>, size: Option<(f64, f64)>, turn: Option<f64>) {
     let points = |px: f64| format!("{}pt", (px * 75.0).round() / 100.0);
     if let (Some((from, to)), Some((x0, y0, w0, h0))) = (ends(shape), frame(shape)) {
         // A line says where it ends instead.
@@ -186,6 +187,9 @@ pub fn change(shape: &mut Element, x: Option<f64>, y: Option<f64>, size: Option<
     if let Some((w, h)) = size {
         set.extend([("width", points(w)), ("height", points(h))]);
         gone.extend(["mso-width-percent", "mso-height-percent"]);
+    }
+    if let Some(degrees) = turn {
+        set.push(("rotation", format!("{}", (degrees * 100.0).round() / 100.0)));
     }
     let style = shape.attr("style").unwrap_or("");
     let name = |d: &str| d.split(':').next().unwrap_or("").trim().to_string();

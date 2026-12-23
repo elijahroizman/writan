@@ -116,6 +116,16 @@ pub struct Layer {
     /// They show only inside this outline, in the layer's own coordinates.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// They show inside `path` over and over instead, in squares this big.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub tile: f64,
+    /// The edges of `path` fade out over this far inside it.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub soft: f64,
+    /// They fade in one direction (as a CSS gradient's angle): how far across and how solid that
+    /// starts, and ends, from 0 to 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fade: Option<[f64; 5]>,
     /// How solid they are together, from 0 to 1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alpha: Option<f64>,

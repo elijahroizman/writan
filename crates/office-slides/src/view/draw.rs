@@ -680,12 +680,25 @@ pub struct ShapeArt {
     pub line_width: f64,
     /// Its shadow and glow, which are in `items` already: for text that stands for a shape.
     pub casts: Vec<effects::Cast>,
+    /// How many of `items` those are, at the start.
+    pub behind: usize,
+    /// Its reflection (`a:reflection`), which is of its text too: [`effects::reflected`] draws it.
+    pub reflection: Option<Element>,
 }
 
 /// Draws `shape` (a `p:sp` or `p:cxnSp` in `part` of `doc`'s package), `w` by `h` pixels big, without its text. For documents
 /// other than presentations, whose shapes say how they look the way a slide's do. `turned` is how it's
-/// turned and flipped on the page, which whoever draws it does, and `size` says how big a picture is.
-pub fn paint_shape(doc: &Document, ctx: &mut Ctx, part: &str, shape: &Element, a: Area, size: SizeOf) -> Option<ShapeArt> {
+/// turned and flipped on the page, which whoever draws it does, and `size` says how big a picture is. It's
+/// filled with `picture`, if there's one, whatever it says.
+pub fn paint_shape(
+    doc: &Document,
+    ctx: &mut Ctx,
+    part: &str,
+    shape: &Element,
+    a: Area,
+    size: SizeOf,
+    picture: Option<Item>,
+) -> Option<ShapeArt> {
     let (w, h) = (a.w, a.h);
     let frame = office_core::formats::pptx::shape_frame(doc.package.as_ref()?, part, shape)?;
     let (art, tables, mut cache) = (ArtSet { parts: Default::default() }, TableStyles::default(), flow::Cache::new());
@@ -700,14 +713,20 @@ pub fn paint_shape(doc: &Document, ctx: &mut Ctx, part: &str, shape: &Element, a
         let pkg = doc.package.as_ref()?;
         pkg.target(part, pkg.rels_shared(part).ok()?.get(id)?)
     };
-    let rich = if connector { None } else { fills::rich(&sctx.paint, shape, &a, &media, size) };
+    let rich = match picture {
+        Some(picture) => Some(vec![picture]),
+        None if connector => None,
+        None => fills::rich(&sctx.paint, shape, &a, &media, size),
+    };
     if rich.is_some() {
         // (For its outline, which the fill is shown through.)
         look.fill = Some("#ffffff".into());
     }
     let rect = d.outline(&frame, &b, &look, connector, &mut items);
-    let casts = effects::casts(&sctx.paint, shape, &a);
-    let behind: Vec<Item> = casts.iter().filter_map(|c| c.of(&items, look.fill.is_some(), w, h)).collect();
+    let effects = effects::effects(&sctx.paint, shape, &a);
+    let covered: String =
+        items.iter().filter_map(|i| if let Item::Path { d, fill: Some(_), .. } = i { Some(d.as_str()) } else { None }).collect();
+    let behind: Vec<Item> = effects.casts.iter().filter_map(|c| c.of(&items, look.fill.is_some(), w, h)).collect();
     if let Some(rich) = rich {
         let shown = std::mem::take(&mut items);
         for mut item in shown {
@@ -722,13 +741,18 @@ pub fn paint_shape(doc: &Document, ctx: &mut Ctx, part: &str, shape: &Element, a
             items.push(item);
         }
     }
-    items.splice(0..0, behind);
+    items = effects.finish(items, &covered, w, h);
+    let casts = behind;
+    let behind = casts.len();
+    items.splice(0..0, casts);
     Some(ShapeArt {
         items,
         text_rect: rect.unwrap_or_else(|| d.text_rect(&frame, &b)),
         text_color: look.text_color.map(|c| sctx.paint.color(&c)),
         line_width: look.line.map_or(0.0, |l| l.1),
-        casts,
+        casts: effects.casts,
+        behind,
+        reflection: effects.reflection,
     })
 }
 

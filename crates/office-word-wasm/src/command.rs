@@ -130,6 +130,7 @@ mod tests {
             json!({ "cmd": "insertTable", "rows": 2, "cols": 3 }),
             json!({ "cmd": "table", "op": "fill", "color": "DDEBF7" }),
             json!({ "cmd": "imageSize", "widthEmu": 914400, "heightEmu": 457200 }),
+            json!({ "cmd": "turnDrawing", "rot": 45.5 }),
             json!({ "cmd": "placeDrawing", "page": 1, "x": 120.5, "y": 40, "w": 200, "h": 80.25 }),
             json!({ "cmd": "nudgeDrawing", "dx": -1, "dy": 0 }),
             json!({ "cmd": "leaveTextBox" }),

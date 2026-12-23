@@ -1,5 +1,5 @@
 //! Fills that are more than one color, for the shapes of other documents ([`super::draw::paint_shape`]):
-//! gradients and pictures. A gradient is worked out for the box it covers and drawn as rectangles with a
+//! gradients, pictures and patterns ([`super::pattern`]). A gradient is worked out for the box it covers and drawn as rectangles with a
 //! CSS gradient, which the page, its canvas and its PDF all draw, shown through the shape's outline.
 
 use office_core::drawing::{Color, ColorBase, Rgba};
@@ -7,6 +7,7 @@ use office_core::units::parse_bool;
 use office_core::xml::{ns, Element};
 use office_engine::display::{r, Item, Layer};
 
+use super::pattern::pattern;
 use super::text::Paint;
 
 /// A theme's color with the one it's used with in place of `phClr`.
@@ -66,6 +67,7 @@ pub fn rich(paint: &Paint, shape: &Element, a: &Area, media: &dyn Fn(&str) -> Op
     match fill.local.as_str() {
         "gradFill" => gradient(paint, fill, with.as_ref(), a),
         "blipFill" => picture(fill, a, media, size),
+        "pattFill" => pattern(paint, fill, with.as_ref(), a),
         _ => None,
     }
 }

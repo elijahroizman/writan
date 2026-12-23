@@ -20,7 +20,7 @@ use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::display::{r, Item};
 use office_engine::para::Ctx;
-use office_slides::view::{through, Area, Graphics, ShapeArt};
+use office_slides::view::{reflected, Area, Graphics, ShapeArt};
 
 use super::border_art;
 use super::commands::image_size;
@@ -111,27 +111,20 @@ on_demand! {
             let (w, h) = image_size(doc.package.as_ref()?.part(media).ok()?)?;
             Some((f64::from(w), f64::from(h)))
         };
-        office_slides::view::paint_shape(doc, ctx, part, shape, area, &size)
+        office_slides::view::paint_shape(doc, ctx, part, shape, area, &size, None)
     }
 
     /// A picture that's more than a rectangle: cut to `shape`'s outline, with that one's shadow and line.
     fn cut_out(doc: &Document, ctx: &mut Ctx, part: &str, shape: &Element, area: Area, picture: Item) -> Vec<Item>, else vec![picture];
     {
-        // (Drawn as if it were filled, for its outline and the shadow of all of it.)
-        let Some(art) = outline(doc, ctx, part, shape, area) else { return vec![picture] };
-        let mut out = Vec::new();
-        for mut item in art.items {
-            if let Item::Path { d, fill, stroke, .. } = &mut item {
-                if fill.take().is_some() {
-                    out.push(through(d.clone(), area.w, area.h, vec![picture.clone()]));
-                }
-                if stroke.is_none() {
-                    continue;
-                }
-            }
-            out.push(item);
+        // (Drawn as if it were what the shape is filled with.)
+        let art = office_slides::view::paint_shape(doc, ctx, part, shape, area, &|_| None, Some(picture.clone()));
+        let Some(art) = art else { return vec![picture] };
+        let mut items = art.items;
+        if let Some(el) = &art.reflection {
+            items.insert(0, reflected(el, &items[art.behind..], &area, art.line_width));
         }
-        out
+        items
     }
 
     /// An equation laid out, from its LaTeX or its Office Math (`eq`). `None` without the math font too.
@@ -223,7 +216,7 @@ fn draws(el: &Element) -> bool {
         "wsp" | "wgp" | "wpc" | "chart" | "pict" | "object" | "oMath" | "oMathPara" => true,
         // A picture's border, its shadow, or a shape it's cut to.
         "ln" => el.child(ns::A, "solidFill").is_some(),
-        "outerShdw" | "prstShdw" | "glow" => el.in_ns(ns::A),
+        "outerShdw" | "prstShdw" | "innerShdw" | "glow" | "softEdge" | "reflection" => el.in_ns(ns::A),
         "prstGeom" => el.attr("prst").is_some_and(|p| p != "rect"),
         _ => false,
     };

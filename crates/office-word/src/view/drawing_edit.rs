@@ -126,12 +126,14 @@ pub(super) fn at_mut<'a>(mut el: &'a mut Element, at: &[usize]) -> Option<&'a mu
 }
 
 /// What to change about a drawing: how far it is from what it's placed from, across and down, and its
-/// size, in pixels.
+/// size, in pixels, and how it's turned.
 #[derive(Copy, Clone, Default)]
 struct Change {
     x: Option<f64>,
     y: Option<f64>,
     size: Option<(f64, f64)>,
+    /// How far it's turned, in degrees.
+    turn: Option<f64>,
 }
 
 fn emu(px: f64) -> String {
@@ -140,7 +142,7 @@ fn emu(px: f64) -> String {
 
 fn change_drawing(el: &mut Element, change: Change) {
     if !el.in_ns(ns::WP) {
-        return vml::change(el, change.x, change.y, change.size);
+        return vml::change(el, change.x, change.y, change.size, change.turn);
     }
     for (axis, offset) in [("positionH", change.x), ("positionV", change.y)] {
         let Some(offset) = offset else { continue };
@@ -172,6 +174,25 @@ fn change_drawing(el: &mut Element, change: Change) {
         let props = shape.and_then(|s| s.elements_mut().find(|e| matches!(e.local.as_str(), "spPr" | "grpSpPr")));
         if let Some(ext) = props.and_then(|p| p.child_mut(ns::A, "xfrm")).and_then(|x| x.child_mut(ns::A, "ext")) {
             size(ext);
+        }
+    }
+    if let Some(degrees) = change.turn {
+        let extent = el.child(ns::WP, "extent").map(|e| ["cx", "cy"].map(|k| e.attr(k).unwrap_or("0").to_string()));
+        let shape = el.child_mut(ns::A, "graphic").and_then(|g| g.child_mut(ns::A, "graphicData")).and_then(|d| d.elements_mut().next());
+        let Some(shape) = shape else { return };
+        let is_props = |e: &Element| matches!(e.local.as_str(), "spPr" | "grpSpPr");
+        if shape.is(ns::PIC, "pic") && !shape.elements().any(is_props) {
+            shape.push(Element::new(ns::PIC, "spPr"));
+        }
+        let Some(props) = shape.elements_mut().find(|e| is_props(e)) else { return };
+        if props.child(ns::A, "xfrm").is_none() {
+            let [w, h] = extent.unwrap_or_default();
+            let off = Element::new(ns::A, "off").with_attr("", "x", "0").with_attr("", "y", "0");
+            let ext = Element::new(ns::A, "ext").with_attr("", "cx", w).with_attr("", "cy", h);
+            props.children.insert(0, Node::Element(Element::new(ns::A, "xfrm").with_child(off).with_child(ext)));
+        }
+        if let Some(xfrm) = props.child_mut(ns::A, "xfrm") {
+            xfrm.set_attr("", "rot", ((degrees * 60_000.0).round() as i64).to_string());
         }
     }
 }
@@ -470,6 +491,7 @@ impl WordView {
                 x: (across && dx.abs() > 0.5).then_some(x - d.from.0),
                 y: (down && dy.abs() > 0.5 && on == page).then_some(y - d.from.1),
                 size: size.take(),
+                ..Change::default()
             };
             if change.x.is_none() && change.y.is_none() && change.size.is_none() {
                 break;
@@ -480,12 +502,19 @@ impl WordView {
         self.history.seal();
     }
 
+    /// Turns the selected drawing to this many degrees.
+    pub fn turn_drawing(&mut self, degrees: f64) {
+        let Some(id) = self.selected_drawing().filter(|_| degrees.is_finite()) else { return };
+        self.history.seal();
+        self.change_selected(&id, Change { turn: Some(degrees.rem_euclid(360.0)), ..Change::default() }, None);
+    }
+
     /// Moves the selected drawing a little.
     pub fn nudge_drawing(&mut self, host: &mut dyn Measurer, dx: f64, dy: f64) {
         let Some(id) = self.selected_floating() else { return };
         let Some((_, d)) = self.drawn(host, &id) else { return };
         let to = |by: f64, at: f64, from: f64| (by != 0.0).then_some(at + by - from);
-        self.change_selected(&id, Change { x: to(dx, d.x, d.from.0), y: to(dy, d.y, d.from.1), size: None }, Some("nudging"));
+        self.change_selected(&id, Change { x: to(dx, d.x, d.from.0), y: to(dy, d.y, d.from.1), ..Change::default() }, Some("nudging"));
     }
 
     /// Where a drawing dropped at a point is to be anchored, if that isn't where it is: at the start of
@@ -602,7 +631,7 @@ impl WordView {
                 break;
             }
             let Some((x, y)) = drawings::offsets(xml, 0) else { break };
-            change_in(xml, 0, Change { x: Some(x + 12.0), y: Some(y + 12.0), size: None });
+            change_in(xml, 0, Change { x: Some(x + 12.0), y: Some(y + 12.0), ..Change::default() });
         }
         true
     }

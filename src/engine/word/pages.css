@@ -214,6 +214,22 @@
   z-index: 3;
 }
 
+/* Turns a drawing, as `.sc-rotate` does a slide's shape. */
+.wp-rotate {
+  position: absolute;
+  left: 50%;
+  top: -26px;
+  width: 11px;
+  height: 11px;
+  margin-left: -6px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--ws-accent, #4f8cff);
+  border-radius: 50%;
+  background: #fff;
+  cursor: grab;
+  pointer-events: auto;
+}
+
 .wp-drawing-frame.editing {
   border-style: dashed;
 }

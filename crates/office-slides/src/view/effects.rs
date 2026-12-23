@@ -1,12 +1,12 @@
-//! Shadows and glows (`a:effectLst`), drawn as layers behind the shapes of other documents
-//! ([`super::draw::paint_shape`]).
+//! Shadows, glows, soft edges and reflections (`a:effectLst`), drawn as layers behind, over and under the
+//! shapes of other documents ([`super::draw::paint_shape`]).
 
 use office_core::drawing::{Color, Rgba};
 use office_core::units::parse_bool;
 use office_core::xml::{ns, Element};
 use office_engine::display::{r, Item, Layer};
 
-use super::fills::{percent, theme_look, themed, Area};
+use super::fills::{percent, theme_look, themed, through, Area};
 use super::text::Paint;
 
 /// Office's blur reaches as far as this many standard deviations of a Gaussian one, measured in the PDFs
@@ -25,27 +25,158 @@ pub struct Cast {
     pub grow: f64,
 }
 
-/// The shadow and the glow a shape has, from its own effects or its theme's.
-pub fn casts(paint: &Paint, shape: &Element, a: &Area) -> Vec<Cast> {
+/// A shape's effects.
+#[derive(Default)]
+pub struct Effects {
+    /// Its shadow and its glow, behind it.
+    pub casts: Vec<Cast>,
+    /// The shadow of its edge on it.
+    inner: Option<Cast>,
+    /// How far in its edges fade.
+    soft: f64,
+    pub reflection: Option<Element>,
+}
+
+/// The effects a shape has, its own or its theme's.
+pub fn effects(paint: &Paint, shape: &Element, a: &Area) -> Effects {
     let own = shape.child(ns::P, "spPr").and_then(|p| p.child(ns::A, "effectLst"));
     let (list, with) = match own {
         Some(list) => (list, None),
         None => {
-            let Some(reference) = shape.child(ns::P, "style").and_then(|s| s.child(ns::A, "effectRef")) else { return Vec::new() };
+            let Some(reference) = shape.child(ns::P, "style").and_then(|s| s.child(ns::A, "effectRef")) else { return Effects::default() };
             let style = reference.attr("idx").and_then(|i| i.parse().ok()).and_then(|i| theme_look(paint, "effectStyleLst", i));
-            let Some(list) = style.and_then(|s| s.child(ns::A, "effectLst")) else { return Vec::new() };
+            let Some(list) = style.and_then(|s| s.child(ns::A, "effectLst")) else { return Effects::default() };
             (list, Color::in_drawingml(reference))
         }
     };
     let color = |e: &Element| Some(paint.color(&themed(Color::in_drawingml(e)?, with.as_ref())));
-    let shadow = list.child(ns::A, "outerShdw").or_else(|| list.child(ns::A, "prstShdw"));
-    let shadow = shadow.and_then(|e| Some(Cast { color: color(e)?, blur: px(e, "blurRad") / DEVIATIONS, m: matrix(e, a), grow: 0.0 }));
+    let cast = |e: &Element| Some(Cast { color: color(e)?, blur: px(e, "blurRad") / DEVIATIONS, m: matrix(e, a), grow: 0.0 });
+    let shadow = list.child(ns::A, "outerShdw").or_else(|| list.child(ns::A, "prstShdw")).and_then(cast);
     // Half of the way out a glow is half as strong, and gone at the end.
     let glow = list.child(ns::A, "glow").filter(|e| px(e, "rad") > 0.0).and_then(|e| {
         let reach = px(e, "rad");
         Some(Cast { color: color(e)?, blur: reach / 4.0, m: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], grow: reach / 2.0 })
     });
-    shadow.into_iter().chain(glow).collect()
+    Effects {
+        casts: shadow.into_iter().chain(glow).collect(),
+        inner: list.child(ns::A, "innerShdw").and_then(cast),
+        soft: list.child(ns::A, "softEdge").map_or(0.0, |e| px(e, "rad")),
+        reflection: list.child(ns::A, "reflection").cloned(),
+    }
+}
+
+impl Effects {
+    /// What a shape draws with its soft edges and the shadow on it. `covered` is the outline of its fill.
+    pub fn finish(&self, mut items: Vec<Item>, covered: &str, w: f64, h: f64) -> Vec<Item> {
+        if covered.is_empty() {
+            return items;
+        }
+        if let Some(cast) = &self.inner {
+            // What's around the shape casts it: a big box with the shape as a hole in it, which has to be
+            // drawn the other way round.
+            let past = cast.m[4].hypot(cast.m[5]) + cast.blur * DEVIATIONS + 8.0;
+            let (l, t, rr, b) = (r(-past), r(-past), r(w + past), r(h + past));
+            let around = if clockwise(covered) { format!("M{l} {t}V{b}H{rr}V{t}Z") } else { format!("M{l} {t}H{rr}V{b}H{l}Z") };
+            let color = Some(Rgba { alpha: 1.0, ..cast.color }.css());
+            let hole = Item::Path { x: 0.0, y: 0.0, d: around + covered, fill: color, stroke: None, sw: 0.0, dash: "solid", ink: false };
+            let shadow = cast.layer(vec![hole], w, h);
+            // Over the fill, and under the outline.
+            let mut lines = Vec::new();
+            for item in &mut items {
+                let Item::Path { x, y, d, fill, stroke, sw, dash, .. } = item else { continue };
+                if stroke.is_some() && fill.is_some() {
+                    lines.push(Item::Path { x: *x, y: *y, d: d.clone(), fill: None, stroke: stroke.take(), sw: *sw, dash, ink: false });
+                    *sw = 0.0;
+                }
+            }
+            let at = items.iter().position(|i| matches!(i, Item::Path { stroke: Some(_), .. })).unwrap_or(items.len());
+            items.insert(at, through(covered.to_string(), w, h, vec![shadow]));
+            items.append(&mut lines);
+        }
+        if self.soft > 0.0 {
+            let soft = Layer { w: r(w), h: r(h), path: Some(covered.to_string()), soft: r(self.soft), items, ..Default::default() };
+            items = vec![Item::Layer(Box::new(soft))];
+        }
+        items
+    }
+}
+
+/// Which way round most of an outline goes, from its points alone.
+fn clockwise(d: &str) -> bool {
+    let (mut area, mut start, mut at) = (0.0, (0.0, 0.0), (0.0, 0.0));
+    let mut numbers: Vec<f64> = Vec::new();
+    let mut command = ' ';
+    let mut turn = |to: (f64, f64), at: &mut (f64, f64)| {
+        area += at.0 * to.1 - to.0 * at.1;
+        *at = to;
+    };
+    for part in d.split_inclusive(|c: char| c.is_ascii_alphabetic() && c != 'e') {
+        let (values, next) = part.split_at(part.len() - part.chars().next_back().filter(char::is_ascii_alphabetic).map_or(0, |_| 1));
+        numbers.clear();
+        numbers.extend(values.split([' ', ',']).filter_map(|n| n.parse::<f64>().ok()));
+        match (command, numbers.as_slice()) {
+            ('H', [.., x]) => turn((*x, at.1), &mut at),
+            ('V', [.., y]) => turn((at.0, *y), &mut at),
+            ('M', [x, y, ..]) => (start, at) = ((*x, *y), (*x, *y)),
+            ('A', [.., x, y]) => turn((*x, *y), &mut at),
+            (_, all) => all.as_chunks::<2>().0.iter().for_each(|p| turn((p[0], p[1]), &mut at)),
+        }
+        command = next.chars().next().unwrap_or(' ');
+        if command == 'Z' {
+            turn(start, &mut at);
+        }
+    }
+    area > 0.0
+}
+
+/// What a shape in a box `a` draws, turned over beside it and fading away from it (`a:reflection`). `past` is
+/// how far it draws outside the box.
+pub fn reflected(el: &Element, items: &[Item], a: &Area, past: f64) -> Item {
+    let share = |k: &str, none: f64| el.attr(k).and_then(percent).unwrap_or(none).clamp(0.0, 1.0);
+    let (from, to) = (share("stPos", 0.0), share("endPos", 1.0));
+    let turns = el.attr("rotWithShape").and_then(parse_bool).unwrap_or(true);
+    // (Upward in the picture that's turned over is away from the edge it starts at.)
+    let up = if turns { 0.0 } else { -a.rot } + if a.flip_v { 180.0 } else { 0.0 };
+    let (w, h) = (a.w + 2.0 * past, a.h + 2.0 * past);
+    let m = times(times([1.0, 0.0, 0.0, 1.0, past, past], matrix(el, a)), [1.0, 0.0, 0.0, 1.0, -past, -past]);
+    let inside = Item::Group {
+        x: r(past),
+        y: r(past),
+        w: r(a.w),
+        h: r(a.h),
+        rot: 0.0,
+        fh: false,
+        fv: false,
+        clip: false,
+        id: None,
+        items: unnamed(items),
+    };
+    Item::Layer(Box::new(Layer {
+        x: r(-past),
+        y: r(-past),
+        w: r(w),
+        h: r(h),
+        blur: r(px(el, "blurRad") / DEVIATIONS),
+        m: Some(m.map(|v| (v * 1e4).round() / 1e4 + 0.0)),
+        fade: Some([r(up.rem_euclid(360.0)), r(from), r(share("stA", 1.0)), r(to.max(from + 0.01)), r(share("endA", 0.0))]),
+        items: vec![inside],
+        ..Default::default()
+    }))
+}
+
+/// A copy of some items that nothing on the page finds by name, or as a link.
+fn unnamed(items: &[Item]) -> Vec<Item> {
+    let mut out = items.to_vec();
+    for item in &mut out {
+        match item {
+            Item::Group { id, items, .. } => (*id, *items) = (None, unnamed(items)),
+            Item::Layer(l) => l.items = unnamed(&l.items),
+            Item::Image { id, .. } => *id = None,
+            Item::Text { link, .. } => *link = None,
+            _ => {}
+        }
+    }
+    out
 }
 
 /// How a shadow is laid over its shape: moved, scaled and slanted about the point of it that stays, and

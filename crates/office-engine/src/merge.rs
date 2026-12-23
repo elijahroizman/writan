@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
 use office_core::model::{Inline, Origin, Paragraph, Run};
-use office_core::xml::{ns, Element, Node};
+use office_core::xml::{ns, Attr, Element, Node};
 use serde::Serialize;
 
 /// An origin's markup, for comparing, without the Word paragraph ids each copy may give at a
@@ -382,33 +382,189 @@ fn markup(base: &Element, ours: &Element, theirs: &Element) -> Option<Element> {
     } else {
         return None;
     };
-    let (b, o, t) = (&base.children, &ours.children, &theirs.children);
-    let children = if b.len() == o.len() && b.len() == t.len() {
-        let one = |((b, o), t): ((&Node, &Node), &Node)| match (b, o, t) {
-            _ if t == b || t == o => Some(o.clone()),
-            _ if o == b => Some(t.clone()),
-            (Node::Element(b), Node::Element(o), Node::Element(t)) => markup(b, o, t).map(Node::Element),
-            _ => None,
-        };
-        b.iter().zip(o).zip(t).map(one).collect::<Option<Vec<_>>>()?
-    } else {
-        // One put something in, or took it out.
-        let changed = |side: &[Node]| {
-            let prefix = b.iter().zip(side).take_while(|(a, b)| a == b).count();
-            let rest = b.len().min(side.len()) - prefix;
-            let suffix = b.iter().rev().zip(side.iter().rev()).take(rest).take_while(|(a, b)| a == b).count();
-            (prefix, b.len() - suffix, side.len() - suffix)
-        };
-        let ((of, ot, oe), (tf, tt, te)) = (changed(o), changed(t));
-        if ot <= tf {
-            [&o[..oe], &b[ot..tf], &t[tf..]].concat()
-        } else if tt <= of {
-            [&t[..te], &b[tt..of], &o[of..]].concat()
+    let children = children_merged(&base.children, &ours.children, &theirs.children).or_else(|| {
+        // Both typed in the same paragraph, or one split it.
+        let all = [base, ours, theirs];
+        let pieces = if all.iter().all(|e| e.is(ns::W, "p")) {
+            all.map(pieces)
+        } else if all.iter().all(|e| e.elements().any(|p| p.is(ns::W, "p"))) {
+            all.map(paragraphs)
         } else {
             return None;
-        }
-    };
+        };
+        joined(&both(&pieces[0], &pieces[1], &pieces[2])?)
+    })?;
     Some(Element { attrs, children, ..ours.clone() })
+}
+
+fn children_merged<'a>(b: &'a [Node], o: &'a [Node], t: &'a [Node]) -> Option<Vec<Node>> {
+    if b.len() != o.len() || b.len() != t.len() {
+        let whole = |side: &'a [Node]| side.iter().map(Piece::Whole).collect::<Vec<_>>();
+        return joined(&both(&whole(b), &whole(o), &whole(t))?);
+    }
+    let one = |((b, o), t): ((&Node, &Node), &Node)| match (b, o, t) {
+        _ if t == b || t == o => Some(o.clone()),
+        _ if o == b => Some(t.clone()),
+        (Node::Element(b), Node::Element(o), Node::Element(t)) => markup(b, o, t).map(Node::Element),
+        _ => None,
+    };
+    b.iter().zip(o).zip(t).map(one).collect()
+}
+
+/// The most two lists are compared item by item, as the product of their lengths. Past it, all between the
+/// first and the last change counts as changed.
+const MOST_COMPARED: usize = 1 << 20;
+
+/// What some pieces changed into others by: each stretch of the first that's gone, and of the second that's there
+/// instead.
+fn changes(from: &[Piece], to: &[Piece]) -> Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+    let start = from.iter().zip(to).take_while(|(a, b)| a == b).count();
+    let rest = from.len().min(to.len()) - start;
+    let end = from.iter().rev().zip(to.iter().rev()).take(rest).take_while(|(a, b)| a == b).count();
+    let (a, b) = (&from[start..from.len() - end], &to[start..to.len() - end]);
+    let mut out = Vec::new();
+    if a.is_empty() && b.is_empty() {
+        return out;
+    }
+    if a.is_empty() || b.is_empty() || a.len() * b.len() > MOST_COMPARED {
+        out.push((start..start + a.len(), start..start + b.len()));
+        return out;
+    }
+    // How long what they share is from each place in both on.
+    let wide = b.len() + 1;
+    let mut shared = vec![0u32; (a.len() + 1) * wide];
+    for i in (0..a.len()).rev() {
+        for k in (0..b.len()).rev() {
+            shared[i * wide + k] =
+                if a[i] == b[k] { shared[(i + 1) * wide + k + 1] + 1 } else { shared[(i + 1) * wide + k].max(shared[i * wide + k + 1]) };
+        }
+    }
+    let (mut i, mut k) = (0, 0);
+    while i < a.len() || k < b.len() {
+        let (i0, k0) = (i, k);
+        while i < a.len() || k < b.len() {
+            if i < a.len() && k < b.len() && a[i] == b[k] {
+                break;
+            }
+            if k == b.len() || i < a.len() && shared[(i + 1) * wide + k] >= shared[i * wide + k + 1] {
+                i += 1;
+            } else {
+                k += 1;
+            }
+        }
+        if (i0, k0) != (i, k) {
+            out.push((start + i0..start + i, start + k0..start + k));
+        }
+        while i < a.len() && k < b.len() && a[i] == b[k] {
+            (i, k) = (i + 1, k + 1);
+        }
+    }
+    out
+}
+
+/// What each side put in or took out of some pieces, in one: `None` when they changed the same of it.
+#[inline(never)]
+fn both<'a>(base: &[Piece<'a>], ours: &[Piece<'a>], theirs: &[Piece<'a>]) -> Option<Vec<Piece<'a>>> {
+    let (o, t) = (changes(base, ours), changes(base, theirs));
+    let (mut o, mut t) = (o.into_iter().peekable(), t.into_iter().peekable());
+    let (mut out, mut at) = (Vec::new(), 0);
+    loop {
+        // (What both put in the same place is in both, ours first.)
+        let first = match (o.peek(), t.peek()) {
+            (None, None) => break,
+            (Some(a), Some(b)) => a.0.end <= b.0.start,
+            (a, _) => a.is_some(),
+        };
+        let (side, (gone, new)) = if first { (ours, o.next()?) } else { (theirs, t.next()?) };
+        if gone.start < at || !first && o.peek().is_some_and(|a| a.0.start < gone.end) {
+            return None;
+        }
+        out.extend_from_slice(&base[at..gone.start]);
+        out.extend_from_slice(&side[new]);
+        at = gone.end;
+    }
+    out.extend_from_slice(&base[at..]);
+    Some(out)
+}
+
+/// A letter in a run of a paragraph's markup, with that run without its text, or anything else in it.
+#[derive(Clone, Copy, PartialEq)]
+enum Piece<'a> {
+    Letter(char, &'a [Attr], Option<&'a Element>),
+    Whole(&'a Node),
+    /// The end of a paragraph, with its settings, and something between two paragraphs.
+    End(&'a [Attr], Option<&'a Element>),
+    Between(&'a Node),
+}
+
+/// The pieces of the paragraphs in some markup.
+fn paragraphs(el: &Element) -> Vec<Piece<'_>> {
+    let mut out = Vec::new();
+    for node in &el.children {
+        match node {
+            Node::Element(p) if p.is(ns::W, "p") => {
+                let look = p.child(ns::W, "pPr");
+                out.extend(pieces(p).into_iter().filter(|x| !matches!(x, Piece::Whole(Node::Element(e)) if e.is(ns::W, "pPr"))));
+                out.push(Piece::End(&p.attrs, look));
+            }
+            _ => out.push(Piece::Between(node)),
+        }
+    }
+    out
+}
+
+fn pieces(p: &Element) -> Vec<Piece<'_>> {
+    let mut out = Vec::new();
+    for node in &p.children {
+        // (A run of text alone, after how it looks.)
+        let text = match node {
+            Node::Element(r) if r.is(ns::W, "r") => {
+                let mut inside = r.elements().peekable();
+                let look = inside.next_if(|e| e.is(ns::W, "rPr"));
+                match (inside.next(), inside.next()) {
+                    (Some(t), None) if t.is(ns::W, "t") => Some((t.text(), &r.attrs[..], look)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        match text {
+            Some((text, attrs, look)) => out.extend(text.chars().map(|c| Piece::Letter(c, attrs, look))),
+            None => out.push(Piece::Whole(node)),
+        }
+    }
+    out
+}
+
+/// The markup of some pieces: letters that look the same are a run. `None` when what's between two
+/// paragraphs is in one now.
+fn joined(pieces: &[Piece]) -> Option<Vec<Node>> {
+    let alike = |a: &Piece, b: &Piece| matches!((a, b), (Piece::Letter(_, a, x), Piece::Letter(_, b, y)) if a == b && x == y);
+    let (mut done, mut out) = (Vec::new(), Vec::new());
+    for run in pieces.chunk_by(alike) {
+        match &run[0] {
+            Piece::Whole(node) => out.push((*node).clone()),
+            Piece::Between(_) if !out.is_empty() => return None,
+            Piece::Between(node) => done.push((*node).clone()),
+            Piece::End(attrs, look) => {
+                let mut p = Element::new(ns::W, "p");
+                p.attrs = attrs.to_vec();
+                p.children.extend(look.map(|l| Node::Element(l.clone())));
+                p.children.append(&mut out);
+                done.push(Node::Element(p));
+            }
+            Piece::Letter(_, attrs, look) => {
+                let text: String = run.iter().filter_map(|p| if let Piece::Letter(c, ..) = p { Some(*c) } else { None }).collect();
+                let mut r = Element::new(ns::W, "r");
+                r.attrs = attrs.to_vec();
+                r.children.extend(look.map(|l| Node::Element(l.clone())));
+                r.push(Element::new(ns::W, "t").with_attr(ns::XML, "space", "preserve").with_text(text));
+                out.push(Node::Element(r));
+            }
+        }
+    }
+    done.append(&mut out);
+    Some(done)
 }
 
 /// The inlines for a merged paragraph's atoms. Atoms from one inline go back into one run; a run

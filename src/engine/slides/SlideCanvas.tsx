@@ -14,7 +14,7 @@ import { isMac } from '../../lib/platform'
 import { spellingMenu } from '../../lib/spelling'
 import { useEngineSelector } from '../selector'
 import { useDarkPage } from '../pageColors'
-import { cursorFor, handlePlace, HANDLES, resized, type HandleName } from '../frame'
+import { cursorFor, handlePlace, HANDLES, resized, turnedTo, type HandleName } from '../frame'
 import type { Box, SlidesEngine } from './engine'
 import type { SlideSpelling } from './spelling'
 import { slideWordAt, watchSlideSpelling } from './spelling'
@@ -219,11 +219,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
           setDrag({ ...d, next: resized(d.box, d.handle, p.x - d.x0, p.y - d.y0, ev.shiftKey || isPicture(engine, d.box.id)) })
           break
         case 'rotate': {
-          const cx = d.box.x + d.box.w / 2
-          const cy = d.box.y + d.box.h / 2
-          let rot = (Math.atan2(p.y - cy, p.x - cx) * 180) / Math.PI + 90
-          if (ev.shiftKey) rot = Math.round(rot / 15) * 15
-          setDrag({ ...d, rot: ((rot % 360) + 360) % 360 })
+          setDrag({ ...d, rot: turnedTo(d.box, p.x, p.y, ev.shiftKey) })
           break
         }
         case 'marquee':

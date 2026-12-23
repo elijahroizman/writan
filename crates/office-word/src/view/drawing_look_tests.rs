@@ -237,3 +237,91 @@ fn japanese_text_that_runs_down_the_page_stands_up() {
     assert_eq!(shown(&items), [(text.to_string(), 90.0)]);
     let _ = drawn_text(&items, (0.0, 0.0));
 }
+
+#[test]
+fn shapes_have_patterns_soft_edges_inner_shadows_and_reflections() {
+    let filled = r#"<a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="4F81BD"/></a:solidFill>"#;
+    let line = r#"<a:ln w="19050"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln>"#;
+    let effect = |e: &str| format!("<a:effectLst>{e}</a:effectLst>");
+
+    // A pattern: one color all over, and dots of the other, repeated.
+    let pattern = |xfrm: &str| {
+        shape(
+            &format!(
+                r#"{xfrm}<a:prstGeom prst="ellipse"/><a:pattFill prst="horz"><a:fgClr><a:srgbClr val="FF0000"/></a:fgClr><a:bgClr><a:srgbClr val="FFFF00"/></a:bgClr></a:pattFill>"#
+            ),
+            "",
+            "",
+        )
+    };
+    let (_, items) = drawn(&pattern(""));
+    let [cut, ..] = layers(&items)[..] else { panic!("{items:?}") };
+    let [Item::Rect { fill: Some(back), .. }, Item::Layer(dots)] = &cut.items[..] else { panic!("{:?}", cut.items) };
+    assert!(cut.path.is_some() && back == "#ffff00" && dots.tile == 32.0 && dots.path.as_deref().unwrap().starts_with("M0 0H32V1.33H0Z"));
+    assert!(matches!(&dots.items[..], [Item::Rect { fill: Some(f), .. }] if f == "#ff0000"));
+    // It stays level in a shape that's turned.
+    let (_, items) = drawn(&pattern(r#"<a:xfrm rot="2700000"/>"#));
+    assert!(matches!(&layers(&items)[0].items[..], [Item::Group { rot, items, .. }] if *rot == 315.0 && items.len() == 2));
+
+    let (_, items) = drawn(&shape(&format!("{filled}{line}{}", effect(r#"<a:softEdge rad="95250"/>"#)), "", ""));
+    assert!(matches!(layers(&items)[..], [soft] if soft.soft == 10.0 && soft.path.is_some() && soft.items.len() == 1));
+
+    // Over the fill and under the line, with the shape as a hole in what casts it.
+    let inner = effect(r#"<a:innerShdw blurRad="57150" dist="95250" dir="0"><a:srgbClr val="000000"/></a:innerShdw>"#);
+    for geometry in ["rect", "ellipse", "star5", "donut"] {
+        let (_, items) = drawn(&shape(&format!("{}{line}{inner}", filled.replace("rect", geometry)), "", ""));
+        let own: Vec<&Item> =
+            items.iter().flat_map(|i| if let Item::Group { items, .. } = i { items.iter().collect() } else { vec![i] }).collect();
+        let [Item::Path { fill: Some(_), stroke: None, .. }, Item::Layer(inside), Item::Path { fill: None, stroke: Some(_), .. }] = own[..]
+        else {
+            panic!("{geometry}: {own:?}")
+        };
+        let [Item::Layer(shadow)] = &inside.items[..] else { panic!("{:?}", inside.items) };
+        assert_eq!((shadow.blur, shadow.m.map(|m| (m[4], m[5]))), (2.0, Some((10.0, 0.0))), "{geometry}");
+        // The box around goes the other way round than the shape.
+        let [Item::Path { d, .. }] = &shadow.items[..] else { panic!() };
+        let outline = inside.path.as_deref().unwrap();
+        let turn = |d: &str| {
+            let points: Vec<(f64, f64)> = {
+                let (mut at, mut out) = ((0.0, 0.0), Vec::new());
+                let mut rest = d;
+                while let Some(c) = rest.chars().next().filter(|c| *c != 'Z') {
+                    let end = rest[1..].find(|c: char| c.is_ascii_alphabetic()).map_or(rest.len(), |i| i + 1);
+                    let v: Vec<f64> = rest[1..end].split([' ', ',']).filter_map(|n| n.parse().ok()).collect();
+                    match c {
+                        'H' => at.0 = v[0],
+                        'V' => at.1 = v[0],
+                        _ => at = (v[v.len() - 2], v[v.len() - 1]),
+                    }
+                    out.push(at);
+                    rest = &rest[end..];
+                }
+                out
+            };
+            points.iter().zip(points.iter().cycle().skip(1)).map(|(a, b)| a.0 * b.1 - b.0 * a.1).sum::<f64>().signum()
+        };
+        assert_eq!(turn(d), -turn(outline), "{geometry}: {d}");
+        assert!(d.ends_with(outline), "{geometry}");
+    }
+
+    // Upside down under it, with its text and without its shadow.
+    let mirror = r#"<a:reflection stA="50000" endPos="40000" dir="5400000" sy="-100000" algn="bl" rotWithShape="0"/>"#;
+    let shadowed = effect(&format!(r#"{}{mirror}"#, SHADOW.replace("<a:effectLst>", "").replace("</a:effectLst>", "")));
+    let (_, items) = drawn(&shape(&format!("{filled}{shadowed}"), &super::drawing_tests::boxed(&para("Text")), ""));
+    let all = layers(&items);
+    let mirrored = all.iter().find(|l| l.fade.is_some()).unwrap();
+    assert_eq!((mirrored.fade, mirrored.m), (Some([0.0, 0.0, 0.5, 0.4, 0.0]), Some([1.0, 0.0, 0.0, -1.0, 0.0, 200.0])));
+    let [Item::Group { items: inside, .. }] = &mirrored.items[..] else { panic!("{:?}", mirrored.items) };
+    assert!(
+        inside.iter().any(|i| matches!(i, Item::Group { .. } | Item::Text { .. })) && !inside.iter().any(|i| matches!(i, Item::Layer(_)))
+    );
+
+    // Pictures too, which need the code that loads on demand then.
+    for (e, count) in [(r#"<a:softEdge rad="95250"/>"#, 1), (mirror, 1)] {
+        let look = format!(r#"<pic:spPr><a:prstGeom prst="rect"/>{}</pic:spPr></pic:pic>"#, effect(e));
+        let graphic = PICTURE.replace("</pic:pic>", &look);
+        let (v, items) = drawn(&graphic);
+        assert!(on_demand::needed(&v.doc), "{e}");
+        assert_eq!(layers(&items).iter().filter(|l| l.soft > 0.0 || l.fade.is_some()).count(), count, "{e}: {items:?}");
+    }
+}

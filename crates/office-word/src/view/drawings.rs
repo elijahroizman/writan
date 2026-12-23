@@ -23,7 +23,7 @@ use office_engine::para::{x_in_line, Band, Ctx, Float, FragKind};
 use office_engine::pos::Path;
 use office_engine::style::TextStyle;
 use office_engine::{pos, text};
-use office_slides::view::{Area, Cast, Graphics, ShapeArt, ShapeText};
+use office_slides::view::{reflected, Area, Cast, Graphics, ShapeArt, ShapeText};
 
 use super::box_text::{TextArea, Turn};
 use super::drawing_edit::DrawingId;
@@ -382,6 +382,11 @@ fn in_the_way(d: &Element, wrap: &Element, at: u32, place: &Place) -> Option<Flo
     let (w, h) = extent(d);
     let (w, h) = (emu_px(w), emu_px(h));
     let (x, y) = (place.along(position(d, "positionH"), true, w), place.along(position(d, "positionV"), false, h));
+    // Text goes around the box around a turned one.
+    let props = content(d).and_then(|c| c.elements().find(|e| matches!(e.local.as_str(), "spPr" | "grpSpPr")));
+    let (sin, cos) = turned(props).0.to_radians().sin_cos();
+    let (tall, wide) = ((w * sin).abs() + (h * cos).abs(), (w * cos).abs() + (h * sin).abs());
+    let (x, y, w, h) = if sin == 0.0 { (x, y, w, h) } else { (x + (w - wide) / 2.0, y + (h - tall) / 2.0, wide, tall) };
     let gap = |k: &str| d.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 9525.0;
     // Damaged files can say anything; nothing real is past Word's biggest page.
     if ![x, y, w, h, gap("distT"), gap("distB"), gap("distL"), gap("distR")].iter().all(|v| v.abs() < MAX_REACH) {
@@ -826,12 +831,19 @@ impl<'a> Shapes<'a> {
             text = vec![Item::Group { x, y, w: gw, h: gh, rot, fh: false, fv: false, clip: false, id: None, items }];
         }
         // Flipping a shape leaves its text the right way round.
-        let mut items = if flips != (false, false) { vec![group(art.items, w, height, 0.0, flips)] } else { art.items };
+        let flipped = |items: Vec<Item>| if flips != (false, false) { vec![group(items, w, height, 0.0, flips)] } else { items };
+        let upright = rot != 0.0 && matches!(props.attr("upright"), Some("1" | "true"));
+        let mirror = art.reflection.as_ref().map(|el| {
+            let mut all = flipped(art.items[art.behind..].to_vec());
+            all.extend(text.iter().filter(|_| !upright).cloned());
+            reflected(el, &all, &Area { w, h: height, rot, ..Area::default() }, art.line_width)
+        });
+        let mut items = flipped(art.items);
+        items.splice(0..0, mirror);
         if rot == 0.0 {
             items.extend(text);
             return Some(items);
         }
-        let upright = matches!(props.attr("upright"), Some("1" | "true"));
         if !upright {
             items.append(&mut text);
             self.turn_areas(before_text, |t| t.turned(rot, (w / 2.0, height / 2.0)));

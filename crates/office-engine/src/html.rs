@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 
-use crate::display::Item;
+use crate::display::{Item, Layer};
 use crate::measure::{Measure, Measurer};
 use crate::para::{StyleId, Styles};
 
@@ -227,11 +227,7 @@ fn write_items<F>(
                 out.push_str("px;height:");
                 push_num(out, l.h);
                 out.push_str("px");
-                if let Some(d) = &l.path {
-                    out.push_str(";clip-path:path('");
-                    push_esc(out, d);
-                    out.push_str("')");
-                }
+                push_mask(out, l);
                 if let Some(alpha) = l.alpha {
                     out.push_str(";opacity:");
                     push_num(out, alpha);
@@ -296,6 +292,39 @@ fn write_items<F>(
             }
         }
     }
+}
+
+/// What a layer shows its items through, in CSS. Nothing here refers to an element by id: a page's HTML can be
+/// there twice, and a hidden copy's would be the one found.
+fn push_mask(out: &mut String, l: &Layer) {
+    if let Some([angle, from, solid, to, clear]) = l.fade {
+        let (from, to) = (from * 100.0, to * 100.0);
+        let _ = write!(out, ";-webkit-mask:linear-gradient({angle}deg,rgba(0,0,0,{solid}) {from}%,rgba(0,0,0,{clear}) {to}%)");
+        return;
+    }
+    let Some(d) = &l.path else { return };
+    if l.tile == 0.0 && l.soft == 0.0 {
+        out.push_str(";clip-path:path('");
+        push_esc(out, d);
+        out.push_str("')");
+        return;
+    }
+    let (w, h) = if l.tile > 0.0 { (l.tile, l.tile) } else { (l.w, l.h) };
+    let _ = write!(
+        out,
+        ";-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22{w}%22 height=%22{h}%22%3E"
+    );
+    if l.tile > 0.0 {
+        let _ = write!(out, "%3Cpath d=%22{d}%22/%3E%3C/svg%3E') 0 0/{w}px {h}px");
+        return;
+    }
+    // The outline drawn in by half of that far, then blurred out to it. (Chromium prints a line at the edge
+    // of the box, where there's nothing left of it.)
+    let (blur, wide) = (l.soft / 4.0, l.soft);
+    let _ = write!(
+        out,
+        "%3Cfilter id=%22f%22%3E%3CfeGaussianBlur stdDeviation=%22{blur}%22/%3E%3C/filter%3E%3Cmask id=%22m%22%3E%3Cpath fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%22{wide}%22 d=%22{d}%22/%3E%3C/mask%3E%3Cg filter=%22url(%23f)%22%3E%3Cpath mask=%22url(%23m)%22 fill=%22%23fff%22 d=%22{d}%22/%3E%3C/g%3E%3C/svg%3E') 0 0/{w}px {h}px no-repeat;clip-path:inset(1px)"
+    );
 }
 
 /// Escapes `&`, `<`, `>`, and `"` for HTML text and double-quoted attribute values.
