@@ -151,6 +151,8 @@ To put a picture in a Markdown note, copy it and paste it (⌘V, or Ctrl+V on Wi
 
 Word documents, presentations, workbooks and Markdown notes export as vector PDFs. Their text can be selected and searched, their fonts are embedded (the document's own font where the computer has it, see [Fonts](#fonts)), equations and charts stay sharp at any zoom, and web and `mailto:` links work.
 
+A workbook prints on landscape pages, sheet by sheet: a sheet's print area if it has one, or else everything up to the last cell that shows something. Columns shrink to fit across one page, as long as most of the text stays at 4.5 points or more. A sheet wider than that goes on over more pages, all the rows of the first columns and then the next ones. Pages with nothing on them are left out.
+
 A Markdown note goes through Word first, for **Export as PDF** and for **Convert File… › Word**. Its front matter becomes a table of its properties at the top, as the Read view shows it. `---` becomes a thin rule, a code block a shaded box in a monospace font, and a task a checkbox. Pictures in the note's folder and `data:` pictures are put in at their size, no wider than the page.
 
 Scanned PDFs work like any other PDF. When a page is a picture of text, Writan reads it in the background, on your computer, starting with the page you're on. Then **Find** (⌘F, or Ctrl+F on Windows and Linux) finds its words, and you can select, copy and highlight them. While it reads, the bottom of the page list says how far it has got. The file isn't changed. A scan with a line or two of real text, like a page number or a "downloaded from" footer, is still read.
