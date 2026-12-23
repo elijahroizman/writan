@@ -891,7 +891,7 @@ fn two_people_type_in_the_same_paragraph_of_a_box() {
     room.views[0].backspace(false);
     room.sync();
     // In the middle of a word, in the same place, and over what the other one changed.
-    for (one, two) in [((6, "x"), (12, "y")), ((9, "here"), (9, "there")), ((0, "a\nb"), (14, "c"))] {
+    for (one, two) in [((6, "x"), (12, "y")), ((9, "here"), (9, "there")), ((9, "same"), (9, "same")), ((0, "a\nb"), (14, "c"))] {
         let (kept, was) = (body(&mut room.views[0]), room.views[0].revisions().len());
         for (v, (offset, text)) in room.views.iter_mut().zip([one, two]) {
             at(v, offset);
@@ -998,7 +998,6 @@ fn nothing_typed_in_a_box_at_once_gets_lost() {
                     let path = Path::top(next(blocks.len() as u32));
                     let len = pos::para(blocks, &path).map_or(0, office_engine::text::len);
                     v.set_selection(Selection::caret(Pos::new(path, next(len + 1))));
-                    // (The same letters typed in the same place by both are there once.)
                     if more && next(2) == 0 {
                         let end = Pos::new(v.selection().focus.path.clone(), next(len + 1));
                         v.set_selection(Selection { anchor: end, ..v.selection().clone() });
@@ -1009,7 +1008,7 @@ fn nothing_typed_in_a_box_at_once_gets_lost() {
                         }
                         continue;
                     }
-                    let text = [["a", "bc", "def ", "\n"], ["A", "BC", "DEF ", "\n"]][who][next(4) as usize];
+                    let text = ["a", "bc", "def ", "\n"][next(4) as usize];
                     if text == "\n" {
                         v.enter();
                     } else {
