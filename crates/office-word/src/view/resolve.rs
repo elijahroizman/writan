@@ -11,7 +11,7 @@ use office_core::model::{Align, Block, Document, Inline, LineSpacing, ParaProps,
 use office_core::symbols;
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
-use office_engine::flow::{self, BorderLine, Cache, CellLook, FlowLayout, Keep, Resolver, TableLook};
+use office_engine::flow::{self, BlockBox, BorderLine, Cache, CellLook, FlowLayout, Keep, Resolver, TableLook};
 use office_engine::para::{self, Ctx, FrameSide, Item, ItemKind, Label, ParaFrame, ParaSpec, Spacing, StyleId, Tab};
 use office_engine::pos::{blocks_at, Path};
 use office_engine::style::{Shadow, TextStyle};
@@ -300,7 +300,8 @@ impl<'a> WordResolver<'a> {
             let q = self.sibling(path, delta)?;
             let other = self.extras.para(self.para_style_id(q).as_deref(), q.origin.get().and_then(|o| o.child(ns::W, "pPr")));
             let shaded = fill.is_some() && other.shading == extras.shading;
-            (other.borders == extras.borders && indents(q) == indents(p) && (shaded || !bare)).then_some(shaded)
+            (other.borders == extras.borders && other.frame == extras.frame && indents(q) == indents(p) && (shaded || !bare))
+                .then_some(shaded)
         };
         let next = joins(1);
         let joins_previous = joins(-1).is_some();
@@ -412,8 +413,13 @@ impl<'a> WordResolver<'a> {
     }
 
     fn para_style_id(&self, p: &Paragraph) -> Option<String> {
-        p.props.style.clone().or_else(|| word(self.doc)?.styles.default_of(StyleKind::Paragraph).map(|s| s.id.clone()))
+        style_of(self.doc, p)
     }
+}
+
+/// The id of a paragraph's style.
+pub(super) fn style_of(doc: &Document, p: &Paragraph) -> Option<String> {
+    p.props.style.clone().or_else(|| word(doc)?.styles.default_of(StyleKind::Paragraph).map(|s| s.id.clone()))
 }
 
 /// The style of the numbers beside lines: Word's Line Number style, over the document's defaults.
@@ -957,6 +963,10 @@ impl WordResolver<'_> {
 }
 
 impl Resolver for WordResolver<'_> {
+    fn frame(&mut self, ctx: &mut Ctx, cache: &mut Cache, path: &Path, block: &Block, width: f64) -> Option<BlockBox> {
+        self.frame_box(ctx, cache, path, block, width)
+    }
+
     fn preview(&mut self, ctx: &mut Ctx, cache: &mut Cache, path: &Path, blocks: &[Block], width: f64) -> FlowLayout {
         let prefix = [self.label_prefix, &path.0].concat();
         let mut resolver = WordResolver {

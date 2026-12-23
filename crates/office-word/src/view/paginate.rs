@@ -940,22 +940,30 @@ impl Cutter<'_> {
         let read = self.stream.units.get(cut.max(i)).map_or(self.total.saturating_sub(1), |u| u.block);
         self.read = self.read.max(self.stream.sheet.as_ref().map_or(read, |s| s.read.max(read)));
         let end = if placing { floats::height(&self.flow().blocks) } else { self.flow().height };
-        let next_top = match next {
-            Some(u) => u.top,
-            None if ends.is_some() => last.map_or(top, |u| u.bottom),
-            None => end.max(content),
-        };
         // (A table that floats is on the page its anchor is on: the next starts below that.)
         let anchor = last.and_then(|u| match &self.flow().blocks[u.block] {
             BlockBox::Table(t) => t.anchor,
             _ => None,
         });
+        let next_top = match next {
+            Some(u) => u.top,
+            None if ends.is_some() => last.map_or(top, |u| u.bottom),
+            // (A frame can be the last of a section, with nothing after it.)
+            None => anchor.map_or(end, |a| end.max(a + 0.2)).max(content),
+        };
         let at = next.map_or((self.total, 0), |u| (u.block, u.sub));
         let spot = if placing && has_next { self.stream.spot(&self.view.sections[self.si].flow, cut) } else { None };
         // (Drawings above the line they're placed from can be on this page without it.)
         let same = |u: &Unit| cut > 0 && u.sub > 0 && self.stream.units[cut - 1].text.0 == u.text.0;
         let line = next.map(|u| (u.block, if u.sub == 0 { 0 } else { u.text.0 + usize::from(same(u)) }));
-        if ends.is_none() && some && self.pages.len() > self.from && top >= end - 0.01 && !self.broke && floor == f64::MIN {
+        if ends.is_none()
+            && some
+            && self.pages.len() > self.from
+            && next_top <= top + 0.01
+            && top >= end - 0.01
+            && !self.broke
+            && floor == f64::MIN
+        {
             // (Nothing left but trailing spacing after a page that ended on the last line takes no page.)
             return Filled::End;
         }

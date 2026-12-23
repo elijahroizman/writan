@@ -31,6 +31,45 @@ pub struct ParaExtras {
     pub shading: Option<Option<Color>>,
     /// Top, right, bottom, left, and between paragraphs in the same box (`w:pBdr`).
     pub borders: [Option<ParaBorder>; 5],
+    /// Where the frame it's in goes (`w:framePr`).
+    pub frame: Option<Box<FrameProps>>,
+}
+
+/// What `w:framePr` says, by attribute ([`FrameProps::KEYS`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FrameProps([Option<String>; 13]);
+
+impl FrameProps {
+    const KEYS: [&'static str; 13] =
+        ["w", "h", "hRule", "x", "xAlign", "y", "yAlign", "hAnchor", "vAnchor", "hSpace", "vSpace", "wrap", "dropCap"];
+
+    pub fn read(el: &Element) -> FrameProps {
+        FrameProps(Self::KEYS.map(|k| el.attr_ns(ns::W, k).map(str::to_string)))
+    }
+
+    pub fn overlay(&mut self, over: &FrameProps) {
+        for (own, over) in self.0.iter_mut().zip(&over.0).filter(|(_, over)| over.is_some()) {
+            own.clone_from(over);
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.0[Self::KEYS.iter().position(|k| *k == key)?].as_deref()
+    }
+
+    /// A length of it in pixels, unless it's 0.
+    pub fn px(&self, key: &str) -> Option<f64> {
+        self.get(key).and_then(|v| v.parse::<i64>().ok()).filter(|v| *v != 0).map(twips_px)
+    }
+
+    /// Whether it takes the paragraph out of the text. Word writes one that says nothing for a style
+    /// that isn't in a frame though the one it's based on is.
+    pub fn places(&self) -> bool {
+        let other = |key: &str, plain: &str| self.get(key).is_some_and(|v| v != plain);
+        let said = ["w", "h", "x", "y"].iter().any(|k| self.px(k).is_some());
+        (said || other("xAlign", "left") || other("yAlign", "inline") || other("hAnchor", "text") || other("vAnchor", "margin"))
+            && !other("dropCap", "none")
+    }
 }
 
 /// One of a paragraph's borders, and its distance from the text in pixels.
@@ -170,6 +209,7 @@ impl ParaExtras {
             suppress_line_numbers: flag("suppressLineNumbers"),
             outline: ppr.child(ns::W, "outlineLvl").and_then(val).and_then(|l| l.parse().ok()),
             tabs,
+            frame: ppr.child(ns::W, "framePr").map(|f| Box::new(FrameProps::read(f))),
         }
     }
 
@@ -186,6 +226,11 @@ impl ParaExtras {
             if over.is_some() {
                 *side = over.clone();
             }
+        }
+        match (&mut self.frame, &over.frame) {
+            (Some(own), Some(over)) => own.overlay(over),
+            (own, Some(over)) => *own = Some(over.clone()),
+            _ => {}
         }
         for (tab, clear) in &over.tabs {
             self.tabs.retain(|(t, _)| (t.pos - tab.pos).abs() > 0.5);
@@ -403,6 +448,8 @@ pub struct Extras {
     /// By paragraph style id, with the style's chain already applied.
     pub para_styles: HashMap<String, ParaExtras>,
     pub default_para: ParaExtras,
+    /// Some of the styles put their paragraphs in a frame.
+    pub framing_styles: bool,
     /// By paragraph and character style id, with the style's chain already applied: only the
     /// styles that shade or box text.
     pub run_styles: HashMap<String, RunExtras>,
@@ -501,6 +548,7 @@ impl Extras {
                                 e.overlay(&ParaExtras::read(ppr));
                             }
                         }
+                        out.framing_styles |= e.frame.is_some();
                         out.para_styles.insert(id.to_string(), e);
                     }
                     "table" => {

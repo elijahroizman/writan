@@ -1098,13 +1098,16 @@ impl WordView {
         let at = e.selection.clone().map(|s| s.focus).unwrap_or(sel.focus);
         let split_at = at.clone();
         let root = self.blocks_mut(self.story);
-        let num_pr = pos::para(root, &at.path).and_then(|p| p.origin.get()).and_then(|o| o.path(ns::W, &["pPr", "numPr"])).cloned();
+        // It stays in its list, and in its frame, which a drop cap is by itself in.
+        let own = pos::para(root, &at.path).and_then(|p| p.origin.get()).and_then(|o| o.child(ns::W, "pPr"));
+        let kept = ["framePr", "numPr"].into_iter().filter_map(|k| own?.child(ns::W, k)).filter(|e| e.attr_ns(ns::W, "dropCap").is_none());
+        let kept = kept.fold(Element::new(ns::W, "pPr"), |pr, e| pr.with_child(e.clone()));
         let s = edit::split_para(root, &at, Some(&next_style));
         e.splices.extend(s.splices);
         e.selection = s.selection;
-        if let (Some(num_pr), Some(sel)) = (num_pr, &e.selection) {
+        if let Some(sel) = e.selection.as_ref().filter(|_| kept.elements().next().is_some()) {
             if let Some(s) = edit::change_para(root, &sel.focus.path, |p| {
-                p.origin = Origin::new(Element::new(ns::W, "p").with_child(Element::new(ns::W, "pPr").with_child(num_pr)));
+                p.origin = Origin::new(Element::new(ns::W, "p").with_child(kept));
             }) {
                 e.splices.push(s);
             }

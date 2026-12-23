@@ -1180,6 +1180,9 @@ impl WordView {
             Dirty::Blocks { first, end, delta, cell, .. } => (first, end, delta, cell),
             Dirty::Full => (0, u32::MAX, 0, None),
         };
+        // The first block of a frame has all of its text.
+        let frames = floats::Frames { doc: &self.doc, extras: &self.extras, story: body };
+        let keep_from = if matches!(dirty, Dirty::Blocks { cell: None, .. }) { frames.start(keep_from) } else { keep_from };
         let doc_has_notes = word(&self.doc).is_some_and(|w| !w.notes.is_empty());
         let reusable = dirty != Dirty::Full
             && self.sections.len() == sections.len()
@@ -2808,7 +2811,7 @@ fn relayout_in_place(
             let i = first + k as u32;
             // Neighbors outside `from..end` only need re-checking when they are paragraphs
             // (for contextual spacing); tables and raw blocks never depend on top-level siblings.
-            if (i < from || i >= end) && !matches!(block, Block::Paragraph(_)) {
+            if (i < from || i >= end) && !matches!(block, Block::Paragraph(_)) && r.frames().of(block).is_none() {
                 continue;
             }
             let prev = &mut old.flow.blocks[k];
@@ -2881,7 +2884,7 @@ fn relayout(
         } else {
             None
         };
-        let near_edit = matches!(block, Block::Paragraph(_)) && (i + 1 == from || i == end);
+        let near_edit = (i + 1 == from || i == end) && (matches!(block, Block::Paragraph(_)) || r.frames().of(block).is_some());
         let oi = old_index.and_then(|oi| usize::try_from(oi - old_first as i64).ok());
         let mut candidate = if !near_edit { oi.and_then(|oi| old_blocks.get_mut(oi).and_then(Option::take)) } else { None };
         // Moved into place first, then compared: a list label is looked up by the block's path.
@@ -3257,6 +3260,8 @@ mod timing {
 mod columns_tests;
 #[cfg(test)]
 mod drawing_tests;
+#[cfg(test)]
+mod frame_tests;
 #[cfg(test)]
 mod layout_tests;
 #[cfg(test)]
