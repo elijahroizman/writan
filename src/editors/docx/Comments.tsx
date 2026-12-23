@@ -6,6 +6,7 @@ import { Button, IconButton, Section } from '../../components/ui'
 import { Count } from '../blocks'
 import { askName } from '../../state/name'
 import { withKeys } from '../../state/shortcuts'
+import { when } from '../../lib/when'
 import type { Anchor, Note, Thread } from './commentXml'
 import { initialsOf, nearest, newParaId, readComments, writeComments } from './commentXml'
 import type { CommentOp } from './sharedComments'
@@ -949,16 +950,6 @@ export class CommentStore {
 export function useComments(store: CommentStore) {
   useSyncExternalStore(store.subscribe, store.getVersion)
   return store
-}
-
-function when(date: string) {
-  const d = new Date(date)
-  if (!date || Number.isNaN(d.getTime())) return ''
-  const minutes = (Date.now() - d.getTime()) / 60000
-  if (minutes < 1) return 'Just now'
-  if (minutes < 60) return `${Math.floor(minutes)} min ago`
-  if (minutes < 60 * 24 && d.getDate() === new Date().getDate()) return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
-  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' })
 }
 
 /** A box to write a comment or reply in. ⌘↩ posts it, Escape cancels. */
