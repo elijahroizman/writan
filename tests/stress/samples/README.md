@@ -4,6 +4,6 @@ Original generated fixtures (no downloaded document text or images). Regenerate 
 
 Raw content controls are preserved on save; rendering/editing their contents remains a separate limitation.
 
-`legacy.ppt` and `legacy-no-slides.ppt` (old PowerPoint files) come from `make-legacy-ppt.py` (Python stdlib only).
+`legacy.ppt`, `legacy-design.ppt` and `legacy-no-slides.ppt` (old PowerPoint files) come from `make-legacy-ppt.py` (Python stdlib only).
 
 `dark-pages.docx`, `.pptx`, `.xlsx` and `.pdf` (dark pages in dark mode, `tests/stress/ui/dark-pages.mjs`) come from `make-dark-pages-samples.py`, which needs python-docx, python-pptx, openpyxl, reportlab and Pillow.
