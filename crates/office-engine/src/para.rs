@@ -366,6 +366,12 @@ pub struct ParaSpec {
 }
 
 impl ParaSpec {
+    /// A copy of it, always made in one place: it's a lot of code to have wherever one is needed.
+    #[inline(never)]
+    pub fn copy(&self) -> ParaSpec {
+        self.clone()
+    }
+
     /// A paragraph of plain text in one style, left aligned and single spaced.
     pub fn plain(text: &str, style: StyleId) -> ParaSpec {
         let mut items = Vec::new();
