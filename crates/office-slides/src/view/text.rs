@@ -11,7 +11,7 @@ use office_core::symbols;
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::flow::{BlockBox, FlowLayout, Keep, ParaBox};
-use office_engine::para::{self, Ctx, Item, ItemKind, Label, ParaSpec, Spacing, StyleId};
+use office_engine::para::{self, Ctx, Item, ItemKind, Label, ParaSpec, Spacing, StyleId, Tab, TabKind};
 use office_engine::pos::Path;
 use office_engine::style::TextStyle;
 use office_engine::text;
@@ -35,12 +35,16 @@ pub struct Body {
     /// `normAutofit`'s font scale and line spacing reduction, as fractions.
     pub font_scale: f64,
     pub spacing_cut: f64,
-    /// Rotated text: 90 (`vert`), 270 (`vert270`), or 0.
+    /// Turned text: 90 (`vert`), 270 (`vert270`), or 0.
     pub vertical: i32,
+    /// East Asian characters stand upright in turned text (`eaVert`).
+    pub upright: bool,
     /// How many columns the text runs in, the space between them, and whether they go from the right.
     pub columns: usize,
     pub column_gap: f64,
     pub columns_rtl: bool,
+    /// The box takes its text's size (`spAutoFit`; see `autofit`).
+    pub fits: bool,
 }
 
 impl Default for Body {
@@ -52,9 +56,11 @@ impl Default for Body {
             font_scale: 1.0,
             spacing_cut: 0.0,
             vertical: 0,
+            upright: false,
             columns: 1,
             column_gap: 0.0,
             columns_rtl: false,
+            fits: false,
         }
     }
 }
@@ -85,6 +91,12 @@ impl Body {
             self.font_scale = 1.0;
             self.spacing_cut = 0.0;
         }
+        if let Some(fit) = pr.elements().find(|e| ["normAutofit", "noAutofit", "spAutoFit"].iter().any(|n| e.is(ns::A, n))) {
+            self.fits = fit.is(ns::A, "spAutoFit");
+        }
+        if let Some(vert) = pr.attr("vert") {
+            self.upright = vert == "eaVert";
+        }
         match pr.attr("vert") {
             Some("vert") | Some("eaVert") => self.vertical = 90,
             Some("vert270") => self.vertical = 270,
@@ -102,6 +114,31 @@ impl Body {
         }
     }
 
+    /// A box's sides (left, top, right, bottom) as the text's own, when it's turned: the top of text
+    /// that runs down is on the right.
+    fn turned<T: Copy>(&self, [l, t, r, b]: [T; 4]) -> [T; 4] {
+        match self.vertical {
+            90 => [t, r, b, l],
+            270 => [b, l, t, r],
+            _ => [l, t, r, b],
+        }
+    }
+
+    /// The insets by the text's own sides. The file has them by the box's.
+    pub fn text_insets(&self) -> [f64; 4] {
+        self.turned(self.insets)
+    }
+
+    /// Where the text goes in its own space (see [`super::draw::Boxed::for_text`]), from the text
+    /// rectangle of the shape in `b`.
+    pub fn text_room(&self, (l, t, r, bottom): (f64, f64, f64, f64), b: &super::draw::Boxed) -> (f64, f64, f64, f64) {
+        // A mirrored shape has its rectangle on the other side, while the text stays readable.
+        let (l, r) = if b.mirrored() { (b.w - r, b.w - l) } else { (l, r) };
+        let [left, top, right, below] = self.turned([l, t, b.w - r, b.h - bottom]);
+        let (w, h) = if self.vertical != 0 { (b.h, b.w) } else { (b.w, b.h) };
+        (left, top, w - right, h - below)
+    }
+
     /// How many columns the text is laid out in, and how wide each is, in a box `width` wide.
     fn column_size(&self, width: f64) -> (usize, f64) {
         let n = if self.wrap { self.columns } else { 1 };
@@ -116,26 +153,59 @@ pub struct TextFlow {
     pub columns: Vec<(f64, f64, f64)>,
 }
 
+/// Where in `flow` the columns after the first start, of `n` that are `room` high: at the first line
+/// that doesn't fit in the one before, without the space before it.
+fn column_tops(flow: &FlowLayout, n: usize, room: f64) -> Vec<f64> {
+    let (mut tops, mut top) = (Vec::new(), 0.0);
+    for p in flow.blocks.iter().filter_map(|b| if let BlockBox::Para(p) = b { Some(p) } else { None }) {
+        for l in &p.layout.lines {
+            if tops.len() + 1 >= n {
+                return tops;
+            }
+            let y = p.y + l.top;
+            if y > top && y + l.height > top + room + 0.5 {
+                tops.push(y);
+                top = y;
+            }
+        }
+    }
+    tops
+}
+
+/// How high `n` columns have to be at least for `flow`, which is `height` high, to fit in them.
+pub fn least_room(flow: &FlowLayout, n: usize, height: f64) -> f64 {
+    if n < 2 {
+        return height;
+    }
+    let last = |room: f64| height - column_tops(flow, n, room).last().copied().unwrap_or(0.0);
+    let (mut low, mut high) = (0.0, height);
+    while high - low > 0.01 {
+        let room = (low + high) / 2.0;
+        if last(room) > room + 0.5 {
+            low = room;
+        } else {
+            high = room;
+        }
+    }
+    // A line can be a hair higher than its column, so the tallest one says.
+    let tops = column_tops(flow, n, high);
+    let bottom = |end: Option<&f64>| {
+        let lines = flow.blocks.iter().filter_map(|b| if let BlockBox::Para(p) = b { Some(p) } else { None });
+        let ends = lines.flat_map(|p| p.layout.lines.iter().map(|l| (p.y + l.top, p.y + l.top + l.height)));
+        end.map_or(height, |end| ends.filter(|l| l.0 < *end).fold(0.0, |a, l| l.1.max(a)))
+    };
+    (0..=tops.len()).map(|i| bottom(tops.get(i)) - if i > 0 { tops[i - 1] } else { 0.0 }).fold(0.0, f64::max)
+}
+
 impl TextFlow {
     /// Cuts `flow` into `body`'s columns, each `room` high; the last one takes what's left.
     pub fn new(flow: FlowLayout, body: &Body, width: f64, room: f64) -> TextFlow {
         let (n, column) = body.column_size(width);
         let left = |i: usize| (column + body.column_gap) * if body.columns_rtl { n - 1 - i } else { i } as f64;
         let mut columns = vec![(f64::MIN, f64::MAX, left(0))];
-        let mut top = 0.0;
-        for p in flow.blocks.iter().filter_map(|b| if let BlockBox::Para(p) = b { Some(p) } else { None }) {
-            if columns.len() == n {
-                break;
-            }
-            for l in &p.layout.lines {
-                let y = p.y + l.top;
-                if y > top && y + l.height > top + room + 0.5 && columns.len() < n {
-                    // From this line on, without the space before it.
-                    columns.last_mut().unwrap().1 = y;
-                    columns.push((y, f64::MAX, left(columns.len())));
-                    top = y;
-                }
-            }
+        for y in column_tops(&flow, n, room) {
+            columns.last_mut().unwrap().1 = y;
+            columns.push((y, f64::MAX, left(columns.len())));
         }
         TextFlow { flow, columns }
     }
@@ -437,7 +507,7 @@ impl<'a> Paint<'a> {
 const DEFAULT_PX: f64 = 18.0 * 96.0 / 72.0;
 
 /// How far apart PowerPoint sets single-spaced lines, times the text's size, whatever its font.
-const LINE_EM: f64 = 1.2;
+pub const LINE_EM: f64 = 1.2;
 
 /// How tall a line of text of the default size is, in pixels.
 pub const DEFAULT_LINE: f64 = DEFAULT_PX * LINE_EM;
@@ -682,8 +752,13 @@ fn para_spec(
         spacing,
         // Word spaces a diagram's text by its fonts, as it does the document's.
         line_em: matches!(paint.doc.body, office_core::model::Body::Slides { .. }).then_some(LINE_EM),
-        tabs: Vec::new(),
-        default_tab: 96.0,
+        tabs: levels
+            .iter()
+            .rev()
+            .find_map(|l| l.child(ns::A, "tabLst"))
+            .map(|l| tab_stops(l, decimal_mark(first_props.lang.as_deref())))
+            .unwrap_or_default(),
+        default_tab: levels.iter().rev().find_map(|l| emu_attr(l, "defTabSz")).unwrap_or(96.0),
         label,
         mark,
         line_gap: true,
@@ -725,6 +800,42 @@ fn is_symbol(c: char) -> bool {
 /// `a:rPr`'s spacing between letters (`spc`, hundredths of a point), in pixels.
 fn letter_spacing(rpr: &Element) -> Option<f64> {
     rpr.attr("spc")?.parse::<f64>().ok().map(|v| v / 75.0)
+}
+
+/// A length attribute in pixels.
+fn emu_attr(el: &Element, name: &str) -> Option<f64> {
+    el.attr(name)?.parse::<f64>().ok().map(|v| v / 9525.0)
+}
+
+/// What separates a number's decimals in `lang` (`de-DE`). PowerPoint goes by the computer's own
+/// settings, which a file doesn't say, so the text's language is the closest there is.
+fn decimal_mark(lang: Option<&str>) -> char {
+    const COMMA: [&str; 25] = [
+        "bg", "ca", "cs", "da", "de", "el", "es", "et", "fi", "fr", "hr", "hu", "id", "it", "lt", "lv", "nb", "nl", "pl", "pt", "ro", "ru",
+        "sl", "sv", "tr",
+    ];
+    let (lang, region) = lang.and_then(|l| l.split_once('-')).unwrap_or_default();
+    if COMMA.contains(&lang) && !matches!(region, "CH" | "LI" | "MX" | "US") {
+        ','
+    } else {
+        '.'
+    }
+}
+
+/// A paragraph's own tab stops (`a:tabLst`), nearest first. Decimal ones line numbers up on `mark`.
+fn tab_stops(list: &Element, mark: char) -> Vec<Tab> {
+    let stop = |t: &Element| {
+        let kind = match t.attr("algn") {
+            Some("ctr") => TabKind::Center,
+            Some("r") => TabKind::Right,
+            Some("dec") => TabKind::Decimal(mark),
+            _ => TabKind::Left,
+        };
+        Some(Tab { pos: emu_attr(t, "pos")?, kind, leader: None })
+    };
+    let mut out: Vec<Tab> = list.children_named(ns::A, "tab").filter_map(stop).collect();
+    out.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+    out
 }
 
 /// A bullet as text: a symbol font's as what it draws, one from a font not known here as the

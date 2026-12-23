@@ -5,6 +5,7 @@
 
 mod agents;
 mod art;
+mod autofit;
 mod chart;
 mod collab;
 mod commands;
@@ -17,6 +18,8 @@ mod placeholder;
 mod table_style;
 mod templates;
 mod text;
+mod upright;
+mod wordart;
 
 use office_core::model::{Block, Body, Document, Frame, FrameContent, Kind, Paragraph, RunProps, Slide, SlideSize, TextBody};
 use office_core::{Compiler, Pptx};
@@ -34,6 +37,7 @@ pub use chart::data::ChartInfo;
 pub use commands::{LinkedCell, RangeBoxes, TextOverlay, TextPatch, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
 pub use draw::{paint_diagram, Boxed};
 pub use elements::{Element, SlideInfo};
+pub use wordart::{Answer as OutlineAnswer, Request as OutlineRequest};
 
 /// Text being edited in a frame: which frame (and table cell), and the selection in its text.
 #[derive(Clone, Debug, PartialEq)]
@@ -155,11 +159,14 @@ fn changed_frame(was: &Slide, now: &Slide) -> Option<usize> {
 /// Whether the change from `mid` to `after` is more typing in the one frame that the change from
 /// `base` to `mid` was typing in ([`merge::carries_on`]).
 fn carries_on(base: &Slide, mid: &Slide, after: &Slide) -> bool {
-    // A frame without its text, wherever that is in it.
+    // A frame without its text, wherever that is in it, and without the size that follows its text.
     fn bare(f: &Frame) -> Frame {
         let mut f = f.clone();
         match &mut f.content {
-            FrameContent::Shape { text: Some(t), .. } => t.paragraphs.clear(),
+            FrameContent::Shape { text: Some(t), .. } => {
+                t.paragraphs.clear();
+                f.shape.xfrm = None;
+            }
             FrameContent::Table { table } => {
                 table.rows.iter_mut().flat_map(|r| &mut r.cells).for_each(|c| c.blocks.retain(|b| !matches!(b, Block::Paragraph(_))));
             }
@@ -171,6 +178,10 @@ fn carries_on(base: &Slide, mid: &Slide, after: &Slide) -> bool {
     let Some(i) = changed_frame(base, mid).filter(|i| changed_frame(mid, after) == Some(*i)) else { return false };
     let (b, m, a) = (&base.frames[i], &mid.frames[i], &after.frames[i]);
     let shell = bare(m);
+    // A box moved before it's typed in is a change of its own: someone moving it too only beats that.
+    if b.shape.xfrm != m.shape.xfrm && b.content == m.content {
+        return false;
+    }
     merge::carries_on(&b.paragraphs(), &m.paragraphs(), &a.paragraphs()) && merge::same(&bare(b), &shell) && merge::same(&shell, &bare(a))
 }
 
@@ -263,6 +274,8 @@ pub struct SlidesView {
     /// The empty paragraph whose bullet shows because the caret is in it (slide, frame,
     /// paragraph), as last drawn.
     pub(crate) caret_shown: Option<(usize, u32, u32)>,
+    /// The WordArt being edited (slide, frame), which shows flat, as last drawn.
+    pub(crate) flat_shown: Option<(usize, u32)>,
     /// Where the up and down arrows aim while editing text.
     pub(crate) goal_x: Option<f64>,
     /// Formatting picked with a caret while editing, for the next text typed.
@@ -281,6 +294,9 @@ pub struct SlidesView {
     /// Someone else has changed something since the change being undone (`collab`).
     pub(crate) mixed: bool,
     pub(crate) journal: Option<office_engine::collab::Journal<SStep>>,
+    /// Frames whose text or size changed since [`Self::fit_text`] last ran: the slide, and the ids of
+    /// the groups each is in and its own.
+    pub(crate) to_fit: Vec<(usize, Vec<u32>)>,
     /// Changes to the layer's own tables (copied notes) to send with the next shared change.
     pub(crate) collab_extra: Vec<serde_json::Value>,
 }
@@ -339,6 +355,7 @@ impl SlidesView {
             elements_ver: 1,
             slides_rev_ver: 1,
             caret_shown: None,
+            flat_shown: None,
             goal_x: None,
             pending: None,
             chart_clipboard_scope: Default::default(),
@@ -349,6 +366,7 @@ impl SlidesView {
             mixed: false,
             journal: None,
             collab_extra: Vec::new(),
+            to_fit: Vec::new(),
         }
     }
 
@@ -435,7 +453,8 @@ impl SlidesView {
     pub(crate) fn touch_all(&mut self) {
         // Cached items refer to this view's append-only styles and measured text.
         // A theme, package or font change starts a fresh generation.
-        self.graphics = Default::default();
+        // Letters' outlines are by font and text, so they stay.
+        self.graphics.outlines = std::mem::take(&mut self.graphics).outlines;
         let n = self.slides().len();
         self.revisions = (0..n as u64).map(|i| self.next_revision + i).collect();
         self.next_revision += n as u64;
@@ -470,10 +489,57 @@ impl SlidesView {
         e.sel.focus.path.container().is_empty().then(|| (e.frame, e.sel.focus.path.block()))
     }
 
+    /// Whether a frame's text is WordArt that shows bent: not the one being edited here.
+    pub(crate) fn is_bent(&self, slide: usize, id: u32) -> bool {
+        self.sel.editing.as_ref().is_none_or(|e| e.frame != id || slide != self.sel.active) && self.is_word_art(slide, id)
+    }
+
+    fn is_word_art(&self, slide: usize, id: u32) -> bool {
+        let found = self.slides().get(slide).and_then(|s| Some((s, find_frame(&s.frames, id)?)));
+        found.is_some_and(|(s, f)| wordart::of(&text::cascade(&self.doc, &self.art, s, f).bodies).is_some())
+    }
+
+    /// The texts whose outlines the slides drawn so far still need, for the host to give.
+    pub fn take_wanted_outlines(&mut self) -> Vec<wordart::Request> {
+        self.graphics.outlines.take_wanted()
+    }
+
+    /// Outlines from the host, in the order they were asked for. The slides that show them have to be
+    /// drawn again.
+    pub fn give_outlines(&mut self, requests: Vec<wordart::Request>, answers: Vec<Option<wordart::Answer>>) {
+        self.graphics.outlines.give(requests, answers);
+    }
+
+    /// Asks for the outlines of all the deck's WordArt, by drawing the slides that have any.
+    pub fn want_outlines(&mut self, host: &mut dyn Measurer) {
+        fn any(frames: &[Frame], bent: &dyn Fn(&Frame) -> bool) -> bool {
+            frames.iter().any(|f| match &f.content {
+                FrameContent::Group { frames } => any(frames, bent),
+                _ => bent(f),
+            })
+        }
+        for i in 0..self.slides().len() {
+            let slide = &self.slides()[i];
+            let (layout, master) = self.art.chain(slide.layout.as_deref());
+            let bent = |f: &Frame| wordart::of(&text::cascade_with(&self.doc, layout, master, f).bodies).is_some();
+            let art = [layout, master].into_iter().flatten().any(|a| any(&a.frames, &bent));
+            if art || any(&slide.frames, &bent) {
+                self.paint_standalone(host, i);
+            }
+        }
+    }
+
     /// After a command: redraws the slide where an empty paragraph's bullet shows or goes as the
-    /// caret moves into or out of it.
+    /// caret moves into or out of it, and WordArt as editing it starts or ends.
     pub fn sync_caret(&mut self) {
         let active = self.sel.active;
+        let flat = self.sel.editing.as_ref().map(|e| (active, e.frame)).filter(|&(slide, id)| self.is_word_art(slide, id));
+        if flat != self.flat_shown {
+            for (slide, _) in [self.flat_shown, flat].into_iter().flatten() {
+                self.touch(slide);
+            }
+            self.flat_shown = flat;
+        }
         let now = self.caret_para(active).filter(|&(id, i)| {
             self.slides().get(active).and_then(|s| find_frame(&s.frames, id)).is_some_and(|f| match &f.content {
                 FrameContent::Shape { text: Some(body), .. } => {
@@ -544,6 +610,15 @@ impl SlidesView {
             return Some(b);
         }
         self.doc.package.as_ref()?.part_arc(id).ok()
+    }
+
+    /// [`Self::media`] piece by piece (see [`office_core::opc::Package::read_part`]).
+    pub fn read_media(&self, id: &str, sink: &mut dyn FnMut(usize, &[u8]) -> bool) -> bool {
+        if let Some(office_core::model::Media { data: office_core::model::MediaData::Bytes(b), .. }) = self.doc.media(id) {
+            sink(b.len(), b);
+            return true;
+        }
+        self.doc.package.as_ref().is_some_and(|p| p.read_part(id, sink).is_ok())
     }
 
     pub fn media_type(&self, id: &str) -> Option<String> {

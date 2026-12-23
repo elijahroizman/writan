@@ -233,6 +233,33 @@ impl Package {
         Ok(Arc::from(self.decompress(entry, MAX_SIZE)?))
     }
 
+    /// Hands a part's bytes to `sink` piece by piece, each with how many the file says it has in all
+    /// (the first piece can be empty), until it answers false. For a copy outside WebAssembly's
+    /// memory, which a big picture would make grow for good.
+    pub fn read_part(&self, name: &str, sink: &mut dyn FnMut(usize, &[u8]) -> bool) -> Result<()> {
+        let part = &self.parts[self.find(name).ok_or_else(|| Error::MissingPart(name.into()))?];
+        if let Some(data) = part.data.get() {
+            sink(data.len(), data);
+            return Ok(());
+        }
+        let mut archive = self.source.clone().expect("parts with an entry come from a source zip");
+        let file = archive.by_index(part.entry.expect("a part without bytes comes from the source zip"))?;
+        // No more than the file says, as in `decompress`.
+        let total = file.size();
+        let mut file = file.take(total + 1);
+        let (mut buf, mut read) = (vec![0; 64 << 10], 0);
+        let mut more = sink(total as usize, &[]);
+        while more {
+            let n = file.read(&mut buf).map_err(|e| Error::Zip(e.to_string()))?;
+            read += n as u64;
+            if read > total {
+                return Err(Error::Zip("a part is larger than the file says".into()));
+            }
+            more = n > 0 && sink(total as usize, &buf[..n]);
+        }
+        Ok(())
+    }
+
     /// XML source bytes, bounded before decompression. Used by streaming readers as well
     /// as the tree parser, so a large sheet cannot bypass the XML allocation limit.
     pub fn xml_bytes(&self, name: &str) -> Result<&[u8]> {

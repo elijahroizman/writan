@@ -5,7 +5,7 @@
 
 import { host } from './host'
 import { darkPage, pageColor, subscribePageColors } from './pageColors'
-import { needsWebPicture, pictureFormat } from '../lib/images/formats'
+import { needsWebPicture, pictureFormat, rasterDimensions } from '../lib/images/formats'
 
 export interface PaintStyle {
   font: string
@@ -266,7 +266,7 @@ const DEFAULT_MEDIA_MAX_BYTES = 64 * 1024 * 1024
 const DEFAULT_MEDIA_MAX_ENTRIES = 256
 
 export class MediaCache {
-  private urls = new Map<string, { url: string; bytes: number }>()
+  private urls = new Map<string, { url: string; bytes: number; blob: Blob; width?: number; height?: number }>()
   private totalUrlBytes = 0
   /** Conversions under way or done: the picture to show instead, or null to show it as it is. */
   private converted = new Map<string, Promise<void> | { bytes: Uint8Array; type: string } | null>()
@@ -359,8 +359,9 @@ export class MediaCache {
       return undefined
     }
     const size = m.bytes.byteLength
-    const u = URL.createObjectURL(new Blob([m.bytes as Uint8Array<ArrayBuffer>], { type: m.type || 'image/png' }))
-    this.urls.set(id, { url: u, bytes: size })
+    const blob = new Blob([m.bytes as Uint8Array<ArrayBuffer>], { type: m.type || 'image/png' })
+    const u = URL.createObjectURL(blob)
+    this.urls.set(id, { url: u, bytes: size, blob, ...rasterDimensions(m.bytes) })
     this.totalUrlBytes += size
     // Release converted byte buffers once the browser holds them in the Blob URL.
     if (done !== undefined) {
@@ -430,6 +431,12 @@ export class MediaCache {
         this.evict()
       }
     }
+  }
+
+  /** The picture a URL from here shows, and its size when it's known: for making a smaller copy. */
+  source(url: string): { id: string; blob: Blob; width?: number; height?: number } | undefined {
+    for (const [id, entry] of this.urls) if (entry.url === url) return { id, ...entry }
+    return undefined
   }
 
   /** Total bytes currently held by active Blob URLs and pending conversions. */
