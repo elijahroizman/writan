@@ -16,6 +16,15 @@ pub fn is_diagram(graphic_data: &Element) -> bool {
     graphic_data.attr("uri").is_some_and(|u| ns::canonical(u) == ns::DGM) || graphic_data.child(ns::DGM, "relIds").is_some()
 }
 
+/// The part with Office's own drawing of the diagram in `graphic_data`, which sits in `part`. Pictures
+/// in its shapes are named by that part's relationships.
+pub fn drawing_part(pkg: &Package, part: &str, graphic_data: &Element) -> Option<String> {
+    let rels = pkg.rels(part).ok()?;
+    let target = |id: &str| rels.get(id).and_then(|rel| pkg.target(part, rel)).filter(|t| pkg.has(t));
+    let data = pkg.xml_shared(&target(graphic_data.child(ns::DGM, "relIds")?.attr_ns(ns::R, "dm")?)?).ok()?;
+    target(data.root.descendant(ns::DSP, "dataModelExt")?.attr("relId")?)
+}
+
 /// The shapes of the diagram in `graphic_data`, which sits in `part`, as `p:sp` and `p:grpSp`
 /// elements positioned in EMUs from the diagram's top left. `size` is the diagram's extent,
 /// which the fallback layout fills.
@@ -24,8 +33,7 @@ pub fn shapes(pkg: &Package, part: &str, graphic_data: &Element, size: (Emu, Emu
     let Ok(rels) = pkg.rels(part) else { return Vec::new() };
     let target = |id: &str| rels.get(id).and_then(|rel| pkg.target(part, rel)).filter(|t| pkg.has(t));
     let Some(data) = ids.attr_ns(ns::R, "dm").and_then(target).and_then(|t| pkg.xml_shared(&t).ok()) else { return Vec::new() };
-    let drawing =
-        data.root.descendant(ns::DSP, "dataModelExt").and_then(|e| e.attr("relId")).and_then(target).and_then(|t| pkg.xml_shared(&t).ok());
+    let drawing = drawing_part(pkg, part, graphic_data).and_then(|t| pkg.xml_shared(&t).ok());
     let cached = drawing.and_then(|d| d.root.child(ns::DSP, "spTree").map(cached_shapes)).unwrap_or_default();
     if !cached.is_empty() {
         return cached;
@@ -70,7 +78,9 @@ fn split_text(sp: &Element) -> Vec<Element> {
         .with_child(xfrm)
         .with_child(Element::new(ns::A, "prstGeom").with_attr("", "prst", "rect").with_child(Element::new(ns::A, "avLst")))
         .with_child(Element::new(ns::A, "noFill"))
-        .with_child(Element::new(ns::A, "ln").with_child(Element::new(ns::A, "noFill")));
+        .with_child(Element::new(ns::A, "ln").with_child(Element::new(ns::A, "noFill")))
+        // The shape under it has the style's shadow. The text would have it too, with no fill.
+        .with_child(Element::new(ns::A, "effectLst"));
     let mut text = Element::new(ns::DSP, "sp");
     for c in sp.elements() {
         if c.is(ns::DSP, "spPr") {

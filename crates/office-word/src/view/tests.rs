@@ -1810,8 +1810,9 @@ fn smartart_paint(bytes: &[u8]) -> (Vec<String>, Vec<String>) {
         for i in items {
             match i {
                 Item::Text { text, .. } => texts.push(text.clone()),
-                Item::Path { fill: Some(fill), .. } => fills.push(fill.clone()),
+                Item::Path { fill: Some(fill), .. } | Item::Rect { fill: Some(fill), .. } => fills.push(fill.clone()),
                 Item::Group { items, .. } => walk(items, texts, fills),
+                Item::Layer(l) => walk(&l.items, texts, fills),
                 _ => {}
             }
         }
@@ -1828,7 +1829,7 @@ fn office_smartart_in_documents_draws_its_cached_shapes() {
     // Aspose's SmartArt.docx: a grid of six boxes and a three-column list.
     let (texts, fills) = smartart_paint(include_bytes!("../../../office-core/src/formats/test_data/aspose-SmartArt.docx"));
     assert!(texts.iter().any(|t| t == "Lorem"), "{texts:?}");
-    assert!(fills.iter().filter(|f| *f == "#a3c1e5").count() >= 6, "{fills:?}");
+    assert!(fills.iter().filter(|f| f.starts_with("linear-gradient(") && f.contains(",#a3c1e5 50%,")).count() >= 6, "{fills:?}");
     assert!(fills.len() >= 12, "{fills:?}");
     // docx4j's smartart.docx: three labels on one arrow.
     let (texts, fills) = smartart_paint(include_bytes!("../../../office-core/src/formats/test_data/docx4j-smartart.docx"));

@@ -166,6 +166,8 @@ const ALL_SCENARIOS = [
   { name: 'deck of photos, and typing in a text box that grows', type: 'pptx-photos', weight: 2, metrics: [ms('firstPaintMs', 18), ms('picturesMs', 100), ms('medianKeyMs', 1), ms('p95KeyMs', 2, 1.35), ...mt, ...mem] },
   { name: 'going through a deck of photos, and its slideshow', type: 'pptx-photo-tour', weight: 3, metrics: [ms('editorPhotoMs', 20, 1.35), ms('showPhotoMs', 20, 1.35), ...mem] },
   { name: 'open normal deck to PDF', type: 'pptx-pdf', file: 'normal-deck.pptx', weight: 1, metrics: [ms('exportMs', 20), ...mt, ...mem] },
+  { name: 'normal deck with gradients and shadows', type: 'pptx', file: 'styled-deck.pptx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('switchMedianMs', 1), ms('switchP90Ms', 2, 1.35), ms('editMedianMs', 1), ms('reorderMedianMs', 2), ms('filmstripScrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'open deck with gradients and shadows to PDF', type: 'pptx-pdf', file: 'styled-deck.pptx', weight: 1, metrics: [ms('exportMs', 20), ...mt, ...mem] },
   { name: 'open deck with charts, SmartArt and pictures to PDF', type: 'pptx-pdf', file: 'mixed-deck.pptx', weight: 3, metrics: [ms('exportMs', 30), ...mt, ...mem] },
   { name: 'replace text in 1,000 slide frames', type: 'pptx-replace', weight: 2, metrics: [ms('replaceMs', 5), ms('undoMs', 5), ...mt, ...mem] },
   { name: 'large deck', type: 'pptx', weight: 3, metrics: [ms('firstPaintMs', 20), ms('switchMedianMs', 1), ms('switchP90Ms', 2, 1.35), ms('editMedianMs', 1), ms('reorderMedianMs', 2), ms('filmstripScrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },

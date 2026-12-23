@@ -26,6 +26,11 @@ pub fn stand(ctx: &mut Ctx, items: Vec<Item>) -> Vec<Item> {
             Item::Group { x, y, w, h, rot, fh, fv, clip, id, items } => {
                 out.push(Item::Group { x, y, w, h, rot, fh, fv, clip, id, items: stand(ctx, items) })
             }
+            // The text's shadow.
+            Item::Layer(mut l) => {
+                l.items = stand(ctx, l.items);
+                out.push(Item::Layer(l));
+            }
             Item::Text { x, y, s, text, ws, link, rtl: false, .. } if text.contains(stands) => {
                 let style = StyleId(s);
                 let em = ctx.styles.get(style).full_px;

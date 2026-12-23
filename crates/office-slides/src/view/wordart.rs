@@ -178,6 +178,7 @@ struct Piece {
     /// An em, across and down.
     size: [f64; 2],
     color: String,
+    look: u32,
 }
 
 /// How much of a letter's square is above the baseline.
@@ -247,29 +248,41 @@ fn part(from: [f64; 2], s: &Seg, t0: f64, t1: f64) -> (Seg, [f64; 2]) {
     }
 }
 
-/// The laid-out text bent into its shape, `w` by `h` pixels: a path for each color in a paragraph,
-/// with the paragraph's place in the text. `None` while an outline is missing.
-pub fn draw(ctx: &mut Ctx, flow: &TextFlow, warp: &Warp, w: f64, h: f64, outlines: &mut Outlines) -> Option<Vec<(usize, Item)>> {
+/// Text bent into a shape.
+#[derive(Default)]
+pub struct Bent {
+    /// A path for each look in a paragraph, with the paragraph's place in the text and the look's number
+    /// (`TextStyle::look`), and letters without an outline.
+    pub items: Vec<(usize, Item, u32)>,
+    /// It's spread between curves over the whole box, not set along one.
+    pub spread: bool,
+}
+
+/// The laid-out text bent into its shape, `w` by `h` pixels. `None` while an outline is missing.
+#[inline(never)]
+pub fn draw(ctx: &mut Ctx, flow: &TextFlow, warp: &Warp, w: f64, h: f64, outlines: &mut Outlines) -> Option<Bent> {
     let curves = geometry::warp(&warp.name, w, h, &warp.adjust)?;
     let (pieces, aligns) = pieces(ctx, flow, outlines)?;
-    let mut out = Vec::new();
-    if curves.len() % 2 == 0 {
-        between(ctx, &pieces, aligns.len(), &curves, &mut out);
+    let mut out = Bent { spread: curves.len() % 2 == 0, ..Default::default() };
+    if out.spread {
+        between(ctx, &pieces, aligns.len(), &curves, &mut out.items);
     } else {
-        along(ctx, &pieces, &aligns, &curves, warp.fills, &mut out);
+        along(ctx, &pieces, &aligns, &curves, warp.fills, &mut out.items);
     }
     Some(out)
 }
 
-/// The path that takes the letters of `piece`: the last one while the color and paragraph are the same.
-fn path<'a>(out: &'a mut Vec<(usize, Item)>, piece: &Piece) -> &'a mut String {
-    let same = matches!(out.last(), Some((para, Item::Path { fill: Some(color), .. })) if *para == piece.para && *color == piece.color);
+/// The path that takes the letters of `piece`: the last one while the look and paragraph are the same.
+fn path<'a>(out: &'a mut Vec<(usize, Item, u32)>, piece: &Piece) -> &'a mut String {
+    let same = matches!(out.last(), Some((para, Item::Path { fill: Some(color), .. }, look))
+        if (*para, *look) == (piece.para, piece.look) && *color == piece.color);
     if !same {
         let fill = Some(piece.color.clone());
-        out.push((piece.para, Item::Path { x: 0.0, y: 0.0, d: String::new(), fill, stroke: None, sw: 0.0, dash: "solid", ink: true }));
+        let path = Item::Path { x: 0.0, y: 0.0, d: String::new(), fill, stroke: None, sw: 0.0, dash: "solid", ink: true };
+        out.push((piece.para, path, piece.look));
     }
     match out.last_mut() {
-        Some((_, Item::Path { d, .. })) => d,
+        Some((_, Item::Path { d, .. }, _)) => d,
         _ => unreachable!("a path was just added"),
     }
 }
@@ -280,7 +293,7 @@ fn letter(
     piece: &Piece,
     (c, left, right): (char, f64, f64),
     to: &dyn Fn([f64; 2]) -> [f64; 2],
-    out: &mut Vec<(usize, Item)>,
+    out: &mut Vec<(usize, Item, u32)>,
 ) {
     let (em, middle) = (piece.size[1], (left + right) / 2.0);
     let center = piece.y + (0.5 - TOP) * em;
@@ -320,6 +333,7 @@ fn letter(
             id: None,
             items: vec![text],
         },
+        0,
     ));
 }
 
@@ -343,7 +357,7 @@ fn pieces(ctx: &mut Ctx, flow: &TextFlow, outlines: &mut Outlines) -> Option<(Ve
                 let style = ctx.styles.get(s);
                 let px = style.font.size as f64 / 100.0;
                 let font = Font { size: 100_000, ..style.font.clone() }.css();
-                let (color, shift) = (style.color.css(), style.baseline_shift());
+                let (color, shift, look) = (style.color.css(), style.baseline_shift(), style.look);
                 let request = Request { font, text: style.transform(text).into_owned(), rtl: f.rtl };
                 let plain = request.text.clone();
                 let y = p.y + l.top + l.baseline - shift;
@@ -367,7 +381,7 @@ fn pieces(ctx: &mut Ctx, flow: &TextFlow, outlines: &mut Outlines) -> Option<(Ve
                         (Letters::Plain(letters), px)
                     }
                 };
-                pieces.push(Piece { letters, style: s, para, line, x: f.x, y, size: [across, px], color });
+                pieces.push(Piece { letters, style: s, para, line, x: f.x, y, size: [across, px], color, look });
             }
         }
     }
@@ -384,7 +398,7 @@ fn ink<'a>(pieces: impl Iterator<Item = &'a Piece>) -> [f64; 4] {
 /// Text between pairs of curves, as ECMA-376 (20.1.9.19) has it: a point some way across the text and
 /// down it goes as far along both curves, and as far from the top one to the bottom one. With several
 /// pairs and as many lines, the lines share them; otherwise the text goes through all of them.
-fn between(ctx: &mut Ctx, pieces: &[Piece], lines: usize, curves: &[Curve], out: &mut Vec<(usize, Item)>) {
+fn between(ctx: &mut Ctx, pieces: &[Piece], lines: usize, curves: &[Curve], out: &mut Vec<(usize, Item, u32)>) {
     let bands = curves.len() / 2;
     let all = ink(pieces.iter());
     let shared = bands > 1 && lines >= bands;
@@ -433,7 +447,7 @@ fn between(ctx: &mut Ctx, pieces: &[Piece], lines: usize, curves: &[Curve], out:
 
 /// Text along curves, one for each line: its baseline follows the curve, and its letters turn with it
 /// but keep their shape. Lines past the last curve go below its first.
-fn along(ctx: &mut Ctx, pieces: &[Piece], aligns: &[Align], curves: &[Curve], fills: bool, out: &mut Vec<(usize, Item)>) {
+fn along(ctx: &mut Ctx, pieces: &[Piece], aligns: &[Align], curves: &[Curve], fills: bool, out: &mut Vec<(usize, Item, u32)>) {
     let on = |line: usize| line.min(curves.len() - 1);
     let spans: Vec<[f64; 4]> = (0..aligns.len()).map(|l| ink(pieces.iter().filter(|p| p.line == l))).collect();
     let room = |l: usize| curves[on(l)].length() / (spans[l][2] - spans[l][0]).max(1e-6);
