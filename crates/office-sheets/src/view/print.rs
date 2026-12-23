@@ -165,7 +165,7 @@ impl SheetsView {
                     _ => 0.0,
                 };
                 let at = CellRef::new(row.index, c.col);
-                (grid.x(c.col) + widest > edge && !merged.contains(&at)).then_some((at, c))
+                (grid.width(c.col) > 0.0 && grid.x(c.col) + widest > edge && !merged.contains(&at)).then_some((at, c))
             })
             .collect();
         let mut right = edge;
