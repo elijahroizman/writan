@@ -18,8 +18,8 @@ import { pagesRemoved } from './pages'
 import { recoverFile } from './recover'
 import { Priority, WESTERN } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
-import { attachedFile, find, hasLayers, HIDDEN_KEY, hideLayers, keepLayers, LayeredFile, openReader, readLayers, States } from './layers'
-import { adoptFields, ALIAS, dropXfa, JOIN, joinFields, parse, prepareImport } from './relink'
+import { attachedFile, hasLayers, HIDDEN_KEY, hideLayers, keepLayers, LayeredFile, openReader, readLayers, States } from './layers'
+import { adoptFields, ALIAS, dropXfa, find, JOIN, joinFields, parse, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { readPdfDate } from '../notes'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
@@ -3211,6 +3211,8 @@ async function restoreAnnotation(token: number) {
 const givenNames = new Map<string, string | undefined>()
 /** The keys of the pages whose annotations have been named. */
 const namedPages = new Set<number>()
+/** Those among them with a name in givenNames, their own or one a reply on them refers to. */
+const givenPages = new Set<number>()
 /** A mark was removed since the file was opened, so what's written goes through dropRemoved. */
 let marksRemoved = false
 
@@ -3232,6 +3234,7 @@ function nameMarks(key: number) {
     const name = crypto.randomUUID()
     setAnnotString(annot, 'NM', name)
     givenNames.set(name, was)
+    givenPages.add(key)
   }
   const { docPtr } = ctx()
   const seen = new Set<string>()
@@ -3241,6 +3244,8 @@ function nameMarks(key: number) {
     if (!annot) continue
     const name = annotString(annot, 'NM')
     if (!name || seen.has(name)) rename(annot, mod.FPDFAnnot_HasKey(annot, 'NM') ? name : undefined)
+    // From a reply on another page.
+    if (givenNames.has(name)) givenPages.add(key)
     seen.add(name)
     withParent(annot, (parent) => {
       if (!annotString(parent, 'NM')) rename(parent, undefined)
@@ -3264,7 +3269,7 @@ function ownNames<T>(copy: () => T): T {
     return true
   }
   try {
-    for (const key of namedPages) {
+    for (const key of givenPages) {
       const index = byKey.get(key)
       if (index === undefined) continue
       for (let i = mod.EPDFPage_GetAnnotCountRaw(docPtr, index) - 1; i >= 0; i--) {
@@ -4351,6 +4356,7 @@ function restorePages(token: number) {
     const now = mod.EPDFDoc_GetPageObjectNumberByIndex(docPtr, at)
     if (was > 0 && removedPages.has(was)) restoredPages.set(was, now)
     if (namedPages.has(was)) namedPages.add(now)
+    if (givenPages.has(was)) givenPages.add(now)
     ownPopups(at, saved.popups[i])
     eachAnnot(at, (annot, num, place) => {
       if (mod.FPDFAnnot_GetSubtype(annot) !== PdfAnnotationSubtype.WIDGET) return
@@ -4515,6 +4521,7 @@ async function open(bytes: ArrayBuffer, password: string, shown?: Layers): Promi
   marksRemoved = false
   givenNames.clear()
   namedPages.clear()
+  givenPages.clear()
   picturesAdded = false
   openedPages = opened.pages.map((p) => p.objectNumber)
   removedPages.clear()
