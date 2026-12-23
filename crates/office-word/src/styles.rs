@@ -38,9 +38,10 @@ impl RunToggles {
         }
     }
 
-    fn apply(&mut self, over: &Self, style: bool) {
+    /// Takes what `over` sets, as `how` says from what's set here and there.
+    fn apply(&mut self, over: &Self, how: fn(bool, bool) -> bool) {
         macro_rules! take { ($($f:ident),*) => { $(if let Some(v) = over.$f {
-            self.$f = Some(if style { self.$f.unwrap_or(false) ^ v } else { v });
+            self.$f = Some(how(self.$f.unwrap_or(false), v));
         })* }; }
         take!(strike, double_strike, outline, shadow, emboss, imprint, vanish);
     }
@@ -237,8 +238,9 @@ impl Styles {
             }
         }
         for id in [para_style, direct.style.as_deref()].into_iter().flatten() {
-            // A style's own setting takes the place of the one in the style it's based on. Only the
-            // paragraph's and the run's styles toggle each other.
+            // On over on is off, between a style and the one it's based on, and between the paragraph's
+            // and the run's. Off takes the place of the parent's, but not of the paragraph's.
+            let on = |was: bool, v: bool| v && !was;
             let was = std::mem::take(&mut r);
             let mut own = RunToggles::default();
             r = RunProps {
@@ -251,8 +253,14 @@ impl Styles {
                 ..was.clone()
             };
             for s in self.chain(id) {
+                let was = [r.bold, r.italic, r.bold_complex, r.italic_complex, r.caps, r.small_caps];
                 over_run(&mut r, &s.run);
-                own.apply(&s.run_toggles, false);
+                let own_run = [&mut r.bold, &mut r.italic, &mut r.bold_complex, &mut r.italic_complex, &mut r.caps, &mut r.small_caps];
+                let set = [s.run.bold, s.run.italic, s.run.bold_complex, s.run.italic_complex, s.run.caps, s.run.small_caps];
+                for ((to, was), v) in own_run.into_iter().zip(was).zip(set) {
+                    *to = v.map(|v| on(was.unwrap_or(false), v)).or(was);
+                }
+                own.apply(&s.run_toggles, on);
             }
             let toggle = |base: Option<bool>, over: Option<bool>| over.map(|v| base.unwrap_or(false) ^ v).or(base);
             r.bold = toggle(was.bold, r.bold);
@@ -261,7 +269,7 @@ impl Styles {
             r.italic_complex = toggle(was.italic_complex, r.italic_complex);
             r.caps = toggle(was.caps, r.caps);
             r.small_caps = toggle(was.small_caps, r.small_caps);
-            toggles.apply(&own, true);
+            toggles.apply(&own, |was, v| was ^ v);
         }
         r.strike = if toggles.double_strike == Some(true) {
             Some(Strike::Double)
@@ -277,7 +285,7 @@ impl Styles {
             toggles.double_strike = Some(strike == Strike::Double);
         }
         if let Some(xml) = direct_xml {
-            toggles.apply(&RunToggles::read(xml), false);
+            toggles.apply(&RunToggles::read(xml), |_, v| v);
         }
         over_run(&mut r, direct);
         r.style = direct.style.clone();
