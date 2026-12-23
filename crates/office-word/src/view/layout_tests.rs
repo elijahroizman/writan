@@ -41,6 +41,9 @@ pub(super) fn table(tbl_pr: &str, widths: &[u32], cell: &str) -> String {
     format!(r#"<w:tbl><w:tblPr>{tbl_pr}</w:tblPr><w:tblGrid>{grid}</w:tblGrid><w:tr>{cells}</w:tr></w:tbl>"#)
 }
 
+/// A paragraph's start, without space around it.
+const TIGHT: &str = r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr>"#;
+
 /// Letter paper with one-inch margins: 624 px of text across.
 pub(super) const LETTER: &str = r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#;
 
@@ -173,6 +176,32 @@ fn a_repeated_header_leaves_room_for_the_first_rows_footnote() {
 }
 
 #[test]
+fn a_footnote_at_the_end_of_a_nearly_full_row_starts_on_its_page() {
+    // 864 px of body, and a row of 52 or 53 lines of 15.8 px, with a note from the last of them.
+    for lines in [51, 52, 53] {
+        let cell: String = (1..lines).map(|i| para(&format!("Line{i}")).replace("<w:p>", TIGHT)).collect();
+        let last = noted_para("Noted", "1").replace("<w:p>", TIGHT);
+        let body = format!(
+            r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="9000" w:type="dxa"/></w:tcPr>{cell}{last}</w:tc></w:tr></w:tbl>{}"#,
+            para("After")
+        );
+        let note = format!("{} END", "word ".repeat(300));
+        let (mut v, mut host) = laid_out(&with_notes(&body, &[("1", &note)], LETTER));
+        let pages = |v: &mut WordView, host: &mut _, word: &str| body_lines(v, host, word).iter().map(|l| l.0).collect::<Vec<_>>();
+        let on = pages(&mut v, &mut host, "Noted");
+        assert_eq!(v.pages.iter().position(|p| !p.footnotes.is_empty()), Some(on[0]), "{lines}: the note starts with its reference");
+        assert_eq!((on.len(), pages(&mut v, &mut host, "END").len()), (1, 1), "{lines}");
+        // Every line of the row shows once, above the notes on its page.
+        assert_eq!(pages(&mut v, &mut host, "Line").len(), lines - 1, "{lines}");
+        for p in &v.pages.clone() {
+            let part = p.last_part();
+            let notes = super::note_places(p).iter().map(|n| n.y + n.slice.top).fold(p.notes_bottom, f64::min);
+            assert!(part.body_y + part.content_bottom - part.top <= notes + 0.5, "{lines}");
+        }
+    }
+}
+
+#[test]
 fn page_borders_are_drawn_on_the_pages_the_section_says() {
     let borders = |attrs: &str| {
         let side = |s: &str| format!(r#"<w:{s} w:val="single" w:sz="8" w:space="24" w:color="C00000"/>"#);
@@ -278,7 +307,7 @@ fn a_page_border_can_be_the_documents_own_pictures() {
     let mut rels = pkg.rels(main).unwrap();
     let mut text = String::from_utf8(pkg.part(main).unwrap().to_vec()).unwrap();
     for (name, w, h) in [("Side", 200, 100), ("Corner", 50, 50)] {
-        let id = rels.add("http://schemas.openxmlformats.org/officeDocument/2006/relationships/image", &format!("media/{name}.png"), false);
+        let id = rels.add("http://schemas.openxmlformats.org/officeDocument/2006/relationships/image", format!("media/{name}.png"), false);
         text = text.replace(&format!("rId{name}"), &id);
         pkg.put(&format!("word/media/{name}.png"), png(w, h), "image/png");
     }
