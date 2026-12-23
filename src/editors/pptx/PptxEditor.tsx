@@ -148,10 +148,10 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   useEffect(() => {
     // Notes and transitions can change without invalidating a slide's drawing revision, so this
     // follows the whole slide list's version.
-    let revision = engine.slidesVersion
+    let revision = engine.editRevision
     let dirty = engine.state.dirty
     return engine.subscribe(() => {
-      const next = engine.slidesVersion
+      const next = engine.editRevision
       if (next !== revision || engine.state.dirty !== dirty) {
         revision = next
         dirty = engine.state.dirty
@@ -624,7 +624,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       registerEditor(tab.id, {
         // Notes typed a moment ago, which aren't in the deck yet.
         prepareSave: () => finishNotes.current(),
-        getRevision: () => engine.slidesVersion,
+        getRevision: () => engine.editRevision,
         // WordArt changed a moment ago is bent once its new letters are read.
         slidesPdfSnapshot: () => engine.outlined()?.then(() => slidesPdfSnapshot(engine)) ?? slidesPdfSnapshot(engine),
         getBytes: async () => excelLinksRef.current.writeToBytes(engine.save()),

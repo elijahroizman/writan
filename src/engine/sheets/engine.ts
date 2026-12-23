@@ -496,6 +496,10 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   private pictureCache = new Map<number, { revision: number; pictures: PictureView[] }>()
   private ruleCache = new Map<number, { revision: number; rules: RuleView[] }>()
 
+  protected get drawRevision() {
+    return this.revision
+  }
+
   private constructor(doc: SheetsDoc, release: () => void) {
     super(doc, release, 'x', {
       defaultMediaType: '',
