@@ -2114,6 +2114,7 @@ try {
       const s = window.__workspace.useWorkspace.getState()
       if (!s.rightOpen.pdf) s.toggleRight('pdf')
     })
+    await watchPdfWorker(page)
     await open(page, file)
     await page.waitForSelector('.view[data-active="true"] .page[data-page-number="1"][data-loaded="true"] canvas.page-base', { timeout: 60000 })
     await resetProbe(page)
@@ -2128,6 +2129,9 @@ try {
     await thumb.click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'Delete page' }).click()
     await page.waitForFunction(() => !document.querySelector('.view[data-active="true"] .thumb[data-page="80"]'), null, { timeout: 15000 })
+    // Deleting a page draws others again. Whether that came before the save or after it was a matter
+    // of chance, and nearly doubled the time.
+    await pdfWorkerIdle(page)
     const saveMs = await page.evaluate(async () => {
       const start = performance.now()
       const ok = await window.__workspace.useWorkspace.getState().save()
