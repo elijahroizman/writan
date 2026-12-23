@@ -1589,9 +1589,21 @@ pub(super) fn paginate_incremental(
 /// How many drawings can be in the way of a section before theirs.
 const MOST_LATER: usize = 64;
 
+/// How many pages one drawing can follow the section before it down. From then on it starts a page.
+const MOST_FOLLOWED: usize = 2;
+
+/// Of a [`Later`]: its section starts a page of its own.
+const ALONE: usize = usize::MAX;
+
 /// The drawings in `over`, on the page the section that starts at `first` shares, that are over the text of a
 /// section before it where that doesn't go around them yet: `later` with those, when there are any.
-fn over_before(pages: &[Page], checkpoints: &[PageCheckpoint], first: usize, over: &[InWay], later: &[Later]) -> Option<Vec<Later>> {
+fn over_before(
+    pages: &[Page],
+    checkpoints: &[PageCheckpoint],
+    (si, first): (usize, usize),
+    over: &[InWay],
+    later: &[Later],
+) -> Option<Vec<Later>> {
     if over.is_empty() || !pages.get(first)?.joins || later.iter().map(|l| l.drawings.len()).sum::<usize>() >= MOST_LATER {
         return None;
     }
@@ -1602,6 +1614,15 @@ fn over_before(pages: &[Page], checkpoints: &[PageCheckpoint], first: usize, ove
     for (p, cp) in pages[from..first].iter().zip(&checkpoints[from..first]) {
         let text = ((p.body_x, p.body_x + p.width), (p.body_y, p.body_y + p.content_bottom - p.top));
         for drawing in over.iter().filter(|d| d.meets(text.0, text.1)) {
+            let same = |d: &InWay| d.same(drawing);
+            let before = |l: &&Later| l.si == p.section && l.page < cp.slot.1 && l.drawings.iter().any(same);
+            if more.iter().filter(before).count() >= MOST_FOLLOWED {
+                // It pushes what's before it to the next page, and goes there with its section, on and on.
+                more.iter_mut().for_each(|l| l.drawings.retain(|d| !over.iter().any(|o| o.same(d))));
+                more.retain(|l| l.page == ALONE || !l.drawings.is_empty());
+                more.push(Later { si, page: ALONE, drawings: Vec::new() });
+                return Some(more);
+            }
             let at = more.iter().position(|l| (l.si, l.page) == (p.section, cp.slot.1)).unwrap_or_else(|| {
                 more.push(Later { si: p.section, page: cp.slot.1, drawings: Vec::new() });
                 more.len() - 1
@@ -1686,7 +1707,8 @@ fn paginate_sections(
                 _ => false,
             };
 
-        let join = join_of(view, si, &pages);
+        let alone = later.iter().any(|l| (l.si, l.page) == (si, ALONE));
+        let join = join_of(view, si, &pages).filter(|_| !alone);
         let old_join = old_cache.joins.get(si).copied().flatten();
         let same_join = Join::same(join, old_join);
         joins.push(join);
@@ -1720,7 +1742,7 @@ fn paginate_sections(
                     endnote_slice_reuses += 1;
                 }
             }
-            if let Some(more) = over_before(&pages, &checkpoints, sec_start_page, &old_over, later) {
+            if let Some(more) = over_before(&pages, &checkpoints, (si, sec_start_page), &old_over, later) {
                 return Err(more);
             }
             placed.push(old_placed);
@@ -1732,7 +1754,7 @@ fn paginate_sections(
         // (What ends above where this one starts isn't in its way.)
         let mut inherited = placed.last().filter(|_| join.is_some()).cloned().unwrap_or_default();
         inherited.retain(|w| join.is_some_and(|j| w.reaches(j.y)));
-        let own_later: Vec<Later> = later.iter().filter(|l| l.si == si).cloned().collect();
+        let own_later: Vec<Later> = later.iter().filter(|l| l.si == si && l.page != ALONE).cloned().collect();
         let shared = !own_later.is_empty() || !inherited.is_empty();
         view.sections[si].flow.may_float |= shared;
         let placing = super::uneven(&section) || view.sections[si].flow.may_float;
@@ -1890,7 +1912,7 @@ fn paginate_sections(
             let filled = c.fill();
             // (Found out as soon as its first page is full.)
             if c.pages.len() > sec_start_page && c.next.slot.1 == 1 {
-                if let Some(more) = over_before(&c.pages, &c.checkpoints, sec_start_page, &c.over, later) {
+                if let Some(more) = over_before(&c.pages, &c.checkpoints, (si, sec_start_page), &c.over, later) {
                     c.stream.finish(&mut c.view.sections[si].flow);
                     return Err(more);
                 }
@@ -1906,7 +1928,7 @@ fn paginate_sections(
         if placing {
             find_floats(&mut c.view.sections[si].flow);
         }
-        if let Some(more) = over_before(&c.pages, &c.checkpoints, sec_start_page, &c.over, later) {
+        if let Some(more) = over_before(&c.pages, &c.checkpoints, (si, sec_start_page), &c.over, later) {
             return Err(more);
         }
         over.push(std::mem::take(&mut c.over));

@@ -147,7 +147,8 @@ pub fn place(
         wrap(ctx, cache, p, top, &[]);
         let (left, right) = letters(p);
         if left < 0.0 {
-            top = below(gaps, (left, right), top, p.layout.height);
+            // (Not of its paragraph's own that go down along with it: it would never get past them.)
+            top = below(gaps.iter().filter(|g| g.at.is_none()), (left, right), top, p.layout.height);
             // What's in the way in the text isn't in the margin's.
             cap_gaps = &[];
         }
