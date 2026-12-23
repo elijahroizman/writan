@@ -362,18 +362,18 @@ fn outline(wrap: &Element, w: f64, h: f64) -> Option<Vec<Band>> {
     Some(bands)
 }
 
+/// Whether a drawing is placed down the page, and not from its text.
+fn down_the_page(d: &Element) -> bool {
+    let el = position(d, "positionV");
+    let from = el.and_then(|e| e.attr("relativeFrom")).unwrap_or("paragraph");
+    !matches!(from, "paragraph" | "line") || el.is_some_and(|e| e.child(ns::WP, "align").is_some())
+}
+
 /// Whether a drawing's place is only known with its page: it's placed down the page, or across it from
 /// text in columns, which can be any of them.
-fn needs_page(d: &Element, wrap: &Element, columns: bool) -> bool {
-    let from = |axis: &str, default: &'static str| {
-        let el = position(d, axis);
-        (el.and_then(|e| e.attr("relativeFrom")).unwrap_or(default), el.is_some_and(|e| e.child(ns::WP, "align").is_some()))
-    };
-    let (down, aligned) = from("positionV", "paragraph");
-    let across = from("positionH", "column").0;
-    aligned
-        || !matches!(down, "paragraph" | "line")
-        || columns && wrap.local != "wrapTopAndBottom" && !matches!(across, "column" | "character")
+fn needs_page(d: &Element, columns: bool) -> bool {
+    let across = position(d, "positionH").and_then(|e| e.attr("relativeFrom")).unwrap_or("column");
+    down_the_page(d) || columns && !matches!(across, "column" | "character")
 }
 
 /// What a drawing anchored at `at` puts in the way of text, from where `place` measures from. `None`
@@ -399,8 +399,10 @@ fn in_the_way(d: &Element, wrap: &Element, at: u32, place: &Place) -> Option<Flo
     };
     let beside = |x: (f64, f64)| (if no_left { f64::MIN } else { x.0 }, if no_right { f64::MAX } else { x.1 });
     let outline = matches!(wrap.local.as_str(), "wrapTight" | "wrapThrough").then(|| outline(wrap, w, h)).flatten();
-    let (left, right) = beside((left, right));
-    let float = Float { at, top: y - gap("distT"), bottom: y + h + gap("distB"), left, right, from_line: false, outline: None };
+    let across = (left, right);
+    let (left, right) = beside(across);
+    let (top, bottom) = (y - gap("distT"), y + h + gap("distB"));
+    let float = Float { at, top, bottom, left, right, across, ..Float::default() };
     Some(match outline {
         // (The shape's own edges count from top to bottom, without room above and below.)
         Some(bands) => {
@@ -436,7 +438,7 @@ pub(super) fn floats(p: &Paragraph, in_cell: bool, width: f64, page: Option<Page
     let page = page.filter(|_| !in_cell);
     each_wrapped(p, &mut |d, wrap, at| {
         let column = Frame { x: 0.0, y: 0.0, w: width, h: 0.0 };
-        if needs_page(d, wrap, page.is_some_and(|p| p.columns)) {
+        if needs_page(d, page.is_some_and(|p| p.columns)) {
             if let Some(page) = page {
                 let on = Paper {
                     odd: true,
@@ -488,13 +490,13 @@ impl Paper {
 }
 
 /// Where the drawings in [`office_engine::para::ParaSpec::on_paper`] go on the page their anchor is on, in the
-/// same order. `columns` says whether its section has columns, as [`PageRoom::columns`] does.
-#[allow(dead_code)] // For cutting pages, which will put them in the way of the text there.
-pub(super) fn on_paper(p: &Paragraph, columns: bool, paper: &Paper) -> Vec<Float> {
+/// same order, and whether each stays there when its text moves. `columns` says whether its section has
+/// columns, as [`PageRoom::columns`] does.
+pub(super) fn on_paper(p: &Paragraph, columns: bool, paper: &Paper) -> Vec<(Float, bool)> {
     let mut out = Vec::new();
     each_wrapped(p, &mut |d, wrap, at| {
-        if needs_page(d, wrap, columns) {
-            out.extend(in_the_way(d, wrap, at, &paper.place(paper.column.0)));
+        if needs_page(d, columns) {
+            out.extend(in_the_way(d, wrap, at, &paper.place(paper.column.0)).map(|f| (f, down_the_page(d))));
         }
     });
     out
@@ -1317,15 +1319,17 @@ impl<'a, 'b> Floating<'a, 'b> {
         column: (Frame, bool),
     ) {
         let start = flow.blocks.partition_point(|b| b.bottom_y() <= rows.0 - 0.01);
-        for b in &flow.blocks[start..] {
+        // (A table that floats can go on on this page from one before.)
+        let floats = flow.floats.iter().filter(|&&i| i < start).map(|&i| &flow.blocks[i]);
+        for b in floats.chain(&flow.blocks[start..]) {
             if b.top_y() >= rows.1 - 0.01 {
                 break;
             }
             match b {
                 BlockBox::Para(p) => self.para(ctx, src, blocks, p, (x, y), rows, column),
                 BlockBox::Table(t) => {
-                    // One that floats is all on the page it's anchored on.
-                    let rows = if t.anchor.is_some() { (f64::MIN, f64::MAX) } else { rows };
+                    // Of one that floats, the part on this page.
+                    let rows = if t.anchor.is_some() { t.piece_in(rows).unwrap_or((0.0, 0.0)) } else { rows };
                     t.for_each_cell_in_y_range(rows.0 - t.y, rows.1 - t.y, |cell| {
                         let (dx, dy) = (t.x + cell.x + cell.look.margins[3], t.y + cell.y + cell.content_y);
                         let w = cell.width - cell.look.margins[1] - cell.look.margins[3];

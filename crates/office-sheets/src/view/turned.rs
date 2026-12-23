@@ -78,7 +78,7 @@ pub(super) fn paint(
         height,
         floats: Vec::new(),
         may_float: false,
-        blocks: vec![BlockBox::Para(ParaBox { path: Path::top(0), spec, layout, keep: Keep::default(), y: 0.0, wrapped: false })],
+        blocks: vec![BlockBox::Para(ParaBox { path: Path::top(0), spec, layout, keep: Keep::default(), y: 0.0, around: None })],
     };
     let mut items = Vec::new();
     let links = |_: &Path, _: u32| None;

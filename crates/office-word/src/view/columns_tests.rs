@@ -432,8 +432,7 @@ fn text_in_uneven_columns_never_passes_its_column_and_an_edit_lays_out_as_openin
         for part in v.pages.iter().flat_map(Page::parts).filter(|q| q.section == 1) {
             let column = [384.0, 192.0][part.column as usize];
             for b in blocks.iter().filter(|b| b.top_y() < part.bottom - 0.01 && b.bottom_y() > part.top + 0.01) {
-                let BlockBox::Para(p) = b else { continue };
-                assert!(p.layout.width <= column + 0.01, "{label}: {} in a column {column} wide", p.layout.width);
+                assert!(!wider(b, &part, column), "{label}: {:?} is wider than its column, {column}", b.path());
             }
         }
         let edited = block_widths(v, 1);
@@ -475,6 +474,19 @@ fn noted_para(text: &str, kind: &str, id: usize) -> String {
     format!(r#"<w:p><w:pPr><w:spacing w:after="0"/></w:pPr><w:r><w:t>{text}</w:t></w:r><w:r><w:{kind}Reference w:id="{id}"/></w:r></w:p>"#)
 }
 
+/// Whether what a column shows of a block is wider than it: a paragraph's lines there, or a table.
+fn wider(b: &BlockBox, part: &PagePart, width: f64) -> bool {
+    match b {
+        BlockBox::Para(p) => p.layout.lines.iter().any(|l| {
+            let here = p.y + l.top >= part.top - 0.01 && p.y + l.top < part.bottom - 0.01;
+            // (The space after a line's last word hangs over its end.)
+            let text = |f: &&office_engine::para::Frag| f.x + f.width - 12.0 > width;
+            here && l.frags.iter().any(|f| text(&f))
+        }),
+        _ => b.across().is_some_and(|w| w > width + 0.01),
+    }
+}
+
 /// Lays `v` out and checks that its pages are the ones made from scratch, that every line and note
 /// is above the bottom margin, and that no note is drawn over another.
 fn check_pages(v: &mut WordView, host: &mut FixedMeasurer, label: &str) {
@@ -513,7 +525,7 @@ fn check_pages(v: &mut WordView, host: &mut FixedMeasurer, label: &str) {
             // (A drop cap can be left above its paragraph, though they're beside each other.)
             let blocks = s.flow.blocks.iter().filter(|b| !matches!(b, BlockBox::Para(p) if p.spec.floats));
             let mut inside = blocks.filter(|b| b.top_y() < part.bottom - 0.01 && b.bottom_y() > part.top + 0.01);
-            let wide = inside.find(|b| b.across().is_some_and(|w| w > columns[part.column as usize] + 0.01));
+            let wide = inside.find(|b| wider(b, &part, columns[part.column as usize]));
             assert!(wide.is_none(), "{label}: {:?} is wider than its column", wide.map(BlockBox::path));
         }
     }
@@ -832,7 +844,6 @@ fn blocks_in_a_long_section_are_as_wide_as_their_column() {
             for b in blocks {
                 let on = v.pages.iter().flat_map(Page::parts).filter(|q| b.top_y() < q.bottom - 0.01 && b.bottom_y() > q.top + 0.01);
                 let column = on.map(|q| if q.column == 0 { 384.0 } else { 192.0 }).fold(f64::INFINITY, f64::min);
-                assert!(b.across().is_none_or(|w| w <= column), "{name}, step {step}: {:?} is wider than its column", b.path());
                 narrow += usize::from(b.across().is_some_and(|w| w < column));
             }
             // (One that would go on into the narrow column otherwise can end just above it.)

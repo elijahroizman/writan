@@ -1005,9 +1005,9 @@ fn a_drawing_placed_on_the_page_is_known_from_the_paper() {
             column: (100.0, 400.0),
             text: (100.0, 100.0),
         };
-        assert_eq!(sides(&drawings::on_paper(own, false, &paper)), want, "{position}");
+        assert_eq!(sides(&drawings::on_paper(own, false, &paper).into_iter().map(|f| f.0).collect::<Vec<_>>()), want, "{position}");
         (paper.margins.1, paper.margins.3) = (150.0, 550.0);
-        assert_eq!(drawings::on_paper(own, false, &paper)[0].top, y + moves, "{position}");
+        assert_eq!(drawings::on_paper(own, false, &paper)[0].0.top, y + moves, "{position}");
     }
 }
 
@@ -1138,5 +1138,67 @@ fn a_header_drawing_uses_its_own_sections_margins() {
         let beside: Vec<_> = lines.iter().filter(|l| l.0 < 95.0).collect();
         assert!(!beside.is_empty() && beside.iter().all(|l| l.1 == 130.0), "page {page}: {lines:?}");
         assert_eq!(lines.last().unwrap().1, left, "page {page}");
+    }
+}
+
+/// The end of a section with these columns, whose next one starts as `next` says.
+fn section_end(cols: &str, start: &str) -> String {
+    format!(
+        r#"<w:p><w:pPr><w:sectPr><w:type w:val="{start}"/><w:pgSz w:w="9000" w:h="12000"/><w:pgMar w:top="1500" w:right="1500" w:bottom="1500" w:left="1500" w:header="600" w:footer="600"/>{cols}</w:sectPr></w:pPr></w:p>"#
+    )
+}
+
+#[test]
+fn a_figure_with_text_above_and_below_leaves_the_other_column_alone() {
+    let mut host = FixedMeasurer::default();
+    // Columns 180 wide, at 100 and 320.
+    let cols = section_end(r#"<w:cols w:num="2" w:space="600"/>"#, "nextPage");
+    let figure = |x: &str| {
+        anchored(OVER, &at((x, if x == "page" { 330 } else { 10 }), ("paragraph", 40)), (150, 90), &shape(BOX, "", ""))
+            .replace("<wp:wrapNone/>", "<wp:wrapTopAndBottom/>")
+            .replacen("</w:p>", "<w:r><w:t>right</w:t></w:r></w:p>", 1)
+    };
+    let broken = r#"<w:p><w:r><w:t>left</w:t><w:br w:type="column"/></w:r></w:p>"#;
+    for (x, own) in [("column", true), ("page", true), ("page", false)] {
+        // Anchored in its own column, or in the other one.
+        let (left, right) = if own { (para("left"), figure(x)) } else { (figure(x).replace("right", "left"), para("right")) };
+        let body = left + &para("left").repeat(12) + broken + &right + &para("right").repeat(12) + &cols + &para("next");
+        let mut v = WordView::open(&doc(&body, "<w:p/>")).unwrap();
+        let items = v.paint(&mut host, 0).items;
+        let left: Vec<f64> = spans(&items, "left").windows(2).map(|l| l[1].0 - l[0].0).collect();
+        assert!(left.len() == 13 && left.iter().all(|d| (d - left[0]).abs() < 0.1), "{x}, {own}: {left:?}");
+        let Some(Item::Group { y, h, .. }) = items.iter().find(|i| matches!(i, Item::Group { .. })) else { panic!("{items:?}") };
+        let right = spans(&items, "right");
+        assert!(right.len() == 13 && right.iter().any(|l| l.0 > y + h), "{x}, {own}: {right:?}");
+        assert!(right.iter().all(|l| l.0 < y + 1.0 || l.0 > y + h + 10.0), "{x}, {own}: {y} {right:?}");
+    }
+}
+
+#[test]
+fn text_goes_around_a_box_of_another_section_on_its_page() {
+    let mut host = FixedMeasurer::default();
+    let float = square(anchored(OVER, &at(("page", 100), ("page", 180)), (100, 120), &shape(BOX, "", "")));
+    let words = |w: &str| para(&format!("{w} ").repeat(90));
+    let end = section_end("", "continuous");
+    let sections = |first: String, second: String| {
+        // (What the document ends with starts on a page of its own.)
+        format!("{first}{}{second}{end}{}", section_end("", "nextPage"), para("last"))
+    };
+    for (what, body) in
+        [("after", sections(words("one"), float.clone() + &words("two"))), ("before", sections(float + &words("one"), words("two")))]
+    {
+        let mut v = WordView::open(&doc(&body, "<w:p/>")).unwrap();
+        let items = v.paint(&mut host, 0).items;
+        for word in ["one", "two"] {
+            let lines = spans(&items, word);
+            let beside: Vec<_> = lines.iter().filter(|l| l.0 > 182.0 && l.0 < 310.0).collect();
+            assert!(!beside.is_empty() && beside.iter().all(|l| l.1 >= 200.0), "{what}, {word}: {lines:?}");
+        }
+        // Typing in either comes out as opening does.
+        v.set_selection(Selection::caret(pos::Pos::new(Path::top(0), 0)));
+        v.insert_text(&"one more ".repeat(12));
+        let typed = v.paint(&mut host, 0).items;
+        v.layout_full(&mut host);
+        assert!(typed == v.paint(&mut host, 0).items, "{what}");
     }
 }
