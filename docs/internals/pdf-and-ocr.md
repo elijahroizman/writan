@@ -82,7 +82,9 @@ Fields that came in with inserted pages join the form only when a save writes th
 
 - When each field is one object with its box, PDFium copies the page in place and `renameFields` gives the copies their names.
 - PDFium can't reach a field above its boxes. A page with such fields comes in as an inserted one does, from what PDFium saves of the document, of which only the page tree and what that page uses is opened again. That takes about as long as a save.
-- The journal of edits keeps the names given, so a recovered document has the same ones. A name a save may have put in the file isn't given again (`fieldNames`).
+- The journal of edits keeps the names given, so a recovered document has the same ones.
+
+**Pages that come back.** Undoing a deletion, and redoing a duplicate or an insertion, puts back PDFium's copy of the page from `trashDoc` (`restorePages`). Its fields are new objects. The deleted ones stay in the open document's form, so `deletePages` gives them another name, or they'd get the answers. A save lists the new ones where the old ones were (`adoptFields`, `joinFields`) and takes those out (`pagesRemoved`). A field that also shows on other pages is filled in as an inserted one is (`shareFields`). Edits from before the deletion find the page by the key it had (`cameBackAs`).
 
 `tests/stress/ui/pdf-duplicate-form.mjs` checks this.
 

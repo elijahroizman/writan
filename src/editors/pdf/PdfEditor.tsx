@@ -385,6 +385,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         passwordRef.current = pw
         setPassword(null)
         history.current = new History()
+        cameBack.current.clear()
         fieldsDirty.current = false
         // A copy of a tab with changes has them in its bytes, but not in a file.
         recoveredDirtyRef.current = !!tab.startsDirty && !!tab.dirty
@@ -528,7 +529,18 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   )
 
   const call = useCallback(<T,>(fn: (s: DocStore) => Promise<T>) => fn(storeRef.current!), [])
-  const indexOfKey = (key: number) => storeRef.current?.pages.findIndex((p) => p.key === key) ?? -1
+  /** The keys that deleted pages have since undo or redo brought them back, by the ones they had. */
+  const cameBack = useRef(new Map<number, number>())
+  const indexOfKey = (key: number) => {
+    const pages = storeRef.current?.pages ?? []
+    for (let i = 0; i < 1000; i++) {
+      const index = pages.findIndex((p) => p.key === key)
+      const now = cameBack.current.get(key)
+      if (index >= 0 || now === undefined) return index
+      key = now
+    }
+    return -1
+  }
   /**
    * Call `fn`, which draws these pages again, once their text is ready to be. That can take a font
    * from the computer, and the edit is in by then, so what's on the pages is read again at once.
@@ -612,7 +624,10 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         goToKey(added[0])
       },
       async () => {
-        at = added.map(indexOfKey).filter((i) => i >= 0).sort((a, b) => a - b)
+        // In the pages' order now: they can have moved.
+        const order = added.map((key) => ({ key, index: indexOfKey(key) })).sort((a, b) => a.index - b.index)
+        added = order.map((p) => p.key)
+        at = order.flatMap((p) => (p.index >= 0 ? [p.index] : []))
         const r = await call((s) => s.engine.call('deletePages', [added]))
         token = r.token
         setDocPages(r.pages)
@@ -624,6 +639,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         setDocPages(restored)
         // They come from the engine's copies of deleted pages, which a recovered document doesn't have.
         walRef.current.invalidate()
+        added.forEach((key, i) => cameBack.current.set(key, restored[at[i]].key))
         added = at.map((i) => restored[i].key)
         goToKey(added[0])
       },
@@ -694,6 +710,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       // Restored pages come from PDFium's in-memory trashDoc; fall back to full snapshot.
       walRef.current.invalidate()
       // Restored pages are copies with new keys.
+      cameBack.current.set(keys[0], restored[index].key)
       keys = [restored[index].key]
       goToKey(keys[0])
     })
