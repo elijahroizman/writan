@@ -254,7 +254,6 @@ export class DocStore {
       this.ocr.clear()
       this.ocrFolded.clear()
       this.ocrRecognized.clear()
-      this.annots.clear()
       this.fieldBoxes.clear()
       this.clearForms()
       this.thumbs.clear()
@@ -264,6 +263,8 @@ export class DocStore {
       this.changedIn.clear()
       this.ocrRevs.clear()
     }
+    // An annotation the file has no name for gets another one each time it's opened.
+    this.annots.clear()
     this.setPages(pages)
     for (const key of this.keyListeners.keys()) this.emitKey(key)
     for (const key of this.thumbListeners.keys()) this.emitThumb(key)

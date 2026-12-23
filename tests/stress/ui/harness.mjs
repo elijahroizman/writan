@@ -380,11 +380,11 @@ export const done = async (browser, logs) => {
 }
 
 /** A PDF: one page with a signature whose byte range fits (its contents are made up), or doesn't. */
-export function signedPdf(fits = true) {
+export function signedPdf(fits = true, marks = '') {
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /SigFlags 3 >> >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R MARKS] >>'.replace('MARKS', marks),
     '<< /Type /Annot /Subtype /Widget /FT /Sig /T (Sig) /V 5 0 R /Rect [0 0 0 0] /P 3 0 R /F 132 >>',
     `<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 1000 2000 3000] /Contents <${'ab'.repeat(40)}> >>`,
   ]
