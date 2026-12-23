@@ -34,7 +34,7 @@ function tabWithin(modal: Element, back: boolean) {
   const to = back ? (stops.findLast((el) => follows(el, from)) ?? stops.at(-1)) : (stops.find((el) => follows(from, el)) ?? stops[0])
   to?.focus()
   // As the browser's own Tab does.
-  if (to instanceof HTMLInputElement) to.select()
+  if (to !== from && to instanceof HTMLInputElement) to.select()
 }
 
 export function useModalFocus(modal: RefObject<HTMLElement | null>) {
