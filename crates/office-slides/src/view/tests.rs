@@ -10,7 +10,7 @@ use office_engine::pos::{Path, Pos};
 use super::*;
 use crate::Decks;
 
-fn deck(texts: &[&[&str]]) -> Vec<u8> {
+pub(super) fn deck(texts: &[&[&str]]) -> Vec<u8> {
     let mut doc = Document::new(Kind::Slides);
     let slides = texts
         .iter()
@@ -2081,7 +2081,7 @@ fn a_box_keeps_its_size_until_its_text_changes() {
 }
 
 /// Answers for the outlines a view asks for: each letter a square an em wide and 0.7 em tall.
-fn give_square_letters(v: &mut SlidesView) -> usize {
+pub(super) fn give_square_letters(v: &mut SlidesView) -> usize {
     let wanted = v.take_wanted_outlines();
     let answers = wanted.iter().map(|r| {
         let text = serde_json::to_value(r).unwrap()["text"].as_str().unwrap().to_string();

@@ -11,13 +11,20 @@ use office_core::units::parse_bool;
 use office_core::xml::{ns, Element};
 use office_engine::flow::{BorderLine, CellLook, TableLook};
 
+use super::blip::Owner;
+use super::fills::{self, Rich};
 use super::text::{emu_px, Paint};
 
 /// Table styles by id.
 #[derive(Default)]
 pub struct TableStyles {
     styles: HashMap<String, TableStyle>,
+    /// The part they're from, which names the pictures cells are filled with.
+    pub part: String,
 }
+
+/// The fills of a table's cells that aren't one color, by row and column.
+pub type CellFills = HashMap<(u32, u32), Rich>;
 
 impl TableStyles {
     pub fn read(doc: &Document) -> TableStyles {
@@ -30,6 +37,7 @@ impl TableStyles {
                 out.styles.insert(id.to_string(), TableStyle::from_element(s));
             }
         }
+        out.part = part;
         out
     }
 }
@@ -457,12 +465,22 @@ pub fn text_for(t: &Table, style: &TableStyle, row: usize, col: usize) -> PartTe
 
 /// An entry of one of the theme's lists of looks (`lnStyleLst`, `fillStyleLst`), which count from 1.
 fn theme_look<'a>(paint: &Paint<'a>, list: &str, reference: &Element) -> Option<&'a Element> {
-    let idx = reference.attr("idx")?.parse::<usize>().ok()?.checked_sub(1)?;
-    paint.theme()?.format_scheme.as_ref()?.child(ns::A, list)?.elements().nth(idx)
+    fills::theme_look(paint, list, reference.attr("idx")?.parse().ok()?)
+}
+
+/// A cell's fill: its color, or what isn't one, whose pictures are `owner`'s.
+fn cell_fill(paint: &Paint, fill: &Fill, owner: Owner) -> (Option<String>, Option<Rich>) {
+    match fill {
+        Fill::Other { xml } => match Rich::parse(paint, xml, None, owner) {
+            Some(rich) => (None, Some(rich)),
+            None => (super::draw::fill_css(paint, fill), None),
+        },
+        _ => (super::draw::fill_css(paint, fill), None),
+    }
 }
 
 /// The color behind a table (`a:tblBg`): a fill, or one of the theme's in a color given here. A
-/// gradient is its middle color, as everywhere on a slide.
+/// gradient is its middle color.
 fn background(paint: &Paint, style: &TableStyle) -> Option<String> {
     let bg = style.parts.get("tblBg")?;
     if let Some(fill) = bg.child(ns::A, "fill").and_then(Fill::in_children) {
@@ -507,8 +525,9 @@ fn line(paint: &Paint, ln: &Element) -> Option<BorderLine> {
     Some(BorderLine { width: w.max(0.5), color, style: "solid" })
 }
 
-/// How a table looks: columns, each cell's fill, borders, margins and anchoring.
-pub fn look(paint: &Paint, t: &Table, style: &TableStyle, width: f64) -> TableLook {
+/// How a table looks: columns, each cell's fill, borders, margins and anchoring. The fills that aren't
+/// one color go in `fills`. `part` is the one table styles are in.
+pub fn look(paint: &Paint, t: &Table, style: &TableStyle, width: f64, part: &str, fills: &mut CellFills) -> TableLook {
     let ncols = t.columns.len().max(t.rows.iter().map(|r| r.cells.len()).max().unwrap_or(0)).max(1);
     let mut columns: Vec<f64> = (0..ncols).map(|c| t.columns.get(c).map(|e| emu_px(*e)).unwrap_or(0.0)).collect();
     if columns.iter().sum::<f64>() <= 1.0 {
@@ -532,12 +551,13 @@ pub fn look(paint: &Paint, t: &Table, style: &TableStyle, width: f64) -> TableLo
                         margins: [4.8, 9.6, 4.8, 9.6],
                         valign: 0,
                     };
+                    let mut rich = None;
                     let last_row = r + cell.row_span.max(1) as usize >= rows;
                     let last_col = c + cell.col_span.max(1) as usize >= ncols;
                     for name in parts_for(t, r, c) {
                         let Some(tc) = style.parts.get(name).and_then(|p| p.child(ns::A, "tcStyle")) else { continue };
                         if let Some(f) = tc.child(ns::A, "fill").and_then(Fill::in_children) {
-                            look.fill = super::draw::fill_css(paint, &f);
+                            (look.fill, rich) = cell_fill(paint, &f, Owner::Part(part.to_string()));
                         }
                         if let Some(bdr) = tc.child(ns::A, "tcBdr") {
                             let side = |outer: &str, inner: &str, edge: bool| bdr.child(ns::A, if edge { outer } else { inner });
@@ -556,11 +576,13 @@ pub fn look(paint: &Paint, t: &Table, style: &TableStyle, width: f64) -> TableLo
                     }
                     // The cell's own formatting.
                     if let Some(f) = &cell.fill {
-                        look.fill = Some(paint.color(f).css());
+                        (look.fill, rich) = (Some(paint.color(f).css()), None);
                     }
                     if let Some(pr) = cell.origin.get().and_then(|o| o.child(ns::A, "tcPr")) {
-                        if pr.child(ns::A, "noFill").is_some() {
-                            look.fill = None;
+                        match Fill::in_children(pr) {
+                            Some(Fill::None) => (look.fill, rich) = (None, None),
+                            Some(f @ Fill::Other { .. }) if cell.fill.is_none() => (look.fill, rich) = cell_fill(paint, &f, Owner::Shape),
+                            _ => {}
                         }
                         for (i, k) in ["lnT", "lnR", "lnB", "lnL"].iter().enumerate() {
                             if let Some(ln) = pr.child(ns::A, k) {
@@ -578,6 +600,9 @@ pub fn look(paint: &Paint, t: &Table, style: &TableStyle, width: f64) -> TableLo
                             Some("b") => 2,
                             _ => 0,
                         };
+                    }
+                    if let Some(rich) = rich {
+                        fills.insert((r as u32, c as u32), rich);
                     }
                     look
                 })
@@ -612,7 +637,11 @@ mod tests {
             let mut t = table.clone();
             t.style = Some(id.into());
             let resolved = style_for(&styles, &t);
-            assert_eq!(look(&paint, &t, resolved, 600.0).cells[0][0].fill, Some(paint.color(&Color::scheme(accent)).css()), "{id}");
+            assert_eq!(
+                look(&paint, &t, resolved, 600.0, "", &mut CellFills::new()).cells[0][0].fill,
+                Some(paint.color(&Color::scheme(accent)).css()),
+                "{id}"
+            );
         }
         for id in [
             "{2D5ABB26-0587-4C30-8999-92F81FD0307C}",
@@ -623,7 +652,7 @@ mod tests {
             let mut t = table.clone();
             t.style = Some(id.into());
             let resolved = style_for(&styles, &t);
-            let cell = &look(&paint, &t, resolved, 600.0).cells[0][0];
+            let cell = &look(&paint, &t, resolved, 600.0, "", &mut CellFills::new()).cells[0][0];
             if id.starts_with("{2D5") {
                 assert!(cell.borders.iter().all(Option::is_none));
             }
@@ -640,7 +669,7 @@ mod tests {
         // A table that names no style, or an unknown one, is plain. Every built-in one is known.
         for id in [None, Some("{00000000-0000-0000-0000-000000000000}")] {
             let t = Table { style: id.map(str::to_string), ..table.clone() };
-            let cell = &look(&paint, &t, style_for(&styles, &t), 600.0).cells[0][0];
+            let cell = &look(&paint, &t, style_for(&styles, &t), 600.0, "", &mut CellFills::new()).cells[0][0];
             assert!(cell.fill.is_none() && cell.borders.iter().all(Option::is_none), "{cell:?}");
         }
         // From Microsoft's definitions: (style, cell) and what it's filled with.
@@ -654,12 +683,12 @@ mod tests {
             let origin = office_core::model::Origin::new(Element::new(ns::A, "tbl").with_child(pr));
             let t = Table { style: Some(id.into()), origin, ..table.clone() };
             let style = style_for(&styles, &t);
-            assert_eq!(look(&paint, &t, style, 600.0).cells[row][col].fill, fill, "{id} {flags}");
+            assert_eq!(look(&paint, &t, style, 600.0, "", &mut CellFills::new()).cells[row][col].fill, fill, "{id} {flags}");
             let text = if id.starts_with("{69") { "dk1" } else { "lt1" };
             assert_eq!(text_for(&t, style, row, col).color, Some(Color::scheme(text)), "{id} {flags}");
         }
         let themed = Table { style: Some("{D113A9D2-9D6B-4929-AA2D-F23B5EE8CBE7}".into()), ..table.clone() };
-        assert!(look(&paint, &themed, style_for(&styles, &themed), 600.0).cells[1][0].fill.is_some());
+        assert!(look(&paint, &themed, style_for(&styles, &themed), 600.0, "", &mut CellFills::new()).cells[1][0].fill.is_some());
     }
     use office_core::model::FrameContent;
 }

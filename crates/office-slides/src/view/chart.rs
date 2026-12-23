@@ -34,6 +34,8 @@ const MAX_POINTS: usize = 100_000;
 /// How far marks may reach past the plot.
 const MARGIN: f64 = 40.0;
 
+// Kept out of what every frame runs: browsers compile a function whole the first time it does.
+#[inline(never)]
 pub(super) fn draw(
     ctx: &mut Ctx,
     doc: &Document,

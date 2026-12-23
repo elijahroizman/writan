@@ -458,7 +458,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     const newStyles = this.doc.takeNewStyles()
     if (newStyles) this.styles.add(JSON.parse(newStyles))
     // Mapped for a dark page while there is one; printing and exporting draw with paintStandalone.
-    return html == null ? null : darkHtml(html)
+    return html == null ? null : darkHtml(html, undefined, undefined, this.media.beside)
   }
 
   /** Draws a page: its items, with new paint styles added to the style sheet. `null` when it's

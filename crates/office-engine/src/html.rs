@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 
-use crate::display::Item;
+use crate::display::{Item, Layer};
 use crate::measure::{Measure, Measurer};
 use crate::para::{StyleId, Styles};
 
@@ -24,12 +24,37 @@ where
     F: FnMut(&str) -> Option<String>,
 {
     let mut out = String::with_capacity(items.len().saturating_mul(96));
-    write_items(items, prefix, styles, measure, host, media, &mut out);
+    write_items(items, Role::Own, prefix, styles, measure, host, media, &mut out);
     out
 }
 
+/// What items are part of, which decides how their colors are written.
+#[derive(Copy, Clone, PartialEq)]
+enum Role<'a> {
+    /// Themselves: in their own colors.
+    Own,
+    /// A line: a rectangle's color says it's one, so a dark page turns it light as it does other
+    /// lines (pageColors.ts).
+    Line,
+    /// A shadow or a glow, all of it in this color.
+    Tint(&'a str),
+    /// Text filled with a gradient over a layer this wide and high, and the room around its line.
+    Ink(&'a str, [f64; 3]),
+}
+
+impl<'a> Role<'a> {
+    fn tint(self) -> Option<&'a str> {
+        match self {
+            Role::Tint(c) => Some(c),
+            _ => None,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn write_items<F>(
     items: &[Item],
+    role: Role<'_>,
     prefix: &str,
     styles: &Styles,
     measure: &mut Measure,
@@ -50,7 +75,11 @@ fn write_items<F>(
                 } else {
                     (0.0, 0.0)
                 };
-                let top = *y - ascent - shift;
+                let mut at = [*x, *y - ascent - shift];
+                if let Role::Ink(_, [_, _, past]) = role {
+                    // The gradient shows in the text's own box, so that has room for what reaches past it.
+                    at = at.map(|v| v - past);
+                }
                 let href = link.as_deref().filter(|l| !l.is_empty());
                 out.push_str("<span class=\"");
                 out.push_str(prefix);
@@ -59,9 +88,9 @@ fn write_items<F>(
                     out.push_str(" ln");
                 }
                 out.push_str("\" style=\"left:");
-                push_num(out, *x);
+                push_num(out, at[0]);
                 out.push_str("px;top:");
-                push_num(out, top);
+                push_num(out, at[1]);
                 out.push_str("px");
                 if *ws != 0.0 {
                     out.push_str(";word-spacing:");
@@ -70,6 +99,19 @@ fn write_items<F>(
                 }
                 if *rtl {
                     out.push_str(";direction:rtl");
+                }
+                if let Some(tint) = role.tint() {
+                    out.push_str(";color:");
+                    push_esc(out, tint);
+                    out.push_str(";background:none");
+                }
+                if let Role::Ink(css, [w, h, past]) = role {
+                    put(
+                        out,
+                        ";box-sizing:content-box;padding:~px;color:transparent;background:^ ~px ~px/~px ~px no-repeat;-webkit-background-clip:text",
+                        &[past, -at[0], -at[1], w, h],
+                        &[css],
+                    );
                 }
                 out.push('"');
                 if let Some(href) = href {
@@ -82,18 +124,10 @@ fn write_items<F>(
                 out.push_str("</span>");
             }
             Item::Rect { x, y, w, h, fill } => {
-                out.push_str("<div class=\"rc\" style=\"left:");
-                push_num(out, *x);
-                out.push_str("px;top:");
-                push_num(out, *y);
-                out.push_str("px;width:");
-                push_num(out, *w);
-                out.push_str("px;height:");
-                push_num(out, *h);
-                out.push_str("px");
+                let class = if role == Role::Line { " ik" } else { "" };
+                put(out, "<div class=\"rc^\" style=\"left:~px;top:~px;width:~px;height:~px", &[*x, *y, *w, *h], &[class]);
                 if let Some(bg) = fill.as_deref().filter(|f| !f.is_empty()) {
-                    out.push_str(";background:");
-                    push_esc(out, bg);
+                    put(out, ";background:^", &[], &[bg]);
                 }
                 out.push_str("\"></div>");
             }
@@ -103,87 +137,47 @@ fn write_items<F>(
                     _ => "solid",
                 };
                 if (*y1 - *y2).abs() < 0.01 {
-                    let x = x1.min(*x2);
-                    out.push_str("<div class=\"ln-h\" style=\"left:");
-                    push_num(out, x);
-                    out.push_str("px;top:");
-                    push_num(out, *y1 - *w / 2.0);
-                    out.push_str("px;width:");
-                    push_num(out, (*x2 - *x1).abs());
-                    out.push_str("px;border-top:");
-                    push_num(out, *w);
-                    out.push_str("px ");
-                    out.push_str(dash);
-                    out.push(' ');
-                    push_esc(out, color);
-                    out.push_str("\"></div>");
+                    let at = [x1.min(*x2), *y1 - *w / 2.0, (*x2 - *x1).abs(), *w];
+                    put(out, "<div class=\"ln-h\" style=\"left:~px;top:~px;width:~px;border-top:~px ^ ^\"></div>", &at, &[dash, color]);
                 } else if (*x1 - *x2).abs() < 0.01 {
-                    let y = y1.min(*y2);
-                    out.push_str("<div class=\"ln-v\" style=\"left:");
-                    push_num(out, *x1 - *w / 2.0);
-                    out.push_str("px;top:");
-                    push_num(out, y);
-                    out.push_str("px;height:");
-                    push_num(out, (*y2 - *y1).abs());
-                    out.push_str("px;border-left:");
-                    push_num(out, *w);
-                    out.push_str("px ");
-                    out.push_str(dash);
-                    out.push(' ');
-                    push_esc(out, color);
-                    out.push_str("\"></div>");
+                    let at = [*x1 - *w / 2.0, y1.min(*y2), (*y2 - *y1).abs(), *w];
+                    put(out, "<div class=\"ln-v\" style=\"left:~px;top:~px;height:~px;border-left:~px ^ ^\"></div>", &at, &[dash, color]);
                 } else {
-                    out.push_str("<svg class=\"pa\"><line x1=\"");
-                    push_num(out, *x1);
-                    out.push_str("\" y1=\"");
-                    push_num(out, *y1);
-                    out.push_str("\" x2=\"");
-                    push_num(out, *x2);
-                    out.push_str("\" y2=\"");
-                    push_num(out, *y2);
-                    out.push_str("\" stroke=\"");
-                    push_esc(out, color);
-                    out.push_str("\" stroke-width=\"");
-                    push_num(out, *w);
-                    out.push_str("\"/></svg>");
+                    let line = "<svg class=\"pa\"><line x1=\"~\" y1=\"~\" x2=\"~\" y2=\"~\" stroke=\"^\" stroke-width=\"~\"/></svg>";
+                    put(out, line, &[*x1, *y1, *x2, *y2, *w], &[color]);
                 }
+            }
+            Item::Image { x, y, w, h, media: media_id, crop, .. } if role.tint().is_some() => {
+                // The color, where the picture isn't clear.
+                let (Some(src), Some(tint)) = (media(media_id), role.tint()) else { continue };
+                let [l, t, r, b] = crop.unwrap_or_default();
+                let (iw, ih) = (*w / (1.0 - l - r).max(0.01), *h / (1.0 - t - b).max(0.01));
+                put(
+                    out,
+                    "<div class=\"rc\" style=\"left:~px;top:~px;width:~px;height:~px;-webkit-mask:url('^') ~px ~px/~px ~px no-repeat;background:^\"></div>",
+                    &[*x, *y, *w, *h, -l * iw, -t * ih, iw, ih],
+                    &[&src, tint],
+                );
             }
             Item::Image { x, y, w, h, media: media_id, crop, id } => {
                 let src = media(media_id);
-                out.push_str(if src.is_some() { "<div class=\"im\" style=\"left:" } else { "<div class=\"im missing\" style=\"left:" });
-                push_num(out, *x);
-                out.push_str("px;top:");
-                push_num(out, *y);
-                out.push_str("px;width:");
-                push_num(out, *w);
-                out.push_str("px;height:");
-                push_num(out, *h);
-                out.push_str("px\"");
-                if let Some(obj_id) = id.as_deref().filter(|s| !s.is_empty()) {
-                    out.push_str(" data-id=\"");
-                    push_esc(out, obj_id);
-                    out.push('"');
+                let missing = if src.is_some() { "" } else { " missing" };
+                put(out, "<div class=\"im^\" style=\"left:~px;top:~px;width:~px;height:~px\"", &[*x, *y, *w, *h], &[missing]);
+                if let Some(id) = id.as_deref().filter(|s| !s.is_empty()) {
+                    put(out, " data-id=\"^\"", &[], &[id]);
                 }
                 out.push('>');
                 if let Some(src) = src {
-                    let [l, t, r, b] = crop.unwrap_or([0.0, 0.0, 0.0, 0.0]);
-                    let iw = *w / (1.0 - l - r).max(0.01);
-                    let ih = *h / (1.0 - t - b).max(0.01);
-                    out.push_str("<img src=\"");
-                    push_esc(out, &src);
-                    out.push_str("\" draggable=\"false\" style=\"left:");
-                    push_num(out, -l * iw);
-                    out.push_str("px;top:");
-                    push_num(out, -t * ih);
-                    out.push_str("px;width:");
-                    push_num(out, iw);
-                    out.push_str("px;height:");
-                    push_num(out, ih);
-                    out.push_str("px\" alt=\"\">");
+                    let [l, t, r, b] = crop.unwrap_or_default();
+                    let (iw, ih) = (*w / (1.0 - l - r).max(0.01), *h / (1.0 - t - b).max(0.01));
+                    let img = "<img src=\"^\" draggable=\"false\" style=\"left:~px;top:~px;width:~px;height:~px\" alt=\"\">";
+                    put(out, img, &[-l * iw, -t * ih, iw, ih], &[&src]);
                 }
                 out.push_str("</div>");
             }
             Item::Path { x, y, d, fill, stroke, sw, dash, ink } => {
+                let own = |c: &'_ Option<String>| c.as_deref().map(|c| role.tint().unwrap_or(c).to_string());
+                let (fill, stroke) = (own(fill), own(stroke));
                 let dash_attr = match *dash {
                     "dash" | "dashed" => " stroke-dasharray=\"6 4\"",
                     "dot" | "sysDot" | "dotted" => " stroke-dasharray=\"1.5 3\"",
@@ -193,7 +187,13 @@ fn write_items<F>(
                 push_num(out, *x);
                 out.push_str("px;top:");
                 push_num(out, *y);
-                if *ink {
+                if role.tint().is_some() {
+                    // A line's shadow is a shadow, which a dark page doesn't turn light.
+                    out.push_str("px\"><path class=\"sh\" fill=\"");
+                    push_esc(out, fill.as_deref().unwrap_or("none"));
+                    out.push_str("\" d=\"");
+                    push_esc(out, d);
+                } else if *ink {
                     // A path drawn as text says so before its fill, for dark pages (pageColors.ts).
                     out.push_str("px\"><path class=\"ik\" fill=\"");
                     push_esc(out, fill.as_deref().unwrap_or("none"));
@@ -217,52 +217,244 @@ fn write_items<F>(
                 out.push_str("/></svg>");
             }
             Item::Group { x, y, w, h, rot, fh, fv, clip, id, items: children } => {
-                out.push_str("<div class=\"gr");
-                if *clip {
-                    out.push_str(" clip");
-                }
-                if id.as_deref() == Some("hf-dim") {
-                    out.push_str(" dim");
-                }
-                out.push_str("\" style=\"left:");
-                push_num(out, *x);
-                out.push_str("px;top:");
-                push_num(out, *y);
-                out.push_str("px;width:");
-                push_num(out, *w);
-                out.push_str("px;height:");
-                push_num(out, *h);
-                out.push_str("px");
+                let clip = if *clip { " clip" } else { "" };
+                let dim = if id.as_deref() == Some("hf-dim") { " dim" } else { "" };
+                put(out, "<div class=\"gr^^\" style=\"left:~px;top:~px;width:~px;height:~px", &[*x, *y, *w, *h], &[clip, dim]);
                 if *rot != 0.0 || *fh || *fv {
                     out.push_str(";transform:");
                     if *rot != 0.0 {
-                        out.push_str("rotate(");
-                        push_num(out, *rot);
-                        out.push_str("deg)");
-                        if *fh || *fv {
-                            out.push(' ');
-                        }
+                        put(out, "rotate(~deg)", &[*rot], &[]);
                     }
                     if *fh || *fv {
-                        out.push_str("scale(");
-                        out.push_str(if *fh { "-1" } else { "1" });
-                        out.push(',');
-                        out.push_str(if *fv { "-1" } else { "1" });
-                        out.push(')');
+                        let flip = |f: bool| if f { -1.0 } else { 1.0 };
+                        put(out, if *rot != 0.0 { " scale(~,~)" } else { "scale(~,~)" }, &[flip(*fh), flip(*fv)], &[]);
                     }
                 }
                 out.push('"');
-                if let Some(gid) = id.as_deref().filter(|s| !s.is_empty()) {
-                    out.push_str(" data-id=\"");
-                    push_esc(out, gid);
-                    out.push('"');
+                if let Some(id) = id.as_deref().filter(|s| !s.is_empty()) {
+                    put(out, " data-id=\"^\"", &[], &[id]);
                 }
                 out.push('>');
-                write_items(children, prefix, styles, measure, host, media, out);
+                write_items(children, role, prefix, styles, measure, host, media, out);
+                out.push_str("</div>");
+            }
+            Item::Tile { x, y, w, h, media: media_id, tx, ty, tw, th } => {
+                let src = media(media_id);
+                put(
+                    out,
+                    "<div class=\"im^\" style=\"left:~px;top:~px;width:~px;height:~px",
+                    &[*x, *y, *w, *h],
+                    &[if src.is_some() { "" } else { " missing" }],
+                );
+                if let Some(src) = src {
+                    put(out, ";background:url('^') ~px ~px/~px ~px", &[*tx, *ty, *tw, *th], &[&src]);
+                }
+                out.push_str("\"></div>");
+            }
+            Item::Layer(l) if l.tint.is_some() && l.blur > 0.0 && l.items.iter().all(|i| matches!(i, Item::Path { .. })) => {
+                cast(out, l, host.box_shadows(), media)
+            }
+            Item::Layer(l) => {
+                put(out, "<div class=\"gr\" style=\"left:~px;top:~px;width:~px;height:~px", &[l.x, l.y, l.w, l.h], &[]);
+                push_layer(out, l);
+                out.push_str("\">");
+                let role = match &l.tint {
+                    Some(tint) => Role::Tint(tint),
+                    None if role.tint().is_some() => role,
+                    None if l.ink.is_some() => l.ink.as_ref().map_or(role, |(css, past)| Role::Ink(css, [l.w, l.h, *past])),
+                    None if l.line && role == Role::Own => Role::Line,
+                    None => role,
+                };
+                write_items(&l.items, role, prefix, styles, measure, host, media, out);
                 out.push_str("</div>");
             }
         }
     }
+}
+
+/// A path's dashes, as an attribute in quotes `q`.
+fn dash_attr(dash: &str, q: &str) -> String {
+    match dash {
+        "dash" | "dashed" => format!(" stroke-dasharray={q}6 4{q}"),
+        "dot" | "sysDot" | "dotted" => format!(" stroke-dasharray={q}1.5 3{q}"),
+        _ => String::new(),
+    }
+}
+
+/// Writes `text` with the next of `numbers` for each `~` and the next of `strings`, escaped, for each
+/// `^`. Each use is much smaller than pushing the pieces one by one, which is what text and paths, most
+/// of what's drawn, still do.
+#[inline(never)]
+pub fn put(out: &mut String, text: &str, numbers: &[f64], strings: &[&str]) {
+    let (mut numbers, mut strings) = (numbers.iter(), strings.iter());
+    let mut from = 0;
+    for (i, b) in text.bytes().enumerate() {
+        if b != b'~' && b != b'^' {
+            continue;
+        }
+        out.push_str(&text[from..i]);
+        from = i + 1;
+        if b == b'~' {
+            number(out, numbers.next().copied().unwrap_or(0.0));
+        } else {
+            escaped(out, strings.next().unwrap_or(&""));
+        }
+    }
+    out.push_str(&text[from..]);
+}
+
+#[inline(never)]
+fn number(out: &mut String, v: f64) {
+    push_num(out, v);
+}
+
+#[inline(never)]
+fn escaped(out: &mut String, s: &str) {
+    push_esc(out, s);
+}
+
+/// An SVG picture in a style, as the start of what draws it.
+const SVG: &str = "url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22~%22 height=%22~%22%3E";
+
+/// What a layer does to its items, in CSS. Nothing here refers to an element by id: a slide's HTML
+/// is in the page several times (the slide, its thumbnail, a hidden tab's), and a hidden copy's
+/// gradient or clip path would be the one found.
+fn push_layer(out: &mut String, l: &Layer) {
+    if let Some(alpha) = l.alpha {
+        put(out, ";opacity:~", &[alpha], &[]);
+    }
+    push_matrix(out, l, 0.0);
+    if l.blur > 0.0 {
+        put(out, ";filter:blur(~px)", &[l.blur], &[]);
+    }
+    if let Some([angle, from, solid, to, clear]) = l.fade {
+        let numbers = [angle, solid, from * 100.0, clear, to * 100.0];
+        put(out, ";-webkit-mask:linear-gradient(~deg,rgba(0,0,0,~) ~%,rgba(0,0,0,~) ~%)", &numbers, &[]);
+        return;
+    }
+    let Some(d) = l.path.as_deref() else { return };
+    let (w, h) = if l.tile > 0.0 { (l.tile, l.tile) } else { (l.w, l.h) };
+    if l.tile > 0.0 || l.soft > 0.0 || l.sw > 0.0 {
+        out.push_str(";-webkit-mask:");
+        put(out, SVG, &[w, h], &[]);
+    }
+    if l.tile > 0.0 {
+        put(out, "%3Cpath d=%22^%22/%3E%3C/svg%3E') 0 0/~px ~px", &[w, h], &[d]);
+    } else if l.soft > 0.0 {
+        // The outline drawn in by half of that far, then blurred out to it.
+        put(
+            out,
+            "%3Cfilter id=%22f%22%3E%3CfeGaussianBlur stdDeviation=%22~%22/%3E%3C/filter%3E%3Cmask id=%22m%22%3E%3Cpath fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%22~%22 d=%22^%22/%3E%3C/mask%3E%3Cg filter=%22url(%23f)%22%3E%3Cpath mask=%22url(%23m)%22 fill=%22%23fff%22 d=%22^%22/%3E%3C/g%3E%3C/svg%3E') 0 0/~px ~px no-repeat",
+            &[l.soft / 4.0, l.soft, w, h],
+            &[d, d],
+        );
+    } else if l.sw > 0.0 {
+        put(out, "%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%22~%22", &[l.sw], &[]);
+        out.push_str(&dash_attr(l.dash, "%22"));
+        put(out, " d=%22^%22/%3E%3C/svg%3E') 0 0/~px ~px no-repeat", &[w, h], &[d]);
+    } else {
+        put(out, ";clip-path:path('^')", &[], &[d]);
+    }
+}
+
+/// A layer's matrix, about the point `past` in from its element's corner both ways.
+fn push_matrix(out: &mut String, l: &Layer, past: f64) {
+    let Some(m) = l.m else { return };
+    put(
+        out,
+        if past > 0.0 { ";transform-origin:~px ~px;transform:matrix(" } else { ";transform-origin:0 0;transform:matrix(" },
+        &[past; 2],
+        &[],
+    );
+    for (i, v) in m.iter().enumerate() {
+        // A share of the size needs more than hundredths.
+        let _ = write!(out, "{}{}", if i > 0 { "," } else { "" }, (v * 1e4).round() / 1e4 + 0.0);
+    }
+    out.push(')');
+}
+
+/// A shadow or glow of outlines alone, which most are: a box's own shadow, or a picture of the
+/// outlines blurred. Chromium draws both fast, but each picture takes it memory.
+/// WebKit without a graphics card, which is how it is on some Linux computers, draws only pictures
+/// fast: a box's is one `media` makes (src/engine/shadows.ts), and SVG is the next best.
+fn cast(out: &mut String, l: &Layer, box_shadows: bool, media: &mut dyn FnMut(&str) -> Option<String>) {
+    let round = l.round.filter(|_| box_shadows);
+    // Room for the blur on each side.
+    let past = (l.blur * 3.0).ceil() + 1.0;
+    let (w, h) = (l.w + 2.0 * past, l.h + 2.0 * past);
+    // The style sheets place what's in a `gr`.
+    let class = if round.is_some() { "gr" } else { "rc" };
+    put(out, "<div class=\"^\" style=\"left:~px;top:~px;width:~px;height:~px", &[l.x - past, l.y - past, w, h], &[class]);
+    push_matrix(out, l, past);
+    let tint = l.tint.as_deref().unwrap_or("#000000");
+    let alpha = l.alpha.unwrap_or(1.0);
+    if let Some([inset, rx, ry]) = round {
+        // CSS leaves a shadow out where its box is, so the box is out of sight on the left. How solid
+        // the shadow is is in its color, as `opacity` would have it drawn apart first.
+        let (at, side) = (past + inset, 2.0 * inset);
+        let a = (alpha * 255.0).round() as u8;
+        let clear: String = [a >> 4, a & 15].iter().map(|d| char::from(b"0123456789abcdef"[*d as usize])).collect();
+        put(
+            out,
+            ";overflow:hidden\"><div class=\"rc\" style=\"left:~px;top:~px;width:~px;height:~px;border-radius:~px/~px;box-shadow:~px 0 ~px;color:^^\"></div></div>",
+            &[at - w, at, l.w - side, l.h - side, rx, ry, w, 2.0 * l.blur],
+            &[tint, &clear],
+        );
+        return;
+    }
+    if let Some([inset, rx, ry]) = l.round {
+        let inset = past + inset;
+        // How far each corner's curve and blur reach. Between them it's the same all along.
+        let [cx, cy] = [rx, ry].map(|v| (inset + v + 3.0 * l.blur).ceil());
+        let nine = w >= 2.0 * cx && h >= 2.0 * cy;
+        let [pw, ph] = if nine { [2.5 * cx, 2.5 * cy] } else { [w, h] };
+        let mut id = String::new();
+        put(&mut id, "shadow:^,~,~,~,~,~,~,~", &[alpha, pw, ph, inset, rx, ry, l.blur], &[tint.trim_start_matches('#')]);
+        if let Some(url) = media(&id) {
+            if nine {
+                put(
+                    out,
+                    ";box-sizing:border-box;border:solid transparent;border-width:~px ~px;border-image:url('^#^') 40% fill\"></div>",
+                    &[cy, cx],
+                    &[&url, &id],
+                );
+            } else {
+                put(out, ";background:url('^#^') 0 0/100% 100%\"></div>", &[], &[&url, &id]);
+            }
+            return;
+        }
+    }
+    out.push_str(";background:");
+    put(out, SVG, &[w, h], &[]);
+    put(
+        out,
+        "%3Cfilter id=%22f%22 filterUnits=%22userSpaceOnUse%22 x=%22~%22 y=%22~%22 width=%22~%22 height=%22~%22%3E%3CfeGaussianBlur stdDeviation=%22~%22/%3E%3C/filter%3E%3Cg filter=%22url(%23f)%22 transform=%22translate(~ ~)%22 stroke-linejoin=%22round%22 ^opacity=%22~%22 fill=%22currentColor%22 color=%22%23^%22%3E",
+        &[-past, -past, w, h, l.blur, past, past, alpha],
+        // One rectangle needs no drawing apart first either.
+        &[if l.round.is_some() { "fill-" } else { "" }, tint.trim_start_matches('#')],
+    );
+    if let Some([inset, rx, ry]) = l.round {
+        let side = 2.0 * inset;
+        put(
+            out,
+            "%3Crect x=%22~%22 y=%22~%22 width=%22~%22 height=%22~%22 rx=%22~%22 ry=%22~%22/%3E",
+            &[inset, inset, l.w - side, l.h - side, rx, ry],
+            &[],
+        );
+    }
+    for item in l.items.iter().filter(|_| l.round.is_none()) {
+        let Item::Path { x, y, d, fill, stroke, sw, dash, .. } = item else { continue };
+        put(out, "%3Cpath transform=%22translate(~ ~)%22 d=%22^%22", &[*x, *y], &[d]);
+        if fill.is_none() {
+            out.push_str(" fill=%22none%22");
+        }
+        if stroke.is_some() {
+            put(out, " stroke=%22currentColor%22 stroke-width=%22~%22", &[*sw], &[]);
+            out.push_str(&dash_attr(dash, "%22"));
+        }
+        out.push_str("/%3E");
+    }
+    put(out, "%3C/g%3E%3C/svg%3E') 0 0/~px ~px no-repeat\"></div>", &[w, h], &[]);
 }
 
 /// Escapes `&`, `<`, `>`, and `"` for HTML text and double-quoted attribute values.
@@ -315,7 +507,13 @@ fn push_num(out: &mut String, v: f64) {
     }
     let int_part = abs / 100;
     let frac = (abs % 100) as u8;
-    let _ = write!(out, "{int_part}");
+    let (mut digits, mut at, mut rest) = ([0u8; 20], 20, int_part);
+    while rest > 0 || at == 20 {
+        at -= 1;
+        digits[at] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+    }
+    digits[at..].iter().for_each(|d| out.push(char::from(*d)));
     if frac != 0 {
         out.push('.');
         let d1 = b'0' + (frac / 10);
@@ -341,6 +539,8 @@ mod tests {
         assert_eq!(fmt(0.0), "0");
         assert_eq!(fmt(-0.001), "0");
         assert_eq!(fmt(12.0), "12");
+        assert_eq!(fmt(0.5), "0.5");
+        assert_eq!(fmt(-9_007_199_254.75), "-9007199254.75");
         assert_eq!(fmt(12.3), "12.3");
         assert_eq!(fmt(12.346), "12.35");
         assert_eq!(fmt(-12.346), "-12.35");
@@ -392,6 +592,102 @@ mod tests {
                 id: Some("hf-dim".into()),
                 items: vec![Item::Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0, fill: None }],
             },
+            Item::Layer(Box::new(Layer {
+                w: 9.0,
+                h: 9.0,
+                tint: Some("#abcdef".into()),
+                blur: 2.5,
+                m: Some([1.02, 0.0, 0.0, 1.0, 3.0, 4.0]),
+                items: vec![
+                    Item::Path {
+                        x: 0.0,
+                        y: 0.0,
+                        d: "M0 0L9 9".into(),
+                        fill: Some("#000".into()),
+                        stroke: None,
+                        sw: 0.0,
+                        dash: "solid",
+                        ink: false,
+                    },
+                    Item::Text { x: 0.0, y: 239.1, w: 10.0, s: 1, text: "cast".into(), ws: 0.0, link: None, rtl: false },
+                    Item::Image { x: 1.0, y: 2.0, w: 80.0, h: 50.0, media: "m1".into(), crop: Some([0.2, 0.0, 0.0, 0.0]), id: None },
+                ],
+                ..Default::default()
+            })),
+            Item::Layer(Box::new(Layer {
+                x: 1.0,
+                w: 9.0,
+                h: 9.0,
+                tint: Some("#abcdef".into()),
+                blur: 2.5,
+                alpha: Some(0.4),
+                m: Some([1.0, 0.0, 0.0, 1.0, 3.0, 4.0]),
+                items: vec![
+                    Item::Path {
+                        x: 0.0,
+                        y: 0.0,
+                        d: "M0 0L9 9".into(),
+                        fill: Some("#111".into()),
+                        stroke: None,
+                        sw: 0.0,
+                        dash: "solid",
+                        ink: false,
+                    },
+                    Item::Path {
+                        x: 1.0,
+                        y: 2.0,
+                        d: "M0 0".into(),
+                        fill: None,
+                        stroke: Some("#111".into()),
+                        sw: 1.5,
+                        dash: "dash",
+                        ink: false,
+                    },
+                ],
+                ..Default::default()
+            })),
+            Item::Layer(Box::new(Layer {
+                x: 2.0,
+                w: 90.0,
+                h: 40.5,
+                tint: Some("#abcdef".into()),
+                blur: 1.78,
+                alpha: Some(0.4),
+                round: Some([0.67, 8.67, 6.67]),
+                m: Some([1.02, 0.0, 0.0, 1.0, 3.0, 4.0]),
+                ..Default::default()
+            })),
+            Item::Layer(Box::new(Layer {
+                w: 90.0,
+                h: 40.0,
+                ink: Some(("linear-gradient(90deg,#fff 10%,#000 90%)".into(), 9.0)),
+                items: vec![Item::Text { x: 9.0, y: 29.1, w: 10.0, s: 1, text: "ink".into(), ws: 0.0, link: None, rtl: false }],
+                ..Default::default()
+            })),
+            Item::Layer(Box::new(Layer { w: 9.0, h: 9.0, path: Some("M0 0H1V1H0Z".into()), tile: 8.0, ..Default::default() })),
+            Item::Layer(Box::new(Layer { w: 9.0, h: 9.0, fade: Some([0.0, 0.0, 0.5, 0.35, 0.0]), ..Default::default() })),
+            Item::Layer(Box::new(Layer { w: 9.0, h: 9.0, path: Some("M0 0L9 9Z".into()), soft: 8.0, ..Default::default() })),
+            Item::Tile { x: 1.0, y: 2.0, w: 30.0, h: 40.0, media: "m1".into(), tx: -5.0, ty: 0.0, tw: 10.0, th: 8.0 },
+            Item::Layer(Box::new(Layer {
+                x: 1.0,
+                y: 2.0,
+                w: 3.0,
+                h: 4.0,
+                path: Some("M0 0L3 4Z".into()),
+                items: vec![Item::Rect { x: 0.0, y: 0.0, w: 3.0, h: 4.0, fill: Some("linear-gradient(90deg,#fff,#000)".into()) }],
+                ..Default::default()
+            })),
+            Item::Layer(Box::new(Layer {
+                w: 3.0,
+                h: 4.0,
+                path: Some("M0 0L3 4".into()),
+                sw: 1.5,
+                dash: "dash",
+                line: true,
+                alpha: Some(0.5),
+                items: vec![Item::Rect { x: 0.0, y: 0.0, w: 3.0, h: 4.0, fill: Some("#123456".into()) }],
+                ..Default::default()
+            })),
         ];
         struct StubMeasurer;
         impl Measurer for StubMeasurer {
@@ -424,6 +720,8 @@ mod tests {
             full_px,
             rtl: false,
             letter_spacing: 0.0,
+            shadow: None,
+            look: 0,
         };
         styles.add(&mut measure, base_style(1000, None, 10.0));
         // baseline_shift = full_px * 0.33 = 2.86 -> full_px = 2.86 / 0.33
@@ -442,5 +740,63 @@ mod tests {
         assert!(html.contains("<div class=\"im missing\" style=\"left:5px;top:6px;width:20px;height:20px\"></div>"));
         assert!(html.contains("stroke-dasharray=\"1.5 3\""));
         assert!(html.contains("<div class=\"gr clip dim\" style=\"left:1px;top:2px;width:3px;height:4px;transform:rotate(45deg) scale(-1,1)\" data-id=\"hf-dim\"><div class=\"rc\" style=\"left:0px;top:0px;width:1px;height:1px\"></div></div>"));
+        assert!(html.contains(
+            "<div class=\"im\" style=\"left:1px;top:2px;width:30px;height:40px;background:url('blob:ok') -5px 0px/10px 8px\"></div>"
+        ));
+        assert!(html.contains("<div class=\"gr\" style=\"left:1px;top:2px;width:3px;height:4px;clip-path:path('M0 0L3 4Z')\"><div class=\"rc\" style=\"left:0px;top:0px;width:3px;height:4px;background:linear-gradient(90deg,#fff,#000)\"></div></div>"));
+        assert!(html.contains("<div class=\"gr\" style=\"left:0px;top:0px;width:3px;height:4px;opacity:0.5;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%223%22 height=%224%22%3E%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%221.5%22 stroke-dasharray=%226 4%22 d=%22M0 0L3 4%22/%3E%3C/svg%3E') 0 0/3px 4px no-repeat\"><div class=\"rc ik\" style=\"left:0px;top:0px;width:3px;height:4px;background:#123456\"></div></div>"));
+        // As tests/properties/frontend.test.mjs has them from paint.ts.
+        assert!(html.contains(EFFECTS), "{html}");
+        let boxed = items.iter().find_map(|i| if let Item::Layer(l) = i { l.round.map(|_| l) } else { None }).unwrap();
+        let mut picture = String::new();
+        cast(&mut picture, boxed, false, &mut |_| None);
+        assert_eq!(picture, BOX_PICTURE);
+        // Its picture is only of the corners, unless there's nothing between them.
+        let mut asked = Vec::new();
+        let mut made = |l: &Layer| {
+            let mut out = String::new();
+            cast(&mut out, l, false, &mut |id| {
+                asked.push(id.to_string());
+                Some("blob:s".into())
+            });
+            out
+        };
+        assert_eq!(made(boxed), BOX_MADE);
+        assert_eq!(made(&Layer { h: 20.0, ..(**boxed).clone() }), BOX_MADE_WHOLE);
+        assert_eq!(asked, ["shadow:abcdef,0.4,55,50,7.67,8.67,6.67,1.78", "shadow:abcdef,0.4,104,34,7.67,8.67,6.67,1.78"]);
     }
+
+    const BOX_MADE: &str = concat!(
+        "<div class=\"rc\" style=\"left:-5px;top:-7px;width:104px;height:54.5px;transform-origin:7px 7px;transform:matrix(1.02,0,0,1,3,4);box-sizing:border-box;border:solid transparent;border-width:20px 22px;",
+        "border-image:url('blob:s#shadow:abcdef,0.4,55,50,7.67,8.67,6.67,1.78') 40% fill\"></div>",
+    );
+    const BOX_MADE_WHOLE: &str = concat!(
+        "<div class=\"rc\" style=\"left:-5px;top:-7px;width:104px;height:34px;transform-origin:7px 7px;transform:matrix(1.02,0,0,1,3,4);",
+        "background:url('blob:s#shadow:abcdef,0.4,104,34,7.67,8.67,6.67,1.78') 0 0/100% 100%\"></div>",
+    );
+    const BOX_PICTURE: &str = concat!(
+        "<div class=\"rc\" style=\"left:-5px;top:-7px;width:104px;height:54.5px;transform-origin:7px 7px;transform:matrix(1.02,0,0,1,3,4);background:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22104%22 height=%2254.5%22%3E",
+        "%3Cfilter id=%22f%22 filterUnits=%22userSpaceOnUse%22 x=%22-7%22 y=%22-7%22 width=%22104%22 height=%2254.5%22%3E%3CfeGaussianBlur stdDeviation=%221.78%22/%3E%3C/filter%3E%3Cg filter=%22url(%23f)%22 transform=%22translate(7 7)%22 stroke-linejoin=%22round%22 fill-opacity=%220.4%22 fill=%22currentColor%22 color=%22%23abcdef%22%3E",
+        "%3Crect x=%220.67%22 y=%220.67%22 width=%2288.66%22 height=%2239.16%22 rx=%228.67%22 ry=%226.67%22/%3E%3C/g%3E%3C/svg%3E') 0 0/104px 54.5px no-repeat\"></div>",
+    );
+
+    const EFFECTS: &str = concat!(
+        "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;transform-origin:0 0;transform:matrix(1.02,0,0,1,3,4);filter:blur(2.5px)\">",
+        "<svg class=\"pa\" style=\"left:0px;top:0px\"><path class=\"sh\" fill=\"#abcdef\" d=\"M0 0L9 9\" stroke=\"none\"/></svg>",
+        "<span class=\"w0_1\" style=\"left:0px;top:229.86px;color:#abcdef;background:none\">cast</span>",
+        "<div class=\"rc\" style=\"left:1px;top:2px;width:80px;height:50px;-webkit-mask:url('blob:ok') -20px 0px/100px 50px no-repeat;background:#abcdef\"></div></div>",
+        "<div class=\"rc\" style=\"left:-8px;top:-9px;width:27px;height:27px;transform-origin:9px 9px;transform:matrix(1,0,0,1,3,4);background:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2227%22 height=%2227%22%3E",
+        "%3Cfilter id=%22f%22 filterUnits=%22userSpaceOnUse%22 x=%22-9%22 y=%22-9%22 width=%2227%22 height=%2227%22%3E%3CfeGaussianBlur stdDeviation=%222.5%22/%3E%3C/filter%3E%3Cg filter=%22url(%23f)%22 transform=%22translate(9 9)%22 stroke-linejoin=%22round%22 opacity=%220.4%22 fill=%22currentColor%22 color=%22%23abcdef%22%3E",
+        "%3Cpath transform=%22translate(0 0)%22 d=%22M0 0L9 9%22/%3E%3Cpath transform=%22translate(1 2)%22 d=%22M0 0%22 fill=%22none%22 stroke=%22currentColor%22 stroke-width=%221.5%22 stroke-dasharray=%226 4%22/%3E",
+        "%3C/g%3E%3C/svg%3E') 0 0/27px 27px no-repeat\"></div>",
+        "<div class=\"gr\" style=\"left:-5px;top:-7px;width:104px;height:54.5px;transform-origin:7px 7px;transform:matrix(1.02,0,0,1,3,4);overflow:hidden\">",
+        "<div class=\"rc\" style=\"left:-96.33px;top:7.67px;width:88.66px;height:39.16px;border-radius:8.67px/6.67px;box-shadow:104px 0 3.56px;color:#abcdef66\"></div></div>",
+        "<div class=\"gr\" style=\"left:0px;top:0px;width:90px;height:40px\"><span class=\"w0_1\" style=\"left:0px;top:10.87px;box-sizing:content-box;padding:9px;color:transparent;",
+        "background:linear-gradient(90deg,#fff 10%,#000 90%) 0px -10.87px/90px 40px no-repeat;-webkit-background-clip:text\">ink</span></div>",
+        "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%228%22 height=%228%22%3E%3Cpath d=%22M0 0H1V1H0Z%22/%3E%3C/svg%3E') 0 0/8px 8px\"></div>",
+        "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;-webkit-mask:linear-gradient(0deg,rgba(0,0,0,0.5) 0%,rgba(0,0,0,0) 35%)\"></div>",
+        "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%229%22 height=%229%22%3E",
+        "%3Cfilter id=%22f%22%3E%3CfeGaussianBlur stdDeviation=%222%22/%3E%3C/filter%3E%3Cmask id=%22m%22%3E%3Cpath fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%228%22 d=%22M0 0L9 9Z%22/%3E%3C/mask%3E",
+        "%3Cg filter=%22url(%23f)%22%3E%3Cpath mask=%22url(%23m)%22 fill=%22%23fff%22 d=%22M0 0L9 9Z%22/%3E%3C/g%3E%3C/svg%3E') 0 0/9px 9px no-repeat\"></div>",
+    );
 }
