@@ -108,6 +108,7 @@ const getD = (ptr: number) => mod.pdfium.getValue(ptr, 'double')
 const heap = () => mod.pdfium as unknown as { HEAPU8: Uint8Array<ArrayBuffer>; HEAPF32: Float32Array<ArrayBuffer> }
 
 const toBox = (r: Rect): Box => ({ x: r.origin.x, y: r.origin.y, w: r.size.width, h: r.size.height })
+const toRect = (b: Box): Rect => ({ origin: { x: b.x, y: b.y }, size: { width: b.w, height: b.h } })
 
 /** Re-read the page list after the page tree changed (and drop PDFium's cached page handles). */
 function readPages(): PageInfo[] {
@@ -2732,10 +2733,7 @@ async function readAnnotations(key: number): Promise<PdfAnnotationObject[]> {
   const p = page(key)
   const list = await task(engine.getPageAnnotations(doc!, p))
   for (const a of list) {
-    // Moving a text box writes its box back, and PDFium then lays its text out along the unturned page.
-    if (a.type === PdfAnnotationSubtype.FREETEXT) continue
-    const { x, y, w, h } = shownBox(p, toBox(a.rect), !!a.flags?.includes('noRotate'))
-    a.rect = { origin: { x, y }, size: { width: w, height: h } }
+    a.rect = toRect(shownBox(p, toBox(a.rect), !!a.flags?.includes('noRotate')))
   }
   return list
 }
@@ -2983,15 +2981,20 @@ function printable(annot: PdfAnnotationObject): PdfAnnotationObject {
   return annot.flags ? annot : { ...annot, flags: ['print'] }
 }
 
+/** The size a drawing is made at, before `turn` (its /Matrix) turns it to fill a box that shows at `size`. */
+function unturnedSize(p: PdfPageObject, { width, height }: Rect['size'], turn: number[] | undefined): Rect['size'] {
+  const sideways = (turn?.[0] === 0) !== (p.rotation % 2 === 1)
+  return sideways ? { width: height, height: width } : { width, height }
+}
+
 /**
- * Writes a picture whose drawing is turned (`turn`, its /Matrix) in its box. The engine draws one
- * outside its box on a turned page, and fits one to a new box as if its drawing weren't turned. So
- * `write` has it do that on an upright page, and the picture gets its box and its turn after.
+ * Writes a picture or text box whose drawing is turned (`turn`, its /Matrix) in its box. The engine
+ * draws a picture outside its box on a turned page, and fits either to a new box as if its drawing
+ * weren't turned. So `write` has it do that on an upright page, and the mark gets its box and its
+ * turn after.
  */
 async function writeTurned(p: PdfPageObject, annot: PdfAnnotationObject, turn: number[], write: (p: PdfPageObject, annot: PdfAnnotationObject) => Promise<unknown>): Promise<string> {
-  const { origin, size } = annot.rect
-  const sideways = (turn[0] === 0) !== (p.rotation % 2 === 1)
-  const upright = { origin, size: sideways ? { width: size.height, height: size.width } : size }
+  const upright = { origin: annot.rect.origin, size: unturnedSize(p, annot.rect.size, turn) }
   const made = await write({ ...p, rotation: 0 }, { ...annot, rect: upright })
   const id = typeof made === 'string' ? made : annot.id
   withAnnot(p, id, (a) => {
@@ -3012,7 +3015,7 @@ function withAnnot<T>(p: PdfPageObject, id: string, fn: (annot: number) => T): T
   }
 }
 
-/** Leaves a picture's drawing unturned, for writeTurned to turn again. Returns how it was turned, if it was. */
+/** Leaves a mark's drawing unturned, for writeTurned to turn again. Returns how it was turned, if it was. */
 function unturn(annot: number): number[] | undefined {
   const m = scratch(24)
   try {
@@ -3025,17 +3028,17 @@ function unturn(annot: number): number[] | undefined {
   }
 }
 
+/** Marks written with the way their drawing is turned kept. A callout's line would turn with its text. */
+const turnable = (annot: PdfAnnotationObject) => annot.type === PdfAnnotationSubtype.STAMP || (annot.type === PdfAnnotationSubtype.FREETEXT && !annot.calloutLine)
+
 async function createAnnotation(key: number, annot: PdfAnnotationObject, image: ArrayBuffer | null) {
   const p = page(key)
   forgetPage(key)
   if (image) picturesAdded = true
   const write = (p: PdfPageObject, a: PdfAnnotationObject) => task(engine.createPageAnnotation(doc!, p, printable(clean(a, p.index)), (image ? { data: image } : undefined) as never))
-  const turn = image && TURNS[p.rotation & 3]
+  const turn = image || annot.type === PdfAnnotationSubtype.FREETEXT ? TURNS[p.rotation & 3] : undefined
   const id = await (turn ? writeTurned(p, annot, turn, write) : write(p, annot))
-  if (annot.type === PdfAnnotationSubtype.FREETEXT && ((p.rotation % 4) + 4) % 4 !== 0) {
-    rotateFreeTextAppearance(p, annot, id as string)
-  }
-  noteFreeText(key, annot, id as string)
+  noteFreeText(key, annot, id as string, turn)
   return id
 }
 
@@ -3064,7 +3067,7 @@ function leaveUndrawn(key: number, id: string, box: TextBox, matrix: number[] | 
   undrawnNow.push({ key, id, token, box })
 }
 
-function noteFreeText(key: number, annot: PdfAnnotationObject, id: string) {
+function noteFreeText(key: number, annot: PdfAnnotationObject, id: string, turn: number[] | undefined) {
   if (annot.type !== PdfAnnotationSubtype.FREETEXT) return
   awaitingText.delete(`${key} ${id}`)
   if (!NEEDS_FONT.test(annot.contents)) return
@@ -3073,9 +3076,8 @@ function noteFreeText(key: number, annot: PdfAnnotationObject, id: string) {
   const box: TextBox = {
     ...fontOf(annot.fontFamily),
     text: annot.contents,
-    // As the reader sees it, whichever way the page is turned.
-    width: annot.rect.size.width,
-    height: annot.rect.size.height,
+    // As its text runs, whichever way the page is turned.
+    ...unturnedSize(page(key), annot.rect.size, turn),
     size: annot.fontSize || 12,
     color: `${annot.fontColor || '#000000'}${opacity.toString(16).padStart(2, '0')}`,
     align: annot.textAlign ?? 0,
@@ -3088,7 +3090,7 @@ function noteFreeText(key: number, annot: PdfAnnotationObject, id: string) {
     border: strokeColor,
     borderWidth: strokeWidth,
   }
-  leaveUndrawn(key, id, box, TURNS[((page(key).rotation % 4) + 4) % 4] ?? null)
+  leaveUndrawn(key, id, box, turn ?? null)
 }
 
 /**
@@ -3281,75 +3283,20 @@ function drawText(drawings: TextDrawing[]) {
   }
 }
 
-/**
- * On a rotated page the FreeText /Rect is stored in unrotated page space, which is
- * turned on its side (or upside down) relative to what the user sees. PDFium generates
- * the appearance inside that rect, so the text wraps into short columns and clips.
- * Fix: briefly give the annotation the display-space rect, let PDFium lay the text out
- * the way it was typed, restore the correct rect, and rotate the appearance into it
- * with the form's /Matrix.
- */
-function rotateFreeTextAppearance(p: PdfPageObject, annot: PdfAnnotationObject, id: string) {
-  const r = ((p.rotation % 4) + 4) % 4
-  const pc = ctx().acquirePage(p.index)
-  try {
-    // Find the new annotation by its /NM (the id createPageAnnotation returned).
-    let a = 0
-    const n = mod.FPDFPage_GetAnnotCount(pc.pagePtr)
-    for (let i = n - 1; i >= 0; i--) {
-      const cand = mod.FPDFPage_GetAnnot(pc.pagePtr, i)
-      const len = mod.FPDFAnnot_GetStringValue(cand, 'NM', 0, 0)
-      const buf = scratch(Math.max(2, len * 2))
-      mod.FPDFAnnot_GetStringValue(cand, 'NM', buf, len * 2)
-      const nm = mod.pdfium.UTF16ToString(buf)
-      free(buf)
-      if (nm === id) {
-        a = cand
-        break
-      }
-    }
-    if (!a) return
-    const rect = scratch(16)
-    mod.FPDFAnnot_GetRect(a, rect)
-    const [l, t, rr, b] = [getF(rect), getF(rect + 4), getF(rect + 8), getF(rect + 12)]
-    const setRect = (left: number, top: number, right: number, bottom: number) => {
-      mod.pdfium.setValue(rect + 0, left, 'float')
-      mod.pdfium.setValue(rect + 4, top, 'float')
-      mod.pdfium.setValue(rect + 8, right, 'float')
-      mod.pdfium.setValue(rect + 12, bottom, 'float')
-      mod.FPDFAnnot_SetRect(a, rect)
-    }
-    const { x, y } = annot.rect.origin
-    const { width: dw, height: dh } = annot.rect.size
-    const DH = p.size.height
-    if (r === 2) {
-      mod.EPDFAnnot_GenerateAppearance(a)
-      setMatrix(a, [-1, 0, 0, -1, l + rr, t + b])
-    } else {
-      setRect(x, DH - y, x + dw, DH - y - dh)
-      mod.EPDFAnnot_GenerateAppearance(a)
-      setRect(l, t, rr, b)
-      if (r === 1) setMatrix(a, [0, 1, -1, 0, l + DH - y, b - x])
-      else setMatrix(a, [0, -1, 1, 0, l - (DH - y - dh), t + x + dw])
-    }
-    mod.FPDFAnnot_UpdateObject(pc.pagePtr, a)
-    free(rect)
-  } finally {
-    pc.release()
-  }
-}
-
 async function updateAnnotation(key: number, annot: PdfAnnotationObject, was?: PdfAnnotationObject) {
   if (was) annot = await asNamed(key, annot, was)
   const p = page(key)
+  // The engine turns the box it writes with the page, also for a mark that stays upright.
+  if (annot.flags?.includes('noRotate')) annot = { ...annot, rect: toRect(shownBox(p, toBox(annot.rect), false)) }
   forgetPage(key)
   // The engine writes the whole mark as the editor last read it. Its comment may have changed since.
   const words = annot.type === PdfAnnotationSubtype.FREETEXT ? null : markWords(key, annot.id)
   // It also looks for what a reply answers on this page only, and takes the link out without it.
   const parent = withMarks(key, (marks) => mod.FPDFAnnot_GetLinkedAnnot(marks.find((m) => m.id === annot.id)?.annot ?? 0, 'IRT'))
+  let turn: number[] | undefined
   try {
     const write = (p: PdfPageObject, a: PdfAnnotationObject) => task(engine.updatePageAnnotation(doc!, p, clean({ ...a, inReplyToId: undefined }, p.index)))
-    const turn = annot.type === PdfAnnotationSubtype.STAMP ? withAnnot(p, annot.id, unturn) : undefined
+    turn = turnable(annot) ? withAnnot(p, annot.id, unturn) : undefined
     await (turn ? writeTurned(p, annot, turn, write) : write(p, annot))
     if (parent) withMarks(key, (marks) => mod.EPDFAnnot_SetLinkedAnnot(findMark(marks, { id: annot.id }).annot, 'IRT', parent))
   } finally {
@@ -3357,7 +3304,7 @@ async function updateAnnotation(key: number, annot: PdfAnnotationObject, was?: P
   }
   if (words) markWords(key, annot.id, words)
   keepDrawing(key, annot.id)
-  noteFreeText(key, annot, annot.id)
+  noteFreeText(key, annot, annot.id, turn)
 }
 
 async function removeAnnotation(key: number, annot: PdfAnnotationObject) {
@@ -3365,9 +3312,8 @@ async function removeAnnotation(key: number, annot: PdfAnnotationObject) {
   forgetPage(key)
   // Images can't be rebuilt from the annotation object, so keep their drawing for undo.
   let appearance: ArrayBuffer | null = null
-  let turn: number[] | undefined
+  const turn = turnable(annot) ? withAnnot(p, annot.id, unturn) : undefined
   if (annot.type === PdfAnnotationSubtype.STAMP) {
-    turn = withAnnot(p, annot.id, unturn)
     appearance = await internals
       .exportAnnotationAppearanceAsPdf(doc!, p, annot)
       .toPromise()
@@ -3387,8 +3333,8 @@ async function restoreAnnotation(token: number) {
   const p = page(saved.page)
   if (saved.appearance) picturesAdded = true
   const write = (p: PdfPageObject, a: PdfAnnotationObject) => task(engine.createPageAnnotation(doc!, p, printable(clean(a, p.index)), (saved.appearance ? { appearance: saved.appearance } : undefined) as never))
-  const id = await (saved.appearance && saved.turn ? writeTurned(p, saved.annot, saved.turn, write) : write(p, saved.annot))
-  noteFreeText(saved.page, saved.annot, id as string)
+  const id = await (saved.turn ? writeTurned(p, saved.annot, saved.turn, write) : write(p, saved.annot))
+  noteFreeText(saved.page, saved.annot, id as string, saved.turn)
   return id
 }
 
