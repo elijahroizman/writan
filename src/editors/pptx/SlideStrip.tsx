@@ -157,6 +157,8 @@ export const SlideStrip = memo(function SlideStrip({
     dragCleanupRef.current?.()
     const pointerId = e.pointerId
     const startY = e.clientY
+    // The slide shows on release, with its photos ready by then.
+    engine.preparePhotos(index)
     let dragging = false
     let finished = false
     let target = index

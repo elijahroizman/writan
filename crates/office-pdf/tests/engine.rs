@@ -966,3 +966,15 @@ fn deflated_tiff_strips_validate_size_and_preserve_bytes() {
         assert!(render(&blob).is_err());
     }
 }
+
+#[test]
+fn outlines_give_each_letter_and_say_when_a_font_has_none() {
+    let fonts = fonts();
+    let pack: HashMap<&str, &[u8]> = fonts.iter().map(|(k, v)| (k.as_str(), v.as_slice())).collect();
+    let ask = |font: &str, text: &str| serde_json::from_value(json!({"font": font, "text": text})).unwrap();
+    let out = office_pdf::text_outlines(&[ask("1000px Calibri", "il"), ask("1000px Calibri", "\u{827a}")], &pack);
+    let il = out[0].as_ref().unwrap();
+    assert_eq!(il.d.matches('G').count(), 2);
+    assert!((il.width - 459.0).abs() < 2.0, "{}", il.width);
+    assert!(out[1].is_none());
+}

@@ -21,6 +21,8 @@ yamux = "0.13"
 futures-util = { version = "0.3", default-features = false }
 tokio-util = { version = "0.7", default-features = false, features = ["compat"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# Whether a path picked to save a copy leads to the open file itself, through a link.
+same-file = "1"
 # The app's version history. It's C, so the helper compresses with flate2 instead.
 zstd = { version = "0.14", default-features = false, optional = true }
 

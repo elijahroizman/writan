@@ -81,12 +81,18 @@ export function PresentMode({
 
   useEffect(() => track('feature_used', { feature: 'present_slides', kind: 'pptx' }), [])
 
+  // The show's photos are another size than the editor's.
+  useEffect(() => () => engine.photos.trim(0), [engine])
+
+  const scaleRef = useRef(1)
   // Pre-warm the next slide in idle time so advancing is instant.
   useEffect(() => {
     const next = pos >= 0 ? order[pos + 1] : undefined
     if (!next) return
     const warm = () => {
       engine.html(next.i)
+      // The slides can be on a screen of another density.
+      engine.preparePhotos(next.i, scaleRef.current * (stageRef.current?.ownerDocument.defaultView ?? window).devicePixelRatio)
     }
     if (typeof requestIdleCallback === 'function') {
       const id = requestIdleCallback(warm, { timeout: 200 })
@@ -288,6 +294,7 @@ export function PresentMode({
   }, [go, jump, finish, order.length, video, togglePresenter, audience, reloads])
 
   const scale = Math.min(box.width / engine.width, box.height / engine.height)
+  scaleRef.current = scale
   const width = engine.width * scale
   const height = engine.height * scale
   const left = (box.width - width) / 2
