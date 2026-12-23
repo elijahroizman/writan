@@ -183,6 +183,8 @@ function fakeTauri() {
     saveDialogs: [],
     destroyed: false,
     infoOverride: new Map(),
+    /** Symbolic links: each path to the path it leads to. Reading, writing and looking at one goes to its target, as on disk. */
+    links: new Map(),
     emit(event, payload) {
       for (const id of fake.listeners[event] ?? []) window[`_${id}`]?.({ event, id: 0, payload })
     },
@@ -203,7 +205,11 @@ function fakeTauri() {
     convertFileSrc: (p) => p,
     invoke: async (cmd, args, opts) => {
       fake.calls.push(cmd)
+      const real = (path) => fake.links.get(path) ?? path
+      if (args?.path) args = { ...args, path: real(args.path) }
       switch (cmd) {
+        case 'same_file':
+          return real(args.a) === real(args.b) && (fake.files.has(real(args.a)) || (await fetch(fsUrl(real(args.a), true)).then((r) => r.json())).exists)
         case 'read_file': {
           if (fake.failRead) throw fake.failRead
           if (fake.files.has(args.path)) return fake.files.get(args.path).buffer.slice(0)
@@ -217,7 +223,7 @@ function fakeTauri() {
           return (await fetch(fsUrl(args.path, true))).json()
         }
         case 'write_file': {
-          const path = decodeURIComponent(opts.headers['x-path'])
+          const path = real(decodeURIComponent(opts.headers['x-path']))
           if (fake.failWrite) throw fake.failWrite
           const bytes = new Uint8Array(args)
           if (fake.writeDelay) await new Promise((r) => setTimeout(r, fake.writeDelay))
@@ -236,7 +242,7 @@ function fakeTauri() {
           fake.saveDialogs.push(args.options?.defaultPath)
           return fake.savePath
         case 'plugin:dialog|open':
-          return null
+          return fake.picked ?? null
         case 'plugin:event|listen':
           ;(fake.listeners[args.event] ??= []).push(args.handler)
           return args.handler
@@ -374,11 +380,11 @@ export const done = async (browser, logs) => {
 }
 
 /** A PDF: one page with a signature whose byte range fits (its contents are made up), or doesn't. */
-export function signedPdf(fits = true) {
+export function signedPdf(fits = true, marks = '') {
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /SigFlags 3 >> >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R MARKS] >>'.replace('MARKS', marks),
     '<< /Type /Annot /Subtype /Widget /FT /Sig /T (Sig) /V 5 0 R /Rect [0 0 0 0] /P 3 0 R /F 132 >>',
     `<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 1000 2000 3000] /Contents <${'ab'.repeat(40)}> >>`,
   ]

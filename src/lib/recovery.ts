@@ -335,6 +335,7 @@ async function writeFullSnapshot(
   editor: ReturnType<typeof getEditor>,
   tabBytes: Uint8Array | null,
 ) {
+  await editor?.beforeSnapshot?.()
   const supportsWal = !!editor?.takeRecoveryDelta
   const tabAtStart = useWorkspace.getState().tabs.find((t) => t.id === tabId)
   const revAtSnapshot = editor?.getRevision?.()
