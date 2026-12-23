@@ -1065,14 +1065,30 @@ impl SheetsView {
     }
 
     fn take_cells(&mut self, step: &Value, since: &[(bool, &CStep)]) -> Option<CStep> {
-        let sent = step["cells"].as_array()?;
+        let mut sent: Vec<&Value> = step["cells"].as_array()?.iter().collect();
         let from = step["sheet"].as_u64()? as usize;
-        let made: Vec<CellRef> = sent.iter().map(|e| serde_json::from_value(e[0].clone()).ok()).collect::<Option<_>>()?;
+        let mut made: Vec<CellRef> = sent.iter().map(|e| serde_json::from_value(e[0].clone()).ok()).collect::<Option<_>>()?;
         let moves = self.moves(since);
-        let places = |cells: &[CellRef]| cells.iter().map(|c| (*c, None, None)).collect();
-        let CStep::Cells { sheet, cells: now } = past_all(&moves, CStep::Cells { sheet: from, cells: places(&made) }) else { return None };
+        let places = |cells: &[CellRef]| CStep::Cells { sheet: from, cells: cells.iter().map(|c| (*c, None, None)).collect() };
+        let CStep::Cells { sheet, cells: now } = past_all(&moves, places(&made)) else { return None };
         if now.len() != made.len() {
-            return None;
+            // Someone deleted some of them, which does as well where it only emptied them.
+            let gone = |at: &CellRef| matches!(past_all(&moves, places(&[*at])), CStep::Cells { cells, .. } if cells.is_empty());
+            let (lost, kept): (Vec<_>, Vec<_>) = sent.into_iter().zip(made).partition(|(_, at)| gone(at));
+            let place = places(&lost.iter().map(|l| l.1).collect::<Vec<_>>());
+            let right = |s: &CStep| {
+                let CStep::Cells { cells, .. } = s else { return false };
+                cells.iter().zip(&lost).all(|(c, (e, _))| e[1] == fingerprint(&c.1.as_ref().map(|c| self.checked_cell(c))))
+            };
+            let CStep::Cells { cells, .. } = self.was(&place, &moves, since, right)? else { return None };
+            for ((at, was, _), (e, _)) in cells.into_iter().zip(&lost) {
+                let new: Option<SentCell> = take_content(&was.as_ref().map(|c| self.sent_cell(c)), &e[2])?;
+                let new = new.map(|c| self.real_cell(c));
+                if !emptied(&(at, was, new)) {
+                    return None;
+                }
+            }
+            (sent, made) = kept.into_iter().unzip();
         }
         // Every cell must still be what the step replaced before any of them changes.
         let checks: Vec<&str> = sent.iter().map(|e| e[1].as_str()).collect::<Option<_>>()?;
@@ -1086,7 +1102,7 @@ impl SheetsView {
                 return None;
             }
             // Moved, or a formula whose references did.
-            let place = CStep::Cells { sheet: from, cells: missing.iter().map(|&i| (made[i], None, None)).collect() };
+            let place = places(&missing.iter().map(|&i| made[i]).collect::<Vec<_>>());
             let right = |s: &CStep| {
                 let CStep::Cells { cells, .. } = s else { return false };
                 cells.len() == missing.len() && cells.iter().zip(&missing).all(|(c, &i)| c.0 == made[i] && is(i, c.1.as_ref()))
@@ -1398,7 +1414,8 @@ impl SheetsView {
     }
 
     /// What others wrote since that deleting rows or columns could break, as places now. `None` when
-    /// it's in the rows or columns themselves.
+    /// it's in the rows or columns themselves. Cells they merged there don't stand in its way: they
+    /// hear of those (`takes_along`).
     fn theirs_in(&self, shift: Shift, since: &[(bool, &CStep)]) -> Option<Vec<CStep>> {
         let others: Vec<(bool, &CStep)> = since.iter().filter(|(own, _)| !own).copied().collect();
         let mut out = Vec::new();
@@ -1407,9 +1424,8 @@ impl SheetsView {
             let here = step_sheet(&now) == Some(shift.sheet);
             let gone = |c: CellRef| here && shift.cell_after(c).is_none();
             let lost = match &now {
-                CStep::Cells { cells, .. } => cells.iter().any(|c| c.2.is_some() && gone(c.0)),
+                CStep::Cells { cells, .. } => cells.iter().any(|c| c.2.is_some() && !emptied(c) && gone(c.0)),
                 CStep::RowOrigin { row, after, .. } => shift.rows && after.is_some() && *row != u32::MAX && gone(CellRef::new(*row, 0)),
-                CStep::Merges { before, after, .. } => after.iter().any(|m| !before.contains(m) && gone(m.start) && gone(m.end)),
                 _ => false,
             };
             if lost {
@@ -1627,6 +1643,13 @@ fn breaks(made: &[CellChange], now: &[CellChange]) -> bool {
     }
     let broken = |c: &CellChange| formula(&c.2).map_or(0, broken_in);
     made.iter().zip(now).any(|(made, now)| formula(&made.1) != formula(&made.2) && broken(now) > broken(made))
+}
+
+/// Whether a change to a cell only took out what was in it.
+fn emptied((_, old, new): &CellChange) -> bool {
+    let content = |c: &SheetCell| crate::cell_has_formula(c) || !c.value.is_empty();
+    let style = |c: &Option<SheetCell>| c.as_ref().and_then(|c| c.style);
+    old.as_ref().is_some_and(content) && !new.as_ref().is_some_and(content) && (new.is_none() || style(old) == style(new))
 }
 
 /// Takes `lines`, a step's own, and someone else's past each other: theirs as it is on the step's
@@ -2082,6 +2105,32 @@ impl Shared for SheetsView {
             CStep::Sheet { after, .. } => others.iter().any(|o| step_references_sheet(o, &after.name)),
             CStep::Book { .. } => !others.is_empty(),
             _ => false,
+        })
+    }
+
+    /// Merged cells of which it leaves one or none.
+    fn takes_along(&self, arrived: &[&CStep], made: &[CStep], since: &[&CStep]) -> bool {
+        let mut merged = made.iter().filter(|s| matches!(s, CStep::Merges { .. })).peekable();
+        if merged.peek().is_none() || !arrived.iter().any(|s| self.shifts(s)) {
+            return false;
+        }
+        let since: Vec<(bool, &CStep)> = since.iter().map(|s| (false, *s)).collect();
+        let moves = self.moves(&since);
+        merged.any(|step| {
+            let CStep::Merges { sheet, before, after } = past_all(&moves, step.clone()) else { return false };
+            arrived.iter().any(|by| {
+                let was = match by {
+                    CStep::Sheet { sheet: i, before, .. } if *i == sheet => Some(&**before),
+                    CStep::Book { before, .. } => before.get(sheet),
+                    _ => None,
+                };
+                // Unless they were taken apart since.
+                let still = |m: &&Range| !before.contains(m) && was.is_some_and(|s| s.merges.contains(m));
+                after.iter().filter(still).any(|m| {
+                    let one = CStep::Merges { sheet, before: Vec::new(), after: vec![*m] };
+                    matches!(past_all(&Moved::of(by), one), CStep::Merges { after, .. } if after.is_empty())
+                })
+            })
         })
     }
 
@@ -4085,6 +4134,63 @@ mod tests {
             room.sync();
             room.agree();
             assert_eq!(room.views[0].sheets()[0].merges, [Range::parse(if rows { "D6:E6" } else { "E5:F5" }).unwrap()]);
+        }
+    }
+
+    /// What's merged, what's written there first, the rows deleted, and what's left merged.
+    type MergeCase = (&'static str, &'static [&'static str], (u32, i64), Option<&'static str>);
+
+    /// Merged cells someone deletes a row or column of stay merged while more than one is left.
+    /// Otherwise whoever merged them hears that it's lost, whichever the relay put first.
+    #[test]
+    fn merging_cells_someone_deletes_some_of_is_kept_or_told() {
+        // From the second row on, so that turned to columns they're clear of the items in the first.
+        let cases: [MergeCase; 9] = [
+            ("D2:D3", &[], (1, -1), None),
+            ("D2:D3", &[], (2, -1), None),
+            ("D2:D3", &[], (1, -2), None),
+            ("D2:E2", &[], (1, -1), None),
+            ("D2:D4", &[], (1, -1), Some("D2:D3")),
+            ("D2:D4", &[], (2, -1), Some("D2:D3")),
+            ("D2:D4", &[], (2, -2), None),
+            ("D2:E3", &[], (2, -1), Some("D2:E2")),
+            // Merging empties all but the first.
+            ("D2:D4", &["D2", "D3"], (2, -1), Some("D2:D3")),
+        ];
+        let turned = |r: &str, rows: bool| {
+            let r = Range::parse(r).unwrap();
+            let turn = |c: CellRef| if rows { c } else { CellRef::new(c.col, c.row) };
+            Range { start: turn(r.start), end: turn(r.end) }
+        };
+        for (merged, written, (from, n), left) in cases {
+            for (rows, merge_first) in [(true, true), (true, false), (false, true), (false, false)] {
+                let case = format!("{merged} {written:?} without {} from {from}, rows {rows}, merge first {merge_first}", -n);
+                let mut room = items();
+                room.views[1].set_input(0, at("H8"), "end");
+                for cell in written {
+                    room.views[1].set_input(0, turned(&format!("{cell}:{cell}"), rows).start, cell);
+                }
+                room.sync();
+                room.views[1].toggle_merge(0, turned(merged, rows));
+                match rows {
+                    true => room.views[0].shift_rows(0, from, n),
+                    false => room.views[0].shift_cols(0, from, n),
+                }
+                let order = if merge_first { [1, 0] } else { [0, 1] };
+                order.into_iter().for_each(|i| room.send(i));
+                room.sync();
+                room.agree();
+                let left: Vec<Range> = left.map(|r| turned(r, rows)).into_iter().collect();
+                assert_eq!(room.views[0].sheets()[0].merges, left, "{case}");
+                // The deletion went through.
+                let end = if rows { CellRef::new((7 + n) as u32, 7) } else { CellRef::new(7, (7 + n) as u32) };
+                assert_eq!(room.views[0].sheets()[0].value(end), &Value::Text("end".into()), "{case}");
+                assert_eq!(room.views[0].collab_lost(), json!([]), "{case}");
+                let lost = room.views[1].collab_lost();
+                let told = lost.as_array().unwrap().iter().map(|l| (&l["what"], &l["sheet"], &l["restore"])).collect::<Vec<_>>();
+                let note = (&json!("sheet"), &json!("Sheet1"), &json!(false));
+                assert_eq!(told, if left.is_empty() { vec![note] } else { vec![] }, "{case}");
+            }
         }
     }
 
