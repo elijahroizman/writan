@@ -213,7 +213,7 @@ export interface EditorHandle {
    * journal, so an edit made meanwhile isn't both in the bytes and in the journal after them, or in neither.
    */
   beforeSnapshot?(): Promise<void>
-  /** What's still being typed in a cell, and where, for crash recovery to keep beside the document. */
+  /** What's still being typed in a cell or form field, and where, for crash recovery to keep beside the document. */
   openEntry?(): string | null
   /** Whether what's being typed can't go in the document: a cell's data validation stops it. It stays in the cell, and what's saved doesn't have it. */
   refuses?(): boolean

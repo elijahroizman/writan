@@ -401,7 +401,11 @@ async function writeFullSnapshot(
   if (row && onServer.delete(tabId)) void dropKeys(row).then(() => dropHolds(tabId))
   storedMeta.set(tabId, { path: now.path, title: now.title, base, index })
   if (gen) walState.set(tabId, { gen, seq: 0, count: 0, bytes: 0 })
-  else walState.delete(tabId)
+  else {
+    walState.delete(tabId)
+    // Nothing can be kept beside this copy, so the next change makes another.
+    revisions.delete(tabId)
+  }
   cancelCompact(tabId)
   if (revAtSnapshot !== undefined && tabAtStart) {
     revisions.set(tabId, JSON.stringify([revAtSnapshot, now.path, now.title, base]))
@@ -459,7 +463,7 @@ async function store(tabId: string, asRecovered = false) {
 const entries = new Map<string, string>()
 
 /**
- * Keeps what's still being typed in a cell beside the tab's copy: one small record in slot 0 of the
+ * Keeps what's still being typed in a cell or form field beside the tab's copy: one small record in slot 0 of the
  * op-log, written over each time, that goes when the copy does. It's never put in the document.
  */
 async function storeEntry(tabId: string) {

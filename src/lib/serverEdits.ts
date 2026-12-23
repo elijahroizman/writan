@@ -154,7 +154,11 @@ async function storeServerRow(tabId: string, path: string, base: string, content
   unadoptedOldIds.delete(tabId)
   storedMeta.set(tabId, { path, title: now.title, base, index })
   if (gen) walState.set(tabId, { gen, seq: op ? 1 : 0, count: op ? 1 : 0, bytes: op.length })
-  else walState.delete(tabId)
+  else {
+    walState.delete(tabId)
+    // As in writeFullSnapshot: nothing can be kept beside this one, so the next change makes another.
+    revisions.delete(tabId)
+  }
   cancelCompact(tabId)
   void wantHold(tabId, path, base)
   dropHolds(tabId, { path, sha256: base })

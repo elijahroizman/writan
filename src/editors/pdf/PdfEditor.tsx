@@ -60,7 +60,7 @@ import { idRange, rangeBoxes, type PageText } from './text/model'
 import type { TextSelection } from './text/selection'
 import { useTextSelection } from './text/useTextSelection'
 import type { PageSlot, ViewerHandle } from './viewer/Viewer'
-import { Viewer } from './viewer/Viewer'
+import { openAt, Viewer } from './viewer/Viewer'
 import './pdf.css'
 import { track } from '../../state/analytics'
 import { askName } from '../../state/name'
@@ -260,6 +260,9 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const recoveryOpsRef = useRef(tab.recoveryOps)
   recoveryOpsRef.current = tab.recoveryOps
   const isDocDirty = () => history.current.dirty || fieldsDirty.current || recoveredDirtyRef.current
+  /** What's being typed in a form field: the page's `nth`. It can be off the screen, when it's scrolled away or `back` from a crash and not shown yet. */
+  const typing = useRef<{ key: number; nth: number; annot: Annot; text: string; back?: boolean } | null>(null)
+  const isUnsaved = () => isDocDirty() || inFlightOpsRef.current > 0 || !!typing.current
   /** The file was damaged and opened repaired (recover.ts): saving it writes the repaired file, not the bytes it came from. */
   const repairedRef = useRef(false)
   /** Features already counted in this tab, so each counts once per document. */
@@ -381,7 +384,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   }, [store, pageKeys])
 
   const refreshDirty = useCallback(() => {
-    markDirty(tab.id, isDocDirty() || inFlightOpsRef.current > 0)
+    markDirty(tab.id, isUnsaved())
     setHistoryVersion((v) => v + 1)
   }, [markDirty, tab.id])
 
@@ -408,11 +411,13 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         mayComment.current = result.comments
         cleanBytes.current = null
         lastWritten.current = null
+        typing.current = null
         walRef.current.reset()
         walRef.current.clearCache()
         pdfRevisionRef.current++
         let openedPages = result.pages
         const pendingOps = recoveryOpsRef.current
+        let whole = true
         if (pendingOps?.length) {
           const replay = await replayPdfWal(s.engine, openedPages, pendingOps)
           if (storeRef.current !== s) return
@@ -421,6 +426,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
             recoveredDirtyRef.current = true
             pdfRevisionRef.current++
           }
+          whole = !replay.failed
           if (replay.failed) {
             markPart(tab.id)
             walRef.current.invalidate()
@@ -435,6 +441,21 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           await s.engine.drawing
           if (storeRef.current !== s) return
           useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId, { keepBytes: true })
+        }
+        // What a crash left half typed is open again in its field, for the person to enter or drop.
+        const { openEntry } = tabRef.current
+        if (openEntry) {
+          const [index, nth, text] = JSON.parse(openEntry) as [number, number, string]
+          const page = openedPages[index]
+          // With some edits missing, another field could be in its place.
+          const annots = whole && page ? await s.engine.call('annotations', [page.key]).catch(() => []) : []
+          if (storeRef.current !== s) return
+          const annot = annots.filter((a) => a.field)[nth]
+          if (annot?.field?.kind === 'text') {
+            typing.current = { key: page.key, nth, annot, text, back: true }
+            openAt(tab.id, index, (annot.box.y - 100) / page.height)
+          }
+          useWorkspace.setState((st) => ({ tabs: st.tabs.map((t) => (t.id === tab.id ? { ...t, openEntry: undefined } : t)) }))
         }
         s.setPages(openedPages)
         setMeta(result.meta)
@@ -1016,6 +1037,26 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           onceDrawn(again, () => storeRef.current?.touchAll(again, answer))
         })
       },
+      typing: (index, nth, annot, text) => {
+        const same = !!typingIn(index, nth)
+        if (text === null) {
+          if (!same) return
+          typing.current = null
+        } else {
+          if (!same) finishTyping()
+          typing.current = { key: keyAt(index), nth, annot, text }
+        }
+        markDirty(tab.id, isUnsaved())
+      },
+      typedIn: (index, nth) => {
+        const at = typingIn(index, nth)
+        if (!at) return null
+        // Scrolled back to, only when nothing else has the keyboard since.
+        const free = document.activeElement === document.body || (at.back && !isEditable(document.activeElement))
+        const focus = !!free && useWorkspace.getState().activeId === tab.id && canAutoFocusEditor()
+        if (focus) at.back = false
+        return { text: at.text, focus }
+      },
       signField: (index, annot) => {
         void signIntoRef.current(keyAt(index), annot)
       },
@@ -1034,6 +1075,25 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [perform, run, refreshDirty],
   )
+
+  const typingIn = (index: number, nth: number) => {
+    const at = typing.current
+    return at?.nth === nth && indexOfKey(at.key) === index ? at : null
+  }
+  /** Puts what's being typed in its field, when that's off the screen or doesn't have the keyboard. */
+  const finishTyping = () => {
+    const at = typing.current
+    typing.current = null
+    const index = at ? indexOfKey(at.key) : -1
+    if (at && index >= 0) actions.setField(index, at.annot, { text: at.text })
+  }
+
+  /** They went to something else, which a field that's off the screen doesn't notice. One back from a crash waits until they've seen it. */
+  const leaveField = (to?: Element) => {
+    const at = typing.current
+    if (at && to?.getAttribute('data-annot') === at.annot.id) at.back = false
+    else if (!at?.back) finishTyping()
+  }
 
   // Highlights cover exactly the selected glyphs: one quad per line, saved as standard Highlight
   // annotations that other readers show too.
@@ -1570,6 +1630,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     // Only on the pages: an autosave mustn't take the focus from a dialog or the find bar.
     const focus = document.activeElement as HTMLElement | null
     if (stageRef.current?.contains(focus)) focus?.blur()
+    finishTyping()
     await queue.current
   }
   const saveBytes = async () => {
@@ -1586,6 +1647,13 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       return cleanBytes.current ?? tab.bytes ?? new Uint8Array()
     }
     return new Uint8Array(await call((s) => s.engine.call('save', [])))
+  }
+  const openEntry = () => {
+    const at = typing.current
+    // Until the PDF is open, it's still what the last crash left.
+    if (!at) return tabRef.current.openEntry ?? null
+    const index = indexOfKey(at.key)
+    return index < 0 ? null : JSON.stringify([index, at.nth, at.text])
   }
   useEffect(
     () =>
@@ -1610,7 +1678,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         // saving commits them (getBytes above) and would take the focus away mid-word.
         busy: () => {
           const focus = document.activeElement
-          return inFlightOpsRef.current > 0 || !!(inkRef.current && !inkRef.current.committing) || !!draftRef.current || !!openNote.current || (isEditable(focus) && !!stageRef.current?.contains(focus))
+          return inFlightOpsRef.current > 0 || !!(inkRef.current && !inkRef.current.committing) || !!draftRef.current || !!openNote.current || !!typing.current || !!tabRef.current.openEntry || (isEditable(focus) && !!stageRef.current?.contains(focus))
         },
         beforeSnapshot: async () => {
           const engine = storeRef.current?.engine
@@ -1623,6 +1691,10 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         // bytes and in the journal after them, so until it's through there are none.
         get committedBytes() {
           return inFlightOpsRef.current > 0 ? undefined : saveBytes
+        },
+        // None while something else is being made, which nothing keeps.
+        get openEntry() {
+          return inkRef.current || draftRef.current || openNote.current ? undefined : openEntry
         },
         markSaved: () => {
           const written = lastWritten.current
@@ -1688,6 +1760,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     }
     commitInk()
     openNote.current?.()
+    leaveField()
     let shown = false
     const timer = window.setTimeout(async () => {
       setAwake(false)
@@ -1695,7 +1768,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       // With nothing unsaved, stop the engine too; it reopens the file when the tab is shown.
       const s = storeRef.current
       await s?.engine.drawing
-      if (!shown && s && store && !isDocDirty() && !inFlightOpsRef.current) {
+      if (!shown && s && store && !isUnsaved()) {
         history.current = new History()
         refreshDirty()
         s.engine.suspend(cleanBytes.current ?? tab.bytes ?? new Uint8Array(), passwordRef.current, (r) => {
@@ -2048,7 +2121,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         {ocrProgress && <span className="faint" title="Recognizing the text of scanned pages so it can be found and selected"> · Reading scans {ocrProgress.done}/{ocrProgress.total}</span>}
       </span>
     ) : undefined}>
-      <div ref={stageRef} className={`pdf-stage tool-${tool} ${hasForm && showFields ? 'show-fields' : ''}`}>
+      <div ref={stageRef} className={`pdf-stage tool-${tool} ${hasForm && showFields ? 'show-fields' : ''}`} onFocus={(e) => leaveField(e.target)}>
         {store && (
           <Viewer ref={viewer} store={store} pages={pages} awake={awake} onPageChange={onPageChange} onZoomChange={onZoomChange} renderPage={renderPage} positionKey={tab.id} />
         )}
