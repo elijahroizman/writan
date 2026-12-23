@@ -1141,6 +1141,11 @@ kbd.kbd {
   background: rgba(0, 0, 0, 0.6);
 }
 
+/* The dialog itself has the focus until something in it does. */
+.modal-backdrop > [tabindex='-1'] {
+  outline: none;
+}
+
 .modal-backdrop.modal-top {
   align-items: flex-start;
   padding-top: 13vh;
