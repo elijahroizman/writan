@@ -18,11 +18,11 @@ const square = (n) => `${40 + n * 80} 100 40 40 re f`
  * Squares on a page: 0 always, 1 in Red, 2 in Blue, which is off, 3 in both together, 4 in a form
  * that's in Blue, 5 in a mark that is. `inherit`: the page tree has the resources.
  */
-const layered = ({ inherit = false, names = ['Red', 'Blue'], field = false, rules = '' } = {}) => {
+const layered = ({ inherit = false, names = ['Red', 'Blue'], field = false, rules = '', sets = '', more = [] } = {}) => {
   const resources = '<< /Properties << /R 6 0 R /B 7 0 R /M 8 0 R >> /XObject << /F 9 0 R >> >>'
   const content = `0 g ${square(0)}\n/OC /R BDC ${square(1)} EMC\n/OC /B BDC ${square(2)} EMC\n/OC /M BDC ${square(3)} EMC\n/F Do`
   return makePdf([
-    `<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R 7 0 R] /D << /OFF [7 0 R] /Order [(All of them) [6 0 R 7 0 R]] ${rules} >> >> ${field ? '/AcroForm << /Fields [11 0 R] /DA (/H 12 Tf 0 g) >>' : ''} >>`,
+    `<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R 7 0 R] /D << /OFF [7 0 R] /Order [(All of them) [6 0 R 7 0 R]] ${rules} >> ${sets} >> ${field ? '/AcroForm << /Fields [11 0 R] /DA (/H 12 Tf 0 g) >>' : ''} >>`,
     `<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 ${inherit ? `/Resources ${resources}` : ''} >>`,
     `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 520 200] /Contents 5 0 R /Annots [10 0 R ${field ? '12 0 R' : ''}] ${inherit ? '' : `/Resources ${resources}`} >>`,
     '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 520 200] >>',
@@ -34,6 +34,7 @@ const layered = ({ inherit = false, names = ['Red', 'Blue'], field = false, rule
     '<< /Type /Annot /Subtype /Square /F 4 /Rect [440 100 480 140] /IC [0 0 0] /C [0 0 0] /OC 7 0 R /Contents (gone) >>',
     '<< /FT /Tx /T (Name) /Kids [12 0 R] >>',
     '<< /Type /Annot /Subtype /Widget /F 4 /Parent 11 0 R /Rect [40 40 200 60] >>',
+    ...more,
   ])
 }
 const plain = makePdf(['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 520 200] >>'])
@@ -198,6 +199,10 @@ try {
   const ruled = (a, b) => layered({ names: [a, b], rules: '/Locked [6 0 R] /RBGroups [[6 0 R 7 0 R]]' })
   const rules = [['Eins', true, 1], ['Zwei', false, 1], ['Un', true, 1], ['Deux', false, 1]]
   assert.deepEqual(await run(plain, '', [['insert', 1, ['a', 'b']], ['rules'], ['reopen'], ['rules']], { a: ruled('Eins', 'Zwei'), b: ruled('Un', 'Deux') }), [rules, rules], 'what a file says about its layers')
+
+  // A PDF can have more than one set of states, and PDFium goes by the first one that's for viewing.
+  for (const [how, sets, more] of [['in the list', '<< /Intent /View /BaseState /OFF /ON [6 0 R] >>', []], ['apart', '13 0 R', ['<< /Intent /View /BaseState /OFF /ON [6 0 R] >>']]])
+    assert.deepEqual(await run(layered({ sets: `/Configs [${sets}]`, more }), '', [['insert', 2, 'other'], ['look'], ['reopen'], ['layers'], ['look']], others), ['01  01 ', ['Red on', 'Blue off', 'Walls on', 'Wiring off'], '01  01 '], `another set of states, ${how}`)
 
   // Layers in a mask and in the letters of a Type 3 font are the document's in the saved copy.
   const deep = makePdf([

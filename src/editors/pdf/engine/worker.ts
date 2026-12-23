@@ -1098,7 +1098,10 @@ async function pageLayers(indices: number[], written = false): Promise<number[][
   const pdf = await liveObjects()
   if (!pdf) return null
   const out: number[][] = []
-  for (const i of indices) out.push((await layersOn(pdf, mod.EPDFDoc_GetPageObjectNumberByIndex(ctx().docPtr, i), written)).layers)
+  for (const i of indices) {
+    pdf.another()
+    out.push((await layersOn(pdf, mod.EPDFDoc_GetPageObjectNumberByIndex(ctx().docPtr, i), written)).layers)
+  }
   return out
 }
 
@@ -1111,6 +1114,7 @@ async function matchLayers(indices: number[], sources: number[][] | null) {
   copies.listed ??= new Set((await States.read(pdf))?.groups)
   for (const [i, index] of indices.entries()) {
     const key = info(doc!.pages[index]).key
+    pdf.another()
     const copy = await layersOn(pdf, key)
     if (sources[i].length && copies.match(copy, sources[i])) copiedLayers.set(key, new Set(sources[i].map((id) => copies.original(id))))
   }
@@ -4381,6 +4385,7 @@ async function joinLayers(at: number, source: Awaited<ReturnType<typeof sourceLa
   const from = Math.max(-1, ...[...copies.added.values()].map((l) => l.place)) + 1
   for (const [i, ids] of source.pages.entries()) {
     const key = info(doc!.pages[at + i]).key
+    pdf.another()
     const copy = await layersOn(pdf, key)
     if (ids.length && copies.join(copy, ids, known, source.list, from)) copiedLayers.set(key, new Set(ids.map((id) => known.get(id)!)))
   }

@@ -54,6 +54,10 @@ export class LiveObjects {
     this.pdf.use(file)
   }
 
+  another() {
+    this.pdf.another()
+  }
+
   async get(v: Value | undefined, all = false): Promise<Value | undefined> {
     for (let hops = 0; isRef(v) && hops < 8; hops++) {
       const at = this.places.get(v.r)
@@ -77,7 +81,7 @@ function indexOf(b: Uint8Array, word: string, from: number): number {
 }
 
 /** Reads one PDF's objects: Pdf, or LiveObjects. */
-export type Objects = Pick<Pdf, 'get'>
+export type Objects = Pick<Pdf, 'get' | 'another'>
 
 /** The layers a page uses, once for each place that names one, and the objects those places are in. */
 export interface PageLayers {
@@ -353,12 +357,34 @@ function addToList(bytes: Uint8Array, added: [number, Omit<Layer, 'id'>][]): Uin
       for (const group of groups) if (group.includes(' ')) append(config, 'RBGroups', group.split(' ').map(Number), true)
     })
     // PDFium can go by another one than the default.
-    for (const num of p.listOf(get(all, 'Configs'))) {
+    const others = get(all, 'Configs')
+    for (const num of p.listOf(others)) {
       const config = p.dictOf(num)
       if (!config) continue
       states(config)
       changed.add(num)
     }
+    // One can be written out in the list, too.
+    if (!others?.mask.startsWith('[')) return
+    const list = text('')
+    for (let at = 0; at < others.mask.length; ) {
+      const open = others.mask.indexOf('<<', at)
+      const end = open < 0 ? others.mask.length : open
+      list.text += others.text.slice(at, end)
+      list.mask += others.mask.slice(at, end)
+      at = end
+      if (open < 0) break
+      let depth = 0
+      do {
+        depth += others.mask.startsWith('<<', at) ? 1 : others.mask.startsWith('>>', at) ? -1 : 0
+        at += /^(<<|>>)/.test(others.mask.slice(at, at + 2)) ? 2 : 1
+      } while (depth && at < others.mask.length)
+      const config = { text: others.text.slice(open, at), mask: others.mask.slice(open, at) }
+      states(config)
+      list.text += config.text
+      list.mask += config.mask
+    }
+    put(all, 'Configs', list)
   })
   return rewrite(bytes, p, (o) => (changed.has(o.num) ? o.dict!.text : undefined))
 }
