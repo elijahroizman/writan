@@ -10,6 +10,7 @@
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use office_core::sort::sort_by;
 use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Level};
 use unicode_linebreak::{linebreaks, BreakOpportunity};
 
@@ -76,7 +77,8 @@ fn style_hash(s: &TextStyle) -> u64 {
     s.look.hash(&mut h);
     (&s.underline, s.strike.map(|x| x as u8), s.baseline.map(|x| x as u8), s.caps, s.small_caps, s.link, s.letter_spacing.to_bits())
         .hash(&mut h);
-    (s.raise.to_bits(), s.scale.to_bits(), s.outline).hash(&mut h);
+    (s.raise.to_bits(), s.scale.to_bits(), s.outline, s.line.map(f64::to_bits)).hash(&mut h);
+    s.stroke.map(|(c, w)| (c.rgb, c.alpha.to_bits(), w.to_bits())).hash(&mut h);
     s.shadow.map(|x| (x.dx.to_bits(), x.dy.to_bits(), x.blur.to_bits(), x.color.rgb, x.color.alpha.to_bits())).hash(&mut h);
     s.frame.as_ref().map(|f| (f.width.to_bits(), &f.color, f.style)).hash(&mut h);
     h.finish()
@@ -252,6 +254,9 @@ pub struct Float {
     pub bottom: f64,
     pub left: f64,
     pub right: f64,
+    /// Its own left and right. Text doesn't go beside it everywhere it could, so those above can be
+    /// further out, as far as there's text.
+    pub across: (f64, f64),
     /// Placed from the top of the line it's anchored on, not the paragraph's.
     pub from_line: bool,
     /// Its shape, when text goes around that and not the box.
@@ -793,6 +798,12 @@ impl ParaLayout {
         let here = spec.drawings.iter().enumerate().filter(|(k, f)| self.float_line(*k, f) == i);
         let tops = here.map(|(k, _)| self.anchor_lines.iter().position(|l| l.0 == k).map_or(0.0, |n| self.page_tops[n]));
         tops.min_by(f64::total_cmp).unwrap_or(self.lines[i].page_from)
+    }
+
+    /// Where a drawing anchored on line `line` is placed from when it's placed from its paragraph: the
+    /// top of that, or of what comes after the last page or column break before the line.
+    pub fn placed_from(&self, line: usize) -> f64 {
+        self.start_of(self.part_start(line))
     }
 
     /// Where line `i` could start with nothing in its way on its page: a paragraph's first at its top.
@@ -1388,7 +1399,7 @@ impl Builder<'_, '_, '_> {
             let in_way = |g: &&Gap| g.after <= self.line_start && g.y.0 < y + height - 0.01 && g.y.1 > y + 0.01;
             let gaps = self.gaps.iter().filter(in_way);
             let mut beside: Vec<((f64, f64), &Gap)> = gaps.map(|g| (self.across(g), g)).filter(|(x, _)| x.0 < end && x.1 > start).collect();
-            beside.sort_by(|a, b| a.0 .0.total_cmp(&b.0 .0));
+            sort_by(&mut beside, |a, b| a.0 .0.total_cmp(&b.0 .0));
             let Some(&(_, next)) = beside.iter().min_by(|a, b| a.1.y.1.total_cmp(&b.1.y.1)) else { return };
             // (An indent and a drop cap take their room from the first.)
             let most = end - start - more;
@@ -2462,7 +2473,7 @@ mod tests {
         assert_eq!(l.lines[0].frags[0].x, -10.0);
         assert_eq!(lines_text(&spec, &l), vec!["aaaa bbbb cccc ", "dddd"]);
         // A float over the left of the first line moves it right; the second line is clear.
-        let float = Float { at: 0, top: 0.0, bottom: 5.0, left: -10.0, right: 10.0, from_line: false, outline: None };
+        let float = Float { at: 0, top: 0.0, bottom: 5.0, left: -10.0, right: 10.0, ..Float::default() };
         let spec = ParaSpec { drawings: vec![float], ..ParaSpec::plain("aaaa bbbb cccc dddd eeee ffff gggg hhhh", s) };
         let l = layout(&mut ctx, &spec, 200.0);
         assert_eq!(l.lines[0].frags[0].x, 10.0);
@@ -2490,7 +2501,7 @@ mod tests {
         let (mut host, mut measure, mut styles, s) = setup();
         let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
         // Two words a line; anchored at "cccc", on the second line, and as wide as the text.
-        let float = Float { at: 10, top: 0.0, bottom: 30.0, left: f64::MIN, right: f64::MAX, from_line: true, outline: None };
+        let float = Float { at: 10, top: 0.0, bottom: 30.0, left: f64::MIN, right: f64::MAX, from_line: true, ..Float::default() };
         let spec = ParaSpec { drawings: vec![float], ..ParaSpec::plain("aaaa bbbb cccc dddd eeee ffff", s) };
         let l = layout(&mut ctx, &spec, 45.0);
         assert_eq!(l.anchor_lines, vec![(0, 10.0)]);

@@ -3,7 +3,6 @@
 //! section with something that floats or with columns of different widths, it places each block in
 //! the column that's being filled, clear of what's on that page ([`Sheet`]).
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -11,14 +10,14 @@ use office_core::model::{Block, Body, Inline, Table};
 use office_core::xml::{ns, Element};
 use office_engine::cuts::Stop;
 use office_engine::floats::{self, below, Across, Column};
-use office_engine::flow::{cap_beside, BlockBox, CellBox, FlowLayout, Keep, ParaBox, TableBox};
+use office_engine::flow::{cap_beside, BlockBox, Cache, CellBox, FlowLayout, Keep, ParaBox, TableBox};
 use office_engine::measure::Measurer;
-use office_engine::para::{Ctx, Float, Gap, LineEnd};
+use office_engine::para::{Ctx, Gap, LineEnd};
 use office_engine::pos::Path;
 
 use super::drawings::{self, Paper};
 use super::paginate::doc_blocks;
-use super::WordView;
+use super::{PagePart, WordView};
 
 /// Something that goes on one page: a line of a paragraph, or a table row, which is cut in two when
 /// it doesn't fit ([`UnitStream::split`]).
@@ -330,11 +329,16 @@ pub(super) const OWN: usize = 1 << 20;
 const OWNS: std::ops::Range<usize> = OWN..TABLE / 2;
 
 /// Something in the way of text on a page, on the paper, and the line of its paragraph it goes with.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct InWay {
     key: Key,
     pub(super) line: usize,
     gaps: Vec<Gap>,
+    /// For a drawing: how far across it goes. Where text doesn't go beside it is all of the columns it's
+    /// in, and a section it shares the page with can have others.
+    across: Option<(f64, f64)>,
+    /// It stays where it is on the page when its text moves.
+    fixed: bool,
     /// How often it has moved since it was first found to be in the way of text before it, and the left
     /// edge of the last column it has been in.
     moves: usize,
@@ -379,6 +383,8 @@ pub struct Sheet {
     known: Vec<InWay>,
     /// Blocks that go on the next page: what floats from them pushed them there.
     stop: Vec<usize>,
+    /// Those of them that go there however often the page is filled.
+    stopped: Vec<usize>,
     /// Blocks, and lines of them, that don't go in a column before the one at this left edge.
     pins: Vec<((usize, usize), f64)>,
     /// Tables that float from here but start in the next column, for want of room.
@@ -411,6 +417,74 @@ pub struct Sheet {
     laid: Vec<(usize, f64, Arc<BlockBox>)>,
     /// The section has several columns.
     pub(super) columns: bool,
+    /// Where they are on the paper, from left to right.
+    pub(super) across: Vec<(f64, f64)>,
+    /// Places text keeps clear of, since a drawing ended up over it there, and how much lower paragraphs start for
+    /// theirs to be clear of the text before them.
+    kept: Vec<Gap>,
+    lower: Vec<(usize, f64)>,
+    /// Drawings the text before them makes room for, where they were last: their paragraph starts low enough for them to
+    /// be there again. With how often each has moved further.
+    held: Vec<(InWay, usize)>,
+    /// Those that went back and forth all the same.
+    unheld: Vec<Key>,
+    /// How often one of those was added.
+    pub(super) rounds: usize,
+}
+
+/// A line of text on a page, or a table row: where it is on the paper, its section, block and line, and the left edge
+/// of its column.
+#[derive(Clone, Debug)]
+pub(super) struct Line {
+    at: Gap,
+    section: usize,
+    block: usize,
+    line: usize,
+    column: f64,
+}
+
+/// The text on a part of a page, which has blocks `on`: its lines, and the rows of its tables that don't float.
+pub(super) fn lines_on(view: &mut WordView, host: &mut dyn Measurer, part: &PagePart, on: std::ops::RangeInclusive<usize>) -> Vec<Line> {
+    fn add(ctx: &mut Ctx, b: &BlockBox, dy: f64, (top, bottom): (f64, f64), out: &mut Vec<(Gap, usize)>) {
+        let mut push = |x, (from, to): (f64, f64), line| {
+            if from >= top - 0.01 && from < bottom - 0.01 {
+                out.push((Gap { x, y: (from, to), table: true, at: None, after: 0 }, line));
+            }
+        };
+        match b {
+            BlockBox::Para(p) => {
+                for (i, l) in p.layout.lines.iter().enumerate() {
+                    let (y, found) = (dy + p.y + l.top, floats::stretches(ctx, &p.spec, l));
+                    // (Without text it's there all the same, and in no one's way.)
+                    let none = found.is_empty().then_some((f64::MAX, f64::MIN));
+                    found.into_iter().chain(none).for_each(|x| push(x, (y, y + l.height), i));
+                }
+            }
+            BlockBox::Table(t) if t.anchor.is_none() => {
+                let pieces = (0..t.rows.len()).flat_map(|r| t.pieces(r));
+                pieces.for_each(|(from, to)| push(t.across_at(from + 0.02), (dy + t.y + from, dy + t.y + to), 0));
+            }
+            BlockBox::Preview { y, flow, .. } => flow.blocks.iter().for_each(|b| add(ctx, b, dy + y, (top, bottom), out)),
+            _ => {}
+        }
+    }
+    let WordView { sections, measure, styles, .. } = view;
+    let mut ctx = Ctx { host, measure, styles };
+    let blocks = &sections[part.section].flow.blocks;
+    let paper = Column { top: part.top, bottom: part.bottom, x: part.body_x, y: part.body_y, width: 0.0 };
+    let mut out = Vec::new();
+    for (block, b) in blocks.iter().enumerate().take(*on.end() + 1).skip(*on.start()) {
+        let mut lines = Vec::new();
+        add(&mut ctx, b, 0.0, (part.top, part.bottom), &mut lines);
+        if let (Some((_, height)), BlockBox::Table(t), Some((_, 0))) = (part.repeat, b, lines.first().filter(|_| out.is_empty())) {
+            // With the header rows it repeats there.
+            let y = (part.top - height, part.top);
+            lines.push((Gap { x: t.across_at(part.top - t.y + 0.02), y, table: true, at: None, after: 0 }, 0));
+        }
+        let line = |(g, line)| Line { at: paper.on_paper(&g), section: part.section, block, line, column: part.body_x };
+        out.extend(lines.into_iter().map(line));
+    }
+    out
 }
 
 /// The paper and what's inside its margins: left, top, width and height; and whether its number is odd.
@@ -424,6 +498,41 @@ pub struct PaperSize {
 /// How often a page is filled again before things stay where they are, and how often for one of them.
 pub(super) const MOST_TRIES: usize = 24;
 const MOST_MOVES: usize = 2;
+
+/// The places kept clear of what doesn't stay where it is.
+const KEPT: Key = (usize::MAX, 2);
+
+/// How often a drawing the text makes room for can move further, and how often a page is filled again to keep more
+/// places clear.
+const MOST_HELD: usize = 6;
+const MOST_KEPT: usize = 48;
+
+/// How often a paragraph and its drawings on the page are placed again for each other.
+const MOST_ROUNDS: usize = 4;
+
+/// A drawing of a paragraph that's placed on the page: which it is, the line it's anchored on, and what it
+/// puts in the way.
+type Placed = (usize, usize, What);
+
+/// What something puts in the way of text, as [`InWay`] has it.
+#[derive(Clone, Default)]
+struct What {
+    gaps: Vec<Gap>,
+    across: Option<(f64, f64)>,
+    fixed: bool,
+}
+
+/// Lays a block out clear of what's in its way.
+type Lay<'a> = &'a mut dyn FnMut(&mut Ctx, &mut Cache, &mut [BlockBox], &[Gap]);
+
+/// Whether these are in the same places.
+fn same_gaps(a: &[Gap], b: &[Gap]) -> bool {
+    let near = |(a, b): (&Gap, &Gap)| {
+        let pairs = [(a.x.0, b.x.0), (a.x.1, b.x.1), (a.y.0, b.y.0), (a.y.1, b.y.1)];
+        pairs.iter().all(|(a, b)| (a - b).abs() < 0.5 || a == b)
+    };
+    a.len() == b.len() && a.iter().zip(b).all(near)
+}
 
 /// Whether row `r` of a table at `y` is where flow y `at` is.
 pub(super) fn holds(t: &TableBox, y: f64, r: usize, at: f64) -> bool {
@@ -444,7 +553,30 @@ pub(super) struct RowRoom<'a> {
     pub(super) ids: &'a HashMap<String, usize>,
 }
 
+impl InWay {
+    /// Whether some of it is below `y` on the paper.
+    pub(super) fn reaches(&self, y: f64) -> bool {
+        self.gaps.iter().any(|g| g.y.1 > y + 0.01)
+    }
+
+    pub(super) fn meets(&self, x: (f64, f64), y: (f64, f64)) -> bool {
+        self.gaps.iter().any(|g| g.meets(x, y))
+    }
+
+    /// Whether it's the same thing in the same place.
+    pub(super) fn same(&self, other: &InWay) -> bool {
+        self.key == other.key && same_gaps(&self.gaps, &other.gaps)
+    }
+}
+
 impl Sheet {
+    /// Whether a drawing is in the way on the page, and how far up those of this section go that go along with its text.
+    pub(super) fn draws(&self) -> (bool, f64) {
+        let drawings = self.placed.iter().filter(|w| w.across.is_some());
+        let moves = drawings.clone().filter(|w| !w.fixed && w.key.0 != usize::MAX);
+        (drawings.clone().next().is_some(), moves.flat_map(|w| &w.gaps).map(|g| g.y.0).fold(f64::MAX, f64::min))
+    }
+
     /// Whether block `b` was taken to the next page by what floats from it.
     pub(super) fn stops(&self, b: usize) -> bool {
         self.stop.contains(&b)
@@ -455,21 +587,31 @@ impl Sheet {
         self.pins.iter().any(|p| p.0 == (b, line) && p.1 > self.column.x + 0.01)
     }
 
+    /// What a drawing puts in the way on the page, given what that is on the paper and how far across the
+    /// drawing goes: where text doesn't go beside it, all of the columns it's in. One placed from its text
+    /// (`own`) is in the way of that.
+    fn in_way(&self, gaps: impl Iterator<Item = Gap>, across: (f64, f64), own: bool) -> Vec<Gap> {
+        let here = |c: &(f64, f64)| (c.0 - self.column.x).abs() < 0.01;
+        let meets = |c: &(f64, f64)| c.0 < across.1 && across.0 < c.1 || own && here(c);
+        // (One that's in none of them is by the nearest, whichever is being filled.)
+        let apart = |i: &usize| (self.across[*i].0 - across.1).max(across.0 - self.across[*i].1);
+        let nearest = || (0..self.across.len()).min_by(|a, b| apart(a).total_cmp(&apart(b)));
+        let first = self.across.iter().position(meets).or_else(nearest);
+        let last = self.across.iter().rposition(meets).or(first);
+        // (Up to the middle of the room between two columns, or past it where the drawing goes further: a section it
+        // shares the page with can have text there.)
+        let middle = |i: usize| (self.across[i].1 + self.across[i + 1].0) / 2.0;
+        let from = first.filter(|&i| i > 0).map_or(f64::MIN, |i| middle(i - 1).min(across.0 - 1.0));
+        let to = last.filter(|&i| i + 1 < self.across.len()).map_or(f64::MAX, |i| middle(i).max(across.1 + 1.0));
+        let within = |(a, b): (f64, f64)| (if a < -1e12 { from } else { a }, if b > 1e12 { to } else { b });
+        gaps.map(|g| Gap { x: within(g.x), table: true, ..g }).collect()
+    }
+
     /// Whether something other than what's anchored in block `k` is in the way in this column above `y`.
     pub(super) fn others_above(&self, k: usize, y: f64) -> bool {
         let (c, y) = (&self.column, y - self.column.top + self.column.y);
         let across = (c.x, c.x + c.width);
-        self.placed.iter().any(|w| w.key.0 != k && w.gaps.iter().any(|g| g.meets(across, (c.y, y))))
-    }
-
-    /// What's in the way of block `k` in this column. (Its own drawings are in its layout already, and don't
-    /// move it or its drop cap.)
-    fn others(&self, k: usize) -> Cow<'_, [Gap]> {
-        let own = |w: &InWay| w.key.0 == k && OWNS.contains(&w.key.1);
-        if !self.placed.iter().any(own) {
-            return Cow::Borrowed(&self.gaps);
-        }
-        self.placed.iter().filter(|w| !own(w)).flat_map(|w| &w.gaps).map(|g| self.column.gap(g)).collect()
+        self.placed.iter().any(|w| w.key.0 != k && w.meets(across, (c.y, y)))
     }
 
     /// What the blocks before `k` put in the way.
@@ -749,21 +891,38 @@ impl UnitStream {
     }
 
     /// Goes to the next page: nothing of this one's is in the way there.
-    pub(super) fn new_page(&mut self, paper: PaperSize, inherited: &[Gap]) {
+    /// `inherited` and `later` are in the way there: from the section before this one on the page, and from
+    /// those after.
+    pub(super) fn new_page(&mut self, paper: PaperSize, inherited: &[InWay], later: &[InWay]) {
         let Some(s) = &mut self.sheet else { return };
         (s.placed, s.known, s.stop, s.others, s.low) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         (s.paper, s.tries, s.notes, s.again, s.later, s.read) = (paper, 0, 0.0, false, Vec::new(), 0);
         s.pins.clear();
-        if !inherited.is_empty() {
-            s.known.push(InWay { key: (usize::MAX, 0), line: 0, gaps: inherited.to_vec(), moves: 0, from: 0.0 });
-            s.placed = s.known.clone();
+        s.stopped.clear();
+        s.unheld.clear();
+        (s.kept, s.lower, s.held, s.rounds) = (Vec::new(), Vec::new(), Vec::new(), 0);
+        for (k, w) in inherited.iter().map(|w| (0, w)).chain(later.iter().map(|w| (1, w))) {
+            let gaps = match w.across {
+                Some(across) => {
+                    // (Its edges are its own, or where the text beside it ends in that section.)
+                    let open =
+                        |(a, b): (f64, f64)| (if a < across.0 - 0.5 { f64::MIN } else { a }, if b > across.1 + 0.5 { f64::MAX } else { b });
+                    s.in_way(w.gaps.iter().map(|g| Gap { x: open(g.x), ..*g }), across, false)
+                }
+                None => w.gaps.clone(),
+            };
+            s.known.push(InWay { key: (usize::MAX, k), gaps, ..w.clone() });
         }
+        s.placed = s.known.clone();
     }
 
     /// Fills the page again, with what's known of it now.
     pub(super) fn fill_again(&mut self) {
         let Some(s) = &mut self.sheet else { return };
-        s.placed = s.known.clone();
+        s.placed = s.known.iter().chain(s.held.iter().map(|h| &h.0)).cloned().collect();
+        if !s.kept.is_empty() {
+            s.placed.push(InWay { key: KEPT, line: 0, gaps: s.kept.clone(), across: None, fixed: true, moves: 0, from: 0.0 });
+        }
         (s.others, s.low, s.again) = (Vec::new(), Vec::new(), false);
         s.tries += 1;
     }
@@ -887,7 +1046,6 @@ impl UnitStream {
         (s.floor, s.lowest, s.gaps) = (f64::MIN, f64::MIN, s.placed.iter().flat_map(|w| &w.gaps).map(|g| column.gap(g)).collect());
         s.float_notes.clear();
         let body = doc_blocks(&view.doc);
-        let first = view.sections[si].first as usize;
         for g in std::mem::take(&mut s.going) {
             let BlockBox::Table(t) = &mut view.sections[si].flow.blocks[g.block] else { continue };
             let on_paper = t.float().is_some_and(|f| f.x_on_paper);
@@ -933,10 +1091,14 @@ impl UnitStream {
         // The block it goes on with: its drawings on this page, then its text around everything.
         let spot = self.spot;
         let line = spot.map_or_else(|| self.units.get(sub).map_or(0, |u| u.text.0), |s| s.line);
-        let model = body.get(first + b);
+        let text = spot.is_some_and(|s| s.text);
         // (With only the text of that line, its drawings are on the page before.)
-        let from = line + usize::from(spot.is_some_and(|s| s.text));
-        self.on_paper(view, si, b, model, line, from);
+        let from = line + usize::from(text);
+        self.clear_of_paper(view, host, si, b, line, from, &mut |ctx, cache, blocks, gaps| {
+            if let BlockBox::Para(p) = &mut blocks[b] {
+                floats::go_on(ctx, cache, p, line, text, column.top, (column.width, 0.0), gaps);
+            }
+        });
         // What's in a content control, laid out for this column.
         let next = matches!(view.sections[si].flow.blocks[b], BlockBox::Preview { .. }).then_some(column.width);
         let next = next.map(|width| self.laid(view, host, si, b, width));
@@ -946,27 +1108,18 @@ impl UnitStream {
         let blocks = &mut sections[si].flow.blocks;
         let mut ctx = Ctx { host, measure, styles };
         match &mut blocks[b] {
-            BlockBox::Para(p) => {
-                floats::go_on(&mut ctx, cache, p, line, spot.is_some_and(|s| s.text), column.top, (column.width, 0.0), &s.others(b));
-                let p = &blocks[b];
-                self.own_drawings(p, b, line, from);
-            }
+            BlockBox::Para(_) => self.own_drawings(&blocks[b], b, line, from),
             BlockBox::Table(t) if t.anchor.is_none() => {
-                // Its next row goes below what's in its way.
-                let least = self.units.get(sub).map_or(0.0, |u| u.bottom - u.top).min(column.bottom - column.top);
-                let to = below(&s.gaps, (t.x, t.x + t.width), column.top, least.min(48.0));
                 // (The column can start further down than it ended in the one before.)
-                let at = self.units.get(sub).map_or(column.top, |u| u.top);
-                if to > at + 1e-6 {
-                    t.move_rest(self.units[sub].row.unwrap_or(0), at - t.y, to - t.y);
-                }
+                let from = self.units.get(sub).map_or(column.top, |u| u.top) - t.y;
+                floats::clear_rows(t, from, column.top, column.bottom, &s.gaps);
             }
             BlockBox::Preview { y, flow, across, parted, .. } => {
                 let at = self.units.get(sub).map_or(column.top, |u| u.top);
                 let clear = s.gaps.iter().all(|g| !g.meets((0.0, column.width), (column.top, *y + flow.height)));
                 if *parted || !clear || (*across - column.width).abs() > 0.01 || (column.top - at).abs() > 0.01 {
                     let gaps: Vec<Gap> = s.gaps.iter().map(|g| g.down(-*y)).collect();
-                    let across = Across { width: column.width, x: 0.0, most: s.right - column.x, larger };
+                    let across = Across { width: column.width, x: 0.0, most: s.right - column.x, larger, bottom: column.bottom - *y };
                     if let Some(BlockBox::Preview { flow: next, .. }) = next.as_deref() {
                         floats::go_on_in(&mut ctx, cache, flow, next, (at - *y, column.top - *y), &across, &gaps);
                     }
@@ -976,7 +1129,8 @@ impl UnitStream {
             _ => {}
         }
         self.units.clear();
-        self.push_units(view, si, b, ids);
+        // (As it is now: its rows can be moved down past what's in their way.)
+        push_block_units(&view.sections[si].flow.blocks[b], b, &mut 0, 0.0, doc_blocks(&view.doc), ids, &mut self.units);
         // (Its line can have fewer units now: what floats from it was on the page before.)
         if let Some(s) = spot {
             let at = |u: &Unit| u.text.0 == s.line;
@@ -1095,22 +1249,24 @@ impl UnitStream {
                 bottom = Some((at, y, stop, low));
             }
         }
-        let body = doc_blocks(&view.doc);
-        let model = body.get(view.sections[si].first as usize + k);
+        let lower = self.sheet.as_ref().and_then(|s| s.lower.iter().find(|l| l.0 == on)).map(|l| l.1);
+        let start = lower.map(|by| start.unwrap_or_else(|| floats::start_of(&flow.blocks, k, larger).0) + by).or(start);
+        let starts = start.unwrap_or_else(|| floats::start_of(&flow.blocks, k, larger).0);
         if let BlockBox::Para(p) = &mut view.sections[si].flow.blocks[k] {
-            p.y = start.unwrap_or(above);
+            p.y = starts;
         }
-        self.on_paper(view, si, k, model, 0, 0);
         // (What it goes clear of counts from how tall it is whole.)
         self.uncut(&mut view.sections[si].flow, k, doc_blocks(&view.doc));
-        let Some(s) = &self.sheet else { return };
-        let WordView { sections, measure, styles, cache, .. } = view;
-        let flow = &mut sections[si].flow;
-        let mut ctx = Ctx { host, measure, styles };
-        let gaps = s.others(k);
         // (A table that can't float in its own place goes in the text.)
         let start = if float.is_some() { bottom.map(|b| b.0) } else { start };
-        floats::place(&mut ctx, cache, &mut flow.blocks, k, start, larger, &gaps, float, column.width);
+        self.clear_of_paper(view, host, si, k, 0, 0, &mut |ctx, cache, blocks, gaps| {
+            floats::place(ctx, cache, blocks, k, start, larger, gaps, float, column.width);
+            if let (Some(by), true) = (lower, k > 0 && cap_beside(blocks, k - 1)) {
+                // (Its drawings go down with it, clear of the drop cap too.)
+                floats::place_cap(ctx, cache, blocks, k - 1, starts - by, gaps);
+            }
+        });
+        let flow = &mut view.sections[si].flow;
         flow.may_float |= floats::any(std::slice::from_ref(&flow.blocks[k]));
         self.push_units(view, si, k, ids);
         let body = doc_blocks(&view.doc);
@@ -1244,31 +1400,79 @@ impl UnitStream {
         (x, bottom, Stop { end: Some(0.0), row: Some((0, None)) }, true)
     }
 
-    /// Puts the drawings of paragraph `k` that are placed on the page in the way: the ones anchored
-    /// from line `from` on, with the column starting at `line`.
-    fn on_paper(&mut self, view: &WordView, si: usize, k: usize, model: Option<&Block>, line: usize, from: usize) {
-        let (Some(s), BlockBox::Para(p)) = (&self.sheet, &view.sections[si].flow.blocks[k]) else { return };
-        let Some(Block::Paragraph(model)) = model.filter(|_| !p.spec.on_paper.is_empty()) else { return };
-        let (c, size, columns) = (s.column, s.paper, s.columns);
+    /// Lays block `k` out from line `line` on with `lay`, clear of what's in the way in the column and of
+    /// its own drawings that are placed on the page, and puts those in the way: the ones anchored from line `from` on.
+    #[allow(clippy::too_many_arguments)]
+    fn clear_of_paper(&mut self, view: &mut WordView, host: &mut dyn Measurer, si: usize, k: usize, line: usize, from: usize, lay: Lay) {
+        let mut own = Vec::new();
+        // Where a drawing goes can depend on where its line is, and that on what the line goes around: the
+        // text goes clear of the rest first, however it was before.
+        for round in 0..=MOST_ROUNDS {
+            let Some(s) = &self.sheet else { return };
+            // (One that goes with a later line, in another column, is where it was found to be.)
+            let own_of = |n: usize| own.iter().any(|o: &Placed| o.0 == n);
+            // (Those that count from its place are in its layout already, and don't move it or its drop cap. One
+            // from the column before can be over this one too.)
+            let mine = |w: &InWay| w.key.0 == k && (own_of(w.key.1) || OWNS.contains(&w.key.1) && w.line >= from);
+            let others = s.placed.iter().filter(|w| !mine(w)).flat_map(|w| &w.gaps);
+            // (Those that go down with the paragraph say they're its own.)
+            let own_gap = |o: &Placed, g: &Gap| Gap { at: (!o.2.fixed).then_some(0), ..s.column.gap(g) };
+            let own_gaps = own.iter().flat_map(|o| o.2.gaps.iter().map(move |g| own_gap(o, g)));
+            let gaps: Vec<Gap> = others.map(|g| s.column.gap(g)).chain(own_gaps).collect();
+            let WordView { sections, measure, styles, cache, .. } = &mut *view;
+            lay(&mut Ctx { host, measure, styles }, cache, &mut sections[si].flow.blocks, &gaps);
+            let now = self.on_paper(view, si, k, line, from);
+            if own.len() == now.len() && own.iter().zip(&now).all(|(a, b)| a.1 == b.1 && same_gaps(&a.2.gaps, &b.2.gaps)) {
+                break;
+            }
+            let was = std::mem::replace(&mut own, now);
+            if round + 1 == MOST_ROUNDS {
+                // It goes back and forth: text stays clear of both places.
+                for o in &mut own {
+                    o.2.gaps.extend(was.iter().filter(|w| w.0 == o.0).flat_map(|w| &w.2.gaps));
+                }
+            }
+        }
+        for (n, on, what) in own {
+            let BlockBox::Para(p) = &view.sections[si].flow.blocks[k] else { return };
+            self.register_on_paper((k, n), on, what, if line > 0 { f64::MIN } else { p.y });
+        }
+    }
+
+    /// The drawings of paragraph `k` that are placed on the page and anchored from line `from` on, with the column
+    /// starting at `line`.
+    fn on_paper(&self, view: &WordView, si: usize, k: usize, line: usize, from: usize) -> Vec<Placed> {
+        let mut out = Vec::new();
+        let (Some(s), BlockBox::Para(p)) = (&self.sheet, &view.sections[si].flow.blocks[k]) else { return out };
+        let model = doc_blocks(&view.doc).get(view.sections[si].first as usize + k);
+        let Some(Block::Paragraph(model)) = model.filter(|_| !p.spec.on_paper.is_empty()) else { return out };
+        if self.goes_on(k, line) {
+            return out;
+        }
+        let (c, size) = (s.column, s.paper);
         let y = |y: f64| y - c.top + c.y;
         for (n, f) in p.spec.on_paper.iter().enumerate() {
             let on = p.layout.line_of(f.at, false);
-            if on < from || !self.in_column(p, line, on) || self.sheet.as_ref().is_some_and(|s| s.pinned_later(k, on)) {
+            if on < from || !self.in_column(p, line, on) || s.pinned_later(k, on) {
                 continue;
             }
             let top = y(p.y.max(c.top));
             let text = (top, if line > 0 && on == line { c.y } else { y(p.y + p.layout.lines[on].top) });
             let paper = Paper { odd: size.odd, size: size.size, margins: size.margins, column: (c.x, c.width), text };
-            let placed: Option<Float> = drawings::on_paper(model, columns, &paper).into_iter().nth(n);
-            let gaps = placed.iter().flat_map(Float::gaps).map(|g| Gap { table: true, ..g }).collect();
-            self.register_on_paper((k, n), on, gaps, if line > 0 { f64::MIN } else { p.y });
+            let placed = drawings::on_paper(model, s.columns, &paper).into_iter().nth(n);
+            let what = placed.map(|(f, fixed)| What { gaps: s.in_way(f.gaps(), f.across, false), across: Some(f.across), fixed });
+            out.push((n, on, what.unwrap_or_default()));
         }
+        out
     }
 
     /// Puts the drawings of the paragraph in block `k` that count from its place in the way, from line
     /// `from` on, with the column starting at `line`.
     fn own_drawings(&mut self, block: &BlockBox, k: usize, line: usize, from: usize) {
         let BlockBox::Para(p) = block else { return };
+        if self.goes_on(k, line) {
+            return;
+        }
         for (n, (on, f)) in floats::own_floats(p).enumerate().filter(|(_, (on, _))| *on >= from) {
             // (One that doesn't fit takes its line to the next column.)
             let first = on == line && (line > 0 || self.resume.0 == k);
@@ -1277,9 +1481,17 @@ impl UnitStream {
             }
             if first || self.in_column(p, line, on) && self.sheet.as_ref().is_some_and(|s| f.bottom <= s.column.bottom + 0.1) {
                 let above = if line > 0 { f64::MIN } else { p.y };
-                self.register((k, OWN + n), on, f.gaps().map(|g| Gap { table: true, ..g }).collect(), above);
+                let Some(s) = &self.sheet else { return };
+                let across = (f.across.0 + s.column.x, f.across.1 + s.column.x);
+                let gaps = s.in_way(f.gaps().map(|g| s.column.on_paper(&g)), across, true);
+                self.register_on_paper((k, OWN + n), on, What { gaps, across: Some(across), fixed: false }, above);
             }
         }
+    }
+
+    /// Whether block `k` is to start the next page, and what floats from it with it.
+    fn goes_on(&self, k: usize, line: usize) -> bool {
+        line == 0 && self.resume.0 != k && self.sheet.as_ref().is_some_and(|s| s.stops(k))
     }
 
     /// Whether line `on` of a paragraph that's in this column from line `line` on can be too: with no
@@ -1295,22 +1507,32 @@ impl UnitStream {
     fn register(&mut self, key: Key, line: usize, gaps: Vec<Gap>, above: f64) {
         let Some(s) = &self.sheet else { return };
         let gaps = gaps.iter().map(|g| s.column.on_paper(g)).collect();
-        self.register_on_paper(key, line, gaps, above);
+        self.register_on_paper(key, line, What { gaps, across: None, fixed: false }, above);
     }
 
-    fn register_on_paper(&mut self, key: Key, line: usize, gaps: Vec<Gap>, above: f64) {
+    fn register_on_paper(&mut self, key: Key, line: usize, what: What, above: f64) {
         let Some(s) = &mut self.sheet else { return };
         let c = s.column;
-        let near = |a: &Gap, b: &Gap| {
-            let pairs = [(a.x.0, b.x.0), (a.x.1, b.x.1), (a.y.0, b.y.0), (a.y.1, b.y.1)];
-            pairs.iter().all(|(a, b)| (a - b).abs() < 0.5 || a == b)
-        };
-        let same = |w: &InWay| w.gaps.len() == gaps.len() && w.gaps.iter().zip(&gaps).all(|(a, b)| near(a, b));
+        let What { gaps, across, fixed } = what;
+        if s.held.iter().any(|h| h.0.key == key) {
+            // (Whether that's where the text made room is seen once the page is full.)
+            s.placed.retain(|w| w.key != key);
+            s.placed.push(InWay { key, line, gaps, across, fixed, moves: 0, from: c.x });
+            s.gaps = s.placed.iter().flat_map(|w| &w.gaps).map(|g| c.gap(g)).collect();
+            return;
+        }
         let known = s.known.iter().position(|w| w.key == key);
         let moves = known.map_or(0, |i| s.known[i].moves + 1);
-        if let Some(w) = known.map(|i| &mut s.known[i]).filter(|w| same(w)) {
+        if let Some(w) = known.map(|i| &mut s.known[i]).filter(|w| same_gaps(&w.gaps, &gaps)) {
             w.line = line;
+            let w = w.clone();
             s.placed.iter_mut().filter(|w| w.key == key).for_each(|w| w.line = line);
+            // (It can have been tried in the column before since, where it didn't stay.)
+            if s.placed.iter().any(|p| p.key == key && !same_gaps(&p.gaps, &w.gaps)) {
+                s.placed.retain(|p| p.key != key);
+                s.placed.push(w);
+                s.gaps = s.placed.iter().flat_map(|w| &w.gaps).map(|g| c.gap(g)).collect();
+            }
             return;
         }
         if moves > MOST_MOVES + 2 && OWNS.contains(&key.1) {
@@ -1320,14 +1542,14 @@ impl UnitStream {
             }
             s.gaps.extend(gaps.iter().map(|g| c.gap(g)));
             s.placed.retain(|w| w.key != key);
-            s.placed.push(InWay { key, line, gaps, moves, from: c.x });
+            s.placed.push(InWay { key, line, gaps, across, fixed, moves, from: c.x });
             return;
         }
         // Text that's on the page already goes around it too: the page is filled again.
         let text = [Gap { x: (c.x - s.margin, c.x + c.width), y: (c.y, above - c.top + c.y), table: true, at: None, after: 0 }];
         let meets = |g: &Gap| s.others.iter().chain(&text).any(|t| t.meets(g.x, g.y) && t.y.1 > g.y.0 + 0.5);
         let from = known.map_or(c.x, |i| c.x.max(s.known[i].from));
-        let way = InWay { key, line, gaps, moves, from };
+        let way = InWay { key, line, gaps, across, fixed, moves, from };
         if moves == MOST_MOVES + 1 {
             s.pins.push(((key.0, line), from));
         }
@@ -1352,12 +1574,100 @@ impl UnitStream {
         if let Some(cut) = cut {
             // (`known` stays, to see whether it's still so at the page's end.)
             let here = |key: Key, line: usize| (key.0, line) < cut || key.0 == usize::MAX;
-            s.placed.retain(|w| here(w.key, w.line) || s.known.iter().any(|k| k.key == w.key));
+            s.placed.retain(|w| here(w.key, w.line) || s.known.iter().chain(s.held.iter().map(|h| &h.0)).any(|k| k.key == w.key));
             s.going.retain(|g| g.block < cut.0);
         }
         let c = s.column;
         let end = |y: f64| y - c.top + c.y;
         s.others.push(Gap { x: (c.x - s.margin, c.x + c.width), y: (c.y, end(bottom)), table: true, at: None, after: 0 });
+    }
+
+    /// Where a table's rows that a page repeats can start, from `y` on the paper down, clear of what's known to be in the
+    /// way there: `x` is the table in its column, and `height` how much has to fit.
+    pub(super) fn clear_from(&self, x: (f64, f64), y: f64, height: f64) -> f64 {
+        let gaps = self.sheet.iter().flat_map(|s| &s.placed).filter(|w| w.across.is_some() || w.key == KEPT).flat_map(|w| &w.gaps);
+        below(gaps, x, y, height)
+    }
+
+    /// Whether a drawing ended up over text on the page that's been filled, which has to be filled anew clear of it.
+    pub(super) fn covers(&mut self, si: usize, lines: &[Line]) -> bool {
+        let Some(s) = self.sheet.as_mut().filter(|s| s.rounds < MOST_KEPT) else { return false };
+        let (mut kept, mut lower) = (Vec::new(), Vec::<(usize, f64)>::new());
+        let mut start = |k: usize, by: f64| match lower.iter_mut().find(|l| l.0 == k) {
+            Some(l) => l.1 = l.1.max(by),
+            None => lower.push((k, by)),
+        };
+        let (mut hold, mut changed) = (Vec::<InWay>::new(), false);
+        for w in s.placed.iter().filter(|w| w.across.is_some()) {
+            let k = w.key.0;
+            let top = |w: &InWay| w.gaps.iter().map(|g| g.y.0).fold(f64::MAX, f64::min);
+            if let Some((was, _)) = s.held.iter().find(|h| h.0.key == w.key) {
+                let by = top(was) - top(w);
+                let moved: Vec<Gap> = w.gaps.iter().map(|g| g.down(by)).collect();
+                if by > 0.5 && same_gaps(&moved, &was.gaps) {
+                    start(k, by);
+                    continue;
+                }
+                if !same_gaps(&w.gaps, &was.gaps) {
+                    hold.push(w.clone());
+                    continue;
+                }
+            }
+            let column = lines.iter().find(|l| l.section == si && (l.block, l.line) >= (k, w.line)).map(|l| l.column);
+            for g in &w.gaps {
+                let (x, y) = ((g.x.0 + 0.5, g.x.1 - 0.5), (g.y.0 + 1.0, g.y.1 - 1.0));
+                for l in lines.iter().filter(|l| l.at.meets(x, y)) {
+                    let before = l.section < si;
+                    if before && (w.fixed || k == usize::MAX) {
+                        // (That's for the section before to keep clear of.)
+                    } else if before || !w.fixed && l.block < k && Some(l.column) == column {
+                        // (It would go down with that text, over and over.)
+                        start(k, l.at.y.1 - g.y.0);
+                    } else if !w.fixed && l.block < k && !s.unheld.contains(&w.key) {
+                        hold.push(w.clone());
+                    } else {
+                        kept.push(*g);
+                    }
+                }
+            }
+        }
+        for w in hold {
+            match s.held.iter().position(|h| h.0.key == w.key) {
+                // It goes back and forth all the same: the text stays clear of both places.
+                Some(i) if s.held[i].1 >= MOST_HELD => {
+                    let (was, _) = s.held.swap_remove(i);
+                    s.unheld.push(w.key);
+                    kept.extend(was.gaps.into_iter().chain(w.gaps));
+                }
+                Some(i) => {
+                    s.held[i] = (w, s.held[i].1 + 1);
+                    changed = true;
+                }
+                None => {
+                    s.held.push((w, 0));
+                    changed = true;
+                }
+            }
+        }
+        kept.retain(|g| !s.kept.contains(g));
+        kept.dedup();
+        if kept.is_empty() && lower.is_empty() && !changed {
+            return false;
+        }
+        s.kept.extend(kept);
+        for (k, by) in lower {
+            match s.lower.iter_mut().find(|l| l.0 == k) {
+                Some(l) => l.1 += by,
+                None => s.lower.push((k, by)),
+            }
+        }
+        // (What's in the way from other sections is known from the start.)
+        s.known.retain(|w| w.key.0 == usize::MAX);
+        s.stop = s.stopped.clone();
+        s.pins.clear();
+        s.later.clear();
+        (s.tries, s.rounds) = (0, s.rounds + 1);
+        true
     }
 
     /// Has the table that floats in block `k` start on the next page, though it's anchored on this one.
@@ -1378,6 +1688,14 @@ impl UnitStream {
         let blocks: Vec<usize> = s.known.iter().filter(|w| gone(w)).map(|w| w.key.0).collect();
         s.known.retain(|w| !gone(w));
         s.placed.retain(|w| !gone(w));
+        let held: Vec<usize> = s.held.iter().filter(|h| gone(&h.0)).map(|h| h.0.key.0).collect();
+        s.held.retain(|h| !gone(&h.0));
+        if !held.is_empty() {
+            // It's on the next page now, and no text has to make room for it here.
+            s.stopped.extend(held);
+            s.stop.extend(&s.stopped);
+            return true;
+        }
         if blocks.is_empty() || s.tries >= MOST_TRIES + 2 {
             return false;
         }
@@ -1387,8 +1705,21 @@ impl UnitStream {
     }
 
     /// What's placed on the page, on the paper, for a section that goes on under this one.
-    pub(super) fn on_page(&self) -> Vec<Gap> {
-        self.sheet.iter().flat_map(|s| &s.placed).flat_map(|w| &w.gaps).copied().collect()
+    pub(super) fn on_page(&self) -> Vec<InWay> {
+        // (Those of the section after are its own.)
+        let mine = |w: &&InWay| w.key != (usize::MAX, 1) && w.key != KEPT;
+        self.sheet
+            .iter()
+            .flat_map(|s| &s.placed)
+            .filter(mine)
+            .map(|w| InWay { key: (usize::MAX, 0), line: 0, moves: 0, from: 0.0, ..w.clone() })
+            .collect()
+    }
+
+    /// The drawings of this section that stay where they are on the page, whatever its text does.
+    pub(super) fn fixed(&self) -> Vec<InWay> {
+        let fixed = |w: &&InWay| w.fixed && w.key.0 != usize::MAX;
+        self.sheet.iter().flat_map(|s| &s.placed).filter(fixed).cloned().collect()
     }
 }
 

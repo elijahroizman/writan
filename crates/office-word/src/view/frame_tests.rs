@@ -87,7 +87,7 @@ fn a_page_number_in_a_frame_is_on_its_headers_line() {
         let was = String::from_utf8(pkg.part("word/head.xml").unwrap().to_vec()).unwrap();
         pkg.replace("word/head.xml", was.replace("</w:hdr>", &format!("{header}</w:hdr>")).into_bytes()).unwrap();
         let (mut v, mut host) = laid_out(&pkg.to_bytes().unwrap());
-        let story = v.story_height_cached(&mut host, Some(0), 624.0);
+        let story = v.story_height_cached(&mut host, Some(0), 0);
         (story, body_lines(&mut v, &mut host, "77"), body_lines(&mut v, &mut host, "Report"))
     };
     let plain = height(&para("Report")).0;

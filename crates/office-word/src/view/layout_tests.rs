@@ -1437,10 +1437,15 @@ fn random_documents_with_boxes_lay_out_the_same_after_edits_and_cover_nothing() 
     // (The last ones are rare: boxes that push the line before theirs, or a line placed from below an
     // earlier box, and a table with no room to float after one that does. In 568 and 3380 a line before the
     // page's end met what's on the next page, and in 12326 and 16015 a box pushes its own paragraph.)
-    let seeds = (1..=300u64).chain([385, 393, 856, 1781, 2643, 6391, 3380, 6658, 22527, 34386, 36324, 38476]).map(|s| (s, false));
+    let seeds =
+        (1..=300u64).chain([385, 393, 856, 1781, 2643, 6391, 3380, 6658, 8456, 19480, 22527, 34386, 36324, 38476]).map(|s| (s, false));
     on_seeds(
         seeds
-            .chain((1..=300).chain([436, 1408, 4907, 6187, 568, 10419, 11017, 12326, 5902, 16015, 24522, 44878, 49242]).map(|s| (s, true)))
+            .chain(
+                (1..=300)
+                    .chain([436, 1408, 4907, 6187, 568, 10419, 11017, 12326, 5902, 16015, 24522, 15774, 7490, 44878, 49242])
+                    .map(|s| (s, true)),
+            )
             .collect(),
         |seed, more| {
             let mut next = random(seed);
@@ -1451,6 +1456,8 @@ fn random_documents_with_boxes_lay_out_the_same_after_edits_and_cover_nothing() 
             in_uneven.fetch_add(boxed, std::sync::atomic::Ordering::Relaxed);
             assert_eq!(misplaced(&mut v, &mut host, paras), None, "seed {seed}, {more}");
             assert_eq!(misplaced_boxes(&mut v, &mut host, paras), None, "seed {seed}, {more}");
+            let covered = under_boxes(&mut v, &mut host).into_iter().find(|u| u.0 == "text");
+            assert_eq!(covered, None, "seed {seed}, {more}");
             for step in 0..4 {
                 let block = next(v.body_block_count() as u32);
                 let path = match v.blocks(StoryId::Body)[block as usize] {
@@ -1602,6 +1609,299 @@ fn random_documents_lay_out_the_same_after_edits_and_cover_nothing() {
     });
 }
 
+/// A [`random_document`] with boxes, most of them placed from the page or its margins instead.
+fn with_boxes_on_the_page(bytes: &[u8], next: &mut dyn FnMut(u32) -> u32) -> Vec<u8> {
+    let mut pkg = office_core::opc::Package::read(bytes).unwrap();
+    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let (mut out, mut rest) = (String::new(), xml.as_str());
+    while let Some(at) = rest.find("<wp:positionH") {
+        let end = rest.find("</wp:positionV>").unwrap() + "</wp:positionV>".len();
+        out += &rest[..at];
+        if next(4) == 0 {
+            out += &rest[at..end];
+        } else {
+            let place = |axis: &str, from: &str, aligned: Option<&str>, offset: u32| {
+                let place = match aligned {
+                    Some(to) => format!("<wp:align>{to}</wp:align>"),
+                    None => format!("<wp:posOffset>{}</wp:posOffset>", (i64::from(offset) - 20) * 9525),
+                };
+                format!(r#"<wp:position{axis} relativeFrom="{from}">{place}</wp:position{axis}>"#)
+            };
+            let across = [None, None, None, Some("left"), Some("center"), Some("right")][next(6) as usize];
+            let down = [None, None, None, Some("top"), Some("center"), Some("bottom")][next(6) as usize];
+            out += &place("H", ["column", "page", "margin"][next(3) as usize], across, next(600));
+            // (Far below its paragraph, a box would be off the page.)
+            let (from, down, most) = [("page", down, 600), ("margin", down, 600), ("paragraph", None, 160)][next(3) as usize];
+            out += &place("V", from, down, next(most));
+        }
+        rest = &rest[end..];
+    }
+    // Anchored at the start of the paragraph, as Word does it. (One at the end could push its own line off
+    // the page it's on.)
+    let (mut xml, mut from) = (out + rest, 0);
+    while let Some(at) = xml[from..].find("<w:r><w:drawing>").map(|i| from + i) {
+        let end = at + xml[at..].find("</w:drawing></w:r>").unwrap() + "</w:drawing></w:r>".len();
+        let run = xml[at..end].to_string();
+        let start = xml[..at].rfind("<w:p>").unwrap() + "<w:p>".len();
+        let start = xml[start..at].rfind("</w:pPr>").map_or(start, |i| start + i + "</w:pPr>".len());
+        xml.replace_range(at..end, "");
+        xml.insert_str(start, &run);
+        from = end;
+    }
+    pkg.replace("word/document.xml", xml.into_bytes()).unwrap();
+    pkg.to_bytes().unwrap()
+}
+
+/// Whether some markup has `text` as one piece.
+fn says(el: &office_core::xml::Element, text: &str) -> bool {
+    el.local == "t" && el.text() == text || el.elements().any(|e| says(e, text))
+}
+
+/// The lines of text that boxes are drawn over, by where both are on the page.
+fn covered(v: &mut WordView, host: &mut FixedMeasurer) -> Vec<String> {
+    fn text(items: &[Item], out: &mut String) {
+        for i in items {
+            match i {
+                Item::Text { text, .. } => out.push_str(text),
+                Item::Group { items, .. } => text_in(items, out),
+                _ => {}
+            }
+        }
+    }
+    use text as text_in;
+    let xml = {
+        let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap()
+    };
+    let mut found = Vec::new();
+    for page in 0..v.page_count() {
+        let items = v.paint(host, page).items;
+        for item in &items {
+            let Item::Group { x, y, w, h, items, .. } = item else { continue };
+            let mut name = String::new();
+            text(items, &mut name);
+            let Some(at) = xml.find(&format!("<w:t>{name}</w:t>")).filter(|_| name.starts_with('b') && name.ends_with('z')) else {
+                continue;
+            };
+            let anchor = &xml[xml[..at].rfind("<wp:anchor").unwrap()..at];
+            // (One that text goes around by its outline is smaller than its box.)
+            if anchor.contains("<wp:lineTo") {
+                continue;
+            }
+            let gap: f64 = anchor.split("distT=\"").nth(1).unwrap().split('"').next().unwrap().parse::<f64>().unwrap() / 9525.0;
+            let across = (x - gap, x + w + gap);
+            // (Text above and below only is so in the columns it's in.)
+            let only = anchor.contains("wrapTopAndBottom");
+            // (One placed from its paragraph, over the text before that, would move with the text it moved.)
+            let from_text = ["paragraph", "line"].iter().any(|f| anchor.contains(&format!(r#"<wp:positionV relativeFrom="{f}""#)));
+            let holds = |b: &Block| matches!(b, Block::Paragraph(p) if p.content.iter().any(|i| matches!(i, Inline::Raw { xml } if says(xml, &name))));
+            let own = v.blocks(StoryId::Body).iter().position(holds);
+            let own = own.filter(|_| from_text).map(|k| Path::top(k as u32));
+            let p = v.pages[page].clone();
+            for part in p.parts() {
+                let column = v.sections[part.section].section.column_boxes()[part.column as usize].1;
+                let across = match only {
+                    true if part.body_x < across.1 && across.0 < part.body_x + emu_px(column) => (f64::MIN, f64::MAX),
+                    true => continue,
+                    false => across,
+                };
+                let down = |y: f64| y - part.body_y + part.top;
+                let (top, bottom) = (down(y - gap), down(y + h + gap));
+                for b in &v.sections[part.section].flow.blocks {
+                    let BlockBox::Para(b) = b else { continue };
+                    if own.as_ref().is_some_and(|own| b.path < *own) {
+                        continue;
+                    }
+                    for (i, l) in b.layout.lines.iter().enumerate() {
+                        let y = b.y + l.top;
+                        let here = y >= part.top - 0.01 && y < part.bottom - 0.01;
+                        let beside = |s: &(f64, f64)| part.body_x + s.1 <= across.0 + 0.5 || part.body_x + s.0 >= across.1 - 0.5;
+                        if here && y + l.height > top + 1.0 && y < bottom - 1.0 && !stretches(l).iter().all(beside) {
+                            found.push(format!("{name} on page {page} covers {:?}, line {i}", b.path));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+/// What the text at a place on a page is in: a table that floats, a footnote, or the page's text.
+fn kind_at(v: &WordView, page: usize, (x, y): (f64, f64)) -> &'static str {
+    let p = &v.pages[page];
+    if super::note_places(p).iter().any(|n| y > n.y + n.slice.top - 1.0 && y < n.y + n.slice.bottom + 1.0 && x > n.slice.x - 40.0) {
+        return "footnote";
+    }
+    let floats = p.parts().any(|part| {
+        let flow = &v.sections[part.section].flow;
+        let tables = flow.floats.iter().filter_map(|&i| if let BlockBox::Table(t) = &flow.blocks[i] { Some(t) } else { None });
+        tables.filter(|t| t.anchor.is_some()).any(|t| {
+            let on = |y: f64| part.body_y + y - part.top;
+            let piece = t.piece_in((part.top, part.bottom));
+            let left = part.body_x + t.x;
+            piece.is_some_and(|(a, b)| (left - 1.0..left + t.width + 1.0).contains(&x) && (on(a) - 1.0..on(b) + 1.0).contains(&y))
+        })
+    });
+    if floats {
+        "floating"
+    } else {
+        "text"
+    }
+}
+
+/// The text that's drawn under a box on the page, with the box: `b7z on page 0 covers "p9q some words"`. One that text
+/// goes around by its outline covers what's inside that.
+fn under_boxes(v: &mut WordView, host: &mut FixedMeasurer) -> Vec<(&'static str, String)> {
+    type Text = (f64, f64, f64, String);
+    fn walk(items: &[Item], (dx, dy): (f64, f64), texts: &mut Vec<Text>, boxes: &mut Vec<(String, [f64; 4])>) {
+        for i in items {
+            match i {
+                Item::Text { x, y, w, text, .. } => texts.push((x + dx, y + dy, *w, text.clone())),
+                Item::Group { x, y, w, h, items, rot, .. } => {
+                    let (mut inside, mut more) = (Vec::new(), Vec::new());
+                    walk(items, (x + dx, y + dy), &mut inside, &mut more);
+                    let name: String = inside.iter().map(|t| t.3.as_str()).collect();
+                    if name.starts_with('b') && name.ends_with('z') && !name.contains(' ') {
+                        boxes.push((name, [x + dx, y + dy, *w, *h]));
+                    } else if *rot == 0.0 {
+                        texts.extend(inside);
+                        boxes.extend(more);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let xml = {
+        let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap()
+    };
+    let mut found = Vec::new();
+    for page in 0..v.page_count() {
+        let (mut texts, mut boxes) = (Vec::new(), Vec::new());
+        walk(&v.paint(host, page).items, (0.0, 0.0), &mut texts, &mut boxes);
+        for (name, [x, y, w, h]) in &boxes {
+            let at = xml.find(&format!("<w:t>{name}</w:t>")).unwrap();
+            let anchor = &xml[xml[..at].rfind("<wp:anchor").unwrap()..at];
+            let number = |s: &str| s.split('"').next().unwrap().parse::<f64>().unwrap() / 21600.0;
+            let mut outline: Vec<(f64, f64)> =
+                anchor.split("<wp:lineTo x=\"").skip(1).map(|p| (number(p), number(p.split("y=\"").nth(1).unwrap()))).collect();
+            if outline.is_empty() {
+                outline = vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+            }
+            let points: Vec<_> = outline.iter().map(|p| (x + p.0 * w, y + p.1 * h)).collect();
+            let inside = |px: f64, py: f64| {
+                let sides = points.iter().zip(points.iter().cycle().skip(1));
+                sides.filter(|(a, b)| (a.1 > py) != (b.1 > py) && px < a.0 + (py - a.1) * (b.0 - a.0) / (b.1 - a.1)).count() % 2 == 1
+            };
+            for (tx, ty, tw, text) in &texts {
+                // (Line numbers go beside the text, whatever's there.)
+                if text.chars().all(|c| c.is_ascii_digit()) {
+                    continue;
+                }
+                let across = (0..=(tw / 4.0) as usize).map(|k| tx + 1.0 + k as f64 * 4.0).filter(|px| *px < tx + tw - 8.0);
+                // (One line of each kind is enough.)
+                let kind = kind_at(v, page, (tx + 2.0, ty - 5.0));
+                if found.last().is_some_and(|f: &(&str, String)| f.0 == kind && f.1.starts_with(&format!("{name} "))) {
+                    continue;
+                }
+                if across.flat_map(|px| [2.0, 5.0, 9.0].map(|up| (px, ty - up))).any(|p| inside(p.0, p.1)) {
+                    let from = anchor.split("<wp:positionV relativeFrom=\"").nth(1).unwrap().split('"').next().unwrap();
+                    let wrap = anchor.split("<wp:wrap").nth(1).unwrap().split(['/', ' ']).next().unwrap();
+                    found.push((kind, format!("{name} on page {page} covers {text:?} ({from}, {wrap})")));
+                }
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn random_documents_with_boxes_on_the_page_cover_nothing() {
+    // (The last ones are rare: a drop cap in the margin that got wider, or was put back without its paragraph,
+    // or that its paragraph's own box went down along with; a box that was taken to the next page still in the
+    // way on this one, or that took its section along page after page; and one between two columns.)
+    let caps = [(13902, true), (13564, false), (19804, true), (17550, true), (52551, true), (60327, true), (67576, true)];
+    // (And these had text under a box: rows of a table that goes on, its repeated heading, a drop cap, the section
+    // above, a line in the column before, a box between two columns over a wider section, and after an edit there.)
+    let text = [(1069, true), (1281, true), (1376, true), (1482, true), (1606, false), (2137, false), (2165, true), (2409, false)];
+    let more_text = [(1292, true), (2620, false), (4820, false), (5020, true), (5799, true), (6959, false), (17667, false)];
+    // (Here a section that had a box over the one above starts a page after all.)
+    let moved = [(3743, false)];
+    let boxes = [(7307, false), (19226, false), (44273, false), (46160, false), (60108, false), (31462, true), (56538, true)];
+    let seeds = (1..=300u64).flat_map(|s| [(s, false), (s, true)]).chain(caps).chain(boxes).chain(text).chain(more_text).chain(moved);
+    boxes_on_the_page(seeds.collect(), false);
+}
+
+#[test]
+fn letters_typed_one_after_another_never_end_up_under_a_box() {
+    // (In the first, a box is back in the second column after it was tried in the first again.)
+    let seeds = (1..=30).flat_map(|s| [(s, false), (s, true)]);
+    boxes_on_the_page([(43, true)].into_iter().chain(seeds).collect(), true);
+}
+
+/// Checks documents with boxes on the page as they open and after edits: of all kinds, or `letters` in one place.
+fn boxes_on_the_page(seeds: Vec<(u64, bool)>, letters: bool) {
+    use office_engine::pos::{Path, Pos};
+    let (all, close) = (std::sync::atomic::AtomicUsize::new(0), std::sync::Mutex::new(Vec::new()));
+    let under = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    on_seeds(seeds, |seed, more| {
+        let mut next = random(seed);
+        let (bytes, paras) = random_document(&mut next, more, true);
+        let bytes = with_boxes_on_the_page(&bytes, &mut next);
+        let (mut v, mut host) = laid_out(&bytes);
+        let text = all_text(&mut v, &mut host).concat();
+        let boxes = |v: &mut WordView| {
+            let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+            String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap().matches("<wp:anchor").count()
+        };
+        assert_eq!((1..=paras).filter(|i| text.contains(&format!("b{i}z"))).count(), boxes(&mut v), "seed {seed}, {more}");
+        let mut spot = 0;
+        for step in 0..if letters { 40usize } else { 5 } {
+            let tag = format!("seed {seed}, {more}, step {step}");
+            // (A box can be placed off the paper. Text can't.)
+            let wrong = misplaced(&mut v, &mut host, if step == 0 { paras } else { 0 });
+            assert_eq!(wrong.filter(|w| !w.ends_with("off the paper")), None, "{tag}");
+            all.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let over = covered(&mut v, &mut host);
+            // (A table that floats is where the file has it, as the box is, and Word lets the two overlap.)
+            for (kind, what) in under_boxes(&mut v, &mut host) {
+                assert!(kind != "text", "{tag}: {what}");
+                *under.lock().unwrap().entry(kind).or_insert(0) += 1;
+            }
+            if !over.is_empty() {
+                close.lock().unwrap().push(format!("{tag}: {}", over[0]));
+            }
+            // (Letters near the start, where sections share a page.)
+            let blocks = v.body_block_count() as u32;
+            let block = if letters && step > 0 { spot } else { next(if letters { (blocks / 3).max(1) } else { blocks }) };
+            spot = block;
+            let path = match v.blocks(StoryId::Body)[block as usize] {
+                Block::Table(_) => Path(vec![block, 0, 0, 0]),
+                _ => Path::top(block),
+            };
+            v.set_selection(Selection::caret(Pos::new(path, 0)));
+            match if letters { 3 } else { next(4) } {
+                0 => drop(v.undo()),
+                1 => v.enter(),
+                2 => v.insert_text(&"more words in it ".repeat(1 + next(12) as usize)),
+                _ => v.insert_text(if letters { ["x", "y", " ", "z", "w"][step % 5] } else { "x" }),
+            }
+            let items =
+                |v: &mut WordView, host: &mut FixedMeasurer| (0..v.page_count()).map(|p| v.paint(host, p).items).collect::<Vec<_>>();
+            v.layout(&mut host);
+            let typed = items(&mut v, &mut host);
+            v.layout_full(&mut host);
+            assert!(typed == items(&mut v, &mut host), "{tag}: an edit lays out differently from opening");
+        }
+    });
+    // Text can be closer to one than the box asks for.
+    let (all, close) = (all.into_inner(), close.into_inner().unwrap());
+    eprintln!("of {all}: {} closer than the box's own margin, and boxes over {:?}", close.len(), under.into_inner().unwrap());
+    assert!(close.len() * 1000 <= all, "{} of {all} are too close to a box:\n{}", close.len(), close.join("\n"));
+}
+
 #[test]
 fn an_edit_beside_what_floats_levels_columns_as_opening_does() {
     use office_engine::pos::{Path, Pos};
@@ -1615,4 +1915,106 @@ fn an_edit_beside_what_floats_levels_columns_as_opening_does() {
     let typed = parts(&v);
     v.layout_full(&mut host);
     assert_eq!(typed, parts(&v));
+}
+
+#[test]
+fn tables_and_text_in_content_controls_are_never_under_a_box() {
+    on_seeds((1..=150u64).flat_map(|s| [(s, false), (s, true)]).chain([(504, true), (636, true)]).collect(), |seed, more| {
+        let mut next = random(seed);
+        // Every table in the text, and some text after it, in one.
+        let (bytes, _) = random_document_with(&mut next, more, true, |_, body| {
+            let text = "<w:p><w:r><w:t>words in a control here</w:t></w:r></w:p>".repeat(3);
+            let mut parts = body.split("<w:tbl><w:tblPr/>");
+            let mut out = parts.next().unwrap().to_string();
+            for part in parts {
+                let (table, rest) = part.split_once("</w:tbl>").unwrap();
+                out += &format!("<w:sdt><w:sdtContent><w:tbl><w:tblPr/>{table}</w:tbl>{text}</w:sdtContent></w:sdt>{rest}");
+            }
+            out
+        });
+        let (mut v, mut host) = laid_out(&with_boxes_on_the_page(&bytes, &mut next));
+        let covered = under_boxes(&mut v, &mut host).into_iter().find(|u| u.0 == "text");
+        assert_eq!(covered, None, "seed {seed}, {more}");
+    });
+}
+
+#[test]
+fn a_key_in_a_long_newsletter_only_fills_the_columns_near_it() {
+    use office_engine::pos::{Path, Pos};
+    let para = |i: usize, more: &str| {
+        let words = "some words of text here ".repeat(4 + i * 7 % 13);
+        format!(r#"<w:p>{more}<w:r><w:t xml:space="preserve">{words}</w:t></w:r></w:p>"#)
+    };
+    let sect = |cols: u32| {
+        format!(
+            r#"<w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="12240" w:h="9000"/><w:pgMar w:top="1000" w:right="1440" w:bottom="1000" w:left="1440"/><w:cols w:num="{cols}" w:space="720"/></w:sectPr>"#
+        )
+    };
+    // A box in the columns that's beside the title, over the section above, and one on some of the pages.
+    let place = |at: &str| {
+        let bx = random_box(&mut |n| if n == 400 { 300 } else { 0 }, 7);
+        let from = bx.find("<wp:positionH").unwrap()..bx.find("</wp:positionV>").unwrap() + "</wp:positionV>".len();
+        let h = format!(r#"<wp:positionH relativeFrom="margin"><wp:align>{at}</wp:align></wp:positionH>"#);
+        let v = r#"<wp:positionV relativeFrom="margin"><wp:align>top</wp:align></wp:positionV>"#;
+        format!("{}{h}{v}{}", &bx[..from.start], &bx[from.end..])
+    };
+    let mut body = para(0, "") + &format!("<w:p><w:pPr>{}</w:pPr></w:p>", sect(1));
+    for i in 0..500 {
+        body += &para(i, &if i % 40 == 0 { place(if i == 0 { "right" } else { "center" }) } else { String::new() });
+    }
+    let (mut v, mut host) = laid_out(&with_notes(&body, &[], &sect(2)));
+    let pages = v.page_count();
+    assert!(pages > 25 && !v.pagination_cache.later.is_empty(), "{pages} pages");
+    for block in [0u32, 3, 250, 480] {
+        v.set_selection(Selection::caret(Pos::new(Path::top(block), 3)));
+        // (The first can move the box's page.)
+        for text in ["x", "y"] {
+            v.pagination_cache.filled = 0;
+            v.insert_text(text);
+            v.layout(&mut host);
+        }
+        let filled = v.pagination_cache.filled;
+        assert!(filled < 30, "a key in block {block} filled {filled} columns of {pages} pages");
+        let typed: Vec<_> = (0..v.page_count()).map(|p| v.paint(&mut host, p).items).collect();
+        v.layout_full(&mut host);
+        assert!(typed == (0..v.page_count()).map(|p| v.paint(&mut host, p).items).collect::<Vec<_>>(), "block {block}");
+    }
+}
+
+#[test]
+fn a_line_that_grows_under_a_box_of_the_section_below_moves_that() {
+    use office_engine::pos::{Path, Pos};
+    let sect = |more: &str| {
+        format!(
+            r#"<w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="12240" w:h="9000"/><w:pgMar w:top="1000" w:right="1440" w:bottom="1000" w:left="1440"/>{more}</w:sectPr>"#
+        )
+    };
+    // The box of the second section's first paragraph starts 40 pixels above that, 300 across: past the end of the line there.
+    let bx = random_box(&mut |_| 0, 7);
+    let place = |s: String, axis: &str, to: i64| {
+        let from = s.find(&format!("<wp:position{axis} ")).unwrap();
+        let at = from + s[from..].find("<wp:posOffset>").unwrap() + "<wp:posOffset>".len();
+        let end = at + s[at..].find('<').unwrap();
+        format!("{}{}{}", &s[..at], to * 9525, &s[end..])
+    };
+    let bx = place(place(bx, "H", 300), "V", -40);
+    let text = "some words of text here ".repeat(12);
+    let body = format!(
+        r#"<w:p><w:r><w:t>Title</w:t></w:r></w:p><w:p><w:pPr>{}</w:pPr><w:r><w:t>Short</w:t></w:r></w:p><w:p>{bx}<w:r><w:t>{text}</w:t></w:r></w:p>"#,
+        sect("")
+    );
+    let (mut v, mut host) = laid_out(&with_notes(&body, &[], &sect("")));
+    assert_eq!(v.page_count(), 1);
+    let start = |v: &WordView| v.sections[1].flow.blocks[0].top_y();
+    let was = start(&v);
+    for n in 0..70u32 {
+        v.set_selection(Selection::caret(Pos::new(Path::top(1), 5 + n)));
+        v.insert_text("x");
+        v.layout(&mut host);
+        assert_eq!(under_boxes(&mut v, &mut host), vec![], "{n} letters");
+        let typed = v.paint(&mut host, 0).items;
+        v.layout_full(&mut host);
+        assert!(typed == v.paint(&mut host, 0).items, "{n} letters: an edit lays out differently from opening");
+    }
+    assert!(start(&v) > was + 20.0 || v.page_count() > 1, "the box never got in the way");
 }

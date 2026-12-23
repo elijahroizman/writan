@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use crate::flow::{cap_beside, placed_above, BlockBox, Cache, FlowLayout, ParaBox, TableBox};
-use crate::para::{Ctx, Float, Gap, LineEnd, ParaSpec};
+use crate::para::{Ctx, Float, FragKind, Gap, Line, LineEnd, ParaSpec};
 use crate::text::{COLUMN_BREAK, PAGE_BREAK};
 
 /// How a table floats, as its layer resolves it.
@@ -147,7 +147,8 @@ pub fn place(
         wrap(ctx, cache, p, top, &[]);
         let (left, right) = letters(p);
         if left < 0.0 {
-            top = below(gaps, (left, right), top, p.layout.height);
+            // (Not of its paragraph's own that go down along with it: it would never get past them.)
+            top = below(gaps.iter().filter(|g| g.at.is_none()), (left, right), top, p.layout.height);
             // What's in the way in the text isn't in the margin's.
             cap_gaps = &[];
         }
@@ -183,6 +184,14 @@ pub fn place(
     }
 }
 
+/// Places the drop cap in block `i` higher up than the paragraph it's beside, clear of `gaps`.
+pub fn place_cap(ctx: &mut Ctx, cache: &mut Cache, blocks: &mut [BlockBox], i: usize, top: f64, gaps: &[Gap]) {
+    if let BlockBox::Para(p) = &mut blocks[i] {
+        wrap(ctx, cache, p, top, gaps);
+        p.y = top;
+    }
+}
+
 /// How far down the text before block `i` goes, without the space after it.
 pub fn end_of(blocks: &[BlockBox], i: usize) -> f64 {
     placed_above(blocks, i).0
@@ -199,10 +208,61 @@ pub fn bottom_of(p: &ParaBox, i: usize) -> f64 {
     p.y + p.layout.lines[i].top + p.layout.lines[i].height
 }
 
+/// Where line `l` of a paragraph has text, from and to: more than one place where it goes on past something. A space
+/// at the end hangs past that.
+pub fn stretches(ctx: &mut Ctx, spec: &ParaSpec, l: &Line) -> Vec<(f64, f64)> {
+    let ends = l.splits.iter().copied().chain([l.frags.len()]);
+    let mut from = 0;
+    let mut out = Vec::new();
+    for to in ends {
+        let frags = &l.frags[std::mem::replace(&mut from, to)..to];
+        let last = frags.iter().map(|f| f.end).max();
+        let mut x = (f64::MAX, f64::MIN);
+        for f in frags {
+            let (mut a, mut b) = (f.x, f.x + f.width);
+            if let (FragKind::Text(s), true) = (&f.kind, Some(f.end) == last) {
+                let text = &spec.text[f.start as usize..f.end as usize];
+                let spaces = (text.len() - text.trim_end_matches(' ').len()) as f64 * ctx.text_width(*s, " ");
+                *(if f.rtl { &mut a } else { &mut b }) += if f.rtl { spaces } else { -spaces };
+            }
+            x = (x.0.min(a), x.1.max(b));
+        }
+        out.extend(Some(x).filter(|x| x.0 < x.1));
+    }
+    out
+}
+
 /// What a table that floats with its top at `y` puts in the way, down to `bottom`.
 pub fn around_table(t: &TableBox, y: f64, bottom: f64) -> Gap {
     let [above, right, below, left] = t.floats.as_deref().map_or([0.0; 4], |f| f.gaps);
     Gap { x: (t.x - left, t.x + t.width + right), y: (y - above, bottom + below), table: true, at: None, after: 0 }
+}
+
+/// Moves the rows of a table that goes on at `top`, from `from` down in it on, below what's in their way there, each as
+/// far as it has to go. The room ends at `bottom`.
+pub fn clear_rows(t: &mut TableBox, from: f64, top: f64, bottom: f64, gaps: &[Gap]) {
+    let Some(first) = t.rows.iter().position(|r| r.y + r.height > from + 0.01) else { return };
+    let across = t.across_at(from + 0.02);
+    for r in first..t.rows.len() {
+        let row = &t.rows[r];
+        let (at, height) = if r == first { (from.max(row.y), row.y + row.height - from.max(row.y)) } else { (row.y, row.height) };
+        let start = if r == first { top } else { t.y + at };
+        if start > bottom {
+            break;
+        }
+        // (One that's taller than the room is cut where that ends.)
+        let mut to = start;
+        while let Some(g) = gaps.iter().find(|g| g.meets(across, (to, (to + height).min(bottom)))) {
+            to = g.y.1;
+        }
+        let least = height.min(48.0);
+        if r == first && to + least > bottom {
+            to = below(gaps, across, start, least);
+        }
+        if to > t.y + at + 1e-6 {
+            t.move_rest(r, at, to - t.y);
+        }
+    }
 }
 
 /// Places text that isn't cut into pages: its blocks one under another, going around what floats in
@@ -343,6 +403,8 @@ pub struct Across {
     pub x: f64,
     pub most: f64,
     pub larger: bool,
+    /// Where its room ends in the flow.
+    pub bottom: f64,
 }
 
 /// Goes on with the text of a content control or a cell, `flow`, from `at` down in it, at the top of another
@@ -369,12 +431,16 @@ pub fn go_on_in(
         }
         (BlockBox::Preview { y, flow, .. }, BlockBox::Preview { flow: next, .. }) if inside => {
             let gaps: Vec<Gap> = gaps.iter().map(|g| g.down(-*y)).collect();
-            go_on_in(ctx, cache, flow, next, (at - *y, top - *y), column, &gaps);
+            go_on_in(ctx, cache, flow, next, (at - *y, top - *y), &Across { bottom: column.bottom - *y, ..*column }, &gaps);
         }
-        (BlockBox::Table(t), BlockBox::Table(next))
-            if inside && (t.spliced || t.x + t.width > column.most + 0.5 && (column.width < t.across - 0.5 || column.most == f64::MIN)) =>
-        {
-            t.go_on_as(ctx, cache, next, next.x + column.x - t.x, at - t.y, f64::MAX, column.larger);
+        (BlockBox::Table(t), BlockBox::Table(next)) if inside => {
+            let narrower = t.x + t.width > column.most + 0.5 && (column.width < t.across - 0.5 || column.most == f64::MIN);
+            if t.spliced || narrower {
+                t.go_on_as(ctx, cache, next, next.x + column.x - t.x, at - t.y, f64::MAX, column.larger);
+            }
+            if !gaps.is_empty() {
+                clear_rows(t, at - t.y, at, column.bottom, gaps);
+            }
         }
         _ => {}
     }

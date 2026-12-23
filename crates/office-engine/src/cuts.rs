@@ -717,7 +717,7 @@ impl TableBox {
             cell.parts.push((from, x, new.width));
             if cell.look.turn == 0 {
                 let at = from + m[0] - top;
-                let column = Across { width: (new.width - m[1] - m[3]).max(1.0), x: x - cell.x, most: f64::MIN, larger };
+                let column = Across { width: (new.width - m[1] - m[3]).max(1.0), x: x - cell.x, most: f64::MIN, larger, bottom: f64::MAX };
                 go_on_in(ctx, cache, &mut cell.content, &new.content, (at, at), &column, &[]);
                 if cell.row_span == 1 {
                     bottom = bottom.max(cell.y + cell.need());

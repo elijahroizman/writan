@@ -342,10 +342,11 @@ fn push_layer(out: &mut String, l: &Layer) {
     if l.tile > 0.0 {
         put(out, "%3Cpath d=%22^%22/%3E%3C/svg%3E') 0 0/~px ~px", &[w, h], &[d]);
     } else if l.soft > 0.0 {
-        // The outline drawn in by half of that far, then blurred out to it.
+        // The outline drawn in by half of that far, then blurred out to it. (Chromium prints a line at the edge of
+        // the box, where there's nothing left of it.)
         put(
             out,
-            "%3Cfilter id=%22f%22%3E%3CfeGaussianBlur stdDeviation=%22~%22/%3E%3C/filter%3E%3Cmask id=%22m%22%3E%3Cpath fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%22~%22 d=%22^%22/%3E%3C/mask%3E%3Cg filter=%22url(%23f)%22%3E%3Cpath mask=%22url(%23m)%22 fill=%22%23fff%22 d=%22^%22/%3E%3C/g%3E%3C/svg%3E') 0 0/~px ~px no-repeat",
+            "%3Cfilter id=%22f%22%3E%3CfeGaussianBlur stdDeviation=%22~%22/%3E%3C/filter%3E%3Cmask id=%22m%22%3E%3Cpath fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%22~%22 d=%22^%22/%3E%3C/mask%3E%3Cg filter=%22url(%23f)%22%3E%3Cpath mask=%22url(%23m)%22 fill=%22%23fff%22 d=%22^%22/%3E%3C/g%3E%3C/svg%3E') 0 0/~px ~px no-repeat;clip-path:inset(1px)",
             &[l.soft / 4.0, l.soft, w, h],
             &[d, d],
         );
@@ -724,6 +725,8 @@ mod tests {
             raise: 0.0,
             scale: 1.0,
             outline: false,
+            line: None,
+            stroke: None,
             shadows: Vec::new(),
             shadow: None,
             look: 0,
@@ -802,6 +805,6 @@ mod tests {
         "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;-webkit-mask:linear-gradient(0deg,rgba(0,0,0,0.5) 0%,rgba(0,0,0,0) 35%)\"></div>",
         "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%229%22 height=%229%22%3E",
         "%3Cfilter id=%22f%22%3E%3CfeGaussianBlur stdDeviation=%222%22/%3E%3C/filter%3E%3Cmask id=%22m%22%3E%3Cpath fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%228%22 d=%22M0 0L9 9Z%22/%3E%3C/mask%3E",
-        "%3Cg filter=%22url(%23f)%22%3E%3Cpath mask=%22url(%23m)%22 fill=%22%23fff%22 d=%22M0 0L9 9Z%22/%3E%3C/g%3E%3C/svg%3E') 0 0/9px 9px no-repeat\"></div>",
+        "%3Cg filter=%22url(%23f)%22%3E%3Cpath mask=%22url(%23m)%22 fill=%22%23fff%22 d=%22M0 0L9 9Z%22/%3E%3C/g%3E%3C/svg%3E') 0 0/9px 9px no-repeat;clip-path:inset(1px)\"></div>",
     );
 }

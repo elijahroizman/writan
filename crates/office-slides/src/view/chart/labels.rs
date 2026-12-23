@@ -42,6 +42,30 @@ pub(super) struct Point<'a> {
     pub share: Option<f64>,
 }
 
+/// What the fields of a label show. (Not a closure: that would keep number formats in the file Word
+/// always loads, where charts aren't.)
+pub(super) struct Fields<'a> {
+    point: &'a Point<'a>,
+    series: &'a str,
+    /// The formats of the value and the share.
+    code: &'a str,
+    percent: &'a str,
+    dates: DateSystem,
+}
+
+impl Fields<'_> {
+    pub fn shown(&self, kind: &str) -> Option<String> {
+        let format = |v: f64, code: &str| numfmt::format(&office_core::model::Value::Number(v), code, self.dates).text;
+        match kind {
+            "VALUE" | "YVALUE" => Some(format(self.point.value, self.code)),
+            "CATEGORYNAME" | "XVALUE" => self.point.category.map(str::to_string),
+            "PERCENTAGE" => self.point.share.map(|s| format(s, self.percent)),
+            "SERIESNAME" => Some(self.series.to_string()),
+            _ => None,
+        }
+    }
+}
+
 pub(super) struct Label {
     text: Block,
     /// Clockwise, in degrees.
@@ -98,28 +122,18 @@ impl<'a> Labels<'a> {
         let own_code = part("numFmt").filter(|f| f.attr("sourceLinked").and_then(office_core::units::parse_bool) != Some(true));
         let own_code = own_code.and_then(|f| f.attr("formatCode"));
         let code = own_code.or(self.points.get(&point.i).copied()).or(self.source.as_deref()).unwrap_or("General");
-        let format = |v: f64, code: &str| numfmt::format(&office_core::model::Value::Number(v), code, self.dates).text;
-        let percent = || {
-            let code = own_code.filter(|c| c.contains('%') && !shows("showVal")).unwrap_or("0%");
-            point.share.map(|s| format(s, code))
-        };
-        let field = |kind: &str| match kind {
-            "VALUE" | "YVALUE" => Some(format(point.value, code)),
-            "CATEGORYNAME" | "XVALUE" => point.category.map(str::to_string),
-            "PERCENTAGE" => percent(),
-            "SERIESNAME" => Some(self.name.to_string()),
-            _ => None,
-        };
+        let percent = own_code.filter(|c| c.contains('%') && !shows("showVal")).unwrap_or("0%");
+        let fields = Fields { point, series: self.name, code, percent, dates: self.dates };
         let style = match own {
             Some(own) => self.texts.style_over(ctx, self.all, own),
             None => self.style,
         };
         let rich = own.and_then(|l| l.path(ns::C, &["tx", "rich"]));
-        let mut runs = rich.map(|r| self.texts.runs(ctx, r, &[Some(self.all), own], &field)).unwrap_or_default();
+        let mut runs = rich.map(|r| self.texts.runs(ctx, r, &[Some(self.all), own], &fields)).unwrap_or_default();
         if runs.iter().all(|(t, _)| t.trim().is_empty()) {
             let shown =
                 [("showSerName", "SERIESNAME"), ("showCatName", "CATEGORYNAME"), ("showVal", "VALUE"), ("showPercent", "PERCENTAGE")];
-            let parts: Vec<String> = shown.iter().filter(|(flag, _)| shows(flag)).filter_map(|(_, kind)| field(kind)).collect();
+            let parts: Vec<String> = shown.iter().filter(|(flag, _)| shows(flag)).filter_map(|(_, kind)| fields.shown(kind)).collect();
             let separator = part("separator").map(Element::text).unwrap_or_else(|| ", ".into());
             runs = vec![(parts.join(&separator), style)];
         }

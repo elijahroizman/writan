@@ -362,12 +362,12 @@ impl Node {
                     s.push(*c);
                 }
             }
-            _ => self.each_child(&mut |c| c.push_text(s)),
+            _ => self.each_child(|c| c.push_text(s)),
         }
     }
 
     /// Calls `f` on each child, in reading order.
-    pub fn each_child(&self, f: &mut dyn FnMut(&Node)) {
+    fn each_child(&self, mut f: impl FnMut(&Node)) {
         match self {
             Node::Row(v) => v.iter().for_each(f),
             Node::Tok(_) | Node::Space(_) | Node::BigDelim { .. } | Node::Error(_) => {}

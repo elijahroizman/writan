@@ -4,7 +4,8 @@
 //! `scripts/engine.mjs` splits the module after it's built: whatever can only be reached through
 //! the functions below goes in the second file. Both share one memory, so nothing is copied
 //! between them. Calling a function that hasn't loaded would end the document, so the only way in
-//! is [`on_demand!`], which checks first.
+//! is [`on_demand!`], which checks first. A closure passed as `&dyn Fn` stays in the first file, with
+//! all it calls, so this code shouldn't have any that call much.
 //!
 //! Only layout and drawing belong here. What a command, undo, a save or someone else's edit does
 //! to the document must never depend on what has loaded: people editing together would end up with
@@ -19,11 +20,12 @@ use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::display::{r, Item};
 use office_engine::para::Ctx;
-use office_slides::view::{Graphics, ShapeArt};
+use office_slides::view::{Boxed, Graphics, ShapeArt};
 
 use super::border_art;
 use super::drawings::Shapes;
 use super::resolve::resolved_latex_spec;
+use super::vml;
 
 thread_local! {
     /// Whether the second file is here. Everywhere but in the app the code is all in one.
@@ -95,10 +97,27 @@ on_demand! {
         shapes.shape(ctx, part, story, shape, size, kept)
     }
 
-    /// The outline and fill of `shape`, a picture's say, drawn the way a slide's are.
-    fn outline(doc: &Document, ctx: &mut Ctx, part: &str, shape: &Element, w: f64, h: f64) -> Option<ShapeArt>, else None;
+    /// A shape in Word 2007's markup, in today's. Until then, one with nothing to show.
+    fn old_shape(shape: &Element, pict: &Element) -> Element, else Element::new(vml::WPS, "wsp");
     {
-        office_slides::view::paint_shape(doc, ctx, part, shape, w, h)
+        vml::shown(shape, pict).unwrap_or_else(|| Element::new(vml::WPS, "wsp"))
+    }
+
+    /// The outline and fill of `shape`, a picture's say, drawn the way a slide's are.
+    fn outline(doc: &Document, ctx: &mut Ctx, drawn: &mut Graphics, part: &str, shape: &Element, b: Boxed) -> Option<ShapeArt>, else None;
+    {
+        office_slides::view::paint_shape(doc, ctx, drawn, part, shape, b, None)
+    }
+
+    /// A picture that's more than a rectangle: cut to `shape`'s outline, with that one's effects and line.
+    fn cut_out(
+        doc: &Document, ctx: &mut Ctx, drawn: &mut Graphics, part: &str, shape: &Element, b: Boxed, picture: Item
+    ) -> Vec<Item>, else vec![picture];
+    {
+        // (Drawn as if it were what the shape is filled with.)
+        let Item::Image { media, crop, .. } = &picture else { return vec![picture] };
+        let art = office_slides::view::paint_shape(doc, ctx, drawn, part, shape, b, Some((media.clone(), *crop)));
+        art.map_or_else(|| vec![picture], |art| art.with(ctx, Vec::new()))
     }
 
     /// An equation laid out, from its LaTeX or its Office Math (`eq`). `None` without the math font too.
@@ -188,8 +207,10 @@ fn draws(el: &Element) -> bool {
     let this = match el.local.as_str() {
         "graphicData" => diagram::is_diagram(el),
         "wsp" | "wgp" | "wpc" | "chart" | "pict" | "object" | "oMath" | "oMathPara" => true,
-        // A picture's border.
+        // A picture's border, its shadow, or a shape it's cut to.
         "ln" => el.child(ns::A, "solidFill").is_some(),
+        "outerShdw" | "prstShdw" | "innerShdw" | "glow" | "softEdge" | "reflection" => el.in_ns(ns::A),
+        "prstGeom" => el.attr("prst").is_some_and(|p| p != "rect"),
         _ => false,
     };
     this || el.elements().any(draws)

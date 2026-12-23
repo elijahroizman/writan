@@ -332,7 +332,7 @@ fn used_styles(doc: &Document) -> Vec<String> {
         ids.extend(p.props.style.clone());
         ids.extend(p.runs().filter_map(|r| r.props.style.clone()));
     }
-    ids.sort();
+    office_core::sort::sort_by(&mut ids, Ord::cmp);
     ids.dedup();
     ids
 }

@@ -57,7 +57,10 @@ fn kind_of(el: &Element) -> Option<RevisionKind> {
 }
 
 fn revision(el: &Element, kind: RevisionKind) -> Revision {
-    let text = if kind == RevisionKind::Formatting { String::new() } else { deleted_text(el) };
+    let mut text = if kind == RevisionKind::Formatting { String::new() } else { deleted_text(el) };
+    if text.is_empty() && kind != RevisionKind::Formatting && crate::view::has_drawing(el) {
+        text = "Drawing".into();
+    }
     Revision {
         id: el.attr_ns(ns::W, "id").unwrap_or("").to_string(),
         kind,
@@ -74,6 +77,8 @@ pub(crate) fn deleted_text(el: &Element) -> String {
         match n {
             Node::Element(e) if e.in_ns(ns::W) && (e.local == "t" || e.local == "delText") => s.push_str(&e.text()),
             Node::Element(e) if e.is(ns::W, "tab") => s.push('\t'),
+            // Of a drawing's versions for newer and older Words, the first.
+            Node::Element(e) if e.local == "AlternateContent" => s.extend(e.elements().next().map(deleted_text)),
             Node::Element(e) => s.push_str(&deleted_text(e)),
             _ => {}
         }
@@ -229,6 +234,9 @@ fn list_paragraph(p: &Paragraph, path: &[u32], out: &mut Vec<Found>) {
             Inline::Raw { xml } => {
                 open = [None, None];
                 push_marks(xml, true, place(at, at + n), out);
+                let mut inside = Vec::new();
+                in_boxes(xml, &mut |content| box_marks(content, "", &mut inside));
+                out.extend(inside.into_iter().map(|revision| Found { revision, place: place(at, at + n), run: false }));
             }
             Inline::Text(r) => {
                 for (slot, kind, change) in
@@ -282,6 +290,68 @@ fn list_paragraph(p: &Paragraph, path: &[u32], out: &mut Vec<Found>) {
         }
         at += n;
     }
+}
+
+/// Calls `f` with the text of each text box in some markup: of its versions for newer and older Words,
+/// the first.
+fn in_boxes(el: &Element, f: &mut dyn FnMut(&Element)) {
+    if el.is(ns::W, "txbxContent") {
+        return f(el);
+    }
+    let most = if el.local == "AlternateContent" { 1 } else { usize::MAX };
+    el.elements().take(most).for_each(|e| in_boxes(e, f));
+}
+
+/// The revision marks in a text box's text, in order. `parent` is the name of the element around `el`.
+fn box_marks(el: &Element, parent: &str, out: &mut Vec<Revision>) {
+    for e in el.elements() {
+        if let Some(kind) = kind_of(e) {
+            let kind = match (&*el.local, parent) {
+                ("rPr", "pPr") if kind != RevisionKind::Formatting => RevisionKind::Paragraph,
+                ("trPr", _) if kind != RevisionKind::Formatting => RevisionKind::Row,
+                _ => kind,
+            };
+            let mut found = revision(e, kind);
+            if kind == RevisionKind::Row {
+                found.text = if e.is(ns::W, "ins") { "Inserted" } else { "Deleted" }.into();
+            }
+            out.push(found);
+            if kind == RevisionKind::Formatting {
+                continue;
+            }
+        }
+        if e.local == "AlternateContent" {
+            e.elements().take(1).for_each(|e| box_marks(e, &el.local, out));
+        } else {
+            box_marks(e, &el.local, out);
+        }
+    }
+}
+
+/// Accepts or rejects the changes in the text of the boxes in some markup, in every version of it. Counts
+/// those of the first.
+fn resolve_boxes(doc: &mut Document, part: &str, el: &mut Element, accept: bool, count: &mut usize) -> Result<()> {
+    if el.is(ns::W, "txbxContent") {
+        let mut marks = Vec::new();
+        box_marks(el, "", &mut marks);
+        if marks.is_empty() {
+            return Ok(());
+        }
+        let mut blocks = office_core::formats::docx::read_blocks_in(doc, part, el)?;
+        for_each_para(&mut blocks, &mut |p| *count += resolve_runs(p, accept, None));
+        resolve_blocks(doc, part, &mut blocks, accept, count)?;
+        if let Some(mut pkg) = doc.package.clone() {
+            let written = office_core::formats::docx::write_blocks(doc, &mut pkg, part, &blocks)?;
+            el.children = written.into_iter().map(Node::Element).collect();
+        }
+        return Ok(());
+    }
+    let versions = el.local == "AlternateContent";
+    for (k, e) in el.elements_mut().enumerate() {
+        let mut others = 0;
+        resolve_boxes(doc, part, e, accept, if versions && k > 0 { &mut others } else { count })?;
+    }
+    Ok(())
 }
 
 /// Revision marks in `el`: `el` itself if it's one, and formatting changes inside.
@@ -367,6 +437,7 @@ pub(crate) fn resolve_in(doc: &mut Document, story: StoryId, blocks: &mut Vec<Bl
             };
             crate::stories::related_part(doc, rel)?
         }
+        StoryId::Box(_) => None,
     };
     let result = if let Some(part) = part { resolve_blocks(doc, &part, blocks, accept, &mut count) } else { Ok(()) };
     if index.is_some() {
@@ -835,6 +906,11 @@ fn resolve_paragraph(doc: &mut Document, part: &str, p: &mut Paragraph, accept: 
             }
         }
     }
+    for i in &mut out {
+        if let Inline::Raw { xml } = i {
+            resolve_boxes(doc, part, xml, accept, count)?;
+        }
+    }
     p.content = out;
     Ok(())
 }
@@ -843,6 +919,9 @@ fn resolve_paragraph(doc: &mut Document, part: &str, p: &mut Paragraph, accept: 
 fn undelete(el: &Element) -> Element {
     let mut el = el.clone();
     fn walk(e: &mut Element) {
+        if e.local == "txbxContent" {
+            return;
+        }
         if e.in_ns(ns::W) {
             match e.local.as_str() {
                 "delText" => e.local = "t".into(),

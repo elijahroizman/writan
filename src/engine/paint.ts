@@ -312,7 +312,8 @@ function layerCss(it: Extract<PaintItem, { t: 'group' }>): string {
   }
   if (it.soft) {
     // The outline drawn in by half of that far, then blurred out to it.
-    return css + mask(it, `%3Cfilter id=%22f%22%3E%3CfeGaussianBlur stdDeviation=%22${n(it.soft / 4)}%22/%3E%3C/filter%3E%3Cmask id=%22m%22%3E%3Cpath fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%22${n(it.soft)}%22 d=%22${d}%22/%3E%3C/mask%3E%3Cg filter=%22url(%23f)%22%3E%3Cpath mask=%22url(%23m)%22 fill=%22%23fff%22 d=%22${d}%22/%3E%3C/g%3E`)
+    // (Chromium prints a line at the edge of the box, where there's nothing left of it.)
+    return css + mask(it, `%3Cfilter id=%22f%22%3E%3CfeGaussianBlur stdDeviation=%22${n(it.soft / 4)}%22/%3E%3C/filter%3E%3Cmask id=%22m%22%3E%3Cpath fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%22${n(it.soft)}%22 d=%22${d}%22/%3E%3C/mask%3E%3Cg filter=%22url(%23f)%22%3E%3Cpath mask=%22url(%23m)%22 fill=%22%23fff%22 d=%22${d}%22/%3E%3C/g%3E`) + ';clip-path:inset(1px)'
   }
   if (!it.sw) return `${css};clip-path:path('${esc(it.path)}')`
   return css + mask(it, `%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%22${n(it.sw)}%22${dashAttr(it.dash, '%22')} d=%22${esc(it.path)}%22/%3E`)

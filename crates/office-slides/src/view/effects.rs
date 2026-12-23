@@ -202,7 +202,19 @@ impl Effects {
             None => shape,
         };
         if let Some(s) = self.inner.as_ref().filter(|_| filled && !covered.is_empty()) {
-            body.extend(inner_shadow(s, &covered, b));
+            // Over the fill, and under the outline.
+            let mut lines = Vec::new();
+            for item in &mut body {
+                let Item::Path { x, y, d, fill: Some(_), stroke, sw, dash, ink } = item else { continue };
+                if let Some(stroke) = stroke.take() {
+                    let line = Item::Path { x: *x, y: *y, d: d.clone(), fill: None, stroke: Some(stroke), sw: *sw, dash, ink: *ink };
+                    lines.push(line);
+                    *sw = 0.0;
+                }
+            }
+            let at = body.iter().position(|i| matches!(i, Item::Path { fill: None, stroke: Some(_), .. })).unwrap_or(body.len());
+            body.splice(at..at, inner_shadow(s, &covered, b));
+            body.append(&mut lines);
         }
         let still = body.len();
         body.extend(text);

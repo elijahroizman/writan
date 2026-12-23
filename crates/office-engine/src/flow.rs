@@ -593,6 +593,18 @@ impl TableBox {
         (r_start, r_end.max(r_start))
     }
 
+    /// Where the rows at `y` down in it are across: a part of it that goes on in another column can be laid out for
+    /// that.
+    pub fn across_at(&self, y: f64) -> (f64, f64) {
+        let mut x = (f64::MAX, f64::MIN);
+        self.for_each_cell_in_y_range(y, y + 0.1, |c| {
+            let (left, width) = c.across(y);
+            x = (x.0.min(left), x.1.max(left + width));
+        });
+        let (left, right) = if x.0 < x.1 { x } else { (0.0, self.width) };
+        (self.x + left, self.x + right)
+    }
+
     /// Visits every cell that may overlap `[local_top, local_bottom]` in table-local y, in exact
     /// `self.cells` order (ascending row, then ascending col), including vertically merged cells
     /// (`row_span > 1`) that started above `local_top`.

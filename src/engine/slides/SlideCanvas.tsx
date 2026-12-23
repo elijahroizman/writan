@@ -14,6 +14,7 @@ import { isMac } from '../../lib/platform'
 import { spellingMenu } from '../../lib/spelling'
 import { useEngineSelector } from '../selector'
 import { useDarkPage } from '../pageColors'
+import { cursorFor, handlePlace, HANDLES, resized, turnedTo, type HandleName } from '../frame'
 import { usePhotos } from './photos'
 import type { Box, SlidesEngine } from './engine'
 import type { SlideSpelling } from './spelling'
@@ -21,9 +22,6 @@ import { slideWordAt, watchSlideSpelling } from './spelling'
 import './slides.css'
 
 export const SLIDES_CLIPBOARD = 'application/x-workspace-slides'
-
-const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const
-type HandleName = (typeof HANDLES)[number]
 
 interface Props {
   engine: SlidesEngine
@@ -238,11 +236,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
           setDrag({ ...d, next: resized(d.box, d.handle, p.x - d.x0, p.y - d.y0, ev.shiftKey || isPicture(engine, d.box.id)) })
           break
         case 'rotate': {
-          const cx = d.box.x + d.box.w / 2
-          const cy = d.box.y + d.box.h / 2
-          let rot = (Math.atan2(p.y - cy, p.x - cx) * 180) / Math.PI + 90
-          if (ev.shiftKey) rot = Math.round(rot / 15) * 15
-          setDrag({ ...d, rot: ((rot % 360) + 360) % 360 })
+          setDrag({ ...d, rot: turnedTo(d.box, p.x, p.y, ev.shiftKey) })
           break
         }
         case 'marquee':
@@ -721,55 +715,3 @@ function turned(b: { x: number; y: number; w: number; h: number; rot: number }, 
   return { x: b.x + b.w / 2 + dx * Math.cos(a) - dy * Math.sin(a), y: b.y + b.h / 2 + dx * Math.sin(a) + dy * Math.cos(a) }
 }
 
-/** A handle's place on a box `w` by `h`. */
-function handlePlace(h: HandleName, w: number, hh: number): React.CSSProperties {
-  const x = h.includes('w') ? 0 : h.includes('e') ? w : w / 2
-  const y = h.includes('n') ? 0 : h.includes('s') ? hh : hh / 2
-  return { left: x, top: y }
-}
-
-function cursorFor(h: HandleName, rot: number) {
-  const order: HandleName[] = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw']
-  const cursors = ['ns-resize', 'nesw-resize', 'ew-resize', 'nwse-resize']
-  const i = (order.indexOf(h) + Math.round(rot / 45) + 8) % 8
-  return cursors[i % 4]
-}
-
-/**
- * A box resized by dragging handle `h` by (`dx`, `dy`) slide pixels, measured along the box's
- * own (possibly rotated) axes; the opposite edge or corner stays put. `keep` keeps proportions.
- */
-function resized(b: Box, h: HandleName, dx: number, dy: number, keep: boolean): Box {
-  const a = (-b.rot * Math.PI) / 180
-  const lx = dx * Math.cos(a) - dy * Math.sin(a)
-  const ly = dx * Math.sin(a) + dy * Math.cos(a)
-  let w = b.w
-  let hh = b.h
-  if (h.includes('e')) w = b.w + lx
-  if (h.includes('w')) w = b.w - lx
-  if (h.includes('s')) hh = b.h + ly
-  if (h.includes('n')) hh = b.h - ly
-  w = Math.max(4, w)
-  hh = Math.max(4, hh)
-  if (keep && (h.length === 2 || keep)) {
-    const k = Math.max(w / b.w, hh / b.h)
-    if (h.length === 2) {
-      w = b.w * k
-      hh = b.h * k
-    }
-  }
-  // Keep the opposite corner fixed, in slide coordinates.
-  const fx = h.includes('w') ? 1 : h.includes('e') ? 0 : 0.5
-  const fy = h.includes('n') ? 1 : h.includes('s') ? 0 : 0.5
-  const rot = (b.rot * Math.PI) / 180
-  const anchor = (bw: number, bh: number, x: number, y: number) => {
-    const cx = x + bw / 2
-    const cy = y + bh / 2
-    const ox = fx * bw - bw / 2
-    const oy = fy * bh - bh / 2
-    return { x: cx + ox * Math.cos(rot) - oy * Math.sin(rot), y: cy + ox * Math.sin(rot) + oy * Math.cos(rot) }
-  }
-  const fixed = anchor(b.w, b.h, b.x, b.y)
-  const moved = anchor(w, hh, b.x, b.y)
-  return { ...b, x: b.x + fixed.x - moved.x, y: b.y + fixed.y - moved.y, w, h: hh }
-}
