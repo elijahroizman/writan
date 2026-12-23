@@ -228,6 +228,10 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   /** Goes up when drawn slide HTML is invalidated without changing slide revisions (late media or font load). */
   paintVersion = 0
 
+  protected get drawRevision() {
+    return this.slidesVersion
+  }
+
   private constructor(
     doc: SlidesDoc,
     release: () => void,

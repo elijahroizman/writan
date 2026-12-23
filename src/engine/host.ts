@@ -135,12 +135,24 @@ function usableFont(font: string) {
   return resolved
 }
 
-function requestFont(font: string): Promise<FontFace[]> {
+/** Loads the page's fonts that `font` names, and gives those that hadn't loaded yet. */
+async function requestFont(font: string): Promise<FontFace[]> {
   try {
-    return document.fonts.check(font) ? Promise.resolve([]) : document.fonts.load(font).catch(() => [])
+    const waiting = new Set([...document.fonts].filter((face) => face.status !== 'loaded'))
+    return (await document.fonts.load(font)).filter((face) => waiting.has(face))
   } catch {
-    return Promise.resolve([])
+    return []
   }
+}
+
+/**
+ * Whether what `ctx` measures now is what the page draws. Chromium's `check` says so when the
+ * computer has a font of the same name, as LibreOffice installs Carlito, though it draws with the
+ * page's. If the text needs that one, measuring has started loading it.
+ */
+function fontReady(font: string) {
+  ctx.measureText('x')
+  return document.fonts.check(font) && ![...document.fonts].some((face) => face.status === 'loading')
 }
 
 function setFont(font: string) {
@@ -150,6 +162,7 @@ function setFont(font: string) {
   current = font
   if (!requested.has(usable)) {
     rememberRequested(usable)
+    if (fontReady(usable)) return
     void requestFont(usable).then((faces) => {
       if (faces.length) fontsChanged()
     })

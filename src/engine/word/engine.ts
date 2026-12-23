@@ -230,6 +230,10 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     this.refresh(true)
   }
 
+  protected get drawRevision() {
+    return this.revision
+  }
+
   private constructor(
     doc: WordDoc,
     release: () => void,

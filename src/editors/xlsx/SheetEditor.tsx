@@ -186,7 +186,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   zoomRef.current = zoom
 
   useEffect(() => {
-    let revision = engine.revision
+    let revision = engine.editRevision
     let dirty = engine.state.dirty
     return engine.subscribe(() => {
       // Someone else's rows, columns or sheets moved the cell being typed in, or what it refers to.
@@ -206,8 +206,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           setEditing(text)
         }
       }
-      if (engine.revision !== revision || engine.state.dirty !== dirty) {
-        revision = engine.revision
+      if (engine.editRevision !== revision || engine.state.dirty !== dirty) {
+        revision = engine.editRevision
         dirty = engine.state.dirty
         markDirty(tab.id, dirty || !!(draft.current && draft.current.text !== draft.current.original))
       }
@@ -574,7 +574,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     () =>
       registerEditor(tab.id, {
         prepareSave: finishDraft,
-        getRevision: () => engine.revision,
+        getRevision: () => engine.editRevision,
         getBytes: async () => { finishDraft(); return engine.save() },
         exportCsv: () => engine.doc.exportCsv(),
         exportMarkdown: () => engine.doc.exportMarkdown(),

@@ -241,12 +241,12 @@ function DocxWorkbench({
   }, [editor, comments])
   useEffect(() => {
     if (!editor) return
-    let revision = editor.revision
+    let revision = editor.editRevision
     let last = editor.state.dirty || commentsChanged.current
     return editor.subscribe(() => {
       const next = editor.state.dirty || commentsChanged.current
-      if (editor.revision === revision && next === last) return
-      revision = editor.revision
+      if (editor.editRevision === revision && next === last) return
+      revision = editor.editRevision
       last = next
       useWorkspace.getState().markDirty(tab.id, next)
     })
@@ -330,7 +330,7 @@ function DocxWorkbench({
   useEffect(
     () =>
       registerEditor(tab.id, {
-        getRevision: () => `${editorRef.current?.revision}:${comments.getEditVersion()}`,
+        getRevision: () => `${editorRef.current?.editRevision}:${comments.getEditVersion()}`,
         wordPdfSnapshot: () => wordPdfSnapshot(editorRef.current),
         getBytes: async () => {
           const ed = editorRef.current
