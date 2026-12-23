@@ -581,9 +581,9 @@ fn put_notes(doc: &mut Document, part: String, paragraphs: Vec<Paragraph>) {
 }
 
 /// Part names for copies of slides `indexes`, with the speaker notes of each slide that has
-/// them stored under its copy's name. A copy of a slide without notes needs no name, and the
-/// copies' notes are their own however either slide's change.
-/// Names the copies' parts `seed`-wise (see [`free_part_in`]).
+/// them stored under its copy's name. The copies' notes are their own however either slide's
+/// change. A copy of a slide without notes only needs a name while shared, with a `seed` (see
+/// [`free_part_in`]).
 pub(crate) fn copy_notes_in(doc: &mut Document, indexes: &[usize], seed: Option<&str>) -> Vec<Option<String>> {
     let mut named = Vec::new();
     indexes
@@ -591,12 +591,14 @@ pub(crate) fn copy_notes_in(doc: &mut Document, indexes: &[usize], seed: Option<
         .map(|&i| {
             let mut paragraphs = notes(doc, i);
             paragraphs.iter_mut().for_each(drop_part_refs);
-            if paragraphs.is_empty() {
+            if paragraphs.is_empty() && seed.is_none() {
                 return None;
             }
             let part = free_part_in(doc, &named, seed);
             named.push(part.clone());
-            put_notes(doc, part.clone(), paragraphs);
+            if !paragraphs.is_empty() {
+                put_notes(doc, part.clone(), paragraphs);
+            }
             Some(part)
         })
         .collect()
