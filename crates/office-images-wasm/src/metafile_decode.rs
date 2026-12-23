@@ -72,7 +72,7 @@ fn convert_emf(data: &[u8]) -> Result<MetafileSvg, String> {
         .map_err(|e| format!("couldn't build SVG from EMF metafile: {e}"))?;
     let svg = svg.replace(" stroke=\"none\" stroke-width=\"0\" stroke-linecap=\"butt\" stroke-linejoin=\"miter\"", " stroke=\"none\"");
 
-    let svg = clip_images(&nest_clips(&svg)).into_owned();
+    let svg = pass_on_baselines(clip_images(&nest_clips(&svg)).into_owned());
 
     Ok(MetafileSvg { svg: svg.into_bytes(), width, height })
 }
@@ -131,6 +131,18 @@ fn clip_images(svg: &str) -> Cow<'_, str> {
     }
     out.push_str(rest);
     Cow::Owned(out)
+}
+
+/// `metafile-svg` says on the `<text>` that its position is the top of the letters, then places each
+/// letter in a `<tspan>`. WebKitGTK doesn't pass that on to them, so it drew the text a line too high,
+/// where a table cell's clip cuts it off.
+fn pass_on_baselines(mut svg: String) -> String {
+    if svg.contains("<tspan ") {
+        if let Some(open) = svg.find('>') {
+            svg.insert_str(open + 1, "<style>tspan{dominant-baseline:inherit}</style>");
+        }
+    }
+    svg
 }
 
 const EMR_COMMENT: u32 = 70;
@@ -737,6 +749,20 @@ mod tests {
         assert!(!svg.contains("<g clip-path"), "{svg}");
         assert!(svg.contains("<clipPath id=\"clip1\" clip-path=\"url(#clip0)\"><path"), "{svg}");
         assert_eq!(svg.matches("<clipPath").count(), svg.matches("</clipPath>").count());
+    }
+
+    /// `EMR_EXTTEXTOUTW` of "ab" at (5, 10), which is the top of its letters, 8 apart.
+    fn text() -> Vec<u8> {
+        let mut ints = vec![0, 0, 59, 39, 1, 0, 0, 5, 10, 2, 76, 0, 0, 0, 0, 0, 80];
+        ints.extend([i32::from(b'a') | i32::from(b'b') << 16, 8, 8]);
+        emf_record(*EMR_EXTTEXTOUT.end(), &ints)
+    }
+
+    #[test]
+    fn letters_placed_one_by_one_keep_the_texts_baseline() {
+        let svg = svg_of(&[text()]);
+        assert!(svg.contains("dominant-baseline=\"text-before-edge\"") && svg.contains("<tspan x=\"13\" y=\"10\">b</tspan>"), "{svg}");
+        assert!(svg.contains("<style>tspan{dominant-baseline:inherit}</style>"), "{svg}");
     }
 
     #[test]
