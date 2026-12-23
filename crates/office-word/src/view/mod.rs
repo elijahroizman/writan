@@ -7,6 +7,7 @@ mod agents;
 mod collab;
 mod commands;
 mod comments;
+mod drawings;
 pub mod extras;
 mod fields;
 mod fingerprint;
@@ -22,6 +23,7 @@ mod state;
 mod style_ref;
 mod toc;
 mod track;
+mod vml;
 
 use std::collections::HashMap;
 
@@ -189,6 +191,23 @@ impl PagePart {
     }
 }
 
+/// What a page's fields show, for [`PageFields`].
+struct Shown {
+    number: u32,
+    pages: u32,
+    section_pages: u32,
+    format: &'static str,
+    chapter: String,
+    styles: Vec<(String, String)>,
+}
+
+impl Shown {
+    fn fields(&self) -> PageFields<'_> {
+        let Shown { number, pages, section_pages, format, ref chapter, ref styles } = *self;
+        PageFields { page: number, pages, section_pages, format, chapter, styles }
+    }
+}
+
 impl Page {
     /// The page's own stretch: the first column of its section at the top.
     fn part(&self) -> PagePart {
@@ -272,6 +291,10 @@ pub struct WordView {
     pub(crate) styles: Styles,
     pub(crate) cache: Cache,
     pub(crate) specs: resolve::SpecCache,
+    /// The text boxes laid out for painting, until the next change.
+    boxes: drawings::BoxCache,
+    /// Charts and SmartArt as last drawn, until the fonts change: edits don't reach them.
+    drawn: office_slides::view::Graphics,
     pub(crate) story_cache: StoryCache,
     pub(crate) sections: Vec<SectionFlow>,
     pub(crate) pages: Vec<Page>,
@@ -849,6 +872,8 @@ impl WordView {
             styles: Styles::new(),
             cache: Cache::new(),
             specs: Default::default(),
+            boxes: Default::default(),
+            drawn: Default::default(),
             story_cache: StoryCache::default(),
             sections: Vec::new(),
             pages: Vec::new(),
@@ -1011,6 +1036,7 @@ impl WordView {
         }
         self.stale = false;
         self.revision += 1;
+        self.boxes.clear();
         self.settle_revisions();
         // Tests: every layout also checks the tracked changes' version against a fresh list.
         #[cfg(test)]
@@ -1256,6 +1282,7 @@ impl WordView {
                 None if uneven(&section) => {
                     same_pagination = false;
                     let mut f = flow::layout_from(&mut ctx, &mut self.cache, &mut r, &slice[..slice.len().min(1)], &[], first, width);
+                    f.may_float = text_floats::any(&f.blocks);
                     f.blocks.extend((1..slice.len() as u32).map(|k| BlockBox::Empty { path: Path::top(first + k), y: 0.0 }));
                     f
                 }
@@ -1335,6 +1362,8 @@ impl WordView {
             if floating {
                 self.settle_floats(host);
             }
+            // (On opening, columns of different widths learn of their drawings as the pages are cut.)
+            self.floating = self.sections.iter().any(|s| s.flow.may_float);
             self.pagination_version += 1;
         }
         let t_pages = timing::now();
@@ -1363,18 +1392,35 @@ impl WordView {
         };
         let at = *first + k as u32;
         let block = flow::layout_block(&mut ctx, &mut self.cache, &mut r, &body[at as usize], Path::top(at), width);
+        // (On opening, this is the first that's known of a block.)
+        flow.may_float |= text_floats::any(std::slice::from_ref(&block));
         std::mem::replace(&mut flow.blocks[k], block)
     }
 
-    /// Places block `k` of section `si` under the ones before it, or all its blocks; answers the
-    /// flow's height.
-    fn stack(&mut self, si: usize, k: Option<usize>) -> f64 {
-        let larger = !self.extras.adds_spacing;
-        let flow = &mut self.sections[si].flow;
-        match k {
-            Some(k) => flow::stack_block(&mut flow.blocks, k, larger),
-            None => flow.height = flow::restack(&mut flow.blocks, larger),
+    /// Places block `k` of section `si` under the ones before it, in a column that starts in block
+    /// `from`.
+    fn stack_block(&mut self, host: &mut dyn Measurer, si: usize, from: usize, k: usize) {
+        let WordView { sections, cache, measure, styles, extras, .. } = self;
+        let (flow, larger) = (&mut sections[si].flow, !extras.adds_spacing);
+        if flow.may_float {
+            let mut ctx = Ctx { host, measure, styles };
+            text_floats::place_block(&mut ctx, cache, &mut flow.blocks, from, k, larger);
+        } else {
+            flow::stack_block(&mut flow.blocks, k, larger);
         }
+    }
+
+    /// Places all of section `si`'s blocks one under another, and answers the flow's height.
+    fn stack(&mut self, si: usize) -> f64 {
+        let flow = &mut self.sections[si].flow;
+        flow.height = if flow.may_float {
+            // (Each was placed around the drawings in its column, which goes for all of them: with
+            // any, the pages are cut in full.)
+            let (y, after, _) = flow::placed_above(&flow.blocks, flow.blocks.len());
+            y + after
+        } else {
+            flow::restack(&mut flow.blocks, !self.extras.adds_spacing)
+        };
         flow.height
     }
 
@@ -1586,6 +1632,7 @@ impl WordView {
     /// A font finished loading: measure everything again.
     pub fn fonts_changed(&mut self) {
         self.measure.clear();
+        self.drawn = Default::default();
         self.cache.clear();
         self.specs.clear();
         self.story_cache.clear();
@@ -1633,6 +1680,7 @@ impl WordView {
 
     /// Lays out a header or footer with its fields as given. Says whether it has any.
     fn lay_story(&mut self, host: &mut dyn Measurer, story: usize, width: f64, fields: PageFields) -> Option<(FlowLayout, bool)> {
+        let room = self.story_room(width);
         let WordView { doc, extras, measure, styles, cache, specs, .. } = self;
         let blocks = word(doc)?.headers.get(story)?.blocks.as_slice();
         let labels = HashMap::new();
@@ -1646,7 +1694,7 @@ impl WordView {
             fields: Some(fields),
             note: None,
             grid: None,
-            page: None,
+            page: room,
             specs,
         };
         Some((flow::layout(&mut ctx, cache, &mut r, blocks, &[], width), blocks_have_page_fields(blocks)))
@@ -1660,13 +1708,34 @@ impl WordView {
         (p.shown, crate::numbering::FORMATS.into_iter().find(|f| *f == format).unwrap_or("decimal"))
     }
 
+    /// The page around a header or footer `width` wide, for drawings placed from its edges.
+    fn story_room(&self, width: f64) -> Option<floats::PageRoom> {
+        let section = self.sections.iter().map(|s| &s.section).find(|s| emu_px(s.text_width()).max(24.0) == width)?;
+        Some(floats::PageRoom { columns: false, ..floats::PageRoom::of(section, false) })
+    }
+
+    /// What fields show on a page: in header or footer `story`, or the body.
+    fn shown_on(&self, page: usize, story: Option<usize>) -> Shown {
+        let (number, format) = self.page_shown(page);
+        let section = self.pages[page.min(self.pages.len() - 1)].section;
+        // Pages are in the order of their sections.
+        let from = self.pages.partition_point(|p| p.last_part().section < section);
+        let to = self.pages.partition_point(|p| p.section <= section);
+        Shown {
+            number,
+            pages: self.pages.len() as u32,
+            section_pages: (to - from) as u32,
+            format,
+            chapter: self.chapter(page).unwrap_or_default(),
+            styles: story.map(|s| self.style_refs(s, page)).unwrap_or_default(),
+        }
+    }
+
     /// A header or footer laid out for a page (its fields show that page's number).
     /// Static headers/footers (no page fields) reuse the cached `FlowLayout` across all pages.
     pub(crate) fn story_flow(&mut self, host: &mut dyn Measurer, story: usize, page: usize) -> Option<std::sync::Arc<FlowLayout>> {
         let p = self.pages.get(page)?;
         let width = emu_px(self.sections[p.section].section.text_width()).max(24.0);
-        let (number, format) = self.page_shown(page);
-        let section = p.section;
         let key = (story, width.to_bits());
         let tick = self.story_cache.next_tick();
         if let Some(entry) = self.story_cache.headers.get_mut(&key) {
@@ -1675,17 +1744,8 @@ impl WordView {
                 return Some(flow.clone());
             }
         }
-        let style_refs = self.style_refs(story, page);
-        let chapter = self.chapter(page).unwrap_or_default();
-        let fields = PageFields {
-            page: number,
-            pages: self.pages.len() as u32,
-            section_pages: self.pages.iter().filter(|p| p.parts().any(|part| part.section == section)).count() as u32,
-            format,
-            chapter: &chapter,
-            styles: &style_refs,
-        };
-        let (flow, dynamic) = self.lay_story(host, story, width, fields)?;
+        let shown = self.shown_on(page, Some(story));
+        let (flow, dynamic) = self.lay_story(host, story, width, shown.fields())?;
         let flow = std::sync::Arc::new(flow);
         if !dynamic {
             self.story_cache.insert_header(key, flow.height, Some(flow.clone()));
@@ -1736,7 +1796,7 @@ impl WordView {
 
     /// Draws a stack of notes one after another from its top down, under a separator line: a
     /// short one, or one across the column when the first continues a note from the page before.
-    fn paint_notes(&mut self, host: &mut dyn Measurer, stack: &NoteStack, out: &mut Vec<Item>) {
+    fn paint_notes(&mut self, host: &mut dyn Measurer, page: usize, stack: &NoteStack, out: &mut Vec<Item>) {
         let Some(first) = stack.notes.first() else { return };
         let (x, width, mut y) = (stack.x, stack.width, stack.y);
         let flows: Vec<(NoteSlice, std::sync::Arc<CachedNote>)> =
@@ -1753,10 +1813,13 @@ impl WordView {
             dash: "solid",
         });
         let links = |_: &Path, _: u32| None;
-        let WordView { doc, measure, styles, specs, .. } = self;
+        let shown = self.shown_on(page, None);
+        let fields = shown.fields();
+        let WordView { doc, measure, styles, specs, extras, cache, boxes, drawn, .. } = self;
         for (slice, cached) in flows {
             let blocks = word(doc).and_then(|w| w.notes.get(slice.note)).map(|n| n.blocks.as_slice()).unwrap_or(&[]);
-            let mut objects = NoteObjects { blocks };
+            let mut shapes = drawings::Shapes { doc, extras, cache, specs, boxes, drawn, page, fields };
+            let mut objects = PageObjects { doc, story: StoryId::Note(slice.note), part: None, shapes: &mut shapes };
             let mut ctx = Ctx { host, measure, styles };
             display::paint_flow(
                 &mut ctx,
@@ -1793,14 +1856,26 @@ impl WordView {
         let Some(p) = self.pages.get(page).cloned() else { return PagePaint { width: 0.0, height: 0.0, items: Vec::new() } };
         let mut items = Vec::new();
         let editing_story = matches!(self.story, StoryId::Story(_));
+        let section = &self.sections[p.section].section.clone();
+        let shown = self.shown_on(page, None);
         // Headers and footers, dimmed while the body is edited, as Word shows them.
         for story in [p.header, p.footer].into_iter().flatten() {
             let Some(flow) = self.story_flow(host, story, page) else { continue };
             let (x, y) = self.story_origin(page, story, flow.height);
             let mut out = Vec::new();
-            let mut objects = PageObjects { doc: &self.doc, story: StoryId::Story(story) };
             let links = |_: &Path, _: u32| None;
-            let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
+            // (Asked for by its boxes too, which the flow doesn't hold.)
+            let shown = self.shown_on(page, Some(story));
+            let fields = shown.fields();
+            let WordView { doc, extras, cache, specs, boxes, drawn, measure, styles, .. } = &mut *self;
+            let mut shapes = drawings::Shapes { doc, extras, cache, specs, boxes, drawn, page, fields };
+            let mut ctx = Ctx { host, measure, styles };
+            let blocks = word(doc).and_then(|w| w.headers.get(story)).map_or(&[][..], |s| &s.blocks);
+            let mut floating = drawings::Floating::new(&mut shapes, &p, section, None, StoryId::Story(story));
+            floating.collect(&mut ctx, blocks, &flow, (x, y), (f64::MIN, f64::MAX));
+            let (behind, over) = floating.layers();
+            out.extend(behind);
+            let mut objects = PageObjects { doc, story: StoryId::Story(story), part: None, shapes: &mut shapes };
             display::paint_flow(
                 &mut ctx,
                 &flow,
@@ -1809,6 +1884,7 @@ impl WordView {
                 (f64::MIN, f64::MAX),
                 &mut display::Sink { objects: &mut objects, links: &links, out: &mut out },
             );
+            out.extend(over);
             if !self.specs.hide_markup {
                 change_bars(self.blocks(StoryId::Story(story)), &flow, x - 12.0, y, (f64::MIN, f64::MAX), &mut out);
             }
@@ -1825,17 +1901,28 @@ impl WordView {
                 items: out,
             });
         }
-        let blocks = match &self.doc.body {
+        let hide_markup = self.specs.hide_markup;
+        let fields = shown.fields();
+        let WordView { doc, extras, cache, specs, boxes, drawn, measure, styles, sections, .. } = &mut *self;
+        let blocks = match &doc.body {
             Body::Flow { blocks } => blocks.as_slice(),
             _ => &[],
         };
         let links = |path: &Path, offset: u32| link_at(blocks, path, offset);
-        let mut objects = PageObjects { doc: &self.doc, story: StoryId::Body };
-        let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
+        let mut ctx = Ctx { host, measure, styles };
+        let mut shapes = drawings::Shapes { doc, extras, cache, specs, boxes, drawn, page, fields };
         let mut foreground = Vec::new();
         for part in p.parts() {
-            let sf = &self.sections[part.section];
-            paint_floating(&mut ctx, &self.doc, (&p, &part), blocks, sf, &mut items, &mut foreground);
+            let sf = &sections[part.section];
+            let mut floating = drawings::Floating::new(&mut shapes, &p, &sf.section, Some(&part), StoryId::Body);
+            floating.collect(&mut ctx, blocks, &sf.flow, (part.body_x, part.body_y - part.top), (part.top, part.bottom));
+            if let Some((y, height)) = part.repeat {
+                floating.collect(&mut ctx, blocks, &sf.flow, (part.body_x, part.body_y - height - y), (y, y + height));
+            }
+            let (behind, over) = floating.layers();
+            items.extend(behind);
+            foreground.extend(over);
+            let mut objects = PageObjects { doc, story: StoryId::Body, part: None, shapes: &mut shapes };
             if let Some((y, height)) = part.repeat {
                 // (Not the flow: a table that floats anchored to this one shows only once.)
                 let at = sf.flow.blocks.partition_point(|b| b.bottom_y() <= y + 0.01);
@@ -1854,7 +1941,7 @@ impl WordView {
                 (part.top, part.bottom),
                 &mut display::Sink { objects: &mut objects, links: &links, out: &mut items },
             );
-            if !self.specs.hide_markup {
+            if !hide_markup {
                 // Word's change bars: a line in the margin beside each line with a tracked change.
                 change_bars(blocks, &sf.flow, part.body_x - 12.0, part.body_y - part.top, (part.top, part.bottom), &mut items);
             }
@@ -1863,7 +1950,7 @@ impl WordView {
         items.extend(foreground);
         self.paint_line_numbers(host, page, &mut items);
         for stack in note_stacks(&p) {
-            self.paint_notes(host, &stack, &mut items);
+            self.paint_notes(host, page, &stack, &mut items);
         }
         if let Some((lines, front)) = self.page_borders(page) {
             if front {
@@ -2855,12 +2942,15 @@ fn link_at(blocks: &[Block], path: &Path, offset: u32) -> Option<String> {
 }
 
 /// Draws pictures in Word text.
-struct PageObjects<'a> {
+struct PageObjects<'a, 'b> {
     doc: &'a Document,
     story: StoryId,
+    /// The part the markup is in, when that isn't the story's own: a text box's.
+    part: Option<String>,
+    shapes: &'a mut drawings::Shapes<'b>,
 }
 
-impl Objects for PageObjects<'_> {
+impl Objects for PageObjects<'_, '_> {
     fn object(&mut self, ctx: &mut Ctx, para: &Path, inline: u32, (x, y, w, h): display::Rect, out: &mut Vec<Item>) {
         let blocks: &[Block] = match self.story {
             StoryId::Body => match &self.doc.body {
@@ -2871,7 +2961,10 @@ impl Objects for PageObjects<'_> {
                 Some(s) => &s.blocks,
                 None => return,
             },
-            StoryId::Note(_) => return,
+            StoryId::Note(i) => match word(self.doc).and_then(|w| w.notes.get(i)) {
+                Some(n) => &n.blocks,
+                None => return,
+            },
         };
         let Some(p) = pos::para(blocks, para) else { return };
         if let Some(Inline::Raw { xml }) = p.content.get(inline as usize) {
@@ -2880,7 +2973,7 @@ impl Objects for PageObjects<'_> {
                 out.push(math::paint(ctx, key, &l, &math::color(xml), (x, y, w, h), Some(id)));
                 return;
             }
-            self.diagram(ctx, xml, (x, y, w, h), out);
+            self.drawing(ctx, xml, true, (x, y, w, h), out);
             return;
         }
         let Some(Inline::Image(img)) = p.content.get(inline as usize) else { return };
@@ -2897,20 +2990,17 @@ impl Objects for PageObjects<'_> {
             out.push(math::paint(ctx, key, &l, &math::color(xml), rect, None));
             return;
         }
-        self.diagram(ctx, xml, rect, out);
+        // A text box's blocks are read for the moment: its markup isn't the document's own.
+        self.drawing(ctx, xml, false, rect, out);
     }
 }
 
-impl PageObjects<'_> {
-    /// A run holding an inline SmartArt diagram, drawn in `rect`.
-    fn diagram(&self, ctx: &mut Ctx, xml: &office_core::xml::Element, (x, y, w, h): display::Rect, out: &mut Vec<Item>) {
-        let part = match self.story {
-            StoryId::Body => self.doc.package.as_ref().and_then(|p| p.main_part().ok()),
-            StoryId::Story(i) => word(self.doc).and_then(|w| w.headers.get(i)).map(|s| s.part.clone()),
-            StoryId::Note(_) => None,
-        };
-        if let (Some((data, cx, cy)), Some(part)) = (resolve::inline_diagram(xml), part) {
-            out.push(diagram_item(on_demand::diagram(self.doc, ctx, &part, data, (cx, cy), w, h), x, y, w, h));
+impl PageObjects<'_, '_> {
+    /// A run holding a drawing in the text, drawn in `rect`.
+    fn drawing(&mut self, ctx: &mut Ctx, xml: &office_core::xml::Element, kept: bool, rect: display::Rect, out: &mut Vec<Item>) {
+        let part = self.part.clone().or_else(|| drawings::story_part(self.doc, self.story));
+        if let Some(part) = part {
+            self.shapes.inline(ctx, &part, xml, kept, rect, out);
         }
     }
 }
@@ -2920,132 +3010,9 @@ fn diagram_item(items: Vec<Item>, x: f64, y: f64, w: f64, h: f64) -> Item {
     Item::Group { x, y, w: display::r(w), h: display::r(h), rot: 0.0, fh: false, fv: false, clip: false, id: None, items }
 }
 
-/// Draws pictures in a footnote's text.
-struct NoteObjects<'a> {
-    blocks: &'a [Block],
-}
-
-impl Objects for NoteObjects<'_> {
-    fn object(&mut self, ctx: &mut Ctx, para: &Path, inline: u32, rect: display::Rect, out: &mut Vec<Item>) {
-        paint_image(ctx, self.blocks, para, inline, rect, out);
-    }
-
-    fn preview_image(&mut self, img: &office_core::model::Image, (x, y, w, h): display::Rect, out: &mut Vec<Item>) {
-        out.push(Item::Image { x, y, w, h, media: img.media.clone(), crop: image_crop(img), id: None });
-    }
-
-    fn preview_raw(&mut self, ctx: &mut Ctx, xml: &office_core::xml::Element, rect: display::Rect, out: &mut Vec<Item>) {
-        if let Some((key, l)) = math::layout_keyed(xml) {
-            out.push(math::paint(ctx, key, &l, &math::color(xml), rect, None));
-        }
-    }
-}
-
-fn paint_image(ctx: &mut Ctx, blocks: &[Block], para: &Path, inline: u32, (x, y, w, h): display::Rect, out: &mut Vec<Item>) {
-    let Some(p) = pos::para(blocks, para) else { return };
-    let id = format!("{}:{}", para.0.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("."), inline);
-    match p.content.get(inline as usize) {
-        Some(Inline::Image(img)) => {
-            out.push(Item::Image { x, y, w, h, media: img.media.clone(), crop: image_crop(img), id: Some(id) });
-        }
-        Some(Inline::Raw { xml }) => {
-            if let Some((key, l)) = math::layout_keyed(xml) {
-                out.push(math::paint(ctx, key, &l, &math::color(xml), (x, y, w, h), Some(id)));
-            }
-        }
-        _ => {}
-    }
-}
-
 /// A picture's crop (`a:srcRect`), as shares of its size cut from each side.
 pub fn image_crop(img: &office_core::model::Image) -> Option<[f64; 4]> {
     office_core::formats::dml::read_src_rect(img.origin.get()?).filter(|c| c.iter().any(|x| *x != 0.0))
-}
-
-/// Pictures and SmartArt diagrams anchored to the page rather than sitting in the text
-/// (`wp:anchor`). Word places drawings marked behindDoc under the text. The other
-/// drawings go over it. Text does not wrap around either kind here.
-fn paint_floating(
-    ctx: &mut Ctx,
-    doc: &Document,
-    (page, part): (&Page, &PagePart),
-    blocks: &[Block],
-    SectionFlow { section, flow, .. }: &SectionFlow,
-    background: &mut Vec<Item>,
-    foreground: &mut Vec<Item>,
-) {
-    let Some(pkg) = &doc.package else { return };
-    let Ok(main) = pkg.main_part() else { return };
-    let Ok(rels) = pkg.rels(&main) else { return };
-    // From the left, and how wide: the section's text, and its column of it.
-    let columns = section.column_boxes();
-    let (across, column) = columns.get(part.column as usize).map_or((0.0, 0.0), |c| (emu_px(c.0), emu_px(c.1)));
-    let text = (part.body_x - across, page.width - 2.0 * (part.body_x - across));
-    let column = if columns.len() > 1 { (part.body_x, column) } else { text };
-    let start = flow.blocks.partition_point(|b| b.bottom_y() <= part.top - 0.01);
-    for b in &flow.blocks[start..] {
-        if b.top_y() >= part.bottom - 0.01 {
-            break;
-        }
-        let BlockBox::Para(pb) = b else { continue };
-        let top = pb.y;
-        // Drawn on the page where its paragraph starts, not on every page the paragraph reaches.
-        if top < part.top - 0.01 {
-            continue;
-        }
-        let Some(p) = pos::para(blocks, &pb.path) else { continue };
-        for inline in &p.content {
-            let Inline::Raw { xml } = inline else { continue };
-            let Some(anchor) = xml.descendant(ns::WP, "anchor") else { continue };
-            let diagram = anchor.path(ns::A, &["graphic", "graphicData"]).filter(|d| office_core::formats::diagram::is_diagram(d));
-            let media = || {
-                let rid = anchor.descendant(ns::A, "blip")?.attr_ns(ns::R, "embed")?;
-                pkg.target(&main, rels.get(rid)?)
-            };
-            let media = if diagram.is_some() { None } else { media() };
-            if diagram.is_none() && media.is_none() {
-                continue;
-            }
-            let extent = anchor.child(ns::WP, "extent");
-            let size = |k: &str| extent.and_then(|e| e.attr(k)).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 9525.0;
-            let (w, h) = (size("cx"), size("cy"));
-            let offset = |axis: &str| -> f64 {
-                let Some(pos) = anchor.child(ns::WP, axis) else { return 0.0 };
-                let from = pos.attr("relativeFrom").unwrap_or("column");
-                let off = pos.child(ns::WP, "posOffset").map(|o| o.text().trim().parse::<f64>().unwrap_or(0.0) / 9525.0);
-                let align = pos.child(ns::WP, "align").map(|a| a.text());
-                let horizontal = axis == "positionH";
-                let (origin, extent) = match (from, horizontal) {
-                    ("page", true) => (0.0, page.width),
-                    ("page", false) => (0.0, page.height),
-                    ("margin", true) => text,
-                    ("margin", false) => (page.body_y, page.height - page.body_y * 2.0),
-                    (_, false) => (part.body_y + top - part.top, 0.0),
-                    _ => column,
-                };
-                let size = if horizontal { w } else { h };
-                match align.as_deref() {
-                    Some("center") => origin + (extent - size) / 2.0,
-                    Some("right" | "bottom" | "outside") => origin + extent - size,
-                    Some(_) => origin,
-                    None => origin + off.unwrap_or(0.0),
-                }
-            };
-            let (x, y) = (display::r(offset("positionH")), display::r(offset("positionV")));
-            let out = match anchor.attr("behindDoc") {
-                Some("1" | "true" | "on") => &mut *background,
-                _ => &mut *foreground,
-            };
-            if let Some(data) = diagram {
-                let emu = |k: &str| office_core::units::Emu(extent.and_then(|e| e.attr(k)).and_then(|v| v.parse().ok()).unwrap_or(0));
-                out.push(diagram_item(on_demand::diagram(doc, ctx, &main, data, (emu("cx"), emu("cy")), w, h), x, y, w, h));
-                continue;
-            }
-            let Some(media) = media else { continue };
-            let crop = office_core::formats::dml::read_src_rect(anchor);
-            out.push(Item::Image { x, y, w: display::r(w), h: display::r(h), media, crop, id: None });
-        }
-    }
 }
 
 /// The width a section's text is laid out across: its column's. With columns of different
@@ -3246,6 +3213,8 @@ mod timing {
 
 #[cfg(test)]
 mod columns_tests;
+#[cfg(test)]
+mod drawing_tests;
 #[cfg(test)]
 mod layout_tests;
 #[cfg(test)]

@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use office_core::drawing::{Color, Fill, Line, Rgb, Xfrm};
+use office_core::drawing::{Color, Fill, Line, Rgb, Rgba, Xfrm};
 use office_core::formats::common::from_media_ref;
 use office_core::model::{Document, Frame, FrameContent, Slide, Table};
 use office_core::opc::Package;
@@ -18,6 +18,7 @@ use super::art::{Art, ArtSet};
 use super::blip::{self, Found, Owner, Picture};
 use super::effects::{self, Drawn, Effects};
 use super::fills::{self, Area, Outline, Rich};
+use super::graphics::Graphics;
 use super::heads::{self, Heads};
 use super::letters::{self, Ink, Lines, Looks};
 use super::outline;
@@ -133,7 +134,7 @@ pub struct Drawer<'a, 'b, 'c> {
     pub tables: &'a TableStyles,
     pub ctx: &'b mut Ctx<'c>,
     pub cache: &'b mut flow::Cache,
-    pub(super) graphics: &'b mut super::graphics::Graphics,
+    pub(super) graphics: &'b mut Graphics,
     /// The frame and paragraph the caret is in while editing: an empty paragraph there shows its
     /// bullet, as PowerPoint does.
     pub caret: Option<(u32, u32)>,
@@ -877,14 +878,14 @@ fn object_preview(pkg: &Package, part: &str, frame: &Element) -> Option<String> 
 pub fn paint_diagram(
     doc: &Document,
     ctx: &mut Ctx,
+    graphics: &mut Graphics,
     part: &str,
     graphic_data: &Element,
     size: (office_core::units::Emu, office_core::units::Emu),
-    w: f64,
-    h: f64,
+    (w, h): (f64, f64),
 ) -> Vec<Item> {
     let Some(pkg) = doc.package.as_ref() else { return Vec::new() };
-    let frames = office_core::formats::pptx::diagram_frames(pkg, part, graphic_data, size);
+    let frames = graphics.diagram(pkg, part, graphic_data, size);
     let mut out = Vec::new();
     if frames.is_empty() {
         return out;
@@ -892,7 +893,7 @@ pub fn paint_diagram(
     let (art, tables, mut cache) = (ArtSet { parts: Default::default() }, TableStyles::default(), flow::Cache::new());
     let slide = Slide::default();
     let sctx = SlideCtx::new(doc, &art, &slide);
-    let mut d = Drawer { doc, art: &art, tables: &tables, ctx, cache: &mut cache, graphics: &mut Default::default(), caret: None };
+    let mut d = Drawer { doc, art: &art, tables: &tables, ctx, cache: &mut cache, graphics, caret: None };
     let drawing = office_core::formats::diagram::drawing_part(pkg, part, graphic_data);
     d.diagram(&sctx, drawing.as_deref(), &frames, size, &Boxed { w, h, ..Default::default() }, &mut out);
     out
@@ -969,6 +970,57 @@ pub(super) fn rich_stroke(
         out.push(Item::Layer(Box::new(Layer { path: Some(outline::write(&heads, -left, -top)), ..at })));
     }
     out
+}
+
+/// Draws the chart in `target`, a part of `doc`'s package, `w` by `h` pixels big at the origin.
+/// `has_picture` says the document has a picture of it to fall back on. For documents other than
+/// presentations.
+pub fn paint_chart(
+    doc: &Document,
+    ctx: &mut Ctx,
+    graphics: &mut Graphics,
+    target: &str,
+    has_picture: bool,
+    w: f64,
+    h: f64,
+) -> Option<Item> {
+    let (art, slide) = (ArtSet { parts: Default::default() }, Slide::default());
+    let sctx = SlideCtx::new(doc, &art, &slide);
+    let b = Boxed { w, h, ..Default::default() };
+    graphics.chart(&sctx, target, &[], has_picture, b, || super::chart::draw(ctx, doc, &sctx.paint, target, &[], has_picture, b))
+}
+
+/// A shape drawn on its own: its outline and fill at the origin, and what its text needs.
+pub struct ShapeArt {
+    pub items: Vec<Item>,
+    /// Where text goes: left, top, right, bottom, before the text's own insets.
+    pub text_rect: (f64, f64, f64, f64),
+    /// The color the shape's style gives text that has none of its own.
+    pub text_color: Option<Rgba>,
+    /// The outline's, in pixels: 0 without one.
+    pub line_width: f64,
+}
+
+/// Draws `shape` (a `p:sp` or `p:cxnSp` in `part` of `doc`'s package), `w` by `h` pixels big, without its text. For documents
+/// other than presentations, whose shapes say how they look the way a slide's do.
+pub fn paint_shape(doc: &Document, ctx: &mut Ctx, part: &str, shape: &Element, w: f64, h: f64) -> Option<ShapeArt> {
+    let frame = office_core::formats::pptx::shape_frame(doc.package.as_ref()?, part, shape)?;
+    let (art, tables, mut cache) = (ArtSet { parts: Default::default() }, TableStyles::default(), flow::Cache::new());
+    let slide = Slide::default();
+    let sctx = SlideCtx::new(doc, &art, &slide);
+    let mut d = Drawer { doc, art: &art, tables: &tables, ctx, cache: &mut cache, graphics: &mut Default::default(), caret: None };
+    let b = Boxed { w, h, ..Default::default() };
+    let look = d.look_with(&sctx.paint, &frame, &text::cascade_with(doc, None, None, &frame));
+    let mut items = Vec::new();
+    let connector = matches!(frame.content, FrameContent::Shape { connector: true, .. });
+    let found = look.rich_fill.as_ref().and_then(|rich| d.found(rich, Some(part), None));
+    let rect = d.outline(&frame, &b, &look, connector, found, &mut items);
+    Some(ShapeArt {
+        items,
+        text_rect: rect.unwrap_or_else(|| d.text_rect(&frame, &b)),
+        text_color: look.text_color.map(|c| sctx.paint.color(&c)),
+        line_width: look.line.map_or(0.0, |l| l.1),
+    })
 }
 
 /// Moves a drawn item (and, for a group, nothing inside it: children are relative).

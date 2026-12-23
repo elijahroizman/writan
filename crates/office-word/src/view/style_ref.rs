@@ -63,27 +63,33 @@ pub(super) fn number(instr: &str, n: u32, format: &str) -> String {
     format_number(n, number_format(instr).unwrap_or(format))
 }
 
-/// Every field instruction in some blocks.
+/// Every field instruction in some blocks, and in the text boxes in them.
 fn instructions(blocks: &[Block], out: &mut Vec<String>) {
+    fn along<'a>(content: impl Iterator<Item = &'a Element>, out: &mut Vec<String>) {
+        let mut open: Vec<String> = Vec::new();
+        for xml in content {
+            match raw_show(xml) {
+                RawShow::FieldBegin => open.push(String::new()),
+                RawShow::FieldInstr(s) => open.last_mut().into_iter().for_each(|f| f.push_str(&s)),
+                RawShow::FieldEnd => out.extend(open.pop()),
+                _ => inside(xml, out),
+            }
+        }
+    }
     fn inside(el: &Element, out: &mut Vec<String>) {
         if let Some(instr) = el.attr_ns(ns::W, "instr").filter(|_| el.is(ns::W, "fldSimple")) {
             out.push(instr.to_string());
         }
-        el.elements().for_each(|e| inside(e, out));
+        if el.is(ns::W, "p") {
+            along(el.elements(), out);
+        } else {
+            el.elements().for_each(|e| inside(e, out));
+        }
     }
     for b in blocks {
         match b {
             Block::Paragraph(p) => {
-                let mut open: Vec<String> = Vec::new();
-                for inline in &p.content {
-                    let Inline::Raw { xml } = inline else { continue };
-                    match raw_show(xml) {
-                        RawShow::FieldBegin => open.push(String::new()),
-                        RawShow::FieldInstr(s) => open.last_mut().into_iter().for_each(|f| f.push_str(&s)),
-                        RawShow::FieldEnd => out.extend(open.pop()),
-                        _ => inside(xml, out),
-                    }
-                }
+                along(p.content.iter().filter_map(|i| if let Inline::Raw { xml } = i { Some(xml) } else { None }), out);
             }
             Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).for_each(|c| instructions(&c.blocks, out)),
             Block::Raw { preview, .. } => instructions(preview, out),

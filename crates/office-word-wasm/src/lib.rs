@@ -1151,10 +1151,11 @@ impl Drop for WordDoc {
     }
 }
 
-/// Takes the math font's bytes (`office_math`), for drawing equations as built-up math.
+/// Takes the math font's bytes (`office_math`), for drawing equations as built-up math. False if
+/// they aren't one, or the code for equations isn't here yet (`hasOnDemand`).
 #[wasm_bindgen(js_name = setMathFont)]
 pub fn set_math_font(bytes: Vec<u8>) -> bool {
-    office_math::set_font(bytes)
+    on_demand::set_math_font(bytes)
 }
 
 /// Whether the module has the math font.

@@ -33,9 +33,11 @@ struct Unit {
     sub: usize,
     top: f64,
     bottom: f64,
-    /// Its line in the paragraph (rows count as line 0 of a one-line paragraph).
+    /// Which of its paragraph's units it is (0 for a row). The floats a line moved down past are a
+    /// unit of their own before it.
     line: usize,
-    lines: usize,
+    /// The line of text it is, or that its floats are above, of how many.
+    text: (usize, usize),
     keep: Keep,
     /// A page break ends this line.
     break_after: bool,
@@ -166,11 +168,11 @@ fn join_of(view: &WordView, si: usize, pages: &[Page]) -> Option<Join> {
     if this.flow.blocks.first().is_some_and(starts_page) {
         return None;
     }
-    // Under the longest column on the last page, and above every column's notes.
+    // Under the longest column on the last page and what floats in it, and above every column's notes.
     let start = pages.iter().rposition(|p| !p.joins).unwrap_or(0);
     let on_page = pages.get(start..).filter(|p| !p.is_empty())?;
     let notes = |p: &Page| if p.footnotes.is_empty() { 0.0 } else { slices_height(&p.footnotes) + NOTE_SEPARATOR };
-    let y = on_page.iter().map(|p| p.body_y + (p.bottom - p.top).max(0.0)).fold(f64::NEG_INFINITY, f64::max);
+    let y = on_page.iter().map(|p| p.body_y + (p.bottom.max(p.content_bottom) - p.top).max(0.0)).fold(f64::NEG_INFINITY, f64::max);
     let bottom = on_page.iter().map(|p| p.notes_bottom - notes(p)).fold(f64::INFINITY, f64::min);
     Some(Join { y, bottom })
 }
@@ -273,6 +275,13 @@ fn push_block_units(
                 }
             }
             let n = p.layout.lines.len();
+            let start = out.len();
+            // A line's page has room for the floats text goes around that are placed from it.
+            let reach = |i: usize| {
+                let placed = p.spec.drawings.iter().enumerate().zip(p.spec.placed_floats(&p.layout.anchor_lines));
+                let here = placed.filter(|((k, f), _)| p.layout.float_line(*k, f) == i);
+                y + p.y + here.map(|(_, f)| f.bottom).fold(p.layout.lines[i].top, f64::max)
+            };
             for (i, l) in p.layout.lines.iter().enumerate() {
                 let last = i + 1 == n;
                 let notes = if refs.is_empty() {
@@ -282,25 +291,32 @@ fn push_block_units(
                     refs.retain(|(o, _)| *o >= l.end || last);
                     found
                 };
-                out.push(Unit {
+                // (A drop cap goes with the paragraph it's beside, however far down that paragraph's
+                // boxes move the two.)
+                let from = if p.spec.floats && i == 0 { 0.0 } else { p.layout.anchor_top(&p.spec, i) };
+                let mut unit = Unit {
                     block: block_idx,
-                    sub: *sub,
+                    sub: 0,
                     notes,
-                    // (One moved down past a table that floats starts where it would have without.)
-                    top: y
-                        + p.y
-                        + if p.wrapped {
-                            i.checked_sub(1).map_or(0.0, |i| p.layout.lines[i].top + p.layout.lines[i].height)
-                        } else {
-                            l.top
-                        },
-                    bottom: y + p.y + l.top + l.height,
-                    line: i,
-                    lines: n,
+                    top: y + p.y + from,
+                    bottom: reach(i).max(y + p.y + l.top + l.height),
+                    line: 0,
+                    text: (i, n),
                     keep: p.keep,
                     break_after: l.ends == LineEnd::PageBreak,
                     col_break: l.ends == LineEnd::ColumnBreak,
-                });
+                };
+                // Text below its own floats can go on the page after them when it has to.
+                let text_top = y + p.y + l.page_from;
+                if text_top > unit.top + 0.01 && !l.frags.is_empty() && !p.spec.floats {
+                    out.push(Unit { bottom: reach(i), notes: Vec::new(), break_after: false, col_break: false, ..unit.clone() });
+                    unit.top = text_top;
+                    unit.bottom = y + p.y + l.top + l.height;
+                }
+                out.push(unit);
+            }
+            for (line, u) in out[start..].iter_mut().enumerate() {
+                (u.sub, u.line) = (*sub, line);
                 *sub += 1;
             }
         }
@@ -320,7 +336,7 @@ fn push_block_units(
                 top: y + at,
                 bottom: y + bottom,
                 line: 0,
-                lines: 1,
+                text: (0, 1),
                 keep,
                 break_after: false,
                 col_break: false,
@@ -347,7 +363,7 @@ fn push_block_units(
                     top: y + t.y + r.y,
                     bottom: y + t.y + r.y + r.height,
                     line: 0,
-                    lines: 1,
+                    text: (0, 1),
                     keep: Keep::default(),
                     break_after: false,
                     col_break: false,
@@ -385,10 +401,14 @@ struct UnitStream {
 /// into a narrower column is laid out across that one in both, from the column it starts in.
 #[derive(Default)]
 struct Fitting {
-    /// The column's width.
+    /// The column's width, and the block it starts in.
     width: f64,
+    from: usize,
     /// The blocks that go on into a narrower column, in order, with its width.
     narrowed: Vec<(usize, f64)>,
+    /// The block that goes on from before the stream, which stays where it was put there: what it
+    /// goes around can be in that column.
+    kept: Option<usize>,
     /// The next column to start is one to cut again with those.
     again: bool,
     /// The blocks laid out again, as they were: those that turn out to go in the next column are put
@@ -427,7 +447,7 @@ impl UnitStream {
         }
         self.units.truncate(self.units.partition_point(|u| u.block < from));
         self.next_block = from;
-        f.width = width;
+        (f.width, f.from) = (width, block);
         if !std::mem::replace(&mut f.again, too_wide) {
             // (One that starts further on after all is as wide as the column it starts in.)
             f.narrowed.truncate(f.narrowed.partition_point(|n| n.0 < from));
@@ -458,8 +478,9 @@ impl UnitStream {
                 if last > bi {
                     self.fit(view, host, si, last);
                 }
-                for k in bi..=last {
-                    view.stack(si, Some(k));
+                let (from, kept) = self.fitting.as_ref().map_or((bi, None), |f| (f.from, f.kept));
+                for k in (bi..=last).filter(|k| kept != Some(*k)) {
+                    view.stack_block(host, si, from, k);
                 }
             }
             let body: &[Block] = match &view.doc.body {
@@ -556,15 +577,27 @@ fn adjust(units: &[Unit], i: usize, first: usize) -> usize {
 fn keep_back(units: &[Unit], i: usize, first: usize) -> usize {
     let mut cut = i;
     let u = &units[cut];
+    let (line, lines) = u.text;
     if u.keep.together && u.line > 0 {
         cut -= u.line;
-    } else if u.keep.widows && u.lines >= 2 {
-        if u.line == 1 {
-            // An orphan: the paragraph's first line alone at the bottom of the page.
-            cut -= 1;
-        } else if u.line + 1 == u.lines && u.lines >= 3 && u.line >= 2 {
-            // A widow: its last line alone at the top of the next.
-            cut -= 1;
+    } else {
+        // Back over the units of its paragraph from text line `to` on.
+        let back = |mut cut: usize, to: usize| {
+            while units[cut].line > 0 && units[cut - 1].text.0 >= to {
+                cut -= 1;
+            }
+            cut
+        };
+        // A line's floats stay with it.
+        cut = back(cut, line);
+        if u.keep.widows && lines >= 2 {
+            if line == 1 {
+                // An orphan: the paragraph's first line alone at the bottom of the page.
+                cut = back(cut, 0);
+            } else if line + 1 == lines && lines >= 3 {
+                // A widow: its last line alone at the top of the next.
+                cut = back(cut, line - 1);
+            }
         }
     }
     // Headings stay with the paragraph after them.
@@ -641,6 +674,9 @@ fn balance_last_page(
     // before, whose width is set.
     let before = if fitted { view.sections[si].flow.blocks[start_block..].to_vec() } else { Vec::new() };
     let set = before.first().filter(|_| start_sub > 0).and_then(BlockBox::across);
+    if let Some(f) = &mut stream.fitting {
+        f.kept = set.map(|_| start_block);
+    }
     let start = |stream: &mut UnitStream| {
         if let Some(f) = &mut stream.fitting {
             f.narrowed = set.map(|w| (start_block, w)).into_iter().collect();
@@ -732,7 +768,7 @@ fn balance_last_page(
         if starts.is_none() {
             view.sections[si].flow.blocks.splice(start_block.., before);
         }
-        view.stack(si, None);
+        view.stack(si);
     }
     let (starts, units) = (starts?, stream.units);
     let flow_height = view.sections[si].flow.height;
@@ -1313,6 +1349,10 @@ fn paginate_sections(
             }
             if fresh {
                 page_top = stream.units[i].top;
+                if fitted && index_in_section > 0 {
+                    // (Out of the way of the drawings in the column before, it can start higher up.)
+                    pages[sec_start_page + index_in_section - 1].bottom = page_top;
+                }
                 // Check suffix convergence at the start of a fresh page past `dirty_hi`.
                 if let Some((_, dirty_hi, delta, old_height)) = partial {
                     let u0 = &stream.units[i];
@@ -1345,7 +1385,7 @@ fn paginate_sections(
                                                 .fitting
                                                 .iter_mut()
                                                 .for_each(|f| f.put_back(&mut view.sections[si].flow.blocks, u0.block));
-                                            flow_height = view.stack(si, None);
+                                            flow_height = view.stack(si);
                                             debug_assert!(((old_height + dy) - flow_height).abs() < 1e-4);
                                         }
                                         for (sp, scp) in old_sec_pages[old_k..].iter().zip(&old_sec_cps[old_k..]) {
@@ -1419,8 +1459,7 @@ fn paginate_sections(
 
             let u_top = stream.units[i].top;
             // Beside a table that floats, what's on the page goes down as far as the table.
-            let u_bottom =
-                if view.sections[si].flow.floats.is_empty() { stream.units[i].bottom } else { lowest(&stream.units[first_unit..=i]) };
+            let u_bottom = if !view.sections[si].flow.may_float { stream.units[i].bottom } else { lowest(&stream.units[first_unit..=i]) };
             let u_line = stream.units[i].line;
             let u_page_break_before = stream.units[i].keep.page_break_before;
             let u_break_after = stream.units[i].break_after;
@@ -1642,7 +1681,7 @@ fn paginate_sections(
 
         if !converged {
             if fitted {
-                flow_height = view.stack(si, None);
+                flow_height = view.stack(si);
             }
             let last_break_after = stream.units.last().map_or(prev_ended_with_break, |u| u.break_after || u.col_break);
             // (Nothing left but trailing spacing after a page that ended on the last line takes no page.)
@@ -1861,7 +1900,18 @@ mod tests {
 
     fn unit(block: usize, line: usize, lines: usize, keep: Keep) -> Unit {
         let top = (block * 10 + line) as f64 * 10.0;
-        Unit { block, sub: line, top, bottom: top + 10.0, line, lines, keep, break_after: false, col_break: false, notes: Vec::new() }
+        Unit {
+            block,
+            sub: line,
+            top,
+            bottom: top + 10.0,
+            line,
+            text: (line, lines),
+            keep,
+            break_after: false,
+            col_break: false,
+            notes: Vec::new(),
+        }
     }
 
     #[test]

@@ -869,6 +869,45 @@ impl WordView {
         if self.tracking() {
             return self.tracked_delete(sel, to_end);
         }
+        let e = self.delete_exactly(sel);
+        self.keep_floating(e)
+    }
+
+    /// Puts back where `e` leaves the caret the floating drawings it took out with their text.
+    /// Their anchors don't show, so deleting or typing over text mustn't take a box or picture
+    /// with it. They can't be deleted here, like the drawings themselves can't be edited.
+    fn keep_floating(&mut self, mut e: Edit) -> Edit {
+        let mut lost = Vec::new();
+        for s in &e.splices {
+            let (mut gone, mut kept) = (Vec::new(), Vec::new());
+            super::drawings::floating_runs(&s.removed, &mut gone);
+            super::drawings::floating_runs(&s.inserted, &mut kept);
+            for k in &kept {
+                if let Some(i) = gone.iter().position(|g| g == k) {
+                    gone.remove(i);
+                }
+            }
+            lost.append(&mut gone);
+        }
+        let Some(at) = e.selection.as_ref().map(|s| s.focus.clone()).filter(|_| !lost.is_empty()) else { return e };
+        let root = self.blocks_mut(self.story);
+        if let Some(s) = edit::change_para(root, &at.path, |p| {
+            let mut offset = at.offset;
+            for xml in lost {
+                let inline = Inline::Raw { xml };
+                let n = text::inline_len(&inline);
+                text::insert_inline(p, offset, inline);
+                offset += n;
+            }
+        }) {
+            edit::push(&mut e.splices, s);
+        }
+        e
+    }
+
+    /// Deletes `sel` in the current story as it is, floating drawings anchored in it too, but not
+    /// a note's own mark. Not tracked.
+    pub(super) fn delete_exactly(&mut self, sel: &Selection) -> Edit {
         let marks = self.own_marks();
         if marks.is_empty() || sel.is_collapsed() {
             let root = self.blocks_mut(self.story);
@@ -961,7 +1000,11 @@ impl WordView {
             self.apply_nonempty(e, None);
             return;
         }
-        let at = sel.focus.clone();
+        let mut at = sel.focus.clone();
+        // A floating drawing's anchor doesn't show in the text: like Word, delete past it.
+        if let Some(p) = pos::para(self.blocks(self.story), &at.path) {
+            at.offset = super::drawings::past_anchors(p, at.offset, forward);
+        }
         // What to delete, worked out from the story before changing it.
         enum Plan {
             Unlist,
@@ -1646,6 +1689,10 @@ impl WordView {
     pub fn copy(&self) -> (String, String) {
         let mut blocks = edit::copy(self.blocks(self.story), &self.sel);
         Self::without_changes(&mut blocks);
+        self.clip(blocks)
+    }
+
+    fn clip(&self, mut blocks: Vec<Block>) -> (String, String) {
         self.copy_notes(&mut blocks);
         let text = office_core::model::blocks_text(&blocks);
         let json = serde_json::to_string(&blocks).unwrap_or_default();
@@ -1653,7 +1700,11 @@ impl WordView {
     }
 
     pub fn cut(&mut self) -> (String, String) {
-        let out = self.copy();
+        let mut blocks = edit::copy(self.blocks(self.story), &self.sel);
+        Self::without_changes(&mut blocks);
+        // Cutting leaves floating drawings where they are: a paste would have them twice.
+        super::drawings::drop_floating(&mut blocks);
+        let out = self.clip(blocks);
         if !self.sel.is_collapsed() {
             let sel = self.sel.clone();
             let e = self.delete_sel_to(&sel, false);
@@ -1701,8 +1752,14 @@ impl WordView {
 
     /// Replaces the selection with a paragraph's content, in the text: tracked with tracking on.
     pub(super) fn paste_inline(&mut self, p: Paragraph) {
+        self.put_inline(p, true);
+    }
+
+    /// [`Self::paste_inline`]; `keep` keeps the floating drawings in what it replaces, which
+    /// putting back a version's text, floating drawings and all, doesn't.
+    pub(super) fn put_inline(&mut self, p: Paragraph, keep: bool) {
         let sel = self.sel.clone();
-        let mut e = self.delete_sel(&sel);
+        let mut e = if keep || self.tracking() { self.delete_sel(&sel) } else { self.delete_exactly(&sel) };
         let at = e.selection.clone().map(|s| s.focus).unwrap_or(sel.focus);
         let root = self.blocks_mut(self.story);
         let n = text::len(&p);
@@ -2631,23 +2688,33 @@ impl WordView {
 
     // ---- inline LaTeX math (real Office Math / OMML) ----
 
-    /// The selected equation and its LaTeX tag: Writan's own when it still matches the equation,
-    /// otherwise one made from the equation's Office Math, so the LaTeX editor opens any equation
-    /// (Word's included) and saving it replaces the equation with the edited one.
-    pub fn selected_math_raw(&self) -> Option<(Path, usize, String)> {
+    /// Where the selected equation is. Edits go by this: it doesn't need the code that reads one,
+    /// which may not have loaded (`on_demand`).
+    pub(super) fn selected_math(&self) -> Option<(Path, usize)> {
         let (from, to) = self.sel.ordered();
         if from.path != to.path {
             return None;
         }
         let p = pos::para(self.blocks(self.story), &from.path)?;
         let (i, at) = text::inline_at(p, from.offset)?;
-        match p.content.get(i)? {
-            Inline::Raw { xml } if at == from.offset && to.offset == from.offset + text::inline_len(&p.content[i]) => {
+        let whole = at == from.offset && to.offset == from.offset + text::inline_len(p.content.get(i)?);
+        matches!(&p.content[i], Inline::Raw { xml } if whole
+            && (super::resolve::inline_latex_math_tag(xml).is_some() || super::math::equation(xml).is_some()))
+        .then_some((from.path, i))
+    }
+
+    /// The selected equation and its LaTeX tag: Writan's own when it still matches the equation,
+    /// otherwise one made from the equation's Office Math, so the LaTeX editor opens any equation
+    /// (Word's included) and saving it replaces the equation with the edited one.
+    pub fn selected_math_raw(&self) -> Option<(Path, usize, String)> {
+        let (path, i) = self.selected_math()?;
+        match pos::para(self.blocks(self.story), &path)?.content.get(i)? {
+            Inline::Raw { xml } => {
                 if let Some(tag) = super::resolve::inline_latex_math_tag(xml) {
-                    return Some((from.path, i, tag.to_string()));
+                    return Some((path, i, tag.to_string()));
                 }
                 let eq = super::math::equation(xml)?;
-                let math = office_math::omml::read(eq)?;
+                let (latex, display) = super::on_demand::equation_tex(eq)?;
                 let size = eq
                     .descendant(ns::W, "sz")
                     .and_then(|s| s.attr_ns(ns::W, "val"))
@@ -2656,12 +2723,12 @@ impl WordView {
                     .unwrap_or(11.0);
                 let spec = serde_json::json!({
                     "v": 1,
-                    "latex": office_math::omml::to_tex(&math),
-                    "display": math.display,
+                    "latex": latex,
+                    "display": display,
                     "fontSizePt": size,
                     "color": super::math::color(xml),
                 });
-                Some((from.path, i, format!("{LATEX_MATH_PREFIX}{spec}")))
+                Some((path, i, format!("{LATEX_MATH_PREFIX}{spec}")))
             }
             _ => None,
         }
@@ -2682,13 +2749,11 @@ impl WordView {
 
     /// Replaces the currently selected LaTeX equation (OMML `<w:sdt>` or legacy tagged image) in place.
     pub fn update_selected_math(&mut self, tag: &str, omml_xml: &str) -> bool {
-        let target = if let Some((path, i, _)) = self.selected_math_raw() {
-            Some((path, i))
-        } else {
+        let target = self.selected_math().or_else(|| {
             self.selected_image()
                 .filter(|(_, _, img)| img.description.as_deref().is_some_and(|t| t.starts_with(LATEX_MATH_PREFIX)))
                 .map(|(path, i, _)| (path, i))
-        };
+        });
         let Some((path, i)) = target else {
             return false;
         };

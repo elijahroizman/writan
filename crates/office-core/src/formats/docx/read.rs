@@ -53,6 +53,13 @@ pub fn read_blocks_in(doc: &mut Document, part: &str, container: &Element) -> Re
     result
 }
 
+/// The blocks in `container`, an element of `part`, to show and never to save (a text box's
+/// content): the document the package belongs to doesn't get to know about them.
+pub fn read_blocks_to_show(pkg: &Package, part: &str, container: &Element) -> Vec<Block> {
+    let Ok(rels) = PartRels::new(pkg, part) else { return Vec::new() };
+    read_blocks(container, &rels, &mut Document::new(Kind::Word), false, |_| false)
+}
+
 /// What's in `container` read as a paragraph's content, for markup that wraps runs the way a
 /// paragraph does (`w:ins`, `w:moveTo`, a content control's `w:sdtContent`). For the Word layer.
 pub fn read_inlines_in(doc: &mut Document, part: &str, container: &Element) -> Result<Vec<Inline>> {
@@ -194,7 +201,8 @@ fn inline_picture(r: &Element) -> Option<&Element> {
         return None;
     }
     let inline = drawing.child(ns::WP, "inline")?;
-    inline.descendant(ns::PIC, "pic").and(Some(inline))
+    // Not one inside a group, which has more to it than the picture.
+    inline.path(ns::A, &["graphic", "graphicData"])?.child(ns::PIC, "pic").and(Some(inline))
 }
 
 /// Strips `el`'s concatenated text (matching [`Element::text`], including CDATA and descendant

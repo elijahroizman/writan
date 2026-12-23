@@ -46,10 +46,10 @@ impl Curve {
 /// The curves of the text warp `name` (`textWave1`) in a box `w` by `h` pixels, or `None` for one
 /// that isn't a preset. `adjust` is as [`preset`] takes it.
 pub fn warp(name: &str, w: f64, h: f64, adjust: &[(String, String)]) -> Option<Vec<Curve>> {
-    static WARPS: OnceLock<Vec<(&'static str, Definition)>> = OnceLock::new();
-    let warps = WARPS.get_or_init(|| parse_definitions(include_str!("warps.dat")));
-    let index = warps.binary_search_by_key(&name, |(name, _)| *name).ok()?;
-    let warp = &warps[index].1;
+    static WARPS: OnceLock<Vec<Preset>> = OnceLock::new();
+    let warps = WARPS.get_or_init(|| read_table(include_str!("warps.dat")));
+    let index = warps.binary_search_by_key(&name, |p| p.name).ok()?;
+    let warp = warps[index].definition();
     warp.with_values(w, h, adjust, |values, w, h| warp.paths.iter().map(|p| p.curve(values, w, h)).collect())
 }
 
@@ -99,9 +99,9 @@ mod tests {
 
     #[test]
     fn every_warp_has_curves_across_its_box() {
-        let warps = parse_definitions(include_str!("warps.dat"));
+        let warps = read_table(include_str!("warps.dat"));
         assert_eq!(warps.len(), 40);
-        for (name, _) in warps {
+        for Preset { name, .. } in warps {
             let curves = warp(name, 400.0, 200.0, &[]).unwrap_or_else(|| panic!("{name}"));
             assert!(matches!(curves.len(), 1 | 2 | 3 | 4 | 6), "{name}");
             for c in &curves {
