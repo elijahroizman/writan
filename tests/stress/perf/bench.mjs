@@ -1597,6 +1597,31 @@ try {
     const mainThread = summarizeMainThread({ open: openMT, ...phases })
     console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, ...rest, mainThread, engineLog: infos.slice(-8), errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'ppt') {
+    // An old .ppt: converted, opened, drawn on every slide once, and saved.
+    const file = target ?? `${root}generated/normal-deck.ppt`
+    await resetProbe(page)
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForFunction(() => window.__slides, null, { timeout: 60000 })
+    await page.waitForSelector('.view[data-active="true"] .sc-slide .slide-surface > *', { timeout: 60000 })
+    const firstPaintMs = performance.now() - tOpen
+    const openMT = await finishProbe(page)
+    const stats = await page.evaluate(async () => {
+      const e = window.__slides
+      const drawn = await window.__perfProbe.measure(async () => {
+        for (let i = 0; i < e.slides.length; i++) {
+          e.html(i)
+          await new Promise((r) => setTimeout(r, 0))
+        }
+      })
+      const saved = await window.__perfProbe.measure(() => e.save())
+      return { slides: e.slides.length, drawMs: drawn.ms, saveMs: saved.ms, savedBytes: saved.result.byteLength, phases: { draw: drawn.mainThread, save: saved.mainThread } }
+    })
+    const { phases, ...rest } = stats
+    const mainThread = summarizeMainThread({ open: openMT, ...phases })
+    console.log(JSON.stringify({ type, file, appMs, firstPaintMs, ...rest, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
   } else if (type === 'pptx-pdf') {
     const file = target ?? `${root}generated/mixed-deck.pptx`
     await open(page, file)

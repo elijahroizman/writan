@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Writes the deterministic performance corpus (standard library only)."""
+import importlib.util
 import io
 import json
 import os
 import re
 import struct
+import sys
 import zipfile
 import zlib
 
@@ -1717,6 +1719,34 @@ with open(os.path.join(out, "chart-slide.pptx"), "wb") as f:
     f.write(build_large_deck(1, charts=True))
 with open(os.path.join(out, "mixed-deck.pptx"), "wb") as f:
     f.write(build_large_deck(120, charts=True))
+
+
+# An old .ppt of a normal size: 30 slides of text, shapes and tables, and a photo-sized picture on each
+# third one. The records come from the same code as the samples.
+legacy_spec = importlib.util.spec_from_file_location("legacy", os.path.join(os.path.dirname(__file__), "../samples/make-legacy-ppt.py"))
+legacy = importlib.util.module_from_spec(legacy_spec)
+sys.dont_write_bytecode = True
+legacy_spec.loader.exec_module(legacy)
+
+
+def build_legacy_deck(num_slides=30):
+    slides = [(legacy.title_slide(), [(6, "Operational Review"), (5, "Prepared for the board")])]
+    for i in range(1, num_slides):
+        if i % 3 == 0:
+            slides.append((legacy.shapes_slide(1 + i // 3 % 4), [(0, f"Site {i}"), (1, "Sales rose in the north\rCosts fell\rTwo people joined")]))
+        elif i % 3 == 1:
+            slides.append((legacy.table_slide(7), [(0, f"Results {i}")]))
+        else:
+            body = "\r".join(f"Point {n} of slide {i}, with enough words in it to run on to a second line" for n in range(1, 6))
+            slides.append((legacy.page(0x03EE, legacy.slide_atom(1, [13, 14], legacy.MASTER), [
+                legacy.drawn(1025, 1, (288, 173, 5472, 893), legacy.outlined(0), client=legacy.placeholder(0, 13)),
+                legacy.drawn(1026, 1, (288, 1008, 5472, 3859), legacy.outlined(1), client=legacy.placeholder(1, 14)),
+            ], {}, legacy.scheme(*legacy.COLORS)), [(0, f"Plan {i}"), (1, body)]))
+    return legacy.design_deck(slides, [legacy.png(500 + n * 20) for n in range(4)])
+
+
+with open(os.path.join(out, "normal-deck.ppt"), "wb") as f:
+    f.write(build_legacy_deck())
 
 
 # ---------------------------------------------------------------------------

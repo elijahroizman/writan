@@ -95,6 +95,22 @@ try {
   })
   check('a double-click picks the word it’s on in turned text', picked.text.trim() === 'second', picked.text)
   check('and marks it where it is', Math.hypot(picked.x - word[0], picked.y - word[1]) < 6, JSON.stringify([picked, word]))
+  // Holding the second click: a hand that isn't still keeps the word, and a drag goes on by words.
+  const copied = () => page.evaluate(() => window.__slides.doc.copyText().trim())
+  const settle = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+  const next = await middle('51', 'three')
+  await page.mouse.move(...word)
+  await page.mouse.down({ clickCount: 1 })
+  await page.mouse.up({ clickCount: 1 })
+  await page.mouse.down({ clickCount: 2 })
+  await page.mouse.move(word[0] + 1, word[1] + 1)
+  await settle()
+  const still = await copied()
+  await page.mouse.move(...next, { steps: 4 })
+  await settle()
+  const dragged = await copied()
+  await page.mouse.up({ clickCount: 2 })
+  check('a double-click whose hand shakes keeps the word, and a drag from it takes whole words', still === 'second' && dragged === 'second three' && (await copied()) === dragged, JSON.stringify([still, dragged]))
   await page.keyboard.press('Escape')
 
   // The same in a group, whose own box follows.
