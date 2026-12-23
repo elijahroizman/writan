@@ -386,13 +386,15 @@ fn alike_attrs(a: &[Attr], b: &[Attr]) -> bool {
 
 /// Whether text or paragraphs were put in `base` to make `now`, and nothing taken out.
 fn typed(base: &Element, now: &Element) -> bool {
-    let more = |b: &[Piece], n: &[Piece]| n.len() > b.len() && kept(b, n).iter().all(Option::is_some);
+    // (Marking text deleted takes it out.)
+    let stays = |b: &Piece, now: Option<&Piece>| now.is_some_and(|n| n.is_in("del") == b.is_in("del"));
+    let more = |b: &[Piece], n: &[Piece]| n.len() > b.len() && kept(b, n).iter().zip(b).all(|(k, b)| stays(b, k.map(|k| &n[k])));
     if now.is(ns::W, "t") {
         let (b, n) = (base.text(), now.text());
         let mut rest = n.chars();
         return n.len() > b.len() && b.chars().all(|c| rest.any(|x| x == c));
     }
-    if now.is(ns::W, "p") {
+    if ["p", "hyperlink", "ins"].iter().any(|holder| now.is(ns::W, holder)) {
         return more(&pieces(base), &pieces(now));
     }
     let inside = |(b, n): (&Node, &Node)| matches!((b, n), (Node::Element(b), Node::Element(n)) if typed(b, n));
@@ -459,11 +461,31 @@ fn children_merged<'a>(b: &'a [Node], o: &'a [Node], t: &'a [Node], twice: bool)
 /// first and the last change counts as replaced.
 const MOST_COMPARED: usize = 1 << 20;
 
-/// Where each of some pieces is in what they changed into, if it's still there.
+/// Where each of some pieces is in what they changed into, if it's still there. The same letter can be there
+/// more than once, such as in a link and typed before it, or deleted and in what was put in instead. It's the
+/// one that looks as it did, or else the one that keeps the most letters together that looked the same:
+/// accepting or rejecting changes takes or leaves all of one.
 fn kept(from: &[Piece], to: &[Piece]) -> Vec<Option<usize>> {
-    let start = from.iter().zip(to).take_while(|(a, b)| a.same(b)).count();
+    let count = |all: &[Option<usize>]| all.iter().flatten().count();
+    let any = lined_up(from, to, |a, b| a.same(b));
+    let alike = lined_up(from, to, |a, b| a.same(b) && a.looks_like(b));
+    if count(&alike) == count(&any) {
+        return alike;
+    }
+    let accepted = lined_up(from, to, |a, b| a.same(b) && (b.is_in("del") || !a.is_in("del")));
+    let rejected = lined_up(from, to, |a, b| a.same(b) && (b.is_in("ins") || !a.is_in("ins")));
+    let splits = |all: &[Option<usize>]| {
+        (1..from.len()).filter(|&i| all[i - 1].is_some() != all[i].is_some() && from[i - 1].looks_like(&from[i])).count()
+    };
+    let most = count(&any);
+    [any, accepted, rejected].into_iter().filter(|all| count(all) == most).min_by_key(|all| splits(all)).unwrap_or_default()
+}
+
+/// The most of some pieces that are in others too, in order: where each is there.
+fn lined_up(from: &[Piece], to: &[Piece], same: impl Fn(&Piece, &Piece) -> bool) -> Vec<Option<usize>> {
+    let start = from.iter().zip(to).take_while(|(a, b)| same(a, b)).count();
     let rest = from.len().min(to.len()) - start;
-    let end = from.iter().rev().zip(to.iter().rev()).take(rest).take_while(|(a, b)| a.same(b)).count();
+    let end = from.iter().rev().zip(to.iter().rev()).take(rest).take_while(|(a, b)| same(a, b)).count();
     let (a, b) = (&from[start..from.len() - end], &to[start..to.len() - end]);
     let mut out: Vec<Option<usize>> = (0..start).map(Some).collect();
     if a.len() * b.len() <= MOST_COMPARED {
@@ -473,15 +495,15 @@ fn kept(from: &[Piece], to: &[Piece]) -> Vec<Option<usize>> {
         for i in (0..a.len()).rev() {
             for k in (0..b.len()).rev() {
                 let skip = shared[(i + 1) * wide + k].max(shared[i * wide + k + 1]);
-                shared[i * wide + k] = if a[i].same(&b[k]) { shared[(i + 1) * wide + k + 1] + 1 } else { skip };
+                shared[i * wide + k] = if same(&a[i], &b[k]) { shared[(i + 1) * wide + k + 1] + 1 } else { skip };
             }
         }
         let mut k = 0;
         for i in 0..a.len() {
-            while k < b.len() && !a[i].same(&b[k]) && shared[i * wide + k + 1] > shared[(i + 1) * wide + k] {
+            while k < b.len() && !same(&a[i], &b[k]) && shared[i * wide + k + 1] > shared[(i + 1) * wide + k] {
                 k += 1;
             }
-            let here = k < b.len() && a[i].same(&b[k]);
+            let here = k < b.len() && same(&a[i], &b[k]);
             out.push(here.then_some(start + k));
             k += here as usize;
         }
@@ -517,7 +539,7 @@ fn both<'a>(base: &[Piece<'a>], ours: &[Piece<'a>], theirs: &[Piece<'a>]) -> Opt
         }
         let Some(was) = was else { break };
         if let [Some(o), Some(t)] = here {
-            out.push(if ours[o].looks_like(was) { theirs[t] } else { ours[o] });
+            out.push(ours[o].with_look_of(was, &theirs[t])?);
         }
         for n in 0..2 {
             if let Some(k) = here[n] {
@@ -529,17 +551,45 @@ fn both<'a>(base: &[Piece<'a>], ours: &[Piece<'a>], theirs: &[Piece<'a>]) -> Opt
     Some(out)
 }
 
-/// A letter in a run of a paragraph's markup, with that run without its text, or anything else in it.
+/// What text in a run can be in, outermost first, as Word nests them (and [`Run`] has them).
+const HOLDERS: [&str; 3] = ["hyperlink", "ins", "del"];
+
+/// How a letter looks: its run's attributes and formatting, and the [`HOLDERS`] it's in. For the end of a
+/// paragraph, the paragraph's attributes and settings.
+#[derive(Clone, Copy)]
+struct Look<'a> {
+    attrs: &'a [Attr],
+    props: Option<&'a Element>,
+    within: [Option<&'a Element>; HOLDERS.len()],
+}
+
+impl Look<'_> {
+    fn same(&self, other: &Self) -> bool {
+        self.same_format(other) && self.within.iter().zip(other.within).all(|(a, b)| same_holder(*a, b))
+    }
+
+    fn same_format(&self, other: &Self) -> bool {
+        alike_attrs(self.attrs, other.attrs)
+            && self.props.zip(other.props).map_or(self.props.is_none() && other.props.is_none(), |(a, b)| alike(a, b))
+    }
+}
+
+/// Whether two are the same link or tracked change, whatever is in them.
+fn same_holder(a: Option<&Element>, b: Option<&Element>) -> bool {
+    a.zip(b).map_or(a.is_none() && b.is_none(), |(a, b)| alike_attrs(&a.attrs, &b.attrs))
+}
+
+/// A letter in a paragraph's markup (or a tab or a break, with its element), or anything else in it.
 #[derive(Clone, Copy)]
 enum Piece<'a> {
-    Letter(char, &'a [Attr], Option<&'a Element>),
+    Letter(char, Option<&'a Element>, Look<'a>),
     Whole(&'a Node),
-    /// The end of a paragraph, with its settings, and something between two paragraphs.
-    End(&'a [Attr], Option<&'a Element>),
+    /// The end of a paragraph, and something between two paragraphs.
+    End(Look<'a>),
     Between(&'a Node),
 }
 
-impl Piece<'_> {
+impl<'a> Piece<'a> {
     /// Whether it's the same piece, however it looks.
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
@@ -556,15 +606,46 @@ impl Piece<'_> {
     /// Whether two that are the same look the same too.
     fn looks_like(&self, other: &Self) -> bool {
         match (self, other) {
-            (Piece::Letter(_, a, x) | Piece::End(a, x), Piece::Letter(_, b, y) | Piece::End(b, y)) => {
-                alike_attrs(a, b) && x.zip(*y).map_or(x.is_none() && y.is_none(), |(x, y)| alike(x, y))
-            }
+            (Piece::Letter(.., a) | Piece::End(a), Piece::Letter(.., b) | Piece::End(b)) => a.same(b),
             _ => true,
         }
     }
-}
 
-impl<'a> Piece<'a> {
+    /// Our version of the piece `was`, with what they changed in how it looks: `None` when both put it in
+    /// different links.
+    fn with_look_of(mut self, was: &Self, theirs: &Self) -> Option<Self> {
+        if let (Piece::Letter(.., o) | Piece::End(o), Piece::Letter(.., w) | Piece::End(w), Piece::Letter(.., t) | Piece::End(t)) =
+            (&mut self, was, theirs)
+        {
+            if o.same_format(w) {
+                (o.attrs, o.props) = (t.attrs, t.props);
+            }
+            for (i, ours) in o.within.iter_mut().enumerate() {
+                let (was, theirs) = (w.within[i], t.within[i]);
+                if same_holder(*ours, was) {
+                    *ours = theirs;
+                } else if HOLDERS[i] == "hyperlink" && !same_holder(theirs, was) && !same_holder(theirs, *ours) {
+                    return None;
+                }
+            }
+        }
+        Some(self)
+    }
+
+    /// The element it's written as, when it's a tab or a break.
+    fn mark(&self) -> Option<&'a Element> {
+        if let Piece::Letter(_, mark, _) = self {
+            *mark
+        } else {
+            None
+        }
+    }
+
+    /// Whether it's a letter in one of the [`HOLDERS`].
+    fn is_in(&self, holder: &str) -> bool {
+        matches!(self, Piece::Letter(.., look) if look.within.iter().flatten().any(|e| e.local == *holder))
+    }
+
     /// The name of the element it is, if it's one.
     fn element(&self) -> Option<&'a str> {
         match self {
@@ -580,9 +661,8 @@ fn paragraphs(el: &Element) -> Vec<Piece<'_>> {
     for node in &el.children {
         match node {
             Node::Element(p) if p.is(ns::W, "p") => {
-                let look = p.child(ns::W, "pPr");
                 out.extend(pieces(p).into_iter().filter(|x| !matches!(x, Piece::Whole(Node::Element(e)) if e.is(ns::W, "pPr"))));
-                out.push(Piece::End(&p.attrs, look));
+                out.push(Piece::End(Look { attrs: &p.attrs, props: p.child(ns::W, "pPr"), within: Default::default() }));
             }
             _ => out.push(Piece::Between(node)),
         }
@@ -593,28 +673,49 @@ fn paragraphs(el: &Element) -> Vec<Piece<'_>> {
 fn pieces(p: &Element) -> Vec<Piece<'_>> {
     let mut out = Vec::new();
     for node in &p.children {
-        // (A run of text alone, after how it looks.)
-        let text = match node {
-            Node::Element(r) if r.is(ns::W, "r") => {
-                let mut inside = r.elements().peekable();
-                let look = inside.next_if(|e| e.is(ns::W, "rPr"));
-                match (inside.next(), inside.next()) {
-                    (Some(t), None) if t.is(ns::W, "t") => Some((t.text(), &r.attrs[..], look)),
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
-        match text {
-            Some((text, attrs, look)) => out.extend(text.chars().map(|c| Piece::Letter(c, attrs, look))),
-            None => out.push(Piece::Whole(node)),
+        let start = out.len();
+        if !matches!(node, Node::Element(e) if letters(e, Default::default(), &mut out)) {
+            out.truncate(start);
+            out.push(Piece::Whole(node));
         }
     }
     out
 }
 
-/// The markup of some pieces: letters that look the same are a run. What was between two paragraphs that are
-/// one now goes before it.
+/// Adds the letters of a run of text, or of the runs in a link or a tracked change. Whether text is all
+/// there is in it: what else a run can hold isn't edited as text (see `is_plain_run` in `office-core`).
+fn letters<'a>(el: &'a Element, mut within: [Option<&'a Element>; HOLDERS.len()], out: &mut Vec<Piece<'a>>) -> bool {
+    if let Some(i) = HOLDERS.iter().position(|holder| el.is(ns::W, holder)) {
+        let nests = within[i..].iter().all(Option::is_none);
+        within[i] = Some(el);
+        return nests && el.elements().all(|e| letters(e, within, out));
+    }
+    let look = Look { attrs: &el.attrs, props: el.child(ns::W, "rPr"), within };
+    let text = if look.within[2].is_some() { "delText" } else { "t" };
+    el.is(ns::W, "r")
+        && el.elements().all(|e| {
+            let c = match e.local.as_str() {
+                _ if !e.in_ns(ns::W) => return false,
+                name if name == text => {
+                    out.extend(e.text().chars().map(|c| Piece::Letter(c, None, look)));
+                    return true;
+                }
+                // (Word writes where a page ended again.)
+                "rPr" | "lastRenderedPageBreak" => return true,
+                "tab" => '\t',
+                "br" if matches!(e.attr_ns(ns::W, "type"), Some("page" | "column")) => '\u{c}',
+                "br" | "cr" => '\n',
+                "noBreakHyphen" => '\u{2011}',
+                "softHyphen" => '\u{ad}',
+                _ => return false,
+            };
+            out.push(Piece::Letter(c, Some(e), look));
+            true
+        })
+}
+
+/// The markup of some pieces: letters that look the same are a run, and runs in the same link or tracked
+/// change are in one. What was between two paragraphs that are one now goes before it.
 fn joined(pieces: &[Piece]) -> Vec<Node> {
     let one = |a: &Piece, b: &Piece| matches!((a, b), (Piece::Letter(..), Piece::Letter(..))) && a.looks_like(b);
     let (mut done, mut out) = (Vec::new(), Vec::new());
@@ -622,20 +723,36 @@ fn joined(pieces: &[Piece]) -> Vec<Node> {
         match &run[0] {
             Piece::Whole(node) => out.push((*node).clone()),
             Piece::Between(node) => done.push((*node).clone()),
-            Piece::End(attrs, look) => {
+            Piece::End(look) => {
                 let mut p = Element::new(ns::W, "p");
-                p.attrs = attrs.to_vec();
-                p.children.extend(look.map(|l| Node::Element(l.clone())));
+                p.attrs = look.attrs.to_vec();
+                p.children.extend(look.props.map(|l| Node::Element(l.clone())));
                 p.children.append(&mut out);
                 done.push(Node::Element(p));
             }
-            Piece::Letter(_, attrs, look) => {
-                let text: String = run.iter().filter_map(|p| if let Piece::Letter(c, ..) = p { Some(*c) } else { None }).collect();
+            Piece::Letter(.., look) => {
                 let mut r = Element::new(ns::W, "r");
-                r.attrs = attrs.to_vec();
-                r.children.extend(look.map(|l| Node::Element(l.clone())));
-                r.push(Element::new(ns::W, "t").with_attr(ns::XML, "space", "preserve").with_text(text));
-                out.push(Node::Element(r));
+                r.attrs = look.attrs.to_vec();
+                r.children.extend(look.props.map(|l| Node::Element(l.clone())));
+                let name = if run[0].is_in("del") { "delText" } else { "t" };
+                for part in run.chunk_by(|a, b| a.mark().is_none() && b.mark().is_none()) {
+                    r.push(part[0].mark().cloned().unwrap_or_else(|| {
+                        let text: String = part.iter().filter_map(|p| if let Piece::Letter(c, ..) = p { Some(*c) } else { None }).collect();
+                        Element::new(ns::W, name).with_attr(ns::XML, "space", "preserve").with_text(text)
+                    }));
+                }
+                // In what it's in, going on in the one before it if that's the same.
+                let mut to = &mut out;
+                for holder in look.within.into_iter().flatten() {
+                    let goes_on =
+                        matches!(to.last(), Some(Node::Element(e)) if e.is(ns::W, &holder.local) && same_holder(Some(e), Some(holder)));
+                    if !goes_on {
+                        to.push(Node::Element(Element { children: Vec::new(), ..holder.clone() }));
+                    }
+                    let Some(Node::Element(e)) = to.last_mut() else { unreachable!() };
+                    to = &mut e.children;
+                }
+                to.push(Node::Element(r));
             }
         }
     }
@@ -719,6 +836,9 @@ mod tests {
         let p = |look: &str, text: &str| format!("<w:p>{look}<w:r><w:t>{text}</w:t></w:r></w:p>");
         let cell = |text: &str| format!("<w:tbl><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>{}", p("", text), p("", "z"));
         let link = |text: &str| format!("<w:p><w:hyperlink><w:r><w:t>{text}</w:t></w:r></w:hyperlink></w:p>");
+        const DEL: &str = r#"<w:del w:id="2" w:author="A"><w:r><w:delText>eh</w:delText></w:r></w:del>"#;
+        let ins = |text: &str| format!(r#"<w:ins w:id="1" w:author="A"><w:r><w:t>{text}</w:t></w:r></w:ins>"#);
+        let inserted = |text: &str| format!("<w:p>{}</w:p>", ins(text));
         let merged = |b: &Paragraph, o: &Paragraph, t: &Paragraph| {
             let m = paragraph(b, o, t).unwrap();
             let Inline::Raw { xml } = &m.content[0] else { panic!("{m:?}") };
@@ -728,7 +848,7 @@ mod tests {
                 if e.is(ns::W, "p") {
                     texts.push(String::new());
                 }
-                if e.is(ns::W, "t") {
+                if e.is(ns::W, "t") || e.is(ns::W, "delText") {
                     texts.last_mut().unwrap().push_str(&e.text());
                 }
                 e.elements().for_each(|e| walk(e, texts));
@@ -746,7 +866,11 @@ mod tests {
             (p("", "abc"), p("", "ac"), ("ac", 0)),
             // The same mistake put right.
             (p("", "teh"), p("", "the"), ("the", 0)),
-            (link("ab"), link("abx"), ("abx", 0)),
+            (link("ab"), link("abx"), ("abxx", 0)),
+            (inserted("ab"), inserted("axb"), ("axxb", 0)),
+            // The same typo put right in tracked changes, and the same link made.
+            (p("", "teh"), format!("<w:p><w:r><w:t>t</w:t></w:r>{DEL}{}</w:p>", ins("he")), ("tehhe", 0)),
+            (p("", "ab"), link("ab"), ("ab", 0)),
         ] {
             let (b, o) = (boxed(1, &base), boxed(1, &both));
             assert_eq!(merged(&b, &o, &o), ("1".into(), want.0.into(), want.1), "{both}");
@@ -754,6 +878,60 @@ mod tests {
             for (ours, theirs) in [(5, 1), (1, 5), (5, 5)] {
                 assert_eq!(merged(&b, &boxed(ours, &both), &boxed(theirs, &both)), ("5".into(), want.0.into(), want.1), "{both}");
             }
+        }
+    }
+
+    #[test]
+    fn text_in_links_and_tracked_changes_merges_letter_by_letter() {
+        let link = |id: u32, inside: &str| format!(r#"<w:hyperlink w:anchor="{id}">{inside}</w:hyperlink>"#);
+        let ins = |id: u32, inside: &str| format!(r#"<w:ins w:id="{id}">{inside}</w:ins>"#);
+        let del =
+            |id: u32, text: &str| format!(r#"<w:del w:id="{id}"><w:r><w:delText xml:space="preserve">{text}</w:delText></w:r></w:del>"#);
+        let t = |text: &str| format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#);
+        let bold = |text: &str| format!(r#"<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>"#);
+        let boxed = |inside: &str| office_core::xml::word_markup(&format!(r#"<w:box xmlns:w="{}"><w:p>{inside}</w:p></w:box>"#, ns::W));
+        let field = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#;
+        for (base, ours, theirs, want) in [
+            (link(1, &t("ab")), link(1, &t("abx")), link(1, &t("yab")), Some(link(1, &t("yabx")))),
+            (link(1, &t("ab")), link(1, &t("abx")), link(1, &(t("ab") + &ins(7, &t("y")))), Some(link(1, &(t("abx") + &ins(7, &t("y")))))),
+            // Two make a link of the same text.
+            (t("ab"), link(1, &t("ab")), link(2, &t("ab")), None),
+            (t("ab"), link(1, &t("ab")), t("a") + &del(5, "b"), Some(link(1, &(t("a") + &del(5, "b"))))),
+            // Each tracked change keeps its own id, author and date.
+            (
+                t("ab"),
+                t("a") + &ins(4, &t("x")) + &t("b"),
+                t("a") + &ins(5, &t("y")) + &t("b"),
+                Some(t("a") + &ins(4, &t("x")) + &ins(5, &t("y")) + &t("b")),
+            ),
+            (ins(4, &t("ab")), ins(4, &t("axb")), ins(4, &(t("a") + &del(5, "b"))), Some(ins(4, &(t("ax") + &del(5, "b"))))),
+            // One accepts what the other types in, and formats what the other takes out.
+            (ins(4, &t("ab")), t("ab"), ins(4, &t("ab")) + &ins(5, &t("y")), Some(t("ab") + &ins(5, &t("y")))),
+            (t("abc"), bold("abc"), t("a") + &del(5, "bc"), Some(bold("a") + &del(5, "bc").replace("<w:r>", "<w:r><w:rPr><w:b/></w:rPr>"))),
+            // One accepts or rejects a word put in instead of another, as the other one deletes or types in it.
+            (del(4, "cat") + &ins(5, &t("cart")), t("cart"), del(4, "cat"), Some(String::new())),
+            (
+                del(4, "cat") + &ins(5, &t("cart")),
+                t("cart"),
+                del(4, "cat") + &ins(5, &t("cxart")),
+                Some(t("c") + &ins(5, &t("x")) + &t("art")),
+            ),
+            (ins(5, &t("cart")) + &del(4, "cat"), t("cat"), ins(5, &t("cxart")) + &del(4, "cat"), Some(ins(5, &t("x")) + &t("cat"))),
+            // Two delete the same text, which goes once.
+            (t("abc"), del(4, "ab") + &t("c"), t("a") + &del(5, "bc"), Some(del(4, "ab") + &del(5, "c"))),
+            // The letter put in is the one outside the link.
+            (link(1, &t("ab")), t("a") + &link(1, &t("ab")), link(2, &t("ab")), Some(t("a") + &link(2, &t("ab")))),
+            // What isn't text stays as it is.
+            (
+                link(1, &(field.to_string() + &t("ab"))) + &t("c"),
+                link(1, &(field.to_string() + &t("ab"))) + &t("cx"),
+                link(1, &(field.to_string() + &t("ab"))) + &t("yc"),
+                Some(link(1, &(field.to_string() + &t("ab"))) + &t("ycx")),
+            ),
+        ] {
+            let merged = markup(&boxed(&base), &boxed(&ours), &boxed(&theirs), true).map(|m| m.to_xml_string());
+            let want = want.map(|w| boxed(&w).to_xml_string());
+            assert_eq!(merged, want, "{ours} and {theirs}");
         }
     }
 
