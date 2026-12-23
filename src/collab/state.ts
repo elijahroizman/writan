@@ -282,7 +282,7 @@ function numberedAs(share: Share, listed: Map<string, string>, others: Record<st
   const numbers: Record<string, { name: string; n: number }> = {}
   for (const [client, name] of listed) {
     const now = share.numbers?.[client]
-    if (now?.name !== name) continue
+    if (now?.name !== name || used.has(`${now.n} ${name}`)) continue
     numbers[client] = now
     used.add(`${now.n} ${name}`)
   }
