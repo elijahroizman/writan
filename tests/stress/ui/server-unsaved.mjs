@@ -480,7 +480,7 @@ const kinds = [
   { name: 'Word', path: DOCX, bytes: docx, type: typeDocx },
 ]
 /** About keys, and edits that are saved, moved or discarded while they're being stored. server-unsaved-races.mjs runs these, since all together would take longer than a browser test may in CI. */
-const RACES = ['keys', 'stale', 'moved', 'unread', 'rounds', 'discard', 'stuck', 'pdf', 'pdf-comments', 'part', 'elsewhere', 'reload', 'cell']
+const RACES = ['keys', 'stale', 'moved', 'unread', 'rounds', 'discard', 'stuck', 'pdf', 'pdf-comments', 'part', 'elsewhere', 'reload', 'cell', 'field']
 /** Runs the parts named on the command line, or all but those. */
 const wanted = process.argv.includes('--races') ? RACES : process.argv.slice(2)
 async function part(name, run) {
@@ -1041,6 +1041,37 @@ try {
     check('a launch without servers or edits deletes a key that was left, and doesn’t load the code for servers', !loaded)
     await page.evaluate(() => sessionStorage.removeItem('noServers'))
     await crash()
+  })
+
+  await part('field', async () => {
+    // A PDF whose form field is all that was typed in: also when it's dropped, and typed in again.
+    const FORM = '/home/eli/form.pdf'
+    const objects = ['<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 10 Tf 0 g) >> >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>', '<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /Rect [72 700 272 720] /P 3 0 R /F 4 >>']
+    let pdf = '%PDF-1.7\n'
+    const offsets = objects.map((o, i) => [pdf.length, (pdf += `${i + 1} 0 obj\n${o}\nendobj\n`)][0])
+    pdf += `xref\n0 5\n0000000000 65535 f \n${offsets.map((v) => `${String(v).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`
+    server.files.set(FORM, Buffer.from(pdf, 'latin1'))
+    await openFile(FORM)
+    const field = page.locator('.view[data-active="true"] .form-field[aria-label="Name"]')
+    const back = (text) => page.waitForFunction((t) => document.activeElement?.matches('.form-field') && document.activeElement.value === t, text, { timeout: 8000 }).then(() => true, () => false)
+    await field.click()
+    await page.keyboard.type('KEYEDIT')
+    const s = await storedUntil((s) => s.docs.length === 1 && s.edits.includes('KEYEDIT'), 'what was typed is stored')
+    check('a form field’s text isn’t stored in the clear', !s.all.includes('KEYEDIT') && !s.docs.some((d) => d.bytes))
+    await crash(FORM)
+    check('a form field in a server’s PDF is open again', await back('KEYEDIT'))
+    await page.keyboard.type('MORE ')
+    await storedUntil((s) => s.edits.includes('MORE '), 'what was added is stored')
+    await page.keyboard.press('Escape')
+    await storedUntil((s) => !s.edits.includes('KEYEDIT'), 'what was dropped is deleted')
+    await field.click()
+    await page.keyboard.type('SECONDEDIT')
+    await storedUntil((s) => s.edits.includes('SECONDEDIT'), 'what was typed in it after that is stored')
+    await crash(FORM)
+    check('and again when it was dropped and typed in again', await back('SECONDEDIT'))
+    await save()
+    await storedUntil((s) => !s.docs.length && !s.ops.length && !s.keys, 'the save clears it')
+    check('and a save puts it in', server.files.get(FORM).includes('(SECONDEDIT)'))
   })
 
   await part('pdf', async () => {
