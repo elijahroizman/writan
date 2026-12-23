@@ -2841,6 +2841,8 @@ fn block_matches_geometry(prev: &BlockBox, next: &BlockBox, block: &Block, doc_h
                 && op.spec.drawings == np.spec.drawings
                 && op.spec.on_paper == np.spec.on_paper
                 && op.layout.anchor_lines == np.layout.anchor_lines
+                // So is how wide a drop cap is, in the margin.
+                && (!np.spec.floats || office_engine::floats::letters(op) == office_engine::floats::letters(np))
                 && op.layout.lines.len() == np.layout.lines.len()
                 && op.layout.lines.iter().zip(&np.layout.lines).all(|(a, b)| a.top == b.top && a.height == b.height && a.ends == b.ends)
         }

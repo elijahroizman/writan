@@ -102,7 +102,7 @@ pub fn below<'a>(gaps: impl IntoIterator<Item = &'a Gap> + Clone, x: (f64, f64),
 }
 
 /// How far across a drop cap's letters go.
-fn letters(p: &ParaBox) -> (f64, f64) {
+pub fn letters(p: &ParaBox) -> (f64, f64) {
     let frags = p.layout.lines.iter().flat_map(|l| &l.frags);
     frags.fold((f64::MAX, f64::MIN), |(a, b), f| (a.min(f.x), b.max(f.x + f.width)))
 }

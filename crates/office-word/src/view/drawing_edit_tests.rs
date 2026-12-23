@@ -880,6 +880,14 @@ fn two_people_type_in_the_same_paragraph_of_a_box() {
     let (a, b) = (body(&mut room.views[0]), body(&mut room.views[1]));
     assert_eq!(a, b);
     assert_eq!(a.replace("</w:t></w:r><w:r><w:t xml:space=\"preserve\">", "").matches("One more Boxed two!").count(), 2, "{a}");
+    // One makes a paragraph above: the other one's caret goes down with its text.
+    at(&mut room.views[0], 4);
+    room.views[0].enter();
+    room.sync();
+    room.views[1].insert_text("?");
+    assert!(body(&mut room.views[1]).contains("two!?"), "{}", body(&mut room.views[1]));
+    room.views[0].backspace(false);
+    room.sync();
     // In the middle of a word, in the same place, and over what the other one changed.
     for (one, two) in [((6, "x"), (12, "y")), ((9, "here"), (9, "there")), ((0, "a\nb"), (14, "c"))] {
         let (kept, was) = (body(&mut room.views[0]), room.views[0].revisions().len());

@@ -151,6 +151,19 @@ fn text_places(xml: &Element, nth: usize, text: usize) -> Vec<Vec<usize>> {
     out
 }
 
+/// The text of all the paragraphs in some blocks, one to a line, and where each starts in it.
+fn all_text(blocks: &[Block]) -> (String, Vec<(Path, usize)>) {
+    let mut out = (String::new(), Vec::new());
+    let Some((from, to)) = pos::story_start(blocks).zip(pos::story_end(blocks)) else { return out };
+    for path in pos::paras_between(blocks, &from.path, &to.path) {
+        let text = pos::para(blocks, &path).map(|p| office_engine::text::flat(p).text).unwrap_or_default();
+        out.0 += if out.1.is_empty() { "" } else { "\n" };
+        out.1.push((path, out.0.len()));
+        out.0 += &text;
+    }
+    out
+}
+
 fn at_ref<'a>(mut el: &'a Element, at: &[usize]) -> Option<&'a Element> {
     for &k in at {
         let Some(Node::Element(e)) = el.children.get(k) else { return None };
@@ -282,15 +295,19 @@ impl WordView {
         let story = place.story;
         let was = std::mem::take(&mut self.open).map_or(Vec::new(), |o| o.blocks);
         if self.open_box(place) {
-            // The caret goes along with what someone else typed before it.
-            for at in [&mut sel.anchor, &mut sel.focus] {
-                let text = |blocks: &[Block]| pos::para(blocks, &at.path).map(|p| office_engine::text::flat(p).text);
-                let (Some(was), Some(now)) = (text(&was), text(self.blocks(self.story))) else { continue };
-                let same = was.bytes().zip(now.bytes()).take_while(|(a, b)| a == b).count();
-                let after = was.len().min(now.len()) - same;
-                let after = was.bytes().rev().zip(now.bytes().rev()).take(after).take_while(|(a, b)| a == b).count();
-                if at.offset as usize > same || at.offset as usize >= was.len() - after && now.len() > was.len() && at.offset as usize > 0 {
-                    at.offset = (at.offset as usize + now.len()).saturating_sub(was.len()) as u32;
+            // The caret goes along with what someone else typed before it, or took out.
+            let (was, now) = (all_text(&was), all_text(self.blocks(self.story)));
+            let (a, b) = (was.0.as_bytes(), now.0.as_bytes());
+            let same = a.iter().zip(b).take_while(|(a, b)| a == b).count();
+            let after = a.iter().rev().zip(b.iter().rev()).take(a.len().min(b.len()) - same).take_while(|(a, b)| a == b).count();
+            for pos in [&mut sel.anchor, &mut sel.focus] {
+                let Some(k) = was.1.iter().position(|(p, _)| *p == pos.path) else { continue };
+                let mut at = was.1[k].1 + pos.offset as usize;
+                if at > same || at >= a.len() - after && b.len() > a.len() && at > 0 {
+                    at = (at + b.len()).saturating_sub(a.len());
+                }
+                if let Some((path, from)) = now.1.iter().rev().find(|(_, from)| *from <= at) {
+                    *pos = Pos::new(path.clone(), (at - from) as u32);
                 }
             }
             self.sel = self.clamp(sel);
