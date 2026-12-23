@@ -184,6 +184,29 @@ impl SlidesDoc {
         }
     }
 
+    /// The texts of WordArt drawn without their outlines so far, `[{ font, text, rtl }]`, or `""` for
+    /// none. `all` asks for the whole deck's first.
+    #[wasm_bindgen(js_name = takeWantedOutlines)]
+    pub fn take_wanted_outlines(&mut self, all: bool) -> String {
+        if all {
+            self.view.want_outlines(&mut JsMeasurer(&self.host));
+        }
+        let wanted = self.view.take_wanted_outlines();
+        if wanted.is_empty() {
+            String::new()
+        } else {
+            json(&wanted)
+        }
+    }
+
+    /// The outlines of `requests` (from `takeWantedOutlines`), `[{ width, d } | null]`. The slides
+    /// have to be drawn again after.
+    #[wasm_bindgen(js_name = giveOutlines)]
+    pub fn give_outlines(&mut self, requests: &str, outlines: &str) -> Result<(), JsError> {
+        self.view.give_outlines(serde_json::from_str(requests).map_err(err)?, serde_json::from_str(outlines).map_err(err)?);
+        Ok(())
+    }
+
     /// The frames on a slide, as the inspector reads them.
     pub fn elements(&mut self, index: usize) -> String {
         let mut m = JsMeasurer(&self.host);
@@ -454,12 +477,30 @@ impl SlidesDoc {
                 out = serde_json::json!({ "matched": all.len(), "changed": v.replace(&all, &self.query, &text) });
             }
         }
+        v.fit_text(&mut m);
         v.sync_caret();
         Ok(json(&out))
     }
 
     pub fn media(&self, id: &str) -> Option<js_sys::Uint8Array> {
-        self.view.media(id).map(|b| byte_array(&b))
+        // Straight to JavaScript's memory, unless that would be a lot on the file's word alone.
+        const PLENTY: usize = 64 << 20;
+        let (mut out, mut at) = (None::<js_sys::Uint8Array>, 0);
+        let read = self.view.read_media(id, &mut |total, bytes| {
+            if total > PLENTY {
+                return false;
+            }
+            let out = out.get_or_insert_with(|| js_sys::Uint8Array::new_with_length(total as u32));
+            out.subarray(at, at + bytes.len() as u32).copy_from(bytes);
+            at += bytes.len() as u32;
+            true
+        });
+        match out {
+            Some(o) if read && at == o.length() => Some(o),
+            Some(o) if read => Some(o.slice(0, at)),
+            Some(_) => None,
+            None => self.view.media(id).map(|b| byte_array(&b)),
+        }
     }
 
     #[wasm_bindgen(js_name = mediaType)]
@@ -577,6 +618,13 @@ mod tests {
         let saved = view.save().unwrap();
         assert!(saved.starts_with(b"PK"));
         assert_eq!(SlidesView::open(&saved).unwrap().slide_infos().len(), 1);
+
+        // One with masters, shapes, a table and notes opens, takes an edit and opens again.
+        let ppt = include_bytes!("../../../tests/stress/samples/legacy-design.ppt").to_vec();
+        let mut view = open_view(std::sync::Arc::from(office_ppt_wasm::convert_ppt_bytes(ppt).unwrap())).unwrap();
+        assert!(view.slides()[2].frames.iter().any(|f| matches!(f.content, office_core::model::FrameContent::Table { .. })));
+        view.duplicate_slides(&[1]);
+        assert_eq!(SlidesView::open(&view.save().unwrap()).unwrap().slide_infos().len(), 5);
     }
 }
 

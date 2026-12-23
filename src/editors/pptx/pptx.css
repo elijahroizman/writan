@@ -77,6 +77,14 @@
   box-shadow: 0 0 0 1px var(--line);
 }
 
+/* Kept as it's drawn while the strip scrolls or slides move. WebKit draws every thumbnail again
+   otherwise, which took most of the time a reorder does. Only in a short deck: in a long one a jump
+   along the strip replaces them all, and takes three times as long with these. Chromium doesn't draw
+   them again, and would only take more memory. */
+.slide-thumb.kept {
+  will-change: transform;
+}
+
 /* The current slide: a blue ring with a gap of the block's color. */
 .slide-item.active .slide-thumb,
 .slide-item.picked .slide-thumb {

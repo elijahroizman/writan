@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use office_core::drawing::{Color, Fill, Line, Rgb, Xfrm};
+use office_core::formats::common::{from_media_ref, media_ref, name_pictures};
 use office_core::formats::{
     common::names_parts,
     dml::{keep_link_color, PPR},
@@ -31,7 +32,7 @@ use super::placeholder;
 use super::text::TextFlow;
 use super::{find_frame, find_frame_mut, from_blocks, new_frame_id, text_blocks, Editing, SStep, Sel, SlidesView};
 
-fn px_emu(v: f64) -> Emu {
+pub(super) fn px_emu(v: f64) -> Emu {
     Emu((v * 9525.0).round() as i64)
 }
 
@@ -168,6 +169,7 @@ impl SlidesView {
     pub(crate) fn record(&mut self, steps: Vec<SStep>, before: Sel, kind: Option<&'static str>) {
         let after = self.sel.clone();
         self.shared_made(&steps);
+        self.note_retyped(&steps);
         self.history.record(steps, before, after, kind);
         self.goal_x = None;
     }
@@ -661,8 +663,8 @@ impl SlidesView {
         {
             let Some(slide) = self.slides().get(self.sel.active) else { return false };
             let Some(f) = slide.frames.iter().find(|f| f.id == id) else { return false };
-            // Text that runs down the page is turned after it's laid out, and an equation is a drawing.
-            if !has_text(f) || frame_math_tag(f).is_some() || super::text::cascade(&self.doc, &self.art, slide, f).body().vertical != 0 {
+            // An equation is a drawing, and so is WordArt.
+            if !has_text(f) || frame_math_tag(f).is_some() || self.is_bent(self.sel.active, id) {
                 return false;
             }
         }
@@ -786,6 +788,7 @@ impl SlidesView {
     /// move with it.
     pub fn set_box(&mut self, host: &mut dyn Measurer, id: u32, to: Boxed) {
         let Boxed { x, y, w, h, rot, .. } = to;
+        let was = self.drawer_boxes(host, self.sel.active).into_iter().find(|(i, _)| *i == id);
         self.with_frames(host, &[id], None, |fr, b| {
             let mut xf = fr.shape.xfrm.clone().unwrap_or_else(|| xfrm_of(&b));
             xf.x = px_emu(x);
@@ -818,6 +821,9 @@ impl SlidesView {
             }
             fr.shape.xfrm = Some(xf);
         });
+        if was.is_some_and(|(_, b)| (b.w - w).abs() > 0.01 || (b.h - h).abs() > 0.01) {
+            self.note_resized(id);
+        }
     }
 
     pub fn flip(&mut self, host: &mut dyn Measurer, horizontal: bool) {
@@ -928,6 +934,16 @@ impl SlidesView {
             return "[]".into();
         }
         let mut ids = BTreeSet::new();
+        // Pictures in markup, as a shape's fill, are named by the slide's own relationships.
+        for f in &mut frames {
+            name_frame_pictures(f, &mut |id| {
+                let media = super::draw::related(self.doc.package.as_ref()?, s.relationship_part()?, id)?;
+                self.media(&media)?;
+                self.media_type(&media)?;
+                ids.insert(media.clone());
+                Some(media_ref(&media))
+            });
+        }
         for f in &mut frames {
             for_each_picture(f, &mut |image| {
                 ids.insert(image.media.clone());
@@ -946,7 +962,7 @@ impl SlidesView {
         for f in &mut frames {
             strip_raw_rel_attrs(f);
             for_each_origin(f, &mut |o| {
-                origins.push(o.get().filter(|el| !names_parts(el)).map(Element::to_xml_string));
+                origins.push(o.get().filter(|el| !names_parts_besides_media(el)).map(Element::to_xml_string));
             });
         }
         if origins.iter().all(Option::is_none) {
@@ -999,6 +1015,13 @@ impl SlidesView {
             for_each_picture(f, &mut |image| {
                 ids.insert(image.media.clone());
             });
+            // A relationship's id is another slide's here.
+            name_frame_pictures(f, &mut |id| {
+                from_media_ref(id).map(|media| {
+                    ids.insert(media.to_string());
+                    id.to_string()
+                })
+            });
         }
         // Validate the whole payload before adding media or changing the slide.
         if ids.iter().any(|id| !media.contains_key(id)) {
@@ -1014,6 +1037,7 @@ impl SlidesView {
             .collect();
         for f in &mut frames {
             for_each_picture(f, &mut |image| image.media = remap[&image.media].clone());
+            name_frame_pictures(f, &mut |id| Some(media_ref(remap.get(from_media_ref(id)?)?)));
         }
         if let Some(slide) = self.slides().get(active) {
             for f in &mut frames {
@@ -2124,9 +2148,10 @@ impl SlidesView {
         self.history.seal();
     }
 
-    /// A frame's laid-out text, where it sits in the frame, and the frame's box on the slide. A
-    /// frame in a group (the editing frame never is) is placed through the groups it sits in.
-    fn edit_flow(&mut self, host: &mut dyn Measurer, id: u32) -> Option<(TextFlow, f64, f64, Boxed)> {
+    /// A frame's laid-out text, where it sits in its own space, and that space on the slide
+    /// ([`Boxed::for_text`]). A frame in a group (the editing frame never is) is placed through the
+    /// groups it sits in.
+    pub(super) fn edit_flow(&mut self, host: &mut dyn Measurer, id: u32) -> Option<(TextFlow, f64, f64, Boxed)> {
         let active = self.sel.active;
         let caret = self.caret_para(active);
         let SlidesView { doc, art, tables, measure, styles, cache, graphics, .. } = self;
@@ -2137,10 +2162,12 @@ impl SlidesView {
         let mut groups = Vec::new();
         let (f, map) = locate(&d, slide, &slide.frames, id, Map::IDENTITY, &mut groups)?;
         let b = d.boxed(slide, f, map);
+        let mut turn = 0;
         let (x, y, flow) = match &f.content {
             FrameContent::Shape { text: Some(body), .. } => {
                 let look = d.look(slide, f);
-                let (x, y, _, flow) = d.text_flow(slide, f, body, &b, &look);
+                let (x, y, settings, flow) = d.text_flow(slide, f, body, &b, &look);
+                turn = settings.vertical;
                 (x, y, flow)
             }
             FrameContent::Table { table } => {
@@ -2152,7 +2179,7 @@ impl SlidesView {
             }
             _ => return None,
         };
-        Some((flow, x, y, in_groups(b, &groups)))
+        Some((flow, x, y, in_groups(b, &groups).for_text(turn)))
     }
 
     /// The text position at a slide point inside a frame.
@@ -2358,6 +2385,18 @@ impl SlidesView {
     /// `wordRight`, `lineStart`, `lineEnd`, `start`, `end`.
     pub fn move_caret(&mut self, host: &mut dyn Measurer, to: &str, extend: bool) {
         let Some(e) = self.sel.editing.clone() else { return };
+        // The arrows go the way they point: down goes on along text that runs down the page.
+        let turn = self
+            .slides()
+            .get(self.sel.active)
+            .and_then(|s| Some(super::text::cascade(&self.doc, &self.art, s, s.frames.iter().find(|f| f.id == e.frame)?).body().vertical));
+        let to = match (turn, to) {
+            (Some(90), "up") | (Some(270), "down") => "left",
+            (Some(90), "down") | (Some(270), "up") => "right",
+            (Some(90), "left") | (Some(270), "right") => "down",
+            (Some(90), "right") | (Some(270), "left") => "up",
+            _ => to,
+        };
         // In a right-to-left paragraph the text goes on to the left: the arrows swap.
         let rtl = matches!(to, "left" | "right" | "wordLeft" | "wordRight")
             && self
@@ -2540,7 +2579,8 @@ impl SlidesView {
             }
             Some(Pos::new(path, offset))
         };
-        if let (Some(anchor), Some(focus)) = (end(&e["a"]), end(&e["f"])) {
+        // WordArt is bent here while someone else edits it: only its box shows them.
+        if let (Some(anchor), Some(focus), false) = (end(&e["a"]), end(&e["f"]), self.is_bent(active, frame)) {
             out.text = self.text_overlay_in(host, frame, &blocks, &Selection { anchor, focus });
         }
         out
@@ -2590,6 +2630,9 @@ impl SlidesView {
         ids.dedup();
         let mut out = Vec::new();
         for id in ids {
+            if self.is_bent(self.sel.active, id) {
+                continue;
+            }
             let Some((flow, ox, oy, b)) = self.edit_flow(host, id) else { continue };
             let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
             let mut boxes = RangeBoxes { frame: id.to_string(), x: b.x, y: b.y, w: b.w, h: b.h, rot: b.rot, rects: Vec::new() };
@@ -2715,7 +2758,7 @@ impl SlidesView {
 }
 
 /// A box as an `a:xfrm`.
-fn xfrm_of(b: &Boxed) -> Xfrm {
+pub(super) fn xfrm_of(b: &Boxed) -> Xfrm {
     Xfrm {
         x: px_emu(b.x),
         y: px_emu(b.y),
@@ -2961,6 +3004,50 @@ fn drop_ns_decls(el: &mut Element) {
     el.elements_mut().for_each(drop_ns_decls);
 }
 
+/// Gives each picture a frame is filled with the id `name` gives for the one it has, or none.
+pub(super) fn name_fill_pictures(f: &mut Frame, name: &mut dyn FnMut(&str) -> Option<String>) {
+    let line = f.shape.line.as_mut().and_then(|l| l.fill.as_mut());
+    for fill in [f.shape.fill.as_mut(), line].into_iter().flatten() {
+        if let Fill::Other { xml } = fill {
+            name_pictures(xml, name);
+        }
+    }
+    if let FrameContent::Group { frames } = &mut f.content {
+        frames.iter_mut().for_each(|f| name_fill_pictures(f, name));
+    }
+}
+
+/// [`name_fill_pictures`], and the ones in its markup.
+fn name_frame_pictures(f: &mut Frame, name: &mut dyn FnMut(&str) -> Option<String>) {
+    name_fill_pictures(f, name);
+    for_each_origin(f, &mut |o| {
+        if let Some(el) = o.get().filter(|el| names_parts(el)) {
+            let mut el = el.clone();
+            name_pictures(&mut el, name);
+            drop_layers(&mut el);
+            *o = Origin::new(el);
+        }
+    });
+}
+
+/// Takes away what else a picture's extensions name: the one an artistic effect was made from, which
+/// only making another needs.
+fn drop_layers(el: &mut Element) {
+    let picture = el.is(ns::A, "blip");
+    if let Some(list) = el.child_mut(ns::A, "extLst").filter(|_| picture) {
+        list.children.retain(|n| !matches!(n, office_core::xml::Node::Element(e) if names_parts_besides_media(e)));
+    }
+    el.elements_mut().for_each(drop_layers);
+}
+
+/// Whether markup names other parts, not counting pictures that it names by their media.
+fn names_parts_besides_media(el: &Element) -> bool {
+    let named = |a: &office_core::xml::Attr| {
+        a.ns.as_deref().is_some_and(|n| ns::same(n, ns::R)) && !a.is_ns_decl() && from_media_ref(&a.value).is_none()
+    };
+    el.attrs.iter().any(named) || el.elements().any(names_parts_besides_media)
+}
+
 /// Every picture in a frame, including pictures inside nested groups.
 pub(super) fn for_each_picture(f: &mut Frame, cb: &mut dyn FnMut(&mut Image)) {
     match &mut f.content {
@@ -3010,9 +3097,8 @@ fn locate<'a>(d: &Drawer, slide: &Slide, frames: &'a [Frame], id: u32, map: Map,
 
 /// A box in groups as the slide shows it. A group turns its children about its own centre, so
 /// each group, innermost first, moves the box's centre and adds its rotation. A flipped group
-/// mirrors the centre and reverses the rotation, but the box's own axes stay unmirrored, so
-/// text in a flipped group is placed right but not mirrored.
-fn in_groups(mut b: Boxed, groups: &[Boxed]) -> Boxed {
+/// mirrors the centre, reverses the rotation and flips the box.
+pub(super) fn in_groups(mut b: Boxed, groups: &[Boxed]) -> Boxed {
     for g in groups.iter().rev() {
         let (gx, gy) = (g.x + g.w / 2.0, g.y + g.h / 2.0);
         let (mut dx, mut dy) = (b.x + b.w / 2.0 - gx, b.y + b.h / 2.0 - gy);
@@ -3025,6 +3111,8 @@ fn in_groups(mut b: Boxed, groups: &[Boxed]) -> Boxed {
         if g.flip_h != g.flip_v {
             b.rot = -b.rot;
         }
+        b.flip_h ^= g.flip_h;
+        b.flip_v ^= g.flip_v;
         let a = g.rot.to_radians();
         b.x = gx + dx * a.cos() - dy * a.sin() - b.w / 2.0;
         b.y = gy + dx * a.sin() + dy * a.cos() - b.h / 2.0;
@@ -3208,11 +3296,11 @@ impl flow::Resolver for TableText<'_> {
                 x
             })
             .collect();
-        (std::sync::Arc::new(super::text::cell_spec(ctx, self.paint, p, &runs, part.color.as_ref())), flow::Keep::default())
+        (std::sync::Arc::new(super::text::cell_spec(ctx, self.paint, p, &runs, part.color.as_ref(), None)), flow::Keep::default())
     }
 
     fn table(&mut self, _: &Path, t: &Table, width: f64) -> flow::TableLook {
-        super::table_style::look(self.paint, t, self.style, width)
+        super::table_style::look(self.paint, t, self.style, width, "", &mut Default::default())
     }
 
     fn ephemeral_specs(&self) -> bool {
@@ -3241,6 +3329,11 @@ fn for_each_shape(frame: &mut Frame, cb: &mut dyn FnMut(&mut Frame)) {
         FrameContent::Shape { .. } => cb(frame),
         _ => {}
     }
+}
+
+/// Whether what's in a frame changed, its markup too.
+pub(super) fn content_changed(was: &Frame, now: &Frame) -> bool {
+    was.content != now.content || !same_origins(std::slice::from_ref(was), std::slice::from_ref(now))
 }
 
 /// Whether the frames (and everything inside them) still have the origins they had.

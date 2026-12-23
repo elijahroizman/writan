@@ -1,21 +1,28 @@
 //! Drawing slides: backgrounds, the layout's and master's shapes, and each frame (its shape's
 //! outline, fill and line, its text, a picture, a table, a group's frames) as display items.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use office_core::drawing::{Color, Fill, Line, Rgba, Xfrm};
+use office_core::drawing::{Color, Fill, Line, Rgb, Rgba, Xfrm};
+use office_core::formats::common::from_media_ref;
 use office_core::model::{Document, Frame, FrameContent, Slide, Table};
 use office_core::opc::Package;
 use office_core::xml::{ns, Element};
-use office_engine::display::{self, r, Item, NoObjects, Sink};
-use office_engine::flow::{self, Keep, Resolver, TableLook};
+use office_engine::display::{self, r, Item, Layer, NoObjects, Objects, Sink};
+use office_engine::flow::{self, CellBox, Keep, Resolver, TableLook};
 use office_engine::geometry::{self, PathFill};
-use office_engine::para::{Ctx, ParaSpec};
+use office_engine::para::{Ctx, ParaSpec, StyleId};
 use office_engine::pos::Path;
 
 use super::art::{Art, ArtSet};
+use super::blip::{self, Found, Owner, Picture};
+use super::effects::{self, Drawn, Effects};
+use super::fills::{self, Area, Outline, Rich};
 use super::graphics::Graphics;
-use super::table_style::{self, TableStyles};
+use super::heads::{self, Heads};
+use super::letters::{self, Ink, Lines, Looks};
+use super::outline;
+use super::table_style::{self, CellFills, TableStyles};
 use super::text::{self, emu_px, Body, Cascade, Paint, TextFlow};
 
 /// A frame's box on the slide, in pixels.
@@ -28,6 +35,8 @@ pub struct Boxed {
     pub rot: f64,
     pub flip_h: bool,
     pub flip_v: bool,
+    /// A group it's in shows it mirrored.
+    pub group_mirrors: bool,
 }
 
 impl Boxed {
@@ -40,13 +49,36 @@ impl Boxed {
             rot: x.rotation.degrees(),
             flip_h: x.flip_h,
             flip_v: x.flip_v,
+            group_mirrors: false,
         }
+    }
+
+    /// Whether the slide shows it mirrored. Flipped both ways, it's turned upside down instead.
+    pub fn mirrored(&self) -> bool {
+        (self.flip_h != self.flip_v) != self.group_mirrors
+    }
+
+    /// The space its text is laid out in, as a box on the slide with the text's top left as its own.
+    /// Text turns with its shape and `turn` more (90, 270 or 0), and upside down in one flipped
+    /// vertically, but is never mirrored.
+    pub fn for_text(&self, turn: i32) -> Boxed {
+        let (w, h) = if turn != 0 { (self.h, self.w) } else { (self.w, self.h) };
+        let rot = self.rot + turn as f64 + if self.flip_v { 180.0 } else { 0.0 };
+        Boxed { x: self.x + (self.w - w) / 2.0, y: self.y + (self.h - h) / 2.0, w, h, rot, ..Default::default() }
     }
 
     /// Whether a slide point is inside, taking rotation into account.
     pub fn contains(&self, px: f64, py: f64, slack: f64) -> bool {
         let (lx, ly) = self.to_local(px, py);
         lx >= -slack && ly >= -slack && lx <= self.w + slack && ly <= self.h + slack
+    }
+
+    /// Where on the slide the point `fx` across and `fy` down the box is (0 to 1).
+    pub fn point(&self, fx: f64, fy: f64) -> (f64, f64) {
+        let at = |f: f64, flip: bool| if flip { 0.5 - f } else { f - 0.5 };
+        let (dx, dy) = (at(fx, self.flip_h) * self.w, at(fy, self.flip_v) * self.h);
+        let (sin, cos) = self.rot.to_radians().sin_cos();
+        (self.x + self.w / 2.0 + dx * cos - dy * sin, self.y + self.h / 2.0 + dx * sin + dy * cos)
     }
 
     /// A slide point in the box's own coordinates (unrotated, from its top left).
@@ -72,13 +104,16 @@ pub struct Map {
     pub dy: f64,
     pub sx: f64,
     pub sy: f64,
+    /// Whether the groups show what's in them mirrored.
+    pub mirrors: bool,
 }
 
 impl Map {
-    pub const IDENTITY: Map = Map { dx: 0.0, dy: 0.0, sx: 1.0, sy: 1.0 };
+    pub const IDENTITY: Map = Map { dx: 0.0, dy: 0.0, sx: 1.0, sy: 1.0, mirrors: false };
 
     pub fn apply(&self, b: Boxed) -> Boxed {
-        Boxed { x: self.dx + b.x * self.sx, y: self.dy + b.y * self.sy, w: b.w * self.sx, h: b.h * self.sy, ..b }
+        let group_mirrors = b.group_mirrors != self.mirrors;
+        Boxed { x: self.dx + b.x * self.sx, y: self.dy + b.y * self.sy, w: b.w * self.sx, h: b.h * self.sy, group_mirrors, ..b }
     }
 
     /// The mapping for a group's children, from the group's own `a:xfrm`.
@@ -88,7 +123,7 @@ impl Map {
             group.child.map(|(a, b, c, d)| (emu_px(a), emu_px(b), emu_px(c), emu_px(d))).unwrap_or((outer.x, outer.y, outer.w, outer.h));
         let sx = if cw > 0.0 { outer.w / cw } else { 1.0 };
         let sy = if ch > 0.0 { outer.h / ch } else { 1.0 };
-        Map { dx: outer.x - cx * sx, dy: outer.y - cy * sy, sx, sy }
+        Map { dx: outer.x - cx * sx, dy: outer.y - cy * sy, sx, sy, mirrors: outer.mirrored() }
     }
 }
 
@@ -106,9 +141,17 @@ pub struct Drawer<'a, 'b, 'c> {
 }
 
 /// What a frame resolves to, for drawing and for the inspector.
+#[derive(Default)]
 pub struct Look {
+    /// One color for the fill, and for the line with its width and dashes, whatever they're made of.
     pub fill: Option<String>,
     pub line: Option<(String, f64, &'static str)>,
+    /// What they're drawn with when that isn't one color.
+    pub(super) rich_fill: Option<Rich>,
+    pub(super) rich_line: Option<Rich>,
+    /// The line's arrowheads.
+    pub(super) heads: Heads,
+    pub(super) effects: Effects,
     pub text_color: Option<Color>,
 }
 
@@ -138,17 +181,14 @@ impl Drawer<'_, '_, '_> {
         let sctx = SlideCtx::new(self.doc, self.art, slide);
         let (layout, master) = (sctx.art_layout, sctx.art_master);
         let (bg, bg_part) = background_of(slide, layout, master);
-        out.push(Item::Rect {
-            x: 0.0,
-            y: 0.0,
-            w: r(w),
-            h: r(h),
-            fill: Some(background(&sctx.paint, bg).unwrap_or_else(|| "#ffffff".into())),
-        });
-        if let Some(pic) =
-            bg.and_then(|b| b.descendant(ns::A, "blip")).and_then(|b| b.attr_ns(ns::R, "embed")).and_then(|id| self.bg_media(bg_part, id))
-        {
-            out.push(Item::Image { x: 0.0, y: 0.0, w: r(w), h: r(h), media: pic, crop: None, id: None });
+        let rich = bg.and_then(|b| rich_background(&sctx.paint, b));
+        // One color first, whatever the background is: it says how light the slide is.
+        let flat = rich.as_ref().and_then(Rich::average).map(|c| c.css()).or_else(|| background(&sctx.paint, bg));
+        out.push(Item::Rect { x: 0.0, y: 0.0, w: r(w), h: r(h), fill: Some(flat.unwrap_or_else(|| "#ffffff".into())) });
+        if let Some(rich) = &rich {
+            let found = self.found(rich, bg_part, master);
+            let (items, past) = rich.items(&Area { w, h, ..Default::default() }, Outline::Rect, found.as_ref());
+            out.extend(if past { vec![through(fills::boxed([0.0, 0.0, w, h]), w, h, items)] } else { items });
         }
         let show_master = slide.origin.get().and_then(|o| o.attr("showMasterSp")).and_then(office_core::units::parse_bool).unwrap_or(true)
             && layout.is_none_or(|l| l.show_master);
@@ -171,13 +211,18 @@ impl Drawer<'_, '_, '_> {
         }
     }
 
-    /// The media id of a background picture: resolved against the exact part that owns `<p:bg>`.
-    fn bg_media(&self, part: Option<&str>, rid: &str) -> Option<String> {
+    /// The picture a fill shows, resolved against the exact part that names it. `part` is the one the
+    /// fill's shape is in.
+    fn found(&mut self, rich: &Rich, part: Option<&str>, master: Option<&Art>) -> Option<Found> {
+        let Rich::Picture(p) = rich else { return None };
         let pkg = self.doc.package.as_ref()?;
-        let part = part?;
-        let rels = pkg.rels_shared(part).ok()?;
-        let rel = rels.get(rid)?;
-        pkg.target(part, rel)
+        let media = match &p.owner {
+            Owner::Shape => related(pkg, part?, &p.id),
+            Owner::Part(part) => related(pkg, part, &p.id),
+            Owner::Theme => related(pkg, &blip::theme_part(pkg, &master?.part)?, &p.id),
+        }?;
+        let size = if p.tiles() { self.graphics.picture_size(self.doc, &media) } else { None };
+        Some(Found { media, size })
     }
 
     /// A frame's resolved box.
@@ -214,33 +259,63 @@ impl Drawer<'_, '_, '_> {
             let styled = own_style.and_then(|s| s.child(ns::A, r)).filter(set).and_then(Color::in_drawingml).is_some();
             c.sp_prs.iter().rev().filter(move |_| !styled)
         };
-        let inherited_fill = || inherited("fillRef").find_map(|s| Fill::in_children(s));
-        let fill = match f.shape.fill.clone().or_else(inherited_fill) {
-            Some(fill) => fill_css(paint, &fill),
-            None => style_color("fillRef").map(|c| paint.color(&c).css()),
+        let inherited_fill = || {
+            let parts = c.sp_parts.iter().rev();
+            inherited("fillRef").zip(parts).find_map(|(s, part)| Some((Fill::in_children(s)?, Owner::Part(part.to_string()))))
+        };
+        let (fill, rich_fill) = match f.shape.fill.clone().map(|fill| (fill, Owner::Shape)).or_else(inherited_fill) {
+            Some((fill, owner)) => (fill_css(paint, &fill), rich(paint, &fill, owner)),
+            None => match style_color("fillRef") {
+                Some(color) => theme_paint(paint, style.and_then(|s| s.child(ns::A, "fillRef")), color),
+                None => (None, None),
+            },
         };
         let inherited_line = || inherited("lnRef").find_map(|s| s.child(ns::A, "ln")).map(Line::parse);
-        let theme_width = |idx: usize| {
-            self.doc
-                .theme
-                .as_ref()
-                .and_then(|t| t.format_scheme.as_ref())
-                .and_then(|fs| fs.child(ns::A, "lnStyleLst"))
-                .and_then(|l| l.children_named(ns::A, "ln").nth(idx.saturating_sub(1)))
-                .and_then(|ln| ln.attr("w"))
-                .and_then(|w| w.parse::<f64>().ok())
-                .map(|w| w / 9525.0)
-        };
+        // The theme's line the style names: what the shape's own line doesn't say comes from it.
+        let line_ref = style.and_then(|s| s.child(ns::A, "lnRef")).filter(|e| e.attr("idx").is_some_and(|i| i != "0"));
+        let theme_ln = line_ref.and_then(|e| fills::theme_look(paint, "lnStyleLst", e.attr("idx")?.parse().ok()?));
+        let theme_line = theme_ln.map(Line::parse);
+        let own_ln = f.origin.get().and_then(|o| o.child(ns::P, "spPr")?.child(ns::A, "ln"));
+        let heads = Heads::of(own_ln.into_iter().chain(inherited("lnRef").filter_map(|s| s.child(ns::A, "ln"))).chain(theme_ln));
+        let mut rich_line = None;
         let line = match f.shape.line.clone().or_else(inherited_line) {
-            Some(l) => line_css(paint, &l, style_color("lnRef")),
-            None => style.and_then(|s| s.child(ns::A, "lnRef")).filter(|e| e.attr("idx").is_some_and(|i| i != "0")).and_then(|lr| {
-                let color = Color::in_drawingml(lr)?;
-                let idx = lr.attr("idx").and_then(|i| i.parse().ok()).unwrap_or(1);
-                Some((paint.color(&color).css(), theme_width(idx).unwrap_or(1.0), "solid"))
+            Some(l) => {
+                rich_line = l.fill.as_ref().and_then(|fill| rich(paint, fill, Owner::Shape));
+                let l = Line {
+                    width: l.width.or(theme_line.as_ref().and_then(|t| t.width)),
+                    dash: l.dash.or(theme_line.as_ref().and_then(|t| t.dash.clone())),
+                    ..l
+                };
+                line_css(paint, &l, style_color("lnRef"))
+            }
+            None => line_ref.and_then(Color::in_drawingml).map(|color| {
+                let themed = theme_line.as_ref();
+                rich_line = themed.and_then(|t| match &t.fill {
+                    Some(Fill::Other { xml }) => Rich::parse(paint, xml, Some(&color), Owner::Theme),
+                    _ => None,
+                });
+                let width = themed.and_then(|t| t.width).map_or(1.0, emu_px);
+                (paint.color(&color).css(), width, dash_name(themed.and_then(|t| t.dash.as_deref())))
             }),
         };
         let text_color = style.and_then(|s| s.child(ns::A, "fontRef")).and_then(Color::in_drawingml);
-        Look { fill, line, text_color }
+        // Its own effects, even none, before what it inherits and the theme's that its style names.
+        let own_effects = f.origin.get().and_then(|o| o.child(ns::P, "spPr"));
+        let effects = match own_effects
+            .into_iter()
+            .chain(inherited("effectRef").copied())
+            .find_map(|s| s.child(ns::A, "effectLst").or_else(|| s.child(ns::A, "effectDag")))
+        {
+            Some(list) => Effects::parse(paint, list, None),
+            None => style
+                .and_then(|s| s.child(ns::A, "effectRef"))
+                .and_then(|e| {
+                    let look = fills::theme_look(paint, "effectStyleLst", e.attr("idx")?.parse().ok()?)?;
+                    Some(Effects::parse(paint, look.child(ns::A, "effectLst")?, Color::in_drawingml(e).as_ref()))
+                })
+                .unwrap_or_default(),
+        };
+        Look { fill, line, rich_fill, rich_line, heads, effects, text_color }
     }
 
     /// Draws a frame. `id` is the top-level frame it belongs to (for selecting it), if any.
@@ -272,7 +347,9 @@ impl Drawer<'_, '_, '_> {
                 for k in &mut kids {
                     shift(k, -b.x, -b.y);
                 }
-                items.extend(kids);
+                let list = f.origin.get().and_then(|o| o.child(ns::P, "grpSpPr")?.child(ns::A, "effectLst"));
+                let effects = list.map(|l| Effects::parse(&sctx.paint, l, None)).unwrap_or_default();
+                self.affected::<DIAGRAM>(&effects, Drawn { shape: kids, text: Vec::new(), filled: false, builds: false }, &b, &mut items);
             }
             FrameContent::Shape { text, connector } => {
                 let c = text::cascade_with(self.doc, sctx.art_layout, sctx.art_master, f);
@@ -292,34 +369,43 @@ impl Drawer<'_, '_, '_> {
                         });
                     }
                 } else {
-                    let tr = self.outline(f, &b, &look, *connector, &mut items);
+                    let found = look.rich_fill.as_ref().and_then(|rich| self.found(rich, part, sctx.art_master));
+                    let (mut shape, mut words) = (Vec::new(), Vec::new());
+                    let tr = self.outline(f, &b, &look, *connector, found, &mut shape);
                     if let Some(body) = text {
-                        self.text_with_rect(sctx, f, body, &b, &look, &c, tr, &mut items);
+                        self.text_with_rect::<DIAGRAM>(sctx, part, f, body, &b, &look, &c, tr, &mut words);
                     }
+                    let filled = !connector && (look.fill.is_some() || look.rich_fill.is_some());
+                    let builds = sctx.animated_text.contains(&f.id);
+                    self.affected::<DIAGRAM>(&look.effects, Drawn { shape, text: words, filled, builds }, &b, &mut items);
                 }
+            }
+            // Most pictures, which need none of what's below.
+            FrameContent::Picture { image } if plain_picture(f) => {
+                let crop = f.origin.get().and_then(office_core::formats::dml::read_src_rect).filter(|c| *c != [0.0; 4]);
+                items.push(Item::Image { x: 0.0, y: 0.0, w: r(b.w), h: r(b.h), media: image.media.clone(), crop, id: None });
             }
             FrameContent::Picture { image } => {
-                let crop = f.origin.get().and_then(office_core::formats::dml::read_src_rect);
-                items.push(Item::Image { x: 0.0, y: 0.0, w: r(b.w), h: r(b.h), media: image.media.clone(), crop, id: None });
-                if f.shape.line.is_some() {
-                    let c = text::cascade_with(self.doc, sctx.art_layout, sctx.art_master, f);
-                    let look = self.look_with(&sctx.paint, f, &c);
-                    if let Some((color, w, dash)) = look.line {
-                        items.push(Item::Path {
-                            x: 0.0,
-                            y: 0.0,
-                            d: format!("M0 0H{0}V{1}H0Z", r(b.w), r(b.h)),
-                            fill: None,
-                            stroke: Some(color),
-                            sw: r(w),
-                            dash,
-                            ink: false,
-                        });
-                    }
+                let mut look = self.look_with(&sctx.paint, f, &text::cascade_with(self.doc, sctx.art_layout, sctx.art_master, f));
+                if f.shape.line.is_none() {
+                    look.line = None;
                 }
+                let mut shape = Vec::new();
+                if f.shape.fill.is_some() {
+                    // Behind the picture, where it's clear or doesn't reach.
+                    let found = look.rich_fill.as_ref().and_then(|rich| self.found(rich, part, sctx.art_master));
+                    let behind = Look { fill: look.fill.take(), rich_fill: look.rich_fill.take(), ..Default::default() };
+                    self.outline(f, &b, &behind, false, found, &mut shape);
+                }
+                let own = f.origin.get().and_then(|o| Picture::parse(&sctx.paint, o.child(ns::P, "blipFill")?, None, Owner::Shape));
+                let picture = own.unwrap_or_else(|| Picture::whole(f.origin.get().and_then(office_core::formats::dml::read_src_rect)));
+                let size = if picture.tiles() { self.graphics.picture_size(self.doc, &image.media) } else { None };
+                look.rich_fill = Some(Rich::Picture(picture));
+                self.outline(f, &b, &look, false, Some(Found { media: image.media.clone(), size }), &mut shape);
+                self.affected::<DIAGRAM>(&look.effects, Drawn { shape, text: Vec::new(), filled: true, builds: false }, &b, &mut items);
             }
             FrameContent::Table { .. } | FrameContent::Raw { .. } if DIAGRAM => return,
-            FrameContent::Table { table } => self.table(&sctx.paint, table, &b, &mut items),
+            FrameContent::Table { table } => self.table(sctx, part, table, &b, &mut items),
             FrameContent::Raw { xml, chart_part, edits } => {
                 let target =
                     chart_part.clone().or_else(|| office_core::formats::pptx::chart_target(self.doc.package.as_ref()?, part?, xml));
@@ -349,9 +435,37 @@ impl Drawer<'_, '_, '_> {
         });
     }
 
+    /// Puts what a frame draws in `out`, with its effects.
+    fn affected<const DIAGRAM: bool>(&self, effects: &Effects, drawn: Drawn, b: &Boxed, out: &mut Vec<Item>) {
+        if effects.none() {
+            out.extend(drawn.shape);
+            out.extend(drawn.text);
+            return;
+        }
+        let size = |s| self.ctx.styles.get(StyleId(s)).font.size as f64 / 100.0;
+        out.extend(if DIAGRAM { effects.draw::<false>(drawn, b, &size) } else { effects.draw::<true>(drawn, b, &size) });
+    }
+
+    /// Text with the shadows its runs have behind it.
+    fn shadowed(&self, items: Vec<Item>) -> Vec<Item> {
+        let styles = &self.ctx.styles;
+        let mut out =
+            effects::text_shadows(&items, &|s| styles.get(StyleId(s)).shadow, &|s| styles.get(StyleId(s)).font.size as f64 / 100.0);
+        out.extend(items);
+        out
+    }
+
     /// A shape's outline: its geometry, filled and stroked. Returns the geometry's text rectangle
     /// so drawing text in the same shape doesn't compute the geometry a second time.
-    fn outline(&self, f: &Frame, b: &Boxed, look: &Look, connector: bool, out: &mut Vec<Item>) -> Option<(f64, f64, f64, f64)> {
+    fn outline(
+        &self,
+        f: &Frame,
+        b: &Boxed,
+        look: &Look,
+        connector: bool,
+        found: Option<Found>,
+        out: &mut Vec<Item>,
+    ) -> Option<(f64, f64, f64, f64)> {
         let o = f.origin.get();
         let sp_pr = o.and_then(|o| o.child(ns::P, "spPr"));
         let geom = if let Some(cust) = sp_pr.and_then(|s| s.child(ns::A, "custGeom")) {
@@ -371,26 +485,76 @@ impl Drawer<'_, '_, '_> {
         let g = geom?;
         let has_adjust = sp_pr.and_then(|s| s.path(ns::A, &["prstGeom", "avLst"])).is_some();
         let fill = if connector { None } else { look.fill.clone() };
-        for p in &g.paths {
+        let rich = look.rich_fill.as_ref().filter(|_| !connector);
+        let headed = look.heads.any() && look.line.is_some();
+        // A gradient covers the box around what's filled, which can be more than the shape's.
+        let runs: Vec<_> = if rich.is_some() || look.rich_line.is_some() || headed {
+            g.paths.iter().map(|p| outline::parse(&p.d)).collect()
+        } else {
+            Vec::new()
+        };
+        let filled = rich.and_then(|_| {
+            let filled = g.paths.iter().zip(&runs).filter(|(p, _)| p.fill != PathFill::None);
+            let boxes = filled.filter_map(|(_, runs)| outline::bounds(runs));
+            boxes.reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
+        });
+        let area =
+            |[x0, y0, x1, y1]: [f64; 4]| Area { x: x0, y: y0, w: x1 - x0, h: y1 - y0, rot: b.rot, flip_h: b.flip_h, flip_v: b.flip_v };
+        let kind = match f.shape.preset.as_deref().filter(|_| sp_pr.is_none_or(|s| s.child(ns::A, "custGeom").is_none())) {
+            Some("rect" | "roundRect") => Outline::Rect,
+            Some("ellipse") => Outline::Ellipse,
+            _ => Outline::Other,
+        };
+        for (i, p) in g.paths.iter().enumerate() {
+            if let Some((rich, filled)) = rich.zip(filled).filter(|_| p.fill != PathFill::None) {
+                let shaded = if p.fill == PathFill::Norm { None } else { Some(rich.shaded(p.fill)) };
+                let (items, past) = shaded.as_ref().unwrap_or(rich).items(&area(filled), kind, found.as_ref());
+                if past || !is_box(&runs[i], filled) {
+                    out.push(through(p.d.clone(), b.w, b.h, items));
+                } else {
+                    out.extend(items);
+                }
+            }
+            // The line, shortened to make room for its arrowheads.
+            let mut line = if headed && p.stroke { runs[i].clone() } else { Vec::new() };
+            let ends = look.line.as_ref().filter(|_| !line.is_empty()).map(|l| ends(&look.heads, &mut line, l.1)).unwrap_or_default();
             let path_fill = match (p.fill, &fill) {
+                _ if rich.is_some() => None,
                 (PathFill::None, _) | (_, None) => None,
                 (PathFill::Norm, Some(f)) => Some(f.clone()),
                 (mode, Some(f)) => Some(shade(f, mode)),
             };
             let stroke = if p.stroke { look.line.as_ref() } else { None };
-            if path_fill.is_none() && stroke.is_none() {
-                continue;
+            let mut path = |d: String, fill: Option<String>, stroke: Option<&(String, f64, &'static str)>, ink: bool| {
+                if fill.is_some() || stroke.is_some() {
+                    out.push(Item::Path {
+                        x: 0.0,
+                        y: 0.0,
+                        d,
+                        fill,
+                        stroke: stroke.map(|s| s.0.clone()),
+                        sw: stroke.map(|s| r(s.1)).unwrap_or(0.0),
+                        dash: stroke.map(|s| s.2).unwrap_or("solid"),
+                        ink,
+                    });
+                }
+            };
+            match (stroke, &look.rich_line) {
+                (Some((_, w, dash)), Some(rich)) => {
+                    path(p.d.clone(), path_fill, None, false);
+                    let line = if ends.is_empty() { &runs[i] } else { &line };
+                    out.extend(rich_stroke(&runs[i], line, *w, dash, &ends, |at| rich.items(&area(at), kind, None).0));
+                }
+                (Some(l), None) if !ends.is_empty() => {
+                    path(p.d.clone(), path_fill, None, false);
+                    if !line.is_empty() {
+                        path(outline::write(&line, 0.0, 0.0), None, stroke, false);
+                    }
+                    // Lines are ink on a dark page, and so are their ends.
+                    path(ends.iter().map(|e| e.0.as_str()).collect(), Some(l.0.clone()), None, true);
+                }
+                _ => path(p.d.clone(), path_fill, stroke, false),
             }
-            out.push(Item::Path {
-                x: 0.0,
-                y: 0.0,
-                d: p.d.clone(),
-                fill: path_fill,
-                stroke: stroke.map(|s| s.0.clone()),
-                sw: stroke.map(|s| r(s.1)).unwrap_or(0.0),
-                dash: stroke.map(|s| s.2).unwrap_or("solid"),
-                ink: false,
-            });
         }
         (!connector && !has_adjust).then_some(g.text_rect)
     }
@@ -407,7 +571,7 @@ impl Drawer<'_, '_, '_> {
         g.map(|g| g.text_rect).unwrap_or((0.0, 0.0, b.w, b.h))
     }
 
-    /// Lays out a frame's text: where its flow sits in the frame, and the flow.
+    /// Lays out a frame's text: where its flow sits in its own space ([`Boxed::for_text`]), and the flow.
     pub fn text_flow(
         &mut self,
         slide: &Slide,
@@ -418,11 +582,11 @@ impl Drawer<'_, '_, '_> {
     ) -> (f64, f64, Body, TextFlow) {
         let sctx = SlideCtx::new(self.doc, self.art, slide);
         let c = text::cascade_with(self.doc, sctx.art_layout, sctx.art_master, f);
-        self.text_flow_with_rect(&sctx, f, body, b, look, &c, None)
+        self.text_flow_with_rect::<false>(&sctx, f, body, b, look, &c, None)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn text_flow_with_rect(
+    fn text_flow_with_rect<const DIAGRAM: bool>(
         &mut self,
         sctx: &SlideCtx<'_>,
         f: &Frame,
@@ -434,10 +598,9 @@ impl Drawer<'_, '_, '_> {
     ) -> (f64, f64, Body, TextFlow) {
         let settings = c.body();
         let resolved = crate::resolve_with_templates(self.doc, sctx.tpl_layout, sctx.tpl_master, f).paragraphs;
-        let (l, t, rr, bb) = rect.unwrap_or_else(|| self.text_rect(f, b));
-        let vertical = settings.vertical != 0;
-        let (bw, bh) = if vertical { (bb - t, rr - l) } else { (rr - l, bb - t) };
-        let width = (bw - settings.insets[0] - settings.insets[2]).max(1.0);
+        let (l, t, rr, bb) = settings.text_room(rect.unwrap_or_else(|| self.text_rect(f, b)), b);
+        let insets = settings.text_insets();
+        let width = (rr - l - insets[0] - insets[2]).max(1.0);
         let caret = self.caret.filter(|(id, _)| *id == f.id).map(|(_, i)| i as usize);
         let flow = text::layout_body(
             self.ctx,
@@ -450,21 +613,23 @@ impl Drawer<'_, '_, '_> {
             look.text_color.as_ref(),
             width,
             caret,
+            Some(&mut self.graphics.looks),
         );
-        let room = bh - settings.insets[1] - settings.insets[3];
+        let room = bb - t - insets[1] - insets[3];
         let flow = TextFlow::new(flow, &settings, width, room);
         let dy = match settings.anchor {
             1 => (room - flow.height()) / 2.0,
             2 => room - flow.height(),
             _ => 0.0,
         };
-        (l + settings.insets[0], t + settings.insets[1] + dy, settings, flow)
+        (l + insets[0], t + insets[1] + dy, settings, flow)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn text_with_rect(
+    fn text_with_rect<const DIAGRAM: bool>(
         &mut self,
         sctx: &SlideCtx<'_>,
+        part: Option<&str>,
         f: &Frame,
         body: &office_core::model::TextBody,
         b: &Boxed,
@@ -473,10 +638,46 @@ impl Drawer<'_, '_, '_> {
         rect: Option<(f64, f64, f64, f64)>,
         out: &mut Vec<Item>,
     ) {
-        let (x, y, settings, flow) = self.text_flow_with_rect(sctx, f, body, b, look, c, rect);
+        let (x, y, settings, flow) = self.text_flow_with_rect::<DIAGRAM>(sctx, f, body, b, look, c, rect);
+        let space = b.for_text(settings.vertical);
         let mut items = Vec::new();
         let links = |_: &Path, _: u32| None;
-        if sctx.animated_text.contains(&f.id) {
+        // WordArt fills the whole box. The one being edited shows flat, but its outlines are asked for.
+        let bent = if DIAGRAM {
+            None
+        } else {
+            super::wordart::of(&c.bodies)
+                .and_then(|w| super::wordart::draw(self.ctx, &flow, &w, space.w, space.h, &mut self.graphics.outlines))
+                .filter(|_| self.caret.is_none_or(|(id, _)| id != f.id))
+        };
+        // Where the lines with gradients are, which SmartArt doesn't have.
+        let dressed = !DIAGRAM && !self.graphics.looks.none();
+        let mut lines = Lines::default();
+        if let Some(bent) = bent {
+            let animated = sctx.animated_text.contains(&f.id);
+            for (para, path) in self.dressed(bent, part, &space) {
+                if !animated {
+                    items.push(path);
+                    continue;
+                }
+                let id = Some(format!("p{para}"));
+                match items.last_mut() {
+                    Some(Item::Group { id: last, items, .. }) if *last == id => items.push(path),
+                    _ => items.push(Item::Group {
+                        x: 0.0,
+                        y: 0.0,
+                        w: r(space.w),
+                        h: r(space.h),
+                        rot: 0.0,
+                        fh: false,
+                        fv: false,
+                        clip: false,
+                        id,
+                        items: vec![path],
+                    }),
+                }
+            }
+        } else if !DIAGRAM && sctx.animated_text.contains(&f.id) {
             // Each paragraph in a group of its own, for the slideshow to build one at a time.
             for (i, block) in flow.flow.blocks.iter().enumerate() {
                 let office_engine::flow::BlockBox::Para(p) = block else { continue };
@@ -487,51 +688,60 @@ impl Drawer<'_, '_, '_> {
                     (y, y + l.height)
                 });
                 let (top, bottom) = rows.fold((f64::MAX, f64::MIN), |a, l| (a.0.min(l.0), a.1.max(l.1)));
-                let mut lines = Vec::new();
+                let (mut words, mut lines) = (Vec::new(), Lines::default());
                 for &(from, to, left) in &flow.columns {
+                    let (x, y) = (x + left, -top - from.max(0.0));
                     display::paint_para(
                         self.ctx,
                         p,
-                        x + left,
-                        -top - from.max(0.0),
+                        x,
+                        y,
                         (from, to),
-                        &mut Sink { objects: &mut NoObjects, links: &links, out: &mut lines },
+                        &mut Sink { objects: &mut NoObjects, links: &links, out: &mut words },
                     );
+                    lines.para(self.ctx, p, x, y, (from, to));
                 }
+                let words = self.shadowed(words);
                 items.push(Item::Group {
                     x: 0.0,
                     y: r(y + top),
-                    w: r(b.w),
+                    w: r(space.w),
                     h: r(bottom - top),
                     rot: 0.0,
                     fh: false,
                     fv: false,
                     clip: false,
                     id: Some(format!("p{i}")),
-                    items: lines,
+                    items: lines.fill(self.ctx, &self.graphics.looks, words),
                 });
             }
         } else {
             for &(from, to, left) in &flow.columns {
-                display::paint_flow(
-                    self.ctx,
-                    &flow.flow,
-                    x + left,
-                    y - from.max(0.0),
-                    (from, to),
-                    &mut Sink { objects: &mut NoObjects, links: &links, out: &mut items },
-                );
+                let (x, y) = (x + left, y - from.max(0.0));
+                let sink = &mut Sink { objects: &mut NoObjects, links: &links, out: &mut items };
+                display::paint_flow(self.ctx, &flow.flow, x, y, (from, to), sink);
+                if dressed {
+                    lines.flow(self.ctx, &flow.flow, x, y, (from, to));
+                }
             }
+            items = self.shadowed(items);
         }
-        if settings.vertical != 0 {
-            let (w, h) = (b.h, b.w);
+        if settings.upright {
+            items = super::upright::stand(self.ctx, items);
+        }
+        if dressed {
+            items = lines.fill(self.ctx, &self.graphics.looks, items);
+        }
+        let mirrored = b.mirrored();
+        if settings.vertical != 0 || mirrored {
             out.push(Item::Group {
-                x: r((b.w - w) / 2.0),
-                y: r((b.h - h) / 2.0),
-                w: r(w),
-                h: r(h),
-                rot: settings.vertical as f64,
-                fh: false,
+                x: r(space.x - b.x),
+                y: r(space.y - b.y),
+                w: r(space.w),
+                h: r(space.h),
+                // Mirrored again within its mirrored shape, it reads the right way round.
+                rot: if mirrored { (360 - settings.vertical) % 360 } else { settings.vertical } as f64,
+                fh: mirrored,
                 fv: false,
                 clip: false,
                 id: None,
@@ -542,23 +752,59 @@ impl Drawer<'_, '_, '_> {
         }
     }
 
-    fn table(&mut self, paint: &Paint<'_>, t: &Table, b: &Boxed, out: &mut Vec<Item>) {
+    // Out of what every frame runs, as `chart::draw` is.
+    #[inline(never)]
+    fn table(&mut self, sctx: &SlideCtx<'_>, part: Option<&str>, t: &Table, b: &Boxed, out: &mut Vec<Item>) {
         let style = table_style::style_for(self.tables, t);
-        let mut resolver = CellText { paint, style, table: t };
+        let (part_of_styles, looks) = (self.tables.part.as_str(), &mut self.graphics.looks);
+        let mut resolver = CellText { paint: &sctx.paint, style, table: t, part: part_of_styles, looks, fills: Default::default() };
         let flow = flow::layout_table(self.ctx, self.cache, &mut resolver, t, Path::top(0), b.w);
+        let fills = std::mem::take(&mut resolver.fills);
+        let found = fills.iter().filter_map(|(at, rich)| Some((*at, self.found(rich, part, sctx.art_master)?))).collect();
         let links = |_: &Path, _: u32| None;
-        display::paint_flow(self.ctx, &flow, 0.0, 0.0, (f64::MIN, f64::MAX), &mut Sink { objects: &mut NoObjects, links: &links, out });
+        let mut items = Vec::new();
+        let all = (f64::MIN, f64::MAX);
+        let mut cells = RichCells { fills, found, b };
+        display::paint_flow(self.ctx, &flow, 0.0, 0.0, all, &mut Sink { objects: &mut cells, links: &links, out: &mut items });
+        if self.graphics.looks.none() {
+            return out.extend(items);
+        }
+        let mut lines = Lines::default();
+        lines.flow(self.ctx, &flow, 0.0, 0.0, all);
+        out.extend(lines.fill(self.ctx, &self.graphics.looks, items));
+    }
+
+    /// Bent letters with their fills, outlines and effects, and the paragraph each is in.
+    #[inline(never)]
+    fn dressed(&mut self, bent: super::wordart::Bent, part: Option<&str>, space: &Boxed) -> Vec<(usize, Item)> {
+        let mut out = Vec::new();
+        for (para, item, look) in bent.items {
+            // Out of the list while its picture is found, which needs all of this.
+            let look = self.graphics.looks.get(look).cloned();
+            match (look, item) {
+                (Some(look), Item::Path { d, fill: Some(color), .. }) => {
+                    let found = if let Ink::Rich(rich) = &look.ink { self.found(rich, part, None) } else { None };
+                    let size = |s| self.ctx.styles.get(StyleId(s)).font.size as f64 / 100.0;
+                    let items = letters::draw(&look, d, color, (space.w, space.h), bent.spread, found.as_ref(), &size);
+                    out.extend(items.into_iter().map(|i| (para, i)));
+                }
+                (_, item) => out.push((para, item)),
+            }
+        }
+        out
     }
 
     /// Objects the model keeps whole (charts, diagrams, embedded objects): a SmartArt diagram's
     /// shapes, else their fallback picture if they have one, else a quiet box where they are.
+    #[inline(never)]
     fn raw(&mut self, sctx: &SlideCtx<'_>, part: Option<&str>, xml: &Element, b: &Boxed, out: &mut Vec<Item>) {
         let diagram = xml.path(ns::A, &["graphic", "graphicData"]).filter(|d| office_core::formats::diagram::is_diagram(d));
         if let (Some(data), Some(pkg), Some(part)) = (diagram, self.doc.package.as_ref(), part) {
             let size = xml.child(ns::P, "xfrm").map(Xfrm::parse).map(|x| (x.width, x.height)).unwrap_or_default();
             let frames = self.graphics.diagram(pkg, part, data, size);
             if !frames.is_empty() {
-                self.diagram(sctx, Some(part), &frames, size, b, out);
+                let drawing = office_core::formats::diagram::drawing_part(pkg, part, data);
+                self.diagram(sctx, drawing.as_deref(), &frames, size, b, out);
                 return;
             }
         }
@@ -586,7 +832,7 @@ impl Drawer<'_, '_, '_> {
 
 impl Drawer<'_, '_, '_> {
     /// A diagram's frames, laid out in its `size` (EMUs), drawn inside the box `b`, in the box's
-    /// own coordinates.
+    /// own coordinates. `part` is the one with Office's drawing of it, which names its pictures.
     fn diagram(
         &mut self,
         sctx: &SlideCtx<'_>,
@@ -597,15 +843,18 @@ impl Drawer<'_, '_, '_> {
         out: &mut Vec<Item>,
     ) {
         let scale = |box_px: f64, emu: office_core::units::Emu| if emu.0 > 0 { box_px / emu_px(emu) } else { 1.0 };
-        let map = Map { dx: 0.0, dy: 0.0, sx: scale(b.w, size.0), sy: scale(b.h, size.1) };
+        let map = Map { dx: 0.0, dy: 0.0, sx: scale(b.w, size.0), sy: scale(b.h, size.1), mirrors: b.mirrored() };
         for f in frames {
             self.frame::<true>(sctx, part, f, map, None, out);
         }
     }
 }
 
-/// The part the relationship `id` of `part` names.
-fn related(pkg: &Package, part: &str, id: &str) -> Option<String> {
+/// The part the relationship `id` of `part` names, or the media it is itself, for a picture pasted here.
+pub(super) fn related(pkg: &Package, part: &str, id: &str) -> Option<String> {
+    if let Some(media) = from_media_ref(id) {
+        return Some(media.to_string());
+    }
     pkg.rels_shared(part).ok()?.get(id).and_then(|rel| pkg.target(part, rel))
 }
 
@@ -645,7 +894,81 @@ pub fn paint_diagram(
     let slide = Slide::default();
     let sctx = SlideCtx::new(doc, &art, &slide);
     let mut d = Drawer { doc, art: &art, tables: &tables, ctx, cache: &mut cache, graphics, caret: None };
-    d.diagram(&sctx, Some(part), &frames, size, &Boxed { w, h, ..Default::default() }, &mut out);
+    let drawing = office_core::formats::diagram::drawing_part(pkg, part, graphic_data);
+    d.diagram(&sctx, drawing.as_deref(), &frames, size, &Boxed { w, h, ..Default::default() }, &mut out);
+    out
+}
+
+/// Items that show only inside an outline, in a box `w` by `h`.
+pub(super) fn through(d: String, w: f64, h: f64, items: Vec<Item>) -> Item {
+    Item::Layer(Box::new(Layer { w: r(w), h: r(h), path: Some(d), items, ..Default::default() }))
+}
+
+/// Whether an outline is just the box (left, top, right, bottom).
+fn is_box(runs: &[outline::Run], b: [f64; 4]) -> bool {
+    let [run] = runs else { return false };
+    let corner =
+        |p: outline::Pt| [(p[0], b[0], b[2]), (p[1], b[1], b[3])].iter().all(|(v, a, z)| (v - a).abs() < 0.02 || (v - z).abs() < 0.02);
+    let points: Vec<_> = std::iter::once(run.start).chain(run.segs.iter().map(outline::Seg::end)).collect();
+    let square = points.windows(2).all(|p| (p[0][0] - p[1][0]).abs() < 0.02 || (p[0][1] - p[1][1]).abs() < 0.02);
+    run.closed
+        && matches!(points.len(), 4 | 5)
+        && square
+        && run.segs.iter().all(|s| matches!(s, outline::Seg::Line(_)))
+        && points.into_iter().all(corner)
+}
+
+/// A line that isn't one color, `w` wide along `runs` (all of it is along `whole`, and `ends` are its
+/// arrowheads): what `fill` draws over a box, showing only where the line is.
+pub(super) fn rich_stroke(
+    whole: &[outline::Run],
+    runs: &[outline::Run],
+    w: f64,
+    dash: &'static str,
+    ends: &[(String, outline::Pt, f64)],
+    fill: impl FnOnce([f64; 4]) -> Vec<Item>,
+) -> Vec<Item> {
+    let Some([x0, y0, x1, y1]) = outline::bounds(whole) else { return Vec::new() };
+    let half = w / 2.0;
+    let mut over = [x0 - half, y0 - half, x1 + half, y1 + half];
+    for (_, [x, y], reach) in ends {
+        over = [over[0].min(x - reach), over[1].min(y - reach), over[2].max(x + reach), over[3].max(y + reach)];
+    }
+    // Sharp corners reach further than half the line.
+    let past = w * 2.0;
+    let (left, top) = (over[0] - past, over[1] - past);
+    let mut items = fill(over);
+    for item in &mut items {
+        shift(item, -left, -top);
+    }
+    let at =
+        Layer { x: r(left), y: r(top), w: r(over[2] - left + past), h: r(over[3] - top + past), line: true, items, ..Default::default() };
+    let mut out = Vec::new();
+    match (runs, dash) {
+        ([], _) => {}
+        // A straight line is an outline itself.
+        ([outline::Run { start, segs, closed: false }], "solid") if matches!(segs[..], [outline::Seg::Line(_)]) => {
+            let end = segs[0].end();
+            let long = outline::dist(*start, end);
+            if long > 1e-6 {
+                let (nx, ny) = (-(end[1] - start[1]) / long * half, (end[0] - start[0]) / long * half);
+                let [a, b, c, d] = [
+                    [start[0] + nx, start[1] + ny],
+                    [end[0] + nx, end[1] + ny],
+                    [end[0] - nx, end[1] - ny],
+                    [start[0] - nx, start[1] - ny],
+                ];
+                let sides = vec![outline::Seg::Line(b), outline::Seg::Line(c), outline::Seg::Line(d)];
+                let path = outline::write(&[outline::Run { start: a, segs: sides, closed: true }], -left, -top);
+                out.push(Item::Layer(Box::new(Layer { path: Some(path), ..at.clone() })));
+            }
+        }
+        _ => out.push(Item::Layer(Box::new(Layer { path: Some(outline::write(runs, -left, -top)), sw: r(w), dash, ..at.clone() }))),
+    }
+    if !ends.is_empty() {
+        let heads = outline::parse(&ends.iter().map(|e| e.0.as_str()).collect::<String>());
+        out.push(Item::Layer(Box::new(Layer { path: Some(outline::write(&heads, -left, -top)), ..at })));
+    }
     out
 }
 
@@ -685,12 +1008,13 @@ pub fn paint_shape(doc: &Document, ctx: &mut Ctx, part: &str, shape: &Element, w
     let (art, tables, mut cache) = (ArtSet { parts: Default::default() }, TableStyles::default(), flow::Cache::new());
     let slide = Slide::default();
     let sctx = SlideCtx::new(doc, &art, &slide);
-    let d = Drawer { doc, art: &art, tables: &tables, ctx, cache: &mut cache, graphics: &mut Default::default(), caret: None };
+    let mut d = Drawer { doc, art: &art, tables: &tables, ctx, cache: &mut cache, graphics: &mut Default::default(), caret: None };
     let b = Boxed { w, h, ..Default::default() };
     let look = d.look_with(&sctx.paint, &frame, &text::cascade_with(doc, None, None, &frame));
     let mut items = Vec::new();
     let connector = matches!(frame.content, FrameContent::Shape { connector: true, .. });
-    let rect = d.outline(&frame, &b, &look, connector, &mut items);
+    let found = look.rich_fill.as_ref().and_then(|rich| d.found(rich, Some(part), None));
+    let rect = d.outline(&frame, &b, &look, connector, found, &mut items);
     Some(ShapeArt {
         items,
         text_rect: rect.unwrap_or_else(|| d.text_rect(&frame, &b)),
@@ -706,6 +1030,7 @@ pub(super) fn shift(item: &mut Item, dx: f64, dy: f64) {
         | Item::Image { x, y, .. }
         | Item::Path { x, y, .. }
         | Item::Group { x, y, .. }
+        | Item::Tile { x, y, .. }
         | Item::Rect { x, y, .. } => {
             *x = r(*x + dx);
             *y = r(*y + dy);
@@ -716,10 +1041,35 @@ pub(super) fn shift(item: &mut Item, dx: f64, dy: f64) {
             *y1 = r(*y1 + dy);
             *y2 = r(*y2 + dy);
         }
+        Item::Layer(l) => {
+            l.x = r(l.x + dx);
+            l.y = r(l.y + dy);
+        }
     }
 }
 
-/// A fill as CSS: solid colors exactly, gradients as their first stop's color.
+/// A fill that isn't one color, if `fill` is one.
+pub(super) fn rich(paint: &Paint, fill: &Fill, owner: Owner) -> Option<Rich> {
+    match fill {
+        Fill::Other { xml } => Rich::parse(paint, xml, None, owner),
+        _ => None,
+    }
+}
+
+/// The theme's fill that `reference` (a `fillRef` or `bgRef`) names, in the color given with it:
+/// as one color, and as it's drawn when that isn't one.
+fn theme_paint(paint: &Paint, reference: Option<&Element>, color: Color) -> (Option<String>, Option<Rich>) {
+    match reference.and_then(|e| fills::theme_fill(paint, e)) {
+        Some(look) if look.is(ns::A, "noFill") => (None, None),
+        Some(look) if look.is(ns::A, "solidFill") => {
+            let own = Color::in_drawingml(look).map_or(color.clone(), |c| fills::themed(c, Some(&color)));
+            (Some(paint.color(&own).css()), None)
+        }
+        look => (Some(paint.color(&color).css()), look.and_then(|xml| Rich::parse(paint, xml, Some(&color), Owner::Theme))),
+    }
+}
+
+/// A fill as one CSS color: solid colors exactly, gradients as their middle stop's color.
 pub fn fill_css(paint: &Paint, fill: &Fill) -> Option<String> {
     match fill {
         Fill::None => None,
@@ -739,7 +1089,7 @@ pub fn fill_css(paint: &Paint, fill: &Fill) -> Option<String> {
     }
 }
 
-fn line_css(paint: &Paint, l: &Line, style: Option<Color>) -> Option<(String, f64, &'static str)> {
+pub(super) fn line_css(paint: &Paint, l: &Line, style: Option<Color>) -> Option<(String, f64, &'static str)> {
     let color = match &l.fill {
         Some(Fill::None) => return None,
         Some(f) => fill_css(paint, f)?,
@@ -780,12 +1130,26 @@ pub(super) fn background(paint: &Paint, bg: Option<&Element>) -> Option<String> 
     if let Some(pr) = bg.child(ns::P, "bgPr") {
         return Fill::in_children(pr).and_then(|f| fill_css(paint, &f));
     }
-    bg.child(ns::P, "bgRef").and_then(Color::in_drawingml).map(|c| paint.color(&c).css())
+    let reference = bg.child(ns::P, "bgRef")?;
+    theme_paint(paint, Some(reference), Color::in_drawingml(reference)?).0
+}
+
+/// A background that isn't one color.
+fn rich_background(paint: &Paint, bg: &Element) -> Option<Rich> {
+    if let Some(pr) = bg.child(ns::P, "bgPr") {
+        return rich(paint, &Fill::in_children(pr)?, Owner::Shape);
+    }
+    let reference = bg.child(ns::P, "bgRef")?;
+    theme_paint(paint, Some(reference), Color::in_drawingml(reference)?).1
 }
 
 /// A path's fill lightened or darkened, as DrawingML's path fill modes ask.
 fn shade(css: &str, mode: PathFill) -> String {
-    let Some(rgb) = css.strip_prefix('#').and_then(office_core::drawing::Rgb::parse) else { return css.to_string() };
+    let Some(rgb) = css.strip_prefix('#').and_then(Rgb::parse) else { return css.to_string() };
+    office_core::drawing::Rgba { rgb: shade_rgb(rgb, mode), alpha: 1.0 }.css()
+}
+
+pub(super) fn shade_rgb(rgb: Rgb, mode: PathFill) -> Rgb {
     let k = match mode {
         PathFill::Lighten => 0.4,
         PathFill::LightenLess => 0.2,
@@ -797,7 +1161,7 @@ fn shade(css: &str, mode: PathFill) -> String {
         let v = v as f64;
         (if k > 0.0 { v + (255.0 - v) * k } else { v * (1.0 + k) }).round().clamp(0.0, 255.0) as u8
     };
-    office_core::drawing::Rgba { rgb: office_core::drawing::Rgb(ch(rgb.0), ch(rgb.1), ch(rgb.2)), alpha: 1.0 }.css()
+    Rgb(ch(rgb.0), ch(rgb.1), ch(rgb.2))
 }
 
 /// Text in table cells: the table style's text formatting for the cell's part, under the
@@ -806,6 +1170,35 @@ struct CellText<'a> {
     paint: &'a Paint<'a>,
     style: &'a table_style::TableStyle,
     table: &'a Table,
+    /// The part table styles are in.
+    part: &'a str,
+    looks: &'a mut Looks,
+    /// The fills it finds that aren't one color.
+    fills: CellFills,
+}
+
+/// Draws the cells' fills that aren't one color.
+struct RichCells<'a> {
+    fills: CellFills,
+    found: HashMap<(u32, u32), Found>,
+    /// The table's box.
+    b: &'a Boxed,
+}
+
+impl Objects for RichCells<'_> {
+    fn object(&mut self, _: &mut Ctx, _: &Path, _: u32, _: display::Rect, _: &mut Vec<Item>) {}
+
+    fn cell(&mut self, cell: &CellBox, (x, y, w, h): display::Rect, out: &mut Vec<Item>) {
+        let at = (cell.row, cell.col);
+        let Some(rich) = self.fills.get(&at) else { return };
+        let area = Area { x, y, w, h, rot: self.b.rot, flip_h: self.b.flip_h, flip_v: self.b.flip_v };
+        let (items, past) = rich.items(&area, Outline::Rect, self.found.get(&at));
+        if past {
+            out.push(through(fills::boxed([x, y, x + w, y + h]), x + w, y + h, items));
+        } else {
+            out.extend(items);
+        }
+    }
 }
 
 impl Resolver for CellText<'_> {
@@ -825,15 +1218,49 @@ impl Resolver for CellText<'_> {
                 x
             })
             .collect();
-        let spec = std::sync::Arc::new(text::cell_spec(ctx, self.paint, p, &resolved, part.color.as_ref()));
+        let spec = std::sync::Arc::new(text::cell_spec(ctx, self.paint, p, &resolved, part.color.as_ref(), Some(&mut *self.looks)));
         (spec, Keep::default())
     }
 
     fn table(&mut self, _: &Path, t: &Table, width: f64) -> TableLook {
-        table_style::look(self.paint, t, self.style, width)
+        table_style::look(self.paint, t, self.style, width, self.part, &mut self.fills)
     }
 
     fn ephemeral_specs(&self) -> bool {
         true
     }
+}
+
+/// Puts a line's arrowheads on it, and takes away what's under them. Few lines have any, so this
+/// stays out of [`Drawer::outline`], which every deck runs.
+#[inline(never)]
+fn ends(heads: &heads::Heads, line: &mut Vec<outline::Run>, width: f64) -> Vec<(String, [f64; 2], f64)> {
+    let mut ends = Vec::new();
+    for run in line.iter_mut() {
+        heads.put(run, width, &mut ends);
+    }
+    line.retain(heads::left);
+    ends
+}
+
+/// Whether a picture is only that: not cropped to a shape, repeated, recolored or see-through, and with
+/// no line, fill or effects, its own or from its style or placeholder.
+fn plain_picture(f: &Frame) -> bool {
+    let own = |o: &Element| {
+        let bare = |e: Option<&Element>, names: &[&str]| e.is_none_or(|e| names.iter().all(|n| e.child(ns::A, n).is_none()));
+        let fill = o.child(ns::P, "blipFill");
+        o.child(ns::P, "style").is_none()
+            && bare(o.child(ns::P, "spPr"), &["custGeom", "effectLst", "effectDag"])
+            && bare(fill, &["tile"])
+            && bare(fill.and_then(|e| e.child(ns::A, "blip")), &["alphaModFix", "grayscl", "biLevel", "duotone", "lum"])
+            && fill.is_none_or(|e| e.attr("rotWithShape").is_none())
+            && fill.and_then(|e| e.path(ns::A, &["stretch", "fillRect"])).is_none_or(|e| e.attrs.is_empty())
+            // Shares written with a percent sign, which `Picture` reads.
+            && fill.and_then(|e| e.child(ns::A, "srcRect")).is_none_or(|e| !e.attrs.iter().any(|a| a.value.contains('%')))
+    };
+    f.shape.line.is_none()
+        && f.shape.fill.is_none()
+        && f.placeholder.is_none()
+        && matches!(f.shape.preset.as_deref(), None | Some("rect"))
+        && f.origin.get().is_none_or(own)
 }

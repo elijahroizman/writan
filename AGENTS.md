@@ -10,6 +10,6 @@
 - Give every cache a size limit, and free a document's entries when it closes.
 - Ask before dropping support for an OS or browser version.
 - Never let your testing reach PostHog: it counts as real users. Builds you make yourself send nothing, but released and nightly builds do.
-  - On a VM or other throwaway machine, point `us.i.posthog.com` at `0.0.0.0` in its hosts file before the first launch. Don't rely on the welcome screen's switch: it's on the last page and saves only when you finish, and the first events go 30 seconds after launch, or sooner if the app is hidden or quits.
+  - On a VM or other throwaway machine, point `us.i.posthog.com` at `0.0.0.0` and at `::` in its hosts file before the first launch, one line each: with only the first, it's still reached over IPv6. Don't rely on the welcome screen's switch: it's on the last page and saves only when you finish, and the first events go 30 seconds after launch, or sooner if the app is hidden or quits.
   - Anywhere else, check that **Settings › General › Help make Writan better** is off before you test, and leave it off. Turning it back on makes a new ID, which counts as another user.
   - In the web build, turn the same switch off on the page that asks for your name, before you continue.

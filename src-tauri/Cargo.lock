@@ -6930,6 +6930,7 @@ version = "0.0.0"
 dependencies = [
  "flate2",
  "futures-util",
+ "same-file",
  "serde",
  "serde_json",
  "sha2",

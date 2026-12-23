@@ -165,6 +165,7 @@ async function storeServerRow(tabId: string, path: string, base: string, content
 export async function storeServerDelta(tabId: string, path: string, base: string, editor: ReturnType<typeof getEditor>, raw: Uint8Array | null) {
   // From before the bytes are read: they're of this round of edits.
   const letGo = watchLetGo(tabId)
+  await editor?.beforeSnapshot?.()
   // What the op-log has is drained rather than dropped, so it can still go to the row there is.
   const row = onServer.get(tabId)
   const canAppend = walState.has(tabId) && row?.path === path && !forceFullSnapshot.has(tabId)
