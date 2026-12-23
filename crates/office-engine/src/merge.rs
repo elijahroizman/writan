@@ -364,8 +364,17 @@ fn markup_merged(all: [&Paragraph; 3]) -> Option<[Paragraph; 3]> {
     out
 }
 
-/// Whether two elements are the same but for the namespaces they declare: markup that was sent declares more than
-/// what's in the file.
+/// [`same`] for two paragraphs, where the raw markup in them only has to be [`alike`].
+pub fn same_paragraph(a: &Paragraph, b: &Paragraph) -> bool {
+    let inline = |(a, b): (&Inline, &Inline)| match (a, b) {
+        (Inline::Raw { xml: a }, Inline::Raw { xml: b }) => alike(a, b),
+        _ => same(a, b),
+    };
+    same_shell(a, b) && a.content.len() == b.content.len() && a.content.iter().zip(&b.content).all(inline)
+}
+
+/// Whether two elements are the same but for the namespaces they declare, and whether they say to keep their
+/// spaces: markup that was sent declares more than what's in the file, and merged text always says so ([`joined`]).
 fn alike(a: &Element, b: &Element) -> bool {
     let inside = |(a, b): (&Node, &Node)| match (a, b) {
         (Node::Element(a), Node::Element(b)) => alike(a, b),
@@ -379,10 +388,11 @@ fn alike(a: &Element, b: &Element) -> bool {
 }
 
 fn alike_attrs(a: &[Attr], b: &[Attr]) -> bool {
-    a.iter().filter(|a| !a.is_ns_decl()).eq(b.iter().filter(|b| !b.is_ns_decl()))
+    let counts = |a: &&Attr| !a.is_ns_decl() && !(a.local == "space" && a.ns.as_deref() == Some(ns::XML));
+    a.iter().filter(counts).eq(b.iter().filter(counts))
 }
 
-/// Whether text was put in the paragraphs of `base` to make `now`, and none taken out.
+/// Whether text or paragraphs were put in `base` to make `now`, and nothing taken out.
 fn typed(base: &Element, now: &Element) -> bool {
     let more = |b: &[Piece], n: &[Piece]| n.len() > b.len() && kept(b, n).iter().all(Option::is_some);
     if now.is(ns::W, "t") {
@@ -399,7 +409,8 @@ fn typed(base: &Element, now: &Element) -> bool {
 }
 
 /// Merges two changes to some markup that are in different parts of it. The same change on both sides counts
-/// once, but with `twice`, the same text typed on both is there twice, as in a paragraph of the page.
+/// once, but with `twice`, the same text typed on both (and a paragraph
+/// both made) is there twice.
 fn markup(base: &Element, ours: &Element, theirs: &Element, twice: bool) -> Option<Element> {
     if alike(theirs, base) {
         return Some(ours.clone());

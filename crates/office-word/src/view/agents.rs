@@ -125,6 +125,8 @@ fn merge_block(base: &Block, ours: &Block, theirs: &Block, kept: &mut usize) -> 
         return b;
     }
     let merged = match (base, ours, theirs) {
+        // The person put back what the agent changed: that's not typing it twice.
+        (_, Block::Paragraph(o), Block::Paragraph(t)) if merge::same_paragraph(o, t) => return ours.clone(),
         (Block::Paragraph(b), Block::Paragraph(o), Block::Paragraph(t)) => merge::paragraph(b, o, t).map(Block::Paragraph),
         (Block::Table(b), Block::Table(o), Block::Table(t)) => merge_table(b, o, t).map(Block::Table),
         _ => None,
