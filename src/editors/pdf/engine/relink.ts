@@ -322,10 +322,12 @@ export function encodeString(s: string): Text {
 
 /** Where `word` (ASCII) next is in a file, from `from`, or -1. */
 export function find(file: Uint8Array, word: string, from = 0): number {
-  const codes = Array.from(word, (c) => c.charCodeAt(0))
+  const second = word.charCodeAt(1)
   // By its second letter: the first is often a slash, which PDFs are full of.
-  for (let i = file.indexOf(codes[1], from + 1); i !== -1; i = file.indexOf(codes[1], i + 1)) {
-    if (codes.every((c, k) => file[i - 1 + k] === c)) return i - 1
+  for (let i = file.indexOf(second, from + 1); i !== -1; i = file.indexOf(second, i + 1)) {
+    let k = 0
+    while (k < word.length && file[i - 1 + k] === word.charCodeAt(k)) k++
+    if (k === word.length) return i - 1
   }
   return -1
 }
@@ -745,19 +747,34 @@ export function prepareImport(
 export function ownResources(bytes: Uint8Array, pages: number[]): Uint8Array {
   const p = parse(bytes)
   const changed = new Set<number>()
+  // Those written out in the tree become an object, or each page would have its own copy.
+  const shared = new Map<number, string>()
+  const shares = new Map<Text, Text>()
+  let next = 0
+  for (const num of p.byNum.keys()) next = Math.max(next, num + 1)
   for (const num of pages) {
     const page = p.dictOf(num)
     let from: Text | null | undefined = page
     for (let up = 0; from && !get(from, 'Resources') && up < 64; up++) from = p.dictOf(refOf(get(from, 'Parent')))
     if (!page || !from || from === page) continue
-    put(page, 'Resources', get(from, 'Resources')!)
+    let resources = shares.get(from)
+    if (!resources) {
+      resources = get(from, 'Resources')!
+      if (!refOf(resources)) {
+        shared.set(next, resources.text)
+        resources = { text: `${next} 0 R`, mask: `${next} 0 R` }
+        next++
+      }
+      shares.set(from, resources)
+    }
+    put(page, 'Resources', resources)
     changed.add(num)
   }
-  return changed.size ? rewrite(bytes, p, (o) => (changed.has(o.num) ? o.dict!.text : undefined)) : bytes
+  return changed.size ? rewrite(bytes, p, (o) => (changed.has(o.num) ? o.dict!.text : undefined), undefined, shared) : bytes
 }
 
-/** The file again, each object (or `only` some) in its place with `textOf` its new dictionary, and a new cross-reference table. */
-export function rewrite(bytes: Uint8Array, p: ReturnType<typeof parse>, textOf: (o: ReturnType<typeof parse>['objects'][number]) => string | undefined, only?: ReadonlySet<number>) {
+/** The file again, each object (or `only` some) in its place with `textOf` its new dictionary, then the `added` ones, and a new cross-reference table. */
+export function rewrite(bytes: Uint8Array, p: ReturnType<typeof parse>, textOf: (o: ReturnType<typeof parse>['objects'][number]) => string | undefined, only?: ReadonlySet<number>, added?: ReadonlyMap<number, string>) {
   const parts: Uint8Array[] = [bytes.subarray(0, p.objects[0].start)]
   const objects = only ? p.objects.filter((o) => only.has(o.num)) : p.objects
   let length = parts[0].length
@@ -771,6 +788,12 @@ export function rewrite(bytes: Uint8Array, p: ReturnType<typeof parse>, textOf: 
       length += part.length
     }
   }
+  for (const [num, text] of added ?? []) {
+    offsets.set(num, [length, 0])
+    const part = ascii(`${num} 0 obj\r\n${text}\r\nendobj\r\n`)
+    parts.push(part)
+    length += part.length
+  }
   let size = 0
   for (const n of offsets.keys()) size = Math.max(size, n + 1)
   let xref = `xref\r\n0 ${size}\r\n`
@@ -778,7 +801,8 @@ export function rewrite(bytes: Uint8Array, p: ReturnType<typeof parse>, textOf: 
     const at = offsets.get(n)
     xref += at ? `${String(at[0]).padStart(10, '0')} ${String(at[1]).padStart(5, '0')} n\r\n` : `0000000000 ${n ? '00000' : '65535'} f\r\n`
   }
-  const trailer = p.table.slice(p.trailerAt, p.table.lastIndexOf('startxref')).replace(/\/Prev\s+\d+/, '')
+  let trailer = p.table.slice(p.trailerAt, p.table.lastIndexOf('startxref')).replace(/\/Prev\s+\d+/, '')
+  if (added?.size) trailer = trailer.replace(/\/Size\s+\d+/, `/Size ${size}`)
   parts.push(ascii(`${xref}${trailer}startxref\r\n${length}\r\n%%EOF\r\n`))
   return concat(parts)
 }

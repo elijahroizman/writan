@@ -6,11 +6,12 @@
 // doesn't have, which join its list.
 
 import { isDict, isRef, valueAt, type Dict, type Pdf, type Value } from './fontScan.ts'
+import { REMOVED } from './marks.ts'
 import type { Layer } from './protocol'
 import { get, objectsOf, parse, put, readDict, refOf, rewrite, scanDict, type Text } from './relink.ts'
 
 /** The dictionary entries that lead to a page's layers. */
-export const COPY_KEYS = 'Parent Properties Pattern OC OCGs VE'.split(' ')
+export const COPY_KEYS = `Parent Properties Pattern ExtGState SMask G D R OC OCGs VE ${REMOVED}`.split(' ')
 const MAX_DEPTH = 32
 /** More objects than this on a page aren't looked through. */
 const MAX_SEEN = 100_000
@@ -84,8 +85,11 @@ export interface PageLayers {
   holders: number[]
 }
 
-/** Lists a page's layers. The order is the same for a copy of the page, however its dictionaries are written. */
-export async function layersOn(pdf: Objects, page: number): Promise<PageLayers> {
+/**
+ * Lists a page's layers. The order is the same for a copy of the page, however its dictionaries are
+ * written. `written`: without the marks that were removed, as a copy made from what's written has them.
+ */
+export async function layersOn(pdf: Objects, page: number, written = false): Promise<PageLayers> {
   const layers: number[] = []
   const holders: number[] = []
   const seen = new Set<number>()
@@ -117,8 +121,8 @@ export async function layersOn(pdf: Objects, page: number): Promise<PageLayers> 
     const list = await pdf.get(v)
     if (depth > MAX_DEPTH) return
     if (isDict(list)) return layer(v, holder, depth)
-    if (!Array.isArray(list)) return
-    const own = isRef(v) ? v.r : holder
+    const own = Array.isArray(list) ? enter(v, holder) : null
+    if (own === null || !Array.isArray(list)) return
     for (const one of list) if (isRef(one) || Array.isArray(one)) await members(one, own, depth + 1)
   }
   const each = async (v: Value | undefined, holder: number, fn: (v: Value | undefined, holder: number) => Promise<void>) => {
@@ -132,6 +136,16 @@ export async function layersOn(pdf: Objects, page: number): Promise<PageLayers> 
     if (!isDict(d)) return
     await each(d.get('Properties'), own!, layer)
     for (const key of ['XObject', 'Pattern']) await each(d.get(key), own!, (x, at) => drawing(x, at, depth + 1))
+    await each(d.get('ExtGState'), own!, async (x, at) => {
+      const state = await pdf.get(x)
+      const mask = isDict(state) ? await pdf.get(state.get('SMask')) : undefined
+      if (isDict(mask)) await drawing(mask.get('G'), at, depth + 1)
+    })
+    // The letters of a Type 3 font are drawings.
+    await each(d.get('Font'), own!, async (x, at) => {
+      const font = await pdf.get(x)
+      if (isDict(font) && font.get('Subtype') === '/Type3') await resources(font.get('Resources'), isRef(x) ? x.r : at, depth + 1)
+    })
   }
   /** A form, a picture or a pattern: its own layer, and what it uses. */
   const drawing = async (v: Value | undefined, holder: number, depth: number): Promise<void> => {
@@ -156,14 +170,17 @@ export async function layersOn(pdf: Objects, page: number): Promise<PageLayers> 
   for (const mark of Array.isArray(marks) ? marks : []) {
     const own = isRef(mark) ? mark.r : list
     const m = await pdf.get(mark)
-    if (!isDict(m)) continue
+    if (!isDict(m) || (written && m.has(REMOVED))) continue
     await layer(m.get('OC'), own)
     const looks = await pdf.get(m.get('AP'))
-    const normal = isDict(looks) ? looks.get('N') : undefined
-    const n = await pdf.get(normal, true)
-    // A drawing, or one for each state.
-    if (isDict(n) && !n.has('Subtype') && !n.has('Resources')) await each(normal, own, (x, at) => drawing(x, at, 0))
-    else await drawing(normal, own, 0)
+    // As it is, pressed and pointed at.
+    for (const key of ['N', 'D', 'R']) {
+      const look = isDict(looks) ? looks.get(key) : undefined
+      const l = await pdf.get(look, true)
+      // A drawing, or one for each state.
+      if (isDict(l) && !l.has('Subtype') && !l.has('Resources')) await each(look, own, (x, at) => drawing(x, at, 0))
+      else await drawing(look, own, 0)
+    }
   }
   return { layers, holders }
 }
@@ -172,12 +189,18 @@ export async function layersOn(pdf: Objects, page: number): Promise<PageLayers> 
 export interface NewLayer {
   name: string
   shown: boolean
+  /** The file it's from says it can't be switched. */
+  locked?: boolean
+  /** The layers that turn off when it's turned on. */
+  others?: number[]
+  /** The document's numbers for the layers `others` has by those of the PDF they're from. */
+  known?: Map<number, number>
   /** Its place among the new ones: they keep the order of the list they're from. */
   place: number
 }
 
-/** A list of layers as `join` takes them, by their number, after `from` others. */
-export const newLayers = (list: Layer[], from = 0) => new Map<number, NewLayer>(list.map(({ id, name, shown }, i) => [id, { name, shown, place: from + i }]))
+/** A list of layers as `join` takes them, by their number. */
+export const newLayers = (list: Layer[]) => new Map<number, NewLayer>(list.map(({ id, ...layer }, place) => [id, { ...layer, place }]))
 
 /** Which layers of a document are copies, and which of them it hasn't got otherwise. */
 export class LayerCopies {
@@ -185,6 +208,8 @@ export class LayerCopies {
   readonly of = new Map<number, number>()
   /** The layers of inserted pages, by the first copy of each. */
   readonly added = new Map<number, NewLayer>()
+  /** The layers in the document's own list. */
+  listed: ReadonlySet<number> | undefined
   /** The objects that name copies. */
   readonly holders = new Set<number>()
 
@@ -198,32 +223,46 @@ export class LayerCopies {
     return this.of.get(id) ?? id
   }
 
-  /** Notes that `copy` has copies of the layers in `source`. False when they don't match, which leaves the copy's as they are. */
+  /**
+   * Notes that `copy` has copies of the layers in `source`. Only of those that are listed: what else a
+   * page calls by a name, such as a picture's description, can go from the file with the page. False when they
+   * don't match, which leaves the copy's as they are.
+   */
   match(copy: PageLayers, source: number[]): boolean {
     if (copy.layers.length !== source.length) return false
     copy.layers.forEach((id, i) => {
       const to = this.original(source[i])
-      if (id !== to) this.of.set(id, to)
+      if (id !== to && (this.listed?.has(to) || this.added.has(to))) this.of.set(id, to)
     })
     for (const holder of copy.holders) this.holders.add(holder)
     return true
   }
 
-  /** The same for a page from another PDF, whose layers `known` has as the document's, by their number there. */
-  join(copy: PageLayers, source: number[], known: Map<number, number>, layer: (id: number) => NewLayer | undefined): boolean {
+  /**
+   * The same for a page from another PDF. `known` has its layers as the document's, by their number
+   * there, and `list` what that PDF says about them, to go after `from` others.
+   */
+  join(copy: PageLayers, source: number[], known: Map<number, number>, list: Map<number, NewLayer>, from = 0): boolean {
     if (copy.layers.length !== source.length) return false
     copy.layers.forEach((id, i) => {
       if (known.has(source[i])) return
       known.set(source[i], id)
-      const joins = layer(source[i])
-      if (joins) this.added.set(id, joins)
+      const joins = list.get(source[i])
+      if (!joins) return
+      this.added.set(id, { ...joins, place: from + joins.place, known })
     })
     return this.match(copy, source.map((id) => known.get(id)!))
   }
 
   /** The new layers `live` has, in order. */
-  joined(live: (id: number) => boolean): [id: number, layer: NewLayer][] {
-    return [...this.added].filter(([id]) => live(id)).sort((a, b) => a[1].place - b[1].place)
+  joined(live: (id: number) => boolean): [id: number, layer: Omit<Layer, 'id'>][] {
+    return [...this.added]
+      .filter(([id]) => live(id))
+      .sort((a, b) => a[1].place - b[1].place)
+      .map(([id, { place: _, known, others, ...layer }]) => {
+        const rest = others?.flatMap((other) => known?.get(other) ?? []).filter(live)
+        return [id, { ...layer, ...(rest?.length && { others: rest }) }]
+      })
   }
 
   /** The states of `changes`, for the copies as well. `shown` says how a layer of the file shows when it opens. */
@@ -265,7 +304,7 @@ export class LayerCopies {
 }
 
 /** Adds layers to a file's /OCProperties, made when it has none. */
-function addToList(bytes: Uint8Array, added: [number, NewLayer][]): Uint8Array {
+function addToList(bytes: Uint8Array, added: [number, Omit<Layer, 'id'>][]): Uint8Array {
   const p = parse(bytes)
   const root = refOf(get(p.trailer, 'Root'))
   const changed = new Set([root])
@@ -280,8 +319,10 @@ function addToList(bytes: Uint8Array, added: [number, NewLayer][]): Uint8Array {
     else put(parent, key, d)
   }
   const refs = (ids: number[]) => ids.map((id) => `${id} ${p.byNum.get(id)?.gen ?? 0} R`).join(' ')
-  /** Adds to an array, which moves into the dictionary when it's an object of its own. */
-  const append = (d: Text, key: string, ids: number[]) => {
+  /** Adds to an array, `together` as an array of their own. It moves into the dictionary when it's an object of its own. */
+  const append = (d: Text, key: string, ids: number[], together = false) => {
+    if (!ids.length) return
+    const more = together ? `[${refs(ids)}]` : refs(ids)
     let list = get(d, key)
     const own = p.byNum.get(refOf(list))
     if (own) {
@@ -292,19 +333,32 @@ function addToList(bytes: Uint8Array, added: [number, NewLayer][]): Uint8Array {
       list = get(scanDict(Uint8Array.from(wrapped, (c) => c.charCodeAt(0)), 0, wrapped.length) ?? text('<<>>'), 'A')
     }
     const inside = (s: string | undefined) => (s?.trim().startsWith('[') ? s.trim().slice(1, -1) : '')
-    put(d, key, { text: `[${inside(list?.text)} ${refs(ids)}]`, mask: `[${inside(list?.mask)} ${refs(ids)}]` })
+    put(d, key, { text: `[${inside(list?.text)} ${more}]`, mask: `[${inside(list?.mask)} ${more}]` })
   }
   const ids = added.map(([id]) => id)
   const hidden = added.flatMap(([id, l]) => (l.shown ? [] : [id]))
+  const states = (config: Text) => {
+    if (get(config, 'BaseState')?.mask.trim() === '/OFF') append(config, 'ON', ids.filter((id) => !hidden.includes(id)))
+    if (hidden.length) append(config, 'OFF', hidden)
+  }
   within(p.catalog!, 'OCProperties', (all) => {
     const first = !get(all, 'OCGs')
     append(all, 'OCGs', ids)
     within(all, 'D', (config) => {
-      if (get(config, 'BaseState')?.mask.trim() === '/OFF') append(config, 'ON', ids.filter((id) => !hidden.includes(id)))
-      if (hidden.length) append(config, 'OFF', hidden)
+      states(config)
       // Without an order, readers list them all: one with only these would hide the others.
       if (first || get(config, 'Order')) append(config, 'Order', ids)
+      append(config, 'Locked', added.flatMap(([id, l]) => (l.locked ? [id] : [])))
+      const groups = new Set(added.flatMap(([id, l]) => (l.others?.length ? [[id, ...l.others.filter((other) => ids.includes(other))].sort((x, y) => x - y).join(' ')] : [])))
+      for (const group of groups) if (group.includes(' ')) append(config, 'RBGroups', group.split(' ').map(Number), true)
     })
+    // PDFium can go by another one than the default.
+    for (const num of p.listOf(get(all, 'Configs'))) {
+      const config = p.dictOf(num)
+      if (!config) continue
+      states(config)
+      changed.add(num)
+    }
   })
   return rewrite(bytes, p, (o) => (changed.has(o.num) ? o.dict!.text : undefined))
 }

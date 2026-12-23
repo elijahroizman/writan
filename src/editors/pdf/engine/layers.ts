@@ -158,8 +158,8 @@ async function forViewing(pdf: Source, d: Dict): Promise<boolean> {
 
 export const hasLayers = async (pdf: Pdf): Promise<boolean> => !!(await States.read(pdf))
 
-/** The layers in the order the file lists them for its readers, each with its name and whether it shows when the file opens. */
-export async function readLayers(pdf: Pdf): Promise<Layer[]> {
+/** The layers in the order the file lists them for its readers, at most `most`, each with its name and whether it shows when the file opens. */
+export async function readLayers(pdf: Pdf, most = MAX_LAYERS): Promise<Layer[]> {
   const states = await States.read(pdf)
   if (!states) return []
   const known = new Set(states.groups)
@@ -187,7 +187,7 @@ export async function readLayers(pdf: Pdf): Promise<Layer[]> {
   }
   const out: Layer[] = []
   // One the file leaves out of its order is still listed, last.
-  for (const id of [...new Set([...order, ...states.groups])].slice(0, MAX_LAYERS)) {
+  for (const id of [...new Set([...order, ...states.groups])].slice(0, most)) {
     const d = await pdf.get({ r: id })
     if (!isDict(d)) continue
     const name = await pdf.get(d.get('Name'))

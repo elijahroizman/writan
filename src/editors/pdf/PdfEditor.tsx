@@ -1702,6 +1702,12 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           s.reopened(r.pages)
           // The engine starts over, also in knowing about layers.
           if (r.layered === 'maybe') void findLayers(s)
+          // Its layers have the numbers of the file now. One that was inserted and undone is gone.
+          if (s.layers)
+            s.engine.call('layers', []).then(
+              (list) => switchLayers((from) => Object.fromEntries(Object.entries(from).filter(([id]) => list.some((l) => l.id === Number(id))))),
+              () => switchLayers(() => ({})),
+            )
         })
       }
     }, SLEEP_AFTER_MS)

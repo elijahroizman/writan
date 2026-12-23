@@ -18,11 +18,11 @@ const square = (n) => `${40 + n * 80} 100 40 40 re f`
  * Squares on a page: 0 always, 1 in Red, 2 in Blue, which is off, 3 in both together, 4 in a form
  * that's in Blue, 5 in a mark that is. `inherit`: the page tree has the resources.
  */
-const layered = ({ inherit = false, names = ['Red', 'Blue'], field = false } = {}) => {
+const layered = ({ inherit = false, names = ['Red', 'Blue'], field = false, rules = '' } = {}) => {
   const resources = '<< /Properties << /R 6 0 R /B 7 0 R /M 8 0 R >> /XObject << /F 9 0 R >> >>'
   const content = `0 g ${square(0)}\n/OC /R BDC ${square(1)} EMC\n/OC /B BDC ${square(2)} EMC\n/OC /M BDC ${square(3)} EMC\n/F Do`
   return makePdf([
-    `<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R 7 0 R] /D << /OFF [7 0 R] /Order [(All of them) [6 0 R 7 0 R]] >> >> ${field ? '/AcroForm << /Fields [11 0 R] /DA (/H 12 Tf 0 g) >>' : ''} >>`,
+    `<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R 7 0 R] /D << /OFF [7 0 R] /Order [(All of them) [6 0 R 7 0 R]] ${rules} >> >> ${field ? '/AcroForm << /Fields [11 0 R] /DA (/H 12 Tf 0 g) >>' : ''} >>`,
     `<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 ${inherit ? `/Resources ${resources}` : ''} >>`,
     `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 520 200] /Contents 5 0 R /Annots [10 0 R ${field ? '12 0 R' : ''}] ${inherit ? '' : `/Resources ${resources}`} >>`,
     '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 520 200] >>',
@@ -31,7 +31,7 @@ const layered = ({ inherit = false, names = ['Red', 'Blue'], field = false } = {
     `<< /Type /OCG /Name (${names[1]}) >>`,
     '<< /Type /OCMD /OCGs [6 0 R 7 0 R] /P /AllOn >>',
     stream('/Type /XObject /Subtype /Form /BBox [0 0 520 200] /OC 7 0 R', `0 g ${square(4)}`),
-    '<< /Type /Annot /Subtype /Square /F 4 /Rect [440 100 480 140] /IC [0 0 0] /C [0 0 0] /OC 7 0 R >>',
+    '<< /Type /Annot /Subtype /Square /F 4 /Rect [440 100 480 140] /IC [0 0 0] /C [0 0 0] /OC 7 0 R /Contents (gone) >>',
     '<< /FT /Tx /T (Name) /Kids [12 0 R] >>',
     '<< /Type /Annot /Subtype /Widget /F 4 /Parent 11 0 R /Rect [40 40 200 60] >>',
   ])
@@ -101,13 +101,23 @@ const run = (file, password, steps, others = {}) =>
           pages = r.pages
           tokens.push(r.token)
         } else if (step === 'restore') pages = await engine.call('restorePages', [tokens.pop()])
-        else if (step === 'insert') pages = (await engine.call('insertPdfs', [arg, [{ name: 'other.pdf', bytes: bytes(others[extra]) }]])).pages
+        else if (step === 'insert') pages = (await engine.call('insertPdfs', [arg, [extra].flat().map((name) => ({ name: `${name}.pdf`, bytes: bytes(others[name]) }))])).pages
         else if (step === 'reopen') {
           const list = await engine.call('layers', [])
           const shown = Object.fromEntries(Object.entries(extra ?? {}).map(([name, on]) => [list.find((l) => l.name === name).id, on]))
           const saved = arg === 'flat' ? await engine.call('flatten', [undefined, shown]) : arg === undefined ? await engine.call('save', []) : await engine.call('extract', [arg.map((i) => pages[i].key)])
           pages = (await engine.call('open', [saved, arg === undefined || arg === 'flat' ? password : ''])).pages
-        } else if (step === 'layers') out.push((await engine.call('layers', [])).map((l) => `${l.name} ${l.shown ? 'on' : 'off'}`))
+        } else if (step === 'erase') {
+          const [mark] = (await engine.call('annotations', [key])).filter((a) => a.raw.contents === extra)
+          await engine.call('removeMarks', [key, [{ id: mark.id }]])
+        } else if (step === 'uses') {
+          const text = new TextDecoder('latin1').decode(await engine.call('save', []))
+          out.push([...new Set([...text.matchAll(new RegExp(`${arg} (\\d+) `, 'g'))].map((m) => m[1]))])
+        } else if (step === 'has') {
+          const text = new TextDecoder('latin1').decode(await engine.call('save', []))
+          out.push(arg.map((words) => text.includes(words)))
+        } else if (step === 'rules') out.push((await engine.call('layers', [])).map((l) => [l.name, !!l.locked, l.others?.length ?? 0]))
+        else if (step === 'layers') out.push((await engine.call('layers', [])).map((l) => `${l.name} ${l.shown ? 'on' : 'off'}`))
         else if (step === 'look') {
           const list = await engine.call('layers', [])
           const changes = Object.fromEntries(Object.entries(arg ?? {}).map(([name, on]) => [list.find((l) => l.name === name).id, on]))
@@ -164,6 +174,44 @@ try {
   // A copy of an inserted page, with the page it's from gone; and the layers go with the last page that has them.
   assert.deepEqual(await run(plain, '', [['insert', 1, 'other'], ['duplicate', 1], ['delete', 1], ...joined, ['reopen'], ...joined], others), [...want, ...want], 'a copy of an inserted page')
   assert.deepEqual(await run(plain, '', [['insert', 1, 'other'], ['delete', 1], ['layers'], ['restore'], ...joined], others), [[], ...want], 'an inserted page that came back')
+
+  // What else a page calls by a name (/Properties) isn't a layer: it stays in the file with a page that came back.
+  const described = makePdf([
+    '<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> >>',
+    '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 520 200] /Contents 5 0 R /Resources << /Properties << /L 6 0 R /MC0 7 0 R /MC1 8 0 R >> >> >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 520 200] >>',
+    stream('', `0 g ${square(0)} /OC /L BDC ${square(1)} EMC /Span /MC0 BDC ${square(2)} EMC /Art /MC1 BDC ${square(3)} EMC`),
+    '<< /Type /OCG /Name (Red) >>',
+    '<< /ActualText (what it says) >>',
+    '<< /Metadata 9 0 R >>',
+    stream('/Type /Metadata /Subtype /XML', '<x:xmpmeta xmlns:x="adobe:ns:meta/">where its from</x:xmpmeta>'),
+  ])
+  const words = ['what it says', 'where its from']
+  for (const steps of [[['delete', 0], ['restore']], [['duplicate', 0], ['delete', 0]]])
+    assert.deepEqual(await run(described, '', [...steps, ['has', words], ['look']]), [[true, true], '023 '], `descriptions after ${steps.map(([step]) => step).join(' and ')}`)
+
+  // A page with a form and a mark that was deleted: its copy is made another way, without that mark.
+  assert.deepEqual(await run(files['with a form'], '', [['erase', 0, 'gone'], ['duplicate', 0], ['look'], ['look', { Blue: true }], ['reopen'], ['look']]), ['01 01 ', '01234 01234 ', '01 01 '], 'a deleted mark in a layer')
+
+  // Layers of inserted files stay together, locked ones locked and those that go one at a time so.
+  const ruled = (a, b) => layered({ names: [a, b], rules: '/Locked [6 0 R] /RBGroups [[6 0 R 7 0 R]]' })
+  const rules = [['Eins', true, 1], ['Zwei', false, 1], ['Un', true, 1], ['Deux', false, 1]]
+  assert.deepEqual(await run(plain, '', [['insert', 1, ['a', 'b']], ['rules'], ['reopen'], ['rules']], { a: ruled('Eins', 'Zwei'), b: ruled('Un', 'Deux') }), [rules, rules], 'what a file says about its layers')
+
+  // Layers in a mask and in the letters of a Type 3 font are the document's in the saved copy.
+  const deep = makePdf([
+    '<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R 7 0 R] /D << /OFF [7 0 R] >> >> >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 520 200] /Contents 4 0 R /Resources << /ExtGState << /G << /SMask << /S /Luminosity /G 5 0 R >> >> >> /Font << /T 8 0 R >> >> >>',
+    stream('', `/G gs 0 g ${square(0)}`),
+    stream('/Type /XObject /Subtype /Form /BBox [0 0 520 200] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /Properties << /M 6 0 R >> >>', '1 g /OC /M BDC 0 0 520 200 re f EMC'),
+    '<< /Type /OCG /Name (Mask) >>',
+    '<< /Type /OCG /Name (Letter) >>',
+    '<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /FirstChar 65 /LastChar 65 /Widths [1] /Encoding << /Differences [65 /A] >> /CharProcs << /A 9 0 R >> /Resources << /Properties << /P 7 0 R >> >> >>',
+    stream('', '1 0 d0 /OC /P BDC 0 0 1 1 re f EMC'),
+  ])
+  assert.deepEqual(await run(deep, '', [['duplicate', 0], ['has', ['/M 6 ', '/P 7 ', '(Mask)', '(Letter)']], ['reopen'], ['layers'], ['uses', '/M'], ['uses', '/P']]), [[true, true, true, true], ['Mask on', 'Letter off'], ['6'], ['7']], 'layers in a mask and a font')
 
   // Without layers too, a flattened page keeps what it has from the page tree: here the drawing at 4, and the mark at 5.
   const tree = makePdf([
@@ -223,6 +271,38 @@ try {
   await shows(2, '012345', 'its layers can be switched')
   await view.getByRole('button', { name: /^Undo/ }).click()
   await view.getByRole('button', { name: 'Layers' }).waitFor({ state: 'detached' })
+
+  // The switch of a layer that's gone does nothing to what gets its number once the tab has slept.
+  const pages = view.locator('.canvas-bar')
+  await pages.getByText('/ 1', { exact: true }).waitFor()
+  await page.clock.install()
+  await page.evaluate(() => window.__workspace.useWorkspace.getState().openUnsaved(new TextEncoder().encode('hi'), 'other.txt'))
+  await page.waitForFunction(() => document.querySelector('.view[data-active="true"] .pdf-container') === null)
+  await page.clock.runFor(31_000)
+  await page.evaluate(() => {
+    const { tabs } = window.__workspace.useWorkspace.getState()
+    window.__workspace.useWorkspace.setState({ activeId: tabs.find((t) => t.title === 'layer-none').id })
+  })
+  for (let i = 0; i < 20; i++) await page.clock.runFor(200)
+  await view.locator('.page[data-page-number="1"][data-loaded="true"]').waitFor()
+  await page.clock.resume()
+  const drawn = makePdf([
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 520 200] /Contents 4 0 R >>',
+    stream('', `0 g ${square(0)} ${square(3)}`),
+  ])
+  await page.evaluate((text) => {
+    const paths = ['/tmp/drawn-1.pdf', '/tmp/drawn-2.pdf', '/tmp/drawn-3.pdf']
+    for (const path of paths) window.__fake.files.set(path, Uint8Array.from(text, (c) => c.charCodeAt(0)))
+    window.__fake.picked = paths
+  }, drawn)
+  await view.getByRole('button', { name: 'Insert', exact: true }).click()
+  await pages.getByText('/ 4', { exact: true }).waitFor()
+  for (const number of [2, 3, 4]) {
+    await view.locator(`.thumb[data-page="${number}"]`).click()
+    await shows(number, '03', `page ${number}, inserted after the tab slept`)
+  }
   console.log('Copied, restored, inserted and extracted pages keep their layers.')
 } finally {
   await done(browser, logs)

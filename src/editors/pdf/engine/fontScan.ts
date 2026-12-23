@@ -60,7 +60,7 @@ const KEEP = new Set(
   'Type Subtype BaseFont Encoding BaseEncoding Differences DescendantFonts FontDescriptor FontFile FontFile2 FontFile3 CIDSystemInfo Ordering ToUnicode Resources Font XObject Kids Pages Root AcroForm DR Length Filter DecodeParms Predictor Columns Colors BitsPerComponent N First W Index Size Prev XRefStm Encrypt Annots AP Fields V'.split(' '),
 )
 /** Dictionaries whose every entry is read: their keys are the file's own names. */
-const ALL = new Set(['Font', 'XObject', 'N', 'Properties', 'Pattern'])
+const ALL = new Set(['Font', 'XObject', 'N', 'Properties', 'Pattern', 'ExtGState'])
 
 /** Reads PDF objects out of `b` from `at`. Bad input ends a value early rather than throwing. */
 class Reader {
@@ -327,6 +327,15 @@ export class Pdf {
   /** Reads from `file` from now on: the same bytes, when the memory they're in moved. */
   use(file: Uint8Array) {
     this.b = file.subarray(this.before)
+  }
+
+  /** Starts over what a reader may read in all, for whoever looks at one page of a long file after another. */
+  another() {
+    if (this.reads < MAX_OBJECTS / 2 && this.inflated < MAX_INFLATED / 2) return
+    this.reads = 0
+    this.inflated = 0
+    this.cache.clear()
+    this.streams.clear()
   }
 
   /** Reads the cross-reference sections, newest first. False when there's none to read. */
