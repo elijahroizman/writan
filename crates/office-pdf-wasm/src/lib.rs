@@ -62,6 +62,15 @@ pub fn images_to_pdf(
     Ok(byte_array(&out))
 }
 
+/// The outlines of texts, for WordArt: `[{ font, text, rtl }]` to `[{ width, d } | null]`.
+#[wasm_bindgen(js_name = textOutlines)]
+pub fn text_outlines(requests: &str, font_pack: &js_sys::Uint8Array) -> Result<String, JsError> {
+    let requests: Vec<office_pdf::OutlineRequest> = serde_json::from_str(requests)?;
+    let font_buf = font_pack.to_vec();
+    let fonts = unpack_blob_slices(&font_buf).map_err(|e| JsError::new(&e))?;
+    Ok(serde_json::to_string(&office_pdf::text_outlines(&requests, &fonts))?)
+}
+
 #[wasm_bindgen(js_name = inspectPdf)]
 pub fn inspect_pdf_wasm(pdf_bytes: &js_sys::Uint8Array) -> Result<String, JsError> {
     let pdf_buf = pdf_bytes.to_vec();

@@ -177,7 +177,7 @@ export interface EditorHandle {
   encodePicture?(format: 'jpg' | 'png'): Promise<Uint8Array>
   /** Print-layout snapshot for PDF export; other views use the saved document. */
   wordPdfSnapshot?(): WordPdfSnapshot | undefined
-  slidesPdfSnapshot?(): SlidesPdfSnapshot | undefined
+  slidesPdfSnapshot?(): SlidesPdfSnapshot | undefined | Promise<SlidesPdfSnapshot | undefined>
   /** Commit pending input before taking the save snapshot. */
   prepareSave?(): void
   /** Commit pending input and wait until it counts as a change. */
