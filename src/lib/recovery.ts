@@ -401,7 +401,11 @@ async function writeFullSnapshot(
   if (row && onServer.delete(tabId)) void dropKeys(row).then(() => dropHolds(tabId))
   storedMeta.set(tabId, { path: now.path, title: now.title, base, index })
   if (gen) walState.set(tabId, { gen, seq: 0, count: 0, bytes: 0 })
-  else walState.delete(tabId)
+  else {
+    walState.delete(tabId)
+    // Nothing can be kept beside this copy, so the next change makes another.
+    revisions.delete(tabId)
+  }
   cancelCompact(tabId)
   if (revAtSnapshot !== undefined && tabAtStart) {
     revisions.set(tabId, JSON.stringify([revAtSnapshot, now.path, now.title, base]))

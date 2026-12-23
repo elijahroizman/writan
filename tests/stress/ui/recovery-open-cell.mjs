@@ -152,13 +152,24 @@ try {
     const [a, b] = [el.getBoundingClientRect(), el.closest('.pdf-container').getBoundingClientRect()]
     return a.top >= b.top && a.bottom <= b.bottom
   }))
+  await page.keyboard.type('!')
+  await page.waitForTimeout(2000)
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(2000)
+  await field('Remarks').click()
+  await page.keyboard.press('Control+End')
+  await page.keyboard.type(', and new')
+  await page.waitForTimeout(2000)
+  await crash()
+  const again = 'as it was, and new'
+  check('a PDF: also when it was dropped and typed in again', (await settled(() => inOpen('Remarks'), (t) => t === again)) === again, await inOpen('Remarks'))
   // Scrolled away from, its page isn't there any more, but what's typed in it is.
   await page.locator('.view[data-active="true"] .pdf-container').evaluate((el) => (el.scrollTop = 0))
   await field('Remarks').waitFor({ state: 'detached' })
   await page.evaluate(() => void window.__workspace.useWorkspace.getState().save())
   await page.waitForFunction((p) => window.__fake.files.has(p), pdf)
   const saved = await page.evaluate((p) => new TextDecoder('latin1').decode(window.__fake.files.get(p)), pdf)
-  check('a PDF: saving puts it in from another page', saved.includes('as it was, then'))
+  check('a PDF: saving puts it in from another page', saved.includes(again))
 } catch (err) {
   check('the run finished', false, String(err?.stack ?? err))
 }
