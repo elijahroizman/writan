@@ -6,7 +6,7 @@
 use office_core::model::{Block, Image, Inline};
 use serde::Serialize;
 
-use crate::flow::{BlockBox, BorderLine, FlowLayout, ParaBox, TableBox};
+use crate::flow::{BlockBox, BorderLine, CellBox, FlowLayout, ParaBox, TableBox};
 use crate::para::{self, Ctx, FragKind, LineEnd, StyleId};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -99,6 +99,75 @@ pub enum Item {
         id: Option<String>,
         items: Vec<Item>,
     },
+    /// A picture `tw` by `th` big, repeated over a box, with one at (`tx`, `ty`) from its corner.
+    Tile {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        media: String,
+        #[serde(skip_serializing_if = "is_zero")]
+        tx: f64,
+        #[serde(skip_serializing_if = "is_zero")]
+        ty: f64,
+        tw: f64,
+        th: f64,
+    },
+    /// Items drawn through something. The app gets it as a group with more to it, so whatever only
+    /// looks for what's in groups finds what's in it too.
+    #[serde(rename = "group")]
+    Layer(Box<Layer>),
+}
+
+/// Items at (`x`, `y`) that show only in part.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Layer {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    /// They show only inside this outline, in the layer's own coordinates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// They show only on a line this wide along `path` instead, which has to stay within the layer.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub sw: f64,
+    #[serde(skip_serializing_if = "is_solid")]
+    pub dash: &'static str,
+    /// They show inside `path` over and over instead, in squares this big.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub tile: f64,
+    /// It's (part of) a line, not a shape's fill: a dark page turns it light as it does other lines.
+    #[serde(skip_serializing_if = "is_false")]
+    pub line: bool,
+    /// How solid they are together, from 0 to 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alpha: Option<f64>,
+    /// They're drawn in this color, whatever theirs are: a shadow or a glow.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tint: Option<String>,
+    /// They're blurred, by this standard deviation.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub blur: f64,
+    /// Together they fill a box this far in from the layer's edges, with corners rounded this much
+    /// across and down. Chromium draws a box's own shadow with much less memory than one of an outline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<[f64; 3]>,
+    /// Text in them is filled with this CSS gradient, which covers the layer. The line it's worked out for
+    /// is this far in from the layer's edges, as letters can reach past their line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ink: Option<(String, f64)>,
+    /// The edges of `path` fade out over this far inside it.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub soft: f64,
+    /// They fade in one direction (as a CSS gradient's angle): how far across and how solid that
+    /// starts, and ends, from 0 to 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fade: Option<[f64; 5]>,
+    /// They're laid over the page by this matrix, about the layer's top left corner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub m: Option<[f64; 6]>,
+    pub items: Vec<Item>,
 }
 
 fn is_false(v: &bool) -> bool {
@@ -123,6 +192,9 @@ pub trait Objects {
     /// Draws the object at inline `inline` of the paragraph at `para` into `out`, in the box
     /// `rect` (x, y, width, height).
     fn object(&mut self, ctx: &mut Ctx, para: &crate::pos::Path, inline: u32, rect: Rect, out: &mut Vec<Item>);
+
+    /// Draws a table cell's fill over `rect`, when it isn't one CSS value.
+    fn cell(&mut self, _cell: &CellBox, _rect: Rect, _out: &mut Vec<Item>) {}
 
     /// Draws an image in preserved markup, without an editable object id.
     fn preview_image(&mut self, _image: &Image, _rect: Rect, _out: &mut Vec<Item>) {}
@@ -493,6 +565,8 @@ pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64)
                 h: r(vis_bottom - vis_top),
                 fill: Some(fill.clone()),
             });
+        } else {
+            sink.objects.cell(cell, (cx, ty + vis_top, cell.width, vis_bottom - vis_top), sink.out);
         }
         let inner_x = cx + cell.look.margins[3];
         let inner_y = cy + cell.content_y;

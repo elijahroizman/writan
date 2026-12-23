@@ -77,6 +77,10 @@ A PDF with layers, such as a map or a plan, gets a **Layers** section. Open it a
 
 Placing a signature puts a picture of it on the page. It isn't a cryptographic (certificate) signature.
 
+## How slides look
+
+Slides look as PowerPoint draws them: gradients, patterns and picture fills, in shapes, table cells and text, arrowheads, pictures cropped to a shape or recolored, WordArt, shadows, glows, soft edges and reflections, including the ones that come from the deck's theme. They look the same in the thumbnails, the slideshow and an exported PDF. Writan can't make them yet. Picking a fill or line color in the inspector puts a plain color in place of a gradient, pattern or picture, and leaves shadows and arrowheads as they are.
+
 ## Presenter view
 
 **Presenter view** (Alt+F5, or **Present** in the inspector) starts the slideshow from this slide and shows you the slide, the next one, your speaker notes, the slide's number, a clock and a timer. The timer starts with the show. Pause it or start it over with the buttons beside it. The **A** buttons change the size of the notes, and Writan remembers it.

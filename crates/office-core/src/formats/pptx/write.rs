@@ -258,7 +258,8 @@ fn write_slide(slide: &Slide, part: &str, out: &mut Out, removed_jumps: &std::co
     let mut ids = FrameIds::new(&slide.frames, root_id);
     let mut shapes = Vec::new();
     for frame in &slide.frames {
-        if let Some(el) = write_frame(frame, &mut ctx, out, &mut ids)? {
+        if let Some(mut el) = write_frame(frame, &mut ctx, out, &mut ids)? {
+            ctx.pictures(out, &mut el)?;
             shapes.push(el);
         }
     }
