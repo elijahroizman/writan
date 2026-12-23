@@ -389,6 +389,18 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
     [zoomTo, viewport, onPageChange],
   )
 
+  useEffect(() => {
+    const onScreen = (key: number) => {
+      const el = scrollRef.current
+      const i = store.pages.findIndex((p) => p.key === key)
+      return !!el && i >= 0 && isOnScreen(i, layoutRef.current, el)
+    }
+    store.onScreen = onScreen
+    return () => {
+      if (store.onScreen === onScreen) store.onScreen = null
+    }
+  }, [store])
+
   const slots: number[] = []
   if (awake && viewport.width) for (let i = range[0]; i <= range[1] && i < pages.length; i++) slots.push(i)
 
@@ -421,10 +433,11 @@ function scrollToAnchor(el: HTMLElement, l: Layout, a: Anchor) {
   el.scrollTop = l.tops[i] + a.v * l.heights[i] - a.py
 }
 
+const isOnScreen = (i: number, l: Layout, el: HTMLElement) => l.tops[i] < el.scrollTop + el.clientHeight && l.tops[i] + l.heights[i] > el.scrollTop
+
 function pagePriority(i: number, current: number, l: Layout, el: HTMLElement | null) {
   if (!el) return Priority.visible + Math.abs(i - current)
-  const onScreen = l.tops[i] < el.scrollTop + el.clientHeight && l.tops[i] + l.heights[i] > el.scrollTop
-  return (onScreen ? Priority.visible : Priority.nearby) + Math.min(9, Math.abs(i - current))
+  return (isOnScreen(i, l, el) ? Priority.visible : Priority.nearby) + Math.min(9, Math.abs(i - current))
 }
 
 const PageView = memo(function PageView({

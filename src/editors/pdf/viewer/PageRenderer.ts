@@ -4,7 +4,7 @@
 // thumbnail stands in when there is one, so a page scrolled to quickly isn't blank.
 
 import { discardBitmap, isCancelled, Priority } from '../engine/client'
-import type { Bitmap, Box, PageInfo } from '../engine/protocol'
+import type { Api, Bitmap, Box, PageInfo } from '../engine/protocol'
 import type { DocStore } from '../engine/store'
 import type { DarkPage } from '../../../engine/pageColorMap'
 import { yieldToMain } from '../../../lib/images/mediaClient'
@@ -73,6 +73,9 @@ export class PageRenderer {
       if (contentSig.split(':')[1] !== this.contentSig.split(':')[1]) this.dropTiles(() => true)
       // A missed revision, pending draw or different view needs a complete bitmap.
       const previous = `${page.key}:0:${rev - 1}::${baseScale.toFixed(5)}`
+      // An answer only changes its field's place on the page: that's drawn over the picture there is.
+      const boxes = this.base && !this.basePhoto && this.pageEl.dataset.loaded === 'true' && this.baseSig === `${page.key}:${page.rotation}:${rev - 1}:${dark?.key ?? ''}:${baseScale.toFixed(5)}`
+        ? this.store.changedBoxes(page.key, rev) : undefined
       const highlight = this.base && !this.basePhoto && !dark && page.rotation === 0 && this.baseSig === previous && this.pageEl.dataset.loaded === 'true'
         && this.base.width === Math.round(page.width * baseScale) && this.base.height === Math.round(page.height * baseScale)
         ? this.store.addedHighlight(page.key, rev) : undefined
@@ -83,13 +86,18 @@ export class PageRenderer {
       this.baseJob = job
       this.pageEl.dataset.loaded = 'false'
       if (!this.base) this.standIn(page)
-      this.store.engine
-        .call('render', [page.key, baseScale, null, dark && { page: dark.page, ink: dark.ink }, highlight], { priority, signal: job.signal })
-        .then((bitmap) => {
-          if (job.signal.aborted || this.destroyed) return discardBitmap(bitmap)
-          if (highlight && this.base) drawBitmap(this.base, bitmap)
-          else this.showBase(bitmap, page.rotation)
-          this.basePhoto = !!bitmap.photo
+      const colors = dark && { page: dark.page, ink: dark.ink }
+      const drawing = boxes
+        ? this.drawBoxes(page, boxes, colors, priority, job.signal)
+        : this.store.engine.call('render', [page.key, baseScale, null, colors, highlight], { priority, signal: job.signal }).then((bitmap) => {
+            if (job.signal.aborted || this.destroyed) return discardBitmap(bitmap)
+            if (highlight && this.base) drawBitmap(this.base, bitmap)
+            else this.showBase(bitmap, page.rotation)
+            this.basePhoto = !!bitmap.photo
+          })
+      drawing
+        .then(() => {
+          if (job.signal.aborted || this.destroyed) return
           this.pageEl.dataset.loaded = 'true'
           this.pageEl.dispatchEvent(new CustomEvent('pagerendered', { bubbles: true, detail: { key: page.key, rev } }))
           if (this.params && this.wantedTiles().size === 0) this.dropTiles(() => true)
@@ -109,6 +117,27 @@ export class PageRenderer {
     this.visibleRect = rect
     this.placeFailure()
     this.scheduleTiles()
+  }
+
+  /** Draws parts of the page (display points) over the picture of it, exactly as they are in a drawing of the whole page. */
+  private async drawBoxes(page: PageInfo, boxes: Box[], colors: Parameters<Api['render']>[3], priority: number, signal: AbortSignal) {
+    const { width, height } = this.base!
+    const [sx, sy] = [width / page.width, height / page.height]
+    const parts = await Promise.all(
+      boxes.map(async ({ x, y, w, h }) => {
+        // Whole pixels, so its edges fall where they did, with a little around it for a border.
+        const [left, top] = [Math.max(0, Math.floor(x * sx) - 2), Math.max(0, Math.floor(y * sy) - 2)]
+        const [right, bottom] = [Math.min(width, Math.ceil((x + w) * sx) + 2), Math.min(height, Math.ceil((y + h) * sy) + 2)]
+        if (right <= left || bottom <= top) return null
+        const rect = { x: left / sx, y: top / sy, w: (right - left) / sx, h: (bottom - top) / sy }
+        return { left, top, bitmap: await this.store.engine.call('render', [page.key, sx, rect, colors], { priority, signal }) }
+      }),
+    )
+    for (const part of parts) {
+      if (!part) continue
+      if (signal.aborted || !this.base) discardBitmap(part.bitmap)
+      else drawBitmap(this.base, part.bitmap, part.left, part.top)
+    }
   }
 
   /** Makes the page's thumbnail from its drawing, after the browser has had a chance to show it. */

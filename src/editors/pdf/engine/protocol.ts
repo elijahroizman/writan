@@ -4,6 +4,7 @@
 import type { PdfAnnotationObject } from '@embedpdf/models'
 import type { DarkPage } from '../../../engine/pageColorMap'
 import type { PageGlyphs } from '../text/model'
+import type { GlyphFontInput } from '../../../lib/pdf/client'
 
 /** Lower runs first. */
 export const Priority = {
@@ -235,6 +236,47 @@ export interface PageLayout {
   boxes: LayoutBox[]
 }
 
+/** A form field's or text box's text and how it's set (office-pdf's `TextBoxInput` says what each means). */
+export interface TextBox {
+  text: string
+  width: number
+  height: number
+  family: 'Arial' | 'Times New Roman' | 'Courier New'
+  bold: boolean
+  italic: boolean
+  size: number
+  color: string
+  align: number
+  middle: boolean
+  wrap: boolean
+  /** Draw text that doesn't fit smaller, rather than cut it off. */
+  shrink?: boolean
+  pad: number
+  comb?: number
+  selected?: number[]
+  background?: string
+  border?: string
+  borderWidth?: number
+}
+
+/** Text an edit wrote that PDFium has no font for. `PdfEngine` draws it and answers with `drawText`. */
+export interface UndrawnText {
+  /** The page's key and the annotation's id. */
+  key: number
+  id: string
+  /** Which edit it was: a drawing that comes after a newer edit is dropped. */
+  token: number
+  box: TextBox
+}
+
+export interface TextDrawing {
+  key: number
+  id: string
+  token: number
+  /** One page, the size of the box. */
+  pdf: ArrayBuffer
+}
+
 /** Methods take a page's `key` (see PageInfo), except where they take a position in the document. */
 export interface Api {
   open(bytes: ArrayBuffer, password: string): OpenResult
@@ -270,7 +312,11 @@ export interface Api {
   /** Remove an annotation; the returned token restores it (see restoreAnnotation). */
   removeAnnotation(key: number, annot: PdfAnnotationObject): number
   restoreAnnotation(token: number): string
-  setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number; selected?: boolean }): boolean
+  setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number; selected?: boolean }): false | 'drawn' | 'undrawn'
+  /** Draw a filled-in field everywhere it shows, and get the keys of those pages. Goes after a setField that says 'undrawn'. */
+  drawField(key: number, annot: PdfAnnotationObject): number[]
+  /** Put drawings on the annotations whose text PDFium couldn't draw. */
+  drawText(drawings: TextDrawing[]): void
   search(key: number, query: string, matchCase: boolean): Match[]
   /**
    * Matches on the first of `keys` and on as many after it as fit in a short time. `searched` is
@@ -300,7 +346,46 @@ export type Method = keyof Api
 
 export type Request = { id: number; method: Method; args: unknown[]; priority: number } | { cancel: number }
 
-export type Response = { id: number; result?: unknown; error?: { message: string; code?: number } }
+export type Response = { id: number; result?: unknown; error?: { message: string; code?: number }; undrawn?: UndrawnText[]; blank?: string }
+
+/** A `PageFont` charset: Latin beyond Western Europe, Greek, Cyrillic and Hebrew, all in one font. */
+export const WESTERN = 0
+
+/** A font the text of a PDF needs from outside the file. */
+export interface FontWant {
+  /** WESTERN, or PDFium's number for Japanese (128), Korean (129), simplified (134) or traditional Chinese (136). */
+  charset: number
+  /** The PDF font whose text needs it, when the file doesn't say what script that is in. */
+  face?: string
+}
+
+/** A font for text whose own isn't in the file. */
+export interface PageFont {
+  /** As in `FontWant`. */
+  charset: number
+  name: string
+  /** TrueType or OpenType. */
+  data: Uint8Array
+}
+
+/** A font to have made, and the bundled font its letters are drawn in when that has them. */
+export type GlyphsWanted = Omit<GlyphFontInput, 'font'> & { family: TextBox['family'] }
+
+/** The worker asks for the computer's fonts while it opens a file; `FontAnswer` gives them. */
+export interface FontAsk {
+  ask: number
+  /** As in `FontWant`, without WESTERN: the worker has that font's address. */
+  charsets: number[]
+  /** Fonts to have made, for text in other scripts (otherScripts.ts). */
+  make: GlyphsWanted[]
+}
+
+export interface FontAnswer {
+  answer: number
+  fonts: PageFont[]
+  /** Each font of `make`, and the letters it lacks because no font has them. Empty when they couldn't be made. */
+  made: { font: Uint8Array; missing: string }[]
+}
 
 export interface Boot {
   boot: true

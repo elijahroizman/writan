@@ -43,6 +43,10 @@ Hebrew, Arabic and other right-to-left text runs right to left in Word documents
 
 Misspelled words get a red wavy underline wherever you type: Word documents, PowerPoint slides and speaker notes, Excel cells, PDF form fields, Markdown, text files and LaTeX source. In LaTeX, commands, math, comments and names such as labels, citations and file names are left alone. An Excel cell is checked while you type in it, and a formula isn't checked. Right-click a word for corrections, **Ignore Spelling** (until Writan quits) or **Learn Spelling** (adds it to your dictionary). Writan uses your computer's spell checker in the language you've set: a Mac's (sharing the words you've taught other apps), Windows', or on Linux the Hunspell dictionaries installed (such as `hunspell-en-au`). On Windows and Linux, words in the Hebrew or Arabic alphabet are checked only when that's the language you've set. In Word the word you're typing is checked once you've moved on from it.
 
+## PDF text without its font
+
+A PDF's text shows even when the PDF doesn't include its font: Writan uses its own fonts for Arabic, Cyrillic, Greek, Hebrew and letters such as Č, and one from your computer for Chinese, Japanese, Korean and other scripts. If no font has the letters, Writan tells you which ones are missing, once for each PDF.
+
 ## Editing a PDF as a Word document
 
 To change a PDF's text, click **Edit as Word document** at the top of its inspector, or choose **File › Edit PDF as Word Document**. As in Word, Writan rebuilds the PDF as a Word document in a new tab: the text in its fonts, sizes, colours and links, joined back into paragraphs; headings, bulleted and numbered lists, tables, pictures and charts; and the PDF's page size and margins. Text set in two columns reads one column after the other. Page numbers and headers repeated on every page are left out. Scanned pages are read with the offline text recognition below.
@@ -55,7 +59,7 @@ Pick **Sign** in a PDF's inspector. The first time, make a signature: draw it wi
 
 Pick one and click on the page to place it; it's selected afterwards, so you can drag it into place or resize it from the corner. **Date** adds today's date as text, and the check mark and cross are for boxes that aren't real form fields. A PDF's own signature fields show **Sign here**: click one and your signature fills it.
 
-PDFs with a form get a **Form** section: how many fields are filled, **Next empty** to jump to the next field you haven't filled in, and **Show fields** to tint every field. In a list that takes several answers, pick one to add it and pick it again to take it off. **Save flattened copy…** writes a copy where the form's answers, your signature and any marks are part of the page, so whoever gets it can't change them. The PDF you're editing stays as it was.
+PDFs with a form get a **Form** section: how many fields are filled, **Next empty** to jump to the next field you haven't filled in, and **Show fields** to tint every field. In a list that takes several answers, pick one to add it and pick it again to take it off. Names and answers in any alphabet show in the saved PDF, with the letters' font included; when your computer has no font for a letter, Writan tells you. **Save flattened copy…** writes a copy where the form's answers, your signature and any marks are part of the page, so whoever gets it can't change them. The PDF you're editing stays as it was.
 
 Placing a signature puts a picture of it on the page. It isn't a cryptographic (certificate) signature.
 

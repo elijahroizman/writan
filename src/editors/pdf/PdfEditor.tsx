@@ -41,6 +41,7 @@ import { usePdfToWord } from '../../state/pdfToWord'
 import { isOwnFile, registerEditor, saveNear, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady, documentWaiting } from '../../lib/analytics/documents'
 import { isCancelled, PdfEngine, Priority } from './engine/client'
+import { scriptsOf } from './scripts'
 import { fieldFilled, fillable, matchIds, type Annot, type Box, type DocMeta, type Match, type OutlineItem, type PageInfo } from './engine/protocol'
 import { DocStore, drawBitmap } from './engine/store'
 import { History } from './history'
@@ -219,7 +220,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const [findAt, setFindAt] = useState<{ key: number; n: number } | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; index: number } | null>(null)
   const [selected, setSelected] = useState<{ key: number; id: string } | null>(null)
-  const [ink, setInk] = useState<{ key: number; strokes: Stroke[]; committing?: boolean } | null>(null)
+  const [ink, setInk] = useState<{ key: number; strokes: Stroke[]; /** Those before, until the page shows them. */ drying?: Stroke[]; committing?: boolean } | null>(null)
   const [draft, setDraft] = useState<{ key: number; x: number; y: number } | null>(null)
   // For autosave's busy(): what's on screen, so updated once React commits it.
   const draftRef = useRef(draft)
@@ -320,7 +321,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   }, [store, pageKeys])
 
   const refreshDirty = useCallback(() => {
-    markDirty(tab.id, isDocDirty())
+    markDirty(tab.id, isDocDirty() || inFlightOpsRef.current > 0)
     setHistoryVersion((v) => v + 1)
   }, [markDirty, tab.id])
 
@@ -339,7 +340,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         setPassword(null)
         history.current = new History()
         fieldsDirty.current = false
-        recoveredDirtyRef.current = false
+        // A copy of a tab with changes has them in its bytes, but not in a file.
+        recoveredDirtyRef.current = !!tab.startsDirty && !!tab.dirty
         signedRef.current = result.signed
         cleanBytes.current = null
         lastWritten.current = null
@@ -367,6 +369,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
             )
             if (storeRef.current !== s) return
           } else walRef.current.reset()
+          await s.engine.drawing
+          if (storeRef.current !== s) return
           useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId, { keepBytes: true })
         }
         s.setPages(openedPages)
@@ -404,6 +408,20 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     let cancelled = false
     void PdfEngine.create().then((engine) => {
       if (cancelled) return engine.destroy()
+      engine.onMissingLetters = (letters) => {
+        const some = [...letters]
+        void platform.showMessage(
+          `What you typed is saved, but ${some.length > 1 ? 'these letters don’t' : 'this letter doesn’t'} show in the PDF. ${platform.isTauri ? 'Install a font that has them, then delete the text and type it again.' : 'The Writan app can use the fonts on your computer.'}`,
+          `Writan has no font for “${some.slice(0, 12).join('')}${some.length > 12 ? '…' : ''}”`,
+        )
+      }
+      engine.onBlankText = (letters) => {
+        const scripts = scriptsOf(letters)
+        void platform.showMessage(
+          `The PDF doesn’t include the font for ${scripts ? `its ${scripts} text` : 'some of its text'}, and this computer has no font that can show it. ${scripts ? 'Install one' : 'Install the PDF’s fonts'}, then open the PDF again.`,
+          'Some text in this PDF can’t be shown',
+        )
+      }
       s = new DocStore(engine)
       storeRef.current = s
       void openWith('')
@@ -428,6 +446,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const [busy, setBusy] = useState(false)
   const run = useCallback((fn: () => Promise<void>) => {
     inFlightOpsRef.current++
+    // It counts as a change from now, so closing the tab asks about it.
+    markDirty(tab.id, true)
     const next = queue.current.then(async () => {
       setBusy(true)
       try {
@@ -437,11 +457,12 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       } finally {
         inFlightOpsRef.current = Math.max(0, inFlightOpsRef.current - 1)
         setBusy(false)
+        refreshDirty()
       }
     })
     queue.current = next
     return next
-  }, [])
+  }, [markDirty, refreshDirty, tab.id])
 
   /** Do something, remember how to undo it, and mark the tab edited. */
   const perform = useCallback(
@@ -457,23 +478,38 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
 
   const call = useCallback(<T,>(fn: (s: DocStore) => Promise<T>) => fn(storeRef.current!), [])
   const indexOfKey = (key: number) => storeRef.current?.pages.findIndex((p) => p.key === key) ?? -1
-  const touch = (key: number, highlight?: Box) => storeRef.current?.touch(indexOfKey(key), highlight)
+  /**
+   * Call `fn`, which draws these pages again, once their text is ready to be. That can take a font
+   * from the computer, and the edit is in by then, so what's on the pages is read again at once.
+   */
+  const onceDrawn = (keys: number[], fn: () => void) => {
+    const drawing = storeRef.current?.engine.drawingOn(keys)
+    if (!drawing) return fn()
+    storeRef.current?.reread(keys)
+    void drawing.then(fn)
+  }
+  /** Draw a page again, once its text is ready to be. */
+  const touch = (key: number, highlight?: Box, field?: string) => onceDrawn([key], () => storeRef.current?.touch(indexOfKey(key), highlight, field))
   const setDocPages = (p: PageInfo[]) => storeRef.current!.setPages(p)
 
   const undo = useCallback(
-    () =>
-      run(async () => {
+    async () => {
+      if (!history.current.canUndo && !inFlightOpsRef.current) return
+      await run(async () => {
         if (await history.current.undo()) pdfRevisionRef.current++
         refreshDirty()
-      }),
+      })
+    },
     [run, refreshDirty],
   )
   const redo = useCallback(
-    () =>
-      run(async () => {
+    async () => {
+      if (!history.current.canRedo && !inFlightOpsRef.current) return
+      await run(async () => {
         if (await history.current.redo()) pdfRevisionRef.current++
         refreshDirty()
-      }),
+      })
+    },
     [run, refreshDirty],
   )
 
@@ -597,6 +633,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const extract = async (indices: number[]) => {
     try {
       const keys = indices.map(keyAt)
+      await queue.current
       const bytes = new Uint8Array(await call((s) => s.engine.call('extract', [keys])))
       const name = `${tab.title} (page${indices.length > 1 ? 's' : ''} ${indices.map((i) => i + 1).join(', ')})`
       const path = await platform.pickSavePath(name, 'pdf', saveNear(tab))
@@ -627,14 +664,20 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   /** Resolves once a page has been redrawn, so a preview can stay up until the real thing shows. */
   const afterRender = (key: number) =>
     new Promise<void>((resolve) => {
-      const timer = window.setTimeout(done, 1500)
+      let timer = window.setTimeout(late, 1500)
+      function late() {
+        // Its text can still be waiting for a font.
+        const drawing = storeRef.current?.engine.drawingOn([key])
+        if (drawing) void drawing.then(() => (timer = window.setTimeout(late, 1500)))
+        else done()
+      }
       function done() {
         window.clearTimeout(timer)
         document.removeEventListener('pagerendered', onRendered)
         resolve()
       }
       function onRendered(e: Event) {
-        if ((e as CustomEvent<{ key: number }>).detail.key === key) done()
+        if ((e as CustomEvent<{ key: number }>).detail.key === key && !storeRef.current?.engine.drawingOn([key])) done()
       }
       document.addEventListener('pagerendered', onRendered)
     })
@@ -767,13 +810,24 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         void run(async () => {
           const pageIdx = indexOfKey(key)
           const target = await recoveryTarget(key, pageIdx, annot)
-          if (!(await call((s) => s.engine.call('setField', [key, annot.raw, value])))) return
+          const filled = await call((s) => s.engine.call('setField', [key, annot.raw, value]))
+          if (!filled) return
           if (target) walRef.current.record({ t: 'setField', page: pageIdx, target, value })
           else walRef.current.invalidate()
           pdfRevisionRef.current++
           fieldsDirty.current = true
-          touch(key)
           refreshDirty()
+          touch(key, undefined, annot.field?.name)
+          if (filled === 'drawn') return
+          const shown = await call((s) => s.engine.call('drawField', [key, annot.raw])).catch((err) => {
+            if (!isCancelled(err)) console.error('Drawing an answer failed', err)
+            return []
+          })
+          // This page has its answer already, unless its letters needed a font.
+          const undrawn = !!storeRef.current?.engine.drawingOn([key])
+          const answer = 'text' in value && annot.field ? { group: annot.field.name, filled: !!value.text.trim() } : undefined
+          const again = undrawn ? shown : shown.filter((k) => k !== key)
+          onceDrawn(again, () => storeRef.current?.touchAll(again, answer))
         })
       },
       signField: (index, annot) => {
@@ -849,15 +903,16 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       opacity: 1,
     } as PdfAnnotationObject).then(async () => {
       await afterRender(session.key)
-      setInk((cur) => (cur === null || cur.committing ? null : cur))
+      setInk((cur) => (cur === null || cur.committing ? null : { ...cur, drying: undefined }))
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inkColor, inkThickness])
 
   const addStroke = (key: number, stroke: Stroke) => {
     if (inkRef.current && inkRef.current.key !== key) commitInk()
-    const session = inkRef.current && inkRef.current.key === key && !inkRef.current.committing ? inkRef.current : { key, strokes: [] }
-    const next = { key, strokes: [...session.strokes, stroke] }
+    const last = inkRef.current?.key === key ? inkRef.current : { key, strokes: [] }
+    const session = last.committing ? { key, strokes: [], drying: [...(last.drying ?? []), ...last.strokes] } : last
+    const next = { ...session, strokes: [...session.strokes, stroke] }
     inkRef.current = next
     setInk(next)
     window.clearTimeout(inkTimer.current)
@@ -1313,7 +1368,10 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   }, [store, awake, layoutSig, ocrLangs, ocrKick])
 
   // ── Shell integration
-  /** Finish a drawing or an entry that's still being made, and wait for it to reach the engine. */
+  /**
+   * Finish a drawing or an entry that's still being made, and wait for it to reach the engine. Not
+   * for the drawing of its text, whose font may still be loading: the engine's save waits for that.
+   */
   const commitPending = async () => {
     commitInk()
     const focus = document.activeElement as HTMLElement | null
@@ -1361,6 +1419,13 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           const focus = document.activeElement
           return inFlightOpsRef.current > 0 || !!(inkRef.current && !inkRef.current.committing) || !!draftRef.current || (isEditable(focus) && !!stageRef.current?.contains(focus))
         },
+        beforeSnapshot: async () => {
+          const engine = storeRef.current?.engine
+          while (engine?.drawing || inFlightOpsRef.current > 0) {
+            await queue.current
+            await engine?.drawing
+          }
+        },
         // Without the field or drawing that's still open. An operation on its way would be both in these
         // bytes and in the journal after them, so until it's through there are none.
         get committedBytes() {
@@ -1384,7 +1449,9 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           else viewer.current?.setZoom(1)
         },
         print: async () => {
+          await queue.current
           const s = storeRef.current
+          await s?.engine.drawing
           if (s) await printPdf(s)
         },
         preview: async () => {
@@ -1427,17 +1494,23 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       return
     }
     commitInk()
-    const timer = window.setTimeout(() => {
+    let shown = false
+    const timer = window.setTimeout(async () => {
       setAwake(false)
+      await queue.current
       // With nothing unsaved, stop the engine too; it reopens the file when the tab is shown.
       const s = storeRef.current
-      if (s && store && !isDocDirty()) {
+      await s?.engine.drawing
+      if (!shown && s && store && !isDocDirty() && !inFlightOpsRef.current) {
         history.current = new History()
         refreshDirty()
         s.engine.suspend(cleanBytes.current ?? tab.bytes ?? new Uint8Array(), passwordRef.current, (r) => s.reopened(r.pages))
       }
     }, SLEEP_AFTER_MS)
-    return () => window.clearTimeout(timer)
+    return () => {
+      shown = true
+      window.clearTimeout(timer)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, visible])
 
@@ -1497,7 +1570,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           hits={hits}
           currentHit={hits && currentMatch && currentMatch[0] === index ? currentMatch[1] : -1}
           selection={selection}
-          pendingInk={ink?.key === p.key ? ink.strokes : EMPTY_STROKES}
+          pendingInk={ink?.key !== p.key ? EMPTY_STROKES : ink.drying ? [...ink.drying, ...ink.strokes] : ink.strokes}
           tool={tool}
           selectedId={selected?.key === p.key ? selected.id : null}
           inkColor={inkColor}

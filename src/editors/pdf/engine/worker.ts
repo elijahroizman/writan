@@ -9,18 +9,21 @@ import { AppearanceMode, PDF_FORM_FIELD_FLAG, PDF_FORM_FIELD_TYPE, PdfActionType
 import { init } from '@embedpdf/pdfium'
 import { mergeBoxes, mergeFigureRows, overlaps, unionBox } from './boxes'
 import { compact } from './compact'
-import { forgetSecurity } from './crypt'
+import { forgetSecurity, type Security } from './crypt'
 import { canDrawPhotos, compose, drawPhoto, forgetPhotos, jpegFacts, jpegStreams, plainImageStream, type JpegStream, type Matrix, type Photo } from './photo'
 import { repairMetadata } from './metadata'
 import { packObjects, usesObjectStreams } from './pack'
 import { pagesRemoved } from './pages'
 import { recoverFile } from './recover'
-import { Priority } from './protocol'
+import { Priority, WESTERN } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
 import { ALIAS, dropXfa, joinFields, parse, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
-import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageTextStats, Request, Response } from './protocol'
+import liberationSansUrl from '../../../engine/fonts/pdf/LiberationSans-Regular.ttf?url'
+import { fontKey, scanFonts, unreadable, type FontScan } from './fontScan'
+import { byCode, glyphFonts, joinedSides, lastSection, otherFonts, withFonts, withoutFonts, type Placed, type Undo } from './otherScripts'
+import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, FontAnswer, FontAsk, FontWant, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageFont, PageTextStats, Request, Response, TextBox, TextDrawing, UndrawnText } from './protocol'
 
 type Module = Awaited<ReturnType<typeof init>>
 
@@ -41,6 +44,7 @@ interface NativeInternals {
   readPageBoxes(docPtr: number, index: number, boxPtr: number): PdfPageObject['boxes']
   convertPagePointToDevicePoint(doc: PdfDocumentObject, page: PdfPageObject, p: { x: number; y: number }): { x: number; y: number }
   getAnnotationByName(pagePtr: number, id: string): number
+  setAppearanceFromPdf(docPtr: number, annot: number, pdf: ArrayBuffer): boolean
   exportAnnotationAppearanceAsPdf(doc: PdfDocumentObject, page: PdfPageObject, annot: PdfAnnotationObject): { toPromise(): Promise<ArrayBuffer> }
 }
 
@@ -144,6 +148,403 @@ function openForm(pagePtr: number) {
   }
 }
 
+// ── Text whose font isn't in the file
+
+/**
+ * Fonts for text whose own isn't in the file, by charset (FontWant). PDFium keeps the first font it
+ * picks for a document, so `open` finds out which the file needs and has them before PDFium reads a
+ * page. At most one for each of the five charsets; they go with the worker.
+ */
+const pageFonts = new Map<number, PageFont>()
+/** The charsets asked for already, found or not. Each settles once that's known. */
+const askedCharsets = new Map<number, Promise<void>>()
+/** The file's fonts that need one of those, by `faceKey`, for the open file. Two of one name can need different ones. */
+const fontFaces = new Map<string, number[]>()
+const MAX_FACES = 64
+/** What `scanFonts` makes of a file, once the fonts it needs are here. Started as soon as the file arrives. */
+const fontScans = new WeakMap<ArrayBuffer, Promise<FontScan>>()
+const fontAnswers = new Map<number, (answer: Omit<FontAnswer, 'answer'>) => void>()
+let fontAsks = 0
+/** PDFium's form code guesses a script from what's typed (Chinese for curly quotes): it gets none while filling in. */
+let fillingForm = false
+
+const isEastAsian = (charset: number) => charset === 128 || charset === 129 || charset === 134 || charset === 136
+
+/** A font's name as PDFium asks for it: without its style, and Arial as Helvetica. */
+function faceKey(name: string): string {
+  let key = name.replace(/^[A-Z]{6}\+/, '').toLowerCase().replace(/[^a-z0-9]/g, '')
+  for (let before = ''; before !== key; ) {
+    before = key
+    key = key.replace(/(bold|italic|oblique|regular|roman|medium|light|mt|ps)$/, '')
+  }
+  return { arial: 'helvetica', timesnew: 'times', couriernew: 'courier' }[key] ?? key
+}
+
+function inflate(data: Uint8Array, limit: number): Promise<Uint8Array | null> {
+  return readAll(new Blob([data as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream('deflate')), limit)
+}
+
+async function readAll(stream: ReadableStream<Uint8Array>, limit: number): Promise<Uint8Array | null> {
+  const reader = stream.getReader()
+  const parts: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      parts.push(value)
+      total += value.length
+      if (total > limit) {
+        void reader.cancel().catch(() => {})
+        return null
+      }
+    }
+  } catch {
+    // A stream cut short: what came out of it.
+    if (!total) return null
+  }
+  const out = new Uint8Array(total)
+  let at = 0
+  for (const part of parts) {
+    out.set(part, at)
+    at += part.length
+  }
+  return out
+}
+
+/** The files that was started for, also once `open` has used it. */
+const scanned = new WeakSet<ArrayBuffer>()
+function scanFor(bytes: ArrayBuffer, password: string): Promise<FontScan> {
+  scanned.add(bytes)
+  let scan = fontScans.get(bytes)
+  if (!scan) {
+    // The bundled font is sent for as soon as a page is found to need it.
+    scan = scanFonts(new Uint8Array(bytes), inflate, password, (want) => want.charset === WESTERN && askForFonts([want])).catch((err) => {
+      console.warn('Reading the fonts of this PDF failed', err)
+      return unreadable(new Uint8Array(bytes))
+    })
+    void scan.then(({ wants }) => askForFonts(wants))
+    fontScans.set(bytes, scan)
+  }
+  return scan
+}
+
+/** What a save takes out again: the fonts `getPageFonts` put in the open copy of the file. */
+let fontUndo: Undo = []
+/** Letters of the open file that no font on this computer has, though its fonts in other scripts need them. */
+let lacking = ''
+/** Whether to look for text that has no font when a page is first drawn, and the pages looked at. */
+let watchBlanks = false
+const blankChecked = new Set<number>()
+/** Names of the open file's fonts that aren't in it and don't say what their codes stand for. */
+let unknownFonts = new Set<string>()
+const MAX_CHECKED = 4096
+/** Pages drawn since, which are looked at once nothing more urgent waits (lookForBlanks). */
+const blankTodo = new Set<number>()
+
+/** Settles once the open file's fonts from outside it are here. Pages wait for that, but opening the file doesn't. */
+let fontsReady: Promise<void> | null = null
+
+/** Before PDFium opens `bytes`: get the fonts its text needs from outside it. Returns what to open: the file, or a copy with a font added. */
+async function getPageFonts(bytes: ArrayBuffer, password: string): Promise<ArrayBuffer> {
+  let scan = await scanFor(bytes, password)
+  fontScans.delete(bytes)
+  fontUndo = []
+  lacking = ''
+  // A damaged file is read as PDFium makes it out, and so is one whose letters have to be found on its pages.
+  const file = scan.unread || scan.others ? asPdfiumReads(bytes, password) : null
+  if (scan.unread && file) scan = { ...(await scanFonts(file, inflate).catch(() => unreadable(file))), security: scan.security }
+  const { wants } = scan
+  askForFonts(wants)
+  fontsReady = wants.length
+    ? Promise.all(wants.map((w) => askedCharsets.get(w.charset))).then(() => {
+        if (pageFonts.size) watchFonts()
+      })
+    : null
+  fontFaces.clear()
+  for (const { charset, face } of wants) {
+    if (!face || fontFaces.size >= MAX_FACES) continue
+    // An East Asian font goes first: those have Greek, Cyrillic and Latin letters too.
+    const charsets = fontFaces.get(faceKey(face)) ?? []
+    if (!charsets.includes(charset)) fontFaces.set(faceKey(face), isEastAsian(charset) ? [charset, ...charsets] : [...charsets, charset])
+  }
+  watchBlanks = wants.length > 0 || scan.others || scan.unknown.size > 0
+  unknownFonts = scan.unknown
+  blankChecked.clear()
+  blankTodo.clear()
+  if (!scan.others || !file) return bytes
+  await fontsReady
+  try {
+    return await withOtherFonts(bytes, file, await scan.security())
+  } catch (err) {
+    console.warn('Making a font for this PDF failed', err)
+    return bytes
+  }
+}
+
+/** The file saved by PDFium: whole, unencrypted, and its objects numbered as before. Null when it can't open it. */
+function asPdfiumReads(bytes: ArrayBuffer, password: string): Uint8Array | null {
+  try {
+    return decrypted(new Uint8Array(bytes), password)
+  } catch {
+    return null
+  }
+}
+
+/** `bytes` with fonts for its text in Arabic and other scripts (otherScripts.ts). `file` is the same as PDFium saved it. */
+async function withOtherFonts(bytes: ArrayBuffer, file: Uint8Array, security: Security | null | undefined): Promise<ArrayBuffer> {
+  const fonts = await otherFonts(file, inflate)
+  if (!fonts.length) return bytes
+  const coded = await byCode(file, fonts, inflate)
+  const sides = coded && joinedSides(charactersOf(coded.file), fonts, coded.codes)
+  const { made } = await askMain({ charsets: [], make: glyphFonts(fonts, coded?.codes, sides ?? undefined) })
+  lacking = made.length ? made.map((m) => m.missing).join('') : fonts.flatMap((f) => [...f.codes.values()].map((c) => c.text)).join('')
+  if (made.length !== fonts.length || security === null) return bytes
+  const out = withFonts(new Uint8Array(bytes), file, fonts, made.map((m) => m.font), security)
+  fontUndo = out.undo
+  return out.file.buffer
+}
+
+/** Every page's characters and where they are, from a file only read for that. */
+function* charactersOf(file: Uint8Array): Generator<Placed[]> {
+  const source = openSource(file, '')
+  const buf = scratch(40)
+  try {
+    for (let i = 0; i < mod.FPDF_GetPageCount(source.docPtr); i++) {
+      let page = mod.FPDF_LoadPage(source.docPtr, i)
+      if (!page) continue
+      // The text of form fields and notes counts only once it's part of the page.
+      if (mod.FPDFPage_GetAnnotCount(page) > 0 && mod.FPDFPage_Flatten(page, 0) === 1) {
+        mod.FPDF_ClosePage(page)
+        page = mod.FPDF_LoadPage(source.docPtr, i)
+      }
+      const text = mod.FPDFText_LoadPage(page)
+      const out: Placed[] = []
+      for (let c = 0, n = mod.FPDFText_CountChars(text); c < n; c++) {
+        if (mod.FPDFText_IsGenerated(text, c) === 1 || !mod.FPDFText_GetCharOrigin(text, c, buf, buf + 8) || !mod.FPDFText_GetMatrix(text, c, buf + 16)) continue
+        const [a, b] = [getF(buf + 16), getF(buf + 20)]
+        const length = Math.hypot(a, b) || 1
+        out.push({ char: String.fromCodePoint(mod.FPDFText_GetUnicode(text, c) || 32), x: getD(buf), y: getD(buf + 8), dx: a / length, dy: b / length, em: mod.FPDFText_GetFontSize(text, c) * length })
+      }
+      mod.FPDFText_ClosePage(text)
+      mod.FPDF_ClosePage(page)
+      yield out
+    }
+  } finally {
+    free(buf)
+    source.close()
+  }
+}
+
+/** The characters a TrueType or OpenType font has, as pairs of where each run of them starts and ends. */
+function charactersIn(font: Uint8Array): Uint32Array {
+  const v = new DataView(font.buffer, font.byteOffset, font.byteLength)
+  const runs: number[] = []
+  try {
+    let cmap = 0
+    for (let i = 0; i < v.getUint16(4); i++) if (v.getUint32(12 + 16 * i) === 0x636d6170 /* cmap */) cmap = v.getUint32(12 + 16 * i + 8)
+    for (let i = 0; cmap && i < v.getUint16(cmap + 2); i++) {
+      const at = cmap + v.getUint32(cmap + 4 + 8 * i + 4)
+      if (v.getUint16(at) === 12) {
+        for (let g = 0; g < v.getUint32(at + 12); g++) runs.push(v.getUint32(at + 16 + 12 * g), v.getUint32(at + 20 + 12 * g))
+      } else if (v.getUint16(at) === 4) {
+        const segments = v.getUint16(at + 6)
+        for (let g = 0; g < segments; g += 2) runs.push(v.getUint16(at + 16 + segments + g), v.getUint16(at + 14 + g))
+      }
+    }
+  } catch {
+    // A table cut short: what came before.
+  }
+  return Uint32Array.from(runs)
+}
+const fontCharacters = new WeakMap<PageFont, Uint32Array>()
+
+/** Whether one of the fonts given to PDFium has a character. */
+function hasCharacter(code: number): boolean {
+  for (const font of pageFonts.values()) {
+    let runs = fontCharacters.get(font)
+    if (!runs) fontCharacters.set(font, (runs = charactersIn(font.data)))
+    for (let i = 0; i < runs.length; i += 2) if (code >= runs[i] && code <= runs[i + 1]) return true
+  }
+  return false
+}
+
+/** Text rendering modes that draw nothing: invisible, and only a clipping path. */
+const INVISIBLE = new Set([3, 7])
+
+/** Looks at the next page of `blankTodo`, and tells the reader if some of it can't be shown. Once is enough. */
+function lookForBlanks() {
+  const [key] = blankTodo
+  blankTodo.delete(key)
+  if (!doc || !byKey.has(key)) return
+  if (blankChecked.size >= MAX_CHECKED) blankChecked.clear()
+  blankChecked.add(key)
+  const pc = ctx().acquirePage(indexOf(key))
+  try {
+    const blank = findBlanks(key, pc)
+    if (!blank) return
+    watchBlanks = false
+    blankTodo.clear()
+    self.postMessage({ id: 0, blank } satisfies Response)
+  } catch (err) {
+    console.warn('Looking for text without a font failed', err)
+  } finally {
+    pc.release()
+  }
+}
+
+/** The letters on a page that aren't drawn, since their font isn't in the file and nobody here has one with them. */
+function findBlanks(key: number, pc: PageCtx): string {
+  const text = pc.getTextPage()
+  /** Whether each font is one PDFium has to find a font for, and one that doesn't say what its codes are. */
+  const outside = new Map<number, { outside: boolean; unknown: boolean }>()
+  const found = new Set<string>()
+  for (let i = 0, n = mod.FPDFText_CountChars(text); i < n && found.size < 50; i++) {
+    const code = mod.FPDFText_GetUnicode(text, i)
+    const unmapped = unknownFonts.size > 0 && mod.FPDFText_HasUnicodeMapError(text, i) === 1
+    const char = code ? String.fromCodePoint(code) : ''
+    if (!unmapped && !(NEEDS_FONT.test(char) && /[\p{L}\p{M}\p{N}]/u.test(char))) continue
+    const object = mod.FPDFText_GetTextObject(text, i)
+    // Invisible text, as a scanned page has over its picture, isn't meant to show.
+    if (!object || INVISIBLE.has(mod.FPDFTextObj_GetTextRenderMode(object))) continue
+    if (lacking.includes(char) && !unmapped) {
+      found.add(char)
+      continue
+    }
+    const font = mod.FPDFTextObj_GetFont(object)
+    if (!font) continue
+    let about = outside.get(font)
+    if (!about) {
+      const name = fontName((buf, len) => mod.FPDFFont_GetBaseFontName(font, buf, len))
+      outside.set(font, (about = { outside: mod.FPDFFont_GetIsEmbedded(font) === 0 && !/symbol|dingbats/i.test(name), unknown: unknownFonts.has(fontKey(name)) }))
+    }
+    if (about.outside && (unmapped ? about.unknown : !hasCharacter(code))) found.add(unmapped ? '\ufffd' : char)
+  }
+  for (const char of blankAnnotations(page(key), pc)) found.add(char)
+  return [...found].join('')
+}
+
+/** Letters no font here has, in a form field's answer or a text box whose drawing shows nothing. */
+function blankAnnotations(p: PdfPageObject, pc: PageCtx): string[] {
+  const form = hasForms ? openForm(pc.pagePtr) : null
+  const out: string[] = []
+  try {
+    for (let i = mod.FPDFPage_GetAnnotCount(pc.pagePtr) - 1; i >= 0; i--) {
+      const annot = mod.FPDFPage_GetAnnot(pc.pagePtr, i)
+      if (!annot) continue
+      const type = mod.FPDFAnnot_GetSubtype(annot)
+      let text = ''
+      if (type === PdfAnnotationSubtype.FREETEXT) text = annotString(annot, 'Contents')
+      else if (type === PdfAnnotationSubtype.WIDGET && form) text = wide((buf, len) => mod.EPDFAnnot_GetFormFieldRawValue(form.handle, annot, buf, len))
+      const letters = [...text].filter((c) => NEEDS_FONT.test(c) && /[\p{L}\p{N}]/u.test(c) && !hasCharacter(c.codePointAt(0)!))
+      if (letters.length && drawsNothing(p, pc.pagePtr, annot)) out.push(...letters)
+      mod.FPDFPage_CloseAnnot(annot)
+    }
+  } finally {
+    form?.close()
+  }
+  return out
+}
+
+/** Whether an annotation's drawing is all one color inside its border. */
+function drawsNothing(p: PdfPageObject, pagePtr: number, annot: number): boolean {
+  const rect = scratch(16)
+  let buffer = 0
+  let matrix = 0
+  try {
+    if (!mod.EPDFAnnot_GetRect(annot, rect)) return false
+    const [l, b, r, t] = [0, 4, 8, 12].map((o) => getF(rect + o))
+    // Its box as the page is shown, from the top left.
+    const [one, two] = [{ x: l, y: b }, { x: r, y: t }].map((point) => internals.convertPagePointToDevicePoint(doc!, p, point))
+    const [left, top] = [Math.min(one.x, two.x), Math.min(one.y, two.y)]
+    const [width, height] = [Math.abs(two.x - one.x), Math.abs(two.y - one.y)].map((n) => Math.min(1000, Math.ceil(n)))
+    const edge = 3
+    if (width <= 2 * edge || height <= 2 * edge) return false
+    buffer = scratch(4 * width * height)
+    matrix = scratch(24)
+    heap().HEAPU8.fill(255, buffer, buffer + 4 * width * height)
+    new Float32Array(heap().HEAPF32.buffer, matrix, 6).set([1, 0, 0, 1, -left, -top])
+    const bitmap = mod.FPDFBitmap_CreateEx(width, height, 4, buffer, 4 * width)
+    const drawn = mod.EPDF_RenderAnnotBitmap(bitmap, pagePtr, annot, AppearanceMode.Normal, matrix, 0x10)
+    mod.FPDFBitmap_Destroy(bitmap)
+    if (!drawn) return false
+    const pixels = new Uint32Array(heap().HEAPU8.buffer, buffer, width * height)
+    const first = pixels[edge * width + edge]
+    for (let y = edge; y < height - edge; y++) for (let x = edge; x < width - edge; x++) if (pixels[y * width + x] !== first) return false
+    return true
+  } finally {
+    free(rect)
+    if (buffer) free(buffer)
+    if (matrix) free(matrix)
+  }
+}
+
+function askMain(ask: Omit<FontAsk, 'ask'>): Promise<Omit<FontAnswer, 'answer'>> {
+  const id = ++fontAsks
+  const answered = new Promise<Omit<FontAnswer, 'answer'>>((resolve) => fontAnswers.set(id, resolve))
+  self.postMessage({ ask: id, ...ask } satisfies FontAsk)
+  return answered
+}
+
+/** Starts getting the fonts that weren't asked for yet: the bundled one from here, and the computer's from the main thread. */
+function askForFonts(wants: FontWant[]) {
+  const charsets = [...new Set(wants.map((w) => w.charset))].filter((c) => !askedCharsets.has(c))
+  if (charsets.includes(WESTERN)) askedCharsets.set(WESTERN, getWesternFont())
+  const asking = charsets.filter((c) => c !== WESTERN)
+  if (!asking.length) return
+  const answered = askMain({ charsets: asking, make: [] }).then(({ fonts }) => {
+    for (const font of fonts) if (asking.includes(font.charset)) pageFonts.set(font.charset, font)
+  })
+  for (const charset of asking) askedCharsets.set(charset, answered)
+}
+
+/**
+ * Liberation Sans has Greek, Cyrillic, Hebrew and every Latin letter, with Arial's widths. It's bundled
+ * a second time as TrueType, since unpacking the WOFF2 one would start the PDF exporter, and fetched
+ * from here, since the main thread is busy while a file opens.
+ */
+async function getWesternFont() {
+  try {
+    const res = await fetch(liberationSansUrl, { signal: AbortSignal.timeout(10_000) })
+    if (!res.ok) throw new Error(`Failed to fetch a font: ${res.status}`)
+    pageFonts.set(WESTERN, { charset: WESTERN, name: 'Liberation Sans', data: new Uint8Array(await res.arrayBuffer()) })
+  } catch (err) {
+    console.warn('No font for this PDF', err)
+  }
+}
+
+let watching = false
+/** Has PDFium ask `pageFonts` for a font a file doesn't have, as the system's fonts. Most files need none, so this waits for one that does. */
+function watchFonts() {
+  if (watching) return
+  watching = true
+  const { addFunction, setValue, stringToUTF8, UTF8ToString } = mod.pdfium
+  const map = (_: number, _weight: number, _italic: number, charset: number, _pitch: number, facePtr: number, exact: number) => {
+    if (exact) setValue(exact, 0, 'i32')
+    if (fillingForm) return 0
+    if (isEastAsian(charset)) return pageFonts.has(charset) ? charset + 1 : 0
+    const wanted = fontFaces.size ? fontFaces.get(faceKey(UTF8ToString(facePtr)))?.find((c) => pageFonts.has(c)) : undefined
+    return wanted === undefined ? 0 : wanted + 1
+  }
+  const data = (_: number, handle: number, table: number, buffer: number, size: number) => {
+    const font = pageFonts.get(handle - 1)?.data
+    if (!font || table) return 0
+    if (buffer && size >= font.length) heap().HEAPU8.set(font, buffer)
+    return font.length
+  }
+  const name = (_: number, handle: number, buffer: number, size: number) => {
+    const text = pageFonts.get(handle - 1)?.name ?? ''
+    if (buffer && size > text.length) stringToUTF8(text, buffer, size)
+    return text.length + 1
+  }
+  // FPDF_SYSFONTINFO: a version, then Release, EnumFonts, MapFont, GetFont, GetFontData, GetFaceName, GetFontCharset, DeleteFont.
+  // PDFium does without those that are 0, and each of the others has to be compiled.
+  const info = mod.pdfium.wasmExports.malloc(36)
+  const calls = [0, 0, addFunction(map, 'iiiiiiii'), 0, addFunction(data, 'iiiiii'), addFunction(name, 'iiiii'), addFunction((_: number, handle: number) => handle - 1, 'iii'), 0]
+  ;[1, ...calls].forEach((value, i) => setValue(info + 4 * i, value, 'i32'))
+  mod.FPDF_SetSystemFontInfo(info)
+}
+
 // ── Drawings PDFium makes
 
 /**
@@ -158,6 +559,11 @@ const undrawn = new Map<number, Set<number>>()
 const filledFields = new Set<number>()
 /** Of those, the ones filled in since the last save or copy: PDFium drew the answer only where it was filled in. */
 const toRedraw = new Set<number>()
+/**
+ * Widgets with a drawing `drawText` made, by object number, and their field's. Drawing their field
+ * again at a save would put PDFium's back, which leaves out letters it has no font for.
+ */
+const ownDrawings = new Map<number, number>()
 /** The bit for a normal drawing in EPDFAnnot_GetAvailableAppearanceModes. It counts a check box whose state has none too. */
 const HAS_NORMAL = 1
 const MADE_KEY = 'PDFIUM_HasGeneratedAP'
@@ -183,6 +589,7 @@ function watchPages() {
   insertedFieldPages.clear()
   filledFields.clear()
   toRedraw.clear()
+  ownDrawings.clear()
   const c = ctx()
   const acquire = c.acquirePage.bind(c)
   c.acquirePage = (index) => {
@@ -219,6 +626,7 @@ function redrawFilled(form: number) {
   for (let i = mod.FPDF_GetPageCount(ctx().docPtr) - 1; i >= 0; i--) {
     eachAnnot(i, (annot) => {
       if (mod.FPDFAnnot_GetSubtype(annot) !== PdfAnnotationSubtype.WIDGET || !toRedraw.has(mod.EPDFAnnot_GetFormFieldObjectNumber(form, annot))) return
+      if (ownDrawings.has(mod.EPDFAnnot_GetObjectNumber(annot))) return
       const kind = fieldKind[mod.FPDFAnnot_GetFormFieldType(form, annot)]
       if (kind === 'text' || kind === 'combo' || kind === 'list' || !(mod.EPDFAnnot_GetAvailableAppearanceModes(annot) & HAS_NORMAL)) mod.EPDFAnnot_GenerateFormFieldAP(annot)
     })
@@ -269,6 +677,8 @@ function keepDrawing(key: number, id: string) {
             const field = mod.EPDFAnnot_GetFormFieldObjectNumber(form.handle, annot)
             filledFields.add(field)
             toRedraw.add(field)
+            // Its new answer is drawn again, by PDFium or by drawText.
+            for (const [num, of] of ownDrawings) if (of === field) ownDrawings.delete(num)
           } finally {
             form.close()
           }
@@ -639,6 +1049,7 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
       if (canMakeBitmaps) image = await createImageBitmap(new ImageData(view, width, rows)).catch(() => undefined)
       bands.push(image ? { y, height: rows, image } : { y, height: rows, data: view.slice().buffer })
     }
+    if (watchBlanks && !blankChecked.has(key)) blankTodo.add(key)
     return { width, height, bands }
   } finally {
     form?.close()
@@ -2004,7 +2415,228 @@ async function createAnnotation(key: number, annot: PdfAnnotationObject, image: 
   if (annot.type === PdfAnnotationSubtype.FREETEXT && ((p.rotation % 4) + 4) % 4 !== 0) {
     rotateFreeTextAppearance(p, annot, id as string)
   }
+  noteFreeText(key, annot, id as string)
   return id
+}
+
+// ── Text PDFium has no font for
+
+/** Letters outside Windows-1252, which PDFium's own fonts and the standard ones in other readers don't have. */
+const NEEDS_FONT = /[^\t\n\r\x20-\x7e\xa0-\xff€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]/u
+
+/** Annotations waiting for `drawText`, by page and id (a page's copy has the same ids): their last edit, how the drawing is turned, and the form field's object number (an inserted form can have fields of the same names). */
+const awaitingText = new Map<`${number} ${string}`, { token: number; matrix: number[] | null; field?: number }>()
+/** What the request being answered left undrawn; goes out with its response. */
+let undrawnNow: UndrawnText[] = []
+
+const TURNS: Record<number, number[]> = { 1: [0, 1, -1, 0, 0, 0], 2: [-1, 0, 0, -1, 0, 0], 3: [0, -1, 1, 0, 0, 0] }
+
+/** The part of a text box its font (PdfStandardFont) says. */
+function fontOf(font: number | undefined): Pick<TextBox, 'family' | 'bold' | 'italic'> {
+  const f = font !== undefined && font >= 0 && font < 12 ? font : 4 /* Helvetica */
+  const style = f % 4
+  return { family: f < 4 ? 'Courier New' : f < 8 ? 'Arial' : 'Times New Roman', bold: style === 1 || style === 2, italic: style >= 2 }
+}
+
+function leaveUndrawn(key: number, id: string, box: TextBox, matrix: number[] | null, field?: number) {
+  const token = nextToken++
+  awaitingText.set(`${key} ${id}`, { token, matrix, field })
+  undrawnNow.push({ key, id, token, box })
+}
+
+function noteFreeText(key: number, annot: PdfAnnotationObject, id: string) {
+  if (annot.type !== PdfAnnotationSubtype.FREETEXT) return
+  awaitingText.delete(`${key} ${id}`)
+  if (!NEEDS_FONT.test(annot.contents)) return
+  const opacity = Math.round(255 * Math.min(1, Math.max(0, annot.opacity ?? 1)))
+  const { strokeColor, strokeWidth } = annot as { strokeColor?: string; strokeWidth?: number }
+  const box: TextBox = {
+    ...fontOf(annot.fontFamily),
+    text: annot.contents,
+    // As the reader sees it, whichever way the page is turned.
+    width: annot.rect.size.width,
+    height: annot.rect.size.height,
+    size: annot.fontSize || 12,
+    color: `${annot.fontColor || '#000000'}${opacity.toString(16).padStart(2, '0')}`,
+    align: annot.textAlign ?? 0,
+    middle: annot.verticalAlign === 1,
+    wrap: true,
+    // The box was measured on the page in another font, which can be a good deal narrower.
+    shrink: true,
+    pad: 0,
+    background: annot.color ?? annot.backgroundColor,
+    border: strokeColor,
+    borderWidth: strokeWidth,
+  }
+  leaveUndrawn(key, id, box, TURNS[((page(key).rotation % 4) + 4) % 4] ?? null)
+}
+
+/**
+ * The keys of the pages a field shows on, the edited one first. PDFium draws a new answer only where
+ * it was typed, so this also has it draw the field's other places again. An inserted field's other
+ * pages, which its form doesn't know, fillEverywhere has drawn.
+ */
+function fieldPages(key: number, id: string): number[] {
+  const pages = [key, ...insertedPagesOf(key, id)]
+  const pc = ctx().acquirePage(indexOf(key))
+  const form = openForm(pc.pagePtr)
+  const edited = internals.getAnnotationByName(pc.pagePtr, id)
+  try {
+    if (!edited || mod.FPDFAnnot_GetFormControlCount(form.handle, edited) < 2) return pages
+    const field = mod.EPDFAnnot_GetFormFieldObjectNumber(form.handle, edited)
+    const button = [PDF_FORM_FIELD_TYPE.CHECKBOX, PDF_FORM_FIELD_TYPE.RADIOBUTTON].includes(mod.FPDFAnnot_GetFormFieldType(form.handle, edited))
+    const { docPtr } = ctx()
+    for (const p of doc!.pages) {
+      const at = info(p).key
+      for (let i = mod.EPDFPage_GetAnnotCountRaw(docPtr, p.index) - 1; i >= 0; i--) {
+        const annot = mod.EPDFPage_GetAnnotRaw(docPtr, p.index, i)
+        if (!annot) continue
+        if (mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.WIDGET && mod.EPDFAnnot_GetFormFieldObjectNumber(form.handle, annot) === field) {
+          if (!pages.includes(at)) pages.push(at)
+          // A button only switches between the drawings it has.
+          if (!button) mod.EPDFAnnot_GenerateFormFieldAP(annot)
+        }
+        mod.FPDFPage_CloseAnnot(annot)
+      }
+    }
+    // A save needn't draw them once more.
+    if (!button) toRedraw.delete(field)
+    return pages
+  } finally {
+    if (edited) mod.FPDFPage_CloseAnnot(edited)
+    form.close()
+    pc.release()
+  }
+}
+
+/** PDFium's fields hold 16 bits a character, so an emoji typed into one comes out as another character. */
+function setFieldValue(key: number, id: string, text: string) {
+  const pc = ctx().acquirePage(page(key).index)
+  const form = openForm(pc.pagePtr)
+  const bytes = 2 * (text.length + 1)
+  const buf = scratch(bytes)
+  try {
+    const a = internals.getAnnotationByName(pc.pagePtr, id)
+    if (!a) return
+    mod.pdfium.stringToUTF16(text, buf, bytes)
+    mod.EPDFAnnot_SetFormFieldValue(form.handle, a, buf)
+    mod.FPDFPage_CloseAnnot(a)
+  } finally {
+    free(buf)
+    form.close()
+    pc.release()
+  }
+}
+
+/** What a text field holds. */
+function fieldValue(key: number, id: string): string {
+  const pc = ctx().acquirePage(indexOf(key))
+  const form = openForm(pc.pagePtr)
+  const a = internals.getAnnotationByName(pc.pagePtr, id)
+  try {
+    return a ? wide((buf, len) => mod.FPDFAnnot_GetFormFieldValue(form.handle, a, buf, len)) : ''
+  } finally {
+    if (a) mod.FPDFPage_CloseAnnot(a)
+    form.close()
+    pc.release()
+  }
+}
+
+/**
+ * After setField: draw a field's new answer everywhere it shows. Returns the keys of those pages.
+ * It's apart from setField so that an answer counts as soon as it's in, whatever happens to its drawing.
+ */
+async function drawField(key: number, annot: PdfAnnotationObject): Promise<number[]> {
+  const { id, field } = annot as PdfWidgetAnnoObject
+  const pages = fieldPages(key, id)
+  pages.forEach(forgetPage)
+  const list = field.type === PDF_FORM_FIELD_TYPE.LISTBOX
+  const typed = field.type === PDF_FORM_FIELD_TYPE.TEXTFIELD
+  const choices = field.type === PDF_FORM_FIELD_TYPE.COMBOBOX || list ? field.options : []
+  if (!typed && !NEEDS_FONT.test(choices.map((o) => o.label).join(''))) return pages
+  // PDFium draws dots for a password.
+  if (typed && (field.flag & PDF_FORM_FIELD_FLAG.TEXT_PASSWORD || !NEEDS_FONT.test(fieldValue(key, id)))) return pages
+  const num = fieldState(key, id).field
+  const widgets: { key: number; widget: PdfWidgetAnnoObject }[] = []
+  for (const at of pages) {
+    for (const widget of await task(engine.getPageAnnotations(doc!, page(at)))) {
+      if (widget.type === PdfAnnotationSubtype.WIDGET && (widget.id === id || (field.name && widget.field.name === field.name))) widgets.push({ key: at, widget })
+    }
+  }
+  for (const { key: at, widget } of widgets) {
+    const f = widget.field
+    const options = f.type === PDF_FORM_FIELD_TYPE.COMBOBOX || f.type === PDF_FORM_FIELD_TYPE.LISTBOX ? f.options : []
+    const text = list ? options.map((o) => o.label).join('\n') : typed ? f.value : (options.find((o) => o.isSelected)?.label ?? '')
+    awaitingText.delete(`${at} ${widget.id}`)
+    if (!NEEDS_FONT.test(text)) continue
+    const pc = ctx().acquirePage(page(at).index)
+    const a = internals.getAnnotationByName(pc.pagePtr, widget.id)
+    const buf = scratch(24)
+    try {
+      if (!a || !mod.EPDFAnnot_GetRect(a, buf)) continue
+      const [w, h] = [Math.abs(getF(buf + 8) - getF(buf)), Math.abs(getF(buf + 12) - getF(buf + 4))]
+      const align = mod.FPDFAnnot_GetNumberValue(a, 'Q', buf) ? getF(buf) : 0
+      // PDFium turned its own drawing as the field asks (/MK /R): turn this one the same way.
+      const m = mod.EPDFAnnot_GetAPMatrix(a, AppearanceMode.Normal, buf) ? [0, 4, 8, 12].map((o) => Math.round(getF(buf + o))) : [1, 0, 0, 1]
+      const quarter = m[0] === 0
+      const multiline = !!(typed && f.flag & PDF_FORM_FIELD_FLAG.TEXT_MULTIPLINE)
+      const box: TextBox = {
+        ...fontOf(widget.fontFamily),
+        text,
+        width: quarter ? h : w,
+        height: quarter ? w : h,
+        size: widget.fontSize,
+        color: widget.fontColor || '#000000',
+        align,
+        middle: !multiline && !list,
+        wrap: multiline,
+        pad: 2,
+        comb: f.type === PDF_FORM_FIELD_TYPE.TEXTFIELD && f.flag & PDF_FORM_FIELD_FLAG.TEXT_COMB && f.maxLen ? f.maxLen : undefined,
+        selected: list ? options.flatMap((o, i) => (o.isSelected ? [i] : [])) : undefined,
+        background: widget.color,
+        border: widget.strokeColor,
+        borderWidth: mod.FPDFAnnot_HasKey(a, 'BS') ? widget.strokeWidth : mod.FPDFAnnot_GetBorder(a, buf, buf + 4, buf + 8) ? getF(buf + 8) : 1,
+      }
+      leaveUndrawn(at, widget.id, box, m[0] === 1 ? null : [...m, 0, 0], num)
+    } finally {
+      free(buf)
+      if (a) mod.FPDFPage_CloseAnnot(a)
+      pc.release()
+    }
+  }
+  return pages
+}
+
+function drawText(drawings: TextDrawing[]) {
+  for (const { key, id, token, pdf } of drawings) {
+    const waiting = awaitingText.get(`${key} ${id}`)
+    if (waiting?.token !== token || !byKey.has(key)) continue
+    awaitingText.delete(`${key} ${id}`)
+    const pc = ctx().acquirePage(indexOf(key))
+    const annot = internals.getAnnotationByName(pc.pagePtr, id)
+    try {
+      if (!annot) continue
+      if (!internals.setAppearanceFromPdf(ctx().docPtr, annot, pdf)) throw new Error('Couldn’t draw the text')
+      if (waiting.matrix) {
+        const m = scratch(24)
+        waiting.matrix.forEach((v, i) => mod.pdfium.setValue(m + i * 4, v, 'float'))
+        mod.EPDFAnnot_SetAPMatrix(annot, AppearanceMode.Normal, m)
+        free(m)
+      }
+      if (mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.WIDGET) {
+        const form = openForm(pc.pagePtr)
+        try {
+          ownDrawings.set(mod.EPDFAnnot_GetObjectNumber(annot), mod.EPDFAnnot_GetFormFieldObjectNumber(form.handle, annot))
+        } finally {
+          form.close()
+        }
+      }
+    } finally {
+      if (annot) mod.FPDFPage_CloseAnnot(annot)
+      pc.release()
+    }
+    forgetPage(key)
+  }
 }
 
 /**
@@ -2076,6 +2708,7 @@ async function updateAnnotation(key: number, annot: PdfAnnotationObject) {
   forgetPage(key)
   await task(engine.updatePageAnnotation(doc!, p, clean(annot, p.index)))
   keepDrawing(key, annot.id)
+  noteFreeText(key, annot, annot.id)
 }
 
 async function removeAnnotation(key: number, annot: PdfAnnotationObject) {
@@ -2102,19 +2735,22 @@ async function restoreAnnotation(token: number) {
   forgetPage(saved.page)
   const p = page(saved.page)
   if (saved.appearance) picturesAdded = true
-  return task(engine.createPageAnnotation(doc!, p, printable(clean(saved.annot, p.index)), (saved.appearance ? { appearance: saved.appearance } : undefined) as never))
+  const id = await task(engine.createPageAnnotation(doc!, p, printable(clean(saved.annot, p.index)), (saved.appearance ? { appearance: saved.appearance } : undefined) as never))
+  noteFreeText(saved.page, saved.annot, id as string)
+  return id
 }
 
-/** What a form field holds, to tell whether an edit changed it: its value, and which of its buttons or options is picked. */
-function fieldState(key: number, id: string): string {
+/** What a form field holds, to tell whether an edit changed it: its value, and which of its buttons or options is picked. And its object number, and in how many places PDFium's form knows it shows. */
+function fieldState(key: number, id: string): { state: string; value: string; field: number; places: number } {
   const pc = ctx().acquirePage(indexOf(key))
   const annot = internals.getAnnotationByName(pc.pagePtr, id)
   try {
-    if (!annot) return ''
+    if (!annot) return { state: '', value: '', field: 0, places: 0 }
     return pc.withFormHandle((form) => {
       const picked = [mod.FPDFAnnot_IsChecked(form, annot)]
       for (let i = mod.FPDFAnnot_GetOptionCount(form, annot) - 1; i >= 0; i--) picked.push(mod.FPDFAnnot_IsOptionSelected(form, annot, i))
-      return `${picked.map(Number)} ${wide((buf, len) => mod.EPDFAnnot_GetFormFieldRawValue(form, annot, buf, len))}`
+      const value = wide((buf, len) => mod.EPDFAnnot_GetFormFieldRawValue(form, annot, buf, len))
+      return { state: `${picked.map(Number)} ${value}`, value, field: mod.EPDFAnnot_GetFormFieldObjectNumber(form, annot), places: mod.FPDFAnnot_GetFormControlCount(form, annot) }
     })
   } finally {
     if (annot) mod.FPDFPage_CloseAnnot(annot)
@@ -2178,24 +2814,45 @@ function fillEverywhere(key: number, id: string, v: FieldValue, others: number[]
   }
 }
 
-/** Fill in a form field. Returns whether that changed it: picking a radio button again doesn't. */
-async function setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number; selected?: boolean }): Promise<boolean> {
+/**
+ * Fill in a form field. Returns false if that didn't change it, as picking a radio button again doesn't,
+ * and otherwise whether it's drawn: 'undrawn' when it needs `drawField`, because it shows in more
+ * places or has letters PDFium has no font for.
+ */
+async function setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number; selected?: boolean }): Promise<false | 'drawn' | 'undrawn'> {
   forgetPage(key)
   const v: FieldValue = 'text' in value ? { kind: 'text', text: value.text } : 'checked' in value ? { kind: 'checked', checked: value.checked } : { kind: 'selection', index: value.option, isSelected: value.selected ?? true }
   const before = fieldState(key, annot.id)
   // PDFium draws the button again even when it's already so, over the form's own drawing.
-  if ('checked' in value && before.startsWith(value.checked ? '1' : '0')) return false
+  if ('checked' in value && before.state.startsWith(value.checked ? '1' : '0')) return false
+  // Nor is an answer it already has put in again: that would clear the drawing Writan made of it.
+  if ('text' in value && value.text === before.value) return false
   const others = insertedPagesOf(key, annot.id)
-  if (others.length) {
-    for (const k of others) forgetPage(k)
-    fillEverywhere(key, annot.id, v, others)
-  } else await task(engine.setFormFieldValue(doc!, page(key), annot as PdfWidgetAnnoObject, v))
-  const changed = fieldState(key, annot.id) !== before
-  if (changed) {
-    xfaStale = true
-    keepDrawing(key, annot.id)
+  fillingForm = true
+  try {
+    if (others.length) {
+      for (const k of others) forgetPage(k)
+      fillEverywhere(key, annot.id, v, others)
+    } else await task(engine.setFormFieldValue(doc!, page(key), annot as PdfWidgetAnnoObject, v))
+  } finally {
+    fillingForm = false
   }
-  return changed
+  // Its old answer's drawings are for nothing now, wherever the field shows.
+  for (const [at, waiting] of awaitingText) if (at === `${key} ${annot.id}` || (before.field && waiting.field === before.field)) awaitingText.delete(at)
+  if ('text' in value && /[\u{10000}-\u{10ffff}]/u.test(value.text)) {
+    const { field } = annot as PdfWidgetAnnoObject
+    const most = field.type === PDF_FORM_FIELD_TYPE.TEXTFIELD ? field.maxLen : 0
+    setFieldValue(key, annot.id, most ? [...value.text].slice(0, most).join('') : value.text)
+  }
+  const { state, places } = fieldState(key, annot.id)
+  const { field } = annot as PdfWidgetAnnoObject
+  const text = 'text' in value ? value.text : 'options' in field ? field.options.map((o) => o.label).join('') : ''
+  // The same answer after all, as a choice picked again or text cut to what fits: PDFium has drawn it
+  // over, so it still needs its drawing when that's Writan's.
+  if (state === before.state && !NEEDS_FONT.test(text)) return false
+  xfaStale = true
+  keepDrawing(key, annot.id)
+  return places > 1 || others.length || NEEDS_FONT.test(text) ? 'undrawn' : 'drawn'
 }
 
 // ── Search and outline
@@ -2556,8 +3213,8 @@ function plainCopy(docPtr: number): Uint8Array {
 }
 
 /** A saved copy of the open document without its encryption. Its objects keep their numbers. */
-function decrypted(bytes: Uint8Array): Uint8Array {
-  const copy = openSource(bytes, openPassword)
+function decrypted(bytes: Uint8Array, password = openPassword): Uint8Array {
+  const copy = openSource(bytes, password)
   try {
     mod.EPDF_RemoveEncryption(copy.docPtr)
     return saveDocument(copy.docPtr)
@@ -2710,6 +3367,24 @@ const SECURITY_ERROR = 5
 /** A damaged file with nothing in it that can be shown. */
 const INCOMPLETE = 1001
 
+function openIn(content: ArrayBuffer, password: string): Promise<PdfDocumentObject> {
+  fileLength = content.byteLength
+  return task(engine.openDocumentBuffer({ id: DOC_ID, content }, { password }))
+}
+
+/** Opens a file in PDFium with the fonts its text needs, or as it is when it's whole but PDFium can't read it with a font added. */
+async function openWithFonts(bytes: ArrayBuffer, password: string): Promise<PdfDocumentObject> {
+  const content = await getPageFonts(bytes, password)
+  try {
+    return await openIn(content, password)
+  } catch (err) {
+    if (content === bytes || !lastSection(new Uint8Array(bytes))) throw err
+    console.warn('Opening this PDF with a font added failed', err)
+    fontUndo = []
+    return openIn(bytes, password)
+  }
+}
+
 async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   // A preview opens each new version in the same worker; the old one goes first.
   if (doc) {
@@ -2721,29 +3396,31 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   forgetPages()
   forgetSecurity()
   seeThroughs.clear()
+  awaitingText.clear()
   notPhotos.clear()
   plainStreams.clear()
   fileJpegs = null
-  fileLength = bytes.byteLength
   packOnSave = usesObjectStreams(new Uint8Array(bytes))
   let recovered: OpenResult['recovered']
   let opened: PdfDocumentObject
   try {
-    opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content: bytes }, { password }))
+    opened = await openWithFonts(bytes, password)
   } catch (err) {
     // A file cut off before its end, or that lost its table: open what's whole in it (recover.ts).
     // PDFium can also "repair" a damaged file itself and then fail on a page, so any error but a
     // wrong password is worth a try; if nothing comes of it, the error stays the first one.
     if ((err as { code?: number }).code === PASSWORD_ERROR || (err as { code?: number }).code === SECURITY_ERROR) throw err
     const fixed = await recoverFile(new Uint8Array(bytes), password).catch(() => null)
+    const withFont = fontUndo.length > 0
+    fontUndo = []
     if (fixed === 'not-mine') throw err
     if (fixed === 'password') throw Object.assign(new Error('This PDF is password protected.'), { code: PASSWORD_ERROR })
     if (fixed === 'no-pages') throw Object.assign(new Error('This PDF is cut off before its first whole page, so there’s nothing in it to show.'), { code: INCOMPLETE })
     if (fixed === 'locked') throw Object.assign(new Error('This PDF is password protected and cut off before its end, without the part that unlocks it.'), { code: INCOMPLETE })
-    if (!fixed) throw err
-    fileLength = fixed.bytes.byteLength
-    recovered = { pages: fixed.pages, lost: fixed.lost, cut: fixed.cut }
-    opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content: fixed.bytes.buffer }, { password })).catch(() => {
+    if (fixed) recovered = { pages: fixed.pages, lost: fixed.lost, cut: fixed.cut }
+    // Without anything to repair, what PDFium couldn't read may be the font added to it.
+    else if (!withFont) throw err
+    opened = await (fixed ? openWithFonts(fixed.bytes.buffer, password) : openIn(bytes, password)).catch(() => {
       throw err
     })
   }
@@ -2801,6 +3478,7 @@ function isSigned(): boolean {
 async function save(): Promise<ArrayBuffer> {
   settleDrawings()
   let bytes = saveDocument(ctx().docPtr)
+  if (fontUndo.length) bytes = withoutFonts(bytes, fontUndo)
   const pages = doc!.pages
   const moved = removedPages.size || pages.length !== openedPages.length || pages.some((p, i) => p.objectNumber !== openedPages[i])
   // One reading of the file serves both steps that need one here, while the bytes stay in place.
@@ -2925,6 +3603,8 @@ const api: { [M in Method]: (...args: never[]) => unknown } = {
   removeAnnotation,
   restoreAnnotation,
   setField,
+  drawField,
+  drawText,
   search: searchPage,
   searchBatch,
   outline,
@@ -2944,18 +3624,25 @@ const api: { [M in Method]: (...args: never[]) => unknown } = {
 
 /** Requests can arrive before the boot message (the module compiles meanwhile); they wait for it. */
 let startBoot!: (msg: Boot) => void
+/** Once PDFium's start is under way, which leaves the worker time for other things. */
+let underWay!: () => void
+const starting = new Promise<void>((resolve) => (underWay = resolve))
 const ready = new Promise<void>((resolve, reject) => {
-  startBoot = (msg) => void boot(msg).then(resolve, reject)
+  startBoot = (msg) => {
+    void boot(msg).then(resolve, reject)
+    underWay()
+  }
 })
 ready.catch((err) => console.error('PDFium failed to start', err))
 const queue: { id: number; method: Method; args: unknown[]; priority: number }[] = []
 let running = false
 /**
- * Recognizing text waits until no page has been asked to be drawn for this long. Drawing a page
- * for it can take a second, and once started it can't be stopped, so starting one between two
- * pages of a scroll would leave the next page blank until it's done.
+ * Recognizing text, and looking for text without a font, wait until no page has been asked to be
+ * drawn for this long. Drawing a page to recognize it can take a second, and once started it can't
+ * be stopped, so starting one between two pages of a scroll would leave the next page blank until
+ * it's done.
  */
-const OCR_WAITS_FOR_QUIET_MS = 600
+const QUIET_MS = 600
 /** But it doesn't wait longer than this, so reading on and on doesn't hold it back for good. */
 const OCR_WAITS_AT_MOST_MS = 5000
 let lastDrawing = -Infinity
@@ -2967,24 +3654,32 @@ const tick = new MessageChannel()
 tick.port1.onmessage = () => void runNext()
 
 async function runNext() {
-  if (running || !queue.length) return
+  if (running || !(queue.length || blankTodo.size)) return
   running = true
   await ready.catch(() => {})
-  if (!queue.length) {
+  if (!queue.length && !blankTodo.size) {
     // Everything waiting was cancelled meanwhile.
     running = false
     return
   }
   let best = 0
   for (let i = 1; i < queue.length; i++) if (queue[i].priority < queue[best].priority) best = i
-  if (queue[best].priority >= Priority.ocr) {
+  if (!(queue[best]?.priority < Priority.ocr)) {
+    // Text to recognize, or pages to look at for text without a font: not while others are being shown.
     const now = performance.now()
-    ocrWaitingSince ??= now
-    const wait = Math.min(lastDrawing + OCR_WAITS_FOR_QUIET_MS, ocrWaitingSince + OCR_WAITS_AT_MOST_MS) - now
+    if (queue.length) ocrWaitingSince ??= now
+    const latest = queue.length ? ocrWaitingSince! + OCR_WAITS_AT_MOST_MS : Infinity
+    const wait = Math.min(lastDrawing + QUIET_MS, latest) - now
     if (wait > 0) {
       running = false
       clearTimeout(quietTimer)
       quietTimer = setTimeout(() => tick.port2.postMessage(0), wait)
+      return
+    }
+    if (blankTodo.size && now < latest) {
+      lookForBlanks()
+      running = false
+      tick.port2.postMessage(0)
       return
     }
     ocrWaitingSince = null
@@ -2995,6 +3690,10 @@ async function runNext() {
   const transfer: Transferable[] = []
   try {
     await ready
+    if (fontsReady && req.method !== 'open') {
+      await fontsReady
+      fontsReady = null
+    }
     const result = await (api[req.method] as (...a: unknown[]) => unknown)(...req.args)
     response.result = result
     if (result instanceof ArrayBuffer) transfer.push(result)
@@ -3015,15 +3714,24 @@ async function runNext() {
     const message = err instanceof WebAssembly.RuntimeError ? 'Writan’s PDF engine failed on this document.' : e.message || String(err)
     response.error = { message, code: e.code }
   }
+  if (undrawnNow.length) {
+    response.undrawn = undrawnNow
+    undrawnNow = []
+  }
   self.postMessage(response, transfer)
   running = false
-  if (queue.length) tick.port2.postMessage(0)
+  if (queue.length || blankTodo.size) tick.port2.postMessage(0)
 }
 
-self.onmessage = (e: MessageEvent<Request | Boot>) => {
+self.onmessage = (e: MessageEvent<Request | Boot | FontAnswer>) => {
   const msg = e.data
   if ('boot' in msg) {
     startBoot(msg)
+    return
+  }
+  if ('answer' in msg) {
+    fontAnswers.get(msg.answer)?.(msg)
+    fontAnswers.delete(msg.answer)
     return
   }
   if ('cancel' in msg) {
@@ -3035,6 +3743,13 @@ self.onmessage = (e: MessageEvent<Request | Boot>) => {
     return
   }
   queue.push(msg)
+  // Reading and finding its fonts goes on while PDFium starts.
+  if (msg.method === 'open' && msg.args[0] instanceof ArrayBuffer) {
+    const [bytes, password] = msg.args
+    void starting.then(() => {
+      if (!scanned.has(bytes)) void scanFor(bytes, String(password ?? ''))
+    })
+  }
   if (msg.method === 'render' && msg.priority < Priority.thumbnails) lastDrawing = performance.now()
   tick.port2.postMessage(0)
 }
