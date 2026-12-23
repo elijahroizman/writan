@@ -656,7 +656,8 @@ function handleMessage(
       over(link)
       const pending = link.engine?.doc.collabPending()
       const refused = getEditor(link.tabId)?.refuses?.() ? ` What you’re typing in a cell didn’t reach ${host}, because the cell doesn’t allow it.` : ''
-      finish(link, 'ended', `Sharing has stopped${pending ? `, and your last changes didn’t reach ${host}` : ''}.${refused} This copy is yours now; ${keep} a copy to keep ${pending ? 'them' : 'it'}.`)
+      const missing = msg.missing ? ` The last changes ${host} made aren’t in this copy.` : ''
+      finish(link, 'ended', `Sharing has stopped${pending ? `, and your last changes didn’t reach ${host}` : ''}.${refused}${missing} This copy is yours now; ${keep} a copy to keep ${pending && !missing ? 'them' : 'it'}.`)
       return
     }
     case 'error': {
@@ -1307,7 +1308,9 @@ export function stop(tabId: string) {
     }, true)
     return
   }
-  link.transport?.send(JSON.stringify({ t: link.role === 'host' ? 'end' : 'bye' }))
+  // The others don't get what hasn't come back from the relay yet: ending drops what still waits
+  // for the disk there (`after_the_end` in keep.rs).
+  link.transport?.send(JSON.stringify(link.role === 'host' ? { t: 'end', missing: !!link.engine?.doc.collabPending() } : { t: 'bye' }))
   finish(link, 'ended', null)
   useCollab.setState((s) => {
     const { [tabId]: _gone, ...rest } = s
