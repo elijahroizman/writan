@@ -219,6 +219,46 @@ try {
   await page.waitForTimeout(300)
   assert.equal(await count(), '7 of 11 filled', 'after moving page 1 down')
   console.log('PASS: page deletion, undo and moves')
+
+  // Turned and turned back, a page shows an answer where its field is again.
+  await page.locator('.page[data-page-number="2"]').first().evaluate((el) => el.scrollIntoView({ block: 'start' }))
+  await goToPage(2)
+  const alpha = page.locator('.view[data-active="true"] .page[data-page-number="2"] .form-field[aria-label="Alpha"]')
+  for (const turn of ['Rotate right', 'Rotate left']) {
+    await page.getByRole('button', { name: turn, exact: true }).click()
+    await page.waitForTimeout(600)
+  }
+  const inkAtAlpha = () => page.evaluate(() => {
+    const sheet = document.querySelector('.view[data-active="true"] .page[data-page-number="2"]')
+    const canvas = sheet.querySelector('canvas.page-base')
+    const [on, box] = [canvas.getBoundingClientRect(), sheet.querySelector('.form-field[aria-label="Alpha"]').getBoundingClientRect()]
+    const k = canvas.width / on.width
+    const d = canvas.getContext('2d').getImageData((box.x - on.x) * k, (box.y - on.y) * k, box.width * k, box.height * k).data
+    let dark = 0
+    for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] < 300) dark++
+    return dark
+  })
+  const hello = await inkAtAlpha()
+  await alpha.fill('Hello again, and a good deal more')
+  await alpha.blur()
+  await page.waitForTimeout(600)
+  const more = await inkAtAlpha()
+  assert.ok(more > hello * 2, `a page turned and turned back shows a new answer (${hello} then ${more} dark pixels)`)
+  console.log('PASS: turned and turned back')
+
+  // A copy of the tab has these edits too, in no file: picking a button that's already picked, which
+  // changes nothing, doesn't make it look saved.
+  await page.evaluate(() => window.__workspace.useWorkspace.getState().duplicateTab())
+  await page.waitForFunction(() => window.__pdfEngines.size === 2)
+  const dirty = () => page.evaluate(() => {
+    const { tabs, activeId } = window.__workspace.useWorkspace.getState()
+    return tabs.find((t) => t.id === activeId).dirty
+  })
+  assert.equal(await dirty(), true, 'the copy has unsaved changes')
+  await page.locator('.view[data-active="true"] .form-field.toggle[aria-pressed="true"]').and(page.getByLabel('Color', { exact: true })).first().click()
+  await page.waitForTimeout(500)
+  assert.equal(await dirty(), true, 'and still has them after a click that changes nothing')
+  console.log('PASS: a copy of the tab')
 } finally {
   await done(browser, logs)
 }

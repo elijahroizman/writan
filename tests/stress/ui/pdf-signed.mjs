@@ -66,6 +66,24 @@ try {
   await dialog.waitFor({ timeout: 10000 })
   check('a copy over the signed file itself asks again', (await intact()) && (await dialog.innerText()).includes('invalid'))
   await press('Cancel')
+
+  // Another app changed the signed file since it was opened, and the copy is picked through a link to it.
+  const changed = signedPdf(true) + '% changed by another app\n'
+  const LINK = join(TMP, 'link to signed.pdf')
+  await page.evaluate(([link, target, text]) => {
+    window.__fake.links.set(link, target)
+    window.__fake.files.set(target, Object.assign(Uint8Array.from(text, (c) => c.charCodeAt(0)), { mtime: ++window.__fake.clock }))
+  }, [LINK, SIGNED, changed])
+  await savePath(LINK)
+  await save()
+  await dialog.waitFor({ timeout: 10000 })
+  await press('Save a copy…')
+  await page.waitForFunction(() => window.__fake.saveDialogs.length === 2)
+  await page.waitForTimeout(500)
+  const linked = await page.evaluate(([p, was]) => new TextDecoder('latin1').decode(window.__fake.files.get(p)) === was, [SIGNED, changed])
+  check('a copy through a link to the changed signed file asks again', linked && (await dialog.count()) === 1 && (await dialog.innerText()).includes('invalid'))
+  if (await dialog.count()) await press('Cancel')
+  await page.evaluate((p) => window.__fake.files.delete(p), SIGNED)
   await page.getByRole('button', { name: 'Save flattened copy…' }).first().click()
   const message = page.locator('.dialog')
   await message.waitFor({ timeout: 10000 })
