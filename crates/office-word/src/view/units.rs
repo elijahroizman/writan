@@ -448,6 +448,13 @@ impl Sheet {
         self.pins.iter().any(|p| p.0 == (b, line) && p.1 > self.column.x + 0.01)
     }
 
+    /// Whether something other than what's anchored in block `k` is in the way in this column above `y`.
+    pub(super) fn others_above(&self, k: usize, y: f64) -> bool {
+        let (c, y) = (&self.column, y - self.column.top + self.column.y);
+        let across = (c.x, c.x + c.width);
+        self.placed.iter().any(|w| w.key.0 != k && w.gaps.iter().any(|g| g.meets(across, (c.y, y))))
+    }
+
     /// What the blocks before `k` put in the way.
     fn before(&self, k: usize) -> Vec<Gap> {
         let earlier = |w: &&InWay| w.key.0 < k || w.key.0 == usize::MAX;
