@@ -510,6 +510,13 @@ impl Sheet {
         gaps.map(|g| Gap { x: within(g.x), table: true, ..g }).collect()
     }
 
+    /// Whether something other than what's anchored in block `k` is in the way in this column above `y`.
+    pub(super) fn others_above(&self, k: usize, y: f64) -> bool {
+        let (c, y) = (&self.column, y - self.column.top + self.column.y);
+        let across = (c.x, c.x + c.width);
+        self.placed.iter().any(|w| w.key.0 != k && w.meets(across, (c.y, y)))
+    }
+
     /// What the blocks before `k` put in the way.
     fn before(&self, k: usize) -> Vec<Gap> {
         let earlier = |w: &&InWay| w.key.0 < k || w.key.0 == usize::MAX;

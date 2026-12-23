@@ -1202,3 +1202,23 @@ fn text_goes_around_a_box_of_another_section_on_its_page() {
         assert!(typed == v.paint(&mut host, 0).items, "{what}");
     }
 }
+
+/// From an appeal form of the UK Planning Inspectorate, which has an empty box to write in down a page.
+#[test]
+fn an_empty_paragraph_stays_with_its_box_down_the_page() {
+    let mut host = FixedMeasurer::default();
+    // The text is 600 tall, and the paragraph doesn't fit below its box.
+    let float = square(anchored(OVER, &at(("page", 60), ("paragraph", 0)), (480, 595), &shape(BOX, "", "")));
+    let break_before = float.replacen("<w:p>", "<w:p><w:pPr><w:pageBreakBefore/></w:pPr>", 1);
+    let cols = |n: u32| section_end(&format!(r#"<w:cols w:num="{n}"/>"#), "nextPage");
+    for (columns, pages) in [(1, 4), (2, 4)] {
+        let body = para("before") + &break_before + &para("after") + &cols(columns) + &para("last");
+        let mut v = WordView::open(&doc(&body, "<w:p/>")).unwrap();
+        v.layout(&mut host);
+        assert_eq!(v.page_count(), pages, "{columns}");
+        let boxes = |v: &mut WordView, host: &mut FixedMeasurer, p: usize| {
+            v.paint(host, p).items.iter().filter(|i| matches!(i, Item::Group { h, .. } if *h == 595.0)).count()
+        };
+        assert_eq!((0..pages).map(|p| boxes(&mut v, &mut host, p)).collect::<Vec<_>>(), [0, 1, 0, 0], "{columns}");
+    }
+}
