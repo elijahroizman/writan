@@ -79,6 +79,19 @@ const nameless = makePdf([
   '<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>',
   widget(700, '/T (Kid) /Parent 4 0 R'),
 ])
+/** A check box on two pages. */
+const box = (on) => `<< /Type /Annot /Subtype /Widget /F 4 /P ${on} 0 R /Parent 5 0 R /AS /Off /Rect [72 700 92 720] /AP << /N << /Yes 8 0 R /Off 9 0 R >> >> >>`
+const spanning = makePdf([
+  '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>',
+  '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [6 0 R] >>',
+  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [7 0 R] >>',
+  '<< /FT /Btn /T (Tick) /V /Off /Kids [6 0 R 7 0 R] >>',
+  box(3),
+  box(4),
+  on,
+  off,
+])
 const plain = makePdf(['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>'])
 /** The page's text is in a font only the page tree names, in an object of its own or in place. */
 const inherits = (own) => {
@@ -270,6 +283,25 @@ try {
   // Fields brought back by an undo are in the form again, and the old ones aren't, however they're stored.
   saved = formOf(await run(across, [['type', 0, 'before'], ['delete', 0], ['restore'], ['type', 0, 'after'], ['duplicate', 0], ['type', 1, 'copy'], ['delete', 1], ['restore'], ['type', 1, 'copy after']]))
   assert.deepEqual(saved.fields, { Both: ['after', 2, true], 'Second page': ['a secret', 1, true], Both_2: ['copy after', 1, true] })
+  // A box on another page that shows the same field follows one on a page that came back.
+  const ticks = await page.evaluate(async (file) => {
+    const engine = [...window.__pdfEngines].at(-1)
+    let { pages } = await engine.call('open', [Uint8Array.from(file, (c) => c.charCodeAt(0)).buffer, ''])
+    const { token } = await engine.call('deletePages', [[pages[1].key]])
+    pages = await engine.call('restorePages', [token])
+    const read = async () => {
+      const out = []
+      for (const { key } of pages) out.push((await engine.call('annotations', [key])).find((a) => a.field))
+      return out
+    }
+    const [first] = await read()
+    await engine.call('setField', [pages[0].key, first.raw, { checked: true }])
+    await engine.call('drawField', [pages[0].key, first.raw])
+    const saved = [...new Uint8Array(await engine.call('save', []))]
+    return { checked: (await read()).map((a) => a.field.checked), saved }
+  }, spanning)
+  assert.deepEqual(ticks.checked, [true, true])
+  assert.equal(Buffer.from(ticks.saved).toString('latin1').match(/\/AS\s*\/Yes/g).length, 2, 'both boxes are ticked in the file')
   saved = formOf(await run(nameless, [['duplicate', 0], ['type', 1, 'copy']]))
   assert.deepEqual(saved.under, { Kid: '', Kid_2: 'copy' })
   // A deleted page's answers stay out of the file.

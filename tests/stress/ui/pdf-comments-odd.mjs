@@ -182,6 +182,19 @@ try {
   assert.equal(parseInt(now[0].get(21).IRT), 20)
   assert.notEqual(now[0].get(21).Rect, was[0].get(21).Rect)
 
+  // An edit from before its page was deleted can still be undone once the page is back.
+  await edit('Note by Ada: Second', 'Before the page went')
+  await card.getByText('Before the page went').waitFor()
+  await page.keyboard.press('Escape')
+  await view.getByRole('button', { name: 'Delete', exact: true }).click()
+  await view.locator('.canvas-bar').getByText('/ 1', { exact: true }).waitFor()
+  await undo()
+  await view.locator('.canvas-bar').getByText('/ 2', { exact: true }).waitFor()
+  await marked('Note by Ada: Before the page went').waitFor()
+  await undo()
+  await marked('Note by Ada: Second').waitFor()
+  assert.equal(await view.getByRole('button', { name: /Before the page went/ }).count(), 0)
+
   // A page put in before another leaves the names there where they were, in the file and for undo.
   const second = () => page.evaluate(async () => {
     const engine = [...window.__pdfEngines].at(-1)
@@ -193,7 +206,7 @@ try {
   })
   await view.locator('.page[data-page-number="2"] .text-layer').scrollIntoViewIfNeeded()
   const before = await second()
-  await page.evaluate((key) => [...window.__pdfEngines].at(-1).call('duplicate', [key]), key)
+  await page.evaluate((key) => [...window.__pdfEngines].at(-1).call('duplicate', [key]), Number(await view.locator('.page[data-page-number="1"] .text-layer').getAttribute('data-key')))
   const after = await page.evaluate(async (key) => (await [...window.__pdfEngines].at(-1).call('annotations', [key])).map((a) => [a.id, a.raw.contents]), before.key)
   assert.deepEqual(after, before.marks, 'the marks after the new page are the same ones')
   const bytes = Uint8Array.from(await page.evaluate(async () => [...new Uint8Array(await [...window.__pdfEngines].at(-1).call('save', []))]))

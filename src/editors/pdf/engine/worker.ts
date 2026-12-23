@@ -75,12 +75,18 @@ const ctx = () => {
  *  queued before a page moved still draws the right page. */
 let byKey = new Map<number, number>()
 const page = (key: number) => {
-  const index = byKey.get(key)
+  // An edit from before its page was deleted and brought back still has the key it had then.
+  const index = byKey.get(key) ?? byKey.get(cameBackAs(key))
   const p = index === undefined ? undefined : doc?.pages[index]
   if (!p) throw Object.assign(new Error('That page is gone'), { code: -1 })
   return p
 }
 const indexOf = (key: number) => page(key).index
+/** The key a deleted page has now, if undo brought it back. */
+function cameBackAs(key: number): number {
+  for (let i = 0; restoredPages.has(key) && !byKey.has(key) && i < 1000; i++) key = restoredPages.get(key)!
+  return key
+}
 const task = async <T>(t: { toPromise(): Promise<T> }): Promise<T> => {
   try {
     return await t.toPromise()
@@ -4306,7 +4312,8 @@ function deletePages(keys: number[]) {
   // Keep a copy for undo.
   trashDoc ||= mod.FPDF_CreateNewDocument()
   const base = mod.FPDF_GetPageCount(trashDoc)
-  ownNames(() => withIndices(sorted, (ptr) => mod.FPDF_ImportPagesByIndex(trashDoc, c.docPtr, ptr, sorted.length, base)))
+  // With the names given to its marks, which edits before this know them by (nameMarks).
+  withIndices(sorted, (ptr) => mod.FPDF_ImportPagesByIndex(trashDoc, c.docPtr, ptr, sorted.length, base))
   const nums = sorted.map((i) => mod.EPDFDoc_GetPageObjectNumberByIndex(c.docPtr, i))
   const was: number[][] = []
   const popups = sorted.map(popupMarks)
@@ -4343,6 +4350,7 @@ function restorePages(token: number) {
     const was = saved.nums[i]
     const now = mod.EPDFDoc_GetPageObjectNumberByIndex(docPtr, at)
     if (was > 0 && removedPages.has(was)) restoredPages.set(was, now)
+    if (namedPages.has(was)) namedPages.add(now)
     ownPopups(at, saved.popups[i])
     eachAnnot(at, (annot, num, place) => {
       if (mod.FPDFAnnot_GetSubtype(annot) !== PdfAnnotationSubtype.WIDGET) return
@@ -4356,7 +4364,41 @@ function restorePages(token: number) {
       insertedFieldPages.get(parent)?.add(now)
     })
   })
-  return readPages()
+  const pages = readPages()
+  for (const at of saved.at) shareFields(at)
+  return pages
+}
+
+/**
+ * The form only knows the boxes that were on a page before it was deleted. A field that also shows on
+ * other pages is filled in as an inserted one is, in a form that's shown them all (insertedParents).
+ */
+function shareFields(index: number) {
+  let shared = false
+  eachAnnot(index, (annot) => {
+    if (mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.WIDGET && !mod.FPDFAnnot_HasKey(annot, 'T')) shared = true
+  })
+  if (!shared) return
+  const pc = ctx().acquirePage(index)
+  const form = openForm(pc.pagePtr)
+  const field = (annot: number) => (mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.WIDGET && !mod.FPDFAnnot_HasKey(annot, 'T') ? mod.EPDFAnnot_GetFormFieldObjectNumber(form.handle, annot) : 0)
+  try {
+    const here = new Set<number>()
+    eachAnnot(index, (annot) => here.add(field(annot)))
+    here.delete(0)
+    for (const p of doc!.pages) {
+      eachAnnot(p.index, (annot, num) => {
+        const parent = field(annot)
+        if (!here.has(parent)) return
+        insertedParents.set(num, parent)
+        const pages = insertedFieldPages.get(parent) ?? new Set<number>()
+        insertedFieldPages.set(parent, pages.add(info(p).key))
+      })
+    }
+  } finally {
+    form.close()
+    pc.release()
+  }
 }
 
 async function extract(keys: number[]) {
