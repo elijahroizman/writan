@@ -3558,6 +3558,10 @@ fn a_shape_with_an_equation_is_drawn_and_saved_as_powerpoint_has_it() {
     v.insert_text("Gone");
     assert!(!saved_xml(&mut v, part).contains("AlternateContent"));
 
+    // Put back from a saved version, it keeps its own markup.
+    assert_eq!(v.restore_slide(&bytes, part), Ok(true));
+    assert!(wrapped(&v.save().unwrap(), part)[1].to_xml_string().contains(r#"txBox="1""#));
+
     // Pasted on another slide, it takes its old picture along.
     let mut v = SlidesView::open(&bytes).unwrap();
     v.select_frames(vec![7]);
@@ -3578,14 +3582,50 @@ fn a_shape_with_an_equation_is_drawn_and_saved_as_powerpoint_has_it() {
 
 #[test]
 fn a_shape_with_an_equation_that_cant_be_read_shows_its_picture() {
+    let part = "ppt/slides/slide1.xml";
+    let mut pkg = office_core::opc::Package::read(&deck_with_equation("<x/>")).unwrap();
+    // The shape and its picture needn't be the same size: ink and its picture aren't.
+    let slide = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+    pkg.replace(part, slide.replacen(r#"cx="3810000""#, r#"cx="3800000""#, 1).into_bytes()).unwrap();
     let mut host = FixedMeasurer::default();
-    let mut v = SlidesView::open(&deck_with_equation("<x/>")).unwrap();
+    let mut v = SlidesView::open(&pkg.to_bytes().unwrap()).unwrap();
     assert!(has_picture(&v.paint(&mut host, 0).items));
+    let mut boxes = |v: &mut SlidesView, id, x| {
+        v.move_frames(&mut host, &[id], x, 0.0);
+        let [_, shape, old] = wrapped(&v.save().unwrap(), part);
+        [shape, old].map(|e| Xfrm::parse(e.descendant(ns::A, "xfrm").unwrap())).map(|x| (x.x.0, x.width.0))
+    };
+    assert_eq!(boxes(&mut v, 2, 10.0), [(952500, 3800000), (952500, 3810000)], "only another shape moved");
+    assert_eq!(boxes(&mut v, 7, 10.0), [(1047750, 3800000), (1047750, 3810000)]);
+}
+
+#[test]
+fn a_table_with_an_equation_is_drawn_and_its_old_picture_moves_along() {
+    office_math::set_font(include_bytes!("../../../../src/engine/fonts/math/latinmodern-math.otf").to_vec());
+    let part = "ppt/slides/slide1.xml";
+    let mut pkg = office_core::opc::Package::read(&deck(&[&["Title"]])).unwrap();
+    let table = |text: &str| {
+        format!(
+            r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="7" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="952500" y="1905000"/><a:ext cx="3810000" cy="952500"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblGrid><a:gridCol w="3810000"/></a:tblGrid><a:tr h="952500"><a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p>{text}</a:p></a:txBody></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#
+        )
+    };
+    let frame = format!(
+        r#"<mc:AlternateContent xmlns:mc="{}" xmlns:a14="{}"><mc:Choice Requires="a14">{}</mc:Choice><mc:Fallback>{}</mc:Fallback></mc:AlternateContent></p:spTree>"#,
+        ns::MC,
+        ns::A14,
+        table(&format!("<a14:m>{}</a14:m>", x_squared())),
+        table("")
+    );
+    let slide = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+    pkg.replace(part, slide.replace("</p:spTree>", &frame).into_bytes()).unwrap();
+    let mut host = FixedMeasurer::default();
+    let mut v = SlidesView::open(&pkg.to_bytes().unwrap()).unwrap();
+    assert!(format!("{:?}", v.paint(&mut host, 0).items).matches("ink: true").count() >= 2, "the x and the 2");
     v.move_frames(&mut host, &[7], 10.0, 0.0);
-    let [_, shape, old] = wrapped(&v.save().unwrap(), "ppt/slides/slide1.xml");
-    for version in [shape, old] {
-        assert_eq!(version.descendant(ns::A, "off").unwrap().attr("x"), Some("1047750"));
-    }
+    let root = office_core::opc::Package::read(&v.save().unwrap()).unwrap().xml(part).unwrap().root;
+    let wrapper = root.descendant(ns::MC, "AlternateContent").unwrap();
+    let x = |version: &str| wrapper.child(ns::MC, version).unwrap().descendant(ns::A, "off").unwrap().attr("x").unwrap().to_string();
+    assert_eq!([x("Choice"), x("Fallback")], ["1047750", "1047750"]);
 }
 
 #[test]

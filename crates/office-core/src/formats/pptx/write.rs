@@ -431,11 +431,11 @@ fn write_frame(frame: &Frame, ctx: &mut PartCtx, out: &mut Out, ids: &mut FrameI
             if super::chart_element(&el).is_some() {
                 patch_graphic_xfrm(super::graphic_frame_mut(&mut el).unwrap(), frame);
                 patch_fallback(&mut el, frame, id);
-            } else if let Some(x) = &frame.shape.xfrm {
+            } else if let Some((from, to)) = super::raw_box(xml).zip(frame.shape.xfrm.as_ref()).filter(|(from, to)| from != *to) {
                 if el.in_ns(ns::MC) {
-                    el.elements_mut().flat_map(|version| version.elements_mut()).for_each(|shape| patch_box(shape, x));
+                    el.elements_mut().flat_map(|version| version.elements_mut()).for_each(|shape| move_box(shape, &from, to));
                 } else {
-                    patch_box(&mut el, x);
+                    move_box(&mut el, &from, to);
                 }
             }
             el
@@ -481,10 +481,19 @@ fn wrap_equations(mut el: Element, frame: &Frame, id: u32) -> Element {
 }
 
 /// Keeps the picture that older versions show in place of a frame (`mc:Fallback`) where the frame is.
+/// A table's is another table.
 fn patch_fallback(wrapper: &mut Element, frame: &Frame, id: u32) {
-    let shown = |e: &&mut Element| e.is(ns::P, "pic") || e.is(ns::P, "sp");
-    let Some(old) = wrapper.child_mut(ns::MC, "Fallback").and_then(|f| f.elements_mut().find(shown)) else { return };
-    patch_nv(old, if old.local == "pic" { "nvPicPr" } else { "nvSpPr" }, frame, id);
+    let Some(old) = wrapper.child_mut(ns::MC, "Fallback").and_then(|f| f.elements_mut().find(|e| e.in_ns(ns::P))) else { return };
+    let nv = match old.local.as_str() {
+        "pic" => "nvPicPr",
+        "sp" => "nvSpPr",
+        "graphicFrame" => {
+            patch_nv(old, "nvGraphicFramePr", frame, id);
+            return patch_graphic_xfrm(old, frame);
+        }
+        _ => return,
+    };
+    patch_nv(old, nv, frame, id);
     if let Some(x) = &frame.shape.xfrm {
         let props = old.child_or_insert(ns::P, "spPr");
         if props.child(ns::A, "xfrm").map(crate::drawing::Xfrm::parse).as_ref() != Some(x) {
@@ -506,15 +515,18 @@ fn patch_graphic_xfrm(el: &mut Element, frame: &Frame) {
     }
 }
 
-/// Moves a shape of any kind, kept as markup, to `x`.
-fn patch_box(shape: &mut Element, x: &crate::drawing::Xfrm) {
+/// Moves a shape of any kind, kept as markup, as far as `to` is from `from`. Two versions of one needn't
+/// have the same box: a picture of ink has room around it for the pen's width.
+fn move_box(shape: &mut Element, from: &crate::drawing::Xfrm, to: &crate::drawing::Xfrm) {
     let Some(at) = super::xfrm_mut(shape) else { return };
-    let old = crate::drawing::Xfrm::parse(at);
-    let new = crate::drawing::Xfrm { child: old.child, ..x.clone() };
-    if new != old {
-        let new = new.to_xml(ns::A);
-        (at.attrs, at.children) = (new.attrs, new.children);
-    }
+    let mut x = crate::drawing::Xfrm::parse(at);
+    x.x.0 += to.x.0 - from.x.0;
+    x.y.0 += to.y.0 - from.y.0;
+    x.width.0 = (x.width.0 + to.width.0 - from.width.0).max(0);
+    x.height.0 = (x.height.0 + to.height.0 - from.height.0).max(0);
+    (x.rotation, x.flip_h, x.flip_v) = (to.rotation, to.flip_h, to.flip_v);
+    let new = x.to_xml(ns::A);
+    (at.attrs, at.children) = (new.attrs, new.children);
 }
 
 /// Puts the frame's id, name, description, visibility and placeholder into its non-visual properties.
