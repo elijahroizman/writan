@@ -223,7 +223,7 @@ try {
   assert.equal(await page.evaluate(() => window.__workspace.useWorkspace.getState().save(window.__workspace.useWorkspace.getState().tabs[0].id)), true, 'saving after the insert failed')
   assert.equal((await tabState()).dirty, false, 'the tab is still marked unsaved')
   const pdf = await saved('/docs/base.pdf')
-  assert.ok(!pdf.includes('WritanParent'), 'the saved file still has the temporary parent links')
+  assert.ok(!pdf.includes('/WrtPar'), 'the saved file still has the temporary parent links')
   assert.ok(!/<<\s*\/Type\s*\/Annot\s*\/T\b/.test(pdf), 'a parent field kept the temporary /Type /Annot')
   assert.ok(!pdf.includes('WritanDR'), 'the saved file still has the carried form resources')
   const { texts, names, unlisted } = readSaved(pdf)
