@@ -1669,6 +1669,8 @@ fn with_returned(made: &CStep, mut step: CStep, live: &CStep, moves: &[Moved]) -
             }
             before_origin.clone_from(live);
         }
+        // Its markup says where it is again.
+        (CStep::RowOrigin { before, .. }, _, CStep::RowOrigin { before: live, .. }) => before.clone_from(live),
         _ => return None,
     }
     Some(step)
@@ -3738,6 +3740,7 @@ mod tests {
                 merge(&mut v, rows, range);
             }
             v.set_row_height(0, 1, Some(40.0));
+            v.set_row_height(0, 4, Some(30.0));
             // It goes and comes back with the rows.
             let rule = crate::rules::RuleSpec {
                 range: turned(rows, "A2:A3").to_string(),
