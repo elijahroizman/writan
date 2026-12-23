@@ -16,7 +16,7 @@ import { repairMetadata } from './metadata'
 import { packObjects, usesObjectStreams } from './pack'
 import { pagesRemoved } from './pages'
 import { recoverFile } from './recover'
-import { Priority, WESTERN } from './protocol'
+import { GIVEN_NAME, Priority, WESTERN } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
 import { COPY_KEYS, LayerCopies, layersOn, LiveObjects, newLayers, type NewLayer, type Objects } from './layerCopies'
 import { attachedFile, hasLayers, HIDDEN_KEY, hideLayers, keepLayers, LAYER_KEYS, LayeredFile, openReader, readLayers, States, type Source } from './layers'
@@ -609,6 +609,7 @@ function eachAnnot(index: number, fn: (annot: number, num: number, place: number
 function watchPages() {
   undrawn.clear()
   toSettle.clear()
+  writtenIn.clear()
   noOverlay.clear()
   insertedParents.clear()
   insertedFieldPages.clear()
@@ -624,11 +625,14 @@ function watchPages() {
     if (key !== undefined && !undrawn.has(key)) {
       const plain = new Set<number>()
       const bare = new Set<number>()
+      const written = new Set<number>()
       eachAnnot(index, (annot, num, place) => {
+        if (!num) written.add(place)
         if (!mod.EPDFAnnot_GetAvailableAppearanceModes(annot)) plain.add(num || inList(place))
         if (mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.REDACT && !mod.FPDFAnnot_HasKey(annot, OVERLAY)) bare.add(num || inList(place))
       })
       undrawn.set(key, plain)
+      if (written.size) writtenIn.set(key, written)
       if (bare.size) noOverlay.set(key, bare)
     }
     const pc = acquire(index)
@@ -940,7 +944,8 @@ function seeThrough(docPtr: number, pagePtr: number, obj: number, id: string): b
   let found = false
   // Decoding a huge JPEG 2000 picture whole can need more memory than PDFium has. One that big is
   // nearly always a photo or a scan, without see-through parts.
-  const bitmap = hugeJpx(obj) ? 0 : mod.FPDFImageObj_GetRenderedBitmap(docPtr, pagePtr, obj)
+  const jpx = jpxSize(obj)
+  const bitmap = jpx && jpx.w * jpx.h > JPX_MAX_PIXELS ? 0 : mod.FPDFImageObj_GetRenderedBitmap(docPtr, pagePtr, obj)
   if (bitmap) {
     try {
       if (mod.FPDFBitmap_GetFormat(bitmap) === 4 /* FPDFBitmap_BGRA */) {
@@ -1337,14 +1342,13 @@ function takeOutHidden(pagePtr: number) {
  */
 const JPX_MAX_PIXELS = 60_000_000
 
-/** A JPEG 2000 picture's size when it has more than JPX_MAX_PIXELS, else null. */
-function hugeJpx(obj: number): { w: number; h: number } | null {
+/** A picture's size when it's JPEG 2000, else null. */
+function jpxSize(obj: number): { w: number; h: number } | null {
   const buf = scratch(16)
   try {
     if (!mod.FPDFImageObj_GetImagePixelSize(obj, buf, buf + 4)) return null
     const w = mod.pdfium.getValue(buf, 'i32') >>> 0
     const h = mod.pdfium.getValue(buf + 4, 'i32') >>> 0
-    if (w * h <= JPX_MAX_PIXELS) return null
     const filters = mod.FPDFImageObj_GetImageFilterCount(obj)
     return filters > 0 && mod.FPDFImageObj_GetImageFilter(obj, filters - 1, buf, 16) === 10 && mod.pdfium.UTF8ToString(buf) === 'JPXDecode' ? { w, h } : null
   } finally {
@@ -1377,49 +1381,52 @@ function jpxLevels(obj: number): number {
   }
 }
 
-/**
- * The largest scale a page can be drawn at, or Infinity: one where each JPEG 2000 picture on it
- * is decoded at JPX_MAX_PIXELS or fewer. `turned`: the page is shown a quarter turn round.
- */
-function decodableScale(pagePtr: number, turned: boolean): number {
-  let out = Infinity
-  const rect = scratch(16)
-  try {
-    eachPicture(pagePtr, (obj, [a, b, c, d]) => {
-      const size = hugeJpx(obj)
-      if (!size || !mod.FPDFPageObj_GetBounds(obj, rect, rect + 4, rect + 8, rect + 12)) return
-      const { w, h } = size
-      // Its size on the page as shown, in points.
-      const width = Math.abs(getF(rect + 8) - getF(rect))
-      const height = Math.abs(getF(rect + 12) - getF(rect + 4))
-      const across = Math.abs(a) * width + Math.abs(c) * height
-      const down = Math.abs(b) * width + Math.abs(d) * height
-      const [bw, bh] = turned ? [down, across] : [across, down]
-      if (!(bw > 0 && bh > 0)) return
-      // PDFium skips floor(log2(min(w / drawn width, h / drawn height))) levels.
-      let skip = 0
-      while (Math.ceil(w / 2 ** skip) * Math.ceil(h / 2 ** skip) > JPX_MAX_PIXELS) skip++
-      skip = Math.min(skip, jpxLevels(obj))
-      // A little under, so PDFium's whole-pixel sizes still come to that many levels.
-      const fits = (Math.min(w / bw, h / bh) / 2 ** skip) * 0.97
-      if (fits < out) out = fits
-    })
-  } finally {
-    free(rect)
-  }
-  return out
+/** How a page has to be drawn for the JPEG 2000 pictures on it (see fitPictures). */
+interface PictureFit {
+  /** The largest scale, or Infinity. */
+  most: number
+  /** The fewest pixels across the bitmap it's drawn in, or 0. */
+  across: number
 }
 
-/** decodableScale's answer for each page used so far, by key, until the pages change or turn. */
-const decodable = new Map<number, number>()
-const DECODABLE_PAGES = 4096
+/**
+ * PDFium decodes a JPEG 2000 picture at a half, a quarter… of its size by comparing it with the bitmap
+ * it draws in, however small the picture is on the page: it skips
+ * floor(log2(min(w / bitmap width, h / bitmap height))) levels. Up to scale `most`, each comes to
+ * JPX_MAX_PIXELS or fewer. In a bitmap narrower than `across`, one would skip more levels than it has,
+ * and PDFium leaves it out.
+ */
+function fitPictures(pagePtr: number, { width, height }: { width: number; height: number }): PictureFit {
+  const fit = { most: Infinity, across: 0 }
+  let widest = Infinity
+  eachPicture(pagePtr, (obj) => {
+    const size = jpxSize(obj)
+    if (!size) return
+    const { w, h } = size
+    const levels = jpxLevels(obj)
+    fit.across = Math.max(fit.across, Math.floor(w / 2 ** (levels + 1)) + 1)
+    if (w * h <= JPX_MAX_PIXELS) return
+    let skip = 0
+    while (Math.ceil(w / 2 ** skip) * Math.ceil(h / 2 ** skip) > JPX_MAX_PIXELS) skip++
+    skip = Math.min(skip, levels)
+    // A little under, so PDFium's whole-pixel sizes still come to that many levels.
+    fit.most = Math.min(fit.most, (Math.min(w / width, h / height) / 2 ** skip) * 0.97)
+    widest = Math.min(widest, Math.floor(w / 2 ** skip))
+  })
+  fit.across = Math.min(fit.across, widest)
+  return fit
+}
 
-function maxScale(key: number, pagePtr: number): number {
-  let known = decodable.get(key)
+/** fitPictures' answer for each page used so far, by key, until the pages change or turn. */
+const fits = new Map<number, PictureFit>()
+const FIT_PAGES = 4096
+
+function pictureFit(key: number, pagePtr: number): PictureFit {
+  let known = fits.get(key)
   if (known === undefined) {
-    known = decodableScale(pagePtr, page(key).rotation % 2 === 1)
-    if (decodable.size >= DECODABLE_PAGES) decodable.clear()
-    decodable.set(key, known)
+    known = fitPictures(pagePtr, page(key).size)
+    if (fits.size >= FIT_PAGES) fits.clear()
+    fits.set(key, known)
   }
   return known
 }
@@ -1463,9 +1470,9 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
   // A picture too big to decode at this size: the page is drawn smaller, and its bands share one
   // decoding of it (PDFium's limited image cache would decode it again for each). For part of a
   // page (a tile), PDFium decodes only that part.
-  const most = rect ? Infinity : maxScale(key, pc.pagePtr)
+  const { most, across } = pictureFit(key, pc.pagePtr)
   let flags = 0x01 | 0x10 | 0x200
-  if (scale > most) {
+  if (!rect && scale > most) {
     width = Math.max(1, Math.round(r.w * most))
     height = Math.max(1, Math.round(r.h * most))
     sx = width / r.w
@@ -1473,8 +1480,11 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
     highlight = null
     flags = 0x01 | 0x10
   }
-  const bandRows = Math.max(1, Math.min(height, Math.floor(BAND_PIXELS / width)))
-  const stride = width * 4
+  // For a picture that can't be decoded that small, the bitmap has room beside the page.
+  const wide = Math.max(width, across)
+  if (wide > width) flags = 0x01 | 0x10
+  const bandRows = Math.max(1, Math.min(height, Math.floor(BAND_PIXELS / wide)))
+  const stride = wide * 4
   const buffer = scratch(stride * bandRows)
   const matrix = scratch(24)
   const clip = scratch(16)
@@ -1494,9 +1504,9 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
         const bottom = Math.ceil((highlight.y + highlight.h) * sy) + 2
         if (y + rows <= top || y >= bottom) continue
       }
-      const bitmap = mod.FPDFBitmap_CreateEx(width, rows, 4 /* BGRA */, buffer, stride)
+      const bitmap = mod.FPDFBitmap_CreateEx(wide, rows, 4 /* BGRA */, buffer, stride)
       try {
-        mod.FPDFBitmap_FillRect(bitmap, 0, 0, width, rows, 0xffffffff)
+        mod.FPDFBitmap_FillRect(bitmap, 0, 0, wide, rows, 0xffffffff)
         // Display points → device pixels. PDFium applies the page's own rotation first.
         new Float32Array(heap().HEAPF32.buffer, matrix, 6).set([sx, 0, 0, sy, -sx * r.x, -sy * r.y - y])
         new Float32Array(heap().HEAPF32.buffer, clip, 4).set([0, 0, width, rows])
@@ -1506,7 +1516,8 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
       } finally {
         mod.FPDFBitmap_Destroy(bitmap)
       }
-      const view = new Uint8ClampedArray(heap().HEAPU8.buffer, buffer, stride * rows)
+      if (wide > width) for (let row = 1; row < rows; row++) heap().HEAPU8.copyWithin(buffer + row * width * 4, buffer + row * stride, buffer + row * stride + width * 4)
+      const view = new Uint8ClampedArray(heap().HEAPU8.buffer, buffer, width * 4 * rows)
       if (map) darken(map, view, width, rows, pictures.flatMap(([l, t, rt, b]) => (b > y && t < y + rows ? [[l, t - y, rt, b - y] as [number, number, number, number]] : [])))
       let image: ImageBitmap | undefined
       if (canMakeBitmaps) image = await createImageBitmap(new ImageData(view, width, rows)).catch(() => undefined)
@@ -1542,17 +1553,19 @@ async function renderGrayscale(key: number, scale: number, rect: Box | null): Pr
   }
   const pc = ctx().acquirePage(p.index)
   // Smaller when a picture on the page is too big to decode at this size, as in render.
-  const most = rect ? Infinity : maxScale(key, pc.pagePtr)
+  const { most, across } = pictureFit(key, pc.pagePtr)
   let flags = 0x01 | 0x10 | 0x200
-  if (scale > most) {
+  if (!rect && scale > most) {
     width = Math.max(1, Math.round(r.w * most))
     height = Math.max(1, Math.round(r.h * most))
     sx = width / r.w
     sy = height / r.h
     flags = 0x01 | 0x10
   }
-  const bandRows = Math.max(1, Math.min(height, Math.floor(BAND_PIXELS / width)))
-  const stride = width * 4
+  const wide = Math.max(width, across)
+  if (wide > width) flags = 0x01 | 0x10
+  const bandRows = Math.max(1, Math.min(height, Math.floor(BAND_PIXELS / wide)))
+  const stride = wide * 4
   const buffer = scratch(stride * bandRows)
   const matrix = scratch(24)
   const clip = scratch(16)
@@ -1561,9 +1574,9 @@ async function renderGrayscale(key: number, scale: number, rect: Box | null): Pr
   try {
     for (let y = 0; y < height; y += bandRows) {
       const rows = Math.min(bandRows, height - y)
-      const bitmap = mod.FPDFBitmap_CreateEx(width, rows, 4 /* BGRA */, buffer, stride)
+      const bitmap = mod.FPDFBitmap_CreateEx(wide, rows, 4 /* BGRA */, buffer, stride)
       try {
-        mod.FPDFBitmap_FillRect(bitmap, 0, 0, width, rows, 0xffffffff)
+        mod.FPDFBitmap_FillRect(bitmap, 0, 0, wide, rows, 0xffffffff)
         new Float32Array(heap().HEAPF32.buffer, matrix, 6).set([sx, 0, 0, sy, -sx * r.x, -sy * r.y - y])
         new Float32Array(heap().HEAPF32.buffer, clip, 4).set([0, 0, width, rows])
         mod.FPDF_RenderPageBitmapWithMatrix(bitmap, pc.pagePtr, matrix, clip, flags)
@@ -1572,11 +1585,10 @@ async function renderGrayscale(key: number, scale: number, rect: Box | null): Pr
         mod.FPDFBitmap_Destroy(bitmap)
       }
       const rgba = heap().HEAPU8
-      const pixels = width * rows
       let dst = y * width
-      let src = buffer
-      for (let i = 0; i < pixels; i++, src += 4) {
-        gray[dst++] = (77 * rgba[src] + 150 * rgba[src + 1] + 29 * rgba[src + 2] + 128) >> 8
+      for (let row = 0; row < rows; row++) {
+        let src = buffer + row * stride
+        for (let x = 0; x < width; x++, src += 4) gray[dst++] = (77 * rgba[src] + 150 * rgba[src + 1] + 29 * rgba[src + 2] + 128) >> 8
       }
     }
     return { width, height, data: gray.buffer }
@@ -2678,13 +2690,16 @@ const fieldKind: Record<number, Field['kind']> = {
   [PDF_FORM_FIELD_TYPE.SIGNATURE]: 'signature',
 }
 
+/** The page a link or bookmark leads to, and how high on it, in PDF space. */
+function destination(target: PdfLinkTarget | undefined): { index: number; y: number | undefined } | null {
+  const dest = target?.type === 'destination' ? target.destination : target?.type === 'action' && target.action.type === PdfActionType.Goto ? target.action.destination : null
+  return dest && { index: dest.pageIndex, y: dest.zoom.mode === PdfZoomMode.XYZ ? dest.zoom.params.y : undefined }
+}
+
 function linkTarget(target: PdfLinkTarget | undefined): Annot['link'] | undefined {
   if (!target) return undefined
-  const dest = target.type === 'destination' ? target.destination : target.action.type === PdfActionType.Goto ? target.action.destination : null
-  if (dest) {
-    const y = dest.zoom.mode === PdfZoomMode.XYZ ? dest.zoom.params.y : undefined
-    return { page: dest.pageIndex, y: topFromPdfY(dest.pageIndex, y) }
-  }
+  const dest = destination(target)
+  if (dest) return { page: dest.index, y: topFromPdfY(dest.index, dest.y) }
   if (target.type === 'action' && target.action.type === PdfActionType.URI) return { url: target.action.uri }
   return undefined
 }
@@ -2699,8 +2714,7 @@ function topFromPdfY(index: number, y: number | undefined) {
 
 /** A page's annotations as the engine reads them, each with a name of its own on the page. */
 async function readAnnotations(key: number): Promise<PdfAnnotationObject[]> {
-  // The engine's reader doesn't go through acquirePage, where watchPages looks at a page before PDFium draws on it.
-  ctx().acquirePage(indexOf(key)).release()
+  // The engine's reader doesn't go through acquirePage, which this does.
   nameMarks(key)
   return task(engine.getPageAnnotations(doc!, page(key)))
 }
@@ -3055,11 +3069,30 @@ function fieldValue(key: number, id: string): string {
 }
 
 /**
+ * `annot` as it's called now: one the page's list had written in it has another name once a save made
+ * it an object. `was` is how the page has it, when it's to change.
+ */
+async function asNamed(key: number, annot: PdfAnnotationObject, was = annot): Promise<PdfAnnotationObject> {
+  const pc = ctx().acquirePage(indexOf(key))
+  const found = internals.getAnnotationByName(pc.pagePtr, annot.id)
+  if (found) mod.FPDFPage_CloseAnnot(found)
+  pc.release()
+  if (found || !annot.id.startsWith(GIVEN_NAME)) return annot
+  const { field, rect } = was as PdfWidgetAnnoObject
+  const same = (await readAnnotations(key)).filter((a) => {
+    const at = a.rect
+    return a.type === was.type && (a as PdfWidgetAnnoObject).field?.name === field?.name && (a.contents ?? '') === (was.contents ?? '')
+      && Math.abs(at.origin.x - rect.origin.x) + Math.abs(at.origin.y - rect.origin.y) + Math.abs(at.size.width - rect.size.width) + Math.abs(at.size.height - rect.size.height) < 0.01
+  })
+  return same.length === 1 ? { ...annot, id: same[0].id } : annot
+}
+
+/**
  * After setField: draw a field's new answer everywhere it shows. Returns the keys of those pages.
  * It's apart from setField so that an answer counts as soon as it's in, whatever happens to its drawing.
  */
 async function drawField(key: number, annot: PdfAnnotationObject): Promise<number[]> {
-  const { id, field } = annot as PdfWidgetAnnoObject
+  const { id, field } = (await asNamed(key, annot)) as PdfWidgetAnnoObject
   const pages = fieldPages(key, id)
   pages.forEach(forgetPage)
   const list = field.type === PDF_FORM_FIELD_TYPE.LISTBOX
@@ -3215,7 +3248,8 @@ function rotateFreeTextAppearance(p: PdfPageObject, annot: PdfAnnotationObject, 
   }
 }
 
-async function updateAnnotation(key: number, annot: PdfAnnotationObject) {
+async function updateAnnotation(key: number, annot: PdfAnnotationObject, was?: PdfAnnotationObject) {
+  if (was) annot = await asNamed(key, annot, was)
   const p = page(key)
   forgetPage(key)
   // The engine writes the whole mark as the editor last read it. Its comment may have changed since.
@@ -3268,10 +3302,14 @@ async function restoreAnnotation(token: number) {
  * The editor names an annotation by its /NM, but many files leave that out or use one twice on a
  * page. Those get a name of their own in the open document before the page's annotations are read
  * (nameMarks; the engine's reader would give one to those without). This is what each was called
- * before, by the name it was given. What's written to a file has the old names (ownNames), so
+ * before, by the name it was given. The names are made from what's in the file, so they're the same
+ * when it's opened again: the editor still has them after the engine was stopped for a while
+ * (PdfEngine.suspend). What's written to a file has the old names (ownNames), so
  * looking at a page doesn't change the annotations on it.
  */
 const givenNames = new Map<string, string | undefined>()
+/** The places of the annotations each page's list has written out in it, by key, as the page was before PDFium made them objects. */
+const writtenIn = new Map<number, Set<number>>()
 /** The keys of the pages whose annotations have been named. */
 const namedPages = new Set<number>()
 /** Those among them with a name in givenNames, their own or one a reply on them refers to. */
@@ -3292,9 +3330,13 @@ function withParent<T>(annot: number, fn: (parent: number) => T): T | undefined 
 
 function nameMarks(key: number) {
   if (namedPages.has(key)) return
+  // Where watchPages looks at a page before PDFium draws on it.
+  ctx().acquirePage(indexOf(key)).release()
   namedPages.add(key)
-  const rename = (annot: number, was: string | undefined) => {
-    const name = crypto.randomUUID()
+  const rename = (annot: number, was: string | undefined, place?: number) => {
+    // PDFium gives those written in the page's list a number that depends on what was shown first.
+    const num = place !== undefined && writtenIn.get(key)?.has(place) ? 0 : mod.EPDFAnnot_GetObjectNumber(annot)
+    const name = `${GIVEN_NAME}${num || `${key} ${place}`}`
     setAnnotString(annot, 'NM', name)
     givenNames.set(name, was)
     givenPages.add(key)
@@ -3306,7 +3348,7 @@ function nameMarks(key: number) {
     const annot = mod.EPDFPage_GetAnnotRaw(docPtr, index, i)
     if (!annot) continue
     const name = annotString(annot, 'NM')
-    if (!name || seen.has(name)) rename(annot, mod.FPDFAnnot_HasKey(annot, 'NM') ? name : undefined)
+    if (!name || seen.has(name)) rename(annot, mod.FPDFAnnot_HasKey(annot, 'NM') ? name : undefined, i)
     // From a reply on another page.
     if (givenNames.has(name)) givenPages.add(key)
     seen.add(name)
@@ -3435,7 +3477,8 @@ const pageMarks = (key: number) =>
 
 function findMark(marks: PageMark[], ref: MarkRef, removed = false): PageMark {
   const same = marks.filter((m) => m.id === ref.id && m.removed === removed)
-  const mark = same.find((m) => m.num === ref.num) ?? same[0]
+  // One the page's list had written in it has another name once a save made it an object.
+  const mark = same.find((m) => m.num === ref.num) ?? same[0] ?? marks.find((m) => ref.num && m.num === ref.num && m.removed === removed)
   if (!mark) throw new Error('That comment isn’t in the PDF any more.')
   return mark
 }
@@ -3650,6 +3693,7 @@ function fillEverywhere(key: number, id: string, v: FieldValue, others: number[]
  * places or has letters PDFium has no font for.
  */
 async function setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number; selected?: boolean }): Promise<false | 'drawn' | 'undrawn'> {
+  annot = await asNamed(key, annot)
   forgetPage(key)
   const v: FieldValue = 'text' in value ? { kind: 'text', text: value.text } : 'checked' in value ? { kind: 'checked', checked: value.checked } : { kind: 'selection', index: value.option, isSelected: value.selected ?? true }
   const before = fieldState(key, annot.id)
@@ -3892,7 +3936,7 @@ function forgetPage(key: number) {
 
 /** Forget what's remembered about every page: the pages changed, or another document opened. */
 function forgetPages() {
-  decodable.clear()
+  fits.clear()
   layeredMarks.clear()
   searchTexts.clear()
   modelPages.clear()
@@ -4004,13 +4048,35 @@ async function readAttachment(file: AttachedFile): Promise<ArrayBuffer> {
   }
 }
 
-async function outline(): Promise<OutlineItem[]> {
-  const { bookmarks } = await task(engine.getBookmarks(doc!))
-  const convert = (b: PdfBookmarkObject): OutlineItem => {
-    const target = linkTarget(b.target)
-    return { title: b.title, page: target?.page, y: target?.y, url: target?.url, children: (b.children ?? []).map(convert) }
+/** A bookmark with the key of the page it leads to, and how high on it in PDF space. */
+interface Bookmark extends Pick<OutlineItem, 'id' | 'title' | 'url'> {
+  key?: number
+  y?: number
+  children: Bookmark[]
+}
+/** The file's bookmarks, read before a page is deleted: PDFium can't say later where those to it led, also once it's back. */
+let bookmarks: Bookmark[] | null = null
+
+async function readBookmarks(): Promise<Bookmark[]> {
+  if (bookmarks) return bookmarks
+  let id = 0
+  const convert = (b: PdfBookmarkObject): Bookmark => {
+    const dest = destination(b.target)
+    const to = dest && doc!.pages[dest.index]
+    return { id: id++, title: b.title, key: to ? info(to).key : undefined, y: dest?.y, url: linkTarget(b.target)?.url, children: (b.children ?? []).map(convert) }
   }
-  return bookmarks.map(convert)
+  return (bookmarks = (await task(engine.getBookmarks(doc!))).bookmarks.map(convert))
+}
+
+/** The bookmarks as a save would leave them: one to a deleted page goes, and its own take its place. */
+async function outline(): Promise<OutlineItem[]> {
+  const convert = ({ key, y, children, ...rest }: Bookmark): OutlineItem[] => {
+    const under = children.flatMap(convert)
+    if (key === undefined) return [{ ...rest, children: under }]
+    const page = byKey.get(cameBackAs(key))
+    return page === undefined ? under : [{ ...rest, page, y: topFromPdfY(page, y), children: under }]
+  }
+  return (await readBookmarks()).flatMap(convert)
 }
 
 // ── Page edits happen in place: no re-parsing or re-saving the file.
@@ -4435,6 +4501,7 @@ async function deletePages(keys: number[]) {
   const sorted = [...new Set(keys.map(indexOf))].sort((a, b) => a - b)
   if (sorted.length >= mod.FPDF_GetPageCount(c.docPtr)) throw new Error('A PDF needs at least one page.')
   const layers = await pageLayers(sorted)
+  await readBookmarks().catch((err) => console.warn('Couldn’t read the bookmarks', err))
   settleDrawings()
   // Keep a copy for undo.
   trashDoc ||= mod.FPDF_CreateNewDocument()
@@ -4662,6 +4729,7 @@ async function open(bytes: ArrayBuffer, password: string, shown?: Layers): Promi
   fieldsRestored = false
   xfaStale = false
   marksRemoved = false
+  bookmarks = null
   copies = new LayerCopies()
   copiedLayers.clear()
   givenNames.clear()
@@ -4897,6 +4965,9 @@ const api: { [M in Method]: (...args: never[]) => unknown } = {
 /** What changes the open document, so a copy of it made before is out of date (switchedView). */
 const CHANGES = new Set<Method>(['createAnnotation', 'updateAnnotation', 'removeAnnotation', 'restoreAnnotation', 'setNote', 'addReply', 'removeMarks', 'restoreMarks', 'setField', 'drawField', 'drawText', 'rotate', 'move', 'duplicate', 'insertBlank', 'insertPdf', 'insertPdfs', 'deletePages', 'restorePages'])
 
+/** What's told which marks by the names they have on a page, so that has to have named them: it can be the first thing asked once the file is open again. */
+const BY_NAME = new Set<Method>(['updateAnnotation', 'removeAnnotation', 'setNote', 'addReply', 'removeMarks', 'restoreMarks', 'setField', 'drawField'])
+
 /** Requests can arrive before the boot message (the module compiles meanwhile); they wait for it. */
 let startBoot!: (msg: Boot) => void
 /** Once PDFium's start is under way, which leaves the worker time for other things. */
@@ -4970,6 +5041,7 @@ async function runNext() {
       fontsReady = null
     }
     if (CHANGES.has(req.method)) edits++
+    if (BY_NAME.has(req.method)) nameMarks(req.args[0] as number)
     const result = await (api[req.method] as (...a: unknown[]) => unknown)(...req.args)
     response.result = result
     if (result instanceof ArrayBuffer) transfer.push(result)

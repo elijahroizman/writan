@@ -180,6 +180,7 @@ export const AnnotationLayer = memo(function AnnotationLayer({
   }, [annots, selectable, unit, page.key, selectedId, actions])
 
   const selected = selectedId ? annots?.find((a) => a.id === selectedId) : undefined
+  let fields = 0
   const changeable = !!selected && isLoose(selected) && actions.mayChange(page.key, selected.id)
 
   // Once a mark is let go from the keyboard, the focus goes back to it.
@@ -195,6 +196,7 @@ export const AnnotationLayer = memo(function AnnotationLayer({
   return (
     <div ref={layerRef} className={`annot-layer ${interactive ? '' : 'inert'}`}>
       {annots?.map((a) => {
+        const nth = a.field && fields++
         if (a.link) {
           return (
             <a
@@ -214,7 +216,8 @@ export const AnnotationLayer = memo(function AnnotationLayer({
         if (a.field) {
           // A signature field with a signature already on it lets clicks through to that picture.
           if (a.field.kind === 'signature' && annots.some((o) => o.type === PdfAnnotationSubtype.STAMP && covers(o.box, a.box))) return null
-          return <FormField key={a.id} annot={a} unit={unit} onChange={(value) => actions.setField(indexRef.current, a, value)} onSign={() => actions.signField(indexRef.current, a)} />
+          // By its place among them: what's being typed stays when a field gets another name.
+          return <FormField key={`field ${nth}`} annot={a} unit={unit} onChange={(value) => actions.setField(indexRef.current, a, value)} onSign={() => actions.signField(indexRef.current, a)} />
         }
         if (!selectable || a.id === selectedId || a.type === PdfAnnotationSubtype.POPUP || isHidden(a)) return null
         const root = rootOf(annots, a)
