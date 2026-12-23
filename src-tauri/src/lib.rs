@@ -197,6 +197,24 @@ fn set_window_theme<R: tauri::Runtime>(
     window.set_theme(theme).map_err(|e| e.to_string())
 }
 
+/// With GTK's medium or full hinting, which it has where the desktop doesn't say, WebKitGTK rounds
+/// each letter's width to whole pixels, so text on pages and slides is drawn wider or narrower than
+/// it was measured. Slight hinting keeps the font's own widths. Set by the app, it holds whatever
+/// the desktop says later.
+#[cfg(target_os = "linux")]
+fn keep_letter_widths() {
+    use gtk::prelude::*;
+    let Some(settings) = gtk::Settings::default() else {
+        return;
+    };
+    let unhinted = settings.gtk_xft_hinting() == 0
+        || settings.gtk_xft_hintstyle().as_deref() == Some("hintnone");
+    if !unhinted {
+        settings.set_gtk_xft_hinting(1);
+        settings.set_gtk_xft_hintstyle(Some("hintslight"));
+    }
+}
+
 pub fn run() {
     let process_start = Instant::now();
     let perf_startup_file = std::env::var("WRITAN_PERF_STARTUP_FILE")
@@ -313,6 +331,8 @@ pub fn run() {
             });
         })
         .setup(move |app| {
+            #[cfg(target_os = "linux")]
+            keep_letter_widths();
             if headless {
                 headless::open(app.handle())?;
                 return Ok(());
