@@ -330,6 +330,41 @@ export function find(file: Uint8Array, word: string, from = 0): number {
   return -1
 }
 
+/**
+ * Finds the objects of a file PDFium saved one at a time, by its table: reading the whole table
+ * (parse) takes longer than changing the few that are asked for. Null when there's no such table.
+ */
+export function objectsOf(b: Uint8Array) {
+  const text = (from: number, to: number) => String.fromCharCode(...b.subarray(Math.max(0, from), to))
+  const xrefAt = Number(/startxref\s+(\d+)\s+%%EOF\s*$/.exec(text(b.length - 64, b.length))?.[1])
+  if (!(xrefAt > 0 && xrefAt < b.length) || text(xrefAt, xrefAt + 4) !== 'xref') return null
+  const sections: { first: number; count: number; rows: number }[] = []
+  for (let at = xrefAt + 4; ; ) {
+    const head = /^\s*(\d+) (\d+)\s+/.exec(text(at, at + 32))
+    if (!head) break
+    const [first, count] = [Number(head[1]), Number(head[2])]
+    sections.push({ first, count, rows: at + head[0].length })
+    at += head[0].length + count * 20
+  }
+  /** Where an object starts, or -1. */
+  const start = (num: number): number => {
+    const s = sections.find((s) => num >= s.first && num < s.first + s.count)
+    const row = s && /^(\d{10}) \d{5} n/.exec(text(s.rows + (num - s.first) * 20, s.rows + (num - s.first) * 20 + 18))
+    const at = row ? Number(row[1]) : -1
+    return text(at, at + 24).startsWith(`${num} 0 obj`) ? at : -1
+  }
+  /** The object that has the byte at `at` in it, or 0. */
+  const holder = (at: number): number => {
+    for (let i = b.lastIndexOf(0x6f, at); i > 0; i = b.lastIndexOf(0x6f, i - 1)) {
+      const num = b[i + 1] === 0x62 && b[i + 2] === 0x6a ? /(\d+) 0 $/.exec(text(i - 14, i)) : null
+      // A string can say that too, but the table doesn't lead there.
+      if (num && start(Number(num[1])) === i - num[0].length) return Number(num[1])
+    }
+    return 0
+  }
+  return { start, holder }
+}
+
 /** A file PDFium saved (whole objects and one classic cross-reference table), read for editing. */
 export function parse(bytes: Uint8Array) {
   const unreadable = () => new Error('Couldn’t copy the form fields of that PDF.')
