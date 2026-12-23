@@ -139,13 +139,30 @@ impl SheetsDoc {
         Ok(self.view.export_markdown().map_err(err)?.map(|s| byte_array(s.as_bytes())))
     }
 
-    /// Rows `first..end` of a sheet packed for the PDF writer as `[bytes, styleIds]`, or
-    /// `undefined` where the full export path is needed. Measured with the print host so bulk
+    /// The parts of a sheet to print, as `[firstRow, firstCol, endRow, endCol, endFilledCol,
+    /// textPt]` each (ends excluded).
+    #[wasm_bindgen(js_name = printRanges)]
+    pub fn print_ranges(&mut self, sheet: usize, host: &Host) -> String {
+        let ranges = self.view.print_ranges(&mut JsMeasurer(host), sheet);
+        let row = |p: &office_sheets::view::PrintRange| {
+            let (r, n) = (p.range, f64::from);
+            [n(r.start.row), n(r.start.col), n(r.end.row + 1), n(r.end.col + 1), n(p.filled + 1), p.text]
+        };
+        json(&ranges.iter().map(row).collect::<Vec<_>>())
+    }
+
+    #[wasm_bindgen(js_name = canPrintPages)]
+    pub fn can_print_pages(&self) -> bool {
+        self.view.can_print_pages()
+    }
+
+    /// The cells of rows `r0..r1` that show in columns `c0..c1`, packed for the PDF writer as
+    /// `[bytes, styleIds]`, or `undefined` where the full export path is needed. Measured with the print host so bulk
     /// measurement doesn't evict the editor's widths.
     #[wasm_bindgen(js_name = printPage)]
-    pub fn print_page(&mut self, sheet: usize, first: u32, end: u32, host: &Host) -> Option<js_sys::Array> {
+    pub fn print_page(&mut self, sheet: usize, r0: u32, r1: u32, c0: u32, c1: u32, host: &Host) -> Option<js_sys::Array> {
         let mut m = JsMeasurer(host);
-        let (bytes, used) = self.view.print_page(&mut m, sheet, first, end)?;
+        let (bytes, used) = self.view.print_page(&mut m, sheet, r0..r1, c0..c1)?;
         let out = js_sys::Array::new();
         out.push(&byte_array(&bytes));
         out.push(&js_sys::Uint32Array::from(used.as_slice()));

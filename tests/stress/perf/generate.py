@@ -876,6 +876,10 @@ with open(os.path.join(out, "large-export.csv"), "w", newline="") as f:
 # Enough pages to exercise PDF pagination without exporting the entire 400,000-cell stress grid in CI.
 with open(os.path.join(out, "print-sheet.xlsx"), "wb") as f:
     f.write(xlsx("".join(rows[:2000])))
+# The same with an accent in every label, which sends the export through the whole workbook instead of
+# the open one, as most published workbooks do.
+with open(os.path.join(out, "print-accents-sheet.xlsx"), "wb") as f:
+    f.write(xlsx("".join(rows[:2000]).replace("<t>row ", "<t>r\u00e9gion ")))
 
 
 # A copied formula with mixed absolute and relative references.
