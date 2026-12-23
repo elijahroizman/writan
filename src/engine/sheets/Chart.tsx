@@ -6,6 +6,7 @@
 import { memo, useMemo, useState } from 'react'
 import type { DarkPage } from '../pageColorMap'
 import { mapCss } from '../pageColorMap'
+import { dashes } from '../dashes'
 import { contrast, parseColor } from '../../lib/themeRuntime'
 import type { ChartAxis, ChartGroup, ChartKind, ChartView, SeriesInk } from './engine'
 
@@ -357,8 +358,6 @@ const turned = (axis: ChartAxis | undefined, at: (v: number) => number) => (axis
 /** `items` that fit in `room`, one in so many. */
 const everyFit = (count: number, each: number, room: number) => Math.max(1, Math.ceil((count * each) / Math.max(1, room)))
 
-const DASHES: Record<string, number[]> = { dash: [4, 3], lgDash: [8, 3], dashDot: [4, 3, 1, 3], lgDashDot: [8, 3, 1, 3], lgDashDotDot: [8, 3, 1, 3, 1, 3], sysDash: [3, 1], sysDot: [1, 1], dot: [1, 3], sysDashDot: [3, 1, 1, 1], sysDashDotDot: [3, 1, 1, 1, 1, 1] }
-
 /** Areas are drawn first, then columns, lines and dots, as Excel stacks them. */
 const DEPTH: Partial<Record<ChartKind, number>> = { area: 0, column: 1, bar: 1, line: 2, scatter: 3 }
 
@@ -613,7 +612,7 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
         return [g.kind === 'scatter' ? left + x!.at(across) * w : catPos(i), valuePos(v)]
       }
       const length = g.kind === 'scatter' ? s.values.length : n
-      const stroke = { stroke: line ?? color, strokeWidth: s.look?.width ?? 2, strokeDasharray: DASHES[s.look?.dash ?? '']?.map((d) => d * (s.look?.width ?? 2)).join(' '), strokeLinejoin: 'round' as const }
+      const stroke = { stroke: line ?? color, strokeWidth: s.look?.width ?? 2, strokeDasharray: dashes(s.look?.dash, s.look?.width ?? 2).join(' ') || undefined, strokeLinejoin: 'round' as const }
       // Lines break where there's no value, unless the file joins over them.
       const points: { p: Point; i: number }[] = []
       let d = ''

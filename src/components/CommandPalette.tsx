@@ -83,7 +83,6 @@ import {
 import type { ReactNode } from 'react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { commandAvailable, runCommand } from '../App'
-import { focusActiveEditorIfIdle } from '../lib/editorFocus'
 import { usePaletteSourceRev } from '../lib/folderFiles'
 import { KINDS } from '../lib/kinds'
 import { dirname, tildify } from '../lib/platform'
@@ -613,10 +612,8 @@ export function CommandPalette() {
     list.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
   }, [index, shown])
 
-  const pickedRef = useRef(false)
   const pick = (item: PaletteItem | undefined) => {
     if (!item || item.disabled) return
-    pickedRef.current = true
     close()
     // After the palette is gone, so the command's own focus (a find box, a dialog) sticks.
     requestAnimationFrame(() => void item.run())
@@ -639,10 +636,7 @@ export function CommandPalette() {
       e.stopPropagation()
     }
     window.addEventListener('keydown', onKey, true)
-    return () => {
-      window.removeEventListener('keydown', onKey, true)
-      if (!pickedRef.current) focusActiveEditorIfIdle()
-    }
+    return () => window.removeEventListener('keydown', onKey, true)
   }, [])
 
   return (
@@ -676,6 +670,8 @@ export function CommandPalette() {
                   id={`palette-${i}`}
                   type="button"
                   role="option"
+                  // The arrow keys choose, and Enter runs what they chose, so Tab doesn't stop here.
+                  tabIndex={-1}
                   aria-selected={i === index}
                   aria-disabled={item.disabled || undefined}
                   className={`palette-item ${i === index ? 'on' : ''} ${item.disabled ? 'disabled' : ''}`}

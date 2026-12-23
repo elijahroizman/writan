@@ -6,7 +6,7 @@ import { MoreHorizontal } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { OVER, reasonFor, removeShared } from '../collab/shared'
 import { hasOpenModal } from '../lib/editorFocus'
-import { askName, useName } from '../state/name'
+import { askName } from '../state/name'
 import { useSharedWithMe, type SharedDocument } from '../state/sharedWithMe'
 import { cancelWarm, scheduleWarm, warmEditor } from './editorLoader'
 import { Button, IconButton, KindIcon, Modal, PopoverMenu, Spinner } from './ui'
@@ -147,14 +147,6 @@ function why(err: unknown, name: string): string {
   return `Couldn’t reach ${name}’s computer. It may be offline, Writan may be closed there, or ${name} may have stopped sharing.`
 }
 
-/** Moves the focus among the dialog's own buttons, for Tab and Shift+Tab, also from outside it. */
-function tabWithin(dialog: HTMLElement, back: boolean) {
-  const buttons = [...dialog.querySelectorAll('button')].filter((b) => !b.disabled)
-  // -1 while none of them has it: Tab goes to the first, Shift+Tab to the last.
-  const at = buttons.indexOf(document.activeElement as HTMLButtonElement)
-  buttons[back ? (at <= 0 ? buttons.length - 1 : at - 1) : (at + 1) % buttons.length]?.focus()
-}
-
 /** Shown from the click until the document opens in a tab, or why it can't. */
 function Opening({ document: shared, onOpened, onClose }: { document: SharedDocument; onOpened: () => void; onClose: () => void }) {
   const [failed, setFailed] = useState<unknown>(null)
@@ -188,16 +180,6 @@ function Opening({ document: shared, onOpened, onClose }: { document: SharedDocu
   useEffect(() => {
     dialog.current?.focus({ preventScroll: true })
   }, [failed])
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      // The question for their name is over this, and has its own.
-      if (e.key !== 'Tab' || !dialog.current || useName.getState().asking) return
-      e.preventDefault()
-      tabWithin(dialog.current, e.shiftKey)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
   const reason = reasonFor(failed)
   const final = !!reason && (OVER.includes(reason) || reason === 'no-seat')
   return (

@@ -11,6 +11,7 @@ import type { DocKind } from '../lib/kinds'
 import { KINDS } from '../lib/kinds'
 import { LOGO_PATHS, LOGO_SHADES } from '../lib/logo'
 import { keyLabel } from '../lib/keys'
+import { useModalFocus } from '../lib/modalFocus'
 
 /* ───────────────────────── Brand ───────────────────────── */
 
@@ -673,7 +674,8 @@ export function EmptyState({ children }: { children: ReactNode }) {
 /**
  * A dimmed layer over the app holding one panel (`children`): Settings, the setup screen, message
  * boxes, pickers. Clicking the dim area calls `onClose`; Esc does too when `closeOnEscape` is set
- * (leave it off if the panel handles its own keys). `placement: 'top'` sits a picker high up, like
+ * (leave it off if the panel handles its own keys). Tab stays in the front one, and closing it gives
+ * the focus back to what opened it (lib/modalFocus.ts). `placement: 'top'` sits a picker high up, like
  * the command palette; `dim: 'blur'` hides the app almost completely, for the welcome screen.
  * `layer` orders stacked modals: sheet (Settings) < picker < dialog (message boxes).
  */
@@ -694,6 +696,8 @@ export function Modal({
   className?: string
   children: ReactNode
 }) {
+  const backdrop = useRef<HTMLDivElement>(null)
+  useModalFocus(backdrop)
   const close = useRef(onClose)
   close.current = onClose
   useEffect(() => {
@@ -708,8 +712,14 @@ export function Modal({
   }, [closeOnEscape])
   return (
     <div
+      ref={backdrop}
       className={`modal-backdrop modal-${placement} modal-dim-${dim} modal-layer-${layer} ${className}`}
-      onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}
+      onMouseDown={(e) => {
+        if (e.target !== e.currentTarget) return
+        // Or the click would take the focus from what closing gives it back to.
+        e.preventDefault()
+        onClose?.()
+      }}
     >
       {children}
     </div>

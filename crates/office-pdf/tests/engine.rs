@@ -227,6 +227,33 @@ fn radial_gradients_outlines_and_gradient_lines() {
 }
 
 #[test]
+fn dashes_grow_with_the_line_as_on_screen() {
+    // As crates/office-engine/src/html.rs has them, in widths.
+    let presets: [(&str, &[f32]); 11] = [
+        ("dash", &[4., 3.]),
+        ("lgDash", &[8., 3.]),
+        ("dashDot", &[4., 3., 1., 3.]),
+        ("lgDashDot", &[8., 3., 1., 3.]),
+        ("lgDashDotDot", &[8., 3., 1., 3., 1., 3.]),
+        ("dot", &[1., 3.]),
+        ("sysDash", &[3., 1.]),
+        ("sysDot", &[1., 1.]),
+        ("sysDashDot", &[3., 1., 1., 1.]),
+        ("sysDashDotDot", &[3., 1., 1., 1., 1., 1.]),
+        ("dashed", &[3., 2.]),
+    ];
+    let lines = presets.map(|(dash, _)| json!({"t":"line","x1":0,"y1":9,"x2":90,"y2":9,"w":2,"color":"#000","dash":dash}));
+    let bytes = render_document_to_pdf(&doc(vec![page(json!(lines))], json!([])), &HashMap::new(), &fonts()).unwrap();
+    let pdf = loaded(&bytes);
+    let drawn: Vec<Vec<f32>> = ops(&pdf, pdf.get_pages()[&1])
+        .iter()
+        .filter(|o| o.operator == "d")
+        .map(|o| o.operands[0].as_array().unwrap().iter().map(|v| v.as_float().unwrap()).collect())
+        .collect();
+    assert_eq!(drawn, presets.map(|(_, lengths)| lengths.iter().map(|l| l * 2.).collect::<Vec<_>>()));
+}
+
+#[test]
 fn text_in_a_gradient_stays_text() {
     let word = |ink: &str, y: i32| json!({"t":"group","x":10,"y":y,"w":180,"h":40,"ink":[ink, 8],"items":[{"t":"text","x":8,"y":28,"w":0,"s":0,"text":"Words"}]});
     let p = page(json!([
