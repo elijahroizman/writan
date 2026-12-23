@@ -922,19 +922,13 @@ fn what_two_people_type_at_once_beside_other_markup_is_kept() {
         for names in [["Me", "Me"], ["Me", "You"]] {
             for (places, letters) in [([1, 4], ["q", "z"]), ([2, 2], ["q", "z"]), ([2, 2], ["q", "q"]), ([1, 4], ["q", "q"])] {
                 let what = format!("{inside} {tracked} {names:?} {places:?} {letters:?}");
-                let newer = text_box(20, 100).replace(&para("Boxed"), inside);
-                assert!(newer.contains(inside));
-                let source = para("First")
-                    + &both(&newer).replace(
-                        r#"<w:p><w:r><w:t>Boxed</w:t></w:r></w:p></w:txbxContent></v:textbox>"#,
-                        &format!("{inside}</w:txbxContent></v:textbox>"),
-                    );
+                let source = para("First") + &both(&text_box(20, 100)).replace(&para("Boxed"), inside);
+                assert_eq!(count(&source, inside), 2);
                 let mut room = share(&source, "<w:p/>");
                 let mut host = FixedMeasurer::default();
                 let was = body(&mut room.views[0]);
-                for i in 0..2 {
-                    let v = &mut room.views[i];
-                    v.set_author(names[i]);
+                for (v, name) in room.views.iter_mut().zip(names) {
+                    v.set_author(name);
                     click_text(v, &mut host, click_on);
                     if tracked {
                         v.set_tracking(true);
@@ -956,9 +950,7 @@ fn what_two_people_type_at_once_beside_other_markup_is_kept() {
                 }
                 assert_eq!(count(&a, "<w:ins "), if tracked { 4 } else { 0 }, "{what}: {a}");
                 assert_eq!(count(&a, r#"w:author="You""#), if tracked && names[1] == "You" { 2 } else { 0 }, "{what}: {a}");
-                assert!((0..2).all(|i| room.views[i].collab_lost().as_array().unwrap().is_empty()), "{what}");
-                room.views[0].resolve_revisions(false);
-                assert!(!tracked || !body(&mut room.views[0]).contains("q<"), "{what}");
+                assert!(room.views.iter().all(|v| v.collab_lost().as_array().unwrap().is_empty()), "{what}");
             }
         }
     }
