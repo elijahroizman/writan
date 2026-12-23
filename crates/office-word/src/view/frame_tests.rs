@@ -200,7 +200,9 @@ fn random_frames(next: &mut dyn FnMut(u32) -> u32, body: String) -> String {
 
 #[test]
 fn random_documents_with_frames_lay_out_the_same_after_edits_and_cover_nothing() {
-    on_seeds((1..=250u64).flat_map(|s| [(s, false), (s, true)]).collect(), |seed, more| {
+    // (The last ones broke a frame's text in letters after a drop cap, and a row to level its columns.)
+    let seeds = (1..=250u64).chain([4779, 7813]).flat_map(|s| [(s, false), (s, true)]);
+    on_seeds(seeds.collect(), |seed, more| {
         let mut next = random(seed);
         let document = random_document_with(&mut next, more, false, random_frames);
         edits_lay_out_as_opening_does(&mut next, document, (seed, more));
