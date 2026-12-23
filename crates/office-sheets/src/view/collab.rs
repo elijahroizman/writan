@@ -340,7 +340,8 @@ impl SheetsView {
     /// Changes made here that another copy's change to the same cells beat, oldest first:
     /// `[{ id, what, sheet, at, cells, restore, gone?, text? }]`. `what` is `cells` or `sheet` (anything
     /// bigger), `sheet` the sheet's name, `at` the first cell and `cells` how many, and `restore`
-    /// whether [`SheetsView::collab_restore`] can put them back.
+    /// whether [`SheetsView::collab_restore`] can put them back. `text` is what was typed, when the first
+    /// is `gone` or what a formula in them refers to is.
     pub fn collab_lost(&self) -> Value {
         let Some(r) = &self.replica else { return json!([]) };
         let item = |l: &Lost<CStep>| {
@@ -356,6 +357,8 @@ impl SheetsView {
                     let mut out = json!({ "id": l.id, "what": "cells", "sheet": sheet(*i), "at": now.map(|(was, now)| now.unwrap_or(was).to_string()), "cells": count, "restore": self.put_back(l).is_some() });
                     if since.is_some() && matches!(now, Some((_, None))) {
                         out["gone"] = json!(true);
+                        out["text"] = json!(self.typed_text(l));
+                    } else if !l.undo && self.lost_breaks(l, &others) {
                         out["text"] = json!(self.typed_text(l));
                     }
                     out
@@ -373,6 +376,14 @@ impl SheetsView {
             }
         };
         Value::Array(r.lost().map(item).collect())
+    }
+
+    /// Whether a formula a lost change wrote would lose something it refers to where it goes now.
+    fn lost_breaks(&self, lost: &Lost<CStep>, others: &[(bool, &CStep)]) -> bool {
+        lost.steps.iter().any(|step| {
+            let CStep::Cells { sheet, cells } = step else { return false };
+            self.cells_now(*sheet, cells.clone(), others).is_some_and(|(_, now)| breaks(cells, &now))
+        })
     }
 
     /// What a lost change typed in its cells, as copied from them: a tab between cells and a line
@@ -438,6 +449,9 @@ impl SheetsView {
         // Where its sheets are now: sheets added, removed or moved since move them.
         let since = self.replica.as_ref()?.applied_since(lost)?;
         let others: Vec<(bool, &CStep)> = since.iter().map(|s| (false, *s)).collect();
+        if self.lost_breaks(lost, &others) {
+            return None;
+        }
         // What each cell had here last, by sheet: a later step on a cell is the later word.
         let mut mine: Vec<(usize, CellValues)> = Vec::new();
         for step in &lost.steps {
@@ -1096,6 +1110,10 @@ impl SheetsView {
         }
         let mine = if moves.is_empty() { Vec::new() } else { cells.clone() };
         let CStep::Cells { mut cells, .. } = past_all(&moves, CStep::Cells { sheet: from, cells }) else { return None };
+        // Someone deleted what a formula it wrote refers to.
+        if breaks(&mine, &cells) {
+            return None;
+        }
         for (k, (at, old, new)) in cells.iter_mut().enumerate() {
             let live = self.sheets()[sheet].cell(*at).cloned();
             if let Some((from, _, made)) = mine.get(k) {
@@ -1403,18 +1421,17 @@ impl SheetsView {
 
     /// How many references are broken where `step` wrote something, after `shift` if it's been made.
     fn broken(&self, step: &CStep, shift: Option<Shift>) -> usize {
-        let count = |text: &str| text.matches("#REF!").count();
         let sheet = step_sheet(step).and_then(|i| self.sheets().get(i));
         match (step, sheet) {
             (CStep::Cells { sheet: i, cells }, Some(s)) => cells
                 .iter()
                 .filter_map(|c| shift.filter(|by| by.sheet == *i).map_or(Some(c.0), |by| by.cell_after(c.0)))
                 .filter_map(|at| s.cell(at)?.formula.as_deref())
-                .map(|f| count(f))
+                .map(|f| broken_in(f))
                 .sum(),
-            (CStep::SheetMeta { .. }, Some(s)) => s.origin.get().map_or(0, |o| count(&o.to_xml_string())),
-            (CStep::Charts { .. }, Some(s)) => count(&serde_json::to_string(&s.charts).unwrap_or_default()),
-            (CStep::Names { .. }, _) => crate::names(&self.doc).iter().map(|n| count(&n.formula)).sum(),
+            (CStep::SheetMeta { .. }, Some(s)) => s.origin.get().map_or(0, |o| broken_in(&o.to_xml_string())),
+            (CStep::Charts { .. }, Some(s)) => broken_in(&serde_json::to_string(&s.charts).unwrap_or_default()),
+            (CStep::Names { .. }, _) => crate::names(&self.doc).iter().map(|n| broken_in(&n.formula)).sum(),
             _ => 0,
         }
     }
@@ -1593,6 +1610,20 @@ fn past_all(moves: &[Moved], mut step: CStep) -> CStep {
         by.clone().past(&mut step, true);
     }
     step
+}
+
+fn broken_in(text: &str) -> usize {
+    text.matches("#REF!").count()
+}
+
+/// Whether a formula that a change to cells wrote loses something it refers to, between the change
+/// as it was `made` and the same cells where they are `now`.
+fn breaks(made: &[CellChange], now: &[CellChange]) -> bool {
+    fn formula(c: &Option<SheetCell>) -> Option<&str> {
+        c.as_ref()?.formula.as_deref().map(|f| f.as_str())
+    }
+    let broken = |c: &CellChange| formula(&c.2).map_or(0, broken_in);
+    made.iter().zip(now).any(|(made, now)| formula(&made.1) != formula(&made.2) && broken(now) > broken(made))
 }
 
 /// Takes `lines`, a step's own, and someone else's past each other: theirs as it is on the step's
@@ -4607,6 +4638,79 @@ mod tests {
             "{lost}"
         );
         assert_eq!(says(&room.views[1], "B4"), "");
+    }
+
+    #[test]
+    fn a_formula_isnt_left_without_what_someone_deleted() {
+        for (rows, deletion_first) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut room = items();
+            room.views[0].set_input(0, at("E1"), "keep");
+            room.sync();
+            let (typed, stays) = if rows { ("=A3&A5", "A3") } else { ("=B1&E1", "B1") };
+            room.views[0].set_input(0, at(stays), "stays");
+            room.sync();
+            room.views[1].set_input(0, at("C2"), typed);
+            match rows {
+                true => room.views[0].shift_rows(0, 4, -1),
+                false => room.views[0].shift_cols(0, 4, -1),
+            }
+            let order = if deletion_first { [0, 1] } else { [1, 0] };
+            order.into_iter().for_each(|i| room.send(i));
+            room.sync();
+            room.agree();
+            let case = format!("rows {rows}, deletion first {deletion_first}");
+            assert_eq!(says(&room.views[0], "C2"), if deletion_first { "" } else { typed }, "{case}");
+            if !deletion_first {
+                assert_eq!(
+                    (room.views[0].collab_lost()[0]["what"].clone(), room.views[1].collab_lost()),
+                    (json!("sheet"), json!([])),
+                    "{case}"
+                );
+                continue;
+            }
+            // Its author gets the text, also once what was deleted is back: putting it back would break it.
+            let lost = json!([{ "id": 1, "what": "cells", "sheet": "Sheet1", "at": "C2", "cells": 1, "restore": false, "text": typed }]);
+            assert_eq!((room.views[0].collab_lost(), room.views[1].collab_lost()), (json!([]), lost.clone()), "{case}");
+            assert!(room.views[0].undo());
+            room.sync();
+            room.agree();
+            assert_eq!(room.views[1].collab_lost(), lost, "{case}");
+            assert!(!room.views[1].collab_restore(1));
+        }
+    }
+
+    #[test]
+    fn a_formula_broken_before_or_by_the_deletion_alone_takes_a_change() {
+        let mut room = items();
+        room.views[0].set_input(0, at("C1"), "=A5");
+        room.sync();
+        room.views[1].set_input(0, at("C2"), "=#REF!+A4");
+        let cell = Range { start: at("C1"), end: at("C1") };
+        room.views[1].format(0, cell, &FormatPatch { bold: Some(true), ..Default::default() });
+        room.views[0].shift_rows(0, 4, -1);
+        room.send(0);
+        room.sync();
+        room.agree();
+        let v = &room.views[0];
+        assert_eq!((says(v, "C1"), says(v, "C2")), ("=#REF!".into(), "=#REF!+A4".into()));
+        assert!(v.sheets()[0].cell(at("C1")).is_some_and(|c| c.style.is_some()));
+        assert_eq!(room.views[1].collab_lost(), json!([]));
+    }
+
+    #[test]
+    fn a_lost_formula_isnt_put_back_without_what_it_refers_to() {
+        let mut room = items();
+        room.views[0].set_input(0, at("C2"), "theirs");
+        room.views[1].set_input(0, at("C2"), "=A5");
+        room.send(0);
+        room.send(1);
+        room.sync();
+        assert_eq!(room.views[1].collab_lost()[0]["restore"], json!(true));
+        room.views[0].shift_rows(0, 4, -1);
+        room.sync();
+        let lost = room.views[1].collab_lost();
+        assert_eq!((&lost[0]["restore"], &lost[0]["text"]), (&json!(false), &json!("=A5")));
+        assert!(!room.views[1].collab_restore(1));
     }
 
     #[test]
