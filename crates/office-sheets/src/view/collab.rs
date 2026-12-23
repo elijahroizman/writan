@@ -1415,7 +1415,7 @@ impl SheetsView {
 
     /// What others wrote since that deleting rows or columns could break, as places now. `None` when
     /// it's in the rows or columns themselves. Cells they merged there don't stand in its way: they
-    /// hear of those (`takes_along`).
+    /// hear of those (`taken_along`).
     fn theirs_in(&self, shift: Shift, since: &[(bool, &CStep)]) -> Option<Vec<CStep>> {
         let others: Vec<(bool, &CStep)> = since.iter().filter(|(own, _)| !own).copied().collect();
         let mut out = Vec::new();
@@ -2109,14 +2109,14 @@ impl Shared for SheetsView {
     }
 
     /// Merged cells of which it leaves one or none.
-    fn takes_along(&self, arrived: &[&CStep], made: &[CStep], since: &[&CStep]) -> bool {
-        let mut merged = made.iter().filter(|s| matches!(s, CStep::Merges { .. })).peekable();
-        if merged.peek().is_none() || !arrived.iter().any(|s| self.shifts(s)) {
-            return false;
+    fn taken_along(&self, arrived: &[&CStep], made: &[CStep], since: &[&CStep]) -> Vec<CStep> {
+        let mut merged: Vec<CStep> = made.iter().filter(|s| matches!(s, CStep::Merges { .. })).cloned().collect();
+        if merged.is_empty() || !arrived.iter().any(|s| self.shifts(s)) {
+            return Vec::new();
         }
         let since: Vec<(bool, &CStep)> = since.iter().map(|s| (false, *s)).collect();
         let moves = self.moves(&since);
-        merged.any(|step| {
+        merged.retain(|step| {
             let CStep::Merges { sheet, before, after } = past_all(&moves, step.clone()) else { return false };
             arrived.iter().any(|by| {
                 let was = match by {
@@ -2131,7 +2131,8 @@ impl Shared for SheetsView {
                     matches!(past_all(&Moved::of(by), one), CStep::Merges { after, .. } if after.is_empty())
                 })
             })
-        })
+        });
+        merged
     }
 
     fn send_step(&self, step: &CStep) -> Value {
@@ -4163,8 +4164,9 @@ mod tests {
             Range { start: turn(r.start), end: turn(r.end) }
         };
         for (merged, written, (from, n), left) in cases {
-            for (rows, merge_first) in [(true, true), (true, false), (false, true), (false, false)] {
-                let case = format!("{merged} {written:?} without {} from {from}, rows {rows}, merge first {merge_first}", -n);
+            // The deletion goes first, second, or after the merge came while it waited.
+            for (rows, order) in [true, false].into_iter().flat_map(|rows| ["first", "second", "waited"].map(|o| (rows, o))) {
+                let case = format!("{merged} {written:?} without {} from {from}, rows {rows}, deletion {order}", -n);
                 let mut room = items();
                 room.views[1].set_input(0, at("H8"), "end");
                 for cell in written {
@@ -4176,8 +4178,13 @@ mod tests {
                     true => room.views[0].shift_rows(0, from, n),
                     false => room.views[0].shift_cols(0, from, n),
                 }
-                let order = if merge_first { [1, 0] } else { [0, 1] };
-                order.into_iter().for_each(|i| room.send(i));
+                if order != "first" {
+                    room.send(1);
+                }
+                if order == "waited" {
+                    room.deliver();
+                }
+                room.send(0);
                 room.sync();
                 room.agree();
                 let left: Vec<Range> = left.map(|r| turned(r, rows)).into_iter().collect();
