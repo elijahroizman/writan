@@ -383,6 +383,8 @@ pub struct Sheet {
     known: Vec<InWay>,
     /// Blocks that go on the next page: what floats from them pushed them there.
     stop: Vec<usize>,
+    /// Those of them that go there however often the page is filled.
+    stopped: Vec<usize>,
     /// Blocks, and lines of them, that don't go in a column before the one at this left edge.
     pins: Vec<((usize, usize), f64)>,
     /// Tables that float from here but start in the next column, for want of room.
@@ -421,6 +423,11 @@ pub struct Sheet {
     /// theirs to be clear of the text before them.
     kept: Vec<Gap>,
     lower: Vec<(usize, f64)>,
+    /// Drawings the text before them makes room for, where they were last: their paragraph starts low enough for them to
+    /// be there again. With how often each has moved further.
+    held: Vec<(InWay, usize)>,
+    /// Those that went back and forth all the same.
+    unheld: Vec<Key>,
     /// How often one of those was added.
     pub(super) rounds: usize,
 }
@@ -495,7 +502,9 @@ const MOST_MOVES: usize = 2;
 /// The places kept clear of what doesn't stay where it is.
 const KEPT: Key = (usize::MAX, 2);
 
-/// How often a page is filled again to keep more places clear.
+/// How often a drawing the text makes room for can move further, and how often a page is filled again to keep more
+/// places clear.
+const MOST_HELD: usize = 6;
 const MOST_KEPT: usize = 48;
 
 /// How often a paragraph and its drawings on the page are placed again for each other.
@@ -888,7 +897,9 @@ impl UnitStream {
         (s.placed, s.known, s.stop, s.others, s.low) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         (s.paper, s.tries, s.notes, s.again, s.later, s.read) = (paper, 0, 0.0, false, Vec::new(), 0);
         s.pins.clear();
-        (s.kept, s.lower, s.rounds) = (Vec::new(), Vec::new(), 0);
+        s.stopped.clear();
+        s.unheld.clear();
+        (s.kept, s.lower, s.held, s.rounds) = (Vec::new(), Vec::new(), Vec::new(), 0);
         for (k, w) in inherited.iter().map(|w| (0, w)).chain(later.iter().map(|w| (1, w))) {
             let gaps = match w.across {
                 Some(across) => {
@@ -907,7 +918,7 @@ impl UnitStream {
     /// Fills the page again, with what's known of it now.
     pub(super) fn fill_again(&mut self) {
         let Some(s) = &mut self.sheet else { return };
-        s.placed = s.known.clone();
+        s.placed = s.known.iter().chain(s.held.iter().map(|h| &h.0)).cloned().collect();
         if !s.kept.is_empty() {
             s.placed.push(InWay { key: KEPT, line: 0, gaps: s.kept.clone(), across: None, fixed: true, moves: 0, from: 0.0 });
         }
@@ -1098,40 +1109,16 @@ impl UnitStream {
         match &mut blocks[b] {
             BlockBox::Para(_) => self.own_drawings(&blocks[b], b, line, from),
             BlockBox::Table(t) if t.anchor.is_none() => {
-                // Its next row goes below what's in its way.
-                let least = self.units.get(sub).map_or(0.0, |u| u.bottom - u.top).min(column.bottom - column.top);
-                let across = t.across_at(self.units.get(sub).map_or(0.0, |u| u.top - t.y + 0.02));
-                let clear = |mut y: f64, height: f64| {
-                    while let Some(g) = s.gaps.iter().find(|g| g.meets(across, (y, (y + height).min(column.bottom)))) {
-                        y = g.y.1;
-                    }
-                    y
-                };
-                let to = clear(column.top, self.units.get(sub).map_or(0.0, |u| u.bottom - u.top));
-                let to = if to + least.min(48.0) > column.bottom { below(&s.gaps, across, column.top, least.min(48.0)) } else { to };
                 // (The column can start further down than it ended in the one before.)
-                let at = self.units.get(sub).map_or(column.top, |u| u.top);
-                if to > at + 1e-6 {
-                    t.move_rest(self.units[sub].row.unwrap_or(0), at - t.y, to - t.y);
-                }
-                // And so do those after it.
-                for r in self.units.get(sub).and_then(|u| u.row).map_or(t.rows.len(), |r| r + 1)..t.rows.len() {
-                    let at = t.y + t.rows[r].y;
-                    if at > column.bottom {
-                        break;
-                    }
-                    let to = clear(at, t.rows[r].height);
-                    if to > at + 1e-6 {
-                        t.move_rest(r, at - t.y, to - t.y);
-                    }
-                }
+                let from = self.units.get(sub).map_or(column.top, |u| u.top) - t.y;
+                floats::clear_rows(t, from, column.top, column.bottom, &s.gaps);
             }
             BlockBox::Preview { y, flow, across, parted, .. } => {
                 let at = self.units.get(sub).map_or(column.top, |u| u.top);
                 let clear = s.gaps.iter().all(|g| !g.meets((0.0, column.width), (column.top, *y + flow.height)));
                 if *parted || !clear || (*across - column.width).abs() > 0.01 || (column.top - at).abs() > 0.01 {
                     let gaps: Vec<Gap> = s.gaps.iter().map(|g| g.down(-*y)).collect();
-                    let across = Across { width: column.width, x: 0.0, most: s.right - column.x, larger };
+                    let across = Across { width: column.width, x: 0.0, most: s.right - column.x, larger, bottom: column.bottom - *y };
                     if let Some(BlockBox::Preview { flow: next, .. }) = next.as_deref() {
                         floats::go_on_in(&mut ctx, cache, flow, next, (at - *y, column.top - *y), &across, &gaps);
                     }
@@ -1526,6 +1513,13 @@ impl UnitStream {
         let Some(s) = &mut self.sheet else { return };
         let c = s.column;
         let What { gaps, across, fixed } = what;
+        if s.held.iter().any(|h| h.0.key == key) {
+            // (Whether that's where the text made room is seen once the page is full.)
+            s.placed.retain(|w| w.key != key);
+            s.placed.push(InWay { key, line, gaps, across, fixed, moves: 0, from: c.x });
+            s.gaps = s.placed.iter().flat_map(|w| &w.gaps).map(|g| c.gap(g)).collect();
+            return;
+        }
         let known = s.known.iter().position(|w| w.key == key);
         let moves = known.map_or(0, |i| s.known[i].moves + 1);
         if let Some(w) = known.map(|i| &mut s.known[i]).filter(|w| same_gaps(&w.gaps, &gaps)) {
@@ -1572,7 +1566,7 @@ impl UnitStream {
         if let Some(cut) = cut {
             // (`known` stays, to see whether it's still so at the page's end.)
             let here = |key: Key, line: usize| (key.0, line) < cut || key.0 == usize::MAX;
-            s.placed.retain(|w| here(w.key, w.line) || s.known.iter().any(|k| k.key == w.key));
+            s.placed.retain(|w| here(w.key, w.line) || s.known.iter().chain(s.held.iter().map(|h| &h.0)).any(|k| k.key == w.key));
             s.going.retain(|g| g.block < cut.0);
         }
         let c = s.column;
@@ -1591,8 +1585,26 @@ impl UnitStream {
     pub(super) fn covers(&mut self, si: usize, lines: &[Line]) -> bool {
         let Some(s) = self.sheet.as_mut().filter(|s| s.rounds < MOST_KEPT) else { return false };
         let (mut kept, mut lower) = (Vec::new(), Vec::<(usize, f64)>::new());
+        let mut start = |k: usize, by: f64| match lower.iter_mut().find(|l| l.0 == k) {
+            Some(l) => l.1 = l.1.max(by),
+            None => lower.push((k, by)),
+        };
+        let (mut hold, mut changed) = (Vec::<InWay>::new(), false);
         for w in s.placed.iter().filter(|w| w.across.is_some()) {
             let k = w.key.0;
+            let top = |w: &InWay| w.gaps.iter().map(|g| g.y.0).fold(f64::MAX, f64::min);
+            if let Some((was, _)) = s.held.iter().find(|h| h.0.key == w.key) {
+                let by = top(was) - top(w);
+                let moved: Vec<Gap> = w.gaps.iter().map(|g| g.down(by)).collect();
+                if by > 0.5 && same_gaps(&moved, &was.gaps) {
+                    start(k, by);
+                    continue;
+                }
+                if !same_gaps(&w.gaps, &was.gaps) {
+                    hold.push(w.clone());
+                    continue;
+                }
+            }
             // (It can be on the page without its text.)
             let own = |l: &&Line| l.section == si;
             let anchor = lines.iter().filter(own).find(|l| (l.block, l.line) >= (k, w.line)).or_else(|| lines.iter().rfind(own));
@@ -1605,20 +1617,36 @@ impl UnitStream {
                         // (That's for the section before to keep clear of.)
                     } else if before || !w.fixed && l.block < k && Some(l.column) == column {
                         // (It would go down with that text, over and over.)
-                        let by = l.at.y.1 - g.y.0;
-                        match lower.iter_mut().find(|l| l.0 == k) {
-                            Some(l) => l.1 = l.1.max(by),
-                            None => lower.push((k, by)),
-                        }
+                        start(k, l.at.y.1 - g.y.0);
+                    } else if !w.fixed && l.block < k && !s.unheld.contains(&w.key) {
+                        hold.push(w.clone());
                     } else {
                         kept.push(*g);
                     }
                 }
             }
         }
+        for w in hold {
+            match s.held.iter().position(|h| h.0.key == w.key) {
+                // It goes back and forth all the same: the text stays clear of both places.
+                Some(i) if s.held[i].1 >= MOST_HELD => {
+                    let (was, _) = s.held.swap_remove(i);
+                    s.unheld.push(w.key);
+                    kept.extend(was.gaps.into_iter().chain(w.gaps));
+                }
+                Some(i) => {
+                    s.held[i] = (w, s.held[i].1 + 1);
+                    changed = true;
+                }
+                None => {
+                    s.held.push((w, 0));
+                    changed = true;
+                }
+            }
+        }
         kept.retain(|g| !s.kept.contains(g));
         kept.dedup();
-        if kept.is_empty() && lower.is_empty() {
+        if kept.is_empty() && lower.is_empty() && !changed {
             return false;
         }
         s.kept.extend(kept);
@@ -1630,7 +1658,7 @@ impl UnitStream {
         }
         // (What's in the way from other sections is known from the start.)
         s.known.retain(|w| w.key.0 == usize::MAX);
-        s.stop.clear();
+        s.stop = s.stopped.clone();
         s.pins.clear();
         s.later.clear();
         (s.tries, s.rounds) = (0, s.rounds + 1);
@@ -1655,6 +1683,14 @@ impl UnitStream {
         let blocks: Vec<usize> = s.known.iter().filter(|w| gone(w)).map(|w| w.key.0).collect();
         s.known.retain(|w| !gone(w));
         s.placed.retain(|w| !gone(w));
+        let held: Vec<usize> = s.held.iter().filter(|h| gone(&h.0)).map(|h| h.0.key.0).collect();
+        s.held.retain(|h| !gone(&h.0));
+        if !held.is_empty() {
+            // It's on the next page now, and no text has to make room for it here.
+            s.stopped.extend(held);
+            s.stop.extend(&s.stopped);
+            return true;
+        }
         if blocks.is_empty() || s.tries >= MOST_TRIES + 2 {
             return false;
         }

@@ -1825,8 +1825,12 @@ fn random_documents_with_boxes_on_the_page_cover_nothing() {
     // or that its paragraph's own box went down along with; a box that was taken to the next page still in the
     // way on this one, or that took its section along page after page; and one between two columns.)
     let caps = [(13902, true), (13564, false), (19804, true), (17550, true), (52551, true), (60327, true), (67576, true)];
+    // (And these had text under a box: rows of a table that goes on, its repeated heading, a drop cap, the section
+    // above, a line in the column before, a box between two columns over a wider section, and after an edit there.)
+    let text = [(1069, true), (1281, true), (1376, true), (1482, true), (1606, false), (2137, false), (2165, true), (2409, false)];
+    let more_text = [(1292, true), (2620, false), (4820, false), (5020, true), (5799, true), (6959, false), (17667, false)];
     let boxes = [(7307, false), (19226, false), (44273, false), (46160, false), (60108, false), (31462, true), (56538, true)];
-    let seeds = (1..=300u64).flat_map(|s| [(s, false), (s, true)]).chain(caps).chain(boxes);
+    let seeds = (1..=300u64).flat_map(|s| [(s, false), (s, true)]).chain(caps).chain(boxes).chain(text).chain(more_text);
     on_seeds(seeds.collect(), |seed, more| {
         let mut next = random(seed);
         let (bytes, paras) = random_document(&mut next, more, true);
@@ -1892,4 +1896,25 @@ fn an_edit_beside_what_floats_levels_columns_as_opening_does() {
     let typed = parts(&v);
     v.layout_full(&mut host);
     assert_eq!(typed, parts(&v));
+}
+
+#[test]
+fn tables_and_text_in_content_controls_are_never_under_a_box() {
+    on_seeds((1..=150u64).flat_map(|s| [(s, false), (s, true)]).chain([(504, true), (636, true)]).collect(), |seed, more| {
+        let mut next = random(seed);
+        // Every table in the text, and some text after it, in one.
+        let (bytes, _) = random_document_with(&mut next, more, true, |_, body| {
+            let text = "<w:p><w:r><w:t>words in a control here</w:t></w:r></w:p>".repeat(3);
+            let mut parts = body.split("<w:tbl><w:tblPr/>");
+            let mut out = parts.next().unwrap().to_string();
+            for part in parts {
+                let (table, rest) = part.split_once("</w:tbl>").unwrap();
+                out += &format!("<w:sdt><w:sdtContent><w:tbl><w:tblPr/>{table}</w:tbl>{text}</w:sdtContent></w:sdt>{rest}");
+            }
+            out
+        });
+        let (mut v, mut host) = laid_out(&with_boxes_on_the_page(&bytes, &mut next));
+        let covered = under_boxes(&mut v, &mut host).into_iter().find(|u| u.0 == "text");
+        assert_eq!(covered, None, "seed {seed}, {more}");
+    });
 }
