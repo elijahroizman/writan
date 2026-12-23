@@ -53,6 +53,19 @@ function buildPdf() {
 mkdirSync(TMP, { recursive: true })
 const FILE = join(TMP, 'form-save.pdf')
 writeFileSync(FILE, buildPdf())
+const HOST = join(TMP, 'form-host.pdf')
+{
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>']
+  let out = '%PDF-1.7\n'
+  const offsets = objects.map((body, i) => {
+    const at = out.length
+    out += `${i + 1} 0 obj\n${body}\nendobj\n`
+    return at
+  })
+  const xref = out.length
+  out += `xref\n0 4\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  writeFileSync(HOST, out, 'latin1')
+}
 const { browser, page, logs } = await launch({ tauri: true, viewport: { width: 1200, height: 900 } })
 
 /** Show both pages, fill in the first page's `fill` field if asked, and at once have the engine save or flatten. */
@@ -105,6 +118,31 @@ try {
   const flat = [...objects(await save('flatten')).values()].map((o) => o.data ?? '').join('\n')
   for (const [answer, times] of [['Zq7', 4], ['Answer', 1], ['Square', 1]]) assert.equal(flat.split(`(${answer})`).length - 1, times, `“${answer}” in the flattened copy`)
   console.log('PASS: a flattened copy has every answer')
+
+  // The same form inserted into another PDF: its fields join the document's form only when it's
+  // saved, and "Name" must still show its new answer on both pages, also when saved right away.
+  await open(page, HOST)
+  await page.waitForSelector('.view[data-active="true"] .page[data-page-number="1"] canvas', { timeout: 20_000 })
+  const inserted = Buffer.from(
+    await page.evaluate(async (bytes) => {
+      const engine = [...window.__pdfEngines].at(-1)
+      await engine.call('insertPdf', [1, new Uint8Array(bytes).buffer, ''])
+      const keys = (await engine.call('rotate', [[], 0])).map((p) => p.key)
+      const annots = []
+      for (const key of keys) {
+        await engine.call('render', [key, 1, null])
+        annots.push(await engine.call('annotations', [key]))
+      }
+      await engine.call('setField', [keys[1], annots[1].find((a) => a.field?.name === 'Name').raw, { text: 'Zq7' }])
+      return [...new Uint8Array(await engine.call('save', []))]
+    }, [...buildPdf()]),
+  ).toString('latin1')
+  const all = objects(inserted)
+  const name = [...all].find(([, o]) => /\/T\(Name\)/.test(o.dict))?.[0]
+  const kids = [...all].filter(([, o]) => /\/Subtype\/Widget/.test(o.dict) && new RegExp(`/Parent ${name} 0 R`).test(o.dict)).map(([num]) => num)
+  const drawings = drawn(inserted)
+  assert.deepEqual(kids.map((k) => drawings[k] ?? 'no drawing'), ['Zq7', 'Zq7'], 'an inserted field shows its answer on both its pages')
+  console.log('PASS: an inserted form’s field shows its answer on every page')
 } finally {
   await done(browser, logs)
 }

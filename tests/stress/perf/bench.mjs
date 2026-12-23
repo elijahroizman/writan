@@ -1980,6 +1980,44 @@ try {
     const mainThread = summarizeMainThread({ actions: actionsMT })
     console.log(JSON.stringify({ type, file, appMs, pages: count, saveMs, ...output, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'pdf-form-save') {
+    // Opens a form that keeps its small objects in object streams, as most PDFs written since 2005
+    // do, fills in a field, deletes a page and saves. The saved size shows whether the save keeps
+    // them packed, and the time covers taking the deleted page's fields and bookmarks out.
+    const file = target ?? `${root}generated/form-objects.pdf`
+    await page.evaluate(() => {
+      const s = window.__workspace.useWorkspace.getState()
+      if (!s.rightOpen.pdf) s.toggleRight('pdf')
+    })
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .page[data-page-number="1"][data-loaded="true"] canvas.page-base', { timeout: 60000 })
+    await resetProbe(page)
+    const field = page.locator('.view[data-active="true"] .page[data-page-number="1"] input.form-field:not([readonly])').first()
+    // Notes and links sit over some fields, so the field is focused rather than clicked.
+    await field.focus()
+    await page.keyboard.type('Filled in by the benchmark')
+    await page.keyboard.press('Tab')
+    await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs.find((t) => t.id === window.__workspace.useWorkspace.getState().activeId)?.dirty, null, { timeout: 15000 })
+    const thumb = page.locator('.view[data-active="true"] .thumb[data-page="2"]')
+    await thumb.waitFor({ timeout: 15000 })
+    await thumb.click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Delete page' }).click()
+    await page.waitForFunction(() => !document.querySelector('.view[data-active="true"] .thumb[data-page="80"]'), null, { timeout: 15000 })
+    const saveMs = await page.evaluate(async () => {
+      const start = performance.now()
+      const ok = await window.__workspace.useWorkspace.getState().save()
+      if (!ok || !window.__fake.writes.length) throw Error('PDF save failed')
+      return performance.now() - start
+    })
+    const actionsMT = await finishProbe(page)
+    const output = await page.evaluate(() => {
+      const f = window.__fake
+      const saved = f.files.get(f.writes.at(-1).path)
+      return { outputBytes: saved.length, objectStreams: (new TextDecoder('latin1').decode(saved).match(/\/Type\/ObjStm\b/g) ?? []).length }
+    })
+    const mainThread = summarizeMainThread({ actions: actionsMT })
+    console.log(JSON.stringify({ type, file, appMs, saveMs, ...output, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
   } else if (type === 'pdf-grid') {
     const file = `${root}generated/dense-grid.pdf`
     const start = performance.now()
