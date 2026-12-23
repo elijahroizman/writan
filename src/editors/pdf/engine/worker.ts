@@ -18,13 +18,14 @@ import { pagesRemoved } from './pages'
 import { recoverFile } from './recover'
 import { Priority, WESTERN } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
-import { attachedFile, hasLayers, HIDDEN_KEY, hideLayers, keepLayers, LayeredFile, openReader, readLayers, States } from './layers'
-import { adoptFields, ALIAS, dropXfa, find, JOIN, joinFields, parse, prepareImport } from './relink'
+import { COPY_KEYS, LayerCopies, layersOn, LiveObjects, newLayers, type NewLayer, type Objects } from './layerCopies'
+import { attachedFile, hasLayers, HIDDEN_KEY, hideLayers, keepLayers, LAYER_KEYS, LayeredFile, openReader, readLayers, States, type Source } from './layers'
+import { adoptFields, ALIAS, dropXfa, find, JOIN, joinFields, ownResources, parse, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { readPdfDate } from '../notes'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
 import liberationSansUrl from '../../../engine/fonts/pdf/LiberationSans-Regular.ttf?url'
-import { fontKey, scanFonts, unreadable, type FontScan } from './fontScan'
+import { fontKey, isDict, scanFonts, unreadable, type FontScan } from './fontScan'
 import { byCode, glyphFonts, joinedSides, lastSection, otherFonts, withFonts, withoutFonts, type Placed, type Undo } from './otherScripts'
 import type { Annot, Api, AttachedFile, Band, Bitmap, Boot, Box, DocMeta, Field, FontAnswer, FontAsk, FontWant, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Layer, Layers, MarkRef, Match, Method, NewReply, NoteText, OpenResult, OutlineItem, PageInfo, PageLayout, PageFont, PageTextStats, RemovedMarks, Request, Response, TextBox, TextDrawing, UndrawnText } from './protocol'
 
@@ -63,7 +64,7 @@ let doc: PdfDocumentObject | null = null
 let trashDoc = 0
 let nextToken = 1
 /** `annots`: the object numbers of each page's annotations, by their place. */
-const deletedPages = new Map<number, { at: number[]; trashIndices: number[]; nums: number[]; annots: number[][]; popups: [popup: number, mark: number][][] }>()
+const deletedPages = new Map<number, { at: number[]; trashIndices: number[]; nums: number[]; annots: number[][]; popups: [popup: number, mark: number][][]; layers: number[][] | null }>()
 const removedAnnots = new Map<number, { page: number; annot: PdfAnnotationObject; appearance: ArrayBuffer | null }>()
 
 const ctx = () => {
@@ -565,6 +566,8 @@ function watchFonts() {
  * only a rollover or down drawing isn't here: taking the normal one out would take those too.
  */
 const undrawn = new Map<number, Set<number>>()
+/** The keys of the pages used since settleDrawings last ran: only on those can PDFium have made drawings. A form can have thousands of fields. */
+const toSettle = new Set<number>()
 /**
  * Stands for an object number of an annotation kept in the page's list itself, which has none until
  * PDFium makes it an object: its place there, as a negative number. Places don't change, since what's
@@ -605,6 +608,7 @@ function eachAnnot(index: number, fn: (annot: number, num: number, place: number
 /** Have every page looked at for annotations without a drawing before PDFium first uses it. */
 function watchPages() {
   undrawn.clear()
+  toSettle.clear()
   noOverlay.clear()
   insertedParents.clear()
   insertedFieldPages.clear()
@@ -616,6 +620,7 @@ function watchPages() {
   c.acquirePage = (index) => {
     const p = doc?.pages[index]
     const key = p && info(p).key
+    if (key !== undefined) toSettle.add(key)
     if (key !== undefined && !undrawn.has(key)) {
       const plain = new Set<number>()
       const bare = new Set<number>()
@@ -667,10 +672,11 @@ function settleDrawings() {
   const form = formInfo && mod.PDFiumExt_InitFormFillEnvironment(ctx().docPtr, formInfo)
   try {
     if (toRedraw.size) redrawFilled(form)
-    for (const [key, nums] of undrawn) {
+    for (const key of toSettle) {
       const index = byKey.get(key)
+      const nums = undrawn.get(key)
       const bare = noOverlay.get(key)
-      if (index === undefined || (!nums.size && !bare)) continue
+      if (index === undefined || (!nums?.size && !bare)) continue
       eachAnnot(index, (annot, num, place) => {
         if (noted(bare, num, place) && mod.FPDFAnnot_HasKey(annot, OVERLAY)) mod.EPDFAnnot_SetLinkedAnnot(annot, OVERLAY, 0)
         if (!noted(nums, num, place)) return
@@ -682,6 +688,7 @@ function settleDrawings() {
         if (mod.FPDFAnnot_HasKey(annot, MADE_KEY)) mod.EPDFAnnot_SetLinkedAnnot(annot, MADE_KEY, 0)
       })
     }
+    toSettle.clear()
   } finally {
     if (formInfo) {
       mod.PDFiumExt_ExitFormFillEnvironment(form)
@@ -1068,7 +1075,55 @@ async function layers(): Promise<Layer[]> {
   const file = fileBytesNow()
   const pdf = file && (await reader(file, openPassword))
   if (!pdf) throw new Error('Couldn’t read the layers of this PDF.')
-  return readLayers(pdf)
+  return [...(await readLayers(pdf)), ...copies.joined(onPages).map(([id, layer]) => ({ id, ...layer }))]
+}
+
+/** Whether there's a layer to switch: the file's, or an inserted page's. */
+const anyLayers = async () => (await isLayered()) || [...copies.added.keys()].some(onPages)
+
+/** The layers of copied pages (layerCopies.ts), and which layers are on each such page, by its key. */
+let copies = new LayerCopies()
+const copiedLayers = new Map<number, Set<number>>()
+/** Whether a page that's there has this layer. */
+const onPages = (id: number) => [...copiedLayers].some(([key, ids]) => byKey.has(key) && ids.has(id))
+
+/** The open document's objects as they are now. */
+async function liveObjects(): Promise<(Objects & Source) | null> {
+  const file = fileBytesNow()
+  const pdf = file && (await openReader(file, inflate, openPassword, COPY_KEYS).catch(() => null))
+  if (!pdf) return openReader(savedCopy(), inflate, '', COPY_KEYS)
+  const added = changesSaved(pdf.b.length)
+  // PDFium's memory can have moved meanwhile.
+  pdf.use(fileBytesNow()!)
+  return new LiveObjects(pdf, added, [...LAYER_KEYS, ...COPY_KEYS])
+}
+
+/** The layers on pages that are about to be copied or deleted, for `matchLayers`. Null when the document has none. `written`: the copy is made from what's written (layersOn). */
+async function pageLayers(indices: number[], written = false): Promise<number[][] | null> {
+  if (!(copies.any || (await isLayered()))) return null
+  const pdf = await liveObjects()
+  if (!pdf) return null
+  const out: number[][] = []
+  for (const i of indices) {
+    pdf.another()
+    out.push((await layersOn(pdf, mod.EPDFDoc_GetPageObjectNumberByIndex(ctx().docPtr, i), written)).layers)
+  }
+  return out
+}
+
+/** Finds which layers the layers of new pages are copies of: `sources` has those of the pages they were made from. */
+async function matchLayers(indices: number[], sources: number[][] | null) {
+  if (!sources?.some((ids) => ids.length)) return
+  const pdf = await liveObjects()
+  if (!pdf) return
+  // Saving adds to the list, but the open document's stays as it is.
+  copies.listed ??= new Set((await States.read(pdf))?.groups)
+  for (const [i, index] of indices.entries()) {
+    const key = info(doc!.pages[index]).key
+    pdf.another()
+    const copy = await layersOn(pdf, key)
+    if (sources[i].length && copies.match(copy, sources[i])) copiedLayers.set(key, new Set(sources[i].map((id) => copies.original(id))))
+  }
 }
 
 /**
@@ -1162,11 +1217,19 @@ async function switchedView(changes: Layers) {
   // PDFium leaves out what's before the header.
   const make = (added: Uint8Array) => {
     pdf!.use(fileBytesNow()!)
-    return LayeredFile.make(pdf!, added, changes)
+    return LayeredFile.make(pdf!, added, all)
   }
+  const open = pdf && (await States.read(pdf))
+  // Only what's a layer in this document: its state is written over the object with that number.
+  const known = new Set([...(open?.groups ?? []), ...copies.added.keys(), ...copies.of.keys()])
+  let all: Layers = Object.fromEntries(Object.entries(changes).filter(([id]) => known.has(Number(id))))
+  // Copies of layers show as the layers do.
+  if (copies.any) all = await copies.states(all, async (id) => (await open?.layer(id)) ?? true)
+  let added = pdf && edits ? changesSaved(pdf.b.length) : new Uint8Array()
+  let file = pdf && (await make(added))
   // A file whose table is broken gets a whole one from PDFium, so that's asked for without edits too.
-  const file = pdf && ((edits ? null : await make(new Uint8Array())) ?? (await make(changesSaved(pdf.b.length))))
-  const states = pdf && (await States.read(pdf, changes))
+  if (pdf && !file && !edits) file = await make((added = changesSaved(pdf.b.length)))
+  const states = pdf && (await States.read(copies.any ? new LiveObjects(pdf, added, LAYER_KEYS) : pdf, all, [...copies.added.keys()]))
   const opened = (file && openLayered(file)) ?? (await openStates(changes))
   view = { changes: key, edits, docPtr: opened.docPtr, states, pages: new Map(), close: opened.close }
   return view
@@ -1174,7 +1237,7 @@ async function switchedView(changes: Layers) {
 
 /** For a file that can't be read here though PDFium opens it: a whole copy with the states in it. */
 async function openStates(changes: Layers) {
-  const copy = savedCopy()
+  const copy = copies.place(savedCopy(), onPages)
   const pdf = await reader(copy, '')
   return openSource(pdf ? await keepLayers(copy, pdf, changes) : copy, '')
 }
@@ -1393,7 +1456,7 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
   let sy = height / r.h
   // A page that's one photo (a scan) is a picture: a dark page leaves it as it is.
   const changed = !!layerChanges && Object.keys(layerChanges).length > 0
-  const switched = changed ? layerChanges : layered === 'yes' && hasLayeredMarks(key, p.index) ? {} : null
+  const switched = changed ? layerChanges : copiedLayers.has(key) || (layered !== 'no' && hasLayeredMarks(key, p.index) && (await isLayered())) ? {} : null
   const photo = switched ? null : await drawnPhoto(key, p, width, height, [sx, 0, 0, sy, -sx * r.x, -sy * r.y])
   if (photo) return { width, height, photo: true, bands: [{ y: 0, height, image: photo.transferToImageBitmap() }] }
   const pc = switched ? await viewPage(switched, p.index) : ownPage(p.index)
@@ -3293,7 +3356,7 @@ function ownNames<T>(copy: () => T): T {
 function writtenDocument(): Uint8Array {
   const bytes = ownNames(() => saveDocument(ctx().docPtr))
   if (marksRemoved) dropRemoved(bytes)
-  return fieldsRestored ? adoptFields(bytes) : bytes
+  return copies.place(fieldsRestored ? adoptFields(bytes) : bytes, onPages)
 }
 
 /** Set an annotation's string entry, or take the entry out. */
@@ -3984,17 +4047,31 @@ function move(key: number, to: number) {
  * Copy a page after itself. Its form fields are fields of their own, with names the form doesn't use
  * yet: `names`, or ones chosen here, which come back for the journal, so that a replay gives the same.
  */
-function duplicate(key: number, names?: Record<string, string>): { pages: PageInfo[]; names: Record<string, string> } {
+async function duplicate(key: number, names?: Record<string, string>): Promise<{ pages: PageInfo[]; names: Record<string, string> }> {
   const index = indexOf(key)
+  const layers = await pageLayers([index], hasParents(index))
+  const copy = copyPage(index, names)
+  await matchLayers([index + 1], layers)
+  return copy
+}
+
+/** Whether a field on a page has one above it. */
+function hasParents(index: number): boolean {
+  let parents = false
+  eachAnnot(index, (annot) => {
+    if (mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.WIDGET && mod.FPDFAnnot_HasKey(annot, 'Parent')) parents = true
+  })
+  return parents
+}
+
+function copyPage(index: number, names?: Record<string, string>): { pages: PageInfo[]; names: Record<string, string> } {
   const docPtr = ctx().docPtr
   picturesAdded = true
   let fields = false
-  let parents = false
   eachAnnot(index, (annot) => {
-    if (mod.FPDFAnnot_GetSubtype(annot) !== PdfAnnotationSubtype.WIDGET) return
-    fields = true
-    if (mod.FPDFAnnot_HasKey(annot, 'Parent')) parents = true
+    if (mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.WIDGET) fields = true
   })
+  const parents = hasParents(index)
   if (parents) numberMarks(index)
   settleDrawings()
   if (parents) {
@@ -4277,9 +4354,47 @@ function importPages(destPtr: number, bytes: Uint8Array, password: string, at: n
   }
 }
 
-function insertPdf(at: number, bytes: ArrayBuffer, password = '') {
+async function insertPdf(at: number, bytes: ArrayBuffer, password = '') {
+  const source = await sourceLayers(bytes, password)
   const count = importPages(ctx().docPtr, new Uint8Array(bytes), password, at, { join: true })
-  return { pages: readPages(), count }
+  const pages = readPages()
+  await joinLayers(at, source)
+  return { pages, count }
+}
+
+/** The layers on each page of a PDF that's about to be inserted, and the ones it lists. Null when it has none. */
+async function sourceLayers(bytes: ArrayBuffer, password: string): Promise<{ pages: number[][]; list: Map<number, NewLayer> } | null> {
+  const pdf = await openReader(new Uint8Array(bytes), inflate, password, COPY_KEYS).catch(() => null)
+  const list = pdf ? await readLayers(pdf, Infinity) : []
+  if (!pdf || !list.length) return null
+  const src = openSource(new Uint8Array(bytes), password)
+  let nums: number[]
+  try {
+    nums = Array.from({ length: mod.FPDF_GetPageCount(src.docPtr) }, (_, i) => mod.EPDFDoc_GetPageObjectNumberByIndex(src.docPtr, i))
+  } finally {
+    src.close()
+  }
+  const pages: number[][] = []
+  for (const num of nums) {
+    pdf.another()
+    pages.push((await layersOn(pdf, num)).layers)
+  }
+  return { pages, list: newLayers(list) }
+}
+
+/** Has the layers of the pages inserted at `at` join the document's. */
+async function joinLayers(at: number, source: Awaited<ReturnType<typeof sourceLayers>>) {
+  if (!source?.pages.some((ids) => ids.length)) return
+  const pdf = await liveObjects()
+  if (!pdf) return
+  const known = new Map<number, number>()
+  const from = Math.max(-1, ...[...copies.added.values()].map((l) => l.place)) + 1
+  for (const [i, ids] of source.pages.entries()) {
+    const key = info(doc!.pages[at + i]).key
+    pdf.another()
+    const copy = await layersOn(pdf, key)
+    if (ids.length && copies.join(copy, ids, known, source.list, from)) copiedLayers.set(key, new Set(ids.map((id) => known.get(id)!)))
+  }
 }
 
 /**
@@ -4287,7 +4402,7 @@ function insertPdf(at: number, bytes: ArrayBuffer, password = '') {
  * be read stops the lot before anything changes, and if a copy still fails, the pages already in
  * come out again.
  */
-function insertPdfs(at: number, files: { name: string; bytes: ArrayBuffer }[]) {
+async function insertPdfs(at: number, files: { name: string; bytes: ArrayBuffer }[]) {
   const docPtr = ctx().docPtr
   for (const f of files) {
     try {
@@ -4298,21 +4413,28 @@ function insertPdfs(at: number, files: { name: string; bytes: ArrayBuffer }[]) {
   }
   const before = mod.FPDF_GetPageCount(docPtr)
   const added = () => mod.FPDF_GetPageCount(docPtr) - before
+  const sources: { at: number; layers: Awaited<ReturnType<typeof sourceLayers>> }[] = []
   try {
-    for (const f of files) importPages(docPtr, new Uint8Array(f.bytes), '', at + added(), { join: true })
+    for (const f of files) {
+      sources.push({ at: at + added(), layers: await sourceLayers(f.bytes, '') })
+      importPages(docPtr, new Uint8Array(f.bytes), '', at + added(), { join: true })
+    }
   } catch (err) {
     // By the page count, so pages a failing copy did add come out too.
     for (let i = added() - 1; i >= 0; i--) mod.FPDFPage_Delete(docPtr, at + i)
     readPages()
     throw err
   }
-  return { pages: readPages(), count: added() }
+  const pages = readPages()
+  for (const { at, layers } of sources) await joinLayers(at, layers)
+  return { pages, count: added() }
 }
 
-function deletePages(keys: number[]) {
+async function deletePages(keys: number[]) {
   const c = ctx()
   const sorted = [...new Set(keys.map(indexOf))].sort((a, b) => a - b)
   if (sorted.length >= mod.FPDF_GetPageCount(c.docPtr)) throw new Error('A PDF needs at least one page.')
+  const layers = await pageLayers(sorted)
   settleDrawings()
   // Keep a copy for undo.
   trashDoc ||= mod.FPDF_CreateNewDocument()
@@ -4338,11 +4460,11 @@ function deletePages(keys: number[]) {
   })
   for (const i of [...sorted].reverse()) mod.FPDFPage_Delete(c.docPtr, i)
   const token = nextToken++
-  deletedPages.set(token, { at: sorted, trashIndices: sorted.map((_, i) => base + i), nums, annots: was, popups })
+  deletedPages.set(token, { at: sorted, trashIndices: sorted.map((_, i) => base + i), nums, annots: was, popups, layers })
   return { pages: readPages(), token }
 }
 
-function restorePages(token: number) {
+async function restorePages(token: number) {
   const saved = deletedPages.get(token)
   if (!saved) throw new Error('Nothing to restore')
   deletedPages.delete(token)
@@ -4372,6 +4494,7 @@ function restorePages(token: number) {
   })
   const pages = readPages()
   for (const at of saved.at) shareFields(at)
+  await matchLayers(saved.at, saved.layers)
   return pages
 }
 
@@ -4412,15 +4535,35 @@ async function extract(keys: number[]) {
   const docPtr = ctx().docPtr
   indices.forEach((i) => numberMarks(i))
   settleDrawings()
-  if (!indices.some((i) => mod.EPDFPage_GetAnnotCountRaw(docPtr, i) > 0)) return trimmed(new Uint8Array(await task(engine.extractPages(doc!, indices))))
+  const nums = indices.map((i) => mod.EPDFDoc_GetPageObjectNumberByIndex(docPtr, i))
+  const layered = copies.any || (await isLayered())
+  if (!layered && !indices.some((i) => mod.EPDFPage_GetAnnotCountRaw(docPtr, i) > 0)) return trimmed(new Uint8Array(await task(engine.extractPages(doc!, indices))))
   // Pages with form fields or popups go through importPages, so their links come along.
   const out = mod.FPDF_CreateNewDocument()
   try {
-    importPages(out, writtenDocument(), openPassword, 0, { indices, saved: true })
-    return trimmed(saveDocument(out))
+    const written = writtenDocument()
+    importPages(out, written, openPassword, 0, { indices, saved: true })
+    const bytes = saveDocument(out)
+    return trimmed(layered ? await withLayers(bytes, nums.map((_, i) => mod.EPDFDoc_GetPageObjectNumberByIndex(out, i)), written, nums) : bytes)
   } finally {
     mod.FPDF_CloseDocument(out)
   }
+}
+
+/** Gives pages taken out into a file of their own, `bytes`, the layers they had in `written`: PDFium leaves the list of them behind. */
+async function withLayers(bytes: Uint8Array, pages: number[], written: Uint8Array, from: number[]): Promise<Uint8Array> {
+  const source = await openReader(written, inflate, openPassword, COPY_KEYS)
+  const file = source && (await openReader(bytes, inflate, '', COPY_KEYS))
+  if (!file) return bytes
+  const list = newLayers(await readLayers(source, Infinity))
+  const known = new Map<number, number>()
+  const own = new LayerCopies()
+  for (const [i, page] of pages.entries()) {
+    source.another()
+    file.another()
+    own.join(await layersOn(file, page), (await layersOn(source, from[i])).layers, known, list)
+  }
+  return own.place(bytes)
 }
 
 // ── Open and save
@@ -4519,6 +4662,8 @@ async function open(bytes: ArrayBuffer, password: string, shown?: Layers): Promi
   fieldsRestored = false
   xfaStale = false
   marksRemoved = false
+  copies = new LayerCopies()
+  copiedLayers.clear()
   givenNames.clear()
   namedPages.clear()
   givenPages.clear()
@@ -4647,6 +4792,22 @@ function printShownMarks(pagePtr: number) {
 }
 
 /**
+ * The pages with marks that have their resources from the page tree, by object number. PDFium gives a
+ * page it flattens resources of its own, which hide those: its fonts, pictures and layers would be lost.
+ */
+async function borrowedResources(docPtr: number, bytes: Uint8Array): Promise<number[]> {
+  const marked: number[] = []
+  for (let i = mod.FPDF_GetPageCount(docPtr) - 1; i >= 0; i--) if (mod.EPDFPage_GetAnnotCountRaw(docPtr, i)) marked.push(mod.EPDFDoc_GetPageObjectNumberByIndex(docPtr, i))
+  const pdf = marked.length ? await reader(bytes, openPassword).catch(() => null) : null
+  const out: number[] = []
+  for (const num of pdf ? marked : []) {
+    const page = await pdf!.get({ r: num })
+    if (isDict(page) && !page.has('Resources')) out.push(num)
+  }
+  return out
+}
+
+/**
  * Open a saved snapshot as a second document, bake every page's annotations and form fields
  * into its content (what prints, plus marks shown on screen; hidden ones go), and save that.
  * The open document is untouched.
@@ -4654,13 +4815,16 @@ function printShownMarks(pagePtr: number) {
 async function flatten(saved?: ArrayBuffer, shown: Layers = {}): Promise<ArrayBuffer> {
   const bytes = saved ?? (await save())
   let copy = await task(engine.openDocumentBuffer({ id: FLAT_ID, content: bytes }, { password: openPassword }))
-  if (await isLayered()) {
-    // The copy keeps the layers as they are on screen, and marks in hidden ones aren't made part of the page.
-    const raw = saveDocument(internals.cache.getContext(FLAT_ID)!.docPtr)
+  const borrowed = await borrowedResources(internals.cache.getContext(FLAT_ID)!.docPtr, new Uint8Array(bytes))
+  const keeps = await anyLayers()
+  if (keeps || borrowed.length) {
+    let raw = saveDocument(internals.cache.getContext(FLAT_ID)!.docPtr)
     await task(engine.closeDocument(copy))
-    const pdf = await reader(raw, openPassword)
-    const kept = pdf ? await keepLayers(raw, pdf, shown) : raw
-    copy = await task(engine.openDocumentBuffer({ id: FLAT_ID, content: kept.slice().buffer }, { password: openPassword }))
+    if (borrowed.length) raw = ownResources(raw, borrowed)
+    // The copy keeps the layers as they are on screen, and marks in hidden ones aren't made part of the page.
+    const pdf = keeps ? await reader(raw, openPassword) : null
+    if (pdf) raw = await keepLayers(raw, pdf, shown)
+    copy = await task(engine.openDocumentBuffer({ id: FLAT_ID, content: raw.slice().buffer }, { password: openPassword }))
   }
   try {
     const c = internals.cache.getContext(FLAT_ID)
@@ -4722,7 +4886,7 @@ const api: { [M in Method]: (...args: never[]) => unknown } = {
   extract,
   attachments,
   attachment: readAttachment,
-  hasLayers: isLayered,
+  hasLayers: anyLayers,
   layers,
   switchLayers,
   save,

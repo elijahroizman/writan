@@ -60,15 +60,19 @@ const mark = async (want, why) => {
   for (let tries = 0; tries < 50 && (now = await read()) !== want; tries++) await page.waitForTimeout(100)
   assert.equal(now, want, why)
 }
-/** The text of the Word copy the PDF makes. */
-const word = async () => {
+/** The text of the Word copy the PDF makes: the lines that are in it, each `times` times. */
+const word = async (times = 1) => {
   const bytes = await page.evaluate(async () => {
     const { convert } = await window.__loadPdfOcrTestApi()
     const tab = window.__workspace.useWorkspace.getState().tabs.find((t) => t.kind === 'pdf')
     return Array.from((await convert.convertTab(tab, 'docx')).bytes)
   })
   const xml = await (await JSZip.loadAsync(Buffer.from(bytes))).file('word/document.xml').async('string')
-  return ['Always there', 'Walls text', 'Wiring text', 'Both text', 'Form text'].filter((t) => xml.replace(/<[^>]*>/g, '').includes(t))
+  return ['Always there', 'Walls text', 'Wiring text', 'Both text', 'Form text'].filter((t) => {
+    const found = xml.replace(/<[^>]*>/g, '').split(t).length - 1
+    if (found) assert.equal(found, times, t)
+    return found
+  })
 }
 /** What a flattened copy shows: its layers, its text, and whether the mark is on the page. */
 const flattened = async () => {
@@ -136,6 +140,14 @@ try {
   await page.clock.resume()
   await mark(false, 'the hidden mark is still hidden after the tab slept')
   await view.getByRole('button', { name: 'Layers' }).waitFor()
+
+  // A copied page has the same layers.
+  await view.getByRole('button', { name: 'Duplicate', exact: true }).click()
+  await view.locator('.canvas-bar').getByText('/ 2', { exact: true }).waitFor()
+  assert.deepEqual(await word(2), ['Always there', 'Walls text'], 'the Word copy with the page twice')
+  await view.getByRole('switch', { name: 'Show Wiring' }).click()
+  await mark(true, 'a switch after the page was copied')
+  assert.deepEqual(await word(2), ['Always there', 'Walls text', 'Wiring text', 'Both text', 'Form text'], 'and with both layers')
   console.log('Flattened and Word copies have the layers as they are on screen.')
 } finally {
   await done(browser, logs)

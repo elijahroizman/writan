@@ -2114,6 +2114,7 @@ try {
       const s = window.__workspace.useWorkspace.getState()
       if (!s.rightOpen.pdf) s.toggleRight('pdf')
     })
+    await watchPdfWorker(page)
     await open(page, file)
     await page.waitForSelector('.view[data-active="true"] .page[data-page-number="1"][data-loaded="true"] canvas.page-base', { timeout: 60000 })
     await resetProbe(page)
@@ -2128,6 +2129,9 @@ try {
     await thumb.click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'Delete page' }).click()
     await page.waitForFunction(() => !document.querySelector('.view[data-active="true"] .thumb[data-page="80"]'), null, { timeout: 15000 })
+    // Deleting a page draws others again. Whether that came before the save or after it was a matter
+    // of chance, and nearly doubled the time.
+    await pdfWorkerIdle(page)
     const saveMs = await page.evaluate(async () => {
       const start = performance.now()
       const ok = await window.__workspace.useWorkspace.getState().save()
@@ -2639,6 +2643,51 @@ try {
     }
     const mainThread = summarizeMainThread({ actions: actionsMT })
     console.log(JSON.stringify({ type, file, pages, deleteMs: middle(deletes), undoMs: middle(undos), saveMs, outputBytes, ...extra, mainThread, errors: logs, failures }, null, 2))
+  } else if (type === 'pdf-layers') {
+    // A normal paper with layers: open it, duplicate a page and undo that a few times, keep one
+    // copy, save, and flatten.
+    const file = target ?? `${root}generated/layered-paper.pdf`
+    await page.evaluate(() => {
+      const s = window.__workspace.useWorkspace.getState()
+      if (!s.rightOpen.pdf) s.toggleRight('pdf')
+    })
+    await watchPdfWorker(page)
+    const t0 = performance.now()
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas.page-base', { timeout: 60000 })
+    const firstPaintMs = performance.now() - t0
+    await pdfWorkerIdle(page)
+    await resetProbe(page)
+    /** Do something, and time it until the document has `pages` and the worker has drawn them. */
+    const timed = async (pages, act) => {
+      const start = await page.evaluate(() => performance.now())
+      await act()
+      await page.locator('.view[data-active="true"] .canvas-bar').getByText(`/ ${pages}`, { exact: true }).waitFor({ timeout: 15000 })
+      await pdfWorkerIdle(page)
+      return (await page.evaluate(() => window.__pdfWorker.answeredAt())) - start
+    }
+    const middle = (xs) => [...xs].sort((a, b) => a - b)[xs.length >> 1]
+    const duplicate = () => timed(13, () => page.locator('.view[data-active="true"]').getByRole('button', { name: 'Duplicate', exact: true }).click())
+    const duplicates = []
+    for (let i = 0; i < 3; i++) {
+      duplicates.push(await duplicate())
+      await timed(12, () => page.keyboard.press('Control+z'))
+    }
+    await duplicate()
+    const { saveMs, outputBytes } = await page.evaluate(async () => {
+      const start = performance.now()
+      const ok = await window.__workspace.useWorkspace.getState().save()
+      const { files, writes } = window.__fake
+      if (!ok || !writes.length) throw Error('PDF save failed')
+      return { saveMs: performance.now() - start, outputBytes: files.get(writes.at(-1).path).length }
+    })
+    const flattenMs = await page.evaluate(async () => {
+      const start = performance.now()
+      await [...window.__pdfEngines].at(-1).call('flatten', [])
+      return performance.now() - start
+    })
+    const mainThread = summarizeMainThread({ actions: await finishProbe(page) })
+    console.log(JSON.stringify({ type, file, firstPaintMs, duplicateMs: middle(duplicates), saveMs, flattenMs, outputBytes, mainThread, errors: logs, failures }, null, 2))
   } else if (type === 'pdf-select') {
     // A normal paper: open it, wait for its text, scroll to the middle, and drag a selection down
     // a column and into the next. Works with any build: the old text layer or the new one.

@@ -11,7 +11,7 @@ import type { Layer, Layers } from './protocol'
 import { decodeString, entries, find, get, parse, put, readDict, refOf, rewrite, scanDict, type Text } from './relink.ts'
 
 /** The dictionary entries that say what shows. */
-const LAYER_KEYS = 'OCProperties OCGs D Configs ON OFF BaseState Order Name Intent Usage View ViewState OC P VE RBGroups Locked Names EmbeddedFiles Kids Limits Annots FS EF F UF DOS Mac Unix'.split(' ')
+export const LAYER_KEYS = 'OCProperties OCGs D Configs ON OFF BaseState Order Name Intent Usage View ViewState OC P VE RBGroups Locked Names EmbeddedFiles Kids Limits Annots FS EF F UF DOS Mac Unix'.split(' ')
 /** A combination's rule (/VE) with more parts than this counts as hidden: its parts can refer to each other over and over. */
 const MAX_RULE = 2000
 /** At most this many layers in groups together, each with each. */
@@ -26,17 +26,20 @@ const num = (v: Value | undefined) => (isRef(v) ? v.r : 0)
 const nums = (v: Value | undefined) => (Array.isArray(v) ? v.map(num).filter((n) => n > 0) : [])
 
 /** A reader of a PDF's objects, for its layers. `password` opens an encrypted one. */
-export async function openReader(file: Uint8Array, inflate: Inflate, password: string): Promise<Pdf | null> {
+export async function openReader(file: Uint8Array, inflate: Inflate, password: string, keys: string[] = []): Promise<Pdf | null> {
   const before = Math.max(0, latin1(file.subarray(0, 1024)).indexOf('%PDF-'))
-  const pdf = new Pdf(file.subarray(before), inflate, password, LAYER_KEYS)
+  const pdf = new Pdf(file.subarray(before), inflate, password, [...LAYER_KEYS, ...keys])
   pdf.before = before
   return (await pdf.load()) || pdf.repair() ? pdf : null
 }
 
+/** What layers are read from: a file (Pdf), or an open document with its changes (LiveObjects). */
+export type Source = Pick<Pdf, 'get' | 'trailer' | 'use'>
+
 /** Which layers show, worked out as PDFium does (CPDF_OCContext), with `changes` on top. */
 export class States {
   private readonly shown = new Map<number, Promise<boolean>>()
-  private readonly pdf: Pdf
+  private readonly pdf: Source
   private readonly changes: Layers
   readonly groups: number[]
   private readonly known: Set<number>
@@ -44,7 +47,7 @@ export class States {
   readonly order: Value | undefined
   private lists: Promise<{ on: Set<number>; off: Set<number>; base: boolean }> | undefined
   private readonly combined = new Map<number, boolean>()
-  private constructor(pdf: Pdf, groups: number[], config: Dict | undefined, order: Value | undefined, changes: Layers) {
+  private constructor(pdf: Source, groups: number[], config: Dict | undefined, order: Value | undefined, changes: Layers) {
     this.pdf = pdf
     this.groups = groups
     this.known = new Set(groups)
@@ -54,14 +57,16 @@ export class States {
   }
 
   /** Null when the file has no layers. */
-  static async read(pdf: Pdf, changes: Layers = {}): Promise<States | null> {
+  static async read(pdf: Source, changes: Layers = {}, added: number[] = []): Promise<States | null> {
     const root = await pdf.get(pdf.trailer.get('Root'))
     const all = isDict(root) ? await pdf.get(root.get('OCProperties')) : undefined
     const groups = isDict(all) ? [...new Set(nums(await pdf.get(all.get('OCGs'))))] : []
-    if (!isDict(all) || !groups.length) return null
-    const main = await pdf.get(all.get('D'))
+    // `added`: layers of inserted pages, which the document's list doesn't have yet.
+    groups.push(...added)
+    if (!groups.length) return null
+    const main = isDict(all) ? await pdf.get(all.get('D')) : undefined
     let config = isDict(main) ? main : undefined
-    const others = await pdf.get(all.get('Configs'))
+    const others = isDict(all) ? await pdf.get(all.get('Configs')) : undefined
     for (const c of Array.isArray(others) ? others : []) {
       const other = await pdf.get(c)
       if (!isDict(other) || !other.has('Intent') || !(await forViewing(pdf, other))) continue
@@ -146,15 +151,15 @@ export class States {
 }
 
 /** Whether a layer or a configuration is meant for viewing, by its /Intent. */
-async function forViewing(pdf: Pdf, d: Dict): Promise<boolean> {
+async function forViewing(pdf: Source, d: Dict): Promise<boolean> {
   const intent = await pdf.get(d.get('Intent'))
   return intent === undefined || [intent].flat().some((i) => i === '/View' || i === '/All')
 }
 
 export const hasLayers = async (pdf: Pdf): Promise<boolean> => !!(await States.read(pdf))
 
-/** The layers in the order the file lists them for its readers, each with its name and whether it shows when the file opens. */
-export async function readLayers(pdf: Pdf): Promise<Layer[]> {
+/** The layers in the order the file lists them for its readers, at most `most`, each with its name and whether it shows when the file opens. */
+export async function readLayers(pdf: Pdf, most = MAX_LAYERS): Promise<Layer[]> {
   const states = await States.read(pdf)
   if (!states) return []
   const known = new Set(states.groups)
@@ -182,7 +187,7 @@ export async function readLayers(pdf: Pdf): Promise<Layer[]> {
   }
   const out: Layer[] = []
   // One the file leaves out of its order is still listed, last.
-  for (const id of [...new Set([...order, ...states.groups])].slice(0, MAX_LAYERS)) {
+  for (const id of [...new Set([...order, ...states.groups])].slice(0, most)) {
     const d = await pdf.get({ r: id })
     if (!isDict(d)) continue
     const name = await pdf.get(d.get('Name'))

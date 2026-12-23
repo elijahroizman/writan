@@ -128,6 +128,7 @@ const all = [
   'tests/stress/ui/pdf-comments-odd.mjs',
   'tests/stress/ui/pdf-comments-fields.mjs',
   'tests/stress/ui/pdf-layers.mjs',
+  'tests/stress/ui/pdf-layer-copies.mjs',
   'tests/stress/ui/pdf-layer-fields.mjs',
   'tests/stress/ui/pdf-close-focused-field.mjs',
   'tests/stress/ui/pdf-other-letters.mjs',
