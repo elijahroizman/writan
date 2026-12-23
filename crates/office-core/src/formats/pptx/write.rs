@@ -524,7 +524,10 @@ fn move_box(shape: &mut Element, from: &crate::drawing::Xfrm, to: &crate::drawin
     x.y.0 += to.y.0 - from.y.0;
     x.width.0 = (x.width.0 + to.width.0 - from.width.0).max(0);
     x.height.0 = (x.height.0 + to.height.0 - from.height.0).max(0);
-    (x.rotation, x.flip_h, x.flip_v) = (to.rotation, to.flip_h, to.flip_v);
+    let turn = |x: &crate::drawing::Xfrm| (x.rotation, x.flip_h, x.flip_v);
+    if turn(from) != turn(to) {
+        (x.rotation, x.flip_h, x.flip_v) = turn(to);
+    }
     let new = x.to_xml(ns::A);
     (at.attrs, at.children) = (new.attrs, new.children);
 }
