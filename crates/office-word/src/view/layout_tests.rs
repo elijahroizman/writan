@@ -1360,7 +1360,7 @@ fn random_documents_with_boxes_lay_out_the_same_after_edits_and_cover_nothing() 
     // (The last ones are rare: boxes that push the line before theirs, or a line placed from below an
     // earlier box, and a table with no room to float after one that does. In 568 and 3380 a line before the
     // page's end met what's on the next page, and in 12326 and 16015 a box pushes its own paragraph.)
-    let seeds = (1..=300u64).chain([385, 393, 856, 1781, 2643, 6391, 3380, 6658, 22527, 34386, 38476]).map(|s| (s, false));
+    let seeds = (1..=300u64).chain([385, 393, 856, 1781, 2643, 6391, 3380, 6658, 8456, 22527, 34386, 38476]).map(|s| (s, false));
     on_seeds(
         seeds.chain((1..=300).chain([436, 1408, 4907, 6187, 568, 10419, 11017, 12326, 16015, 24522, 15774]).map(|s| (s, true))).collect(),
         |seed, more| {
