@@ -90,19 +90,41 @@ try {
   await guest.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Hello.'))
   hostDelay = 40
   // Each on a line of its own: letters typed in a row go as one change.
-  await host.evaluate(() => {
+  const lines = (page) => page.evaluate(() => {
     for (let i = 0; i < 26; i++) {
       window.__docxEditor.run({ cmd: 'insertText', text: 'x' })
       window.__docxEditor.run({ cmd: 'enter' })
     }
     window.__docxEditor.run({ cmd: 'insertText', text: 'END' })
   })
+  await lines(host)
   const all = (t) => (t.match(/x/g) ?? []).length === 26 && t.includes('END')
   await host.evaluate(() => document.querySelector('.share-stop').click())
   check('the host is told its own are going', await host.locator('.dialog').filter({ hasText: 'Sending what you changed' }).waitFor({ timeout: 3000 }).then(() => true, () => false))
   await stopped(host)
   hostDelay = 0
   check('the guest gets all of the host’s last changes', all(await settled(() => text(guest), all)), await text(guest))
+  const banner = async (page) => {
+    await page.locator('.collab-banner').waitFor({ timeout: 15_000 })
+    return page.locator('.collab-banner').innerText()
+  }
+  const whole = await banner(guest)
+  check('and isn’t told that any are missing', /^Sharing has stopped\. This copy is yours now/.test(whole), whole)
+
+  // ── They take too long, or the host doesn't wait for them: the guest hears that some are missing.
+  for (const [how, late, waits] of [['took too long', 2000, true], ['weren’t waited for', 300, false]]) {
+    ;[host, guest] = await shared(word)
+    await guest.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Hello.'))
+    hostDelay = late
+    await lines(host)
+    await host.evaluate(() => document.querySelector('.share-stop').click())
+    if (!waits) await host.locator('.dialog').filter({ hasText: 'Sending what you changed' }).getByRole('button', { name: 'Don’t Wait' }).click()
+    await stopped(host)
+    const short = await banner(guest)
+    hostDelay = 0
+    check(`the guest doesn’t have the host’s last changes, which ${how}`, !(await text(guest)).includes('END'), await text(guest))
+    check('and is told', short.includes('The last changes Ada made aren’t in this copy.'), short)
+  }
 
   // ── Two things stop the tab, and one is called off.
   delay = 0

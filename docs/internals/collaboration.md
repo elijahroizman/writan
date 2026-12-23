@@ -243,7 +243,9 @@ The others' last changes are usually still on their way: a copy sends one at a t
 3. The host sends `hold`. From then on the relay keeps everyone else's changes to itself, and answers `held` after every change it took before. What the host saves next has all the changes that count, and no guest is shown a change as taken that isn't in the file. The host's own last changes go out meanwhile, one at a time, for as long as they keep moving. 15 seconds after it began, it stops waiting for those too.
 4. The document is saved, and `end` goes out. A copy that still has something unsent says that it didn't arrive, and to save a copy.
 
-The host's own changes go out before `end` too, so the others' copies end with them. A guest who leaves waits up to 3 seconds for theirs to arrive, and is asked before leaving with something unsent. A change with no steps, only an `extra`, counts like any other, once it's queued (`flush` or `collabStage`).
+The host's own changes go out before `end` too, so the others' copies end with them. When some couldn't, because they took too long or the person clicked **Don't Wait**, `end` has `"missing": true` and the guests are told that the host's last changes aren't in their copy. The change that's out with the relay at that moment counts as one of them, since ending drops what still [waits for the disk](#the-session-on-disk). In the app, stopping also calls `collab_unshare`, which could overtake those last messages, so it waits up to a second for the session to end by them. Quitting doesn't say what's missing.
+
+A guest who leaves waits up to 3 seconds for theirs to arrive, and is asked before leaving with something unsent. A change with no steps, only an `extra`, counts like any other, once it's queued (`flush` or `collabStage`).
 
 Two things can stop the same tab at once, such as quitting while it closes. They wait for the same collecting, and the hold ends only when both are called off. The relay keeps one change for each connection meanwhile, and forgets it when the connection goes, since that copy sends it again.
 
