@@ -58,8 +58,15 @@ try {
   assert.equal(originals.length, 2)
   assert.ok(originals.some((e) => e.id === image && e.media))
 
+  // A theme's file is fetched when it's picked, which takes a moment on a busy computer.
+  await page.evaluate(() => {
+    const deck = window.__slides
+    const apply = deck.applyTheme.bind(deck)
+    deck.applyTheme = (name) => (window.__themeApplied = apply(name))
+  })
   for (const design of ['Graphite', 'Default', 'Copper']) {
     await pick('Theme', design)
+    await page.evaluate(async () => void (await window.__themeApplied))
     const snapshot = await page.evaluate(() => {
       const deck = window.__slides
       return deck.slides.map((slide, index) => ({
