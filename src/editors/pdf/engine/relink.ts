@@ -706,6 +706,21 @@ export function prepareImport(
   return { bytes: rewrite(bytes, p, (o) => (o.dict && !o.dict.stream ? o.dict.text : undefined), kept || undefined), joined, names: Object.fromEntries(newNames) }
 }
 
+/** A file PDFium saved, with the resources these pages have from the page tree on the pages themselves. */
+export function ownResources(bytes: Uint8Array, pages: number[]): Uint8Array {
+  const p = parse(bytes)
+  const changed = new Set<number>()
+  for (const num of pages) {
+    const page = p.dictOf(num)
+    let from: Text | null | undefined = page
+    for (let up = 0; from && !get(from, 'Resources') && up < 64; up++) from = p.dictOf(refOf(get(from, 'Parent')))
+    if (!page || !from || from === page) continue
+    put(page, 'Resources', get(from, 'Resources')!)
+    changed.add(num)
+  }
+  return changed.size ? rewrite(bytes, p, (o) => (changed.has(o.num) ? o.dict!.text : undefined)) : bytes
+}
+
 /** The file again, each object (or `only` some) in its place with `textOf` its new dictionary, and a new cross-reference table. */
 export function rewrite(bytes: Uint8Array, p: ReturnType<typeof parse>, textOf: (o: ReturnType<typeof parse>['objects'][number]) => string | undefined, only?: ReadonlySet<number>) {
   const parts: Uint8Array[] = [bytes.subarray(0, p.objects[0].start)]

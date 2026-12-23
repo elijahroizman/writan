@@ -366,6 +366,20 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     }
   }
 
+  /** Pages from other PDFs can bring layers, or take them away again. */
+  const inserted = useRef(false)
+  useEffect(() => {
+    if (!store || !inserted.current) return
+    let live = true
+    store.engine.call('hasLayers', []).then(
+      (found) => live && setHasLayers(found),
+      (err) => !isCancelled(err) && console.warn(err),
+    )
+    return () => {
+      live = false
+    }
+  }, [store, pageKeys])
+
   const refreshDirty = useCallback(() => {
     markDirty(tab.id, isDocDirty() || inFlightOpsRef.current > 0)
     setHistoryVersion((v) => v + 1)
@@ -386,6 +400,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         setPassword(null)
         history.current = new History()
         cameBack.current.clear()
+        inserted.current = false
         fieldsDirty.current = false
         // A copy of a tab with changes has them in its bytes, but not in a file.
         recoveredDirtyRef.current = !!tab.startsDirty && !!tab.dirty
@@ -686,7 +701,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     // One step for all the files, in the order picked, so one undo takes them all out.
     addPages(async () => {
       const at = indexOfKey(key) + 1
-      // Fresh copies each time: redo inserts the files again.
+      inserted.current = true
       const r = await call((s) => s.engine.call('insertPdfs', [at, files.map((f) => ({ name: f.name, bytes: f.bytes.slice().buffer }))]))
       return { pages: r.pages, at, count: r.count }
     })
@@ -1917,7 +1932,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         ),
         layers: store && hasLayers && (
           <Section title="Layers" collapsible defaultOpen={false}>
-            <LayerList store={store} changes={layerChanges} onChange={switchLayers} />
+            <LayerList store={store} pages={pageKeys} changes={layerChanges} onChange={switchLayers} />
           </Section>
         ),
         page: (

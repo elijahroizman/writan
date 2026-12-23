@@ -60,7 +60,7 @@ const KEEP = new Set(
   'Type Subtype BaseFont Encoding BaseEncoding Differences DescendantFonts FontDescriptor FontFile FontFile2 FontFile3 CIDSystemInfo Ordering ToUnicode Resources Font XObject Kids Pages Root AcroForm DR Length Filter DecodeParms Predictor Columns Colors BitsPerComponent N First W Index Size Prev XRefStm Encrypt Annots AP Fields V'.split(' '),
 )
 /** Dictionaries whose every entry is read: their keys are the file's own names. */
-const ALL = new Set(['Font', 'XObject', 'N'])
+const ALL = new Set(['Font', 'XObject', 'N', 'Properties', 'Pattern'])
 
 /** Reads PDF objects out of `b` from `at`. Bad input ends a value early rather than throwing. */
 class Reader {
@@ -268,6 +268,8 @@ class Reader {
   }
 }
 
+/** The value that starts at `at`, of whose dictionaries `keys` are read too, or everything with `all`. */
+export const valueAt = (b: Uint8Array, at: number, keys: string[], all = false): Value | undefined => new Reader(b, at, new Set([...KEEP, ...keys])).value(0, all)
 /** A value written as `text`, with the dictionary entries `keys` names. */
 export const valueOf = (text: string, keys: string[]): Value | undefined => new Reader(Uint8Array.from(text, (c) => c.charCodeAt(0)), 0, new Set([...KEEP, ...keys])).value()
 

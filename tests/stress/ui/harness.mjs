@@ -242,7 +242,7 @@ function fakeTauri() {
           fake.saveDialogs.push(args.options?.defaultPath)
           return fake.savePath
         case 'plugin:dialog|open':
-          return null
+          return fake.picked ?? null
         case 'plugin:event|listen':
           ;(fake.listeners[args.event] ??= []).push(args.handler)
           return args.handler
