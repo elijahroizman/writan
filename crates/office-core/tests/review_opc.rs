@@ -64,7 +64,7 @@ fn package_loading_and_lookup_scale_linearly() {
     pkg.remove("parts/0.xml");
     pkg.put("parts/new.xml", vec![1], "application/xml");
     assert!(!pkg.has("parts/0.xml"));
-    assert_eq!(pkg.part("parts/19999.xml").unwrap(), &[]);
+    assert_eq!(pkg.part("parts/19999.xml").unwrap(), b"");
     assert_eq!(pkg.part("PARTS/NEW.XML").unwrap(), &[1]);
 }
 
