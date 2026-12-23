@@ -233,9 +233,9 @@ fn small(access: &impl Access, req: Request) -> Answer {
             proto: PROTO,
         })),
         Request::Ping => Ok(Value::Null),
-        Request::List { path } => {
+        Request::List { path, hidden } => {
             let full = reach(access, &path)?;
-            let mut entries = files::list_dir_sync(&full.to_string_lossy())?;
+            let mut entries = files::list_dir_sync(&full.to_string_lossy(), hidden)?;
             entries.retain(|e| !access.hides(Path::new(&e.path)));
             Ok(json!(entries))
         }
@@ -250,6 +250,20 @@ fn small(access: &impl Access, req: Request) -> Answer {
                 &extensions,
                 limit.min(20_000),
                 |dir| access.hides(dir),
+            )))
+        }
+        Request::Documents {
+            root,
+            extensions,
+            limit,
+        } => {
+            let full = reach(access, &root)?;
+            Ok(json!(files::documents_sync(
+                &full,
+                &extensions,
+                limit.min(20_000),
+                |dir| access.hides(dir),
+                |link| access.open(&link.to_string_lossy()).is_some(),
             )))
         }
         // A path that may not be opened looks like one that isn't there.

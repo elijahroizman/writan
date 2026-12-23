@@ -13,8 +13,8 @@ use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// The protocol's number, in `Hello`. A paired computer from before `Open` and `Save` sends none,
-/// and one before `SameFile` sends 2.
-pub const PROTO: u32 = 3;
+/// one before `SameFile` sends 2, and one before `Documents` sends 3.
+pub const PROTO: u32 = 4;
 
 /// A request's JSON is at most this long.
 pub const MAX_REQUEST: usize = 64 << 10;
@@ -44,9 +44,19 @@ pub enum Request {
     Ping,
     List {
         path: String,
+        /// Also what's hidden. Before `PROTO` 4 it never is listed.
+        #[serde(default)]
+        hidden: bool,
     },
     #[serde(rename_all = "camelCase")]
     Walk {
+        root: String,
+        extensions: Vec<String>,
+        limit: usize,
+    },
+    /// The documents under `root`, without those in folders of software: `files::Document`s. Since
+    /// `PROTO` 4.
+    Documents {
         root: String,
         extensions: Vec<String>,
         limit: usize,

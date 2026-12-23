@@ -49,6 +49,7 @@ const DEFAULTS: ShortcutDef[] = [
   // ⌘O's dialog opens a folder too.
   { id: 'open', label: 'Open…', group: 'Files and tabs', scope: 'app', keys: 'Mod+O' },
   { id: 'open-folder', label: 'Open folder…', group: 'Files and tabs', scope: 'app', keys: '' },
+  { id: 'open-from-computer', label: 'Open from another computer…', group: 'Files and tabs', scope: 'app', keys: '' },
   { id: 'close-folder', label: 'Close folder', group: 'Files and tabs', scope: 'app', keys: '' },
   { id: 'save', label: 'Save', group: 'Files and tabs', scope: 'app', keys: 'Mod+S' },
   { id: 'save-as', label: 'Save as…', group: 'Files and tabs', scope: 'app', keys: 'Mod+Shift+S' },

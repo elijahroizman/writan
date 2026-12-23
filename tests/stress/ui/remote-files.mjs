@@ -1,5 +1,5 @@
-// Files on the person's paired computers (src/lib/remote.ts): the folder sidebar lists a paired
-// computer and its shared folder, the folder opens like a local one, a file opens in a tab and
+// Files on the person's paired computers (src/lib/remote.ts): Open from another computer shows a
+// paired computer's shared folder, the folder opens in the sidebar like a local one, a file opens in a tab and
 // autosaves back to that computer, Settings shows a pairing code, and an agent on that computer
 // sees only the documents opened from it. The app's remote_* commands are faked here.
 import { fileURLToPath } from 'node:url'
@@ -56,7 +56,9 @@ const init = ({ id, docx }) => {
         remote.allFolders = args.all
         return { name: 'prodesk', allFolders: remote.allFolders, folders: [], machines: [{ id, name: 'bbb', kind: 'paired', bothWays: true }], letIn: [{ id, name: 'bbb', kind: 'paired', bothWays: true }] }
       case 'remote_folders':
-        return [{ name: 'reports', path: `remote:${id}:/home/eli/reports` }]
+        return ['reports', ...(remote.two ? ['plans'] : [])].map((name) => ({ name, path: `remote:${id}:/home/eli/${name}` }))
+      case 'remote_documents':
+        return ['notes.md', '2026/plan.docx'].map((name) => ({ path: `${args.root}/${name}`, modifiedMs: Date.now() }))
       case 'remote_pair_show':
         remote.pairing = args.events
         remote.showing = args.showing
@@ -118,15 +120,24 @@ async function agentCall(callId, name, args = {}, local = true) {
 
 try {
   await start(page)
-  // The sidebar shows the computers even with no folder open.
-  const computers = page.locator('.explorer-computers')
-  await computers.waitFor()
-  check('the sidebar lists the paired computer', (await computers.textContent())?.includes('bbb'))
-  await computers.getByRole('treeitem', { name: 'bbb' }).click()
-  const folder = computers.getByRole('treeitem', { name: 'reports' })
-  await folder.waitFor()
-  check('expanding it lists its shared folder', true)
-  await folder.click()
+  // The computers are never in the sidebar.
+  const button = page.getByRole('button', { name: 'Open from another computer…' })
+  await button.waitFor()
+  check('with no folder open there’s no sidebar', (await page.locator('.explorer').count()) === 0)
+  const from = page.getByRole('dialog', { name: 'Open from another computer' })
+  await page.evaluate(() => (window.__remote.two = true))
+  await button.click()
+  await from.getByRole('textbox').fill('home')
+  await from.getByText('No documents match').waitFor()
+  await from.getByRole('textbox').fill('plan.docx')
+  const details = await from.locator('.open-from-detail').allTextContents()
+  check('with several shared folders, a document’s folder starts with its shared one', details.join() === 'reports/2026,plans/2026', details.join())
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => (window.__remote.two = false))
+  await button.click()
+  await from.getByRole('button', { name: /^plan\.docx$/ }).waitFor()
+  check('it starts in the only folder the paired computer shares', (await from.getByRole('tab', { name: 'bbb' }).count()) === 1 && (await from.textContent()).includes('notes.md'))
+  await from.getByRole('button', { name: 'Open this folder' }).click()
   const head = page.locator('.explorer-head .title').first()
   await page.waitForFunction(() => document.querySelector('.explorer-head .title')?.textContent === 'reports on bbb')
   check('the folder opens with its computer in the header', (await head.textContent()) === 'reports on bbb')

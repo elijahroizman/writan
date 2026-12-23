@@ -539,6 +539,23 @@ pub async fn remote_folders(id: String) -> Result<Vec<SharedFolder>, String> {
         .collect())
 }
 
+/// The documents under a folder on another computer that a person may want to read, up to `limit`.
+#[tauri::command]
+pub async fn remote_documents(
+    root: String,
+    extensions: Vec<String>,
+    limit: usize,
+) -> Result<Vec<writan_server::files::Document>, String> {
+    let (id, there) = split(&root).ok_or("That folder isn't on another computer.")?;
+    client::run(client::documents(
+        id.into(),
+        there.into(),
+        extensions,
+        limit,
+    ))
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -176,8 +176,13 @@ fn over_ssh_files_open_save_and_survive_a_drop() {
     let id = server.id;
     let hello = block(client::hello(id.clone())).unwrap();
     assert_eq!(hello.folders, [sshd.home().to_string_lossy()]);
-    let entries = block(client::list(id.clone(), hello.folders[0].clone())).unwrap();
+    let entries = block(client::list(id.clone(), hello.folders[0].clone(), false)).unwrap();
     assert!(entries.iter().any(|e| e.path == join(&id, &path)));
+    let found = client::documents(id.clone(), hello.folders[0].clone(), vec!["md".into()], 10);
+    let found = block(found).unwrap();
+    assert!(found
+        .iter()
+        .any(|d| d.path == join(&id, &path) && d.modified_ms > 0));
 
     assert_eq!(
         block(client::read(id.clone(), path.clone(), false)).unwrap(),

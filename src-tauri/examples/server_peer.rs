@@ -56,7 +56,7 @@ fn one(host: &str) -> Result<String, String> {
     save("one", true)?;
     save("two", false)?;
     let read = block(client::read(id.clone(), path.clone(), false))?;
-    let listed = block(client::list(id.clone(), home))?.len();
+    let listed = block(client::list(id.clone(), home, false))?.len();
     let versions = block(client::history(id, path))?.len();
     if read != b"two" || versions != 2 {
         return Err(format!("read {read:?}, {versions} versions"));

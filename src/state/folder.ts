@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { basename, pickFolder } from '../lib/platform'
+import { isOthersHome, machineName, parseRemotePath } from '../lib/remote'
 import { track } from './analytics'
 
 /**
@@ -13,7 +14,7 @@ interface FolderState {
   expanded: string[]
   /** The sidebar is showing (the folder stays open while it's hidden). */
   visible: boolean
-  /** List every file, not only the ones Writan opens. */
+  /** List every file, not only the ones Writan opens, and hidden ones. */
   showAll: boolean
   /** Folders opened lately, newest first; Home lists them with the recent files. */
   recent: RecentFolder[]
@@ -51,11 +52,13 @@ function load() {
         })
       : []
     return {
-      root: typeof saved.root === 'string' ? saved.root : null,
+      // Another computer's whole home folder is opened from (OpenFrom.tsx), not kept here. Before
+      // 1.2, adding a server put it here.
+      root: typeof saved.root === 'string' && !isOthersHome(saved.root) ? saved.root : null,
       expanded: strings(saved.expanded),
       visible: saved.visible !== false,
       showAll: saved.showAll === true,
-      recent: recent.slice(0, 8),
+      recent: recent.filter((r) => !isOthersHome(r.path)).slice(0, 8),
     }
   } catch {
     return { root: null, expanded: [], visible: true, showAll: false, recent: [] }
@@ -124,4 +127,9 @@ export async function chooseFolder() {
   if (path) useFolder.getState().open(path)
 }
 
-export const folderName = (path: string) => basename(path.replace(/[\\/]+$/, '')) || path
+/** A folder's name, and its computer's for one that isn't here: “reports on bbb”. */
+export function folderName(path: string): string {
+  const remote = parseRemotePath(path)
+  if (remote) return `${folderName(remote.path)} on ${machineName(remote.id)}`
+  return basename(path.replace(/[\\/]+$/, '')) || path
+}
