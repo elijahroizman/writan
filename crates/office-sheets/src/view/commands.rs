@@ -493,20 +493,25 @@ impl SheetsView {
         out
     }
 
-    /// Inserts or deletes rows or columns as [`Self::shift_rows`] does, without noting it: the step for
-    /// the sheet, or the whole workbook when other sheets' charts or rules move too, and those for what
-    /// isn't in the sheets.
-    pub(super) fn shift_now_steps(&mut self, s: super::Shift, book: bool) -> Option<(CStep, Vec<CStep>)> {
-        let name = self.sheets().get(s.sheet)?.name.clone();
-        let book = book || self.sheets().iter().enumerate().any(|(i, o)| i != s.sheet && (!o.charts.is_empty() || has_rules(o)));
+    /// Inserts or deletes rows or columns as [`Self::shift_rows`] does, one after another on one sheet,
+    /// without noting it: the step for the sheet, or the whole workbook when other sheets' charts or
+    /// rules move too, and those for what isn't in the sheets.
+    pub(super) fn shift_now_steps(&mut self, shifts: &[super::Shift], book: bool) -> Option<(CStep, Vec<CStep>)> {
+        let sheet = shifts.first()?.sheet;
+        let name = self.sheets().get(sheet)?.name.clone();
+        let book = book || self.sheets().iter().enumerate().any(|(i, o)| i != sheet && (!o.charts.is_empty() || has_rules(o)));
+        // Kept once before and once after them all.
         let before = self.sheets().to_vec();
-        let companions = self.shift_all(s.sheet, &name, s.axis(), s.at, s.n, !book, |v| v.shift_cells(s.sheet, s.rows, s.at, s.n));
-        let (shift, moved) = (Some(s), Some(vec![s]));
+        let mut companions = Vec::new();
+        for s in shifts {
+            companions.extend(self.shift_all(sheet, &name, s.axis(), s.at, s.n, !book, |v| v.shift_cells(sheet, s.rows, s.at, s.n)));
+        }
+        let (shift, moved) = (if let [s] = shifts { Some(*s) } else { None }, Some(shifts.to_vec()));
         let main = if book {
             CStep::Book { before, after: self.sheets().to_vec(), shift, moved }
         } else {
-            let (before, after) = (Box::new(before[s.sheet].clone()), Box::new(self.sheets()[s.sheet].clone()));
-            CStep::Sheet { sheet: s.sheet, before, after, shift, moved }
+            let (before, after) = (Box::new(before[sheet].clone()), Box::new(self.sheets()[sheet].clone()));
+            CStep::Sheet { sheet, before, after, shift, moved }
         };
         Some((main, companions))
     }
@@ -557,15 +562,15 @@ impl SheetsView {
     }
 
     /// Changes the whole workbook through `f`, which gives the steps for what isn't in the sheets.
-    /// `moved` is the rows and columns it inserts and deletes.
-    pub(super) fn change_book_with_steps(&mut self, moved: Vec<super::Shift>, f: impl FnOnce(&mut SheetsView) -> Vec<CStep>) {
+    /// It inserts and deletes no rows or columns.
+    pub(super) fn change_book_with_steps(&mut self, f: impl FnOnce(&mut SheetsView) -> Vec<CStep>) {
         let before = self.sheets().to_vec();
         let sel = self.sel;
         let mut steps = f(self);
         let after = self.sheets().to_vec();
         self.changed(None);
         self.sel.sheet = self.sel.sheet.min(after.len().saturating_sub(1));
-        steps.insert(0, CStep::Book { before, after, shift: None, moved: Some(moved) });
+        steps.insert(0, CStep::Book { before, after, shift: None, moved: Some(Vec::new()) });
         self.record(steps, sel);
     }
 
@@ -1034,15 +1039,16 @@ impl SheetsView {
         if let [(a, b)] = runs[..] {
             return self.shift_rows(sheet, a, -(i64::from(b - a) + 1));
         }
-        // The runs go one by one, but the workbook is kept once before and once after them all.
         self.cancel_cut_on_sheet(sheet);
-        let Some(name) = self.sheets().get(sheet).map(|s| s.name.clone()) else { return };
-        let moved: Vec<super::Shift> =
-            runs.into_iter().rev().map(|(a, b)| super::Shift { sheet, rows: true, at: a, n: -(i64::from(b - a) + 1), with: 0 }).collect();
-        self.change_book_with_steps(moved.clone(), |v| {
-            let run = |s: super::Shift| v.shift_all(sheet, &name, Axis::Row, s.at, s.n, false, |v| v.shift_row_cells(sheet, s.at, s.n));
-            moved.into_iter().flat_map(run).collect()
-        });
+        // From the bottom, so that those above stay where they are.
+        let runs = runs.into_iter().rev().map(|(a, b)| super::Shift { sheet, rows: true, at: a, n: -(i64::from(b - a) + 1), with: 0 });
+        let sel = self.sel;
+        let Some((mut main, companions)) = self.shift_now_steps(&runs.collect::<Vec<_>>(), true) else { return };
+        if let CStep::Book { moved: Some(lines), .. } = &mut main {
+            lines[0].with = companions.len() as i32;
+        }
+        self.changed(None);
+        self.record(std::iter::once(main).chain(companions).collect(), sel);
     }
 
     /// The cells of a range in rows a filter doesn't leave out.

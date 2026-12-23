@@ -111,7 +111,9 @@ pub enum CStep {
 
 /// Every insertion and deletion of rows or columns in a [`CStep::Sheet`] or [`CStep::Book`], in
 /// order, for moving what others do meanwhile. Unlike its `shift`, it's there whatever else the step
-/// does, such as put back what was in deleted rows. `None` when it isn't known.
+/// does, such as put back what was in deleted rows. `None` when it isn't known. A [`CStep::Book`] whose
+/// lines are all deletions does nothing else (rows deleted through a filter), and the `with` of the
+/// first counts the steps after it for them all.
 pub type Lines = Option<Vec<Shift>>;
 
 /// The rows or columns a [`CStep::Sheet`] or [`CStep::Book`] inserted (or deleted, for a negative
