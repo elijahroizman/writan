@@ -910,6 +910,52 @@ fn two_people_type_in_the_same_paragraph_of_a_box() {
     }
 }
 
+/// Beside a tab, in a link and with changes tracked, by two people of the same name or not.
+#[test]
+fn what_two_people_type_at_once_beside_other_markup_is_kept() {
+    let tab = "<w:p><w:r><w:t>Bo</w:t><w:tab/><w:t>xed</w:t></w:r></w:p>";
+    let link = r#"<w:p><w:hyperlink w:anchor="here"><w:r><w:t>Boxed</w:t></w:r></w:hyperlink></w:p>"#;
+    let count = |xml: &str, what: &str| xml.matches(what).count();
+    for (inside, click_on, tracked) in
+        [(tab, "xed", false), (link, "Boxed", false), (&para("Boxed"), "Boxed", true), (link, "Boxed", true), (tab, "xed", true)]
+    {
+        for names in [["Me", "Me"], ["Me", "You"]] {
+            for (places, letters) in [([1, 4], ["q", "z"]), ([2, 2], ["q", "z"]), ([2, 2], ["q", "q"]), ([1, 4], ["q", "q"])] {
+                let what = format!("{inside} {tracked} {names:?} {places:?} {letters:?}");
+                let source = para("First") + &both(&text_box(20, 100)).replace(&para("Boxed"), inside);
+                assert_eq!(count(&source, inside), 2);
+                let mut room = share(&source, "<w:p/>");
+                let mut host = FixedMeasurer::default();
+                let was = body(&mut room.views[0]);
+                for (v, name) in room.views.iter_mut().zip(names) {
+                    v.set_author(name);
+                    click_text(v, &mut host, click_on);
+                    if tracked {
+                        v.set_tracking(true);
+                    }
+                }
+                room.sync();
+                for (v, (at, text)) in room.views.iter_mut().zip(places.into_iter().zip(letters)) {
+                    v.set_selection(Selection::caret(Pos::new(Path::top(0), at)));
+                    v.insert_text(text);
+                }
+                room.sync();
+                let (a, b) = (body(&mut room.views[0]), body(&mut room.views[1]));
+                assert_eq!(a, b, "{what}");
+                // (In both versions of the markup.)
+                let typed: usize = ["q", "z"].iter().map(|l| count(&a, l) - count(&was, l)).sum();
+                assert!(typed == 4 && letters.iter().all(|l| a.contains(l)), "{what}: {a}");
+                for same in ["<w:tab/>", "<w:hyperlink "] {
+                    assert_eq!(count(&a, same), count(&was, same), "{what}: {a}");
+                }
+                assert_eq!(count(&a, "<w:ins "), if tracked { 4 } else { 0 }, "{what}: {a}");
+                assert_eq!(count(&a, r#"w:author="You""#), if tracked && names[1] == "You" { 2 } else { 0 }, "{what}: {a}");
+                assert!(room.views.iter().all(|v| v.collab_lost().as_array().unwrap().is_empty()), "{what}");
+            }
+        }
+    }
+}
+
 #[test]
 fn text_in_a_box_is_typed_deleted_and_formatted_at_once() {
     let source = para("First") + &text_box(20, 100) + &para("Last");
