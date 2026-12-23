@@ -55,6 +55,7 @@ const all = [
   'tests/stress/ui/tab-overflow.mjs',
   'tests/stress/ui/ux-regressions.mjs',
   'tests/stress/ui/editor-focus.mjs',
+  'tests/stress/ui/dialog-tab.mjs',
   'tests/stress/ui/save-dialogs.mjs',
   'tests/stress/ui/office-file-types.mjs',
   'tests/stress/ui/join-version.mjs',
