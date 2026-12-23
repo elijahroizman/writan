@@ -676,9 +676,10 @@ export const unreadable = (b: Uint8Array): FontScan => ({ wants: [], others: fal
 
 /**
  * Reads the fonts a PDF's pages and form use, and returns what those that aren't in the file need, for
- * letters PDFium's own fonts don't have. `inflate` decompresses a FlateDecode stream.
+ * letters PDFium's own fonts don't have. `inflate` decompresses a FlateDecode stream. `onWant` hears
+ * of each font a page needs as soon as it's found.
  */
-export async function scanFonts(b: Uint8Array, inflate: Inflate, password = ''): Promise<FontScan> {
+export async function scanFonts(b: Uint8Array, inflate: Inflate, password = '', onWant?: (want: FontWant) => void): Promise<FontScan> {
   const pdf = new Pdf(b, inflate, password)
   if (!(await pdf.load()) && !pdf.repair()) return unreadable(b)
   pdf.unread = false
@@ -687,9 +688,13 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = ''):
   let others = false
   let unknown = new Set<string>()
   const wants = new Map<string, FontWant>()
+  let onPages = true
   const want = (charset: number, face?: string) => {
     const key = `${charset} ${face ?? ''}`
-    if (!wants.has(key)) wants.set(key, face ? { charset, face } : { charset })
+    if (wants.has(key)) return
+    const found = face ? { charset, face } : { charset }
+    wants.set(key, found)
+    if (onPages) onWant?.(found)
   }
 
   const seen = new Set<number>()
@@ -720,7 +725,7 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = ''):
         unknown.add(fontKey(name))
       }
       const letters = cmap ? unicodeOf(cmap) : ''
-      if (OTHER_SCRIPTS.test(letters)) others = true
+      if (hasOtherScripts(letters)) others = true
       else if (EAST_ASIAN.test(letters)) want(eastAsianScript(letters, name), name)
       else if (WESTERN_EXTRA.test(letters)) want(WESTERN, name)
       return
@@ -732,7 +737,7 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = ''):
     const differences = isDict(encoding) ? await pdf.get(encoding.get('Differences')) : undefined
     if (!Array.isArray(differences)) return
     const glyphs = differences.filter((n) => typeof n === 'string').map((n) => n.slice(1))
-    if (glyphs.some((n) => OTHER_SCRIPTS.test(letterOf(n)))) others = true
+    if (hasOtherScripts(glyphs.map(letterOf).join(''))) others = true
     else if (glyphs.some(needsFont)) want(WESTERN, name)
   }
 
@@ -812,6 +817,7 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = ''):
     }
   }
   // The fonts a form's answers are drawn in. Many list East Asian ones that nothing uses.
+  onPages = false
   const form = await pdf.get(root.get('AcroForm'))
   if (isDict(form)) {
     const before = { wants: new Map(wants), others, unknown: new Set(unknown) }
@@ -870,7 +876,9 @@ function unicodeOf(cmap: Uint8Array): string {
 
 const EAST_ASIAN = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Han}]/u
 /** Letters of other scripts than those two, such as Arabic, Thai or Hindi. */
-export const OTHER_SCRIPTS = /(?![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Hebrew}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Han}\p{Script=Common}\p{Script=Inherited}])[\p{L}\p{M}\p{N}]/u
+const OTHER_SCRIPTS = /(?![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Hebrew}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Han}\p{Script=Common}\p{Script=Inherited}])[\p{L}\p{M}\p{N}]/u
+/** Whether a text has any. They all come after Cyrillic, and the pattern takes a while to compile, so most files never do. */
+export const hasOtherScripts = (text: string) => /[^\0-\u052f]/.test(text) && OTHER_SCRIPTS.test(text)
 /** Latin beyond Western Europe, Greek, Cyrillic and Hebrew: what the bundled font adds to PDFium's. */
 const WESTERN_EXTRA = /[\u0100-\u024f\u0370-\u03ff\u0400-\u052f\u0590-\u05ff]/u
 
