@@ -153,6 +153,34 @@ try {
   })
   assert.equal(again, false, 'the same answer changes nothing')
   assert.ok((await ink(...PLACES.Name)) > 60, 'and still shows')
+  // An answer is drawn over the picture of its page, only where its field is, and exactly as the whole page would be.
+  await page.evaluate(() => {
+    const engine = [...window.__pdfEngines].at(-1)
+    const call = engine.call
+    window.__drawn = []
+    engine.call = function (method, args, ...rest) {
+      if (method === 'render' && args[0] === 3 && args[1] > 0.6) window.__drawn.push(args[2] ? 'field' : 'page')
+      return call.call(this, method, args, ...rest)
+    }
+  })
+  await type('Notes', 'Smith, 7 Hill Road')
+  await type('Notes', 'Чехов, улица Ленина')
+  await type('Comb', 'Gjy')
+  await page.waitForTimeout(1000)
+  const patched = await page.evaluate(async () => {
+    const sheet = document.querySelector('.page[data-page-number="1"]')
+    const shown = sheet.querySelector('canvas.page-base')
+    const drawn = [...new Set(window.__drawn)]
+    const scale = Number(getComputedStyle(sheet).getPropertyValue('--u')) * window.devicePixelRatio
+    const bitmap = await [...window.__pdfEngines].at(-1).call('render', [3, scale, null])
+    const whole = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')
+    for (const band of bitmap.bands) whole.drawImage(band.image, 0, band.y)
+    const [a, b] = [shown.getContext('2d'), whole].map((c) => c.getImageData(0, 0, shown.width, shown.height).data)
+    return { drawn, size: [shown.width, shown.height].join() === [bitmap.width, bitmap.height].join(), different: a.reduce((n, v, i) => n + (v !== b[i]), 0) }
+  })
+  assert.deepEqual(patched, { drawn: ['field'], size: true, different: 0 }, 'an answer draws only its field, and the same as the whole page')
+  await type('Notes', 'Иванов Пётр Сергеевич, улица Ленина')
+  await type('Comb', 'Čšž')
   // Latin letters again: neither page may keep the drawing made for the ones before.
   const drawnAs = () => Promise.all([ink(...PLACES.Shared), ink(...PLACES['Shared, page 2'])])
   const both = await drawnAs()
