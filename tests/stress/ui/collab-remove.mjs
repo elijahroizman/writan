@@ -98,6 +98,8 @@ try {
   check('two people with one name are numbered', (await row('Lee').count()) === 1 && (await row('Lee (2)').getByText('Lee (2)', { exact: true }).count()) === 1)
 
   // ── Whose agent it is.
+  // Once the notes about who joined are gone.
+  if (shots) await a.page.waitForTimeout(8000)
   let whose = await remove(row('Lee’s Codex'))
   if (shots) await a.page.screenshot({ path: `${shots}/agent-of-someone.png` })
   check('an older relay doesn’t say whose an agent is', /Remove the person behind Lee’s Codex from/.test(await whose.innerText()), await whose.innerText())
@@ -111,8 +113,6 @@ try {
     await whose.getByRole('button', { name: 'Cancel' }).click()
   }
 
-  // Once the notes about who joined are gone.
-  if (shots) await a.page.waitForTimeout(8000)
   if (shots) await a.page.screenshot({ path: `${shots}/people.png` })
 
   // ── Someone typing, with an agent.
