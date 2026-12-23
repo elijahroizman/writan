@@ -1845,6 +1845,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         ) : (
           <Outline
             store={store}
+            pages={pageKeys}
             onNavigate={(item: OutlineItem) => {
               if (item.page !== undefined) viewer.current?.goTo(item.page, item.y)
               else if (item.url && /^(https?:|mailto:)/i.test(item.url)) void platform.openExternal(item.url)
