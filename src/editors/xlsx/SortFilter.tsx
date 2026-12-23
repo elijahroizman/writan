@@ -195,7 +195,7 @@ export function SortDialog({ plan, col, onSort, onClose }: { plan: SortPlan; col
   const unused = plan.columns.find(([c]) => !keys.some((k) => k.col === c))
   return (
     <Modal onClose={onClose} closeOnEscape layer="dialog">
-      <div className="sort-dialog" role="dialog" aria-modal="true" aria-label="Sort" onKeyDown={(e) => e.key !== 'Escape' && e.stopPropagation()}>
+      <div className="sort-dialog" role="dialog" aria-modal="true" aria-label="Sort" onKeyDown={(e) => e.key !== 'Escape' && e.key !== 'Tab' && e.stopPropagation()}>
         <h2>Sort {plan.range}</h2>
         {keys.map((k, i) => (
           <div className="sort-level" key={i}>

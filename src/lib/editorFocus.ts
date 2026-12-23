@@ -6,8 +6,8 @@ const OVERLAYS = '[role="dialog"], [role="alertdialog"], [role="menu"]'
 
 let activeFocus: (() => void) | null = null
 
-/** A modal the user can see. One left open inside a background tab's inert view doesn't count. */
-function isShownModal(el: Element): boolean {
+/** Whether the user can see it. A modal left open inside a background tab's inert view doesn't count. */
+export function isShown(el: Element): boolean {
   if (el.closest('[inert]')) return false
   if (!el.getClientRects().length) return false
   return getComputedStyle(el).visibility !== 'hidden'
@@ -17,7 +17,7 @@ function isShownModal(el: Element): boolean {
 export function hasOpenModal(): boolean {
   if (typeof document === 'undefined') return false
   for (const el of document.querySelectorAll(MODALS)) {
-    if (isShownModal(el)) return true
+    if (isShown(el)) return true
   }
   return false
 }
@@ -53,8 +53,8 @@ export function registerActiveEditorFocus(fn: () => void): () => void {
 }
 
 /**
- * Hands focus back to the currently active editor when a modal is dismissed (Escape or backdrop
- * click) and nothing else holds focus. Do not call when a modal closes to run a command.
+ * Hands focus back to the currently active editor when a modal closes (modalFocus.ts) and nothing
+ * else holds focus.
  */
 export function focusActiveEditorIfIdle(): void {
   if (typeof document === 'undefined') return

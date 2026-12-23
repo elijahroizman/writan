@@ -70,7 +70,7 @@ export function RenderReportDialog() {
 
         {ready && report && (
           <>
-            <div className="render-report-preview">
+            <div className="render-report-preview" tabIndex={0}>
               <img src={report.screenshotDataUrl} alt={`Screenshot preview of ${report.fileName}`} />
             </div>
             <div className="render-report-facts">
