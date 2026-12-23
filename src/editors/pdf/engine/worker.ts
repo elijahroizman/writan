@@ -940,7 +940,7 @@ function seeThrough(docPtr: number, pagePtr: number, obj: number, id: string): b
   let found = false
   // Decoding a huge JPEG 2000 picture whole can need more memory than PDFium has. One that big is
   // nearly always a photo or a scan, without see-through parts.
-  const bitmap = hugeJpx(obj) ? 0 : mod.FPDFImageObj_GetRenderedBitmap(docPtr, pagePtr, obj)
+  const bitmap = jpxSize(obj, JPX_MAX_PIXELS) ? 0 : mod.FPDFImageObj_GetRenderedBitmap(docPtr, pagePtr, obj)
   if (bitmap) {
     try {
       if (mod.FPDFBitmap_GetFormat(bitmap) === 4 /* FPDFBitmap_BGRA */) {
@@ -1336,15 +1336,17 @@ function takeOutHidden(pagePtr: number) {
  * size when it's drawn that much smaller, so a page with one is drawn small enough for that.
  */
 const JPX_MAX_PIXELS = 60_000_000
+/** A page isn't drawn bigger than this for the sake of a picture that can't be decoded any smaller. */
+const JPX_MOST_DRAWN = 4_200_000
 
-/** A JPEG 2000 picture's size when it has more than JPX_MAX_PIXELS, else null. */
-function hugeJpx(obj: number): { w: number; h: number } | null {
+/** A picture's size when it's JPEG 2000 and has more than `over` pixels, else null. */
+function jpxSize(obj: number, over: number): { w: number; h: number } | null {
   const buf = scratch(16)
   try {
     if (!mod.FPDFImageObj_GetImagePixelSize(obj, buf, buf + 4)) return null
     const w = mod.pdfium.getValue(buf, 'i32') >>> 0
     const h = mod.pdfium.getValue(buf + 4, 'i32') >>> 0
-    if (w * h <= JPX_MAX_PIXELS) return null
+    if (w * h <= over) return null
     const filters = mod.FPDFImageObj_GetImageFilterCount(obj)
     return filters > 0 && mod.FPDFImageObj_GetImageFilter(obj, filters - 1, buf, 16) === 10 && mod.pdfium.UTF8ToString(buf) === 'JPXDecode' ? { w, h } : null
   } finally {
@@ -1378,15 +1380,16 @@ function jpxLevels(obj: number): number {
 }
 
 /**
- * The largest scale a page can be drawn at, or Infinity: one where each JPEG 2000 picture on it
- * is decoded at JPX_MAX_PIXELS or fewer. `turned`: the page is shown a quarter turn round.
+ * The scales a page can be drawn at, for the JPEG 2000 pictures on it. At `most`, or Infinity, each is
+ * decoded at JPX_MAX_PIXELS or fewer. At `least`, or 0, PDFium doesn't ask for one smaller than its
+ * levels go, which it leaves out of the drawing. `turned`: the page is shown a quarter turn round.
  */
-function decodableScale(pagePtr: number, turned: boolean): number {
-  let out = Infinity
+function decodableScale(pagePtr: number, turned: boolean, points: number): { least: number; most: number } {
+  const out = { least: 0, most: Infinity }
   const rect = scratch(16)
   try {
     eachPicture(pagePtr, (obj, [a, b, c, d]) => {
-      const size = hugeJpx(obj)
+      const size = jpxSize(obj, 0)
       if (!size || !mod.FPDFPageObj_GetBounds(obj, rect, rect + 4, rect + 8, rect + 12)) return
       const { w, h } = size
       // Its size on the page as shown, in points.
@@ -1399,10 +1402,14 @@ function decodableScale(pagePtr: number, turned: boolean): number {
       // PDFium skips floor(log2(min(w / drawn width, h / drawn height))) levels.
       let skip = 0
       while (Math.ceil(w / 2 ** skip) * Math.ceil(h / 2 ** skip) > JPX_MAX_PIXELS) skip++
-      skip = Math.min(skip, jpxLevels(obj))
+      const levels = jpxLevels(obj)
+      skip = Math.min(skip, levels)
       // A little under, so PDFium's whole-pixel sizes still come to that many levels.
       const fits = (Math.min(w / bw, h / bh) / 2 ** skip) * 0.97
-      if (fits < out) out = fits
+      if (w * h > JPX_MAX_PIXELS && fits < out.most) out.most = fits
+      // And a pixel over, so they come to no more than it has.
+      const shows = Math.min((w / 2 ** (levels + 1) + 1) / bw, (h / 2 ** (levels + 1) + 1) / bh) * 1.01
+      if (shows > out.least && shows ** 2 * points <= JPX_MOST_DRAWN) out.least = shows
     })
   } finally {
     free(rect)
@@ -1411,13 +1418,14 @@ function decodableScale(pagePtr: number, turned: boolean): number {
 }
 
 /** decodableScale's answer for each page used so far, by key, until the pages change or turn. */
-const decodable = new Map<number, number>()
+const decodable = new Map<number, { least: number; most: number }>()
 const DECODABLE_PAGES = 4096
 
-function maxScale(key: number, pagePtr: number): number {
+function scales(key: number, pagePtr: number): { least: number; most: number } {
   let known = decodable.get(key)
   if (known === undefined) {
-    known = decodableScale(pagePtr, page(key).rotation % 2 === 1)
+    const { rotation, size } = page(key)
+    known = decodableScale(pagePtr, rotation % 2 === 1, size.width * size.height)
     if (decodable.size >= DECODABLE_PAGES) decodable.clear()
     decodable.set(key, known)
   }
@@ -1463,15 +1471,17 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
   // A picture too big to decode at this size: the page is drawn smaller, and its bands share one
   // decoding of it (PDFium's limited image cache would decode it again for each). For part of a
   // page (a tile), PDFium decodes only that part.
-  const most = rect ? Infinity : maxScale(key, pc.pagePtr)
+  const { least, most } = rect ? { least: 0, most: Infinity } : scales(key, pc.pagePtr)
   let flags = 0x01 | 0x10 | 0x200
-  if (scale > most) {
-    width = Math.max(1, Math.round(r.w * most))
-    height = Math.max(1, Math.round(r.h * most))
+  if (scale > most || scale < least) {
+    // Or one that can't be decoded that small: the page is drawn bigger.
+    const fits = scale > most ? most : least
+    width = Math.max(1, Math.round(r.w * fits))
+    height = Math.max(1, Math.round(r.h * fits))
     sx = width / r.w
     sy = height / r.h
     highlight = null
-    flags = 0x01 | 0x10
+    if (scale > most) flags = 0x01 | 0x10
   }
   const bandRows = Math.max(1, Math.min(height, Math.floor(BAND_PIXELS / width)))
   const stride = width * 4

@@ -53,7 +53,7 @@ PDFium draws the layers a file shows but can't list or switch them: its function
 
 ## Pictures too big to decode
 
-PDFium's memory stops at 2 GB, and decoding a JPEG 2000 picture takes about 13 bytes a pixel. PDFium decodes one at half size, a quarter and so on when it's drawn that much smaller. So a whole page with a JPEG 2000 picture that would need more than 60 million pixels, as for printing, is drawn at a scale where it doesn't (`maxScale`). A tile of a zoomed-in page isn't limited, since PDFium decodes only the part it draws. The check for see-through pictures on a dark page, which decodes a picture whole, skips one that big.
+PDFium's memory stops at 2 GB, and decoding a JPEG 2000 picture takes about 13 bytes a pixel. PDFium decodes one at half size, a quarter and so on when it's drawn that much smaller. So a whole page with a JPEG 2000 picture that would need more than 60 million pixels, as for printing, is drawn at a scale where it doesn't (`scales`). Nor does PDFium draw one smaller than its codestream goes: it leaves the picture out, which made a blank thumbnail. So such a page is drawn no smaller than that either, and the thumbnail is made from the drawing. A tile of a zoomed-in page isn't limited, since PDFium decodes only the part it draws. The check for see-through pictures on a dark page, which decodes a picture whole, skips one that big.
 
 ## What a saved PDF leaves out
 
