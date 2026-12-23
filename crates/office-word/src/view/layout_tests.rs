@@ -1592,8 +1592,9 @@ fn random_documents_lay_out_the_same_after_edits_and_cover_nothing() {
     // (The last ones are rare: an edit in the next section left tables where they were, and a block
     // looked at for one column kept that column's width in the next. In 956, a continuous section with
     // columns of two widths starts with a page break, and in 1377 a table is only in the way of drop caps
-    // in the margin. In 6837 and 8624 one goes back and forth between two columns.)
-    let seeds = (1..=300u64).chain([1253, 11249, 5381, 8793, 956, 8624, 6812]).map(|s| (s, false));
+    // in the margin. In 6837 and 8624 one goes back and forth between two columns, and in 68965 a line
+    // before a page's end reaches down to what the next starts with.)
+    let seeds = (1..=300u64).chain([1253, 11249, 5381, 8793, 956, 8624, 6812, 68965]).map(|s| (s, false));
     on_seeds(seeds.chain((1..=300).chain([1377, 6837, 8728, 28060]).map(|s| (s, true))).collect(), |seed, more| {
         let mut next = random(seed);
         let document = random_document(&mut next, more, false);
