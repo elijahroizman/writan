@@ -566,6 +566,8 @@ function watchFonts() {
  * only a rollover or down drawing isn't here: taking the normal one out would take those too.
  */
 const undrawn = new Map<number, Set<number>>()
+/** The keys of the pages used since settleDrawings last ran: only on those can PDFium have made drawings. A form can have thousands of fields. */
+const toSettle = new Set<number>()
 /**
  * Stands for an object number of an annotation kept in the page's list itself, which has none until
  * PDFium makes it an object: its place there, as a negative number. Places don't change, since what's
@@ -606,6 +608,7 @@ function eachAnnot(index: number, fn: (annot: number, num: number, place: number
 /** Have every page looked at for annotations without a drawing before PDFium first uses it. */
 function watchPages() {
   undrawn.clear()
+  toSettle.clear()
   noOverlay.clear()
   insertedParents.clear()
   insertedFieldPages.clear()
@@ -617,6 +620,7 @@ function watchPages() {
   c.acquirePage = (index) => {
     const p = doc?.pages[index]
     const key = p && info(p).key
+    if (key !== undefined) toSettle.add(key)
     if (key !== undefined && !undrawn.has(key)) {
       const plain = new Set<number>()
       const bare = new Set<number>()
@@ -668,10 +672,11 @@ function settleDrawings() {
   const form = formInfo && mod.PDFiumExt_InitFormFillEnvironment(ctx().docPtr, formInfo)
   try {
     if (toRedraw.size) redrawFilled(form)
-    for (const [key, nums] of undrawn) {
+    for (const key of toSettle) {
       const index = byKey.get(key)
+      const nums = undrawn.get(key)
       const bare = noOverlay.get(key)
-      if (index === undefined || (!nums.size && !bare)) continue
+      if (index === undefined || (!nums?.size && !bare)) continue
       eachAnnot(index, (annot, num, place) => {
         if (noted(bare, num, place) && mod.FPDFAnnot_HasKey(annot, OVERLAY)) mod.EPDFAnnot_SetLinkedAnnot(annot, OVERLAY, 0)
         if (!noted(nums, num, place)) return
@@ -683,6 +688,7 @@ function settleDrawings() {
         if (mod.FPDFAnnot_HasKey(annot, MADE_KEY)) mod.EPDFAnnot_SetLinkedAnnot(annot, MADE_KEY, 0)
       })
     }
+    toSettle.clear()
   } finally {
     if (formInfo) {
       mod.PDFiumExt_ExitFormFillEnvironment(form)
