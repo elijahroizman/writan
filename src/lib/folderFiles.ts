@@ -6,7 +6,7 @@ import { addPaletteSource } from '../state/modals'
 import { useWorkspace } from '../state/workspace'
 
 /** Every extension some plugin opens (on or off: opening one offers to turn its plugin on). */
-const OPENABLE = [...new Set(Object.values(KINDS).flatMap((k) => k.extensions))]
+export const OPENABLE = [...new Set(Object.values(KINDS).flatMap((k) => k.extensions))]
 
 let walked: { key: string; files: Promise<string[]> } | null = null
 
@@ -22,6 +22,32 @@ export const usePaletteSourceRev = create<{ rev: number }>(() => ({ rev: 0 }))
 export function relativeDir(root: string, path: string) {
   const dir = dirname(path)
   return dir.length > root.length ? dir.slice(root.length + 1) : ''
+}
+
+/** The files whose name, or folder under `root`, has the letters typed. Best first. */
+export function matchFiles(files: string[], query: string, root: string): string[] {
+  const q = query.toLowerCase()
+  const scored: { path: string; score: number }[] = []
+  for (const path of files) {
+    const name = basename(path).toLowerCase()
+    const rel = path.slice(root.length).toLowerCase()
+    const at = name.indexOf(q)
+    if (at !== -1) scored.push({ path, score: 1000 - at * 10 - name.length })
+    else if (rel.includes(q)) scored.push({ path, score: 100 - rel.length })
+    else if (subsequence(q, name)) scored.push({ path, score: -name.length })
+  }
+  return scored
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 200)
+    .map((s) => s.path)
+}
+
+function subsequence(q: string, text: string) {
+  let i = 0
+  for (const ch of text) {
+    if (ch === q[i] && ++i === q.length) return true
+  }
+  return i === q.length
 }
 
 /**

@@ -56,6 +56,9 @@ export function parseRemotePath(path: string): { id: string; path: string } | nu
 
 export const remotePath = (id: string, path: string) => `${PREFIX}${id}:${path}`
 
+/** Whether `path` is the whole home folder of an account on another computer. */
+export const isOthersHome = (path: string) => /^(\/(var\/)?home\/[^/]+|\/root|\/Users\/[^/]+|[a-z]:\\Users\\[^\\]+)[\\/]*$/i.test(parseRemotePath(path)?.path ?? '')
+
 /** An absolute path a document names, on the computer the document is on. */
 export function onSameMachine(docPath: string, absolute: string): string {
   const remote = parseRemotePath(docPath)
@@ -127,6 +130,15 @@ export const shareAllFolders = (all: boolean) => call<RemoteStatus>('remote_shar
 export const setComputerName = (name: string) => call<RemoteStatus>('remote_set_name', { name }).then(setStatus)
 export const forgetMachine = (id: string) => call<RemoteStatus>('remote_forget', { id }).then(setStatus)
 export const machineFolders = (id: string) => call<RemoteFolder[]>('remote_folders', { id })
+
+export interface RemoteDocument {
+  path: string
+  /** 0 when that computer's Writan is too old to say. */
+  modifiedMs: number
+}
+
+/** The documents under `root` someone may want to read: the ones in folders of software are left out (`documents_sync`). */
+export const remoteDocuments = (root: string, extensions: string[]) => call<RemoteDocument[]>('remote_documents', { root, extensions, limit: 5000 })
 /** Fails when that computer stopped waiting, or when another one is being added with the code. */
 export const answerPairing = (request: string, allow: boolean) => call<void>('remote_pair_answer', { request, allow })
 

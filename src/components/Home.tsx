@@ -1,9 +1,11 @@
 import {usePreviews,type Shot} from '../lib/previews/usePreviews'
 import './home.css'
-import { Folder, FolderOpen, MoreHorizontal, Search, Users } from 'lucide-react'
+import { Folder, FolderOpen, Monitor, MoreHorizontal, Search, Users } from 'lucide-react'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { basename, dirname, revealInFinder, revealLabel, isTauri } from '../lib/platform'
-import { displayPath, isRemotePath } from '../lib/remote'
+import { relativeTime } from '../lib/relativeTime'
+import { displayPath, isRemotePath, useRemote } from '../lib/remote'
+import { openFrom } from '../state/servers'
 import { folderName, useFolder } from '../state/folder'
 import { showJoinDialog, usePalette } from '../state/modals'
 import { keysFor, withKeys } from '../state/shortcuts'
@@ -70,6 +72,7 @@ export const Home = memo(function Home() {
   useEffect(() => cancelWarm, [])
   const sharedWithMe = useSharedWithMe((s) => s.documents.length > 0 || !!s.error)
   useEffect(() => void loadSharedWithMe(), [])
+  const computers = useRemote((s) => s.status?.machines.length ?? 0)
   const nameOf = (r: Recent) => (r.kind === 'folder' ? folderName(r.path) : basename(r.path))
   const shots = usePreviews(shown)
 
@@ -94,6 +97,11 @@ export const Home = memo(function Home() {
             <IconButton label={withKeys('Open a file or folder…', 'open')} onClick={() => void openDialog()}>
               <FolderOpen size={16} strokeWidth={1.75} />
             </IconButton>
+            {computers > 0 && (
+              <IconButton label="Open from another computer…" onClick={() => openFrom()}>
+                <Monitor size={16} strokeWidth={1.75} />
+              </IconButton>
+            )}
             <IconButton label="Join a shared document…" onClick={() => showJoinDialog()}>
               <Users size={16} strokeWidth={1.75} />
             </IconButton>
@@ -175,7 +183,7 @@ export const Home = memo(function Home() {
                   <button
                     type="button"
                     className="recent-card"
-                    title={r.kind === 'folder' ? r.path : `${basename(r.path)}\n${prettyDir(r.path)}`}
+                    title={r.kind === 'folder' ? displayPath(r.path) : `${basename(r.path)}\n${prettyDir(r.path)}`}
                     onPointerEnter={r.kind !== 'folder' ? () => scheduleWarm(r.kind, 100) : undefined}
                     onPointerLeave={r.kind !== 'folder' ? cancelWarm : undefined}
                     onPointerDown={r.kind !== 'folder' ? () => warmEditor(r.kind) : undefined}
@@ -307,20 +315,4 @@ function newName(title: string) {
 
 function prettyDir(path: string) {
   return displayPath(dirname(path))
-}
-
-function relativeTime(ts: number) {
-  const diff = Date.now() - ts
-  const min = 60_000
-  const hour = 60 * min
-  const day = 24 * hour
-  if (diff < min) return 'Just now'
-  if (diff < hour) return `${Math.floor(diff / min)}m`
-  if (diff < day) return `${Math.floor(diff / hour)}h`
-  if (diff < 7 * day) return new Date(ts).toLocaleDateString(undefined, { weekday: 'short' })
-  return new Date(ts).toLocaleDateString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: diff > 300 * day ? 'numeric' : undefined,
-  })
 }

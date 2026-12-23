@@ -4,10 +4,23 @@
 import { create } from 'zustand'
 import { useRemote } from '../lib/remote'
 
-export const useServersOn = create<{ on: boolean; adding: boolean }>(() => ({ on: false, adding: false }))
+/** `from`: the computer whose documents Open from another computer shows, while it's open. */
+export const useServersOn = create<{ on: boolean; adding: boolean; from: string | null }>(() => ({ on: false, adding: false, from: null }))
 
 /** Opens Add a server. */
-export const showAddServer = () => useServersOn.setState({ on: true, adding: true })
+export const showAddServer = () => useServersOn.setState({ on: true, adding: true, from: null })
+
+/** The computer opened from last, for this browser only. */
+const LAST = 'workspace.computer'
+
+/** Opens Open from another computer, at `id` or the one used last. Without any, there's one to add first. */
+export function openFrom(id = localStorage.getItem(LAST)) {
+  const machines = useRemote.getState().status?.machines ?? []
+  const machine = machines.find((m) => m.id === id) ?? machines[0]
+  if (!machine) return showAddServer()
+  localStorage.setItem(LAST, machine.id)
+  useServersOn.setState({ from: machine.id })
+}
 
 /** Turns them on once the list of computers has a server. Returns the undo. */
 export function watchForServers(): () => void {

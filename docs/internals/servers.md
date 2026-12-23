@@ -70,9 +70,10 @@ After `ready`, standard input and output carry [yamux](https://github.com/hashic
 - **`bridge`** stays open and carries agents' calls ([below](#agents-on-the-server)).
 - **`ping`** goes every minute.
 
+- **`documents`** answers the documents under a folder, nearest first, with when each changed. It stops after 3 seconds. Since `PROTO` 4, as is `hidden` in `list`.
 - **`sameFile`** says whether two paths there lead to one file (a link, a hard link, another way of writing the name), for Save a copy of a signed PDF. Since `PROTO` 3.
 
-`PROTO` in `Hello` matters only for paired computers, which may run an older Writan. Without it, the app uses `read` and `write`, and before 3 it doesn't ask `sameFile` (Save a copy then compares contents, as before).
+`PROTO` in `Hello` matters only for paired computers, which may run an older Writan. Without it, the app uses `read` and `write`, before 4 it uses `walk` for `documents`, and before 3 it doesn't ask `sameFile` (Save a copy then compares contents, as before).
 
 ## Paths
 
@@ -90,11 +91,15 @@ What only servers need is loaded once someone has one, adds one, or has a file f
 type ServerState = { id: string; state: 'connecting' | 'online' | 'offline' | 'signIn'; error?: string }
 ```
 
+Every server is connected when the app starts, with `BatchMode=yes`, and stays so while the app runs, so that opening something from it never waits. That's one `ssh` and one helper for each, and a `ping` a minute.
+
 `offline` means it tries again after 1, 2, 5, 10 and then every 30 seconds while something from that server is open or unsaved, and at once when the window is focused or the network returns. `signIn` waits for the person. Going `online` runs waiting autosaves at once.
 
 A read error says the server can't be reached. It never says the file is missing: a tab from a server that's asleep stays.
 
 ## What the page calls
+
+`remote_documents({ root, extensions, limit })` finds the documents under a folder for Open from another computer, on a server and on a paired computer (`documents_sync` in `files.rs` says what it leaves out and why). `OpenFrom.tsx` shows them.
 
 Servers are in the same list as paired computers, so `remote_status` gives each machine as `{ id, name, kind: 'ssh' | 'paired' }`, and `remote_folders`, `remote_forget`, `read_file`, `write_file`, `list_dir`, `walk_dir` and the `history_*` commands take a server's paths too. Besides those:
 
@@ -105,7 +110,7 @@ Servers are in the same list as paired computers, so `remote_status` gives each 
 | `server_retry({ id })` | Connects now, and lets `ssh` ask |
 | `server_answer({ question, answer })` | Answers one of `ssh`'s questions. `null` cancels |
 | `remote_events({ events })` | A channel with the events below |
-| `remote_wake()` | The window or the network came back: check each connection, and try unreachable servers now |
+| `remote_wake()` | The app started, or the window or the network came back: check each connection, and connect every server that has none |
 | `remote_watch({ paths })` | The files to hear changes of, replacing the last list |
 | `unsaved_hold({ path, sha256 })`, `unsaved_release({ path, sha256 })` | Hold the version edits are made on, and let it go |
 | `unsaved_base({ path, sha256 })` | That version's bytes, or an error starting `__WRITAN_GONE__` |

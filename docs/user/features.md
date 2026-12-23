@@ -181,7 +181,7 @@ Writan's layout follows the window's size on every system, down to its smallest,
 
 ## Folders
 
-**File › Open…** (⌘O) opens a folder as well as files: on a Mac, pick the folder in the panel; on Windows and Linux, go into it and click **Open Folder**. It opens in a sidebar to the left of everything, like a project in a code editor. It lists the folder's documents, with subfolders you can expand; click a file to open it in a tab. Files Writan can't open are hidden unless you pick **Show all files** from the sidebar's **⋯** menu. Hidden files and folders such as `.git` and `node_modules` are always left out.
+**File › Open…** (⌘O) opens a folder as well as files: on a Mac, pick the folder in the panel; on Windows and Linux, go into it and click **Open Folder**. It opens in a sidebar to the left of everything, like a project in a code editor. It lists the folder's documents, with subfolders you can expand; click a file to open it in a tab. Files Writan can't open are hidden unless you pick **Show all files** from the sidebar's **⋯** menu. That shows hidden files and folders, such as `.agents`, too. `node_modules` and a few others like it are always left out.
 
 Type in **Find a file** to search every document under the folder by name. ⇧⌘E hides and shows the sidebar. The folder (and which subfolders were expanded) comes back the next time you open Writan, and Home's Recent list has the folders you've opened, under All and Folders. Dropping a folder on the window opens it too. The list refreshes when you come back to Writan from another app; the **⋯** menu also has **Refresh**, **Collapse all folders** and **Close folder**. Drag the sidebar's edge to make it wider.
 
@@ -193,7 +193,11 @@ Writan opens files on a Linux computer you reach with `ssh` as if they were on t
 2. Pick one of the hosts from your `~/.ssh/config`, or type what you'd type after `ssh`, such as `eli@example.com`.
 3. If `ssh` needs a password, a passphrase or a code, or hasn't seen the server before, Writan shows its question. The answer goes to `ssh`, and Writan doesn't keep it.
 
-The server's home folder then opens in the sidebar. There's nothing to install or type on the server: Writan puts a small helper of its own in `~/.local/share/writan-server` there, which runs only while you're connected. The server can't open anything on your computer.
+**Open from another computer** then shows its documents. There's nothing to install or type on the server: Writan puts a small helper of its own in `~/.local/share/writan-server` there, which runs only while you're connected. The server can't open anything on your computer.
+
+**Open from another computer**, on Home, in the **File** menu and in the command palette, is how you get back to it. You add a server once: Writan connects to it each time it starts, and again when you come back to the window or the network does. The name of one that can't be reached is dimmed. If a server needs a password, Writan asks when you pick it there, not before.
+
+It lists what changed lately, and the folders that have documents. Folders of software, such as a cloned repository, a build or a toolchain, wait behind **Show all folders** with the hidden ones, and search leaves them out until you go into them. Type to find a document or one of the folders you're looking at. Click a document to open it in a tab, or go into a folder and click **Open this folder** to have it in the sidebar. The computers themselves and their home folders never go in the sidebar.
 
 **The files stay on the server.** You edit the server's copy, and Writan doesn't put a copy on this computer, not even a temporary one or a preview. Autosave, **Find a file** and version history work as usual, and the versions are kept on the server. When another program or an agent on the server changes an open file, its tab shows the new version, unless you have unsaved edits. Then Writan [asks what to keep](#when-the-file-changed-somewhere-else) when it saves.
 

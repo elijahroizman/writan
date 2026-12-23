@@ -5,10 +5,9 @@ import './servers.css'
 import { CircleAlert, Monitor } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { basename } from '../lib/platform'
-import { machineFolders, useRemote } from '../lib/remote'
-import { addServer, answerQuestion, knownHosts, type Question, startServers, useServers, withNetworkHint } from '../lib/servers'
-import { useFolder } from '../state/folder'
-import { useServersOn } from '../state/servers'
+import { machineName, useRemote } from '../lib/remote'
+import { addServer, answerQuestion, knownHosts, type Question, retryServer, startServers, useServers, withNetworkHint } from '../lib/servers'
+import { openFrom, useServersOn } from '../state/servers'
 import { startServerTabs } from '../state/serverTabs'
 import { Button, Modal, Spinner, TextField } from './ui'
 
@@ -51,10 +50,9 @@ function AddServer({ onClose }: { onClose: () => void }) {
     setError(null)
     try {
       const machine = await addServer(to)
-      const [home] = await machineFolders(machine.id)
       if (closed.current) return
       onClose()
-      if (home) useFolder.getState().open(home.path)
+      openFrom(machine.id)
     } catch (err) {
       if (!closed.current) setError(message(err))
     } finally {
@@ -160,6 +158,19 @@ function Transfers() {
       ))}
     </div>
   )
+}
+
+/** Over the open folder's files while its server can't be reached. */
+export function ServerAway({ id }: { id: string }) {
+  const server = useServers((s) => s.states[id])
+  const [busy, setBusy] = useState(false)
+  if (!busy && server?.state !== 'offline' && server?.state !== 'signIn') return null
+  const retry = async () => {
+    setBusy(true)
+    await retryServer(id).catch(() => {})
+    setBusy(false)
+  }
+  return <ServerTrouble name={machineName(id)} error={server?.error} busy={busy} onRetry={() => void retry()} />
 }
 
 /** Why a server's files can't be shown, with a way on. */

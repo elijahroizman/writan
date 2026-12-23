@@ -60,6 +60,11 @@
   cursor: text;
 }
 
+/* A third one, for someone with other computers. */
+.home-search:has(.home-search-end > :nth-child(3)) .home-search-field {
+  padding-right: 118px;
+}
+
 .home-search-field:hover {
   background: var(--press);
 }

@@ -83,3 +83,108 @@
   justify-content: center;
   gap: 8px;
 }
+
+/* Open from another computer (OpenFrom.tsx). Its height stays as folders of different lengths come and go. */
+.open-from {
+  width: min(560px, calc(100% - 32px));
+  gap: 10px;
+  padding: 12px 12px 14px;
+}
+
+.open-from-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.open-from-browse {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: min(480px, 60vh);
+}
+
+.open-from-path {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+
+.open-from-path span,
+.open-from-name,
+.open-from-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.open-from-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.open-from-list h3 {
+  margin: 0;
+  padding: 6px 8px 4px;
+  color: var(--fg-faint);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.open-from-list h3:not(:first-child) {
+  padding-top: 12px;
+}
+
+.open-from-list svg {
+  flex: none;
+  color: var(--fg-faint);
+}
+
+.open-from-name {
+  flex: 0 1 auto;
+}
+
+.open-from-detail {
+  flex: 1 1 0;
+  color: var(--fg-faint);
+  font-size: 12px;
+}
+
+.open-from-end {
+  flex: none;
+  display: flex;
+  margin-left: auto;
+  color: var(--fg-faint);
+  font-size: 12px;
+}
+
+.open-from-more {
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+}
+
+.open-from-more:hover,
+.open-from-more:focus-visible {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.open-from-note {
+  margin: 0;
+  padding: 8px;
+  color: var(--fg-muted);
+  font-size: 12px;
+}
