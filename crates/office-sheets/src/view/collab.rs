@@ -1051,11 +1051,15 @@ impl SheetsView {
     ) -> Option<CStep> {
         let moves = self.moves(since);
         let was = self.was(&made, &moves, since, |s| is(self, s))?;
-        let step = past_all(&moves, to(self, was)?);
+        let made = to(self, was)?;
+        let mut step = past_all(&moves, made.clone());
         let live = match step_sheet(&step) {
             Some(i) => with_values(&step, &seen(&step, self.sheets().get(i)?)),
             None => self.names_step(),
         };
+        if !same_before(&step, &live) {
+            step = with_returned(&made, step, &live, &moves)?;
+        }
         // It has to be all that's changed here, and leave something of the change.
         let still = same_before(&step, &live) && (moves.is_empty() || !same_before(&step, &step.inverse()));
         still.then(|| {
@@ -1629,6 +1633,45 @@ fn past_all(moves: &[Moved], mut step: CStep) -> CStep {
         by.clone().past(&mut step, true);
     }
     step
+}
+
+/// `step`, which is `made` past `moves`, where deleted rows or columns brought back more than it knew of,
+/// such as merged cells of their own: that stays. `None` when something else differs in `live`.
+fn with_returned(made: &CStep, mut step: CStep, live: &CStep, moves: &[Moved]) -> Option<CStep> {
+    let before = |mut step: CStep| {
+        moves.iter().rev().for_each(|by| drop(by.back().past(&mut step, true)));
+        step
+    };
+    if !same_before(&before(live.clone()), made) || same_before(&step, &step.inverse()) {
+        return None;
+    }
+    match (&mut step, made, live) {
+        (
+            CStep::Merges { sheet, before: was, after },
+            CStep::Merges { sheet: from, before: base, after: now },
+            CStep::Merges { before: live, .. },
+        ) => {
+            let one = |sheet: usize, m: Range| CStep::Merges { sheet, before: Vec::new(), after: vec![m] };
+            let range = |step: CStep| if let CStep::Merges { after, .. } = step { after.first().copied() } else { None };
+            let left = |m: Range| range(before(one(*sheet, m)));
+            *after = super::agents::merges_back(base, now, live, left, |m| range(past_all(moves, one(*from, m))))?;
+            was.clone_from(live);
+        }
+        (
+            CStep::SheetMeta { before_origin, after_origin, before_size, .. },
+            _,
+            CStep::SheetMeta { before_origin: live, before_size: size, .. },
+        ) if before_size == size => {
+            let mut kept = 0;
+            *after_origin = super::agents::merge_markup(before_origin, live, after_origin, &mut kept);
+            if kept > 0 {
+                return None;
+            }
+            before_origin.clone_from(live);
+        }
+        _ => return None,
+    }
+    Some(step)
 }
 
 fn broken_in(text: &str) -> usize {
@@ -3673,6 +3716,145 @@ mod tests {
         assert_eq!(says(&room.views[0], "A2"), "theirs");
     }
 
+    /// Deleted rows (or columns, with everything the other way around) come back around heights, widths and
+    /// merges someone changed since: whichever the relay puts first, it's as if they never went.
+    #[test]
+    fn deleted_rows_come_back_around_what_someone_changed() {
+        type Edit = fn(&mut SheetsView, bool);
+        fn turned(rows: bool, range: &str) -> Range {
+            let r = Range::parse(range).unwrap();
+            let turn = |c: CellRef| if rows { c } else { CellRef::new(c.col, c.row) };
+            Range { start: turn(r.start), end: turn(r.end) }
+        }
+        fn merge(v: &mut SheetsView, rows: bool, range: &str) {
+            v.toggle_merge(0, turned(rows, range));
+        }
+        fn deleted(rows: bool, edit: impl FnOnce(&mut SheetsView)) -> Room {
+            let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
+            for n in 1..6 {
+                v.set_input(0, turned(rows, &format!("A{n}")).start, &format!("item{n}"));
+            }
+            for range in ["E1:E4", "F3:F4"] {
+                merge(&mut v, rows, range);
+            }
+            v.set_row_height(0, 1, Some(40.0));
+            // It goes and comes back with the rows.
+            let rule = crate::rules::RuleSpec {
+                range: turned(rows, "A2:A3").to_string(),
+                kind: "expression".into(),
+                value1: "1=1".into(),
+                fill: Some("FF0000".into()),
+                ..Default::default()
+            };
+            v.set_conditional(0, None, &rule).unwrap();
+            edit(&mut v);
+            Room::new(&v.save().unwrap(), 2)
+        }
+        let look = |v: &SheetsView| {
+            let s = &v.sheets()[0];
+            let cells: Vec<_> = s.rows.iter().flat_map(|r| r.cells.iter().map(|c| (r.index, c.col, c.value.clone()))).collect();
+            let heights: Vec<_> = (0..12).map(|r| crate::row_height(&v.doc, 0, r)).collect();
+            let widths: Vec<_> = (0..12).map(|c| crate::column_width(&v.doc, 0, c)).collect();
+            let mut merges: Vec<_> = s.merges.iter().map(Range::to_string).collect();
+            merges.sort();
+            let rules = s.origin.get().into_iter().flat_map(|o| o.elements()).filter(|e| e.local == "conditionalFormatting");
+            let rules: Vec<_> = rules.map(|e| e.attr("sqref").map(str::to_string)).collect();
+            (cells.into_iter().filter(|c| c.2 != Value::Empty).collect::<Vec<_>>(), heights, widths, merges, rules)
+        };
+        // Items 2 and 3 are gone. What someone does then, and the same where nothing went.
+        let kept: [(&str, Edit, Edit); 8] = [
+            (
+                "a height below",
+                |v, _| v.set_row_height(0, 2, Some(60.0)),
+                |v, rows| v.set_row_height(0, if rows { 4 } else { 2 }, Some(60.0)),
+            ),
+            ("a height above", |v, _| v.set_row_height(0, 0, Some(60.0)), |v, _| v.set_row_height(0, 0, Some(60.0))),
+            (
+                "an empty row's",
+                |v, _| v.set_row_height(0, 7, Some(60.0)),
+                |v, rows| v.set_row_height(0, if rows { 9 } else { 7 }, Some(60.0)),
+            ),
+            // Widths stay on their letters when columns go in or out.
+            ("a width", |v, _| v.set_column_width(0, 2, Some(200.0)), |v, _| v.set_column_width(0, 2, Some(200.0))),
+            ("a merge below", |v, rows| merge(v, rows, "A3:B3"), |v, rows| merge(v, rows, "A5:B5")),
+            ("a merge across", |v, rows| merge(v, rows, "D1:D2"), |v, rows| merge(v, rows, "D1:D4")),
+            ("a merge apart", |v, rows| merge(v, rows, "E1"), |v, rows| merge(v, rows, "E1")),
+            (
+                "all of it",
+                |v, rows| {
+                    v.set_row_height(0, 0, Some(60.0));
+                    v.set_column_width(0, 0, Some(200.0));
+                    merge(v, rows, "A3:B3");
+                    v.set_input(0, turned(rows, "C2").start, "x");
+                },
+                |v, rows| {
+                    v.set_row_height(0, 0, Some(60.0));
+                    v.set_column_width(0, 0, Some(200.0));
+                    merge(v, rows, "A5:B5");
+                    v.set_input(0, turned(rows, "C4").start, "x");
+                },
+            ),
+        ];
+        let delete = |v: &mut SheetsView, rows: bool| if rows { v.shift_rows(0, 1, -2) } else { v.shift_cols(0, 1, -2) };
+        for rows in [true, false] {
+            for (what, edit, whole) in kept {
+                let want = look(&deleted(rows, |v| whole(v, rows)).views[0]);
+                for order in ["seen", "theirs first", "undo first"] {
+                    let what = format!("{what}, {order}, rows {rows}");
+                    let mut room = deleted(rows, |_| {});
+                    delete(&mut room.views[1], rows);
+                    room.sync();
+                    edit(&mut room.views[0], rows);
+                    if order == "seen" {
+                        room.sync();
+                    }
+                    let before = look(&room.views[1]);
+                    assert!(room.views[1].undo(), "{what}");
+                    assert_eq!(room.views[1].undo_stays(), Stays::Nothing, "{what}");
+                    room.send(usize::from(order == "undo first"));
+                    room.sync();
+                    room.agree();
+                    for v in &room.views {
+                        assert_eq!(v.collab_lost(), json!([]), "{what}");
+                        assert_eq!(look(v), want, "{what}");
+                    }
+                    assert_eq!(look(&SheetsView::open(&room.views[0].save().unwrap(), "Book.xlsx").unwrap()), want, "{what}, saved");
+                    if order == "seen" {
+                        assert!(room.views[1].redo(), "{what}");
+                        room.sync();
+                        room.agree();
+                        assert_eq!(look(&room.views[0]), before, "{what}, redone");
+                    }
+                }
+            }
+            // Under merged cells, something would be hidden.
+            let refused: [(&str, Edit); 2] = [
+                ("a merge over what comes back", |v, rows| merge(v, rows, "A1:A2")),
+                ("a value under a merge that comes back", |v, rows| v.set_input(0, turned(rows, "F2").start, "x")),
+            ];
+            for (what, edit) in refused {
+                for seen in [true, false] {
+                    let what = format!("{what}, seen {seen}, rows {rows}");
+                    let mut room = deleted(rows, |_| {});
+                    delete(&mut room.views[1], rows);
+                    room.sync();
+                    edit(&mut room.views[0], rows);
+                    let theirs = look(&room.views[0]);
+                    if seen {
+                        room.sync();
+                    }
+                    assert_eq!(room.views[1].undo(), !seen, "{what}");
+                    assert_eq!(room.views[1].undo_stays(), if seen { Stays::All } else { Stays::Nothing }, "{what}");
+                    room.send(0);
+                    room.sync();
+                    room.agree();
+                    assert_eq!(look(&room.views[1]), theirs, "{what}");
+                    assert_eq!(room.views[1].collab_lost().as_array().unwrap().len(), usize::from(!seen), "{what}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn undo_after_sharing_stops_finds_its_cell() {
         let mut room = items();
@@ -3860,10 +4042,11 @@ mod tests {
                         assert_eq!(misplaced(v), Vec::<String>::new(), "{what}");
                         assert_eq!(on_items(v).len(), count, "{what}");
                     }
-                    // Some hold the whole sheet, or all of them. Rows only go back in around cells
-                    // that changed, with nothing elsewhere that refers to them, and several runs of rows
-                    // only go where nothing has. The person whose rows they are hears of it.
-                    let stays = how == "a filter's out" || how == "back in" && !["note", "formula"].contains(&kind);
+                    // Some hold the whole sheet, or all of them. Rows only go back in around cells,
+                    // heights and merges that changed, with nothing elsewhere that refers to them, and
+                    // several runs of rows only go where nothing has. The person whose rows they are
+                    // hears of it.
+                    let stays = how == "a filter's out" || how == "back in" && !["note", "formula", "merge", "height"].contains(&kind);
                     if first == 1 && stays {
                         assert_eq!(room.views[0].collab_lost().as_array().unwrap().len(), 1, "{what}");
                     } else {
@@ -5023,10 +5206,10 @@ mod tests {
         let mut room = items();
         room.views[0].shift_rows(0, 1, -1);
         room.sync();
-        // Copy 0 puts the row back. Copy 1's row height comes first, so that can't go in, and then copy 1
-        // undoes the height, so it can.
+        // Copy 0 puts the row back. Copy 1's size for the sheet comes first, so that can't go in, and then
+        // copy 1 undoes the size, so it can.
         assert!(room.views[0].undo());
-        room.views[1].set_row_height(0, 1, Some(60.0));
+        room.views[1].set_sheet_size(0, 40, 12);
         room.send(1);
         room.send(0);
         let undo_row = room.queue.pop().unwrap();

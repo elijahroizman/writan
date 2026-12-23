@@ -1991,7 +1991,7 @@ fn all_cells(range: Range, max: usize) -> Vec<CellRef> {
     out
 }
 
-fn overlaps(a: &Range, b: &Range) -> bool {
+pub(super) fn overlaps(a: &Range, b: &Range) -> bool {
     a.start.row <= b.end.row && b.start.row <= a.end.row && a.start.col <= b.end.col && b.start.col <= a.end.col
 }
 
