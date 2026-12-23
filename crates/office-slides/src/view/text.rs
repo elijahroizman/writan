@@ -499,7 +499,7 @@ pub fn layout_body(
             layout,
             keep: Keep::default(),
             y: 0.0,
-            wrapped: false,
+            around: None,
         }));
     }
     let height = office_engine::flow::restack(&mut blocks, false);
@@ -709,6 +709,7 @@ fn para_spec(
         beside: None,
         floats: false,
         around: Vec::new(),
+        columns: Vec::new(),
         rubies: Vec::new(),
     }
 }

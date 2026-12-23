@@ -319,6 +319,9 @@ pub struct ParaSpec {
     /// What else its lines go around, from the paragraphs before it and the tables that float: from
     /// its box's left and its first line's top (see [`crate::floats`]).
     pub around: Vec<Gap>,
+    /// Where it goes on in another column, from its first line's top, and how wide that one is. What
+    /// it goes around before isn't in the way there.
+    pub columns: Vec<(f64, f64)>,
     /// Small text over some of the [`ItemKind::Atomic`] items.
     pub rubies: Vec<Ruby>,
 }
@@ -368,6 +371,7 @@ impl ParaSpec {
             beside: None,
             floats: false,
             around: Vec::new(),
+            columns: Vec::new(),
             rubies: Vec::new(),
         }
     }
@@ -418,6 +422,9 @@ impl ParaSpec {
         (self.beside.map(|(n, w)| (n, w.to_bits())), self.floats).hash(&mut h);
         for g in &self.around {
             ([g.x.0, g.x.1, g.y.0, g.y.1].map(f64::to_bits), g.table).hash(&mut h);
+        }
+        for (y, w) in &self.columns {
+            (y.to_bits(), w.to_bits()).hash(&mut h);
         }
         let (above, below) = self.frame_room();
         (above.to_bits(), below.to_bits()).hash(&mut h);
@@ -641,9 +648,14 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
         |f: &Float| bytes.iter().take(f.at as usize).any(|b| [crate::text::PAGE_BREAK, crate::text::COLUMN_BREAK].contains(&(*b as char)));
     let waits: Vec<bool> = spec.drawings.iter().map(|f| f.from_line || broken(f)).collect();
     let mut gaps = spec.around.clone();
-    let own = |f: &Float, after: u32| f.gaps().map(|g| Gap { at: Some(f.at), after, ..g }).collect::<Vec<_>>();
+    // (One that reaches past the end of its column isn't in the way in the next.)
+    let clipped = |g: Gap, from: f64| match spec.columns.iter().find(|c| c.0 > from + 0.01) {
+        Some(c) => Gap { y: (g.y.0, g.y.1.min(c.0)), ..g },
+        None => g,
+    };
+    let own = |f: &Float, after: u32, from: f64| f.gaps().map(|g| clipped(Gap { at: Some(f.at), after, ..g }, from)).collect::<Vec<_>>();
     for (f, _) in spec.drawings.iter().zip(&waits).filter(|(_, waits)| !**waits) {
-        gaps.extend(own(f, 0));
+        gaps.extend(own(f, 0, 0.0));
     }
     if !waits.contains(&true) {
         return lay_out(ctx, spec, width, &gaps);
@@ -660,7 +672,7 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
         anchor_lines.push((i, top));
         page_tops.push(if f.from_line { line.page_from } else { top });
         let after = before.part_start(on).checked_sub(1).map_or(0, |k| before.lines[k].end);
-        gaps.extend(own(&f.down(top), after));
+        gaps.extend(own(&f.down(top), after, top));
     }
     ParaLayout { anchor_lines, page_tops, ..lay_out(ctx, spec, width, &gaps) }
 }
@@ -1286,9 +1298,9 @@ impl Builder<'_, '_, '_> {
         self.cleared = (height, wide);
         // (`left` adds a first line's indent and a drop cap's room after what's in the way.)
         let start = self.spec.indent_start + if first { self.spec.first_line.min(0.0) } else { 0.0 };
-        let end = self.width - self.spec.indent_end;
+        let mut end = self.width - self.spec.indent_end;
         let more = self.left(first) - start;
-        let mut y = self.top;
+        let (mut y, mut column) = (self.top, self.top);
         if self.lines.last().is_some_and(Line::breaks) {
             // What's anchored before the break isn't on the page or in the column after it.
             let before = |g: &&Gap| !g.table && g.at.is_none_or(|at| at < self.line_start);
@@ -1323,6 +1335,11 @@ impl Builder<'_, '_, '_> {
                 self.page_from = next.y.1;
             }
             y = next.y.1;
+            // In the next column, it starts over at the top of that.
+            if let Some(c) = self.spec.columns.iter().rev().find(|c| c.0 > column + 0.01 && c.0 <= y + 0.01) {
+                (column, self.page_from, self.from, self.width) = (c.0, c.0, c.0, c.1);
+                end = self.width - self.spec.indent_end;
+            }
         }
     }
 
@@ -1367,6 +1384,9 @@ impl Builder<'_, '_, '_> {
     fn start_line(&mut self, first: bool) {
         self.frags.clear();
         self.pending_tabs.clear();
+        if let Some(c) = self.spec.columns.iter().rev().find(|c| c.0 <= self.top + 0.01) {
+            self.width = c.1;
+        }
         self.clear_gaps(first);
         (self.picture, self.narrow) = (0.0, None);
         self.x = self.left(first);
@@ -2539,7 +2559,7 @@ mod tests {
         spec.spacing = Spacing::Multiple(1.5);
         let l = layout(&mut ctx, &spec, 500.0);
         assert_eq!((l.lines[0].height, l.lines[0].baseline), (63.0, 61.0));
-        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0, wrapped: false };
+        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0, around: None };
         assert_eq!(caret_rect(&mut ctx, &p, 0.0, 0.0, 0, false), (0.0, 21.0, 40.0));
         assert_eq!(selection_rects(&mut ctx, &p, 0.0, 0.0, 0, 3, false), vec![(0.0, 21.0, 50.0, 40.0)]);
         // Text beside it: down to the bottom of the text.
@@ -2550,7 +2570,7 @@ mod tests {
         ];
         spec.spacing = Spacing::Multiple(1.5);
         let l = layout(&mut ctx, &spec, 500.0);
-        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0, wrapped: false };
+        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0, around: None };
         assert_eq!(caret_rect(&mut ctx, &p, 0.0, 0.0, 4, false), (55.0, 21.0, 42.0));
         // Text taller than a small picture: the whole line, as before.
         let mut spec = ParaSpec::plain("a\u{FFFC}", s);
@@ -2561,7 +2581,7 @@ mod tests {
         spec.spacing = Spacing::Multiple(1.5);
         let l = layout(&mut ctx, &spec, 500.0);
         assert_eq!(l.lines[0].filled, None);
-        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0, wrapped: false };
+        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0, around: None };
         assert_eq!(caret_rect(&mut ctx, &p, 0.0, 0.0, 0, false), (0.0, 0.0, 15.0));
     }
 
@@ -2606,7 +2626,7 @@ mod tests {
                         layout: Arc::new(l.clone()),
                         keep: Keep::default(),
                         y: 3.0,
-                        wrapped: false,
+                        around: None,
                     };
                     for (li, line) in l.lines.iter().enumerate().filter(|(_, line)| line.frags.is_empty()) {
                         let base = indent_start + if li == 0 { first_line } else { 0.0 };
@@ -2875,14 +2895,8 @@ mod tests {
         spec.rtl = true;
         spec.align = Align::Right;
         let l = layout(&mut ctx, &spec, 100.0);
-        let p = ParaBox {
-            path: Path::top(0),
-            spec: Arc::new(spec.clone()),
-            layout: Arc::new(l),
-            keep: Keep::default(),
-            y: 0.0,
-            wrapped: false,
-        };
+        let p =
+            ParaBox { path: Path::top(0), spec: Arc::new(spec.clone()), layout: Arc::new(l), keep: Keep::default(), y: 0.0, around: None };
         // From the second Hebrew letter to the middle of the English: two pieces apart.
         let from = 2;
         let to = "אבג a".len() as u32;

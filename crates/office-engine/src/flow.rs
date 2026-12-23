@@ -12,7 +12,7 @@ use office_core::model::{Block, Paragraph, Table};
 
 use crate::cuts::Cut;
 use crate::display::Rect;
-use crate::floats::TableFloat;
+use crate::floats::{self, Around, TableFloat};
 use crate::para::{self, Ctx, ParaLayout, ParaSpec};
 use crate::pos::Path;
 use crate::FxHashMap;
@@ -121,6 +121,10 @@ pub trait Resolver {
     /// Layout for preserved markup with a read-only preview. Its paths are local to the preview.
     fn preview(&mut self, _ctx: &mut Ctx, _cache: &mut Cache, _path: &Path, _blocks: &[Block], _width: f64) -> FlowLayout {
         FlowLayout::default()
+    }
+    /// Where the text's top left is on the paper, for what's placed there, when it's all on one page.
+    fn paper(&self) -> Option<(f64, f64)> {
+        None
     }
     /// Between two paragraphs, the larger of the space after the first and the space before the
     /// second (Word), rather than both (PowerPoint).
@@ -264,8 +268,8 @@ pub struct ParaBox {
     pub keep: Keep,
     /// From the flow's top to the first line's top (the space before is above it).
     pub y: f64,
-    /// Laid out around a table that floats, so `layout` isn't what `spec` alone gives.
-    pub wrapped: bool,
+    /// What it's laid out around, when `layout` isn't what `spec` alone gives.
+    pub around: Option<Arc<Around>>,
 }
 
 #[derive(Clone, Debug)]
@@ -288,7 +292,7 @@ pub struct TableBox {
     /// The width it was given to lay out in.
     pub(crate) across: f64,
     /// Laid out whole after a change: it has turned text, whose layout depends on its rows'
-    /// heights, or floats, which depends on its own.
+    /// heights.
     pub(crate) whole: bool,
     /// Where it goes on on other pages, from the top down ([`crate::cuts`]).
     pub cuts: Vec<Cut>,
@@ -444,9 +448,44 @@ pub(crate) fn cell_content_y(cell_height: f64, need: f64, look: &CellLook) -> f6
 }
 
 impl TableBox {
+    /// How it floats when it does, as its layer says.
+    pub fn float(&self) -> Option<&TableFloat> {
+        self.floats.as_deref()
+    }
+
     /// How it floats and where in the flow it's anchored, if it does.
     pub fn floating(&self) -> Option<(&TableFloat, f64)> {
         Some((self.floats.as_deref()?, self.anchor?))
+    }
+
+    /// The parts a table that floats is in, one a page: the place in the flow that says which page
+    /// it's on, and its top and bottom in the flow.
+    fn parts(&self) -> impl Iterator<Item = (f64, f64, f64)> + '_ {
+        let cuts = self.cuts.iter().filter(|c| c.header.is_some());
+        let from = cuts.clone().map(|c| (self.y + c.y, self.y + c.y));
+        let ends = cuts.map(|c| self.y + c.end);
+        let starts = std::iter::once((self.anchor.unwrap_or(self.y), self.y)).chain(from);
+        starts.zip(ends.chain([self.y + self.height])).map(|((at, top), bottom)| (at, top, bottom))
+    }
+
+    /// The top and bottom in the flow of the part of a table that floats on the page showing `rows`.
+    pub fn piece_in(&self, rows: (f64, f64)) -> Option<(f64, f64)> {
+        self.anchor?;
+        self.parts().find(|p| p.0 >= rows.0 - 0.01 && p.0 < rows.1 - 0.01).map(|p| (p.1, p.2))
+    }
+
+    /// The place in the flow that says which page `y` of it is on: `y`, or for one that floats, where
+    /// it's anchored, or where its part there starts.
+    pub fn page_y(&self, y: f64) -> f64 {
+        match self.anchor {
+            Some(at) => self.parts().filter(|p| p.1 <= y + 0.01).last().map_or(at, |p| p.0),
+            None => y,
+        }
+    }
+
+    /// The header rows a part of a table that floats repeats above it: their height.
+    pub fn repeats_above(&self, top: f64) -> f64 {
+        self.cuts.iter().find(|c| (self.y + c.y - top).abs() < 0.01).and_then(|c| c.header).unwrap_or(0.0)
     }
 
     /// Cells whose top row is `row` (in ascending `col` order).
@@ -540,7 +579,7 @@ impl TableBox {
 pub struct FlowLayout {
     pub blocks: Vec<BlockBox>,
     pub height: f64,
-    /// The blocks that float, by index. Each is drawn whole, on the page it's anchored on.
+    /// The tables that float, by index. Each is drawn from the page it's anchored on.
     pub floats: Vec<usize>,
     /// Some of them could, whether or not any does now: where they go is worked out on each layout.
     pub may_float: bool,
@@ -574,8 +613,9 @@ pub fn layout_from(
         path.push(first + i as u32);
         out.push(layout_block(ctx, cache, resolver, block, Path(path), width));
     }
-    let height = settle(ctx, cache, &mut out, width, resolver.larger_spacing());
-    FlowLayout { blocks: out, height, ..Default::default() }
+    let paper = if container.is_empty() { resolver.paper() } else { None };
+    let (height, floats) = settle(ctx, cache, &mut out, width, resolver.larger_spacing(), paper);
+    FlowLayout { blocks: out, height, floats, ..Default::default() }
 }
 
 /// Lays out a single borrowed [`Table`] at `path` (e.g. `Path::top(0)`) without cloning it into
@@ -593,7 +633,7 @@ pub fn layout_block(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolve
         Block::Paragraph(p) => {
             let (spec, keep) = resolver.para(ctx, &path, p, width);
             let layout = if resolver.ephemeral_specs() { cache.layout_by_key(ctx, &spec, width) } else { cache.layout(ctx, &spec, width) };
-            BlockBox::Para(ParaBox { path, spec, layout, keep, y: 0.0, wrapped: false })
+            BlockBox::Para(ParaBox { path, spec, layout, keep, y: 0.0, around: None })
         }
         Block::Table(t) => {
             let look = resolver.table(&path, t, width);
@@ -607,19 +647,24 @@ pub fn layout_block(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolve
     }
 }
 
-/// [`restack`], with text placed around the drawings anchored in it. Tables stay in the text: only
-/// the document's own text has tables that float (see [`crate::floats::place`]).
-pub fn settle(ctx: &mut Ctx, cache: &mut Cache, blocks: &mut [BlockBox], width: f64, larger_spacing: bool) -> f64 {
-    if !blocks.iter().any(|b| matches!(b, BlockBox::Para(p) if p.wrapped || !p.spec.drawings.is_empty())) {
-        return restack(blocks, larger_spacing);
+/// [`restack`], with text placed around what floats in it: see [`floats::settle`].
+pub fn settle(
+    ctx: &mut Ctx,
+    cache: &mut Cache,
+    blocks: &mut [BlockBox],
+    width: f64,
+    larger_spacing: bool,
+    paper: Option<(f64, f64)>,
+) -> (f64, Vec<usize>) {
+    if floats::any(blocks) {
+        floats::settle(ctx, cache, blocks, width, larger_spacing, paper)
+    } else {
+        (restack(blocks, larger_spacing), Vec::new())
     }
-    let sits = crate::floats::Fixed { y: None, page: (0.0, 0.0), in_text: true };
-    let fixed = blocks.iter().enumerate().filter(|(_, b)| matches!(b, BlockBox::Table(_))).map(|(i, _)| (i, sits)).collect::<Vec<_>>();
-    crate::floats::place(ctx, cache, blocks, width, larger_spacing, &fixed).0
 }
 
 /// Whether block `i` is a drop cap that sits beside the next one: a paragraph on the same page.
-pub(crate) fn cap_beside(blocks: &[BlockBox], i: usize) -> bool {
+pub fn cap_beside(blocks: &[BlockBox], i: usize) -> bool {
     matches!(&blocks[i], BlockBox::Para(p) if p.spec.floats)
         && matches!(blocks.get(i + 1), Some(BlockBox::Para(p)) if !p.spec.floats && !p.keep.page_break_before)
 }
@@ -646,6 +691,11 @@ pub fn placed_above(blocks: &[BlockBox], i: usize) -> (f64, f64, Option<usize>) 
     (y, after, cap)
 }
 
+/// Whether a block takes room in the text.
+fn in_text(b: &BlockBox) -> bool {
+    !matches!(b, BlockBox::Empty { .. }) && !matches!(b, BlockBox::Table(t) if t.anchor.is_some())
+}
+
 /// How far down blocks placed one under another go.
 #[derive(Default)]
 struct Stack {
@@ -660,7 +710,7 @@ impl Stack {
     /// The blocks before `i`, which are placed.
     fn under(blocks: &[BlockBox], i: usize) -> Stack {
         let cap = i.checked_sub(1).filter(|&k| cap_beside(blocks, k));
-        let last = blocks[..cap.unwrap_or(i)].iter().rposition(|b| !matches!(b, BlockBox::Empty { .. }));
+        let last = blocks[..cap.unwrap_or(i)].iter().rposition(in_text);
         let Some(last) = last else { return Stack { cap, ..Stack::default() } };
         let mut y = blocks[last].bottom_y();
         if let Some(BlockBox::Para(f)) = last.checked_sub(1).filter(|&k| cap_beside(blocks, k)).map(|k| &blocks[k]) {
@@ -952,8 +1002,8 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
         spanning_max_end,
         cuts: Vec::new(),
         across: 0.0,
-        whole: turned || look.float.is_some(),
-        floats: look.float.filter(|f| ry <= f.most).map(Box::new),
+        whole: turned,
+        floats: look.float.map(Box::new),
         anchor: None,
         from: 0.0,
         height: ry,
@@ -987,8 +1037,24 @@ pub fn update_table_cell(
         return None;
     }
     let cell_idx = tbox.cell_index(row, col)?;
-    // One a page ends in is laid out whole, and its pages cut anew.
+    // One a page ends in is laid out whole, and its pages cut anew, unless its lines stay where they are.
     let cut = tbox.cuts.iter().flat_map(|c| &c.cells).any(|c| c.0 == cell_idx);
+    if let Some((from, end)) = inner_dirty.filter(|_| cut && tbox.cells[cell_idx].content.blocks.len() == cell_model.blocks.len()) {
+        let len = cell_model.blocks.len() as u32;
+        let width = (tbox.cells[cell_idx].width - tbox.cells[cell_idx].look.margins[1] - tbox.cells[cell_idx].look.margins[3]).max(1.0);
+        let same = (from.saturating_sub(1)..end.saturating_add(1).min(len)).all(|k| {
+            let block = &cell_model.blocks[k as usize];
+            if !matches!(block, Block::Paragraph(_)) {
+                return k < from || k >= end;
+            }
+            let mut path = tbox.path.0.clone();
+            path.extend([row, col, k]);
+            matches!(layout_block(ctx, cache, resolver, block, Path(path), width), BlockBox::Para(p) if tbox.swap_para(cell_idx, k as usize, &p))
+        });
+        if same {
+            return Some(true);
+        }
+    }
     if cut {
         tbox.join(f64::MIN);
     }
@@ -1045,9 +1111,9 @@ pub fn update_table_cell(
                 }
                 *prev = new_box;
             }
-            let drawn = |b: &BlockBox| matches!(b, BlockBox::Para(p) if p.wrapped || !p.spec.drawings.is_empty());
-            if !same_inner || cell.content.blocks.iter().any(drawn) {
-                cell.content.height = settle(ctx, cache, &mut cell.content.blocks, inner_width, resolver.larger_spacing());
+            if !same_inner || floats::any(&cell.content.blocks) {
+                let larger = resolver.larger_spacing();
+                (cell.content.height, cell.content.floats) = settle(ctx, cache, &mut cell.content.blocks, inner_width, larger, None);
             }
         } else {
             cell.content = layout(ctx, cache, resolver, &cell_model.blocks, &container, inner_width);
@@ -1218,23 +1284,20 @@ impl FlowLayout {
         Some((t, t.cell(*path.0.get(depth + 1)?, *path.0.get(depth + 2)?)?))
     }
 
-    /// The position at (`x`, `y`) in a table that floats, of those anchored between `rows`.
+    /// The position at (`x`, `y`) in a table that floats, on the page showing `rows`.
     pub fn hit_float(&self, ctx: &mut Ctx, x: f64, y: f64, rows: (f64, f64)) -> Option<crate::pos::Pos> {
-        let on = |t: &&TableBox| {
-            t.anchor.is_some_and(|at| at >= rows.0 - 0.01 && at < rows.1 - 0.01)
-                && (t.x..t.x + t.width).contains(&x)
-                && (t.y..t.y + t.height).contains(&y)
-        };
+        let on =
+            |t: &&TableBox| (t.x..t.x + t.width).contains(&x) && t.piece_in(rows).is_some_and(|(top, bottom)| (top..bottom).contains(&y));
         let tables = self.floats.iter().rev().filter_map(|&i| if let BlockBox::Table(t) = &self.blocks[i] { Some(t) } else { None });
         tables.into_iter().find(on).and_then(|t| hit_table(ctx, t, x, y, f64::MAX))
     }
 
-    /// The place in the flow that says which page `y` of the block holding `path` is on: `y`, or
-    /// where the block is anchored if it floats.
+    /// The place in the flow that says which page `y` of the block holding `path` is on: `y`, or for
+    /// a table that floats, what [`TableBox::page_y`] says.
     pub fn page_y(&self, path: &Path, y: f64) -> f64 {
         let block = || self.blocks.get((*path.0.get(self.depth())? as usize).checked_sub(self.first_index())?);
         match if self.floats.is_empty() { None } else { block() } {
-            Some(BlockBox::Table(TableBox { anchor: Some(at), .. })) => *at,
+            Some(BlockBox::Table(t)) => t.page_y(y),
             _ => y,
         }
     }
@@ -1276,7 +1339,6 @@ pub fn hit_above(ctx: &mut Ctx, flow: &FlowLayout, x: f64, y: f64, end: f64) -> 
         }
     }
     // Skip any Empty blocks forward, or fall back backward to the nearest non-Empty block.
-    let in_text = |b: &BlockBox| !matches!(b, BlockBox::Empty { .. }) && !matches!(b, BlockBox::Table(t) if t.anchor.is_some());
     let next = flow.blocks[idx..].iter().find(|b| in_text(b));
     let best = next.filter(|b| b.top_y() < end - 0.01).or_else(|| flow.blocks[..idx].iter().rev().find(|b| in_text(b))).or(next)?;
     match best {

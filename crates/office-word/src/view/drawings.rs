@@ -964,15 +964,17 @@ impl<'a, 'b> Floating<'a, 'b> {
         column: (Area, bool),
     ) {
         let start = flow.blocks.partition_point(|b| b.bottom_y() <= rows.0 - 0.01);
-        for b in &flow.blocks[start..] {
+        // (A table that floats can go on on this page from one before.)
+        let floats = flow.floats.iter().filter(|&&i| i < start).map(|&i| &flow.blocks[i]);
+        for b in floats.chain(&flow.blocks[start..]) {
             if b.top_y() >= rows.1 - 0.01 {
                 break;
             }
             match b {
                 BlockBox::Para(p) => self.para(ctx, src, blocks, p, (x, y), rows, column),
                 BlockBox::Table(t) => {
-                    // One that floats is all on the page it's anchored on.
-                    let rows = if t.anchor.is_some() { (f64::MIN, f64::MAX) } else { rows };
+                    // Of one that floats, the part on this page.
+                    let rows = if t.anchor.is_some() { t.piece_in(rows).unwrap_or((0.0, 0.0)) } else { rows };
                     t.for_each_cell_in_y_range(rows.0 - t.y, rows.1 - t.y, |cell| {
                         let (dx, dy) = (t.x + cell.x + cell.look.margins[3], t.y + cell.y + cell.content_y);
                         let w = cell.width - cell.look.margins[1] - cell.look.margins[3];
