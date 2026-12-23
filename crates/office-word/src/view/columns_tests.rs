@@ -529,11 +529,25 @@ fn check_pages(v: &mut WordView, host: &mut FixedMeasurer, label: &str) {
             assert!(wide.is_none(), "{label}: {:?} is wider than its column", wide.map(BlockBox::path));
         }
     }
+    // Every note goes on where it stopped, to its end, across the width of the column it's in.
+    let slices: Vec<NoteSlice> = kept.iter().flat_map(|p| p.footnotes.iter().chain(&p.endnotes)).copied().collect();
+    for n in slices.iter().map(|s| s.note).collect::<std::collections::BTreeSet<_>>() {
+        let of: Vec<&NoteSlice> = slices.iter().filter(|s| s.note == n).collect();
+        let note = v.note_shown(host, n, None).unwrap();
+        assert!(of[0].top == 0.0 && of.windows(2).all(|s| s[0].bottom == s[1].top), "{label}: {of:?}");
+        assert!((of[of.len() - 1].bottom - note.flow.height).abs() < 0.01, "{label}: {of:?} of {}", note.flow.height);
+        for s in &of {
+            let part = PagePart { top: s.top, bottom: s.bottom, ..kept[0].part() };
+            let wide = note.flow.blocks.iter().find(|b| wider(b, &part, s.width));
+            assert!(wide.is_none(), "{label}: note {n} is wider than its column: {of:?}");
+        }
+    }
     for (i, p) in kept.iter().enumerate() {
         let bottom = p.height - 96.0 + 0.01;
         assert!(p.parts().all(|q| q.body_y + q.content_bottom - q.top <= bottom), "{label}: text past page {i}");
         for q in p.parts().filter(|q| q.footnotes.0 < q.footnotes.1) {
-            let notes = p.footnotes[q.footnotes.0 as usize..q.footnotes.1 as usize].iter().map(|n| n.bottom - n.top).sum::<f64>();
+            let notes = p.footnotes[q.footnotes.0 as usize..q.footnotes.1 as usize].chunk_by(|a, b| a.x == b.x);
+            let notes = notes.map(|n| n.iter().map(|n| n.bottom - n.top).sum::<f64>()).fold(0.0, f64::max);
             let end = q.body_y + q.content_bottom - q.top + NOTE_SEPARATOR + notes;
             assert!(end <= q.notes_bottom + 11.0, "{label}: text over the notes on page {i}");
         }
@@ -681,6 +695,94 @@ fn a_levelled_column_has_room_for_the_header_rows_it_repeats() {
     assert!(repeats > 5, "{repeats} columns repeat the header");
 }
 
+/// A section's end with `more` after its columns: right to left, or footnotes across the page.
+fn sect_with(cols: &str, more: &str) -> String {
+    sect(cols).replace("</w:sectPr>", &format!("{more}</w:sectPr>"))
+}
+
+fn notes_across(n: u32) -> String {
+    format!(r#"<w15:footnoteColumns xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" w15:val="{n}"/>"#)
+}
+
+#[test]
+fn right_to_left_columns_start_at_the_right() {
+    let cols = r#"<w:cols w:num="2" w:equalWidth="0" w:sep="1"><w:col w:w="5760" w:space="720"/><w:col w:w="2880"/></w:cols>"#;
+    let (mut v, mut host) = laid(&format!("{}{COLUMN_BREAK}{}{}", lines("First", 4), lines("Second", 3), sect_with(cols, "<w:bidi/>")));
+    // Six and three inches of text on 8.5, with half an inch between: the wide one first, on the right.
+    let parts: Vec<PagePart> = v.pages[0].parts().collect();
+    assert_eq!((parts[0].body_x, parts[1].body_x), (96.0 + 192.0 + 48.0, 96.0));
+    let shown = texts(&mut v, &mut host, 0);
+    assert!(shown.iter().all(|t| t.0.starts_with("Second") == (t.1 < 288.0)), "{shown:?}");
+    let line = v.paint(&mut host, 0).items.into_iter().find_map(|i| if let Item::Line { x1, .. } = i { Some(x1) } else { None });
+    assert_eq!(line, Some(96.0 + 192.0 + 24.0));
+    // Saved as it was.
+    let section = v.sections[0].section.clone();
+    assert!(section.rtl && section.note_columns == 0);
+}
+
+#[test]
+fn footnotes_go_across_the_page_when_the_file_says_so() {
+    let mut host = FixedMeasurer::default();
+    let note = "note words ".repeat(120);
+    let text = |n: usize| format!("{}{}{}", lines("Line", 60), noted_para("Noted", "footnote", 1), lines("After", n));
+    let two = r#"<w:cols w:num="2" w:space="720"/>"#;
+    for n in [1, 3] {
+        let mut v = open_noted(&(text(80) + &sect_with(two, &notes_across(n))), "footnote", &[&note]);
+        check_pages(&mut v, &mut host, &format!("{n} columns of notes"));
+        // The note is referenced in the second column, and both end above it.
+        let places = note_places(&v.pages[0]);
+        let width = (624.0 - 48.0 * f64::from(n - 1)) / f64::from(n);
+        assert_eq!(places.len(), n as usize, "{places:?}");
+        assert!(places.iter().all(|p| (p.width - width).abs() < 0.1) && places[0].x == 96.0, "{places:?}");
+        let top = places.iter().map(|p| p.y + p.slice.top).fold(f64::INFINITY, f64::min);
+        assert!(places.iter().all(|p| (p.y + p.slice.top - top).abs() < 0.01), "level: {places:?}");
+        let ends: Vec<f64> = v.pages[0].parts().map(|p| p.body_y + p.content_bottom - p.top).collect();
+        assert!(ends.len() == 2 && ends.iter().all(|e| *e <= top && *e > top - 45.0), "{ends:?} above {top}");
+    }
+}
+
+#[test]
+fn a_note_that_goes_on_in_another_column_has_its_width() {
+    let mut host = FixedMeasurer::default();
+    let cols = r#"<w:cols w:num="2" w:equalWidth="0"><w:col w:w="5760" w:space="720"/><w:col w:w="2880"/></w:cols>"#;
+    let body = format!("{}{}{}{}", lines("Line", 45), noted_para("Noted", "footnote", 1), lines("After", 20), sect(cols));
+    let mut v = open_noted(&body, "footnote", &[&"note words ".repeat(300)]);
+    check_pages(&mut v, &mut host, "opened");
+    let places = note_places(&v.pages[0]);
+    assert_eq!(places.iter().map(|p| p.width).collect::<Vec<_>>(), [384.0, 192.0], "{places:?}");
+    // The first part fills its column: laid out as narrow as the second, half of it was empty.
+    let longest = |v: &mut WordView, host: &mut FixedMeasurer, x: f64| {
+        texts(v, host, 0).into_iter().filter(|t| t.0.contains("note") && t.1 == x).map(|t| t.0.len()).max()
+    };
+    let (wide, narrow) = (longest(&mut v, &mut host, places[0].x), longest(&mut v, &mut host, places[1].x));
+    assert!(wide > narrow.map(|n| n * 3 / 2), "{wide:?} letters across the first, {narrow:?} across the second");
+}
+
+#[test]
+fn columns_end_level_above_a_note_from_the_page_before() {
+    let mut host = FixedMeasurer::default();
+    let cols = r#"<w:cols w:num="2" w:space="720"/>"#;
+    // The note starts on the first page and goes on on the next, where the section ends.
+    let mut goes_on = 0;
+    for words in (100..1100).step_by(100) {
+        let text = format!("{}{}{}", lines("Line", 45), noted_para("Noted", "footnote", 1), lines("More", 62));
+        let body = format!("{text}{}{}{}", ends("Last", &sect(cols)), para("Under"), sect(ONE));
+        let mut v = open_noted(&body, "footnote", &[&"note words ".repeat(words)]);
+        check_pages(&mut v, &mut host, &format!("{words} words"));
+        let page = v.pages.iter().rfind(|p| p.section == 0).unwrap();
+        let columns: Vec<PagePart> = page.parts().filter(|p| p.section == 0 && p.content_bottom > p.top).collect();
+        if page.footnotes.first().is_some_and(|n| n.top > 0.0) && columns.len() == 2 {
+            let heights = columns.iter().map(|p| p.content_bottom - p.top).collect::<Vec<_>>();
+            // (Unless the note leaves its column no more room.)
+            let note: f64 = page.footnotes.iter().filter(|n| n.x == 96.0).map(|n| n.bottom - n.top).sum();
+            let full = heights[0] + note > 864.0 - 48.0;
+            assert!(full || (heights[0] - heights[1]).abs() < 32.0, "{words} words: {heights:?} {:?}", page.footnotes);
+            goes_on += usize::from(!full);
+        }
+    }
+    assert!(goes_on > 0, "no page had both");
+}
+
 /// Random sections of one, two, three and uneven columns with breaks, notes, tables and headings,
 /// opened and edited: [`check_pages`] after each step. Then mostly of two or three columns of
 /// different widths, with drop caps, content controls and paragraphs longer than a column too.
@@ -688,7 +790,7 @@ fn a_levelled_column_has_room_for_the_header_rows_it_repeats() {
 fn random_documents_with_columns_keep_their_pages_right() {
     // The last one broke levelling a page that starts partway through a paragraph.
     let all = (1..=250u64).chain([16281]).map(|s| (s, false)).chain((1..=250).map(|s| (s, true)));
-    for (seed, uneven) in all {
+    super::layout_tests::on_seeds(all.collect(), |seed, uneven| {
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
         let mut random = move |n: u64| {
             state ^= state << 13;
@@ -745,13 +847,22 @@ fn random_documents_with_columns_keep_their_pages_right() {
                 2 => r#"<w:cols w:num="3" w:space="360"/>"#.to_string(),
                 _ => r#"<w:cols w:num="2" w:equalWidth="0"><w:col w:w="5760" w:space="720"/><w:col w:w="2880"/></w:cols>"#.to_string(),
             };
-            let properties = sect(&format!("{start}{cols}"));
+            // Some go from right to left, and some have their footnotes across the page.
+            let rtl = if (seed + section) % 5 == 0 { "<w:bidi/>" } else { "" };
+            let across = match (seed / 3 + section) % 7 {
+                n @ 0..3 => format!(
+                    r#"<w15:footnoteColumns xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" w15:val="{}"/>"#,
+                    n + 1
+                ),
+                _ => String::new(),
+            };
+            let properties = sect(&format!("{start}{cols}")).replace("</w:sectPr>", &format!("{rtl}{across}</w:sectPr>"));
             body += &if section + 1 < sections { ends("End", &properties) } else { format!("{}{properties}", para("End")) };
         }
         let mut host = FixedMeasurer::default();
         let mut v = open_noted(&body, kind, &notes.iter().map(String::as_str).collect::<Vec<_>>());
         for step in 0..8 {
-            check_pages(&mut v, &mut host, &format!("document {seed} ({uneven}), step {step}"));
+            check_pages(&mut v, &mut host, &format!("seed {seed}, {uneven}, step {step}"));
             if random(5) == 0 {
                 v.undo();
                 continue;
@@ -769,7 +880,7 @@ fn random_documents_with_columns_keep_their_pages_right() {
                 }
             }
         }
-    }
+    });
 }
 
 #[test]

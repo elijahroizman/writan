@@ -1122,8 +1122,12 @@ fn stretches(l: &office_engine::para::Line) -> Vec<(f64, f64)> {
     starts.zip(ends).map(|(a, b)| across(&l.frags[a..b])).filter(|x| x.0 < x.1).collect()
 }
 
-/// Runs a check on many seeds, a few at a time. `SEEDS=20000 cargo test random_documents` does more.
-fn on_seeds(mut seeds: Vec<(u64, bool)>, check: impl Fn(u64, bool) + Sync) {
+/// Runs a check on many seeds, a few at a time. `SEEDS=20000 cargo test random_documents` does more, and
+/// `ONLY=12t` one.
+pub(super) fn on_seeds(mut seeds: Vec<(u64, bool)>, check: impl Fn(u64, bool) + Sync) {
+    if let Ok(o) = std::env::var("ONLY") {
+        seeds = vec![(o.trim_end_matches(['t', 'f']).parse().unwrap(), o.ends_with('t'))];
+    }
     if let Some(n) = std::env::var("SEEDS").ok().and_then(|n| n.parse::<u64>().ok()) {
         seeds.extend((301..=n).flat_map(|s| [(s, false), (s, true)]));
     }
