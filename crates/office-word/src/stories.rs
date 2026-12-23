@@ -2,7 +2,7 @@
 //! Each is read into the core's blocks, so the same model (and the same editing) covers
 //! them, and written back when it changes.
 
-use office_core::formats::docx::{read_blocks_in, write_blocks};
+use office_core::formats::docx::{declare_para_ids, read_blocks_in, write_blocks};
 use office_core::model::{blocks_text, Block, Document};
 use office_core::opc::{content_types::types, Package};
 use office_core::xml::{ns, Element, Node, XmlDoc};
@@ -129,7 +129,7 @@ pub(crate) fn related_part(doc: &Document, rel: &str) -> Result<Option<String>> 
 
 // Origin-only edits, such as accepting a row insertion or a formatting
 // change, are invisible to the model's PartialEq.
-fn unchanged(a: &[Block], b: &[Block]) -> bool {
+pub(crate) fn unchanged(a: &[Block], b: &[Block]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| crate::view::same_block(x, y))
 }
 
@@ -142,6 +142,7 @@ pub fn write_headers(doc: &Document, pkg: &mut Package, stories: &[Story], befor
         let mut xml = pkg.xml(&s.part)?;
         xml.root.children = write_blocks(doc, pkg, &s.part, &non_empty(&s.blocks))?.into_iter().map(Node::Element).collect();
         crate::revisions::unique_ids(&mut xml.root);
+        declare_para_ids(&mut xml.root);
         let media = pkg.content_type(&s.part).unwrap_or(types::XML).to_string();
         pkg.put_xml(&s.part, &xml, &media);
     }
@@ -259,6 +260,7 @@ pub fn write_notes(doc: &Document, pkg: &mut Package, notes: &[Note], before: &[
         }
         xml.root.children.append(&mut written);
         crate::revisions::unique_ids(&mut xml.root);
+        declare_para_ids(&mut xml.root);
         let media = pkg.content_type(&part).unwrap_or(types::XML).to_string();
         pkg.put_xml(&part, &xml, &media);
     }

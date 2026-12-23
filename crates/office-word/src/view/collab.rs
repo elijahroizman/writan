@@ -45,7 +45,7 @@ impl WStep {
 
 /// A story as sent. Notes go by id (`nf12`, `ne3`): two copies adding notes at once have them in
 /// different orders.
-fn story_name(doc: &office_core::model::Document, s: StoryId) -> String {
+pub(super) fn story_name(doc: &office_core::model::Document, s: StoryId) -> String {
     match s {
         StoryId::Body => "b".into(),
         StoryId::Story(i) => format!("s{i}"),
@@ -96,6 +96,9 @@ impl WordView {
         self.journal = None;
         self.history = Default::default();
         self.trail = Some(Default::default());
+        for story in self.stories() {
+            self.assign_story_ids(story, false);
+        }
         self.comments_start();
     }
 
@@ -390,11 +393,11 @@ impl WordView {
 
     /// Where the blocks a step replaced are now: their list, and the range from the first to the
     /// last of them. They're found by the paragraphs' Word ids.
-    fn blocks_now(&self, step: &Splice) -> Option<(Vec<u32>, std::ops::Range<usize>)> {
+    fn blocks_now(&self, story: StoryId, step: &Splice) -> Option<(Vec<u32>, std::ops::Range<usize>)> {
         let ids: Vec<&str> = step.removed.iter().filter_map(block_id).collect();
-        let first = ids.iter().find_map(|id| self.para_path(id))?;
+        let first = ids.iter().find_map(|id| self.para_path_in(story, id))?;
         let container = first.container().to_vec();
-        let list = pos::blocks_at(self.blocks(StoryId::Body), &container)?;
+        let list = pos::blocks_at(self.blocks(story), &container)?;
         let there = |b: &Block| block_id(b).is_some_and(|id| ids.contains(&id));
         let from = list.iter().position(there)?;
         Some((container, from..list.iter().rposition(there)? + 1))
@@ -514,9 +517,9 @@ impl WordView {
         self.noted(story, s)
     }
 
-    /// Undoes or redoes with `s` in the body, whose blocks someone changed since: the two changes
+    /// Undoes or redoes with `s` in a story, whose blocks someone changed since: the two changes
     /// merge ([`merge_blocks`]).
-    fn merge_back(&mut self, s: &Splice, container: Vec<u32>, at: std::ops::Range<usize>) -> Back<WStep> {
+    fn merge_back(&mut self, story: StoryId, s: &Splice, container: Vec<u32>, at: std::ops::Range<usize>) -> Back<WStep> {
         // A change to tracked changes that leaves the text alone, such as accepting one, may have
         // been someone else's to make since: it's only undone just as it was.
         let text = |b: &[Block]| {
@@ -526,7 +529,7 @@ impl WordView {
         if text(&s.removed) == text(&s.inserted) && marks(&s.removed) != marks(&s.inserted) {
             return Back::Stays;
         }
-        let Some(list) = pos::blocks_at(self.blocks(StoryId::Body), &container) else { return Back::Stays };
+        let Some(list) = pos::blocks_at(self.blocks(story), &container) else { return Back::Stays };
         let now = &list[at.clone()];
         let Some(merged) = merge_blocks(&s.removed, now, &s.inserted) else { return Back::Stays };
         if merge::same(now, &merged[..]) {
@@ -536,8 +539,8 @@ impl WordView {
             return Back::Stays;
         }
         let splice = Splice { container, index: at.start as u32, removed: now.to_vec(), inserted: merged };
-        splice.apply(self.blocks_mut(StoryId::Body));
-        self.noted(StoryId::Body, splice).map_or(Back::Stays, Back::Done)
+        splice.apply(self.blocks_mut(story));
+        self.noted(story, splice).map_or(Back::Stays, Back::Done)
     }
 
     /// Notes a splice just applied, as a step.
@@ -665,29 +668,28 @@ impl Shared for WordView {
         let WStep::Text(story, s) = step else {
             return self.take_step(&exact, None).map_or(Back::Stays, Back::Done);
         };
-        if *story == StoryId::Body {
-            // What it puts back is there already when the change that took it out was lost.
-            let new = s.inserted.iter().filter_map(block_id).filter(|id| !s.removed.iter().any(|b| block_id(b) == Some(id)));
-            if new.into_iter().any(|id| self.para_path(id).is_some()) {
-                return if s.removed.is_empty() { Back::Gone } else { Back::Stays };
-            }
-            if let Some((container, at)) = self.blocks_now(s) {
-                // Just as it was, wherever it is now, or merged.
-                exact["at"] = json!(container);
-                exact["index"] = json!(at.start);
-                // The same paragraphs, that is: one beside them that says the same is someone else's.
-                let list = pos::blocks_at(self.blocks(StoryId::Body), &container).unwrap_or(&[]);
-                let same = list[at.clone()].iter().map(block_id).eq(s.removed.iter().map(block_id));
-                return match same.then(|| self.take_text(&exact, Some(&[]))).flatten() {
-                    Some(done) => Back::Done(done),
-                    None if whole => Back::Stays,
-                    None => self.merge_back(s, container, at),
-                };
-            }
-            // Someone took its paragraphs out. Another may say the same, and isn't it.
-            if s.removed.iter().any(|b| block_id(b).is_some()) {
-                return Back::Stays;
-            }
+        let story = *story;
+        // What it puts back is there already when the change that took it out was lost.
+        let new = s.inserted.iter().filter_map(block_id).filter(|id| !s.removed.iter().any(|b| block_id(b) == Some(id)));
+        if new.into_iter().any(|id| self.para_path_in(story, id).is_some()) {
+            return if s.removed.is_empty() { Back::Gone } else { Back::Stays };
+        }
+        if let Some((container, at)) = self.blocks_now(story, s) {
+            // Just as it was, wherever it is now, or merged.
+            exact["at"] = json!(container);
+            exact["index"] = json!(at.start);
+            // The same paragraphs, that is: one beside them that says the same is someone else's.
+            let list = pos::blocks_at(self.blocks(story), &container).unwrap_or(&[]);
+            let same = list[at.clone()].iter().map(block_id).eq(s.removed.iter().map(block_id));
+            return match same.then(|| self.take_text(&exact, Some(&[]))).flatten() {
+                Some(done) => Back::Done(done),
+                None if whole => Back::Stays,
+                None => self.merge_back(story, s, container, at),
+            };
+        }
+        // Someone took its paragraphs out. Another may say the same, and isn't it.
+        if s.removed.iter().any(|b| block_id(b).is_some()) {
+            return Back::Stays;
         }
         // Nothing names these blocks: only where the history has them, not one like them nearby.
         self.take_text(&exact, Some(&[])).map_or(Back::Stays, Back::Done)
@@ -1049,9 +1051,9 @@ fn sender_frame(s: &Splice, story: StoryId, later: &[(bool, &WStep)]) -> Option<
     Some((start, end))
 }
 
-/// Where the caret goes after `step`: the end of what it put in, in its last paragraph.
+/// Where the caret goes in the story of `step` after it: the end of what it put in, in its last paragraph.
 pub(crate) fn caret_after(step: &WStep) -> Option<Pos> {
-    let WStep::Text(StoryId::Body, s) = step else { return None };
+    let WStep::Text(_, s) = step else { return None };
     let last = s.inserted.len().checked_sub(1)?;
     let Block::Paragraph(p) = &s.inserted[last] else { return None };
     let now = text::flat(p).text;
@@ -3505,9 +3507,148 @@ mod tests {
         line(&mut room.views[0], 2, 1, "y");
         room.sync();
         assert_eq!(notes(&room.views[1])[1..], ["x", "xy"]);
-        assert!(!room.views[1].undo());
-        assert_eq!(room.views[1].undo_stays(), Stays::All);
+        // Only the x typed there goes: not the line above, nor what's been typed after it since.
+        assert!(room.views[1].undo());
+        assert_eq!(room.views[1].undo_stays(), Stays::Nothing);
         room.sync();
-        assert_eq!(notes(&room.views[0])[1..], ["x", "xy"]);
+        assert_eq!(notes(&room.views[0])[1..], ["x", "y"]);
+    }
+
+    /// Two copies of "one", both in the story `n` says, with `lines` more in it than it starts with: 0 is
+    /// the page's own text, and then a header, a footer, a footnote and an endnote.
+    fn room_in(n: usize, lines: &[&str]) -> (Room, StoryId) {
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        let mut room = Room::new(&["one"], 2);
+        let v = &mut room.views[0];
+        caret(v, 0, 3);
+        v.layout(&mut host);
+        assert!(match n {
+            0 => true,
+            1 => v.edit_header_footer(0, StoryKind::Header),
+            2 => v.edit_header_footer(0, StoryKind::Footer),
+            3 => v.insert_note(&mut host, NoteKind::Footnote),
+            _ => v.insert_note(&mut host, NoteKind::Endnote),
+        });
+        for line in lines {
+            v.enter();
+            v.insert_text(line);
+        }
+        let story = v.story;
+        room.sync();
+        room.views[1].story = story;
+        (room, story)
+    }
+
+    fn texts_in(v: &WordView, story: StoryId) -> Vec<String> {
+        v.blocks(story).iter().map(|b| if let Block::Paragraph(p) = b { text::flat(p).text } else { String::new() }).collect()
+    }
+
+    /// The last paragraph `v` has in the story it's in, with the caret `back` letters before its end.
+    fn at_last(v: &mut WordView, back: u32) {
+        let last = texts_in(v, v.story).len() as u32 - 1;
+        let end = texts_in(v, v.story)[last as usize].len() as u32;
+        caret(v, last, end - back);
+    }
+
+    #[test]
+    fn undo_in_every_story_takes_back_only_your_change() {
+        for n in 0..5 {
+            for back in [false, true] {
+                let (mut room, story) = room_in(n, &["alpha beta"]);
+                at_last(&mut room.views[1], 0);
+                room.views[1].insert_text(" mine");
+                if back {
+                    room.sync();
+                }
+                // Someone types in front of it, and puts a paragraph above it.
+                at_last(&mut room.views[0], if back { 9 } else { 4 });
+                room.views[0].insert_text("their ");
+                let end = texts_in(&room.views[0], story)[0].len() as u32;
+                caret(&mut room.views[0], 0, end);
+                room.views[0].enter();
+                room.send(0);
+                room.sync();
+                let said = |room: &Room| {
+                    let now = texts_in(&room.views[0], story);
+                    assert_eq!(texts_in(&room.views[1], story), now, "{n} {back}");
+                    assert_eq!(now.len(), 3, "{n} {back}");
+                    now[2].clone()
+                };
+                assert_eq!(said(&room), "alpha their beta mine", "{n} {back}");
+                assert!(room.views[1].undo(), "{n} {back}");
+                assert_eq!(room.views[1].undo_stays(), Stays::Nothing);
+                // The caret is where the text was, in the same story.
+                assert_eq!((room.views[1].story, room.views[1].sel.focus.path.clone()), (story, Path::top(2)), "{n} {back}");
+                room.sync();
+                assert_eq!(said(&room), "alpha their beta", "{n} {back}");
+                assert!(room.views[1].redo());
+                room.sync();
+                assert_eq!(said(&room), "alpha their beta mine", "{n} {back}");
+            }
+        }
+    }
+
+    #[test]
+    fn undo_in_every_story_never_changes_another_paragraph_that_says_the_same() {
+        for n in 0..5 {
+            for gone in [false, true] {
+                let (mut room, story) = room_in(n, &[]);
+                // Two more lines, each made by the other copy, that say the same.
+                for i in [0, 1] {
+                    at_last(&mut room.views[i], 0);
+                    room.views[i].enter();
+                    room.views[i].insert_text("same");
+                    room.sync();
+                }
+                at_last(&mut room.views[1], 0);
+                room.views[1].insert_text(" mine");
+                room.sync();
+                // The first says what the second did, and the second is gone, or says something else.
+                caret(&mut room.views[0], 1, 4);
+                room.views[0].insert_text(" mine");
+                let (from, to) = (if gone { Pos::new(Path::top(1), 9) } else { Pos::new(Path::top(2), 0) }, Pos::new(Path::top(2), 9));
+                room.views[0].set_selection(Selection { anchor: from, focus: to });
+                if gone {
+                    room.views[0].delete_forward(false);
+                } else {
+                    room.views[0].insert_text("theirs");
+                }
+                room.sync();
+                let before = texts_in(&room.views[0], story);
+                assert_eq!(before[1..], if gone { vec!["same mine"] } else { vec!["same mine", "theirs"] }, "{n}");
+                room.views[1].undo();
+                assert_ne!(room.views[1].undo_stays(), Stays::Nothing, "{n} {gone}");
+                room.sync();
+                for v in &room.views {
+                    assert_eq!(texts_in(v, story), before, "{n} {gone}");
+                }
+            }
+        }
+    }
+
+    /// Ids sharing gives a header are for undo: a file nobody changed there is saved with it as it was.
+    #[test]
+    fn sharing_writes_no_story_nobody_changed() {
+        let header = |bytes: &[u8]| office_core::opc::Package::read(bytes).unwrap().part("word/header1.xml").unwrap().to_vec();
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        let mut v = WordView::open(&bytes(&["one"])).unwrap();
+        v.layout(&mut host);
+        assert!(v.edit_header_footer(0, StoryKind::Header));
+        v.insert_text("Top");
+        let saved = v.save().unwrap();
+        // As a program that gives paragraphs no ids would write it.
+        let xml = String::from_utf8(header(&saved)).unwrap();
+        assert!(xml.contains("mc:Ignorable=\"w14\""), "{xml}");
+        let id = format!(r#" w14:paraId="{}""#, block_id(&v.blocks(StoryId::Story(0))[0]).unwrap());
+        assert!(xml.contains(&id), "{xml}");
+        let mut pkg = office_core::opc::Package::read(&saved).unwrap();
+        let kind = pkg.content_type("word/header1.xml").unwrap().to_string();
+        pkg.put("word/header1.xml", xml.replace(&id, "").into_bytes(), &kind);
+        let without = pkg.to_bytes().unwrap();
+        let mut v = WordView::open(&without).unwrap();
+        assert_eq!(block_id(&v.blocks(StoryId::Story(0))[0]), None);
+        v.collab_start("a");
+        assert!(block_id(&v.blocks(StoryId::Story(0))[0]).is_some());
+        assert_eq!(header(&v.save().unwrap()), header(&without));
     }
 }
