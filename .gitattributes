@@ -3,3 +3,5 @@ tests/stress/samples/** -text whitespace=-blank-at-eol,cr-at-eol
 tests/stress/corpus/files/** -text
 crates/office-engine/src/geometry/presets.dat text eol=lf
 crates/office-word/src/view/border_art.dat text eol=lf
+# (One of them has a space at the end of a line.)
+crates/office-math/src/*.dat text eol=lf -whitespace
