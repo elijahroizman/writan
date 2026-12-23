@@ -609,6 +609,7 @@ function eachAnnot(index: number, fn: (annot: number, num: number, place: number
 function watchPages() {
   undrawn.clear()
   toSettle.clear()
+  writtenIn.clear()
   noOverlay.clear()
   insertedParents.clear()
   insertedFieldPages.clear()
@@ -624,11 +625,14 @@ function watchPages() {
     if (key !== undefined && !undrawn.has(key)) {
       const plain = new Set<number>()
       const bare = new Set<number>()
+      const written = new Set<number>()
       eachAnnot(index, (annot, num, place) => {
+        if (!num) written.add(place)
         if (!mod.EPDFAnnot_GetAvailableAppearanceModes(annot)) plain.add(num || inList(place))
         if (mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.REDACT && !mod.FPDFAnnot_HasKey(annot, OVERLAY)) bare.add(num || inList(place))
       })
       undrawn.set(key, plain)
+      if (written.size) writtenIn.set(key, written)
       if (bare.size) noOverlay.set(key, bare)
     }
     const pc = acquire(index)
@@ -2712,8 +2716,7 @@ function topFromPdfY(index: number, y: number | undefined) {
 
 /** A page's annotations as the engine reads them, each with a name of its own on the page. */
 async function readAnnotations(key: number): Promise<PdfAnnotationObject[]> {
-  // The engine's reader doesn't go through acquirePage, where watchPages looks at a page before PDFium draws on it.
-  ctx().acquirePage(indexOf(key)).release()
+  // The engine's reader doesn't go through acquirePage, which this does.
   nameMarks(key)
   return task(engine.getPageAnnotations(doc!, page(key)))
 }
@@ -3071,8 +3074,24 @@ function fieldValue(key: number, id: string): string {
  * After setField: draw a field's new answer everywhere it shows. Returns the keys of those pages.
  * It's apart from setField so that an answer counts as soon as it's in, whatever happens to its drawing.
  */
+/** A field as it's called now: one the page's list had written in it has another name once a save made it an object. */
+async function asNamed(key: number, annot: PdfAnnotationObject): Promise<PdfAnnotationObject> {
+  const pc = ctx().acquirePage(indexOf(key))
+  const found = internals.getAnnotationByName(pc.pagePtr, annot.id)
+  if (found) mod.FPDFPage_CloseAnnot(found)
+  pc.release()
+  if (found) return annot
+  const { field, rect } = annot as PdfWidgetAnnoObject
+  const same = (await readAnnotations(key)).filter((a) => {
+    const at = a.rect
+    return a.type === PdfAnnotationSubtype.WIDGET && (a as PdfWidgetAnnoObject).field.name === field.name
+      && Math.abs(at.origin.x - rect.origin.x) + Math.abs(at.origin.y - rect.origin.y) + Math.abs(at.size.width - rect.size.width) + Math.abs(at.size.height - rect.size.height) < 0.01
+  })
+  return same.length === 1 ? { ...annot, id: same[0].id } : annot
+}
+
 async function drawField(key: number, annot: PdfAnnotationObject): Promise<number[]> {
-  const { id, field } = annot as PdfWidgetAnnoObject
+  const { id, field } = (await asNamed(key, annot)) as PdfWidgetAnnoObject
   const pages = fieldPages(key, id)
   pages.forEach(forgetPage)
   const list = field.type === PDF_FORM_FIELD_TYPE.LISTBOX
@@ -3281,10 +3300,14 @@ async function restoreAnnotation(token: number) {
  * The editor names an annotation by its /NM, but many files leave that out or use one twice on a
  * page. Those get a name of their own in the open document before the page's annotations are read
  * (nameMarks; the engine's reader would give one to those without). This is what each was called
- * before, by the name it was given. What's written to a file has the old names (ownNames), so
+ * before, by the name it was given. The names are made from what's in the file, so they're the same
+ * when it's opened again: the editor still has them after the engine was stopped for a while
+ * (PdfEngine.suspend). What's written to a file has the old names (ownNames), so
  * looking at a page doesn't change the annotations on it.
  */
 const givenNames = new Map<string, string | undefined>()
+/** The places of the annotations each page's list has written out in it, by key, as the page was before PDFium made them objects. */
+const writtenIn = new Map<number, Set<number>>()
 /** The keys of the pages whose annotations have been named. */
 const namedPages = new Set<number>()
 /** Those among them with a name in givenNames, their own or one a reply on them refers to. */
@@ -3305,9 +3328,13 @@ function withParent<T>(annot: number, fn: (parent: number) => T): T | undefined 
 
 function nameMarks(key: number) {
   if (namedPages.has(key)) return
+  // Where watchPages looks at a page before PDFium draws on it.
+  ctx().acquirePage(indexOf(key)).release()
   namedPages.add(key)
-  const rename = (annot: number, was: string | undefined) => {
-    const name = crypto.randomUUID()
+  const rename = (annot: number, was: string | undefined, place?: number) => {
+    // PDFium gives those written in the page's list a number that depends on what was shown first.
+    const num = place !== undefined && writtenIn.get(key)?.has(place) ? 0 : mod.EPDFAnnot_GetObjectNumber(annot)
+    const name = `Writan ${num || `${key} ${place}`}`
     setAnnotString(annot, 'NM', name)
     givenNames.set(name, was)
     givenPages.add(key)
@@ -3319,7 +3346,7 @@ function nameMarks(key: number) {
     const annot = mod.EPDFPage_GetAnnotRaw(docPtr, index, i)
     if (!annot) continue
     const name = annotString(annot, 'NM')
-    if (!name || seen.has(name)) rename(annot, mod.FPDFAnnot_HasKey(annot, 'NM') ? name : undefined)
+    if (!name || seen.has(name)) rename(annot, mod.FPDFAnnot_HasKey(annot, 'NM') ? name : undefined, i)
     // From a reply on another page.
     if (givenNames.has(name)) givenPages.add(key)
     seen.add(name)
@@ -3448,7 +3475,8 @@ const pageMarks = (key: number) =>
 
 function findMark(marks: PageMark[], ref: MarkRef, removed = false): PageMark {
   const same = marks.filter((m) => m.id === ref.id && m.removed === removed)
-  const mark = same.find((m) => m.num === ref.num) ?? same[0]
+  // One the page's list had written in it has another name once a save made it an object.
+  const mark = same.find((m) => m.num === ref.num) ?? same[0] ?? marks.find((m) => ref.num && m.num === ref.num && m.removed === removed)
   if (!mark) throw new Error('That comment isn’t in the PDF any more.')
   return mark
 }
@@ -3663,6 +3691,7 @@ function fillEverywhere(key: number, id: string, v: FieldValue, others: number[]
  * places or has letters PDFium has no font for.
  */
 async function setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number; selected?: boolean }): Promise<false | 'drawn' | 'undrawn'> {
+  annot = await asNamed(key, annot)
   forgetPage(key)
   const v: FieldValue = 'text' in value ? { kind: 'text', text: value.text } : 'checked' in value ? { kind: 'checked', checked: value.checked } : { kind: 'selection', index: value.option, isSelected: value.selected ?? true }
   const before = fieldState(key, annot.id)
@@ -4934,6 +4963,9 @@ const api: { [M in Method]: (...args: never[]) => unknown } = {
 /** What changes the open document, so a copy of it made before is out of date (switchedView). */
 const CHANGES = new Set<Method>(['createAnnotation', 'updateAnnotation', 'removeAnnotation', 'restoreAnnotation', 'setNote', 'addReply', 'removeMarks', 'restoreMarks', 'setField', 'drawField', 'drawText', 'rotate', 'move', 'duplicate', 'insertBlank', 'insertPdf', 'insertPdfs', 'deletePages', 'restorePages'])
 
+/** What's told which marks by the names they have on a page, so that has to have named them: it can be the first thing asked once the file is open again. */
+const BY_NAME = new Set<Method>(['updateAnnotation', 'removeAnnotation', 'setNote', 'addReply', 'removeMarks', 'restoreMarks', 'setField', 'drawField'])
+
 /** Requests can arrive before the boot message (the module compiles meanwhile); they wait for it. */
 let startBoot!: (msg: Boot) => void
 /** Once PDFium's start is under way, which leaves the worker time for other things. */
@@ -5007,6 +5039,7 @@ async function runNext() {
       fontsReady = null
     }
     if (CHANGES.has(req.method)) edits++
+    if (BY_NAME.has(req.method)) nameMarks(req.args[0] as number)
     const result = await (api[req.method] as (...a: unknown[]) => unknown)(...req.args)
     response.result = result
     if (result instanceof ArrayBuffer) transfer.push(result)

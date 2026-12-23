@@ -91,7 +91,7 @@ Fields that came in with inserted pages join the form only when a save writes th
 
 PDFium also adds an overlay (`/RO`) to marks to redact when it draws them, which `settleDrawings` takes out too. An annotation kept in the page's list itself, not as an object of its own, has no number until PDFium makes it an object, so those are noted by their place in the list.
 
-The editor knows an annotation by its name (`/NM`), which many files leave out or use twice on a page. `nameMarks` gives those a name in the open document before a page's annotations are read, and `ownNames` puts the old ones back in every copy the worker writes. So looking at a page changes none of its annotations in the file.
+The editor knows an annotation by its name (`/NM`), which many files leave out or use twice on a page. `nameMarks` gives those a name in the open document before a page's annotations are read, and `ownNames` puts the old ones back in every copy the worker writes. The names come from what's in the file, its object numbers and places, so they're the same when a tab that was in the background opens its file again (`PdfEngine.suspend`): what the editor held on to still works. An edit can be the first thing asked then, so those that name a mark have the page named first (`BY_NAME`). So looking at a page changes none of its annotations in the file.
 
 ## Comments
 
