@@ -93,7 +93,7 @@ pub async fn run<T: Send + 'static>(
 struct State {
     endpoint: Option<Endpoint>,
     conns: HashMap<String, Connection>,
-    /// Which paired computers' Writan speaks `PROTO` 2.
+    /// The `PROTO` each paired computer's Writan speaks.
     protos: HashMap<String, u32>,
     servers: HashMap<String, ServerState>,
     /// The page's channel for `tell`.

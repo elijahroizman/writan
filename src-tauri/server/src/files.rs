@@ -197,7 +197,8 @@ fn marks_software(name: &str) -> bool {
 /// test files would bury everything else. `root` itself was chosen, so it may be one.
 ///
 /// The folders nearest to `root` come first, since it stops after `limit` files or `LOOK`. `hides`
-/// names folders to leave out, and `reach` says whether a link right in `root` may be followed.
+/// names folders to leave out, and `reach` says whether what a link leads to may be known. Links to
+/// folders are followed only right in `root`.
 pub fn documents_sync(
     root: &Path,
     extensions: &[String],
@@ -240,7 +241,8 @@ pub fn documents_sync(
                 if depth < 20 && !hides(&path) {
                     folders.push(path);
                 }
-            } else if extension_matches(&name, &extensions) {
+            } else if extension_matches(&name, &extensions) && (!kind.is_symlink() || reach(&path))
+            {
                 files.push(entry);
             }
         }
@@ -624,8 +626,9 @@ mod tests {
         fs::write(disk.join("a.md"), b"x").unwrap();
         std::os::unix::fs::symlink(&disk, home.join("Documents")).unwrap();
         std::os::unix::fs::symlink(&home, disk.join("round")).unwrap();
+        std::os::unix::fs::symlink(disk.join("a.md"), home.join("linked.md")).unwrap();
         let find = |may| documents_sync(&home, &["md".into()], 10, |_| false, |_| may).len();
-        assert_eq!((find(true), find(false)), (1, 0));
+        assert_eq!((find(true), find(false)), (2, 0));
     }
 
     #[test]

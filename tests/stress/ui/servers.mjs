@@ -33,6 +33,7 @@ const init = ({ id, home, docx }) => {
     const path = there(args?.path)
     if (path) {
       if (/^(list_dir|path_info|read_file)$/.test(cmd)) down()
+      if (cmd === 'list_dir' && path === `${home}/clone`) { f.refused = (f.refused ?? 0) + 1; throw 'Couldn’t open the folder “clone”: Permission denied' }
       if (cmd === 'list_dir' && path === home) return ['.agents', 'clone', 'reports', 'toolchain'].map((name) => ({ name, path: `remote:${id}:${home}/${name}`, isDir: true }))
       if (cmd === 'list_dir') return [...files.keys()].map((p) => ({ name: p.split('/').pop(), path: `remote:${id}:${p}`, isDir: false }))
       if (cmd === 'path_info') return { exists: files.has(path) || path === dir || path === `${home}/plan.docx`, isDir: path === dir, size: 1, modifiedMs: 1 }
@@ -126,6 +127,11 @@ try {
   await picture('open-from', '.open-from')
   await from.getByRole('button', { name: 'Show all folders' }).click()
   check('which shows them, and the hidden ones last', /reports.*clone.*toolchain.*\.agents/.test(await from.locator('.open-from-list').innerText().then((t) => t.replace(/\s+/g, ' '))))
+  await from.getByRole('button', { name: /^clone$/ }).click()
+  await from.getByRole('alert').waitFor()
+  await page.waitForTimeout(300)
+  check('a folder the server won’t open says why, once', /Permission denied/.test(await from.textContent()) && !/Can’t reach/.test(await from.textContent()) && (await page.evaluate(() => window.__ssh.refused)) === 1, await from.textContent())
+  await from.getByRole('button', { name: 'Back' }).click()
   await from.getByRole('textbox').fill('nots')
   await from.getByRole('button', { name: /notes\.md/ }).waitFor()
   check('typing finds a document by name', (await from.locator('.open-from-list button').count()) === 1)
