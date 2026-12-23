@@ -70,7 +70,9 @@ After `ready`, standard input and output carry [yamux](https://github.com/hashic
 - **`bridge`** stays open and carries agents' calls ([below](#agents-on-the-server)).
 - **`ping`** goes every minute.
 
-`PROTO` in `Hello` matters only for paired computers, which may run an older Writan. Without it, the app uses `read` and `write`.
+- **`sameFile`** says whether two paths there lead to one file (a link, a hard link, another way of writing the name), for Save a copy of a signed PDF. Since `PROTO` 3.
+
+`PROTO` in `Hello` matters only for paired computers, which may run an older Writan. Without it, the app uses `read` and `write`, and before 3 it doesn't ask `sameFile` (Save a copy then compares contents, as before).
 
 ## Paths
 

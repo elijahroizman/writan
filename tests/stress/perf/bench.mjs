@@ -1642,6 +1642,81 @@ try {
     })
     const mainThread = summarizeMainThread({ typing: await finishProbe(page) })
     console.log(JSON.stringify({ type, ...stats, mainThread, errors: logs, failures }, null, 2))
+  } else if (type === 'pptx-photos') {
+    // A deck of camera photos: what the thumbnails cost, and typing in a text box that grows.
+    const file = `${root}generated/photo-deck.pptx`
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .sc-slide .slide-surface > *', { timeout: 60000 })
+    const firstPaintMs = performance.now() - tOpen
+    // Every picture in the thumbnails is there and decoded.
+    const picturesMs = await page.evaluate(async (from) => {
+      const pictures = () => [...document.querySelectorAll('.view[data-active="true"] .slide-item img')]
+      while (!pictures().length || !pictures().every((img) => img.src && img.complete)) await new Promise(requestAnimationFrame)
+      await Promise.all(pictures().map((img) => img.decode()))
+      return performance.timeOrigin + performance.now() - from
+    }, performance.timeOrigin + tOpen)
+    const stats = await page.evaluate(async () => {
+      const e = window.__slides
+      const box = e.elements.find((x) => x.type !== 'image' && x.text.length > 20)
+      const height = () => e.elements.find((x) => x.id === box.id).height
+      const from = height()
+      e.run({ cmd: 'beginEdit', id: Number(box.id), x: null, y: null })
+      e.run({ cmd: 'moveCaret', to: 'end', extend: false })
+      const times = []
+      for (const letter of ' more words that make the box grow as they are typed'.repeat(6)) {
+        const t = performance.now()
+        e.run({ cmd: 'insertText', text: letter })
+        times.push(performance.now() - t)
+        if (times.length % 10 === 0) await new Promise((r) => setTimeout(r, 0))
+      }
+      times.sort((a, b) => a - b)
+      return { medianKeyMs: times[times.length >> 1], p95KeyMs: times[Math.floor(times.length * 0.95)], grewPx: height() - from }
+    })
+    const mainThread = summarizeMainThread({ all: await finishProbe(page) })
+    console.log(JSON.stringify({ type, file, appMs, firstPaintMs, picturesMs, ...stats, mainThread, errors: logs, failures }, null, 2))
+  } else if (type === 'pptx-photo-tour') {
+    // Going through a deck of camera photos, in the editor and then the slideshow: how soon each
+    // slide's photos show, and what stays in memory after.
+    const file = target ?? `${root}generated/photo-deck.pptx`
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .sc-slide .slide-surface > *', { timeout: 60000 })
+    await page.getByRole('textbox', { name: 'Slide', exact: true }).focus()
+    const stats = await page.evaluate(async () => {
+      const frame = () => new Promise(requestAnimationFrame)
+      const slides = window.__slides.slides.length
+      const turn = async (key, surface, there) => {
+        const start = performance.now()
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { ...key, bubbles: true, cancelable: true }))
+        for (;;) {
+          await frame()
+          if (performance.now() - start > 5000) throw new Error('a slide or its photos did not show')
+          if (!there()) continue
+          const root = document.querySelector(surface)
+          const pictures = [...root.querySelectorAll('.im img')]
+          if (!root.firstElementChild || !pictures.every((img) => img.src)) continue
+          await Promise.all(pictures.map((img) => img.decode().catch(() => {})))
+          return performance.now() - start
+        }
+      }
+      const median = (a) => a.sort((x, y) => x - y)[a.length >> 1]
+      const [editor, show] = [[], []]
+      for (let i = 1; i < slides; i++) {
+        editor.push(await turn({ key: 'PageDown', code: 'PageDown' }, '.view[data-active="true"] .sc-slide .slide-surface', () => window.__slides.state.active === i))
+        await new Promise((r) => setTimeout(r, 250))
+      }
+      const hud = (n) => document.querySelector('.present-hud')?.textContent.trim().startsWith(`${n} /`)
+      const stage = '.present .slide-swap-layer:last-child .slide-surface'
+      await turn({ key: 'Enter', code: 'Enter', ctrlKey: true, shiftKey: true }, stage, () => hud(1))
+      for (let i = 1; i < slides; i++) {
+        await new Promise((r) => setTimeout(r, 250))
+        show.push(await turn({ key: 'ArrowRight', code: 'ArrowRight' }, stage, () => hud(i + 1)))
+      }
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      while (document.querySelector('.present')) await frame()
+      return { slides, editorPhotoMs: median(editor), showPhotoMs: median(show) }
+    })
+    console.log(JSON.stringify({ type, file, ...stats, errors: logs, failures }, null, 2))
   } else if (type === 'pptx-navigation') {
     // Jump outside the mounted filmstrip. Timing setActive alone misses the frame when
     // the new canvas is ready but the sidebar is still showing an empty window.
@@ -1982,6 +2057,76 @@ try {
     const mainThread = summarizeMainThread({ open: openMT, actions: actionsMT })
     console.log(JSON.stringify({ type, file, appMs, firstPaintMs, searchMs, repeatSearchMs, editMs, saveMs, exportMs, ...output, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'pdf-fill') {
+    // Fills a form's fields in ordinary letters, one after another, and saves. Not in others: those
+    // load the exporter and a font, which would count here as memory that filling in a form takes.
+    const count = 40
+    const file = '/tmp/perf-form.pdf'
+    await page.evaluate(
+      ({ file, count }) => {
+        const da = '/DA (/Helv 11 Tf 0 g)'
+        const ids = Array.from({ length: count }, (_, i) => i + 5)
+        const objects = [
+          `<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [${ids.map((n) => `${n} 0 R`).join(' ')}] ${da} /DR << /Font << /Helv 4 0 R >> >> >> >>`,
+          '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+          `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [${ids.map((n) => `${n} 0 R`).join(' ')}] >>`,
+          '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+          ...ids.map((_, i) => {
+            const [x, y] = [40 + (i % 2) * 270, 750 - (i >> 1) * 36]
+            return `<< /Type /Annot /Subtype /Widget /FT /Tx /T (Field ${i + 1}) ${da} /F 4 /P 3 0 R /Rect [${x} ${y} ${x + 250} ${y + 18}] >>`
+          }),
+        ]
+        let out = '%PDF-1.7\n'
+        const offsets = objects.map((o, i) => {
+          const at = out.length
+          out += `${i + 1} 0 obj\n${o}\nendobj\n`
+          return at
+        })
+        const xref = out.length
+        out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`
+        out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+        window.__fake.files.set(file, Object.assign(new TextEncoder().encode(out), { mtime: 1 }))
+      },
+      { file, count },
+    )
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] .form-field.text', { timeout: 60000 })
+    const firstPaintMs = performance.now() - tOpen
+    await page.waitForTimeout(500)
+    await resetProbe(page)
+    // Until the field's page has been drawn again with what was typed.
+    const fill = (from, to, text) =>
+      page.evaluate(
+        async ({ from, to, text }) => {
+          const start = performance.now()
+          for (let i = from; i < to; i++) {
+            const drawn = new Promise((resolve, reject) => {
+              const timer = setTimeout(() => reject(new Error(`Field ${i + 1} was not drawn`)), 15000)
+              document.addEventListener('pagerendered', () => (clearTimeout(timer), resolve()), { once: true })
+            })
+            const el = document.querySelector(`.form-field.text[aria-label="Field ${i + 1}"]`)
+            el.focus()
+            el.value = text
+            el.blur()
+            await drawn
+          }
+          return performance.now() - start
+        },
+        { from, to, text },
+      )
+    const fillMs = await fill(0, count - 1, 'Anna Zoë Smith')
+    const saveMs = await page.evaluate(async () => {
+      const start = performance.now()
+      if (!(await window.__workspace.useWorkspace.getState().save()) || !window.__fake.writes.length) throw Error('PDF save failed')
+      return performance.now() - start
+    })
+    const actionsMT = await finishProbe(page)
+    const outputBytes = await page.evaluate(() => window.__fake.files.get(window.__fake.writes[0].path).length)
+    const memory = await page.evaluate(() => [...window.__pdfEngines].at(-1).call('memory', []))
+    const mainThread = summarizeMainThread({ actions: actionsMT })
+    console.log(JSON.stringify({ type, file, appMs, firstPaintMs, fillMs, saveMs, outputBytes, memory, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
   } else if (type === 'pdf-sign') {
     // Initials every page of a normal PDF by hand, signs the last one, and saves. The saved size
     // shows whether a repeated picture is stored once.
@@ -2043,6 +2188,103 @@ try {
     if (output.stamps !== count + 1) failures.push(`expected ${count + 1} stamps in the saved PDF, found ${output.stamps}`)
     const mainThread = summarizeMainThread({ actions: actionsMT })
     console.log(JSON.stringify({ type, file, appMs, pages: count, saveMs, ...output, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
+  } else if (type === 'pdf-fonts') {
+    // Opens a 20-page PDF whose Cyrillic, Greek and Czech text is in a font the file doesn't have.
+    // Its fonts are read before the file opens, and a bundled font is loaded for those letters.
+    const file = '/tmp/perf-missing-fonts.pdf'
+    await page.evaluate((file) => {
+      const pages = 20
+      const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '']
+      const font = (names) =>
+        `<< /Type /Font /Subtype /TrueType /BaseFont /Arial /FirstChar 65 /LastChar 69 /Widths [700 700 700 700 700] /FontDescriptor 3 0 R /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [65 ${names}] >> >>`
+      objects.push('<< /Type /FontDescriptor /FontName /Arial /Flags 32 /FontBBox [-600 -300 2000 1000] /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 >>')
+      objects.push(font('/afii10017 /afii10018 /afii10019 /afii10020 /afii10021'), font('/Alpha /Beta /Gamma /Delta /Omega'), font('/Ccaron /scaron /zcaron /ecaron /rcaron'))
+      objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>')
+      const kids = []
+      for (let i = 0; i < pages; i++) {
+        const lines = Array.from({ length: 30 }, (_, l) => `/${['C', 'G', 'Z', 'H'][l % 4]} 12 Tf 0 -22 Td (${l % 4 === 3 ? `Page ${i + 1} line ${l}` : 'ABCDE ABCDE ABCDE'}) Tj`).join(' ')
+        const content = `BT 72 760 Td ${lines} ET`
+        objects.push(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`)
+        objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${objects.length} 0 R /Resources << /Font << /C 4 0 R /G 5 0 R /Z 6 0 R /H 7 0 R >> >> >>`)
+        kids.push(objects.length)
+      }
+      objects[1] = `<< /Type /Pages /Kids [${kids.map((n) => `${n} 0 R`).join(' ')}] /Count ${pages} >>`
+      let out = '%PDF-1.7\n'
+      const offsets = objects.map((o, i) => {
+        const at = out.length
+        out += `${i + 1} 0 obj\n${o}\nendobj\n`
+        return at
+      })
+      const xref = out.length
+      out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`
+      out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+      window.__fake.files.set(file, Object.assign(new TextEncoder().encode(out), { mtime: 1 }))
+    }, file)
+    await resetProbe(page)
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas.page-base', { timeout: 60000 })
+    const firstPaintMs = performance.now() - tOpen
+    const openMT = await finishProbe(page)
+    // The first line is Cyrillic. Main's build leaves it blank, so this is only reported.
+    const cyrillicInk = await page.evaluate(async () => {
+      const engine = [...window.__pdfEngines].at(-1)
+      const [first] = await engine.call('rotate', [[], 0])
+      const bitmap = await engine.call('render', [first.key, 1, { x: 70, y: 40, w: 120, h: 20 }])
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
+      const c = canvas.getContext('2d')
+      for (const band of bitmap.bands) c.drawImage(band.image, 0, band.y)
+      const d = c.getImageData(0, 0, bitmap.width, bitmap.height).data
+      let n = 0
+      for (let i = 0; i < d.length; i += 4) if (d[i] < 128) n++
+      return n
+    })
+    const memory = await page.evaluate(() => [...window.__pdfEngines].at(-1).call('memory', []))
+    const mainThread = summarizeMainThread({ open: openMT })
+    console.log(JSON.stringify({ type, file, appMs, firstPaintMs, cyrillicInk, memory, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
+  } else if (type === 'pdf-form-save') {
+    // Opens a form that keeps its small objects in object streams, as most PDFs written since 2005
+    // do, fills in a field, deletes a page and saves. The saved size shows whether the save keeps
+    // them packed, and the time covers taking the deleted page's fields and bookmarks out.
+    const file = target ?? `${root}generated/form-objects.pdf`
+    await page.evaluate(() => {
+      const s = window.__workspace.useWorkspace.getState()
+      if (!s.rightOpen.pdf) s.toggleRight('pdf')
+    })
+    await watchPdfWorker(page)
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .page[data-page-number="1"][data-loaded="true"] canvas.page-base', { timeout: 60000 })
+    await resetProbe(page)
+    const field = page.locator('.view[data-active="true"] .page[data-page-number="1"] input.form-field:not([readonly])').first()
+    // Notes and links sit over some fields, so the field is focused rather than clicked.
+    await field.focus()
+    await page.keyboard.type('Filled in by the benchmark')
+    await page.keyboard.press('Tab')
+    await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs.find((t) => t.id === window.__workspace.useWorkspace.getState().activeId)?.dirty, null, { timeout: 15000 })
+    const thumb = page.locator('.view[data-active="true"] .thumb[data-page="2"]')
+    await thumb.waitFor({ timeout: 15000 })
+    await thumb.click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Delete page' }).click()
+    await page.waitForFunction(() => !document.querySelector('.view[data-active="true"] .thumb[data-page="80"]'), null, { timeout: 15000 })
+    // Deleting a page draws others again. Whether that came before the save or after it was a matter
+    // of chance, and nearly doubled the time.
+    await pdfWorkerIdle(page)
+    const saveMs = await page.evaluate(async () => {
+      const start = performance.now()
+      const ok = await window.__workspace.useWorkspace.getState().save()
+      if (!ok || !window.__fake.writes.length) throw Error('PDF save failed')
+      return performance.now() - start
+    })
+    const actionsMT = await finishProbe(page)
+    const output = await page.evaluate(() => {
+      const f = window.__fake
+      const saved = f.files.get(f.writes.at(-1).path)
+      return { outputBytes: saved.length, objectStreams: (new TextDecoder('latin1').decode(saved).match(/\/Type\/ObjStm\b/g) ?? []).length }
+    })
+    const mainThread = summarizeMainThread({ actions: actionsMT })
+    console.log(JSON.stringify({ type, file, appMs, saveMs, ...output, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
   } else if (type === 'pdf-grid') {
     const file = `${root}generated/dense-grid.pdf`
@@ -2440,6 +2682,151 @@ try {
       return performance.now() - start
     })
     console.log(JSON.stringify({ type, file, zoomMs, errors: logs, failures }, null, 2))
+  } else if (type === 'pdf-reviewed') {
+    // A normal tagged paper with notes, comments and attached files: open it, let the check of
+    // every page finish, and pick a note on the page in view.
+    const file = target ?? `${root}generated/reviewed-paper.pdf`
+    await watchPdfWorker(page)
+    await resetProbe(page)
+    const openedAt = await page.evaluate(() => performance.now())
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas.page-base', { timeout: 60000 })
+    const firstPaintMs = performance.now() - tOpen
+    await pdfWorkerIdle(page)
+    const checkedMs = (await page.evaluate(() => window.__pdfWorker.answeredAt())) - openedAt
+    const pickMs = await page.evaluate(async () => {
+      const times = []
+      for (let i = 0; i < 5; i++) {
+        const start = performance.now()
+        document.querySelector('.view[data-active="true"] .page[data-page-number="1"] .annot-hit').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }))
+        while (!document.querySelector('.annot-selection')) await new Promise(requestAnimationFrame)
+        times.push(performance.now() - start)
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+        while (document.querySelector('.annot-selection')) await new Promise(requestAnimationFrame)
+      }
+      return times.sort((a, b) => a - b)[2]
+    })
+    const mainThread = summarizeMainThread({ open: await finishProbe(page) })
+    console.log(JSON.stringify({ type, file, firstPaintMs, checkedMs, pickMs, mainThread, errors: logs, failures }, null, 2))
+  } else if (type === 'pdf-comment') {
+    // A normal paper with comments on every page: read it through, so every page's comments have
+    // been looked at, delete a highlight, undo that, delete it for good, and save. With --edit,
+    // edit a comment and save again.
+    const file = target ?? `${root}generated/reviewed-paper.pdf`
+    await watchPdfWorker(page)
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas.page-base', { timeout: 60000 })
+    const pages = await page.evaluate(async () => {
+      const scroller = document.querySelector('.view[data-active="true"] .pdf-container')
+      const all = [...document.querySelectorAll('.view[data-active="true"] .canvas-bar .faint')].map((el) => Number(/^\/ (\d+)$/.exec(el.textContent.trim())?.[1])).find(Boolean)
+      for (let n = 1; n <= all; n++) {
+        // Only pages near the window are there.
+        scroller.scrollTop = ((n - 1) / all) * scroller.scrollHeight
+        const start = performance.now()
+        while (!scroller.querySelector(`.page[data-page-number="${n}"] .annot-hit`)) {
+          if (performance.now() - start > 10000) throw Error(`The comments on page ${n} didn’t show`)
+          await new Promise(requestAnimationFrame)
+        }
+      }
+      scroller.scrollTop = 0
+      return all
+    })
+    await pdfWorkerIdle(page)
+    await resetProbe(page)
+    /** Do something, and time it until the worker has answered everything it led to. */
+    const timed = async (act) => {
+      const start = await page.evaluate(() => performance.now())
+      await act()
+      await pdfWorkerIdle(page)
+      return (await page.evaluate(() => window.__pdfWorker.answeredAt())) - start
+    }
+    /** Click a highlight on page 1 whose comment has no replies: every build deletes those the same way. */
+    const pick = async () => {
+      const paper = await page.locator('.view[data-active="true"] .page[data-page-number="1"]').boundingBox()
+      const unit = paper.width / 612
+      await page.mouse.click(paper.x + 170 * unit, paper.y + (792 - 506) * unit)
+      await page.waitForSelector('.view[data-active="true"] .page[data-page-number="1"] .annot-selection', { timeout: 10000 })
+    }
+    const middle = (xs) => [...xs].sort((a, b) => a - b)[xs.length >> 1]
+    const deletes = []
+    const undos = []
+    for (let i = 0; i < 3; i++) {
+      await pick()
+      deletes.push(await timed(() => page.keyboard.press('Delete')))
+      undos.push(await timed(() => page.keyboard.press('Control+z')))
+    }
+    await pick()
+    await timed(() => page.keyboard.press('Delete'))
+    const save = () =>
+      page.evaluate(async () => {
+        const start = performance.now()
+        const ok = await window.__workspace.useWorkspace.getState().save()
+        const { files, writes } = window.__fake
+        if (!ok || !writes.length) throw Error('PDF save failed')
+        return { saveMs: performance.now() - start, outputBytes: files.get(writes.at(-1).path).length }
+      })
+    const { saveMs, outputBytes } = await save()
+    const actionsMT = await finishProbe(page)
+    // Older builds can't change a comment, so a comparison leaves this out: --edit adds it.
+    const extra = {}
+    if (process.argv.includes('--edit')) {
+      const card = page.locator('.view[data-active="true"] .annot-note')
+      const note = page.locator('.view[data-active="true"] .page[data-page-number="2"] .annot-hit').first()
+      await note.waitFor()
+      await note.dispatchEvent('pointerdown')
+      await card.getByRole('button', { name: 'Edit comment' }).click()
+      await card.locator('textarea').fill('Changed by the benchmark')
+      extra.editMs = await timed(() => page.keyboard.press('Control+Enter'))
+      extra.savedAgainMs = (await save()).saveMs
+    }
+    const mainThread = summarizeMainThread({ actions: actionsMT })
+    console.log(JSON.stringify({ type, file, pages, deleteMs: middle(deletes), undoMs: middle(undos), saveMs, outputBytes, ...extra, mainThread, errors: logs, failures }, null, 2))
+  } else if (type === 'pdf-layers') {
+    // A normal paper with layers: open it, duplicate a page and undo that a few times, keep one
+    // copy, save, and flatten.
+    const file = target ?? `${root}generated/layered-paper.pdf`
+    await page.evaluate(() => {
+      const s = window.__workspace.useWorkspace.getState()
+      if (!s.rightOpen.pdf) s.toggleRight('pdf')
+    })
+    await watchPdfWorker(page)
+    const t0 = performance.now()
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas.page-base', { timeout: 60000 })
+    const firstPaintMs = performance.now() - t0
+    await pdfWorkerIdle(page)
+    await resetProbe(page)
+    /** Do something, and time it until the document has `pages` and the worker has drawn them. */
+    const timed = async (pages, act) => {
+      const start = await page.evaluate(() => performance.now())
+      await act()
+      await page.locator('.view[data-active="true"] .canvas-bar').getByText(`/ ${pages}`, { exact: true }).waitFor({ timeout: 15000 })
+      await pdfWorkerIdle(page)
+      return (await page.evaluate(() => window.__pdfWorker.answeredAt())) - start
+    }
+    const middle = (xs) => [...xs].sort((a, b) => a - b)[xs.length >> 1]
+    const duplicate = () => timed(13, () => page.locator('.view[data-active="true"]').getByRole('button', { name: 'Duplicate', exact: true }).click())
+    const duplicates = []
+    for (let i = 0; i < 3; i++) {
+      duplicates.push(await duplicate())
+      await timed(12, () => page.keyboard.press('Control+z'))
+    }
+    await duplicate()
+    const { saveMs, outputBytes } = await page.evaluate(async () => {
+      const start = performance.now()
+      const ok = await window.__workspace.useWorkspace.getState().save()
+      const { files, writes } = window.__fake
+      if (!ok || !writes.length) throw Error('PDF save failed')
+      return { saveMs: performance.now() - start, outputBytes: files.get(writes.at(-1).path).length }
+    })
+    const flattenMs = await page.evaluate(async () => {
+      const start = performance.now()
+      await [...window.__pdfEngines].at(-1).call('flatten', [])
+      return performance.now() - start
+    })
+    const mainThread = summarizeMainThread({ actions: await finishProbe(page) })
+    console.log(JSON.stringify({ type, file, firstPaintMs, duplicateMs: middle(duplicates), saveMs, flattenMs, outputBytes, mainThread, errors: logs, failures }, null, 2))
   } else if (type === 'pdf-select') {
     // A normal paper: open it, wait for its text, scroll to the middle, and drag a selection down
     // a column and into the next. Works with any build: the old text layer or the new one.
