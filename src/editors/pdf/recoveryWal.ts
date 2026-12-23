@@ -5,7 +5,7 @@
 // falls back to a full snapshot only when necessary.
 
 import type { PdfAnnotationObject, PdfWidgetAnnoObject } from '@embedpdf/models'
-import { Priority, type Annot, type Api, type Box, type NewReply, type NoteText, type PageInfo, type RemovedMarks } from './engine/protocol'
+import { GIVEN_NAME, Priority, type Annot, type Api, type Box, type NewReply, type NoteText, type PageInfo, type RemovedMarks } from './engine/protocol'
 
 export const PDF_WAL_VERSION = 1
 /** Inline stamp/signature image cap (raw bytes). Larger images trigger a full snapshot fallback. */
@@ -212,7 +212,8 @@ export function uniqueAnnotMatch(list: Annot[], target: AnnotLocator): Annot | n
 
 export function resolveAnnotLocator(list: Annot[], target: AnnotLocator, idMap: Map<string, string>): Annot | null {
   const mappedId = idMap.get(target.id)
-  const byId = list.filter((a) => a.id === (mappedId ?? target.id))
+  // A made-up name can be another field's on a page that was copied again: only what it says about itself counts.
+  const byId = mappedId === undefined && target.id.startsWith(GIVEN_NAME) ? [] : list.filter((a) => a.id === (mappedId ?? target.id))
   if (byId.length || mappedId !== undefined) return byId.length === 1 ? byId[0] : null
   const match = uniqueAnnotMatch(list, target)
   if (match) idMap.set(target.id, match.id)
