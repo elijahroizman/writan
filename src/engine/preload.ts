@@ -8,7 +8,9 @@ import { holdEngine, loadEngine, type EngineKind } from './load'
 
 // Carlito and Caladea stand in for Calibri and Cambria everywhere. The Liberation fonts only
 // matter where Arial and Times New Roman are missing (usually Linux); macOS and Windows have them.
-export const BASE_FONTS = isLinux ? ['"Carlito"', '"Caladea"', '"Liberation Sans"', '"Liberation Serif"'] : ['"Carlito"', '"Caladea"']
+// Linux uses its own Liberation fonts for those when it has them, which `check` tells in Chromium.
+const LIBERATION = ['"Liberation Sans"', '"Liberation Serif"'].filter((f) => isLinux && !document.fonts.check(`16px ${f}`))
+export const BASE_FONTS = ['"Carlito"', '"Caladea"', ...LIBERATION]
 
 const yieldStep = () => new Promise<void>((r) => globalThis.setTimeout(r, 0))
 

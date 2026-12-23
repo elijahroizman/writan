@@ -2,7 +2,7 @@
 // ENGINE=webkit node tests/stress/ui/datasafety.mjs
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { launch, start, open, tabs, check, done, TMP } from './harness.mjs'
+import { launch, start, open, tabs, check, done, settled, TMP } from './harness.mjs'
 
 const S = resolve(import.meta.dirname, '../samples')
 const { browser, page, logs } = await launch({ init: () => {
@@ -253,6 +253,30 @@ try {
   check('queued Save uses the new destination', destinations.length === 2 && destinations.every((p) => p === queuedPath))
   check('queued Save writes the later edit and leaves a clean tab', (await written(queuedPath)).toString().includes('plus later edit') && !(await activeTab()).dirty)
   await page.evaluate(() => (window.__fake.writeDelay = 0))
+  // A font that arrives while a save is being written lays the document out again. That's no edit.
+  for (const [kind, face, edits] of [
+    ['docx', 'Regular', [{ cmd: 'font', family: 'Liberation Mono' }, { cmd: 'insertText', text: 'Saved' }]],
+    ['pptx', 'Bold', [{ cmd: 'insertTextBox' }, { cmd: 'insertText', text: 'Saved' }, { cmd: 'endEdit' }, { cmd: 'textStyle', patch: { fontFamily: 'Liberation Mono', bold: true } }]],
+    ['xlsx', 'Italic', [{ cmd: 'input', sheet: 0, row: 0, col: 0, text: 'Saved' }, { cmd: 'format', sheet: 0, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, patch: { font: 'Liberation Mono', italic: true } }]],
+  ]) {
+    const status = () => page.evaluate((f) => [...document.fonts].find((x) => x.family.includes('Liberation Mono') && `${x.weight}${x.style}` === f)?.status, { Regular: '400normal', Bold: '700normal', Italic: '400italic' }[face])
+    let arrive
+    const held = new Promise((r) => (arrive = r))
+    await page.route(new RegExp(`LiberationMono-${face}`), async (r) => (await held, r.continue()))
+    await ws((w, kind) => w.newDocument(kind), kind)
+    const engine = await page.waitForFunction(() => window.__collab.tabEngines.get(window.__workspace.useWorkspace.getState().activeId))
+    await engine.evaluate((e, edits) => edits.forEach((cmd) => e.run(cmd)), edits)
+    await settled(status, (s) => s === 'loading')
+    const waiting = await status()
+    await page.evaluate(() => (window.__fake.writeDelay = 500))
+    const saved = ws((w, to) => w.save(undefined, { to, quiet: true }), join(TMP, `late-font.${kind}`))
+    await page.waitForFunction(() => window.__fake.calls.at(-1) === 'write_file')
+    arrive()
+    const arrived = await settled(status, (s) => s === 'loaded')
+    await saved
+    check(`.${kind}: a font arriving during a save leaves the tab saved`, waiting === 'loading' && arrived === 'loaded' && !(await activeTab()).dirty, `${waiting}, ${arrived}`)
+    await page.evaluate(() => (window.__fake.writeDelay = 0))
+  }
   await page.screenshot({ path: join(TMP, `datasafety-${process.env.ENGINE ?? 'chromium'}.png`) })
 } finally {
   await done(browser, logs)

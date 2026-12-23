@@ -1011,6 +1011,33 @@ test('isOpaqueRgba matches byte-by-byte alpha check for opaque and translucent b
   assert.equal(isOpaqueRgba(translucent), false)
 })
 
+// ── engine/host.ts: text measured before its font loads
+
+test('text is measured again when a bundled font loads, even if the computer has one of the same name', async () => {
+  const { host, onFontsChanged } = await load('engine/host.ts')
+  const face = { status: 'loading' }
+  const fonts = Object.assign(new Set([face]), {
+    check: () => true, // Chromium's answer for a font that's also installed.
+    load: async () => ((face.status = 'loaded'), [face]),
+  })
+  const before = { document: globalThis.document, window: globalThis.window, CSS: globalThis.CSS }
+  Object.assign(globalThis, { document: { fonts }, window: globalThis, CSS: { supports: () => true } })
+  let changes = 0
+  const stop = onFontsChanged(() => changes++)
+  const settle = () => new Promise((done) => setTimeout(done, 60))
+  try {
+    host.width('16px "Aptos", "Carlito", sans-serif', 'Hello')
+    await settle()
+    assert.equal(changes, 1)
+    host.width('bold 16px "Aptos", "Carlito", sans-serif', 'Hello')
+    await settle()
+    assert.equal(changes, 1, 'a font that had already loaded changes nothing')
+  } finally {
+    stop()
+    Object.assign(globalThis, before)
+  }
+})
+
 // ── engine/pageColorMap.ts and pageColors.ts: dark pages
 
 const { mapCss, PixelMap } = await load('engine/pageColorMap.ts')

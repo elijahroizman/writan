@@ -44,6 +44,9 @@ export abstract class OfficeEngineBase<TDoc extends WasmDocBase> {
   tick = 0
   protected listeners = new Set<() => void>()
   disposed = false
+  /** How much of its revision is new layouts for fonts that arrived, and what `editRevision` stays at during one. */
+  private relaid = 0
+  private relaying: number | null = null
   private stopFonts: () => void
   private release: () => void
 
@@ -67,11 +70,25 @@ export abstract class OfficeEngineBase<TDoc extends WasmDocBase> {
     }, late)
     this.stopFonts = onFontsChanged(() => {
       if (this.disposed) return
-      this.onBeforeFontRefresh()
-      this.styles.remeasure()
-      this.doc.fontsChanged()
-      opts.onFonts()
+      const before = (this.relaying = this.editRevision)
+      try {
+        this.onBeforeFontRefresh()
+        this.styles.remeasure()
+        this.doc.fontsChanged()
+        opts.onFonts()
+      } finally {
+        this.relaid = this.drawRevision - before
+        this.relaying = null
+      }
     })
+  }
+
+  /** Goes up whenever something may draw differently. */
+  protected abstract get drawRevision(): number
+
+  /** Goes up with every change to the document, but not when a font arrives and it's only laid out again: what tells whether to save. */
+  get editRevision() {
+    return this.relaying ?? this.drawRevision - this.relaid
   }
 
   subscribe = (f: () => void) => {
