@@ -15,6 +15,10 @@ use crate::model::{PaintItemInput, PaintStyleInput, PdfDocumentInput, PdfMetadat
 use crate::svg_path::{self, Geometry, Matrix};
 use crate::{flate, image_pdf};
 
+mod text_box;
+pub(crate) use text_box::is_drawn;
+pub use text_box::{text_box_to_pdf, TextBoxInput};
+
 pub fn render_document_to_pdf(
     input: &PdfDocumentInput,
     media: &HashMap<String, Vec<u8>>,

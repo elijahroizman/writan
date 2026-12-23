@@ -138,7 +138,7 @@ export async function tabToMarkdown(tab: DocTab): Promise<string> {
   const live = liveMarkdown(tab)
   if (live) return new TextDecoder().decode(live)
   const bytes = await readTabBytes(tab)
-  if (tab.kind === 'pdf') return await pdfToMarkdown(bytes, getEditor(tab.id)?.getPassword?.() ?? '')
+  if (tab.kind === 'pdf') return await pdfToMarkdown(bytes, getEditor(tab.id)?.getPassword?.() ?? '', getEditor(tab.id)?.getLayers?.())
   return markdownOffThread(bytes, fileNameForTab(tab))
 }
 
@@ -169,6 +169,7 @@ export async function convertTab(tab: DocTab, target: ConvertFormat, options: Co
     const bytes = await pdfToDocx({
       pdfBytes,
       password: getEditor(tab.id)?.getPassword?.() ?? '',
+      layers: getEditor(tab.id)?.getLayers?.(),
       title: tab.title,
       signal,
       onProgress,
@@ -386,11 +387,11 @@ export async function bundleTabsToPdf(
 }
 
 /** Extracts clean Markdown text from a PDF using PDFium. */
-async function pdfToMarkdown(bytes: Uint8Array, password = ''): Promise<string> {
+async function pdfToMarkdown(bytes: Uint8Array, password = '', layers: Record<number, boolean> = {}): Promise<string> {
   const [{ PdfEngine }, { buildPageText, textOf }] = await Promise.all([import('../editors/pdf/engine/client'), import('../editors/pdf/text/model')])
   const engine = await PdfEngine.create()
   try {
-    const opened = await engine.call('open', [bytes.slice().buffer, password])
+    const opened = await engine.call('open', [bytes.slice().buffer, password, layers])
     const multi = opened.pages.length > 1
     const sections: string[] = []
     for (let i = 0; i < opened.pages.length; i++) {
