@@ -121,7 +121,7 @@ export const AnnotationLayer = memo(function AnnotationLayer({
   indexRef.current = index
   const liveRev = useSyncExternalStore(
     (cb) => store.subscribeKey(page.key, cb),
-    () => store.rev(page.key),
+    () => store.annotRev(page.key),
   )
 
   useEffect(() => {
@@ -326,7 +326,19 @@ function FormField({
   const f = annot.field!
   const [focused, setFocused] = useState(false)
   const text = useRef<HTMLInputElement & HTMLTextAreaElement>(null)
+  /** What the field showed when it was clicked. */
+  const atFocus = useRef('')
+  /** The answer given here that the page hasn't been read with yet. */
+  const sent = useRef<string | null>(null)
+  useEffect(() => {
+    sent.current = null
+  }, [annot])
   const nativeSpelling = useFieldSpelling(text, () => !f.password)
+  // Once typed in, a field keeps its text whatever `defaultValue` says: show an answer given on another page.
+  useEffect(() => {
+    const el = text.current
+    if (el && el !== document.activeElement) el.value = f.value
+  }, [f.value])
   if (f.readOnly || f.kind === 'button' || f.kind === 'other') return null
   const style = pos(annot.box)
   if (f.kind === 'signature') {
@@ -395,15 +407,25 @@ function FormField({
     maxLength: f.maxLength,
     ref: text,
     spellCheck: nativeSpelling && !f.password,
-    onFocus: () => setFocused(true),
+    onFocus: (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      atFocus.current = e.currentTarget.value
+      setFocused(true)
+    },
     onBlur: (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       setFocused(false)
-      if (e.currentTarget.value !== f.value) onChange({ text: e.currentTarget.value })
+      const { value } = e.currentTarget
+      // Left as it was: an answer given on another page meanwhile stays.
+      const now = sent.current ?? f.value
+      if (value === atFocus.current) e.currentTarget.value = now
+      else if (value !== now) {
+        sent.current = value
+        onChange({ text: value })
+      }
     },
     onKeyDown: (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       if (e.key === 'Enter' && !f.multiline) e.currentTarget.blur()
       if (e.key === 'Escape') {
-        e.currentTarget.value = f.value
+        e.currentTarget.value = sent.current ?? f.value
         e.currentTarget.blur()
       }
     },
