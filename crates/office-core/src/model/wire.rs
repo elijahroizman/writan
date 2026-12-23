@@ -19,7 +19,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
 
 use super::Origin;
 use crate::xml::{parse_element, Element};
@@ -92,7 +94,7 @@ pub fn off<T>(_: &T) -> bool {
     MODE.with(|m| matches!(*m.borrow(), Mode::Off | Mode::Decode(_)))
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 #[serde(untagged)]
 enum Sent {
     Place { r: usize },
@@ -123,14 +125,17 @@ pub mod origin {
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Origin, D::Error> {
-        let Some(sent) = Option::<Sent>::deserialize(d)? else { return Ok(Origin::default()) };
-        Ok(match sent {
-            Sent::Place { r } => Origin(MODE.with(|m| match &*m.borrow() {
-                Mode::Decode(old) => old.get(r).cloned(),
+        let Some(sent) = Option::<Value>::deserialize(d)? else { return Ok(Origin::default()) };
+        if let Some(r) = sent.get("r").and_then(Value::as_u64) {
+            return Ok(Origin(MODE.with(|m| match &*m.borrow() {
+                Mode::Decode(old) => old.get(r as usize).cloned(),
                 _ => None,
-            })),
-            Sent::Whole { x } => parse_element(&x).map(Origin::new).map_err(serde::de::Error::custom)?,
-        })
+            })));
+        }
+        let Some(x) = sent.get("x").and_then(Value::as_str) else {
+            return Err(D::Error::custom("an origin is neither a place nor markup"));
+        };
+        parse_element(x).map(Origin::new).map_err(D::Error::custom)
     }
 }
 
