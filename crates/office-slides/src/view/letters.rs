@@ -214,7 +214,7 @@ impl Lines {
         }
         let gradient = |s: u32| {
             let style = ctx.styles.get(StyleId(s));
-            // Highlighted text has its color behind it in its style, where the gradient would go.
+            // Highlighted text stays one color, over its highlight.
             match looks.get(style.look).filter(|_| style.highlight.is_none()).map(|l| &l.ink) {
                 Some(Ink::Rich(Rich::Gradient(g))) => Some((g, style.look)),
                 _ => None,

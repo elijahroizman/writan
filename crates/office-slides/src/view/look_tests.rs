@@ -339,6 +339,30 @@ fn text_has_its_shapes_shadow_only_where_nothing_is_behind_it() {
     assert!((words.x + sx - x).abs() < 0.02 && (words.y + sy - y - 10.0).abs() < 0.02, "{words:?}");
 }
 
+/// A highlight is a box behind the letters, which would hide their shadow in one of its own.
+#[test]
+fn a_highlight_casts_no_shadow() {
+    let text = |flip: &str| {
+        let body = r#"<p:txBody><a:bodyPr/><a:p><a:r><a:rPr sz="1800"><a:highlight><a:srgbClr val="FFFF00"/></a:highlight></a:rPr><a:t>Lit</a:t></a:r></a:p></p:txBody>"#;
+        shape("rect", &format!("<a:noFill/>{SHADOW}"), body).replace("<a:xfrm>", &format!("<a:xfrm{flip}>"))
+    };
+    fn boxes(items: &[Item]) -> usize {
+        let count = |i: &Item| match i {
+            Item::Rect { .. } | Item::Path { .. } => 1,
+            Item::Group { items, .. } => boxes(items),
+            Item::Layer(l) => boxes(&l.items),
+            _ => 0,
+        };
+        items.iter().map(count).sum()
+    }
+    for flip in ["", r#" flipV="1""#] {
+        let items = frame(&deck("", &text(flip)));
+        let Item::Layer(shadow) = &items[0] else { panic!("{items:?}") };
+        assert_eq!((shadow.tint.as_deref(), boxes(&shadow.items)), (Some("#ff0000"), 0), "{items:?}");
+        assert_eq!(boxes(&items[1..]), 1, "the highlight itself: {items:?}");
+    }
+}
+
 #[test]
 fn a_reflection_and_soft_edges() {
     let reflection =

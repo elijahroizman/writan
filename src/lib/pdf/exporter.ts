@@ -87,10 +87,11 @@ interface PaintStyleInput {
   font: string
   color: string
   decoration?: string
-  background?: string
   smallCaps: boolean
   shift?: number
   letterSpacing?: number
+  scale?: number
+  outline?: number
   ascent?: number
   descent?: number
 }
@@ -505,10 +506,11 @@ function buildStyleTable(styleSheet: PaintStyles, usedStyleIds: Set<number>): { 
         font: resolved.style.font,
         color: resolved.style.color,
         decoration: resolved.style.decoration,
-        background: resolved.style.background,
         smallCaps: !!resolved.style.smallCaps,
         shift: resolved.style.shift,
         letterSpacing: resolved.style.letterSpacing,
+        scale: resolved.style.scale,
+        outline: resolved.style.outline,
         ascent: resolved.ascent,
         descent: resolved.descent,
       }
@@ -605,7 +607,7 @@ const RASTER_TEXT_RE =
 
 let textProbeCtx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null = null
 
-type TextOverlayMeta = { key: string; boxW: number; offsetX: number; offsetY: number; width: number; height: number }
+type TextOverlayMeta = { key: string; offsetX: number; offsetY: number; width: number; height: number }
 
 // Check the painted pixels too. A color font can supply its own colors even in a mixed run.
 function textMask(
@@ -663,8 +665,10 @@ async function renderTextOverlay(
   descent: number,
   rtl: boolean,
   letterSpacing: number,
+  stretch: number,
+  outline: number,
   ink?: TextInk,
-): Promise<{ bytes: Uint8Array; boxW: number; offsetX: number; offsetY: number; width: number; height: number }> {
+): Promise<{ bytes: Uint8Array; offsetX: number; offsetY: number; width: number; height: number }> {
   const scale = 4
   const probe = (textProbeCtx ??= (typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas')).getContext('2d')!)
   probe.font = font
@@ -672,7 +676,7 @@ async function renderTextOverlay(
   const metrics = probe.measureText(text)
   // Spaced letters are placed one by one: not every web view's canvas can space them itself.
   const letters = letterSpacing ? Array.from(text) : []
-  const measuredW = metrics.width + letters.length * letterSpacing
+  const measuredW = metrics.width * stretch + letters.length * letterSpacing
   const boxW = Math.max(1, widthPx > 0 ? widthPx : measuredW)
   let sx = 1
   let drawX = 0
@@ -680,8 +684,8 @@ async function renderTextOverlay(
     if (measuredW > widthPx * 1.005) sx = Math.max(0.5, widthPx / measuredW)
     else if (rtl && widthPx - measuredW > 0.5) drawX = widthPx - measuredW
   }
-  const padLeft = Math.max(0, Math.ceil((metrics.actualBoundingBoxLeft ?? 0) * sx + 1))
-  const padRight = Math.max(0, Math.ceil(Math.max(drawX + ((metrics.actualBoundingBoxRight ?? metrics.width) + letters.length * letterSpacing) * sx, boxW) - boxW + 1))
+  const padLeft = Math.max(0, Math.ceil((metrics.actualBoundingBoxLeft ?? 0) * stretch * sx + outline / 2 + 1))
+  const padRight = Math.max(0, Math.ceil(Math.max(drawX + ((metrics.actualBoundingBoxRight ?? metrics.width) * stretch + letters.length * letterSpacing) * sx + outline / 2, boxW) - boxW + 1))
   const topPx = Math.max(ascent, Math.ceil((metrics.actualBoundingBoxAscent ?? ascent) + 1))
   const botPx = Math.max(descent, Math.ceil((metrics.actualBoundingBoxDescent ?? descent) + 1))
   const width = boxW + padLeft + padRight
@@ -698,25 +702,29 @@ async function renderTextOverlay(
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!
     ctx.scale(scale, scale)
     ctx.translate(padLeft + drawX, topPx)
-    if (sx !== 1) ctx.scale(sx, 1)
+    if (sx * stretch !== 1) ctx.scale(sx * stretch, 1)
     ctx.font = font
-    ctx.fillStyle = (ink && gradientInk(ctx, ...ink)) || color || '#000000'
+    ctx.fillStyle = ctx.strokeStyle = (ink && gradientInk(ctx, ...ink)) || color || '#000000'
+    ctx.lineWidth = outline
     ctx.textBaseline = 'alphabetic'
+    const draw = (s: string, x: number) => (outline ? ctx.strokeText(s, x, 0) : ctx.fillText(s, x, 0))
     if (letters.length) {
+      // The space between letters isn't stretched with them.
+      const space = letterSpacing / stretch
       let before = ''
       for (const [i, letter] of letters.entries()) {
-        const at = ctx.measureText(before).width + i * letterSpacing
+        const at = ctx.measureText(before).width + i * space
         before += letter
-        ctx.fillText(letter, rtl ? measuredW - at - letterSpacing - ctx.measureText(letter).width : at, 0)
+        draw(letter, rtl ? measuredW / stretch - at - space - ctx.measureText(letter).width : at)
       }
-    } else ctx.fillText(text, 0, 0)
+    } else draw(text, 0)
     encoded = textMask(ctx, cw, ch) ?? ('convertToBlob' in canvas
       ? canvas.convertToBlob({ type: 'image/png' }).then(async (blob) => new Uint8Array(await blob.arrayBuffer()))
       : encodeCanvas(canvas, 'image/png'))
   } finally {
     canvas.width = canvas.height = 0
   }
-  return { bytes: await encoded, boxW, offsetX: -padLeft, offsetY: -topPx, width, height }
+  return { bytes: await encoded, offsetX: -padLeft, offsetY: -topPx, width, height }
 }
 
 /** The gradient that fills text, and the box it goes over from where the text starts, on its baseline. */
@@ -737,8 +745,13 @@ interface PendingTextOverlay {
   descent: number
   rtl: boolean
   letterSpacing: number
+  stretch: number
+  outline: number
   ink?: TextInk
 }
+
+const overlayKey = (item: Extract<PaintItem, { t: 'text' }>, style?: PaintStyle, ink?: TextInk) =>
+  [item.text, style?.font, style?.color, item.w, item.rtl ? 1 : 0, style?.letterSpacing, style?.scale, style?.outline, ink].join('\0')
 
 function collectPendingTextOverlays(
   items: PaintItem[],
@@ -760,7 +773,7 @@ function collectPendingTextOverlays(
     if (color === 'transparent') continue
     const font = resolved?.style.font ?? '16px sans-serif'
     const ink = inkOf(inked, item, item.y - (resolved?.style.shift ?? 0))
-    const cacheKey = `${item.text}\0${font}\0${color}\0${item.w}\0${item.rtl ? 1 : 0}\0${resolved?.style.letterSpacing ?? 0}\0${ink ?? ''}`
+    const cacheKey = overlayKey(item, resolved?.style, ink)
     if (overlayCache.has(cacheKey) || seen.has(cacheKey)) continue
     seen.add(cacheKey)
     const fontSize = parseFloat(/(\d+(?:\.\d+)?)px/.exec(font)?.[1] ?? '16') || 16
@@ -777,6 +790,8 @@ function collectPendingTextOverlays(
       descent,
       rtl: !!item.rtl,
       letterSpacing: resolved?.style.letterSpacing ?? 0,
+      stretch: resolved?.style.scale ?? 1,
+      outline: resolved?.style.outline ?? 0,
       ink,
     })
   }
@@ -805,19 +820,10 @@ function applyTextOverlays(
       out.push(item)
       continue
     }
-    const font = resolved?.style.font ?? '16px sans-serif'
-    const fontSize = parseFloat(/(\d+(?:\.\d+)?)px/.exec(font)?.[1] ?? '16') || 16
-    const ascent = resolved?.ascent ?? fontSize * 0.85
-    const descent = resolved?.descent ?? fontSize * 0.25
     const baseline = item.y - (resolved?.style.shift ?? 0)
-    const ink = inkOf(inked, item, item.y - (resolved?.style.shift ?? 0))
-    const cacheKey = `${item.text}\0${font}\0${color}\0${item.w}\0${item.rtl ? 1 : 0}\0${resolved?.style.letterSpacing ?? 0}\0${ink ?? ''}`
+    const cacheKey = overlayKey(item, resolved?.style, inkOf(inked, item, baseline))
     const meta = overlayCache.get(cacheKey)!
     ctx.mediaKeys.add(meta.key)
-    const yTop = baseline - ascent
-    if (resolved?.style.background) {
-      out.push({ t: 'rect', x: item.x, y: yTop, w: meta.boxW, h: ascent + descent, fill: resolved.style.background })
-    }
     out.push({
       t: 'image',
       media: meta.key,
@@ -851,7 +857,7 @@ async function prepareTextOverlays(
           await yieldToMain()
           lastYield = performance.now()
         }
-        return renderTextOverlay(job.text, job.font, job.color, job.widthPx, job.ascent, job.descent, job.rtl, job.letterSpacing, job.ink)
+        return renderTextOverlay(job.text, job.font, job.color, job.widthPx, job.ascent, job.descent, job.rtl, job.letterSpacing, job.stretch, job.outline, job.ink)
       },
       signal,
     )
@@ -861,7 +867,6 @@ async function prepareTextOverlays(
       extraMedia.set(job.mediaKey, overlay.bytes)
       overlayCache.set(job.cacheKey, {
         key: job.mediaKey,
-        boxW: overlay.boxW,
         offsetX: overlay.offsetX,
         offsetY: overlay.offsetY,
         width: overlay.width,

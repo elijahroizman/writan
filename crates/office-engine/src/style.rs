@@ -16,6 +16,7 @@ pub struct TextStyle {
     /// The font text is measured in: for superscript and subscript, already the smaller size.
     pub font: Font,
     pub color: Rgba,
+    /// Painted under all the text around it (`display::paint_flow`), so not part of [`PaintStyle`].
     pub highlight: Option<Rgba>,
     /// A box drawn around the text (Word's `w:bdr`).
     pub frame: Option<Box<BorderLine>>,
@@ -36,6 +37,12 @@ pub struct TextStyle {
     pub rtl: bool,
     /// Extra space after each character, in pixels.
     pub letter_spacing: f64,
+    /// How far the text is raised, in pixels, or lowered when negative (Word's `w:position`).
+    pub raise: f64,
+    /// How wide the letters are drawn, as a share of their own width (Word's `w:w`): 1 is as is.
+    pub scale: f64,
+    /// Drawn as outlines (Word's `w:outline`).
+    pub outline: bool,
     /// A shadow behind the text, which the layer that lays the text out draws.
     pub shadow: Option<Shadow>,
     /// What else its letters are drawn with, as the layer that lays the text out numbers it. 0 is
@@ -83,18 +90,23 @@ impl TextStyle {
             full_px,
             rtl: props.rtl == Some(true),
             letter_spacing: 0.0,
+            raise: 0.0,
+            scale: 1.0,
+            outline: false,
             shadow: None,
             look: 0,
         }
     }
 
-    /// How far the baseline moves up (positive) for superscript, or down for subscript.
+    /// How far the baseline moves up (positive) for superscript and raised text, or down for
+    /// subscript and lowered text.
     pub fn baseline_shift(&self) -> f64 {
-        match self.baseline {
-            Some(Baseline::Superscript) => self.full_px * 0.33,
-            Some(Baseline::Subscript) => -self.full_px * 0.14,
-            None => 0.0,
-        }
+        self.raise
+            + match self.baseline {
+                Some(Baseline::Superscript) => self.full_px * 0.33,
+                Some(Baseline::Subscript) => -self.full_px * 0.14,
+                None => 0.0,
+            }
     }
 
     /// Text as it's drawn: a symbol font's letters as what they draw, and all capitals for caps. Small capitals are drawn by the host
@@ -134,10 +146,12 @@ impl TextStyle {
             font: self.font.css(),
             color: self.color.css(),
             decoration,
-            background: self.highlight.map(|h| h.css()),
             small_caps: self.small_caps && !self.caps,
             shift: (self.baseline_shift() * 100.0).round() / 100.0,
             letter_spacing: self.letter_spacing,
+            scale: self.scale,
+            // About as thick as Word draws it.
+            outline: if self.outline { (self.full_px / 24.0 * 100.0).round().max(50.0) / 100.0 } else { 0.0 },
         }
     }
 }
@@ -150,8 +164,6 @@ pub struct PaintStyle {
     pub color: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decoration: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub background: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub small_caps: bool,
     /// Baseline shift in pixels, up positive.
@@ -159,10 +171,20 @@ pub struct PaintStyle {
     pub shift: f64,
     #[serde(skip_serializing_if = "is_zero")]
     pub letter_spacing: f64,
+    /// How wide the letters are drawn, as a share of their own width.
+    #[serde(skip_serializing_if = "is_one")]
+    pub scale: f64,
+    /// The width of the line letters are drawn with, in pixels, for text drawn as outlines.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub outline: f64,
 }
 
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
+}
+
+fn is_one(v: &f64) -> bool {
+    *v == 1.0
 }
 
 /// Open-licensed fonts with the same metrics as common Office fonts, which the app ships, so a

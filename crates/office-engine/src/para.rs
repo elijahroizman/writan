@@ -75,6 +75,7 @@ fn style_hash(s: &TextStyle) -> u64 {
     s.look.hash(&mut h);
     (&s.underline, s.strike.map(|x| x as u8), s.baseline.map(|x| x as u8), s.caps, s.small_caps, s.link, s.letter_spacing.to_bits())
         .hash(&mut h);
+    (s.raise.to_bits(), s.scale.to_bits(), s.outline).hash(&mut h);
     s.shadow.map(|x| (x.dx.to_bits(), x.dy.to_bits(), x.blur.to_bits(), x.color.rgb, x.color.alpha.to_bits())).hash(&mut h);
     s.frame.as_ref().map(|f| (f.width.to_bits(), &f.color, f.style)).hash(&mut h);
     h.finish()
@@ -109,6 +110,27 @@ pub enum ItemKind {
     },
     /// Kept in the text but not drawn (markup with nothing to show: a bookmark).
     Hidden,
+}
+
+impl ItemKind {
+    /// The style it's drawn in, for what's drawn as text.
+    pub fn style(&self) -> Option<StyleId> {
+        match self {
+            ItemKind::Text(s) | ItemKind::Tab(s) | ItemKind::Atomic { style: s, .. } => Some(*s),
+            _ => None,
+        }
+    }
+}
+
+/// Small text over other text (Word's phonetic guides, `w:ruby`), centered over it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ruby {
+    /// The [`ItemKind::Atomic`] it's over, by its `inline`.
+    pub inline: u32,
+    pub text: String,
+    pub style: StyleId,
+    /// From the baseline of the text under it up to its own.
+    pub raise: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -225,6 +247,8 @@ pub struct ParaSpec {
     /// The page's line grid: each line takes a whole number of these heights, with its text in
     /// the middle, unless its height is set exactly.
     pub grid: Option<f64>,
+    /// Small text over some of the [`ItemKind::Atomic`] items.
+    pub rubies: Vec<Ruby>,
 }
 
 impl ParaSpec {
@@ -267,6 +291,7 @@ impl ParaSpec {
             nowrap: false,
             frame: None,
             grid: None,
+            rubies: Vec::new(),
         }
     }
 
@@ -309,6 +334,9 @@ impl ParaSpec {
         (self.mark, self.line_gap, self.rtl, self.nowrap, self.grid.map(f64::to_bits)).hash(&mut h);
         let (above, below) = self.frame_room();
         (above.to_bits(), below.to_bits()).hash(&mut h);
+        for r in &self.rubies {
+            (r.inline, &r.text, r.style, r.raise.to_bits()).hash(&mut h);
+        }
         h.finish()
     }
 }
@@ -439,13 +467,15 @@ impl Ctx<'_> {
         let s = self.styles.get(style);
         let font = self.styles.font(style);
         let spacing = if s.letter_spacing != 0.0 { s.letter_spacing * text.chars().count() as f64 } else { 0.0 };
+        let scale = s.scale;
         spacing
-            + if s.caps || s.small_caps || s.symbols.is_some() {
-                let upper = s.transform(text).into_owned();
-                self.measure.width(self.host, font, &upper)
-            } else {
-                self.measure.width(self.host, font, text)
-            }
+            + scale
+                * if s.caps || s.small_caps || s.symbols.is_some() {
+                    let upper = s.transform(text).into_owned();
+                    self.measure.width(self.host, font, &upper)
+                } else {
+                    self.measure.width(self.host, font, text)
+                }
     }
 
     pub fn metrics(&mut self, style: StyleId) -> (Metrics, f64) {
@@ -459,6 +489,9 @@ impl Ctx<'_> {
             let full = Metrics { ascent: m.ascent * scale, descent: m.descent * scale, gap: m.gap * scale };
             let lifted = Metrics { ascent: m.ascent + shift, descent: m.descent - shift, gap: m.gap };
             (Metrics { ascent: full.ascent.max(lifted.ascent), descent: full.descent.max(lifted.descent), gap: m.gap * scale }, shift)
+        } else if shift != 0.0 {
+            // Raised or lowered text makes room for itself, as in Word.
+            (Metrics { ascent: m.ascent.max(m.ascent + shift), descent: m.descent.max(m.descent - shift), gap: m.gap }, shift)
         } else {
             (m, 0.0)
         }
@@ -939,9 +972,8 @@ impl Builder<'_, '_, '_> {
         self.x = self.left(first);
         if first {
             if let Some(label) = &self.spec.label {
-                // The label hangs at the first line's indent; the text starts at the paragraph's
-                // indent, or the next tab stop if the label runs past it (Word's tab after the
-                // number).
+                // The label hangs at the first line's indent; the text starts at the next stop after
+                // it, the paragraph's indent or a tab stop (Word's tab after the number).
                 let w = self.ctx.width(label.style, &label.text);
                 let at = self.x;
                 self.frags.push(Frag {
@@ -953,8 +985,7 @@ impl Builder<'_, '_, '_> {
                     space: 0.0,
                     rtl: false,
                 });
-                let after = at + w;
-                self.x = if after < self.spec.indent_start - 0.5 { self.spec.indent_start } else { self.next_stop(after).pos };
+                self.x = self.next_stop(at + w).pos;
             }
             if let (Some(label), Some(_)) = (self.frags.first(), self.spec.line_em) {
                 // PowerPoint has no tab after a label: text follows one that's wider than its indent.
@@ -1137,7 +1168,8 @@ impl Builder<'_, '_, '_> {
     }
 
     fn place_tab(&mut self, p: &Piece, style: StyleId) {
-        // The text after a tab before this one takes its place first: the next stop is past it.
+        // Text after a center or right tab moves back from its stop, so the next stop counts from
+        // where that text really ends.
         self.resolve_tabs();
         let Tab { pos: stop, kind, leader } = self.next_stop(self.x);
         // A stop that's set can be past the right indent, up to the margin: a contents entry's page
@@ -1416,6 +1448,13 @@ impl Builder<'_, '_, '_> {
                     descent = descent.max(m.descent);
                     gap = gap.max(m.gap);
                     any = true;
+                    // A phonetic guide makes room for itself above the line.
+                    if let FragKind::Atomic { inline, .. } = &f.kind {
+                        if let Some(r) = self.spec.rubies.iter().find(|r| r.inline == *inline) {
+                            let (m, _) = self.ctx.metrics(r.style);
+                            ascent = ascent.max(r.raise + m.ascent);
+                        }
+                    }
                 }
                 FragKind::Object { height, depth, .. } => {
                     object = object.max(*height);
@@ -1900,6 +1939,17 @@ mod tests {
         let l = layout(&mut ctx, &spec, 500.0);
         assert_eq!(l.lines[0].frags[0].x, 0.0);
         assert_eq!(l.lines[0].frags[1].x, 24.0);
+
+        // A stop between the label and the indent comes first.
+        spec.tabs = vec![Tab { pos: 18.0, kind: TabKind::Left, leader: None }];
+        assert_eq!(layout(&mut ctx, &spec, 500.0).lines[0].frags[1].x, 18.0);
+
+        // Left, center and right, as headers and footers have them.
+        let mut spec = ParaSpec::plain("a\tbb\tccc", s);
+        spec.tabs = vec![Tab { pos: 200.0, kind: TabKind::Center, leader: None }, Tab { pos: 400.0, kind: TabKind::Right, leader: None }];
+        let l = layout(&mut ctx, &spec, 400.0);
+        let (b, c) = (&l.lines[0].frags[2], &l.lines[0].frags[4]);
+        assert_eq!((l.lines.len(), b.x + b.width / 2.0, c.x + c.width), (1, 200.0, 400.0));
     }
 
     /// Contents entries as Word sets them: a number, a tab to the hanging indent, the text kept

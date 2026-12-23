@@ -451,23 +451,27 @@ impl<'a> Engine<'a> {
             style.ascent.unwrap_or(0.),
             style.descent.unwrap_or(0.),
             style.letter_spacing.unwrap_or(0.),
+            style.scale.unwrap_or(1.),
+            style.outline.unwrap_or(0.),
         ])?;
         let spec = &parsed.font;
         let color = parsed.color;
-        let shaped = self.fonts.shape(text, spec, Some(rtl), style.small_caps, spacing)?;
+        let scale = style.scale.filter(|s| *s > 0.).unwrap_or(1.);
+        let shaped = self.fonts.shape(text, spec, Some(rtl), style.small_caps, spacing / scale)?;
         let letter = style.letter_spacing.unwrap_or(0.);
-        let natural = shaped.width + shaped.spacing_width(letter);
+        let outline = style.outline.filter(|w| *w > 0.);
+        let natural = shaped.width * scale + shaped.spacing_width(letter);
         let baseline = y - style.shift.unwrap_or(0.);
         let ascent = style.ascent.unwrap_or(shaped.ascent);
         let descent = style.descent.unwrap_or(shaped.descent);
         let width = if w > 0. { w } else { natural };
         let rect = [x, baseline - ascent, width, ascent + descent];
         let (draw_x, sx) = if w > 0. && natural > w * 1.005 {
-            (x, (w / natural).max(0.5))
+            (x, (w / natural).max(0.5) * scale)
         } else if rtl && natural > 0. && w - natural > 0.5 {
-            (x + (w - natural), 1.)
+            (x + (w - natural), scale)
         } else {
-            (x, 1.)
+            (x, scale)
         };
         // The layout box covers the background. Check the painted glyphs separately.
         let clip = cell.filter(|&[cx, cy, cw, ch]| {
@@ -478,15 +482,12 @@ impl<'a> Engine<'a> {
                 || baseline + descent > cy + ch
                 || !self.fonts.ink_fits(&shaped, [draw_x, baseline, sx], [cx, cy, cw, ch])
         });
-        let isolate = cell.is_none() || clip.is_some() || color.alpha() != 1. || style.decoration.is_some();
+        let isolate = cell.is_none() || clip.is_some() || color.alpha() != 1. || style.decoration.is_some() || outline.is_some();
         if isolate {
             drawing.content.save_state();
         }
         if let Some(clip) = clip {
             clip_rect(&mut drawing.content, clip);
-        }
-        if !invisible {
-            self.draw_rect(drawing, rect, style.background.as_deref())?;
         }
         if invisible || color.alpha() > 0. || drawing.ink.is_some() {
             if invisible {
@@ -507,8 +508,16 @@ impl<'a> Engine<'a> {
             drawing.content.begin_text();
             if invisible {
                 drawing.content.set_text_rendering_mode(TextRenderingMode::Invisible);
+            } else if let Some(width) = outline {
+                if drawing.ink.is_some() {
+                    drawing.content.set_line_width(width as f32);
+                } else {
+                    self.path_style(drawing, Some(color), Some(color), width, None);
+                }
+                drawing.content.set_text_rendering_mode(TextRenderingMode::Stroke);
             }
-            shaped.write_spaced(&mut drawing.content, &self.font_names, [draw_x, baseline], [sx, 1.], letter);
+            // The spacing is between the letters, not stretched with them.
+            shaped.write_spaced(&mut drawing.content, &self.font_names, [draw_x, baseline], [sx, 1.], letter / scale);
             drawing.content.end_text();
             if color.alpha() > 0. {
                 if let Some(decoration) = &style.decoration {
