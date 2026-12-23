@@ -86,6 +86,7 @@ import { commandAvailable, runCommand } from '../App'
 import { usePaletteSourceRev } from '../lib/folderFiles'
 import { KINDS } from '../lib/kinds'
 import { dirname, tildify } from '../lib/platform'
+import { useRemote } from '../lib/remote'
 import { usePalette, sourceItems, type PaletteItem, type Picker } from '../state/modals'
 import { enabledKinds, usePlugins } from '../state/plugins'
 import type { SettingsPage } from '../state/settings'
@@ -134,6 +135,7 @@ const COMMAND_ICONS: Record<string, LucideIcon> = {
   new: FilePlus,
   open: FolderOpen,
   'open-folder': FolderTree,
+  'open-from-computer': Monitor,
   'close-folder': FolderX,
   save: Save,
   'save-as': Save,
@@ -216,6 +218,7 @@ const HIDDEN = new Set(['command-palette', 'tab-number', 'fullscreen-mac', 'open
 /** Other words people search for a command by. */
 const COMMAND_KEYWORDS: Record<string, string> = {
   open: 'file folder',
+  'open-from-computer': 'server ssh remote files',
   'zoom-reset': 'zoom actual size',
   'docx.footnote': 'note citation reference',
   'docx.endnote': 'note citation reference',
@@ -305,7 +308,7 @@ function commandItems(): PaletteItem[] {
   for (const def of SHORTCUTS) {
     if (def.fixed || HIDDEN.has(def.id)) continue
     const keys = keysFor(def.id)
-    const keywords = COMMAND_KEYWORDS[def.id]
+    const keywords = def.id === 'open-from-computer' ? `${COMMAND_KEYWORDS[def.id]} ${useRemote.getState().status?.machines.map((m) => m.name).join(' ')}` : COMMAND_KEYWORDS[def.id]
     if (def.scope === 'app') {
       if (commandAvailable(def.id)) {
         items.push({

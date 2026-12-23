@@ -1,9 +1,10 @@
 //! Reading, listing and saving files, the same for the app's own disk and for a server's.
 
+use std::collections::VecDeque;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -50,26 +51,27 @@ pub struct DirEntry {
 
 /// Folders a document app has no business listing: hidden ones, version control, dependencies.
 fn skipped(name: &str) -> bool {
-    name.starts_with('.')
-        || matches!(
-            name,
-            "node_modules"
-                | "__pycache__"
-                | "target"
-                | "$RECYCLE.BIN"
-                | "System Volume Information"
-        )
+    name.starts_with('.') || never_listed(name)
 }
 
-/// A folder's contents: subfolders first, then files, each by name.
-pub fn list_dir_sync(path: &str) -> Result<Vec<DirEntry>, String> {
+/// The ones left out also when someone asks for hidden files.
+fn never_listed(name: &str) -> bool {
+    matches!(
+        name,
+        "node_modules" | "__pycache__" | "target" | "$RECYCLE.BIN" | "System Volume Information"
+    )
+}
+
+/// A folder's contents: subfolders first, then files, each by name. With `hidden`, also the ones
+/// whose names start with a dot.
+pub fn list_dir_sync(path: &str, hidden: bool) -> Result<Vec<DirEntry>, String> {
     let mut entries: Vec<DirEntry> = fs::read_dir(path)
         .map_err(|e| format!("Couldn't open the folder “{}”: {e}", display_name(path)))?
         .flatten()
         .filter_map(|entry| {
             let file_name = entry.file_name();
             let name_cow = file_name.to_string_lossy();
-            if skipped(&name_cow) {
+            if never_listed(&name_cow) || (!hidden && name_cow.starts_with('.')) {
                 return None;
             }
             // Check dirent file_type first to avoid an extra stat() syscall per entry;
@@ -148,6 +150,120 @@ pub fn walk_dir_where(
         }
         subdirs.sort();
         stack.extend(subdirs.into_iter().rev().map(|d| (d, depth + 1)));
+    }
+    out
+}
+
+/// A document found by `documents_sync`.
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Document {
+    pub path: String,
+    /// 0 when it isn't known.
+    pub modified_ms: u64,
+}
+
+/// How long `documents_sync` looks.
+const LOOK: Duration = Duration::from_secs(3);
+
+/// What only a folder of software has: a project, a build's output or an installed toolchain. Not
+/// `.git` or a `Makefile`, which someone's notes or thesis can have too.
+fn marks_software(name: &str) -> bool {
+    matches!(
+        name,
+        "CACHEDIR.TAG"
+            | "CMakeCache.txt"
+            | "CMakeLists.txt"
+            | "Cargo.toml"
+            | "Directory.Build.props"
+            | "Gemfile"
+            | "build.gradle"
+            | "build.gradle.kts"
+            | "composer.json"
+            | "go.mod"
+            | "package.json"
+            | "pom.xml"
+            | "pyproject.toml"
+            | "pyvenv.cfg"
+            | "setup.py"
+            | "texmf-dist"
+    ) || [".csproj", ".sln", ".uproject", ".xcodeproj"]
+        .iter()
+        .any(|end| name.ends_with(end))
+}
+
+/// The files under `root` with one of `extensions` that a person may want to read, for opening one
+/// from another computer. It leaves out the folders of software under `root`, whose readmes and
+/// test files would bury everything else. `root` itself was chosen, so it may be one.
+///
+/// The folders nearest to `root` come first, since it stops after `limit` files or `LOOK`. `hides`
+/// names folders to leave out, and `reach` says whether what a link leads to may be known. Links to
+/// folders are followed only right in `root`.
+pub fn documents_sync(
+    root: &Path,
+    extensions: &[String],
+    limit: usize,
+    hides: impl Fn(&Path) -> bool,
+    reach: impl Fn(&Path) -> bool,
+) -> Vec<Document> {
+    let start = Instant::now();
+    let extensions: Vec<String> = extensions.iter().map(|e| e.to_lowercase()).collect();
+    let mut out = Vec::new();
+    let mut queue = VecDeque::from([(root.to_path_buf(), 0usize)]);
+    while let Some((dir, depth)) = queue.pop_front() {
+        if start.elapsed() > LOOK {
+            break;
+        }
+        let Ok(read) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut folders = Vec::new();
+        let mut files = Vec::new();
+        let mut software = false;
+        for entry in read.flatten() {
+            let file_name = entry.file_name();
+            let name = file_name.to_string_lossy();
+            if depth > 0 && marks_software(&name) {
+                software = true;
+                break;
+            }
+            if skipped(&name) {
+                continue;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            // `~/Documents` is often a link to another disk. Only links in `root` itself are
+            // followed, so a link can't lead around in circles.
+            let linked = depth == 0 && kind.is_symlink() && path.is_dir() && reach(&path);
+            if kind.is_dir() || linked {
+                if depth < 20 && !hides(&path) {
+                    folders.push(path);
+                }
+            } else if extension_matches(&name, &extensions) && (!kind.is_symlink() || reach(&path))
+            {
+                files.push(entry);
+            }
+        }
+        if software {
+            continue;
+        }
+        for file in files {
+            if out.len() == limit {
+                return out;
+            }
+            let path = file.path();
+            let info = info_of(&path);
+            if info.exists && !info.is_dir {
+                out.push(Document {
+                    path: path.to_string_lossy().into_owned(),
+                    modified_ms: info.modified_ms,
+                });
+            }
+        }
+        folders.sort();
+        queue.extend(folders.into_iter().map(|d| (d, depth + 1)));
     }
     out
 }
@@ -452,6 +568,70 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hidden_folders_are_listed_when_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [".agents", "node_modules", "notes"] {
+            fs::create_dir(dir.path().join(name)).unwrap();
+        }
+        let list = |hidden| -> Vec<String> {
+            let entries = list_dir_sync(dir.path().to_str().unwrap(), hidden).unwrap();
+            entries.into_iter().map(|e| e.name).collect()
+        };
+        assert_eq!(list(false), ["notes"]);
+        assert_eq!(list(true), [".agents", "notes"]);
+    }
+
+    #[test]
+    fn documents_leaves_out_software_but_not_a_chosen_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for file in [
+            "todo.md",
+            "reports/2026/q4.docx",
+            "reports/build.log",
+            "notes/.git/HEAD",
+            "notes/idea.md",
+            "app/package.json",
+            "app/README.md",
+            "app/docs/guide.md",
+            "tl/2026/texmf-dist/doc/manual.pdf",
+        ] {
+            let file = root.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, b"x").unwrap();
+        }
+        let find = |root: &Path, limit| -> Vec<String> {
+            let extensions = ["md", "docx", "pdf"].map(String::from);
+            documents_sync(root, &extensions, limit, |_| false, |_| true)
+                .into_iter()
+                .inspect(|d| assert_ne!(d.modified_ms, 0))
+                .map(|d| d.path[root.to_string_lossy().len() + 1..].replace('\\', "/"))
+                .collect()
+        };
+        assert_eq!(
+            find(root, 10),
+            ["todo.md", "notes/idea.md", "reports/2026/q4.docx"]
+        );
+        assert_eq!(find(root, 1), ["todo.md"]);
+        assert_eq!(find(&root.join("app"), 10), ["README.md", "docs/guide.md"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn documents_follows_a_link_in_the_folder_only_where_it_may() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, disk) = (dir.path().join("home"), dir.path().join("disk"));
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&disk).unwrap();
+        fs::write(disk.join("a.md"), b"x").unwrap();
+        std::os::unix::fs::symlink(&disk, home.join("Documents")).unwrap();
+        std::os::unix::fs::symlink(&home, disk.join("round")).unwrap();
+        std::os::unix::fs::symlink(disk.join("a.md"), home.join("linked.md")).unwrap();
+        let find = |may| documents_sync(&home, &["md".into()], 10, |_| false, |_| may).len();
+        assert_eq!((find(true), find(false)), (2, 0));
+    }
+
+    #[test]
     fn a_replace_keeps_what_it_replaces_or_stops() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("history");
@@ -743,14 +923,14 @@ mod tests {
         {
             let target = tempfile::tempdir().unwrap();
             std::os::unix::fs::symlink(target.path(), dir.path().join("linked_dir")).unwrap();
-            let entries = list_dir_sync(dir.path().to_str().unwrap()).unwrap();
+            let entries = list_dir_sync(dir.path().to_str().unwrap(), false).unwrap();
             let linked = entries.iter().find(|e| e.name == "linked_dir").unwrap();
             assert!(
                 linked.is_dir,
                 "symlinked directory must be reported as is_dir"
             );
         }
-        let entries = list_dir_sync(dir.path().to_str().unwrap()).unwrap();
+        let entries = list_dir_sync(dir.path().to_str().unwrap(), false).unwrap();
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         assert!(!names.contains(&".hidden"));
         let pos_sub2 = names.iter().position(|&n| n == "sub2").unwrap();

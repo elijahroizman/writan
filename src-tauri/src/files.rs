@@ -238,14 +238,19 @@ pub fn same_file(a: String, b: String) -> bool {
 }
 
 /// A folder's contents for the folder sidebar: subfolders first, then files, each by name
-/// (natural order, ignoring case). Hidden files are left out.
+/// (natural order, ignoring case). Hidden files are left out unless `hidden`.
 #[tauri::command]
-pub async fn list_dir(path: String) -> Result<Vec<DirEntry>, String> {
+pub async fn list_dir(path: String, hidden: Option<bool>) -> Result<Vec<DirEntry>, String> {
+    let hidden = hidden.unwrap_or(false);
     if let Some((id, there)) = crate::remote::split(&path) {
-        return crate::remote::client::run(crate::remote::client::list(id.into(), there.into()))
-            .await;
+        return crate::remote::client::run(crate::remote::client::list(
+            id.into(),
+            there.into(),
+            hidden,
+        ))
+        .await;
     }
-    tauri::async_runtime::spawn_blocking(move || list_dir_sync(&path))
+    tauri::async_runtime::spawn_blocking(move || list_dir_sync(&path, hidden))
         .await
         .map_err(|e| e.to_string())?
 }

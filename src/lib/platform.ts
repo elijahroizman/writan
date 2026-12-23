@@ -250,11 +250,11 @@ export interface DirEntry {
 type FsFake = { list(path: string): DirEntry[]; isDir(path: string): boolean }
 const fsFake = () => (window as unknown as { __fsFake?: FsFake }).__fsFake
 
-/** A folder's contents: subfolders first, then files, hidden ones left out. */
-export async function listDir(path: string): Promise<DirEntry[]> {
+/** A folder's contents: subfolders first, then files. Hidden ones only with `hidden`. */
+export async function listDir(path: string, hidden = false): Promise<DirEntry[]> {
   if (!isTauri) return fsFake()?.list(path) ?? []
   const { invoke } = await core()
-  return invoke<DirEntry[]>('list_dir', { path })
+  return invoke<DirEntry[]>('list_dir', { path, hidden })
 }
 
 /** Files under a folder with these extensions, up to `limit` of them. */

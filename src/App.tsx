@@ -33,8 +33,8 @@ import { engineKindOf, type EngineKind } from './engine/kind'
 import { blurNonModalOverlay } from './lib/editorFocus'
 import * as platform from './lib/platform'
 import { flushAutosave, holdAutosave, startAutosave } from './lib/autosave'
-import { isRemotePath, isServerPath, startRemote, useRemote } from './lib/remote'
-import { useServersOn, watchForServers } from './state/servers'
+import { isRemotePath, isServerPath, startRemote } from './lib/remote'
+import { openFrom, useServersOn, watchForServers } from './state/servers'
 import { useAi } from './state/ai'
 import { installUpdateIfReady as installUpdate, openUpdatePanel, scheduleUpdateChecks as startUpdateChecks } from './state/update'
 import { startPlugins } from './state/plugins'
@@ -55,6 +55,7 @@ import { collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, rest
 import { preloadable } from './lib/preloadable'
 
 const CommandPalette = preloadable(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })))
+const OpenFrom = lazy(() => import('./components/OpenFrom').then((m) => ({ default: m.OpenFrom })))
 const Servers = lazy(() => import('./components/Servers').then((m) => ({ default: m.Servers })))
 const Explorer = preloadable(() => import('./components/Explorer').then((m) => ({ default: m.Explorer })))
 const ThemeEditorHost = lazy(() => import('./components/ThemeEditor').then((m) => ({ default: m.ThemeEditorHost })))
@@ -425,6 +426,9 @@ export async function runCommand(id: string) {
       break
     case 'open-folder':
       await chooseFolder()
+      break
+    case 'open-from-computer':
+      openFrom()
       break
     case 'toggle-explorer':
       if (useFolder.getState().root) useFolder.getState().toggleVisible()
@@ -881,6 +885,8 @@ export function commandAvailable(command: string) {
       return !!ws.split || (!!tab && SPLIT_KINDS.has(tab.kind))
     case 'close-folder':
       return !!useFolder.getState().root
+    case 'open-from-computer':
+      return platform.isTauri
     case 'install-cli':
       return platform.isTauri && platform.isMac
     case 'ask-agent':
@@ -908,6 +914,7 @@ export default function App() {
   const dropHover = useWorkspace((s) => s.dropHover)
   const settingsOpen = useSettings((s) => s.open)
   const serversOn = useServersOn((s) => s.on)
+  const openingFrom = useServersOn((s) => s.from)
   const setupOpen = useSetup((s) => s.open)
   const newFileOpen = useNewFile((s) => s.open)
   const convertOpen = useConvertDialog((s) => s.open)
@@ -921,9 +928,7 @@ export default function App() {
   const focus = useFocus((s) => s.on)
   const dim = useFocus(dimming)
   const typewriter = useFocus((s) => s.typewriter)
-  // With no folder open, the sidebar still lists the person's other computers.
-  const hasMachines = useRemote((s) => !!s.status?.machines.length)
-  const explorer = useFolder((s) => (!!s.root || hasMachines) && s.visible)
+  const explorer = useFolder((s) => !!s.root && s.visible)
   const started = useRef(false)
   /** The last session is open again: opens from Finder or the command line can go ahead. */
   const restored = useRef(false)
@@ -1218,6 +1223,12 @@ export default function App() {
       <AskHost />
       <FloatingMenuHost />
       <NameDialog />
+      {/* Before Servers, whose questions go over it. */}
+      {openingFrom && (
+        <Suspense fallback={null}>
+          <OpenFrom id={openingFrom} />
+        </Suspense>
+      )}
       {serversOn && (
         <Suspense fallback={null}>
           <Servers />

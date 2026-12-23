@@ -814,7 +814,7 @@ export function TextField({ icon, label, className = '', ...rest }: InputHTMLAtt
 
 /**
  * A row of pill tabs that filter what's below (Home's Recent filter). Each option can carry a
- * colour dot, e.g. its file type's colour.
+ * colour dot, e.g. its file type's colour. `away` dims one that can't be used now, and says why.
  */
 export function PillTabs<T extends string>({
   value,
@@ -823,14 +823,14 @@ export function PillTabs<T extends string>({
   label,
 }: {
   value: T
-  options: { value: T; label: ReactNode; color?: string }[]
+  options: { value: T; label: ReactNode; color?: string; away?: string }[]
   onChange: (value: T) => void
   label: string
 }) {
   return (
     <div className="pill-tabs" role="tablist" aria-label={label}>
       {options.map((o) => (
-        <button key={o.value} type="button" role="tab" aria-selected={value === o.value} className={value === o.value ? 'on' : ''} onClick={() => onChange(o.value)}>
+        <button key={o.value} type="button" role="tab" aria-selected={value === o.value} className={`${value === o.value ? 'on' : ''} ${o.away ? 'away' : ''}`} title={o.away} aria-description={o.away} onClick={() => onChange(o.value)}>
           {o.color && <span className="pill-dot" style={{ background: o.color }} />}
           {o.label}
         </button>
