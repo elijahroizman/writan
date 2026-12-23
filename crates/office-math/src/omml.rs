@@ -313,7 +313,7 @@ mod reader {
 
     /// Reads an equation: an `m:oMath`, an `m:oMathPara`, or the first of either inside `el` (a
     /// `w:sdt`, a paragraph, a slide shape). A display block holding several equations becomes a
-    /// gathered table, one row each.
+    /// gathered table, one row each, lined up as the block says.
     pub fn read(el: &Element) -> Option<Math> {
         let el = find_math(el)?;
         if el.is(ns::M, "oMath") {
@@ -323,7 +323,15 @@ mod reader {
         let root = match rows.len() {
             0 => Node::empty(),
             1 => rows.remove(0),
-            _ => table(rows.into_iter().map(|r| vec![r]).collect(), TableKind::Gather, vec![ColAlign::Center]),
+            _ => {
+                // Lines are centered as a group unless it says otherwise: each starts where the others do.
+                let align = match prop(el, "oMathParaPr", "jc") {
+                    Some("center") => ColAlign::Center,
+                    Some("right") => ColAlign::Right,
+                    _ => ColAlign::Left,
+                };
+                table(rows.into_iter().map(|r| vec![r]).collect(), TableKind::Gather, vec![align])
+            }
         };
         Some(Math { root, display: true, tag: None })
     }
@@ -593,10 +601,12 @@ mod reader {
     /// The width in ems of a space character; 0 for spaces Word's math ignores.
     fn space_width(c: char) -> Option<f64> {
         Some(match c {
-            ' ' | '\t' | '\u{a0}' | '\u{200b}' | '\u{2061}'..='\u{2064}' => 0.0,
+            ' ' | '\t' | '\u{200b}' | '\u{2061}'..='\u{2064}' => 0.0,
             '\u{2003}' => 1.0,
             '\u{2002}' | '\u{2007}' => 0.5,
             '\u{2004}' => 1.0 / 3.0,
+            // What Office keeps of a space typed between words.
+            '\u{a0}' => 5.0 / 18.0,
             '\u{2005}' => 0.25,
             '\u{2006}' | '\u{2009}' => 1.0 / 6.0,
             '\u{2008}' => 0.2,
@@ -2415,9 +2425,9 @@ mod tests {
         let m = math(&format!("{}{}{}", rp("sin"), ds, r("ℝ")));
         let r_ds = Node::Tok(Token::new("R", TokKind::Ident, Variant::DoubleStruck, Class::Ord));
         assert_eq!(m.root, row(vec![name("sin"), r_ds.clone(), r_ds]));
-        // Spaces vanish, em spaces stay, Greek capitals stand upright.
-        let m = math(&r("a b\u{2003}Γ"));
-        assert_eq!(m.root, row(vec![id("a"), id("b"), Node::Space(1.0), name("Γ")]));
+        // Spaces vanish, no-break and em spaces stay, Greek capitals stand upright.
+        let m = math(&r("a b\u{a0}c\u{2003}Γ"));
+        assert_eq!(m.root, row(vec![id("a"), id("b"), Node::Space(5.0 / 18.0), id("c"), Node::Space(1.0), name("Γ")]));
         // Normal text, hidden and deleted runs.
         let body = format!(
             r#"<m:r><m:rPr><m:nor/></m:rPr><m:t xml:space="preserve">if </m:t></m:r><m:r><w:rPr><w:vanish/></w:rPr><m:t>y</m:t></m:r><w:del><m:r><m:t>z</m:t></m:r></w:del><w:ins>{}</w:ins><m:ctrlPr><w:rPr/></m:ctrlPr>"#,

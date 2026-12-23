@@ -19,6 +19,7 @@ mod graphics;
 mod heads;
 pub mod history;
 mod letters;
+pub(crate) mod math;
 mod outline;
 mod pattern;
 mod placeholder;
@@ -45,6 +46,7 @@ pub use commands::{LinkedCell, RangeBoxes, TextOverlay, TextPatch, EXCEL_LINK_PR
 pub use draw::{paint_chart, paint_diagram, paint_shape, Boxed, ShapeArt};
 pub use elements::{Element, SlideInfo};
 pub use graphics::Graphics;
+pub use math::paint_equation;
 pub use text::Body as ShapeText;
 pub use wordart::{Answer as OutlineAnswer, Request as OutlineRequest};
 

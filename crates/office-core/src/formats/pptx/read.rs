@@ -125,7 +125,31 @@ fn read_slide(pkg: &Package, part: &str, doc: &mut Document) -> Result<Slide> {
     Ok(slide)
 }
 
+/// The shape or table in `el` that PowerPoint wrapped (`mc:AlternateContent`) because its text has an
+/// equation, beside a picture of it for older versions. Not one with an equation that can't be read:
+/// it's kept whole, and its picture is drawn.
+fn with_equation(el: &Element) -> Option<&Element> {
+    let mut choices = el.is(ns::MC, "AlternateContent").then(|| el.children_named(ns::MC, "Choice"))?;
+    let choice = choices.next().filter(|c| c.attr("Requires") == Some("a14") && choices.next().is_none())?;
+    let shape = choice.elements().next().filter(|_| choice.elements().count() == 1)?;
+    let table = || shape.path(ns::A, &["graphic", "graphicData", "tbl"]).is_some();
+    let equations = super::equations(shape);
+    let readable = !equations.is_empty() && equations.iter().all(|m| m.descendant(ns::M, "oMath").is_some());
+    (readable && (shape.is(ns::P, "sp") || shape.is(ns::P, "graphicFrame") && table())).then_some(shape)
+}
+
 fn read_frame(el: &Element, rels: &PartRels, doc: &mut Document) -> Frame {
+    if let Some(shape) = with_equation(el) {
+        let mut frame = read_frame(shape, rels, doc);
+        // What it was wrapped in stays in its origin, for the writer to wrap it in again.
+        if let Some(mut origin) = frame.origin.get().cloned() {
+            let mut wrapper = el.clone();
+            wrapper.child_mut(ns::MC, "Choice").unwrap().children.clear();
+            origin.push(wrapper);
+            frame.origin = crate::model::Origin::new(origin);
+        }
+        return frame;
+    }
     // The non-visual properties: p:nvSpPr, p:nvPicPr, p:nvGraphicFramePr, p:nvGrpSpPr, p:nvCxnSpPr.
     let nv = el.elements().find(|e| e.in_ns(ns::P) && e.local.starts_with("nv"));
     let c_nv = nv.and_then(|n| n.child(ns::P, "cNvPr")).or_else(|| el.descendant(ns::P, "cNvPr"));
@@ -149,6 +173,8 @@ fn read_frame(el: &Element, rels: &PartRels, doc: &mut Document) -> Frame {
         // Newer charts sit in mc:Choice alongside a fallback picture.
         if super::chart_element(el).is_some() {
             frame.shape.xfrm = el.descendant(ns::P, "xfrm").map(Xfrm::parse);
+        } else {
+            frame.shape.xfrm = super::raw_box(el);
         }
         frame.content = FrameContent::Raw { xml: el.clone(), chart_part: None, edits: Vec::new() };
         return frame;

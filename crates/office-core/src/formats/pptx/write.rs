@@ -430,15 +430,12 @@ fn write_frame(frame: &Frame, ctx: &mut PartCtx, out: &mut Out, ids: &mut FrameI
             }
             if super::chart_element(&el).is_some() {
                 patch_graphic_xfrm(super::graphic_frame_mut(&mut el).unwrap(), frame);
-                if let Some(pic) = el.child_mut(ns::MC, "Fallback").and_then(|fallback| fallback.child_mut(ns::P, "pic")) {
-                    patch_nv(pic, "nvPicPr", frame, id);
-                    if let Some(x) = &frame.shape.xfrm {
-                        let props = pic.child_or_insert(ns::P, "spPr");
-                        if props.child(ns::A, "xfrm").map(crate::drawing::Xfrm::parse).as_ref() != Some(x) {
-                            props.children.retain(|n| !matches!(n,crate::xml::Node::Element(e) if e.is(ns::A,"xfrm")));
-                            props.children.insert(0, crate::xml::Node::Element(x.to_xml(ns::A)));
-                        }
-                    }
+                patch_fallback(&mut el, frame, id);
+            } else if let Some((from, to)) = super::raw_box(xml).zip(frame.shape.xfrm.as_ref()).filter(|(from, to)| from != *to) {
+                if el.in_ns(ns::MC) {
+                    el.elements_mut().flat_map(|version| version.elements_mut()).for_each(|shape| move_box(shape, &from, to));
+                } else {
+                    move_box(&mut el, &from, to);
                 }
             }
             el
@@ -458,7 +455,52 @@ fn write_frame(frame: &Frame, ctx: &mut PartCtx, out: &mut Out, ids: &mut FrameI
         let c = nv.child_or_insert(ns::P, "cNvPr");
         crate::formats::dml::patch_link(frame.link.as_ref(), c, ctx);
     }
+    if matches!(frame.content, FrameContent::Shape { .. } | FrameContent::Table { .. }) {
+        el = wrap_equations(el, frame, id);
+    }
     Ok(Some(el))
+}
+
+/// PowerPoint only opens a shape or table with an equation (`a14:m`) in its text when it's wrapped:
+/// in what it was read from, which is in its origin, or a new wrapper if the equation came later.
+/// One whose equations are gone needs none, and the old picture of them goes too.
+fn wrap_equations(mut el: Element, frame: &Frame, id: u32) -> Element {
+    let wrapper = el.child(ns::MC, "AlternateContent").cloned();
+    el.remove_children(ns::MC, "AlternateContent");
+    if super::equations(&el).is_empty() {
+        return el;
+    }
+    let mut wrapper = wrapper.unwrap_or_else(|| Element::new(ns::MC, "AlternateContent"));
+    patch_fallback(&mut wrapper, frame, id);
+    let choice = wrapper.child_or_insert(ns::MC, "Choice");
+    choice.set_attr("", "Requires", "a14");
+    // What `Requires` names has to be declared here or further out, whatever the shape declares.
+    choice.declare(Some("a14"), ns::A14);
+    choice.children = vec![crate::xml::Node::Element(el)];
+    wrapper
+}
+
+/// Keeps the picture that older versions show in place of a frame (`mc:Fallback`) where the frame is.
+/// A table's is another table.
+fn patch_fallback(wrapper: &mut Element, frame: &Frame, id: u32) {
+    let Some(old) = wrapper.child_mut(ns::MC, "Fallback").and_then(|f| f.elements_mut().find(|e| e.in_ns(ns::P))) else { return };
+    let nv = match old.local.as_str() {
+        "pic" => "nvPicPr",
+        "sp" => "nvSpPr",
+        "graphicFrame" => {
+            patch_nv(old, "nvGraphicFramePr", frame, id);
+            return patch_graphic_xfrm(old, frame);
+        }
+        _ => return,
+    };
+    patch_nv(old, nv, frame, id);
+    if let Some(x) = &frame.shape.xfrm {
+        let props = old.child_or_insert(ns::P, "spPr");
+        if props.child(ns::A, "xfrm").map(crate::drawing::Xfrm::parse).as_ref() != Some(x) {
+            props.remove_children(ns::A, "xfrm");
+            props.children.insert(0, crate::xml::Node::Element(x.to_xml(ns::A)));
+        }
+    }
 }
 
 fn nv_props(local: &str, c_nv_x: Element) -> Element {
@@ -471,6 +513,23 @@ fn patch_graphic_xfrm(el: &mut Element, frame: &Frame) {
             el.place(x.to_xml(ns::P), &[&["nvGraphicFramePr"], &["xfrm"], &["graphic"], &["extLst"]]);
         }
     }
+}
+
+/// Moves a shape of any kind, kept as markup, as far as `to` is from `from`. Two versions of one needn't
+/// have the same box: a picture of ink has room around it for the pen's width.
+fn move_box(shape: &mut Element, from: &crate::drawing::Xfrm, to: &crate::drawing::Xfrm) {
+    let Some(at) = super::xfrm_mut(shape) else { return };
+    let mut x = crate::drawing::Xfrm::parse(at);
+    x.x.0 += to.x.0 - from.x.0;
+    x.y.0 += to.y.0 - from.y.0;
+    x.width.0 = (x.width.0 + to.width.0 - from.width.0).max(0);
+    x.height.0 = (x.height.0 + to.height.0 - from.height.0).max(0);
+    let turn = |x: &crate::drawing::Xfrm| (x.rotation, x.flip_h, x.flip_v);
+    if turn(from) != turn(to) {
+        (x.rotation, x.flip_h, x.flip_v) = turn(to);
+    }
+    let new = x.to_xml(ns::A);
+    (at.attrs, at.children) = (new.attrs, new.children);
 }
 
 /// Puts the frame's id, name, description, visibility and placeholder into its non-visual properties.
