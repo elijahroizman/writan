@@ -158,7 +158,7 @@ try {
       ['</c:plotArea>', `<c:valAx><c:axId val="4"/><c:scaling/><c:delete val="0"/><c:axPos val="r"/><c:crossAx val="3"/></c:valAx><c:dateAx><c:axId val="3"/><c:scaling/><c:delete val="${axis === 'own' ? 0 : 1}"/><c:axPos val="t"/><c:crossAx val="4"/><c:crosses val="max"/><c:baseTimeUnit val="days"/></c:dateAx></c:plotArea>`],
     )
     await open(page, path)
-    await page.waitForFunction(() => window.__sheets.chartsOf(0)[0]?.ownDates?.length)
+    await page.waitForFunction(() => window.__sheets.chartsOf(0)[0]?.ownCategories?.length)
     await chart.locator('circle').first().waitFor()
     const marks = (tag, x) => chart.locator(tag).evaluateAll((els, x) => els.map((el) => Number(el.getAttribute(x)) + Number(x === 'x' ? el.getAttribute('width') : 0) / 2), x)
     const palette = await page.evaluate(() => window.__sheets.chartsOf(0)[0].palette)
@@ -175,4 +175,27 @@ try {
   await run({ cmd: 'setChart', index: 0, patch: { color: [1, '00AA00'] } })
   await chart.locator('path[stroke="#00aa00"]').waitFor()
   check('a series takes another color and stays a line', (await chart.locator('circle[fill="#00aa00"]').count()) === 5 && (await chart.locator('circle').count()) === 5)
+
+  // Columns for three months with a line over two halves, and bars on two value axes.
+  const second = async (kind, names) => {
+    await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('xlsx'))
+    for (const [r, row] of [['Month', 'Sales', 'Costs', 'Half'], ['Jan', '30', '4', 'First'], ['Feb', '20', '6', 'Second'], ['Mar', '10', '5']].entries()) for (const [c, text] of row.entries()) await input(r, c, text)
+    await run({ cmd: 'addChart', range: { r0: 0, c0: 0, r1: 3, c1: 2 }, kind })
+    const bar = kind === 'bar'
+    const [open_, close] = bar ? ['<c:barChart><c:barDir val="bar"/><c:grouping val="clustered"/>', '</c:barChart>'] : ['<c:lineChart><c:grouping val="standard"/>', '</c:lineChart>']
+    await open(page, await rewritten(
+      'xl/charts/chart1.xml',
+      [/(<c:ser><c:idx val="1".*?<\/c:ser>)(.*?)<\/c:barChart>/, (_, series, rest) => `${rest}</c:barChart>${open_}${(names ? series.replace('$A$2:$A$4', '$D$2:$D$3').replace('$C$2:$C$4', '$C$2:$C$3') : series).replace(/<c:invertIfNegative.*?>/, '')}${bar ? '' : '<c:marker val="1"/>'}<c:axId val="3"/><c:axId val="4"/>${close}`],
+      ['</c:plotArea>', `<c:valAx><c:axId val="4"/><c:scaling/><c:delete val="0"/><c:axPos val="${bar ? 't' : 'r'}"/>${bar ? '<c:tickLblPos val="low"/>' : ''}<c:crossAx val="3"/></c:valAx><c:catAx><c:axId val="3"/><c:scaling/><c:delete val="${names ? 0 : 1}"/><c:axPos val="${bar ? 'r' : 't'}"/><c:crossAx val="4"/></c:catAx></c:plotArea>`],
+    ))
+    await page.waitForFunction((n) => window.__sheets.chartsOf(0)[0]?.groups?.length === 2 && !!window.__sheets.chartsOf(0)[0].ownCategories === n, names)
+    await chart.locator('text', { hasText: /^Jan$/ }).waitFor()
+    return Object.fromEntries((await chart.locator('text').evaluateAll((els) => els.map((el) => [el.textContent, [Number(el.getAttribute('x')), Number(el.getAttribute('y'))]]))))
+  }
+  const halves = await second('column', true)
+  const [firstDot, secondDot] = await chart.locator('circle').evaluateAll((els) => els.map((el) => Number(el.getAttribute('cx'))))
+  check('a line over names of its own is spread over them, and they run along the top', near(firstDot, halves.First[0]) && near(secondDot, halves.Second[0]) && near(secondDot - firstDot, (halves.Mar[0] - halves.Jan[0]) * 0.75) && halves.First[1] < 40 && halves.Jan[1] > 200, JSON.stringify(halves))
+  const bars = await second('bar', false)
+  // Its numbers are asked for at the bottom, where the first one's are.
+  check('a second value axis of bars has its numbers along the top', bars['40'][1] > 200 && bars['8'][1] < 40, JSON.stringify(bars))
 } finally { await done(browser, logs) }

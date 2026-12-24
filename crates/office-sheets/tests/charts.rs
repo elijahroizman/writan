@@ -878,37 +878,90 @@ fn a_second_group_is_at_its_own_dates() {
     let mut v = open(weekly(&own));
     let c = v.charts(0).remove(0);
     assert_eq!(at(c.dates.as_ref().unwrap()), (vec![0.0, 31.0, 60.0], 61.0));
-    assert_eq!((c.own_dates.len(), c.own_dates[0].axis.as_str(), c.own_dates[0].categories.len()), (1, "3", 5));
-    assert_eq!(at(&c.own_dates[0].dates), (vec![0.0, 7.0, 14.0, 21.0, 28.0], 29.0));
+    assert_eq!((c.own_categories.len(), c.own_categories[0].axis.as_str(), c.own_categories[0].categories.len()), (1, "3", 5));
+    assert_eq!(at(c.own_categories[0].dates.as_ref().unwrap()), (vec![0.0, 7.0, 14.0, 21.0, 28.0], 29.0));
     assert_eq!(c.series[1].values.len(), 5);
 
     // Where the author deleted that axis, it's at its dates on the columns'.
     let c = open(weekly(&gone)).charts(0).remove(0);
     assert_eq!(at(c.dates.as_ref().unwrap()), (vec![0.0, 31.0, 60.0], 61.0));
-    assert_eq!(at(&c.own_dates[0].dates), (vec![7.0, 14.0, 21.0, 28.0, 35.0], 61.0));
+    assert_eq!(at(c.own_categories[0].dates.as_ref().unwrap()), (vec![7.0, 14.0, 21.0, 28.0, 35.0], 61.0));
 
     // Limits leave out points of the group they're set for.
     let early = weekly(&own).replace("<c:axId val=\"3\"/><c:scaling/>", "<c:axId val=\"3\"/><c:scaling><c:max val=\"45313\"/></c:scaling>");
     let c = open(early).charts(0).remove(0);
-    assert_eq!((c.series[0].values.len(), c.series[1].values.len(), c.own_dates[0].dates.places), (3, 3, 15.0));
+    assert_eq!((c.series[0].values.len(), c.series[1].values.len(), c.own_categories[0].dates.as_ref().unwrap().places), (3, 3, 15.0));
 
-    // One without a date sends the chart back to going by rows.
-    v.set_input(0, CellRef::new(3, 3), "");
+    // Where one has no date, a group's points are evenly apart on its own axis, and go by rows on the columns'.
+    let mut deleted = open(weekly(&gone));
+    for v in [&mut v, &mut deleted] {
+        v.set_input(0, CellRef::new(3, 3), "");
+    }
     let c = v.charts(0).remove(0);
-    assert!(c.dates.is_none() && c.own_dates.is_empty());
+    assert!(c.dates.is_some() && c.own_categories[0].dates.is_none() && c.own_categories[0].categories.len() == 5);
+    let c = deleted.charts(0).remove(0);
+    assert!(c.dates.is_none() && c.own_categories.is_empty());
 
     // An axis goes by its first series, and over names in place of dates a deleted one goes by rows.
     let two = weekly(&own);
     let (at, end) = (two.rfind("<c:ser>").unwrap(), two.rfind("</c:ser>").unwrap() + "</c:ser>".len());
     let first = two[at..end].replace("$D$2:$D$6", "$A$2:$A$4").replace("$C$2:$C$6", "$C$2:$C$4");
     let c = open(format!("{}{first}{}", &two[..at], &two[at..])).charts(0).remove(0);
-    assert_eq!((c.series.len(), c.own_dates.len()), (3, 0));
+    assert_eq!((c.series.len(), c.own_categories.len()), (3, 0));
     let c = open(weekly(&gone).replacen("<c:dateAx>", "<c:catAx>", 1).replacen("</c:dateAx>", "</c:catAx>", 1)).charts(0).remove(0);
-    assert!(c.dates.is_none() && c.own_dates.is_empty());
+    assert!(c.dates.is_none() && c.own_categories.is_empty());
 
     // The same dates, on either axis, are drawn as one set.
     for axis in [&own, &gone] {
         let c = open(with_a_line(&dated, axis)).charts(0).remove(0);
-        assert!(c.dates.is_some() && c.own_dates.is_empty());
+        assert!(c.dates.is_some() && c.own_categories.is_empty());
+    }
+}
+
+#[test]
+fn a_second_group_is_at_its_own_names() {
+    let mut v = book();
+    for (r, text) in ["Half", "H1", "H2"].iter().enumerate() {
+        v.set_input(0, CellRef::new(r as u32, 3), text);
+        v.set_input(0, CellRef::new(r as u32, 4), ["Half", "Jan", "Feb"][r]);
+    }
+    v.set_input(0, CellRef::new(3, 4), "Mar");
+    v.add_chart(0, range("A1:C4"), ChartKind::Column).unwrap();
+    let bytes = v.save().unwrap();
+    let name = "xl/charts/chart1.xml";
+    let own = |names: &str, deleted: u8| {
+        let axis = format!(
+            "<c:catAx><c:axId val=\"3\"/><c:scaling/><c:delete val=\"{deleted}\"/><c:axPos val=\"t\"/><c:crossAx val=\"4\"/></c:catAx>"
+        );
+        let xml = with_a_line(&part(&bytes, name).unwrap(), &axis);
+        let (columns, line) = xml.split_once("<c:lineChart>").unwrap();
+        let mut pkg = Package::read(&bytes).unwrap();
+        pkg.replace(name, format!("{columns}<c:lineChart>{}", line.replacen("$A$2:$A$4", names, 1)).into_bytes()).unwrap();
+        let c = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap().charts(0).remove(0);
+        assert_eq!(c.categories, ["Jan", "Feb", "Mar"]);
+        c.own_categories.into_iter().map(|o| (o.axis, o.categories, o.dates.is_some())).collect::<Vec<_>>()
+    };
+    assert_eq!(own("$D$2:$D$3", 0), [("3".to_string(), vec!["H1".to_string(), "H2".to_string()], false)]);
+    // A deleted axis has none, and the same names from other cells are the same.
+    assert_eq!(own("$D$2:$D$3", 1), []);
+    assert_eq!(own("$E$2:$E$4", 0), []);
+}
+
+/// A bar chart listed from the top down has its numbers there, unless they're put at the other end.
+#[test]
+fn numbers_are_at_the_end_the_file_says() {
+    let mut v = book();
+    v.add_chart(0, range("A1:C4"), ChartKind::Bar).unwrap();
+    let bytes = v.save().unwrap();
+    let name = "xl/charts/chart1.xml";
+    let xml = part(&bytes, name).unwrap().replacen("minMax", "maxMin", 1).replacen("<c:axPos val=\"b\"/>", "<c:axPos val=\"t\"/>", 1);
+    for (labels, far) in [("nextTo", true), ("high", false), ("low", true)] {
+        let (names, numbers) = xml.split_once("<c:valAx>").unwrap();
+        let numbers = numbers.replacen("tickLblPos val=\"nextTo\"", &format!("tickLblPos val=\"{labels}\""), 1);
+        let mut pkg = Package::read(&bytes).unwrap();
+        pkg.replace(name, format!("{names}<c:valAx>{numbers}").into_bytes()).unwrap();
+        let c = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap().charts(0).remove(0);
+        let g = &c.groups.unwrap()[0];
+        assert_eq!((g.x.reversed, g.y.far), (true, far), "{labels}");
     }
 }
