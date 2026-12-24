@@ -1551,8 +1551,24 @@ impl SheetsView {
     fn theirs_in(&self, shifts: &[Shift], since: &[(bool, &CStep)]) -> Option<Vec<CStep>> {
         let others: Vec<(bool, &CStep)> = since.iter().filter(|(own, _)| !own).copied().collect();
         let mut out = Vec::new();
+        // How many steps still to come only move with rows or columns: nobody wrote those.
+        let mut with = 0;
         for (k, (_, step)) in others.iter().enumerate() {
-            let now = past_all(&self.moves(&others[k + 1..]), (*step).clone());
+            if with > 0 {
+                with -= 1;
+                continue;
+            }
+            with = match step {
+                CStep::Sheet { shift: Some(s), .. } | CStep::Book { shift: Some(s), .. } => i64::from(s.with),
+                // Rows deleted through a filter.
+                CStep::Book { moved: Some(lines), .. } if lines.iter().all(|s| s.n < 0) => with_all(lines),
+                _ => 0,
+            };
+            let mut own = (*step).clone();
+            if let CStep::Names { before, after } = &mut own {
+                after.0.retain(|n| !before.0.contains(n));
+            }
+            let now = past_all(&self.moves(&others[k + 1..]), own);
             let here = step_sheet(&now);
             let gone = |c: CellRef| here.is_some_and(|i| cell_past(shifts, i, c).is_none());
             let lost = match &now {
@@ -1581,7 +1597,10 @@ impl SheetsView {
             }
             (CStep::SheetMeta { .. }, Some(s)) => s.origin.get().map_or(0, |o| broken_in(&o.to_xml_string())),
             (CStep::Charts { .. }, Some(s)) => broken_in(&serde_json::to_string(&s.charts).unwrap_or_default()),
-            (CStep::Names { .. }, _) => crate::names(&self.doc).iter().map(|n| broken_in(&n.formula)).sum(),
+            (CStep::Names { after, .. }, _) => {
+                let theirs: std::collections::HashSet<&str> = after.0.iter().map(|n| n.name.as_str()).collect();
+                crate::names(&self.doc).iter().filter(|n| theirs.contains(n.name.as_str())).map(|n| broken_in(&n.formula)).sum()
+            }
             _ => 0,
         }
     }
@@ -5608,6 +5627,87 @@ mod tests {
             room.agree();
             assert_eq!(room.views[1].collab_lost(), lost, "{case}");
             assert!(!room.views[1].collab_restore(1));
+        }
+    }
+
+    /// The workbook with formulas for the eight items on its second sheet, shared as Excel saves them when
+    /// they're filled.
+    fn with_far_group(bytes: &[u8], rows: bool) -> Vec<u8> {
+        let first = format!(r#"<f t="shared" si="0" ref="A1:{}">Sheet1!A1</f>"#, if rows { "A8" } else { "H1" });
+        let cell = |n: u32| {
+            let at = if rows { CellRef::new(n, 0) } else { CellRef::new(0, n) };
+            format!(r#"<c r="{at}">{}</c>"#, if n == 0 { &first } else { r#"<f t="shared" si="0"/>"# })
+        };
+        let cells = match rows {
+            true => (0..8).map(|n| format!(r#"<row r="{}">{}</row>"#, n + 1, cell(n))).collect::<String>(),
+            false => format!(r#"<row r="1">{}</row>"#, (0..8).map(cell).collect::<String>()),
+        };
+        let mut pkg = Package::read(bytes).unwrap();
+        let sheet = String::from_utf8(pkg.part("xl/worksheets/sheet2.xml").unwrap().to_vec()).unwrap();
+        assert!(sheet.contains("<sheetData></sheetData>"), "{sheet}");
+        let sheet = sheet.replacen("<sheetData></sheetData>", &format!("<sheetData>{cells}</sheetData>"), 1);
+        pkg.replace("xl/worksheets/sheet2.xml", sheet.into_bytes()).unwrap();
+        pkg.to_bytes().unwrap()
+    }
+
+    /// Rows or columns someone else puts in or takes out rewrite every name and far formula about what's
+    /// past them, which doesn't make those theirs.
+    #[test]
+    fn a_row_a_name_refers_to_is_deleted_past_rows_someone_moved_first() {
+        type First = fn(&mut SheetsView, bool);
+        fn shift(v: &mut SheetsView, rows: bool, at: u32, n: i64) {
+            match rows {
+                true => v.shift_rows(0, at, n),
+                false => v.shift_cols(0, at, n),
+            }
+        }
+        fn name(v: &mut SheetsView, item: &str, cell: &str) {
+            let step = v.rewrite_names(|n, f| if n == item { format!("Sheet1!{cell}") } else { f.to_string() });
+            let sel = v.sel;
+            v.record(vec![step.unwrap()], sel);
+        }
+        let firsts: [(&str, First, bool); 8] = [
+            ("in above", |v, rows| shift(v, rows, 1, 1), true),
+            ("in below", |v, rows| shift(v, rows, 6, 2), true),
+            ("out above", |v, rows| shift(v, rows, 1, -2), true),
+            ("out below", |v, rows| shift(v, rows, 6, -1), true),
+            ("in twice", |v, rows| (0..2).for_each(|_| shift(v, rows, 1, 1)), true),
+            ("another name", |v, rows| name(v, "n_item1", if rows { "$A$2" } else { "$B$1" }), true),
+            ("a name for it", |v, rows| name(v, "n_item1", if rows { "$A$5" } else { "$E$1" }), false),
+            (
+                "a name for it, then in above",
+                |v, rows| {
+                    name(v, "n_item1", if rows { "$A$5" } else { "$E$1" });
+                    shift(v, rows, 1, 1);
+                },
+                false,
+            ),
+        ];
+        for rows in [true, false] {
+            for far in [false, true] {
+                for (what, first, goes) in &firsts {
+                    let mut room = named_items_along(rows, 2);
+                    if far {
+                        room = Room::new(&with_far_group(&room.views[0].save().unwrap(), rows), 2);
+                    }
+                    first(&mut room.views[0], rows);
+                    shift(&mut room.views[1], rows, 4, -1);
+                    room.send(0);
+                    room.send(1);
+                    room.sync();
+                    room.agree();
+                    let what = format!("{what}, rows {rows}, far formulas {far}");
+                    assert_eq!(room.views[1].collab_lost().as_array().unwrap().len(), usize::from(!goes), "{what}");
+                    for v in &room.views {
+                        let cells = v.sheets()[0].rows.iter().flat_map(|r| &r.cells);
+                        let there = cells.filter(|c| matches!(&c.value, Value::Text(t) if **t == *"item5")).count();
+                        assert_eq!(there, usize::from(!goes), "{what}");
+                        let name = crate::names(&v.doc).iter().find(|n| n.name == "n_item5").unwrap();
+                        assert_eq!(broken_in(&name.formula), usize::from(*goes), "{what}");
+                    }
+                    assert_eq!(crate::names(&room.views[0].doc), crate::names(&room.views[1].doc), "{what}");
+                }
+            }
         }
     }
 
