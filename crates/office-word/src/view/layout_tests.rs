@@ -1894,8 +1894,12 @@ fn random_documents_with_boxes_on_the_page_cover_nothing() {
     let more_text = [(1292, true), (2620, false), (4820, false), (5020, true), (5799, true), (6959, false), (17667, false)];
     // (Here a section that had a box over the one above starts a page after all.)
     let moved = [(3743, false)];
+    // (And here a drop cap in the margin, of a paragraph that was moved down or of the section above; and a heading that
+    // was repeated in a column with no room for a row.)
+    let margin = [(21118, false), (46251, true), (26963, false), (30130, false), (42342, true)];
     let boxes = [(7307, false), (19226, false), (44273, false), (46160, false), (60108, false), (31462, true), (56538, true)];
-    let seeds = (1..=300u64).flat_map(|s| [(s, false), (s, true)]).chain(caps).chain(boxes).chain(text).chain(more_text).chain(moved);
+    let seeds =
+        (1..=300u64).flat_map(|s| [(s, false), (s, true)]).chain(caps).chain(boxes).chain(text).chain(more_text).chain(moved).chain(margin);
     boxes_on_the_page(seeds.collect(), false);
 }
 
