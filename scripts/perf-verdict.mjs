@@ -18,14 +18,19 @@ const median = (xs) => {
  * Per metric: the medians, the median change across pairs, and how many pairs were past the
  * primary and subtle thresholds. Votes only when at least 2 of every 3 attempted pairs have
  * the metric. One with `mainCannot` is new instead of missing when that many have it here and
- * main's output says that main can't do it.
+ * main's output says that main can't do it. A metric's ratios apply to its `key`, and its floors
+ * to its `floorKey` if it has one.
  */
 export function compare(r) {
   return r.metrics.map((m) => {
-    const pairs = r.pairs.map(([b, h]) => [value(b, m.key), value(h, m.key)]).filter(([b, h]) => b !== null && h !== null)
-    const worsePairs = pairs.filter(([b, h]) => h > b * m.ratio && h - b > m.floor).length
-    const betterPairs = pairs.filter(([b, h]) => b > h * m.ratio && b - h > m.floor).length
-    const subtleWorsePairs = pairs.filter(([b, h]) => h > b * m.subtleRatio && h - b > m.subtleFloor).length
+    const floorKey = m.floorKey ?? m.key
+    // Main's value and this build's, then the same two for the floors.
+    const pairs = r.pairs
+      .map(([b, h]) => [value(b, m.key), value(h, m.key), value(b, floorKey), value(h, floorKey)])
+      .filter((values) => !values.includes(null))
+    const worsePairs = pairs.filter(([b, h, bf, hf]) => h > b * m.ratio && hf - bf > m.floor).length
+    const betterPairs = pairs.filter(([b, h, bf, hf]) => b > h * m.ratio && bf - hf > m.floor).length
+    const subtleWorsePairs = pairs.filter(([b, h, bf, hf]) => h > b * m.subtleRatio && hf - bf > m.subtleFloor).length
     const base = median(pairs.map(([b]) => b))
     const head = median(pairs.map(([, h]) => h))
     const change = pairs.every(([b]) => b > 0) ? median(pairs.map(([b, h]) => (h - b) / b)) : null
@@ -39,7 +44,8 @@ export function compare(r) {
     const primaryWorse = vote(worsePairs)
     // Across the full expanded run (6+ attempts), catch consistent smaller regressions that stay
     // above the subtle threshold in all but at most one pair (e.g. 7 of 8) and in the medians.
-    const medianPastSubtle = base !== null && head !== null && head > base * m.subtleRatio && head - base > m.subtleFloor
+    const medianPastSubtle = base !== null && head !== null && head > base * m.subtleRatio &&
+      median(pairs.map(([, , , hf]) => hf)) - median(pairs.map(([, , bf]) => bf)) > m.subtleFloor
     const subtleWorse = !primaryWorse && enough && attempts >= 6 && subtleWorsePairs >= attempts - 1 && medianPastSubtle
     const suspect = worsePairs > 0 || subtleWorsePairs >= 2
     return {
