@@ -701,7 +701,7 @@ impl Shared for WordView {
         sa != sb || matches!((ids(a), ids(b)), (Some(a), Some(b)) if !a.iter().any(|id| b.contains(id)))
     }
 
-    fn history_past(&mut self, others: &[WStep], own: &[WStep]) {
+    fn history_past(&mut self, others: &[WStep], own: &[WStep], _was: &[WStep]) {
         self.history.others_changed();
         for (i, step) in others.iter().enumerate() {
             let WStep::Text(story, s) = step else { continue };

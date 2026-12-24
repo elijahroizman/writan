@@ -72,8 +72,14 @@ pub trait Shared {
         false
     }
     /// Moves where this copy's history says its steps are past `others`, steps just applied from
-    /// another copy under `own`, those made here that are still on their way.
-    fn history_past(&mut self, _others: &[Self::Step], _own: &[Self::Step]) {}
+    /// another copy under `own`, those made here that are still on their way. `was` is those as they
+    /// were before that, one for each unless an undo's changes came back among them.
+    fn history_past(&mut self, _others: &[Self::Step], _own: &[Self::Step], _was: &[Self::Step]) {}
+    /// The same for `lost`, steps made here that were just taken back for good.
+    fn history_lost(&mut self, lost: &[Self::Step]) {
+        let back: Vec<Self::Step> = lost.iter().rev().map(|s| self.inverse(s)).collect();
+        self.history_past(&back, &[], &[]);
+    }
     /// Takes back a step this copy applied, without recording or sending it.
     fn revert_step(&mut self, step: &Self::Step);
     fn doc(&mut self) -> &mut Document;
@@ -871,6 +877,8 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
             // A change made after one that no longer fits was made on what's gone: it goes too, so
             // it can't land on something that only looks like what it changed.
             let mut earlier: Vec<V::Step> = Vec::new();
+            // Which of those are still applied.
+            let mut kept: Vec<bool> = Vec::new();
             // As they're applied now.
             let mut now: Vec<V::Step> = Vec::new();
             let mut lost = false;
@@ -959,6 +967,7 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 }
                 if (p.undoes.is_none() && !p.back) || p.applied.is_some() {
                     earlier.extend(old.into_iter().flatten());
+                    kept.resize(earlier.len(), p.applied.is_some());
                 }
                 // What it needs brought back goes first, each step a change of its own.
                 for step in first.into_iter().flatten() {
@@ -973,10 +982,13 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
             moved.append(&mut returned);
             v.restore(mark, &moved);
             let (arrived, returned) = moved.split_at(arrived);
-            let taken = inverses(v, &taken);
-            for (steps, after) in [(taken.as_slice(), &[][..]), (arrived, own), (returned, own)] {
+            if !taken.is_empty() {
+                v.history_lost(&taken);
+            }
+            let was: Vec<V::Step> = earlier.into_iter().zip(kept).filter_map(|(s, kept)| kept.then_some(s)).collect();
+            for (steps, after, was) in [(arrived, own, was.as_slice()), (returned, own, own)] {
                 if !steps.is_empty() {
-                    v.history_past(steps, after);
+                    v.history_past(steps, after, was);
                 }
             }
             true
