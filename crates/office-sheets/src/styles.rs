@@ -287,7 +287,8 @@ fn builtin_id(code: &str) -> Option<u32> {
     static MAP: OnceLock<FxHashMap<&'static str, u32>> = OnceLock::new();
     MAP.get_or_init(|| {
         let mut m = FxHashMap::with_capacity_and_hasher(64, FxBuildHasher);
-        for i in 0..164 {
+        // Not the accounting formats, which each computer shows in its own currency.
+        for i in (0..164).filter(|i| !(41..=44).contains(i)) {
             if let Some(c) = builtin(i) {
                 m.entry(c).or_insert(i);
             }
@@ -943,7 +944,8 @@ impl StyleSheet {
         } else if let Some((id, _)) = self.num_fmts.iter().find(|(_, c)| c == code) {
             return *id;
         }
-        if let Some(id) = builtin_id(code) {
+        // The workbook can have a format of its own under a built-in number.
+        if let Some(id) = builtin_id(code).filter(|&id| self.number_format(id) == code) {
             return id;
         }
         // The workbook's own formats are numbered from 164.
@@ -1097,6 +1099,25 @@ mod tests {
         s.add(&format);
         let saved = String::from_utf8(s.doc.to_bytes()).unwrap();
         assert_eq!((saved.matches("<numFmt ").count(), saved.matches(pair).count()), (2, 2), "{saved}");
+    }
+
+    #[test]
+    fn dollars_stay_dollars_in_a_workbook_in_pounds() {
+        // Excel spells its currency formats out in the currency of the computer that saved the file.
+        let xml = format!(
+            r#"<styleSheet xmlns="{}"><numFmts count="2"><numFmt numFmtId="7" formatCode="&quot;£&quot;#,##0.00"/><numFmt numFmtId="44" formatCode="_-&quot;£&quot;* #,##0.00_-"/></numFmts><cellXfs count="1"><xf numFmtId="44"/></cellXfs></styleSheet>"#,
+            ns::X
+        );
+        let pounds = StyleSheet::parse(office_core::xml::parse(xml.as_bytes()).unwrap());
+        for id in [7, 44] {
+            for mut s in [pounds.clone(), StyleSheet::new_default()] {
+                let dollars = CellFormat { number_format: builtin(id).unwrap().into(), ..CellFormat::default() };
+                let index = s.add(&dollars);
+                assert_eq!(s.format(index).number_format, dollars.number_format);
+                // A bare 44 would show in the currency of whoever opens the file.
+                assert!(id != 44 || s.xfs[index as usize].num_fmt >= 164);
+            }
+        }
     }
 
     #[test]
