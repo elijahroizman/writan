@@ -22,6 +22,8 @@ export interface DialogRequest {
   buttons: DialogButton[]
   /** What Escape or a click outside answers. */
   cancelValue: string
+  /** It comes up by itself, maybe while the person types: a key answers it only once they've stopped. */
+  unasked?: boolean
   resolve(value: string): void
 }
 

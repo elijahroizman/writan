@@ -7,6 +7,14 @@ const ICONS = { info: Info, warning: TriangleAlert, error: CircleAlert }
 
 let box: HTMLDivElement | null = null
 
+/** How long nobody must have typed before a key answers a dialog that came up by itself. */
+const TYPING_PAUSE = 1000
+/** When the dialog came up, or a key that can't answer it was last pressed. */
+let typedAt = 0
+useDialogs.subscribe((now, before) => {
+  if (now.queue[0] !== before.queue[0]) typedAt = performance.now()
+})
+
 // Added when this module loads, before any component's own listener, so while a dialog is up
 // nothing else (Settings' Escape, editors, app shortcuts) sees the keys.
 window.addEventListener(
@@ -15,6 +23,12 @@ window.addEventListener(
     const current = useDialogs.getState().queue[0]
     if (!current) return
     e.stopImmediatePropagation()
+    if (current.unasked) {
+      // Meant for the document: the space after a word would press OK before anyone has read it.
+      const typed = !['Enter', ' ', 'Escape', 'Tab'].includes(e.key)
+      if (typed) typedAt = performance.now()
+      if (typed || performance.now() - typedAt < TYPING_PAUSE) return e.preventDefault()
+    }
     const inBox = document.activeElement instanceof HTMLButtonElement && !!box?.contains(document.activeElement)
     if (e.key === 'Escape') {
       e.preventDefault()

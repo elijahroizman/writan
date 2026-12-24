@@ -16,7 +16,7 @@ export function replayLog(engine: { doc: { recoveryApply(op: string): boolean };
   if (!tab.recoveryOps.every((op) => engine.doc.recoveryApply(op))) {
     // Before the editor says it changed, which starts autosave.
     markPart(tab.id)
-    void showError(`Writan put back some of your unsaved edits to “${tab.title}”, but not all of them. Check it before you save. Until then, all of them stay on this computer.`, 'Some edits couldn’t be put back')
+    void showError(`Writan put back some of your unsaved edits to “${tab.title}”, but not all of them. Check it before you save. Until then, all of them stay on this computer.`, 'Some edits couldn’t be put back', true)
   }
   engine.refresh()
 }

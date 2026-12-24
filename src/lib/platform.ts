@@ -441,10 +441,11 @@ export async function confirmReplace(path: string): Promise<string | null> {
 /** Asks a yes-or-no question in the app's own dialog. Resolves true for the OK button. */
 export async function confirmDialog(
   message: string,
-  opts: { title?: string; okLabel?: string; cancelLabel?: string; kind?: 'warning' | 'info'; danger?: boolean } = {},
+  opts: { title?: string; okLabel?: string; cancelLabel?: string; kind?: 'warning' | 'info'; danger?: boolean; unasked?: boolean } = {},
 ): Promise<boolean> {
   const answer = await showDialog({
     kind: opts.kind ?? 'warning',
+    unasked: opts.unasked,
     title: opts.title ?? message,
     message: opts.title ? message : undefined,
     buttons: [
@@ -456,9 +457,11 @@ export async function confirmDialog(
   return answer === 'ok'
 }
 
-export async function showMessage(message: string, title?: string): Promise<void> {
+/** `unasked`: see DialogRequest. */
+export async function showMessage(message: string, title?: string, unasked = false): Promise<void> {
   await showDialog({
     kind: 'info',
+    unasked,
     title: title ?? message,
     message: title ? message : undefined,
     buttons: [{ label: 'OK', value: 'ok', primary: true }],
@@ -466,11 +469,12 @@ export async function showMessage(message: string, title?: string): Promise<void
   })
 }
 
-export async function showError(message: string, title?: string): Promise<void> {
+export async function showError(message: string, title?: string, unasked = false): Promise<void> {
   // What marks a server that can't be reached (lib/servers.ts) is for the page, not the person.
   message = message.replaceAll('__WRITAN_OFFLINE__', '')
   await showDialog({
     kind: 'error',
+    unasked,
     title: title ?? message,
     message: title ? message : undefined,
     buttons: [{ label: 'OK', value: 'ok', primary: true }],
@@ -623,9 +627,10 @@ export async function askSaveChanges(name: string): Promise<'save' | 'discard' |
 }
 
 /** Asks before a save over a signed PDF that makes its certificate signature invalid. */
-export async function askBreakSignature(name: string): Promise<'copy' | 'save' | 'cancel'> {
+export async function askBreakSignature(name: string, unasked = false): Promise<'copy' | 'save' | 'cancel'> {
   const answer = await showDialog({
     kind: 'warning',
+    unasked,
     title: `Saving makes the signature on “${name}” invalid`,
     message: 'This PDF has a certificate signature, which only fits the file as it was signed. Save your changes as a copy to keep the signed file as it is.',
     buttons: [
@@ -639,9 +644,10 @@ export async function askBreakSignature(name: string): Promise<'copy' | 'save' |
 }
 
 /** Asks what to do with a save when the file changed since it was opened. `again`: it changed once more while they chose. */
-export async function askSaveConflict(name: string, again: boolean): Promise<'compare' | 'both' | 'replace' | 'cancel'> {
+export async function askSaveConflict(name: string, again: boolean, unasked = false): Promise<'compare' | 'both' | 'replace' | 'cancel'> {
   const answer = await showDialog({
     kind: 'warning',
+    unasked,
     title: again ? `“${name}” changed on disk again` : `“${name}” changed on disk`,
     message: `${again ? 'It was changed once more while you were choosing.' : 'It was changed in another app or another tab since you opened it here.'} Keep both saves your version as a new file next to it. Replace saves over it and keeps the other version in version history.`,
     buttons: [

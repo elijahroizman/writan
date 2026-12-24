@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url'
 
 export const BASE = process.env.WRITAN_URL ?? 'http://localhost:1420/'
 export const ENGINE = process.env.ENGINE ?? 'chromium'
+/** SLOWDOWN=6 runs the page as on a computer six times slower, to see what a test does on a busy one (Chromium only). */
+const SLOWDOWN = Number(process.env.SLOWDOWN) || 1
 export const TMP = join(tmpdir(), 'writan-stress')
 
 function createScopedBrowser(realBrowser) {
@@ -89,6 +91,7 @@ export async function launch({ scale = Number(process.env.SCALE) || 2, viewport 
   mkdirSync(TMP, { recursive: true })
   const context = await browser.newContext({ viewport, deviceScaleFactor: scale, timezoneId, locale })
   const page = await context.newPage()
+  if (SLOWDOWN > 1 && ENGINE === 'chromium') await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: SLOWDOWN })
   page.setDefaultTimeout(15000)
   const logs = []
   page.on('console', (m) => {
