@@ -534,7 +534,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     setMenu({
       x,
       y,
-      items: [{ label: 'Delete chart', icon: <Trash2 size={14} />, danger: true, onSelect: () => run({ cmd: 'deleteChart', sheet, index }) }],
+      items: [{ label: 'Delete chart', icon: <Trash2 size={14} />, danger: true, onSelect: () => (run({ cmd: 'deleteChart', sheet, index }), focusCells()) }],
     })
 
   // A trackpad pinch (or ctrl-wheel) scales the grid while the fingers move, then zooms to it.
@@ -918,17 +918,20 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             }}
           />
         ) : (
-          <SheetInspector
-            engine={engine}
-            path={tab.path}
-            chartNote={chartNote}
-            onFormat={stableInspector.onFormat}
-            onRun={stableInspector.onRun}
-            onOpenChartTypeMenu={stableInspector.onOpenChartTypeMenu}
-            onOpenFreezeMenu={stableInspector.onOpenFreezeMenu}
-            sortFilter={stableInspector.sortFilter}
-            onOpenBordersMenu={stableInspector.onOpenBordersMenu}
-          />
+          // A button leaves the keyboard with the cells when they have it, so typing and undo go on there.
+          <div className="sheet-blocks" onMouseDown={keepKeysInCells}>
+            <SheetInspector
+              engine={engine}
+              path={tab.path}
+              chartNote={chartNote}
+              onFormat={stableInspector.onFormat}
+              onRun={stableInspector.onRun}
+              onOpenChartTypeMenu={stableInspector.onOpenChartTypeMenu}
+              onOpenFreezeMenu={stableInspector.onOpenFreezeMenu}
+              sortFilter={stableInspector.sortFilter}
+              onOpenBordersMenu={stableInspector.onOpenBordersMenu}
+            />
+          </div>
         )
       }
     >
@@ -1286,6 +1289,10 @@ const SheetCanvasBar = memo(function SheetCanvasBar({
     </CanvasBar>
   )
 })
+
+const keepKeysInCells = (e: React.MouseEvent) => {
+  if ((e.target as Element).closest('button') && document.activeElement?.matches('.sg-input')) e.preventDefault()
+}
 
 const SheetInspector = memo(function SheetInspector({
   engine,

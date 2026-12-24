@@ -1944,6 +1944,19 @@ mod tests {
     }
 
     #[test]
+    fn undo_stays_on_the_slide_it_changes() {
+        let mut room = Room::new(&[&["One"], &["Two"], &["Three"]], 2);
+        type_in(&mut room.views[1], 1, 2, 3, " mine");
+        room.sync();
+        room.views[0].duplicate_slides(&[0]);
+        room.sync();
+        assert!(room.views[1].undo());
+        assert_eq!(room.views[1].sel.active, 2);
+        room.sync();
+        assert_eq!(room.agree(), ["One", "One", "Two", "Three"]);
+    }
+
+    #[test]
     fn undoing_a_new_slide_leaves_others_slides_and_what_they_wrote_on_it() {
         let mut room = Room::new(&[&["One"], &["Two"]], 2);
         room.views[1].duplicate_slides(&[0]);

@@ -446,8 +446,14 @@ export const Grid = memo(function Grid({
     const [x, y] = pointAt(e, from)
     return [g.rowAt(y), g.colAt(x)]
   }
+  /** A right-click leaves the keyboard with the cells, so undo and typing work after its menu. */
+  const keepKeys = (e: React.MouseEvent) => {
+    if (e.button !== 2 || editing !== null) return
+    e.preventDefault()
+    inputRef.current?.focus({ preventScroll: true })
+  }
   const onCellsDown = (e: React.MouseEvent) => {
-    if (e.button !== 0) return
+    if (e.button !== 0) return keepKeys(e)
     e.preventDefault()
     // Typing a formula: the click puts the cell's reference into it, and the editor keeps focus.
     // Shift-click stretches the reference to the cell, and ⌘-click (Ctrl on Windows) adds another, as in Excel.
@@ -470,7 +476,7 @@ export const Grid = memo(function Grid({
     drag.current = { kind: 'cells', from: e.shiftKey ? st.anchor : at }
   }
   const onColHeadDown = (e: React.MouseEvent, c: number) => {
-    if (e.button !== 0) return
+    if (e.button !== 0) return keepKeys(e)
     e.preventDefault()
     inputRef.current?.focus({ preventScroll: true })
     const edge = (e.target as HTMLElement).dataset.edge
@@ -491,7 +497,7 @@ export const Grid = memo(function Grid({
     drag.current = { kind: 'cols', from: [0, e.shiftKey ? st.anchor[1] : c] }
   }
   const onRowHeadDown = (e: React.MouseEvent, r: number) => {
-    if (e.button !== 0) return
+    if (e.button !== 0) return keepKeys(e)
     e.preventDefault()
     inputRef.current?.focus({ preventScroll: true })
     const edge = (e.target as HTMLElement).dataset.edge

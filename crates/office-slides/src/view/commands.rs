@@ -243,12 +243,17 @@ impl SlidesView {
     /// Undoes (or redoes) the last entry: `None` when there's none, `Some(false)` when nothing of
     /// it could be.
     fn step_back(&mut self, undo: bool) -> Option<bool> {
-        let e = if undo { self.history.undo() } else { self.history.redo() }?;
-        if self.replica.is_some() || self.history.is_mixed(&e) {
+        let mut e = if undo { self.history.undo() } else { self.history.redo() }?;
+        let mixed = self.history.is_mixed(&e);
+        if self.replica.is_some() || mixed {
             let steps = if undo { e.steps.iter().rev().map(SStep::inverse).collect() } else { e.steps.clone() };
             let whole = e.undoes.is_some();
             let done = collab::undoing(self, e.undoes.clone(), |v| v.shared_replay(steps, whole));
             let nothing = done.is_empty();
+            // Others may have added, deleted or moved slides since.
+            if let (true, Some(SStep::Slide { index, .. })) = (mixed, done.last()) {
+                (e.before.active, e.after.active) = (*index, *index);
+            }
             // What puts the slides back as they are now.
             if undo {
                 self.history.undone(done.iter().rev().map(SStep::inverse).collect());

@@ -60,6 +60,22 @@ try {
   await page.waitForFunction(() => JSON.parse(window.__sheets.doc.cell(0, 11, 8)).input === '2001')
   check('Cut and Paste values in the menu work', !(await cell(11, 8)).bold)
 
+  // The keyboard stays with the cells after a menu, and after a button beside them.
+  const size0 = await page.evaluate(() => window.__sheets.geometryOf(0).info.rows)
+  await page.mouse.click(...(await at(4, 0)), { button: 'right' })
+  await menu('Delete rows').click()
+  check('Delete rows in the menu works', (await cell(4, 0)).input === 'Item 5')
+  await page.keyboard.press(`${mod}+Z`)
+  await page.waitForFunction(() => JSON.parse(window.__sheets.doc.cell(0, 4, 0)).input === 'Item 4', null, { timeout: 3000 }).catch(() => {})
+  check('and undo works right after it', (await cell(4, 0)).input === 'Item 4', (await cell(4, 0)).input)
+  await page.mouse.click(...(await at(4, 0)))
+  await view.getByRole('button', { name: 'Row above' }).click()
+  await page.keyboard.type('typed')
+  await page.keyboard.press('Enter')
+  check('typing goes in the row a button just added', (await cell(4, 0)).input === 'typed' && (await page.evaluate(() => window.__sheets.geometryOf(0).info.rows)) === size0 + 1, (await cell(4, 0)).input)
+  await page.keyboard.press(`${mod}+Z`)
+  await page.keyboard.press(`${mod}+Z`)
+
   // To the edge of the data.
   await select([1, 1])
   await page.keyboard.press(`${mod}+ArrowDown`)

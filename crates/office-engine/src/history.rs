@@ -332,14 +332,19 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
 
     /// Moves the steps kept here past a change `by` someone else, now the last one made. `f` moves
     /// one step past it, and it past the step: to before the step when the step is done (`true`),
-    /// or to after when it's undone. `None` ends it there.
-    pub fn past<M: Clone>(&mut self, by: M, f: impl Fn(&mut S, M, bool) -> Option<M>) {
-        self.entries_past(by, |steps, by, done| {
-            if done {
-                steps.iter_mut().rev().try_fold(by, |by, s| f(s, by, true))
-            } else {
-                steps.iter_mut().try_fold(by, |by, s| f(s, by, false))
-            }
+    /// or to after when it's undone. `None` ends it there. `sel` moves an entry's selections past it.
+    pub fn past<M: Clone>(&mut self, by: M, f: impl Fn(&mut S, M, bool) -> Option<M>, sel: impl Fn(&mut Sel, &M)) {
+        self.undo.iter_mut().rev().try_fold(by.clone(), |by, e| {
+            sel(&mut e.after, &by);
+            let by = e.steps.iter_mut().rev().try_fold(by, |by, s| f(s, by, true))?;
+            sel(&mut e.before, &by);
+            Some(by)
+        });
+        self.redo.iter_mut().rev().try_fold(by, |by, e| {
+            sel(&mut e.before, &by);
+            let by = e.steps.iter_mut().try_fold(by, |by, s| f(s, by, false))?;
+            sel(&mut e.after, &by);
+            Some(by)
         });
     }
 

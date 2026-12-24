@@ -1676,11 +1676,15 @@ impl Builder<'_, '_, '_> {
         // Text after a center or right tab moves back from its stop, so the next stop counts from
         // where that text really ends.
         self.resolve_tabs();
-        let Tab { pos: stop, kind, leader } = self.next_stop(self.x);
+        let Tab { pos: mut stop, kind, leader } = self.next_stop(self.x);
         // A stop that's set can be past the right indent, up to the margin: a contents entry's page
         // number, with the text kept clear of the numbers.
         let set = self.spec.tabs.iter().any(|t| t.pos == stop) && self.room.1 >= self.width - self.spec.indent_end;
         let edge = if set { self.right().max(self.width) } else { self.right() };
+        // A right tab set past the margin goes to the margin, as in Word.
+        if set && kind == TabKind::Right && self.x < edge - 0.5 {
+            stop = stop.min(edge);
+        }
         if stop > edge + 0.5 && self.has_content() {
             // No stop left on the line: the tab moves to the next line, like a word.
             self.wrap(p.start);
@@ -2564,6 +2568,9 @@ mod tests {
         let l = layout(&mut ctx, &spec, 400.0);
         let (b, c) = (&l.lines[0].frags[2], &l.lines[0].frags[4]);
         assert_eq!((l.lines.len(), b.x + b.width / 2.0, c.x + c.width), (1, 200.0, 400.0));
+        // The right one can be set a little past the margin: the text ends at the margin.
+        let l = layout(&mut ctx, &spec, 396.0);
+        assert_eq!((l.lines.len(), l.lines[0].frags.last().map(|f| f.x + f.width)), (1, Some(396.0)));
     }
 
     /// Contents entries as Word sets them: a number, a tab to the hanging indent, the text kept
