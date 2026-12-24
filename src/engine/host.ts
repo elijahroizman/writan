@@ -106,6 +106,8 @@ const requested = new Set<string>()
 const listeners = new Set<() => void>()
 const usableCache = new Map<string, string>()
 let notifyTimer = 0
+/** Fonts text was measured without, still loading. */
+const arriving = new Set<Promise<void>>()
 
 function rememberRequested(font: string) {
   requested.delete(font)
@@ -163,9 +165,11 @@ function setFont(font: string) {
   if (!requested.has(usable)) {
     rememberRequested(usable)
     if (fontReady(usable)) return
-    void requestFont(usable).then((faces) => {
+    const arrival = requestFont(usable).then((faces) => {
+      arriving.delete(arrival)
       if (faces.length) fontsChanged()
     })
+    arriving.add(arrival)
   }
 }
 
@@ -249,7 +253,36 @@ export const printHost = {
 export function fontsChanged() {
   releaseMeasurements()
   window.clearTimeout(notifyTimer)
-  notifyTimer = window.setTimeout(() => listeners.forEach((f) => f()), 30)
+  notifyTimer = window.setTimeout(notify, 30)
+}
+
+function notify() {
+  window.clearTimeout(notifyTimer)
+  notifyTimer = 0
+  listeners.forEach((f) => f())
+}
+
+/**
+ * Waits for the fonts text was measured without, and has every document measure again. For what
+ * reads a layout once, like an export. Says whether any arrived, so what was read is out of date.
+ */
+export async function fontsSettled(): Promise<boolean> {
+  while (arriving.size) await Promise.all(arriving)
+  if (!notifyTimer) return false
+  notify()
+  return true
+}
+
+/** What `read` gives, measured with the fonts it needs. */
+export async function withFonts<T>(read: () => T): Promise<T> {
+  const first = read()
+  return (await fontsSettled()) ? read() : first
+}
+
+/** Loads the faces `fonts` (CSS fonts) draw in, to measure with them next. */
+export async function loadFonts(fonts: Iterable<string>) {
+  for (const font of fonts) setFont(font)
+  await fontsSettled()
 }
 
 function releaseMeasurements() {

@@ -20,8 +20,9 @@ FAMILY = "Writan Sans Narrow"
 SQUEEZE = 0.82
 # As wide in Arial Narrow as in Arial. The PDF lists the first four. Arrows, math signs, boxes and
 # shapes are so in Liberation Sans Narrow, which has Arial Narrow's widths.
-# Not the last four: Liberation Sans Narrow has them narrow, and · is drawn with ∙.
-UNSQUEEZED = {*map(ord, "°±µ÷℮"), *range(0x2190, 0x2800)} - {*map(ord, "−≡⌐∙")}
+# Not the last five: Liberation Sans Narrow has three of them narrow, · is drawn with ∙, and ◌ has
+# places for marks, which are squeezed.
+UNSQUEEZED = {*map(ord, "°±µ÷℮"), *range(0x2190, 0x2800)} - {*map(ord, "−≡⌐∙◌")}
 # In ems, where Arial Narrow's is neither.
 OWN_WIDTHS = {"¯": 0.5}
 # Its ascent and descent, with no line gap. Arial's are 1854 and 434, and 67 between lines.

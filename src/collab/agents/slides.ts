@@ -3,6 +3,7 @@
 // delete them, and add, move, copy and hide slides. Each edit is the editor's own command, and
 // answers with the shape or slide as it is once everyone has the change.
 
+import { withFonts } from '../../engine/host'
 import type { Element, SlidesEngine } from '../../engine/slides/engine'
 import { type Answer, type Args, bool, BOX, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
 import { boxesLike } from '../../check/titles'
@@ -360,7 +361,7 @@ export async function viewSlide(e: SlidesEngine, args: Args, type: 'image/jpeg' 
   // A small shape close up is drawn at most three times its size, unless a width asks for more.
   const scale = Math.min(want / (view?.w ?? e.width), view && num(args, 'width') === undefined ? 3 : Infinity)
   await e.outlined()
-  const canvas = await draw({ width: e.width, height: e.height, items: e.paintItems(i), styles: e.styles, media: e.media }, scale, marks, view)
+  const canvas = await draw({ width: e.width, height: e.height, items: await withFonts(() => e.paintItems(i)), styles: e.styles, media: e.media }, scale, marks, view)
   const { width: w, height: h } = canvas
   const picture = await canvasPicture(canvas, type)
   const text = [
