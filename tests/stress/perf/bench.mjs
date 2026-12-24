@@ -1295,6 +1295,38 @@ try {
     })
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }, null, 2))
+  } else if (type === 'xlsx-charts') {
+    // Typing beside charts of a 5,000-row list, which are worked out again after each edit, with every row showing and with some filtered out.
+    await open(page, target ?? `${root}generated/excel-sheet.xlsx`)
+    await page.waitForFunction(() => window.__sheets)
+    const stats = await page.evaluate(async () => {
+      const e = window.__sheets
+      const probe = window.__perfProbe
+      for (const kind of ['column', 'line', 'area']) e.run({ cmd: 'addChart', sheet: 0, range: { r0: 0, c0: 4, r1: 5000, c1: 5 }, kind })
+      if (e.chartsOf(0).length !== 3) throw Error('Expected three charts')
+      const edits = async (from) => {
+        const times = []
+        for (let i = 0; i < 15; i++) {
+          const run = await probe.measure(() => {
+            e.run({ cmd: 'input', sheet: 0, row: 10 + i, col: 5, text: String(from + i) })
+            e.chartsOf(0)
+          })
+          times.push(run)
+        }
+        return { ms: times.map((t) => t.ms).sort((a, b) => a - b)[7], mainThread: times.map((t) => t.mainThread) }
+      }
+      const all = await edits(700001)
+      if (!e.chartsOf(0)[0].series.at(-1).values.includes(700015)) throw Error('The chart missed an edit')
+      const list = { r0: 1, c0: 5, r1: 1, c1: 5 }
+      for (const cmd of [{ cmd: 'toggleFilter', sheet: 0, range: list }, { cmd: 'setFilter', sheet: 0, row: 0, col: 1, off: ['North'] }]) {
+        const out = e.run(cmd)
+        if (out?.error) throw Error(out.error)
+      }
+      const filtered = await edits(800001)
+      return { editMs: all.ms, filteredEditMs: filtered.ms, phases: Object.fromEntries([...all.mainThread, ...filtered.mainThread].map((t, i) => [`edit${i}`, t])) }
+    })
+    const { phases, ...rest } = stats
+    console.log(JSON.stringify({ type, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
   } else if (type === 'xlsx-groups') {
     await open(page, `${root}generated/groups.xlsx`)
     await page.waitForSelector('.sg-cells > *', { timeout: 60000 })

@@ -131,4 +131,13 @@ try {
   // Rows run from 2 December back to 1 January, with 14 days between the last two and 182 between the first.
   const days = await chart.locator('circle').evaluateAll((els) => els.map((el) => Number(el.getAttribute('cx'))))
   check('a date axis spaces points by their dates, from the earliest', days.length === 4 && Math.abs((days[3] - days[2]) / (days[1] - days[0]) - 182 / 14) < 0.1, JSON.stringify(days))
+
+  // A scatter chart whose file counts blanks as zero.
+  await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('xlsx'))
+  for (const [r, row] of [['x', 'y'], ['1', '4'], ['2', ''], ['3', '6']].entries()) for (const [c, text] of row.entries()) await input(r, c, text)
+  await run({ cmd: 'addChart', range: table, kind: 'scatter' })
+  check('a blank isn\'t drawn', (await chart.locator('circle').count()) === 2)
+  await open(page, await rewritten('xl/charts/chart1.xml', '<c:dispBlanksAs val="gap"/>', '<c:dispBlanksAs val="zero"/>'))
+  await page.waitForFunction(() => window.__sheets.chartsOf(0)[0]?.blanks === 'zero')
+  check('one counts as zero when the file says', (await chart.locator('circle').count()) === 3)
 } finally { await done(browser, logs) }

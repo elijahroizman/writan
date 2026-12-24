@@ -187,6 +187,9 @@ pub struct ChartLook {
     /// What an empty cell is in a line: `gap`, `zero` or `span`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blanks: Option<String>,
+    /// It plots cells in hidden rows and columns too.
+    #[serde(default)]
+    pub plots_hidden: bool,
     /// The series the legend lists, in its order. A pie's legend lists its slices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legend: Option<Vec<usize>>,

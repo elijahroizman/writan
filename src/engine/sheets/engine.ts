@@ -390,7 +390,7 @@ export interface ChartView {
   w: number
   h: number
   categories: string[]
-  series: { name: string; color: string | null; values: (number | null)[]; x: (number | null)[] | null; look?: SeriesInk }[]
+  series: { name: string; color: string | null; values: (number | null)[]; x: (number | null)[] | null; look?: SeriesInk; /** Its cells are all hidden, so it isn't drawn. */ hidden?: boolean }[]
   palette: string[]
   range: string | null
   /** The kinds a chart from a file holds, with their axes. Without them, it's all of `kind`. */
