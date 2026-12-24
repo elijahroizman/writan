@@ -358,7 +358,7 @@ fn wrap(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, top: f64, gaps: &[Gap
 pub fn go_on(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, k: usize, text: bool, top: f64, (width, x): (f64, f64), gaps: &[Gap]) {
     let mut own = p.around.as_deref().cloned().unwrap_or_default();
     let at = top - p.y;
-    own.gaps.retain(|g| g.y.0 < at - 0.01);
+    let mut under: Vec<Gap> = own.gaps.extract_if(.., |g| g.y.0 >= at - 0.01).collect();
     own.gaps.iter_mut().for_each(|g| g.y.1 = g.y.1.min(at));
     let k = k.min(p.layout.lines.len() - 1);
     let lines = |p: &ParaBox| p.layout.lines.iter().take(k).map(|l| (l.start, l.top)).collect::<Vec<_>>();
@@ -387,6 +387,15 @@ pub fn go_on(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, k: usize, text: 
     own.columns.push((at, width, from, x));
     own.stays = stays;
     p.layout = cache.layout_by_key(ctx, &own.of(&p.spec), p.layout.width);
+    if let Some(l) = k.checked_sub(1).and_then(|k| p.layout.lines.get(k)).filter(|l| l.end > after) {
+        // The line before took text from this one. What it would reach down into kept it short, and still does.
+        // (A line can end 0.01 into something without meeting it.)
+        under.retain(|g| g.y.0 < l.top + l.height - 0.01);
+        if !under.is_empty() {
+            own.gaps.extend(under.iter().map(|g| Gap { y: (at - 0.02, at), ..*g }));
+            p.layout = cache.layout_by_key(ctx, &own.of(&p.spec), p.layout.width);
+        }
+    }
     p.around = Some(Arc::new(own.clone()));
     go_around(ctx, cache, p, p.y, &gaps, own);
     debug_assert!(
