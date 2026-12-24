@@ -3,8 +3,10 @@
 
 import { host, preloadFonts } from '../host'
 import { OfficeEngineBase, openHeldEngine } from '../base'
-import { expectKind, loadEngine, timer } from '../load'
+import { expectKind, loadEngine, timer, type Engines } from '../load'
+import { loadOnDemand, sendOnDemandIfWanted, stopWaiting } from '../onDemand'
 import { BASE_FONTS } from '../preload'
+import type { PaintItem, PaintStyle } from '../paint'
 import type { SheetClipboard } from './clipboard'
 import type { SheetsDoc } from '../wasm/office_sheets_wasm'
 
@@ -23,6 +25,8 @@ export interface GridInfo {
   heights: [number, number][]
   /** How many rows at the top and columns at the left are frozen. */
   frozen: [number, number]
+  /** Column A is at the right. Positions still count from it: `Geometry.left` is where they're drawn. */
+  rtl?: boolean
   /** The sheet's filters: its own and its tables'. */
   filters?: FilterView[]
 }
@@ -87,6 +91,9 @@ export const HEAD_W = 46
 export const HEAD_H = 22
 /** The least room frozen rows and columns leave for the rest, in pixels. */
 const MIN_SCROLLED = 40
+
+/** Sheets whose pictures and drawn shapes are kept. */
+const MAX_PICTURE_SHEETS = 8
 
 const EMPTY_U32 = new Uint32Array(0)
 const EMPTY_F64 = new Float64Array(0)
@@ -237,6 +244,13 @@ export class Geometry {
   x(c: number) {
     return this.colAxis.pos(c)
   }
+  get rtl() {
+    return !!this.info.rtl
+  }
+  /** The left edge, as drawn, of what's `w` wide from `x` on. */
+  left(x: number, w: number) {
+    return this.info.rtl ? this.width - x - w : x
+  }
   y(r: number) {
     return this.rowAxis.pos(r)
   }
@@ -360,15 +374,22 @@ export interface Refusal {
   message: string | null
 }
 
-/** A picture on a sheet: its box in grid pixels and the part its image is in. */
+/** A picture, shape or control on a sheet: its box in grid pixels, and the part its image is in. */
 export interface PictureView {
   x: number
   y: number
   w: number
   h: number
+  /** Empty for a shape or control, which has `html`. */
   media: string
+  /** Whether it's over the charts, not under them. */
+  front: boolean
+  /** Whether it changes with the cells: a control's list. */
+  live?: boolean
   crop?: [number, number, number, number]
   name?: string
+  /** What a shape shows. None while the code that draws it is still loading. */
+  html?: string
 }
 
 export type ChartKind = 'column' | 'bar' | 'line' | 'area' | 'pie' | 'doughnut' | 'scatter' | 'other'
@@ -502,20 +523,24 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   mediaVersion = 0
   private geometry = new Map<number, { revision: number; g: Geometry }>()
   private chartCache = new Map<number, { revision: number; charts: ChartView[] }>()
-  private pictureCache = new Map<number, { revision: number; pictures: PictureView[] }>()
+  /** Pictures by sheet, and what they were placed and drawn for. */
+  private pictureCache = new Map<number, { key: string; pictures: PictureView[] }>()
   private ruleCache = new Map<number, { revision: number; rules: RuleView[] }>()
 
   protected get drawRevision() {
     return this.revision
   }
 
-  private constructor(doc: SheetsDoc, release: () => void) {
+  private constructor(doc: SheetsDoc, release: () => void, private readonly module: Engines['sheets']) {
     super(doc, release, 'x', {
       defaultMediaType: '',
       onLateMedia: () => {
         this.mediaVersion++
       },
-      onFonts: () => this.refresh(),
+      onFonts: () => {
+        this.pictureCache.clear()
+        this.refresh()
+      },
     })
   }
 
@@ -527,7 +552,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
       t('engine+fonts')
       const doc = trackDoc(new engine.SheetsDoc(bytes ?? new Uint8Array(), name, host, serialNow(), localDateOrder()))
       t('read')
-      const e = track(new SheetsEngine(doc, release))
+      const e = track(new SheetsEngine(doc, release, engine))
       e.refresh()
       t('state')
       if (e.sheets[e.state.sheet]?.hidden) {
@@ -598,11 +623,74 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
 
   /** A sheet's pictures, placed once per change. */
   picturesOf(sheet: number): PictureView[] {
+    const keyOf = (live: boolean) => `${this.gridRevision}:${this.mediaVersion}:${live ? this.revision : ''}`
     const hit = this.pictureCache.get(sheet)
-    if (hit && hit.revision === this.revision) return hit.pictures
+    if (hit && hit.key === keyOf(hit.pictures.some((p) => p.live))) return hit.pictures
     const pictures = JSON.parse(this.doc.pictures(sheet)) as PictureView[]
-    this.pictureCache.set(sheet, { revision: this.revision, pictures })
+    const key = keyOf(pictures.some((p) => p.live))
+    if (pictures.some((p) => !p.media)) {
+      const shapes = JSON.parse(this.media.renderPinned((peek) => this.doc.shapesHtml(sheet, this.styles.prefix, peek))) as [number, string][]
+      for (const [i, html] of shapes) if (html) pictures[i].html = html
+      this.takeStyles()
+      if (!this.module.hasOnDemand()) this.wantShapes()
+    }
+    if (this.pictureCache.size >= MAX_PICTURE_SHEETS) this.pictureCache.delete(this.pictureCache.keys().next().value!)
+    this.pictureCache.set(sheet, { key, pictures })
     return pictures
+  }
+
+  /** Asks for the code that draws shapes once the cells show, which shouldn't wait for it to start. */
+  private wantShapes() {
+    const ask = () => {
+      if (this.disposed) return
+      // It can have come for another workbook since.
+      if (this.module.hasOnDemand()) this.shapesReady()
+      else sendOnDemandIfWanted('sheets', this.module, this.shapesReady)
+    }
+    if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(ask, { timeout: 500 })
+    else window.setTimeout(ask, 100)
+  }
+
+  /** Draws the sheet again once the code for its shapes arrives (engine/onDemand.ts). */
+  private readonly shapesReady = () => {
+    if (this.disposed) return
+    this.pictureCache.clear()
+    this.mediaVersion++
+    this.notify()
+  }
+
+  /** A sheet's pictures, shapes and controls as display lists, back to front, for a PDF or a picture of
+   * the sheet, where they're drawn (`Geometry.left`). Waits for the code that draws them, and fails if
+   * it can't be had, or with `anyway` leaves the shapes out. */
+  async paintPictures(sheet: number, anyway = false): Promise<{ view: PictureView; item: PaintItem }[]> {
+    if (this.picturesOf(sheet).some((p) => !p.media)) {
+      await loadOnDemand('sheets', this.module).catch((err: unknown) => {
+        if (!anyway) throw new Error('Something in this workbook couldn’t be drawn. Check your connection and try again.', { cause: err })
+      })
+    }
+    if (this.disposed) throw new Error('The document closed.')
+    const views = this.picturesOf(sheet)
+    const shapes = new Map<number, PaintItem[]>()
+    if (views.some((p) => !p.media)) {
+      const painted = JSON.parse(this.doc.paintShapes(sheet)) as { shapes: [number, PaintItem[]][]; styles: PaintStyle[] }
+      this.styles.add(painted.styles)
+      for (const [i, items] of painted.shapes) shapes.set(i, items)
+    }
+    const g = this.geometryOf(sheet)
+    return views.map((view, i) => {
+      const { y, w, h, media, crop } = view
+      const x = g.left(view.x, w)
+      return { view, item: media ? { t: 'image', media, x, y, w, h, crop } : { t: 'group', x, y, w, h, items: shapes.get(i) ?? [] } }
+    })
+  }
+
+  protected beforeDispose() {
+    stopWaiting('sheets', this.shapesReady)
+  }
+
+  private takeStyles() {
+    const fresh = this.doc.takeNewStyles()
+    if (fresh) this.styles.add(JSON.parse(fresh))
   }
 
   /** Why typing `text` into a cell would be refused by its data validation, or null. */
@@ -672,8 +760,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   /** The grid nodes in paint order, in grid pixels. */
   paint(sheet: number, r0: number, r1: number, c0: number, c1: number) {
     const nodes = this.doc.paintGrid(sheet, r0, r1, c0, c1, this.styles.prefix)
-    const newStyles = this.doc.takeNewStyles()
-    if (newStyles) this.styles.add(JSON.parse(newStyles))
+    this.takeStyles()
     return JSON.parse(nodes) as GridNode[]
   }
 

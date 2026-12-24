@@ -8,12 +8,15 @@ use office_core::model::{
     make_ref, parse_ref, ref_cells, ref_numbers, AnchorPoint, Chart, ChartAnchor, ChartGrouping, ChartKind, ChartLook, ChartSeries,
     GroupLook, Ink, LegendPosition, Range, SeriesLook, Sheet, Value,
 };
-use office_core::model::{CellRef, SheetCell};
+use office_core::model::{Body, CellRef, SheetCell, SheetPicture};
 use office_core::xml::{ns, Element};
+use office_engine::display::Item;
+use office_engine::measure::Measurer;
+use office_engine::para::Ctx;
 use serde::{Deserialize, Serialize};
 
 use super::date_axis::{self, DatePlaces};
-use super::{CStep, Grid, SheetsView};
+use super::{on_demand, CStep, Grid, SheetsView};
 use office_core::formats::xlsx::{dates::DateSystem, numfmt};
 
 /// EMUs in a pixel at 96 dpi.
@@ -325,15 +328,31 @@ pub struct PictureView {
     pub y: f64,
     pub w: f64,
     pub h: f64,
+    /// The image, or empty for a shape or control, which [`SheetsView::paint_shapes`] draws.
     pub media: String,
+    /// Whether it's over the charts, not under them.
+    pub front: bool,
+    /// Whether it changes with the cells.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub live: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crop: Option<[f64; 4]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
 
+/// Where a picture or shape is: with the chart it's grouped with, which can be moved, or by itself.
+pub(super) fn picture_anchor(s: &Sheet, p: &SheetPicture) -> ChartAnchor {
+    let Some(source) = p.source.as_ref().filter(|_| p.media.is_empty() && !s.charts.is_empty()) else { return p.anchor };
+    let with = s
+        .charts
+        .iter()
+        .find(|c| c.source.as_ref().is_some_and(|c| c.within.is_some() && c.drawing == source.part && Some(c.read_as.anchor) == p.read_as));
+    with.map_or(p.anchor, |c| c.anchor)
+}
+
 impl SheetsView {
-    /// A sheet's pictures, back to front.
+    /// A sheet's pictures, shapes and controls, back to front.
     pub fn pictures(&mut self, sheet: usize) -> Vec<PictureView> {
         self.grid(sheet);
         let grid = &self.grids[&sheet];
@@ -341,10 +360,51 @@ impl SheetsView {
         s.pictures
             .iter()
             .map(|p| {
-                let (x, y, w, h) = grid.chart_rect(&p.anchor);
-                PictureView { x, y, w, h, media: p.media.clone(), crop: p.crop, name: p.description.clone().or_else(|| p.name.clone()) }
+                let (x, y, w, h) = grid.chart_rect(&picture_anchor(s, p));
+                PictureView {
+                    x,
+                    y,
+                    w,
+                    h,
+                    media: p.media.clone(),
+                    front: p.front,
+                    live: p.live,
+                    crop: p.crop,
+                    name: p.description.clone().or_else(|| p.name.clone()),
+                }
             })
             .collect()
+    }
+
+    /// What each of a sheet's shapes and controls shows, by its place in [`Self::pictures`], in pixels
+    /// from its box's top left. None until the code that draws them is here (`on_demand`).
+    pub fn paint_shapes(&mut self, host: &mut dyn Measurer, sheet: usize) -> Vec<(usize, Vec<Item>)> {
+        self.grid(sheet);
+        let SheetsView { doc, measure, styles, grids, drawn, .. } = self;
+        let grid = &grids[&sheet];
+        let Body::Workbook { sheets } = &doc.body else { return Vec::new() };
+        let Some(s) = sheets.get(sheet) else { return Vec::new() };
+        let mut ctx = Ctx { host, measure, styles };
+        let shapes = s.pictures.iter().enumerate().filter(|(_, p)| p.media.is_empty());
+        shapes
+            .map(|(i, p)| {
+                let (_, _, w, h) = grid.chart_rect(&picture_anchor(s, p));
+                (i, on_demand::shape(doc, &mut ctx, drawn, sheet, p, (w, h)))
+            })
+            .collect()
+    }
+
+    /// [`Self::paint_shapes`] as escaped HTML. `media` gives a picture's URL.
+    pub fn shapes_html(
+        &mut self,
+        host: &mut dyn Measurer,
+        sheet: usize,
+        prefix: &str,
+        media: &mut impl FnMut(&str) -> Option<String>,
+    ) -> Vec<(usize, String)> {
+        let shapes = self.paint_shapes(host, sheet);
+        let mut html = |items: &[Item]| office_engine::html::render_items_html(items, prefix, &self.styles, &mut self.measure, host, media);
+        shapes.iter().map(|(i, items)| (*i, html(items))).collect()
     }
 
     /// A picture's bytes and media type, by part name.

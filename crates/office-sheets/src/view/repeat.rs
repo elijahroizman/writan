@@ -21,7 +21,7 @@ pub(super) struct Filled<'a> {
 }
 
 impl Filled<'_> {
-    /// Draws it in the cell `(x, y, w, h)`, `taken` pixels in from the left. As in Excel, what's before
+    /// Draws it in the cell `(x, y, w, h)`, `taken` pixels in from its left and right. As in Excel, what's before
     /// the repeats is at the left with them right after it, what's after them is at the right, and the
     /// cell's own alignment doesn't matter. Answers `false`, with nothing drawn, if there's no room
     /// for any.
@@ -30,7 +30,7 @@ impl Filled<'_> {
         ctx: &mut Ctx,
         cache: &mut Cache,
         (x, y, w, h): (f64, f64, f64, f64),
-        taken: f64,
+        (taken, taken_right): (f64, f64),
         vertical: Option<&str>,
         out: &mut Vec<Item>,
     ) -> bool {
@@ -38,8 +38,9 @@ impl Filled<'_> {
             return false;
         }
         let (before, after) = self.text.split_at(self.fill.0);
+        let end = w - PAD - taken_right;
         let (mut left_w, after_w) = (self.width(ctx, before), self.width(ctx, after));
-        let gap = w - taken - 2.0 * PAD - left_w - after_w;
+        let gap = end - PAD - taken - left_w - after_w;
         if gap <= 0.0 {
             return false;
         }
@@ -59,8 +60,8 @@ impl Filled<'_> {
         }
         if !after.trim().is_empty() {
             // The grid tells cells apart by where their boxes start, so this one starts further in.
-            let from = if left_shows { w - PAD - after_w - gap.min(PAD) } else { 0.0 };
-            let items = self.line(ctx, cache, after, (w - PAD - after_w - from, after_w), h, vertical);
+            let from = if left_shows { end - after_w - gap.min(PAD) } else { 0.0 };
+            let items = self.line(ctx, cache, after, (end - after_w - from, after_w), h, vertical);
             out.push(clip((x + from, y, w - from, h), items));
         }
         true

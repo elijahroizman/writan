@@ -81,14 +81,37 @@ pub struct ChartAnchor {
     pub size: Option<(i64, i64)>,
 }
 
-/// A picture on a worksheet, as its drawing places it. Pictures are shown, not edited: the
-/// drawing that holds them is saved as it was read.
+/// Where the file's markup of a drawing is: the n-th element of a part.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DrawingSource {
+    pub part: String,
+    pub index: u32,
+}
+
+impl DrawingSource {
+    /// Whether it's in a legacy (VML) drawing, which has form controls and embedded objects.
+    pub fn is_legacy(&self) -> bool {
+        self.part.ends_with(".vml")
+    }
+}
+
+/// A picture, text box, shape, control or embedded object on a worksheet, as its drawing places it.
+/// They're shown, not edited: the drawing that holds them is saved as it was read.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SheetPicture {
     pub anchor: ChartAnchor,
-    /// The image part.
+    /// The image part. Empty for what's drawn from its markup at `source`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub media: String,
+    #[serde(default, skip_serializing_if = "crate::model::wire::off")]
+    pub source: Option<DrawingSource>,
+    /// Whether it's over the sheet's charts, not under them.
+    #[serde(default, skip_serializing_if = "crate::model::wire::off")]
+    pub front: bool,
+    /// Whether it shows what's in some cells now: a control's list.
+    #[serde(default, skip_serializing_if = "crate::model::wire::off")]
+    pub live: bool,
     /// How much is cut off each side (left, top, right, bottom), as fractions of the image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop: Option<[f64; 4]>,
@@ -96,7 +119,7 @@ pub struct SheetPicture {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Where the drawing had it when read, so a picture that moved with its cells is found again.
+    /// Where the drawing had it when read, so one that moved with its cells is found again.
     #[serde(default, skip_serializing_if = "crate::model::wire::off")]
     pub read_as: Option<ChartAnchor>,
 }

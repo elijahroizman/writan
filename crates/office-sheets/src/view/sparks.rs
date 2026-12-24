@@ -407,8 +407,8 @@ pub(super) fn paint(
                 None if rows.contains(&at.row) && cols.contains(&at.col) => *at,
                 None => continue,
             };
-            let (x, y) = (grid.x(at.col), grid.y(at.row));
-            let (w, h) = (grid.x(end.col + 1) - x, grid.y(end.row + 1) - y);
+            let ((x, right), y) = (grid.across(at.col, end.col + 1), grid.y(at.row));
+            let (w, h) = (right - x, grid.y(end.row + 1) - y);
             let drawn = group.draw(doc, sheet, revision, f, (w, h));
             if !drawn.is_empty() {
                 items.push(Item::Group {

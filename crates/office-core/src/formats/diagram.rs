@@ -92,17 +92,19 @@ fn split_text(sp: &Element) -> Vec<Element> {
     vec![to_pml(shape), to_pml(text)]
 }
 
-/// Moves an element and its descendants from the diagram drawing's namespace to
-/// PresentationML's, which has the same shape markup.
-fn to_pml(mut el: Element) -> Element {
-    if el.in_ns(ns::DSP) {
+fn to_pml(el: Element) -> Element {
+    as_slide_shape(el, ns::DSP)
+}
+
+/// Moves an element and its descendants from the namespace of another kind of drawing (`from`: a
+/// diagram's, a sheet's) to PresentationML's, which has the same shape markup.
+pub fn as_slide_shape(mut el: Element, from: &str) -> Element {
+    if el.in_ns(from) {
         el.ns = Some(Arc::from(ns::P));
         el.prefix = Some("p".into());
     }
-    for c in el.children.iter_mut() {
-        if let Node::Element(e) = c {
-            *e = to_pml(std::mem::replace(e, Element::new("", "")));
-        }
+    for e in el.elements_mut() {
+        *e = as_slide_shape(std::mem::replace(e, Element::new("", "")), from);
     }
     el
 }

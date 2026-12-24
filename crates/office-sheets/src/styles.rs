@@ -125,6 +125,9 @@ pub struct Alignment {
     pub rotation: u32,
     #[serde(default)]
     pub shrink: bool,
+    /// Which way its text reads: 1 left to right, 2 right to left, 0 as its first letter does.
+    #[serde(default)]
+    pub reading_order: u32,
 }
 
 /// Everything a cell's style index says.
@@ -559,6 +562,7 @@ fn read_xf(el: &Element) -> Xf {
                 indent: a.attr("indent").and_then(|v| v.parse().ok()).unwrap_or(0),
                 rotation: a.attr("textRotation").and_then(|v| v.parse().ok()).unwrap_or(0),
                 shrink: a.attr("shrinkToFit").and_then(parse_bool).unwrap_or(false),
+                reading_order: a.attr("readingOrder").and_then(|v| v.parse().ok()).unwrap_or(0),
             })
             .unwrap_or_default(),
         locked: p.and_then(|p| p.attr("locked")).and_then(parse_bool).unwrap_or(true),
@@ -684,6 +688,9 @@ fn write_xf(xf: &Xf) -> Element {
         }
         if a.shrink {
             al.set_attr("", "shrinkToFit", "1");
+        }
+        if a.reading_order != 0 {
+            al.set_attr("", "readingOrder", a.reading_order.to_string());
         }
         el.push(al);
     }

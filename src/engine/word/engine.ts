@@ -271,7 +271,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
       // Equations lay out with the math font, so a document with any gets it before its first
       // layout. Without it they show as text, and the next layout asks again. Their code comes
       // first (onDemand.ts).
-      const code = doc.needsOnDemand() ? loadOnDemandToOpen(engine) : null
+      const code = doc.needsOnDemand() ? loadOnDemandToOpen('word', engine) : null
       await Promise.all([fonts.length ? preloadFonts(fonts) : null, doc.hasMath() ? sendMathFont(engine, code).catch(() => {}) : null])
       t('doc fonts')
       const e = track(new WordEngine(doc, release, engine))
@@ -468,7 +468,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     // An equation came in without the math font (typed, pasted, from a collaborator): send it.
     // The code that takes it comes on demand, and laying out again then asks for the font.
     if (this.module.hasOnDemand()) sendMathFontIfWanted(this.module, this.mathFontArrived)
-    sendOnDemandIfWanted(this.module, this.onDemandArrived)
+    sendOnDemandIfWanted('word', this.module, this.onDemandArrived)
     this.loadOverlay()
     const state = JSON.parse(this.doc.state()) as WordState & { pages: number }
     // The page the caret (or selected picture) is on.
@@ -515,7 +515,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   /** Draws a page directly as escaped HTML, with any new styles synced, for the screen. `null` when unchanged. */
   paintHtml(page: number, force = true): string | null {
     const html = this.media.renderPinned((peek, retry) => this.doc.paintHtml(page, force || retry, this.styles.prefix, peek))
-    sendOnDemandIfWanted(this.module, this.onDemandArrived)
+    sendOnDemandIfWanted('word', this.module, this.onDemandArrived)
     const newStyles = this.doc.takeNewStyles()
     if (newStyles) this.styles.add(JSON.parse(newStyles))
     // Mapped for a dark page while there is one; printing and exporting draw with paintStandalone.
@@ -534,7 +534,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   async drewWhole(): Promise<boolean> {
     if (!this.waitsForCode) return true
     try {
-      await loadOnDemand(this.module)
+      await loadOnDemand('word', this.module)
       // What was drawn without its code can have equations, which were waiting to ask for their font.
       if (!this.disposed && this.doc.hasMath()) await giveMathFont(this.module)
     } catch (err) {
@@ -629,7 +629,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   }
 
   protected override beforeDispose() {
-    stopWaiting(this.onDemandArrived)
+    stopWaiting('word', this.onDemandArrived)
     this.cancelProgressive?.()
     this.visiblePageListeners.clear()
     this.marksKey = null
