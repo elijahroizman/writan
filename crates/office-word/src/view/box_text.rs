@@ -35,8 +35,6 @@ pub struct OpenBox {
     pub place: BoxPlace,
     /// Its text, as the markup has it.
     pub blocks: Vec<Block>,
-    /// Where in memory the markup is that it was read from, to know when someone else changed it.
-    from: usize,
     /// The id of the paragraph its anchor is in, and of its drawing there.
     para: Option<String>,
     name: Option<String>,
@@ -205,7 +203,6 @@ impl WordView {
         self.open = None;
         let Some(place) = self.box_places.get(n as usize).cloned() else { return false };
         let Some(content) = self.box_markup(&place).cloned() else { return false };
-        let from = self.box_markup(&place).map_or(0, |c| c.children.as_ptr() as usize);
         let Some(part) = drawings::story_part(&self.doc, place.story) else { return false };
         let Ok(mut blocks) = read_blocks_in(&mut self.doc, &part, &content) else { return false };
         if pos::story_start(&blocks).is_none() {
@@ -213,7 +210,7 @@ impl WordView {
         }
         let para = pos::para(self.blocks(place.story), &place.id.path).and_then(super::history::para_id).map(str::to_string);
         let name = self.drawing_id_of(&place);
-        self.open = Some(OpenBox { n, place, blocks, from, para, name, content, fit: false });
+        self.open = Some(OpenBox { n, place, blocks, para, name, content, fit: false });
         true
     }
 
@@ -288,7 +285,7 @@ impl WordView {
             let there = (0..count).map(|inline| BoxPlace { id: DrawingId { inline, ..place.id.clone() }, ..place.clone() });
             place = there.into_iter().find(|p| same(self, p)).unwrap_or(place);
         }
-        if place == open.place && self.box_markup(&place).is_some_and(|c| c.children.as_ptr() as usize == open.from) {
+        if place == open.place && self.box_markup(&place) == Some(&open.content) {
             return;
         }
         let mut sel = self.sel.clone();
