@@ -16,6 +16,7 @@ pub mod history;
 mod icons;
 pub(crate) mod lines;
 mod print;
+mod repeat;
 mod rich;
 mod rules;
 mod sort;
@@ -1558,6 +1559,7 @@ impl SheetsView {
             }
             let formatted = crate::numfmt::format(value, &f.number_format, date_system);
             let mut shown = formatted.text;
+            let mut fill = formatted.fill;
             let is_number = matches!(value, Value::Number(_));
             let align = f.alignment.horizontal.as_deref().unwrap_or(match value {
                 Value::Number(_) => "right",
@@ -1611,7 +1613,11 @@ impl SheetsView {
             let fits = |w: f64| w <= cw - taken;
             let mut measured_w: Option<f64> = None;
             if is_number && !f.alignment.wrap && angle.is_none() && !stacked {
-                let mut w = ctx.text_width(style, &shown);
+                // The parts around a repeated character are drawn apart, so they're measured apart.
+                let mut w = match fill {
+                    Some((at, _)) => ctx.text_width(style, &shown[..at]) + ctx.text_width(style, &shown[at..]),
+                    None => ctx.text_width(style, &shown),
+                };
                 if let (Value::Number(n), true) =
                     (value, !fits(w) && f.number_format.eq_ignore_ascii_case("General") && shown.contains('.') && !shown.contains('E'))
                 {
@@ -1643,11 +1649,13 @@ impl SheetsView {
                     let short = ctx.text_width(style, bare);
                     if fits(short) {
                         (shown, w) = (bare.to_string(), short);
+                        fill = None;
                     }
                 }
                 if !fits(w) && !shrinks {
                     let hash = ctx.text_width(style, "#").max(1.0);
                     shown = "#".repeat(((cw - taken - 4.0) / hash).floor().max(1.0) as usize);
+                    fill = None;
                     w = ctx.text_width(style, &shown);
                 }
                 measured_w = Some(w);
@@ -1670,6 +1678,15 @@ impl SheetsView {
                         *style = shrunk(&mut ctx, *style, share);
                     }
                     measured_w = None;
+                }
+            }
+            if let Some(fill) = fill.filter(|_| angle.is_none() && !stacked) {
+                let runs = runs.as_ref().map(|(runs, styles)| (&runs[..], &styles[..]));
+                let filled = repeat::Filled { text: &shown, fill, style, runs };
+                // An indent is on the left, and text at the right has none.
+                let taken = if align == "right" { icon_room } else { taken };
+                if filled.paint(&mut ctx, cache, (cx, cy, cw, ch), taken, f.alignment.vertical.as_deref(), &mut texts) {
+                    continue;
                 }
             }
             // A number that needs the padding takes it, from both sides.
