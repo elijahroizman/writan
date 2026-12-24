@@ -474,7 +474,7 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
   const xTitle = (horizontal ? chart.valTitle : chart.catTitle)?.trim()
   const yTitle = (horizontal ? chart.catTitle : chart.valTitle)?.trim()
   const right = box.right - 4 - (horizontal ? 0 : widest(far))
-  const top = box.top + 4 + (over ? FONT + 4 : 0)
+  const top = box.top + 4 + (over ? FONT + 8 : 0)
   const showX = !!xTitle && box.bottom - under - (FONT + 8) - top >= 10
   const showY = !!yTitle && right - box.left - sideW - (FONT + 6) >= 10
   const left = box.left + sideW + (showY ? FONT + 6 : 0)
@@ -575,7 +575,7 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
     axis.named.forEach(([place, c], i) => {
       if (i % step) return
       els.push(
-        <text key={`f${i}`} x={axis.along(place)} y={top - 6} textAnchor="middle" fill={inks.muted}>
+        <text key={`f${i}`} x={axis.along(place)} y={top - 10} textAnchor="middle" fill={inks.muted}>
           {clip(c, room - 4)}
         </text>,
       )
