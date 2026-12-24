@@ -1702,7 +1702,7 @@ function ChartPanel({ chart, onChange, onDelete }: { chart: ChartView; onChange:
             {chart.series.map((s, i) => (
               <div key={i} className="chart-series-row">
                 <span title={s.name}>{s.name}</span>
-                <ColorField value={(s.color ?? chart.palette[i % chart.palette.length] ?? '').replace('#', '')} onChange={(hex) => onChange({ color: [i, hex] })} />
+                <ColorField value={(s.color ?? chart.palette[(s.look?.index ?? i) % chart.palette.length] ?? '').replace('#', '')} onChange={(hex) => onChange({ color: [i, hex] })} />
               </div>
             ))}
           </Section>
