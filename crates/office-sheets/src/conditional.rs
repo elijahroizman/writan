@@ -39,12 +39,11 @@ pub struct Bar {
     pub gradient: bool,
 }
 
-/// An icon from an icon set: `index` counts up from the lowest band.
+/// An icon from one of Excel's icon sets: `index` counts up from the lowest band.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Icon {
     pub set: String,
     pub index: usize,
-    pub count: usize,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -100,8 +99,22 @@ impl Cfvo {
 #[derive(Debug)]
 enum Scale {
     Colors(Vec<Cfvo>, Vec<Color>),
-    Bar { bounds: Box<(Cfvo, Cfvo)>, color: Option<Color>, min_len: f64, max_len: f64, show_value: bool, gradient: bool },
-    Icons { set: String, cfvos: Vec<Cfvo>, reverse: bool, show_value: bool },
+    Bar {
+        bounds: Box<(Cfvo, Cfvo)>,
+        color: Option<Color>,
+        min_len: f64,
+        max_len: f64,
+        show_value: bool,
+        gradient: bool,
+    },
+    /// `custom` is each band's own icon, or none, when they aren't one set's.
+    Icons {
+        set: String,
+        custom: Vec<Option<Icon>>,
+        cfvos: Vec<Cfvo>,
+        reverse: bool,
+        show_value: bool,
+    },
 }
 
 impl Scale {
@@ -464,6 +477,12 @@ fn read_scale(el: &Element, kind: &str) -> Option<Scale> {
         }
         "iconSet" => Some(Scale::Icons {
             set: body.attr("iconSet").unwrap_or("3TrafficLights1").to_string(),
+            custom: children(body, "cfIcon")
+                .map(|el| {
+                    let set = el.attr("iconSet").filter(|set| *set != "NoIcons")?.to_string();
+                    Some(Icon { set, index: el.attr("iconId")?.parse().ok()? })
+                })
+                .collect(),
             cfvos,
             reverse: on("reverse", false),
             show_value: on("showValue", true),
@@ -990,7 +1009,7 @@ impl Rules {
                 }
                 true
             }
-            Scale::Icons { set, cfvos, reverse, show_value } => {
+            Scale::Icons { set, custom, cfvos, reverse, show_value } => {
                 if cfvos.len() < 2 {
                     return false;
                 }
@@ -1001,13 +1020,13 @@ impl Rules {
                         index = i;
                     }
                 }
-                let count = cfvos.len();
+                let own = custom.get(index);
                 if *reverse {
-                    index = count - 1 - index;
+                    index = cfvos.len() - 1 - index;
                 }
                 let look = out.get_or_insert_with(Look::default);
                 if look.icon.is_none() {
-                    look.icon = Some(Icon { set: set.clone(), index, count });
+                    look.icon = own.cloned().unwrap_or_else(|| Some(Icon { set: set.clone(), index }));
                     look.hide_value |= !show_value;
                 }
                 true
@@ -1735,7 +1754,7 @@ pub(crate) mod tests {
         assert!(b1.hide_value);
         assert_eq!(look("C1").icon.map(|i| i.index), Some(0));
         assert_eq!(look("C2").icon.map(|i| i.index), Some(1));
-        assert_eq!(look("C3").icon.map(|i| (i.index, i.count)), Some((2, 3)));
+        assert_eq!(look("C3").icon.map(|i| i.index), Some(2));
         assert_eq!(fill(&doc, "D1").as_deref(), Some("#00b050"));
         assert_eq!(fill(&doc, "D2"), None);
         assert_eq!(fill(&doc, "D4").as_deref(), Some("#ff0000"));
@@ -1768,6 +1787,19 @@ pub(crate) mod tests {
         assert_eq!(look("C1").icon.unwrap().index, 2);
         assert_eq!(look("C3").icon.unwrap().index, 1);
         assert_eq!(look("C4").icon.unwrap().index, 0);
+    }
+
+    /// A custom set's `cfIcon`s are each band's own icon, and `NoIcons` is none.
+    #[test]
+    fn custom_icon_sets_show_the_icon_picked_for_each_band() {
+        let rules = format!(
+            r#"<extLst><ext uri="{{78C0D931-6437-407d-A8EE-F0AAD7539E65}}" {X14}><x14:conditionalFormattings><x14:conditionalFormatting><x14:cfRule type="iconSet" priority="1" id="{{A}}"><x14:iconSet iconSet="3Arrows" custom="1"><x14:cfvo type="num"><xm:f>0</xm:f></x14:cfvo><x14:cfvo type="num"><xm:f>1</xm:f></x14:cfvo><x14:cfvo type="num"><xm:f>2</xm:f></x14:cfvo><x14:cfIcon iconSet="3Flags" iconId="0"/><x14:cfIcon iconSet="NoIcons" iconId="0"/><x14:cfIcon iconSet="5Quarters" iconId="3"/></x14:iconSet></x14:cfRule><xm:sqref>A1:C1</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>"#
+        );
+        let doc = book(&row(1, &[n("A1", 0.0), n("B1", 1.0), n("C1", 2.0)]), &rules, "", "");
+        let read = Rules::read(&doc, 0, None);
+        let icons = ["A1", "B1", "C1"].map(|at| read.look(&doc, CellRef::parse(at).unwrap()).unwrap().icon);
+        let icon = |set: &str, index| Some(Icon { set: set.into(), index });
+        assert_eq!(icons, [icon("3Flags", 0), None, icon("5Quarters", 3)]);
     }
 
     #[test]
