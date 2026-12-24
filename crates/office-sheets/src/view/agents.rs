@@ -1098,7 +1098,7 @@ impl Walk {
     fn back_sheet(&self, id: Id, sheet: usize, a: &Sheet, b: &Sheet, out: &mut Vec<CStep>) {
         if !self.shifts(id).is_empty() || self.replaced.contains(&id) {
             if !same_sheet(a, b) {
-                let shifts: Vec<Shift> = self.shifts(id).iter().map(|s| Shift { sheet, ..*s }).collect();
+                let shifts: Vec<Shift> = self.shifts(id).iter().map(|s| Shift { sheet, with: 0, ..*s }).collect();
                 let moved = (!self.unclear).then(|| super::collab::lines_back(&shifts));
                 out.push(CStep::Sheet { sheet, before: Box::new(a.clone()), after: Box::new(b.clone()), shift: None, moved });
             }
