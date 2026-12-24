@@ -62,3 +62,53 @@ fn pieces(gaps: Option<&mut Vec<(f64, f64)>>, (from, to): (f64, f64), mut draw: 
         draw(at, to);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use office_core::model::CellRef;
+    use office_engine::measure::FixedMeasurer;
+
+    use super::super::*;
+    use super::COLOR;
+
+    type Line = (f64, f64, f64, f64);
+
+    fn lines(v: &mut SheetsView) -> Vec<Line> {
+        let items = v.paint(&mut FixedMeasurer::default(), 0, 0, 5, 0, 4).items;
+        let line = |i: &Item| match i {
+            Item::Line { x1, y1, x2, y2, color, .. } if color == COLOR => Some((*x1, *y1, *x2, *y2)),
+            _ => None,
+        };
+        items.iter().filter_map(line).collect()
+    }
+
+    #[test]
+    fn no_gridline_runs_through_a_merged_cell() {
+        let mut v = SheetsView::blank(Kind::Sheets);
+        let whole = lines(&mut v);
+        assert_eq!(whole.len(), 5 + 6);
+        // B2:C4, in columns 64 wide and rows 20 high, and one that starts outside what's drawn.
+        v.toggle_merge(0, Range::parse("B2:C4").unwrap());
+        v.toggle_merge(0, Range::parse("D5:F8").unwrap());
+        for rtl in [false, true] {
+            if rtl {
+                super::super::shape_tests::mirror(&mut v);
+            }
+            let grid = v.grid(0).clone();
+            assert_eq!(grid.rtl, rtl);
+            let inside = |(x1, y1, x2, y2): &Line| {
+                let boxes = [(1, 3, 1, 4), (3, 6, 4, 8)].map(|(c0, c1, r0, r1)| (grid.across(c0, c1), (grid.y(r0), grid.y(r1))));
+                boxes
+                    .iter()
+                    .any(|((l, r), (t, b))| x1.max(*l) < x2.min(*r) && y1 > t && y1 < b || y1.max(*t) < y2.min(*b) && x1 > l && x1 < r)
+            };
+            let drawn = lines(&mut v);
+            assert!(!drawn.iter().any(inside), "{drawn:?}");
+            // The rest is still there: one line down and two across are gone from the first, and from
+            // the other the ends of the two at the edge of what's drawn.
+            let long = |lines: &[Line]| lines.iter().map(|(x1, y1, x2, y2)| x2 - x1 + y2 - y1).sum::<f64>();
+            assert_eq!(long(&whole) - long(&drawn), 60.0 + 2.0 * 128.0 + 20.0 + 64.0);
+        }
+        assert_eq!(v.sheets()[0].merges[0].start, CellRef::new(1, 1));
+    }
+}
