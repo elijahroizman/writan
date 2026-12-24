@@ -214,15 +214,19 @@ impl Pieces {
     /// `from`. Gives after how many it did.
     fn swap(&mut self, at: Option<usize>, from: &[Element], to: &[Element]) -> Option<usize> {
         let from: Vec<String> = from.iter().map(Element::to_xml_string).collect();
-        if from.is_empty() && to.is_empty() || !from.iter().all(|t| self.find(t).is_some()) {
+        if from.is_empty() && to.is_empty() {
             return None;
         }
-        let mut place = None;
+        let mut taken = Vec::new();
         for text in &from {
-            let (slot, i) = self.find(text)?;
-            self.slots[slot].remove(i);
-            place = place.or(Some((slot, i))).min(Some((slot, i)));
+            let Some((slot, i)) = self.find(text) else {
+                // Two alike, of which one is left: neither goes.
+                taken.into_iter().rev().for_each(|(slot, i, e): (usize, usize, _)| self.slots[slot].insert(i, e));
+                return None;
+            };
+            taken.push((slot, i, self.slots[slot].remove(i)));
         }
+        let place = taken.iter().map(|(slot, i, _)| (*slot, *i)).min();
         let (slot, i) = place.unwrap_or_else(|| {
             let mut left = at.unwrap_or(usize::MAX);
             let there = self.slots.iter().position(|s| {
