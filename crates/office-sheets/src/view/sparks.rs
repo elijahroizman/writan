@@ -324,7 +324,7 @@ impl Sparks {
         let mut shapes: Vec<(&str, String)> = Vec::new();
         let mut line = String::new();
         if self.kind == Kind::Line {
-            let x = |p: &Point| pad + if room > 1.0 { iw * p.at / (room - 1.0) } else { iw / 2.0 };
+            let x = |p: &Point| pad + if room > 1.0 { iw * (p.at / (room - 1.0)) } else { iw / 2.0 };
             for (i, p) in points.iter().enumerate() {
                 let _ = write!(line, "{}{} {}", if p.joined && i > 0 { 'L' } else { 'M' }, r(x(p)), r(y(p.v)));
                 if let Some(color) = self.mark(i, &points, own).or(self.markers.as_deref()) {
