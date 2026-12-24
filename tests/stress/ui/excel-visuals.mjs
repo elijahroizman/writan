@@ -1,6 +1,21 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import JSZip from 'jszip'
 import { launch, start, open, check, done, TMP } from './harness.mjs'
 const { browser, page, logs } = await launch()
+
+/** Saves the open workbook with some of a part's markup changed, as another app might write it, and gives its path. */
+async function rewritten(part, from, to) {
+  const zip = await JSZip.loadAsync(Buffer.from(await page.evaluate(async () => Array.from(await window.__sheets.save()))))
+  const xml = await zip.file(part).async('string')
+  if (!xml.includes(from)) throw Error(`${from} isn't in ${part}`)
+  zip.file(part, xml.replace(from, to))
+  const path = join(TMP, 'excel-visuals', `${part.split('/').at(-1)}.xlsx`)
+  mkdirSync(join(TMP, 'excel-visuals'), { recursive: true })
+  writeFileSync(path, await zip.generateAsync({ type: 'nodebuffer' }))
+  return path
+}
+
 try {
   await start(page)
   await open(page, resolve(import.meta.dirname, '../samples/S2-xlsx-cf-validation-picture.xlsx'))
@@ -76,6 +91,26 @@ try {
   await scrollToRow(0)
   await cell('merged').waitFor()
   check('scrolling back removes the outgoing row and restores the label once', await cell('below').count() === 0 && await cell('label <b> & text').count() === 1)
+
+  // From a file: a label with a raised footnote mark.
+  await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('xlsx'))
+  await input(0, 0, 'x')
+  await open(page, await rewritten('xl/worksheets/sheet1.xml', '</sheetData>', '<row r="9"><c r="A9" t="inlineStr"><is><r><t>Total assets</t></r><r><rPr><vertAlign val="superscript"/></rPr><t>2</t></r></is></c></row></sheetData>'))
+  await page.waitForFunction(() => JSON.parse(window.__sheets.doc.cell(0, 8, 0)).display === 'Total assets2')
+  const parts = () => view.locator('.sg-cells > *', { hasText: /2$/ }).last().locator('span').allTextContents()
+  const pick = () => run({ cmd: 'select', anchor: [8, 0], focus: [8, 0] })
+  await pick()
+  await view.locator('.sg-input').focus()
+  for (const key of ['F2', 'End', 'ArrowLeft', 'Shift+Home']) await page.keyboard.press(key)
+  await page.keyboard.type('Net income')
+  await page.keyboard.press('Enter')
+  check('a footnote mark stays when the label before it is replaced', (await parts()).join('|') === 'Net income|2', (await parts()).join('|'))
+  await pick()
+  await view.locator('.formula-input').click()
+  await page.keyboard.press('ControlOrMeta+A')
+  await page.keyboard.type('57.52')
+  await page.keyboard.press('Enter')
+  check('replacing it all leaves what was typed', (await parts()).join('|') === '57.52', (await parts()).join('|'))
 
   // Charts: a scatter chart's years fill its width, and a bar chart starts at the bottom, as in Excel.
   await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('xlsx'))
