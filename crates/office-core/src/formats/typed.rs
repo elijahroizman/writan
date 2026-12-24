@@ -54,29 +54,49 @@ pub fn parse_number(s: &str) -> Option<f64> {
         Some(x) => (x, true),
         None => (t, false),
     };
-    if t.is_empty()
-        || !t.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | 'e' | 'E' | '+' | '-') || SPACES.contains(&c))
-        || !t.chars().next()?.is_ascii_digit() && !t.starts_with('.')
-    {
+    // Every CSV field that could be a number comes through here, so this reads bytes, and decodes only
+    // the characters that could be a space.
+    let bytes = t.as_bytes();
+    if !bytes.first().is_some_and(|&b| b.is_ascii_digit() || b == b'.') {
         return None;
     }
-    // Thousands separators, one kind, only between groups of three in the integer part.
-    let (int, frac) = t.split_once('.').unwrap_or((t, ""));
-    let n: f64 = match int.chars().find(|&c| c == ',' || SPACES.contains(&c)) {
+    let (mut sep, mut point, mut at) = (None, None, 0);
+    while let Some(&b) = bytes.get(at) {
+        match b {
+            b'0'..=b'9' | b'e' | b'E' | b'+' | b'-' => at += 1,
+            b'.' => {
+                point.get_or_insert(at);
+                at += 1;
+            }
+            // Thousands separators, one kind, only in the integer part.
+            _ => {
+                let c = t[at..].chars().next()?;
+                if (c != ',' && !SPACES.contains(&c)) || point.is_some() || sep.is_some_and(|s| s != c) {
+                    return None;
+                }
+                sep = Some(c);
+                at += c.len_utf8();
+            }
+        }
+    }
+    let n: f64 = match sep {
         Some(sep) => {
-            let mut groups = int.split(sep);
-            let first = groups.next()?;
-            let grouped = first.len() <= 3 && groups.all(|g| g.len() == 3) && int.chars().all(|c| c == sep || c.is_ascii_digit());
-            if !grouped || first.is_empty() || frac.contains(|c: char| c == ',' || SPACES.contains(&c)) || t.len() > 64 {
+            let (int, frac) = t.split_at(point.unwrap_or(t.len()));
+            if t.len() > 64 {
                 return None;
             }
             let mut digits = [0u8; 64];
             let mut len = 0;
-            for c in t.chars().filter(|&c| c != sep) {
-                digits[len] = c as u8;
-                len += 1;
+            // Up to three digits, then groups of three.
+            for (i, group) in int.split(sep).enumerate() {
+                if group.len() > 3 || (i > 0 && group.len() != 3) || !group.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                digits[len..len + group.len()].copy_from_slice(group.as_bytes());
+                len += group.len();
             }
-            std::str::from_utf8(&digits[..len]).ok()?.parse().ok()?
+            digits[len..len + frac.len()].copy_from_slice(frac.as_bytes());
+            std::str::from_utf8(&digits[..len + frac.len()]).ok()?.parse().ok()?
         }
         None => t.parse().ok()?,
     };
@@ -161,10 +181,10 @@ pub fn parse(s: &str, system: DateSystem) -> Option<(f64, Option<&'static str>)>
 pub fn looks_like_an_id(s: &str) -> bool {
     let t = s.trim();
     let digits = t.trim_start_matches(['(', '-', '+', '$', '€', '£']);
-    let leading_zero =
-        digits.starts_with('0') && digits.chars().nth(1).is_some_and(|c| c.is_ascii_digit() || c == ',' || SPACES.contains(&c));
-    let mantissa = digits.split(['e', 'E']).next().unwrap_or("");
-    let significant = mantissa.trim_start_matches(['0', '.', ',']).chars().filter(char::is_ascii_digit).count();
+    let after_zero = digits.strip_prefix('0').and_then(|rest| rest.chars().next());
+    let leading_zero = after_zero.is_some_and(|c| c.is_ascii_digit() || c == ',' || SPACES.contains(&c));
+    let mantissa = digits.bytes().take_while(|b| !matches!(b, b'e' | b'E'));
+    let significant = mantissa.skip_while(|b| matches!(b, b'0' | b'.' | b',')).filter(u8::is_ascii_digit).count();
     let phone = t.starts_with('+') && !t.contains(['.', ',']) && significant >= 8;
     leading_zero || significant > 15 || phone
 }
