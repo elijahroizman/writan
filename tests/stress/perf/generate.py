@@ -1224,7 +1224,7 @@ with open(os.path.join(out, "formula-workbook.xlsx"), "wb") as f:
     f.write(build_formula_workbook())
 
 
-def build_excel_workbook(pane='', product=None, num_rows=5000, accounting=False, shapes=False):
+def build_excel_workbook(pane='', product=None, num_rows=5000, accounting=False, names=False, shapes=False):
     """A sales list the way Excel saves one: every row has spans and x14ac:dyDescent, some a
     height or a style, the text (about 9,000 strings) is in a shared string table with rich and
     phonetic entries, and a shared formula fills a column."""
@@ -1316,6 +1316,9 @@ def build_excel_workbook(pane='', product=None, num_rows=5000, accounting=False,
         '<xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>'
         '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'
     )
+    defined = "" if not names else "<definedNames>" + "".join(
+        f'<definedName name="{h}">Sales!${chr(65 + i)}$2:${chr(65 + i)}${num_rows + 1}</definedName>' for i, h in enumerate(header)
+    ) + "</definedNames>"
     return zipped([
         ("[Content_Types].xml", types([
             ("/xl/workbook.xml", main_ct), ("/xl/worksheets/sheet1.xml", sheet_ct),
@@ -1324,7 +1327,7 @@ def build_excel_workbook(pane='', product=None, num_rows=5000, accounting=False,
                ("/xl/drawings/vmlDrawing1.vml", "application/vnd.openxmlformats-officedocument.vmlDrawing")] if shapes else []),
         ])),
         ("_rels/.rels", rels([("rId1", OD, "xl/workbook.xml")])),
-        ("xl/workbook.xml", f'{DECL}<workbook xmlns="{X}" xmlns:r="{R}"><sheets><sheet name="Sales" sheetId="1" r:id="rId1"/></sheets></workbook>'),
+        ("xl/workbook.xml", f'{DECL}<workbook xmlns="{X}" xmlns:r="{R}"><sheets><sheet name="Sales" sheetId="1" r:id="rId1"/></sheets>{defined}</workbook>'),
         ("xl/_rels/workbook.xml.rels", rels([
             ("rId1", rel + "worksheet", "worksheets/sheet1.xml"),
             ("rId2", rel + "sharedStrings", "sharedStrings.xml"),
@@ -1390,6 +1393,9 @@ with open(os.path.join(out, "accounting-sheet.xlsx"), "wb") as f:
 # The same with text boxes, check boxes and merged cells beside the list.
 with open(os.path.join(out, "shapes-sheet.xlsx"), "wb") as f:
     f.write(build_excel_workbook(shapes=True))
+# Filtered to one product, with a name for each column: its 100 shown rows are 100 separate runs.
+with open(os.path.join(out, "shared-list.xlsx"), "wb") as f:
+    f.write(build_excel_workbook(product=7, num_rows=4000, names=True))
 
 
 # ---------------------------------------------------------------------------
