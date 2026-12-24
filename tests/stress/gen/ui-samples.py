@@ -401,4 +401,32 @@ def excel_visuals():
 
 excel_visuals()
 
+
+# A chart on a date axis puts its points at their dates, wherever their rows are.
+def date_axis():
+    from datetime import date
+    from openpyxl.chart import LineChart, Reference
+    from openpyxl.chart.axis import DateAxis
+    wb = Workbook()
+    ws = wb.active
+    ws.title = 'Weights'
+    ws.append(['Day', 'Weight'])
+    for row in [(date(2024, 12, 2), 41), (date(2024, 6, 3), 30), (date(2024, 1, 15), 12), (date(2024, 1, 1), 10)]:
+        ws.append(row)
+    chart = LineChart()
+    chart.title = 'Weight'
+    chart.width, chart.height = 15, 8
+    chart.add_data(Reference(ws, min_col=2, min_row=1, max_row=5), titles_from_data=True)
+    chart.set_categories(Reference(ws, min_col=1, min_row=2, max_row=5))
+    chart.series[0].marker.symbol = 'circle'
+    chart.x_axis = DateAxis(crossAx=100, baseTimeUnit='days', majorUnit=3, majorTimeUnit='months')
+    chart.x_axis.number_format = 'd mmm yy'
+    chart.x_axis.delete = chart.y_axis.delete = False
+    chart.y_axis.crossAx = 500
+    ws.add_chart(chart, 'D1')
+    wb.save(out('S2-xlsx-date-axis.xlsx'))
+
+
+date_axis()
+
 print('wrote', len(os.listdir(OUT)), 'files to', os.path.abspath(OUT))
