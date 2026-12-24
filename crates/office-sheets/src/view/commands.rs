@@ -437,7 +437,7 @@ impl SheetsView {
         others: bool,
         f: impl FnOnce(&mut SheetsView),
     ) -> Vec<CStep> {
-        let filters = if n < 0 { self.table_filters(sheet) } else { Vec::new() };
+        let filters = if n < 0 { self.active_filters(sheet) } else { Vec::new() };
         f(self);
         let mut steps = shift_tables(&mut self.doc, sheet, name, axis, at, n);
         self.release_rows(sheet, filters, matches!(axis, Axis::Row), at, n);
