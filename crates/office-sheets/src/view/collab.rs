@@ -311,6 +311,28 @@ fn main_first(steps: &mut [CStep]) {
     }
 }
 
+/// Some of the steps that go with rows or columns in `steps` may have had nothing left to do, and aren't
+/// `done`: those don't count any more, or the ones after would be taken for them.
+fn count_with(done: &mut [CStep], steps: &[CStep]) {
+    let with = |s: &CStep| match s {
+        CStep::Sheet { shift: Some(s), .. } | CStep::Book { shift: Some(s), .. } => usize::try_from(s.with).unwrap_or(0),
+        _ => 0,
+    };
+    let same = |a: &CStep, b: &CStep| match (a, b) {
+        (CStep::Part { name: a, .. }, CStep::Part { name: b, .. }) => a == b,
+        _ => same_place(a, b),
+    };
+    for i in 0..done.len() {
+        let Some(at) = steps.iter().position(|s| with(s) > 0 && same(s, &done[i])) else { continue };
+        let there = |s: &&CStep| done[i + 1..].iter().any(|d| same(s, d));
+        let left = steps[at + 1..].iter().take(with(&steps[at])).filter(there).count() as i32;
+        if let CStep::Sheet { shift: Some(s), moved, .. } | CStep::Book { shift: Some(s), moved, .. } = &mut done[i] {
+            s.with = left;
+            *moved = Some(vec![*s]);
+        }
+    }
+}
+
 /// How many steps go with all of `lines`.
 fn with_all(lines: &[Shift]) -> i64 {
     lines.iter().map(|s| i64::from(s.with)).sum()
@@ -653,6 +675,7 @@ impl SheetsView {
         let (mut done, mut stays) = (Vec::new(), true);
         if !mixed || self.refit(&mut steps, made, whole) {
             collab::Replayed { done, stays } = collab::replay(self, &steps, whole);
+            count_with(&mut done, &steps);
         }
         // Reject undoing or redoing a sheet rename if another peer introduced a reference to the
         // sheet's old name that this history entry did not rewrite.
@@ -1536,9 +1559,10 @@ impl SheetsView {
     fn take_sheet(&mut self, step: &Value, since: &[(bool, &CStep)]) -> Option<CStep> {
         let others: Vec<&CStep> = since.iter().filter(|(own, _)| !own).map(|(_, s)| *s).collect();
         let from = step["sheet"].as_u64()? as usize;
-        if let Some(shift) = sent_shift(step).filter(|_| !others.is_empty() || step["after"].is_null()) {
-            let live = std::slice::from_ref(self.sheets().get(shift.sheet)?);
-            return (!others.is_empty() || self.checks(live, step)).then(|| self.take_shift(vec![shift], step, false, since))?;
+        if let Some(shift) = sent_shift(step) {
+            if !others.is_empty() || step["after"].is_null() && self.checks(self.sheets().get(from..=from)?, step) {
+                return self.take_shift(vec![shift], step, false, since);
+            }
         }
         let index = self.map_sheet(from, &others)?;
         let before = self.sheets().get(index)?.clone();
@@ -2267,7 +2291,12 @@ fn moved_sheets(sheets: Vec<Sheet>, s: Shift, book: bool) -> Vec<Sheet> {
 fn only_moves(before: &[Sheet], after: &[Sheet], s: Shift, book: bool) -> bool {
     s.with >= 0
         && before.len() == after.len()
-        && moved_sheets(before.to_vec(), s, book).iter().zip(after).all(|(a, b)| super::agents::same_sheet(a, b))
+        && moved_sheets(before.to_vec(), s, book).iter().zip(after).all(|(a, b)| {
+            // Empty rows and cells too, as they're in what's checked before the next change.
+            let places =
+                |s: &Sheet| s.rows.iter().map(|r| (r.index, r.cells.iter().map(|c| c.col).collect())).collect::<Vec<(u32, Vec<u32>)>>();
+            super::agents::same_sheet(a, b) && places(a) == places(b)
+        })
 }
 
 /// Someone's rows or columns that moved nothing in the sheet called `name` as a step in the history has
@@ -4976,8 +5005,8 @@ mod tests {
                 let mut crashed = SheetsView::open(&alone.save().unwrap(), "x").unwrap();
                 alone.recovery_start();
                 let shift = |v: &mut SheetsView| if rows { v.shift_rows(0, at, n) } else { v.shift_cols(0, at, n) };
-                let changes: [(&str, &dyn Fn(&mut SheetsView)); 3] =
-                    [("made", &shift), ("undone", &|v| assert!(v.undo())), ("redone", &|v| assert!(v.redo()))];
+                type Change<'a> = (&'a str, &'a dyn Fn(&mut SheetsView));
+                let changes: [Change; 3] = [("made", &shift), ("undone", &|v| assert!(v.undo())), ("redone", &|v| assert!(v.redo()))];
                 for (how, change) in changes {
                     let what = format!("{kind}, rows {rows}, {n} at {at}, {how}");
                     change(&mut room.views[0]);
@@ -4997,6 +5026,90 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Rows go in on their sheet when someone deletes one before it at the same time.
+    #[test]
+    fn rows_go_in_as_someone_deletes_a_sheet_before() {
+        let mut room = Room::new(&book(), 2);
+        room.views[0].add_sheet();
+        set_on(&mut room, 0, 1, "A1", "first");
+        room.sync();
+        room.views[1].delete_sheet(0);
+        room.views[0].shift_rows(1, 0, 1);
+        room.send(1);
+        room.send(0);
+        room.sync();
+        room.agree();
+        assert_eq!((says(&room.views[1], "A1"), says(&room.views[1], "A2")), ("".into(), "first".into()));
+        assert_eq!(room.views[0].collab_lost(), json!([]));
+    }
+
+    /// An undo that waits for this copy's own change to come back stays just as it is.
+    #[test]
+    fn what_follows_an_undo_that_waits_stays() {
+        // Heights as a file has them, whose markup says which row it is.
+        let mut v = SheetsView::open(&book(), "x").unwrap();
+        v.set_input(0, at("A6"), "sixth");
+        v.set_row_height(0, 5, Some(40.0));
+        let mut room = Room::new(&v.save().unwrap(), 2);
+        room.views[0].shift_rows(0, 1, 2);
+        room.views[0].set_input(0, at("C1"), "typed");
+        room.sync();
+        assert!(room.views[0].undo());
+        room.send(0);
+        assert!(room.views[0].undo());
+        room.views[0].collab_stage();
+        room.views[0].set_row_height(0, 5, Some(60.0));
+        let made = room.normalized(0);
+        room.sync();
+        assert_eq!(room.agree(), made);
+        assert_eq!(room.views[0].collab_lost(), json!([]));
+    }
+
+    /// A crash log follows rows and columns past an undo, with empty rows in the file, and when some of what
+    /// went with them is gone.
+    #[test]
+    fn a_crash_log_follows_rows_put_in_again() {
+        let mut pkg = Package::read(&book()).unwrap();
+        let sheet = String::from_utf8(pkg.part("xl/worksheets/sheet1.xml").unwrap().to_vec()).unwrap();
+        let sheet = sheet.replacen("</sheetData>", r#"<row r="30"/><row r="31"><c r="C31"/></row></sheetData>"#, 1);
+        pkg.replace("xl/worksheets/sheet1.xml", sheet.into_bytes()).unwrap();
+        let bytes = pkg.to_bytes().unwrap();
+        let (mut v, mut crashed) = (SheetsView::open(&bytes, "x").unwrap(), SheetsView::open(&bytes, "x").unwrap());
+        let mut log = |v: &mut SheetsView| {
+            let collab::JournalTake::Delta(log) = v.recovery_take() else { panic!("a log") };
+            assert!(crashed.recovery_apply(&log));
+            assert_eq!(json!(crashed.sent_sheets(crashed.sheets())), json!(v.sent_sheets(v.sheets())));
+        };
+        v.recovery_start();
+        v.shift_cols(0, 0, 1);
+        log(&mut v);
+        assert!(v.undo());
+        log(&mut v);
+        v.shift_cols(0, 0, 1);
+        log(&mut v);
+
+        let mut room = named_items(2);
+        room.views[0].rewrite_names(|_, _| "1".into());
+        let mut room = Room::new(&room.views[0].save().unwrap(), 2);
+        set_on(&mut room, 0, 1, "A3", "=Sheet1!A5");
+        room.sync();
+        room.views[0].shift_rows(0, 1, 1);
+        room.sync();
+        room.views[1].shift_rows(1, 2, -1);
+        room.sync();
+        let v = &mut room.views[0];
+        v.collab_stop();
+        let mut crashed = SheetsView::open(&v.save().unwrap(), "x").unwrap();
+        v.recovery_start();
+        assert!(v.undo());
+        v.set_input(1, at("B1"), "typed");
+        v.set_input(1, at("B2"), "more");
+        let collab::JournalTake::Delta(log) = v.recovery_take() else { panic!("a log") };
+        assert!(crashed.recovery_apply(&log));
+        assert_eq!(crashed.cell_info(1, at("B1")).input, "typed");
+        assert_eq!(crashed.cell_info(1, at("B2")).input, "more");
     }
 
     /// Undoing the deletion of all a sheet had, or all that someone's rows or columns since would have

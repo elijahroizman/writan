@@ -52,7 +52,8 @@ pub trait Shared {
     fn trail(&mut self) -> &mut Option<Trail<Self::Step>>;
     /// A step as sent: where it applies, the fingerprint of what it replaced, the new content.
     fn send_step(&self, step: &Self::Step) -> Value;
-    /// A step made here that still waits to be sent, for [`Self::take_step`] here past what just arrived.
+    /// A step made here that still waits to be sent, for [`Self::take_step`] here past something of another
+    /// copy's that just arrived.
     fn again(&self, step: &Self::Step) -> Value {
         self.send_step(step)
     }
@@ -919,7 +920,9 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 }
                 // Its extra too, which was undone with it (a setting turned back on, say).
                 None => old.as_ref().and_then(|steps| {
-                    let body = json!({ "steps": steps.iter().map(|s| v.again(s)).collect::<Vec<_>>(), "extra": p.extra.clone(), "undo": p.undoes.is_some() });
+                    let alone = moved.is_empty() && returned.is_empty() && dropped.is_none();
+                    let send = |s: &V::Step| if alone { v.send_step(s) } else { v.again(s) };
+                    let body = json!({ "steps": steps.iter().map(send).collect::<Vec<_>>(), "extra": p.extra.clone(), "undo": p.undoes.is_some() });
                     let gone = dropped.as_deref().unwrap_or_default();
                     let mut past: Vec<(bool, &V::Step)> = Vec::new();
                     for (own, steps) in [(false, gone), (false, &moved), (false, &returned), (true, &earlier)] {
