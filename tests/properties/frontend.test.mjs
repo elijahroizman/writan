@@ -1248,11 +1248,13 @@ test('a gradient that fills a line is ink on a dark page, a shape’s is a fill'
   )
   // Effects, as crates/office-engine/src/html.rs has them in its test.
   const at = { t: 'group', x: 0, y: 0, w: 9, h: 9 }
+  const { colored } = host
+  host.colored = (_, text) => text.split(/(😀)/)
   const effects = itemsHtml(
     [
       { ...at, tint: '#abcdef', blur: 2.5, m: [1.02, 0, 0, 1, 3, 4], items: [
         { t: 'path', x: 0, y: 0, d: 'M0 0L9 9', fill: '#000' },
-        { t: 'text', x: 0, y: 239.1, w: 10, s: 1, text: 'cast' },
+        { t: 'text', x: 0, y: 239.1, w: 10, s: 1, text: 'cast😀' },
         { t: 'image', x: 1, y: 2, w: 80, h: 50, media: 'm1', crop: [0.2, 0, 0, 0] },
       ] },
       { ...at, x: 1, tint: '#abcdef', blur: 2.5, alpha: 0.4, m: [1, 0, 0, 1, 3, 4], items: [
@@ -1260,15 +1262,16 @@ test('a gradient that fills a line is ink on a dark page, a shape’s is a fill'
         { t: 'path', x: 1, y: 2, d: 'M0 0', stroke: '#111', sw: 1.5, dash: 'dash' },
       ] },
       { ...at, x: 2, w: 90, h: 40.5, tint: '#abcdef', blur: 1.78, alpha: 0.4, round: [0.67, 8.67, 6.67], m: [1.02, 0, 0, 1, 3, 4], items: [] },
-      { ...at, w: 90, h: 40, ink: ['linear-gradient(90deg,#fff 10%,#000 90%)', 9], items: [{ t: 'text', x: 9, y: 29.1, w: 10, s: 1, text: 'ink' }] },
+      { ...at, w: 90, h: 40, ink: ['linear-gradient(90deg,#fff 10%,#000 90%)', 9], items: [{ t: 'text', x: 9, y: 29.1, w: 10, s: 1, text: 'in😀&k' }] },
       { ...at, w: 90, h: 40, ink: ['#f00', 9], behind: 'rgba(0, 0, 255, 0.5)', path: 'M0 0H1V1H0Z', tile: 32, items: [{ t: 'text', x: 12, y: 29.1, w: 10, s: 1, text: 'dots' }] },
       { ...at, path: 'M0 0H1V1H0Z', tile: 8, items: [] },
       { ...at, fade: [0, 0, 0.5, 0.35, 0], items: [] },
       { ...at, path: 'M0 0L9 9Z', soft: 8, items: [] },
     ],
-    { prefix: 'w0_', top: (_, y) => (y > 99 ? 229.86 : 19.87) },
+    { prefix: 'w0_', top: (_, y) => (y > 99 ? 229.86 : 19.87), style: () => ({ style: { font: '10px A' } }) },
     () => 'blob:ok',
   )
+  host.colored = colored
   const rust = readText(new URL('../../crates/office-engine/src/html.rs', import.meta.url), 'utf8')
   const wanted = (name) => [...new RegExp(`const ${name}: &str = concat!\\(([^]*?)\\n    \\);`).exec(rust)[1].matchAll(/"((?:[^"\\]|\\.)*)",/g)].map((m) => m[1].replaceAll('\\"', '"')).join('')
   assert.equal(effects, wanted('EFFECTS'))

@@ -67,6 +67,10 @@ pub trait Measurer {
     fn monotonic_ascii(&self) -> bool {
         false
     }
+    /// `text` in parts: every second one is emoji that `font` shows in colors of their own.
+    fn colored(&mut self, _font: &Font, text: &str) -> Vec<String> {
+        vec![text.to_string()]
+    }
     /// Whether the page draws a box's own shadow fast. WebKit doesn't.
     fn box_shadows(&self) -> bool {
         true
