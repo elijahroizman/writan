@@ -98,7 +98,7 @@ fn indexed_summaries_keep_excels_results_only_when_reading_kept_cells() {
 
 #[test]
 fn a_name_after_its_sheets_name() {
-    let rows = r#"<row r="1"><c r="A1"><v>3</v></c><c r="B1"><f>Other!Rate+A1</f></c><c r="C1"><f>Rate</f></c><c r="D1"><f>SUM(Other!All,'data'!all)</f></c><c r="E1"><f>Other!Data</f></c><c r="F1"><f>Gone!Rate</f></c><c r="G1"><f>Data!Loop</f></c><c r="H1"><f>Other!Far*2</f><v>42</v></c><c r="I1"><f>ROWS(INDIRECT("Other!All"))</f></c></row>"#;
+    let rows = r#"<row r="1"><c r="A1"><v>3</v></c><c r="B1"><f>Other!Rate+A1</f></c><c r="C1"><f>Rate</f></c><c r="D1"><f>SUM(Other!All,'data'!all)</f></c><c r="E1"><f>Other!Data</f></c><c r="F1"><f>Gone!Rate</f></c><c r="G1"><f>Data!Loop</f></c><c r="H1"><f>Other!Far*2</f><v>42</v></c><c r="I1"><f>ROWS(INDIRECT("Other!All"))</f></c><c r="J1"><f>'[1]Price List'!Rate*2</f><v>43</v></c></row>"#;
     let names = r#"</sheets><definedNames><definedName name="Rate">0.5</definedName><definedName name="Rate" localSheetId="1">Other!$A$1</definedName><definedName name="All">Other!$A$1:$A$2</definedName><definedName name="Loop">Data!Loop+1</definedName><definedName name="Far">[1]Sheet1!$A$1</definedName></definedNames>"#;
     let mut doc = workbook_with(|part, text| match part {
         "xl/worksheets/sheet2.xml" => fill(text, r#"<row r="1"><c r="A1"><v>100</v></c></row><row r="2"><c r="A2"><v>20</v></c></row>"#),
@@ -116,6 +116,7 @@ fn a_name_after_its_sheets_name() {
         ("G1", error("#REF!")),
         // In another workbook, so Excel's result stays.
         ("H1", Value::Number(42.0)),
+        ("J1", Value::Number(43.0)),
         ("I1", Value::Number(2.0)),
     ] {
         assert_eq!(value(&doc, 0, cell), expected, "{cell}");

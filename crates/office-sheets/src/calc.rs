@@ -1202,6 +1202,8 @@ fn extract_deps(expr: &Expr, key: CellKey, sheet_names: &FxHashMap<String, usize
             Expr::Ref(r) => add_reference(&mut out, r),
             Expr::Name(on, n) => {
                 let home = match on {
+                    // Another workbook: nothing here changes it.
+                    Some(on) if on.starts_with('[') => continue,
                     Some(on) => sheet_names.get(&on.to_ascii_lowercase()).copied(),
                     None => Some(current_sheet),
                 };
