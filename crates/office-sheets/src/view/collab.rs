@@ -32,7 +32,8 @@ use office_engine::trail::Trail;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::commands::{adjust_formula_on, put_cell, CellChange};
+use super::charts::RefMove;
+use super::commands::{adjust_formula_on, put_cell, CellChange, SheetRename};
 use super::{CStep, Lines, SheetSel, SheetsView, Shift};
 use crate::CellFormat;
 
@@ -75,6 +76,10 @@ impl CStep {
                 stale: *stale,
             },
             CStep::Charts { sheet, before, after } => CStep::Charts { sheet: *sheet, before: after.clone(), after: before.clone() },
+            CStep::ChartRefs { sheet, moves } => {
+                let back = |m: &RefMove| RefMove { from: m.to.clone(), to: m.from.clone(), ..*m };
+                CStep::ChartRefs { sheet: *sheet, moves: moves.iter().map(back).collect() }
+            }
             CStep::Names { before, after } => CStep::Names { before: after.clone(), after: before.clone() },
             CStep::Part { name, before, after } => CStep::Part { name: name.clone(), before: after.clone(), after: before.clone() },
             CStep::Results(results) => {
@@ -203,6 +208,7 @@ fn step_references_sheet(step: &CStep, sheet_name: &str) -> bool {
         CStep::Part { after, .. } => super::commands::part_bytes_reference_sheet(after, sheet_name),
         CStep::RowOrigin { .. }
         | CStep::Merges { .. }
+        | CStep::ChartRefs { .. }
         | CStep::RemoveSheet { .. }
         | CStep::MoveSheet { .. }
         | CStep::HideSheet { .. }
@@ -224,6 +230,7 @@ fn step_sheet(step: &CStep) -> Option<usize> {
         | CStep::RowOrigin { sheet, .. }
         | CStep::Merges { sheet, .. }
         | CStep::Charts { sheet, .. }
+        | CStep::ChartRefs { sheet, .. }
         | CStep::Sheet { sheet, .. } => Some(*sheet),
         _ => None,
     }
@@ -482,7 +489,7 @@ impl SheetsView {
         }
         // What each cell had here last, by sheet: a later step on a cell is the later word.
         let mut mine: Vec<(usize, CellValues)> = Vec::new();
-        for step in &lost.steps {
+        for step in lost.steps.iter().filter(|s| !matches!(s, CStep::ChartRefs { .. })) {
             let CStep::Cells { sheet, cells } = step else { return None };
             let written = *sheet;
             let sheet = &self.map_sheet(written, &since)?;
@@ -1377,7 +1384,8 @@ impl SheetsView {
         }
         // Reject a concurrent rename if another peer introduced references to `before` that
         // this rename's companion rewrite steps could not know about.
-        if since.iter().any(|s| step_references_sheet(s, &before)) {
+        let follows = |s: &CStep| matches!(s, CStep::ChartRefs { moves, .. } if moves.iter().any(|m| super::commands::formula_references_sheet(&m.to, &before)));
+        if since.iter().any(|s| step_references_sheet(s, &before) || follows(s)) {
             return None;
         }
         let lower = after.to_lowercase();
@@ -1404,6 +1412,11 @@ impl SheetsView {
                 CStep::Cells { cells, .. } => super::commands::put_cells_batch(&mut out, cells, true),
                 CStep::Merges { before, .. } => out.merges.clone_from(before),
                 CStep::Charts { before, .. } => out.charts.clone_from(before),
+                CStep::ChartRefs { moves, .. } => {
+                    for m in moves {
+                        m.apply(&mut out.charts, true);
+                    }
+                }
                 CStep::RowOrigin { row, before, .. } => super::commands::apply_row_origin(&mut out, *row, before.as_ref()),
                 CStep::SheetMeta { before_origin, before_size, .. } => (out.origin, out.size) = (before_origin.clone(), *before_size),
                 CStep::Sheet { before, .. } => out = (**before).clone(),
@@ -1665,6 +1678,18 @@ impl SheetsView {
             *after = take_content(before, &step["after"])?;
             Some(was)
         })
+    }
+
+    /// The references still there follow the cells. The others don't stop what was pasted.
+    fn take_chart_refs(&mut self, step: &Value, since: &[(bool, &CStep)]) -> Option<CStep> {
+        let made = CStep::ChartRefs { sheet: step["sheet"].as_u64()? as usize, moves: serde_json::from_value(step["moves"].clone()).ok()? };
+        let CStep::ChartRefs { sheet, mut moves } = past_all(&self.moves(since), made) else { return None };
+        let charts = self.sheets_mut().get_mut(sheet).map(|s| &mut s.charts);
+        match charts {
+            Some(charts) => moves.retain(|m| m.apply(charts, false)),
+            None => moves.clear(),
+        }
+        Some(CStep::ChartRefs { sheet, moves })
     }
 
     fn take_names(&mut self, step: &Value, since: &[(bool, &CStep)], after: Option<&[Moved]>) -> Option<CStep> {
@@ -2315,6 +2340,16 @@ impl Moved {
                 }
                 *sheet = self.sheet(*sheet);
             }
+            CStep::ChartRefs { sheet, moves } => {
+                for f in moves.iter_mut().flat_map(|m| [&mut m.from, &mut m.to]) {
+                    match &self {
+                        Moved::Cells(s, name) => *f = adjust_formula_on(f, name, false, s.axis(), s.at, s.n),
+                        Moved::Renamed(from, to) => *f = SheetRename::new(from, to).formula(f).unwrap_or_else(|| std::mem::take(f)),
+                        _ => {}
+                    }
+                }
+                *sheet = self.sheet(*sheet);
+            }
             CStep::Names { before, after } => {
                 if let Moved::Cells(s, name) = &self {
                     for names in [before, after] {
@@ -2537,6 +2572,7 @@ impl Shared for SheetsView {
                 "before": fingerprint(before),
                 "after": send_content(before, after),
             }),
+            CStep::ChartRefs { sheet, moves } => json!({ "k": "chartRefs", "sheet": sheet, "moves": moves }),
             CStep::Names { before, after } => json!({
                 "k": "names",
                 "before": fingerprint(&SentNames { names: before.0.iter().map(sent_name).collect(), origin: before.1.clone() }),
@@ -2583,6 +2619,7 @@ impl Shared for SheetsView {
             "sheet" => self.take_sheet(step, all),
             "book" => self.take_book(step, all),
             "charts" => self.take_charts(step, all),
+            "chartRefs" => self.take_chart_refs(step, all),
             "names" => self.take_names(step, all, after),
             "part" => self.take_part(step, all, after),
             _ => None,
@@ -4899,6 +4936,111 @@ mod tests {
             let saved = SheetsView::open(&v.save().unwrap(), "b.xlsx").unwrap();
             let chart = &saved.sheets()[1].charts[chart];
             assert_eq!((chart.title.as_deref(), chart.series[0].values.as_str()), (Some("Mine"), "Sheet1!$A$1:$A$4"));
+        }
+    }
+
+    /// Cells cut and pasted take their chart along, wherever someone put it or whatever they called it
+    /// meanwhile, and go back with it.
+    #[test]
+    fn a_paste_takes_its_chart_along_whatever_someone_does_to_it() {
+        let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
+        for r in 0..4 {
+            v.set_input(0, CellRef::new(r, 0), &format!("{}", r + 1));
+        }
+        v.add_chart(0, Range::parse("A1:A4").unwrap(), office_core::model::ChartKind::Column).unwrap();
+        let bytes = v.save().unwrap();
+        type Theirs = fn(&mut SheetsView);
+        let theirs: [(Theirs, &str); 3] = [
+            (|v| v.move_chart(0, 0, 300.0, 200.0, 400.0, 250.0), "$F$1:$F$4"),
+            (|v| v.shift_rows(0, 0, 1), "$F$2:$F$5"),
+            (|v| v.rename_sheet(0, "Data"), "$F$1:$F$4"),
+        ];
+        for (theirs, plots) in theirs {
+            for first in [0, 1] {
+                let mut room = Room::new(&bytes, 2);
+                let source = Range::parse("A1:A4").unwrap();
+                let (text, clipboard) = room.views[0].copy(0, source, Some("cut"));
+                room.views[0].cut(0, source, "cut".into());
+                room.views[0].paste(0, Range::parse("F1").unwrap(), &text, clipboard);
+                theirs(&mut room.views[1]);
+                room.send(first);
+                room.send(1 - first);
+                room.sync();
+                room.agree();
+                let said = |v: &SheetsView| {
+                    v.sheets()[0]
+                        .charts
+                        .first()
+                        .map_or(String::new(), |c| c.series[0].values.split('!').next_back().unwrap_or("").to_string())
+                };
+                let sum = |v: &SheetsView, col: u32| {
+                    (0..5).filter(|r| v.sheets()[0].value(CellRef::new(*r, col)) != &crate::Value::Empty).count()
+                };
+                for v in &room.views {
+                    assert_eq!((said(v).as_str(), sum(v, 0), sum(v, 5)), (plots, 0, 4), "{first} first: {}", v.collab_lost());
+                }
+                // Changed again since, it all still goes back.
+                room.views[1].move_chart(0, 0, 500.0, 200.0, 400.0, 250.0);
+                room.sync();
+                assert!(room.views[0].undo() && room.views[0].undo());
+                room.sync();
+                room.agree();
+                for v in &room.views {
+                    assert_eq!((said(v), sum(v, 0), sum(v, 5)), (plots.replace('F', "A"), 4, 0), "{first} first");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_paste_takes_its_chart_along_past_a_deleted_chart_and_to_a_renamed_sheet() {
+        let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
+        for (r, c) in (0..4).flat_map(|r| [(r, 0), (r, 1)]) {
+            v.set_input(0, CellRef::new(r, c), &format!("{}", r + 1));
+        }
+        for data in ["A1:A4", "B1:B4"] {
+            v.add_chart(0, Range::parse(data).unwrap(), office_core::model::ChartKind::Column).unwrap();
+        }
+        v.add_sheet();
+        let bytes = v.save().unwrap();
+        let paste = |v: &mut SheetsView, sheet: usize| {
+            let source = Range::parse("B1:B4").unwrap();
+            let (text, clipboard) = v.copy(0, source, Some("cut"));
+            v.cut(0, source, "cut".into());
+            v.paste(sheet, Range::parse("F1").unwrap(), &text, clipboard);
+        };
+        let plots = |v: &SheetsView| v.sheets()[0].charts.last().unwrap().series[0].values.clone();
+
+        // The first chart goes before the paste arrives, or before it's undone.
+        for before in [true, false] {
+            let mut room = Room::new(&bytes, 2);
+            paste(&mut room.views[0], 0);
+            if !before {
+                room.sync();
+            }
+            room.views[1].delete_chart(0, 0);
+            room.send(1);
+            room.sync();
+            room.agree();
+            assert!(room.views.iter().all(|v| plots(v) == "Sheet1!$F$1:$F$4"), "{before}");
+            assert!(room.views[0].undo() && room.views[0].undo());
+            room.sync();
+            room.agree();
+            assert!(room.views.iter().all(|v| plots(v) == "Sheet1!$B$1:$B$4"), "{before}");
+        }
+
+        // The chart names the sheet as it's called in the end.
+        for first in [0, 1] {
+            let mut room = Room::new(&bytes, 2);
+            paste(&mut room.views[0], 1);
+            room.views[1].rename_sheet(1, "Data");
+            room.send(first);
+            room.send(1 - first);
+            room.sync();
+            room.agree();
+            for v in &room.views {
+                assert_eq!(plots(v), format!("{}!$F$1:$F$4", v.sheets()[1].name), "{first} first");
+            }
         }
     }
 

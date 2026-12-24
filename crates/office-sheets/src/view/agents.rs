@@ -16,6 +16,7 @@ use office_engine::collab;
 use office_engine::merge::same;
 use office_engine::trail::{Undoes, Undone};
 
+use super::charts::RefMove;
 use super::collab::{cell_past, lines_back, pushes_off};
 use super::commands::{
     adjust_formula_on, apply_row_origin, clear_attr, formula_references_sheet, overlaps, put_cell, rename_sheet_references,
@@ -559,6 +560,19 @@ impl Walk {
         ids
     }
 
+    /// A person's cut and paste moved these references: the agent's changes to the charts stay out of it.
+    fn chart_refs(&mut self, id: Id, moves: &[RefMove]) -> Option<()> {
+        let sheet = self.sheet(id)?;
+        let count = self.without.sheets()[sheet].charts.len();
+        let (now, ours) = self.charts(id, count).clone();
+        for m in moves {
+            let Some(chart) = now.get(m.chart).and_then(|i| ours.iter().position(|o| o == i)) else { continue };
+            let (Some(from), Some(to)) = (self.reference(id, &m.from), self.reference(id, &m.to)) else { continue };
+            RefMove { chart, from, to, ..*m }.apply(&mut self.without.sheets_mut()[sheet].charts, false);
+        }
+        Some(())
+    }
+
     fn persons_charts(&mut self, id: Id, before: &[Chart], after: &[Chart]) -> Option<()> {
         let sheet = self.sheet(id)?;
         if !self.shifts(id).is_empty() {
@@ -890,6 +904,10 @@ impl Walk {
                 CStep::Merges { sheet, before, after } => {
                     let id = id(self, *sheet)?;
                     self.merges(id, before, after);
+                }
+                CStep::ChartRefs { sheet, moves } => {
+                    let id = id(self, *sheet)?;
+                    self.chart_refs(id, moves);
                 }
                 CStep::RowOrigin { sheet, row, after, .. } => {
                     let id = id(self, *sheet)?;
