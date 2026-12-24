@@ -738,8 +738,8 @@ try {
     await dialog().waitFor()
     check('nor says so when quitting', !/are kept on this computer/.test(await dialog().textContent()), await dialog().textContent())
     await dialog().getByRole('button', { name: 'Cancel' }).click()
-    await reachable(true)
     laptop.readOnly = false
+    await reachable(true)
     await storedUntil((s) => s.docs.length === 1 && s.edits.includes('KEYEDIT'), 'it’s stored once a key can be written')
     check('once one can be, the edits are kept', true)
   })
@@ -838,6 +838,24 @@ try {
     await crash(to)
     await ready(to)
     check('and come back there, once', times(await content(to), 'KEYEDIT') === 1 && times(await content(to), 'NEWEREDIT') === 1)
+
+    // Typed once, while the Save As is written, and the file moves while the delta is made: nothing else has it stored.
+    await clean()
+    await openFile(MD)
+    const lands = gate('write_file')
+    const made = gate('unsaved_diff')
+    await page.evaluate((to) => {
+      window.__fake.savePath = to
+      void window.__workspace.useWorkspace.getState().save(undefined, { saveAs: true })
+    }, at(to))
+    await lands.reached
+    await typeMd('KEYEDIT ')
+    await made.reached
+    lands.open()
+    await page.waitForFunction((p) => window.__workspace.useWorkspace.getState().tabs.some((t) => t.path === p && t.dirty), at(to))
+    made.open()
+    await storedUntil((s) => s.docs.length === 1 && s.docs[0].path === at(to) && s.edits.includes('KEYED'), 'an edit made during a Save As is stored for the new file')
+    check('also one typed while Save As was writing the file', true)
   })
 
   await part('part', async () => {
@@ -1365,6 +1383,8 @@ try {
     const question = await dialog().textContent()
     const front = await page.evaluate((p) => { const s = window.__workspace.useWorkspace.getState(); return s.tabs.find((t) => t.path === p)?.id === s.activeId }, at(PDF))
     check('a signed PDF that waits comes to the front and asks', question.includes('signature') && front, question)
+    await page.keyboard.type('more ')
+    check('what’s being typed when it comes up doesn’t answer it', await dialog().isVisible())
     check('and isn’t saved before the answer', server.files.get(PDF).toString('latin1') === signedPdf())
     await click('Save anyway')
     await page.waitForFunction((p) => !window.__workspace.useWorkspace.getState().tabs.find((t) => t.path === p)?.dirty, at(PDF))

@@ -422,7 +422,7 @@ async function withSaveLock<T>(path: string, save: () => Promise<T>): Promise<T>
   }
 }
 
-type SaveOptions = { history: boolean; label?: string; quiet?: boolean }
+type SaveOptions = { history: boolean; label?: string; quiet?: boolean; unasked?: boolean }
 /** Where a save went, and its digest when the app gave one. */
 type Saved = { path: string; digest: string | undefined }
 /** Notes that a shared document's file is about to be replaced, and what by and what's there now
@@ -483,12 +483,12 @@ async function saveOver(tab: DocTab, path: string, bytes: Uint8Array, opts: Save
     }
     if (opts.quiet) throw new platform.SaveConflict(`“${tab.title}” was changed in another app or tab. Save it yourself to choose which to keep.`)
     if (now === null) {
-      const ok = await platform.confirmDialog('It was moved or deleted since you opened it here. Save puts this version in its place.', { title: `“${tab.title}” isn’t there anymore`, okLabel: 'Save' })
+      const ok = await platform.confirmDialog('It was moved or deleted since you opened it here. Save puts this version in its place.', { title: `“${tab.title}” isn’t there anymore`, okLabel: 'Save', unasked: opts.unasked })
       if (!ok) return null
       guard = { noClobber: true }
       continue
     }
-    const choice = await platform.askSaveConflict(tab.title, asked)
+    const choice = await platform.askSaveConflict(tab.title, asked, opts.unasked)
     asked = true
     if (choice === 'compare') await openToCompare(tab, path)
     if (choice === 'both') return saveBeside(path, bytes, opts)
@@ -736,11 +736,12 @@ interface WorkspaceState {
   markDirty(id: string, dirty: boolean): void
   /**
    * Save a tab. `to` saves to that path without asking. `quiet` throws on failure instead of
-   * showing an error (autosave reports failures itself). `label` names this version in the
+   * showing an error (autosave reports failures itself). `unasked`: its questions come up by
+   * themselves (lib/dialogs.ts). `label` names this version in the
    * file's version history. `onlyIf` is asked once saves already in progress are over, and
    * answers false to save nothing.
    */
-  save(id?: string, opts?: { saveAs?: boolean; to?: string; quiet?: boolean; label?: string; onlyIf?: (tab: DocTab) => boolean }): Promise<boolean>
+  save(id?: string, opts?: { saveAs?: boolean; to?: string; quiet?: boolean; unasked?: boolean; label?: string; onlyIf?: (tab: DocTab) => boolean }): Promise<boolean>
   /**
    * Put an earlier version back: unsaved changes are saved first (so they're in the history
    * too), then the version is saved over the file, named `label`, and the tab reloads it.
@@ -1323,11 +1324,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             const breaks = !!editor.breaksSignature?.(bytes)
             if (breaks && (await isOwnFile(tab, savePath))) {
               if (opts?.quiet) throw new platform.SaveConflict(`Saving makes the signature on “${tab.title}” invalid. Save it yourself to choose what to do.`)
-              const choice = await platform.askBreakSignature(tab.title)
+              const choice = await platform.askBreakSignature(tab.title, opts?.unasked)
               if (choice === 'copy') copyTo = await platform.pickSavePath(`${tab.title} (edited)`, tab.kind, saveNear(tab))
               if (choice !== 'save') return false
             }
-            const how: SaveOptions = { history: useSettings.getState().history, label: opts?.label, quiet: opts?.quiet }
+            const how: SaveOptions = { history: useSettings.getState().history, label: opts?.label, quiet: opts?.quiet, unasked: opts?.unasked }
             let saved: Saved | null
             if (savePath === tab.path && disk.has(tab.id)) {
               saved = await saveOver(tab, savePath, bytes, how, note)
