@@ -539,6 +539,10 @@ impl Shape {
     /// The shape of a date field (`03/15/2026`, `2026-3-15`, `1.7.2026`), its code put in `key`.
     fn date_of(field: &str, day_first: bool, key: &mut String) -> Option<Shape> {
         let sep = field.chars().find(|c| matches!(c, '-' | '/' | '.'))?;
+        // A space beside the date isn't in the shape.
+        if field.chars().any(|c| c != sep && !c.is_ascii_digit()) {
+            return None;
+        }
         let mut parts = field.split(sep);
         let (a, b, c) = (parts.next()?, parts.next()?, parts.next()?);
         let (order, month, day) = if a.len() == 4 {
@@ -1321,6 +1325,12 @@ mod tests {
         assert_eq!(row[5], Value::Number(1234.0));
         let doc = round_trip(b"0 000,0 123,0\n");
         assert_eq!(values(&doc, 0), [Value::Text("0 000".into()), Value::Text("0 123".into()), Value::Number(0.0)]);
+    }
+
+    #[test]
+    fn spaces_around_dates_write_back() {
+        let doc = round_trip("1, 1/2/2020,1/2/2020 ,2020-01-02\u{a0}\n".as_bytes());
+        assert!(values(&doc, 0)[1..].iter().all(|v| *v == Value::Number(43832.0) || *v == Value::Number(43862.0)), "dates");
     }
 
     /// Every field up to `len` characters long made of what amounts are made of: each that reads
