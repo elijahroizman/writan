@@ -108,6 +108,8 @@ const usableCache = new Map<string, string>()
 let notifyTimer = 0
 /** Fonts text was measured without, still loading. */
 const arriving = new Set<Promise<void>>()
+/** How many times fonts have arrived or gone. */
+let arrivals = 0
 
 function rememberRequested(font: string) {
   requested.delete(font)
@@ -251,6 +253,7 @@ export const printHost = {
 
 /** A font arrived or went (one finished loading, or a downloaded font was added or removed): measure again. */
 export function fontsChanged() {
+  arrivals++
   releaseMeasurements()
   window.clearTimeout(notifyTimer)
   notifyTimer = window.setTimeout(notify, 30)
@@ -263,20 +266,22 @@ function notify() {
 }
 
 /**
- * Waits for the fonts text was measured without, and has every document measure again. For what
- * reads a layout once, like an export. Says whether any arrived, so what was read is out of date.
+ * Waits for the fonts text was measured without, and has every document measure again. Says whether
+ * any arrived, so what was read just before is out of date.
  */
 export async function fontsSettled(): Promise<boolean> {
+  const before = notifyTimer ? -1 : arrivals
   while (arriving.size) await Promise.all(arriving)
-  if (!notifyTimer) return false
-  notify()
-  return true
+  if (notifyTimer) notify()
+  return arrivals !== before
 }
 
-/** What `read` gives, measured with the fonts it needs. */
+/** What `read` gives, measured with the fonts it needs. It reads right away, and again if one arrives. */
 export async function withFonts<T>(read: () => T): Promise<T> {
-  const first = read()
-  return (await fontsSettled()) ? read() : first
+  for (;;) {
+    const out = read()
+    if (!(await fontsSettled())) return out
+  }
 }
 
 /** Loads the faces `fonts` (CSS fonts) draw in, to measure with them next. */

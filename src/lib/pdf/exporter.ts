@@ -1125,9 +1125,10 @@ export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, titl
         lastYield = performance.now()
       }
       signal?.throwIfAborted?.()
-      let p = 'pages' in word ? word.pages[i] : word.paintStandalone(i)
+      const live = word
+      let p = 'pages' in live ? live.pages[i] : await live.withFonts(() => live.paintStandalone(i))
       // Better no PDF than one with an empty box for a picture.
-      if ('drewWhole' in word && !(await word.drewWhole())) p = word.paintStandalone(i)
+      if ('drewWhole' in live && !(await live.drewWhole())) p = await live.withFonts(() => live.paintStandalone(i))
       const drawn = effects.replace(p.items)
       walkItems(drawn, ctx)
       const items = await prepareTextOverlays(drawn, styleSheet, ctx, extraMedia, overlayCache, signal)
@@ -1163,7 +1164,6 @@ export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, titl
 
 export async function exportSlidesToPdf(source: Uint8Array | SlidesPdfSnapshot, title?: string, signal?: AbortSignal): Promise<Uint8Array> {
   signal?.throwIfAborted()
-  const { withFonts } = await import('../../engine/host')
   let engine: SlidesPdfSnapshot | SlidesEngine
   if ('pages' in source) {
     engine = source
@@ -1194,7 +1194,7 @@ export async function exportSlidesToPdf(source: Uint8Array | SlidesPdfSnapshot, 
       }
       signal?.throwIfAborted()
       const live = engine
-      const rawItems = effects.replace('pages' in live ? live.pages[i] : await withFonts(() => live.paintItems(i)))
+      const rawItems = effects.replace('pages' in live ? live.pages[i] : await live.withFonts(() => live.paintItems(i)))
       const firstText = ctx.texts.length
       walkItems(rawItems, ctx)
       // Keep the original display list and nested groups unless this slide needs text masks.
