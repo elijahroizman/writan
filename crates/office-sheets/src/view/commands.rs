@@ -414,7 +414,7 @@ impl SheetsView {
         let shift = Some(super::Shift { sheet, rows: matches!(axis, Axis::Row), at, n, with: steps.len() as i32 });
         let moved = shift.map(|s| vec![s]);
         let main = if book {
-            CStep::Book { before, after: self.sheets().to_vec(), shift, moved }
+            CStep::Book { before, after: self.sheets().to_vec(), shift, moved, stale: false }
         } else {
             let before = before.into_iter().next().unwrap();
             CStep::Sheet { sheet, before: Box::new(before), after: Box::new(self.sheets()[sheet].clone()), shift, moved }
@@ -508,7 +508,7 @@ impl SheetsView {
         }
         let (shift, moved) = (if let [s] = shifts { Some(*s) } else { None }, Some(shifts.to_vec()));
         let main = if book {
-            CStep::Book { before, after: self.sheets().to_vec(), shift, moved }
+            CStep::Book { before, after: self.sheets().to_vec(), shift, moved, stale: false }
         } else {
             let (before, after) = (Box::new(before[sheet].clone()), Box::new(self.sheets()[sheet].clone()));
             CStep::Sheet { sheet, before, after, shift, moved }
@@ -570,7 +570,7 @@ impl SheetsView {
         let after = self.sheets().to_vec();
         self.changed(None);
         self.sel.sheet = self.sel.sheet.min(after.len().saturating_sub(1));
-        steps.insert(0, CStep::Book { before, after, shift: None, moved: Some(Vec::new()) });
+        steps.insert(0, CStep::Book { before, after, shift: None, moved: Some(Vec::new()), stale: false });
         self.record(steps, sel);
     }
 
