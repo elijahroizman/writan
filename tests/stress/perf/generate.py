@@ -1224,7 +1224,7 @@ with open(os.path.join(out, "formula-workbook.xlsx"), "wb") as f:
     f.write(build_formula_workbook())
 
 
-def build_excel_workbook(pane='', product=None, num_rows=5000):
+def build_excel_workbook(pane='', product=None, num_rows=5000, accounting=False):
     """A sales list the way Excel saves one: every row has spans and x14ac:dyDescent, some a
     height or a style, the text (about 9,000 strings) is in a shared string table with rich and
     phonetic entries, and a shared formula fills a column."""
@@ -1261,9 +1261,11 @@ def build_excel_workbook(pane='', product=None, num_rows=5000):
     rows = ['<row r="1" spans="1:9" s="1" customFormat="1" ht="20.25" customHeight="1" x14ac:dyDescent="0.3">'
             + "".join(f'<c r="{chr(65 + i)}1" s="1" t="s"><v>{s(h)}</v></c>' for i, h in enumerate(header)) + "</row>"]
     uses = len(header)
+    label = ' s="4"' if accounting else ""
+    amount = '_(&quot;$&quot;* #,##0.00_);_(&quot;$&quot;* \\(#,##0.00\\);_(&quot;$&quot;* &quot;-&quot;??_);_(@_)' if accounting else '&quot;$&quot;#,##0.00'
     for r in range(2, num_rows + 2):
         cells = [
-            f'<c r="A{r}" t="s"><v>{s(f"Customer {r % 4000:04d}")}</v></c>',
+            f'<c r="A{r}"{label} t="s"><v>{s(f"Customer {r % 4000:04d}")}</v></c>',
             f'<c r="B{r}" t="s"><v>{s(("North", "South", "East", "West")[r % 4])}</v></c>',
             f'<c r="C{r}" t="s"><v>{s(f"Product {r % 40:02d}")}</v></c>',
             f'<c r="D{r}" s="2"><v>{45658 + r % 365}</v></c>',
@@ -1294,16 +1296,17 @@ def build_excel_workbook(pane='', product=None, num_rows=5000):
     sst = f'{DECL}<sst xmlns="{X}" count="{uses}" uniqueCount="{len(strings)}">{"".join(strings)}</sst>'
     styles = (
         f'{DECL}<styleSheet xmlns="{X}" xmlns:mc="{mc}" mc:Ignorable="x14ac" xmlns:x14ac="{x14ac}">'
-        '<numFmts count="1"><numFmt numFmtId="164" formatCode="&quot;$&quot;#,##0.00"/></numFmts>'
+        f'<numFmts count="2"><numFmt numFmtId="164" formatCode="{amount}"/><numFmt numFmtId="165" formatCode="@*."/></numFmts>'
         '<fonts count="2" x14ac:knownFonts="1"><font><sz val="11"/><color theme="1"/><name val="Calibri"/><family val="2"/><scheme val="minor"/></font>'
         '<font><b/><sz val="11"/><color theme="1"/><name val="Calibri"/><family val="2"/><scheme val="minor"/></font></fonts>'
         '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
         '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
         '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-        '<cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+        '<cellXfs count="5"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
         '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
         '<xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
-        '<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>'
+        '<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
+        '<xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>'
         '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'
     )
     return zipped([
@@ -1335,6 +1338,9 @@ with open(os.path.join(out, "frozen-sheet.xlsx"), "wb") as f:
 # The same filtered to one product, so 39 of every 40 rows are hidden.
 with open(os.path.join(out, "filtered-sheet.xlsx"), "wb") as f:
     f.write(build_excel_workbook(product=7))
+# The same with formats that fill their cells: amounts in Excel's accounting format, and dots after names.
+with open(os.path.join(out, "accounting-sheet.xlsx"), "wb") as f:
+    f.write(build_excel_workbook(accounting=True))
 
 
 # ---------------------------------------------------------------------------
