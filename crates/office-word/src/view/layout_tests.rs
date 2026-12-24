@@ -1096,6 +1096,20 @@ fn a_repeated_header_leaves_room_for_the_footnote_in_a_column() {
 }
 
 #[test]
+fn a_line_kept_short_by_a_table_under_it_leaves_the_rest_and_its_footnote_to_the_next_page() {
+    // With the rest of the paragraph its last line on the page is a bit taller, and would reach down into the table.
+    let text = r#"<w:p><w:pPr><w:widowControl w:val="0"/></w:pPr>"#;
+    let text = noted_para(&"word ".repeat(33), "1").replacen("<w:p>", text, 1);
+    for gap in [156, 159, 162] {
+        let tblp = format!(r#"w:topFromText="{gap}" w:vertAnchor="margin" w:horzAnchor="margin" w:tblpXSpec="right" w:tblpYSpec="bottom""#);
+        let body = floating(&tblp, 4000, 1, "Table") + &para("Line").repeat(30) + &text + &para("After");
+        let (mut v, mut host) = laid_out(&with_notes(&body, &[("1", "The note")], LETTER));
+        assert!(all_text(&mut v, &mut host).concat().contains("The note"), "{gap}");
+        assert!(body_lines(&mut v, &mut host, "word").iter().any(|l| l.0 == 1), "{gap}");
+    }
+}
+
+#[test]
 fn a_footnote_from_a_wider_section_on_a_shared_page_keeps_all_its_lines() {
     let narrow = LETTER.replace(r#"w:right="1440""#, r#"w:right="3600""#).replace(r#"w:left="1440""#, r#"w:left="3600""#);
     let body = format!(r#"<w:p><w:pPr>{narrow}</w:pPr><w:r><w:t>Narrow</w:t></w:r></w:p>{}"#, noted_para("Wide", "1"));
@@ -1436,14 +1450,15 @@ fn random_documents_with_boxes_lay_out_the_same_after_edits_and_cover_nothing() 
     let in_uneven = std::sync::atomic::AtomicUsize::new(0);
     // (The last ones are rare: boxes that push the line before theirs, or a line placed from below an
     // earlier box, and a table with no room to float after one that does. In 568 and 3380 a line before the
-    // page's end met what's on the next page, and in 12326 and 16015 a box pushes its own paragraph.)
+    // page's end met what's on the next page, and in 12326 and 16015 a box pushes its own paragraph. In 75293 a
+    // line took back the text after it, which goes on on the next page.)
     let seeds =
         (1..=300u64).chain([385, 393, 856, 1781, 2643, 6391, 3380, 6658, 8456, 19480, 22527, 34386, 36324, 38476]).map(|s| (s, false));
     on_seeds(
         seeds
             .chain(
                 (1..=300)
-                    .chain([436, 1408, 4907, 6187, 568, 10419, 11017, 12326, 5902, 16015, 24522, 15774, 7490, 44878, 49242])
+                    .chain([436, 1408, 4907, 6187, 568, 10419, 11017, 12326, 5902, 16015, 24522, 15774, 7490, 44878, 49242, 75293])
                     .map(|s| (s, true)),
             )
             .collect(),
