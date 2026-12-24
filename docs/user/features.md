@@ -41,7 +41,7 @@ A new table in a Word document starts in the font and size of the text around it
 
 ## Right-to-left text
 
-Hebrew, Arabic and other right-to-left text runs right to left in Word documents and PowerPoint presentations, mixed with English and numbers the way Word shows it. Right-to-left paragraphs start at the right, with their indents, tabs and list numbers on that side, and a right-to-left table's first column is at the right. In Word, the two paragraph buttons next to the indents make a paragraph left to right or right to left, and typing Hebrew or Arabic into an empty paragraph makes it right to left. The arrow keys move the way the text runs. Word's separate size, bold and italic for Hebrew and Arabic text (and its font for them) show as Word shows them.
+Hebrew, Arabic and other right-to-left text runs right to left in Word documents and PowerPoint presentations, mixed with English and numbers the way Word shows it. Right-to-left paragraphs start at the right, with their indents, tabs and list numbers on that side, and a right-to-left table's first column is at the right. In Word, the two paragraph buttons next to the indents make a paragraph left to right or right to left, and typing Hebrew or Arabic into an empty paragraph makes it right to left. The arrow keys move the way the text runs. In Excel, a right-to-left sheet has column A at the right, on screen and in an exported PDF, and the arrow keys, column resizing and frozen columns go the way its columns do. Word's separate size, bold and italic for Hebrew and Arabic text (and its font for them) show as Word shows them.
 
 ## Spelling
 

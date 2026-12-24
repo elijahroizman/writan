@@ -16,7 +16,7 @@ use office_engine::display::{r, Item};
 use office_engine::measure::Measurer;
 use office_engine::para::{Ctx, ParaSpec};
 
-use super::{fills, rich, style_of, CellFill, SheetsView, DEFAULT_PT};
+use super::{fills, reads_rtl, rich, style_of, CellFill, SheetsView, DEFAULT_PT};
 use crate::CellFormat;
 
 /// The ranges in a print area's formula (`'Q1, final'!$A$1:$F$20,'Q1, final'!$H:$J`), if it's
@@ -127,7 +127,11 @@ impl SheetsView {
         for at in grid.sparks.iter().flat_map(super::sparks::Sparks::cells) {
             reach(s.merges.iter().find(|m| m.start == at).map_or(at, |m| m.end));
         }
-        let boxes = s.charts.iter().map(|c| grid.chart_box(c)).chain(s.pictures.iter().map(|p| grid.chart_rect(&p.anchor)));
+        let boxes = s
+            .charts
+            .iter()
+            .map(|c| grid.chart_box(c))
+            .chain(s.pictures.iter().map(|p| grid.chart_rect(&super::charts::picture_anchor(s, p))));
         for (x, y, w, h) in boxes {
             reach(CellRef::new(grid.row_at(y + h - 1.0), grid.col_at(x + w - 1.0)));
         }
@@ -175,8 +179,11 @@ impl SheetsView {
         for (at, c) in long {
             let style = c.style.unwrap_or(0);
             let f = formats.entry(style).or_insert_with(|| excel.map(|x| x.styles.format(style)).unwrap_or_default());
-            let align = f.alignment.horizontal.as_deref().unwrap_or("left");
-            if f.alignment.wrap || f.alignment.shrink || f.alignment.rotation != 0 || !matches!(align, "left" | "general" | "center") {
+            let align = f.alignment.horizontal.as_deref();
+            let align = align.unwrap_or(if reads_rtl(&f.alignment, &c.value.display()) { "right" } else { "left" });
+            // Text at the side the columns start from.
+            let runs_on = align == "center" || align == if grid.rtl { "right" } else { "left" };
+            if f.alignment.wrap || f.alignment.shrink || f.alignment.rotation != 0 || !runs_on {
                 continue;
             }
             let id = style_of(doc, ctx.styles, ctx.measure, f);
@@ -232,7 +239,7 @@ impl SheetsView {
             if u64::from(end - first) * u64::from(all) > 16_384 {
                 return None;
             }
-            let (left, right) = (g.x(cols.start), g.x(cols.end));
+            let (left, right) = g.across(cols.start, cols.end);
             if gridlines {
                 let mut line = |coords: [f64; 4]| {
                     bytes.extend(u32::MAX.to_le_bytes());
@@ -242,7 +249,8 @@ impl SheetsView {
                 };
                 let (top, bottom) = (g.y(first), g.y(end));
                 for c in cols.start..=cols.end {
-                    line([g.x(c), top, g.x(c), bottom]);
+                    let x = g.across(c, c).0;
+                    line([x, top, x, bottom]);
                 }
                 g.for_each_row_y_in(end, top, bottom, |y| line([left, y, right, y]));
             }
