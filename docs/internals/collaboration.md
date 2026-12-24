@@ -63,7 +63,7 @@ Undo is each copy's own, and an agent works in a copy of its own, so a person's 
 
 - **Word** follows each block. A paragraph merges as two changes at once do. Blocks an agent's change split or joined stay or go together, since text went between them. As a last check, a story is left as it is if undoing would take out a word the agent didn't put there.
 - **PowerPoint** merges slides by part, shapes by id, and notes. A slide the agent added stays if someone changed it or wrote notes for it.
-- **Excel** tells a cell's content and format apart, and moves addresses and formulas back past rows, columns and sheet names the agent changed. A row or column change says what it was in its step (`Shift`), for this. A sheet where that can't be worked out, such as one where someone filled in rows the agent inserted, stays as it is now, with the sheets whose references moved with it.
+- **Excel** tells a cell's content and format apart, and moves addresses, formulas, names and tables back past rows, columns and sheet names the agent changed. A row or column change says what it was in its step (`Shift`), for this. A sheet where that can't be worked out, such as one where someone filled in rows the agent inserted, stays as it is now, with the sheets whose references moved with it.
 
 `agentEdits.ts` keeps which agents changed each tab's document, and when, so that changes close together, such as the cells one tool call writes, are one edit to undo. An undo of an agent's changes is marked with them, so that undoing it makes them the agent's again. The marked change also says so to the other copies (`undo`), because people's changes made before seeing it count for more, whichever the relay puts first:
 
