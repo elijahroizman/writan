@@ -68,9 +68,9 @@ const { browser, page, logs } = await launch({
 
 /** Right-clicks the first `.selector` and picks the menu's first correction. */
 async function correct(selector) {
-  const mark = page.locator(selector).first()
-  const box = await mark.boundingBox()
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' })
+  // A field that's clicked is checked again, which puts a new underline in the old one's place at any
+  // moment: a click finds the new one, where boundingBox() gives null. Forced, since underlines let clicks through.
+  await page.locator(selector).first().click({ button: 'right', force: true })
   const item = page.locator('.menu .menu-item').first()
   await item.waitFor()
   const label = await item.textContent()
