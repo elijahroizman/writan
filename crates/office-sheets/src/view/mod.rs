@@ -8,6 +8,7 @@ mod autofill;
 mod charts;
 mod collab;
 mod commands;
+mod fills;
 pub(crate) mod filter;
 mod freeze;
 pub mod history;
@@ -41,6 +42,7 @@ use crate::{format_of, CellFormat, Sheets};
 pub use charts::{ChartPatch, ChartView, PictureView, SeriesView};
 pub(crate) use commands::parse_typed_date;
 pub use commands::{ClipboardRange, FormatPatch, PasteKind};
+use fills::CellFill;
 pub use filter::{Condition, FilterColumn, FilterItem, FilterView};
 pub use lines::Stats;
 pub use print::PrintRange;
@@ -1366,12 +1368,8 @@ impl SheetsView {
         // either. Only a fill or a border shows in one.
         let columns = lines::column_styles(s);
         let excel_opt = crate::excel(doc);
-        let shows = |style: u32| {
-            excel_opt.map(|x| x.styles.format(style)).is_some_and(|f| {
-                let b = &f.border;
-                fill_css(doc, &f).is_some() || [&b.top, &b.bottom, &b.left, &b.right].iter().any(|side| side.style.is_some())
-            })
-        };
+        let shows =
+            |style: u32| excel_opt.map(|x| x.styles.format(style)).is_some_and(|f| fills::read(doc, &f).is_some() || f.border.shows());
         let columns: Vec<(u32, u32, u32, bool)> =
             columns.filter(|&(a, b, _)| a < c1 && b >= c0).map(|(a, b, style)| (a, b, style, shows(style))).collect();
         let mut line_styles: HashMap<CellRef, u32> = HashMap::new();
@@ -1422,7 +1420,7 @@ impl SheetsView {
         };
         struct CachedStyle {
             fmt: CellFormat,
-            fill: Option<String>,
+            fill: Option<CellFill>,
             style_id: para::StyleId,
             /// [`digit_ratio`]. A conditional format doesn't change the font or its size.
             ratio: f64,
@@ -1471,7 +1469,7 @@ impl SheetsView {
                 if let Some((place, plain)) = place.zip(plain.as_ref()) {
                     place.under(&grid.tables, &mut fmt, plain);
                 }
-                let fill = fill_css(doc, &fmt);
+                let fill = fills::read(doc, &fmt);
                 let style_id = style_of(doc, styles, measure, &fmt);
                 let ratio = digit_ratio(fmt.font.name.as_deref(), fmt.font.size);
                 CachedStyle { fmt, fill, style_id, ratio }
@@ -1489,12 +1487,15 @@ impl SheetsView {
             } else {
                 &cached.fmt
             };
-            let fill = if has_dxf { fill_css(doc, f) } else { cached.fill.clone() };
-            let key = (raw_style_idx, place.filter(|_| merge.is_none() && !has_dxf));
+            let own = if has_dxf { fills::read(doc, f) } else { None };
+            let fill = if has_dxf { own.as_ref() } else { cached.fill.as_ref() };
+            // Only a plain color and lines along the edges can be made longer.
+            let plain_look = matches!(fill, None | Some(CellFill::Color(_))) && f.border.diagonal.style.is_none();
+            let key = (raw_style_idx, place.filter(|_| merge.is_none() && !has_dxf && plain_look));
             if !run.as_mut().is_some_and(|run| run.carry(key, at, (cx, cw), &mut items, &mut borders)) {
                 let (filled, lined) = (fill.is_some().then_some(items.len()), borders.len());
                 if let Some(fill) = fill {
-                    items.push(Item::Rect { x: r(cx), y: r(cy), w: r(cw), h: r(ch), fill: Some(fill) });
+                    fill.paint((cx, cy, cw, ch), &mut items);
                 }
                 borders_of(doc, f, cx, cy, cw, ch, &mut borders);
                 run = key.1.map(|_| table_look::Run { key, at, x: cx, fill: filled, lines: lined..borders.len() });
@@ -1579,9 +1580,13 @@ impl SheetsView {
                 ts.color = color;
                 style = styles.add(measure, ts);
             }
+            let shrinks = f.alignment.shrink
+                && !f.alignment.wrap
+                && f.alignment.rotation == 0
+                && !matches!(align, "fill" | "justify" | "distributed");
             // Text running past the cell into empty cells, as Excel draws it (left-aligned only).
             let mut room = cw;
-            if merge.is_none() && !f.alignment.wrap && align == "left" && !is_number && angle.is_none() {
+            if merge.is_none() && !f.alignment.wrap && !shrinks && align == "left" && !is_number && angle.is_none() {
                 let mut next = at.col + 1;
                 while next < c1.max(at.col + 40)
                     && row_ref.is_none_or(|row| {
@@ -1597,7 +1602,7 @@ impl SheetsView {
                 }
             }
             // Text with formatting inside the cell has a style for each of its runs.
-            let runs = match value {
+            let mut runs = match value {
                 Value::Rich(runs) => {
                     Some((runs, rich::styles(doc, styles, measure, &cached.fmt, look.as_ref().map(|look| &look.dxf), runs)))
                 }
@@ -1646,12 +1651,32 @@ impl SheetsView {
                         (shown, w) = (bare.to_string(), short);
                     }
                 }
-                if !fits(w) {
+                if !fits(w) && !shrinks {
                     let hash = ctx.text_width(style, "#").max(1.0);
                     shown = "#".repeat(((cw - taken - 4.0) / hash).floor().max(1.0) as usize);
                     w = ctx.text_width(style, &shown);
                 }
                 measured_w = Some(w);
+            }
+            if shrinks && !measured_w.is_some_and(fits) {
+                let w = measured_w.unwrap_or_else(|| {
+                    let spec = match &runs {
+                        Some((runs, styles)) => rich::para(&shown, runs, styles, style),
+                        None => ParaSpec::plain(&shown, style),
+                    };
+                    rich::width(&mut ctx, &spec)
+                });
+                // With the padding on both sides.
+                let share = (cw - taken - 7.0) / w.max(0.01);
+                if share < 1.0 {
+                    // In steps, so a sheet of these doesn't have a style for each cell.
+                    let share = (share * 50.0).floor().max(5.0) / 50.0;
+                    style = shrunk(&mut ctx, style, share);
+                    for style in runs.iter_mut().flat_map(|(_, styles)| styles) {
+                        *style = shrunk(&mut ctx, *style, share);
+                    }
+                    measured_w = None;
+                }
             }
             // A number that needs the padding takes it, from both sides.
             let tight = measured_w.map_or(0.0, |w| (w + taken + 6.0 - cw) / 2.0).clamp(0.0, 3.0);
@@ -1701,7 +1726,7 @@ impl SheetsView {
                     }
                     _ => (0.0, indent_start, true),
                 };
-                let (clip_x, clip_w) = if is_number {
+                let (clip_x, clip_w) = if is_number || shrinks {
                     (0.0, cw)
                 } else if is_left {
                     (0.0, room)
@@ -1824,7 +1849,7 @@ impl SheetsView {
                 (f64::MIN, f64::MAX),
                 &mut Sink { objects: &mut NoObjects, links: &links, out: &mut out },
             );
-            let (clip_x, clip_w) = if f.alignment.wrap || is_number {
+            let (clip_x, clip_w) = if f.alignment.wrap || is_number || shrinks {
                 (0.0, cw)
             } else if spec_align_left(&flow) {
                 (0.0, room)
@@ -2095,14 +2120,6 @@ fn numfmt_color(name: &str) -> Option<Rgba> {
     Some(Rgba { rgb, alpha: 1.0 })
 }
 
-fn fill_css(doc: &Document, f: &CellFormat) -> Option<String> {
-    if f.fill.pattern == "none" || f.fill.pattern.is_empty() {
-        return None;
-    }
-    let c = f.fill.fg.as_ref().or(f.fill.bg.as_ref())?;
-    Some(c.resolve(&|n| doc.theme.as_ref()?.scheme_color(n)).css())
-}
-
 /// `c` taken `t` of the way to white.
 fn tint(c: Rgb, t: f64) -> Rgb {
     let m = |x: u8| (f64::from(x) + (255.0 - f64::from(x)) * t).round() as u8;
@@ -2218,6 +2235,14 @@ fn style_of(doc: &Document, styles: &mut Styles, measure: &mut Measure, f: &Cell
     styles.add(measure, s)
 }
 
+/// `style` at this share of its size.
+fn shrunk(ctx: &mut Ctx, style: para::StyleId, share: f64) -> para::StyleId {
+    let mut s = ctx.styles.get(style).clone();
+    s.font.size = (f64::from(s.font.size) * share).round() as u32;
+    s.full_px *= share;
+    ctx.styles.add(ctx.measure, s)
+}
+
 fn borders_of(doc: &Document, f: &CellFormat, x: f64, y: f64, w: f64, h: f64, out: &mut Vec<Item>) {
     let sides = [
         (&f.border.top, (x, y, x + w, y)),
@@ -2225,7 +2250,10 @@ fn borders_of(doc: &Document, f: &CellFormat, x: f64, y: f64, w: f64, h: f64, ou
         (&f.border.left, (x, y, x, y + h)),
         (&f.border.right, (x + w, y, x + w, y + h)),
     ];
-    for (side, (x1, y1, x2, y2)) in sides {
+    let b = &f.border;
+    let up = b.diagonal_up.then_some((&b.diagonal, (x, y + h, x + w, y)));
+    let down = b.diagonal_down.then_some((&b.diagonal, (x, y, x + w, y + h)));
+    for (side, (x1, y1, x2, y2)) in sides.into_iter().chain(up).chain(down) {
         let Some(style) = side.style.as_deref().filter(|s| *s != "none") else { continue };
         let (width, dash) = match style {
             "medium" | "mediumDashed" | "mediumDashDot" | "mediumDashDotDot" => (2.0, if style == "medium" { "solid" } else { "dashed" }),
@@ -2237,6 +2265,16 @@ fn borders_of(doc: &Document, f: &CellFormat, x: f64, y: f64, w: f64, h: f64, ou
         };
         let color =
             side.color.as_ref().map(|c| c.resolve(&|n| doc.theme.as_ref()?.scheme_color(n)).css()).unwrap_or_else(|| "#000000".into());
+        if dash == "double" && x1 != x2 && y1 != y2 {
+            // Only a line that's level or upright is a CSS border, which can be double.
+            let long = (x2 - x1).hypot(y2 - y1);
+            for off in [-1.0, 1.0] {
+                let (dx, dy) = (off * (y1 - y2) / long, off * (x2 - x1) / long);
+                let (x1, y1, x2, y2) = (r(x1 + dx), r(y1 + dy), r(x2 + dx), r(y2 + dy));
+                out.push(Item::Line { x1, y1, x2, y2, color: color.clone(), w: 1.0, dash: "solid" });
+            }
+            continue;
+        }
         out.push(Item::Line { x1: r(x1), y1: r(y1), x2: r(x2), y2: r(y2), color, w: width, dash });
     }
 }

@@ -3171,6 +3171,7 @@ pub(super) fn apply_patch(f: &mut crate::CellFormat, patch: &FormatPatch, at: Ce
         f.font.color = Rgb::parse(c).map(Color::rgb);
     }
     if let Some(c) = &patch.fill {
+        f.fill.gradient = None;
         match Rgb::parse(c) {
             Some(rgb) => {
                 f.fill.pattern = "solid".into();
@@ -3228,6 +3229,8 @@ pub(super) fn apply_patch(f: &mut crate::CellFormat, patch: &FormatPatch, at: Ce
                 f.border.bottom = none();
                 f.border.left = none();
                 f.border.right = none();
+                f.border.diagonal = none();
+                (f.border.diagonal_up, f.border.diagonal_down) = (false, false);
             }
         }
     }
