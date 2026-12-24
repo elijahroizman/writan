@@ -394,14 +394,19 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
     .filter((g) => g.series.length && DEPTH[g.kind] !== undefined)
   if (!layers.length) return null
   const flat = layers.filter((g) => g.kind !== 'scatter')
-  // A second group can have dates of its own.
-  const ownOf = (g: ChartGroup) => chart.ownDates?.find((o) => o.axis === g.x.id)
+  // A second group can have categories of its own.
+  const ownOf = (g: ChartGroup) => chart.ownCategories?.find((o) => o.axis === g.x.id)
+  const longest = (labels: string[], on: typeof flat) => Math.max(labels.length, ...on.flatMap((g) => g.series.map((s) => s.values.length)))
   const shared = flat.filter((g) => !ownOf(g))
-  const n = shared.length ? Math.max(chart.categories.length, ...shared.flatMap((g) => g.series.map((s) => s.values.length))) : 0
+  const n = shared.length ? longest(chart.categories, shared) : 0
+  const countOf = (g: ChartGroup) => {
+    const own = ownOf(g)
+    return own ? (own.dates?.at.length ?? longest(own.categories, flat.filter((o) => o.x.id === own.axis))) : n
+  }
 
   // Values as plotted: stacked series start where the ones before them in their group end.
   for (const g of layers) {
-    const count = ownOf(g)?.dates.at.length ?? n
+    const count = countOf(g)
     const up = new Array(count).fill(0)
     const down = new Array(count).fill(0)
     const totals = Array.from({ length: count }, (_, i) => g.series.reduce((sum, s) => sum + Math.abs(s.values[i] ?? 0), 0))
@@ -458,23 +463,24 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
   const owned = new Map<string, Along>()
   for (const g of flat) {
     const own = ownOf(g)
-    if (own && !owned.has(own.axis)) owned.set(own.axis, alongOf(g.x, own.categories, own.dates, 0))
+    if (own && !owned.has(own.axis)) owned.set(own.axis, alongOf(g.x, own.categories, own.dates, countOf(g)))
   }
   const alongFor = (g: ChartGroup) => owned.get(g.x.id) ?? base
   const main = flat.length ? alongFor(flat[0]) : base
   const { named } = main
-  // Another one's labels go along the top, unless the file hides them.
-  const over = horizontal ? undefined : [...(shared.length ? [base] : []), ...owned.values()].find((a) => a !== main && !a.look.hidden)
+  // Another one's labels go across from it, unless the file hides them.
+  const over = [...(shared.length ? [base] : []), ...owned.values()].find((a) => a !== main && !a.look.hidden)
   const catW = horizontal && !catAxis.hidden ? Math.min(Math.max(...named.map(([, c]) => textWidth(c)), 10), (box.right - box.left) * 0.3) + 6 : 0
   const sideW = horizontal ? catW : widest(near)
   const above = horizontal || catAxis.hidden || main !== base ? [] : (chart.above ?? [])
-  const under = horizontal ? (labelled.length ? FONT + 6 : 0) : FONT + 8 + (above.length ? FONT + 4 : 0)
+  const overW = horizontal && over ? Math.min(Math.max(...over.named.map(([, c]) => textWidth(c)), 10), (box.right - box.left) * 0.3) + 6 : 0
+  const under = horizontal ? (near ? FONT + 6 : 0) : FONT + 8 + (above.length ? FONT + 4 : 0)
   // Axis titles sit where the axes are: along the bottom, turned on the side — when the
   // plot still fits with them. A tight chart keeps its plot and drops the titles.
   const xTitle = (horizontal ? chart.valTitle : chart.catTitle)?.trim()
   const yTitle = (horizontal ? chart.catTitle : chart.valTitle)?.trim()
-  const right = box.right - 4 - (horizontal ? 0 : widest(far))
-  const top = box.top + 4 + (over ? FONT + 8 : 0)
+  const right = box.right - 4 - (horizontal ? overW : widest(far))
+  const top = box.top + 4 + ((horizontal ? far : over) ? FONT + 8 : 0)
   const showX = !!xTitle && box.bottom - under - (FONT + 8) - top >= 10
   const showY = !!yTitle && right - box.left - sideW - (FONT + 6) >= 10
   const left = box.left + sideW + (showY ? FONT + 6 : 0)
@@ -496,7 +502,7 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
         <g key={`g${s === far ? 'f' : ''}${t}`}>
           {lines && (horizontal ? <line x1={p} x2={p} y1={top} y2={bottom} stroke={inks.grid} /> : <line x1={left} x2={right} y1={p} y2={p} stroke={inks.grid} />)}
           {label && (
-            <text x={horizontal ? p : s === far ? right + 6 : left - 6} y={horizontal ? bottom + FONT + 4 : p + 4} textAnchor={horizontal ? 'middle' : s === far ? 'start' : 'end'} fill={inks.muted}>
+            <text x={horizontal ? p : s === far ? right + 6 : left - 6} y={horizontal ? (s === far ? top - 8 : bottom + FONT + 4) : p + 4} textAnchor={horizontal ? 'middle' : s === far ? 'start' : 'end'} fill={inks.muted}>
               {label}
             </text>
           )}
@@ -571,12 +577,13 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
   }
   if (over) {
     const axis = axes.get(over)!
-    const [step, room] = fitting(axis, wide(axis.named))
+    const [step, room] = fitting(axis, horizontal ? FONT + 2 : wide(axis.named))
     axis.named.forEach(([place, c], i) => {
       if (i % step) return
+      const at = axis.along(place)
       els.push(
-        <text key={`f${i}`} x={axis.along(place)} y={top - 10} textAnchor="middle" fill={inks.muted}>
-          {clip(c, room - 4)}
+        <text key={`f${i}`} x={horizontal ? right + 6 : at} y={horizontal ? at + 4 : top - 10} textAnchor={horizontal ? 'start' : 'middle'} fill={inks.muted}>
+          {clip(c, horizontal ? overW - 6 : room - 4)}
         </text>,
       )
     })
