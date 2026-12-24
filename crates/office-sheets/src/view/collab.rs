@@ -2317,7 +2317,12 @@ fn moved_sheets(sheets: Vec<Sheet>, s: Shift, book: bool) -> Vec<Sheet> {
 /// Whether a sheet that's just as a step in the history left it can go back whole to `to`. Not when someone
 /// put in as many rows as they deleted of those the step takes out, which looks the same.
 fn goes_whole(live: &[Sheet], to: &[Sheet], s: Shift, book: bool) -> bool {
-    s.n > 0 || moved_sheets(live.to_vec(), s, book).iter().zip(to).all(|(a, b)| super::agents::same_sheet(a, b))
+    if s.n > 0 {
+        return true;
+    }
+    // There and back changes what goes on to a sheet's last row, so `to` goes there too.
+    let there = moved_sheets(moved_sheets(to.to_vec(), Shift { n: -s.n, ..s }, book), s, book);
+    moved_sheets(live.to_vec(), s, book).iter().zip(&there).all(|(a, b)| super::agents::same_sheet(a, b))
 }
 
 /// Whether inserting or deleting those rows or columns is all it takes to make `after` of `before`. The
@@ -5170,6 +5175,25 @@ mod tests {
                 assert_eq!(misplaced(&room.views[0]), Vec::<String>::new(), "round {round}: {said}");
             }
         }
+    }
+
+    /// Rows put in are undone after someone's change to another sheet, with a rule to the end of the sheet, which
+    /// they pushed off it.
+    #[test]
+    fn undoing_rows_keeps_a_rule_to_the_last_row() {
+        use crate::rules::ValidationSpec;
+        let mut room = named_items(2);
+        let list = ValidationSpec { kind: "custom".into(), value1: "=A2>0".into(), ..Default::default() };
+        room.views[0].set_validation(0, Range::parse("A2:A1048576").unwrap(), &list).unwrap();
+        room.sync();
+        let was = room.agree();
+        room.views[1].shift_rows(0, 1, 1);
+        room.sync();
+        set_on(&mut room, 0, 1, "A1", "elsewhere");
+        assert!(room.views[1].undo());
+        assert_eq!(room.views[1].undo_stays(), Stays::Nothing);
+        room.sync();
+        assert_eq!(room.agree()[0], was[0]);
     }
 
     /// An undo that waits for this copy's own change to come back stays just as it is.

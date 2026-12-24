@@ -385,8 +385,9 @@ pub struct WordView {
     /// aren't in the undo history, which [`Self::is_dirty`] otherwise goes by.
     pub(crate) others_changed: bool,
     pub(crate) replica: Option<office_engine::collab::Replica<WStep>>,
-    /// The steps already applied of the change being taken, where they were sent for.
-    pub(crate) change: Vec<WStep>,
+    /// While a change is taken: for each of the others' steps it goes past, where the blocks it replaced are
+    /// for the change's next step (see `collab`).
+    pub(crate) change: Option<Vec<collab::Frame>>,
     /// The changes made since an agent's first, to undo the agent's (see `agents`).
     pub(crate) trail: Option<office_engine::trail::Trail<WStep>>,
     /// What the last undo or redo left as it is, since someone else changed it after.
@@ -949,7 +950,7 @@ impl WordView {
             all_plain_lists: false,
             others_changed: false,
             replica: None,
-            change: Vec::new(),
+            change: None,
             trail: None,
             undo_stays: Default::default(),
             journal: None,
