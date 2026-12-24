@@ -5,9 +5,8 @@
 
 import { createElement } from 'react'
 import type { ChartView, SheetsEngine } from '../../engine/sheets/engine'
-import { withFonts } from '../../engine/host'
 import type { PaintItem, PaintStyle } from '../../engine/paint'
-import { type Answer, type Args, bool, canvasPicture, doc, found, foundAnswer, hexColor, int, need, num, plural, str, type Tool, ToolError } from './common'
+import { type Answer, type Args, bool, canvasPicture, doc, found, foundAnswer, hexColor, int, need, num, plural, str, type Tool, ToolError, whileOpen } from './common'
 import { draw, mark } from './picture'
 
 const sheet = { type: 'string', description: 'Default: the first sheet.' }
@@ -582,11 +581,11 @@ export async function viewSheet(e: SheetsEngine, args: Args, type: 'image/jpeg' 
 
   const items: PaintItem[] = []
   if (cells) {
-    items.push(...await withFonts(() => {
+    items.push(...await whileOpen(e, e.withFonts(() => {
       const painted = JSON.parse(e.doc.paint(s, cells.r0, cells.r1 + 1, cells.c0, cells.c1 + 1)) as { items: PaintItem[]; styles: PaintStyle[] }
       e.styles.add(painted.styles)
       return painted.items
-    }))
+    })))
     for (const p of e.picturesOf(s)) {
       if (!overlap(view, p)) continue
       items.push({ t: 'image', media: p.media, x: p.x, y: p.y, w: p.w, h: p.h, crop: p.crop })
