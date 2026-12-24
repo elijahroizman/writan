@@ -488,6 +488,9 @@ export interface SheetState {
   canRedo: boolean
   dirty: boolean
   csv: boolean
+  /** The encoding a CSV file is read and saved in, and those it can be read in (empty when there's no choice). */
+  encoding: string | null
+  encodings: string[]
   /** The formulas in a circular reference, in sheet order. */
   circular: { sheet: number; row: number; col: number }[]
 }
@@ -523,7 +526,7 @@ function serialNow() {
 export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   /** `veryHidden` ones are hidden so that Excel doesn't offer to show them. */
   sheets: { name: string; hidden: boolean; veryHidden?: boolean }[] = []
-  state: SheetState = { sheet: 0, anchor: [0, 0], focus: [0, 0], canUndo: false, canRedo: false, dirty: false, csv: false, circular: [] }
+  state: SheetState = { sheet: 0, anchor: [0, 0], focus: [0, 0], canUndo: false, canRedo: false, dirty: false, csv: false, encoding: null, encodings: [], circular: [] }
   cell: CellInfo | null = null
   /** Only selecting cells and sheets works: every command that would change the workbook is ignored. */
   readOnly = false

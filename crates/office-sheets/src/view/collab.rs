@@ -613,7 +613,7 @@ impl SheetsView {
     }
 
     pub fn recovery_start(&mut self) {
-        if self.replica.is_some() {
+        if self.replica.is_some() || self.encoding_chosen {
             self.journal = None;
             return;
         }

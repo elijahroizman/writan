@@ -72,6 +72,7 @@ const all = [
   'tests/stress/ui/excel-visuals.mjs',
   'tests/stress/ui/dark-pages.mjs',
   'tests/stress/ui/csv-numbers.mjs',
+  'tests/stress/ui/csv-encoding.mjs',
   'tests/stress/ui/excel-formulas.mjs',
   'tests/stress/ui/circular-reference.mjs',
   'tests/stress/ui/formula-help-focus.mjs',

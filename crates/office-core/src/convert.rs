@@ -17,17 +17,30 @@ pub fn fits(doc: &Document, kind: Kind) -> bool {
 /// and properties kept. A Word document, a deck and a workbook don't turn into one another.
 pub fn to_kind(doc: &Document, kind: Kind) -> Result<Document> {
     if !fits(doc, kind) {
-        return Err(crate::Error::Invalid(format!("a {:?} document can't be written as {kind:?}", doc.kind)));
+        return Err(misfit(doc, kind));
+    }
+    into_kind(doc.clone(), kind)
+}
+
+fn misfit(doc: &Document, kind: Kind) -> crate::Error {
+    crate::Error::Invalid(format!("a {:?} document can't be written as {kind:?}", doc.kind))
+}
+
+/// [`to_kind`] for a document that isn't needed after, whose cells move instead of being copied:
+/// a big workbook takes hundreds of megabytes.
+pub fn into_kind(mut doc: Document, kind: Kind) -> Result<Document> {
+    if !fits(&doc, kind) {
+        return Err(misfit(&doc, kind));
     }
     let mut out = Document::new(kind);
-    out.properties = doc.properties.clone();
-    out.theme = doc.theme.clone();
-    out.extensions = doc.extensions.clone();
     for m in &doc.media {
         let data = MediaData::Bytes(doc.media_bytes(&m.id)?);
         out.media.push(Media { id: m.id.clone(), content_type: m.content_type.clone(), data });
     }
-    out.body = doc.body.clone();
+    out.properties = std::mem::take(&mut doc.properties);
+    out.theme = std::mem::take(&mut doc.theme);
+    out.extensions = std::mem::take(&mut doc.extensions);
+    out.body = doc.body;
     if doc.kind == Kind::Csv && kind == Kind::Sheets {
         if let Body::Workbook { sheets } = &mut out.body {
             let names = crate::formats::xlsx::generated_sheet_names(sheets)?;
