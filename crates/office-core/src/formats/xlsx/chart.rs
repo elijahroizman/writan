@@ -1,9 +1,9 @@
 //! Charts: reading a sheet's drawing and its chart parts into [`Chart`]s, and writing them back.
 //!
 //! A chart that's as it was read keeps its part, byte for byte, and its anchor in the drawing;
-//! one that only moved gets a new anchor. A changed or new chart is written fresh, which keeps
-//! what the model holds (kind, title, legend, series and their colors) and Excel's defaults for
-//! the rest. Pictures and shapes in the same drawing stay as they are.
+//! one that only moved gets a new anchor. One with another title, axis title or legend has only
+//! those changed in its part. A new chart, or one with another kind, series or colors, is written
+//! fresh, which keeps what the model holds and Excel's defaults for the rest. Pictures and shapes in the same drawing stay as they are.
 
 use std::collections::HashSet;
 
@@ -230,40 +230,42 @@ pub fn read_chart(root: &Element) -> Option<Chart> {
         _ => None,
     };
     let title = chart_title(chart, single_name);
-    let legend = chart.child(ns::C, "legend").map(|l| match val(l, "legendPos") {
-        Some("b") => LegendPosition::Bottom,
-        Some("t") => LegendPosition::Top,
-        Some("l") => LegendPosition::Left,
-        _ => LegendPosition::Right,
-    });
+    let legend = legend_position(chart);
     // Axis titles, from the axes the first group plots on. A scatter chart's two value axes
     // are told apart by the group's axId order (x first); other kinds read by the axis' kind.
     let ids: Vec<&str> = first.children_named(ns::C, "axId").filter_map(|a| a.attr("val")).collect();
     let (mut cat_title, mut val_title) = (None, None);
     for ax in plot.elements().filter(|e| e.in_ns(ns::C) && matches!(e.local.as_str(), "catAx" | "valAx" | "dateAx")) {
         let Some(t) = ax.child(ns::C, "title").and_then(title_text) else { continue };
-        let id = ax.child(ns::C, "axId").and_then(|a| a.attr("val"));
-        if !id.is_some_and(|i| ids.contains(&i)) {
-            continue;
-        }
-        let slot = if ax.local == "valAx" && kind == ChartKind::Scatter {
-            if id == ids.first().copied() {
-                &mut cat_title
-            } else if id == ids.get(1).copied() {
-                &mut val_title
-            } else {
-                continue;
-            }
-        } else if ax.local == "valAx" {
-            &mut val_title
-        } else {
-            &mut cat_title
+        let slot = match names_values(ax, kind, &ids) {
+            Some(true) => &mut val_title,
+            Some(false) => &mut cat_title,
+            None => continue,
         };
         if slot.is_none() {
             *slot = Some(t);
         }
     }
     Some(Chart { kind, grouping, title, cat_title, val_title, legend, series, anchor: ChartAnchor::default(), source: None })
+}
+
+pub(super) fn legend_position(chart: &Element) -> Option<LegendPosition> {
+    chart.child(ns::C, "legend").map(|l| match val(l, "legendPos") {
+        Some("b") => LegendPosition::Bottom,
+        Some("t") => LegendPosition::Top,
+        Some("l") => LegendPosition::Left,
+        _ => LegendPosition::Right,
+    })
+}
+
+/// Whether an axis is the value (y) one of a group with these axes, not its category (x) one.
+/// `None` for another group's.
+fn names_values(ax: &Element, kind: ChartKind, ids: &[&str]) -> Option<bool> {
+    let place = val(ax, "axId").and_then(|id| ids.iter().position(|i| *i == id))?;
+    match (ax.local.as_str(), kind) {
+        ("valAx", ChartKind::Scatter) => (place < 2).then_some(place == 1),
+        (local, _) => Some(local == "valAx"),
+    }
 }
 
 /// Read the title without parsing the series again. A single series supplies the
@@ -483,12 +485,13 @@ pub(super) fn write_charts(sheet: &Sheet, sheet_part: &str, sheets: &[Sheet], sa
             .and_then(|s| Some((s, old_anchors.iter_mut().find(|(p, _)| p.contains(&s.part))?)));
         match old {
             Some((source, (_, anchor))) => {
-                if chart.only_refs_moved() {
+                if !chart.keeps_part() {
+                    put_chart(pkg, &source.part, chart, sheets)?;
+                } else if !chart.content_untouched() {
                     let mut xml = pkg.xml(&source.part)?;
                     set_part_refs(&mut xml.root, &mut source.refs.iter().map(|(_, now)| now.as_str()));
+                    set_words(&mut xml.root, source, chart);
                     pkg.put_xml(&source.part, &xml, CHART_TYPE);
-                } else if !chart.content_untouched() {
-                    put_chart(pkg, &source.part, chart, sheets)?;
                 }
                 // The first chart of a group places it for them all.
                 if let Some(mut anchor) = anchor.take() {
@@ -563,6 +566,128 @@ fn set_part_refs<'a>(el: &mut Element, refs: &mut impl Iterator<Item = &'a str>)
             e.children = vec![Node::Text(now.into())];
         }
     }
+}
+
+/// Changes the titles and legend in a chart's part to the chart's, where they aren't as read.
+fn set_words(root: &mut Element, source: &ChartSource, chart: &Chart) {
+    let read = &source.read_as;
+    let Some(space) = root.child_mut(ns::C, "chart") else { return };
+    if read.title != chart.title {
+        set_title(space, chart.title.as_deref(), &[], "1400", false);
+        space.remove_children(ns::C, "autoTitleDeleted");
+        let after = insert_after(space, &["title"]);
+        space.children.insert(after, Node::Element(cv("autoTitleDeleted", if chart.title.is_some() { "0" } else { "1" })));
+    }
+    if read.legend != chart.legend {
+        set_legend(space, source, chart);
+    }
+    let Some(plot) = space.child_mut(ns::C, "plotArea") else { return };
+    let Some(group) = plot.elements().find(|e| e.in_ns(ns::C) && e.local.ends_with("Chart")) else { return };
+    let ids: Vec<String> = group.children_named(ns::C, "axId").filter_map(|a| a.attr("val")).map(str::to_string).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    for (values, was, now) in [(false, &read.cat_title, &chart.cat_title), (true, &read.val_title, &chart.val_title)] {
+        if was == now {
+            continue;
+        }
+        let ours = |e: &Element| {
+            matches!(e.local.as_str(), "catAx" | "valAx" | "dateAx") && e.in_ns(ns::C) && names_values(e, read.kind, &ids) == Some(values)
+        };
+        // The one whose title was read, or the first there is.
+        let titled = plot.elements().any(|e| ours(e) && e.child(ns::C, "title").and_then(title_text).is_some());
+        let axis = plot.elements_mut().find(|e| ours(e) && (!titled || e.child(ns::C, "title").and_then(title_text).is_some()));
+        if let Some(axis) = axis {
+            let upright = matches!(val(axis, "axPos"), Some("l" | "r"));
+            let before = ["axId", "scaling", "delete", "axPos", "majorGridlines", "minorGridlines"];
+            set_title(axis, now.as_deref(), &before, "1000", upright);
+        }
+    }
+}
+
+/// The place among an element's children past the last of `before`.
+fn insert_after(el: &Element, before: &[&str]) -> usize {
+    let is = |n: &Node| matches!(n, Node::Element(e) if e.in_ns(ns::C) && before.contains(&e.local.as_str()));
+    el.children.iter().rposition(is).map_or(0, |i| i + 1)
+}
+
+/// Gives a chart or axis a title in the font and place of the one it has, or takes it out. A new
+/// one goes past the children in `before`.
+fn set_title(parent: &mut Element, text: Option<&str>, before: &[&str], size: &str, upright: bool) {
+    let Some(text) = text else {
+        parent.remove_children(ns::C, "title");
+        return;
+    };
+    let mut fresh = rich_title(text, size, upright);
+    let Some(title) = parent.child_mut(ns::C, "title") else {
+        let at = insert_after(parent, before);
+        return parent.children.insert(at, Node::Element(fresh));
+    };
+    let rich = title.child(ns::C, "tx").and_then(|t| t.child(ns::C, "rich")).or_else(|| title.child(ns::C, "txPr"));
+    if let Some(mut rich) = rich.cloned() {
+        rich.local = "rich".into();
+        restate(&mut rich, text);
+        fresh.children = vec![Node::Element(c("tx").with_child(rich))];
+    }
+    let Some(tx) = fresh.child(ns::C, "tx").cloned() else { return };
+    title.remove_children(ns::C, "tx");
+    title.remove_children(ns::C, "txPr");
+    title.children.insert(0, Node::Element(tx));
+}
+
+/// Rich text saying `text` alone, as its first words look.
+fn restate(rich: &mut Element, text: &str) {
+    let old = rich.child(ns::A, "p").cloned().unwrap_or_else(|| Element::new(ns::A, "p"));
+    let props = old.child(ns::A, "pPr").cloned();
+    let font = match old.elements().find(|e| e.is(ns::A, "r") || e.is(ns::A, "fld")) {
+        Some(run) => run.child(ns::A, "rPr").cloned(),
+        None => props.as_ref().and_then(|p| p.child(ns::A, "defRPr")).cloned().map(|mut font| {
+            font.local = "rPr".into();
+            font
+        }),
+    };
+    let mut run = Element::new(ns::A, "r");
+    run.children.extend(font.map(Node::Element));
+    let mut p = Element::new(ns::A, "p");
+    p.children.extend(props.map(Node::Element));
+    rich.remove_children(ns::A, "p");
+    rich.push(p.with_child(run.with_child(Element::new(ns::A, "t").with_text(text))));
+}
+
+/// Moves, adds or takes out the legend. The entries its author deleted stay deleted.
+fn set_legend(space: &mut Element, source: &ChartSource, chart: &Chart) {
+    let Some(at) = chart.legend else {
+        space.remove_children(ns::C, "legend");
+        return;
+    };
+    let Some(legend) = space.child_mut(ns::C, "legend") else {
+        let after = insert_after(space, &["plotArea"]);
+        return space.children.insert(after, Node::Element(new_legend(at)));
+    };
+    // A place of its own is where the old side was.
+    legend.remove_children(ns::C, "layout");
+    legend.remove_children(ns::C, "legendPos");
+    legend.children.insert(0, Node::Element(cv("legendPos", legend_code(at))));
+    let Some(look) = &source.look else { return };
+    let [was, now] = [source.read_as.legend, chart.legend].map(|l| look.legend_order(LegendPosition::beside(l)));
+    for entry in legend.elements_mut().filter(|e| e.is(ns::C, "legendEntry")) {
+        let series = val(entry, "idx").and_then(|i| was.get(i.parse::<usize>().ok()?));
+        let place = series.and_then(|s| now.iter().position(|n| n == s));
+        if let Some((place, idx)) = place.zip(entry.child_mut(ns::C, "idx")) {
+            idx.set_attr("", "val", place.to_string());
+        }
+    }
+}
+
+fn legend_code(at: LegendPosition) -> &'static str {
+    match at {
+        LegendPosition::Right => "r",
+        LegendPosition::Bottom => "b",
+        LegendPosition::Top => "t",
+        LegendPosition::Left => "l",
+    }
+}
+
+fn new_legend(at: LegendPosition) -> Element {
+    c("legend").with_child(cv("legendPos", legend_code(at))).with_child(cv("overlay", "0"))
 }
 
 fn put_chart(pkg: &mut Package, part: &str, chart: &Chart, sheets: &[Sheet]) -> Result<()> {
@@ -934,13 +1059,7 @@ pub fn chart_space(chart: &Chart, sheets: &[Sheet]) -> Element {
     }
     ch.push(plot);
     if let Some(pos) = chart.legend {
-        let p = match pos {
-            LegendPosition::Right => "r",
-            LegendPosition::Bottom => "b",
-            LegendPosition::Top => "t",
-            LegendPosition::Left => "l",
-        };
-        ch.push(c("legend").with_child(cv("legendPos", p)).with_child(cv("overlay", "0")));
+        ch.push(new_legend(pos));
     }
     ch.push(cv("plotVisOnly", "1"));
     ch.push(cv("dispBlanksAs", "gap"));

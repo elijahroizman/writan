@@ -585,14 +585,12 @@ impl Walk {
                 continue;
             }
             let mut new = new.clone();
-            for s in &mut new.series {
-                for f in [s.name_ref.as_mut(), s.categories.as_mut(), Some(&mut s.values)].into_iter().flatten() {
-                    let Some(to) = self.reference(id, f) else {
-                        self.adopt.insert(id);
-                        return None;
-                    };
-                    *f = to;
-                }
+            for f in new.refs_mut() {
+                let Some(to) = self.reference(id, f) else {
+                    self.adopt.insert(id);
+                    return None;
+                };
+                *f = to;
             }
             match (ours.iter().position(|o| o == i), old) {
                 (Some(k), Some(old)) => {
