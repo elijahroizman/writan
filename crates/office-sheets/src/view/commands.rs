@@ -12,6 +12,7 @@ use office_core::xml::{ns, Element, Node};
 use office_engine::collab::{self, Stays};
 use serde::{Deserialize, Serialize};
 
+use super::charts::RefMove;
 use super::{CStep, SheetSel, SheetsView};
 use crate::formula::{MovedRange, RefPart, Reference};
 use crate::{format_of, set_format, DateSystem, DefinedName};
@@ -244,6 +245,7 @@ impl SheetsView {
             | CStep::Merges { .. }
             | CStep::HideSheet { .. }
             | CStep::Charts { .. }
+            | CStep::ChartRefs { .. }
             | CStep::Results(_) => {}
             CStep::InsertSheet { index, sheet } if !undo => self.calc_after_insert_sheet(*index, sheet, plan),
             CStep::RemoveSheet { index, sheet } if undo => self.calc_after_insert_sheet(*index, sheet, plan),
@@ -755,6 +757,13 @@ impl SheetsView {
                     s.charts = if undo { before.clone() } else { after.clone() };
                 }
             }
+            CStep::ChartRefs { sheet, moves } => {
+                if let Some(s) = self.sheets_mut().get_mut(*sheet) {
+                    for m in moves {
+                        m.apply(&mut s.charts, undo);
+                    }
+                }
+            }
             CStep::Names { before, after } => {
                 self.calc = None;
                 let (names, origin) = if undo { &**before } else { &**after };
@@ -794,9 +803,17 @@ impl SheetsView {
         self.change_cells(sheet, &[at], |v, at| v.put_input(sheet, at, &input));
     }
 
-    /// Why typing `input` into the cell at `at` would be refused by its data validation.
-    /// Formulas aren't checked: their results are only known once they're in.
-    pub fn refusal(&self, sheet: usize, at: CellRef, input: &str) -> Option<crate::validation::Refusal> {
+    /// Puts in what a cell's text was changed to in place, where a footnote's mark left in it stays one
+    /// however much of the rest changed.
+    pub fn edit_input(&mut self, sheet: usize, at: CellRef, input: &str) {
+        let input = input.to_string();
+        self.change_cells(sheet, &[at], |v, at| v.put_typed(sheet, at, &input, true));
+    }
+
+    /// Why typing `input` into the cell at `at`, or changing its text to that `in_place`, would be
+    /// refused by its data validation. Formulas aren't checked: their results are only known once
+    /// they're in.
+    pub fn refusal(&self, sheet: usize, at: CellRef, input: &str, in_place: bool) -> Option<crate::validation::Refusal> {
         let trimmed = input.trim();
         let system = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
         if trimmed.starts_with('=') || trimmed.is_empty() {
@@ -807,7 +824,7 @@ impl SheetsView {
         if rule.kind == "list" && rule.items(&self.doc, sheet, at, self.now).iter().any(|i| i.to_lowercase() == trimmed.to_lowercase()) {
             return None;
         }
-        let value = if self.edited_runs(sheet, at, input).is_some() {
+        let value = if self.edited_runs(sheet, at, input, in_place).is_some() {
             Value::Text(input.into())
         } else if trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("false") {
             Value::Bool(trimmed.eq_ignore_ascii_case("true"))
@@ -821,12 +838,16 @@ impl SheetsView {
 
     /// A cell's text with formatting inside it, edited to `input`: what didn't change keeps its
     /// formatting. It stays text even if it looks like a number, as a footnote's `12` does.
-    fn edited_runs(&self, sheet: usize, at: CellRef, input: &str) -> Option<std::sync::Arc<[office_core::model::Run]>> {
+    fn edited_runs(&self, sheet: usize, at: CellRef, input: &str, in_place: bool) -> Option<std::sync::Arc<[office_core::model::Run]>> {
         let Value::Rich(runs) = self.sheets().get(sheet)?.value(at) else { return None };
-        super::rich::with_text(runs, input)
+        super::rich::with_text(runs, input, in_place)
     }
 
     fn put_input(&mut self, sheet: usize, at: CellRef, input: &str) {
+        self.put_typed(sheet, at, input, false);
+    }
+
+    fn put_typed(&mut self, sheet: usize, at: CellRef, input: &str, in_place: bool) {
         let trimmed = input.trim();
         let system = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
         let mut format: Option<Cow<'static, str>> = None;
@@ -836,7 +857,7 @@ impl SheetsView {
             (Value::Empty, Some(f))
         } else if trimmed.is_empty() {
             (Value::Empty, None)
-        } else if let Some(runs) = self.edited_runs(sheet, at, input) {
+        } else if let Some(runs) = self.edited_runs(sheet, at, input, in_place) {
             let edited = Value::Rich(runs);
             if self.sheets()[sheet].value(at) == &edited {
                 return;
@@ -1588,6 +1609,17 @@ impl SheetsView {
                 .map(|(i, s)| move_formula_edits(s, (i == sheet).then_some(destination), Some(m)))
                 .collect::<Vec<_>>()
         });
+        // Charts go on plotting the cells that moved.
+        let mut charts = Vec::new();
+        for (i, s) in self.sheets().iter().enumerate() {
+            let refs = s.charts.iter().enumerate().flat_map(|(chart, c)| c.refs().enumerate().map(move |(place, f)| (chart, place, f)));
+            let to = |f: &str| moved.as_ref()?.rewrite(f, &s.name, &s.name);
+            let moves: Vec<RefMove> =
+                refs.filter_map(|(chart, place, f)| Some(RefMove { chart, place, from: f.to_string(), to: to(f)? })).collect();
+            if !moves.is_empty() {
+                charts.push(CStep::ChartRefs { sheet: i, moves });
+            }
+        }
         let keep_cut_formula_text = moved.is_some() || (clipboard.cut && clipboard.move_id.is_none());
         let from_dates = if clipboard.date_1904 { DateSystem::From1904 } else { DateSystem::From1900 };
         let to_dates = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
@@ -1648,6 +1680,10 @@ impl SheetsView {
                 cell.formula = Some(Box::new(edits[&at].clone()));
                 drop_formula_markup(&mut cell.origin);
             }));
+        }
+        for step in charts {
+            self.apply(&step, false);
+            steps.push(step);
         }
         if !steps.is_empty() {
             self.changed(None);
@@ -1762,6 +1798,7 @@ fn step_changes_values(step: &CStep) -> bool {
         | CStep::MoveSheet { .. }
         | CStep::HideSheet { .. }
         | CStep::Results(_)
+        | CStep::ChartRefs { .. }
         | CStep::Charts { .. } => false,
     }
 }

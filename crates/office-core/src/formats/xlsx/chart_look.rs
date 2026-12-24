@@ -12,7 +12,11 @@ use crate::xml::{ns, Element};
 pub(super) fn read_look(root: &Element) -> Option<ChartLook> {
     let chart = root.child(ns::C, "chart")?;
     let plot = chart.child(ns::C, "plotArea")?;
-    let mut look = ChartLook { blanks: val(chart, "dispBlanksAs").map(str::to_string), ..Default::default() };
+    let mut look = ChartLook {
+        blanks: val(chart, "dispBlanksAs").map(str::to_string),
+        plots_hidden: chart.child(ns::C, "plotVisOnly").is_some() && !on(chart, "plotVisOnly"),
+        ..Default::default()
+    };
     let mut series: Vec<(u32, SeriesLook)> = Vec::new();
     for g in plot.elements().filter(|e| e.in_ns(ns::C) && e.local.ends_with("Chart")) {
         let (kind, grouping) = group_kind(g);

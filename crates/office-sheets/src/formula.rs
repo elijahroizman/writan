@@ -1014,13 +1014,7 @@ pub(crate) fn write_part(p: &RefPart) -> String {
 }
 
 fn write_sheet(name: &str) -> String {
-    let plain = name.chars().next().is_some_and(|c| c == '_' || c.is_alphabetic())
-        && name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.');
-    if plain {
-        format!("{name}!")
-    } else {
-        format!("'{}'!", name.replace('\'', "''"))
-    }
+    format!("{}!", office_core::model::quote_sheet(name))
 }
 
 /// The source and destination of a cut within one workbook.
@@ -1342,7 +1336,10 @@ mod tests {
             MovedRange { source: Range::parse("A1").unwrap(), from_sheet: "Q1", to: CellRef::parse("D1").unwrap(), to_sheet: "New totals" };
         let formula = "SUM(Q1!A1:Q1!B1)";
         assert_eq!(moved.rewrite(formula, "Q1", "Q1"), None);
-        assert_eq!(moved.rewrite("SUM(A1:B1)+SUM(Q1!A1 : 'Q1'!B1)", "Q1", "Other").as_deref(), Some("SUM(Q1!A1:B1)+SUM(Q1!A1 : 'Q1'!B1)"));
+        assert_eq!(
+            moved.rewrite("SUM(A1:B1)+SUM(Q1!A1 : 'Q1'!B1)", "Q1", "Other").as_deref(),
+            Some("SUM('Q1'!A1:B1)+SUM(Q1!A1 : 'Q1'!B1)")
+        );
         assert_eq!(moved.rewrite("SUM(Q1!A1:B1_Total)", "Q1", "Q1"), None);
         assert_eq!(moved.rewrite("SUM((A1):(B1))", "Q1", "Q1"), None);
         moved.source = Range::parse("A1:B1").unwrap();
