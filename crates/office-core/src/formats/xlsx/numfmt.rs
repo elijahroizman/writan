@@ -174,7 +174,7 @@ fn format_number_with(n: f64, code: &str, system: DateSystem) -> Formatted {
     }
     let (tokens, value) = number_section(&parsed.sections, n);
     let mut out = if tokens.iter().any(|t| matches!(t, Token::General)) {
-        Formatted::plain(general(value))
+        render_general(tokens, value)
     } else if tokens.iter().any(|t| matches!(t, Token::Text)) && !tokens.iter().any(|t| matches!(t, Token::Digit(_))) {
         // A text-only section (`@`) on a number shows the number itself.
         render_text(tokens, &general(value))
@@ -222,10 +222,9 @@ fn number_section(parsed: &[Vec<Token>], n: f64) -> (&[Token], f64) {
 }
 
 /// Whether a section marks its number as negative itself: a minus or an opening parenthesis before
-/// its digits. A hyphen in a word isn't one, a date has no sign to replace, and a fraction shows its
-/// own sign but not what's written before it.
+/// its digits. A hyphen in a word isn't one, and a date has no sign to replace.
 fn writes_minus(section: &[Token]) -> bool {
-    if section.iter().any(|t| matches!(t, Token::Date(_) | Token::Elapsed(..) | Token::Slash)) {
+    if section.iter().any(|t| matches!(t, Token::Date(_) | Token::Elapsed(..))) {
         return false;
     }
     let before = section.iter().take_while(|t| !matches!(t, Token::Digit(_) | Token::Point | Token::General | Token::Text));
@@ -550,6 +549,20 @@ fn render_text(tokens: &[Token], text: &str) -> Formatted {
     Formatted { text: out, color, fill: None }
 }
 
+/// `General` with text around it: `General" units"`.
+fn render_general(tokens: &[Token], n: f64) -> Formatted {
+    let mut out = String::from(if n < 0.0 { "-" } else { "" });
+    for t in tokens {
+        match t {
+            Token::General => out.push_str(&general(n.abs())),
+            Token::Literal(l) => out.push_str(l),
+            Token::Fill(_) => out.push(FILL),
+            _ => {}
+        }
+    }
+    Formatted::plain(out)
+}
+
 fn render_number(tokens: &[Token], n: f64) -> Formatted {
     let mut value = n.abs();
     for t in tokens {
@@ -742,36 +755,46 @@ fn group_thousands(s: &str) -> String {
 /// that many denominator digits, or that denominator.
 fn render_fraction(tokens: &[Token], value: f64, negative: bool) -> String {
     let slash = tokens.iter().position(|t| matches!(t, Token::Slash)).unwrap();
-    let before: Vec<&Token> = tokens[..slash].iter().collect();
-    // A whole part is a digit group, then a literal (the space), then the numerator's digits.
-    let groups: Vec<usize> = {
-        let mut g = Vec::new();
-        let mut run = 0;
-        for t in &before {
-            match t {
-                Token::Digit(_) => run += 1,
-                _ if run > 0 => {
-                    g.push(run);
-                    run = 0;
+    let digit = |t: &Token| matches!(t, Token::Digit(_));
+    // A whole part is a digit group, then text (the space), then the numerator's digits.
+    let numerator =
+        tokens[..slash].iter().rposition(digit).map_or(0, |last| tokens[..last].iter().rposition(|t| !digit(t)).map_or(0, |i| i + 1));
+    let whole_end = tokens[..numerator].iter().rposition(digit).map(|i| i + 1);
+    let whole_part = whole_end.is_some();
+    // The denominator's places, or the number written there. Text can follow right after it.
+    let mut denominator = String::new();
+    let mut after = String::new();
+    let mut rest = slash + 1;
+    while let Some(t) = tokens.get(rest) {
+        match t {
+            Token::Digit(c) => denominator.push(*c),
+            Token::Literal(l) => {
+                let own =
+                    if denominator.bytes().all(|b| b.is_ascii_digit()) { l.bytes().take_while(u8::is_ascii_digit).count() } else { 0 };
+                denominator.push_str(&l[..own]);
+                if own < l.len() {
+                    after.push_str(&l[own..]);
+                    rest += 1;
+                    break;
                 }
+            }
+            _ => break,
+        }
+        rest += 1;
+    }
+    let text = |tokens: &[Token]| {
+        let mut out = String::new();
+        for t in tokens {
+            match t {
+                Token::Literal(l) => out.push_str(l),
+                Token::Fill(_) => out.push(FILL),
+                Token::Percent => out.push('%'),
                 _ => {}
             }
         }
-        if run > 0 {
-            g.push(run);
-        }
-        g
+        out
     };
-    let whole_part = groups.len() >= 2;
-    let denominator: String = tokens[slash + 1..]
-        .iter()
-        .take_while(|t| matches!(t, Token::Digit(_) | Token::Literal(_)))
-        .map(|t| match t {
-            Token::Digit(c) => c.to_string(),
-            Token::Literal(l) => l.clone(),
-            _ => unreachable!(),
-        })
-        .collect();
+    after += &text(&tokens[rest..]);
     let fixed = if denominator.chars().all(|c| c.is_ascii_digit()) { denominator.parse::<u64>().ok().filter(|d| *d > 0) } else { None };
     let places = denominator.chars().filter(|c| matches!(c, '0' | '?' | '#')).count();
     let max_den = 10u64.checked_pow(places.max(1).try_into().unwrap_or(u32::MAX)).unwrap_or(u64::MAX).saturating_sub(1);
@@ -786,17 +809,14 @@ fn render_fraction(tokens: &[Token], value: f64, negative: bool) -> String {
         num = 0;
     }
     let sign = if negative { "-" } else { "" };
-    if whole_part {
-        if num == 0 {
-            return format!("{sign}{whole}");
-        }
-        if whole == 0 {
-            return format!("{sign}{num}/{den}");
-        }
-        format!("{sign}{whole} {num}/{den}")
-    } else {
-        format!("{sign}{num}/{den}")
-    }
+    let first = tokens.iter().position(digit).unwrap_or(slash);
+    let before = text(&tokens[..first]);
+    let shown = match whole_end {
+        Some(_) if num == 0 => whole.to_string(),
+        Some(end) if whole > 0 => format!("{whole}{}{num}/{den}", text(&tokens[end..numerator])),
+        _ => format!("{num}/{den}"),
+    };
+    format!("{sign}{before}{shown}{after}")
 }
 
 /// The fraction nearest `x` (0–1) with a denominator no bigger than `max`, by continued fractions.
@@ -1139,6 +1159,27 @@ mod tests {
         assert_eq!(t("abc", "\"Name: \"@"), "Name: abc");
         assert_eq!(t("abc", "0;0;0;\"[\"@\"]\""), "[abc]");
         assert_eq!(t("abc", "0.00"), "abc");
+    }
+
+    #[test]
+    fn text_beside_general_and_fractions() {
+        let n = |n: f64, code: &str| format(&Value::Number(n), code, DateSystem::From1900).text;
+        assert_eq!(n(5.0, "General\" units\""), "5 units");
+        assert_eq!(n(-2.5, "General\" units\""), "-2.5 units");
+        assert_eq!(n(5.0, "\"about \"General"), "about 5");
+        assert_eq!(n(-5.0, "\"about \"General"), "-about 5", "the minus goes first, as with 0");
+        assert_eq!(n(-5.0, "General;(General)"), "(5)");
+        let dollars = format(&Value::Number(5.0), "\"$\"* General", DateSystem::From1900);
+        assert_eq!((dollars.text.as_str(), dollars.fill), ("$5", Some((1, ' '))));
+
+        assert_eq!(n(1.5, "# ?/?\" in\""), "1 1/2 in");
+        assert_eq!(n(-0.25, "\"~\"# ?/?"), "-~1/4");
+        assert_eq!(n(3.0, "# ?/?\" in\""), "3 in");
+        assert_eq!(n(1.375, "# ?/8\" in\""), "1 3/8 in");
+        assert_eq!(n(1.4, "#\" and \"??/100"), "1 and 40/100");
+        assert_eq!(n(1.5, "?/?_)"), "3/2 ");
+        assert_eq!(n(-1.5, "# ?/?;(# ?/?)"), "(1 1/2)");
+        assert_eq!(n(-1.5, "[<0]\\-# ?/?;# ?/?"), "-1 1/2");
     }
 
     #[test]
