@@ -39,7 +39,9 @@ fn export_csv_defers_sparse_expansion_and_missing_results() {
     assert!(view.export_csv().unwrap().is_none());
     assert!(view.export_markdown().unwrap().is_none());
     let mut view = SheetsView::blank(Kind::Sheets);
-    view.sheets_mut()[0].set(CellRef::new(900_000, 0), Value::Number(1.));
+    for row in 900_000..900_300 {
+        view.sheets_mut()[0].set(CellRef::new(row, 16_383), Value::Number(1.));
+    }
     assert!(view.export_csv().unwrap().is_none());
     assert!(view.export_markdown().unwrap().is_none());
 }
@@ -140,6 +142,45 @@ fn csv_opens_draws_edits_and_saves() {
     assert_eq!(v.cell_info(0, CellRef::new(3, 1)).display, "7");
     let out = String::from_utf8(v.save().unwrap()).unwrap();
     assert!(out.contains("Total,7"), "{out}");
+}
+
+#[test]
+fn a_csv_file_is_read_again_in_the_encoding_chosen() {
+    use office_core::formats::csv::Encoding;
+    let first = |v: &SheetsView| v.cell_info(0, CellRef::new(0, 0)).display;
+    // ﾀﾅｶ,1 which could be Western text.
+    let src = b"\xC0\xC5\xB6,1\r\n";
+    let mut v = SheetsView::open(src, "names.csv").unwrap();
+    let mut host = FixedMeasurer::default();
+    assert_eq!(texts(&v.paint(&mut host, 0, 0, 1, 0, 2).items), ["ÀÅ¶", "1"]);
+    assert_eq!((first(&v), v.encodings().unwrap().0), ("ÀÅ¶".into(), Encoding::Windows1252));
+    let revision = v.revision();
+    v.set_encoding(Encoding::ShiftJis).unwrap();
+    assert_eq!((first(&v), v.encodings().unwrap().0), ("ﾀﾅｶ".into(), Encoding::ShiftJis));
+    assert!(v.revision() > revision && !v.is_dirty(), "nothing to save");
+    v.fit_columns(&mut host, 0);
+    assert_eq!(texts(&v.paint(&mut host, 0, 0, 1, 0, 2).items), ["ﾀﾅｶ", "1"]);
+    assert_eq!(v.save().unwrap(), src);
+    // What reads the bytes again would find the wrong encoding, so it gets Unicode, and crash
+    // recovery the whole file.
+    assert_eq!(v.export_csv().unwrap().unwrap(), "\u{FEFF}ﾀﾅｶ,1\r\n".as_bytes());
+    v.recovery_start();
+    v.set_input(0, CellRef::new(1, 0), "東京");
+    assert!(matches!(v.recovery_take(), office_engine::collab::JournalTake::Invalidated));
+    // What was typed stays, and stays unsaved.
+    let typed = [&src[..], b"\x93\x8C\x8B\x9E\r\n"].concat();
+    assert_eq!(v.save().unwrap(), typed);
+    v.set_encoding(Encoding::Windows1252).unwrap();
+    assert!(v.is_dirty());
+    assert_eq!(v.save().unwrap(), typed);
+    // Japanese can't be typed into a Western file, so there's no reading it as another.
+    v.set_input(0, CellRef::new(2, 0), "東京");
+    assert!(v.set_encoding(Encoding::ShiftJis).is_err());
+    v.undo();
+    v.set_encoding(Encoding::ShiftJis).unwrap();
+    assert_eq!(v.cell_info(0, CellRef::new(1, 0)).display, "東京");
+    // Workbooks and new files have no encoding to choose.
+    assert!(SheetsView::blank(Kind::Csv).encodings().is_none());
 }
 
 #[test]

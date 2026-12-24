@@ -1341,7 +1341,7 @@ const SheetInspector = memo(function SheetInspector({
         conditional: <ConditionalSection engine={engine} onRun={onRun} />,
         validation: <ValidationSection engine={engine} onRun={onRun} />,
         'rows-columns': <SheetGridSizeSection engine={engine} onRun={onRun} onOpenFreezeMenu={onOpenFreezeMenu} />,
-        sheet: !csv && <SheetMetaSection engine={engine} onRun={onRun} />,
+        sheet: csv ? <EncodingSection engine={engine} onRun={onRun} /> : <SheetMetaSection engine={engine} onRun={onRun} />,
         check: <CheckSection doc={{ kind: 'xlsx', engine }} />,
         file: (
           <Section title="File" collapsible defaultOpen={false}>
@@ -1596,6 +1596,41 @@ const SheetMetaSection = memo(function SheetMetaSection({
       <Button variant="danger" block disabled={count <= 1} onClick={() => onRun({ cmd: 'deleteSheet', sheet })}>
         <Trash2 size={14} /> Delete sheet
       </Button>
+    </Section>
+  )
+})
+
+const ENCODINGS: Record<string, string> = {
+  'utf-8': 'Unicode (UTF-8)',
+  'windows-1252': 'Western European (Windows-1252)',
+  shift_jis: 'Japanese (Shift-JIS)',
+}
+
+/** The encoding a CSV file is read in. Open from the start for one that isn't Unicode, whose encoding is a guess. */
+const EncodingSection = memo(function EncodingSection({
+  engine,
+  onRun,
+}: {
+  engine: SheetsEngine
+  onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown
+}) {
+  const { encoding, encodings } = useEngineSelector(
+    engine,
+    (e) => ({ encoding: e.state.encoding, encodings: e.state.encodings.join() }),
+    { encoding: null as string | null, encodings: '' },
+  )
+  if (!encodings) return null
+  return (
+    <Section title="Text encoding" collapsible defaultOpen={encoding !== 'utf-8'}>
+      <SelectField
+        value={encoding}
+        options={encodings.split(',').map((value) => ({ value, label: ENCODINGS[value] ?? value }))}
+        onChange={(value) => {
+          const out = onRun({ cmd: 'setEncoding', encoding: value }) as { error?: string } | null
+          if (out?.error) void showDialog({ kind: 'info', title: 'Can’t change the encoding', message: out.error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+        }}
+      />
+      <p className="ed-empty">If letters look wrong, try another. The file saves in the one you pick.</p>
     </Section>
   )
 })

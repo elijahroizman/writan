@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use office_core::convert::to_kind;
+use office_core::convert::into_kind;
 use office_core::drawing::{Color, Rgb};
 use office_core::markdown::{escape_pipe_cell, normalize_markdown, sheets_to_markdown};
 use office_core::model::{
@@ -139,12 +139,12 @@ fn convert_inner_arc(bytes: Arc<[u8]>, name: &str, target: &str) -> office_core:
         _ => return Err(office_core::Error::Invalid(format!("Writan doesn't convert .{ext} files to {target}"))),
     };
     let doc = open_document_arc(bytes, name)?;
-    // A CSV file's sheet takes a name Excel allows.
-    let doc = if doc.kind == kind { doc } else { to_kind(&doc, kind)? };
     if kind == Kind::Csv {
         // Dates as the dates they show, as the editor saves them.
         return office_sheets::write_csv(&doc);
     }
+    // A CSV file's sheet takes a name Excel allows.
+    let doc = if doc.kind == kind { doc } else { into_kind(doc, kind)? };
     compiler().write(&doc, kind)
 }
 

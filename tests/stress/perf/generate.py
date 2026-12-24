@@ -822,7 +822,7 @@ with open(os.path.join(out, "tracked-report.docx"), "wb") as f:
 
 # A large numeric/text grid for the spreadsheet viewport and input path.
 rows = []
-for r in range(1, 20_001):
+for r in range(1, 40_001):
     cells = []
     for c in range(1, 21):
         col = chr(64 + c)
@@ -831,6 +831,10 @@ for r in range(1, 20_001):
         else:
             cells.append(f'<c r="{col}{r}"><v>{r * 97 + c}</v></c>')
     rows.append(f'<row r="{r}">{"".join(cells)}</row>')
+# One with more than half a million cells.
+with open(os.path.join(out, "huge-sheet.xlsx"), "wb") as f:
+    f.write(xlsx("".join(rows)))
+del rows[20_000:]
 with open(os.path.join(out, "large-sheet.xlsx"), "wb") as f:
     f.write(xlsx("".join(rows)))
 with open(os.path.join(out, "normal-sheet.xlsx"), "wb") as f:
@@ -861,6 +865,12 @@ for i in range(2000):
     lines.append(f'{month:02}/{day - start:02}/2026,PAYEE {i % 97},{amount:.2f},"{balance:,.2f}"')
 with open(os.path.join(out, "bank-export.csv"), "w", newline="") as f:
     f.write("\r\n".join(lines) + "\r\n")
+# The same as a Japanese bank exports it, in Shift-JIS.
+japanese = "\r\n".join(lines) + "\r\n"
+for word, instead in [("Posting Date,Description,Amount,Balance", "取引日,摘要,金額,残高"), ("PAYEE", "株式会社やまと 振込")]:
+    japanese = japanese.replace(word, instead)
+with open(os.path.join(out, "japanese-export.csv"), "wb") as f:
+    f.write(japanese.encode("cp932"))
 # Ten years of a business account, 50,000 rows by 10 columns: the same kinds of fields, plus quoted
 # text with commas and doubled quotes, percentages, TRUE and FALSE, and IDs that stay text.
 lines = ["ID,Posting Date,Description,Category,Amount,Balance,Rate,Cleared,Reference,Note"]
