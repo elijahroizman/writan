@@ -443,7 +443,7 @@ impl Place {
             }
             dxf.apply(&mut look);
         }
-        if f.fill.pattern == "none" || f.fill.pattern.is_empty() {
+        if f.fill.is_none() {
             f.fill = look.fill;
         }
         if f.font.color == plain.font.color || f.font.color.is_none() {
