@@ -10,11 +10,13 @@
 //! what to do again (`extra`), and doing it again is a no-op where it's been done. Comments go
 //! that way too, and are kept beside the document (see `comments`).
 
+use std::collections::HashMap;
+
 use office_core::model::{Block, Body, Inline, Origin, Paragraph};
 use office_core::xml::parse_element;
 use office_engine::collab::{self, fingerprint, send_content, take_content, Back, Did, Lost, Replica, Shared, Stays, Told};
 use office_engine::display;
-use office_engine::edit::Splice;
+use office_engine::edit::{Side, Splice};
 use office_engine::measure::Measurer;
 use office_engine::merge;
 use office_engine::para::Ctx;
@@ -35,7 +37,13 @@ impl WStep {
         match self {
             WStep::Text(story, s) => WStep::Text(
                 *story,
-                Splice { container: s.container.clone(), index: s.index, removed: s.inserted.clone(), inserted: s.removed.clone() },
+                Splice {
+                    container: s.container.clone(),
+                    index: s.index,
+                    removed: s.inserted.clone(),
+                    inserted: s.removed.clone(),
+                    sides: None,
+                },
             ),
             WStep::Origin { block, before, after } => WStep::Origin { block: *block, before: after.clone(), after: before.clone() },
             WStep::External(payload) => WStep::External(payload.clone()),
@@ -430,12 +438,13 @@ impl WordView {
         let mut base: Option<Block> = None;
         let mut skipped = false;
         let (sent_container, sent_index) = (container.clone(), index);
+        let frames = self.change.as_deref().unwrap_or_default();
         for (i, (own, s)) in since.iter().enumerate() {
             let WStep::Text(st, s) = s else { continue };
             if *own || *st != story {
                 continue;
             }
-            let Some((start, end)) = sender_frame(s, story, &since[i + 1..]) else {
+            let Some((start, end)) = frames.get(i).copied().flatten() else {
                 // This copy's own earlier change touched the same blocks: it went on past this.
                 skipped |= s.container == container;
                 continue;
@@ -513,7 +522,7 @@ impl WordView {
         let root = self.blocks_mut(story);
         let list = pos::blocks_at_mut(root, &container)?;
         let removed: Vec<Block> = list.splice(index..index + n, inserted.iter().cloned()).collect();
-        let s = Splice { container, index: index as u32, removed, inserted };
+        let s = Splice { container, index: index as u32, removed, inserted, sides: None };
         self.noted(story, s)
     }
 
@@ -538,7 +547,7 @@ impl WordView {
         if merged.is_empty() && at.len() == list.len() {
             return Back::Stays;
         }
-        let splice = Splice { container, index: at.start as u32, removed: now.to_vec(), inserted: merged };
+        let splice = Splice { container, index: at.start as u32, removed: now.to_vec(), inserted: merged, sides: None };
         splice.apply(self.blocks_mut(story));
         self.noted(story, splice).map_or(Back::Stays, Back::Done)
     }
@@ -570,7 +579,7 @@ impl WordView {
         let root = self.blocks_mut(story);
         let list = pos::blocks_at_mut(root, &container)?;
         let removed: Vec<Block> = list.splice(index..index + 1, [Block::Paragraph(merged.clone())]).collect();
-        let s = Splice { container, index: index as u32, removed, inserted: vec![Block::Paragraph(merged)] };
+        let s = Splice { container, index: index as u32, removed, inserted: vec![Block::Paragraph(merged)], sides: None };
         self.noted(story, s)
     }
 
@@ -644,8 +653,23 @@ impl Shared for WordView {
     }
 
     fn take_step(&mut self, step: &Value, since: Option<&[(bool, &WStep)]>) -> Option<WStep> {
+        let known = since.is_some();
         let s = match step["k"].as_str()? {
-            "text" => self.take_text(step, since),
+            "text" => {
+                let since = since.unwrap_or(&[]);
+                self.change.get_or_insert_with(|| frames(since));
+                let s = self.take_text(step, known.then_some(since));
+                if let (Some(WStep::Text(story, s)), Some(frames)) = (&s, &mut self.change) {
+                    let at: Vec<u32> = serde_json::from_value(step["at"].clone()).ok()?;
+                    let index = step["index"].as_i64()?;
+                    for (frame, (_, by)) in frames.iter_mut().zip(since) {
+                        if matches!(by, WStep::Text(st, by) if st == story && by.container == at) {
+                            *frame = frame.and_then(|f| past_own(f, index, s));
+                        }
+                    }
+                }
+                s
+            }
             "origin" => self.take_origin(step),
             _ => None,
         };
@@ -707,7 +731,7 @@ impl Shared for WordView {
     fn history_past(&mut self, others: &[WStep], _own: &[WStep], was: &[WStep]) {
         self.history.others_changed();
         let mut was = was.to_vec();
-        for by in others.iter().filter_map(Moved::of) {
+        for by in others.iter().flat_map(Moved::of) {
             // Past what's made here after it, which has seen only those of the change before it.
             let by = was.iter_mut().fold(vec![by], |by, own| Moved::all_over(by, own, false));
             self.history.past(by, |step, by, done| Some(Moved::all_over(by, step, done)));
@@ -717,16 +741,18 @@ impl Shared for WordView {
     fn history_lost(&mut self, lost: &[WStep]) {
         self.history.others_changed();
         for step in lost.iter().rev() {
-            let Some(by) = Moved::of(&step.inverse()) else { continue };
-            self.history.left_past(false, vec![by.clone()], |steps, by, done| {
-                Some(steps.iter_mut().fold(by, |by, s| Moved::all_over(by, s, done)))
-            });
-            let mut by = vec![by];
+            let mut by = Moved::of(&step.inverse());
+            if by.is_empty() {
+                continue;
+            }
+            self.history
+                .left_past(false, by.clone(), |steps, by, done| Some(steps.iter_mut().fold(by, |by, s| Moved::all_over(by, s, done))));
             for s in self.history.to_undo().rev().flat_map(|steps| steps.iter_mut().rev()) {
                 if same_place(s, step) {
                     // It changes nothing now, and what was made before it never saw it.
                     if let WStep::Text(_, s) = s {
                         s.inserted.clone_from(&s.removed);
+                        s.sides = None;
                     }
                     break;
                 }
@@ -736,6 +762,7 @@ impl Shared for WordView {
     }
 
     fn revert_step(&mut self, step: &WStep) {
+        self.change = None;
         self.undo_step(step);
         self.note_step(step, true);
         self.unrecorded = false;
@@ -774,6 +801,7 @@ impl Shared for WordView {
     }
 
     fn take_extra(&mut self, extra: &Value) {
+        self.change = None;
         let mut changed = false;
         for e in extra.as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
             if let (Some(id), Some(kind)) = (e["list"].as_str(), e["kind"].as_str()) {
@@ -997,119 +1025,224 @@ fn same_place(a: &WStep, b: &WStep) -> bool {
     sa == sb && a.container == b.container && a.index == b.index && same(&a.removed, &b.removed) && same(&a.inserted, &b.inserted)
 }
 
-/// Blocks someone else added or took out, for moving where this copy's history says its steps are.
+/// Which blocks of a splice are there before it, after it, or both, in order. They're told by their Word
+/// ids. What it took out comes before what it put in its place.
+fn sides(s: &Splice) -> Vec<Side> {
+    if let Some(sides) = &s.sides {
+        return sides.clone();
+    }
+    let mut places: HashMap<Option<&str>, Vec<usize>> = HashMap::new();
+    for (i, b) in s.inserted.iter().enumerate() {
+        places.entry(block_id(b)).or_default().push(i);
+    }
+    let mut out = Vec::with_capacity(s.removed.len().max(s.inserted.len()));
+    let mut next = 0;
+    for b in &s.removed {
+        let same = places.get(&block_id(b)).and_then(|at| at.get(at.partition_point(|&i| i < next)));
+        match same {
+            Some(&at) => {
+                out.extend(std::iter::repeat_n(Side::After, at - next));
+                out.push(Side::Both);
+                next = at + 1;
+            }
+            None => out.push(Side::Before),
+        }
+    }
+    out.extend(std::iter::repeat_n(Side::After, s.inserted.len() - next));
+    out
+}
+
+/// Whether a block is there after a step that's `done`, or before one that isn't.
+fn is_here(side: Side, done: bool) -> bool {
+    side != if done { Side::Before } else { Side::After }
+}
+
+/// How many blocks a step has on this side, and on the other.
+fn counts(s: &Splice, done: bool) -> (i64, i64) {
+    let (before, after) = match &s.sides {
+        Some(sides) => {
+            let count = |done| sides.iter().filter(|side| is_here(**side, done)).count();
+            (count(false), count(true))
+        }
+        None => (s.removed.len(), s.inserted.len()),
+    };
+    let (before, after) = (before as i64, after as i64);
+    if done {
+        (after, before)
+    } else {
+        (before, after)
+    }
+}
+
+/// Blocks someone else added in one place, or took out, for moving where this copy's history says its
+/// steps are.
 #[derive(Clone)]
 struct Moved {
     story: StoryId,
     container: Vec<u32>,
-    start: i64,
-    len: i64,
-    delta: i64,
+    at: i64,
+    /// How many, less than none when they were taken out.
+    n: i64,
 }
 
 impl Moved {
-    /// `None` for a step that leaves as many blocks as there were.
-    fn of(step: &WStep) -> Option<Moved> {
-        let WStep::Text(story, s) = step else { return None };
-        let (len, delta) = (s.removed.len() as i64, s.inserted.len() as i64 - s.removed.len() as i64);
-        (delta != 0).then(|| Moved { story: *story, container: s.container.clone(), start: s.index.into(), len, delta })
+    /// What a step added and took out, one after another.
+    fn of(step: &WStep) -> Vec<Moved> {
+        let WStep::Text(story, s) = step else { return Vec::new() };
+        let mut out: Vec<Moved> = Vec::new();
+        let mut at = i64::from(s.index) + s.removed.len() as i64;
+        // From the last, so each is where the ones after it in the list left it.
+        for side in sides(s).into_iter().rev() {
+            let n = match side {
+                Side::Both => 0,
+                Side::Before => -1,
+                Side::After => 1,
+            };
+            if side != Side::After {
+                at -= 1;
+            }
+            match out.last_mut() {
+                _ if n == 0 => {}
+                Some(last) if last.at == at + i64::from(n < 0) && last.n.signum() == n => (last.at, last.n) = (at, last.n + n),
+                _ => out.push(Moved { story: *story, container: s.container.clone(), at, n }),
+            }
+        }
+        out
     }
 
     /// [`Self::over`] for several, one after another.
     fn all_over(by: Vec<Moved>, step: &mut WStep, done: bool) -> Vec<Moved> {
-        by.into_iter().flat_map(|by| by.over(step, done)).collect()
-    }
-
-    /// Moves a step past these blocks, and gives them as they are on its other side, one after another.
-    fn over(self, step: &mut WStep, done: bool) -> Vec<Moved> {
-        let mut there = vec![self.clone()];
-        if let WStep::Text(story, s) = &*step {
-            let (at, here) = (i64::from(s.index), if done { s.inserted.len() } else { s.removed.len() });
-            // Blocks the step has only on the other side, in the middle of these: those stay, so these are in two parts.
-            if here == 0 && *story == self.story && s.container == self.container && self.start < at && at < self.start + self.len {
-                let below = self.start + self.len - at;
-                there = vec![
-                    Moved { start: at, len: below, delta: -below, ..self.clone() },
-                    Moved { len: at - self.start, delta: self.delta + below, ..self.clone() },
-                ];
+        let mut out: Vec<Moved> = Vec::new();
+        for by in by.into_iter().flat_map(|by| by.over(step, done)) {
+            match out.last_mut() {
+                // What was in two parts here may not be any more: each would go past all there is.
+                Some(last)
+                    if last.n < 0 && by.n < 0 && last.at == by.at - by.n && last.story == by.story && last.container == by.container =>
+                {
+                    (last.at, last.n) = (by.at, last.n + by.n);
+                }
+                _ => out.push(by),
             }
         }
-        there = there.into_iter().map(|by| by.past(step, done)).filter(|by| by.delta != 0).collect();
-        self.shift(step);
-        there
+        out
     }
 
-    /// Moves a step in the history down or up past these blocks when they're above it.
-    fn shift(&self, step: &mut WStep) {
-        let WStep::Text(story, s) = step else { return };
-        let level = self.container.len();
-        if *story != self.story || !s.container.starts_with(&self.container) {
-            return;
+    /// Moves a step in the history past these blocks, and gives them as they are on its other side, one
+    /// after another: before a step that's `done`, or after one that isn't.
+    fn over(mut self, step: &mut WStep, done: bool) -> Vec<Moved> {
+        let WStep::Text(story, s) = step else { return vec![self] };
+        let (level, own) = (self.container.len(), s.container.len());
+        if *story != self.story {
+            return vec![self];
         }
-        let there = if s.container.len() == level { &mut s.index } else { &mut s.container[level] };
-        // Among them, it's right after what took their place.
-        let at = i64::from(*there);
-        if at > self.start || at >= self.start + self.len {
-            *there = (at.max(self.start + self.len) + self.delta).max(0) as u32;
+        // It's in one of the blocks of their list, or they're in one of its.
+        if own > level && s.container.starts_with(&self.container) {
+            let at = i64::from(s.container[level]);
+            s.container[level] = if self.n > 0 && at >= self.at { at + self.n } else { at.min(self.at.max(at + self.n)) } as u32;
+            return vec![self];
         }
-    }
-
-    /// Where these blocks are on the other side of a step: before one that's `done`, or after one
-    /// that isn't.
-    fn past(mut self, step: &WStep, done: bool) -> Moved {
-        let WStep::Text(story, s) = step else { return self };
-        let level = s.container.len();
-        if *story != self.story || !self.container.starts_with(&s.container) {
-            return self;
-        }
-        // How many blocks the step has on this side, and on the other.
-        let (was, is) = (s.removed.len() as i64, s.inserted.len() as i64);
-        let (here, there) = if done { (is, was) } else { (was, is) };
-        let (from, to) = (i64::from(s.index), i64::from(s.index) + here);
-        if self.container.len() > level {
-            let at = &mut self.container[level];
-            if i64::from(*at) >= to {
-                *at = (i64::from(*at) + there - here).max(0) as u32;
+        let (from, (here, there)) = (i64::from(s.index), counts(s, done));
+        let to = from + here;
+        if own < level && self.container.starts_with(&s.container) {
+            let at = i64::from(self.container[own]);
+            if at >= to {
+                self.container[own] = (at + there - here) as u32;
+            } else if at >= from {
+                let sides = sides(s);
+                let i = nth_here(&sides, (at - from) as usize, done);
+                if sides.get(i) != Some(&Side::Both) {
+                    return Vec::new();
+                }
+                self.container[own] = (from + there_before(&sides[..i], done)) as u32;
             }
-        } else if from >= self.start + self.len {
-            // Above it.
-        } else if self.start >= to {
-            self.start += there - here;
-        } else {
-            // The step's own blocks: how many of them these are, on this side and on the other.
-            let own = (self.start + self.len).min(to) - self.start.max(from);
-            let other = if own == here { there } else { (own - (here - there).max(0)).clamp(0, there) };
-            if self.start > from {
-                self.start = from + (self.start - from).min(there - other);
-            }
-            self.len += other - own;
-            self.delta -= other - own;
+            return vec![self];
         }
-        self
+        if s.container != self.container {
+            return vec![self];
+        }
+        if self.n > 0 {
+            if self.at <= from {
+                s.index = (from + self.n) as u32;
+            } else if self.at >= to {
+                self.at += there - here;
+            } else {
+                // Among its own, right after the one above.
+                let mut sides = sides(s);
+                let i = nth_here(&sides, (self.at - from - 1) as usize, done) + 1;
+                self.at = from + there_before(&sides[..i], done);
+                sides.splice(i..i, std::iter::repeat_n(Side::Both, self.n as usize));
+                s.sides = Some(sides);
+            }
+            return vec![self];
+        }
+        // Below its own, among them and above, in that order.
+        let end = self.at - self.n;
+        let mut out = Vec::new();
+        if end > to {
+            let at = self.at.max(to);
+            out.push(Moved { at: at + there - here, n: at - end, ..self.clone() });
+        }
+        let (first, last) = (self.at.max(from), end.min(to));
+        if first < last {
+            let mut sides = sides(s);
+            for k in (first..last).rev() {
+                let i = nth_here(&sides, (k - from) as usize, done);
+                if sides[i] == Side::Both {
+                    out.push(Moved { at: from + there_before(&sides[..i], done), n: -1, ..self.clone() });
+                }
+                sides.remove(i);
+            }
+            s.sides = Some(sides);
+        }
+        if self.at < from {
+            let n = self.at - from.min(end);
+            s.index = (from + n) as u32;
+            out.push(Moved { n, ..self });
+        }
+        out
     }
 }
 
-/// Where another copy's splice `s` replaced blocks (`start..end`), in the frame this copy's
-/// own steps in `later` (`true` in `since`) were made in. Those were made one after another,
-/// starting from the document `s` was applied to, so `s` moves past each in turn. `None` when one
-/// of them changed the same blocks.
-fn sender_frame(s: &Splice, story: StoryId, later: &[(bool, &WStep)]) -> Option<(i64, i64)> {
-    let (mut start, mut end) = (s.index as i64, s.index as i64 + s.removed.len() as i64);
-    for (own, p) in later {
-        let WStep::Text(st, p) = p else { continue };
-        if !*own || *st != story || p.container != s.container {
-            continue;
-        }
-        let (p_start, p_end) = (p.index as i64, p.index as i64 + p.removed.len() as i64);
-        if p_end <= start && p_start < start {
-            let delta = p.inserted.len() as i64 - p.removed.len() as i64;
-            start += delta;
-            end += delta;
-        } else if p_start < end || (p_start == start && p_end > start) {
+/// Where the `n`th block that's on this side of a step is in `sides`.
+fn nth_here(sides: &[Side], n: usize, done: bool) -> usize {
+    sides.iter().enumerate().filter(|(_, s)| is_here(**s, done)).nth(n).map_or(sides.len(), |(i, _)| i)
+}
+
+/// How many of `sides` are on the other side of a step.
+fn there_before(sides: &[Side], done: bool) -> i64 {
+    sides.iter().filter(|s| is_here(**s, !done)).count() as i64
+}
+
+/// Where another copy's step replaced blocks, `start..end`, for a step of this copy's. `None` when one of
+/// this copy's before that changed the same blocks, or it isn't another copy's.
+pub(crate) type Frame = Option<(i64, i64)>;
+
+/// Where each of the others' steps in `since` replaced blocks, in the frame this copy's own steps there
+/// (`true`) were made in. Those were made one after another, starting from the document the others were
+/// applied to, so each moves past them in turn.
+fn frames(since: &[(bool, &WStep)]) -> Vec<Frame> {
+    let frame = |(i, (mine, s)): (usize, &(bool, &WStep))| {
+        let WStep::Text(story, s) = s else { return None };
+        if *mine {
             return None;
         }
+        let at = (i64::from(s.index), i64::from(s.index) + s.removed.len() as i64);
+        since[i + 1..].iter().filter(|(own, _)| *own).try_fold(at, |at, (_, p)| match p {
+            WStep::Text(st, p) if st == story && p.container == s.container => past_own(at, p.index.into(), p),
+            _ => Some(at),
+        })
+    };
+    since.iter().enumerate().map(frame).collect()
+}
+
+/// Moves a frame past the next of this copy's steps, `p`, made at `index`.
+fn past_own((start, end): (i64, i64), index: i64, p: &Splice) -> Frame {
+    let removed = p.removed.len() as i64;
+    if index + removed <= start && index < start {
+        let delta = p.inserted.len() as i64 - removed;
+        return Some((start + delta, end + delta));
     }
-    Some((start, end))
+    (index >= end).then_some((start, end))
 }
 
 /// Where the caret goes in the story of `step` after it: the end of what it put in, in its last paragraph.
@@ -2466,7 +2599,7 @@ mod tests {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
             (seed >> 16) % n
         };
-        for round in 0..rounds() {
+        for round in 0..rounds() * 2 {
             let mut room = with_agent(&["alpha beta gamma", "delta epsilon", "zeta eta theta iota"]);
             for step in 0..14 {
                 let who = random(2) as usize;
@@ -2980,8 +3113,10 @@ mod tests {
         assert_eq!(room.views[1].collab_lost()[0]["text"], json!(""));
         // Which "a" went isn't known without the caret there.
         let from = |t: &str| Block::Paragraph(Paragraph::text(t));
-        let step =
-            WStep::Text(StoryId::Body, Splice { container: vec![], index: 0, removed: vec![from("aab")], inserted: vec![from("ab")] });
+        let step = WStep::Text(
+            StoryId::Body,
+            Splice { container: vec![], index: 0, removed: vec![from("aab")], inserted: vec![from("ab")], sides: None },
+        );
         let at = |block: u32, offset: u32| Pos::new(Path::top(block), offset);
         assert!(matches!(did(&step, None), Did::CutSome));
         assert!(matches!(did(&step, Some(&at(1, 0))), Did::CutSome));
@@ -3305,8 +3440,83 @@ mod tests {
         assert_eq!(texts(v), ["Above", "it", "One alone", "Their Two mine"]);
     }
 
+    /// Typing in what an agent's undone change put in, late, brings it back where it was, though another of its
+    /// changes was undone after.
+    #[test]
+    fn typing_after_two_undos_of_an_agents_changes_is_kept() {
+        for at in 0..=7 {
+            let mut room = Room::new(&["P0", "P1", "P2", "P3", "P4"], 3);
+            room.views[0].collab_watch("c1");
+            insert(&mut room.views[1], 1, &["N1", "N2"]);
+            room.sync();
+            let second = room.seq + 1;
+            insert(&mut room.views[1], 5, &["M"]);
+            room.sync();
+            type_at(&mut room.views[2], 5, 1, " typed");
+            // Copy 2 hears of the others' changes, and they of its, last.
+            let mut held = Vec::new();
+            let mut send = |room: &mut Room, i: usize| {
+                while let Some(op) = room.views[i].collab_take() {
+                    room.seq += 1;
+                    let op =
+                        json!({ "seq": room.seq, "client": format!("c{i}"), "id": op["id"], "base": op["base"], "steps": op["steps"] });
+                    room.views[..2].iter_mut().for_each(|v| _ = v.collab_receive(&op));
+                    held.push(op);
+                }
+            };
+            room.views[0].collab_undo("c1", second, false);
+            send(&mut room, 0);
+            insert(&mut room.views[0], at, &["x"]);
+            send(&mut room, 0);
+            room.views[0].collab_undo("c1", 0, false);
+            send(&mut room, 0);
+            let typed = room.views[2].collab_take().unwrap();
+            room.seq += 1;
+            let typed = json!({ "seq": room.seq, "client": "c2", "id": typed["id"], "base": typed["base"], "steps": typed["steps"] });
+            room.views[..2].iter_mut().for_each(|v| _ = v.collab_receive(&typed));
+            held.into_iter().chain([typed]).for_each(|op| _ = room.views[2].collab_receive(&op));
+            room.sync();
+            let said = room.agree();
+            let place = |t: &str| said.iter().position(|s| s == t).unwrap_or(usize::MAX);
+            assert!(place("P2") < place("M typed") && place("M typed") < place("P3"), "{at}: {said:?} {}", room.views[2].collab_lost());
+        }
+    }
+
+    /// What waits, and each step of a change, goes where it was made past what someone put in meanwhile,
+    /// also right above it.
+    #[test]
+    fn what_follows_in_a_change_or_waits_goes_past_what_someone_put_in() {
+        // Not at 2: in the middle of what's deleted, which keeps it.
+        for (at, one) in [0, 1, 3, 4, 5, 6].into_iter().flat_map(|at| [(at, false), (at, true)]) {
+            let mut room = Room::new(&["A", "B", "C", "D", "E", "F"], 2);
+            let v = &mut room.views[1];
+            let wait = |v: &mut WordView| {
+                if !one {
+                    v.collab_stage()
+                }
+            };
+            v.delete_blocks(&[], 1, 2).unwrap();
+            wait(v);
+            type_at(v, 1, 1, "1");
+            wait(v);
+            type_at(v, 1, 0, "0");
+            wait(v);
+            insert(v, 2, &["y"]);
+            insert(&mut room.views[0], at, &["x"]);
+            room.send(0);
+            room.sync();
+            let said = room.agree();
+            assert_eq!(room.views[1].collab_lost(), json!([]), "{at} {one} {said:?}");
+            let mine: Vec<&str> = said.iter().map(String::as_str).filter(|t| *t != "x").collect();
+            assert_eq!(mine, ["A", "0D1", "y", "E", "F"], "{at} {one} {said:?}");
+            let below = said.iter().skip_while(|t| *t != "x").find(|t| "ABCDEF".contains(t.trim_matches(['0', '1'])));
+            let next = ["A", "0D1", "0D1", "0D1", "E", "F"].get(at as usize);
+            assert_eq!(below.map(String::as_str), next.copied(), "{at} {one} {said:?}");
+        }
+    }
+
     /// Deleted paragraphs come back between the ones they were between, whatever else someone adds or
-    /// deletes in one change, and whether or not the deletion has been sent by then.
+    /// deletes, also among those added since, and whether or not the deletion has been sent by then.
     #[test]
     fn random_undo_of_deleted_paragraphs_keeps_their_order() {
         for round in 0..u64::from(rounds()) * 10 {
@@ -3319,17 +3529,26 @@ mod tests {
             };
             let mut room = Room::new(&["A", "B", "C", "D", "E", "F", "G", "H", "I"], 2);
             let mut said = String::new();
-            for _ in 0..1 + next(3) {
+            for _ in 0..1 + next(4) {
                 let at = next(texts(&room.views[1]).len() as u64);
-                said += &format!("1 deletes {at}; ");
-                room.views[1].delete_blocks(&[], at, at).unwrap();
+                if next(3) == 0 {
+                    let many = 1 + next(3) as usize;
+                    said += &format!("1 adds {many} at {at}; ");
+                    insert(&mut room.views[1], at, &vec!["y"; many]);
+                } else {
+                    said += &format!("1 deletes {at}; ");
+                    room.views[1].delete_blocks(&[], at, at).unwrap();
+                }
                 match next(3) {
                     0 => room.sync(),
                     1 => room.send(1),
                     _ => {}
                 }
             }
-            for _ in 0..1 + next(3) {
+            for _ in 0..1 + next(4) {
+                if next(3) == 0 {
+                    room.sync();
+                }
                 let n = texts(&room.views[0]).len() as u64;
                 if next(2) == 0 {
                     let (at, many) = (next(n + 1), 1 + next(3) as usize);
@@ -3349,7 +3568,7 @@ mod tests {
             while room.views[1].undo() {}
             room.sync();
             let after = room.agree().concat();
-            let letters: Vec<char> = after.chars().filter(|c| *c != 'x').collect();
+            let letters: Vec<char> = after.chars().filter(|c| c.is_uppercase()).collect();
             assert!(letters.is_sorted(), "round {round}: {said}{before} -> {after}");
             while room.views[1].redo() {}
             room.sync();

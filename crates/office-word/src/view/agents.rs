@@ -5,6 +5,7 @@
 //! agent merges as two people's changes at once do ([`merge::paragraph`]); where that can't be
 //! done, it stays as the person left it.
 
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -338,12 +339,18 @@ impl WordView {
         Undone { changed, kept }
     }
 
-    fn take_back(&mut self, steps: Vec<WStep>) {
+    fn take_back(&mut self, mut steps: Vec<WStep>) {
         let before = (self.story, self.sel.clone());
         self.pending = None;
+        self.drop_repeated_ids(&mut steps);
         for step in &steps {
             self.redo_step(step);
             self.note_step(step, false);
+        }
+        for step in &mut steps {
+            if let WStep::Text(story, s) = step {
+                self.give_new_paragraphs_ids(*story, std::slice::from_mut(s));
+            }
         }
         self.unrecorded = false;
         self.revisions_unchecked = false;
@@ -359,6 +366,37 @@ impl WordView {
         self.stale = true;
         self.goal_x = None;
         self.caret_near = None;
+    }
+
+    /// Text takes its paragraph's id along, so one that comes back may have the id of another that's there
+    /// by now. It gets one of its own, as undo finds paragraphs by them.
+    fn drop_repeated_ids(&self, steps: &mut [WStep]) {
+        fn ids(blocks: &[Block]) -> impl Iterator<Item = String> + '_ {
+            blocks.iter().filter_map(|b| if let Block::Paragraph(p) = b { para_id(p).map(str::to_string) } else { None })
+        }
+        let mut there: HashMap<StoryId, HashSet<String>> = HashMap::new();
+        for step in steps.iter() {
+            if let WStep::Text(id, _) = step {
+                there.entry(*id).or_insert_with(|| ids(self.blocks(*id)).collect());
+            }
+        }
+        for step in steps {
+            let WStep::Text(id, s) = step else { continue };
+            let there = there.entry(*id).or_default();
+            // Those it changes keep theirs.
+            for id in ids(&s.removed) {
+                there.remove(&id);
+            }
+            for b in &mut s.inserted {
+                let Block::Paragraph(p) = b else { continue };
+                if para_id(p).is_some_and(|id| !there.insert(id.to_string())) {
+                    if let Some(mut el) = p.origin.get().cloned() {
+                        el.remove_attr(ns::W14, "paraId");
+                        p.origin = Origin::new(el);
+                    }
+                }
+            }
+        }
     }
 
     /// The steps from the document as it is to what it would be without the agent's changes in
@@ -478,15 +516,15 @@ impl WordView {
         }
         let stays = |groups: &[usize]| groups.iter().any(|&g| stay[g]);
         // A paragraph the agent moved and a person then changed is where the agent put it, and
-        // only there.
+        // only there. So is one the agent took out and a person put back.
         fn id(b: &Option<Rc<Block>>) -> Option<&str> {
             match b.as_deref() {
                 Some(Block::Paragraph(p)) => para_id(p),
                 _ => None,
             }
         }
-        let kept = |slot: &Slot| slot.touched && slot.now.is_some();
-        let there: Vec<String> = story.slots.iter().filter(|s| kept(s)).filter_map(|s| id(&s.without)).map(str::to_string).collect();
+        let there: Vec<String> =
+            story.slots.iter().filter(|s| s.now.is_some()).filter_map(|s| id(&s.without)).map(str::to_string).collect();
         let mut out: Vec<Splice> = Vec::new();
         let (mut now, mut without) = (0usize, 0usize);
         let mut open = false;
@@ -531,7 +569,7 @@ impl WordView {
             let either = there_now || was.is_some();
             if changed {
                 if !open {
-                    out.push(Splice { container: Vec::new(), index: at as u32, removed: Vec::new(), inserted: Vec::new() });
+                    out.push(Splice { container: Vec::new(), index: at as u32, removed: Vec::new(), inserted: Vec::new(), sides: None });
                 }
                 let splice = out.last_mut().expect("just opened");
                 splice.removed.extend(is);
@@ -551,6 +589,7 @@ impl WordView {
                     index: without as u32,
                     removed: Vec::new(),
                     inserted: vec![Block::Paragraph(Paragraph::default())],
+                    sides: None,
                 });
             }
         }
