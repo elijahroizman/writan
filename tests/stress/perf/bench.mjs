@@ -92,7 +92,7 @@ function installPerfProbe() {
       let maxMs = 0
       for (const t of tasks) {
         totalMs += t.duration
-        pastMs += Math.max(0, t.duration - 50)
+        pastMs += t.duration - 50
         if (t.duration > maxMs) maxMs = t.duration
       }
       let rafMaxGapMs = 0
