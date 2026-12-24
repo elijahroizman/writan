@@ -21,6 +21,7 @@
 //! A formula's result isn't part of the check: every copy works results out again after each
 //! change, but not between taking back a pending change and checking the next one.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use office_core::model::{CellRef, Chart, Document, Origin, Range, Sheet, SheetCell, SheetPicture, SheetRow};
@@ -1671,6 +1672,10 @@ impl SheetsView {
         } else {
             after = self.table_now(&name, &before, &after, (&moves, then.unwrap_or(&moves)), since, is)?;
         }
+        let theirs: Vec<&CStep> = since.iter().filter(|(own, _)| !own).map(|(_, s)| *s).collect();
+        if returns_filtered(&theirs, &name, &before, &after) {
+            return None;
+        }
         super::rules::put_part(self.doc.package.as_mut()?, &name, &after);
         Some(CStep::Part { name, before, after })
     }
@@ -1729,6 +1734,32 @@ impl SheetsView {
 
 fn is_table(part: &[u8]) -> bool {
     office_core::xml::parse(part).is_ok_and(|xml| xml.root.is(ns::X, "table"))
+}
+
+/// Whether making the table in the part `name` what it is in `after` brings back a column that `live`
+/// doesn't have, filtered as it was before one of `theirs` filtered it otherwise. Without the column,
+/// the table looks the same whichever filter it had.
+fn returns_filtered(theirs: &[&CStep], name: &str, live: &[u8], after: &[u8]) -> bool {
+    /// Each column's filter, by the column's id and name: a new column can get the id of one that's gone.
+    fn columns(part: &[u8]) -> HashMap<(String, String), Option<Element>> {
+        let Ok(xml) = office_core::xml::parse(part) else { return HashMap::new() };
+        let filters = xml.root.child(ns::X, "autoFilter").into_iter().flat_map(|f| f.children_named(ns::X, "filterColumn"));
+        // Which column it's on changes as others go.
+        let mut filters: HashMap<usize, Element> =
+            filters.filter_map(|f| Some((f.attr("colId")?.parse().ok()?, f.clone().with_attr("", "colId", "")))).collect();
+        let list = xml.root.child(ns::X, "tableColumns").into_iter().flat_map(|c| c.children_named(ns::X, "tableColumn"));
+        list.enumerate().filter_map(|(i, c)| Some(((c.attr("id")?.to_string(), c.attr("name")?.to_string()), filters.remove(&i)))).collect()
+    }
+    let changes = theirs.iter().filter_map(|s| match s {
+        CStep::Part { name: n, before, after } if n == name => Some((columns(before), columns(after))),
+        _ => None,
+    });
+    let changes: Vec<_> = changes.collect();
+    if changes.is_empty() {
+        return false;
+    }
+    let live = columns(live);
+    columns(after).keys().filter(|id| !live.contains_key(*id)).any(|id| changes.iter().any(|(was, is)| was.get(id) != is.get(id)))
 }
 
 /// Whether inserting rows or columns pushes something off the end of a sheet.
@@ -2585,6 +2616,20 @@ impl Shared for SheetsView {
 
     fn history_past(&mut self, others: &[CStep], own: &[CStep]) {
         self.history.others_changed();
+        let theirs: Vec<&CStep> = others.iter().filter(|s| matches!(s, CStep::Part { .. })).collect();
+        if !theirs.is_empty() {
+            self.history.left_past(true, (), |steps, (), _| {
+                for step in steps.iter_mut() {
+                    // As below: it stays, or it would take their filter along.
+                    if let CStep::Part { name, before, after } = step {
+                        if returns_filtered(&theirs, name, after, before) {
+                            name.clear();
+                        }
+                    }
+                }
+                Some(())
+            });
+        }
         for (i, step) in others.iter().enumerate() {
             for by in Moved::of(step) {
                 // Past the rest of the change, and what's made here after it.
@@ -5795,6 +5840,60 @@ mod tests {
             assert_eq!(room.views[1].collab_lost().as_array().unwrap().len(), 1, "{how}");
             let table = |v: &SheetsView| v.doc.package.as_ref().unwrap().part("xl/tables/table1.xml").unwrap().to_vec();
             assert_eq!(table(&room.views[0]), table(&room.views[1]), "{how}");
+        }
+    }
+
+    /// Without the column, the table looks the same whichever filter was on it.
+    #[test]
+    fn a_filtered_column_doesnt_come_back_over_a_newer_filter() {
+        type Edit = fn(&mut SheetsView);
+        fn table(v: &SheetsView) -> String {
+            String::from_utf8(v.doc.package.as_ref().unwrap().part("xl/tables/table1.xml").unwrap().to_vec()).unwrap()
+        }
+        let filter: Edit = |v| v.set_filter(0, at("D3"), &["yes".to_string()], None).unwrap();
+        let newer: [(&str, bool, Edit); 4] = [
+            ("another filter", true, filter),
+            ("no filter", true, |v| v.clear_filter(0, at("D3")).unwrap()),
+            ("the first filter", false, filter),
+            ("nothing about it", true, |v| v.set_input(0, at("A1"), "typed")),
+        ];
+        for (what, filtered, change) in newer {
+            for (when, sent, arrives_first) in
+                [("undone at once", false, false), ("undone while it's sent", true, false), ("undone after the filter came", true, true)]
+            {
+                let how = format!("{what}, {when}");
+                let mut room = with_table(2);
+                if filtered {
+                    room.views[0].set_filter(0, at("D3"), &["no".to_string()], None).unwrap();
+                    room.sync();
+                }
+                room.views[1].shift_cols(0, 3, -1);
+                let gone = (table(&room.views[1]), table_and_hidden(&mut room.views[1]).1);
+                if sent {
+                    room.views[1].collab_stage();
+                }
+                if !arrives_first {
+                    assert!(room.views[1].undo(), "{how}");
+                }
+                change(&mut room.views[0]);
+                let theirs = (table(&room.views[0]), table_and_hidden(&mut room.views[0]).1);
+                room.send(0);
+                if arrives_first {
+                    room.deliver();
+                    room.views[1].undo();
+                }
+                room.sync();
+                room.agree();
+                // An undo that goes with the deletion takes it along. Otherwise the column stays deleted.
+                let kept = what == "nothing about it";
+                let want = if kept || !sent { theirs } else { gone };
+                for v in &mut room.views {
+                    assert_eq!((table(v), table_and_hidden(v).1), want, "{how}");
+                }
+                let v = &room.views[1];
+                let told = v.collab_lost() != json!([]) || v.undo_stays == Stays::All;
+                assert_eq!(told, !kept, "{how}");
+            }
         }
     }
 
