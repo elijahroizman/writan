@@ -4,6 +4,8 @@
 //! then stays as it is. So it never stands in the way of the cells: they're in the same change, and
 //! while sharing someone may have changed a name or a rule meanwhile.
 
+use std::collections::HashMap;
+
 use office_core::model::{Origin, Range, Sheet};
 use office_core::xml::{ns, Element, Node};
 use serde::{Deserialize, Serialize};
@@ -62,11 +64,27 @@ pub struct Whole {
 type Names = (Vec<crate::DefinedName>, Origin);
 
 impl Whole {
+    /// Every origin it keeps.
+    pub(super) fn origins(&self) -> impl Iterator<Item = &Origin> {
+        self.sheets.iter().flat_map(|(_, a, b)| [a, b]).chain(self.names.iter().flat_map(|n| [&n.0 .1, &n.1 .1]))
+    }
+
     pub(super) fn inverse(&self) -> Whole {
         Whole {
             sheets: self.sheets.iter().map(|(i, before, after)| (*i, after.clone(), before.clone())).collect(),
             names: self.names.as_ref().map(|n| Box::new((n.1.clone(), n.0.clone()))),
         }
+    }
+}
+
+impl RuleMove {
+    pub(super) fn inverse(&self) -> RuleMove {
+        RuleMove { from: self.to.clone(), to: self.from.clone(), ..*self }
+    }
+
+    /// Whether what it says now is about the sheet called `name`.
+    pub(super) fn refers(&self, name: &str) -> bool {
+        super::commands::sheet_origin_references_sheet(&self.place.alone(&self.to), name)
     }
 }
 
@@ -126,45 +144,12 @@ impl Place {
         ext.elements_mut().find(|l| l.local == *list).expect("just made")
     }
 
-    /// Puts `to` in place of `from`, if that's all there still, or after `at` of its kind when there's no `from`.
-    /// Gives after how many it did.
-    fn swap(self, root: &mut Element, at: Option<usize>, from: &[Element], to: &[Element]) -> Option<usize> {
-        let there: Vec<String> = self.all(root).into_iter().map(Element::to_xml_string).collect();
-        if !from.iter().all(|e| there.contains(&e.to_xml_string())) || from.is_empty() && to.is_empty() {
-            return None;
-        }
-        let (name, each, _) = self.names();
-        let from: Vec<String> = from.iter().map(Element::to_xml_string).collect();
-        let list = self.list(root);
-        let is = |n: &Node| matches!(n, Node::Element(e) if e.local == *each);
-        let ours = |n: &Node| matches!(n, Node::Element(e) if e.local == *each && from.contains(&e.to_xml_string()));
-        let nth = |n: usize| list.children.iter().enumerate().filter(|(_, c)| is(c)).nth(n).map(|(i, _)| i);
-        let last = || Some(list.children.iter().rposition(is)? + 1);
-        let at = list.children.iter().position(ours).or_else(|| nth(at.filter(|_| from.is_empty())?)).or_else(last);
-        let before = list.children[..at.unwrap_or(0)].iter().filter(|n| is(n)).count();
-        list.children.retain(|n| !ours(n));
-        match at {
-            Some(at) => drop(list.children.splice(at..at, to.iter().cloned().map(Node::Element))),
-            None if name.is_none() => to.iter().rev().for_each(|e| list.place(e.clone(), WORKSHEET)),
-            None => list.children.extend(to.iter().cloned().map(Node::Element)),
-        }
-        let left = list.elements().filter(|e| e.local == *each).count();
-        if list.attr("count").is_some() || each == "dataValidation" {
-            list.set_attr("", "count", left.to_string());
-        }
-        if let (0, Some(name)) = (left, name) {
-            if !matches!(self, Place::ExtFormat | Place::ExtValidation) {
-                root.remove_children(ns::X, name);
-            }
-        }
-        prune_ext(root);
-        Some(before)
-    }
-
     /// The markup of a sheet with only `these`.
     pub(super) fn alone(self, these: &[Element]) -> Origin {
         let mut root = new_worksheet();
-        self.swap(&mut root, None, &[], these);
+        let mut all = Pieces::of(self, &root);
+        all.swap(None, &[], these);
+        all.put(&mut root);
         Origin::new(root)
     }
 
@@ -191,6 +176,100 @@ impl Place {
         }
         each_formula(&mut e, formula);
         e
+    }
+}
+
+/// The elements of one kind in a sheet's markup, taken out to change many of them.
+struct Pieces {
+    place: Place,
+    /// What's where each of them was, in order, with its text.
+    slots: Vec<Vec<(String, Element)>>,
+    /// Which slots may have an element with a text.
+    texts: HashMap<String, Vec<usize>>,
+}
+
+impl Pieces {
+    fn of(place: Place, root: &Element) -> Pieces {
+        let mut out = Pieces { place, slots: Vec::new(), texts: HashMap::new() };
+        for e in place.all(root) {
+            out.slots.push(Vec::new());
+            out.fill(out.slots.len() - 1, 0, std::slice::from_ref(e));
+        }
+        out
+    }
+
+    fn fill(&mut self, slot: usize, at: usize, these: &[Element]) {
+        let these: Vec<(String, Element)> = these.iter().map(|e| (e.to_xml_string(), e.clone())).collect();
+        these.iter().for_each(|(text, _)| self.texts.entry(text.clone()).or_default().push(slot));
+        self.slots[slot].splice(at..at, these);
+    }
+
+    /// The first that has `text`: its slot, and where in it.
+    fn find(&self, text: &str) -> Option<(usize, usize)> {
+        let slots = self.texts.get(text)?;
+        slots.iter().filter_map(|&s| Some((s, self.slots[s].iter().position(|(t, _)| t == text)?))).min()
+    }
+
+    /// Puts `to` in place of `from`, if that's all there still, or after `at` of its kind when there's no
+    /// `from`. Gives after how many it did.
+    fn swap(&mut self, at: Option<usize>, from: &[Element], to: &[Element]) -> Option<usize> {
+        let from: Vec<String> = from.iter().map(Element::to_xml_string).collect();
+        if from.is_empty() && to.is_empty() || !from.iter().all(|t| self.find(t).is_some()) {
+            return None;
+        }
+        let mut place = None;
+        for text in &from {
+            let (slot, i) = self.find(text)?;
+            self.slots[slot].remove(i);
+            place = place.or(Some((slot, i))).min(Some((slot, i)));
+        }
+        let (slot, i) = place.unwrap_or_else(|| {
+            let mut left = at.unwrap_or(usize::MAX);
+            let there = self.slots.iter().position(|s| {
+                let here = left < s.len();
+                left -= if here { 0 } else { s.len() };
+                here
+            });
+            there.map(|slot| (slot, left)).unwrap_or_else(|| {
+                self.slots.push(Vec::new());
+                (self.slots.len() - 1, 0)
+            })
+        });
+        self.fill(slot, i, to);
+        Some(self.slots[..slot].iter().map(Vec::len).sum::<usize>() + i)
+    }
+
+    /// Writes them back where they were.
+    fn put(self, root: &mut Element) {
+        let place = self.place;
+        let (name, each, _) = place.names();
+        let all: Vec<Node> = self.slots.into_iter().flatten().map(|(_, e)| Node::Element(e)).collect();
+        let n = all.len();
+        let is = |c: &Node| matches!(c, Node::Element(e) if e.local == *each);
+        if n > 0 || place.all(root).into_iter().next().is_some() {
+            let list = place.list(root);
+            let at = list.children.iter().position(is);
+            list.children.retain(|c| !is(c));
+            let mut all = all.into_iter();
+            let at = match (at, name) {
+                (Some(at), _) => at,
+                (None, Some(_)) => list.children.len(),
+                (None, None) => {
+                    // The first goes where the format has them, and the others after it.
+                    let Some(Node::Element(first)) = all.next() else { return };
+                    list.place(first, WORKSHEET);
+                    list.children.iter().position(is).map_or(0, |i| i + 1)
+                }
+            };
+            list.children.splice(at..at, all);
+            if list.attr("count").is_some() || each == "dataValidation" {
+                list.set_attr("", "count", n.to_string());
+            }
+        }
+        if let (0, Some(name), Place::Validation | Place::Link) = (n, name, place) {
+            root.remove_children(ns::X, name);
+        }
+        prune_ext(root);
     }
 }
 
@@ -258,7 +337,10 @@ impl SheetsView {
     pub(super) fn names_following(&self, m: &MovedRange) -> Vec<NameMove> {
         // A filter's name says where the filter is, which stays.
         let own = |n: &str| n.eq_ignore_ascii_case(crate::SIZE_NAME) || n.eq_ignore_ascii_case("_xlnm._FilterDatabase");
-        let names = crate::names(&self.doc).iter().filter(|n| !own(&n.name));
+        // Nor can one of Excel's own for a sheet, such as its print area, be about another.
+        let builtin = |n: &str| n.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("_xlnm."));
+        let away = !m.from_sheet.eq_ignore_ascii_case(m.to_sheet);
+        let names = crate::names(&self.doc).iter().filter(|n| !own(&n.name) && !(away && builtin(&n.name)));
         // One with a relative reference is about other cells wherever it's used.
         let fixed = names.filter(|n| shifted(&n.formula, (1, 1)) == n.formula);
         fixed.filter_map(|n| Some(NameMove { name: n.name.clone(), from: n.formula.clone(), to: m.rewrite(&n.formula, "", "")? })).collect()
@@ -312,7 +394,9 @@ impl SheetsView {
                             let f = shifted(f, apart(&area, &left));
                             follows(m, &f, &left, &sheet.name, &sheet.name).unwrap_or(f)
                         };
-                        now.push(place.covering(&e, &left, &formula));
+                        // A link can only be on one range.
+                        let areas = if place == Place::Link { left.chunks(1) } else { left.chunks(left.len()) };
+                        now.extend(areas.map(|area| place.covering(&e, area, &formula)));
                     }
                     // The extension's half of a rule goes by an id only one can have.
                     if !on.is_empty() && !(place == Place::ExtFormat && !left.is_empty()) {
@@ -390,14 +474,35 @@ impl SheetsView {
         }
         // Back from the last, so each is where it was among the others.
         let rules: Vec<&RuleMove> = if undo { rules.iter().rev().collect() } else { rules.iter().collect() };
+        // Each sheet's markup is read and written once, however much of it follows.
+        let mut lists: Vec<(usize, Pieces, bool)> = Vec::new();
         for r in rules {
             let (from, to) = if undo { (&r.to, &r.from) } else { (&r.from, &r.to) };
-            let Some(s) = self.sheets_mut().get_mut(r.sheet) else { continue };
-            let mut root = s.origin.get().cloned().unwrap_or_else(new_worksheet);
-            if let Some(at) = r.place.swap(&mut root, r.at, from, to) {
-                s.origin = Origin::new(root);
+            let known = lists.iter().position(|(sheet, p, _)| (*sheet, p.place) == (r.sheet, r.place));
+            let i = match (known, self.sheets().get(r.sheet)) {
+                (Some(i), _) => i,
+                (None, Some(s)) => {
+                    let none = new_worksheet();
+                    lists.push((r.sheet, Pieces::of(r.place, s.origin.get().unwrap_or(&none)), false));
+                    lists.len() - 1
+                }
+                (None, None) => continue,
+            };
+            if let Some(at) = lists[i].1.swap(r.at, from, to) {
+                lists[i].2 = true;
                 done.1.push(RuleMove { at: Some(at), ..r.clone() });
             }
+        }
+        let mut roots: Vec<(usize, Element)> = Vec::new();
+        for (sheet, pieces, _) in lists.into_iter().filter(|l| l.2) {
+            let i = roots.iter().position(|r| r.0 == sheet).unwrap_or_else(|| {
+                roots.push((sheet, self.sheets()[sheet].origin.get().cloned().unwrap_or_else(new_worksheet)));
+                roots.len() - 1
+            });
+            pieces.put(&mut roots[i].1);
+        }
+        for (sheet, root) in roots {
+            self.sheets_mut()[sheet].origin = Origin::new(root);
         }
         done
     }

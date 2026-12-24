@@ -237,10 +237,11 @@ impl Step for CStep {
                 }
                 CStep::Charts { before, after, .. } => (before.len() + after.len()) * 1024,
                 CStep::ChartRefs { moves, .. } => moves.iter().map(|m| 64 + m.from.capacity() + m.to.capacity()).sum(),
-                CStep::Follow { names, rules, .. } => {
+                CStep::Follow { names, rules, whole } => {
                     let text = |els: &[office_core::xml::Element]| els.iter().map(|e| e.to_xml_string().len() * 4).sum::<usize>();
                     names.iter().map(|n| 64 + n.name.capacity() + n.from.capacity() + n.to.capacity()).sum::<usize>()
                         + rules.iter().map(|r| 64 + text(&r.from) + text(&r.to)).sum::<usize>()
+                        + whole.origins().map(approx_origin_bytes).sum::<usize>()
                 }
                 CStep::Names { before, after } => (before.0.len() + after.0.len()) * 128 + 256,
                 CStep::Results(results) => std::mem::size_of_val(results.as_slice()),
