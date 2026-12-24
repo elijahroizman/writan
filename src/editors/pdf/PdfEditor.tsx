@@ -1762,28 +1762,36 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     openNote.current?.()
     leaveField()
     let shown = false
-    const timer = window.setTimeout(async () => {
+    let timer = 0
+    const sleepLater = () => {
+      if (!shown) timer = window.setTimeout(() => void sleep(), SLEEP_AFTER_MS)
+    }
+    const sleep = async () => {
       setAwake(false)
       await queue.current
-      // With nothing unsaved, stop the engine too; it reopens the file when the tab is shown.
       const s = storeRef.current
       await s?.engine.drawing
-      if (!shown && s && store && !isUnsaved()) {
-        history.current = new History()
-        refreshDirty()
-        s.engine.suspend(cleanBytes.current ?? tab.bytes ?? new Uint8Array(), passwordRef.current, (r) => {
-          s.reopened(r.pages)
-          // The engine starts over, also in knowing about layers.
-          if (r.layered === 'maybe') void findLayers(s)
-          // Its layers have the numbers of the file now. One that was inserted and undone is gone.
-          if (s.layers)
-            s.engine.call('layers', []).then(
-              (list) => switchLayers((from) => Object.fromEntries(Object.entries(from).filter(([id]) => list.some((l) => l.id === Number(id))))),
-              () => switchLayers(() => ({})),
-            )
-        })
-      }
-    }, SLEEP_AFTER_MS)
+      if (shown) return
+      // Still opening, unsaved, or at work on something: look again later.
+      if (!s?.pages.length || isUnsaved() || s.engine.busy) return sleepLater()
+      // With nothing unsaved, stop the engine too; it reopens the file when the tab is shown.
+      history.current = new History()
+      refreshDirty()
+      s.engine.suspend(cleanBytes.current ?? tabRef.current.bytes ?? new Uint8Array(), passwordRef.current, (r) => {
+        s.reopened(r.pages)
+        // The engine starts over, also in knowing about layers.
+        if (r.layered === 'maybe') void findLayers(s)
+        // Its layers have the numbers of the file now. One that was inserted and undone is gone.
+        if (s.layers)
+          s.engine.call('layers', []).then(
+            (list) => switchLayers((from) => Object.fromEntries(Object.entries(from).filter(([id]) => list.some((l) => l.id === Number(id))))),
+            () => switchLayers(() => ({})),
+          )
+        // Something else needed the file, such as Home's preview of it: the tab is still in the background.
+        sleepLater()
+      })
+    }
+    sleepLater()
     return () => {
       shown = true
       window.clearTimeout(timer)
