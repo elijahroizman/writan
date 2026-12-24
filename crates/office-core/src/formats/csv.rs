@@ -35,8 +35,6 @@ pub struct Dialect {
     pub blanks: usize,
     /// The bytes are valid UTF-8, so it can be read as that.
     pub utf8: bool,
-    /// The Shift-JIS codes the file has for characters that Windows writes with another.
-    pub codes: Vec<(char, u16)>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -88,7 +86,6 @@ impl Default for Dialect {
             fields: 0,
             blanks: 0,
             utf8: true,
-            codes: Vec::new(),
         }
     }
 }
@@ -121,7 +118,9 @@ pub fn read_in(bytes: &[u8], encoding: Encoding, sheet_name: &str, tab_hint: boo
     let text = match encoding {
         Encoding::Windows1252 => Decoded::windows_1252(bytes),
         Encoding::ShiftJis => Decoded::shift_jis(bytes),
-        _ => std::str::from_utf8(bytes).map(Decoded::utf8).map_err(|_| Error::Invalid("the file isn't Unicode text".into()))?,
+        _ => std::str::from_utf8(bytes)
+            .map(Decoded::utf8)
+            .map_err(|_| Error::Invalid("Some of the file isn’t valid UTF-8, so it can’t be read as Unicode.".into()))?,
     };
     read_text(Decoded { utf8: std::str::from_utf8(bytes).is_ok(), ..text }, sheet_name, tab_hint)
 }
@@ -132,7 +131,7 @@ pub fn encoding_of(bytes: &[u8]) -> Option<Encoding> {
 }
 
 fn read_text(decoded: Decoded, sheet_name: &str, tab_hint: bool) -> Result<Document> {
-    let Decoded { text, encoding, utf8, codes } = decoded;
+    let Decoded { text, encoding, utf8, other_codes } = decoded;
     let mut text: &str = &text;
     let mut sep_line = false;
     let mut delimiter = None;
@@ -167,7 +166,10 @@ fn read_text(decoded: Decoded, sheet_name: &str, tab_hint: bool) -> Result<Docum
         if !field.is_empty() || (last && c > 0) {
             let (value, origin) = match typed_field(field, decimal_comma, day_first, &mut swapped) {
                 None if field.is_empty() => (Value::Empty, Origin::default()),
-                None => (Value::Text(field.into()), Origin::default()),
+                None => match other_codes.then(|| shift_jis::plain(field)).flatten() {
+                    Some(shown) => (Value::Text(shown.into()), written(field, None)),
+                    None => (Value::Text(field.into()), Origin::default()),
+                },
                 Some((v, None)) if shapes.plain(&v, field) => (v, Origin::default()),
                 Some((v, show)) => {
                     let origin = shapes.origin(field, &v, show);
@@ -203,7 +205,6 @@ fn read_text(decoded: Decoded, sheet_name: &str, tab_hint: bool) -> Result<Docum
         fields: fields.count,
         blanks: fields.count - filled,
         utf8,
-        codes,
     });
     Ok(doc)
 }
@@ -240,22 +241,24 @@ pub fn write_with(doc: &Document, shown: &mut dyn FnMut(&SheetCell) -> Option<St
             )));
         }
     }
-    match write_rows(rows, &dialect, dialect.encoding, shown) {
+    match write_rows(rows, &dialect, shown) {
         Ok(bytes) => Ok(bytes),
         // Text that the encoding can't hold (it was edited) is saved as UTF-8 with a BOM, which
         // holds any.
-        Err(Unencodable) => Ok(write_rows(rows, &dialect, Encoding::Utf8Bom, shown).unwrap_or_default()),
+        Err(Unencodable) => {
+            let dialect = Dialect { encoding: Encoding::Utf8Bom, ..dialect };
+            Ok(write_rows(rows, &dialect, shown).unwrap_or_default())
+        }
     }
 }
 
-/// The rows as a file in `encoding`, encoded as they're written.
+/// The rows as a file, encoded as they're written.
 fn write_rows(
     rows: &[SheetRow],
     dialect: &Dialect,
-    encoding: Encoding,
     shown: &mut dyn FnMut(&SheetCell) -> Option<String>,
 ) -> std::result::Result<Vec<u8>, Unencodable> {
-    let mut out = Encoder::new(encoding, &dialect.codes);
+    let mut out = Encoder::new(dialect.encoding);
     let eol = match dialect.line_ending {
         LineEnding::CrLf => "\r\n",
         LineEnding::Lf => "\n",
@@ -310,7 +313,11 @@ fn cell_field(cell: &SheetCell, dialect: &Dialect, shown: &mut dyn FnMut(&SheetC
             }
             out.clear();
         } else if let [Node::Text(text)] = el.children.as_slice() {
-            if infer(text, dialect.decimal_comma, dialect.day_first).as_ref() == Some(&cell.value) {
+            let same = match &cell.value {
+                Value::Text(t) => dialect.encoding == Encoding::ShiftJis && shift_jis::plain(text).is_some_and(|text| *text == **t),
+                value => infer(text, dialect.decimal_comma, dialect.day_first).as_ref() == Some(value),
+            };
+            if same {
                 out.push_str(text);
                 return;
             }
@@ -356,7 +363,7 @@ const SOURCE: &str = "csv";
 
 /// How a CSV file's fields were written, kept as their cells' origins. Fields of one shape
 /// share an origin, `<csv shape="n2g,"/>` for every `1,234.50` (see [`Shape`]); any other field
-/// (`.5`, `1e5`) keeps its own text, `<csv>.5</csv>`. `show` is the number format the cell
+/// (`.5`, `1e5`, or Japanese with codes Windows doesn't write) keeps its own text, `<csv>.5</csv>`. `show` is the number format the cell
 /// shows, as typing the field would give it.
 struct Shapes {
     decimal_comma: bool,
@@ -419,13 +426,18 @@ impl Shapes {
             self.by_key.insert(self.key.clone(), origin.clone());
             return origin;
         }
-        let mut el = Element::new("", SOURCE);
-        if let Some(show) = show {
-            el.set_attr("", "show", show);
-        }
-        el.children.push(Node::Text(field.to_string()));
-        Origin::new(el)
+        written(field, show)
     }
+}
+
+/// The origin that keeps a field's own text.
+fn written(field: &str, show: Option<&'static str>) -> Origin {
+    let mut el = Element::new("", SOURCE);
+    if let Some(show) = show {
+        el.set_attr("", "show", show);
+    }
+    el.children.push(Node::Text(field.to_string()));
+    Origin::new(el)
 }
 
 /// How a field writes its value, as a short code. A number is `n`, its decimals, then flags:
@@ -996,12 +1008,13 @@ struct Decoded<'a> {
     text: Cow<'a, str>,
     encoding: Encoding,
     utf8: bool,
-    codes: Vec<(char, u16)>,
+    /// The text has characters for [`shift_jis::plain`].
+    other_codes: bool,
 }
 
 impl<'a> Decoded<'a> {
     fn new(text: impl Into<Cow<'a, str>>, encoding: Encoding, utf8: bool) -> Decoded<'a> {
-        Decoded { text: text.into(), encoding, utf8, codes: Vec::new() }
+        Decoded { text: text.into(), encoding, utf8, other_codes: false }
     }
 
     fn utf8(text: &'a str) -> Decoded<'a> {
@@ -1013,8 +1026,8 @@ impl<'a> Decoded<'a> {
     }
 
     fn shift_jis(bytes: &[u8]) -> Decoded<'a> {
-        let (text, codes) = shift_jis::decode(bytes);
-        Decoded { codes, ..Decoded::new(text, Encoding::ShiftJis, false) }
+        let (text, other_codes) = shift_jis::decode(bytes);
+        Decoded { other_codes, ..Decoded::new(text, Encoding::ShiftJis, false) }
     }
 }
 
@@ -1060,14 +1073,14 @@ struct Encoder {
 
 impl Encoder {
     /// An empty file in `encoding`, with its byte order mark if it has one.
-    fn new(encoding: Encoding, codes: &[(char, u16)]) -> Encoder {
+    fn new(encoding: Encoding) -> Encoder {
         let bom: &[u8] = match encoding {
             Encoding::Utf8Bom => &[0xEF, 0xBB, 0xBF],
             Encoding::Utf16Le => &[0xFF, 0xFE],
             Encoding::Utf16Be => &[0xFE, 0xFF],
             Encoding::Utf8 | Encoding::Windows1252 | Encoding::ShiftJis => &[],
         };
-        let codes = (encoding == Encoding::ShiftJis).then(|| shift_jis::Codes::new(codes));
+        let codes = (encoding == Encoding::ShiftJis).then(shift_jis::Codes::new);
         Encoder { bytes: bom.to_vec(), encoding, codes }
     }
 
@@ -1168,15 +1181,16 @@ mod tests {
 
     #[test]
     fn shift_jis_files_open_as_japanese_and_save_back() {
-        // 氏名,金額 / 髙橋,"1,000" (髙 as NEC wrote it) / ﾀﾅｶ,5
-        let src = b"\x8E\x81\x96\xBC,\x8B\xE0\x8A\x7A\r\n\xEE\xE0\x8B\xB4,\"1,000\"\r\n\xC0\xC5\xB6,5\r\n";
+        // 氏名,金額 / 髙橋,"1,000" / 髙橋,2 (髙 as NEC wrote it, then as Windows does) / ﾀﾅｶ,5
+        let src = b"\x8E\x81\x96\xBC,\x8B\xE0\x8A\x7A\r\n\xEE\xE0\x8B\xB4,\"1,000\"\r\n\xFB\xFC\x8B\xB4,2\r\n\xC0\xC5\xB6,5\r\n";
         let mut doc = round_trip(src);
         assert_eq!(values(&doc, 0), [Value::Text("氏名".into()), Value::Text("金額".into())]);
         assert_eq!(values(&doc, 1), [Value::Text("髙橋".into()), Value::Number(1000.0)]);
-        assert_eq!(values(&doc, 2)[0], Value::Text("ﾀﾅｶ".into()));
+        assert_eq!(values(&doc, 2)[0], Value::Text("髙橋".into()));
+        assert_eq!(values(&doc, 3)[0], Value::Text("ﾀﾅｶ".into()));
         let mut set = |text: &str| {
             let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
-            sheets[0].set(CellRef::new(2, 0), Value::Text(text.into()));
+            sheets[0].set(CellRef::new(3, 0), Value::Text(text.into()));
             write(&doc).unwrap()
         };
         assert_eq!(set("東京"), [&src[..src.len() - 7], b"\x93\x8C\x8B\x9E,5\r\n"].concat());
@@ -1197,8 +1211,9 @@ mod tests {
         assert_eq!(encodings(&doc), [Encoding::Windows1252, Encoding::ShiftJis]);
         assert!(read_in(src, Encoding::Utf8, "s", false).is_err());
         // Read wrongly, a Unicode file can still go back.
-        let doc = read_in("é,5\n".as_bytes(), Encoding::ShiftJis, "s", false).unwrap();
-        assert_eq!(write(&doc).unwrap(), "é,5\n".as_bytes());
+        let src = "中村凛,休み\n".as_bytes();
+        let doc = read_in(src, Encoding::ShiftJis, "s", false).unwrap();
+        assert_eq!(write(&doc).unwrap(), src);
         assert_eq!(encodings(&doc).len(), 3);
         assert!(encodings(&round_trip("\u{FEFF}é\n".as_bytes())).is_empty());
     }

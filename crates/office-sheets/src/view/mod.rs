@@ -772,8 +772,8 @@ impl SheetsView {
         let sheets = self.sheets();
         if let Some(sheet) = sheets.iter().find(|s| !s.hidden).or(sheets.first()) {
             // Sparse rows and repeated shared strings can each make a small file expand many times.
-            // Below these, writing takes a fraction of a second.
-            const MAX_FIELDS: u64 = 5_000_000;
+            // Below these, writing takes a fraction of a second, or about one if they're all dates.
+            const MAX_FIELDS: u64 = 2_500_000;
             const MAX_TEXT: usize = 32 * 1024 * 1024;
             let mut fields = sheet.rows.last().map_or(0, |r| u64::from(r.index) + 1);
             let mut text = 0usize;
