@@ -438,13 +438,13 @@ impl WordView {
         let mut base: Option<Block> = None;
         let mut skipped = false;
         let (sent_container, sent_index) = (container.clone(), index);
+        let frames = self.change.as_deref().unwrap_or_default();
         for (i, (own, s)) in since.iter().enumerate() {
             let WStep::Text(st, s) = s else { continue };
             if *own || *st != story {
                 continue;
             }
-            let later = since[i + 1..].iter().filter(|(own, _)| *own).map(|(_, s)| *s).chain(&self.change);
-            let Some((start, end)) = sender_frame(s, story, later) else {
+            let Some((start, end)) = frames.get(i).copied().flatten() else {
                 // This copy's own earlier change touched the same blocks: it went on past this.
                 skipped |= s.container == container;
                 continue;
@@ -653,13 +653,20 @@ impl Shared for WordView {
     }
 
     fn take_step(&mut self, step: &Value, since: Option<&[(bool, &WStep)]>) -> Option<WStep> {
+        let known = since.is_some();
         let s = match step["k"].as_str()? {
             "text" => {
-                let s = self.take_text(step, since);
-                // Where it was sent for, which the next in the change was made after.
-                if let (Some(WStep::Text(story, s)), Some(at)) = (&s, step["index"].as_u64()) {
-                    let container = serde_json::from_value(step["at"].clone()).ok()?;
-                    self.change.push(WStep::Text(*story, Splice { container, index: at as u32, ..s.clone() }));
+                let since = since.unwrap_or(&[]);
+                self.change.get_or_insert_with(|| frames(since));
+                let s = self.take_text(step, known.then_some(since));
+                if let (Some(WStep::Text(story, s)), Some(frames)) = (&s, &mut self.change) {
+                    let at: Vec<u32> = serde_json::from_value(step["at"].clone()).ok()?;
+                    let index = step["index"].as_i64()?;
+                    for (frame, (_, by)) in frames.iter_mut().zip(since) {
+                        if matches!(by, WStep::Text(st, by) if st == story && by.container == at) {
+                            *frame = frame.and_then(|f| past_own(f, index, s));
+                        }
+                    }
                 }
                 s
             }
@@ -755,7 +762,7 @@ impl Shared for WordView {
     }
 
     fn revert_step(&mut self, step: &WStep) {
-        self.change.clear();
+        self.change = None;
         self.undo_step(step);
         self.note_step(step, true);
         self.unrecorded = false;
@@ -794,7 +801,7 @@ impl Shared for WordView {
     }
 
     fn take_extra(&mut self, extra: &Value) {
-        self.change.clear();
+        self.change = None;
         let mut changed = false;
         for e in extra.as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
             if let (Some(id), Some(kind)) = (e["list"].as_str(), e["kind"].as_str()) {
@@ -1105,7 +1112,19 @@ impl Moved {
 
     /// [`Self::over`] for several, one after another.
     fn all_over(by: Vec<Moved>, step: &mut WStep, done: bool) -> Vec<Moved> {
-        by.into_iter().flat_map(|by| by.over(step, done)).collect()
+        let mut out: Vec<Moved> = Vec::new();
+        for by in by.into_iter().flat_map(|by| by.over(step, done)) {
+            match out.last_mut() {
+                // What was in two parts here may not be any more: each would go past all there is.
+                Some(last)
+                    if last.n < 0 && by.n < 0 && last.at == by.at - by.n && last.story == by.story && last.container == by.container =>
+                {
+                    (last.at, last.n) = (by.at, last.n + by.n);
+                }
+                _ => out.push(by),
+            }
+        }
+        out
     }
 
     /// Moves a step in the history past these blocks, and gives them as they are on its other side, one
@@ -1194,27 +1213,36 @@ fn there_before(sides: &[Side], done: bool) -> i64 {
     sides.iter().filter(|s| is_here(**s, !done)).count() as i64
 }
 
-/// Where another copy's splice `s` replaced blocks (`start..end`), in the frame this copy's
-/// own steps in `later` (`true` in `since`, then those before it in its change) were made in. Those were made one after another,
-/// starting from the document `s` was applied to, so `s` moves past each in turn. `None` when one
-/// of them changed the same blocks.
-fn sender_frame<'a>(s: &Splice, story: StoryId, later: impl Iterator<Item = &'a WStep>) -> Option<(i64, i64)> {
-    let (mut start, mut end) = (s.index as i64, s.index as i64 + s.removed.len() as i64);
-    for p in later {
-        let WStep::Text(st, p) = p else { continue };
-        if *st != story || p.container != s.container {
-            continue;
-        }
-        let (p_start, p_end) = (p.index as i64, p.index as i64 + p.removed.len() as i64);
-        if p_end <= start && p_start < start {
-            let delta = p.inserted.len() as i64 - p.removed.len() as i64;
-            start += delta;
-            end += delta;
-        } else if p_start < end {
+/// Where another copy's step replaced blocks, `start..end`, for a step of this copy's. `None` when one of
+/// this copy's before that changed the same blocks, or it isn't another copy's.
+pub(crate) type Frame = Option<(i64, i64)>;
+
+/// Where each of the others' steps in `since` replaced blocks, in the frame this copy's own steps there
+/// (`true`) were made in. Those were made one after another, starting from the document the others were
+/// applied to, so each moves past them in turn.
+fn frames(since: &[(bool, &WStep)]) -> Vec<Frame> {
+    let frame = |(i, (mine, s)): (usize, &(bool, &WStep))| {
+        let WStep::Text(story, s) = s else { return None };
+        if *mine {
             return None;
         }
+        let at = (i64::from(s.index), i64::from(s.index) + s.removed.len() as i64);
+        since[i + 1..].iter().filter(|(own, _)| *own).try_fold(at, |at, (_, p)| match p {
+            WStep::Text(st, p) if st == story && p.container == s.container => past_own(at, p.index.into(), p),
+            _ => Some(at),
+        })
+    };
+    since.iter().enumerate().map(frame).collect()
+}
+
+/// Moves a frame past the next of this copy's steps, `p`, made at `index`.
+fn past_own((start, end): (i64, i64), index: i64, p: &Splice) -> Frame {
+    let removed = p.removed.len() as i64;
+    if index + removed <= start && index < start {
+        let delta = p.inserted.len() as i64 - removed;
+        return Some((start + delta, end + delta));
     }
-    Some((start, end))
+    (index >= end).then_some((start, end))
 }
 
 /// Where the caret goes in the story of `step` after it: the end of what it put in, in its last paragraph.
@@ -3410,6 +3438,48 @@ mod tests {
         assert_eq!(texts(v), ["Above", "it", "One", "Their Two"]);
         assert!(v.redo() && v.redo());
         assert_eq!(texts(v), ["Above", "it", "One alone", "Their Two mine"]);
+    }
+
+    /// Typing in what an agent's undone change put in, late, brings it back where it was, though another of its
+    /// changes was undone after.
+    #[test]
+    fn typing_after_two_undos_of_an_agents_changes_is_kept() {
+        for at in 0..=7 {
+            let mut room = Room::new(&["P0", "P1", "P2", "P3", "P4"], 3);
+            room.views[0].collab_watch("c1");
+            insert(&mut room.views[1], 1, &["N1", "N2"]);
+            room.sync();
+            let second = room.seq + 1;
+            insert(&mut room.views[1], 5, &["M"]);
+            room.sync();
+            type_at(&mut room.views[2], 5, 1, " typed");
+            // Copy 2 hears of the others' changes, and they of its, last.
+            let mut held = Vec::new();
+            let mut send = |room: &mut Room, i: usize| {
+                while let Some(op) = room.views[i].collab_take() {
+                    room.seq += 1;
+                    let op =
+                        json!({ "seq": room.seq, "client": format!("c{i}"), "id": op["id"], "base": op["base"], "steps": op["steps"] });
+                    room.views[..2].iter_mut().for_each(|v| _ = v.collab_receive(&op));
+                    held.push(op);
+                }
+            };
+            room.views[0].collab_undo("c1", second, false);
+            send(&mut room, 0);
+            insert(&mut room.views[0], at, &["x"]);
+            send(&mut room, 0);
+            room.views[0].collab_undo("c1", 0, false);
+            send(&mut room, 0);
+            let typed = room.views[2].collab_take().unwrap();
+            room.seq += 1;
+            let typed = json!({ "seq": room.seq, "client": "c2", "id": typed["id"], "base": typed["base"], "steps": typed["steps"] });
+            room.views[..2].iter_mut().for_each(|v| _ = v.collab_receive(&typed));
+            held.into_iter().chain([typed]).for_each(|op| _ = room.views[2].collab_receive(&op));
+            room.sync();
+            let said = room.agree();
+            let place = |t: &str| said.iter().position(|s| s == t).unwrap_or(usize::MAX);
+            assert!(place("P2") < place("M typed") && place("M typed") < place("P3"), "{at}: {said:?} {}", room.views[2].collab_lost());
+        }
     }
 
     /// What waits, and each step of a change, goes where it was made past what someone put in meanwhile,
