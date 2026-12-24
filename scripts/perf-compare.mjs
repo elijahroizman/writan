@@ -83,11 +83,13 @@ const mem = linux && !webkit
     ]
   : []
 // Main-thread stall checks catch optimizations that trade total time for long UI freezes.
+// Browsers report only tasks of 50 ms or more, so a long task's floor applies to the time past
+// 50 ms: one going from 49 to 51 ms got 2 ms slower, not 51.
 // WebKit does not expose PerformanceObserver longtask entries and batches headless rAF frames.
 const mt = !webkit
   ? [
-      ms('mainThread.total.longTaskTotalMs', 35, 1.25),
-      ms('mainThread.total.longTaskMaxMs', 25, 1.25),
+      { ...ms('mainThread.total.longTaskTotalMs', 35, 1.25), floorKey: 'mainThread.total.longTaskTotalPast50Ms' },
+      { ...ms('mainThread.total.longTaskMaxMs', 25, 1.25), floorKey: 'mainThread.total.longTaskMaxPast50Ms' },
       ms('mainThread.total.rafMaxGapMs', 35, 1.35),
     ]
   : []
