@@ -358,6 +358,11 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         }
     }
 
+    /// The steps of each entry left to undo, oldest first.
+    pub fn to_undo(&mut self) -> impl DoubleEndedIterator<Item = &mut Vec<S>> + ExactSizeIterator {
+        self.undo.iter_mut().map(|e| &mut e.steps)
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty() || self.group.as_ref().is_some_and(|g| !g.steps.is_empty())
     }
