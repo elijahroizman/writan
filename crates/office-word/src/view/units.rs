@@ -265,6 +265,9 @@ pub(super) fn notes_in(block: &BlockBox, y: f64, story: &[Block], ids: &HashMap<
 /// Gives the pieces of the rows of a table from `row` on, `units`, the footnotes referenced in each:
 /// those of cells that go on over several of them by the lines they're on. The table is at `y`.
 pub(super) fn place_notes_of(t: &TableBox, row: usize, y: f64, story: &[Block], ids: &HashMap<String, usize>, units: &mut [Unit]) {
+    if units.iter().all(|u| u.notes.is_empty()) {
+        return;
+    }
     let split = |c: &CellBox| c.row_span > 1 || t.pieces(c.row as usize).nth(1).is_some();
     let mut found = Vec::new();
     for (i, _) in t.cells.iter().enumerate().filter(|(_, c)| (c.row + c.row_span) as usize > row && split(c)) {
@@ -1725,10 +1728,10 @@ fn cell_notes(t: &TableBox, i: usize, y: f64, story: &[Block], ids: &HashMap<Str
     let first = out.len();
     // (From the top of the cell, where its text goes when a page is cut in it.)
     t.cells[i].content.blocks.iter().for_each(|b| notes_in(b, y + t.text_top(i), story, ids, out));
-    // Turned text runs down the page, and is all on the one its cell starts on. Other text can go on below
+    // Turned text is all on the page its cell starts on, wherever its lines are. Other text can go on below
     // its cell, in a row of an exact height, where it doesn't show.
-    let (turned, bottom) = (t.turned_end(i), t.cells[i].y + t.cells[i].height);
-    out[first..].iter_mut().for_each(|n| n.0 = turned.map_or(n.0, |end| y + end).min(y + bottom));
+    let c = &t.cells[i];
+    out[first..].iter_mut().for_each(|n| n.0 = if c.look.turn != 0 { y + c.y + 1.0 } else { n.0 }.min(y + c.y + c.height));
 }
 
 /// Top and bottom y-offsets of each line or table row inside a laid-out note flow.
