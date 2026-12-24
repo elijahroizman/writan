@@ -2220,6 +2220,26 @@ fn moved_sheet(sheet: Sheet, s: Shift, name: &str, local: bool) -> Sheet {
     Sheet { name: kept, ..v.sheets_mut().pop().unwrap_or_default() }
 }
 
+/// Someone's rows or columns that moved nothing in the sheet called `name` as a step in the history has
+/// it, `near`, can still move what the step would put back in it, `far`: that goes along, as the names about
+/// it do. `here` is them on the step's near side, and `there` on its far side. Whether it did. When anything
+/// was moved, the step's sheet isn't what's there any more, and that's seen then.
+fn returning_past(near: &mut Sheet, far: &mut Sheet, here: Shift, there: Shift, name: &str) -> bool {
+    let at = |r: &SheetRow, c: &SheetCell| if here.rows { r.index } else { c.col };
+    // From the last, where they'd be.
+    if near.rows.iter().rev().any(|r| r.cells.iter().any(|c| at(r, c) >= here.at)) {
+        return false;
+    }
+    let tables = |s: &Sheet| s.origin.get().and_then(|o| o.child(ns::X, "tableParts")).map(Element::to_xml_string);
+    if pushes_off(far, there) || tables(far).is_some_and(|t| tables(near) != Some(t)) {
+        // It can't go back: no sheet is without a name.
+        near.name.clear();
+        return false;
+    }
+    *far = moved_sheet(std::mem::take(far), there, name, true);
+    true
+}
+
 type Names = (Vec<crate::DefinedName>, Origin);
 
 /// The names, likewise.
@@ -2521,7 +2541,7 @@ impl Moved {
                 }
                 *sheet = self.sheet(*sheet);
             }
-            CStep::Sheet { sheet, shift, moved, .. } => {
+            CStep::Sheet { sheet, before, after, shift, moved } => {
                 match (&self, &mut *moved) {
                     (Moved::Cells(s, _), None) if s.sheet == *sheet => {
                         *shift = None;
@@ -2535,7 +2555,10 @@ impl Moved {
                             *moved = None;
                             return Some(Moved::Unclear(Some(*sheet)));
                         }
-                        return by.filter(|s| s.n != 0).map(|s| Moved::Cells(s, name.clone()));
+                        let by = by.filter(|s| s.n != 0)?;
+                        let (near, far) = if done { (after, before) } else { (before, after) };
+                        returning_past(near, far, *s, by, name);
+                        return Some(Moved::Cells(by, name.clone()));
                     }
                     _ => {}
                 }
@@ -2544,7 +2567,7 @@ impl Moved {
                 shift.iter_mut().chain(moved.iter_mut().flatten()).for_each(|s| s.sheet = to);
             }
             // Never where it was any more, since it holds every sheet: only what's before it matters.
-            CStep::Book { shift, moved, stale, .. } => match (&self, &mut *moved) {
+            CStep::Book { before, after, shift, moved, stale } => match (&self, &mut *moved) {
                 (Moved::Cells(..), None) => return Some(Moved::Unclear(None)),
                 (Moved::Cells(s, name), Some(lines)) => {
                     let Some(by) = lines_past(*s, lines, done) else {
@@ -2555,7 +2578,20 @@ impl Moved {
                     // workbook as it was.
                     *shift = shift.and(lines.first().copied());
                     *stale |= shift.is_none_or(|own| own.n < 0);
-                    return (by.n != 0).then(|| Moved::Cells(by, name.clone()));
+                    if by.n == 0 {
+                        return None;
+                    }
+                    let (near, far) = if done { (after, before) } else { (before, after) };
+                    if let (Some(near), Some(sheet)) = (near.get_mut(by.sheet), far.get_mut(by.sheet)) {
+                        if returning_past(near, sheet, *s, by, name) {
+                            for (i, other) in far.iter_mut().enumerate() {
+                                if i != by.sheet && super::commands::sheet_references_sheet(other, name) {
+                                    *other = moved_sheet(std::mem::take(other), by, name, false);
+                                }
+                            }
+                        }
+                    }
+                    return Some(Moved::Cells(by, name.clone()));
                 }
                 (_, moved) => shift.iter_mut().chain(moved.iter_mut().flatten()).for_each(|s| s.sheet = self.sheet(s.sheet)),
             },
@@ -4847,6 +4883,61 @@ mod tests {
                     }
                     let names = |v: &SheetsView| crate::names(&v.doc).to_vec();
                     assert_eq!(names(&room.views[0]), names(&room.views[1]), "{what}");
+                }
+            }
+        }
+    }
+
+    /// Undoing the deletion of all a sheet had, or all that someone's rows or columns since would have
+    /// moved, brings it back where those put it, with what says where it is.
+    #[test]
+    fn what_was_deleted_comes_back_where_its_names_say() {
+        // What each name refers to, when it's not the item it's for.
+        let wrong = |v: &SheetsView| -> Vec<String> {
+            let on = |n: &crate::DefinedName| match n.formula.rsplit_once('!') {
+                Some((_, cell)) if !n.formula.contains('#') => says(v, &cell.replace('$', "")),
+                _ => "#REF!".into(),
+            };
+            let names = crate::names(&v.doc).iter().filter_map(|n| Some((n.name.strip_prefix("n_")?.to_string(), on(n))));
+            names.filter(|(item, on)| item != on).map(|(item, on)| format!("{item} on {on}")).collect()
+        };
+        for (rows, at, n) in [true, false].into_iter().flat_map(|r| [0, 1, 4, 7, 8].into_iter().flat_map(move |a| [(r, a, 2), (r, a, -1)]))
+        {
+            // One leaves something above, and the others have the change hold the whole workbook.
+            for with in ["nothing", "above", "far rule", "far formula", "far chart"] {
+                for sent in [false, true] {
+                    let mut room = named_items_along(rows, 2);
+                    let shift = |v: &mut SheetsView, rows, at, n| if rows { v.shift_rows(0, at, n) } else { v.shift_cols(0, at, n) };
+                    match with {
+                        "nothing" => {}
+                        "above" => set(&mut room, 0, if rows { "B1" } else { "A2" }, "more"),
+                        far => put_on_item(&mut room.views[0], far, if rows { 4 } else { 0 }, 5),
+                    }
+                    room.sync();
+                    shift(&mut room.views[1], !rows, 0, -1);
+                    if sent {
+                        room.sync();
+                    }
+                    shift(&mut room.views[0], rows, at, n);
+                    room.sync();
+                    let undone = room.views[1].undo();
+                    room.sync();
+                    room.agree();
+                    let what = format!("rows {rows}, {n} at {at}, {with}, sent {sent}");
+                    let v = &room.views[1];
+                    if with == "nothing" {
+                        assert!(undone, "{what}");
+                    }
+                    if undone {
+                        // All but the one someone deleted since.
+                        let gone = if n < 0 && at < 8 { vec![format!("item{} on #REF!", at + 1)] } else { Vec::new() };
+                        assert_eq!(wrong(v), gone, "{what}");
+                        if rows {
+                            assert_eq!(misplaced(v), Vec::<String>::new(), "{what}");
+                        }
+                    } else {
+                        assert_eq!(v.undo_stays(), Stays::All, "{what}");
+                    }
                 }
             }
         }
