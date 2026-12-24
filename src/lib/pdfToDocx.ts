@@ -4,8 +4,7 @@
 // and the document from the conversion worker (`crates/office-convert-wasm/src/pdf_docx.rs`).
 
 import { missingFont, replacementFont } from '../check/fonts'
-import { host, preloadFonts } from '../engine/host'
-import { BASE_FONTS } from '../engine/preload'
+import { host, loadFonts } from '../engine/host'
 import { PdfEngine, Priority } from '../editors/pdf/engine/client'
 import type { LayoutPicture, PageInfo, PageLayout } from '../editors/pdf/engine/protocol'
 import { isScannedPage } from '../editors/pdf/ocr'
@@ -138,9 +137,18 @@ function cssFamily(name?: string): string {
   return clean ? `"${clean}", "Carlito", "Liberation Sans", sans-serif` : '"Carlito", "Liberation Sans", sans-serif'
 }
 
+/** The CSS font of a span's letters, `px` in size. */
+function cssFont({ font, bold, italic }: { font?: string; bold: boolean; italic: boolean }, px: number): string {
+  return `${italic ? 'italic ' : ''}${bold ? 'bold ' : ''}${px}px ${cssFamily(font)}`
+}
+
 /** Leave the space occupied by the next formula clear even with a substitute font. */
 async function fitLines(pages: PageOut[]) {
-  await preloadFonts(BASE_FONTS)
+  const spans = pages.flatMap((page) => page.fragments).flatMap((frag) => frag.spans)
+  // Name the substitute we measure. Otherwise another reader can choose
+  // a wider font, run past a tab stop and shift the rest of the page.
+  for (const span of spans) if (!span.font || missingFont(span.font)) span.font = replacementFont(span.font ?? '')
+  await loadFonts(new Set(spans.map((span) => cssFont(span, 100))))
   for (const page of pages) {
     for (const frag of page.fragments) {
       // Measure in the same units as the Word editor. Rounding a whole line down to
@@ -148,10 +156,7 @@ async function fitLines(pages: PageOut[]) {
       let width = 0
       let spaces = 0
       for (const span of frag.spans) {
-        // Name the substitute we measured. Otherwise another reader can choose
-        // a wider font, run past a tab stop and shift the rest of the page.
-        if (!span.font || missingFont(span.font)) span.font = replacementFont(span.font ?? '')
-        const font = `${span.italic ? 'italic ' : ''}${span.bold ? 'bold ' : ''}100px ${cssFamily(span.font)}`
+        const font = cssFont(span, 100)
         span.size = Math.max(1, Math.round(span.size * 2) / 2)
         width += host.width(font, span.text) * span.size / 100
         spaces += (span.text.split(' ').length - 1) * host.width(font, ' ') * span.size / 100
@@ -187,7 +192,6 @@ async function calibrateFontWidths(pages: PageOut[]) {
 
   type Sample = { text: string; size: number; w: number }
   const samples = new Map<string, { font?: string; bold: boolean; italic: boolean; list: Sample[] }>()
-  let anyMissing = false
   for (const page of pages) {
     for (const frag of page.fragments) {
       if (frag.ocr || frag.angle) continue
@@ -199,25 +203,22 @@ async function calibrateFontWidths(pages: PageOut[]) {
         if (!entry) {
           entry = { font: span.font, bold: span.bold, italic: span.italic, list: [] }
           samples.set(key, entry)
-          if (!span.font || missingFont(span.font)) anyMissing = true
         }
         if (entry.list.length < 24) entry.list.push({ text, size: span.size, w: span.w })
       }
     }
   }
-  // Preload Writan's bundled fallback fonts when a missing font is present so measurements match
-  // the exact font metrics WordEngine will render with.
-  if (anyMissing) await preloadFonts(BASE_FONTS).catch(() => {})
+  // Writan's own fonts load on first use. These are the ones WordEngine will draw with.
+  await loadFonts([...samples.values()].map((sample) => cssFont(sample, 100)))
 
   const scales = new Map<string, number>()
-  for (const [key, { font, bold, italic, list }] of samples) {
+  for (const [key, sample] of samples) {
+    const { font, list } = sample
     if (list.length < 3) continue
     const isMissing = !font || missingFont(font)
-    const family = cssFamily(font)
-    const prefix = `${italic ? 'italic ' : ''}${bold ? 'bold ' : ''}`
     const ratios: number[] = []
     for (const s of list) {
-      ctx.font = `${prefix}${(s.size * 96) / 72}px ${family}`
+      ctx.font = cssFont(sample, (s.size * 96) / 72)
       const localPt = (ctx.measureText(s.text).width * 72) / 96
       if (localPt > 0 && s.w > 0) ratios.push(localPt / s.w)
     }
