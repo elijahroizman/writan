@@ -803,9 +803,17 @@ impl SheetsView {
         self.change_cells(sheet, &[at], |v, at| v.put_input(sheet, at, &input));
     }
 
-    /// Why typing `input` into the cell at `at` would be refused by its data validation.
-    /// Formulas aren't checked: their results are only known once they're in.
-    pub fn refusal(&self, sheet: usize, at: CellRef, input: &str) -> Option<crate::validation::Refusal> {
+    /// Puts in what a cell's text was changed to in place, where a footnote's mark left in it stays one
+    /// however much of the rest changed.
+    pub fn edit_input(&mut self, sheet: usize, at: CellRef, input: &str) {
+        let input = input.to_string();
+        self.change_cells(sheet, &[at], |v, at| v.put_typed(sheet, at, &input, true));
+    }
+
+    /// Why typing `input` into the cell at `at`, or changing its text to that `in_place`, would be
+    /// refused by its data validation. Formulas aren't checked: their results are only known once
+    /// they're in.
+    pub fn refusal(&self, sheet: usize, at: CellRef, input: &str, in_place: bool) -> Option<crate::validation::Refusal> {
         let trimmed = input.trim();
         let system = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
         if trimmed.starts_with('=') || trimmed.is_empty() {
@@ -816,7 +824,7 @@ impl SheetsView {
         if rule.kind == "list" && rule.items(&self.doc, sheet, at, self.now).iter().any(|i| i.to_lowercase() == trimmed.to_lowercase()) {
             return None;
         }
-        let value = if self.edited_runs(sheet, at, input).is_some() {
+        let value = if self.edited_runs(sheet, at, input, in_place).is_some() {
             Value::Text(input.into())
         } else if trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("false") {
             Value::Bool(trimmed.eq_ignore_ascii_case("true"))
@@ -830,12 +838,16 @@ impl SheetsView {
 
     /// A cell's text with formatting inside it, edited to `input`: what didn't change keeps its
     /// formatting. It stays text even if it looks like a number, as a footnote's `12` does.
-    fn edited_runs(&self, sheet: usize, at: CellRef, input: &str) -> Option<std::sync::Arc<[office_core::model::Run]>> {
+    fn edited_runs(&self, sheet: usize, at: CellRef, input: &str, in_place: bool) -> Option<std::sync::Arc<[office_core::model::Run]>> {
         let Value::Rich(runs) = self.sheets().get(sheet)?.value(at) else { return None };
-        super::rich::with_text(runs, input)
+        super::rich::with_text(runs, input, in_place)
     }
 
     fn put_input(&mut self, sheet: usize, at: CellRef, input: &str) {
+        self.put_typed(sheet, at, input, false);
+    }
+
+    fn put_typed(&mut self, sheet: usize, at: CellRef, input: &str, in_place: bool) {
         let trimmed = input.trim();
         let system = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
         let mut format: Option<Cow<'static, str>> = None;
@@ -845,7 +857,7 @@ impl SheetsView {
             (Value::Empty, Some(f))
         } else if trimmed.is_empty() {
             (Value::Empty, None)
-        } else if let Some(runs) = self.edited_runs(sheet, at, input) {
+        } else if let Some(runs) = self.edited_runs(sheet, at, input, in_place) {
             let edited = Value::Rich(runs);
             if self.sheets()[sheet].value(at) == &edited {
                 return;

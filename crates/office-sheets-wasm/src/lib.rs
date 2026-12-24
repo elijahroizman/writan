@@ -42,7 +42,7 @@ impl R {
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum Cmd {
     Select { sheet: usize, anchor: (u32, u32), focus: (u32, u32) },
-    Input { sheet: usize, row: u32, col: u32, text: String },
+    Input { sheet: usize, row: u32, col: u32, text: String, in_place: Option<bool> },
     Clear { sheet: usize, range: R, visible: Option<bool> },
     Cut { sheet: usize, range: R, move_id: String },
     Format { sheet: usize, range: R, patch: FormatPatch, visible: Option<bool> },
@@ -222,10 +222,14 @@ impl SheetsDoc {
         }
     }
 
-    /// Sets cell input directly without JSON command round-tripping.
+    /// Sets cell input directly without JSON command round-tripping. `in_place` says the cell's own
+    /// text was changed, not typed over.
     #[wasm_bindgen(js_name = inputCell)]
-    pub fn input_cell(&mut self, sheet: usize, row: u32, col: u32, text: &str) {
-        self.view.set_input(sheet, CellRef::new(row, col), text);
+    pub fn input_cell(&mut self, sheet: usize, row: u32, col: u32, text: &str, in_place: bool) {
+        match in_place {
+            true => self.view.edit_input(sheet, CellRef::new(row, col), text),
+            false => self.view.set_input(sheet, CellRef::new(row, col), text),
+        }
     }
 
     /// The person started typing in a cell (see `SheetsView::typing_started`).
@@ -330,8 +334,8 @@ impl SheetsDoc {
 
     /// Why typing `text` into a cell would be refused by its data validation, as
     /// `{ style, title, message }`, or `null` when it's taken.
-    pub fn validate(&self, sheet: usize, row: u32, col: u32, text: &str) -> String {
-        json(&self.view.refusal(sheet, CellRef::new(row, col), text))
+    pub fn validate(&self, sheet: usize, row: u32, col: u32, text: &str, in_place: bool) -> String {
+        json(&self.view.refusal(sheet, CellRef::new(row, col), text, in_place))
     }
 
     /// `{ sheet, anchor, focus, canUndo, canRedo, dirty, csv, circular }`, `circular` being the
@@ -405,7 +409,8 @@ impl SheetsDoc {
         let mut out = serde_json::Value::Null;
         match cmd {
             Cmd::Select { sheet, anchor, focus } => v.select(sheet, anchor, focus),
-            Cmd::Input { sheet, row, col, text } => v.set_input(sheet, CellRef::new(row, col), &text),
+            Cmd::Input { sheet, row, col, text, in_place: Some(true) } => v.edit_input(sheet, CellRef::new(row, col), &text),
+            Cmd::Input { sheet, row, col, text, .. } => v.set_input(sheet, CellRef::new(row, col), &text),
             Cmd::Clear { sheet, range, visible: Some(true) } => v.clear_visible(sheet, range.range()),
             Cmd::Clear { sheet, range, .. } => v.clear(sheet, range.range()),
             Cmd::Cut { sheet, range, move_id } => v.cut(sheet, range.range(), move_id),
