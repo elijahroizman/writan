@@ -713,6 +713,15 @@ impl Walk {
                         }
                         continue;
                     }
+                    // The rows, or the sheet's old name, come back, and so does what these said about them.
+                    CStep::Names { .. } if agent => {
+                        self.names_changed = true;
+                        continue;
+                    }
+                    CStep::Part { name, .. } if agent => {
+                        self.parts.insert(name.clone());
+                        continue;
+                    }
                     _ if agent || !adopted => continue,
                     _ => {}
                 }
@@ -1134,6 +1143,8 @@ impl Walk {
     /// The steps from the workbook as it is to what it would be.
     fn back(&self, live: &SheetsView) -> Vec<CStep> {
         let mut out = Vec::new();
+        // What's in the sheets, or refers to them, once they're all there.
+        let mut rest = Vec::new();
         let without = self.without.sheets();
         match self.back_list(live) {
             // Names that would clash on the way: the whole list at once.
@@ -1157,9 +1168,9 @@ impl Walk {
                     }
                     // Its name is already back, and whether it shows.
                     if a.name == b.name && a.hidden == b.hidden {
-                        self.back_sheet(*id, sheet, a, b, &mut out);
+                        self.back_sheet(*id, sheet, a, b, &mut rest);
                     } else {
-                        self.back_sheet(*id, sheet, &Sheet { name: b.name.clone(), hidden: b.hidden, ..a.clone() }, b, &mut out);
+                        self.back_sheet(*id, sheet, &Sheet { name: b.name.clone(), hidden: b.hidden, ..a.clone() }, b, &mut rest);
                     }
                 }
             }
@@ -1167,16 +1178,28 @@ impl Walk {
         let names = |doc: &Document| (crate::names(doc).to_vec(), doc.origin.clone());
         let (a, b) = (names(&live.doc), names(&self.without.doc));
         if self.names_changed && (a.0 != b.0 || !same_origin(&a.1, &b.1)) {
-            out.push(CStep::Names { before: Box::new(a), after: Box::new(b) });
+            rest.push(CStep::Names { before: Box::new(a), after: Box::new(b) });
         }
         for name in &self.parts {
             if let (Some(a), Some(b)) = (&live.doc.package, &self.without.doc.package) {
                 let (before, after) = (part_bytes(a, name), part_bytes(b, name));
                 if before != after {
-                    out.push(CStep::Part { name: name.clone(), before, after });
+                    rest.push(CStep::Part { name: name.clone(), before, after });
                 }
             }
         }
+        // Rows or columns go back first, with how many steps after them say where things are once they
+        // have. That can't be told when they do on several sheets.
+        let lines = |s: &CStep| matches!(s, CStep::Sheet { moved: Some(lines), .. } if !lines.is_empty());
+        let mut mains = (0..rest.len()).filter(|&i| lines(&rest[i]));
+        if let (Some(i), None) = (mains.next(), mains.next()) {
+            rest[..=i].rotate_right(1);
+            let with = rest.len() as i32 - 1;
+            if let CStep::Sheet { moved: Some(lines), .. } = &mut rest[0] {
+                lines[0].with = with;
+            }
+        }
+        out.extend(rest);
         out
     }
 }
