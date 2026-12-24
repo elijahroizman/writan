@@ -416,7 +416,7 @@ impl SheetsView {
     /// from its box's top left. None until the code that draws them is here (`on_demand`).
     pub fn paint_shapes(&mut self, host: &mut dyn Measurer, sheet: usize) -> Vec<(usize, Vec<Item>)> {
         self.grid(sheet);
-        let SheetsView { doc, measure, styles, grids, drawn, .. } = self;
+        let SheetsView { doc, measure, styles, grids, drawn, slicer_labels, .. } = self;
         let grid = &grids[&sheet];
         let Body::Workbook { sheets } = &doc.body else { return Vec::new() };
         let Some(s) = sheets.get(sheet) else { return Vec::new() };
@@ -425,7 +425,7 @@ impl SheetsView {
         shapes
             .map(|(i, p)| {
                 let (_, _, w, h) = grid.chart_rect(&picture_anchor(s, p));
-                (i, on_demand::shape(doc, &mut ctx, drawn, sheet, p, (w, h)))
+                (i, on_demand::shape(doc, &mut ctx, drawn, slicer_labels, sheet, p, (w, h)))
             })
             .collect()
     }

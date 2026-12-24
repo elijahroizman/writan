@@ -1,4 +1,4 @@
-//! Drawing that only sheets with text boxes, shapes or controls need (see
+//! Drawing that only sheets with text boxes, shapes, slicers or controls need (see
 //! [`office_engine::on_demand`]). Most of it is PowerPoint's. A chart grouped with shapes isn't drawn
 //! here, but by itself, from the cells.
 
@@ -15,6 +15,7 @@ use office_slides::view::Graphics;
 pub use office_engine::on_demand::{arrived, is_here, wanted};
 
 use super::controls;
+use super::slicers::{self, Labels};
 
 /// EMUs in a pixel at 96 dpi.
 const EMU_PX: f64 = 9525.0;
@@ -22,10 +23,10 @@ const EMU_PX: f64 = 9525.0;
 on_demand! {
     /// What `picture` on sheet `sheet` shows, in a box `size` pixels big.
     fn shape(
-        doc: &Document, ctx: &mut Ctx, drawn: &mut Graphics, sheet: usize, picture: &SheetPicture, size: (f64, f64)
+        doc: &Document, ctx: &mut Ctx, drawn: &mut Graphics, labels: &mut Labels, sheet: usize, picture: &SheetPicture, size: (f64, f64)
     ) -> Vec<Item>, else Vec::new();
     {
-        paint(doc, ctx, drawn, sheet, picture, size).unwrap_or_default()
+        paint(doc, ctx, drawn, labels, sheet, picture, size).unwrap_or_default()
     }
 }
 
@@ -33,6 +34,7 @@ fn paint(
     doc: &Document,
     ctx: &mut Ctx,
     drawn: &mut Graphics,
+    labels: &mut Labels,
     sheet: usize,
     picture: &SheetPicture,
     (w, h): (f64, f64),
@@ -43,12 +45,17 @@ fn paint(
         controls::shape(doc, ctx, sheet, xml.root.elements().nth(source.index as usize)?, (w, h))
     } else {
         let el = drawings::drawn_shape(&xml.root, source)?;
-        if el.local == "graphicFrame" {
+        if drawings::slicer_of(el).is_some() {
+            slicers::shape(doc, ctx, labels, sheet, el, (w, h))?
+        } else if el.local == "graphicFrame" {
             let data = el.path(ns::A, &["graphic", "graphicData"])?;
             let size = (Emu((w * EMU_PX).round() as i64), Emu((h * EMU_PX).round() as i64));
             return Some(office_slides::view::paint_diagram(doc, ctx, drawn, &source.part, data, size, (w, h)));
+        } else {
+            let mut el = as_slide_shape(el.clone(), ns::XDR);
+            slicers::draw_in(doc, ctx, labels, sheet, &mut el);
+            el
         }
-        as_slide_shape(el.clone(), ns::XDR)
     };
     // Where it is comes from the cells it's anchored to, not from the place saved with it.
     let props = el.child_mut(ns::P, if el.local == "grpSp" { "grpSpPr" } else { "spPr" })?;

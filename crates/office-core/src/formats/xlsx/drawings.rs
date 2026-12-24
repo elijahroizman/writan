@@ -1,5 +1,5 @@
-//! What sits on a sheet besides its cells and charts: pictures, text boxes, shapes and SmartArt
-//! from its drawing, and form controls and embedded objects from its legacy (VML) one, where
+//! What sits on a sheet besides its cells and charts: pictures, text boxes, shapes, SmartArt, slicers
+//! and timelines from its drawing, and form controls and embedded objects from its legacy (VML) one, where
 //! every version of Excel keeps a control's look and an object's preview.
 //!
 //! Only where each sits is read into the model. What it looks like stays in the file's own markup,
@@ -61,7 +61,9 @@ pub(super) fn read_pictures(pkg: &Package, sheet_part: &str) -> Result<Vec<Sheet
             } else if let Some(shape) = shape.filter(|s| shows(s)) {
                 let props = shape.elements().find(|e| e.local.starts_with("nv")).and_then(|n| n.child(ns::XDR, "cNvPr"));
                 let text = |k: &str| props.and_then(|p| p.attr(k)).filter(|v| !v.is_empty()).map(str::to_string);
-                out.push(SheetPicture { name: text("name"), description: text("descr"), ..picture });
+                // A table slicer's buttons are what's in the table's cells.
+                let live = holds_slicer(anchor);
+                out.push(SheetPicture { name: text("name"), description: text("descr"), live, ..picture });
             }
             charts_before |= !charts_in(anchor, &rels).is_empty();
         }
@@ -83,24 +85,31 @@ pub(super) fn anchor_of(el: &Element) -> Option<&Element> {
     el.in_ns(ns::XDR).then_some(el)
 }
 
-/// The branch of an `mc:AlternateContent` to read: what's new in Excel 2010, else what older ones show.
-fn understood(el: &Element) -> Option<&Element> {
+/// The branch of an `mc:AlternateContent` to read: what's new in Excel 2010, slicers and timelines,
+/// else what older ones show.
+pub fn understood(el: &Element) -> Option<&Element> {
     let choices = || el.children_named(ns::MC, "Choice");
     if choices().any(only_excused) {
         return None;
     }
-    choices().find(|c| c.attr("Requires") == Some("a14")).or_else(|| el.child(ns::MC, "Fallback"))
+    choices().find(|c| c.attr("Requires") == Some("a14") || holds_slicer(c)).or_else(|| el.child(ns::MC, "Fallback"))
 }
 
-/// Slicers, timelines and the charts of Excel 2016, whose fallback only says that this version of
-/// Excel can't show them.
+/// The charts of Excel 2016, whose fallback only says that this version of Excel can't show them.
 fn only_excused(el: &Element) -> bool {
-    let newer = |e: &Element| match e.local.as_str() {
-        "slicer" | "timeslicer" => true,
-        "graphicData" => e.attr("uri").is_some_and(|uri| uri.ends_with("/chartex")),
-        _ => false,
-    };
+    let newer = |e: &Element| e.local == "graphicData" && e.attr("uri").is_some_and(|uri| uri.ends_with("/chartex"));
     el.elements().any(|e| newer(e) || only_excused(e))
+}
+
+fn holds_slicer(el: &Element) -> bool {
+    el.elements().any(|e| slicer_of(e).is_some() || holds_slicer(e))
+}
+
+/// What a `graphicFrame` says of the slicer (`sle:slicer`) or timeline (`tsle:timeslicer`) in it: its
+/// name. The rest is in parts of their own.
+pub fn slicer_of(frame: &Element) -> Option<&Element> {
+    let data = frame.path(ns::A, &["graphic", "graphicData"])?;
+    data.elements().find(|e| matches!(e.local.as_str(), "slicer" | "timeslicer"))
 }
 
 /// What an anchor holds, if it can be drawn as a slide's shape is.
@@ -118,8 +127,10 @@ fn shows(shape: &Element) -> bool {
     }
     match shape.local.as_str() {
         "grpSp" => shape.elements().any(shows),
-        "graphicFrame" => shape.descendant(ns::DGM, "relIds").is_some(),
+        "graphicFrame" => slicer_of(shape).is_some() || shape.descendant(ns::DGM, "relIds").is_some(),
         "sp" | "cxnSp" | "pic" => true,
+        // In a group.
+        "AlternateContent" => understood(shape).is_some_and(|c| c.elements().any(shows)),
         _ => false,
     }
 }

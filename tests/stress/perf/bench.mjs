@@ -1347,6 +1347,30 @@ try {
     })
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
+  } else if (type === 'xlsx-slicers') {
+    // Typing beside the slicers of a 5,000-row table, which are drawn again after each edit, and filtering it.
+    await open(page, target ?? `${root}generated/slicers-sheet.xlsx`)
+    await page.waitForFunction(() => window.__sheets)
+    // Builds before slicers were drawn have none.
+    await page.waitForFunction(() => window.__sheets.picturesOf(0).every((p) => p.html))
+    const stats = await page.evaluate(async () => {
+      const e = window.__sheets
+      const probe = window.__perfProbe
+      const middle = (runs) => runs.map((r) => r.ms).sort((a, b) => a - b)[Math.floor(runs.length / 2)]
+      const drawn = (cmd) => probe.measure(() => {
+        const out = e.run(cmd)
+        if (out?.error) throw Error(out.error)
+        return e.picturesOf(0)
+      })
+      const edits = []
+      for (let i = 0; i < 25; i++) edits.push(await drawn({ cmd: 'input', sheet: 0, row: 10 + i, col: 5, text: String(1000 + i) }))
+      const filters = []
+      for (let i = 0; i < 6; i++) filters.push(await drawn(i % 2 ? { cmd: 'clearFilter', sheet: 0, row: 0, col: 1 } : { cmd: 'setFilter', sheet: 0, row: 0, col: 1, off: ['North'] }))
+      const slicers = e.picturesOf(0).length
+      return { slicers, editMs: slicers ? middle(edits) : null, filterMs: slicers ? middle(filters) : null, phases: Object.fromEntries([...edits, ...filters].map((r, i) => [`step${i}`, r.mainThread])) }
+    })
+    const { phases, ...rest } = stats
+    console.log(JSON.stringify({ type, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
   } else if (type === 'xlsx-groups') {
     await open(page, `${root}generated/groups.xlsx`)
     await page.waitForSelector('.sg-cells > *', { timeout: 60000 })
