@@ -143,14 +143,9 @@ pub fn place(
     if let Some(BlockBox::Para(p)) =
         Some(&mut blocks[cap.unwrap_or(i)]).filter(|b| !beside && matches!(b, BlockBox::Para(p) if p.spec.floats))
     {
-        // (Where its letters are with nothing around.)
-        wrap(ctx, cache, p, top, &[]);
-        let (left, right) = letters(p);
-        if left < 0.0 {
-            // (Not of its paragraph's own that go down along with it: it would never get past them.)
-            top = below(gaps.iter().filter(|g| g.at.is_none()), (left, right), top, p.layout.height);
+        if let Some(clear) = clear_in_margin(ctx, cache, p, top, gaps) {
             // What's in the way in the text isn't in the margin's.
-            cap_gaps = &[];
+            (top, cap_gaps) = (clear, &[]);
         }
     }
     match &mut blocks[i] {
@@ -184,9 +179,19 @@ pub fn place(
     }
 }
 
+/// Where a drop cap in the margin goes to be clear of `gaps`, from `top` down, if it's one.
+fn clear_in_margin(ctx: &mut Ctx, cache: &mut Cache, p: &mut ParaBox, top: f64, gaps: &[Gap]) -> Option<f64> {
+    // (Where its letters are with nothing around.)
+    wrap(ctx, cache, p, top, &[]);
+    let (left, right) = letters(p);
+    // (Not of its paragraph's own that go down along with it: it would never get past them.)
+    (left < 0.0).then(|| below(gaps.iter().filter(|g| g.at.is_none()), (left, right), top, p.layout.height))
+}
+
 /// Places the drop cap in block `i` higher up than the paragraph it's beside, clear of `gaps`.
 pub fn place_cap(ctx: &mut Ctx, cache: &mut Cache, blocks: &mut [BlockBox], i: usize, top: f64, gaps: &[Gap]) {
     if let BlockBox::Para(p) = &mut blocks[i] {
+        let (top, gaps) = clear_in_margin(ctx, cache, p, top, gaps).map_or((top, gaps), |top| (top, &[]));
         wrap(ctx, cache, p, top, gaps);
         p.y = top;
     }

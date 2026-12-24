@@ -25,7 +25,7 @@ use office_engine::para::Gap;
 
 use super::resolve::emu_px;
 use super::units::*;
-use super::{NoteSlice, Page, PagePart, WordView, NOTE_SEPARATOR};
+use super::{NoteSlice, Page, PagePart, SectionFlow, WordView, NOTE_SEPARATOR};
 use crate::sections::Section;
 use crate::{word, NoteKind, StoryKind};
 
@@ -1074,6 +1074,10 @@ impl Cutter<'_> {
         let start_block_y = if placing { top } else { self.flow().blocks.get(start_block).map_or(0.0, BlockBox::top_y) };
         self.stream.leave(line, content);
         let going = self.stream.sheet.as_ref().map_or(Vec::new(), |s| s.going.clone());
+        if cut <= first {
+            // (What floats there left the rows no room, and a heading needs one under it.)
+            (repeat, lead) = (None, lead + repeat_h);
+        }
         // (Its room for notes is the frame's; what floats low on the page keeps clear of them.)
         self.make_page(&frame, slot, (top, next_top.max(top)), content, (repeat, lead), slices);
         let to = next_slot(slot, ncols, ends.is_some_and(|e| e.1));
@@ -1715,9 +1719,23 @@ const MOST_FOLLOWED: usize = 2;
 /// Of a [`Later`]: its section starts a page of its own.
 const ALONE: usize = usize::MAX;
 
+/// Where the drop caps on a page are on the paper: one in the margin is beside the column its text is in.
+fn caps_on(blocks: &[BlockBox], page: &Page, cp: &PageCheckpoint) -> Vec<((f64, f64), (f64, f64))> {
+    let on = blocks.iter().take(cp.next_block + 1).skip(cp.start_block.saturating_sub(1)).filter(|_| cp.is_body_page);
+    let place = |b: &BlockBox| match b {
+        BlockBox::Para(p) if p.spec.floats && p.y >= page.top - 0.01 && p.y < page.bottom - 0.01 => {
+            let ((left, right), y) = (floats::letters(p), page.body_y + p.y - page.top);
+            Some(((page.body_x + left, page.body_x + right), (y, y + p.layout.height)))
+        }
+        _ => None,
+    };
+    on.filter_map(place).collect()
+}
+
 /// The drawings in `over`, on the page the section that starts at `first` shares, that are over the text of a
 /// section before it where that doesn't go around them yet: `later` with those, when there are any.
 fn over_before(
+    sections: &[SectionFlow],
     pages: &[Page],
     checkpoints: &[PageCheckpoint],
     (si, first): (usize, usize),
@@ -1733,7 +1751,8 @@ fn over_before(
     let from = pages[..first].iter().rposition(|p| !p.joins).unwrap_or(0);
     for (p, cp) in pages[from..first].iter().zip(&checkpoints[from..first]) {
         let text = ((p.body_x, p.body_x + p.width), (p.part().band(), p.body_y + p.content_bottom - p.top));
-        for drawing in over.iter().filter(|d| d.meets(text.0, text.1)) {
+        let caps = caps_on(&sections[p.section].flow.blocks, p, cp);
+        for drawing in over.iter().filter(|d| d.meets(text.0, text.1) || caps.iter().any(|c| d.meets(c.0, c.1))) {
             let same = |d: &InWay| d.same(drawing);
             let before = |l: &&Later| l.si == p.section && l.page < cp.slot.1 && l.drawings.iter().any(same);
             if more.iter().filter(before).count() >= MOST_FOLLOWED {
@@ -1869,7 +1888,7 @@ fn paginate_sections(
                     endnote_slice_reuses += 1;
                 }
             }
-            if let Some(more) = over_before(&pages, &checkpoints, (si, sec_start_page), &old_over, later) {
+            if let Some(more) = over_before(&view.sections, &pages, &checkpoints, (si, sec_start_page), &old_over, later) {
                 return Err(more);
             }
             placed.push(old_placed);
@@ -2041,7 +2060,7 @@ fn paginate_sections(
             let filled = c.fill();
             // (Found out as soon as its first page is full.)
             if c.pages.len() > sec_start_page && c.next.slot.1 == 1 {
-                let more = over_before(&c.pages, &c.checkpoints, (si, sec_start_page), &c.over, later);
+                let more = over_before(&c.view.sections, &c.pages, &c.checkpoints, (si, sec_start_page), &c.over, later);
                 if let Some(more) = more.or_else(|| (until == Some(si)).then(|| later.to_vec())) {
                     c.stream.finish(&mut c.view.sections[si].flow);
                     return Err(more);
@@ -2058,7 +2077,7 @@ fn paginate_sections(
         if placing {
             find_floats(&mut c.view.sections[si].flow);
         }
-        if let Some(more) = over_before(&c.pages, &c.checkpoints, (si, sec_start_page), &c.over, later) {
+        if let Some(more) = over_before(&c.view.sections, &c.pages, &c.checkpoints, (si, sec_start_page), &c.over, later) {
             return Err(more);
         }
         if until == Some(si) {
