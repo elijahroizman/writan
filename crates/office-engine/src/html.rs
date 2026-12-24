@@ -135,7 +135,7 @@ fn write_items<F>(
                 // over their outline, and only an outline in a shadow.
                 let look = match role {
                     Role::Ink(..) => "color:#000",
-                    Role::Tint(_) => "-webkit-text-fill-color:transparent;text-shadow:0 0 currentcolor",
+                    Role::Tint(_) => "-webkit-text-fill-color:transparent;-webkit-text-stroke:0;text-shadow:0 0 currentcolor",
                     _ => "",
                 };
                 // Emoji have a character past U+2000, whose first byte is this or more.
@@ -904,7 +904,7 @@ mod tests {
     const EFFECTS: &str = concat!(
         "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;transform-origin:0 0;transform:matrix(1.02,0,0,1,3,4);filter:blur(2.5px)\">",
         "<svg class=\"pa\" style=\"left:0px;top:0px\"><path class=\"sh\" fill=\"#abcdef\" d=\"M0 0L9 9\" stroke=\"none\"/></svg>",
-        "<span class=\"w0_1\" style=\"left:0px;top:229.86px;color:#abcdef;background:none\">cast<span style=\"-webkit-text-fill-color:transparent;text-shadow:0 0 currentcolor\">😀</span></span>",
+        "<span class=\"w0_1\" style=\"left:0px;top:229.86px;color:#abcdef;background:none\">cast<span style=\"-webkit-text-fill-color:transparent;-webkit-text-stroke:0;text-shadow:0 0 currentcolor\">😀</span></span>",
         "<div class=\"rc\" style=\"left:1px;top:2px;width:80px;height:50px;-webkit-mask:url('blob:ok') -20px 0px/100px 50px no-repeat;background:#abcdef\"></div></div>",
         "<div class=\"rc\" style=\"left:-8px;top:-9px;width:27px;height:27px;transform-origin:9px 9px;transform:matrix(1,0,0,1,3,4);background:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2227%22 height=%2227%22%3E",
         "%3Cfilter id=%22f%22 filterUnits=%22userSpaceOnUse%22 x=%22-9%22 y=%22-9%22 width=%2227%22 height=%2227%22%3E%3CfeGaussianBlur stdDeviation=%222.5%22/%3E%3C/filter%3E%3Cg filter=%22url(%23f)%22 transform=%22translate(9 9)%22 stroke-linejoin=%22round%22 opacity=%220.4%22 fill=%22currentColor%22 color=%22%23abcdef%22%3E",

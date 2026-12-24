@@ -338,7 +338,7 @@ function layerCss(it: Extract<PaintItem, { t: 'group' }>): string {
 function emojiHtml(text: string, style: number, styles: StyleSheet, cast: boolean): string {
   const font = /[^\0-\u1fff]/.test(text) && styles.style(style)?.style.font
   if (!font) return esc(text)
-  const look = cast ? '-webkit-text-fill-color:transparent;text-shadow:0 0 currentcolor' : 'color:#000'
+  const look = cast ? '-webkit-text-fill-color:transparent;-webkit-text-stroke:0;text-shadow:0 0 currentcolor' : 'color:#000'
   return host.colored(font, text).map((part, i) => (i % 2 ? `<span style="${look}">${esc(part)}</span>` : esc(part))).join('')
 }
 

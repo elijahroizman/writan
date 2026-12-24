@@ -22,7 +22,7 @@ const MAX_WIDTH_CACHE = 50_000
 const MAX_WIDTH_BYTES = 8 * 1024 * 1024
 const MAX_META_CACHE = 1024
 // Emoji, each with what changes it: a flag, a keycap, or pictures joined into one.
-const EMOJI = /\p{Regional_Indicator}{2}|[#*\d]\uFE0F?\u20E3|\p{Extended_Pictographic}[\uFE0E\uFE0F\p{Emoji_Modifier}]*[\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}[\uFE0E\uFE0F\p{Emoji_Modifier}]*)*/gu
+const EMOJI = /\p{Regional_Indicator}{2}|[#*\d]\uFE0F?\u20E3|[\p{Extended_Pictographic}\p{Emoji_Modifier}][\uFE0E\uFE0F\p{Emoji_Modifier}]*[\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}[\uFE0E\uFE0F\p{Emoji_Modifier}]*)*/gu
 let emojiCtx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null = null
 const colorsCache = new Map<string, boolean>()
 const FONT_RE = /^(?:(italic) )?(?:(bold) )?(\d+(?:\.\d+)?)px (.+)$/
@@ -266,8 +266,7 @@ export const host = {
     let at = 0
     for (const { 0: emoji, index } of text.matchAll(EMOJI)) {
       if (!hasColors(font, emoji)) continue
-      if (parts.length && index === at) parts[parts.length - 1] += emoji
-      else parts.push(text.slice(at, index), emoji)
+      parts.push(text.slice(at, index), emoji)
       at = index + emoji.length
     }
     parts.push(text.slice(at))
