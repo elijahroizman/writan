@@ -75,7 +75,9 @@ async function appendServerOps(tabId: string, op: string) {
 async function storeServerRow(tabId: string, path: string, base: string, content: { op: string } | { delta: Uint8Array }, supportsWal: boolean, letGo = watchLetGo(tabId)): Promise<boolean> {
   const { tabs } = useWorkspace.getState()
   const now = tabs.find((t) => t.id === tabId)
-  if (!now?.dirty || now.path !== path || stopped()) return false
+  if (!now?.dirty || stopped()) return false
+  // Then it's stored for where the file is now. Without this, nothing would be until the next edit.
+  mustBeAt(tabId, path)
   const index = tabs.indexOf(now)
   const gen = supportsWal ? newWalGen() : undefined
   const op = 'op' in content ? content.op : ''
