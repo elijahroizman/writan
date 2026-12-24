@@ -8,11 +8,12 @@
 use std::collections::HashSet;
 
 use super::chart_look::read_look;
+use super::drawings;
 use crate::drawing::Xfrm;
 use crate::formats::common::{rel_attr, PartRels};
 use crate::model::{
     format_number, ref_numbers, ref_texts, AnchorPoint, Chart, ChartAnchor, ChartGrouping, ChartKind, ChartSeries, ChartSource,
-    LegendPosition, Sheet, SheetPicture,
+    LegendPosition, Sheet,
 };
 use crate::opc::{rels::kind, Package};
 use crate::xml::{ns, Element, Node, XmlDoc};
@@ -55,38 +56,8 @@ pub(super) fn read_charts(pkg: &Package, sheet_part: &str) -> Result<Vec<Chart>>
     Ok(out)
 }
 
-/// The pictures in a worksheet's drawing, back to front.
-pub(super) fn read_pictures(pkg: &Package, sheet_part: &str) -> Result<Vec<SheetPicture>> {
-    let mut out = Vec::new();
-    for (_, drawing) in pkg.related(sheet_part, kind::DRAWING)? {
-        if !pkg.has(&drawing) {
-            continue;
-        }
-        let Ok(doc) = pkg.xml(&drawing) else { continue };
-        let rels = PartRels::new(pkg, &drawing)?;
-        for anchor in doc.root.elements() {
-            let Some(at) = read_anchor(anchor) else { continue };
-            let Some(pic) = anchor.child(ns::XDR, "pic") else { continue };
-            let Some(blip) = pic.descendant(ns::A, "blip") else { continue };
-            let Some(media) = rel_attr(blip, "embed").and_then(|id| rels.part(id)).filter(|p| pkg.has(p)) else { continue };
-            let crop = crate::formats::dml::read_src_rect(pic);
-            let props = pic.child(ns::XDR, "nvPicPr").and_then(|n| n.child(ns::XDR, "cNvPr"));
-            let text = |k: &str| props.and_then(|p| p.attr(k)).filter(|v| !v.is_empty()).map(str::to_string);
-            out.push(SheetPicture {
-                anchor: at,
-                media,
-                crop: crop.filter(|c| c.iter().any(|v| *v != 0.0)),
-                name: text("name"),
-                description: text("descr"),
-                read_as: Some(at),
-            });
-        }
-    }
-    Ok(out)
-}
-
 /// The chart parts an anchor shows, and where in its box each is when they're in a group.
-fn charts_in(anchor: &Element, rels: &PartRels) -> Vec<(String, Option<[f64; 4]>)> {
+pub(super) fn charts_in(anchor: &Element, rels: &PartRels) -> Vec<(String, Option<[f64; 4]>)> {
     fn visit(
         el: &Element,
         rels: &PartRels,
@@ -160,7 +131,7 @@ fn read_ext(el: &Element) -> Option<(i64, i64)> {
     Some((e.attr("cx")?.parse().ok()?, e.attr("cy")?.parse().ok()?))
 }
 
-fn read_anchor(anchor: &Element) -> Option<ChartAnchor> {
+pub(super) fn read_anchor(anchor: &Element) -> Option<ChartAnchor> {
     if !anchor.in_ns(ns::XDR) {
         return None;
     }
@@ -379,8 +350,16 @@ pub(super) enum DrawingLink {
 }
 
 /// Writes a sheet's charts into its drawing (made if it hasn't one), when they've changed.
-/// `same` says the package being written is the one the sheet was read from.
-pub(super) fn write_charts(sheet: &Sheet, sheet_part: &str, sheets: &[Sheet], same: bool, pkg: &mut Package) -> Result<DrawingLink> {
+/// `same` says the package being written is the one the sheet was read from. `controls` are the ones
+/// that moved ([`drawings::move_controls`]).
+pub(super) fn write_charts(
+    sheet: &Sheet,
+    sheet_part: &str,
+    sheets: &[Sheet],
+    same: bool,
+    controls: &[(String, ChartAnchor)],
+    pkg: &mut Package,
+) -> Result<DrawingLink> {
     let existing =
         if same && pkg.has(sheet_part) { pkg.related(sheet_part, kind::DRAWING)?.into_iter().find(|(_, p)| pkg.has(p)) } else { None };
     let charts: Vec<&Chart> = sheet.charts.iter().filter(|c| c.kind != ChartKind::Other || (same && c.source.is_some())).collect();
@@ -410,7 +389,11 @@ pub(super) fn write_charts(sheet: &Sheet, sheet_part: &str, sheets: &[Sheet], sa
     let mut doc = pkg.xml(&drawing)?;
     let rels = PartRels::new(pkg, &drawing)?;
     // The chart parts the drawing shows now, in order.
-    let shown: Vec<Vec<String>> = doc.root.elements().map(|a| charts_in(a, &rels).into_iter().map(|(p, _)| p).collect()).collect();
+    let shown: Vec<Vec<String>> = doc
+        .root
+        .elements()
+        .map(|a| if read_anchor(a).is_some() { charts_in(a, &rels).into_iter().map(|(p, _)| p).collect() } else { Vec::new() })
+        .collect();
     drop(rels);
     let kept: HashSet<&str> =
         charts.iter().filter_map(|c| c.source.as_ref().filter(|s| s.drawing == drawing).map(|s| s.part.as_str())).collect();
@@ -423,29 +406,23 @@ pub(super) fn write_charts(sheet: &Sheet, sheet_part: &str, sheets: &[Sheet], sa
         return Ok(DrawingLink::Same);
     }
 
-    // Anchors that aren't charts stay where they are; charts follow the model's order after them.
+    // Every anchor stays where it is, over and under the same ones. New charts go on top.
     let mut ids = doc.root.descendants_max_id();
     let mut old_anchors: Vec<(Vec<String>, Option<Element>)> = Vec::new();
+    // Where each of those goes among the children, and which element of the drawing it is.
+    let mut places = Vec::new();
     let mut children = Vec::new();
     let mut index = 0;
-    let mut placed = vec![false; sheet.pictures.len()];
     for n in std::mem::take(&mut doc.root.children) {
         match n {
-            Node::Element(e) if e.in_ns(ns::XDR) && e.local.ends_with("Anchor") => {
+            Node::Element(e) => {
                 if let Some(parts) = shown.get(index).filter(|p| !p.is_empty()) {
                     old_anchors.push((parts.clone(), Some(e)));
+                    places.push((children.len(), index));
+                    children.push(Node::Text(String::new()));
                 } else {
-                    // A picture that moved with its cells gets its new anchor.
-                    let was = e.child(ns::XDR, "pic").and_then(|_| read_anchor(&e));
-                    let moved = was.and_then(|was| {
-                        let i = (0..sheet.pictures.len()).find(|&i| !placed[i] && sheet.pictures[i].read_as == Some(was))?;
-                        placed[i] = true;
-                        Some(sheet.pictures[i].anchor).filter(|a| *a != was)
-                    });
-                    children.push(Node::Element(match moved {
-                        Some(at) => moved_anchor(e, &at),
-                        None => e,
-                    }));
+                    // A picture or shape that moved with its cells gets its new anchor.
+                    children.push(Node::Element(drawings::follow(e, index, &drawing, sheet, controls)));
                 }
                 index += 1;
             }
@@ -490,12 +467,9 @@ pub(super) fn write_charts(sheet: &Sheet, sheet_part: &str, sheets: &[Sheet], sa
                 } else if !chart.content_untouched() {
                     put_chart(pkg, &source.part, chart, sheets)?;
                 }
-                // The first chart of a group places it for them all.
-                if let Some(mut anchor) = anchor.take() {
-                    if source.read_as.anchor != chart.anchor {
-                        anchor = moved_anchor(anchor, &chart.anchor);
-                    }
-                    doc.root.push(anchor);
+                // The charts of a group all have its place.
+                if source.read_as.anchor != chart.anchor {
+                    *anchor = anchor.take().map(|a| moved_anchor(a, &chart.anchor));
                 }
             }
             None => {
@@ -507,10 +481,15 @@ pub(super) fn write_charts(sheet: &Sheet, sheet_part: &str, sheets: &[Sheet], sa
             }
         }
     }
-    for (_, anchor) in old_anchors {
-        doc.root.children.extend(anchor.map(Node::Element));
+    for ((place, index), (parts, anchor)) in places.into_iter().zip(old_anchors) {
+        if let Some(mut anchor) = anchor {
+            if !parts.iter().any(|p| kept.contains(p.as_str())) {
+                anchor = drawings::follow(anchor, index, &drawing, sheet, controls);
+            }
+            doc.root.children[place] = Node::Element(anchor);
+        }
     }
-    let empty = !doc.root.elements().any(|e| e.local.ends_with("Anchor"));
+    let empty = !doc.root.elements().any(|e| e.local.ends_with("Anchor") || e.is(ns::MC, "AlternateContent"));
     if empty {
         pkg.remove(&drawing);
         let mut sheet_rels = pkg.rels(sheet_part)?;
@@ -584,7 +563,7 @@ fn point(local: &str, p: &AnchorPoint) -> Element {
 }
 
 /// An anchor's position set to `at`, keeping the rest of it (and its kind, when it can).
-fn moved_anchor(mut anchor: Element, at: &ChartAnchor) -> Element {
+pub(super) fn moved_anchor(mut anchor: Element, at: &ChartAnchor) -> Element {
     let Some(to) = at.to else {
         // A one-cell anchor that moved with its cell (rows or columns inserted above it) keeps
         // its size; an absolute one isn't tied to cells.

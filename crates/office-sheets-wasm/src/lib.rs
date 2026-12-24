@@ -6,11 +6,11 @@ use office_core::model::ChartKind;
 use office_core::model::{CellRef, Kind, Range};
 use office_sheets::eval::DateOrder;
 use office_sheets::rules::{RuleSpec, ValidationSpec};
-use office_sheets::view::{ChartPatch, Condition, FormatPatch, PasteKind, SheetsView, SortKey};
+use office_sheets::view::{on_demand, ChartPatch, Condition, FormatPatch, PasteKind, SheetsView, SortKey};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 
-use office_wasm::{byte_array, err, json, shared_bytes, Host, JsMeasurer};
+use office_wasm::{byte_array, err, json, resolve_media, shared_bytes, Host, JsMeasurer};
 
 #[wasm_bindgen]
 pub struct SheetsDoc {
@@ -266,9 +266,26 @@ impl SheetsDoc {
         json(&self.view.charts(sheet))
     }
 
-    /// A sheet's pictures as the app draws them: `{ x, y, w, h, media, crop, name }`.
+    /// A sheet's pictures as the app draws them: `{ x, y, w, h, media, front, crop, name }`. Without
+    /// `media`, it's a shape or control ([`Self::shapes_html`]).
     pub fn pictures(&mut self, sheet: usize) -> String {
         json(&self.view.pictures(sheet))
+    }
+
+    /// What a sheet's shapes and controls show: `[[place in pictures, html], …]`. `media_cb` gives
+    /// the URL of a picture in one.
+    #[wasm_bindgen(js_name = shapesHtml)]
+    pub fn shapes_html(&mut self, sheet: usize, prefix: &str, media_cb: &js_sys::Function) -> String {
+        let mut m = JsMeasurer(&self.host);
+        json(&self.view.shapes_html(&mut m, sheet, prefix, &mut |id| resolve_media(media_cb, id)))
+    }
+
+    /// The same as display lists, for a PDF: `{ shapes: [[place, items], …], styles }`.
+    #[wasm_bindgen(js_name = paintShapes)]
+    pub fn paint_shapes(&mut self, sheet: usize) -> String {
+        let mut m = JsMeasurer(&self.host);
+        let shapes = self.view.paint_shapes(&mut m, sheet);
+        json(&serde_json::json!({ "shapes": shapes, "styles": self.view.new_styles() }))
     }
 
     /// A picture's bytes, by media id.
@@ -536,4 +553,23 @@ impl SheetsDoc {
         }
         .into()
     }
+}
+
+/// Whether the module's second file is here (`office_sheets::view::on_demand`).
+#[wasm_bindgen(js_name = hasOnDemand)]
+pub fn has_on_demand() -> bool {
+    on_demand::is_here()
+}
+
+/// Whether something was drawn before the second file arrived: the app then loads it and draws the
+/// sheet again.
+#[wasm_bindgen(js_name = onDemandWanted)]
+pub fn on_demand_wanted() -> bool {
+    on_demand::wanted()
+}
+
+/// The app has started the second file. Only true once it has: calling into it would fail.
+#[wasm_bindgen(js_name = onDemandArrived)]
+pub fn on_demand_arrived() {
+    on_demand::arrived();
 }

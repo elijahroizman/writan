@@ -8,6 +8,7 @@ mod autofill;
 mod charts;
 mod collab;
 mod commands;
+mod controls;
 mod date_axis;
 mod fills;
 pub(crate) mod filter;
@@ -15,6 +16,7 @@ mod freeze;
 pub mod history;
 mod icons;
 pub(crate) mod lines;
+pub mod on_demand;
 mod print;
 mod repeat;
 mod rich;
@@ -511,6 +513,8 @@ pub struct SheetsView {
     pub(crate) saved: u64,
     pub(crate) styles_sent: usize,
     pub(crate) grids: HashMap<usize, Grid>,
+    /// Charts and diagrams in the sheets' shapes, as last drawn.
+    drawn: office_slides::view::Graphics,
     /// Goes up with every change, so the app knows to draw again.
     pub(crate) revision: u64,
     /// Goes up when column/row geometry or sheet structure changes.
@@ -681,6 +685,7 @@ impl SheetsView {
             saved: 0,
             styles_sent: 0,
             grids: HashMap::new(),
+            drawn: Default::default(),
             revision: 1,
             grid_revision: 1,
             cf_cache: HashMap::new(),
@@ -2242,5 +2247,7 @@ fn borders_of(doc: &Document, f: &CellFormat, x: f64, y: f64, w: f64, h: f64, ou
     }
 }
 
+#[cfg(test)]
+mod shape_tests;
 #[cfg(test)]
 mod tests;

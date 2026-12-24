@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use super::props::escape;
 use crate::drawing::Theme;
 use crate::formats::common::{main_type, names_parts, origin_as, put_if_changed, rel_attr, Out, PartCtx};
-use crate::model::{format_number, Baseline, Body, CellRef, Document, Kind, Range, Run, Sheet, SheetCell, SheetRow, Value};
+use crate::model::{format_number, Baseline, Body, CellRef, ChartAnchor, Document, Kind, Range, Run, Sheet, SheetCell, SheetRow, Value};
 use crate::opc::content_types::types;
 use crate::opc::{rels::kind, Package};
 use crate::xml::{ns, stream, Attr, Element, Node, XmlDoc};
@@ -360,7 +360,9 @@ pub fn write(doc: &Document) -> Result<Package> {
             }
         };
         // Charts first: a sheet that gains or loses its drawing must say so itself.
-        let link = super::chart::write_charts(sheet, &part, sheets, same && copy_of.is_none(), &mut out.pkg)?;
+        let own = same && copy_of.is_none();
+        let controls = if own { super::drawings::move_controls(sheet, &mut out.pkg)? } else { Vec::new() };
+        let link = super::chart::write_charts(sheet, &part, sheets, own, &controls, &mut out.pkg)?;
         let shown = origin_as(&sheet.origin, ns::X, "worksheet")
             .filter(|_| same && copy_of.is_none())
             .and_then(|o| o.child(ns::X, "drawing").and_then(|d| rel_attr(d, "id")).map(str::to_string));
@@ -380,7 +382,7 @@ pub fn write(doc: &Document) -> Result<Package> {
                     strings.insert(loaded)
                 }
             };
-            write_sheet(sheet, &part, table, same, drawing, &mut out)?;
+            write_sheet(sheet, &part, table, same, drawing, &controls, &mut out)?;
         }
         written.insert(part.clone());
         let rid = ctx.relate(kind::WORKSHEET, &part);
@@ -998,7 +1000,15 @@ fn write_follower(cell: &SheetCell, origin: &Element, row_1: &str, out: &mut Str
 }
 
 /// `drawing`: the sheet's drawing changed, to this relationship id or to none.
-fn write_sheet(sheet: &Sheet, part: &str, strings: &mut Strings, same: bool, drawing: Option<Option<String>>, out: &mut Out) -> Result<()> {
+fn write_sheet(
+    sheet: &Sheet,
+    part: &str,
+    strings: &mut Strings,
+    same: bool,
+    drawing: Option<Option<String>>,
+    controls: &[(String, ChartAnchor)],
+    out: &mut Out,
+) -> Result<()> {
     // Another package's sheet can't bring its drawings and comments (the parts its r:ids name)
     // along; anything else about it can come.
     let mut root = origin_as(&sheet.origin, ns::X, "worksheet").filter(|o| same || !names_parts(o)).unwrap_or_else(|| {
@@ -1032,6 +1042,9 @@ fn write_sheet(sheet: &Sheet, part: &str, strings: &mut Strings, same: bool, dra
             root.remove_children(ns::X, "drawing");
         }
         None => {}
+    }
+    if !controls.is_empty() {
+        super::drawings::move_in_sheet(&mut root, controls);
     }
     // A sheet needs sheetData even if it's empty, and Excel asks for page margins.
     if root.child(ns::X, "pageMargins").is_none() && !same {

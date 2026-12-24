@@ -1,17 +1,19 @@
-// The second file of Word's WebAssembly module: drawing that only some documents need, such as
-// charts, shapes and equations (crates/office-word/src/view/on_demand.rs says what).
-// scripts/engine.mjs takes it out of the module, so starting Writan doesn't download it. It runs in
-// the module's own memory.
+// The second file of Word's and Excel's WebAssembly modules: drawing that only some documents need,
+// such as charts, shapes and equations (crates/office-word/src/view/on_demand.rs and office-sheets'
+// say what). scripts/engine.mjs takes it out of the module, so opening the others doesn't download
+// it. It runs in the module's own memory.
 //
 // Opening a document that needs it waits for it. When something that needs it comes in later (a
 // paste, someone else's edit), a quiet box holds its place until it's here. The module checks
 // before every call into it, so a file that can't be had never stops anyone editing or saving.
 
 import wordOnDemandUrl from './wasm/office_word_on_demand.wasm?url'
+import sheetsOnDemandUrl from './wasm/office_sheets_on_demand.wasm?url'
 import { zipEntries } from '../lib/zip'
 import { compileWasm, engineCode, type Engines } from './load'
 
-type WordModule = Engines['word']
+type SplitKind = 'word' | 'sheets'
+type SplitModule = Engines[SplitKind]
 
 /** The custom section that says which build a file is from (scripts/wasm-tools.mjs). */
 const SPLIT_SECTION = 'writan-split'
@@ -21,23 +23,33 @@ const OPEN_WAIT_MS = 8000
 /** The waits between tries, the last one repeated. */
 const RETRY_MS = [1000, 4000, 15_000, 60_000]
 
-let compiled: Promise<WebAssembly.Module> | null = null
+interface Second {
+  url: string
+  compiled: Promise<WebAssembly.Module> | null
+  /** Documents drawn without the file, each with what lays it out again. */
+  waiting: Set<() => void>
+  trying: boolean
+}
 
-/** Fetches and compiles the file, once. A failed fetch is tried again next time. */
-function compile(): Promise<WebAssembly.Module> {
-  compiled ??= compileWasm(wordOnDemandUrl).catch((err: unknown) => {
-    compiled = null
+const second = (url: string): Second => ({ url, compiled: null, waiting: new Set(), trying: false })
+const seconds: Record<SplitKind, Second> = { word: second(wordOnDemandUrl), sheets: second(sheetsOnDemandUrl) }
+
+/** Fetches and compiles a format's file, once. A failed fetch is tried again next time. */
+function compile(kind: SplitKind): Promise<WebAssembly.Module> {
+  const own = seconds[kind]
+  own.compiled ??= compileWasm(own.url).catch((err: unknown) => {
+    own.compiled = null
     throw err
   })
-  return compiled
+  return own.compiled
 }
 
 /**
- * Starts fetching the file for a document whose list of parts has a chart or a diagram, so it comes
+ * Starts fetching Word's file for a document whose list of parts has a chart or a diagram, so it comes
  * while the engine starts and reads the rest. What else needs it, only reading tells.
  */
 export function startOnDemand(bytes: Uint8Array) {
-  if (zipEntries(bytes)?.some(({ name }) => /^word\/(charts|diagrams)\//.test(name))) void compile().catch(() => {})
+  if (zipEntries(bytes)?.some(({ name }) => /^word\/(charts|diagrams)\//.test(name))) void compile('word').catch(() => {})
 }
 
 const buildOf = (module: WebAssembly.Module) => {
@@ -45,35 +57,31 @@ const buildOf = (module: WebAssembly.Module) => {
   return section ? new Uint8Array(section).join() : null
 }
 
-/** Documents drawn without the file, each with what lays it out again. */
-const waiting = new Set<() => void>()
-let trying = false
-
-/** Gives Word's module its second file unless it has it already. Fails if that can't be had. */
-export async function loadOnDemand(engine: WordModule) {
+/** Gives a format's module its second file unless it has it already. Fails if that can't be had. */
+export async function loadOnDemand(kind: SplitKind, engine: SplitModule) {
   if (engine.hasOnDemand()) return
-  const [second, own] = await Promise.all([compile(), engineCode('word')])
-  if (buildOf(second) === null || buildOf(second) !== buildOf(own)) {
+  const [code, own] = await Promise.all([compile(kind), engineCode(kind)])
+  if (buildOf(code) === null || buildOf(code) !== buildOf(own)) {
     // Its code would read the other build's memory wrongly.
-    compiled = null
-    throw new Error('The two files of the Word engine are from different builds.')
+    seconds[kind].compiled = null
+    throw new Error('The two files of the engine are from different builds.')
   }
   // All at once from here: a module that stops or crashes gets new memory (load.ts), and both
   // calls have to be to the same one.
   if (engine.hasOnDemand()) return
-  new WebAssembly.Instance(second, { first: engine.initSync(undefined as never) as unknown as WebAssembly.ModuleImports })
+  new WebAssembly.Instance(code, { first: engine.initSync(undefined as never) as unknown as WebAssembly.ModuleImports })
   engine.onDemandArrived()
   // Done waiting before laying out again: a layout asks again if it has to.
-  const readies = [...waiting]
-  waiting.clear()
+  const readies = [...seconds[kind].waiting]
+  seconds[kind].waiting.clear()
   for (const f of readies) f()
 }
 
 /** `loadOnDemand`, for opening a document: gives up waiting, and the document shows without it. */
-export async function loadOnDemandToOpen(engine: WordModule) {
+export async function loadOnDemandToOpen(kind: SplitKind, engine: SplitModule) {
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<void>((done) => (timer = setTimeout(done, OPEN_WAIT_MS)))
-  await Promise.race([loadOnDemand(engine).catch((err) => console.warn('[engine]', err)), late])
+  await Promise.race([loadOnDemand(kind, engine).catch((err) => console.warn('[engine]', err)), late])
   clearTimeout(timer)
 }
 
@@ -82,27 +90,28 @@ export async function loadOnDemandToOpen(engine: WordModule) {
  * again. Keeps trying while a document waits. Each passes the same `ready` every time, and stops
  * waiting with `stopWaiting`.
  */
-export function sendOnDemandIfWanted(engine: WordModule, ready: () => void) {
+export function sendOnDemandIfWanted(kind: SplitKind, engine: SplitModule, ready: () => void) {
   if (!engine.onDemandWanted()) return
-  waiting.add(ready)
-  if (trying) return
-  trying = true
+  const own = seconds[kind]
+  own.waiting.add(ready)
+  if (own.trying) return
+  own.trying = true
   void (async () => {
-    for (let tries = 0; waiting.size; tries++) {
+    for (let tries = 0; own.waiting.size; tries++) {
       try {
-        await loadOnDemand(engine)
+        await loadOnDemand(kind, engine)
         break
       } catch (err) {
         if (!tries) console.warn('[engine]', err)
         await retryAfter(RETRY_MS[Math.min(tries, RETRY_MS.length - 1)])
       }
     }
-    trying = false
+    own.trying = false
   })()
 }
 
-export function stopWaiting(ready: () => void) {
-  waiting.delete(ready)
+export function stopWaiting(kind: SplitKind, ready: () => void) {
+  seconds[kind].waiting.delete(ready)
 }
 
 /** Waits `ms`, or until the computer is back online. */

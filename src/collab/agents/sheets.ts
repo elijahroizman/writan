@@ -586,10 +586,7 @@ export async function viewSheet(e: SheetsEngine, args: Args, type: 'image/jpeg' 
       e.styles.add(painted.styles)
       return painted.items
     })))
-    for (const p of e.picturesOf(s)) {
-      if (!overlap(view, p)) continue
-      items.push({ t: 'image', media: p.media, x: p.x, y: p.y, w: p.w, h: p.h, crop: p.crop })
-    }
+    for (const { view: p, item } of await e.paintPictures(s)) if (overlap(view, p)) items.push(item)
   }
 
   // Column letters and row numbers sit in strips around the cells.
