@@ -461,6 +461,8 @@ const save = () => page.evaluate(() => void window.__workspace.useWorkspace.getS
 async function clean() {
   for (const cmd of Object.keys(server.gate)) delete server.gate[cmd]
   if (!server.online) await reachable(true)
+  // A part that failed can have left it so, and then nothing would be stored in the ones after it.
+  laptop.readOnly = false
   const close = () => page.evaluate(async () => {
     const { useWorkspace } = window.__workspace
     useWorkspace.setState((s) => ({ tabs: s.tabs.map((t) => ({ ...t, dirty: false, recovered: false, waiting: undefined })) }))
@@ -715,12 +717,20 @@ try {
     await storedUntil((s) => !s.docs.length && !s.keys, 'the save clears it')
 
     laptop.readOnly = true
-    await typeMd('KEYEDIT ')
+    // The warning comes up while someone types, and the space after the word mustn't press its button.
+    await typeMd('KEY')
     await dialog().waitFor()
+    await page.keyboard.type('EDIT more ', { delay: 50 })
+    await page.keyboard.press('Enter')
+    check('what’s being typed when that fails doesn’t answer the warning', await dialog().isVisible())
     const text = await dialog().textContent()
     check('when no key can be written, it says the edits can’t be kept', /“notes” can’t be kept on this computer/.test(text) && /Read-only file system/.test(text), text)
     await picture('key-not-written', '.dialog')
-    await dialog().getByRole('button').click()
+    // Once they've stopped, a key does. What it kept from the document is typed again.
+    await page.waitForTimeout(1100)
+    await page.keyboard.press('Enter')
+    await dialog().waitFor({ state: 'detached' })
+    await typeMd('KEYEDIT ')
     s = await stored()
     check('and stores nothing', !s.docs.length && !s.ops.length && !s.keys)
     await reachable(false)

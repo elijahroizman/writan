@@ -302,4 +302,4 @@ export const dropKeys = (rows: { key: string }[]) => Promise.all(rows.map(({ key
 
 /** At launch: the op-log couldn't be read, so these documents weren't opened with their edits. */
 export const sayUnread = (docs: RecoveredDoc[]) =>
-  showMessage('They’re still kept on this computer. Writan tries again the next time it opens.', `Couldn’t read your unsaved changes to ${docs.map((d) => `“${d.title}”`).join(', ')}`)
+  showMessage('They’re still kept on this computer. Writan tries again the next time it opens.', `Couldn’t read your unsaved changes to ${docs.map((d) => `“${d.title}”`).join(', ')}`, true)

@@ -456,9 +456,11 @@ export async function confirmDialog(
   return answer === 'ok'
 }
 
-export async function showMessage(message: string, title?: string): Promise<void> {
+/** `unasked`: see DialogRequest. */
+export async function showMessage(message: string, title?: string, unasked = false): Promise<void> {
   await showDialog({
     kind: 'info',
+    unasked,
     title: title ?? message,
     message: title ? message : undefined,
     buttons: [{ label: 'OK', value: 'ok', primary: true }],
@@ -466,11 +468,12 @@ export async function showMessage(message: string, title?: string): Promise<void
   })
 }
 
-export async function showError(message: string, title?: string): Promise<void> {
+export async function showError(message: string, title?: string, unasked = false): Promise<void> {
   // What marks a server that can't be reached (lib/servers.ts) is for the page, not the person.
   message = message.replaceAll('__WRITAN_OFFLINE__', '')
   await showDialog({
     kind: 'error',
+    unasked,
     title: title ?? message,
     message: title ? message : undefined,
     buttons: [{ label: 'OK', value: 'ok', primary: true }],
