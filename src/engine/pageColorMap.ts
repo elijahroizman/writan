@@ -92,14 +92,14 @@ export function mapCss(css: string, role: PageRole, dark: DarkPage): string {
  * That's a lighter one, unless in a fill light text wouldn't read on it and a darker one shows too, or in ink
  * even white wouldn't show.
  */
-export function mapDots(dots: string, back: string, role: 'ink' | 'fill', dark: DarkPage): string {
+export function mapDots(dots: string, back: string, role: PageRole, dark: DarkPage): string {
   const out = mapCss(dots, role, dark)
   const [a, b, front, behind] = [dots, back, out, mapCss(back, role, dark)].map((css) => parseColor(css))
   if (!a || !b || !front || !behind || front[3] === 0) return out
   const rgb = (c: number[]) => [c[0], c[1], c[2]] as Rgb
   const under = rgb(behind)
   const need = Math.min(contrast(rgb(a), rgb(b)), SHOWS)
-  const up = role === 'ink' ? contrast(under, WHITE) >= need : contrast(under, dark.ink) >= READS * need || contrast(under, BLACK) < need
+  const up = role === 'fill' ? contrast(under, dark.ink) >= READS * need || contrast(under, BLACK) < need : contrast(under, WHITE) >= need
   const shown = shade(rgb(front), (c) => contrast(c, under) >= need, up)
   return front[3] >= 1 ? hexOf(shown) : `rgba(${shown.map(Math.round).join(', ')}, ${front[3]})`
 }

@@ -76,7 +76,7 @@ export function pageColor(css: string, role: PageRole, dark = current, behind?: 
   let out = mapped.get(key)
   if (out === undefined) {
     if (mapped.size >= MAX_MAPPED) mapped.clear()
-    out = behind === undefined ? mapCss(css, role, dark) : mapDots(css, behind, role === 'fill' ? 'fill' : 'ink', dark)
+    out = behind === undefined ? mapCss(css, role, dark) : mapDots(css, behind, role, dark)
     mapped.set(key, out)
   }
   return out
