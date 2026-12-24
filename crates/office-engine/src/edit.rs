@@ -16,6 +16,17 @@ pub struct Splice {
     pub index: u32,
     pub removed: Vec<Block>,
     pub inserted: Vec<Block>,
+    /// In the undo history, once someone else has added or taken out blocks among these: which there are
+    /// now, in order. `None` while they're as the splice has them.
+    pub sides: Option<Vec<Side>>,
+}
+
+/// Whether a block is there before a splice, after it, or both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Before,
+    After,
+    Both,
 }
 
 impl Splice {
@@ -74,7 +85,7 @@ pub fn replace(root: &mut Vec<Block>, container: &[u32], index: u32, n: usize, i
     let list = blocks_at_mut(root, container).expect("splice into a block list that exists");
     let i = index as usize;
     let removed: Vec<Block> = list.splice(i..i + n, inserted.iter().cloned()).collect();
-    Splice { container: container.to_vec(), index, removed, inserted }
+    Splice { container: container.to_vec(), index, removed, inserted, sides: None }
 }
 
 /// Changes one paragraph through `f`, recorded as a splice.

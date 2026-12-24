@@ -578,7 +578,7 @@ fn signing(blocks: &[Block], container: &[u32], ids: &[u64], name: &str, out: &m
         }
         let mut after = vec![b.clone()];
         if sign_blocks(&mut after, ids, name) {
-            out.push(Splice { container: container.to_vec(), index: i as u32, removed: vec![b.clone()], inserted: after });
+            out.push(Splice { container: container.to_vec(), index: i as u32, removed: vec![b.clone()], inserted: after, sides: None });
         }
     }
 }

@@ -537,6 +537,7 @@ fn stretches(s: &Splice) -> Vec<Splice> {
                 index: s.index + to as u32,
                 removed: s.removed[from..i].to_vec(),
                 inserted: s.inserted[to..kept].to_vec(),
+                sides: None,
             });
         }
         (from, to) = (i + 1, kept + 1);
@@ -767,6 +768,7 @@ fn place_of(at: &Value, blocks: &[Block], splits: &[(String, String)]) -> Place 
             index: path.block(),
             removed: vec![Block::Paragraph(Paragraph::text(said))],
             inserted: list[i..=last].to_vec(),
+            sides: None,
         };
         let cut = Cut::new(&s);
         place.follow(&cut);
