@@ -108,7 +108,12 @@ export async function draw(d: Drawing, scale: number, marks: Mark[] = [], view?:
 
 /** Draws more on a picture `draw` made, whose context is still in the drawing's pixels. */
 export const drawOver = (ctx: CanvasRenderingContext2D, d: Pick<Drawing, 'items' | 'styles' | 'media'>) =>
-  withPictures(d.items, d.media, (images) => paint(ctx, d.items, d.styles, images))
+  withPictures(d.items, d.media, (images) => {
+    ctx.save()
+    ctx.textBaseline = 'alphabetic'
+    paint(ctx, d.items, d.styles, images)
+    ctx.restore()
+  })
 
 /** A box in the drawing's pixels. */
 export interface Box {
