@@ -170,7 +170,7 @@ fn values(doc: &Document, home: usize, f: &str, show_hidden: bool) -> Option<Vec
             hidden += 1;
             continue;
         }
-        let start = (row.index - range.start.row - hidden) as usize * cols.len();
+        let start = ((row.index - range.start.row - hidden) as usize).saturating_mul(cols.len());
         for c in &row.cells {
             let Ok(i) = cols.binary_search(&c.col) else { continue };
             let v = match &c.value {
@@ -179,7 +179,7 @@ fn values(doc: &Document, home: usize, f: &str, show_hidden: bool) -> Option<Vec
                 Value::Number(_) | Value::Error(_) => f64::NAN,
                 _ => 0.0,
             };
-            if start + i >= MAX_POINTS {
+            if start >= MAX_POINTS - i.min(MAX_POINTS) {
                 return Some(out);
             }
             out.resize(out.len().max(start + i + 1), None);
@@ -208,37 +208,33 @@ impl Sparks {
     fn points(&self, doc: &Document, home: usize, f: &str) -> (Vec<Point>, f64) {
         let values = values(doc, home, f, self.show_hidden).unwrap_or_default();
         let dates = self.dates.as_deref().and_then(|f| self::values(doc, home, f, self.show_hidden));
+        let mut room = values.len() as f64;
+        let mut cells: Vec<(f64, Option<f64>)> = values.into_iter().enumerate().map(|(i, v)| (i as f64, v)).collect();
+        if let Some(dates) = dates {
+            let date = |i: f64| dates.get(i as usize).copied().flatten().filter(|d| !d.is_nan());
+            cells = cells.into_iter().filter_map(|(i, v)| Some((date(i)?, v))).collect();
+            cells.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let first = cells.first().map_or(0.0, |c| c.0);
+            let step = cells.windows(2).map(|w| w[1].0 - w[0].0).filter(|d| *d > 0.0).fold(f64::INFINITY, f64::min);
+            for c in &mut cells {
+                c.0 = if step.is_finite() { (c.0 - first) / step } else { 0.0 };
+            }
+            room = cells.last().map_or(0.0, |c| c.0) + 1.0;
+        }
         let mut out: Vec<Point> = Vec::new();
         let mut joined = false;
-        for (i, v) in values.iter().enumerate() {
+        for (at, v) in cells {
             let v = match v {
                 Some(v) if v.is_nan() => continue,
-                Some(v) => *v,
+                Some(v) => v,
                 None if self.blanks == Blanks::Zero => 0.0,
                 None => {
                     joined &= self.blanks == Blanks::Span;
                     continue;
                 }
             };
-            let at = match &dates {
-                Some(dates) => match dates.get(i).copied().flatten().filter(|d| !d.is_nan()) {
-                    Some(d) => d,
-                    None => continue,
-                },
-                None => i as f64,
-            };
             out.push(Point { at, v, joined });
             joined = true;
-        }
-        let mut room = values.len() as f64;
-        if dates.is_some() {
-            out.sort_by(|a, b| a.at.total_cmp(&b.at));
-            let first = out.first().map_or(0.0, |p| p.at);
-            let step = out.windows(2).map(|w| w[1].at - w[0].at).filter(|d| *d > 0.0).fold(f64::INFINITY, f64::min);
-            for p in &mut out {
-                p.at = if step.is_finite() { (p.at - first) / step } else { 0.0 };
-            }
-            room = out.last().map_or(0.0, |p| p.at) + 1.0;
         }
         if self.rtl {
             for p in &mut out {
@@ -274,8 +270,11 @@ impl Sparks {
 
     /// Draws the sparkline that shows `f` in a cell `w` by `h`.
     fn draw(&self, doc: &Document, home: usize, revision: u64, f: &str, (w, h): (f64, f64)) -> Vec<Item> {
+        if w <= 0.0 || h <= 0.0 {
+            return Vec::new();
+        }
         let (points, room) = self.points(doc, home, f);
-        if points.is_empty() {
+        if points.is_empty() || !room.is_finite() {
             return Vec::new();
         }
         let own = low_high(points.iter().map(|p| p.v));
@@ -301,7 +300,8 @@ impl Sparks {
             _ => 2.0,
         };
         let (iw, ih) = (w - 2.0 * pad, h - 2.0 * pad);
-        if iw <= 0.0 || ih <= 0.0 {
+        // Values too far apart to measure would put NaN in the outline.
+        if iw <= 0.0 || ih <= 0.0 || !(hi - lo).is_finite() {
             return Vec::new();
         }
         let y = |v: f64| {
@@ -514,6 +514,13 @@ mod tests {
         v.set_input(0, CellRef::new(0, 1), "4");
         let after = look(&mut v);
         assert!(after.iter().all(|p| p.0 != "#000002") && bars(&after[0].1).len() == 3, "{after:?}");
+    }
+
+    #[test]
+    fn a_date_axis_joins_dates_in_order_however_theyre_listed() {
+        let cells = row(1, &[n("A1", 1.0), n("B1", 3.0), n("C1", 2.0)]) + &row(2, &[n("A2", 45004.0), n("B2", 45002.0), n("C2", 45001.0)]);
+        let mut v = view(&cells, &[(r#"dateAxis="1"><xm:f>Data!A2:C2</xm:f"#, &spark("Data!A1:C1", "E1"))]);
+        assert_eq!(runs(&drawn(&mut v)[0].1[0].1), [3]);
     }
 
     #[test]
