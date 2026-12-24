@@ -544,7 +544,12 @@ fn lift1(v: V, f: impl Fn(&V) -> R) -> R {
 
 /// A reference into another workbook (`[1]Sheet1!A1`): Writan has only this one.
 fn external(r: &Reference, book: &mut Context<'_>) -> Result<(), &'static str> {
-    if r.sheet.as_deref().is_some_and(|s| s.starts_with('[')) {
+    in_this_book(r.sheet.as_deref(), book)
+}
+
+/// An error for what's on a sheet of another workbook (`'[1]Price List'!A1`), which Writan can't read.
+fn in_this_book(sheet: Option<&str>, book: &mut Context<'_>) -> Result<(), &'static str> {
+    if sheet.is_some_and(|s| s.starts_with('[')) {
         book.unsupported();
         return Err("#REF!");
     }
@@ -795,6 +800,7 @@ fn finite(n: f64) -> R {
 
 /// Starts working out a name, unless that's under way: it names itself.
 fn enter_name(on: Option<&str>, name: &str, book: &mut Context<'_>) -> Result<(), &'static str> {
+    in_this_book(on, book)?;
     let key = on.map_or(Cow::Borrowed(name), |on| Cow::Owned(format!("{on}!{name}")));
     if book.names.iter().any(|existing| existing.eq_ignore_ascii_case(&key)) {
         return Err("#REF!");

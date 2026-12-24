@@ -1,4 +1,4 @@
-import { gradientInk } from '../../engine/gradient'
+import { gradientInk, patternInk } from '../../engine/gradient'
 import { mediaOf, pictureOf } from '../../engine/media'
 import { drawShadows, shadowReach, type TextShadow } from '../../engine/textShadows'
 import type { PaintItem, PaintStyle, StyleSheet } from '../../engine/paint'
@@ -752,21 +752,8 @@ const inkOf = (group: InkedGroup | undefined, item: { x: number }, baseline: num
     ? [group.ink[0], group.ink[1] - item.x, group.ink[1] - baseline, group.tile, group.tile, group.behind, group.path]
     : [group.ink[0], -item.x, -baseline, group.w, group.h])
 
-/** What fills text on a canvas drawn `scale` times as big. */
-function textInk(ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D, [css, x, y, w, h, behind, dots]: TextInk, scale: number) {
-  if (!behind || !dots) return gradientInk(ctx, css, x, y, w, h)
-  const square = document.createElement('canvas')
-  square.width = square.height = Math.round(w * scale)
-  const to = square.getContext('2d')!
-  to.fillStyle = behind
-  to.fillRect(0, 0, square.width, square.height)
-  to.scale(square.width / w, square.height / h)
-  to.fillStyle = css
-  to.fill(new Path2D(dots))
-  const pattern = ctx.createPattern(square, 'repeat')
-  pattern?.setTransform(new DOMMatrix([w / square.width, 0, 0, h / square.height, x, y]))
-  return pattern
-}
+const textInk = (ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D, [css, x, y, w, h, behind, dots]: TextInk, scale: number) =>
+  behind && dots ? patternInk(ctx, [css, behind], dots, w, x, y, scale) : gradientInk(ctx, css, x, y, w, h)
 
 interface PendingTextOverlay {
   cacheKey: string

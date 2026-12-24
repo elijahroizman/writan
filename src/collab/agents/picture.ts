@@ -5,7 +5,7 @@
 import { blurAlpha } from '../../engine/blur'
 import { dashes } from '../../engine/dashes'
 import { boxCoverage } from '../../engine/shadows'
-import { fillRect, gradientInk } from '../../engine/gradient'
+import { fillRect, gradientInk, patternInk } from '../../engine/gradient'
 import { mediaOf } from '../../engine/media'
 import type { MediaCache, PaintItem, StyleSheet } from '../../engine/paint'
 import { drawShadows } from '../../engine/textShadows'
@@ -192,7 +192,7 @@ export function markAll(ctx: CanvasRenderingContext2D, marks: Mark[], text: Box[
 }
 
 /** Draws items. `ink` fills text in place of its color. */
-function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: Styles, images: Pictures, ink?: CanvasGradient) {
+function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: Styles, images: Pictures, ink?: CanvasGradient | CanvasPattern) {
   for (const it of items) {
     switch (it.t) {
       case 'text': {
@@ -318,8 +318,8 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: Styles
         }
         if (it.m) ctx.transform(...it.m)
         if (it.path && !it.sw && !it.soft && !it.tile) ctx.clip(new Path2D(it.path))
-        const text = it.ink ? gradientInk(ctx, it.ink[0], 0, 0, it.w, it.h) : ink
-        if (it.sw || it.tile || it.soft || it.fade || it.tint || it.blur || it.alpha !== undefined) apart(ctx, it, (on) => paint(on, it.items, styles, images, text))
+        const text = it.ink ? textInk(ctx, it, it.ink) : ink
+        if (it.sw || (it.tile && !it.behind) || it.soft || it.fade || it.tint || it.blur || it.alpha !== undefined) apart(ctx, it, (on) => paint(on, it.items, styles, images, text))
         else paint(ctx, it.items, styles, images, text)
         ctx.restore()
         break
@@ -328,11 +328,19 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: Styles
   }
 }
 
+/** What fills the text in a layer that has an ink. */
+function textInk(ctx: CanvasRenderingContext2D, it: Layer, [css, past]: [string, number]) {
+  if (!it.behind || !it.path || !it.tile) return gradientInk(ctx, css, 0, 0, it.w, it.h)
+  return patternInk(ctx, [css, it.behind], it.path, it.tile, past, past, scaleOf(ctx.getTransform()))
+}
+
+/** How many picture pixels there are for each of a layer's, on average. */
+const scaleOf = (m: DOMMatrix) => Math.sqrt(Math.abs(m.a * m.d - m.b * m.c))
+
 /** Draws a layer's items on a canvas of their own, then shows that as the layer says. */
 function apart(ctx: CanvasRenderingContext2D, it: Layer, draw: (ctx: CanvasRenderingContext2D) => void) {
   const whole = ctx.getTransform()
-  // One picture pixel for each of the layer's, on average.
-  const scale = Math.sqrt(Math.abs(whole.a * whole.d - whole.b * whole.c))
+  const scale = scaleOf(whole)
   // Only where the layer is, as a slide can have a hundred: its box, and the blur around it.
   const past = Math.ceil((it.blur ?? 0) * scale * 3) + 2
   const corners = [[0, 0], [it.w, 0], [0, it.h], [it.w, it.h]].map(([x, y]) => whole.transformPoint({ x, y }))
@@ -355,7 +363,7 @@ function apart(ctx: CanvasRenderingContext2D, it: Layer, draw: (ctx: CanvasRende
     on.setLineDash(dashes(it.dash, it.sw))
     on.stroke(new Path2D(it.path))
   }
-  if (it.tile && it.path) {
+  if (it.tile && it.path && !it.behind) {
     const dots = like({ width: Math.max(1, Math.round(it.tile * scale)), height: Math.max(1, Math.round(it.tile * scale)) })
     const one = dots.getContext('2d')!
     one.scale(dots.width / it.tile, dots.height / it.tile)
