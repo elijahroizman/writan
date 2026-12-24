@@ -158,6 +158,7 @@ const ALL_SCENARIOS = [
   { name: 'filtered workbook', type: 'xlsx', file: 'filtered-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'undo and redo a 20,000-row paste', type: 'xlsx-undo', weight: 2, metrics: [ms('pasteMs', 8), ms('undoMs', 5), ms('redoMs', 5), ...mt, ...mem] },
   { name: 'sort, filter, copy and paste a 5,000-row list', type: 'xlsx-list', weight: 2, metrics: [ms('sortMs', 10), ms('filterMs', 4), ms('selectMs', 2), ms('copyMs', 10), ms('pasteMs', 10), ms('columnFormatMs', 5), ...mt, ...mem] },
+  { name: 'type beside charts of a 5,000-row list', type: 'xlsx-charts', weight: 2, metrics: [ms('editMs', 3), ms('filteredEditMs', 3), ...mt, ...mem] },
   { name: 'look up and skip shared formulas during replacement', type: 'xlsx-groups', weight: 3, metrics: [ms('lookupMs', 4), ms('replaceMs', 5), ...mt, ...mem] },
   { name: '50,000 shared formulas', type: 'shared-xlsx', weight: 3, metrics: [ms('firstPaintMs', 20), ms('editMedianMs', 3), ...mt, ...mem] },
   { name: 'structured table formulas', type: 'structured-xlsx', weight: 2, metrics: [ms('firstPaintMs', 20), ms('editMedianMs', 1), ...mt, ...mem] },

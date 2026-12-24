@@ -76,9 +76,14 @@ interface Draft {
   sheet: number
   row: number
   col: number
+  /** Its own text is being changed, not typed over. */
+  inPlace: boolean
   /** Someone deleted the cell. */
   gone?: boolean
 }
+
+/** Whether one change to a text left some of it. With neither end left, or one new letter, it was all replaced. */
+const keepsAnEnd = (was: string, now: string) => now !== '' && ((now.length > 1 && was[0] === now[0]) || was.at(-1) === now.at(-1))
 
 const NUMBER_FORMATS = [
   { value: 'General', label: 'General' },
@@ -279,10 +284,15 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     const d0 = draft.current
     if (text === null && d0 && !d0.gone && d0.sheet !== engine.state.sheet) engine.run({ cmd: 'select', sheet: d0.sheet, anchor: [d0.row, d0.col], focus: [d0.row, d0.col] })
     if (text === null) endDraft()
-    else if (draft.current) draft.current.text = text
+    else if (draft.current) {
+      draft.current.inPlace &&= keepsAnEnd(draft.current.text, text)
+      draft.current.text = text
+    }
     else {
       const { sheet, focus: [row, col] } = engine.state
-      draft.current = { text, original: engine.cell?.input ?? '', sheet, row, col }
+      const original = engine.cell?.input ?? ''
+      const inPlace = text === original || (document.activeElement === formulaInput.current && keepsAnEnd(original, text))
+      draft.current = { text, original, sheet, row, col, inPlace }
       engine.doc.typingStarted(sheet, row, col)
     }
     setEditing(text)
@@ -292,7 +302,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   /** Whether the cell's validation stops what's being typed in it. */
   const refuses = () => {
     const d = draft.current
-    return !!d && d.text !== d.original && engine.validate(d.sheet, d.row, d.col, d.text)?.style === 'stop'
+    return !!d && d.text !== d.original && engine.validate(d.sheet, d.row, d.col, d.text, d.inPlace)?.style === 'stop'
   }
   const flushDraft = () => {
     const d = draft.current
@@ -301,8 +311,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     setEditing(null)
     if (keepIfGone(d) || d.text === d.original) return
     // With no chance to ask, a value the cell's validation stops is dropped rather than put in.
-    if (engine.validate(d.sheet, d.row, d.col, d.text)?.style === 'stop') return
-    engine.run({ cmd: 'input', sheet: d.sheet, row: d.row, col: d.col, text: d.text })
+    if (engine.validate(d.sheet, d.row, d.col, d.text, d.inPlace)?.style === 'stop') return
+    engine.run({ cmd: 'input', sheet: d.sheet, row: d.row, col: d.col, text: d.text, inPlace: d.inPlace })
   }
 
   /** Before saving: puts in what's being typed, or leaves it in its cell when that doesn't allow it. */
@@ -337,7 +347,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     const next: [number, number] =
       move === 'down' ? [g.shownRow(r + 1, 1) ?? r, c] : move === 'up' ? [g.shownRow(r - 1, -1) ?? r, c] : move === 'right' ? [r, g.shownCol(c + 1, 1) ?? c] : move === 'left' ? [r, g.shownCol(c - 1, -1) ?? c] : [r, c]
     const put = () => {
-      engine.run({ cmd: 'input', sheet: targetSheet, row: r, col: c, text })
+      engine.run({ cmd: 'input', sheet: targetSheet, row: r, col: c, text, inPlace: d?.inPlace })
       // Back on the cell's sheet, if a reference took the view to another.
       engine.run({ cmd: 'select', sheet: targetSheet, anchor: next, focus: next })
     }
@@ -345,7 +355,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       engine.run({ cmd: 'select', sheet: targetSheet, anchor: next, focus: next })
       return
     }
-    const refusal = engine.validate(targetSheet, r, c, text)
+    const refusal = engine.validate(targetSheet, r, c, text, d?.inPlace)
     if (!refusal) return put()
     // As Excel does: Stop refuses the value, Warning asks, Information tells and takes it.
     const message = refusal.message ?? 'This value doesn’t match the data validation rules for this cell.'

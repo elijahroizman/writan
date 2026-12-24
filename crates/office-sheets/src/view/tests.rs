@@ -1137,9 +1137,9 @@ fn conditional_formats_validation_and_pictures_show() {
     let validation = info.validation.unwrap();
     assert_eq!(validation.list, Some(vec!["Open".to_string(), "Late".into(), "Done".into()]));
     assert_eq!(validation.prompt.as_deref(), Some("Pick a status"));
-    assert_eq!(v.refusal(0, CellRef::new(5, 0), "Lost").map(|r| r.message), Some(Some("Pick Open, Late or Done".into())));
-    assert!(v.refusal(0, CellRef::new(5, 0), "late").is_none());
-    assert!(v.refusal(0, CellRef::new(5, 1), "anything").is_none());
+    assert_eq!(v.refusal(0, CellRef::new(5, 0), "Lost", false).map(|r| r.message), Some(Some("Pick Open, Late or Done".into())));
+    assert!(v.refusal(0, CellRef::new(5, 0), "late", false).is_none());
+    assert!(v.refusal(0, CellRef::new(5, 1), "anything", false).is_none());
     let pictures = v.pictures(0);
     assert_eq!(pictures.len(), 1);
     assert_eq!(pictures[0].media, "xl/media/image1.png");
@@ -2330,6 +2330,14 @@ fn a_number_with_a_footnote_mark_stays_text_with_its_mark() {
     // Something else altogether is what it says.
     view.set_input(0, a1, "57.5");
     assert_eq!(view.sheets()[0].value(a1), &Value::Number(57.5));
+    // Unless the mark was left as the rest was changed around it.
+    view.sheets_mut()[0].set(a1, label("Total assets"));
+    view.edit_input(0, a1, "Net income4");
+    assert_eq!(view.sheets()[0].value(a1), &label("Net income"));
+    view.edit_input(0, a1, "57.54");
+    assert_eq!(view.sheets()[0].value(a1), &label("57.5"));
+    view.edit_input(0, a1, "8.2");
+    assert_eq!(view.sheets()[0].value(a1), &Value::Number(8.2));
 }
 
 #[test]

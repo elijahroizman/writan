@@ -108,10 +108,13 @@ function seriesColor(c: ChartView, i: number) {
   return own ?? (look ? undefined : s?.color) ?? c.palette[(look?.index ?? i) % c.palette.length] ?? '#4472C4'
 }
 
-const listedOf = (c: ChartView) => c.listed ?? c.series.map((_, i) => i)
+const listedOf = (c: ChartView) => (c.listed ?? c.series.map((_, i) => i)).filter((i) => !c.series[i].hidden)
+
+/** The one series a pie shows. */
+const pieSeries = (c: ChartView) => c.series.find((s) => !s.hidden)
 
 /** A pie's slice takes its own color, or the theme's in turn. */
-const sliceColor = (c: ChartView, i: number) => c.series[0]?.look?.points?.find(([p]) => p === i)?.[1] ?? c.palette[i % c.palette.length]
+const sliceColor = (c: ChartView, i: number) => pieSeries(c)?.look?.points?.find(([p]) => p === i)?.[1] ?? c.palette[i % c.palette.length]
 
 export const ChartSvg = memo(function ChartSvg({ chart: real, width, height, dark = null }: { chart: ChartView; width: number; height: number; dark?: DarkPage | null }) {
   const inks = useMemo(() => (dark ? inksOn(dark) : PAPER), [dark])
@@ -228,7 +231,7 @@ interface PlotProps {
 }
 
 function PiePlot({ inks, chart, box, show, hide }: PlotProps) {
-  const s = chart.series[0]
+  const s = pieSeries(chart)
   if (!s) return null
   const values = s.values.map((v) => (v && v > 0 ? v : 0))
   const total = values.reduce((a, b) => a + b, 0)
@@ -368,7 +371,7 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
   const blanks = chart.blanks ?? 'gap'
   const layers = groups
     .map((g) => ({ ...g, stacked: g.grouping !== 'standard' && g.kind !== 'scatter', percent: g.grouping === 'percentStacked' && g.kind !== 'scatter' }))
-    .map((g, i) => ({ ...g, series: chart.series.map((s, index) => ({ ...s, index, base: [] as number[], tops: [] as (number | null)[] })).filter((s) => (s.look?.group ?? 0) === i) }))
+    .map((g, i) => ({ ...g, series: chart.series.map((s, index) => ({ ...s, index, base: [] as number[], tops: [] as (number | null)[] })).filter((s) => !s.hidden && (s.look?.group ?? 0) === i) }))
     .filter((g) => g.series.length && DEPTH[g.kind] !== undefined)
   if (!layers.length) return null
   const flat = layers.filter((g) => g.kind !== 'scatter')
@@ -381,7 +384,7 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
     const totals = Array.from({ length: n }, (_, i) => g.series.reduce((sum, s) => sum + Math.abs(s.values[i] ?? 0), 0))
     for (const s of g.series) {
       if (g.kind === 'scatter') {
-        s.tops = s.values
+        s.tops = blanks === 'zero' ? s.values.map((v) => v ?? 0) : s.values
         continue
       }
       for (let i = 0; i < n; i++) {
@@ -670,7 +673,7 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
       const color = s.look?.markerFill ?? seriesColor(chart, s.index)
       const marked = s.look ? s.look.marker : true
       xOf(s).forEach((v, i) => {
-        const value = s.values[i] ?? null
+        const value = s.tops[i] ?? null
         if (!present(v) || !present(value)) return
         const [tx, ty] = [x.at(v), y.at(value)]
         if (tx < 0 || tx > 1 || ty < 0 || ty > 1) return
