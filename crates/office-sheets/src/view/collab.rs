@@ -1449,24 +1449,39 @@ impl SheetsView {
         if moves.iter().filter(|by| !by.lines_on(Some(index))).any(elsewhere) {
             return None;
         }
-        if let Some(lines) = lines.filter(|lines| !lines.is_empty() && !others.is_empty()) {
-            // Others' rows and columns had nothing to move here, but may move what this puts back.
-            let with = usize::try_from(with_all(&lines)).unwrap_or(0);
+        let with = lines.as_deref().and_then(|lines| usize::try_from(with_all(lines)).ok()).unwrap_or(0);
+        if let Some(lines) = lines.filter(|_| with > 0 && !others.is_empty()) {
+            // Others' rows and columns had nothing to move here, but may move what this puts back, as they
+            // do what goes with it.
             let then = self.moves_after(since, from, &lines)?;
             for (by, on) in with_sheets(&then, index) {
-                if let Moved::Cells(s, _) = by {
-                    if s.sheet == on {
-                        after =
-                            Some(after).filter(|sheet| !pushes_off(sheet, *s)).map(|sheet| moved_sheet(sheet, *s, &before.name, true))?;
-                    }
+                let Moved::Cells(s, _) = by else { continue };
+                if s.sheet != on {
+                    continue;
                 }
+                if pushes_off(&after, *s) || self.moves_table_back(&before, &after, *s) {
+                    return None;
+                }
+                after = moved_sheet(after, *s, &before.name, true);
             }
             moved = Some(self.shifts_now(lines, since)?);
-            self.returned = (with > 0).then_some((with, then));
+            self.returned = Some((with, then));
         }
         self.sheets_mut()[index] = after.clone();
         let shift = sent_shift(step).map(|s| Shift { sheet: index, ..s });
         Some(CStep::Sheet { sheet: index, before: Box::new(before), after: Box::new(after), shift, moved })
+    }
+
+    /// Whether `s` moves a table that's on the sheet `after` a step but not `before` it. Deleting all of a table
+    /// leaves its file part as it was, with no step for it, so where that says the table is can't follow.
+    fn moves_table_back(&self, before: &Sheet, after: &Sheet, s: Shift) -> bool {
+        let Some(pkg) = &self.doc.package else { return false };
+        let there = crate::tables::parts(pkg, before);
+        crate::tables::parts(pkg, after).iter().filter(|part| !there.contains(part)).any(|(_, name)| {
+            let Ok(mut xml) = pkg.xml(name) else { return false };
+            let was = xml.to_bytes();
+            super::commands::move_table(&mut xml.root, s, &before.name, true).is_none() || xml.to_bytes() != was
+        })
     }
 
     /// Where rows or columns a step inserts or deletes are now, past `since`: `None` when others
@@ -5719,6 +5734,36 @@ mod tests {
                 assert_eq!(room.normalized(2), alone.normalized(0), "{what}, {how}");
                 let table = |v: &mut SheetsView| String::from_utf8(part(&v.save().unwrap(), "xl/tables/table1.xml")).unwrap();
                 assert_eq!(table(&mut room.views[2]), table(&mut alone.views[0]), "{what}, {how}");
+            }
+        }
+    }
+
+    /// A whole table that was deleted comes back where its file part says it is. When something elsewhere refers
+    /// to it and someone's rows have moved that place, it stays deleted, with the note.
+    #[test]
+    fn a_deleted_table_comes_back_where_its_part_says() {
+        for (at_row, n) in [(0, 1), (2, 1), (0, -1), (12, 1)] {
+            for far in [false, true] {
+                let what = format!("{n} at {at_row}, far {far}");
+                let mut room = with_table(2);
+                if far {
+                    room.views[0].set_input(1, at("A1"), "=Sheet1!D4");
+                }
+                room.views[0].shift_rows(0, 2, -6);
+                room.sync();
+                let deleted = room.agree();
+                room.views[1].shift_rows(0, at_row, n);
+                assert!(room.views[0].undo(), "{what}");
+                room.send(1);
+                room.send(0);
+                room.sync();
+                let stays = far && at_row < 12;
+                assert_eq!(room.agree() == deleted, stays, "{what}");
+                assert_eq!(room.views[0].collab_lost().as_array().unwrap().len(), usize::from(stays), "{what}");
+                if !stays {
+                    assert_eq!(table_and_hidden(&mut room.views[1]).0, "C3:E8", "{what}");
+                    assert_eq!(says(&room.views[1], "C4"), says(&with_table(1).views[0], "C4"), "{what}");
+                }
             }
         }
     }
