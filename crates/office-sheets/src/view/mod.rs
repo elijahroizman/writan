@@ -107,6 +107,9 @@ pub enum CStep {
     Book { before: Vec<Sheet>, after: Vec<Sheet>, shift: Option<Shift>, moved: Lines, stale: bool },
     /// A sheet's charts.
     Charts { sheet: usize, before: Vec<office_core::model::Chart>, after: Vec<office_core::model::Chart> },
+    /// References in a sheet's charts that followed cells cut and pasted. One that no longer says what
+    /// it did, since someone changed or deleted the chart, stays as it is.
+    ChartRefs { sheet: usize, moves: Vec<charts::RefMove> },
     /// The workbook's defined names, with the workbook XML they're saved in.
     Names {
         before: Box<(Vec<crate::DefinedName>, office_core::model::Origin)>,
@@ -226,6 +229,7 @@ impl Step for CStep {
                     before.iter().map(approx_sheet_bytes).sum::<usize>() + after.iter().map(approx_sheet_bytes).sum::<usize>()
                 }
                 CStep::Charts { before, after, .. } => (before.len() + after.len()) * 1024,
+                CStep::ChartRefs { moves, .. } => moves.iter().map(|m| 64 + m.from.capacity() + m.to.capacity()).sum(),
                 CStep::Names { before, after } => (before.0.len() + after.0.len()) * 128 + 256,
                 CStep::Results(results) => std::mem::size_of_val(results.as_slice()),
                 CStep::Part { name, before, after } => name.capacity() + before.capacity() + after.capacity(),
@@ -971,6 +975,7 @@ impl SheetsView {
             | CStep::HideSheet { .. }
             | CStep::RenameSheet { .. }
             | CStep::Results(_)
+            | CStep::ChartRefs { .. }
             | CStep::Charts { .. } => {}
         }
     }

@@ -90,13 +90,15 @@ pub(super) fn width(ctx: &mut Ctx, spec: &ParaSpec) -> f64 {
 
 /// The runs with their text changed to `text`: what's the same at the start and the end keeps its
 /// formatting, and what's new between takes that of the character before it. `None` if most of
-/// the text is new, which has only the cell's format.
-pub(super) fn with_text(runs: &[Run], text: &str) -> Option<Arc<[Run]>> {
+/// the text is new, which has only the cell's format, unless it was edited `in_place` and still has
+/// parts that look different.
+pub(super) fn with_text(runs: &[Run], text: &str, in_place: bool) -> Option<Arc<[Run]>> {
     let old: Vec<(char, usize)> = runs.iter().enumerate().flat_map(|(i, r)| r.text.chars().map(move |c| (c, i))).collect();
     let new: Vec<char> = text.chars().collect();
     let start = old.iter().zip(&new).take_while(|(a, b)| a.0 == **b).count();
     let end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(a, b)| a.0 == **b).count();
-    if new.is_empty() || (start + end) * 2 < old.len() {
+    let rewritten = (start + end) * 2 < old.len();
+    if new.is_empty() || rewritten && !in_place {
         return None;
     }
     let mut out: Vec<Run> = Vec::new();
@@ -114,7 +116,7 @@ pub(super) fn with_text(runs: &[Run], text: &str) -> Option<Arc<[Run]>> {
         }
         out.last_mut()?.text.push(c);
     }
-    Some(out.into())
+    (!rewritten || out.len() > 1).then(|| out.into())
 }
 
 /// The runs with a change to the cell's font made to each of them too, as Excel does.

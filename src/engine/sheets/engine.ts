@@ -411,7 +411,7 @@ export interface ChartView {
   w: number
   h: number
   categories: string[]
-  series: { name: string; color: string | null; values: (number | null)[]; x: (number | null)[] | null; look?: SeriesInk }[]
+  series: { name: string; color: string | null; values: (number | null)[]; x: (number | null)[] | null; look?: SeriesInk; /** Its cells are all hidden, so it isn't drawn. */ hidden?: boolean }[]
   palette: string[]
   range: string | null
   /** The kinds a chart from a file holds, with their axes. Without them, it's all of `kind`. */
@@ -568,7 +568,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     if (this.readOnly && cmd.cmd !== 'select') return null as T
     const isU32 = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xffff_ffff
     if (cmd.cmd === 'input' && isU32(cmd.sheet) && isU32(cmd.row) && isU32(cmd.col) && typeof cmd.text === 'string' && !/[\uD800-\uDFFF]/.test(cmd.text)) {
-      this.doc.inputCell(cmd.sheet, cmd.row, cmd.col, cmd.text)
+      this.doc.inputCell(cmd.sheet, cmd.row, cmd.col, cmd.text, cmd.inPlace === true)
       this.refresh()
       return null as T
     }
@@ -694,8 +694,8 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   }
 
   /** Why typing `text` into a cell would be refused by its data validation, or null. */
-  validate(sheet: number, row: number, col: number, text: string): Refusal | null {
-    return JSON.parse(this.doc.validate(sheet, row, col, text)) as Refusal | null
+  validate(sheet: number, row: number, col: number, text: string, inPlace = false): Refusal | null {
+    return JSON.parse(this.doc.validate(sheet, row, col, text, inPlace)) as Refusal | null
   }
 
   /** A range as clipboard data. `moveId` marks a cut, which one paste moves. */
