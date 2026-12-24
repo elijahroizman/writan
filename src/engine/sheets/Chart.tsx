@@ -454,8 +454,9 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
 
   // Room for labels: values beside or under the plot, a second axis across from the first.
   const labelled = [...scales.values()].filter((s) => !s.look.hidden)
-  const near = labelled.find((s) => !s.look.far)
-  const far = labelled.find((s) => s.look.far && s !== near)
+  // Two on one side would be over each other, so the other goes across.
+  const near = labelled.find((s) => !s.look.far) ?? (labelled.length > 1 ? labelled[0] : undefined)
+  const far = labelled.find((s) => s !== near)
   const widest = (s: (Scale & { percent: boolean; look: ChartAxis }) | undefined) => (s ? Math.max(...s.ticks.map((t) => textWidth(shownOn(s.look, s.percent)(t)))) + 6 : 0)
   const catAxis = (flat[0] ?? first).x
   const catLabels = chart.categories.length ? chart.categories : Array.from({ length: n }, (_, i) => String(i + 1))
@@ -490,10 +491,12 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
   if (w < 10 || h < 10) return null
 
   const els: React.ReactNode[] = []
-  // Gridlines and value labels.
-  for (const s of new Set([near ?? far, far, labelled.length ? undefined : scales.get(first.y.id)])) {
+  // Gridlines, at the first group's values if those show, and value labels.
+  const values = scales.get(first.y.id)!
+  const ruled = labelled.length && !labelled.includes(values) ? (near ?? far) : values
+  for (const s of new Set([near ?? far, far, labelled.length ? undefined : values])) {
     if (!s) continue
-    const lines = s !== far || !near
+    const lines = s === ruled
     const shown = shownOn(s.look, s.percent)
     for (const t of s.ticks) {
       const p = horizontal ? left + s.at(t) * w : bottom - s.at(t) * h
@@ -732,7 +735,6 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
     }
   }
   // The baseline, over the columns' ends.
-  const values = scales.get(first.y.id)!
   const zero = values.at(values.base)
   marks.push(horizontal ? <line key="axis" x1={left + zero * w} x2={left + zero * w} y1={top} y2={bottom} stroke={inks.axis} /> : <line key="axis" x1={left} x2={right} y1={bottom - zero * h} y2={bottom - zero * h} stroke={inks.axis} />)
   // Hover bands, one per category.
