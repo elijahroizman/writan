@@ -4,7 +4,7 @@
 
 use super::chart::{group_kind, val};
 use crate::drawing::{Color, Fill, Line};
-use crate::model::{AxisLook, ChartGrouping, ChartKind, ChartLook, GroupLook, Ink, LabelLook, SeriesLook};
+use crate::model::{AxisLook, ChartGrouping, ChartKind, ChartLook, DateSteps, GroupLook, Ink, LabelLook, SeriesLook, TimeUnit};
 use crate::xml::{ns, Element};
 
 pub(super) fn read_look(root: &Element) -> Option<ChartLook> {
@@ -108,6 +108,16 @@ fn read_axis(ax: &Element) -> AxisLook {
         hidden: on(ax, "delete") || val(ax, "tickLblPos") == Some("none"),
         far: matches!(val(ax, "axPos"), Some("r" | "t")),
         format: format_code(ax),
+        dates: (ax.local == "dateAx").then(|| DateSteps { base: time_unit(ax, "baseTimeUnit"), major: time_unit(ax, "majorTimeUnit") }),
+    }
+}
+
+fn time_unit(ax: &Element, local: &str) -> Option<TimeUnit> {
+    match val(ax, local)? {
+        "days" => Some(TimeUnit::Days),
+        "months" => Some(TimeUnit::Months),
+        "years" => Some(TimeUnit::Years),
+        _ => None,
     }
 }
 

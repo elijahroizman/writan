@@ -227,6 +227,29 @@ pub struct AxisLook {
     /// Its labels' number format, when that isn't General.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
+    /// Set on a date axis, where a point's place is its date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dates: Option<DateSteps>,
+}
+
+/// What a date axis counts in. Without a base, that comes from the dates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DateSteps {
+    /// Points in the same one share a place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<TimeUnit>,
+    /// What [`AxisLook::unit`] counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub major: Option<TimeUnit>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TimeUnit {
+    Days,
+    Months,
+    Years,
 }
 
 /// What a point's label says and where it sits.

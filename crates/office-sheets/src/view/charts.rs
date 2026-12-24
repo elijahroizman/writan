@@ -3,14 +3,15 @@
 
 use office_core::drawing::Theme;
 use office_core::model::{
-    make_ref, parse_ref, ref_cells, AnchorPoint, Chart, ChartAnchor, ChartGrouping, ChartKind, ChartLook, ChartSeries, GroupLook, Ink,
-    LegendPosition, Range, SeriesLook, Sheet, Value,
+    make_ref, parse_ref, ref_cells, ref_numbers, AnchorPoint, Chart, ChartAnchor, ChartGrouping, ChartKind, ChartLook, ChartSeries,
+    GroupLook, Ink, LegendPosition, Range, SeriesLook, Sheet, Value,
 };
 use office_core::model::{CellRef, SheetCell};
 use serde::{Deserialize, Serialize};
 
+use super::date_axis::{self, DatePlaces};
 use super::{CStep, Grid, SheetsView};
-use office_core::formats::xlsx::numfmt;
+use office_core::formats::xlsx::{dates::DateSystem, numfmt};
 
 /// EMUs in a pixel at 96 dpi.
 const EMU_PX: f64 = 9525.0;
@@ -45,6 +46,9 @@ pub struct ChartView {
     /// The level over the categories, when they have two: a name, and the first and last place it covers.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub above: Vec<(String, usize, usize)>,
+    /// Where the categories are on a date axis.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dates: Option<DatePlaces>,
     /// What an empty cell is in a line, when the file says: `gap`, `zero` or `span`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blanks: Option<String>,
@@ -180,13 +184,16 @@ fn category_levels(sheets: &[Sheet], ser: &ChartSeries, show: impl Fn(usize, Cel
 }
 
 /// Which of a date axis's categories are inside its limits, when some aren't.
-fn dates_shown(look: &ChartLook, dates: Option<&[Option<f64>]>) -> Option<Vec<bool>> {
+fn dates_shown(look: &ChartLook, dates: &[Option<f64>], system: DateSystem) -> Option<Vec<bool>> {
     let x = &look.groups.iter().find(|g| g.kind != ChartKind::Scatter)?.x;
     if x.min.is_none() && x.max.is_none() {
         return None;
     }
-    let inside = |d: &Option<f64>| d.is_none_or(|d| x.min.is_none_or(|m| d >= m) && x.max.is_none_or(|m| d <= m));
-    let shown: Vec<bool> = dates?.iter().map(inside).collect();
+    // A limit takes in all of its day, month or year.
+    let base = date_axis::base_unit(x, dates);
+    let at = |d: f64| base.and_then(|b| date_axis::place(d, b, system)).unwrap_or(d);
+    let inside = |d: &Option<f64>| d.is_none_or(|d| x.min.is_none_or(|m| at(d) >= at(m)) && x.max.is_none_or(|m| at(d) <= at(m)));
+    let shown: Vec<bool> = dates.iter().map(inside).collect();
     (shown.contains(&false) && shown.contains(&true)).then_some(shown)
 }
 
@@ -340,6 +347,8 @@ impl SheetsView {
                 let mut categories = Vec::new();
                 let mut above = Vec::new();
                 let mut shown_dates = None;
+                let mut dated: Vec<Option<f64>> = Vec::new();
+                let mut date_code = None;
                 let series = c
                     .series
                     .iter()
@@ -369,9 +378,21 @@ impl SheetsView {
                             } else {
                                 categories = shown.unwrap_or(cats);
                             }
-                            shown_dates = look.filter(|_| !scatter).and_then(|l| dates_shown(l, xs.as_deref()));
+                            if !scatter && look.is_some() {
+                                // Rows without a date are left out of a date axis.
+                                let on_dates = ink.is_some_and(|s| look.is_some_and(|l| l.groups[s.group].x.dates.is_some()));
+                                let found =
+                                    if on_dates { ser.categories.as_deref().and_then(|f| ref_numbers(sheets, f)) } else { xs.clone() };
+                                dated = found.unwrap_or_default();
+                                date_code = format.map(str::to_string).or_else(|| {
+                                    let (sheet, cells) = ref_cells(sheets, ser.categories.as_deref()?)?;
+                                    Some(crate::format_of(doc, sheet, *cells.first()?).number_format.to_string())
+                                });
+                            }
+                            shown_dates = look.filter(|_| !scatter).and_then(|l| dates_shown(l, &dated, dates));
                             if let Some(shown) = &shown_dates {
                                 keep(&mut categories, shown);
+                                keep(&mut dated, shown);
                             }
                         }
                         let name = name.unwrap_or_else(|| format!("Series {}", i + 1));
@@ -393,7 +414,19 @@ impl SheetsView {
                         }
                         SeriesView { name, color: ser.color.as_deref().and_then(css), values, x: if scatter { xs } else { None }, look }
                     })
-                    .collect();
+                    .collect::<Vec<SeriesView>>();
+                let date_places = look.filter(|_| above.is_empty()).and_then(|l| {
+                    // Dots counted along the categories have no date to go by.
+                    let axis = &l.groups.iter().find(|g| g.kind != ChartKind::Scatter)?.x;
+                    let counted = l.groups.iter().any(|g| g.kind == ChartKind::Scatter && g.x.categories);
+                    let undated =
+                        |s: &SeriesView| s.values.iter().enumerate().any(|(i, v)| v.is_some() && dated.get(i).is_none_or(Option::is_none));
+                    if counted || series.iter().any(|s| s.x.is_none() && undated(s)) {
+                        return None;
+                    }
+                    let along = if c.kind == ChartKind::Bar { h } else { w };
+                    DatePlaces::new(axis, &dated, date_code.as_deref().unwrap_or(""), dates, along, c.kind == ChartKind::Bar)
+                });
                 ChartView {
                     kind: c.kind,
                     grouping: c.grouping,
@@ -412,6 +445,7 @@ impl SheetsView {
                     groups: look.map(|l| l.groups.clone()),
                     blanks: look.and_then(|l| l.blanks.clone()),
                     above,
+                    dates: date_places,
                     listed: look.and_then(|l| l.legend.clone()),
                 }
             })

@@ -89,4 +89,11 @@ try {
   await run({ cmd: 'setChart', index: 0, patch: { kind: 'bar', range: 'B2:B4' } })
   const labelY = (text) => chart.locator('text', { hasText: new RegExp(`^${text}$`) }).first().evaluate((el) => Number(el.getAttribute('y')))
   check('a bar chart lists its categories from the bottom up', await labelY('1') > await labelY('3'))
+
+  await open(page, resolve(import.meta.dirname, '../samples/S2-xlsx-date-axis.xlsx'))
+  await page.waitForFunction(() => window.__sheets?.sheets[0].name === 'Weights')
+  await chart.locator('text', { hasText: /^1 Jan 24$/ }).waitFor()
+  // Rows run from 2 December back to 1 January, with 14 days between the last two and 182 between the first.
+  const days = await chart.locator('circle').evaluateAll((els) => els.map((el) => Number(el.getAttribute('cx'))))
+  check('a date axis spaces points by their dates, from the earliest', days.length === 4 && Math.abs((days[3] - days[2]) / (days[1] - days[0]) - 182 / 14) < 0.1, JSON.stringify(days))
 } finally { await done(browser, logs) }
