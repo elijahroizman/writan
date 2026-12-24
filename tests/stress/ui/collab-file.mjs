@@ -45,12 +45,14 @@ await a.page.routeWebSocket((url) => url.href.startsWith(relay.url), (page) => {
 })
 
 const folders = () => (existsSync(join(dir, 'collab')) ? readdirSync(join(dir, 'collab')).filter((n) => n.startsWith('host-')) : [])
-/** The file's records after the first: `[length][checksum][JSON]`, as store.rs has them. */
+/** The file's records after the first: `[length][checksum][JSON]`, as store.rs has them. One still
+    being written is left out. */
 function records() {
   const log = readFileSync(join(dir, 'collab', folders()[0], 'log'))
   const all = []
   for (let at = 0; at + 8 <= log.length; ) {
     const end = at + 8 + log.readUInt32BE(at)
+    if (end > log.length) break
     if (at > 0) all.push(JSON.parse(log.toString('utf8', at + 8, end)))
     at = end
   }
