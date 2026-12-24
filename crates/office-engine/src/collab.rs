@@ -552,6 +552,8 @@ fn apply_over<V: Shared>(
     if !apart {
         let mut back = Vec::new();
         for (u, later) in undos {
+            // Nothing is left from the one before, which was made after it.
+            v.take_extra(&Value::Null);
             let later: Vec<(bool, &V::Step)> = later.iter().map(|s| (false, *s)).collect();
             // Each on its own: what someone has changed since stays as they made it.
             for s in u.iter().rev() {
