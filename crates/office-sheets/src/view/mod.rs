@@ -8,6 +8,7 @@ mod autofill;
 mod charts;
 mod collab;
 mod commands;
+mod date_axis;
 mod fills;
 pub(crate) mod filter;
 mod freeze;

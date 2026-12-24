@@ -539,3 +539,28 @@ fn charts_in_a_group_each_show_and_move_together() {
     assert_eq!(v.charts(0)[0].kind, ChartKind::Line);
     near(v.charts(0)[0].x, moved[1].x);
 }
+
+#[test]
+fn a_date_axis_from_a_file_spaces_points_by_date() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    // Newest first, and a row for a date still to come.
+    for (at, text) in ["Day", "3/1/2024", "1/8/2024", "1/1/2024"].iter().enumerate() {
+        v.set_input(0, CellRef::new(at as u32, 0), text);
+        v.set_input(0, CellRef::new(at as u32, 1), ["Sales", "3", "2", "1"][at]);
+    }
+    v.add_chart(0, range("A1:B4"), ChartKind::Line).unwrap();
+    let bytes = v.save().unwrap();
+    let name = "xl/charts/chart1.xml";
+    let xml = part(&bytes, name).unwrap().replace("c:catAx>", "c:dateAx>").replace("$4</c:f>", "$5</c:f>");
+    assert!(xml.contains("<c:dateAx>") && xml.contains("$A$5"), "{xml}");
+    let mut pkg = Package::read(&bytes).unwrap();
+    pkg.replace(name, xml.into_bytes()).unwrap();
+
+    let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
+    let dates = v.charts(0)[0].dates.clone().unwrap();
+    assert_eq!((dates.at, dates.places), (vec![Some(60.0), Some(7.0), Some(0.0), None], 61.0));
+    assert_eq!(dates.labels[0], (0.0, v.charts(0)[0].categories[2].clone()));
+    // A value without a date has no place on it, so the points go back to being evenly apart.
+    v.set_input(0, CellRef::new(4, 1), "4");
+    assert!(v.charts(0)[0].dates.is_none());
+}
