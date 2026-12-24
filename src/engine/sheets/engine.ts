@@ -399,6 +399,8 @@ export interface ChartView {
   blanks?: 'gap' | 'zero' | 'span'
   /** The level over the categories: a name, and the first and last place it covers. */
   above?: [string, number, number][]
+  /** On a date axis: each category's place, how many places there are, and the labels at theirs. */
+  dates?: { at: (number | null)[]; places: number; labels: [number, string][] }
   /** The series the legend lists, in its order. Without it, all of them. */
   listed?: number[]
 }

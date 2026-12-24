@@ -428,7 +428,12 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
   const far = labelled.find((s) => s.look.far && s !== near)
   const widest = (s: (Scale & { percent: boolean; look: ChartAxis }) | undefined) => (s ? Math.max(...s.ticks.map((t) => textWidth(shownOn(s.look, s.percent)(t)))) + 6 : 0)
   const catAxis = (flat[0] ?? first).x
-  const catW = horizontal && !catAxis.hidden ? Math.min(Math.max(...catLabels.map((c) => textWidth(c)), 10), (box.right - box.left) * 0.3) + 6 : 0
+  // On a date axis points are at their dates, in that order, and its labels are at theirs.
+  const dates = chart.dates
+  const places = dates?.places ?? n
+  const placed = dates ? dates.at.flatMap((p, i) => (p === null ? [] : [i])).sort((a, b) => dates.at[a]! - dates.at[b]!) : Array.from({ length: n }, (_, i) => i)
+  const named: [number, string][] = dates?.labels ?? catLabels.map((c, i) => [i, c])
+  const catW = horizontal && !catAxis.hidden ? Math.min(Math.max(...named.map(([, c]) => textWidth(c)), 10), (box.right - box.left) * 0.3) + 6 : 0
   const sideW = horizontal ? catW : widest(near)
   const above = horizontal || catAxis.hidden ? [] : (chart.above ?? [])
   const under = horizontal ? (labelled.length ? FONT + 6 : 0) : FONT + 8 + (above.length ? FONT + 4 : 0)
@@ -468,26 +473,28 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
     }
   }
   // Excel lists a bar chart's categories from the bottom up.
-  const band = (horizontal ? h : w) / Math.max(1, n)
-  const between = !flat.length || n < 2 || flat.some((g) => g.kind === 'column' || g.kind === 'bar' || g.between)
-  const catPos = (i: number) => {
-    const t = between ? (i + 0.5) / n : i / (n - 1)
+  const band = (horizontal ? h : w) / Math.max(1, places)
+  const between = !flat.length || places < 2 || flat.some((g) => g.kind === 'column' || g.kind === 'bar' || g.between)
+  const along = (place: number) => {
+    const t = between ? (place + 0.5) / places : place / (places - 1)
     return horizontal ? (catAxis.reversed ? top + t * h : bottom - t * h) : catAxis.reversed ? right - t * w : left + t * w
   }
+  const catPos = (i: number) => along(dates ? (dates.at[i] ?? 0) : i)
   if (flat.length && !catAxis.hidden) {
     // Category labels, skipping some when they'd overlap.
-    const each = horizontal ? FONT + 2 : Math.max(...catLabels.map((c) => Math.min(textWidth(c), 120))) + 8
-    const step = everyFit(n, each, n * band)
-    catLabels.forEach((c, i) => {
+    const each = horizontal ? FONT + 2 : Math.max(...named.map(([, c]) => Math.min(textWidth(c), 120))) + 8
+    const apart = named.length > 1 ? ((named[named.length - 1][0] - named[0][0]) / (named.length - 1)) * band : w
+    const step = everyFit(named.length, each, named.length * apart)
+    named.forEach(([place, c], i) => {
       if (i % step) return
       els.push(
         horizontal ? (
-          <text key={`c${i}`} x={left - 6} y={catPos(i) + 4} textAnchor="end" fill={inks.muted}>
+          <text key={`c${i}`} x={left - 6} y={along(place) + 4} textAnchor="end" fill={inks.muted}>
             {clip(c, catW - 6)}
           </text>
         ) : (
-          <text key={`c${i}`} x={catPos(i)} y={bottom + FONT + 6} textAnchor="middle" fill={inks.muted}>
-            {clip(c, band * step - 4)}
+          <text key={`c${i}`} x={along(place)} y={bottom + FONT + 6} textAnchor="middle" fill={inks.muted}>
+            {clip(c, apart * step - 4)}
           </text>
         ),
       )
@@ -573,7 +580,7 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
       const thick = Math.max(1, band / (1 + (count - 1) * apart + (g.gap ?? 150) / 100))
       const all = thick * (1 + (count - 1) * apart)
       g.series.forEach((s, si) => {
-        for (let i = 0; i < n; i++) {
+        for (const i of placed) {
           const v = s.tops[i]
           if (v == null) continue
           const a = inPlot(valuePos(g.stacked ? s.base[i] : zero))
@@ -611,14 +618,14 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
         if (!present(v) || !present(across)) return null
         return [g.kind === 'scatter' ? left + x!.at(across) * w : catPos(i), valuePos(v)]
       }
-      const length = g.kind === 'scatter' ? s.values.length : n
+      const order = g.kind === 'scatter' ? s.values.keys() : placed
       const stroke = { stroke: line ?? color, strokeWidth: s.look?.width ?? 2, strokeDasharray: dashes(s.look?.dash, s.look?.width ?? 2).join(' ') || undefined, strokeLinejoin: 'round' as const }
       // Lines break where there's no value, unless the file joins over them.
       const points: { p: Point; i: number }[] = []
       let d = ''
       let last: Point | null = null
       let end: Point | null = null
-      for (let i = 0; i < length; i++) {
+      for (const i of order) {
         const p = at(i)
         const piece = last && p && inside(last, p, [left, top, right, bottom])
         if (piece) {
@@ -650,7 +657,12 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
   marks.push(horizontal ? <line key="axis" x1={left + zero * w} x2={left + zero * w} y1={top} y2={bottom} stroke={inks.axis} /> : <line key="axis" x1={left} x2={right} y1={bottom - zero * h} y2={bottom - zero * h} stroke={inks.axis} />)
   // Hover bands, one per category.
   if (flat.some((g) => g.kind === 'line' || g.kind === 'area'))
-    for (let i = 0; i < n; i++) marks.push(<rect key={`h${i}`} x={catPos(i) - band / 2} y={top} width={band} height={h} fill="transparent" onMouseMove={(e) => show(e, tipFor(i))} onMouseLeave={hide} />)
+    placed.forEach((i, at) => {
+      // Between dates, the nearest one's.
+      const edge = (next: number | undefined, side: number) => (next === undefined ? catPos(i) + side * (catAxis.reversed ? -band : band) / 2 : (catPos(i) + catPos(next)) / 2)
+      const [a, b] = [edge(placed[at - 1], -1), edge(placed[at + 1], 1)]
+      marks.push(<rect key={`h${i}`} x={Math.min(a, b)} y={top} width={Math.abs(b - a)} height={h} fill="transparent" onMouseMove={(e) => show(e, tipFor(i))} onMouseLeave={hide} />)
+    })
   for (const g of dots) {
     const x = xScales.get(g.x.id)!
     const y = scales.get(g.y.id)!
