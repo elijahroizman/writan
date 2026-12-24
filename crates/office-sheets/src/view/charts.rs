@@ -536,13 +536,14 @@ impl SheetsView {
                 let first = (0..count).filter(named).find(|&i| on(i, main)).or_else(|| (0..count).find(named));
                 let mut sets = vec![first.map_or_else(Categories::default, |i| read(i, main))];
                 // A deleted axis leaves its groups on the first one's scale.
-                let follows = |x: &AxisLook| x.deleted && main.is_some_and(|m| m.dates.is_some());
+                let mut seen: Vec<&str> = Vec::new();
                 for i in (0..count).filter(|&i| look.is_some() && !is_scatter(i) && !on(i, main) && named(&i)) {
-                    let Some(x) = group_of(i).map(|g| &g.x) else { continue };
-                    let rules = if follows(x) { main } else { Some(x) };
-                    let read_already = sets[1..].iter().any(|s| s.axis.is_some_and(|a| a.id == x.id));
+                    // An axis has its first series' categories.
+                    let Some(x) = group_of(i).map(|g| &g.x).filter(|x| !seen.contains(&x.id.as_str())) else { continue };
+                    seen.push(&x.id);
+                    let rules = if x.deleted { main } else { Some(x) };
                     let same = first.is_some_and(|f| c.series[f].categories.is_some() && c.series[f].categories == c.series[i].categories);
-                    if rules.is_none_or(|r| r.dates.is_none()) || read_already || same {
+                    if rules.is_none_or(|r| r.dates.is_none()) || same {
                         continue;
                     }
                     let own = read(i, rules);
@@ -557,7 +558,7 @@ impl SheetsView {
                 // Each scale has the dates of all the groups on it.
                 let mut scales: Vec<(Option<&AxisLook>, Vec<usize>)> = vec![(main, vec![0])];
                 for (at, x) in sets.iter().enumerate().skip(1).filter_map(|(at, s)| Some((at, s.axis?))) {
-                    if follows(x) {
+                    if x.deleted {
                         scales[0].1.push(at);
                     } else {
                         scales.push((Some(x), vec![at]));

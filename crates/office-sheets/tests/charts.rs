@@ -897,6 +897,15 @@ fn a_second_group_is_at_its_own_dates() {
     let c = v.charts(0).remove(0);
     assert!(c.dates.is_none() && c.own_dates.is_empty());
 
+    // An axis goes by its first series, and over names in place of dates a deleted one goes by rows.
+    let two = weekly(&own);
+    let (at, end) = (two.rfind("<c:ser>").unwrap(), two.rfind("</c:ser>").unwrap() + "</c:ser>".len());
+    let first = two[at..end].replace("$D$2:$D$6", "$A$2:$A$4").replace("$C$2:$C$6", "$C$2:$C$4");
+    let c = open(format!("{}{first}{}", &two[..at], &two[at..])).charts(0).remove(0);
+    assert_eq!((c.series.len(), c.own_dates.len()), (3, 0));
+    let c = open(weekly(&gone).replacen("<c:dateAx>", "<c:catAx>", 1).replacen("</c:dateAx>", "</c:catAx>", 1)).charts(0).remove(0);
+    assert!(c.dates.is_none() && c.own_dates.is_empty());
+
     // The same dates, on either axis, are drawn as one set.
     for axis in [&own, &gone] {
         let c = open(with_a_line(&dated, axis)).charts(0).remove(0);

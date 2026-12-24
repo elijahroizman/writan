@@ -104,8 +104,9 @@ const isLines = (c: ChartView, look: SeriesInk) => ['line', 'scatter'].includes(
 function seriesColor(c: ChartView, i: number) {
   const s = c.series[i]
   const look = s?.look
-  // Columns without a fill are seen by their outline.
-  const own = (look && isLines(c, look) ? [look.line, look.markerFill, look.fill] : look?.fill === 'none' ? [look.line] : [look?.fill]).find((ink) => ink && ink !== 'none')
+  // Columns are seen by their outline only without a fill: with none in the file, theirs is the theme's.
+  const plain = look && !look.fill && c.groups?.[look.group]?.kind !== 'other'
+  const own = (look && isLines(c, look) ? [look.line, look.markerFill, look.fill] : plain ? [] : [look?.fill, look?.line]).find((ink) => ink && ink !== 'none')
   return own ?? (look ? undefined : s?.color) ?? c.palette[(look?.index ?? i) % c.palette.length] ?? '#4472C4'
 }
 
@@ -505,7 +506,7 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
   }
   // Excel lists a bar chart's categories from the bottom up.
   // A deleted axis leaves its groups on the first one's scale.
-  const scaleFor = (a: Along) => (a.look.deleted && chart.dates ? base : a)
+  const scaleFor = (a: Along) => (a.look.deleted ? base : a)
   const laid = (a: Along) => {
     const { dates, places } = a
     const { look } = scaleFor(a)
