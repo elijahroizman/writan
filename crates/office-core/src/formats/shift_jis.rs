@@ -18,9 +18,10 @@ fn row(lead: u8) -> Option<usize> {
     } as usize)
 }
 
-/// The private-use characters of the bytes that aren't Shift-JIS: this and the byte. The table
-/// and the codes for people's own characters (U+E000 to U+E757) don't use them.
-const STRAY: u32 = 0xF700;
+/// The private-use characters of codes there's no other way to write back: this and the code. It's
+/// either one Windows doesn't write its character with, for [`plain`] to turn into that, or a byte
+/// that isn't Shift-JIS and a zero. All are past the ones icon fonts use.
+const RAW: u32 = 0xF0000;
 
 fn column(trail: u8) -> Option<usize> {
     match trail {
@@ -39,6 +40,10 @@ fn pair(lead: u8, trail: u8) -> Option<char> {
     char::from_u32(u16::from_le_bytes([TABLE[at], TABLE[at + 1]]) as u32).filter(|&c| c != '\0')
 }
 
+fn raw(code: u16) -> char {
+    char::from_u32(RAW + code as u32).unwrap_or_default()
+}
+
 /// The character that starts at `at`, and how many bytes it takes.
 fn char_at(bytes: &[u8], at: usize) -> (char, usize) {
     match bytes[at] {
@@ -46,45 +51,54 @@ fn char_at(bytes: &[u8], at: usize) -> (char, usize) {
         b @ 0xA1..=0xDF => (char::from_u32(0xFF61 + (b as u32 - 0xA1)).unwrap_or_default(), 1),
         b => match bytes.get(at + 1).and_then(|&trail| pair(b, trail)) {
             Some(c) => (c, 2),
-            None => (char::from_u32(STRAY + b as u32).unwrap_or_default(), 1),
+            None => (raw(u16::from_be_bytes([b, 0])), 1),
         },
     }
 }
 
-/// Reads Shift-JIS. Some characters have two or three codes, of which Windows writes one: those
-/// the file wrote with another come second, for [`Codes`] to write them the same way.
-pub fn decode(bytes: &[u8]) -> (String, Vec<(char, u16)>) {
+/// Reads Shift-JIS. Some characters have two or three codes, of which Windows writes one: the
+/// others are left for [`plain`], and whether there are any comes second.
+pub fn decode(bytes: &[u8]) -> (String, bool) {
     let mut text = String::with_capacity(bytes.len() + bytes.len() / 4);
-    let mut others: Vec<(char, u16)> = Vec::new();
+    let mut others = false;
     let mut codes = None;
     let mut at = 0;
     while at < bytes.len() {
-        let plain = bytes[at..].iter().position(|b| !b.is_ascii()).unwrap_or(bytes.len() - at);
-        text.push_str(std::str::from_utf8(&bytes[at..at + plain]).unwrap_or_default());
-        at += plain;
+        let ascii = bytes[at..].iter().position(|b| !b.is_ascii()).unwrap_or(bytes.len() - at);
+        text.push_str(std::str::from_utf8(&bytes[at..at + ascii]).unwrap_or_default());
+        at += ascii;
         if at == bytes.len() {
             break;
         }
-        let (c, len) = char_at(bytes, at);
-        text.push(c);
+        let (mut c, len) = char_at(bytes, at);
         // The rows that hold characters other rows have too.
         if len == 2 && matches!(bytes[at], 0x87 | 0xED | 0xEE | 0xFA) {
             let code = u16::from_be_bytes([bytes[at], bytes[at + 1]]);
-            if codes.get_or_insert_with(|| Codes::new(&[])).of(c) != Some(code) && !others.contains(&(c, code)) {
-                others.push((c, code));
+            if codes.get_or_insert_with(Codes::new).of(c) != Some(code) {
+                (c, others) = (raw(code), true);
             }
         }
+        text.push(c);
         at += len;
     }
     (text, others)
+}
+
+/// The text with the characters it's meant to show, when [`decode`] left codes in it.
+pub fn plain(text: &str) -> Option<String> {
+    let shown = |c: char| {
+        let [lead, trail] = u16::try_from((c as u32).checked_sub(RAW)?).ok()?.to_be_bytes();
+        pair(lead, trail)
+    };
+    text.contains(|c| shown(c).is_some()).then(|| text.chars().map(|c| shown(c).unwrap_or(c)).collect())
 }
 
 /// The codes characters are written with.
 pub struct Codes(Vec<u16>);
 
 impl Codes {
-    /// Windows' codes, but for `others` (see [`decode`]).
-    pub fn new(others: &[(char, u16)]) -> Codes {
+    /// Windows' codes.
+    pub fn new() -> Codes {
         let mut codes = vec![0u16; 0x10000];
         // Of a character's codes Windows writes the first, with rows ED and EE after the rest.
         let leads = (0x81..=0x9F).chain(0xE0..=0xEC).chain(0xFA..=0xFC).chain(0xED..=0xEE);
@@ -102,9 +116,6 @@ impl Codes {
         for (typed, same) in [('〜', '～'), ('−', '－'), ('‖', '∥'), ('—', '―'), ('¢', '￠'), ('£', '￡'), ('¬', '￢')] {
             codes[typed as usize] = codes[same as usize];
         }
-        for &(c, code) in others {
-            codes[c as usize & 0xFFFF] = code;
-        }
         Codes(codes)
     }
 
@@ -117,7 +128,10 @@ impl Codes {
                 let (lead, column) = ((n - 0xE000) / 188 + 0xF0, (n - 0xE000) % 188);
                 Some((lead << 8 | (column + if column < 63 { 0x40 } else { 0x41 })) as u16)
             }
-            n @ 0xF780..=0xF7FF => Some((n - STRAY) as u16),
+            n @ RAW..=0xFFFFF => match ((n - RAW) as u16).to_be_bytes() {
+                [byte @ 0x80..=0xFF, 0] => Some(byte as u16),
+                [lead, trail] => pair(lead, trail).map(|_| (n - RAW) as u16),
+            },
             n => self.0.get(n as usize).copied().filter(|&code| code != 0),
         }
     }
@@ -157,36 +171,39 @@ pub fn detect(bytes: &[u8]) -> bool {
         }
         let trail = bytes[at - 1];
         whole |= edge(before.as_ref());
-        // One such byte between letters is a letter or an apostrophe, whatever the encoding. Two
-        // quotes, bullets or dashes can stand together.
+        // One such byte between letters is a letter or an apostrophe, whatever the encoding.
         let in_word = trail.is_ascii_alphabetic()
             && before.is_some_and(|b| b.is_ascii_alphabetic())
             && !after
             && !(whole && !matches!(lead, 0x95..=0x97));
-        if in_word || (matches!(lead, 0x91..=0x97) && matches!(trail, 0x91..=0x97)) {
+        // Two quotes, bullets, dashes or ‰ can stand together, and `|` can come after any of them.
+        let in_row = matches!(lead, 0x89 | 0x91..=0x97) && matches!(trail, 0x91..=0x97);
+        if in_word || in_row || (trail == b'|' && lead >= 0x84) {
             western += 1;
             (after, unsure, whole) = (false, 0, false);
             continue;
         }
-        let letter = trail.is_ascii_alphabetic() || trail >= 0xC0;
+        let latin = trail.is_ascii_alphabetic() || trail >= 0xC0;
+        // Those, and Š, Œ, Ž, š, œ, ž and Ÿ.
+        let letter = latin || matches!(trail, 0x8A | 0x8C | 0x8E | 0x9A | 0x9C | 0x9E | 0x9F);
         let common = lead <= 0x97 || (lead == 0x98 && trail < 0x9F);
         whole &= common;
         let sure = match lead {
             // Š, Œ and Ž, and „ before a letter.
-            0x84 | 0x8A | 0x8C | 0x8E => !letter,
-            // An opening quote doesn't follow a digit, and `|` can come after any of them.
-            0x91 | 0x93 => trail != b'|' && (!letter || before.is_some_and(|b| b.is_ascii_digit())),
-            0x92 => trail != b'|' && !letter,
+            0x84 | 0x8A | 0x8C | 0x8E => !latin,
+            // An opening quote doesn't follow a digit. It can be before a letter, `¡` or `¿`.
+            0x91 | 0x93 => !(letter || matches!(trail, 0xA1 | 0xBF)) || before.is_some_and(|b| b.is_ascii_digit()),
+            0x92 => !letter,
             // A closing quote is before a space or the like, or a letter in `2”x4”`. But `1”N` is
             // 1年, the first year.
-            0x94 => trail == b'N' || !(trail.is_ascii_alphabetic() || trail == b'|'),
-            // Bullets and dashes.
-            0x95..=0x97 => !trail.is_ascii() && !letter,
+            0x94 => trail == b'N' || !trail.is_ascii_alphabetic(),
+            // Bullets and dashes can be before most things, as in `£5–£10` and `—¿Qué?`.
+            0x95..=0x97 => !letter && (0x80..0xA0).contains(&trail),
             // Kanji past the common ones are rare enough that `é` and `n` are likelier.
             _ => common,
         };
         // A whole field of them, such as 男, isn't accented letters or quotes and a letter each.
-        let field = whole && trail != b'|' && edge(bytes.get(at)) && (unsure > 0 || !matches!(lead, 0x95..=0x97));
+        let field = whole && edge(bytes.get(at)) && (unsure > 0 || !matches!(lead, 0x95..=0x97));
         if sure || field || after {
             japanese += 1 + unsure;
             western -= unsure;
@@ -203,35 +220,38 @@ pub fn detect(bytes: &[u8]) -> bool {
 mod tests {
     use super::*;
 
-    fn encode(text: &str, others: &[(char, u16)]) -> Vec<u8> {
-        let codes = Codes::new(others);
+    fn encode(text: &str) -> Vec<u8> {
+        let codes = Codes::new();
         text.chars().map(|c| codes.of(c).unwrap()).flat_map(|c| if c < 0x100 { vec![c as u8] } else { c.to_be_bytes().to_vec() }).collect()
     }
 
     #[test]
     fn any_bytes_write_back_as_they_were() {
+        let mut bytes = Vec::new();
         for lead in 0x80..=0xFF {
-            let bytes: Vec<u8> = (0..=0xFF).flat_map(|trail| [lead, trail, b',', lead, lead, trail, b'\n']).chain([lead]).collect();
-            let (text, others) = decode(&bytes);
-            assert_eq!(encode(&text, &others), bytes, "{lead:X}");
+            for trail in 0..=0xFF {
+                bytes.extend([lead, trail, b',', lead, lead, trail, b'\n']);
+            }
         }
+        bytes.push(0x81);
+        assert_eq!(encode(&decode(&bytes).0), bytes);
     }
 
     #[test]
     fn characters_with_two_codes_are_written_as_windows_does() {
-        // ∩, Ⅰ, ㈱ and 髙: the code Windows writes, then the others.
-        for codes in [&[0x81BF, 0x879B][..], &[0x8754, 0xFA4A], &[0x878A, 0xFA58], &[0xFBFC, 0xEEE0]] {
-            let read = |code: u16| decode(&code.to_be_bytes());
-            let (text, others) = read(codes[0]);
-            assert!(others.is_empty(), "{text}");
-            for &code in &codes[1..] {
-                assert_eq!(read(code), (text.clone(), vec![(text.chars().next().unwrap(), code)]));
-            }
+        // ∩, Ⅰ, ㈱ and 髙: the code Windows writes, then another.
+        for (shown, code, other) in [("∩", 0x81BFu16, 0x879Bu16), ("Ⅰ", 0x8754, 0xFA4A), ("㈱", 0x878A, 0xFA58), ("髙", 0xFBFC, 0xEEE0)]
+        {
+            assert_eq!(decode(&code.to_be_bytes()), (shown.into(), false));
+            let (text, others) = decode(&other.to_be_bytes());
+            assert_eq!((plain(&text).as_deref(), others), (Some(shown), true));
+            assert_eq!(encode(shown), code.to_be_bytes());
         }
         // What a Mac types for the same characters.
-        assert_eq!(encode("〜−", &[]), b"\x81\x60\x81\x7C");
-        assert_eq!(Codes::new(&[]).of('é'), None);
-        assert_eq!(Codes::new(&[]).of('😀'), None);
+        assert_eq!(encode("〜−"), b"\x81\x60\x81\x7C");
+        assert_eq!(Codes::new().of('é'), None);
+        assert_eq!(Codes::new().of('😀'), None);
+        assert_eq!(Codes::new().of('\u{F0080}'), None, "an icon");
     }
 
     #[test]
@@ -244,7 +264,7 @@ mod tests {
             "コスト,データ\n",
             "はい,いいえ\n",
         ] {
-            let bytes = encode(text, &[]);
+            let bytes = encode(text);
             assert!(detect(&bytes), "{text}");
             // A character cut in half, as programs with fixed field lengths leave, changes nothing.
             assert!(detect(&[&bytes.repeat(20)[..], b"\x93,1\n"].concat()), "{text}");
@@ -261,10 +281,12 @@ mod tests {
             b"\xB1\xB2\xB3,\xC4\xD6\xDC\n",
             b"caf\xE9,Stra\xDFe\n",
             b"\x80 5,\x80 6\n",
+            b"Socks,\xA320\x96\xA350\nShirt,\xA350\x96\xA3100\n", // £20–£50
+            b"\x97\xA1Hola!\n\x97\xBFQui\xE9n?\n",                // —¡Hola!
         ] {
             assert!(!detect(western), "{}", String::from_utf8_lossy(western));
         }
         // One Japanese name doesn't make a Western file Japanese.
-        assert!(!detect(&[&b"it\x92s,caf\xE9\n".repeat(10)[..], &encode("東京,大阪\n", &[])].concat()));
+        assert!(!detect(&[&b"it\x92s,caf\xE9\n".repeat(10)[..], &encode("東京,大阪\n")].concat()));
     }
 }
