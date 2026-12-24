@@ -186,7 +186,7 @@ try {
     await open(page, await rewritten(
       'xl/charts/chart1.xml',
       [/(<c:ser><c:idx val="1".*?<\/c:ser>)(.*?)<\/c:barChart>/, (_, series, rest) => `${rest}</c:barChart>${open_}${(names ? series.replace('$A$2:$A$4', '$D$2:$D$3').replace('$C$2:$C$4', '$C$2:$C$3') : series).replace(/<c:invertIfNegative.*?>/, '')}${bar ? '' : '<c:marker val="1"/>'}<c:axId val="3"/><c:axId val="4"/>${close}`],
-      ['</c:plotArea>', `<c:valAx><c:axId val="4"/><c:scaling/><c:delete val="0"/><c:axPos val="${bar ? 't' : 'r'}"/><c:crossAx val="3"/></c:valAx><c:catAx><c:axId val="3"/><c:scaling/><c:delete val="${names ? 0 : 1}"/><c:axPos val="${bar ? 'r' : 't'}"/><c:crossAx val="4"/></c:catAx></c:plotArea>`],
+      ['</c:plotArea>', `<c:valAx><c:axId val="4"/><c:scaling/><c:delete val="0"/><c:axPos val="${bar ? 't' : 'r'}"/>${bar ? '<c:tickLblPos val="low"/>' : ''}<c:crossAx val="3"/></c:valAx><c:catAx><c:axId val="3"/><c:scaling/><c:delete val="${names ? 0 : 1}"/><c:axPos val="${bar ? 'r' : 't'}"/><c:crossAx val="4"/></c:catAx></c:plotArea>`],
     ))
     await page.waitForFunction((n) => window.__sheets.chartsOf(0)[0]?.groups?.length === 2 && !!window.__sheets.chartsOf(0)[0].ownCategories === n, names)
     await chart.locator('text', { hasText: /^Jan$/ }).waitFor()
@@ -196,5 +196,6 @@ try {
   const [firstDot, secondDot] = await chart.locator('circle').evaluateAll((els) => els.map((el) => Number(el.getAttribute('cx'))))
   check('a line over names of its own is spread over them, and they run along the top', near(firstDot, halves.First[0]) && near(secondDot, halves.Second[0]) && near(secondDot - firstDot, (halves.Mar[0] - halves.Jan[0]) * 0.75) && halves.First[1] < 40 && halves.Jan[1] > 200, JSON.stringify(halves))
   const bars = await second('bar', false)
+  // Its numbers are asked for at the bottom, where the first one's are.
   check('a second value axis of bars has its numbers along the top', bars['40'][1] > 200 && bars['8'][1] < 40, JSON.stringify(bars))
 } finally { await done(browser, logs) }
