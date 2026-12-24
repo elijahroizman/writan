@@ -421,8 +421,8 @@ export interface ChartView {
   /** The level over the categories: a name, and the first and last place it covers. */
   above?: [string, number, number][]
   dates?: ChartDates
-  /** The dates of the groups on a second category axis (`axis` is its id), when they aren't the first one's. */
-  ownDates?: { axis: string; categories: string[]; dates: ChartDates }[]
+  /** The categories of the groups on a second category axis (`axis` is its id), when they aren't the first one's. */
+  ownCategories?: { axis: string; categories: string[]; dates?: ChartDates }[]
   /** The series the legend lists, in its order. Without it, all of them. */
   listed?: number[]
 }

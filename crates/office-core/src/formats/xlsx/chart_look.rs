@@ -34,11 +34,18 @@ pub(super) fn read_look(root: &Element) -> Option<ChartLook> {
             let order = val(s, "order").and_then(|v| v.parse().ok()).unwrap_or(series.len() as u32);
             series.push((order, read_series_look(s, g, look.groups.len())));
         }
+        let (across, mut up) = (x.map(read_axis).unwrap_or_default(), y.map(read_axis).unwrap_or_default());
+        // Numbers can be at an end of the other axis, whichever way that runs, and not beside their own.
+        match y.and_then(|a| val(a, "tickLblPos")) {
+            Some("high") => up.far = !across.reversed,
+            Some("low") => up.far = across.reversed,
+            _ => {}
+        }
         look.groups.push(GroupLook {
             kind,
             grouping,
-            x: x.map(read_axis).unwrap_or_default(),
-            y: y.map(read_axis).unwrap_or_default(),
+            x: across,
+            y: up,
             gap: number(g, "gapWidth").map(|v| v.clamp(0.0, 500.0)),
             overlap: number(g, "overlap").map(|v| v.clamp(-100.0, 100.0)).unwrap_or(if grouping == ChartGrouping::Standard {
                 0.0

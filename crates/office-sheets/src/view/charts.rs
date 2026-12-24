@@ -55,9 +55,9 @@ pub struct ChartView {
     /// Where the categories are on a date axis.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dates: Option<DatePlaces>,
-    /// The groups with dates of their own, which aren't at the chart's.
+    /// The categories of the groups with their own, which aren't at the chart's.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub own_dates: Vec<OwnDates>,
+    pub own_categories: Vec<OwnCategories>,
     /// What an empty cell is in a line, when the file says: `gap`, `zero` or `span`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blanks: Option<String>,
@@ -66,13 +66,15 @@ pub struct ChartView {
     pub listed: Option<Vec<usize>>,
 }
 
-/// The dates of the groups on a second category axis, when they aren't the first one's.
+/// The categories of the groups on a second category axis, when they aren't the first one's.
 #[derive(Clone, Debug, Serialize)]
-pub struct OwnDates {
+pub struct OwnCategories {
     /// The [`AxisLook::id`] of those groups' category axis.
     pub axis: String,
     pub categories: Vec<String>,
-    pub dates: DatePlaces,
+    /// Where they are on a date axis. Without it, they're evenly apart.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dates: Option<DatePlaces>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -528,7 +530,7 @@ impl SheetsView {
                     }
                     out
                 };
-                // The first group's are the chart's. One on a second axis may have dates of its own.
+                // The first group's are the chart's. One on a second axis may have its own.
                 let main = look.and_then(|l| l.groups.iter().find(|g| g.kind != ChartKind::Scatter)).map(|g| &g.x);
                 let named = |i: &usize| (!is_scatter(*i) || c.kind == ChartKind::Scatter) && !data[*i].cat_text.is_empty();
                 let on = |i: usize, x: Option<&AxisLook>| group_of(i).zip(x).is_none_or(|(g, x)| g.x.id == x.id);
@@ -537,17 +539,23 @@ impl SheetsView {
                 let mut sets = vec![first.map_or_else(Categories::default, |i| read(i, main))];
                 // A deleted axis leaves its groups on the first one's scale.
                 let mut seen: Vec<&str> = Vec::new();
-                for i in (0..count).filter(|&i| look.is_some() && !is_scatter(i) && !on(i, main) && named(&i)) {
+                // Dots counted along the categories have no date to go by, and count the first group's.
+                let counted = look.is_some_and(|l| l.groups.iter().any(|g| g.kind == ChartKind::Scatter && g.x.categories));
+                for i in (0..count).filter(|&i| look.is_some() && !counted && !is_scatter(i) && !on(i, main) && named(&i)) {
                     // An axis has its first series' categories.
                     let Some(x) = group_of(i).map(|g| &g.x).filter(|x| !seen.contains(&x.id.as_str())) else { continue };
                     seen.push(&x.id);
                     let rules = if x.deleted { main } else { Some(x) };
                     let same = first.is_some_and(|f| c.series[f].categories.is_some() && c.series[f].categories == c.series[i].categories);
-                    if rules.is_none_or(|r| r.dates.is_none()) || same {
+                    if same || x.deleted && rules.is_none_or(|r| r.dates.is_none()) {
                         continue;
                     }
                     let own = read(i, rules);
-                    if own.above.is_empty() && own.dated != sets[0].dated && own.dated.iter().any(Option::is_some) {
+                    let dated = own.above.is_empty() && own.dated.iter().any(Option::is_some);
+                    let on_dates = dated && rules.is_some_and(|r| r.dates.is_some());
+                    // The same names can be of other dates, and the same dates can be named another way.
+                    let same = dated && own.dated == sets[0].dated || !on_dates && own.names == sets[0].names;
+                    if !same && (on_dates || !x.deleted) {
                         sets.push(own);
                     }
                 }
@@ -625,14 +633,13 @@ impl SheetsView {
                         set.above = above.map(|(name, from, to)| (name, place(from), place(to))).filter(|a| a.1 < a.2).collect();
                     }
                 }
-                // Dots counted along the categories have no date to go by.
-                let counted = look.is_some_and(|l| l.groups.iter().any(|g| g.kind == ChartKind::Scatter && g.x.categories));
                 let lined = |at: usize| {
                     let (sets, series) = (&sets, &series);
                     (0..count).filter(move |&i| !is_scatter(i) && set_of(sets, i) == at).map(move |i| &series[i])
                 };
                 let mut places: Vec<Option<DatePlaces>> = sets.iter().map(|_| None).collect();
-                for (x, on) in scales.iter().filter(|_| look.is_some() && !counted && sets[0].above.is_empty()) {
+                let flat = |on: &[usize]| on.iter().all(|&at| sets[at].above.is_empty());
+                for (x, on) in scales.iter().filter(|(_, on)| look.is_some() && !counted && flat(on)) {
                     let Some(x) = x.filter(|_| on.iter().all(|&at| sets[at].has_dates_for(lined(at)))) else { continue };
                     let along = if c.kind == ChartKind::Bar { h } else { w };
                     let code = sets[on[0]].code.as_deref().unwrap_or("");
@@ -645,10 +652,6 @@ impl SheetsView {
                         places[set] = Some(DatePlaces { at: all.at[from..to].to_vec(), ..all.clone() });
                         from = to;
                     }
-                }
-                // Points that can't be at their own dates go by their rows, and so does the whole chart.
-                if places[1..].contains(&None) {
-                    places.fill(None);
                 }
                 ChartView {
                     kind: c.kind,
@@ -669,10 +672,13 @@ impl SheetsView {
                     blanks: look.and_then(|l| l.blanks.clone()),
                     above: std::mem::take(&mut sets[0].above),
                     dates: places[0].take(),
-                    own_dates: sets
+                    // Without places for its dates, a group on a deleted axis goes by the first one's rows.
+                    own_categories: sets
                         .into_iter()
                         .zip(places)
-                        .filter_map(|(s, dates)| Some(OwnDates { axis: s.axis?.id.clone(), categories: s.names, dates: dates? }))
+                        .skip(1)
+                        .filter_map(|(s, dates)| Some((s.axis.filter(|x| dates.is_some() || !x.deleted)?, s.names, dates)))
+                        .map(|(x, categories, dates)| OwnCategories { axis: x.id.clone(), categories, dates })
                         .collect(),
                     listed: c.listed(),
                 }
