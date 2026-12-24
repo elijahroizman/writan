@@ -1018,7 +1018,7 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
         heights.push(row_h);
     }
     row_cell_starts.push(cells.len());
-    let natural_heights = if spanning_cells.is_empty() { None } else { Some(heights.clone()) };
+    let mut natural_heights = if spanning_cells.is_empty() { None } else { Some(heights.clone()) };
     // A cell spanning rows that needs more room than they have stretches the last of them.
     for &ci in &spanning_cells {
         let cell = &cells[ci];
@@ -1041,6 +1041,10 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
         let across = (cell.width - cell.look.margins[1] - cell.look.margins[3]).max(1.0);
         let along = turned_length(ctx, cache, resolver, blocks, &container, have, across);
         heights[r1 - 1] += (along - have).max(0.0);
+        // (Its row stays that high when the table is cut.)
+        if let Some(natural) = natural_heights.as_mut().filter(|_| cell.row_span == 1) {
+            natural[r0] = heights[r0];
+        }
     }
     let mut rows = Vec::with_capacity(t.rows.len());
     let mut ry = 0.0;

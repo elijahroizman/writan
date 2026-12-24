@@ -402,12 +402,6 @@ impl TableBox {
             }
     }
 
-    /// How far down the lines of cell `i` go when its text is turned.
-    pub fn turned_end(&self, i: usize) -> Option<f64> {
-        let cell = &self.cells[i];
-        (cell.look.turn != 0).then(|| cell.y + cell.look.margins[0] + cell.turned_length())
-    }
-
     /// Whether row `r` is cut when it doesn't fit, rather than going on the next page whole.
     pub fn splits(&self, r: usize) -> bool {
         let row = &self.rows[r];
