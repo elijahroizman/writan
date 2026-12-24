@@ -1215,6 +1215,12 @@ impl SheetsView {
         let moves = self.moves(since);
         if matches!(past_all(&moves, made.clone()), CStep::RowOrigin { row: u32::MAX, .. }) {
             // Someone deleted it, which does as well where it's only hidden or shown, as a filter does.
+            // Rows that went in after that may be it, back.
+            let out = |by: &&Moved| matches!(by, Moved::Cells(s, _) if s.rows && s.n < 0);
+            let back = |by: &Moved| matches!(by, Moved::Cells(s, _) if s.rows && s.n > 0) || matches!(by, Moved::Unclear(_));
+            if moves.iter().skip_while(|by| !out(by)).any(back) {
+                return None;
+            }
             let was = self.was(&made, &moves, since, |s| is(self, s))?;
             let CStep::RowOrigin { before, after, .. } = to(self, was)? else { return None };
             let row = |o: &Option<Origin>| o.as_ref().and_then(Origin::get).cloned().unwrap_or_else(|| Element::new(ns::X, "row"));
@@ -5328,10 +5334,14 @@ mod tests {
     #[test]
     fn a_change_to_a_table_is_dropped_when_it_or_its_column_is_gone_or_someone_changed_it() {
         type Edit = fn(&mut SheetsView);
-        let first: [(&str, Edit); 4] = [
+        let first: [(&str, Edit); 5] = [
             ("the table is gone", |v| v.shift_rows(0, 2, -6)),
             ("the column is gone", |v| v.shift_cols(0, 3, -1)),
             ("the header is gone", |v| v.shift_rows(0, 2, -1)),
+            ("a row it hides went and came back", |v| {
+                v.shift_rows(0, 4, -1);
+                assert!(v.undo());
+            }),
             ("filtered too", |v| {
                 v.shift_rows(0, 0, 1);
                 v.set_filter(0, at("C4"), &["v10".to_string()], None).unwrap();
