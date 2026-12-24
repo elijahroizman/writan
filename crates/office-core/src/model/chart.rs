@@ -52,6 +52,13 @@ pub enum LegendPosition {
     Left,
 }
 
+impl LegendPosition {
+    /// Whether a legend there is one beside the chart, which lists a stack from the top down.
+    pub fn beside(at: Option<LegendPosition>) -> bool {
+        matches!(at, Some(LegendPosition::Right | LegendPosition::Left))
+    }
+}
+
 /// A corner of a chart: a cell and how far into it, in EMUs.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -191,8 +198,8 @@ pub struct ChartSource {
     pub within: Option<[f64; 4]>,
 }
 
-/// How a chart's part says to draw it, beyond what [`Chart`] holds. It's only drawn: a chart that
-/// changes is written without it, and drawn that way too.
+/// How a chart's part says to draw it, beyond what [`Chart`] holds. It's only drawn: a chart whose
+/// kind, series or colors change is written without it, and drawn that way too.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartLook {
@@ -338,6 +345,30 @@ pub struct SeriesLook {
     pub own_labels: Vec<(usize, Option<LabelLook>)>,
 }
 
+impl ChartLook {
+    /// Every series in the order a legend lists them: kind by kind, and `beside` the chart a stack's
+    /// from the top down.
+    pub fn legend_order(&self, beside: bool) -> Vec<usize> {
+        let depth = |k: ChartKind| match k {
+            ChartKind::Area => 0,
+            ChartKind::Column | ChartKind::Bar => 1,
+            ChartKind::Line => 2,
+            _ => 3,
+        };
+        let mut groups: Vec<_> = self.groups.iter().enumerate().collect();
+        groups.sort_by_key(|(_, g)| depth(g.kind));
+        let mut order = Vec::new();
+        for (i, g) in groups {
+            let mut own: Vec<usize> = (0..self.series.len()).filter(|&s| self.series[s].group == i).collect();
+            if beside && g.grouping != ChartGrouping::Standard && matches!(g.kind, ChartKind::Column | ChartKind::Area) {
+                own.reverse();
+            }
+            order.extend(own);
+        }
+        order
+    }
+}
+
 impl Chart {
     /// Whether it and `other` are in one group of shapes, so they move together.
     pub fn grouped_with(&self, other: &Chart) -> bool {
@@ -349,14 +380,42 @@ impl Chart {
         }
     }
 
-    /// How the file it came from draws it, while it's as it was read.
+    /// How the file it came from draws it, while its part is kept.
     pub fn look(&self) -> Option<&ChartLook> {
-        self.source
-            .as_ref()
-            .filter(|_| self.content_untouched() || self.only_refs_moved())?
-            .look
-            .as_deref()
-            .filter(|l| l.series.len() == self.series.len())
+        let source = self.source.as_ref().filter(|_| self.keeps_part())?;
+        source.look.as_deref().filter(|l| l.series.len() == self.series.len())
+    }
+
+    /// The series its legend lists, in its order, where the file says and the legend is now.
+    pub fn listed(&self) -> Option<Vec<usize>> {
+        let look = self.look()?;
+        let mut listed = look.legend.clone()?;
+        let read = self.source.as_ref()?.read_as.legend;
+        if LegendPosition::beside(read) != LegendPosition::beside(self.legend) {
+            let order = look.legend_order(LegendPosition::beside(self.legend));
+            listed = order.into_iter().filter(|s| listed.contains(s)).collect();
+        }
+        Some(listed)
+    }
+
+    /// Whether saving can keep its part and only change that part's references, titles and legend:
+    /// what it plots and how is as read, but for references that followed their cells.
+    pub fn keeps_part(&self) -> bool {
+        let Some(source) = &self.source else { return false };
+        let read = &source.read_as;
+        let followed = |was: Option<&str>, now: Option<&str>| match (was, now) {
+            (Some(was), Some(now)) => was == now || source.refs.iter().find(|(r, _)| r == was).is_some_and(|(_, n)| n == now),
+            (was, now) => was == now,
+        };
+        read.kind == self.kind
+            && read.grouping == self.grouping
+            && read.series.len() == self.series.len()
+            && read.series.iter().zip(&self.series).all(|(was, now)| {
+                followed(was.name_ref.as_deref(), now.name_ref.as_deref())
+                    && followed(was.categories.as_deref(), now.categories.as_deref())
+                    && followed(Some(&was.values), Some(&now.values))
+                    && (&was.name, &was.color, &was.cache) == (&now.name, &now.color, &now.cache)
+            })
     }
 
     /// Whether what it plots and how is as read (where it sits may have changed).
@@ -371,36 +430,6 @@ impl Chart {
                 && r.legend == self.legend
                 && r.series == self.series
         })
-    }
-
-    /// Whether it's as read but for references that followed their cells, so writing them into its
-    /// part keeps everything else there.
-    pub fn only_refs_moved(&self) -> bool {
-        let Some(source) = &self.source else { return false };
-        let read = &source.read_as;
-        let followed = |was: Option<&str>, now: Option<&str>| match (was, now) {
-            (Some(was), Some(now)) => was == now || source.refs.iter().find(|(r, _)| r == was).is_some_and(|(_, n)| n == now),
-            (was, now) => was == now,
-        };
-        if self.content_untouched() || source.refs.is_empty() || read.series.len() != self.series.len() {
-            return false;
-        }
-        let mut back = Chart { series: read.series.clone(), ..self.clone() };
-        for ((b, now), was) in back.series.iter_mut().zip(&self.series).zip(&read.series) {
-            if !followed(was.name_ref.as_deref(), now.name_ref.as_deref())
-                || !followed(was.categories.as_deref(), now.categories.as_deref())
-                || !followed(Some(&was.values), Some(&now.values))
-            {
-                return false;
-            }
-            *b = ChartSeries {
-                name_ref: was.name_ref.clone(),
-                categories: was.categories.clone(),
-                values: was.values.clone(),
-                ..now.clone()
-            };
-        }
-        back.content_untouched()
     }
 
     /// Its series' references, and its part's.
