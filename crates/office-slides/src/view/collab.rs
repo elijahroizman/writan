@@ -668,7 +668,7 @@ impl Shared for SlidesView {
         }
     }
 
-    fn history_past(&mut self, _others: &[SStep], _own: &[SStep]) {
+    fn history_past(&mut self, _others: &[SStep], _own: &[SStep], _was: &[SStep]) {
         // Slides are found by their part, wherever they are.
         self.history.others_changed();
     }

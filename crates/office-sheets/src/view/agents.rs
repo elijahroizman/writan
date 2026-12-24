@@ -697,12 +697,19 @@ impl Walk {
             let n = match s {
                 CStep::Sheet { shift: Some(s), .. } | CStep::Book { shift: Some(s), .. } => s.with,
                 CStep::RenameSheet { with, .. } => *with,
+                // Rows the agent took back itself or did again, or deleted through a filter.
+                CStep::Sheet { moved: Some(lines), .. } | CStep::Book { moved: Some(lines), .. } if agent => {
+                    lines.iter().map(|s| s.with).sum()
+                }
                 _ => 0,
             };
             let n = i64::from(n);
             let (from, to) = if n < 0 { (i as i64 + n, i as i64) } else { (i as i64 + 1, i as i64 + 1 + n) };
             for k in from.max(0)..to.min(steps.len() as i64) {
-                with[k as usize] = Some(i);
+                // Rows on another sheet that go back with the same steps aren't one of them.
+                if !matches!(steps[k as usize], CStep::Sheet { .. }) {
+                    with[k as usize] = Some(i);
+                }
             }
         }
         for (step, main) in steps.iter().zip(with) {
@@ -711,6 +718,7 @@ impl Walk {
                 let (sheet, shift) = match &steps[main] {
                     CStep::Sheet { sheet, .. } => (*sheet, true),
                     CStep::Book { shift: Some(s), .. } => (s.sheet, true),
+                    CStep::Book { moved: Some(lines), .. } => (lines.first().ok_or(Stays)?.sheet, true),
                     CStep::RenameSheet { sheet, .. } => (*sheet, false),
                     _ => return Err(Stays),
                 };
@@ -1205,14 +1213,14 @@ impl Walk {
             }
         }
         // Rows or columns go back first, with how many steps after them say where things are once they
-        // have. That can't be told when they do on several sheets.
-        let lines = |s: &CStep| matches!(s, CStep::Sheet { moved: Some(lines), .. } if !lines.is_empty());
-        let mut mains = (0..rest.len()).filter(|&i| lines(&rest[i]));
-        if let (Some(i), None) = (mains.next(), mains.next()) {
-            rest[..=i].rotate_right(1);
-            let with = rest.len() as i32 - 1;
-            if let CStep::Sheet { moved: Some(lines), .. } = &mut rest[0] {
-                lines[0].with = with;
+        // have.
+        rest.sort_by_key(|s| !matches!(s, CStep::Sheet { moved: Some(lines), .. } if !lines.is_empty()));
+        let n = rest.len();
+        for (i, step) in rest.iter_mut().enumerate() {
+            if let CStep::Sheet { moved: Some(lines), .. } = step {
+                if let Some(first) = lines.first_mut() {
+                    first.with = (n - i - 1) as i32;
+                }
             }
         }
         out.extend(rest);
