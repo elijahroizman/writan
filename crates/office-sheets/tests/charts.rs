@@ -946,3 +946,22 @@ fn a_second_group_is_at_its_own_names() {
     assert_eq!(own("$D$2:$D$3", 1), []);
     assert_eq!(own("$E$2:$E$4", 0), []);
 }
+
+/// A bar chart listed from the top down has its numbers there, unless they're put at the other end.
+#[test]
+fn numbers_are_at_the_end_the_file_says() {
+    let mut v = book();
+    v.add_chart(0, range("A1:C4"), ChartKind::Bar).unwrap();
+    let bytes = v.save().unwrap();
+    let name = "xl/charts/chart1.xml";
+    let xml = part(&bytes, name).unwrap().replacen("minMax", "maxMin", 1).replacen("<c:axPos val=\"b\"/>", "<c:axPos val=\"t\"/>", 1);
+    for (labels, far) in [("nextTo", true), ("high", false), ("low", true)] {
+        let (names, numbers) = xml.split_once("<c:valAx>").unwrap();
+        let numbers = numbers.replacen("tickLblPos val=\"nextTo\"", &format!("tickLblPos val=\"{labels}\""), 1);
+        let mut pkg = Package::read(&bytes).unwrap();
+        pkg.replace(name, format!("{names}<c:valAx>{numbers}").into_bytes()).unwrap();
+        let c = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap().charts(0).remove(0);
+        let g = &c.groups.unwrap()[0];
+        assert_eq!((g.x.reversed, g.y.far), (true, far), "{labels}");
+    }
+}

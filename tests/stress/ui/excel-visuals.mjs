@@ -185,7 +185,7 @@ try {
     const [open_, close] = bar ? ['<c:barChart><c:barDir val="bar"/><c:grouping val="clustered"/>', '</c:barChart>'] : ['<c:lineChart><c:grouping val="standard"/>', '</c:lineChart>']
     await open(page, await rewritten(
       'xl/charts/chart1.xml',
-      [/(<c:ser><c:idx val="1".*?<\/c:ser>)(.*?)<\/c:barChart>/, (_, series, rest) => `${rest}</c:barChart>${open_}${(names ? series.replace('$A$2:$A$4', '$D$2:$D$3').replace('$C$2:$C$4', '$C$2:$C$3') : series).replace(/<c:invertIfNegative.*?>/, '')}<c:axId val="3"/><c:axId val="4"/>${close}`],
+      [/(<c:ser><c:idx val="1".*?<\/c:ser>)(.*?)<\/c:barChart>/, (_, series, rest) => `${rest}</c:barChart>${open_}${(names ? series.replace('$A$2:$A$4', '$D$2:$D$3').replace('$C$2:$C$4', '$C$2:$C$3') : series).replace(/<c:invertIfNegative.*?>/, '')}${bar ? '' : '<c:marker val="1"/>'}<c:axId val="3"/><c:axId val="4"/>${close}`],
       ['</c:plotArea>', `<c:valAx><c:axId val="4"/><c:scaling/><c:delete val="0"/><c:axPos val="${bar ? 't' : 'r'}"/><c:crossAx val="3"/></c:valAx><c:catAx><c:axId val="3"/><c:scaling/><c:delete val="${names ? 0 : 1}"/><c:axPos val="${bar ? 'r' : 't'}"/><c:crossAx val="4"/></c:catAx></c:plotArea>`],
     ))
     await page.waitForFunction((n) => window.__sheets.chartsOf(0)[0]?.groups?.length === 2 && !!window.__sheets.chartsOf(0)[0].ownCategories === n, names)
