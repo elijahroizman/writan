@@ -384,6 +384,8 @@ export interface PictureView {
   media: string
   /** Whether it's over the charts, not under them. */
   front: boolean
+  /** Whether it changes with the cells: a control's list. */
+  live?: boolean
   crop?: [number, number, number, number]
   name?: string
   /** What a shape shows. None while the code that draws it is still loading. */
@@ -621,10 +623,11 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
 
   /** A sheet's pictures, placed once per change. */
   picturesOf(sheet: number): PictureView[] {
-    const key = `${this.gridRevision}:${this.mediaVersion}`
+    const keyOf = (live: boolean) => `${this.gridRevision}:${this.mediaVersion}:${live ? this.revision : ''}`
     const hit = this.pictureCache.get(sheet)
-    if (hit && hit.key === key) return hit.pictures
+    if (hit && hit.key === keyOf(hit.pictures.some((p) => p.live))) return hit.pictures
     const pictures = JSON.parse(this.doc.pictures(sheet)) as PictureView[]
+    const key = keyOf(pictures.some((p) => p.live))
     if (pictures.some((p) => !p.media)) {
       const shapes = JSON.parse(this.media.renderPinned((peek) => this.doc.shapesHtml(sheet, this.styles.prefix, peek))) as [number, string][]
       for (const [i, html] of shapes) if (html) pictures[i].html = html
@@ -645,9 +648,14 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   }
 
   /** A sheet's pictures, shapes and controls as display lists, back to front, for a PDF or a picture of
-   * the sheet, where they're drawn (`Geometry.left`). Waits for the code that draws them. */
-  async paintPictures(sheet: number): Promise<{ view: PictureView; item: PaintItem }[]> {
-    if (this.picturesOf(sheet).some((p) => !p.media)) await loadOnDemand('sheets', this.module)
+   * the sheet, where they're drawn (`Geometry.left`). Waits for the code that draws them, and fails if
+   * it can't be had, or with `anyway` leaves the shapes out. */
+  async paintPictures(sheet: number, anyway = false): Promise<{ view: PictureView; item: PaintItem }[]> {
+    if (this.picturesOf(sheet).some((p) => !p.media)) {
+      await loadOnDemand('sheets', this.module).catch((err: unknown) => {
+        if (!anyway) throw new Error('Something in this workbook couldn’t be drawn. Check your connection and try again.', { cause: err })
+      })
+    }
     if (this.disposed) throw new Error('The document closed.')
     const views = this.picturesOf(sheet)
     const shapes = new Map<number, PaintItem[]>()

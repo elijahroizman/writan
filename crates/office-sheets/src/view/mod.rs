@@ -1617,7 +1617,8 @@ impl SheetsView {
             let spill = |to_left: bool, need: f64| {
                 let (mut room, onward) = (0.0, to_left == grid.rtl);
                 let mut next = if onward { Some(last_col + 1) } else { at.col.checked_sub(1) };
-                while let Some(col) = next.filter(|&col| merge.is_none() && room < need && col < grid.cols && col.abs_diff(at.col) < 40) {
+                let far = |col: u32| if onward { col >= c1.max(at.col + 40) } else { col + 40 <= at.col };
+                while let Some(col) = next.filter(|&col| merge.is_none() && room < need && col < grid.cols && !far(col)) {
                     let empty = |row: &office_core::model::SheetRow| {
                         row.cells.binary_search_by_key(&col, |c| c.col).ok().is_none_or(|i| row.cells[i].value.is_empty())
                     };

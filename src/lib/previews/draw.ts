@@ -50,7 +50,7 @@ export async function sheetPreview(e: SheetsEngine): Promise<HTMLCanvasElement |
   for (let c = 1; c <= c1 + 1; c++) items.push({ t: 'line', x1: g.left(g.x(c), 0), y1: 0, x2: g.left(g.x(c), 0), y2: view.h, color: '#e2e2e2', w: 1 })
   for (let r = 1; r <= r1 + 1; r++) items.push({ t: 'line', x1: view.x, y1: g.y(r), x2: view.x + view.w, y2: g.y(r), color: '#e2e2e2', w: 1 })
   items.push(...painted.items)
-  for (const { view: p, item } of await e.paintPictures(s)) if (p.x < view.w && p.y < view.h) items.push(item)
+  for (const { view: p, item } of await e.paintPictures(s, true)) if (p.x < view.w && p.y < view.h) items.push(item)
   return draw({ width: g.width, height: g.height, items, styles: e.styles, media: e.media }, PREVIEW_WIDTH / view.w, [], view)
 }
 

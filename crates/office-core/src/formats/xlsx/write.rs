@@ -371,7 +371,7 @@ pub fn write(doc: &Document) -> Result<Package> {
             super::chart::DrawingLink::Linked(rid) => (shown.as_deref() != Some(rid.as_str())).then_some(Some(rid)),
             super::chart::DrawingLink::Gone => shown.is_some().then_some(None),
         };
-        if !untouched || drawing.is_some() {
+        if !untouched || drawing.is_some() || !controls.is_empty() {
             let table = match &mut strings {
                 Some(s) => s,
                 None => {

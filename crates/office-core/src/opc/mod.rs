@@ -296,7 +296,11 @@ impl Package {
 
     /// A part, parsed without pinning a duplicate inflated XML copy in the package.
     pub fn xml(&self, name: &str) -> Result<XmlDoc> {
-        let bytes = self.xml_bytes_uncached(name)?;
+        let mut bytes = self.xml_bytes_uncached(name)?;
+        // Office's old drawings break lines as HTML does, with a tag nothing closes.
+        if name.ends_with(".vml") && bytes.windows(4).any(|w| w == b"<br>") {
+            bytes = String::from_utf8_lossy(&bytes).replace("<br>", "<br/>").into_bytes().into();
+        }
         xml::parse(&bytes).map_err(|message| Error::Xml { part: name.into(), message })
     }
 

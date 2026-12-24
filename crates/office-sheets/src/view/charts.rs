@@ -289,6 +289,9 @@ pub struct PictureView {
     pub media: String,
     /// Whether it's over the charts, not under them.
     pub front: bool,
+    /// Whether it changes with the cells.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub live: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crop: Option<[f64; 4]>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -322,6 +325,7 @@ impl SheetsView {
                     h,
                     media: p.media.clone(),
                     front: p.front,
+                    live: p.live,
                     crop: p.crop,
                     name: p.description.clone().or_else(|| p.name.clone()),
                 }
