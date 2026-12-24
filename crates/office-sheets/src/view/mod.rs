@@ -49,6 +49,7 @@ use crate::{format_of, CellFormat, Sheets};
 pub use charts::{ChartPatch, ChartView, PictureView, SeriesView};
 pub(crate) use commands::parse_typed_date;
 pub use commands::{ClipboardRange, FormatPatch, PasteKind};
+pub use date_axis::DatePlaces;
 use fills::CellFill;
 pub use filter::{Condition, FilterColumn, FilterItem, FilterView};
 pub use lines::Stats;

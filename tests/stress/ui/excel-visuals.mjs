@@ -4,13 +4,17 @@ import JSZip from 'jszip'
 import { launch, start, open, check, done, TMP } from './harness.mjs'
 const { browser, page, logs } = await launch()
 
-/** Saves the open workbook with some of a part's markup changed, as another app might write it, and gives its path. */
-async function rewritten(part, from, to) {
+let files = 0
+/** Saves the open workbook with some of a part's markup changed, as another app might write it, and gives its path. Each has its own, or its tab would only be shown again. */
+async function rewritten(part, ...changes) {
   const zip = await JSZip.loadAsync(Buffer.from(await page.evaluate(async () => Array.from(await window.__sheets.save()))))
-  const xml = await zip.file(part).async('string')
-  if (!xml.includes(from)) throw Error(`${from} isn't in ${part}`)
-  zip.file(part, xml.replace(from, to))
-  const path = join(TMP, 'excel-visuals', `${part.split('/').at(-1)}.xlsx`)
+  let xml = await zip.file(part).async('string')
+  for (const [from, to] of changes) {
+    if (!xml.match(from)) throw Error(`${from} isn't in ${part}`)
+    xml = xml.replace(from, to)
+  }
+  zip.file(part, xml)
+  const path = join(TMP, 'excel-visuals', `${++files}.xlsx`)
   mkdirSync(join(TMP, 'excel-visuals'), { recursive: true })
   writeFileSync(path, await zip.generateAsync({ type: 'nodebuffer' }))
   return path
@@ -95,7 +99,7 @@ try {
   // From a file: a label with a raised footnote mark.
   await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('xlsx'))
   await input(0, 0, 'x')
-  await open(page, await rewritten('xl/worksheets/sheet1.xml', '</sheetData>', '<row r="9"><c r="A9" t="inlineStr"><is><r><t>Total assets</t></r><r><rPr><vertAlign val="superscript"/></rPr><t>2</t></r></is></c></row></sheetData>'))
+  await open(page, await rewritten('xl/worksheets/sheet1.xml', ['</sheetData>', '<row r="9"><c r="A9" t="inlineStr"><is><r><t>Total assets</t></r><r><rPr><vertAlign val="superscript"/></rPr><t>2</t></r></is></c></row></sheetData>']))
   await page.waitForFunction(() => JSON.parse(window.__sheets.doc.cell(0, 8, 0)).display === 'Total assets2')
   const parts = () => view.locator('.sg-cells > *', { hasText: /2$/ }).last().locator('span').allTextContents()
   const pick = () => run({ cmd: 'select', anchor: [8, 0], focus: [8, 0] })
@@ -137,7 +141,38 @@ try {
   for (const [r, row] of [['x', 'y'], ['1', '4'], ['2', ''], ['3', '6']].entries()) for (const [c, text] of row.entries()) await input(r, c, text)
   await run({ cmd: 'addChart', range: table, kind: 'scatter' })
   check('a blank isn\'t drawn', (await chart.locator('circle').count()) === 2)
-  await open(page, await rewritten('xl/charts/chart1.xml', '<c:dispBlanksAs val="gap"/>', '<c:dispBlanksAs val="zero"/>'))
+  await open(page, await rewritten('xl/charts/chart1.xml', ['<c:dispBlanksAs val="gap"/>', '<c:dispBlanksAs val="zero"/>']))
   await page.waitForFunction(() => window.__sheets.chartsOf(0)[0]?.blanks === 'zero')
   check('one counts as zero when the file says', (await chart.locator('circle').count()) === 3)
+
+  // Monthly columns with a line of weekly readings, on a second date axis.
+  const readings = [['Month', 'Sales', 'Reading', 'Week'], ['1/1/2024', '30', '1', '1/8/2024'], ['2/1/2024', '20', '2', '1/15/2024'], ['3/1/2024', '10', '3', '1/22/2024'], ['', '', '4', '1/29/2024'], ['', '', '5', '2/5/2024']]
+  const weekly = async (axis) => {
+    await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('xlsx'))
+    for (const [r, row] of readings.entries()) for (const [c, text] of row.entries()) await input(r, c, text)
+    await run({ cmd: 'addChart', range: { r0: 0, c0: 0, r1: 3, c1: 2 }, kind: 'column' })
+    const path = await rewritten(
+      'xl/charts/chart1.xml',
+      [/<c:catAx>(.*?)<\/c:catAx>/, '<c:dateAx>$1<c:baseTimeUnit val="days"/></c:dateAx>'],
+      [/(<c:ser><c:idx val="1".*?<\/c:ser>)(.*?)<\/c:barChart>/, (_, line, rest) => `${rest}</c:barChart><c:lineChart><c:grouping val="standard"/>${line.replace('$A$2:$A$4', '$D$2:$D$6').replace('$C$2:$C$4', '$C$2:$C$6').replace(/<c:invertIfNegative.*?>/, '')}<c:marker val="1"/><c:axId val="3"/><c:axId val="4"/></c:lineChart>`],
+      ['</c:plotArea>', `<c:valAx><c:axId val="4"/><c:scaling/><c:delete val="0"/><c:axPos val="r"/><c:crossAx val="3"/></c:valAx><c:dateAx><c:axId val="3"/><c:scaling/><c:delete val="${axis === 'own' ? 0 : 1}"/><c:axPos val="t"/><c:crossAx val="4"/><c:crosses val="max"/><c:baseTimeUnit val="days"/></c:dateAx></c:plotArea>`],
+    )
+    await open(page, path)
+    await page.waitForFunction(() => window.__sheets.chartsOf(0)[0]?.ownDates?.length)
+    await chart.locator('circle').first().waitFor()
+    const marks = (tag, x) => chart.locator(tag).evaluateAll((els, x) => els.map((el) => Number(el.getAttribute(x)) + Number(x === 'x' ? el.getAttribute('width') : 0) / 2), x)
+    const palette = await page.evaluate(() => window.__sheets.chartsOf(0)[0].palette)
+    return { columns: await marks(`rect[fill="${palette[0]}"]:not([rx])`, 'x'), dots: await marks('circle', 'cx'), labels: await chart.locator('text').allTextContents() }
+  }
+  const near = (a, b) => Math.abs(a - b) < 0.6
+  const [own, gone] = [await weekly('own'), await weekly('gone')]
+  check('a line on its own date axis goes from end to end of it', near(own.dots.at(-1) - own.dots[0], (own.columns[2] - own.columns[0]) * (28 / 29) * (61 / 60)) && near(own.dots[1] - own.dots[0], own.dots[4] - own.dots[3]), JSON.stringify(own))
+  check('that axis has its dates along the top', own.labels.length > gone.labels.length, JSON.stringify([own.labels, gone.labels]))
+  const day = (gone.columns[2] - gone.columns[0]) / 60
+  check('without that axis, the line is at its dates between the columns', gone.dots.length === 5 && gone.dots.every((x, i) => near(x, gone.columns[0] + (7 + 7 * i) * day)), JSON.stringify(gone))
+
+  // Another color for the line leaves it a line.
+  await run({ cmd: 'setChart', index: 0, patch: { color: [1, '00AA00'] } })
+  await chart.locator('path[stroke="#00aa00"]').waitFor()
+  check('a series takes another color and stays a line', (await chart.locator('circle[fill="#00aa00"]').count()) === 5 && (await chart.locator('circle').count()) === 5)
 } finally { await done(browser, logs) }
