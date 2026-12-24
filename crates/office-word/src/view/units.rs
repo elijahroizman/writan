@@ -164,11 +164,7 @@ pub(super) fn push_block_units(
             let Some((float, at)) = t.floating() else { return };
             // One that floats is all on the page with the block it's anchored to.
             let mut notes = Vec::new();
-            let first = t.path.block() as usize;
-            let end = first + t.frame().map_or(1, |f| f.blocks.len());
-            if let Some(own) = office_engine::pos::blocks_at(body, t.path.container()).and_then(|b| b.get(first..end)) {
-                block_notes(own, FOOTNOTE, ids, &mut notes);
-            }
+            block_notes(own_blocks(t, body), FOOTNOTE, ids, &mut notes);
             let bottom = if float.y_on_paper { at } else { t.y + t.height };
             let keep = Keep { with_next: true, ..Keep::default() };
             out.push(Unit {
@@ -195,6 +191,9 @@ pub(super) fn push_block_units(
                     let mut notes = Vec::new();
                     if let Some(row) = model.filter(|_| k == 0).and_then(|m| m.rows.get(ri)) {
                         row.cells.iter().for_each(|cell| block_notes(&cell.blocks, FOOTNOTE, ids, &mut notes));
+                    } else if k == 0 && t.frame().is_some() {
+                        // (A frame with no room to float.)
+                        block_notes(own_blocks(t, body), FOOTNOTE, ids, &mut notes);
                     }
                     out.push(Unit {
                         block: block_idx,
@@ -212,8 +211,8 @@ pub(super) fn push_block_units(
                     *sub += 1;
                 }
             }
-            if let Some(model) = model {
-                place_notes_of(t, model, 0, y + t.y, body, ids, &mut out[first..]);
+            if !ids.is_empty() {
+                place_notes_of(t, 0, y + t.y, body, ids, &mut out[first..]);
             }
         }
         BlockBox::Preview { y: top, flow, blocks, .. } => {
@@ -223,6 +222,13 @@ pub(super) fn push_block_units(
         }
         BlockBox::Empty { .. } => {}
     }
+}
+
+/// The blocks of a story that `t` shows: the table itself, or those in a frame.
+fn own_blocks<'a>(t: &TableBox, story: &'a [Block]) -> &'a [Block] {
+    let first = t.path.block() as usize;
+    let end = first + t.frame().map_or(1, |f| f.blocks.len());
+    office_engine::pos::blocks_at(story, t.path.container()).and_then(|b| b.get(first..end)).unwrap_or_default()
 }
 
 /// The table at `path` in a story.
@@ -248,11 +254,7 @@ pub(super) fn notes_in(block: &BlockBox, y: f64, story: &[Block], ids: &HashMap<
                 offset += office_engine::text::inline_len(inline);
             }
         }
-        // (From the top of each cell, where its text goes when a page is cut in it.)
-        BlockBox::Table(t) => t.cells.iter().enumerate().for_each(|(i, c)| {
-            let y = y + t.y + t.text_top(i);
-            c.content.blocks.iter().for_each(|b| notes_in(b, y, story, ids, out))
-        }),
+        BlockBox::Table(t) => each_note(t, y + t.y, story, ids, out),
         BlockBox::Preview { y: top, flow, blocks, .. } => {
             flow.blocks.iter().for_each(|b| notes_in(b, y + top, blocks, ids, out));
         }
@@ -262,24 +264,18 @@ pub(super) fn notes_in(block: &BlockBox, y: f64, story: &[Block], ids: &HashMap<
 
 /// Gives the pieces of the rows of a table from `row` on, `units`, the footnotes referenced in each:
 /// those of cells that go on over several of them by the lines they're on. The table is at `y`.
-pub(super) fn place_notes_of(
-    t: &TableBox,
-    model: &Table,
-    row: usize,
-    y: f64,
-    story: &[Block],
-    ids: &HashMap<String, usize>,
-    units: &mut [Unit],
-) {
+pub(super) fn place_notes_of(t: &TableBox, row: usize, y: f64, story: &[Block], ids: &HashMap<String, usize>, units: &mut [Unit]) {
+    if units.iter().all(|u| u.notes.is_empty()) {
+        return;
+    }
     let split = |c: &CellBox| c.row_span > 1 || t.pieces(c.row as usize).nth(1).is_some();
     let mut found = Vec::new();
-    for (i, c) in t.cells.iter().enumerate().filter(|(_, c)| (c.row + c.row_span) as usize > row && split(c)) {
-        let mut notes = Vec::new();
-        block_notes(&model.rows[c.row as usize].cells[c.col as usize].blocks, FOOTNOTE, ids, &mut notes);
+    for (i, _) in t.cells.iter().enumerate().filter(|(_, c)| (c.row + c.row_span) as usize > row && split(c)) {
+        let before = found.len();
+        cell_notes(t, i, y, story, ids, &mut found);
+        let notes = &found[before..];
         if !notes.is_empty() {
-            units.iter_mut().for_each(|u| u.notes.retain(|n| !notes.contains(n)));
-            let top = y + t.text_top(i);
-            c.content.blocks.iter().for_each(|b| notes_in(b, top, story, ids, &mut found));
+            units.iter_mut().for_each(|u| u.notes.retain(|n| !notes.iter().any(|f| f.1 == *n)));
         }
     }
     let top = units.first().map_or(0.0, |u| u.top);
@@ -762,10 +758,10 @@ impl UnitStream {
                 (u.top, u.bottom) = (y + top, y + bottom);
             }
             rows = from + t.rows.len() - r;
-            if let Some(model) = if ids.is_empty() { None } else { table_at(body, &t.path) } {
+            if !ids.is_empty() {
                 // (A cell that runs on from a row before can have its note in that one, on this page.)
                 let first = units[first..i].iter().rposition(|u| u.block != k || u.top < y - 0.01).map_or(first, |n| first + n + 1);
-                place_notes_of(t, model, units[first].row.unwrap_or(r), y, body, ids, &mut units[first..rows]);
+                place_notes_of(t, units[first].row.unwrap_or(r), y, body, ids, &mut units[first..rows]);
             }
             false
         });
@@ -806,8 +802,7 @@ impl UnitStream {
                         let mut found = Vec::new();
                         for (i, c) in t.cells.iter().enumerate() {
                             if (c.row..c.row + c.row_span).contains(&(r as u32)) {
-                                let top = y + t.text_top(i);
-                                c.content.blocks.iter().for_each(|b| notes_in(b, top, own.unwrap_or(body), ids, &mut found));
+                                cell_notes(t, i, y, own.unwrap_or(body), ids, &mut found);
                             }
                         }
                         found.retain(|f| unit.notes.contains(&f.1) && !room.seen.contains(&f.1));
@@ -1725,9 +1720,18 @@ impl UnitStream {
 
 /// The notes in a table, each with where its line ends. The table is at `y`.
 pub(super) fn each_note(t: &TableBox, y: f64, story: &[Block], ids: &HashMap<String, usize>, out: &mut Vec<(f64, usize)>) {
-    for (i, c) in t.cells.iter().enumerate() {
-        c.content.blocks.iter().for_each(|b| notes_in(b, y + t.text_top(i), story, ids, out));
-    }
+    (0..t.cells.len()).for_each(|i| cell_notes(t, i, y, story, ids, out));
+}
+
+/// The notes in cell `i` of a table at `y`, each with where its line ends.
+fn cell_notes(t: &TableBox, i: usize, y: f64, story: &[Block], ids: &HashMap<String, usize>, out: &mut Vec<(f64, usize)>) {
+    let first = out.len();
+    // (From the top of the cell, where its text goes when a page is cut in it.)
+    t.cells[i].content.blocks.iter().for_each(|b| notes_in(b, y + t.text_top(i), story, ids, out));
+    // Turned text is all on the page its cell starts on, wherever its lines are. Other text can go on below
+    // its cell, in a row of an exact height, where it doesn't show.
+    let c = &t.cells[i];
+    out[first..].iter_mut().for_each(|n| n.0 = if c.look.turn != 0 { y + c.y + 1.0 } else { n.0 }.min(y + c.y + c.height));
 }
 
 /// Top and bottom y-offsets of each line or table row inside a laid-out note flow.
