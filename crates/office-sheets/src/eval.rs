@@ -820,6 +820,8 @@ fn table_name(on: Option<&str>, name: &str, book: &Context<'_>) -> Option<Result
 fn is_reference(expr: &Expr, book: &Context<'_>, depth: usize) -> bool {
     match expr {
         Expr::Ref(_) | Expr::Table(_) | Expr::Binary(Op::Range | Op::Intersect | Op::Union, _, _) => true,
+        // On a sheet of another workbook, which `references` says can't be read.
+        Expr::Name(Some(on), _) if on.starts_with('[') => true,
         Expr::Name(on, n) if depth < 128 => {
             let on = on.as_deref();
             book.name(on, n).map_or_else(|| table_name(on, n, book).is_some(), |e| is_reference(&e, book, depth + 1))
