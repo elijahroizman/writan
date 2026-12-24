@@ -90,6 +90,11 @@ export class PdfEngine {
   /** When the last of those began or ended. */
   lastAction = 0
 
+  /** Whether the worker still has something to answer. */
+  get busy() {
+    return this.pending.size > 0
+  }
+
   private constructor(worker: Worker) {
     this.worker = worker
     this.attach(worker)
