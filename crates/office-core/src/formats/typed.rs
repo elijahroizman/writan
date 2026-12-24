@@ -55,7 +55,7 @@ pub fn parse_number(s: &str) -> Option<f64> {
         None => (t, false),
     };
     // Every CSV field that could be a number comes through here, so this reads bytes, and decodes only
-    // the characters that could be a space.
+    // what isn't a digit, a sign, a point or an exponent.
     let bytes = t.as_bytes();
     if !bytes.first().is_some_and(|&b| b.is_ascii_digit() || b == b'.') {
         return None;
@@ -87,7 +87,7 @@ pub fn parse_number(s: &str) -> Option<f64> {
             }
             let mut digits = [0u8; 64];
             let mut len = 0;
-            // Up to three digits, then groups of three.
+            // Up to three digits, then groups of three. The first has a digit, checked above.
             for (i, group) in int.split(sep).enumerate() {
                 if group.len() > 3 || (i > 0 && group.len() != 3) || !group.bytes().all(|b| b.is_ascii_digit()) {
                     return None;
