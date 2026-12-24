@@ -1203,7 +1203,7 @@ fn rules_and_pictures_follow_deleted_rows() {
 #[test]
 fn renaming_sheet_keeps_workbook_references_on_save_and_undo() {
     use crate::conditional::tests::{book, n, row, s};
-    let cells = r#"<row r="1"><c r="B1"><f>Other!B1</f></c><c r="C1"><f>Rate*2</f></c><c r="D1"><f>LocalRate*2</f></c><c r="E1"><f t="array" ref="E1">Other!B1*3</f></c><c r="F1"><f t="shared" si="0" ref="F1:F2">Other!B1*4</f></c></row><row r="2"><c r="F2"><f t="shared" si="0"/></c></row>"#;
+    let cells = r#"<row r="1"><c r="B1"><f>Other!B1</f></c><c r="C1"><f>Rate*2</f></c><c r="D1"><f>LocalRate*2</f></c><c r="E1"><f t="array" ref="E1">Other!B1*3</f></c><c r="F1"><f t="shared" si="0" ref="F1:F2">Other!B1*4</f></c></row><row r="2"><c r="F2"><f t="shared" si="0"/></c><c r="G2"><f>OTHER!Rate*5</f></c></row>"#;
     let rules = r#"<conditionalFormatting sqref="B1"><cfRule type="expression" dxfId="0" priority="1"><formula>Other!$B$1&gt;0</formula></cfRule></conditionalFormatting><dataValidations count="1"><dataValidation type="list" sqref="A1"><formula1>Other!$A$1:$A$2</formula1></dataValidation></dataValidations><hyperlinks><hyperlink ref="A3" location="Other!A1"/></hyperlinks><extLst><ext uri="{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:dataValidations count="1"><x14:dataValidation type="list"><x14:formula1><xm:f>Other!$A$1:$A$2</xm:f></x14:formula1><xm:sqref>A2</xm:sqref></x14:dataValidation></x14:dataValidations></ext></extLst>"#;
     let other = row(1, &[s("A1", "North"), n("B1", 8.0)]) + &row(2, &[s("A2", "South"), n("B2", 10.0)]);
     let doc = book(cells, rules, &other, r#"<dxf><fill><patternFill><bgColor rgb="FF00B050"/></patternFill></fill></dxf>"#);
@@ -1226,7 +1226,7 @@ fn renaming_sheet_keeps_workbook_references_on_save_and_undo() {
     });
 
     let assert_values_and_rules = |v: &SheetsView| {
-        for (at, shown) in [("B1", "8"), ("C1", "16"), ("D1", "20"), ("E1", "24"), ("F1", "32"), ("F2", "40")] {
+        for (at, shown) in [("B1", "8"), ("C1", "16"), ("D1", "20"), ("E1", "24"), ("F1", "32"), ("F2", "40"), ("G2", "40")] {
             assert_eq!(v.cell_info(0, CellRef::parse(at).unwrap()).display, shown, "{at}");
         }
         for row in [0, 1] {
@@ -1238,6 +1238,7 @@ fn renaming_sheet_keeps_workbook_references_on_save_and_undo() {
     let assert_renamed = |v: &SheetsView| {
         assert_eq!(v.sheets()[1].name, "Bob's Data");
         assert_eq!(other_formula(v, 0, "B1").as_deref(), Some("'Bob''s Data'!B1"));
+        assert_eq!(other_formula(v, 0, "G2").as_deref(), Some("'Bob''s Data'!Rate*5"));
         assert_eq!(name_formulas(v), ["'Bob''s Data'!$B$1", "'Bob''s Data'!$B$2"]);
         assert_eq!(crate::names(&v.doc)[1].sheet, Some(0));
         assert!(crate::names(&v.doc)[1].hidden);

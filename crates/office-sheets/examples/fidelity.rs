@@ -78,7 +78,7 @@ fn refs(expr: &Expr, here: usize, sheets: &HashMap<String, usize>, out: &mut Vec
             }
         }
         Expr::Array(rows) => rows.iter().flatten().for_each(|e| refs(e, here, sheets, out, funcs)),
-        Expr::Name(n) => funcs.push(format!("name:{n}")),
+        Expr::Name(_, n) => funcs.push(format!("name:{n}")),
         Expr::Table(_) => funcs.push("table".into()),
         _ => {}
     }
