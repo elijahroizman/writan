@@ -21,6 +21,10 @@ let totalCachedWidthBytes = 0
 const MAX_WIDTH_CACHE = 50_000
 const MAX_WIDTH_BYTES = 8 * 1024 * 1024
 const MAX_META_CACHE = 1024
+// Emoji, each with what changes it: a flag, a keycap, or pictures joined into one.
+const EMOJI = /\p{Regional_Indicator}{2}|[#*\d]\uFE0F?\u20E3|[\p{Extended_Pictographic}\p{Emoji_Modifier}][\uFE0E\uFE0F\p{Emoji_Modifier}]*[\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}[\uFE0E\uFE0F\p{Emoji_Modifier}]*)*/gu
+let emojiCtx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null = null
+const colorsCache = new Map<string, boolean>()
 const FONT_RE = /^(?:(italic) )?(?:(bold) )?(\d+(?:\.\d+)?)px (.+)$/
 
 function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number) {
@@ -88,6 +92,31 @@ function fontInfo(font: string) {
   setBounded(fontInfoCache, font, info, MAX_META_CACHE)
   return info
 }
+
+/** Whether `emoji` is drawn in colors of its own, which depends on the computer's fonts. */
+function hasColors(font: string, emoji: string): boolean {
+  const { faceKey, measureFont } = fontInfo(font)
+  const key = `${faceKey}\0${emoji}`
+  let colors = colorsCache.get(key)
+  if (colors === undefined) {
+    const size = 24
+    if (!emojiCtx) {
+      const canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(size, size) : Object.assign(document.createElement('canvas'), { width: size, height: size })
+      emojiCtx = canvas.getContext('2d', { willReadFrequently: true }) as OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D
+      emojiCtx.scale(size / 120, size / 120)
+      emojiCtx.fillStyle = '#f0f'
+    }
+    emojiCtx.clearRect(0, 0, 120, 120)
+    emojiCtx.font = usableFont(measureFont)
+    emojiCtx.fillText(emoji, 0, 100)
+    const px = emojiCtx.getImageData(0, 0, size, size).data
+    colors = false
+    for (let i = 0; i < px.length && !colors; i += 4) colors = px[i + 3] > 128 && (px[i] < 250 || px[i + 1] > 5 || px[i + 2] < 250)
+  }
+  setBounded(colorsCache, key, colors, MAX_META_CACHE)
+  return colors
+}
+
 let probe: HTMLSpanElement | null = null
 
 /** A font's normal line height, from a line box: the ascent and descent plus the line gap. */
@@ -231,6 +260,18 @@ export const host = {
     setBounded(metricsCache, font, v, MAX_META_CACHE)
     return v
   },
+  /** `text` in parts: every second one is emoji that `font` shows in colors of their own. */
+  colored(font: string, text: string): string[] {
+    const parts: string[] = []
+    let at = 0
+    for (const { 0: emoji, index } of text.matchAll(EMOJI)) {
+      if (!hasColors(font, emoji)) continue
+      parts.push(text.slice(at, index), emoji)
+      at = index + emoji.length
+    }
+    parts.push(text.slice(at))
+    return parts
+  },
 }
 
 /**
@@ -292,6 +333,7 @@ export async function loadFonts(fonts: Iterable<string>) {
 
 function releaseMeasurements() {
   metricsCache.clear()
+  colorsCache.clear()
   widthsByFace.clear()
   lastWidthFont = ''
   lastWidthInfo = null

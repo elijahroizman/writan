@@ -171,6 +171,10 @@ extern "C" {
     #[wasm_bindgen(method)]
     fn metrics(this: &Host, font: &str) -> Vec<f64>;
 
+    /// `text` in parts: every second one is emoji that `font` shows in colors of their own.
+    #[wasm_bindgen(method)]
+    fn colored(this: &Host, font: &str, text: &str) -> Vec<String>;
+
     /// Whether the page draws a box's own shadow fast. It does if this isn't there.
     #[wasm_bindgen(method, getter, js_name = boxShadows)]
     fn box_shadows(this: &Host) -> Option<bool>;
@@ -195,6 +199,10 @@ impl Measurer for JsMeasurer<'_> {
             descent: m.get(1).copied().unwrap_or(font.px() * 0.2),
             gap: m.get(2).copied().unwrap_or(0.0),
         }
+    }
+
+    fn colored(&mut self, font: &Font, text: &str) -> Vec<String> {
+        self.0.colored(&font.css(), text)
     }
 
     fn monotonic_ascii(&self) -> bool {
