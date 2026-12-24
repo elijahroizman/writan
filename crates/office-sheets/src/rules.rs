@@ -398,13 +398,14 @@ fn find_main(root: &Element, id: &str) -> Option<(usize, usize)> {
 }
 
 /// Takes empty lists out of the extension list, and the extension list if nothing's left.
-fn prune_ext(root: &mut Element) {
+pub(crate) fn prune_ext(root: &mut Element) {
     let Some(ext_lst) = root.child_mut(ns::X, "extLst") else { return };
     for ext in ext_lst.elements_mut() {
         for list in ext.elements_mut() {
             list.children.retain(|n| match n {
                 Node::Element(e) if e.local == "conditionalFormatting" => e.elements().any(|r| r.local == "cfRule"),
                 Node::Element(e) if e.local == "dataValidation" => e.elements().any(|r| r.local == "sqref" && !r.text().trim().is_empty()),
+                Node::Element(e) if e.local == "sparklineGroup" => e.descendant(X14, "sparkline").is_some(),
                 _ => true,
             });
             if list.local == "dataValidations" {
@@ -415,6 +416,7 @@ fn prune_ext(root: &mut Element) {
         ext.children.retain(|n| match n {
             Node::Element(e) if e.local == "conditionalFormattings" => e.elements().next().is_some(),
             Node::Element(e) if e.local == "dataValidations" => e.elements().any(|r| r.local == "dataValidation"),
+            Node::Element(e) if e.local == "sparklineGroups" => e.elements().next().is_some(),
             _ => true,
         });
     }
