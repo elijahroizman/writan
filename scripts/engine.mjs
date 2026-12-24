@@ -242,10 +242,14 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
   }
 }
 
+/** Modules being bound and optimized. */
+const binding = []
+
 /**
  * Builds stale packages for a workspace. Passes `workspaceJobs` to Cargo so shared dependencies
  * always resolve one unified feature graph, then runs wasm-bindgen for every module that was
  * marked stale or whose compiled raw `.wasm` digest changed (e.g. via Cargo feature unification).
+ * Returns once Cargo is done. The rest goes on in `binding`, while Cargo compiles the next group.
  */
 async function build(staleJobs, workspaceJobs = staleJobs, cargoArgs = []) {
   if (!staleJobs.length) return
@@ -266,7 +270,12 @@ async function build(staleJobs, workspaceJobs = staleJobs, cargoArgs = []) {
       toBind.push({ job, rawWasm, rawWasmSha256 })
     }
   }
-  await Promise.all(toBind.map(({ job, rawWasm, rawWasmSha256 }) => bindModule(job, rawWasm, rawWasmSha256)))
+  for (const { job, rawWasm, rawWasmSha256 } of toBind) {
+    const bound = bindModule(job, rawWasm, rawWasmSha256)
+    // One that fails is reported below, once Cargo is done.
+    bound.catch(() => {})
+    binding.push(bound)
+  }
 }
 
 // What each Office module is made of: the shared crates, and its format's. office-word draws
@@ -353,8 +362,8 @@ if (process.argv.includes('--web')) {
 
 if (staleOffice.length || staleWord.length) rmSync(idFile, { force: true })
 
-// Run the workspace groups sequentially on the shared Cargo target dir while collab-wasm builds
-// in parallel in its own target dir.
+// Cargo builds the workspace groups one after another, since they share a target dir, while
+// collab-wasm builds in its own.
 await Promise.all([
   (async () => {
     await build(staleOffice, officeJobs)
@@ -364,6 +373,7 @@ await Promise.all([
   })(),
   build(staleWeb, webJobs),
 ])
+await Promise.all(binding)
 
 // The single module the Office formats were built into before they were split. Left behind, it
 // would let an import of it that was missed keep working here and fail in a clean build.
