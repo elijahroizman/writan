@@ -93,8 +93,9 @@ pub enum CStep {
     RenameSheet { sheet: usize, before: String, after: String, with: i32 },
     /// A whole sheet (rows or columns added or removed, tables created).
     Sheet { sheet: usize, before: Box<Sheet>, after: Box<Sheet>, shift: Option<Shift>, moved: Lines },
-    /// The sheets themselves (cross-sheet structural edits).
-    Book { before: Vec<Sheet>, after: Vec<Sheet>, shift: Option<Shift>, moved: Lines },
+    /// The sheets themselves (cross-sheet structural edits). `stale` in the undo history: others moved
+    /// rows or columns since, and it can only go back where the workbook is just as it left it.
+    Book { before: Vec<Sheet>, after: Vec<Sheet>, shift: Option<Shift>, moved: Lines, stale: bool },
     /// A sheet's charts.
     Charts { sheet: usize, before: Vec<office_core::model::Chart>, after: Vec<office_core::model::Chart> },
     /// The workbook's defined names, with the workbook XML they're saved in.

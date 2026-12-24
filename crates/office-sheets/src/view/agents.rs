@@ -16,6 +16,7 @@ use office_engine::collab;
 use office_engine::merge::same;
 use office_engine::trail::{Undoes, Undone};
 
+use super::collab::{cell_past, lines_back, pushes_off};
 use super::commands::{
     adjust_formula_on, apply_row_origin, clear_attr, formula_references_sheet, overlaps, put_cell, rename_sheet_references,
     sheet_origin_references_sheet, sheet_references_sheet, shift_span, Axis, SheetRename,
@@ -178,16 +179,25 @@ pub(super) fn cell_back(was: Option<&SheetCell>, now: Option<&SheetCell>, to: Op
 
 /// Undoing rows or columns deleted from a sheet, which left `base` of `to`, when it's `now`: `to`
 /// with what differs now from `base`, moved to where it was. `None` when more than cells, row
-/// heights, column widths and merges differ, or when both can't be kept. `s` puts the rows or
-/// columns back.
-pub(super) fn put_rows_back(base: &Sheet, now: &Sheet, to: &Sheet, s: Shift) -> Option<Sheet> {
+/// heights, column widths and merges differ, or when both can't be kept. `lines` put the rows or
+/// columns back, one after another on the sheet called `name`: this one, the `on`th, or another,
+/// whose formulas may be about them.
+pub(super) fn put_rows_back((on, name): (usize, &str), base: &Sheet, now: &Sheet, to: &Sheet, lines: &[Shift]) -> Option<Sheet> {
+    let here: Vec<Shift> = lines.iter().filter(|s| s.sheet == on).copied().collect();
+    let place = |at: CellRef| cell_past(&here, on, at);
+    // All of them at once, from the first.
+    let all = here.iter().copied().reduce(|a, b| Shift { at: a.at.min(b.at), n: a.n + b.n, ..a });
     // Widths are the only markup that differs without saying anything about rows or columns that move.
     let markup = |s: &Sheet| -> Vec<String> {
         let all = s.origin.get().into_iter().flat_map(Element::elements);
         all.filter(|e| !matches!(&*e.local, "cols" | "sheetData")).map(Element::to_xml_string).collect()
     };
     let rest = |s: &Sheet| Sheet { rows: Vec::new(), merges: Vec::new(), origin: Origin::default(), ..s.clone() };
-    if super::collab::pushes_off(now, s) || !same_sheet(&rest(base), &rest(now)) || markup(base) != markup(now) {
+    if all.is_some_and(|s| pushes_off(now, s))
+        || base.part != now.part
+        || !same_sheet(&rest(base), &rest(now))
+        || markup(base) != markup(now)
+    {
         return None;
     }
     let mut out = to.clone();
@@ -197,28 +207,34 @@ pub(super) fn put_rows_back(base: &Sheet, now: &Sheet, to: &Sheet, s: Shift) -> 
         return None;
     }
     for (row, _, height) in different_rows(base, now) {
-        let to = s.cell_after(CellRef::new(row, 0))?.row;
+        let to = place(CellRef::new(row, 0))?.row;
         // What a row's markup says about where it is only holds where it was.
         let height = height.map(|o| if to == row { o } else { clear_attr(&o, "r") });
         apply_row_origin(&mut out, to, height.as_ref());
     }
     for at in different_cells(base, now) {
         let mut cell = now.cell(at).cloned();
+        let at_back = place(at)?;
         if let Some(c) = &mut cell {
-            if c.formula.is_none() && crate::cell_has_formula(c) {
-                return None;
+            match to.cell(at_back).filter(|_| same_content(base.cell(at), Some(c))) {
+                // Only its look changed: a reference the deletion broke is whole again.
+                Some(was) => *c = SheetCell { style: c.style, ..was.clone() },
+                None if c.formula.is_none() && crate::cell_has_formula(c) => return None,
+                None => {
+                    if let Some(f) = &mut c.formula {
+                        **f = lines
+                            .iter()
+                            .fold(std::mem::take(&mut **f), |f, s| adjust_formula_on(&f, name, s.sheet == on, s.axis(), s.at, s.n));
+                    }
+                }
             }
-            if let Some(f) = &mut c.formula {
-                **f = adjust_formula_on(f, &now.name, true, s.axis(), s.at, s.n);
-            }
+            c.col = at_back.col;
         }
-        let to = s.cell_after(at)?;
-        if let Some(c) = &mut cell {
-            c.col = to.col;
-        }
-        put_cell(&mut out, to, cell);
+        put_cell(&mut out, at_back, cell);
     }
-    out.merges = merges_back(&base.merges, &now.merges, &to.merges, |m| Shift { n: -s.n, ..s }.range_after(m), |m| s.range_after(m))?;
+    let gone = lines_back(&here);
+    let past = |lines: &[Shift], m: Range| lines.iter().try_fold(m, |m, s| s.range_after(m));
+    out.merges = merges_back(&base.merges, &now.merges, &to.merges, |m| past(&gone, m), |m| past(&here, m))?;
     // Merged cells show only the first: nothing may end up under them.
     let under = covered(to);
     covered(&out).is_subset(&under).then_some(out)
@@ -778,7 +794,7 @@ impl Walk {
                     self.parts.insert(name.clone());
                 }
                 CStep::Part { name, before, after } => self.part(name, before, after)?,
-                CStep::Book { before, after, shift, moved } => match shift {
+                CStep::Book { before, after, shift, moved, .. } => match shift {
                     Some(s) => {
                         let id = id(self, s.sheet)?;
                         if self.adopted.contains(&id) {
@@ -1121,7 +1137,9 @@ impl Walk {
         let without = self.without.sheets();
         match self.back_list(live) {
             // Names that would clash on the way: the whole list at once.
-            None => out.push(CStep::Book { before: live.sheets().to_vec(), after: without.to_vec(), shift: None, moved: None }),
+            None => {
+                out.push(CStep::Book { before: live.sheets().to_vec(), after: without.to_vec(), shift: None, moved: None, stale: false })
+            }
             Some(steps) => {
                 // Shown first, and hidden once the rest is back, so there's always one showing.
                 let without_of = |id: &Id| self.at(*id).map(|at| &without[at]);
