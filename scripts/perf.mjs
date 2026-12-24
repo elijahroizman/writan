@@ -85,8 +85,8 @@ function printSummary(results) {
     const raf = mt ? fmt(mt.rafMaxGapMs) : '—'
     let primary = ''
     if (r.type === 'startup') primary = `app ${fmt(r.appMs)}, ${Math.round(r.encodedBytes / 1024)} KB`
-    else if (r.type === 'docx') primary = `paint ${fmt(r.firstPaintMs)}, key p50/p99 ${fmt(r.medianKeyMs)}/${fmt(r.p99KeyMs)}, paste ${fmt(r.pasteMs)}, save ${fmt(r.saveMs)}`
-    else if (r.type === 'xlsx') primary = `paint ${fmt(r.firstPaintMs)}, key p50/p99 ${fmt(r.medianKeyMs)}/${fmt(r.p99KeyMs)}, save ${fmt(r.saveMs)}`
+    else if (r.type === 'docx') primary = `paint ${fmt(r.firstPaintMs)}, key p50/p90 ${fmt(r.medianKeyMs)}/${fmt(r.p90KeyMs)}, paste ${fmt(r.pasteMs)}, save ${fmt(r.saveMs)}`
+    else if (r.type === 'xlsx') primary = `paint ${fmt(r.firstPaintMs)}, key p50/p90 ${fmt(r.medianKeyMs)}/${fmt(r.p90KeyMs)}, save ${fmt(r.saveMs)}`
     else if (r.type === 'formula-xlsx') primary = `paint ${fmt(r.firstPaintMs)}, cascade ${fmt(r.globalEditMedianMs)} (max ${fmt(r.globalEditMaxMs)}), save ${fmt(r.saveMs)}`
     else if (r.type === 'model-xlsx') primary = `paint ${fmt(r.firstPaintMs)}, edit note/input/data ${fmt(r.unrelatedEditMedianMs)}/${fmt(r.inputEditMedianMs)}/${fmt(r.dataEditMedianMs)}, save ${fmt(r.saveMs)}`
     else if (r.type === 'pptx') primary = `paint ${fmt(r.firstPaintMs)}, switch ${fmt(r.switchMedianMs)}, save ${fmt(r.saveMs)}`

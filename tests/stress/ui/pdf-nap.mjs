@@ -52,17 +52,27 @@ const inFile = () =>
   })
 let clock = false
 let files = 0
-/** Opens the file in a tab of its own, `before` does something there, and the tab sleeps and is shown again. */
-const nap = async (before) => {
+/** Opens the file in a tab of its own, `before` does something there, and the tab sleeps, is woken there if asked, and is shown again. */
+const nap = async (before, wokenInBackground) => {
   const path = join(TMP, `nap-${++files}.pdf`)
   writeFileSync(path, pdf, 'latin1')
   await open(page, path)
   await field('First').waitFor()
   await view.locator('.page[data-page-number="1"][data-loaded="true"]').waitFor()
   await before?.()
-  await sleep()
+  await sleep(wokenInBackground)
 }
-const sleep = async () => {
+/** Lets time pass until the last PDF opened, in the background, is asleep. */
+const asleep = async () => {
+  for (let i = 0; i < 4; i++) {
+    await page.clock.runFor(31_000)
+    const slept = await page.waitForFunction(() => [...window.__pdfEngines].at(-1).suspended, null, { timeout: 5000 }).then(() => true, () => false)
+    if (slept) return
+    // On a slow computer, Home's preview of the file is drawn only now, which wakes it: it goes back to sleep.
+  }
+  assert.fail('a PDF tab in the background stays awake')
+}
+const sleep = async (wokenInBackground) => {
   if (!clock) await page.clock.install()
   clock = true
   const id = await page.evaluate(() => {
@@ -71,8 +81,8 @@ const sleep = async () => {
     return s.activeId
   })
   await page.waitForFunction(() => document.querySelector('.view[data-active="true"] .pdf-container') === null)
-  await page.clock.runFor(31_000)
-  await page.waitForFunction(() => [...window.__pdfEngines].at(-1).suspended)
+  await asleep()
+  await wokenInBackground?.()
   await page.clock.resume()
   // A big file takes a while to open again: what's on the page meanwhile is from before.
   await page.evaluate(() => {
@@ -105,6 +115,21 @@ const has = async (part, why) => {
   for (const [k, v] of Object.entries(part)) assert.deepEqual(k === 'fields' ? Object.fromEntries(Object.keys(v).map((n) => [n, now.fields[n]])) : now[k], v, why)
 }
 const cases = {
+  'woken in the background': async () => {
+    await nap(undefined, async () => {
+      // As when Home's preview of the file is drawn late.
+      const woken = await page.evaluate(async () => {
+        const engine = [...window.__pdfEngines].at(-1)
+        await engine.call('outline', [])
+        return !engine.suspended
+      })
+      assert.equal(woken, true)
+      await asleep()
+    })
+    await field('First').fill('after both naps')
+    await field('Second').click()
+    await has({ fields: { First: 'after both naps' } })
+  },
   'an answer at once': async () => {
     await nap()
     await field('First').click()
