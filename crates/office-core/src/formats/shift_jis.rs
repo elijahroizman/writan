@@ -176,9 +176,9 @@ pub fn detect(bytes: &[u8]) -> bool {
             && before.is_some_and(|b| b.is_ascii_alphabetic())
             && !after
             && !(whole && !matches!(lead, 0x95..=0x97));
-        // Two quotes, bullets, dashes or ‰ can stand together, and `|` can come after any of them.
-        let in_row = matches!(lead, 0x89 | 0x91..=0x97) && matches!(trail, 0x91..=0x97);
-        if in_word || in_row || (trail == b'|' && lead >= 0x84) {
+        // Two quotes, bullets or dashes can stand together, and `|` can come after any symbol.
+        let in_row = matches!(lead, 0x91..=0x97) && matches!(trail, 0x91..=0x97);
+        if in_word || in_row || (trail == b'|' && lead >= 0x84 && !after) {
             western += 1;
             (after, unsure, whole) = (false, 0, false);
             continue;
@@ -263,6 +263,8 @@ mod tests {
             "前兆,男役,徹底的\n",
             "コスト,データ\n",
             "はい,いいえ\n",
+            "日付,氏名\n2026/01/05,遠藤\n",
+            "Account,Debit\n売掛金,100\n",
         ] {
             let bytes = encode(text);
             assert!(detect(&bytes), "{text}");
