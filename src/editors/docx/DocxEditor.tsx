@@ -331,7 +331,7 @@ function DocxWorkbench({
     () =>
       registerEditor(tab.id, {
         getRevision: () => `${editorRef.current?.editRevision}:${comments.getEditVersion()}`,
-        wordPdfSnapshot: () => wordPdfSnapshot(editorRef.current),
+        wordPdfSnapshot: () => editorRef.current?.withFonts(() => wordPdfSnapshot(editorRef.current)),
         getBytes: async () => {
           const ed = editorRef.current
           const h = hostRef.current
@@ -1535,15 +1535,15 @@ async function printPages(editor: WordEngine | null) {
   editor.finishProgressive()
   const root = document.getElementById('print-root')!
   root.innerHTML = ''
-  const sizes = editor.sizes
+  const sizes = await editor.withFonts(() => editor.sizes)
   if (!sizes.length) return
   // Match the paper size of the document (layout is at 96 px per inch, as is CSS).
   const style = document.createElement('style')
   style.textContent = `@page { size: ${sizes[0][0]}px ${sizes[0][1]}px; margin: 0; }`
   root.appendChild(style)
   for (let i = 0; i < sizes.length; i++) {
-    let p = editor.paintStandalone(i)
-    if (!(await editor.drewWhole().catch(() => true))) p = editor.paintStandalone(i)
+    let p = await editor.withFonts(() => editor.paintStandalone(i))
+    if (!(await editor.drewWhole().catch(() => true))) p = await editor.withFonts(() => editor.paintStandalone(i))
     // Printing cannot redraw after a metafile or TIFF is converted: wait for them.
     await editor.media.loadAll(p.items)
     // The tab closed meanwhile: its document is gone.

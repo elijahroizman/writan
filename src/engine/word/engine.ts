@@ -2,7 +2,7 @@
 // inspector read, and what the page view needs to draw. Commands go in; after each one the
 // layout, the selection and the state are brought up to date and subscribers hear about it.
 
-import { host, preloadFonts } from '../host'
+import { fontsSettled, host, preloadFonts } from '../host'
 import { OfficeEngineBase, openHeldEngine } from '../base'
 import { expectKind, loadEngine, timer } from '../load'
 import { loadOnDemand, loadOnDemandToOpen, sendOnDemandIfWanted, startOnDemand, stopWaiting } from '../onDemand'
@@ -279,6 +279,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
       const progressiveSizes = progressive ? doc.startProgressive(100, 32) : 'null'
       e.progressive = progressiveSizes !== 'null'
       e.refresh(true, e.progressive ? progressiveSizes : undefined)
+      if (!progressive) await fontsSettled()
       t('layout')
       // Everything else that comes on demand has its room in the layout already, and only has to be
       // here to be drawn.

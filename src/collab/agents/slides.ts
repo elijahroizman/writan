@@ -360,7 +360,8 @@ export async function viewSlide(e: SlidesEngine, args: Args, type: 'image/jpeg' 
   // A small shape close up is drawn at most three times its size, unless a width asks for more.
   const scale = Math.min(want / (view?.w ?? e.width), view && num(args, 'width') === undefined ? 3 : Infinity)
   await e.outlined()
-  const canvas = await draw({ width: e.width, height: e.height, items: e.paintItems(i), styles: e.styles, media: e.media }, scale, marks, view)
+  const items = await whileOpen(e, e.withFonts(() => e.paintItems(i)))
+  const canvas = await draw({ width: e.width, height: e.height, items, styles: e.styles, media: e.media }, scale, marks, view)
   const { width: w, height: h } = canvas
   const picture = await canvasPicture(canvas, type)
   const text = [

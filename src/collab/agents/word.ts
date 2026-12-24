@@ -1129,8 +1129,9 @@ export async function viewPage(e: WordEngine, args: Args, type: 'image/jpeg' | '
   const total = e.state.page.total
   const n = int(args, 'page') ?? 1
   if (n < 1 || n > total) throw new ToolError(`There’s no page ${n}; the document has ${plural(total, 'page')}.`)
-  let p = e.paint(n - 1, true)
-  if (!(await e.drewWhole().catch(() => true))) p = e.paint(n - 1, true)
+  const paint = () => whileOpen(e, e.withFonts(() => e.paint(n - 1, true)))
+  let p = await paint()
+  if (!(await e.drewWhole().catch(() => true))) p = await paint()
   if (!p) throw new ToolError('That page couldn’t be drawn.')
   const want = Math.min(widest, Math.max(200, num(args, 'width') ?? 1000))
   const canvas = await draw({ width: p.width, height: p.height, items: p.items, styles: e.styles, media: e.media }, want / p.width)
