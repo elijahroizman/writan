@@ -239,6 +239,20 @@ fn step_refers_from_elsewhere(step: &CStep, index: usize, name: &str) -> bool {
     step_sheet(step) != Some(index) && step_references_sheet(step, name)
 }
 
+/// Whether something outside the sheet at `index`, called `name`, followed cells that were cut and pasted in it.
+fn followed_to(step: &CStep, index: usize, name: &str) -> bool {
+    match step {
+        CStep::ChartRefs { sheet, moves } => {
+            *sheet != index && moves.iter().any(|m| super::commands::formula_references_sheet(&m.to, name))
+        }
+        CStep::Follow { names, rules, .. } => {
+            names.iter().any(|n| super::commands::formula_references_sheet(&n.to, name))
+                || rules.iter().any(|r| r.sheet != index && r.refers(name))
+        }
+        _ => false,
+    }
+}
+
 /// The sheet a step changes something in.
 fn step_sheet(step: &CStep) -> Option<usize> {
     match step {
@@ -1609,8 +1623,8 @@ impl SheetsView {
         let lines = sent_lines(step, Some(from), 0);
         let mut moved = lines.clone().map(|lines| lines.into_iter().map(|s| Shift { sheet: index, ..s }).collect::<Vec<_>>());
         // What someone wrote elsewhere about rows or columns this moves wouldn't move with them.
-        if moved.as_ref().is_none_or(|lines| !lines.is_empty()) && others.iter().any(|s| step_refers_from_elsewhere(s, index, &before.name))
-        {
+        let about = |s: &&CStep| step_refers_from_elsewhere(s, index, &before.name) || followed_to(s, index, &before.name);
+        if moved.as_ref().is_none_or(|lines| !lines.is_empty()) && others.iter().any(about) {
             return None;
         }
         // It holds the whole sheet, as it was before others changed it.
@@ -6240,6 +6254,33 @@ mod tests {
         room.agree();
         assert_eq!((room.views[0].cell_info(1, at("C5")).input, room.views[1].collab_lost()), ("kept".into(), json!([])));
         assert_eq!(about(&room.views[1]).1[0], ["A2", "H1"]);
+        // Someone brings back a row where they go: what follows is on the cells, or they hear of it.
+        for with_chart in [false, true] {
+            for first in [0, 1] {
+                let mut v = SheetsView::open(&named_items(1).views[0].save().unwrap(), "x").unwrap();
+                for r in 0..6 {
+                    v.set_input(1, CellRef::new(r, 2), &format!("{r}"));
+                }
+                if with_chart {
+                    v.add_chart(0, Range::parse("A1:A4").unwrap(), office_core::model::ChartKind::Column);
+                }
+                let mut room = Room::new(&v.save().unwrap(), 2);
+                room.views[1].shift_rows(1, 1, -1);
+                room.sync();
+                cut_paste(&mut room.views[0], "A1:A4", 1, "F5");
+                assert!(room.views[1].undo());
+                room.send(first);
+                room.send(1 - first);
+                room.sync();
+                room.agree();
+                let v = &room.views[0];
+                let on = about(v).0[0].rsplit_once('$').unwrap().1.parse::<u32>().unwrap();
+                let what = format!("chart {with_chart}, {first} first: {:?}", about(v).0);
+                assert_eq!(v.cell_info(1, CellRef::new(on - 1, 5)).input, "item1", "{what}");
+                let back = v.cell_info(1, at("C2")).input == "1";
+                assert_eq!(back, room.views[1].collab_lost() == json!([]), "{what}");
+            }
+        }
         // Someone types where they go first.
         let mut room = Room::new(&bytes, 2);
         cut_paste(&mut room.views[0], "A1:A4", 0, "F1");
