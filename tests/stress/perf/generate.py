@@ -96,6 +96,11 @@ with open(os.path.join(out, "large-document.docx"), "wb") as f:
 with open(os.path.join(out, "normal-document.docx"), "wb") as f:
     f.write(docx("".join(pages[: 6 * 8])))
 
+# The same in Arial Narrow, whose stand-in loads only for documents that use it.
+with open(os.path.join(out, "narrow-document.docx"), "wb") as f:
+    narrow = '<w:r><w:rPr><w:rFonts w:ascii="Arial Narrow" w:hAnsi="Arial Narrow"/></w:rPr><w:t '
+    f.write(docx("".join(pages[: 6 * 8]).replace("<w:r><w:t ", narrow)))
+
 # Normal-sized documents of the same prose in two columns of text, as a newsletter has it: columns
 # of one width, and of two. Without page breaks, so the text goes on from column to column. And a
 # long one with columns of two widths, where a key press can move the text of every page after it.

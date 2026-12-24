@@ -25,6 +25,7 @@ const BUNDLED_FONT_LICENSES = [
   ['Carlito', 'OFL-Carlito.txt', 'https://github.com/googlefonts/carlito'],
   ['Caladea', 'OFL-Caladea.txt', 'https://github.com/huertatipografica/Caladea'],
   ['Liberation Sans, Serif and Mono', 'LICENSE-Liberation.txt', 'https://github.com/liberationfonts/liberation-fonts'],
+  ['Writan Sans Narrow (from Liberation Sans)', 'LICENSE-Liberation.txt', 'https://github.com/liberationfonts/liberation-fonts'],
   ['Noto Sans, Noto Sans Arabic and Noto Sans Math', 'pdf/OFL-Noto.txt', 'https://github.com/notofonts/notofonts.github.io'],
   // Equations (crates/office-math). The GUST Font License is the LaTeX Project Public License.
   ['Latin Modern Math', 'math/GUST-FONT-LICENSE.txt', 'https://www.gust.org.pl/projects/e-foundry/lm-math', 'LPPL-1.3c'],

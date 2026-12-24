@@ -34,6 +34,7 @@ fn bundled_key(name: &str) -> Option<&'static str> {
         "calibri" | "aptos" | "carlito" => "carlito",
         "cambria" | "caladea" => "caladea",
         "arial" | "helvetica" | "segoe ui" | "liberation sans" | "sans-serif" | "system-ui" => "liberation-sans",
+        "arial narrow" | "liberation sans narrow" | "writan sans narrow" => "writan-sans-narrow",
         "times new roman" | "times" | "georgia" | "liberation serif" | "serif" => "liberation-serif",
         "courier new" | "courier" | "liberation mono" | "monospace" => "liberation-mono",
         "noto sans arabic" => "noto-arabic",
@@ -54,6 +55,7 @@ fn is_bundled_name(name: &str) -> bool {
             | "liberation sans"
             | "liberation serif"
             | "liberation mono"
+            | "writan sans narrow"
             | "sans-serif"
             | "serif"
             | "monospace"
@@ -1300,9 +1302,24 @@ mod tests {
         push_family_keys("\"Carlito\"", &mut keys);
         push_family_keys(" sans-serif", &mut keys);
         push_family_keys("Calibri Light", &mut keys);
+        push_family_keys("Arial Narrow", &mut keys);
+        push_family_keys("Writan Sans Narrow", &mut keys);
         // The Noto fonts are bundled for PDFs only, so the page draws an installed Noto Sans.
         push_family_keys("Noto Sans", &mut keys);
-        assert_eq!(keys, ["carlito", "liberation-sans", "system/calibri light", "calibri-light", "system/noto sans", "noto-sans"]);
+        assert_eq!(
+            keys,
+            [
+                "carlito",
+                "liberation-sans",
+                "system/calibri light",
+                "calibri-light",
+                "system/arial narrow",
+                "writan-sans-narrow",
+                "writan-sans-narrow",
+                "system/noto sans",
+                "noto-sans"
+            ]
+        );
     }
 
     /// A font whose licence forbids embedding, or embedding a subset, is passed over for the
@@ -1448,7 +1465,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(files.len(), 24, "expected 24 bundled WOFF2 font files");
+        assert_eq!(files.len(), 28, "expected 28 bundled WOFF2 font files");
         for path in files {
             let woff2 = std::fs::read(&path).unwrap();
             assert!(woff2.starts_with(WOFF2_SIGNATURE), "{} missing wOF2 header", path.display());

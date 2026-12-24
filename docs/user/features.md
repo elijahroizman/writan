@@ -351,7 +351,7 @@ Fonts with the same widths as Office's own, like Carlito for Calibri, don't coun
 
 ## Fonts
 
-Word documents use open-licensed stand-ins for Calibri, Cambria, Arial, Times New Roman and Courier New, with the same widths, so lines break where Word breaks them. Where the computer has the real font, documents use it. Linux doesn't come with Microsoft's fonts, so unless you install them yourself the stand-ins always show: Liberation Sans, Serif and Mono for Arial, Times New Roman and Courier New, and Carlito and Caladea for Calibri and Cambria.
+Word documents use open-licensed stand-ins for Calibri, Cambria, Arial, Arial Narrow, Times New Roman and Courier New, with the same widths, so lines break where Word breaks them. Where the computer has the real font, documents use it. Linux doesn't come with Microsoft's fonts, so unless you install them yourself the stand-ins always show: Liberation Sans, Serif and Mono for Arial, Times New Roman and Courier New, Writan Sans Narrow for Arial Narrow, and Carlito and Caladea for Calibri and Cambria.
 
 An exported PDF holds the fonts the document shows in. When the computer has the document's font, such as Times New Roman or Calibri Light on Windows or Helvetica on a Mac, the PDF embeds that font. Otherwise it embeds the stand-in. Only the letters the document uses are embedded.
 
