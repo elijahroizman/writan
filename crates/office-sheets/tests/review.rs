@@ -101,7 +101,7 @@ fn excel_quoted_sheet_shared_shift() {
 #[test]
 fn excel_general_negative_section() {
     let got = numfmt::format(&Value::Number(-5.), "General;[Red](0)", DateSystem::From1900);
-    assert_eq!(got, numfmt::Formatted { text: "(5)".into(), color: Some("red".into()) });
+    assert_eq!(got, numfmt::Formatted { text: "(5)".into(), color: Some("red".into()), fill: None });
 }
 
 #[test]
