@@ -6257,7 +6257,8 @@ mod tests {
     /// Undoing an agent's changes to the sheet a person pasted cells in leaves names and rules on them.
     #[test]
     fn what_follows_to_a_sheet_an_agent_changed_stays_on_the_cells() {
-        let changes: [(&str, fn(&mut SheetsView)); 2] = [("name", |v| v.rename_sheet(1, "Data")), ("row", |v| v.shift_rows(1, 0, 1))];
+        type Change = (&'static str, fn(&mut SheetsView));
+        let changes: [Change; 2] = [("name", |v| v.rename_sheet(1, "Data")), ("row", |v| v.shift_rows(1, 0, 1))];
         let mut named = named_items(1);
         for (how, change) in changes {
             // With rules on them too, and with only names.
