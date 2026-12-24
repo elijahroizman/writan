@@ -822,7 +822,7 @@ with open(os.path.join(out, "tracked-report.docx"), "wb") as f:
 
 # A large numeric/text grid for the spreadsheet viewport and input path.
 rows = []
-for r in range(1, 20_001):
+for r in range(1, 40_001):
     cells = []
     for c in range(1, 21):
         col = chr(64 + c)
@@ -831,6 +831,10 @@ for r in range(1, 20_001):
         else:
             cells.append(f'<c r="{col}{r}"><v>{r * 97 + c}</v></c>')
     rows.append(f'<row r="{r}">{"".join(cells)}</row>')
+# One with more than half a million cells.
+with open(os.path.join(out, "huge-sheet.xlsx"), "wb") as f:
+    f.write(xlsx("".join(rows)))
+del rows[20_000:]
 with open(os.path.join(out, "large-sheet.xlsx"), "wb") as f:
     f.write(xlsx("".join(rows)))
 with open(os.path.join(out, "normal-sheet.xlsx"), "wb") as f:
