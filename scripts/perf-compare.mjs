@@ -189,6 +189,7 @@ const ALL_SCENARIOS = [
   { name: 'cached formulas to CSV', type: 'formula-csv', weight: 2, metrics: [ms('csvMs', 20), ...mt, ...mem] },
   { name: 'edited workbook to CSV', type: 'xlsx-csv', weight: 1, metrics: [ms('csvMs', 12), ...mt, ...mem] },
   { name: 'large edited workbook to CSV', type: 'xlsx-csv', file: 'large-sheet.xlsx', weight: 2, metrics: [ms('csvMs', 20), ...mt, ...mem] },
+  { name: 'huge edited workbook to CSV', type: 'xlsx-csv', file: 'huge-sheet.xlsx', weight: 3, metrics: [ms('csvMs', 20), ...mt, ...mem] },
 
   // Slides: normal, large, and filmstrip jumps
   { name: 'normal deck', type: 'pptx', file: 'normal-deck.pptx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('switchMedianMs', 1), ms('switchP90Ms', 2, 1.35), ms('editMedianMs', 1), ms('reorderMedianMs', 2), ms('filmstripScrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },

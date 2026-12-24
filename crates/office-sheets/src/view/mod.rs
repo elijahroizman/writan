@@ -758,7 +758,8 @@ impl SheetsView {
                 .any(|c| (c.value.is_empty() || matches!(&c.value, Value::Text(t) if t.is_empty())) && crate::cell_has_formula(c)))
     }
 
-    /// Export from the current values, without writing and reopening the workbook. Leave
+    /// Export from the current values, without writing and reopening the workbook: for a big one,
+    /// that takes several times as long as writing the CSV, and as much memory again. Leave
     /// unusually large expansions and formulas needing evaluation to the conversion worker.
     /// It gets a CSV file whose encoding someone chose as Unicode, or it would find another.
     pub fn export_csv(&mut self) -> office_core::Result<Option<Vec<u8>>> {
@@ -771,11 +772,14 @@ impl SheetsView {
         let sheets = self.sheets();
         if let Some(sheet) = sheets.iter().find(|s| !s.hidden).or(sheets.first()) {
             // Sparse rows and repeated shared strings can each make a small file expand many times.
+            // Below these, writing takes a fraction of a second.
+            const MAX_FIELDS: u64 = 5_000_000;
+            const MAX_TEXT: usize = 32 * 1024 * 1024;
             let mut fields = sheet.rows.last().map_or(0, |r| u64::from(r.index) + 1);
             let mut text = 0usize;
             for row in &sheet.rows {
                 fields += row.cells.last().map_or(0, |c| u64::from(c.col) + 1);
-                if fields > 500_000 {
+                if fields > MAX_FIELDS {
                     return Ok(None);
                 }
                 for c in &row.cells {
@@ -785,7 +789,7 @@ impl SheetsView {
                         Value::Error(s) => text = text.saturating_add(s.len()),
                         _ => {}
                     }
-                    if text > 8 * 1024 * 1024 {
+                    if text > MAX_TEXT {
                         return Ok(None);
                     }
                 }

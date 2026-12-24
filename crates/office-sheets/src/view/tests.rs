@@ -39,7 +39,9 @@ fn export_csv_defers_sparse_expansion_and_missing_results() {
     assert!(view.export_csv().unwrap().is_none());
     assert!(view.export_markdown().unwrap().is_none());
     let mut view = SheetsView::blank(Kind::Sheets);
-    view.sheets_mut()[0].set(CellRef::new(900_000, 0), Value::Number(1.));
+    for row in 900_000..900_300 {
+        view.sheets_mut()[0].set(CellRef::new(row, 16_383), Value::Number(1.));
+    }
     assert!(view.export_csv().unwrap().is_none());
     assert!(view.export_markdown().unwrap().is_none());
 }
