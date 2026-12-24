@@ -131,7 +131,25 @@ fn write_items<F>(
                     out.push('"');
                 }
                 out.push('>');
-                push_esc(out, text);
+                // Emoji's own colors don't follow the text's: they'd be clear too, or show in the shadow. So they're solid
+                // over their outline, and only an outline in a shadow.
+                let look = match role {
+                    Role::Ink(..) => "color:#000",
+                    Role::Tint(_) => "-webkit-text-fill-color:transparent;text-shadow:0 0 currentcolor",
+                    _ => "",
+                };
+                // Emoji have a character past U+2000, whose first byte is this or more.
+                if look.is_empty() || (*s as usize) >= styles.len() || text.bytes().all(|b| b < 0xe2) {
+                    push_esc(out, text);
+                } else {
+                    for (i, part) in host.colored(measure.font(styles.font(StyleId(*s))), text).iter().enumerate() {
+                        if i % 2 == 0 {
+                            push_esc(out, part);
+                        } else {
+                            put(out, "<span style=\"^\">^</span>", &[], &[look, part]);
+                        }
+                    }
+                }
                 out.push_str("</span>");
             }
             Item::Rect { x, y, w, h, fill } => {
@@ -649,7 +667,7 @@ mod tests {
                         dash: "solid",
                         ink: false,
                     },
-                    Item::Text { x: 0.0, y: 239.1, w: 10.0, s: 1, text: "cast".into(), ws: 0.0, link: None, rtl: false },
+                    Item::Text { x: 0.0, y: 239.1, w: 10.0, s: 1, text: "cast😀".into(), ws: 0.0, link: None, rtl: false },
                     Item::Image { x: 1.0, y: 2.0, w: 80.0, h: 50.0, media: "m1".into(), crop: Some([0.2, 0.0, 0.0, 0.0]), id: None },
                 ],
                 ..Default::default()
@@ -701,7 +719,7 @@ mod tests {
                 w: 90.0,
                 h: 40.0,
                 ink: Some(("linear-gradient(90deg,#fff 10%,#000 90%)".into(), 9.0)),
-                items: vec![Item::Text { x: 9.0, y: 29.1, w: 10.0, s: 1, text: "ink".into(), ws: 0.0, link: None, rtl: false }],
+                items: vec![Item::Text { x: 9.0, y: 29.1, w: 10.0, s: 1, text: "in😀&k".into(), ws: 0.0, link: None, rtl: false }],
                 ..Default::default()
             })),
             Item::Layer(Box::new(Layer {
@@ -743,6 +761,10 @@ mod tests {
         impl Measurer for StubMeasurer {
             fn width(&mut self, _font: &crate::measure::Font, _text: &str) -> f64 {
                 0.0
+            }
+            // As tests/properties/frontend.test.mjs has it.
+            fn colored(&mut self, _font: &crate::measure::Font, text: &str) -> Vec<String> {
+                text.replace('😀', "\0😀\0").split('\0').map(String::from).collect()
             }
             fn metrics(&mut self, font: &crate::measure::Font) -> crate::measure::Metrics {
                 if font.size == 1000 {
@@ -882,7 +904,7 @@ mod tests {
     const EFFECTS: &str = concat!(
         "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;transform-origin:0 0;transform:matrix(1.02,0,0,1,3,4);filter:blur(2.5px)\">",
         "<svg class=\"pa\" style=\"left:0px;top:0px\"><path class=\"sh\" fill=\"#abcdef\" d=\"M0 0L9 9\" stroke=\"none\"/></svg>",
-        "<span class=\"w0_1\" style=\"left:0px;top:229.86px;color:#abcdef;background:none\">cast</span>",
+        "<span class=\"w0_1\" style=\"left:0px;top:229.86px;color:#abcdef;background:none\">cast<span style=\"-webkit-text-fill-color:transparent;text-shadow:0 0 currentcolor\">😀</span></span>",
         "<div class=\"rc\" style=\"left:1px;top:2px;width:80px;height:50px;-webkit-mask:url('blob:ok') -20px 0px/100px 50px no-repeat;background:#abcdef\"></div></div>",
         "<div class=\"rc\" style=\"left:-8px;top:-9px;width:27px;height:27px;transform-origin:9px 9px;transform:matrix(1,0,0,1,3,4);background:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2227%22 height=%2227%22%3E",
         "%3Cfilter id=%22f%22 filterUnits=%22userSpaceOnUse%22 x=%22-9%22 y=%22-9%22 width=%2227%22 height=%2227%22%3E%3CfeGaussianBlur stdDeviation=%222.5%22/%3E%3C/filter%3E%3Cg filter=%22url(%23f)%22 transform=%22translate(9 9)%22 stroke-linejoin=%22round%22 opacity=%220.4%22 fill=%22currentColor%22 color=%22%23abcdef%22%3E",
@@ -891,7 +913,7 @@ mod tests {
         "<div class=\"gr\" style=\"left:-5px;top:-7px;width:104px;height:54.5px;transform-origin:7px 7px;transform:matrix(1.02,0,0,1,3,4);overflow:hidden\">",
         "<div class=\"rc\" style=\"left:-96.33px;top:7.67px;width:88.66px;height:39.16px;border-radius:8.67px/6.67px;box-shadow:104px 0 3.56px;color:#abcdef66\"></div></div>",
         "<div class=\"gr\" style=\"left:0px;top:0px;width:90px;height:40px\"><span class=\"w0_1\" style=\"left:0px;top:10.87px;box-sizing:content-box;padding:9px;color:transparent;",
-        "background:linear-gradient(90deg,#fff 10%,#000 90%) 0px -10.87px/90px 40px no-repeat;-webkit-background-clip:text\">ink</span></div>",
+        "background:linear-gradient(90deg,#fff 10%,#000 90%) 0px -10.87px/90px 40px no-repeat;-webkit-background-clip:text\">in<span style=\"color:#000\">😀</span>&amp;k</span></div>",
         "<div class=\"gr\" style=\"left:0px;top:0px;width:90px;height:40px\"><span class=\"w0_1\" style=\"left:3px;top:10.87px;box-sizing:content-box;padding:9px;color:transparent;",
         "background:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2232%22 height=%2232%22%3E%3Cpath fill=%22rgba(0, 0, 255, 0.5)%22 d=%22M0 0H32V32H0Z%22/%3E",
         "%3Cpath fill=%22%23f00%22 d=%22M0 0H1V1H0Z%22/%3E%3C/svg%3E') 6px -1.87px/32px 32px;-webkit-background-clip:text\">dots</span></div>",

@@ -332,6 +332,17 @@ function layerCss(it: Extract<PaintItem, { t: 'group' }>): string {
 }
 
 /**
+ * Text whose letters are clear or a shadow's color, which emoji's own colors don't follow: they'd be clear too, or
+ * show in the shadow. So emoji are solid over their outline, and only an outline in a shadow.
+ */
+function emojiHtml(text: string, style: number, styles: StyleSheet, cast: boolean): string {
+  const font = /[^\0-\u1fff]/.test(text) && styles.style(style)?.style.font
+  if (!font) return esc(text)
+  const look = cast ? '-webkit-text-fill-color:transparent;text-shadow:0 0 currentcolor' : 'color:#000'
+  return host.colored(font, text).map((part, i) => (i % 2 ? `<span style="${look}">${esc(part)}</span>` : esc(part))).join('')
+}
+
+/**
  * The items as HTML. `line` says they're what a line is filled with, for dark pages (pageColors.ts),
  * `tint` is the one color a shadow or glow is all drawn in, and `inked` the group whose ink fills text.
  */
@@ -350,7 +361,7 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
         if (tint) style += `;color:${esc(tint)};background:none`
         if (ink) style += `;box-sizing:content-box;padding:${n(ink[1])}px;color:transparent;background:${inked!.behind ? patternCss(inked!, ink[1] - left, ink[1] - top) : `${esc(ink[0])} ${n(-left)}px ${n(-top)}px/${n(inked!.w)}px ${n(inked!.h)}px no-repeat`};-webkit-background-clip:text`
         const link = it.link ? ` data-link="${esc(it.link)}"` : ''
-        out += `<span class="${styles.prefix}${it.s}${it.link ? ' ln' : ''}" style="${style}"${link}>${esc(it.text)}</span>`
+        out += `<span class="${styles.prefix}${it.s}${it.link ? ' ln' : ''}" style="${style}"${link}>${ink || tint ? emojiHtml(it.text, it.s, styles, !!tint) : esc(it.text)}</span>`
         break
       }
       case 'rect':
