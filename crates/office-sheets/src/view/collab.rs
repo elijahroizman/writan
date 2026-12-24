@@ -721,7 +721,9 @@ impl SheetsView {
         }
         let CStep::Sheet { before, after, shift: own, .. } = &steps[at] else { return true };
         let Some(live) = live else { return false };
-        if super::agents::same_sheet(&live, before) {
+        let whole_sheet =
+            |s: &Shift| goes_whole(std::slice::from_ref(&live), std::slice::from_ref(&**after), Shift { sheet: 0, ..*s }, false);
+        if super::agents::same_sheet(&live, before) && own.as_ref().is_none_or(whole_sheet) {
             // Cells left empty differ in what's checked when it's applied.
             if let CStep::Sheet { before, .. } = &mut steps[at] {
                 **before = live;
@@ -750,7 +752,10 @@ impl SheetsView {
         if self.left_behind(Some(first), first.sheet, steps) {
             return false;
         }
-        if before.len() == self.sheets().len() && before.iter().zip(self.sheets()).all(|(a, b)| super::agents::same_sheet(a, b)) {
+        if before.len() == self.sheets().len()
+            && before.iter().zip(self.sheets()).all(|(a, b)| super::agents::same_sheet(a, b))
+            && shift.as_ref().is_none_or(|s| goes_whole(before, after, *s, true))
+        {
             // As in `refit`.
             let live = self.sheets().to_vec();
             if let CStep::Book { before, .. } = &mut steps[at] {
@@ -1162,7 +1167,7 @@ impl SheetsView {
         let mine: Vec<(bool, &CStep)> = made.iter().map(|s| (true, s)).collect();
         let moves = self.moves(&[since, &mine].concat());
         let clear = unclear(&moves) <= unclear(&self.moves(since));
-        self.made = Made { own: made, left, moves: Arc::new(moves) };
+        self.made = Made { own: made, left, moves: Arc::new(moves), ..Default::default() };
         clear.then_some(())
     }
 
@@ -2092,6 +2097,29 @@ pub(crate) struct Made {
     left: usize,
     /// What others moved, as it is after `own`.
     moves: Arc<Vec<Moved>>,
+    /// The steps before this one that may have moved something, where they were sent for: this one was made
+    /// after them. The last still has some to come that go with it.
+    change: Vec<CStep>,
+    last: Option<CStep>,
+}
+
+/// A step that may have moved rows, columns or sheets, as it was sent and without what was in the sheets.
+/// `done` is what came of it.
+fn sent_moving(step: &Value, done: &CStep) -> Option<CStep> {
+    let mut own = own_moving(&[(true, done)]).pop()?;
+    let place = |k: &str| step[k].as_u64().map(|i| i as usize);
+    match &mut own {
+        CStep::Sheet { sheet, shift, moved, .. } => {
+            *sheet = place("sheet")?;
+            (*shift, *moved) = (sent_shift(step), sent_lines(step, Some(*sheet), 0));
+        }
+        CStep::Book { shift, moved, .. } => (*shift, *moved) = (sent_shift(step), sent_lines(step, None, usize::MAX)),
+        CStep::InsertSheet { index, .. } | CStep::RemoveSheet { index, .. } => *index = place("index")?,
+        CStep::MoveSheet { from, to } => (*from, *to) = (place("from")?, place("to")?),
+        CStep::RenameSheet { sheet, .. } => *sheet = place("sheet")?,
+        _ => {}
+    }
+    Some(own)
 }
 
 /// The sender's own steps in `since` that what others moved has to go past, without what was in the sheets.
@@ -2284,6 +2312,12 @@ fn moved_sheets(sheets: Vec<Sheet>, s: Shift, book: bool) -> Vec<Sheet> {
         v.shift_other_sheets(s);
     }
     std::mem::take(v.sheets_mut())
+}
+
+/// Whether a sheet that's just as a step in the history left it can go back whole to `to`. Not when someone
+/// put in as many rows as they deleted of those the step takes out, which looks the same.
+fn goes_whole(live: &[Sheet], to: &[Sheet], s: Shift, book: bool) -> bool {
+    s.n > 0 || moved_sheets(live.to_vec(), s, book).iter().zip(to).all(|(a, b)| super::agents::same_sheet(a, b))
 }
 
 /// Whether inserting or deleting those rows or columns is all it takes to make `after` of `before`. The
@@ -2998,6 +3032,13 @@ impl Shared for SheetsView {
         }
         // One that goes with rows or columns, or a sheet's name.
         let goes = self.made.left > 0;
+        let (mut change, mut last) = (std::mem::take(&mut self.made.change), self.made.last.take());
+        if !goes && companions.is_none() {
+            change.extend(last.take());
+            self.made.own.clear();
+        }
+        let all: Vec<(bool, &CStep)> = all.iter().copied().chain(change.iter().map(|s| (true, s))).collect();
+        let all = all.as_slice();
         self.made.left = self.made.left.saturating_sub(1);
         let then = Arc::clone(&self.made.moves);
         let after = goes.then_some(then.as_slice());
@@ -3020,7 +3061,10 @@ impl Shared for SheetsView {
             "part" => self.take_part(step, all, after),
             _ => None,
         };
-        if let Some(step) = &s {
+        if let Some(done) = &s {
+            last = last.or_else(|| sent_moving(step, done));
+            (self.made.change, self.made.last) = (change, last);
+            let step = done;
             // Reject a concurrent edit whose formulas/charts/names/rules reference a sheet name
             // that another peer already renamed since this edit's base.
             if since.iter().flat_map(|s| step_renames(s)).any(|(old, _)| step_references_sheet(step, old)) {
@@ -5061,6 +5105,71 @@ mod tests {
         room.agree();
         assert_eq!((says(&room.views[1], "A1"), says(&room.views[1], "A5")), ("theirs".into(), "theirs too".into()));
         assert!(room.views[0].collab_lost().as_array().unwrap().iter().any(|l| l["what"] == "sheet"));
+    }
+
+    /// Deleted rows come back between the ones they were between, whatever rows someone else puts in or
+    /// deletes, also among those put in since, and what follows in one change goes where it was made.
+    #[test]
+    fn random_undo_of_deleted_rows_keeps_their_order() {
+        for round in 0..rounds() * 2 {
+            let mut seed = (u64::from(round) + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            let mut next = |n: u32| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed % u64::from(n)) as u32
+            };
+            let rows = next(2) == 0;
+            let mut room = named_items_along(rows, 2);
+            let place = |n: u32| if rows { CellRef::new(n, 0) } else { CellRef::new(0, n) };
+            let shift = |v: &mut SheetsView, at, n| if rows { v.shift_rows(0, at, n) } else { v.shift_cols(0, at, n) };
+            let mut said = format!("rows {rows}: ");
+            for who in [1, 1, 1, 0, 0, 0] {
+                let (at, n) = (next(9), 1 + i64::from(next(3)));
+                match next(4) {
+                    0 => {
+                        said += &format!("{who} adds {n} at {at}; ");
+                        shift(&mut room.views[who], at, n);
+                    }
+                    1 if who == 1 => {
+                        said += &format!("1 types at {at}; ");
+                        let on = says(&room.views[1], &place(at).to_string());
+                        let beside = if rows { CellRef::new(at, 3) } else { CellRef::new(3, at) };
+                        room.views[1].set_input(0, beside, &format!("by {on}"));
+                    }
+                    _ => {
+                        said += &format!("{who} deletes {at}; ");
+                        shift(&mut room.views[who], at, -1);
+                    }
+                }
+                match next(3) {
+                    0 => room.sync(),
+                    1 => room.send(who),
+                    _ => {}
+                }
+            }
+            room.sync();
+            let order = |v: &SheetsView| -> Vec<String> {
+                (0..60).map(|n| says(v, &place(n).to_string())).filter(|t| t.starts_with("item")).collect()
+            };
+            let beside = |v: &SheetsView| -> Vec<String> {
+                let at = |n: u32| if rows { CellRef::new(n, 3) } else { CellRef::new(3, n) };
+                let notes = (0..60).map(|n| (says(v, &at(n).to_string()), says(v, &place(n).to_string())));
+                notes
+                    .filter(|(by, on)| by.starts_with("by item") && !on.is_empty() && by[3..] != **on)
+                    .map(|(by, on)| format!("{by} on {on}"))
+                    .collect()
+            };
+            assert_eq!(beside(&room.views[0]), Vec::<String>::new(), "round {round}: {said}");
+            while room.views[1].undo() {}
+            room.sync();
+            room.agree();
+            let after = order(&room.views[0]);
+            assert!(after.is_sorted(), "round {round}: {said}{after:?}");
+            if rows {
+                assert_eq!(misplaced(&room.views[0]), Vec::<String>::new(), "round {round}: {said}");
+            }
+        }
     }
 
     /// An undo that waits for this copy's own change to come back stays just as it is.

@@ -517,7 +517,7 @@ impl WordView {
             list.push(Block::Paragraph(Paragraph::default()));
             inserted.push(Block::Paragraph(Paragraph::default()));
         }
-        let splice = Splice { container: container.to_vec(), index: from, removed, inserted };
+        let splice = Splice { container: container.to_vec(), index: from, removed, inserted, sides: None };
         // The caret goes where the blocks were.
         let mut at = container.to_vec();
         at.push(from.min(list.len() as u32 - 1));
@@ -584,7 +584,7 @@ impl WordView {
         let index = index.min(list.len() as u32);
         let n = inserted.len() as u32;
         list.splice(index as usize..index as usize, inserted.iter().cloned());
-        let splice = Splice { container: container.to_vec(), index, removed: Vec::new(), inserted };
+        let splice = Splice { container: container.to_vec(), index, removed: Vec::new(), inserted, sides: None };
         let mut at = container.to_vec();
         at.push(index + n - 1);
         let len = paras.last().map(|(t, _)| t.len() as u32).unwrap_or(0);
@@ -1670,6 +1670,7 @@ impl WordView {
             index: path.block(),
             removed: vec![Block::Paragraph(before)],
             inserted: vec![Block::Paragraph(after)],
+            sides: None,
         };
         self.record(vec![s], None, None);
     }
@@ -2125,6 +2126,7 @@ impl WordView {
                 index: i as u32,
                 removed: before[i..k].to_vec(),
                 inserted: after[j..l].to_vec(),
+                sides: None,
             })
             .collect()
     }
