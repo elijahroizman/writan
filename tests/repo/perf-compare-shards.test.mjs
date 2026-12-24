@@ -6,8 +6,8 @@ import { resolve } from 'node:path'
 
 const ROOT = resolve(import.meta.dirname, '../..')
 
-function listShards(n) {
-  const out = execFileSync(process.execPath, ['scripts/perf-compare.mjs', `--list-shards=${n}`], {
+function listShards(n, ...flags) {
+  const out = execFileSync(process.execPath, ['scripts/perf-compare.mjs', ...flags, `--list-shards=${n}`], {
     cwd: ROOT,
     encoding: 'utf8',
   })
@@ -15,34 +15,20 @@ function listShards(n) {
     .trim()
     .split('\n')
     .map((line) => {
-      const m = /^Shard (\d+)\/(\d+) \((\d+) scenarios, weight (\d+)\): (.+)$/.exec(line)
+      const m = /^Shard (\d+)\/(\d+) \((\d+) scenarios, (\d+) s\): (.+)$/.exec(line)
       assert.ok(m, `unexpected --list-shards line: ${line}`)
-      return { index: Number(m[1]), total: Number(m[2]), count: Number(m[3]), weight: Number(m[4]), names: m[5] }
+      return { index: Number(m[1]), total: Number(m[2]), count: Number(m[3]), seconds: Number(m[4]), names: m[5] }
     })
 }
 
-test('perf-compare shards partition all scenarios with balanced weights', () => {
-  const one = listShards(1)
-  assert.equal(one.length, 1)
-  const totalScenarios = one[0].count
-  const totalWeight = one[0].weight
-  assert.ok(totalScenarios >= 40, `expected expanded desktop corpus (>= 40 scenarios), got ${totalScenarios}`)
-
-  for (const n of [5, 6]) {
-    const shards = listShards(n)
+test('every scenario is in exactly one shard, and the shards take about as long', () => {
+  for (const [n, ...flags] of [[7], [9, '--webkit']]) {
+    const [all] = listShards(1, ...flags)
+    const shards = listShards(n, ...flags)
     assert.equal(shards.length, n)
-    assert.equal(
-      shards.reduce((sum, s) => sum + s.count, 0),
-      totalScenarios,
-      `all ${totalScenarios} scenarios must be covered across ${n} shards`,
-    )
-    assert.equal(
-      shards.reduce((sum, s) => sum + s.weight, 0),
-      totalWeight,
-      `total weight must be conserved across ${n} shards`,
-    )
-    const weights = shards.map((s) => s.weight)
-    assert.ok(Math.max(...weights) - Math.min(...weights) <= 3, `shard weights should stay balanced for ${n} shards: ${weights.join(', ')}`)
+    assert.deepEqual(shards.flatMap((s) => s.names.split(', ')).sort(), all.names.split(', ').sort())
+    const seconds = shards.map((s) => s.seconds)
+    assert.ok(Math.max(...seconds) <= Math.min(...seconds) * 1.1, `uneven shards: ${seconds.join(', ')}`)
   }
 })
 

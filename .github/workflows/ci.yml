@@ -321,7 +321,7 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: crates
-          key: engine-test-debug0-mold
+          key: engine-test-opt1-mold
       - run: cargo nextest run --workspace --all-features --no-fail-fast
       # Include ignored doctests here while all workspace crates are already compiled.
       - run: cargo test --workspace --all-features --doc -- --include-ignored
@@ -764,13 +764,13 @@ jobs:
       - if: steps.pw-cache.outputs.cache-hit != 'true'
         run: npx playwright install --only-shell chromium
       - name: Cache offline OCR language packs
-        if: matrix.shard == 1 || matrix.shard == 4
+        if: matrix.shard != 'sharing'
         uses: actions/cache@v4
         with:
           path: .cache/tessdata
           key: tessdata-fast-87416418657359cb625c412a48b6e1d6d41c29bd-eng-heb-ara-v1
       - name: Fetch verified OCR packs for CI
-        if: matrix.shard == 1 || matrix.shard == 4
+        if: matrix.shard != 'sharing'
         run: |
           mkdir -p .cache/tessdata
           BASE="https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd"
@@ -1131,16 +1131,16 @@ jobs:
           retention-days: 7
 
   perf-compare:
-    # Runs the performance corpus on main's build and on this pull request's build across six
+    # Runs the performance corpus on main's build and on this pull request's build across seven
     # shards in parallel, failing when a change makes the app slower, jankier, or heavier
     # (scripts/perf-compare.mjs).
-    name: Performance against main (${{ matrix.shard }}/6)
+    name: Performance against main (${{ matrix.shard }}/7)
     needs: perf-builds
     if: ${{ !cancelled() && needs.perf-builds.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -1192,19 +1192,19 @@ jobs:
           PERF_BUDGET_OPEN_MS: "8000"
           PERF_BUDGET_PAINT_MS: "8000"
           PERF_BUDGET_KEY_MS: "30"
-        run: node scripts/perf-compare.mjs --shard=${{ matrix.shard }}/6 "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
+        run: node scripts/perf-compare.mjs --shard=${{ matrix.shard }}/7 "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
 
   perf-compare-webkit:
-    # The same comparison in WebKit, the engine of the Mac and Linux apps, split across five
+    # The same comparison in WebKit, the engine of the Mac and Linux apps, split across nine
     # shards. It runs on Linux: an account runs only 5 macOS jobs at a time, so on macOS the
     # shards of a few open pull requests queued behind each other for half an hour.
-    name: Performance against main (WebKit, ${{ matrix.shard }}/5)
+    name: Performance against main (WebKit, ${{ matrix.shard }}/9)
     needs: perf-builds
     if: ${{ !cancelled() && needs.perf-builds.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -1252,7 +1252,7 @@ jobs:
       - if: steps.pw-cache.outputs.cache-hit != 'true'
         run: npx playwright install webkit
       - name: Compare with main
-        run: node scripts/perf-compare.mjs --webkit --shard=${{ matrix.shard }}/5 "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
+        run: node scripts/perf-compare.mjs --webkit --shard=${{ matrix.shard }}/9 "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
 
   workers:
     name: Worker tests
@@ -1369,7 +1369,7 @@ jobs:
         if: github.event_name == 'pull_request' && needs.changes.outputs.frontend == 'true' && needs.perf-gate.outputs.draft != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          SHARDS: 11
+          SHARDS: 16
         run: |
           set -euo pipefail
           passed="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
