@@ -75,6 +75,7 @@ const DOT: f64 = 4.0 / 3.0;
 /// How many patterns across and down are drawn as one, to be 32 pixels big. WebKit shows lines between
 /// tiles that don't end on a whole one.
 const TIMES: usize = 3;
+const TILE: f64 = (8 * TIMES) as f64 * DOT;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pattern {
@@ -114,6 +115,14 @@ impl Pattern {
         }
     }
 
+    /// Has `layer` fill the text in it with the pattern, from `past` in from its edges.
+    pub fn ink(&self, layer: &mut Layer, past: f64) {
+        layer.ink = Some((self.front.css(), past));
+        layer.behind = Some(self.back.css());
+        layer.path = Some(self.outline());
+        layer.tile = TILE;
+    }
+
     /// The pattern over `a`, and whether it reaches past it. It stays level when the shape turns.
     pub fn items(&self, a: &Area) -> (Vec<Item>, bool) {
         if a.turned() {
@@ -131,7 +140,7 @@ impl Pattern {
             w: r(a.w),
             h: r(a.h),
             path: Some(self.outline()),
-            tile: (8 * TIMES) as f64 * DOT,
+            tile: TILE,
             items: vec![fill(0.0, 0.0, self.front)],
             ..Default::default()
         };

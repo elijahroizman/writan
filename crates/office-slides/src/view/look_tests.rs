@@ -576,6 +576,28 @@ fn a_gradient_in_text_goes_over_its_line() {
     assert!(shadow.tint.is_some() && matches!(&shadow.items[0], Item::Layer(l) if l.ink.is_none() && !l.items.is_empty()), "{shadow:?}");
 }
 
+#[test]
+fn a_pattern_in_text_goes_over_its_line() {
+    let red =
+        r#"<a:pattFill prst="pct50"><a:fgClr><a:srgbClr val="FF0000"/></a:fgClr><a:bgClr><a:srgbClr val="FFFFFF"/></a:bgClr></a:pattFill>"#;
+    let pkg = deck("", &words("<a:bodyPr/>", red));
+    let items = frame(&pkg);
+    let [Item::Layer(one), Item::Text { text: two, .. }, Item::Layer(three)] = &items[..] else { panic!("{items:?}") };
+    assert_eq!(two, "two");
+    // Both runs show their part of one pattern, the same one that fills a shape.
+    assert_eq!((one.x, one.w, &one.ink, &one.path, &one.behind), (three.x, three.w, &three.ink, &three.path, &three.behind));
+    let (color, past) = one.ink.as_ref().unwrap();
+    assert_eq!((color.as_str(), one.behind.as_deref(), *past > 0.0), ("#ff0000", Some("#ffffff"), true));
+    let in_shape = frame(&deck("", &shape("rect", red, "")));
+    let dots = in_shape.iter().find_map(|i| if let Item::Layer(l) = i { Some(l) } else { None }).unwrap();
+    assert_eq!((&one.path, one.tile), (&dots.path, dots.tile));
+    // What can only be one color, such as an underline, is the pattern's average.
+    let mut v = open(&pkg);
+    v.paint(&mut FixedMeasurer::default(), 0);
+    let Item::Text { s, .. } = &one.items[0] else { panic!("{one:?}") };
+    assert_eq!(v.new_styles()[*s as usize].color, "#ff8080");
+}
+
 /// What WordArt between two straight lines draws, its letters squares with these properties.
 fn bent(props: &str) -> Vec<Item> {
     let body = r#"<a:bodyPr wrap="none"><a:prstTxWarp prst="textPlain"><a:avLst/></a:prstTxWarp></a:bodyPr>"#;

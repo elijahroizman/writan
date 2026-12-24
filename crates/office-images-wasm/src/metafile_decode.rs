@@ -64,7 +64,8 @@ fn convert_emf(data: &[u8]) -> Result<MetafileSvg, String> {
     }
     let options = RenderOptions { strict: false, limits };
 
-    let (res, renderer) = play_emf(&drop_ignored_sizes(draw_fills(data)), &options)?;
+    let (data, cutouts) = draw_cutouts(draw_fills(data));
+    let (res, renderer) = play_emf(&drop_ignored_sizes(data), &options)?;
 
     let (width, height) = display_size(res.physical_size, res.output_bounds.or_else(|| renderer.drawing_bounds()));
     let svg = renderer
@@ -72,6 +73,7 @@ fn convert_emf(data: &[u8]) -> Result<MetafileSvg, String> {
         .map_err(|e| format!("couldn't build SVG from EMF metafile: {e}"))?;
     let svg = svg.replace(" stroke=\"none\" stroke-width=\"0\" stroke-linecap=\"butt\" stroke-linejoin=\"miter\"", " stroke=\"none\"");
 
+    let svg = if cutouts { mask_images(&svg) } else { svg };
     let svg = pass_on_baselines(clip_images(&nest_clips(&svg)).into_owned());
 
     Ok(MetafileSvg { svg: svg.into_bytes(), width, height })
@@ -176,6 +178,128 @@ fn draw_fills(data: &[u8]) -> Cow<'_, [u8]> {
             place[at * 4..at * 4 + 4].copy_from_slice(&value.to_le_bytes());
         }
     }
+    out
+}
+
+/// Windows draws a picture that isn't a rectangle, such as an option button's circle, as two bitmaps in
+/// one place: one of two colors that turns what's under the picture black (`SRCAND`), then the picture,
+/// black around it (`SRCPAINT`). The first's other color is white, or the one that's there already.
+/// `metafile-emf` draws only bitmaps that are copied, so both become that, the first in white where it
+/// was black, and black elsewhere: a mask for the second (`mask_images`). Also says whether there were any.
+fn draw_cutouts(mut data: Cow<'_, [u8]>) -> (Cow<'_, [u8]>, bool) {
+    const SRCCOPY: u32 = 0x00cc_0020;
+    const SRCPAINT: u32 = 0x00ee_0086;
+    const SRCAND: u32 = 0x0088_00c6;
+    let mut found = Vec::new();
+    let mut last: Option<(std::ops::Range<usize>, WholeBitmap)> = None;
+    for range in emf_records(&data) {
+        let record = &data[range.clone()];
+        let bitmap = WholeBitmap::read(record);
+        if let (Some((mask_at, mask)), Some(picture)) = (last.take(), &bitmap) {
+            if (mask.operation, mask.bits, picture.operation) == (SRCAND, 1, SRCPAINT) && picture.bits >= 24 && mask.place == picture.place
+            {
+                found.push((mask_at, mask, range.start));
+            }
+        }
+        last = bitmap.map(|b| (range, b));
+    }
+    for (at, mask, picture) in &found {
+        let data = data.to_mut();
+        data[picture + 68..picture + 72].copy_from_slice(&SRCCOPY.to_le_bytes());
+        let record = &mut data[at.clone()];
+        let [x, y, width, height] = mask.place;
+        let [header, header_len, bits, bits_len] = mask.parts.map(|v| v as u32);
+        let copied = [x, y, 0, 0, width, height, header, header_len, bits, bits_len, 0, SRCCOPY, width, height];
+        record[..4].copy_from_slice(&EMR_STRETCHDIBITS.to_le_bytes());
+        for (i, value) in copied.into_iter().enumerate() {
+            record[24 + i * 4..28 + i * 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let colors = mask.parts[0] + 40;
+        for color in record[colors..colors + 8].as_chunks_mut::<4>().0 {
+            let shows = color[..3] == [0; 3];
+            color[..3].fill(if shows { 0xff } else { 0 });
+        }
+    }
+    (data, !found.is_empty())
+}
+
+/// A bitmap that a record draws all of, at its own size, and that `metafile-emf` can read.
+struct WholeBitmap {
+    operation: u32,
+    /// Where it's drawn: x, y, width and height.
+    place: [u32; 4],
+    bits: u32,
+    /// Where its header and pixels are in the record, each with its length.
+    parts: [usize; 4],
+}
+
+impl WholeBitmap {
+    fn read(record: &[u8]) -> Option<WholeBitmap> {
+        let at = |at: usize| u32_at(record, at);
+        // The operation, the place, the source's corner, how its colors are given, and the parts.
+        let (operation, place, corner, usage, parts) = match at(0)? {
+            EMR_BITBLT => (40, [24, 28, 32, 36], [44, 48], 80, 84),
+            EMR_STRETCHDIBITS if at(40) == at(72) && at(44) == at(76) => (68, [24, 28, 72, 76], [32, 36], 64, 48),
+            _ => return None,
+        };
+        let [x, y, width, height] = place.map(at);
+        let (width, height) = (width?, height?);
+        let [header, header_len, start, len] = [0, 4, 8, 12].map(|i| at(parts + i).map(|v| v as usize));
+        let (header, header_len, start, len) = (header?, header_len?, start?, len?);
+        let info = record.get(header..header.checked_add(header_len)?)?;
+        let bits = u32_at(info, 12)?.checked_sub(1)? >> 16;
+        let colors = if bits == 1 { 8 } else { 0 };
+        let row = (u64::from(width) * u64::from(bits)).div_ceil(32) * 4;
+        let needed = row.checked_mul(u64::from(height))?;
+        let said = u32_at(info, 20)?;
+        let whole = corner.map(at) == [Some(0); 2]
+            && at(usage) == Some(0)
+            && matches!(bits, 1 | 24 | 32)
+            && u32_at(info, 0) == Some(40)
+            && header_len == 40 + colors
+            && [u32_at(info, 4)?, u32_at(info, 8)?, u32_at(info, 16)?] == [width, height, 0]
+            && (1..=MAX_DISPLAY_DIM as u32).contains(&width)
+            && (1..=MAX_DISPLAY_DIM as u32).contains(&height)
+            && (said == 0 || u64::from(said) >= needed)
+            && matches!(u32_at(info, 32)?, 0 | 2)
+            && len as u64 >= needed
+            && record.get(start..start.checked_add(len)?).is_some();
+        whole.then_some(WholeBitmap {
+            operation: at(operation)?,
+            place: [x?, y?, width, height],
+            bits,
+            parts: [header, header_len, start, len],
+        })
+    }
+}
+
+/// Makes the first of two bitmaps in the same place the mask of the second, as `draw_cutouts` left them.
+fn mask_images(svg: &str) -> String {
+    /// An image, what places and clips it, and where it ends.
+    fn image_at(svg: &str, at: usize) -> Option<(&str, &str, usize)> {
+        let end = at + svg[at..].find("/>")? + 2;
+        let image = &svg[at..end];
+        Some((image, &image[image.find(" transform=\"")?..], end))
+    }
+    let mut out = String::with_capacity(svg.len());
+    let (mut rest, mut masks) = (svg, 0);
+    while let Some(at) = rest.find("<image ") {
+        let Some((mask, place, end)) = image_at(rest, at) else { break };
+        out.push_str(&rest[..at]);
+        let next = rest[end..].starts_with("<image ").then(|| image_at(rest, end)).flatten();
+        rest = match next.filter(|(_, next_place, _)| *next_place == place) {
+            Some((picture, _, end)) => {
+                out.push_str(&format!("<mask id=\"cutout{masks}\">{mask}</mask><g mask=\"url(#cutout{masks})\">{picture}</g>"));
+                masks += 1;
+                &rest[end..]
+            }
+            None => {
+                out.push_str(mask);
+                &rest[end..]
+            }
+        };
+    }
+    out.push_str(rest);
     out
 }
 
@@ -806,6 +930,53 @@ mod tests {
         assert!(!paths[1].contains("stroke=\"none\""), "{svg}");
     }
 
+    /// A 2×2 picture drawn at (`x`, 6) as two bitmaps, the first of which turns its left column black.
+    fn cutout(x: i32) -> [Vec<u8>; 2] {
+        let mut mask = vec![1, 6, 2, 7, x, 6, 2, 2, 0x0088_00c6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100, 48, 148, 8];
+        mask.extend([40, 2, 2, 1 | 1 << 16, 0, 8, 0, 0, 0, 0, 0, 0x00d8_e4f8, 0x40, 0x40]);
+        let mut picture = vec![1, 6, 2, 7, x, 6, 0, 0, 2, 2, 80, 40, 120, 16, 0, 0x00ee_0086, 2, 2];
+        picture.extend([40, 2, 2, 1 | 32 << 16, 0, 16, 0, 0, 0, 0, 0x00dc_2828, 0, 0x00dc_2828, 0]);
+        [emf_record(EMR_BITBLT, &mask), emf_record(EMR_STRETCHDIBITS, &picture)]
+    }
+
+    #[test]
+    fn a_picture_with_a_mask_is_cut_out() {
+        let pixels = |image: &str| {
+            let data = image.split_once("base64,").unwrap().1.split('"').next().unwrap();
+            let png = unbase64(data);
+            let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
+            let mut out = vec![0; reader.output_buffer_size()];
+            reader.next_frame(&mut out).unwrap();
+            out
+        };
+        let (white, black, red) = ([255; 4], [0, 0, 0, 255], [0xdc, 0x28, 0x28, 255]);
+        let svg = svg_of(&[red_and_blue(60, 40), cutout(1).to_vec(), cutout(9).to_vec()].concat());
+        for (i, x) in [(0, 1), (1, 9)] {
+            let (mask, picture) =
+                svg.split_once(&format!("<mask id=\"cutout{i}\">")).and_then(|(_, m)| m.split_once("</mask>")).expect("a mask");
+            let picture = picture.strip_prefix(&format!("<g mask=\"url(#cutout{i})\">")).and_then(|p| p.split_once("</g>")).unwrap().0;
+            assert_eq!(pixels(mask), [white, black, white, black].concat(), "it shows where the bitmap was black");
+            assert_eq!(pixels(picture), [red, black, red, black].concat());
+            assert!([mask, picture].iter().all(|p| p.contains(&format!("matrix(2 0 0 2 {x} 6)"))), "{svg}");
+        }
+        // One without the other isn't a picture with a mask, and neither are two in different places.
+        let ([mask, _], [_, elsewhere]) = (cutout(1), cutout(9));
+        assert!(!svg_of(&[red_and_blue(60, 40), vec![mask, elsewhere]].concat()).contains("<image"));
+    }
+
+    fn unbase64(text: &str) -> Vec<u8> {
+        const DIGITS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let (mut out, mut held, mut bits) = (Vec::new(), 0u32, 0);
+        for digit in text.bytes().filter_map(|b| DIGITS.iter().position(|d| *d == b)) {
+            (held, bits) = (held << 6 | digit as u32, bits + 6);
+            if bits >= 8 {
+                bits -= 8;
+                out.push((held >> bits) as u8);
+            }
+        }
+        out
+    }
+
     #[test]
     fn a_window_size_scales_only_in_a_scaling_mode() {
         let sized = |before: &[Vec<u8>]| {
@@ -891,8 +1062,12 @@ mod tests {
 
     #[test]
     fn damaged_metafiles_do_not_panic() {
-        let whole =
-            emf(60, 40, &[vec![emf_record(EMR_BITBLT, &[0; 23])], clip_to_ellipse(50), vec![bitmap(3, 2)], red_and_blue(60, 40)].concat());
+        let whole = emf(
+            60,
+            40,
+            &[vec![emf_record(EMR_BITBLT, &[0; 23])], clip_to_ellipse(50), vec![bitmap(3, 2)], cutout(1).to_vec(), red_and_blue(60, 40)]
+                .concat(),
+        );
         for i in 0..whole.len() {
             let mut damaged = whole.clone();
             damaged[i] ^= 0xff;

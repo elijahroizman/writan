@@ -1421,15 +1421,13 @@ impl Book for Workbook<'_> {
         *self.extents.get(s)?.get_or_init(|| self.sheets[s].used_range().map(|u| (u.end.row, u.end.col)))
     }
 
-    fn name(&self, name: &str) -> Option<Expr> {
-        let here = self.current.last().copied();
-        // A sheet's own name wins over the workbook's.
-        let idx = self
-            .names
-            .iter()
-            .position(|n| n.name.eq_ignore_ascii_case(name) && n.sheet.is_some() && n.sheet == here)
-            .or_else(|| self.names.iter().position(|n| n.name.eq_ignore_ascii_case(name) && n.sheet.is_none()))?;
-        self.parsed_names.get(idx)?.get_or_init(|| formula::parse(&self.names[idx].formula).ok()).clone()
+    fn name(&self, sheet: Option<&str>, name: &str) -> Option<Expr> {
+        let home = self.sheet_index(sheet);
+        if sheet.is_some() && home.is_none() {
+            return Some(Expr::Error("#REF!".into()));
+        }
+        let idx = find_name(self.names, home, name)?;
+        self.parsed_names.get(idx)?.get_or_init(|| Some(parse_formula(&self.names[idx].formula))).clone()
     }
 
     fn table(&self, reference: &TableReference) -> Option<Result<Vec<Reference>, &'static str>> {
@@ -1895,6 +1893,12 @@ impl Workbook<'_> {
 /// The workbook's defined names.
 pub fn names(doc: &Document) -> &[DefinedName] {
     excel(doc).map(|x| x.names.as_slice()).unwrap_or(&[])
+}
+
+/// Which of `names` a formula means by `name` on the sheet `home`: the sheet's own before the workbook's.
+pub(crate) fn find_name(names: &[DefinedName], home: Option<usize>, name: &str) -> Option<usize> {
+    let on = |sheet: Option<usize>| names.iter().position(|n| n.sheet == sheet && n.name.eq_ignore_ascii_case(name));
+    home.and_then(|home| on(Some(home))).or_else(|| on(None))
 }
 
 /// A column's width in characters of the default font, if the sheet sets one.

@@ -158,6 +158,10 @@ pub struct Layer {
     /// is this far in from the layer's edges, as letters can reach past their line.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ink: Option<(String, f64)>,
+    /// Text in them is filled with a pattern instead: this color, and `path` over it in `ink`'s, over and
+    /// over in squares as big as `tile`. The first starts where `ink`'s line does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub behind: Option<String>,
     /// The edges of `path` fade out over this far inside it.
     #[serde(skip_serializing_if = "is_zero")]
     pub soft: f64,

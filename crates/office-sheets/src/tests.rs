@@ -97,6 +97,39 @@ fn indexed_summaries_keep_excels_results_only_when_reading_kept_cells() {
 }
 
 #[test]
+fn a_name_after_its_sheets_name() {
+    let rows = r#"<row r="1"><c r="A1"><v>3</v></c><c r="B1"><f>Other!Rate+A1</f></c><c r="C1"><f>Rate</f></c><c r="D1"><f>SUM(Other!All,'data'!all)</f></c><c r="E1"><f>Other!Data</f></c><c r="F1"><f>Gone!Rate</f></c><c r="G1"><f>Data!Loop</f></c><c r="H1"><f>Other!Far*2</f><v>42</v></c><c r="I1"><f>ROWS(INDIRECT("Other!All"))</f></c><c r="J1"><f>'[1]Price List'!Rate*2</f><v>43</v></c><c r="K1"><f>ROW('[1]Price List'!Rate)</f><v>44</v></c></row>"#;
+    let names = r#"</sheets><definedNames><definedName name="Rate">0.5</definedName><definedName name="Rate" localSheetId="1">Other!$A$1</definedName><definedName name="All">Other!$A$1:$A$2</definedName><definedName name="Loop">Data!Loop+1</definedName><definedName name="Far">[1]Sheet1!$A$1</definedName></definedNames>"#;
+    let mut doc = workbook_with(|part, text| match part {
+        "xl/worksheets/sheet2.xml" => fill(text, r#"<row r="1"><c r="A1"><v>100</v></c></row><row r="2"><c r="A2"><v>20</v></c></row>"#),
+        "xl/workbook.xml" => text.replace("</sheets>", names),
+        _ => cell_xml(rows)(part, text),
+    });
+    recalculate(&mut doc, None);
+    let error = |e: &str| Value::Error(e.into());
+    for (cell, expected) in [
+        ("B1", Value::Number(103.0)),
+        ("C1", Value::Number(0.5)),
+        ("D1", Value::Number(240.0)),
+        ("E1", error("#NAME?")),
+        ("F1", error("#REF!")),
+        ("G1", error("#REF!")),
+        // In another workbook, so Excel's result stays.
+        ("H1", Value::Number(42.0)),
+        ("J1", Value::Number(43.0)),
+        ("K1", Value::Number(44.0)),
+        ("I1", Value::Number(2.0)),
+    ] {
+        assert_eq!(value(&doc, 0, cell), expected, "{cell}");
+    }
+    // It follows the cell its name is for.
+    let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
+    sheets[1].cell_mut(at("A1")).value = Value::Number(7.0);
+    recalculate(&mut doc, None);
+    assert_eq!(value(&doc, 0, "B1"), Value::Number(10.0));
+}
+
+#[test]
 fn circular_references_and_errors() {
     let rows = r#"<row r="1"><c r="A1"><f>B1+1</f></c><c r="B1"><f>A1+1</f></c><c r="C1"><f>1/0</f></c><c r="D1"><f>"x"&amp;C1</f></c><c r="E1"><f>NOPE(</f></c></row>"#;
     let mut doc = workbook_with(cell_xml(rows));

@@ -128,9 +128,13 @@ fn read_group(doc: &Document, g: &Element) -> Sparks {
 /// The sheet and cells a sparkline's reference names, which can be a defined name's.
 fn resolve<'a>(doc: &'a Document, home: usize, f: &str) -> Option<(&'a Sheet, Range)> {
     let mut expr = formula::parse(f).ok()?;
-    if let Expr::Name(name) = &expr {
-        let named = |sheet: Option<usize>| crate::names(doc).iter().find(|n| n.sheet == sheet && n.name.eq_ignore_ascii_case(name));
-        expr = formula::parse(&named(Some(home)).or_else(|| named(None))?.formula).ok()?;
+    if let Expr::Name(on, name) = &expr {
+        let home = match on {
+            Some(on) => sheets(doc).iter().position(|s| s.name.eq_ignore_ascii_case(on))?,
+            None => home,
+        };
+        let names = crate::names(doc);
+        expr = formula::parse(&names[crate::find_name(names, Some(home), name)?].formula).ok()?;
     }
     let Expr::Ref(Reference { sheet, start, end }) = &expr else { return None };
     let s = match sheet {
@@ -521,6 +525,19 @@ mod tests {
         let cells = row(1, &[n("A1", 1.0), n("B1", 3.0), n("C1", 2.0)]) + &row(2, &[n("A2", 45004.0), n("B2", 45002.0), n("C2", 45001.0)]);
         let mut v = view(&cells, &[(r#"dateAxis="1"><xm:f>Data!A2:C2</xm:f"#, &spark("Data!A1:C1", "E1"))]);
         assert_eq!(runs(&drawn(&mut v)[0].1[0].1), [3]);
+    }
+
+    #[test]
+    fn names_on_a_sheet_give_the_cells_and_the_dates() {
+        let cells = row(1, &[n("A1", 1.0), n("B1", 3.0), n("C1", 2.0)]) + &row(2, &[n("A2", 45004.0), n("B2", 45002.0)]);
+        let mut v = view(&cells, &[(r#"dateAxis="1"><xm:f>Data!Days</xm:f"#, &spark("Data!Sales", "E1"))]);
+        assert!(drawn(&mut v).is_empty());
+        let name =
+            |name: &str, sheet, formula: &str| crate::DefinedName { name: name.into(), sheet, formula: formula.into(), hidden: false };
+        crate::excel_mut(&mut v.doc).names = vec![name("Sales", Some(0), "Data!$A$1:$C$1"), name("Days", None, "Data!$A$2:$C$2")];
+        v.changed(None);
+        // The one without a date is left out.
+        assert_eq!(runs(&drawn(&mut v)[0].1[0].1), [2]);
     }
 
     #[test]
