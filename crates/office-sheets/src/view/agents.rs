@@ -817,7 +817,10 @@ impl Walk {
                 // A person's cut and paste moved what these say.
                 CStep::Follow { names, rules, .. } => {
                     let said = |n: &NameMove| crate::names(&self.without.doc).iter().any(|d| d.name == n.name && d.formula == n.from);
-                    if !names.iter().all(said) {
+                    // On a sheet the agent renamed, or put rows in, they'd say where that is now.
+                    let moved = self.shifts.iter().filter(|(_, s)| !s.is_empty()).filter_map(|(id, _)| self.names.get(id).cloned());
+                    let about: Vec<String> = self.renames().iter().map(|(_, now, _)| now.to_string()).chain(moved).collect();
+                    if !names.iter().all(|n| said(n) && !about.iter().any(|s| formula_references_sheet(&n.to, s))) {
                         return Err(Stays);
                     }
                     self.names_changed |= !names.is_empty();
@@ -827,7 +830,7 @@ impl Walk {
                         if self.adopted.contains(&id) {
                             continue;
                         }
-                        let at = self.sheet(id).filter(|_| self.shifts(id).is_empty());
+                        let at = self.sheet(id).filter(|_| self.shifts(id).is_empty() && !about.iter().any(|s| r.refers(s)));
                         let done =
                             at.is_some_and(|sheet| !self.without.follow(&[], &[RuleMove { sheet, ..r.clone() }], false).1.is_empty());
                         if !done {
