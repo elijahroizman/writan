@@ -1041,9 +1041,9 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
         let across = (cell.width - cell.look.margins[1] - cell.look.margins[3]).max(1.0);
         let along = turned_length(ctx, cache, resolver, blocks, &container, have, across);
         heights[r1 - 1] += (along - have).max(0.0);
-        // (Its row stays that high when the table is cut.)
-        if let Some(natural) = natural_heights.as_mut().filter(|_| cell.row_span == 1) {
-            natural[r0] = heights[r0];
+        // (The row stays that high when the table is cut.)
+        if let Some(natural) = natural_heights.as_mut().filter(|_| along > have) {
+            natural[r1 - 1] = heights[r1 - 1];
         }
     }
     let mut rows = Vec::with_capacity(t.rows.len());
