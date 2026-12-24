@@ -1213,14 +1213,18 @@ impl SheetsView {
             Some(was)
         };
         let moves = self.moves(since);
-        if matches!(past_all(&moves, made.clone()), CStep::RowOrigin { row: u32::MAX, .. }) {
-            // Someone deleted it, which does as well where it's only hidden or shown, as a filter does.
-            // Rows that went in after that may be it, back.
-            let out = |by: &&Moved| matches!(by, Moved::Cells(s, _) if s.rows && s.n < 0);
-            let back = |by: &Moved| matches!(by, Moved::Cells(s, _) if s.rows && s.n > 0) || matches!(by, Moved::Unclear(_));
-            if moves.iter().skip_while(|by| !out(by)).any(back) {
+        let gone = |s: &CStep| matches!(s, CStep::RowOrigin { row: u32::MAX, .. });
+        let mut now = made.clone();
+        for by in &moves {
+            // Rows that go in after it went may be it, back.
+            let back = matches!(by, Moved::Cells(s, _) if s.rows && s.n > 0) || matches!(by, Moved::Unclear(_));
+            if gone(&now) && back && by.lines_on(step_sheet(&now)) {
                 return None;
             }
+            by.clone().past(&mut now, true);
+        }
+        if gone(&now) {
+            // Someone deleted it, which does as well where it's only hidden or shown, as a filter does.
             let was = self.was(&made, &moves, since, |s| is(self, s))?;
             let CStep::RowOrigin { before, after, .. } = to(self, was)? else { return None };
             let row = |o: &Option<Origin>| o.as_ref().and_then(Origin::get).cloned().unwrap_or_else(|| Element::new(ns::X, "row"));
@@ -2066,7 +2070,8 @@ impl Moved {
             }
             CStep::RowOrigin { sheet, row, before, after } => {
                 if let Moved::Cells(s, _) = &self {
-                    if s.sheet == *sheet {
+                    // One that's gone stays gone.
+                    if s.sheet == *sheet && *row != u32::MAX {
                         let to = if s.rows { s.cell_after(CellRef::new(*row, 0)).map_or(u32::MAX, |c| c.row) } else { *row };
                         // What its markup says about where it is goes, as it does in the sheet.
                         let own = if s.rows { "r" } else { "spans" };
@@ -5290,13 +5295,14 @@ mod tests {
         type Edit = fn(&mut SheetsView);
         let filter: Edit = |v| v.set_filter(0, at("D3"), &["no".to_string()], None).unwrap();
         let sort: Edit = |v| v.sort(0, Range::parse("C4:E8").unwrap(), &[crate::view::SortKey { col: 2, desc: true }], None).unwrap();
-        let moves: [(&str, Edit, &str, &[u32]); 10] = [
+        let moves: [(&str, Edit, &str, &[u32]); 11] = [
             ("rows in above", |v| v.shift_rows(0, 0, 2), "C5:E10", &[7, 9]),
             ("a row in inside", |v| v.shift_rows(0, 5, 1), "C3:E9", &[5, 8]),
             ("a row in below", |v| v.shift_rows(0, 10, 1), "C3:E8", &[5, 7]),
             ("a row out above", |v| v.shift_rows(0, 0, -1), "C2:E7", &[4, 6]),
             ("a shown row out", |v| v.shift_rows(0, 5, -1), "C3:E7", &[5, 6]),
             ("a hidden row out", |v| v.shift_rows(0, 4, -1), "C3:E7", &[6]),
+            ("two hidden rows out", |v| (v.shift_rows(0, 4, -1), v.shift_rows(0, 5, -1)).0, "C3:E6", &[]),
             ("a column in before", |v| v.shift_cols(0, 0, 1), "D3:F8", &[5, 7]),
             ("a column in inside", |v| v.shift_cols(0, 3, 1), "C3:F8", &[5, 7]),
             ("a column out inside", |v| v.shift_cols(0, 4, -1), "C3:D8", &[5, 7]),
@@ -5305,7 +5311,7 @@ mod tests {
         for (how, change, range, rows) in moves {
             for (what, edit) in [("filter", filter), ("sort", sort)] {
                 // A sorted cell that's gone can't be put anywhere.
-                if what == "sort" && ["a shown row out", "a hidden row out", "a column out inside"].contains(&how) {
+                if what == "sort" && ["a shown row out", "a hidden row out", "two hidden rows out", "a column out inside"].contains(&how) {
                     continue;
                 }
                 let mut room = with_table(3);
