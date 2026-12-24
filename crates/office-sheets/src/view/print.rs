@@ -124,6 +124,9 @@ impl SheetsView {
         for t in &grid.tables {
             reach(t.range.end);
         }
+        for at in grid.sparks.iter().flat_map(super::sparks::Sparks::cells) {
+            reach(s.merges.iter().find(|m| m.start == at).map_or(at, |m| m.end));
+        }
         let boxes = s.charts.iter().map(|c| grid.chart_box(c)).chain(s.pictures.iter().map(|p| grid.chart_rect(&p.anchor)));
         for (x, y, w, h) in boxes {
             reach(CellRef::new(grid.row_at(y + h - 1.0), grid.col_at(x + w - 1.0)));
