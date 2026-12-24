@@ -1202,22 +1202,30 @@ const { itemsHtml } = await load('engine/paint.ts')
 const { host } = await load('engine/host.ts')
 const { parseGradient, gradientAt } = await load('engine/gradient.ts')
 
-test('a pattern’s dots show on every theme’s dark page, and light text reads on them', () => {
+test('a pattern’s dots show on every theme’s dark page, in a fill light text reads on and in a line', () => {
   const themes = [...PRESETS, ...fixtures.map((data) => ({ ...parseThemeFile(data), id: 'imported' }))]
   for (const vars of [APP_VARS.dark, ...themes.map((t) => ({ ...APP_VARS.dark, ...themeVars(t, 'dark') }))]) {
     const dark = { page: cssColor(vars['--page'], vars).slice(0, 3), ink: cssColor(vars['--page-ink'], vars).slice(0, 3) }
     for (const [dots, back] of [['#000000', '#ffffff'], ['#ffffff', '#000000'], ['#1f3864', '#ffffff'], ['#000000', '#595959']]) {
-      const [front, behind] = [mapDots(dots, back, dark), mapCss(back, 'fill', dark)].map(rgbOf)
+      const [front, behind] = [mapDots(dots, back, 'fill', dark), mapCss(back, 'fill', dark)].map(rgbOf)
       const told = `${dots} on ${back} became ${front} on ${behind}, under ${dark.ink}`
       assert.ok(ratio(front, behind) >= 1.95, `${told}: ${ratio(front, behind)}`)
       assert.ok(ratio(front, dark.ink) >= 3, `${told}: ${ratio(front, dark.ink)}`)
+      // In a line or letters, both stand out from the page.
+      const [dot, line] = [mapDots(dots, back, 'ink', dark), mapCss(back, 'ink', dark)].map(rgbOf)
+      const lined = `${dots} on ${back} became ${dot} on ${line}, on ${dark.page}`
+      assert.ok(ratio(dot, line) >= 1.95, `${lined}: ${ratio(dot, line)}`)
+      assert.ok(Math.min(ratio(dot, dark.page), ratio(line, dark.page)) >= 3, lined)
     }
   }
   // In a page: as crates/office-sheets/src/view/fills.rs and crates/office-slides/src/view/pattern.rs draw one.
   const rect = (fill) => ({ t: 'rect', x: 0, y: 0, w: 9, h: 9, fill })
-  const pattern = (a, b, look) => itemsHtml([rect(b), { t: 'group', x: 0, y: 0, w: 9, h: 9, path: 'M0 0H1V1H0Z', ...look, items: [rect(a)] }], {}, () => undefined)
+  const group = (look, items) => ({ t: 'group', x: 0, y: 0, w: 9, h: 9, path: 'M0 0H1V1H0Z', ...look, items })
+  const pattern = (a, b, look) => itemsHtml([rect(b), group(look, [rect(a)])], {}, () => undefined)
   const black = (look) => darkHtml(pattern('#000000', '#ffffff', look), DARK)
-  assert.equal(black({ tile: 8 }), pattern(mapDots('#000000', '#ffffff', DARK), mapCss('#ffffff', 'fill', DARK), { tile: 8 }))
+  assert.equal(black({ tile: 8 }), pattern(mapDots('#000000', '#ffffff', 'fill', DARK), mapCss('#ffffff', 'fill', DARK), { tile: 8 }))
+  const line = (a, b) => itemsHtml([group({ line: true }, [rect(b), group({ tile: 8 }, [rect(a)])])], {}, () => undefined)
+  assert.equal(darkHtml(line('#000000', '#ffffff'), DARK), line(mapDots('#000000', '#ffffff', 'ink', DARK), mapCss('#ffffff', 'ink', DARK)))
   // Two shapes that aren't a pattern are mapped apart.
   assert.equal(black({}), pattern('#000000', mapCss('#ffffff', 'fill', DARK), {}))
 })
