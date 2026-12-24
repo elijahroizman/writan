@@ -273,7 +273,7 @@ export const Grid = memo(function Grid({
     | null
     | { kind: 'cells' | 'cols' | 'rows' | 'point'; from: [number, number] }
     | { kind: 'fill'; source: CellRange; startX: number; startY: number; moved: boolean }
-    | { kind: 'resizeCol' | 'resizeRow'; index: number; start: number; size: number }
+    | { kind: 'resizeCol' | 'resizeRow'; index: number; start: number; size: number; now?: number }
     | { kind: 'chart'; index: number; handle: string; x: number; y: number; box: Box }
   >(null)
   const [fillTarget, setFillTarget] = useState<CellRange | null>(null)
@@ -595,7 +595,7 @@ export const Grid = memo(function Grid({
       }
       if (d.kind === 'resizeCol' || d.kind === 'resizeRow') {
         const delta = ((d.kind === 'resizeCol' ? e.clientX : e.clientY) - d.start) / (d.kind === 'resizeCol' && curG.rtl ? -curZ : curZ)
-        setResize({ kind: d.kind === 'resizeCol' ? 'col' : 'row', index: d.index, size: Math.max(4, d.size + delta) })
+        setResize({ kind: d.kind === 'resizeCol' ? 'col' : 'row', index: d.index, size: (d.now = Math.max(4, d.size + delta)) })
         return
       }
       if (d.kind === 'chart') {
@@ -688,10 +688,9 @@ export const Grid = memo(function Grid({
         return
       }
       if (d && (d.kind === 'resizeCol' || d.kind === 'resizeRow')) {
-        setResize((r) => {
-          if (r) engine.run(r.kind === 'col' ? { cmd: 'columnWidth', sheet: curSheet, col: r.index, px: Math.round(r.size) } : { cmd: 'rowHeight', sheet: curSheet, row: r.index, px: Math.round(r.size) })
-          return null
-        })
+        const px = Math.round(d.now ?? d.size)
+        engine.run(d.kind === 'resizeCol' ? { cmd: 'columnWidth', sheet: curSheet, col: d.index, px } : { cmd: 'rowHeight', sheet: curSheet, row: d.index, px })
+        setResize(null)
       }
     }
     window.addEventListener('mousemove', move)

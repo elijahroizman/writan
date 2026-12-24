@@ -1224,7 +1224,7 @@ with open(os.path.join(out, "formula-workbook.xlsx"), "wb") as f:
     f.write(build_formula_workbook())
 
 
-def build_excel_workbook(pane='', product=None, num_rows=5000, accounting=False):
+def build_excel_workbook(pane='', product=None, num_rows=5000, accounting=False, shapes=False):
     """A sales list the way Excel saves one: every row has spans and x14ac:dyDescent, some a
     height or a style, the text (about 9,000 strings) is in a shared string table with rich and
     phonetic entries, and a shared formula fills a column."""
@@ -1293,6 +1293,13 @@ def build_excel_workbook(pane='', product=None, num_rows=5000, accounting=False)
         + ("" if product is None else f'<autoFilter ref="A1:I{num_rows + 1}"><filterColumn colId="2"><filters><filter val="Product {product:02d}"/></filters></filterColumn></autoFilter>')
         + '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>'
     )
+    extra = []
+    if shapes:
+        # Beside the list: text boxes and check boxes, and cells merged two by two.
+        merges = "".join(f'<mergeCell ref="J{r}:K{r}"/>' for r in range(2, num_rows + 2, 5))
+        sheet = sheet.replace('<pageMargins', f'<mergeCells count="{len(range(2, num_rows + 2, 5))}">{merges}</mergeCells><pageMargins')
+        sheet = sheet.replace('</worksheet>', '<drawing r:id="rId1"/><legacyDrawing r:id="rId2"/></worksheet>')
+        extra = shapes_parts()
     sst = f'{DECL}<sst xmlns="{X}" count="{uses}" uniqueCount="{len(strings)}">{"".join(strings)}</sst>'
     styles = (
         f'{DECL}<styleSheet xmlns="{X}" xmlns:mc="{mc}" mc:Ignorable="x14ac" xmlns:x14ac="{x14ac}">'
@@ -1313,6 +1320,8 @@ def build_excel_workbook(pane='', product=None, num_rows=5000, accounting=False)
         ("[Content_Types].xml", types([
             ("/xl/workbook.xml", main_ct), ("/xl/worksheets/sheet1.xml", sheet_ct),
             ("/xl/sharedStrings.xml", sst_ct), ("/xl/styles.xml", styles_ct),
+            *([("/xl/drawings/drawing1.xml", "application/vnd.openxmlformats-officedocument.drawing+xml"),
+               ("/xl/drawings/vmlDrawing1.vml", "application/vnd.openxmlformats-officedocument.vmlDrawing")] if shapes else []),
         ])),
         ("_rels/.rels", rels([("rId1", OD, "xl/workbook.xml")])),
         ("xl/workbook.xml", f'{DECL}<workbook xmlns="{X}" xmlns:r="{R}"><sheets><sheet name="Sales" sheetId="1" r:id="rId1"/></sheets></workbook>'),
@@ -1324,7 +1333,44 @@ def build_excel_workbook(pane='', product=None, num_rows=5000, accounting=False)
         ("xl/worksheets/sheet1.xml", sheet),
         ("xl/sharedStrings.xml", sst),
         ("xl/styles.xml", styles),
+        *extra,
     ])
+
+
+def shapes_parts():
+    """A drawing with 12 text boxes and a legacy one with 12 check boxes, all in the first rows."""
+    xdr = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+
+    def corner(tag, col, row):
+        return f'<xdr:{tag}><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:{tag}>'
+
+    boxes = "".join(
+        f'<xdr:twoCellAnchor>{corner("from", 11, i * 3)}{corner("to", 15, i * 3 + 2)}<xdr:sp macro="" textlink="">'
+        f'<xdr:nvSpPr><xdr:cNvPr id="{i + 2}" name="TextBox {i + 1}"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr>'
+        '<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>'
+        '<a:solidFill><a:srgbClr val="FFF2CC"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="BF9000"/></a:solidFill></a:ln></xdr:spPr>'
+        f'<xdr:txBody><a:bodyPr wrap="square"/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="1100" b="1"/><a:t>Region {i + 1}:</a:t></a:r>'
+        '<a:r><a:rPr lang="en-US" sz="1100"/><a:t> totals are checked at the end of each month.</a:t></a:r></a:p></xdr:txBody></xdr:sp>'
+        '<xdr:clientData/></xdr:twoCellAnchor>'
+        for i in range(12)
+    )
+    controls = "".join(
+        f'<v:shape id="c{i}" o:spid="_x0000_s{1025 + i}" type="#_x0000_t201" style="position:absolute" filled="f">'
+        f'<v:textbox><div style="text-align:left"><font face="Tahoma" size="160" color="auto">Checked {i + 1}</font></div></v:textbox>'
+        f'<x:ClientData ObjectType="Checkbox"><x:Anchor>16, 0, {i * 3}, 0, 18, 0, {i * 3 + 1}, 0</x:Anchor><x:Checked>{i % 2}</x:Checked></x:ClientData></v:shape>'
+        for i in range(12)
+    )
+    return [
+        ("xl/drawings/drawing1.xml", f'{DECL}<xdr:wsDr xmlns:xdr="{xdr}" xmlns:a="{a}">{boxes}</xdr:wsDr>'),
+        ("xl/drawings/vmlDrawing1.vml", '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" '
+         f'xmlns:x="urn:schemas-microsoft-com:office:excel">{controls}</xml>'),
+        ("xl/worksheets/_rels/sheet1.xml.rels", rels([
+            ("rId1", rel + "drawing", "../drawings/drawing1.xml"),
+            ("rId2", rel + "vmlDrawing", "../drawings/vmlDrawing1.vml"),
+        ])),
+    ]
 
 
 with open(os.path.join(out, "excel-sheet.xlsx"), "wb") as f:
@@ -1341,6 +1387,9 @@ with open(os.path.join(out, "filtered-sheet.xlsx"), "wb") as f:
 # The same with formats that fill their cells: amounts in Excel's accounting format, and dots after names.
 with open(os.path.join(out, "accounting-sheet.xlsx"), "wb") as f:
     f.write(build_excel_workbook(accounting=True))
+# The same with text boxes, check boxes and merged cells beside the list.
+with open(os.path.join(out, "shapes-sheet.xlsx"), "wb") as f:
+    f.write(build_excel_workbook(shapes=True))
 
 
 # ---------------------------------------------------------------------------
