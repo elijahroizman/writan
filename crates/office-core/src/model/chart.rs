@@ -111,7 +111,7 @@ pub struct SheetPicture {
     /// Whether it's over the sheet's charts, not under them.
     #[serde(default, skip_serializing_if = "crate::model::wire::off")]
     pub front: bool,
-    /// Whether it shows what's in some cells now: a control's list.
+    /// Whether it shows what's in some cells now: a control's list, or a slicer.
     #[serde(default, skip_serializing_if = "crate::model::wire::off")]
     pub live: bool,
     /// How much is cut off each side (left, top, right, bottom), as fractions of the image.

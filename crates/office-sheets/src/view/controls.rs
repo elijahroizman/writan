@@ -12,7 +12,7 @@ const EMU_PX: f64 = 9525.0;
 const BOX: f64 = 12.0;
 const BESIDE: f64 = 17.0;
 /// How wide a list's button is, and a scroll bar's.
-const BUTTON: f64 = 16.0;
+pub(super) const BUTTON: f64 = 16.0;
 const LINE: &str = "7F7F7F";
 const FACE: &str = "F0F0F0";
 
@@ -28,10 +28,10 @@ fn emu(px: f64) -> String {
     ((px * EMU_PX).round() as i64).to_string()
 }
 
-type Rect = (f64, f64, f64, f64);
+pub(super) type Rect = (f64, f64, f64, f64);
 
 /// The shapes a control is made of.
-struct Parts(Vec<Element>);
+pub(super) struct Parts(pub Vec<Element>);
 
 impl Parts {
     fn add(&mut self, (x, y, w, h): Rect, outline: Element, fill: Option<&str>, line: Option<&str>, text: Option<Element>) {
@@ -56,11 +56,11 @@ impl Parts {
         self.0.push(shape);
     }
 
-    fn preset(&mut self, at: Rect, name: &str, fill: Option<&str>, line: Option<&str>) {
+    pub fn preset(&mut self, at: Rect, name: &str, fill: Option<&str>, line: Option<&str>) {
         self.add(at, preset(name), fill, line, None);
     }
 
-    fn text(&mut self, at: Rect, text: Element) {
+    pub fn text(&mut self, at: Rect, text: Element) {
         self.add(at, preset("rect"), None, None, Some(text));
     }
 
@@ -77,10 +77,12 @@ impl Parts {
     /// A button with an arrow on it: up (0), right (1), down (2) or left (3).
     fn arrow(&mut self, (x, y, w, h): Rect, turns: usize) {
         self.preset((x, y, w, h), "rect", Some(FACE), Some("ADADAD"));
-        let (long, short) = (w.min(h) * 0.5, w.min(h) * 0.25);
-        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
-        let at = (cx - long / 2.0, cy - short / 2.0, long, short);
-        self.preset(at, "triangle", Some("404040"), None);
+        self.pointer((x + w / 2.0, y + h / 2.0), w.min(h) * 0.5, turns, "404040");
+    }
+
+    /// An arrow by itself, this long, about its middle.
+    pub fn pointer(&mut self, (x, y): (f64, f64), long: f64, turns: usize, color: &str) {
+        self.preset((x - long / 2.0, y - long / 4.0, long, long / 2.0), "triangle", Some(color), None);
         let turned = self.0.last_mut().and_then(|s| s.child_mut(ns::P, "spPr")).and_then(|s| s.child_mut(ns::A, "xfrm"));
         if let Some(xfrm) = turned {
             xfrm.set_attr("", "rot", (turns * 90 * 60_000).to_string());
@@ -94,13 +96,13 @@ fn preset(name: &str) -> Element {
 
 /// How a control's letters look.
 #[derive(Clone)]
-struct Font {
-    face: String,
+pub(super) struct Font {
+    pub face: String,
     /// Points.
-    size: f64,
-    color: String,
-    bold: bool,
-    italic: bool,
+    pub size: f64,
+    pub color: String,
+    pub bold: bool,
+    pub italic: bool,
 }
 
 impl Font {
@@ -176,7 +178,7 @@ fn hex(color: &str) -> Option<String> {
 }
 
 /// Text for a shape: `align` is `l`, `ctr` or `r`, `anchor` is `t`, `ctr` or `b`, and `left` is its inset.
-fn body(lines: &[Vec<(String, Font)>], font: &Font, align: &str, anchor: &str, left: f64) -> Element {
+pub(super) fn body(lines: &[Vec<(String, Font)>], font: &Font, align: &str, anchor: &str, left: f64) -> Element {
     let mut out = p("txBody").with_child(
         a("bodyPr")
             .with_attr("", "wrap", "square")
@@ -326,6 +328,11 @@ pub(super) fn shape(doc: &Document, ctx: &mut Ctx, sheet: usize, shape: &Element
         }
         _ => {}
     }
+    group(parts, (w, h))
+}
+
+/// The shapes as one, `w` by `h` pixels.
+pub(super) fn group(parts: Parts, (w, h): (f64, f64)) -> Element {
     let xfrm = a("xfrm")
         .with_child(a("chOff").with_attr("", "x", "0").with_attr("", "y", "0"))
         .with_child(a("chExt").with_attr("", "cx", emu(w)).with_attr("", "cy", emu(h)));
@@ -339,7 +346,7 @@ pub(super) fn shape(doc: &Document, ctx: &mut Ctx, sheet: usize, shape: &Element
 }
 
 /// A scroll bar along the longer side of its box, with its handle this far along if it has one.
-fn bar(parts: &mut Parts, (x, y, w, h): Rect, at: Option<f64>) {
+pub(super) fn bar(parts: &mut Parts, (x, y, w, h): Rect, at: Option<f64>) {
     parts.preset((x, y, w, h), "rect", Some("E6E6E6"), None);
     let across = w > h;
     let (long, wide) = if across { (w, h) } else { (h, w) };

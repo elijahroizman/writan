@@ -140,6 +140,15 @@ fn own(styles: &StyleSheet, name: &str) -> Option<Style> {
     Some((parts, rows, columns))
 }
 
+/// A color made this many percent lighter, or darker for less than 0.
+pub(super) fn tinted(c: &Color, tint: i32) -> Color {
+    match tint {
+        t if t < 0 => c.clone().with("lumMod", 100_000 + t * 1000),
+        0 => c.clone(),
+        t => c.clone().with("lumMod", 100_000 - t * 1000).with("lumOff", t * 1000),
+    }
+}
+
 /// One of Excel's: `TableStyleLight1` to `21`, `Medium1` to `28` and `Dark1` to `11`. They go in
 /// sevens, one in the text's color and one in each of the theme's accents.
 fn built_in(name: &str) -> Option<Style> {
@@ -149,11 +158,6 @@ fn built_in(name: &str) -> Option<Style> {
     if n == 0 || n > [("Light", 21), ("Medium", 28), ("Dark", 11)].iter().find(|(f, _)| *f == family)?.1 {
         return None;
     }
-    let tinted = |c: &Color, tint: i32| match tint {
-        t if t < 0 => c.clone().with("lumMod", 100_000 + t * 1000),
-        0 => c.clone(),
-        t => c.clone().with("lumMod", 100_000 - t * 1000).with("lumOff", t * 1000),
-    };
     let (text, paper) = (Color::scheme("dk1"), Color::scheme("lt1"));
     let accent = (n - 1) % 7;
     let main = if accent == 0 { text.clone() } else { Color::scheme(&format!("accent{accent}")) };

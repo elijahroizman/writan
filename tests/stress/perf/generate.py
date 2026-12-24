@@ -1224,7 +1224,7 @@ with open(os.path.join(out, "formula-workbook.xlsx"), "wb") as f:
     f.write(build_formula_workbook())
 
 
-def build_excel_workbook(pane='', product=None, num_rows=5000, accounting=False, names=False, shapes=False):
+def build_excel_workbook(pane='', product=None, num_rows=5000, accounting=False, names=False, shapes=False, slicers=False):
     """A sales list the way Excel saves one: every row has spans and x14ac:dyDescent, some a
     height or a style, the text (about 9,000 strings) is in a shared string table with rich and
     phonetic entries, and a shared formula fills a column."""
@@ -1300,6 +1300,9 @@ def build_excel_workbook(pane='', product=None, num_rows=5000, accounting=False,
         sheet = sheet.replace('<pageMargins', f'<mergeCells count="{len(range(2, num_rows + 2, 5))}">{merges}</mergeCells><pageMargins')
         sheet = sheet.replace('</worksheet>', '<drawing r:id="rId1"/><legacyDrawing r:id="rId2"/></worksheet>')
         extra = shapes_parts()
+    if slicers:
+        sheet = sheet.replace('</worksheet>', '<drawing r:id="rId1"/><tableParts count="1"><tablePart r:id="rId2"/></tableParts></worksheet>')
+        extra = slicers_parts(header, num_rows)
     sst = f'{DECL}<sst xmlns="{X}" count="{uses}" uniqueCount="{len(strings)}">{"".join(strings)}</sst>'
     styles = (
         f'{DECL}<styleSheet xmlns="{X}" xmlns:mc="{mc}" mc:Ignorable="x14ac" xmlns:x14ac="{x14ac}">'
@@ -1325,6 +1328,12 @@ def build_excel_workbook(pane='', product=None, num_rows=5000, accounting=False,
             ("/xl/sharedStrings.xml", sst_ct), ("/xl/styles.xml", styles_ct),
             *([("/xl/drawings/drawing1.xml", "application/vnd.openxmlformats-officedocument.drawing+xml"),
                ("/xl/drawings/vmlDrawing1.vml", "application/vnd.openxmlformats-officedocument.vmlDrawing")] if shapes else []),
+            *([("/xl/drawings/drawing1.xml", "application/vnd.openxmlformats-officedocument.drawing+xml"),
+               ("/xl/tables/table1.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"),
+               ("/xl/slicers/slicer1.xml", "application/vnd.ms-excel.slicer+xml"),
+               *((f"/xl/slicerCaches/slicerCache{i}.xml", "application/vnd.ms-excel.slicerCache+xml") for i in (1, 2)),
+               ("/xl/pivotCache/pivotCacheDefinition1.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml"),
+               ] if slicers else []),
         ])),
         ("_rels/.rels", rels([("rId1", OD, "xl/workbook.xml")])),
         ("xl/workbook.xml", f'{DECL}<workbook xmlns="{X}" xmlns:r="{R}"><sheets><sheet name="Sales" sheetId="1" r:id="rId1"/></sheets>{defined}</workbook>'),
@@ -1332,6 +1341,9 @@ def build_excel_workbook(pane='', product=None, num_rows=5000, accounting=False,
             ("rId1", rel + "worksheet", "worksheets/sheet1.xml"),
             ("rId2", rel + "sharedStrings", "sharedStrings.xml"),
             ("rId3", rel + "styles", "styles.xml"),
+            *([("rId4", "http://schemas.microsoft.com/office/2007/relationships/slicerCache", "slicerCaches/slicerCache1.xml"),
+               ("rId5", "http://schemas.microsoft.com/office/2007/relationships/slicerCache", "slicerCaches/slicerCache2.xml"),
+               ("rId6", rel + "pivotCacheDefinition", "pivotCache/pivotCacheDefinition1.xml")] if slicers else []),
         ])),
         ("xl/worksheets/sheet1.xml", sheet),
         ("xl/sharedStrings.xml", sst),
@@ -1376,6 +1388,50 @@ def shapes_parts():
     ]
 
 
+def slicers_parts(header, num_rows):
+    """The list as a table with a slicer for its products, and one for the customers in a pivot table's cache."""
+    xdr = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    mc = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+    sle = "http://schemas.microsoft.com/office/drawing/2010/slicer"
+    x14 = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"
+    x15 = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main"
+    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+
+    def corner(tag, col, row):
+        return f'<xdr:{tag}><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:{tag}>'
+
+    frames = "".join(
+        f'<xdr:twoCellAnchor editAs="oneCell">{corner("from", col, 1)}{corner("to", col + 3, 14)}<mc:AlternateContent xmlns:mc="{mc}">'
+        f'<mc:Choice xmlns:sle15="http://schemas.microsoft.com/office/drawing/2012/slicer" Requires="sle15"><xdr:graphicFrame macro="">'
+        f'<xdr:nvGraphicFramePr><xdr:cNvPr id="{col}" name="{name}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>'
+        f'<xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="{sle}"><sle:slicer xmlns:sle="{sle}" name="{name}"/>'
+        '</a:graphicData></a:graphic></xdr:graphicFrame></mc:Choice><mc:Fallback/></mc:AlternateContent><xdr:clientData/></xdr:twoCellAnchor>'
+        for name, col in (("Product", 11), ("Customer", 15))
+    )
+    customers = [f"Customer {i:04d}" for i in range(2000)]
+    columns = "".join(f'<tableColumn id="{i + 1}" name="{h}"/>' for i, h in enumerate(header))
+    return [
+        ("xl/drawings/drawing1.xml", f'{DECL}<xdr:wsDr xmlns:xdr="{xdr}" xmlns:a="{a}">{frames}</xdr:wsDr>'),
+        ("xl/worksheets/_rels/sheet1.xml.rels", rels([
+            ("rId1", rel + "drawing", "../drawings/drawing1.xml"),
+            ("rId2", rel + "table", "../tables/table1.xml"),
+            ("rId3", "http://schemas.microsoft.com/office/2007/relationships/slicer", "../slicers/slicer1.xml"),
+        ])),
+        ("xl/tables/table1.xml", f'{DECL}<table xmlns="{X}" id="1" name="Sales" displayName="Sales" ref="A1:I{num_rows + 1}" totalsRowShown="0">'
+         f'<autoFilter ref="A1:I{num_rows + 1}"/><tableColumns count="{len(header)}">{columns}</tableColumns></table>'),
+        ("xl/slicers/slicer1.xml", f'{DECL}<slicers xmlns="{x14}">' + "".join(
+            f'<slicer name="{name}" cache="Slicer_{name}" caption="{name}" rowHeight="241300"/>' for name in ("Product", "Customer")) + '</slicers>'),
+        ("xl/slicerCaches/slicerCache1.xml", f'{DECL}<slicerCacheDefinition xmlns="{x14}" xmlns:x="{X}" name="Slicer_Product" sourceName="Product"><extLst>'
+         f'<x:ext uri="{{2F2917AC-EB37-4324-AD4E-5DD8C200BD13}}" xmlns:x15="{x15}"><x15:tableSlicerCache tableId="1" column="3"/></x:ext></extLst></slicerCacheDefinition>'),
+        ("xl/slicerCaches/slicerCache2.xml", f'{DECL}<slicerCacheDefinition xmlns="{x14}" name="Slicer_Customer" sourceName="Customer"><data><tabular pivotCacheId="7">'
+         f'<items count="{len(customers)}">' + "".join(f'<i x="{i}" s="1"/>' for i in range(len(customers))) + '</items></tabular></data></slicerCacheDefinition>'),
+        ("xl/pivotCache/pivotCacheDefinition1.xml", f'{DECL}<pivotCacheDefinition xmlns="{X}"><cacheFields count="1"><cacheField name="Customer" numFmtId="0">'
+         f'<sharedItems count="{len(customers)}">' + "".join(f'<s v="{c}"/>' for c in customers) + '</sharedItems></cacheField></cacheFields>'
+         f'<extLst><ext uri="{{725AE2AE-9491-48be-B2B4-4EB974FC3084}}" xmlns:x14="{x14}"><x14:pivotCacheDefinition pivotCacheId="7"/></ext></extLst></pivotCacheDefinition>'),
+    ]
+
+
 with open(os.path.join(out, "excel-sheet.xlsx"), "wb") as f:
     f.write(build_excel_workbook())
 # The same with its header row and first column frozen.
@@ -1393,6 +1449,9 @@ with open(os.path.join(out, "accounting-sheet.xlsx"), "wb") as f:
 # The same with text boxes, check boxes and merged cells beside the list.
 with open(os.path.join(out, "shapes-sheet.xlsx"), "wb") as f:
     f.write(build_excel_workbook(shapes=True))
+# The same as a table, with slicers beside it.
+with open(os.path.join(out, "slicers-sheet.xlsx"), "wb") as f:
+    f.write(build_excel_workbook(slicers=True))
 # Filtered to one product, with a name for each column: its 100 shown rows are 100 separate runs.
 with open(os.path.join(out, "shared-list.xlsx"), "wb") as f:
     f.write(build_excel_workbook(product=7, num_rows=4000, names=True))

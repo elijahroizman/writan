@@ -429,6 +429,67 @@ pub(super) fn is_hidden(row: &office_core::model::SheetRow) -> bool {
     row.origin.get().and_then(|o| o.attr("hidden")).and_then(parse_bool).unwrap_or(false)
 }
 
+/// One of the values in a table's column, as a slicer shows it.
+pub(super) struct ColumnValue {
+    /// Empty for blank cells.
+    pub label: String,
+    /// Whether the column's filter leaves it in, and whether the other columns' do.
+    pub on: bool,
+    pub left: bool,
+}
+
+/// The values in column `index` of the table with this markup, sorted.
+pub(super) fn column_values(doc: &Document, s: &Sheet, table: &Element, index: u32, desc: bool) -> Option<Vec<ColumnValue>> {
+    let range = tables::range(table)?;
+    let col = range.start.col.checked_add(index).filter(|c| *c <= range.end.col)?;
+    let count = |k: &str, or: u32| table.attr(k).and_then(|n| n.parse::<u32>().ok()).unwrap_or(or).min(range.rows());
+    let last = s.rows.last().map_or(0, |r| r.index);
+    let rows = range.start.row + count("headerRowCount", 1)..(range.end.row + 1 - count("totalsRowCount", 0)).min(last + 1);
+    let filter = table.child(ns::X, "autoFilter").and_then(|el| Some((el, tables::range(el).or(Some(range))?)));
+    let criteria = filter.map(|(el, range)| Found { home: Home::Sheet, el: el.clone(), range, sort: None }.criteria()).unwrap_or_default();
+    let own = criteria.iter().find(|(c, _)| *c == col).map(|(_, c)| c);
+    let others: Vec<_> = criteria.iter().filter(|(c, _)| *c != col).collect();
+    let mut cells = Reader::new(doc, s);
+    let mut out: Vec<(super::sort::Key, ColumnValue)> = Vec::new();
+    // A long column says the same few things over and over: each is read once, and values that show alike are one.
+    let mut texts: HashMap<&str, usize> = HashMap::new();
+    let mut numbers: HashMap<(u64, u32), usize> = HashMap::new();
+    let mut labels: HashMap<String, usize> = HashMap::new();
+    for row in rows {
+        let at = CellRef::new(row, col);
+        let cell = s.cell(at);
+        let style = cell.and_then(|c| c.style).unwrap_or(0);
+        let known = match cell.map(|c| &c.value) {
+            Some(Value::Text(t)) => texts.get(&**t).copied(),
+            Some(Value::Number(n)) => numbers.get(&(n.to_bits(), style)).copied(),
+            _ => None,
+        };
+        let i = known.unwrap_or_else(|| {
+            let shown = cells.read(at);
+            let label = if shown.blank() { String::new() } else { shown.text.trim().to_string() };
+            let i = *labels.entry(label.to_lowercase()).or_insert_with(|| {
+                let on = own.is_none_or(|k| k.passes(&shown).unwrap_or(true));
+                out.push((
+                    super::sort::Key::new(if label.is_empty() { &Value::Empty } else { shown.value }),
+                    ColumnValue { label, on, left: false },
+                ));
+                out.len() - 1
+            });
+            match shown.value {
+                Value::Text(t) => drop(texts.insert(t, i)),
+                Value::Number(n) => drop(numbers.insert((n.to_bits(), style), i)),
+                _ => {}
+            }
+            i
+        });
+        if !out[i].1.left {
+            out[i].1.left = others.iter().all(|(c, k)| k.passes(&cells.read(CellRef::new(row, *c))) != Some(false));
+        }
+    }
+    out.sort_by(|a, b| a.0.compare(&b.0, desc));
+    Some(out.into_iter().map(|(_, v)| v).collect())
+}
+
 impl SheetsView {
     fn found(&self, sheet: usize, pick: impl Fn(&Found) -> bool) -> Option<Found> {
         find(&self.doc, self.sheets().get(sheet)?).into_iter().find(pick)
