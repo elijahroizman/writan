@@ -742,3 +742,173 @@ fn a_date_axis_from_a_file_spaces_points_by_date() {
     v.set_input(0, CellRef::new(4, 1), "4");
     assert!(v.charts(0)[0].dates.is_none());
 }
+
+/// A column chart's part with its last series as a line, on a second pair of axes.
+fn with_a_line(xml: &str, category_axis: &str) -> String {
+    let xml = xml.replace("<c:invertIfNegative val=\"0\"/>", "");
+    let (at, end) = (xml.rfind("<c:ser>").unwrap(), xml.rfind("</c:ser>").unwrap() + "</c:ser>".len());
+    let line = &xml[at..end];
+    let line = format!(
+        "</c:barChart><c:lineChart><c:grouping val=\"standard\"/>{line}<c:marker val=\"1\"/><c:axId val=\"3\"/><c:axId val=\"4\"/></c:lineChart>"
+    );
+    let axes = format!(
+        "<c:valAx><c:axId val=\"4\"/><c:scaling><c:max val=\"8\"/><c:min val=\"2\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"r\"/><c:crossAx val=\"3\"/></c:valAx>{category_axis}</c:plotArea>"
+    );
+    let xml = format!("{}{}", &xml[..at], &xml[end..]).replacen("</c:barChart>", &line, 1).replacen("</c:plotArea>", &axes, 1);
+    assert!(xml.contains("<c:lineChart>") && xml.contains("<c:max val=\"8\"/>"));
+    xml
+}
+
+#[test]
+fn a_series_takes_another_color_and_the_rest_of_its_chart_stays() {
+    let mut v = book();
+    v.add_chart(0, range("A1:C4"), ChartKind::Column).unwrap();
+    let bytes = v.save().unwrap();
+    let name = "xl/charts/chart1.xml";
+    let axis = "<c:catAx><c:axId val=\"3\"/><c:scaling/><c:delete val=\"1\"/><c:axPos val=\"b\"/><c:crossAx val=\"4\"/></c:catAx>";
+    let plain = with_a_line(&part(&bytes, name).unwrap(), axis);
+    let solid = |c: &str| format!("<a:solidFill><a:srgbClr val=\"{c}\"/></a:solidFill>");
+    let (red, white, green) = (solid("FF0000"), solid("FFFFFF"), solid("00AA00"));
+    let accent = "<a:solidFill><a:schemeClr val=\"accent2\"><a:lumMod val=\"50000\"/></a:schemeClr></a:solidFill>";
+    let look = |columns: &str, line: &str| {
+        let mut parts = plain.split("<c:cat>");
+        let [head, middle, tail] = [(); 3].map(|_| parts.next().unwrap());
+        format!("{head}{columns}<c:cat>{middle}{line}<c:cat>{tail}")
+    };
+    let shape = |inner: &str| format!("<c:spPr>{inner}</c:spPr>");
+    let mark = |inner: &str| format!("<c:marker><c:symbol val=\"circle\"/><c:size val=\"5\"/>{inner}</c:marker>");
+    let label = "<c:dLbls><c:showVal val=\"1\"/></c:dLbls>";
+    let point = |inner: &str| format!("<c:dPt><c:idx val=\"1\"/>{}</c:dPt>", shape(inner));
+    let dashed = |fill: &str| shape(&format!("<a:ln w=\"19050\">{fill}<a:prstDash val=\"dash\"/></a:ln>"));
+
+    // Another color takes the place of the one a series has, wherever that is, and what's in others stays.
+    let had = look(
+        &format!("{}{label}", shape(&format!("{accent}<a:ln>{white}</a:ln>"))),
+        &format!("{}{}", dashed(&red), mark(&shape(&format!("{red}<a:ln>{white}</a:ln>")))),
+    );
+    let will = look(
+        &format!("{}{label}", shape(&format!("{green}<a:ln>{white}</a:ln>"))),
+        &format!("{}{}", dashed(&green), mark(&shape(&format!("{green}<a:ln>{white}</a:ln>")))),
+    );
+    // Without a fill, a column is its outline. Without a line, its markers are the series.
+    let outlined = look(&shape(&format!("<a:noFill/><a:ln>{red}</a:ln>")), &format!("{}{}", dashed("<a:noFill/>"), mark(&shape(&red))));
+    let will_outlined =
+        look(&shape(&format!("<a:noFill/><a:ln>{green}</a:ln>")), &format!("{}{}", dashed("<a:noFill/>"), mark(&shape(&green))));
+    // A point in a color of its own takes the series', and one that's hidden stays so.
+    let points = look(&format!("{}{}", shape(&red), point(accent)), &dashed(&red));
+    let will_points = look(&format!("{}{}", shape(&green), point(&green)), &dashed(&green));
+    let hidden = look(&point("<a:noFill/>"), &mark(""));
+    let all_green = format!("<a:ln>{green}</a:ln>");
+    let will_hidden = look(
+        &format!("{}{}", shape(&green), point("<a:noFill/>")),
+        &format!("{}{}", shape(&all_green), mark(&shape(&format!("{green}{all_green}")))),
+    );
+
+    let mut pkg = Package::read(&bytes).unwrap();
+    let show = |v: &mut SheetsView| serde_json::to_value(&v.charts(0)[0]).unwrap();
+    for (had, will) in [
+        (&had, Some(&will)),
+        (&outlined, Some(&will_outlined)),
+        (&points, Some(&will_points)),
+        (&hidden, Some(&will_hidden)),
+        (&plain, None),
+    ] {
+        pkg.replace(name, had.clone().into_bytes()).unwrap();
+        let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
+        let before = show(&mut v);
+        for color in ["00AA00", ""] {
+            let colors = Some(vec![Some(color.to_string()); 2]);
+            v.set_chart(0, 0, &ChartPatch { colors, ..Default::default() });
+            let shown = show(&mut v);
+            assert_eq!((&shown["groups"], shown["legend"].as_str()), (&before["groups"], before["legend"].as_str()));
+            assert_eq!(shown["series"][1]["look"]["dash"], before["series"][1]["look"]["dash"]);
+            assert_eq!(shown["series"][0]["look"]["labels"], before["series"][0]["look"]["labels"]);
+            let want = if color.is_empty() { serde_json::Value::Null } else { "#00AA00".into() };
+            assert_eq!([&shown["series"][0]["color"], &shown["series"][1]["color"]], [&want; 2]);
+            let saved = v.save().unwrap();
+            let xml = part(&saved, name).unwrap();
+            assert_eq!(show(&mut SheetsView::open(&saved, "book.xlsx").unwrap()), shown, "opened again\n{xml}");
+            if let Some(will) = will.filter(|_| !color.is_empty()) {
+                assert_eq!(&xml, will);
+            }
+            assert_eq!(xml.contains("00AA00"), !color.is_empty(), "{xml}");
+        }
+        v.undo();
+        v.undo();
+        assert_eq!(part(&v.save().unwrap(), name).as_ref(), Some(had));
+    }
+}
+
+#[test]
+fn a_second_group_is_at_its_own_dates() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    // Three months, and five weekly readings from 8 January to 5 February.
+    let months = ["Month", "1/1/2024", "2/1/2024", "3/1/2024"];
+    let weeks = ["Week", "1/8/2024", "1/15/2024", "1/22/2024", "1/29/2024", "2/5/2024"];
+    for (c, column) in [&months[..], &["Sales", "30", "20", "10"], &["Reading", "1", "2", "3", "4", "5"], &weeks].iter().enumerate() {
+        for (r, text) in column.iter().enumerate() {
+            v.set_input(0, CellRef::new(r as u32, c as u32), text);
+        }
+    }
+    v.add_chart(0, range("A1:C4"), ChartKind::Column).unwrap();
+    let bytes = v.save().unwrap();
+    let name = "xl/charts/chart1.xml";
+    let axis = |inner: &str| {
+        format!("<c:dateAx><c:axId val=\"3\"/><c:scaling/>{inner}<c:axPos val=\"t\"/><c:crossAx val=\"4\"/><c:baseTimeUnit val=\"days\"/></c:dateAx>")
+    };
+    let (own, gone) = (axis("<c:delete val=\"0\"/>"), axis("<c:delete val=\"1\"/>"));
+    let dated = part(&bytes, name).unwrap().replace("c:catAx>", "c:dateAx>").replacen(
+        "</c:dateAx>",
+        "<c:baseTimeUnit val=\"days\"/></c:dateAx>",
+        1,
+    );
+    let open = |xml: String| {
+        let mut pkg = Package::read(&bytes).unwrap();
+        pkg.replace(name, xml.into_bytes()).unwrap();
+        SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap()
+    };
+    let weekly = |axis: &str| {
+        let xml = with_a_line(&dated, axis);
+        let (columns, line) = xml.split_once("<c:lineChart>").unwrap();
+        format!("{columns}<c:lineChart>{}", line.replacen("$A$2:$A$4", "$D$2:$D$6", 1).replacen("$C$2:$C$4", "$C$2:$C$6", 1))
+    };
+    let at = |d: &office_sheets::view::DatePlaces| (d.at.iter().map(|p| p.unwrap()).collect::<Vec<_>>(), d.places);
+
+    // On an axis of its own, the line goes from end to end of that.
+    let mut v = open(weekly(&own));
+    let c = v.charts(0).remove(0);
+    assert_eq!(at(c.dates.as_ref().unwrap()), (vec![0.0, 31.0, 60.0], 61.0));
+    assert_eq!((c.own_dates.len(), c.own_dates[0].axis.as_str(), c.own_dates[0].categories.len()), (1, "3", 5));
+    assert_eq!(at(&c.own_dates[0].dates), (vec![0.0, 7.0, 14.0, 21.0, 28.0], 29.0));
+    assert_eq!(c.series[1].values.len(), 5);
+
+    // Where the author deleted that axis, it's at its dates on the columns'.
+    let c = open(weekly(&gone)).charts(0).remove(0);
+    assert_eq!(at(c.dates.as_ref().unwrap()), (vec![0.0, 31.0, 60.0], 61.0));
+    assert_eq!(at(&c.own_dates[0].dates), (vec![7.0, 14.0, 21.0, 28.0, 35.0], 61.0));
+
+    // Limits leave out points of the group they're set for.
+    let early = weekly(&own).replace("<c:axId val=\"3\"/><c:scaling/>", "<c:axId val=\"3\"/><c:scaling><c:max val=\"45313\"/></c:scaling>");
+    let c = open(early).charts(0).remove(0);
+    assert_eq!((c.series[0].values.len(), c.series[1].values.len(), c.own_dates[0].dates.places), (3, 3, 15.0));
+
+    // One without a date sends the chart back to going by rows.
+    v.set_input(0, CellRef::new(3, 3), "");
+    let c = v.charts(0).remove(0);
+    assert!(c.dates.is_none() && c.own_dates.is_empty());
+
+    // An axis goes by its first series, and over names in place of dates a deleted one goes by rows.
+    let two = weekly(&own);
+    let (at, end) = (two.rfind("<c:ser>").unwrap(), two.rfind("</c:ser>").unwrap() + "</c:ser>".len());
+    let first = two[at..end].replace("$D$2:$D$6", "$A$2:$A$4").replace("$C$2:$C$6", "$C$2:$C$4");
+    let c = open(format!("{}{first}{}", &two[..at], &two[at..])).charts(0).remove(0);
+    assert_eq!((c.series.len(), c.own_dates.len()), (3, 0));
+    let c = open(weekly(&gone).replacen("<c:dateAx>", "<c:catAx>", 1).replacen("</c:dateAx>", "</c:catAx>", 1)).charts(0).remove(0);
+    assert!(c.dates.is_none() && c.own_dates.is_empty());
+
+    // The same dates, on either axis, are drawn as one set.
+    for axis in [&own, &gone] {
+        let c = open(with_a_line(&dated, axis)).charts(0).remove(0);
+        assert!(c.dates.is_some() && c.own_dates.is_empty());
+    }
+}

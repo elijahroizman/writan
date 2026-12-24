@@ -1,6 +1,6 @@
 //! How a chart part says to draw a chart, beyond what [`Chart`](crate::model::Chart) holds: the
 //! kinds in a combination chart, axis limits, and fills and lines. Only drawn, never written:
-//! saving keeps the part this was read from, or writes a plain one.
+//! saving keeps the part this was read from, in its series' new colors, or writes a plain one.
 
 use super::chart::{group_kind, legend_position, val};
 use crate::drawing::{Color, Fill, Line};
@@ -32,7 +32,7 @@ pub(super) fn read_look(root: &Element) -> Option<ChartLook> {
         for s in g.children_named(ns::C, "ser") {
             // As `read_chart` orders them.
             let order = val(s, "order").and_then(|v| v.parse().ok()).unwrap_or(series.len() as u32);
-            series.push((order, read_series_look(s, g, kind, look.groups.len())));
+            series.push((order, read_series_look(s, g, look.groups.len())));
         }
         look.groups.push(GroupLook {
             kind,
@@ -95,6 +95,7 @@ fn read_axis(ax: &Element) -> AxisLook {
         log,
         reversed: scaling.is_some_and(|s| val(s, "orientation") == Some("maxMin")),
         hidden: on(ax, "delete") || val(ax, "tickLblPos") == Some("none"),
+        deleted: on(ax, "delete"),
         far: matches!(val(ax, "axPos"), Some("r" | "t")),
         format: format_code(ax),
         dates: (ax.local == "dateAx").then(|| DateSteps { base: time_unit(ax, "baseTimeUnit"), major: time_unit(ax, "majorTimeUnit") }),
@@ -132,35 +133,44 @@ fn read_label(el: &Element) -> Option<LabelLook> {
     label.says_something().then_some(label)
 }
 
-fn read_series_look(s: &Element, g: &Element, kind: ChartKind, group: usize) -> SeriesLook {
+/// What a series' line is drawn with, and whether its points have markers.
+pub(super) fn strokes(s: &Element, g: &Element) -> (Option<Ink>, bool) {
+    let line = s.child(ns::C, "spPr").and_then(|p| p.child(ns::A, "ln")).and_then(Fill::in_children);
+    let symbol = s.child(ns::C, "marker").and_then(|m| val(m, "symbol"));
+    let styled = |on: &[&str]| val(g, "scatterStyle").is_none_or(|v| on.contains(&v));
+    let scatter = g.local == "scatterChart";
+    let line = match ink(line) {
+        // A scatter chart of the "markers only" style has lines where a series asks for one.
+        None if scatter && !styled(&["line", "lineMarker", "smooth", "smoothMarker"]) => Some(Ink::None),
+        l => l,
+    };
+    let marker = match symbol {
+        Some(m) => m != "none",
+        None if scatter => styled(&["marker", "lineMarker", "smoothMarker"]),
+        None => on(g, "marker"),
+    };
+    (line, marker)
+}
+
+fn read_series_look(s: &Element, g: &Element, group: usize) -> SeriesLook {
     let props = s.child(ns::C, "spPr");
     let line = props.and_then(|p| p.child(ns::A, "ln")).map(Line::parse).unwrap_or_default();
+    let (stroke, marked) = strokes(s, g);
     let marker = s.child(ns::C, "marker");
     let symbol = marker.and_then(|m| val(m, "symbol"));
-    let styled = |on: &[&str]| val(g, "scatterStyle").is_none_or(|v| on.contains(&v));
-    let scatter = kind == ChartKind::Scatter;
     let labels = s.child(ns::C, "dLbls").or_else(|| g.child(ns::C, "dLbls"));
     SeriesLook {
         group,
         index: val(s, "idx").and_then(|v| v.parse().ok()).unwrap_or(0),
         fill: ink(props.and_then(Fill::in_children)),
-        line: match ink(line.fill) {
-            // A scatter chart of the "markers only" style has lines where a series asks for one.
-            None if scatter && !styled(&["line", "lineMarker", "smooth", "smoothMarker"]) => Some(Ink::None),
-            l => l,
-        },
+        line: stroke,
         width: line.width.map(|w| w.0 as f64 / 9525.0).filter(|w| *w > 0.0),
         dash: line.dash.filter(|d| d != "solid"),
-        marker: match symbol {
-            Some(m) => m != "none",
-            None if scatter => styled(&["marker", "lineMarker", "smoothMarker"]),
-            None => on(g, "marker"),
-        },
-        // A dash or a cross is all line.
+        marker: marked,
         marker_fill: marker.and_then(|m| m.child(ns::C, "spPr")).and_then(|p| {
-            let line = p.child(ns::A, "ln").and_then(Fill::in_children);
-            let fill = Fill::in_children(p).filter(|_| !matches!(symbol, Some("dash" | "x" | "plus" | "star")));
-            ink(fill.or(line))
+            // A dash or a cross is all line.
+            let line = matches!(symbol, Some("dash" | "x" | "plus" | "star"));
+            ink(if line { p.child(ns::A, "ln").and_then(Fill::in_children) } else { Fill::in_children(p) })
         }),
         points: s
             .children_named(ns::C, "dPt")

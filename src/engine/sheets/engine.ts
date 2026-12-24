@@ -420,10 +420,18 @@ export interface ChartView {
   blanks?: 'gap' | 'zero' | 'span'
   /** The level over the categories: a name, and the first and last place it covers. */
   above?: [string, number, number][]
-  /** On a date axis: each category's place, how many places there are, and the labels at theirs. */
-  dates?: { at: (number | null)[]; places: number; labels: [number, string][] }
+  dates?: ChartDates
+  /** The dates of the groups on a second category axis (`axis` is its id), when they aren't the first one's. */
+  ownDates?: { axis: string; categories: string[]; dates: ChartDates }[]
   /** The series the legend lists, in its order. Without it, all of them. */
   listed?: number[]
+}
+
+/** On a date axis: each category's place, how many places there are, and the labels at theirs. */
+export interface ChartDates {
+  at: (number | null)[]
+  places: number
+  labels: [number, string][]
 }
 
 export interface ChartGroup {
@@ -448,6 +456,7 @@ export interface ChartAxis {
   log?: number
   reversed: boolean
   hidden: boolean
+  deleted?: boolean
   /** On the right or at the top. */
   far: boolean
   /** Its labels' number format, when that isn't General. */
