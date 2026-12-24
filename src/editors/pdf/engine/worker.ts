@@ -1942,6 +1942,8 @@ const KNOWN_FONTS: Record<string, string> = {
   carlito: 'Calibri',
   caladea: 'Cambria',
   liberationsans: 'Arial',
+  liberationsansnarrow: 'Arial Narrow',
+  writansansnarrow: 'Arial Narrow',
   liberationserif: 'Times New Roman',
   liberationmono: 'Courier New',
   arimo: 'Arial',

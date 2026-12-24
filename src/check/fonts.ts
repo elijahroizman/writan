@@ -13,6 +13,8 @@ const SAME_WIDTHS = new Set([
   'helvetica',
   'helvetica neue',
   'arial nova',
+  'arial narrow',
+  'liberation sans narrow',
   'times new roman',
   'times',
   'courier new',
@@ -20,7 +22,7 @@ const SAME_WIDTHS = new Set([
 ])
 
 /** The fonts Writan ships, which every computer running it has. */
-const SHIPPED = new Set(['carlito', 'caladea', 'liberation sans', 'liberation serif', 'liberation mono', 'noto sans', 'inter'])
+const SHIPPED = new Set(['carlito', 'caladea', 'liberation sans', 'liberation serif', 'liberation mono', 'writan sans narrow', 'noto sans', 'inter'])
 
 const GENERIC = new Set(['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui'])
 

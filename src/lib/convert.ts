@@ -292,7 +292,7 @@ export async function tabToPdf(tab: DocTab, title?: string, signal?: AbortSignal
     const editor = getEditor(tab.id)
     if (editor?.wordPdfSnapshot) {
       editor.prepareSave?.()
-      const snapshot = editor.wordPdfSnapshot()
+      const snapshot = await editor.wordPdfSnapshot()
       if (snapshot) {
         const { exportWordToPdf } = await import('./pdf/exporter')
         return exportWordToPdf(snapshot, docTitle)

@@ -1125,9 +1125,10 @@ export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, titl
         lastYield = performance.now()
       }
       signal?.throwIfAborted?.()
-      let p = 'pages' in word ? word.pages[i] : word.paintStandalone(i)
+      const live = word
+      let p = 'pages' in live ? live.pages[i] : await live.withFonts(() => live.paintStandalone(i))
       // Better no PDF than one with an empty box for a picture.
-      if ('drewWhole' in word && !(await word.drewWhole())) p = word.paintStandalone(i)
+      if ('drewWhole' in live && !(await live.drewWhole())) p = await live.withFonts(() => live.paintStandalone(i))
       const drawn = effects.replace(p.items)
       walkItems(drawn, ctx)
       const items = await prepareTextOverlays(drawn, styleSheet, ctx, extraMedia, overlayCache, signal)
@@ -1192,7 +1193,8 @@ export async function exportSlidesToPdf(source: Uint8Array | SlidesPdfSnapshot, 
         lastYield = performance.now()
       }
       signal?.throwIfAborted()
-      const rawItems = effects.replace('pages' in engine ? engine.pages[i] : engine.paintItems(i))
+      const live = engine
+      const rawItems = effects.replace('pages' in live ? live.pages[i] : await live.withFonts(() => live.paintItems(i)))
       const firstText = ctx.texts.length
       walkItems(rawItems, ctx)
       // Keep the original display list and nested groups unless this slide needs text masks.
@@ -1323,7 +1325,7 @@ export async function exportLiveSheetPdf(engine: SheetsEngine, name: string, sig
     if (engine.disposed || engine.revision !== revision) throw new Error('The workbook changed during PDF export. Try again.')
   }
   check()
-  const { printHost } = await import('../../engine/host')
+  const { fontsSettled, printHost } = await import('../../engine/host')
   check()
   if (!engine.doc.canPrintPages()) return
   const pages: PdfPageInput[] = []
@@ -1337,7 +1339,10 @@ export async function exportLiveSheetPdf(engine: SheetsEngine, name: string, sig
     const g = engine.geometryOf(i)
     const [rows, cols] = g.info.content
     if (rows * cols > 1_000_000 || rows > 100_000 || !Number.isFinite(g.y(rows)) || g.y(rows) > 10_000_000) return
-    for (const range of engine.printRanges(i, printHost)) {
+    const ranges = engine.printRanges(i, printHost)
+    // A font that arrives lays the workbook out again, so the pages so far are out of date.
+    if (await fontsSettled()) return exportLiveSheetPdf(engine, name, signal)
+    for (const range of ranges) {
       const { scale, across, down } = pageLayout(g, range)
       if (across.length * down.length + pages.length > 4096) return
       for (const col of across) {
@@ -1346,6 +1351,7 @@ export async function exportLiveSheetPdf(engine: SheetsEngine, name: string, sig
           // A row or column longer than a page still needs the full path to clip across pages.
           if (g.y(row.first) !== row.from || g.y(row.end) !== row.to || g.x(col.first) !== col.from || g.x(col.end) !== col.to) return
           const result = engine.doc.printPage(i, row.first, row.end, col.first, col.end, printHost) as [Uint8Array, Uint32Array] | undefined
+          if (await fontsSettled()) return exportLiveSheetPdf(engine, name, signal)
           if (!result) return
           const [bytes, used] = result
           // No cell shows anything on this page.
@@ -1382,7 +1388,7 @@ export async function exportLiveSheetPdf(engine: SheetsEngine, name: string, sig
 
 export async function exportSheetsToPdf(bytes: Uint8Array, name: string, signal?: AbortSignal): Promise<Uint8Array> {
   const { SheetsEngine } = await import('../../engine/sheets/engine')
-  const { printHost } = await import('../../engine/host')
+  const { fontsSettled, printHost } = await import('../../engine/host')
   const engine = await SheetsEngine.open(bytes.length ? bytes : null, name)
   try {
     const visible = engine.sheets.map((s, i) => ({ s, i })).filter(({ s }) => !s.hidden)
@@ -1403,6 +1409,8 @@ export async function exportSheetsToPdf(bytes: Uint8Array, name: string, signal?
     for (const { i: sheetIdx } of visible) {
       signal?.throwIfAborted?.()
       const ranges = engine.printRanges(sheetIdx, printHost)
+      // As in exportLiveSheetPdf.
+      if (await fontsSettled()) return exportSheetsToPdf(bytes, name, signal)
       if (!ranges.length) continue
       const g = engine.geometryOf(sheetIdx)
       const pictures = engine.picturesOf(sheetIdx).map((p): PaintItem => ({ t: 'image', media: p.media, x: p.x, y: p.y, w: p.w, h: p.h, crop: p.crop }))
@@ -1461,6 +1469,7 @@ export async function exportSheetsToPdf(bytes: Uint8Array, name: string, signal?
           while (next < down.length && (down[next].end - down[i].first) * cols <= PAINT_CELLS) next++
           signal?.throwIfAborted?.()
           const raw = JSON.parse(engine.doc.paint(sheetIdx, down[i].first, down[next - 1].end, 0, cols)) as { items: PaintItem[]; styles: PaintStyle[] }
+          if (await fontsSettled()) return exportSheetsToPdf(bytes, name, signal)
           engine.styles.add(raw.styles)
           walkItems(raw.items, ctx)
           const items = [...await prepareTextOverlays(raw.items, engine.styles, ctx, extraMedia, overlayCache, signal), ...over]

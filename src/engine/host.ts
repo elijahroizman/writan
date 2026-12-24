@@ -106,6 +106,10 @@ const requested = new Set<string>()
 const listeners = new Set<() => void>()
 const usableCache = new Map<string, string>()
 let notifyTimer = 0
+/** Fonts text was measured without, still loading. */
+const arriving = new Set<Promise<void>>()
+/** How many times fonts have arrived or gone. */
+let arrivals = 0
 
 function rememberRequested(font: string) {
   requested.delete(font)
@@ -163,9 +167,11 @@ function setFont(font: string) {
   if (!requested.has(usable)) {
     rememberRequested(usable)
     if (fontReady(usable)) return
-    void requestFont(usable).then((faces) => {
+    const arrival = requestFont(usable).then((faces) => {
+      arriving.delete(arrival)
       if (faces.length) fontsChanged()
     })
+    arriving.add(arrival)
   }
 }
 
@@ -247,9 +253,41 @@ export const printHost = {
 
 /** A font arrived or went (one finished loading, or a downloaded font was added or removed): measure again. */
 export function fontsChanged() {
+  arrivals++
   releaseMeasurements()
   window.clearTimeout(notifyTimer)
-  notifyTimer = window.setTimeout(() => listeners.forEach((f) => f()), 30)
+  notifyTimer = window.setTimeout(notify, 30)
+}
+
+function notify() {
+  window.clearTimeout(notifyTimer)
+  notifyTimer = 0
+  listeners.forEach((f) => f())
+}
+
+/**
+ * Waits for the fonts text was measured without, and has every document measure again. Says whether
+ * any arrived, so what was read just before is out of date.
+ */
+export async function fontsSettled(): Promise<boolean> {
+  const before = notifyTimer ? -1 : arrivals
+  while (arriving.size) await Promise.all(arriving)
+  if (notifyTimer) notify()
+  return arrivals !== before
+}
+
+/** What `read` gives, measured with the fonts it needs. It reads right away, and again if one arrives. */
+export async function withFonts<T>(read: () => T): Promise<T> {
+  for (;;) {
+    const out = read()
+    if (!(await fontsSettled())) return out
+  }
+}
+
+/** Loads the faces `fonts` (CSS fonts) draw in, to measure with them next. */
+export async function loadFonts(fonts: Iterable<string>) {
+  for (const font of fonts) setFont(font)
+  await fontsSettled()
 }
 
 function releaseMeasurements() {

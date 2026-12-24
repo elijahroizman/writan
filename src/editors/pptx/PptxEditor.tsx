@@ -31,7 +31,6 @@ import { CropOverlay } from '../../components/CropOverlay'
 import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
 import { CenterState, IconButton, PopoverMenu, Section } from '../../components/ui'
-import type { PaintItem } from '../../engine/paint'
 import { useEngineSelector } from '../../engine/selector'
 import type { Element, SlideInfo } from '../../engine/slides/engine'
 import { SlidesEngine } from '../../engine/slides/engine'
@@ -626,7 +625,10 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         prepareSave: () => finishNotes.current(),
         getRevision: () => engine.editRevision,
         // WordArt changed a moment ago is bent once its new letters are read.
-        slidesPdfSnapshot: () => engine.outlined()?.then(() => slidesPdfSnapshot(engine)) ?? slidesPdfSnapshot(engine),
+        slidesPdfSnapshot: () => {
+          const snapshot = () => engine.withFonts(() => slidesPdfSnapshot(engine))
+          return engine.outlined()?.then(snapshot) ?? snapshot()
+        },
         getBytes: async () => excelLinksRef.current.writeToBytes(engine.save()),
         preview: async () => (await import('../../lib/previews/draw')).slidesPreview(engine),
         markSaved: () => {
@@ -1097,12 +1099,9 @@ async function printSlides(engine: SlidesEngine) {
   if (engine.disposed) return
   // Snapshot every visible slide once, preload media for that exact snapshot, and render the
   // preloaded snapshot directly (caching back into `engine` only for unchanged slides).
-  const painted: { id: string; revision: number; items: PaintItem[] }[] = []
-  for (const [i, s] of engine.slides.entries()) {
-    if (s.hidden) continue
-    const items = engine.paintItems(i)
-    painted.push({ id: s.id, revision: s.revision, items })
-  }
+  const painted = await engine.withFonts(() =>
+    engine.slides.flatMap((s, i) => (s.hidden ? [] : [{ id: s.id, revision: s.revision, items: engine.paintItems(i) }])),
+  )
   // Keep all printed slides' media URLs pinned across the whole print batch so earlier slides aren't evicted before print mounts them.
   const pages = await engine.media.withPinnedAsync(async () => {
     for (const { items } of painted) {

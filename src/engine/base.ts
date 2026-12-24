@@ -1,7 +1,7 @@
 // Shared lifecycle for the WebAssembly document engines (Word, Slides, Sheets): stylesheet,
 // media cache, font-change subscription, listener notifications, save and teardown.
 
-import { onFontsChanged } from './host'
+import { onFontsChanged, withFonts } from './host'
 import { holdEngine, type EngineKind } from './load'
 import { MediaCache, StyleSheet } from './paint'
 
@@ -113,6 +113,17 @@ export abstract class OfficeEngineBase<TDoc extends WasmDocBase> {
       if (stays) this.undoLeft?.(cmd, stays > 1, out === true)
     }
     if (cmd === 'undo' && out !== true) this.nothingToUndo?.()
+  }
+
+  /**
+   * What `read` gives, laid out with every font it needs: for what reads the document once, such
+   * as an export. Fonts load on first use, and the editor draws again when one arrives.
+   */
+  withFonts<T>(read: () => T): Promise<T> {
+    return withFonts(() => {
+      if (this.disposed) throw new Error('The document closed.')
+      return read()
+    })
   }
 
   protected onBeforeFontRefresh() {}

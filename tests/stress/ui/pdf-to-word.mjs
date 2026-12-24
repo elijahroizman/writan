@@ -282,6 +282,37 @@ try {
   assert.doesNotMatch(noteXml, /<w:sz w:val="0"\/>/, 'No text is set at size 0')
   assert.doesNotMatch(noteXml, /w:type="page"/, 'No --- is a page break')
 
+  // Fonts that load on first use, like Arial Narrow's stand-in, have to be there before a PDF or
+  // Word document is measured: the first one in a session is laid out as the second.
+  const narrowDocx = new JSZip()
+  narrowDocx.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+  narrowDocx.file('_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+  const narrowText = 'The organization develops and disseminates an access control policy that addresses purpose, scope, roles and responsibilities. '.repeat(3)
+  narrowDocx.file('word/document.xml', `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${`<w:p><w:r><w:rPr><w:rFonts w:ascii="Arial Narrow" w:hAnsi="Arial Narrow"/><w:sz w:val="22"/></w:rPr><w:t>${narrowText}</w:t></w:r></w:p>`.repeat(4)}</w:body></w:document>`)
+  const narrowBytes = [...await narrowDocx.generateAsync({ type: 'uint8array' })]
+  const inFreshPage = async (run, bytes) => {
+    const fresh = await browser.newPage()
+    try {
+      await fresh.goto(BASE)
+      await fresh.waitForFunction(() => !!window.__loadPdfOcrTestApi)
+      return await fresh.evaluate(run, bytes)
+    } finally {
+      await fresh.close()
+    }
+  }
+  const [first, second] = await inFreshPage(async (bytes) => {
+    const { exporter } = await window.__loadPdfOcrTestApi()
+    const pdf = async () => [...await exporter.exportWordToPdf(new Uint8Array(bytes))]
+    return [await pdf(), await pdf()]
+  }, narrowBytes)
+  assert.ok(Buffer.from(first).equals(Buffer.from(second)), 'The first PDF of a document in Arial Narrow is laid out as the second')
+  const narrowWord = await inFreshPage(async (bytes) => {
+    const { pdfToDocx } = await window.__loadPdfOcrTestApi()
+    return [...await pdfToDocx.pdfToDocx({ pdfBytes: new Uint8Array(bytes) })]
+  }, second)
+  const narrowXml = await (await JSZip.loadAsync(Buffer.from(narrowWord))).file('word/document.xml').async('string')
+  assert.deepEqual([...new Set([...narrowXml.matchAll(/<w:sz w:val="(\d+)"/g)].map((m) => m[1]))], ['22'], 'Text in Arial Narrow keeps its size in Word')
+
   assert.ok(!logs.some((line) => line.startsWith('[pageerror]')), logs.join('\n'))
   console.log('PASS PDF opens as an editable Word document, and a note exports to PDF and Word')
 } finally {

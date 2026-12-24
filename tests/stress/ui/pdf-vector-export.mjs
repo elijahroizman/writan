@@ -783,7 +783,7 @@ try {
           engine.run({ cmd: 'insertText', text: '東京' })
           engine.run({ cmd: 'selectAllText' })
           const selected = engine.doc.state()
-          if (editor.slidesPdfSnapshot().media.size !== 2) throw Error('Expected only the visible PNG and SVG')
+          if ((await editor.slidesPdfSnapshot()).media.size !== 2) throw Error('Expected only the visible PNG and SVG')
           const saved = await editor.getBytes()
           const getBytes = editor.getBytes
           editor.getBytes = () => { throw Error('Live export saved the presentation') }
