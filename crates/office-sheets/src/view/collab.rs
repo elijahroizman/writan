@@ -5045,6 +5045,24 @@ mod tests {
         assert_eq!(room.views[0].collab_lost(), json!([]));
     }
 
+    /// A deletion that waits behind an undo of an agent's, which is dropped, takes nothing of someone else's.
+    #[test]
+    fn a_deletion_after_a_dropped_undo_leaves_what_someone_typed() {
+        let mut room = Room::new(&book(), 3);
+        room.views[0].collab_watch("c1");
+        set(&mut room, 1, "A1", "agent");
+        room.sync();
+        room.views[0].collab_undo("c1", 0, false);
+        room.views[0].shift_rows(0, 4, -1);
+        room.views[2].set_input(0, at("A1"), "theirs");
+        room.views[2].set_input(0, at("A5"), "theirs too");
+        room.send(2);
+        room.sync();
+        room.agree();
+        assert_eq!((says(&room.views[1], "A1"), says(&room.views[1], "A5")), ("theirs".into(), "theirs too".into()));
+        assert!(room.views[0].collab_lost().as_array().unwrap().iter().any(|l| l["what"] == "sheet"));
+    }
+
     /// An undo that waits for this copy's own change to come back stays just as it is.
     #[test]
     fn what_follows_an_undo_that_waits_stays() {

@@ -920,7 +920,8 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 }
                 // Its extra too, which was undone with it (a setting turned back on, say).
                 None => old.as_ref().and_then(|steps| {
-                    let alone = moved.is_empty() && returned.is_empty() && dropped.is_none();
+                    // Or with an undo dropped before it, when it may have to be just where it was.
+                    let alone = dropped.is_some() || moved.is_empty() && returned.is_empty();
                     let send = |s: &V::Step| if alone { v.send_step(s) } else { v.again(s) };
                     let body = json!({ "steps": steps.iter().map(send).collect::<Vec<_>>(), "extra": p.extra.clone(), "undo": p.undoes.is_some() });
                     let gone = dropped.as_deref().unwrap_or_default();
