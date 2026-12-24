@@ -197,13 +197,28 @@ jobs:
         if: steps.base-engine.outputs.compatible == 'true'
         run: echo "hash=${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}" >> "$GITHUB_OUTPUT"
 
-  engine-wasm:
-    # Builds the release document engine WASM once per run on a cache miss, saves it to cache for
-    # future runs, and uploads a same-run artifact so the browser shards and web job never rebuild
-    # even if actions/cache fails to save.
-    name: Build document engine WASM
+  engine-wasm-parts:
+    # Builds the release document engine WASM once per run on a cache miss, in two halves at once
+    # (scripts/engine.mjs), since nearly every other job waits for it. `engine-wasm` joins them.
+    name: Build document engine WASM (${{ matrix.part }})
     needs: changes
     if: (github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true' || needs.changes.outputs.relay == 'true' || needs.changes.outputs.web == 'true') && needs.changes.outputs.engine-wasm-hit != 'true'
+    strategy:
+      matrix:
+        include:
+          - part: office
+            files: |
+              src/engine/wasm/office_slides*
+              src/engine/wasm/office_sheets*
+              src/engine/wasm/office_convert*
+              src/engine/ppt/wasm
+              src/lib/images/wasm
+          - part: word
+            files: |
+              src/engine/wasm/office_word*
+              src/engine/wasm/engine-id.json
+              src/lib/pdf/wasm
+              src/math/wasm
     runs-on: ubuntu-24.04
     outputs:
       rust-cachekey: ${{ steps.toolchain.outputs.cachekey }}
@@ -217,7 +232,7 @@ jobs:
           targets: wasm32-unknown-unknown
       - name: Document engine cache
         id: engine
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             src/engine/wasm
@@ -241,6 +256,7 @@ jobs:
         if: steps.engine.outputs.cache-hit != 'true'
         with:
           workspaces: crates
+          key: ${{ matrix.part }}
       - uses: taiki-e/install-action@v2
         if: steps.engine.outputs.cache-hit != 'true'
         with:
@@ -253,7 +269,46 @@ jobs:
         env:
           WRITAN_REQUIRE_WASM_OPT: "1"
           WRITAN_RECHECK_WASM: "1"
-        run: node scripts/engine.mjs
+        run: node scripts/engine.mjs --part=${{ matrix.part }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-part-${{ matrix.part }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+          retention-days: 1
+
+  engine-wasm:
+    # The whole engine: saved to the cache for future runs, and uploaded so the browser shards and
+    # the web job never rebuild it even if saving to the cache fails.
+    name: Build document engine WASM
+    needs: [changes, engine-wasm-parts]
+    if: ${{ !cancelled() && needs.engine-wasm-parts.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    outputs:
+      rust-cachekey: ${{ needs.engine-wasm-parts.outputs.rust-cachekey }}
+    steps:
+      # The jobs that need the engine go on when this one is skipped, so it has to fail instead.
+      - if: needs.engine-wasm-parts.result != 'success'
+        run: exit 1
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: engine-part-*
+          merge-multiple: true
+          path: src
+      - name: Save the document engine
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            src/engine/wasm
+            src/lib/pdf/wasm
+            src/engine/ppt/wasm
+            src/lib/images/wasm
+            src/math/wasm
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm-parts.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
       - name: Share built document engine with this run
         uses: actions/upload-artifact@v4
         with:
@@ -1338,7 +1393,7 @@ jobs:
     # manual run on a branch, or a pull request into another branch. Those leave `ci` missing,
     # which blocks merging.
     name: ${{ needs.perf-gate.outputs.draft == 'true' && 'Draft checks (mark ready to measure performance)' || (github.ref == 'refs/heads/main' || github.base_ref == 'main') && 'ci' || 'Checks (not for main)' }}
-    needs: [changes, repo, engine-wasm, engine-lint, engine-test, engine-samples, collab-wasm, app-lint, app-test, app-macos-lint, app-macos-test, app-windows-lint, app-windows-test, windows-hooks, frontend, perf-gate, perf-builds, perf-compare, perf-compare-webkit, web, workers, packaging, release, properties]
+    needs: [changes, repo, engine-wasm-parts, engine-wasm, engine-lint, engine-test, engine-samples, collab-wasm, app-lint, app-test, app-macos-lint, app-macos-test, app-windows-lint, app-windows-test, windows-hooks, frontend, perf-gate, perf-builds, perf-compare, perf-compare-webkit, web, workers, packaging, release, properties]
     if: always()
     runs-on: ubuntu-24.04
     permissions:
