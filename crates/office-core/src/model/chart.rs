@@ -395,11 +395,13 @@ impl Chart {
             })
     }
 
-    /// Whether what it plots and how is as read (where it sits may have changed).
+    /// Whether what it plots and how is as read (where it sits may have changed), references the
+    /// model doesn't hold included.
     pub fn content_untouched(&self) -> bool {
         self.source.as_ref().is_some_and(|s| {
             let r = &s.read_as;
-            r.kind == self.kind
+            s.refs.iter().all(|(was, now)| was == now)
+                && r.kind == self.kind
                 && r.grouping == self.grouping
                 && r.title == self.title
                 && r.cat_title == self.cat_title

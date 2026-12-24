@@ -12,6 +12,7 @@ use office_core::xml::{ns, Element, Node};
 use office_engine::collab::{self, Stays};
 use serde::{Deserialize, Serialize};
 
+use super::charts::RefMove;
 use super::{CStep, SheetSel, SheetsView};
 use crate::formula::{MovedRange, RefPart, Reference};
 use crate::{format_of, set_format, DateSystem, DefinedName};
@@ -244,6 +245,7 @@ impl SheetsView {
             | CStep::Merges { .. }
             | CStep::HideSheet { .. }
             | CStep::Charts { .. }
+            | CStep::ChartRefs { .. }
             | CStep::Results(_) => {}
             CStep::InsertSheet { index, sheet } if !undo => self.calc_after_insert_sheet(*index, sheet, plan),
             CStep::RemoveSheet { index, sheet } if undo => self.calc_after_insert_sheet(*index, sheet, plan),
@@ -753,6 +755,13 @@ impl SheetsView {
             CStep::Charts { sheet, before, after } => {
                 if let Some(s) = self.sheets_mut().get_mut(*sheet) {
                     s.charts = if undo { before.clone() } else { after.clone() };
+                }
+            }
+            CStep::ChartRefs { sheet, moves } => {
+                if let Some(s) = self.sheets_mut().get_mut(*sheet) {
+                    for m in moves {
+                        m.apply(&mut s.charts, undo);
+                    }
                 }
             }
             CStep::Names { before, after } => {
@@ -1588,6 +1597,17 @@ impl SheetsView {
                 .map(|(i, s)| move_formula_edits(s, (i == sheet).then_some(destination), Some(m)))
                 .collect::<Vec<_>>()
         });
+        // Charts go on plotting the cells that moved.
+        let mut charts = Vec::new();
+        for (i, s) in self.sheets().iter().enumerate() {
+            let refs = s.charts.iter().enumerate().flat_map(|(chart, c)| c.refs().enumerate().map(move |(place, f)| (chart, place, f)));
+            let to = |f: &str| moved.as_ref()?.rewrite(f, &s.name, &s.name);
+            let moves: Vec<RefMove> =
+                refs.filter_map(|(chart, place, f)| Some(RefMove { chart, place, from: f.to_string(), to: to(f)? })).collect();
+            if !moves.is_empty() {
+                charts.push(CStep::ChartRefs { sheet: i, moves });
+            }
+        }
         let keep_cut_formula_text = moved.is_some() || (clipboard.cut && clipboard.move_id.is_none());
         let from_dates = if clipboard.date_1904 { DateSystem::From1904 } else { DateSystem::From1900 };
         let to_dates = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
@@ -1648,6 +1668,10 @@ impl SheetsView {
                 cell.formula = Some(Box::new(edits[&at].clone()));
                 drop_formula_markup(&mut cell.origin);
             }));
+        }
+        for step in charts {
+            self.apply(&step, false);
+            steps.push(step);
         }
         if !steps.is_empty() {
             self.changed(None);
@@ -1762,6 +1786,7 @@ fn step_changes_values(step: &CStep) -> bool {
         | CStep::MoveSheet { .. }
         | CStep::HideSheet { .. }
         | CStep::Results(_)
+        | CStep::ChartRefs { .. }
         | CStep::Charts { .. } => false,
     }
 }

@@ -552,6 +552,50 @@ fn a_moved_legend_lists_the_same_series() {
     assert_eq!(back.charts(0)[0].listed, Some(vec![2, 1]));
 }
 
+/// A title, error bars and labels can come from cells no series plots. They follow those too.
+#[test]
+fn a_charts_other_references_follow_moved_rows() {
+    let mut v = book();
+    v.set_input(0, CellRef::new(8, 0), "Linked");
+    v.set_input(0, CellRef::new(9, 0), "2");
+    v.add_chart(0, range("A1:C4"), ChartKind::Column).unwrap();
+    let bytes = v.save().unwrap();
+    let name = "xl/charts/chart1.xml";
+    let title = "<c:chart><c:title><c:tx><c:strRef><c:f>Sheet1!$A$9</c:f><c:strCache><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>Linked</c:v></c:pt></c:strCache></c:strRef></c:tx></c:title><c:autoTitleDeleted val=\"0\"/>";
+    let bars = "<c:errBars><c:errBarType val=\"plus\"/><c:errValType val=\"cust\"/><c:plus><c:numRef><c:f>Sheet1!$A$10</c:f></c:numRef></c:plus></c:errBars><c:cat>";
+    let xml = part(&bytes, name).unwrap().replacen("<c:chart><c:autoTitleDeleted val=\"1\"/>", title, 1).replacen("<c:cat>", bars, 1);
+    assert!(xml.contains("$A$9<") && xml.contains("$A$10<"));
+    let mut pkg = Package::read(&bytes).unwrap();
+    pkg.replace(name, xml.clone().into_bytes()).unwrap();
+    let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
+    v.shift_rows(0, 6, 1);
+    let expected =
+        xml.replace("$A$9<", "$A$10<").replacen("Sheet1!$A$10</c:f></c:numRef></c:plus>", "Sheet1!$A$11</c:f></c:numRef></c:plus>", 1);
+    assert_eq!(part(&v.save().unwrap(), name), Some(expected));
+    v.undo();
+    assert_eq!(part(&v.save().unwrap(), name), Some(xml.clone()));
+
+    // Cut and pasted, one by one and to another sheet, whose name reads as a cell.
+    v.add_sheet();
+    v.rename_sheet(1, "Q1");
+    let mut cut = |from: &str, sheet: usize, to: &str| {
+        let (text, clipboard) = v.copy(0, range(from), Some("cut"));
+        v.cut(0, range(from), "cut".into());
+        v.paste(sheet, range(to), &text, clipboard);
+        part(&v.save().unwrap(), name).unwrap()
+    };
+    let moved = xml.replace("Sheet1!$A$9<", "'Q1'!$C$3<");
+    assert_eq!(cut("A9", 1, "C3"), moved);
+    let moved = moved.replace("Sheet1!$C$2:$C$4<", "Sheet1!$F$2:$F$4<").replace("Sheet1!$C$1<", "Sheet1!$F$1<");
+    assert_eq!(cut("C1:C4", 0, "F1"), moved);
+    let c = &v.charts(0)[0];
+    assert_eq!((c.series[1].name.as_str(), &c.series[1].values), ("Costs", &vec![Some(4.0), Some(5.0), Some(7.0)]));
+    assert!(v.undo());
+    assert!(v.undo());
+    assert_eq!(v.charts(0)[0].series[1].values, [Some(4.0), Some(5.0), Some(7.0)]);
+    assert_eq!(v.sheets()[0].charts[0].series[1].values, "Sheet1!$C$2:$C$4");
+}
+
 #[test]
 fn charts_in_a_group_each_show_and_move_together() {
     let mut v = book();

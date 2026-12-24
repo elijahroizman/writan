@@ -800,6 +800,27 @@ fn data_range(c: &Chart, here: &str) -> Option<String> {
     Some(if sheet.eq_ignore_ascii_case(here) { r.to_string() } else { format!("{}!{}", office_core::model::quote_sheet(&sheet), r) })
 }
 
+/// A reference that followed its cells: the `place`th that `chart` has, and what it said and says.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RefMove {
+    pub chart: usize,
+    pub place: usize,
+    pub from: String,
+    pub to: String,
+}
+
+impl RefMove {
+    /// Changes the reference, if it says what it did. Whether it did.
+    pub(super) fn apply(&self, charts: &mut [Chart], undo: bool) -> bool {
+        let (from, to) = if undo { (&self.to, &self.from) } else { (&self.from, &self.to) };
+        let says = |c: &Chart| c.refs().nth(self.place) == Some(from.as_str());
+        // Someone may have deleted a chart before it.
+        let at = charts.get(self.chart).filter(|c| says(c)).map(|_| self.chart).or_else(|| charts.iter().position(says));
+        let found = at.and_then(|i| charts[i].refs_mut().nth(self.place));
+        found.map(|f| f.clone_from(to)).is_some()
+    }
+}
+
 /// Moves references into sheet `skip` held by the other sheets' charts (chart references always
 /// name their sheet, so `adjust` leaves references to any other sheet alone).
 pub(super) fn shift_other_chart_refs(sheets: &mut [Sheet], skip: usize, adjust: impl Fn(&str) -> String) {
