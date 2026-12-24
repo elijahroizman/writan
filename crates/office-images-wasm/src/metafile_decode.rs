@@ -215,7 +215,7 @@ fn draw_cutouts(mut data: Cow<'_, [u8]>) -> (Cow<'_, [u8]>, bool) {
             record[24 + i * 4..28 + i * 4].copy_from_slice(&value.to_le_bytes());
         }
         let colors = mask.parts[0] + 40;
-        for color in record[colors..colors + 8].chunks_exact_mut(4) {
+        for color in record[colors..colors + 8].as_chunks_mut::<4>().0 {
             let shows = color[..3] == [0; 3];
             color[..3].fill(if shows { 0xff } else { 0 });
         }
