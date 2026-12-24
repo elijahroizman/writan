@@ -1954,6 +1954,15 @@ mod tests {
         assert_eq!(room.views[1].sel.active, 2);
         room.sync();
         assert_eq!(room.agree(), ["One", "One", "Two", "Three"]);
+        // One change on several slides stays on the one that was open.
+        assert_eq!(room.views[1].replace(&[(0, 2), (1, 2), (2, 2)], "o", "0"), 3);
+        room.sync();
+        type_in(&mut room.views[0], 2, 2, 3, "!");
+        room.sync();
+        assert!(room.views[1].undo());
+        assert_eq!(room.views[1].sel.active, 2);
+        assert!(room.views[1].redo());
+        assert_eq!(room.views[1].sel.active, 2);
     }
 
     #[test]

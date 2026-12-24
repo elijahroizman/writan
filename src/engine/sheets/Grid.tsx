@@ -875,8 +875,8 @@ export const Grid = memo(function Grid({
 
   // ── Charts
   const onChartDown = (e: React.MouseEvent, index: number, handle: string) => {
-    if (e.button !== 0) return
     e.stopPropagation()
+    if (e.button !== 0) return
     e.preventDefault()
     if (editing !== null) onCommit(editing, 'none')
     onSelectChart?.(index)
@@ -1153,7 +1153,7 @@ export const Grid = memo(function Grid({
     }}>
       <div className={`sg-space${pinR || pinC ? ' frozen' : ''}`} style={{ width: g.width * z + HEAD_W, height: g.height * z + HEAD_H }}>
         <div className="sg-corner" onMouseDown={(e) => {
-          if (e.button !== 0) return
+          if (e.button !== 0) return keepKeys(e)
           e.preventDefault()
           select([g.info.rows - 1, g.info.cols - 1], [0, 0], false)
         }} onContextMenu={onCornerMenu} />
