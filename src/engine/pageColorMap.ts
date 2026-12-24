@@ -31,7 +31,7 @@ const BLACK: Rgb = [0, 0, 0]
 const PALE = 1.15
 /** Text reads at 4.5:1; colors that read better than that on paper keep that much on the page. */
 const READS = 4.5
-/** A bar or line stands out from the page at this ratio. */
+/** A bar or line stands out from the page at this ratio, and a pattern's dots from what's behind them. */
 const SHOWS = 2
 
 const hexOf = (c: Rgb) => `#${c.map((v) => Math.round(Math.min(255, Math.max(0, v))).toString(16).padStart(2, '0')).join('')}`
@@ -84,6 +84,23 @@ export function mapCss(css: string, role: PageRole, dark: DarkPage): string {
   if (!c || c[3] === 0) return css
   const out = mapRgb([c[0], c[1], c[2]], role, dark)
   return c[3] >= 1 ? hexOf(out) : `rgba(${out.map(Math.round).join(', ')}, ${c[3]})`
+}
+
+/**
+ * The color of a pattern's dots over `back`, both as on paper. As fills, black dots and white paper would
+ * both be dark: the dots move to a shade that shows. That's a lighter one, unless light text wouldn't read
+ * on it and a darker one shows too.
+ */
+export function mapDots(dots: string, back: string, dark: DarkPage): string {
+  const out = mapCss(dots, 'fill', dark)
+  const [a, b, front, behind] = [dots, back, out, mapCss(back, 'fill', dark)].map((css) => parseColor(css))
+  if (!a || !b || !front || !behind || front[3] === 0) return out
+  const rgb = (c: number[]) => [c[0], c[1], c[2]] as Rgb
+  const under = rgb(behind)
+  const need = Math.min(contrast(rgb(a), rgb(b)), SHOWS)
+  const up = contrast(under, dark.ink) >= READS * need || contrast(under, BLACK) < need
+  const shown = shade(rgb(front), (c) => contrast(c, under) >= need, up)
+  return front[3] >= 1 ? hexOf(shown) : `rgba(${shown.map(Math.round).join(', ')}, ${front[3]})`
 }
 
 /**
