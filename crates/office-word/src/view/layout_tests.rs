@@ -896,6 +896,31 @@ fn a_footnote_in_or_beside_a_floating_table_stays_below_it() {
     }
 }
 
+#[test]
+fn a_footnote_in_turned_or_cut_off_text_is_on_the_page_of_its_cell() {
+    let float = r#"<w:tblpPr w:vertAnchor="text" w:horzAnchor="text" w:tblpX="0" w:tblpY="0"/>"#;
+    let turned = |to: &str| format!(r#"<w:textDirection w:val="{to}"/>"#);
+    let exact = r#"<w:trPr><w:trHeight w:val="500" w:hRule="exact"/></w:trPr>"#;
+    for (tblp, height, turn, words) in
+        [(float, "", turned("btLr"), 1), (float, "", turned("tbRl"), 1), ("", "", turned("btLr"), 1), (float, exact, String::new(), 12)]
+    {
+        for before in 28..38 {
+            let row = |i: usize| {
+                let text = format!("inside{i} {}", "words of text ".repeat(words));
+                let text = if i == 2 { noted_para(&text, "1") } else { para(&text) };
+                format!(r#"<w:tr>{height}<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/>{turn}</w:tcPr>{text}</w:tc></w:tr>"#)
+            };
+            let rows: String = (1..=3).map(row).collect();
+            let table = format!(r#"<w:tbl><w:tblPr>{tblp}</w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>{rows}</w:tbl>"#);
+            let filler: String = (0..before).map(|i| para(&format!("Filler {i}"))).collect();
+            let (mut v, mut host) = laid_out(&with_notes(&(filler + &table + &para("After")), &[("1", "noted")], LETTER));
+            let pages: Vec<_> = (0..v.page_count()).map(|p| format!("{:?}", v.paint(&mut host, p).items)).collect();
+            let on = |s: &str| (0..pages.len()).filter(|&p| pages[p].contains(s)).collect::<Vec<_>>();
+            assert_eq!((on("inside2").len(), on("noted")), (1, on("inside2")), "{tblp} {height} {turn} {before}");
+        }
+    }
+}
+
 /// Letter paper in two columns of 288 px, 48 px apart.
 fn two_columns(more: &str) -> String {
     LETTER.replace("</w:sectPr>", &format!(r#"{more}<w:cols w:num="2" w:space="720"/></w:sectPr>"#))
@@ -1577,6 +1602,12 @@ pub(super) fn misplaced(v: &mut WordView, host: &mut FixedMeasurer, paras: u32) 
     }
     if let Some(t) = off_paper(v, host).first() {
         return Some(format!("{t} is off the paper"));
+    }
+    let ids = crate::word(&v.doc).unwrap().notes.iter().enumerate().map(|(i, n)| (n.id.clone(), i)).collect();
+    let mut noted = Vec::new();
+    super::units::block_notes(super::paginate::doc_blocks(&v.doc), super::units::FOOTNOTE, &ids, &mut noted);
+    if let Some(n) = noted.iter().find(|n| !v.pages.iter().flat_map(|p| &p.footnotes).any(|s| s.note == **n)) {
+        return Some(format!("footnote {n} isn't on any page"));
     }
     let low = |p: &Page| super::note_places(p).iter().any(|n| n.y + n.slice.bottom > p.notes_bottom + 12.0);
     v.pages.iter().any(low).then(|| "a footnote runs off its page".to_string())
