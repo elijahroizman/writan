@@ -1345,6 +1345,55 @@ try {
     })
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
+  } else if (type === 'xlsx-receive') {
+    // Others' rows arriving in a shared workbook with a filter and named columns: the rows a filter shows,
+    // all deleted at once by someone who hadn't seen another row go, and then rows one at a time while this
+    // copy has a deletion of its own on its way.
+    const file = target ?? `${root}generated/shared-list.xlsx`
+    await open(page, file)
+    await page.waitForSelector('.sg-cells > *', { timeout: 60000 })
+    const stats = await page.evaluate(async () => {
+      const e = window.__sheets
+      const { doc } = e
+      // A change as `client` makes it, before it has seen any other, then taken back.
+      const made = (client, cmd) => {
+        doc.collabStart(client)
+        e.run(cmd)
+        const op = JSON.parse(doc.collabTake())
+        doc.collabStop()
+        e.run({ cmd: 'undo' })
+        return { ...op, client }
+      }
+      const one = made('first', { cmd: 'shiftRows', sheet: 0, at: 3990, n: -1 })
+      const shown = made('second', { cmd: 'deleteVisibleRows', sheet: 0, from: 1, to: 3900 })
+      let seq = 0
+      const receive = (op) => {
+        const start = performance.now()
+        if (!doc.collabReceive(JSON.stringify({ ...op, seq: ++seq }))) throw Error('A change did not apply')
+        return performance.now() - start
+      }
+      const last = () => JSON.parse(doc.cell(0, 3899, 8)).input
+      doc.collabStart('reader')
+      const before = last()
+      const both = await window.__perfProbe.measure(() => receive(one) + receive(shown))
+      if (last() === before) throw Error('The shown rows did not go')
+      doc.collabStop()
+      // Made on what's there now: one that doesn't fit is dropped, and that's all it would time.
+      const rows = 5
+      const singles = Array.from({ length: rows }, (_, i) => made(`other${i}`, { cmd: 'shiftRows', sheet: 0, at: 100 + 3 * i, n: 1 }))
+      const at = () => JSON.parse(doc.cell(0, 2000, 8)).input
+      const moved = JSON.parse(doc.cell(0, 2000 - rows, 8)).input
+      seq = 0
+      doc.collabStart('person')
+      e.run({ cmd: 'shiftRows', sheet: 0, at: 3000, n: -1 })
+      const single = await window.__perfProbe.measure(() => singles.map(receive))
+      if (!moved || at() !== moved) throw Error('The rows did not go in')
+      if (JSON.parse(doc.collabLost()).length) throw Error('The deletion was lost')
+      const times = single.result.sort((a, b) => a - b)
+      return { rowMedianMs: times[times.length >> 1], shownRowsMs: both.result, phases: { rows: single.mainThread, shown: both.mainThread } }
+    })
+    const { phases, ...rest } = stats
+    console.log(JSON.stringify({ type, file, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }, null, 2))
   } else if (type === 'shared-xlsx' || type === 'structured-xlsx') {
     const shared = type === 'shared-xlsx'
     const file = target ?? `${root}generated/${shared ? 'shared' : 'structured'}.xlsx`

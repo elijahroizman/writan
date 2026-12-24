@@ -553,8 +553,10 @@ pub struct SheetsView {
     /// How many steps of the change being taken still go with the rows or columns it inserted or
     /// deleted, and what they are here (`collab`).
     pub(crate) companions: Option<(usize, Vec<CStep>)>,
-    /// The same for rows or columns it puts back.
-    pub(crate) returned: collab::Returned,
+    /// What it has done itself so far (`collab`).
+    pub(crate) made: collab::Made,
+    /// The sheets it and the changes put on again after it removed, as they were.
+    pub(crate) removed: Vec<std::sync::Arc<Sheet>>,
     pub(crate) journal: Option<office_engine::collab::Journal<CStep>>,
     /// While a change's formulas are worked out: the results that change with it, for undo.
     results: Option<crate::calc::Changes>,
@@ -704,7 +706,8 @@ impl SheetsView {
             undo_stays: Default::default(),
             typing: None,
             companions: None,
-            returned: None,
+            made: Default::default(),
+            removed: Vec::new(),
             journal: None,
             results: None,
         }
