@@ -613,6 +613,10 @@ impl SheetsView {
         let CStep::Sheet { before, after, shift: own, .. } = &steps[at] else { return true };
         let Some(live) = live else { return false };
         if super::agents::same_sheet(&live, before) {
+            // Cells left empty differ in what's checked when it's applied.
+            if let CStep::Sheet { before, .. } = &mut steps[at] {
+                **before = live;
+            }
             return true;
         }
         let anew = match (own, shift) {
@@ -638,6 +642,11 @@ impl SheetsView {
             return false;
         }
         if before.len() == self.sheets().len() && before.iter().zip(self.sheets()).all(|(a, b)| super::agents::same_sheet(a, b)) {
+            // As in `refit`.
+            let live = self.sheets().to_vec();
+            if let CStep::Book { before, .. } = &mut steps[at] {
+                *before = live;
+            }
             return true;
         }
         let anew = match shift {
@@ -2136,21 +2145,18 @@ impl Moved {
                 shift.iter_mut().chain(moved.iter_mut().flatten()).for_each(|s| s.sheet = to);
             }
             // Never where it was any more, since it holds every sheet: only what's before it matters.
-            CStep::Book { shift, moved, stale, .. } => match (&self, moved) {
+            CStep::Book { shift, moved, stale, .. } => match (&self, &mut *moved) {
                 (Moved::Cells(..), None) => return Some(Moved::Unclear(None)),
                 (Moved::Cells(s, name), Some(lines)) => {
-                    let was = lines.clone();
-                    let by = lines_past(*s, lines, done);
-                    if by.is_none() {
-                        *lines = was;
-                    }
-                    *shift = shift.and(lines.first().copied());
-                    // Deleted rows only go back in the workbook as it was then.
-                    *stale |= by.is_none() || lines.iter().any(|own| own.n < 0);
-                    return match by {
-                        Some(s) => (s.n != 0).then(|| Moved::Cells(s, name.clone())),
-                        None => Some(Moved::Unclear(Some(s.sheet))),
+                    let Some(by) = lines_past(*s, lines, done) else {
+                        (*shift, *moved) = (None, None);
+                        return Some(Moved::Unclear(Some(s.sheet)));
                     };
+                    // Only new rows can be taken out where they are now: any others go in or out of the
+                    // workbook as it was.
+                    *shift = shift.and(lines.first().copied());
+                    *stale |= shift.is_none_or(|own| own.n < 0);
+                    return (by.n != 0).then(|| Moved::Cells(by, name.clone()));
                 }
                 (_, moved) => shift.iter_mut().chain(moved.iter_mut().flatten()).for_each(|s| s.sheet = self.sheet(s.sheet)),
             },
@@ -4056,7 +4062,11 @@ mod tests {
     fn undoing_rows_other_sheets_are_about_keeps_what_someone_typed() {
         // Given where item 5 is.
         type Edit = fn(&mut SheetsView, bool, u32);
-        let edits: [(&str, Edit); 6] = [
+        let edits: [(&str, Edit); 7] = [
+            ("nothing in the end", |v, _, _| {
+                v.set_input(1, at("E9"), "theirs");
+                v.set_input(1, at("E9"), "");
+            }),
             ("a value beside an item", |v, rows, n| v.set_input(0, turned(rows, &format!("C{n}")).start, "theirs")),
             ("a formula beside an item", |v, rows, n| {
                 v.set_input(0, turned(rows, &format!("C{n}")).start, &format!("={}", turned(rows, &format!("A{n}"))));
@@ -4153,6 +4163,29 @@ mod tests {
         let mut want = items_with_far_things(true, &|_| {});
         want.views[0].shift_rows(0, 1, 1);
         assert_eq!(all_there(&room.views[0]), all_there(&want.views[0]));
+        // Someone deletes a new row with one of their own, and undoes that: it can't be told any more where the
+        // new ones are.
+        let mut room = items_with_far_things(true, &|_| {});
+        room.views[1].shift_rows(0, 2, 2);
+        room.sync();
+        room.views[0].shift_rows(0, 1, -2);
+        room.sync();
+        assert!(room.views[0].undo());
+        room.sync();
+        let before = room.agree();
+        assert!(!room.views[1].undo());
+        assert_eq!(room.agree(), before);
+        // Nor do they go in again beside rows of theirs.
+        let mut room = items_with_far_things(true, &|_| {});
+        room.views[1].shift_rows(0, 4, 1);
+        room.sync();
+        assert!(room.views[1].undo());
+        room.sync();
+        room.views[0].shift_rows(0, 1, 1);
+        room.sync();
+        let before = room.agree();
+        assert!(!room.views[1].redo());
+        assert_eq!(room.agree(), before);
     }
 
     #[test]
@@ -4861,7 +4894,11 @@ mod tests {
             assert!(!undo_lines(rows, edit).1, "{what} went with them");
         }
         // What's around them doesn't keep them.
-        let around: [Edit; 6] = [
+        let around: [Edit; 7] = [
+            ("a value taken out again", true, &|v| {
+                v.set_input(0, at("C5"), "x");
+                v.set_input(0, at("C5"), "");
+            }),
             ("a value", true, &|v| v.set_input(0, at("C5"), "x")),
             ("a height", true, &|v| v.set_row_height(0, 5, Some(60.0))),
             ("a merge across them", true, &|v| v.toggle_merge(0, r("F1:F6"))),
