@@ -197,8 +197,11 @@ fn formats_widths_and_heights_survive_saving() {
     let mut money = format_of(&doc, 0, at("A1"));
     money.number_format = "\"$\"#,##0.00".into();
     money.font.bold = true;
-    money.fill =
-        Fill { pattern: "solid".into(), fg: Some(office_core::drawing::Color::rgb(office_core::drawing::Rgb(0xFF, 0xF2, 0xCC))), bg: None };
+    money.fill = Fill {
+        pattern: "solid".into(),
+        fg: Some(office_core::drawing::Color::rgb(office_core::drawing::Rgb(0xFF, 0xF2, 0xCC))),
+        ..Default::default()
+    };
     set_format(&mut doc, 0, at("A1"), &money);
     set_column_width(&mut doc, 0, 0, Some(20.0));
     set_column_width(&mut doc, 0, 2, Some(8.5));
