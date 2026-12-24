@@ -34,6 +34,7 @@ use serde_json::{json, Value};
 
 use super::charts::RefMove;
 use super::commands::{adjust_formula_on, put_cell, CellChange, SheetRename};
+use super::follow::{self, NameMove, Place, RuleMove};
 use super::{CStep, Lines, SheetSel, SheetsView, Shift};
 use crate::CellFormat;
 
@@ -80,6 +81,11 @@ impl CStep {
                 let back = |m: &RefMove| RefMove { from: m.to.clone(), to: m.from.clone(), ..*m };
                 CStep::ChartRefs { sheet: *sheet, moves: moves.iter().map(back).collect() }
             }
+            CStep::Follow { names, rules, whole } => CStep::Follow {
+                whole: whole.inverse(),
+                names: names.iter().map(|n| NameMove { name: n.name.clone(), from: n.to.clone(), to: n.from.clone() }).collect(),
+                rules: rules.iter().rev().map(RuleMove::inverse).collect(),
+            },
             CStep::Names { before, after } => CStep::Names { before: after.clone(), after: before.clone() },
             CStep::Part { name, before, after } => CStep::Part { name: name.clone(), before: after.clone(), after: before.clone() },
             CStep::Results(results) => {
@@ -162,6 +168,16 @@ struct SentSheet {
     origin: Origin,
 }
 
+/// Rules or links that followed cells, each side as a sheet's markup with only those.
+#[derive(Serialize, Deserialize)]
+struct SentRules {
+    sheet: usize,
+    place: Place,
+    at: Option<usize>,
+    from: Option<String>,
+    to: Option<String>,
+}
+
 /// A defined name, which the model keeps without serde.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -209,6 +225,7 @@ fn step_references_sheet(step: &CStep, sheet_name: &str) -> bool {
         CStep::RowOrigin { .. }
         | CStep::Merges { .. }
         | CStep::ChartRefs { .. }
+        | CStep::Follow { .. }
         | CStep::RemoveSheet { .. }
         | CStep::MoveSheet { .. }
         | CStep::HideSheet { .. }
@@ -220,6 +237,20 @@ fn step_references_sheet(step: &CStep, sheet_name: &str) -> bool {
 /// Whether a step put a reference to the sheet at `index`, called `name`, in anything outside it.
 fn step_refers_from_elsewhere(step: &CStep, index: usize, name: &str) -> bool {
     step_sheet(step) != Some(index) && step_references_sheet(step, name)
+}
+
+/// Whether something outside the sheet at `index`, called `name`, followed cells that were cut and pasted in it.
+fn followed_to(step: &CStep, index: usize, name: &str) -> bool {
+    match step {
+        CStep::ChartRefs { sheet, moves } => {
+            *sheet != index && moves.iter().any(|m| super::commands::formula_references_sheet(&m.to, name))
+        }
+        CStep::Follow { names, rules, .. } => {
+            names.iter().any(|n| super::commands::formula_references_sheet(&n.to, name))
+                || rules.iter().any(|r| r.sheet != index && r.refers(name))
+        }
+        _ => false,
+    }
 }
 
 /// The sheet a step changes something in.
@@ -571,7 +602,7 @@ impl SheetsView {
         }
         // What each cell had here last, by sheet: a later step on a cell is the later word.
         let mut mine: Vec<(usize, CellValues)> = Vec::new();
-        for step in lost.steps.iter().filter(|s| !matches!(s, CStep::ChartRefs { .. })) {
+        for step in lost.steps.iter().filter(|s| !matches!(s, CStep::ChartRefs { .. } | CStep::Follow { .. })) {
             let CStep::Cells { sheet, cells } = step else { return None };
             let written = *sheet;
             let sheet = &self.map_sheet(written, &since)?;
@@ -1181,6 +1212,14 @@ impl SheetsView {
             if matches!(step, CStep::Book { .. }) {
                 return None;
             }
+            if let CStep::Follow { rules, .. } = step {
+                // Nothing here tells how a sheet's rules were before those changed.
+                let past: Vec<Moved> = own.iter().flat_map(Moved::of).collect();
+                for mut on in rules.iter().map(|r| r.sheet) {
+                    with_place(&past, &mut on);
+                    out.push((on, None));
+                }
+            }
             if let Some(mut on) = step_sheet(step) {
                 let past: Vec<Moved> = own.iter().flat_map(Moved::of).collect();
                 let lines = with_place(&past, &mut on);
@@ -1519,7 +1558,17 @@ impl SheetsView {
         }
         // Reject a concurrent rename if another peer introduced references to `before` that
         // this rename's companion rewrite steps could not know about.
-        let follows = |s: &CStep| matches!(s, CStep::ChartRefs { moves, .. } if moves.iter().any(|m| super::commands::formula_references_sheet(&m.to, &before)));
+        let follows = |s: &CStep| match s {
+            CStep::ChartRefs { moves, .. } => moves.iter().any(|m| super::commands::formula_references_sheet(&m.to, &before)),
+            CStep::Follow { names, rules, .. } => {
+                // What was about it already goes with the rename, to where it is now.
+                let new = |from: &str, to: &str| {
+                    super::commands::formula_references_sheet(to, &before) && !super::commands::formula_references_sheet(from, &before)
+                };
+                names.iter().any(|n| new(&n.from, &n.to)) || rules.iter().any(|r| r.refers(&before) && !r.inverse().refers(&before))
+            }
+            _ => false,
+        };
         if since.iter().any(|s| step_references_sheet(s, &before) || follows(s)) {
             return None;
         }
@@ -1574,8 +1623,8 @@ impl SheetsView {
         let lines = sent_lines(step, Some(from), 0);
         let mut moved = lines.clone().map(|lines| lines.into_iter().map(|s| Shift { sheet: index, ..s }).collect::<Vec<_>>());
         // What someone wrote elsewhere about rows or columns this moves wouldn't move with them.
-        if moved.as_ref().is_none_or(|lines| !lines.is_empty()) && others.iter().any(|s| step_refers_from_elsewhere(s, index, &before.name))
-        {
+        let about = |s: &&CStep| step_refers_from_elsewhere(s, index, &before.name) || followed_to(s, index, &before.name);
+        if moved.as_ref().is_none_or(|lines| !lines.is_empty()) && others.iter().any(about) {
             return None;
         }
         // It holds the whole sheet, as it was before others changed it.
@@ -1871,6 +1920,22 @@ impl SheetsView {
         Some(CStep::ChartRefs { sheet, moves })
     }
 
+    /// Those that still say what they did follow the cells. The others don't stop what was pasted.
+    fn take_follow(&mut self, step: &Value, since: &[(bool, &CStep)]) -> Option<CStep> {
+        let names: Vec<NameMove> = serde_json::from_value(step["names"].clone()).ok()?;
+        let mut rules = Vec::new();
+        for r in Vec::<SentRules>::deserialize(&step["rules"]).ok()? {
+            let mut these = |xml: Option<String>| -> Option<Vec<Element>> {
+                let root = office_core::xml::parse_element(&xml?).ok()?;
+                let root = self.real_origin(Origin::new(root));
+                Some(r.place.all(root.get()?).into_iter().cloned().collect())
+            };
+            rules.push(RuleMove { sheet: r.sheet, place: r.place, at: r.at, from: these(r.from)?, to: these(r.to)? });
+        }
+        let CStep::Follow { names, rules, .. } = past_all(&self.moves(since), following(names, rules)) else { return None };
+        Some(self.followed(&names, &rules))
+    }
+
     fn take_names(&mut self, step: &Value, since: &[(bool, &CStep)], after: Option<&[Moved]>) -> Option<CStep> {
         let check = step["before"].as_str()?;
         let is = |_: &SheetsView, s: &CStep| matches!(s, CStep::Names { before, .. } if fingerprint(&sent_names(before)) == check);
@@ -2074,6 +2139,19 @@ pub(crate) enum Moved {
     Renamed(String, String),
     /// Something, it isn't known what, on this sheet or on any.
     Unclear(Option<usize>),
+    /// Names, rules and links, with cells cut and pasted ([`CStep::Follow`]).
+    Followed(Arc<(Vec<NameMove>, Vec<RuleMove>)>),
+}
+
+fn following(names: Vec<NameMove>, rules: Vec<RuleMove>) -> CStep {
+    CStep::Follow { names, rules, whole: Default::default() }
+}
+
+/// A sheet's markup or the names, with what `f` changes in them done.
+fn followed_in<T>(doc: Document, f: &(Vec<NameMove>, Vec<RuleMove>), out: impl FnOnce(&mut SheetsView) -> T) -> T {
+    let mut v = SheetsView::scratch(doc, office_core::model::Kind::Sheets);
+    v.follow(&f.0, &f.1, false);
+    out(&mut v)
 }
 
 /// Each of `moves` with where a sheet is right after it, that's the one at `on` after them all.
@@ -2528,6 +2606,7 @@ impl Moved {
             CStep::RemoveSheet { index, .. } => vec![Moved::Removed(*index)],
             CStep::MoveSheet { from, to } => vec![Moved::Sheet(*from, *to)],
             CStep::RenameSheet { before, after, .. } => vec![Moved::Renamed(before.clone(), after.clone())],
+            CStep::Follow { names, rules, .. } => vec![Moved::Followed(Arc::new((names.clone(), rules.clone())))],
             _ => Vec::new(),
         }
     }
@@ -2553,6 +2632,12 @@ impl Moved {
             Moved::Sheet(from, to) => Moved::Sheet(to, from),
             Moved::Renamed(from, to) => Moved::Renamed(to, from),
             Moved::Unclear(i) => Moved::Unclear(i),
+            Moved::Followed(f) => {
+                let CStep::Follow { names, rules, .. } = following(f.0.clone(), f.1.clone()).inverse() else {
+                    return Moved::Followed(f);
+                };
+                Moved::Followed(Arc::new((names, rules)))
+            }
         }
     }
 
@@ -2617,6 +2702,9 @@ impl Moved {
     /// Moves a step in the history past it, and gives it as it is on the step's other side: before
     /// one that's `done`, after one that isn't. `None` when there's nothing of it there.
     fn past(mut self, step: &mut CStep, done: bool) -> Option<Moved> {
+        if let Moved::Followed(f) = &self {
+            return Some(Moved::Followed(f.clone().followed_past(step, done)));
+        }
         match step {
             CStep::Cells { sheet, cells } => {
                 if let Moved::Cells(s, name) = &self {
@@ -2753,6 +2841,27 @@ impl Moved {
                 }
                 *sheet = self.sheet(*sheet);
             }
+            CStep::Follow { names, rules, whole } => {
+                *whole = Default::default();
+                match &self {
+                    Moved::Cells(s, name) => {
+                        let said = names.iter_mut().flat_map(|n| [&mut n.from, &mut n.to]);
+                        said.for_each(|f| *f = adjust_formula_on(f, name, false, s.axis(), s.at, s.n));
+                        follow::through(rules, |i, sheet| moved_sheet(sheet, *s, name, s.sheet == i));
+                    }
+                    Moved::Renamed(from, to) => {
+                        let rename = SheetRename::new(from, to);
+                        let said = names.iter_mut().flat_map(|n| [&mut n.from, &mut n.to]);
+                        said.for_each(|f| *f = rename.formula(f).unwrap_or_else(|| std::mem::take(f)));
+                        follow::through(rules, |_, mut sheet| {
+                            super::commands::rename_sheet_references(0, &mut sheet, &rename);
+                            sheet
+                        });
+                    }
+                    _ => {}
+                }
+                rules.iter_mut().for_each(|r| r.sheet = self.sheet(r.sheet));
+            }
             CStep::Names { before, after } => {
                 if let Moved::Cells(s, name) = &self {
                     for names in [before, after] {
@@ -2829,7 +2938,55 @@ impl Moved {
             Moved::Inserted(i) | Moved::Removed(i) => *i = f(*i),
             Moved::Sheet(from, to) => (*from, *to) = (f(*from), f(*to)),
             Moved::Unclear(Some(i)) => *i = f(*i),
-            Moved::Renamed(..) | Moved::Unclear(None) => {}
+            Moved::Renamed(..) | Moved::Unclear(None) | Moved::Followed(_) => {}
+        }
+    }
+}
+
+trait Followed {
+    fn followed_past(self, step: &mut CStep, done: bool) -> Self;
+}
+
+impl Followed for Arc<(Vec<NameMove>, Vec<RuleMove>)> {
+    /// [`Moved::past`] for what followed cells: a step for the same markup or names has it on both sides, and
+    /// one that moves something moves it.
+    fn followed_past(self, step: &mut CStep, done: bool) -> Self {
+        match step {
+            CStep::SheetMeta { sheet, before_origin, after_origin, .. } => {
+                let here: Vec<RuleMove> = self.1.iter().filter(|r| r.sheet == *sheet).map(|r| RuleMove { sheet: 0, ..r.clone() }).collect();
+                if !here.is_empty() {
+                    for origin in [before_origin, after_origin] {
+                        let mut doc = Document::new(office_core::model::Kind::Sheets);
+                        doc.body =
+                            office_core::model::Body::Workbook { sheets: vec![Sheet { origin: origin.clone(), ..Default::default() }] };
+                        *origin = followed_in(doc, &(Vec::new(), here.clone()), |v| std::mem::take(&mut v.sheets_mut()[0].origin));
+                    }
+                }
+                self
+            }
+            CStep::Names { before, after } if !self.0.is_empty() => {
+                for names in [before, after] {
+                    let mut doc = Document::new(office_core::model::Kind::Sheets);
+                    doc.origin = names.1.clone();
+                    crate::excel_mut(&mut doc).names = names.0.clone();
+                    **names = followed_in(doc, &(self.0.clone(), Vec::new()), |v| (crate::names(&v.doc).to_vec(), v.doc.origin.clone()));
+                }
+                self
+            }
+            _ => {
+                let mut by = Moved::of(step);
+                by.retain(|by| !matches!(by, Moved::Followed(_)));
+                if by.is_empty() {
+                    return self;
+                }
+                if done {
+                    by = by.iter().rev().map(Moved::back).collect();
+                }
+                let CStep::Follow { names, rules, .. } = past_all(&by, following(self.0.clone(), self.1.clone())) else {
+                    return self;
+                };
+                Arc::new((names, rules))
+            }
         }
     }
 }
@@ -2993,6 +3150,17 @@ impl Shared for SheetsView {
                 "after": send_content(before, after),
             }),
             CStep::ChartRefs { sheet, moves } => json!({ "k": "chartRefs", "sheet": sheet, "moves": moves }),
+            CStep::Follow { names, rules, .. } => {
+                let text = |r: &RuleMove, these: &[Element]| self.sent_origin(&r.place.alone(these)).get().map(Element::to_xml_string);
+                let rules = rules.iter().map(|r| SentRules {
+                    sheet: r.sheet,
+                    place: r.place,
+                    at: r.at,
+                    from: text(r, &r.from),
+                    to: text(r, &r.to),
+                });
+                json!({ "k": "follow", "names": names, "rules": rules.collect::<Vec<_>>() })
+            }
             CStep::Names { before, after } => json!({
                 "k": "names",
                 "before": fingerprint(&SentNames { names: before.0.iter().map(sent_name).collect(), origin: before.1.clone() }),
@@ -3062,6 +3230,7 @@ impl Shared for SheetsView {
             "book" => self.take_book(step, all),
             "charts" => self.take_charts(step, all, after),
             "chartRefs" => self.take_chart_refs(step, all),
+            "follow" => self.take_follow(step, all),
             "names" => self.take_names(step, all, after),
             "part" => self.take_part(step, all, after),
             _ => None,
@@ -5727,6 +5896,449 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Cuts cells of the first sheet and pastes them.
+    fn cut_paste(v: &mut SheetsView, source: &str, sheet: usize, to: &str) {
+        let source = Range::parse(source).unwrap();
+        let (text, clipboard) = v.copy(0, source, Some("cut"));
+        v.cut(0, source, "cut".into());
+        v.paste(sheet, Range::parse(to).unwrap(), &text, clipboard);
+    }
+
+    /// What names, rules and links say, each sheet's.
+    fn about(v: &SheetsView) -> (Vec<String>, Vec<Vec<String>>) {
+        let names = crate::names(&v.doc).iter().map(|n| format!("{} {}", n.name, n.formula)).collect();
+        let said = |s: &Sheet| -> Vec<String> {
+            let root = s.origin.get().unwrap();
+            let all = [Place::Format, Place::Validation, Place::Link, Place::ExtFormat, Place::ExtValidation];
+            all.into_iter()
+                .flat_map(|p| p.all(root))
+                .map(|e| {
+                    let on = ["sqref", "ref"].iter().find_map(|a| e.attr(a).map(str::to_string));
+                    fn text(e: &Element, out: &mut Vec<String>) {
+                        if e.elements().next().is_none() && !e.text().is_empty() {
+                            out.push(e.text());
+                        }
+                        e.elements().for_each(|e| text(e, out));
+                    }
+                    let mut out: Vec<String> = on.into_iter().collect();
+                    text(e, &mut out);
+                    out.join(" ")
+                })
+                .collect()
+        };
+        (names, v.sheets().iter().map(said).collect())
+    }
+
+    /// Two sheets with names, rules, validation and links on `A1:A4` and about them.
+    fn with_rules_and_links() -> Vec<u8> {
+        let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
+        for r in 0..4 {
+            v.set_input(0, CellRef::new(r, 0), &format!("{}", r + 1));
+        }
+        v.add_sheet();
+        let mut pkg = Package::read(&v.save().unwrap()).unwrap();
+        let mut put = |part: &str, before: &str, xml: &str| {
+            let text = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+            assert!(text.contains(before), "{text}");
+            pkg.replace(part, text.replacen(before, &format!("{xml}{before}"), 1).into_bytes()).unwrap();
+        };
+        let name = |n: &str, f: &str| format!(r#"<definedName name="{n}">{f}</definedName>"#);
+        let names =
+            [("All", "Sheet1!$A$1:$A$4"), ("Most", "Sheet1!$A$1:$A$9"), ("Other", "Sheet1!$C$1"), ("Two", "SUM(Sheet1!$A$2,Sheet1!$C$1)")];
+        let names: String = names.iter().map(|(n, f)| name(n, f)).collect();
+        put("xl/workbook.xml", "</workbook>", &format!("<definedNames>{names}</definedNames>"));
+        let rule = |on: &str, f: &str| {
+            format!(
+                r#"<conditionalFormatting sqref="{on}"><cfRule type="expression" priority="1"><formula>{f}</formula></cfRule></conditionalFormatting>"#
+            )
+        };
+        let list = |on: &str, f: &str| format!(r#"<dataValidation type="custom" sqref="{on}"><formula1>{f}</formula1></dataValidation>"#);
+        let here = [
+            rule("A1:A4", "A1&gt;2"),
+            rule("A1:A6", "$C1=A1"),
+            rule("D1:D4", "A1=1"),
+            rule("E1:E9", "A1=1"),
+            format!(
+                r#"<dataValidations count="3">{}{}{}</dataValidations>"#,
+                list("A2:A3", "A2&lt;9"),
+                list("D1", "$A$1:$A$4"),
+                list("F1:F9", "F1&lt;5")
+            ),
+            r#"<hyperlinks><hyperlink ref="A2" location="Sheet2!A1"/><hyperlink ref="C1" location="Sheet1!A1"/></hyperlinks>"#.to_string(),
+        ];
+        put("xl/worksheets/sheet1.xml", "</worksheet>", &here.concat());
+        let x14 = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
+        let xm = "http://schemas.microsoft.com/office/excel/2006/main";
+        let far = format!(
+            r#"{}<extLst><ext uri="{{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}}" xmlns:x14="{x14}"><x14:dataValidations count="1" xmlns:xm="{xm}"><x14:dataValidation type="list"><x14:formula1><xm:f>Sheet1!$A$1:$A$4</xm:f></x14:formula1><xm:sqref>B1</xm:sqref></x14:dataValidation></x14:dataValidations></ext></extLst>"#,
+            rule("B2", "Sheet1!$A$3=1")
+        );
+        put("xl/worksheets/sheet2.xml", "</worksheet>", &far);
+        pkg.to_bytes().unwrap()
+    }
+
+    #[test]
+    fn names_rules_and_links_follow_cut_cells() {
+        let bytes = with_rules_and_links();
+        let owned = |all: &[&str]| all.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for (sheet, to, names, rules) in [
+            (
+                0,
+                "F1",
+                ["All Sheet1!$F$1:$F$4", "Two SUM(Sheet1!$F$2,Sheet1!$C$1)"],
+                [
+                    owned(&[
+                        "F1:F4 F1>2",
+                        "A5:A6 $C5=A5",
+                        "F1:F4 $C1=F1",
+                        "D1:D4 F1=1",
+                        "E1:E9 A1=1",
+                        "F2:F3 F2<9",
+                        "D1 $F$1:$F$4",
+                        "F1 F4:F9 F1<5",
+                        "F2",
+                        "C1",
+                    ]),
+                    owned(&["B2 Sheet1!$F$3=1", "Sheet1!$F$1:$F$4 B1"]),
+                ],
+            ),
+            (
+                1,
+                "F1",
+                ["All Sheet2!$F$1:$F$4", "Two SUM(Sheet2!$F$2,Sheet1!$C$1)"],
+                [
+                    owned(&["A5:A6 $C5=A5", "D1:D4 Sheet2!F1=1", "E1:E9 A1=1", "D1 Sheet2!$F$1:$F$4", "F1:F9 F1<5", "C1"]),
+                    owned(&["B2 Sheet2!$F$3=1", "F1:F4 F1>2", "F1:F4 Sheet1!$C1=F1", "F2:F3 F2<9", "F2", "Sheet2!$F$1:$F$4 B1"]),
+                ],
+            ),
+        ] {
+            let mut v = SheetsView::open(&bytes, "x").unwrap();
+            let before = about(&v);
+            cut_paste(&mut v, "A1:A4", sheet, to);
+            let after = about(&v);
+            assert_eq!(after.1, rules, "to {sheet}");
+            let all = owned(&[names[0], "Most Sheet1!$A$1:$A$9", "Other Sheet1!$C$1", names[1]]);
+            assert_eq!(after.0, all, "to {sheet}");
+            // As a file has it, too.
+            let saved = SheetsView::open(&v.save().unwrap(), "x").unwrap();
+            assert_eq!(about(&saved), after, "to {sheet}");
+            assert!(v.undo());
+            assert_eq!(about(&v), before, "to {sheet}");
+            assert!(v.redo());
+            assert_eq!(about(&v), after, "to {sheet}");
+        }
+    }
+
+    /// Whatever someone does meanwhile to what follows cut cells, the cells arrive, and what nobody changed goes along.
+    #[test]
+    fn names_and_rules_someone_changed_dont_stop_a_paste() {
+        let bytes = with_rules_and_links();
+        type Theirs = fn(&mut SheetsView);
+        fn name(v: &mut SheetsView, name: &str, to: &str) {
+            let step = v.rewrite_names(|n, f| if n == name { to.to_string() } else { f.to_string() }).unwrap();
+            let sel = v.sel;
+            v.record(vec![step], sel);
+        }
+        let theirs: [(&str, Theirs, [&str; 2], &str); 7] = [
+            ("nothing", |_| {}, ["All Sheet1!$F$1:$F$4", "Other Sheet1!$C$1"], "F1:F4 F1>2"),
+            ("another name", |v| name(v, "Other", "Sheet1!$C$2"), ["All Sheet1!$F$1:$F$4", "Other Sheet1!$C$2"], "F1:F4 F1>2"),
+            ("the name", |v| name(v, "All", "Sheet1!$C$3"), ["All Sheet1!$C$3", "Other Sheet1!$C$1"], "F1:F4 F1>2"),
+            ("a width", |v| v.set_column_width(0, 1, Some(200.0)), ["All Sheet1!$F$1:$F$4", "Other Sheet1!$C$1"], "F1:F4 F1>2"),
+            ("the rules", |v| v.delete_conditional(0, "m0").unwrap(), ["All Sheet1!$F$1:$F$4", "Other Sheet1!$C$1"], "A5:A6 $C5=A5"),
+            ("a row", |v| v.shift_rows(0, 0, 1), ["All Sheet1!$F$2:$F$5", "Other Sheet1!$C$2"], "F2:F5 F2>2"),
+            ("the sheet's name", |v| v.rename_sheet(0, "Data"), ["All Data!$F$1:$F$4", "Other Data!$C$1"], "F1:F4 F1>2"),
+        ];
+        for (how, theirs, names, rule) in theirs {
+            for first in [0, 1] {
+                let mut room = Room::new(&bytes, 2);
+                cut_paste(&mut room.views[0], "A1:A4", 0, "F1");
+                theirs(&mut room.views[1]);
+                room.send(first);
+                room.send(1 - first);
+                room.sync();
+                room.agree();
+                let what = format!("{how}, {first} first");
+                assert_eq!(about(&room.views[0]), about(&room.views[1]), "{what}");
+                let count = |v: &SheetsView, col| (0..6).filter(|r| v.sheets()[0].value(CellRef::new(*r, col)) != &Value::Empty).count();
+                assert_eq!((count(&room.views[1], 0), count(&room.views[1], 5)), (0, 4), "{what}");
+                let said = about(&room.views[1]);
+                let is = |n: &str| said.0.iter().any(|s| s == n);
+                assert!(is(names[0]) && is(names[1]) && said.1[0][0] == rule, "{what}: {said:?}");
+                assert_eq!((room.views[0].collab_lost(), room.views[1].collab_lost()), (json!([]), json!([])), "{what}");
+                // It all goes back, also after a change to the sheet's markup.
+                room.views[1].set_column_width(0, 2, Some(150.0));
+                room.sync();
+                assert!(room.views[0].undo() && room.views[0].undo(), "{what}");
+                room.sync();
+                room.agree();
+                assert_eq!((count(&room.views[1], 0), count(&room.views[1], 5)), (4, 0), "{what}");
+                assert_eq!(about(&room.views[0]), about(&room.views[1]), "{what}");
+                let back = |s: &str| s.replace("$F$", "$A$");
+                assert!(about(&room.views[1]).0.contains(&back(names[0])), "{what}: {:?}", about(&room.views[1]));
+            }
+        }
+    }
+
+    /// Undoing an agent's changes leaves what followed a person's cut cells, and takes back what followed its own.
+    /// A crash log has it too.
+    #[test]
+    fn what_follows_cut_cells_is_undone_with_an_agent_and_logged() {
+        let bytes = with_rules_and_links();
+        for who in [0, 1] {
+            let mut room = Room::new(&bytes, 2);
+            room.views[0].collab_watch("c1");
+            let before = about(&room.views[0]);
+            room.views[1].set_input(0, at("H1"), "agent");
+            room.sync();
+            cut_paste(&mut room.views[who], "A1:A4", 0, "F1");
+            room.sync();
+            let after = about(&room.views[0]);
+            assert_ne!(before, after);
+            assert_eq!(undo_agent(&mut room), (true, 0), "{who}");
+            assert_eq!(about(&room.views[0]), if who == 0 { after } else { before }, "{who}");
+            assert_eq!(says(&room.views[1], "F1"), if who == 0 { "Number(1.0)" } else { "" });
+            assert_eq!(says(&room.views[1], "H1"), "");
+        }
+        let (mut v, mut crashed) = (SheetsView::open(&bytes, "x").unwrap(), SheetsView::open(&bytes, "x").unwrap());
+        v.recovery_start();
+        let changes: [&dyn Fn(&mut SheetsView); 3] = [&|v| cut_paste(v, "A1:A4", 1, "F1"), &|v| assert!(v.undo()), &|v| assert!(v.redo())];
+        for change in changes {
+            change(&mut v);
+            let collab::JournalTake::Delta(log) = v.recovery_take() else { panic!("a log") };
+            assert!(crashed.recovery_apply(&log));
+            assert_eq!(about(&crashed), about(&v));
+        }
+    }
+
+    /// Whatever two people do to cut cells and what's about them, the copies agree, the cells are all there, and
+    /// so they are when it's undone.
+    #[test]
+    fn random_cuts_and_changes_agree() {
+        let bytes = with_rules_and_links();
+        for round in 0..rounds() {
+            let mut seed = (u64::from(round) + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            let mut next = |n: u32| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed % u64::from(n)) as u32
+            };
+            let mut room = Room::new(&bytes, 2);
+            let mut said = String::new();
+            for step in 0..6 {
+                let who = step % 2;
+                let v = &mut room.views[who];
+                let (a, b, c) = (next(6), next(6), next(6));
+                said += &format!("{who}: ");
+                match next(if who == 0 { 3 } else { 6 }) {
+                    0 | 1 if who == 0 => {
+                        let (from, to) = (Range { start: CellRef::new(a, 0), end: CellRef::new(a + b, 0) }, CellRef::new(c, 5 + next(2)));
+                        let sheet = next(2) as usize;
+                        said += &format!("cuts {from} to {sheet} {to}; ");
+                        let name = v.sheets()[0].name.clone();
+                        cut_paste(v, &from.to_string(), sheet, &to.to_string());
+                        assert_eq!(name, v.sheets()[0].name);
+                    }
+                    0 => {
+                        said += &format!("rows at {a}; ");
+                        v.shift_rows(next(2) as usize, a, 1 + i64::from(next(2)));
+                    }
+                    1 => {
+                        said += "renames; ";
+                        v.rename_sheet(next(2) as usize, &format!("S{step}"));
+                    }
+                    2 => {
+                        said += &format!("width {a}; ");
+                        v.set_column_width(next(2) as usize, a, Some(100.0 + f64::from(b)));
+                    }
+                    3 => {
+                        said += "deletes a rule; ";
+                        _ = v.delete_conditional(0, "m1");
+                    }
+                    4 => {
+                        said += &format!("clears validation {b}; ");
+                        let on = Range { start: CellRef::new(b, 0), end: CellRef::new(b + 1, 5) };
+                        _ = v.clear_validation(0, on);
+                    }
+                    _ => {
+                        said += "types; ";
+                        v.set_input(0, CellRef::new(a, 9), "typed");
+                    }
+                }
+                match next(3) {
+                    0 => room.sync(),
+                    1 => room.send(who),
+                    _ => {}
+                }
+            }
+            room.sync();
+            let numbers = |v: &SheetsView| {
+                let cells = v.sheets().iter().flat_map(|s| s.rows.iter().flat_map(|r| &r.cells));
+                cells.filter(|c| matches!(c.value, Value::Number(_))).count()
+            };
+            let check = |room: &Room, when: &str| {
+                room.agree();
+                assert_eq!(about(&room.views[0]), about(&room.views[1]), "round {round}, {when}: {said}");
+                numbers(&room.views[0])
+            };
+            check(&room, "made");
+            while room.views[0].undo() {}
+            while room.views[1].undo() {}
+            room.sync();
+            assert_eq!(check(&room, "undone"), 4, "round {round}: {said}");
+        }
+    }
+
+    /// What follows cut cells is the same on every copy as alone, rules cut in two and links on several cells too.
+    #[test]
+    fn what_follows_a_part_of_a_rule_is_the_same_when_shared() {
+        let bytes = with_rules_and_links();
+        for (source, sheet) in [("A1:A4", 0), ("A1:A2", 0), ("A1:A2", 1), ("A3", 0), ("A3", 1)] {
+            let mut alone = SheetsView::open(&bytes, "x").unwrap();
+            // The only rule on the sheet, and a link on more than what's cut.
+            for _ in 0..3 {
+                alone.delete_conditional(0, "m1").unwrap();
+            }
+            let mut root = alone.sheets()[0].origin.get().unwrap().clone();
+            root.child_mut(ns::X, "hyperlinks").unwrap().elements_mut().next().unwrap().set_attr("", "ref", "A1:A5");
+            alone.sheets_mut()[0].origin = Origin::new(root);
+            let bytes = alone.save().unwrap();
+            let mut room = Room::new(&bytes, 2);
+            cut_paste(&mut alone, source, sheet, "F1");
+            cut_paste(&mut room.views[0], source, sheet, "F1");
+            room.sync();
+            for v in &room.views {
+                assert_eq!(about(v), about(&alone), "{source} to {sheet}");
+            }
+            let links = |s: &Sheet| Place::Link.all(s.origin.get().unwrap()).iter().all(|e| !e.attr("ref").unwrap().contains(' '));
+            assert!(alone.sheets().iter().all(links), "{source} to {sheet}");
+        }
+    }
+
+    /// What someone does to the sheet cells go to, or another, as they're cut: nothing is left about a sheet
+    /// that isn't there, or lost for a rule elsewhere, and a paste that's lost can be put back.
+    #[test]
+    fn cuts_with_rules_and_changes_to_other_sheets() {
+        let bytes = with_rules_and_links();
+        // The sheet they go to gets another name.
+        for first in [0, 1] {
+            let mut room = Room::new(&bytes, 2);
+            cut_paste(&mut room.views[0], "A1:A4", 1, "F1");
+            room.views[1].rename_sheet(1, "Data");
+            room.send(first);
+            room.send(1 - first);
+            room.sync();
+            room.agree();
+            let (v, said) = (&room.views[0], about(&room.views[0]));
+            let name = &v.sheets()[1].name;
+            assert!(said.0.contains(&format!("All {name}!$F$1:$F$4")), "{first} first: {name} {said:?}");
+            assert_eq!(name == "Data", room.views[1].collab_lost() == json!([]), "{first} first");
+        }
+        // Someone brings back a row of the other sheet. With rules about, that's a change to the whole workbook.
+        let mut v = SheetsView::open(&bytes, "x").unwrap();
+        for sheet in v.sheets_mut() {
+            let mut root = sheet.origin.get().unwrap().clone();
+            ["conditionalFormatting", "dataValidations", "extLst"].iter().for_each(|k| _ = root.remove_children(ns::X, k));
+            sheet.origin = Origin::new(root);
+        }
+        let mut room = Room::new(&v.save().unwrap(), 2);
+        set_on(&mut room, 1, 1, "C5", "kept");
+        room.views[1].shift_rows(1, 4, -1);
+        room.sync();
+        cut_paste(&mut room.views[0], "C1:C2", 0, "H1");
+        room.send(0);
+        assert!(room.views[1].undo());
+        room.sync();
+        room.agree();
+        assert_eq!((room.views[0].cell_info(1, at("C5")).input, room.views[1].collab_lost()), ("kept".into(), json!([])));
+        assert_eq!(about(&room.views[1]).1[0], ["A2", "H1"]);
+        // Someone brings back a row where they go: what follows is on the cells, or they hear of it.
+        for with_chart in [false, true] {
+            for first in [0, 1] {
+                let mut v = SheetsView::open(&named_items(1).views[0].save().unwrap(), "x").unwrap();
+                for r in 0..6 {
+                    v.set_input(1, CellRef::new(r, 2), &format!("{r}"));
+                }
+                if with_chart {
+                    v.add_chart(0, Range::parse("A1:A4").unwrap(), office_core::model::ChartKind::Column);
+                }
+                let mut room = Room::new(&v.save().unwrap(), 2);
+                room.views[1].shift_rows(1, 1, -1);
+                room.sync();
+                cut_paste(&mut room.views[0], "A1:A4", 1, "F5");
+                assert!(room.views[1].undo());
+                room.send(first);
+                room.send(1 - first);
+                room.sync();
+                room.agree();
+                let v = &room.views[0];
+                let on = about(v).0[0].rsplit_once('$').unwrap().1.parse::<u32>().unwrap();
+                let what = format!("chart {with_chart}, {first} first: {:?}", about(v).0);
+                assert_eq!(v.cell_info(1, CellRef::new(on - 1, 5)).input, "item1", "{what}");
+                let back = v.cell_info(1, at("C2")).input == "1";
+                assert_eq!(back, room.views[1].collab_lost() == json!([]), "{what}");
+            }
+        }
+        // Someone types where they go first.
+        let mut room = Room::new(&bytes, 2);
+        cut_paste(&mut room.views[0], "A1:A4", 0, "F1");
+        room.views[1].set_input(0, at("F1"), "theirs");
+        room.send(1);
+        room.sync();
+        assert_eq!(room.views[0].collab_lost()[0]["restore"], json!(true));
+        // Excel's own names for a sheet stay on it.
+        let mut v = SheetsView::open(&bytes, "x").unwrap();
+        crate::excel_mut(&mut v.doc).names[0].name = "_xlnm.Print_Area".into();
+        cut_paste(&mut v, "A1:A4", 1, "F1");
+        assert_eq!(about(&v).0[0], "_xlnm.Print_Area Sheet1!$A$1:$A$4");
+    }
+
+    /// Undoing an agent's changes to the sheet a person pasted cells in leaves names and rules on them.
+    #[test]
+    fn what_follows_to_a_sheet_an_agent_changed_stays_on_the_cells() {
+        type Change = (&'static str, fn(&mut SheetsView));
+        let changes: [Change; 2] = [("name", |v| v.rename_sheet(1, "Data")), ("row", |v| v.shift_rows(1, 0, 1))];
+        let mut named = named_items(1);
+        for (how, change) in changes {
+            // With rules on them too, and with only names.
+            for bytes in [with_rules_and_links(), named.views[0].save().unwrap()] {
+                let mut room = Room::new(&bytes, 2);
+                room.views[0].collab_watch("c1");
+                change(&mut room.views[1]);
+                room.sync();
+                let first = room.views[0].cell_info(0, at("A1")).input;
+                cut_paste(&mut room.views[0], "A1:A4", 1, "F4");
+                room.sync();
+                undo_agent(&mut room);
+                let (v, said) = (&room.views[0], about(&room.views[0]));
+                let (_, on) = said.0[0].split_once(' ').unwrap();
+                let (sheet, cells) = on.split_once('!').unwrap();
+                assert_eq!(sheet, v.sheets()[1].name, "{how}: {said:?}");
+                let cell = at(&cells.split(':').next().unwrap().replace('$', ""));
+                assert_eq!(v.cell_info(1, cell).input, first, "{how}: {said:?}");
+                let rule = |s: &String| s.ends_with(&format!(" {sheet}!$F${}=1", cell.row + 3));
+                assert!(said.1[1].is_empty() || said.1[1].iter().any(rule), "{how}: {said:?}");
+            }
+        }
+    }
+
+    /// Links stay on their cells as rows and columns go in and out.
+    #[test]
+    fn links_follow_rows_and_columns() {
+        let mut v = SheetsView::open(&with_rules_and_links(), "x").unwrap();
+        let links = |v: &SheetsView| {
+            Place::Link.all(v.sheets()[0].origin.get().unwrap()).iter().map(|e| e.attr("ref").unwrap().to_string()).collect::<Vec<_>>()
+        };
+        v.shift_rows(0, 1, 2);
+        assert_eq!(links(&v), ["A4", "C1"]);
+        v.shift_cols(0, 0, 1);
+        assert_eq!(links(&v), ["B4", "D1"]);
+        v.shift_rows(0, 3, -1);
+        assert_eq!(links(&v), ["D1"]);
+        assert!(v.undo());
+        assert_eq!(links(&v), ["B4", "D1"]);
     }
 
     #[test]

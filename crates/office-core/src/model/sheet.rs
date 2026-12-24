@@ -43,6 +43,10 @@ pub struct Sheet {
     /// without reading it again.
     #[serde(default, skip_serializing_if = "crate::model::wire::off")]
     pub read_as: Fingerprint,
+    /// The origin as read. Kept, so no other can be where it is in memory and look like it to
+    /// [`Sheet::untouched`].
+    #[serde(skip)]
+    pub read_origin: Origin,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
