@@ -187,6 +187,9 @@ pub struct ChartLook {
     /// What an empty cell is in a line: `gap`, `zero` or `span`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blanks: Option<String>,
+    /// It plots cells in hidden rows and columns too.
+    #[serde(default)]
+    pub plots_hidden: bool,
     /// The series the legend lists, in its order. A pie's legend lists its slices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legend: Option<Vec<usize>>,
@@ -395,11 +398,13 @@ impl Chart {
             })
     }
 
-    /// Whether what it plots and how is as read (where it sits may have changed).
+    /// Whether what it plots and how is as read (where it sits may have changed), references the
+    /// model doesn't hold included.
     pub fn content_untouched(&self) -> bool {
         self.source.as_ref().is_some_and(|s| {
             let r = &s.read_as;
-            r.kind == self.kind
+            s.refs.iter().all(|(was, now)| was == now)
+                && r.kind == self.kind
                 && r.grouping == self.grouping
                 && r.title == self.title
                 && r.cat_title == self.cat_title

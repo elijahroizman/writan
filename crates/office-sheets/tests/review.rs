@@ -54,7 +54,7 @@ fn excel_sheet_name_looks_like_cell() {
 
 #[test]
 fn excel_sheet_ref_shift() {
-    assert_eq!(formula::shift("Q1!A1", 1, 0).unwrap(), "Q1!A2");
+    assert_eq!(formula::shift("Q1!A1", 1, 0).unwrap(), "'Q1'!A2");
 }
 
 #[test]
