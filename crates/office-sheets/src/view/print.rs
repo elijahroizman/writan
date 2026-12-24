@@ -16,7 +16,7 @@ use office_engine::display::{r, Item};
 use office_engine::measure::Measurer;
 use office_engine::para::{Ctx, ParaSpec};
 
-use super::{fill_css, rich, style_of, SheetsView, DEFAULT_PT};
+use super::{fills, rich, style_of, CellFill, SheetsView, DEFAULT_PT};
 use crate::CellFormat;
 
 /// The ranges in a print area's formula (`'Q1, final'!$A$1:$F$20,'Q1, final'!$H:$J`), if it's
@@ -105,9 +105,7 @@ impl SheetsView {
         // White hides the gridlines, which is no reason to print a page.
         let decorated = |style: u32| {
             excel.map(|x| x.styles.format(style)).is_some_and(|f| {
-                let b = &f.border;
-                fill_css(doc, &f).is_some_and(|c| c != "#ffffff")
-                    || [&b.top, &b.bottom, &b.left, &b.right].iter().any(|side| side.style.is_some())
+                fills::read(doc, &f).is_some_and(|fill| !matches!(fill, CellFill::Color(c) if c == "#ffffff")) || f.border.shows()
             })
         };
         let mut styles: HashMap<u32, bool> = HashMap::new();
@@ -175,7 +173,7 @@ impl SheetsView {
             let style = c.style.unwrap_or(0);
             let f = formats.entry(style).or_insert_with(|| excel.map(|x| x.styles.format(style)).unwrap_or_default());
             let align = f.alignment.horizontal.as_deref().unwrap_or("left");
-            if f.alignment.wrap || f.alignment.rotation != 0 || !matches!(align, "left" | "general" | "center") {
+            if f.alignment.wrap || f.alignment.shrink || f.alignment.rotation != 0 || !matches!(align, "left" | "general" | "center") {
                 continue;
             }
             let id = style_of(doc, ctx.styles, ctx.measure, f);

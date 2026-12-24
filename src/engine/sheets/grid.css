@@ -232,8 +232,15 @@
   overflow: hidden;
 }
 
+.sg-cells svg.pa {
+  overflow: visible;
+}
+
 .sg-cells span {
   white-space: pre;
+  /* As wide as the engine measured it, as in word/pages.css: a number shrunk to fit its cell mustn't
+     lose its last digit. */
+  text-rendering: geometricPrecision;
 }
 
 .sg-sel {

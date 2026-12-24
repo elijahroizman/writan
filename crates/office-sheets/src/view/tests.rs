@@ -3240,3 +3240,118 @@ fn text_centered_across_a_selection_uses_the_empty_cells_after_it() {
     // Scrolled so that only the title's last cell shows, it's still drawn in the same place.
     assert!(boxes(3, 6).contains(&all[0]));
 }
+
+/// A sheet whose cells have these fills and borders, in turn along the first row, with `cells` in it.
+fn looks(fills: &str, borders: &str, xfs: &str, cells: &str) -> SheetsView {
+    let mut pkg = Package::read(&SheetsView::blank(Kind::Sheets).save().unwrap()).unwrap();
+    let styles = format!(
+        r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts><font><sz val="11"/><name val="Calibri"/></font></fonts><fills><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>{fills}</fills><borders><border/>{borders}</borders><cellXfs><xf/>{xfs}</cellXfs></styleSheet>"#
+    );
+    pkg.replace("xl/styles.xml", styles.into_bytes()).unwrap();
+    let sheet = sheet_xml(&pkg.to_bytes().unwrap(), "xl/worksheets/sheet1.xml");
+    let start = sheet.find("<sheetData").unwrap();
+    let end = sheet[start..].find("</sheetData>").map_or_else(|| start + sheet[start..].find("/>").unwrap() + 2, |i| start + i + 12);
+    let sheet = format!("{}<sheetData><row r=\"1\">{cells}</row></sheetData>{}", &sheet[..start], &sheet[end..]);
+    pkg.replace("xl/worksheets/sheet1.xml", sheet.into_bytes()).unwrap();
+    SheetsView::open(&pkg.to_bytes().unwrap(), "looks.xlsx").unwrap()
+}
+
+const GRADIENT: &str = r#"<fill><gradientFill degree="90"><stop position="0"><color rgb="FFFF0000"/></stop><stop position="1"><color rgb="FF0000FF"/></stop></gradientFill></fill>"#;
+
+#[test]
+fn restyling_a_cell_keeps_its_gradient_and_diagonal_borders() {
+    let line = |which: &str| format!(r#"<border {which}="1"><left/><right/><top/><bottom/><diagonal style="thin"/></border>"#);
+    let mut v = looks(
+        GRADIENT,
+        &(line("diagonalUp") + &line("diagonalDown")),
+        r#"<xf fillId="2" applyFill="1"/><xf borderId="1" applyBorder="1"/><xf borderId="2" applyBorder="1"/>"#,
+        r#"<c r="A1" s="1"/><c r="B1" s="2"/><c r="C1" s="3"/>"#,
+    );
+    let row = Range::parse("A1:C1").unwrap();
+    v.format(0, row, &FormatPatch { bold: Some(true), ..Default::default() });
+    // The other edges change, so the borders are written again.
+    v.format(0, Range::parse("C1").unwrap(), &FormatPatch { borders: Some("bottom".into()), ..Default::default() });
+    let xml = sheet_xml(&v.save().unwrap(), "xl/styles.xml");
+    let doc = office_core::xml::parse(xml.as_bytes()).unwrap();
+    let bold: Vec<_> = doc.root.child(ns::X, "cellXfs").unwrap().elements().filter(|x| x.attr("fontId") == Some("1")).collect();
+    let part = |list: &str, xf: &Element, id: &str| {
+        let i: usize = xf.attr(id).unwrap().parse().unwrap();
+        doc.root.child(ns::X, list).unwrap().elements().nth(i).unwrap().to_xml_string()
+    };
+    assert!(part("fills", bold[0], "fillId").contains(r#"degree="90""#), "{xml}");
+    assert!(part("borders", bold[1], "borderId").contains(r#"diagonalUp="1""#), "{xml}");
+    let last = part("borders", bold.last().unwrap(), "borderId");
+    assert!(last.contains(r#"diagonalDown="1""#) && last.contains("thin"), "{last}");
+}
+
+#[test]
+fn pattern_and_gradient_fills_and_diagonal_borders_show() {
+    let pattern = r#"<fill><patternFill patternType="lightHorizontal"><fgColor rgb="FFFF0000"/></patternFill></fill>"#;
+    let middle = r#"<fill><gradientFill type="path" left="0.5" right="0.5" top="0.5" bottom="0.5"><stop position="0"><color rgb="FFFF0000"/></stop><stop position="1"><color rgb="FF0000FF"/></stop></gradientFill></fill>"#;
+    let cross = r#"<border diagonalUp="1" diagonalDown="1"><diagonal style="thin"/></border><border><diagonal style="thin"/></border>"#;
+    let mut v = looks(
+        &format!("{pattern}{GRADIENT}{middle}"),
+        cross,
+        r#"<xf fillId="2"/><xf fillId="3"/><xf fillId="4"/><xf borderId="1"/><xf borderId="2"/>"#,
+        r#"<c r="A1" s="1"/><c r="B1" s="2"/><c r="C1" s="3"/><c r="D1" s="4"/><c r="E1" s="5"/>"#,
+    );
+    let items = v.paint(&mut FixedMeasurer::default(), 0, 0, 1, 0, 6).items;
+    let (w, h) = (v.grid(0).width(0), v.grid(0).height(0));
+    let fill = |i: &Item| match i {
+        Item::Rect { fill, .. } => fill.clone().unwrap(),
+        _ => panic!("{i:?}"),
+    };
+    let dots = items.iter().find_map(|i| match i {
+        Item::Group { x: 0.0, items, .. } => Some(items),
+        _ => None,
+    });
+    let [back, Item::Layer(front)] = &dots.unwrap()[..] else { panic!("{items:?}") };
+    assert_eq!((fill(back).as_str(), fill(&front.items[0]).as_str(), front.tile), ("#ffffff", "#ff0000", 8.0));
+    assert_eq!(front.path.as_deref(), Some("M0 0H8V1H0ZM0 4H8V5H0Z"));
+    let rects: Vec<String> = items.iter().filter(|i| matches!(i, Item::Rect { .. })).map(fill).collect();
+    let across = "linear-gradient(90deg, #0000ff 0%, #ff0000 50%, #ff0000 50%, #0000ff 100%)";
+    assert_eq!(rects, ["linear-gradient(180deg, #ff0000 0%, #0000ff 100%)", across]);
+    let slanted: Vec<_> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Line { x1, y1, x2, y2, .. } if x1 != x2 && y1 != y2 => Some((*x1, *y1, *x2, *y2)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(slanted, [(3.0 * w, h, 4.0 * w, 0.0), (3.0 * w, 0.0, 4.0 * w, h)], "and none for a border that names no direction");
+}
+
+#[test]
+fn shrink_to_fit_makes_text_and_numbers_smaller() {
+    let long = "a label much longer than its column";
+    let mut v = looks(
+        "",
+        "",
+        r#"<xf numFmtId="1"><alignment shrinkToFit="1"/></xf><xf><alignment shrinkToFit="1" wrapText="1"/></xf>"#,
+        &format!(
+            r#"<c r="A1" s="1" t="inlineStr"><is><t>{long}</t></is></c><c r="C1" s="1"><v>12345678901234567890</v></c><c r="E1" s="1" t="inlineStr"><is><t>ok</t></is></c><c r="F1" s="2" t="inlineStr"><is><t>as it was</t></is></c>"#
+        ),
+    );
+    let items = v.paint(&mut FixedMeasurer::default(), 0, 0, 1, 0, 6).items;
+    let width = v.grid(0).width(0);
+    let at = |text: &str| {
+        items
+            .iter()
+            .find_map(|i| match i {
+                Item::Group { w, items, .. } => items.iter().find_map(|t| match t {
+                    Item::Text { x, w: tw, s, text: t, .. } if t.starts_with(text) => {
+                        Some((*w, x + tw, v.styles.get(para::StyleId(*s)).font.px()))
+                    }
+                    _ => None,
+                }),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{text}: {items:?}"))
+    };
+    let (_, _, usual) = at("ok");
+    for text in [long, "12345678901234567"] {
+        let (clip, end, px) = at(text);
+        assert!(px < usual && end <= width && clip <= width, "{text}: {clip} {end} {px}");
+    }
+    assert_eq!(at("as").2, usual);
+}

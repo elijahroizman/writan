@@ -51,12 +51,21 @@ pub struct Font {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Fill {
-    /// `none`, `solid`, `gray125`, `darkGrid`… A gradient fill reads as `none`.
+    /// `none`, `solid`, `gray125`, `darkGrid`… `none` for a gradient.
     pub pattern: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fg: Option<Color>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bg: Option<Color>,
+    /// A `gradientFill` element, as XML.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<String>,
+}
+
+impl Fill {
+    pub fn is_none(&self) -> bool {
+        self.gradient.is_none() && matches!(self.pattern.as_str(), "none" | "")
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -82,6 +91,20 @@ pub struct Border {
     pub bottom: BorderSide,
     #[serde(default)]
     pub diagonal: BorderSide,
+    /// Whether `diagonal` goes from the bottom left to the top right.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub diagonal_up: bool,
+    /// Whether it goes from the top left to the bottom right.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub diagonal_down: bool,
+}
+
+impl Border {
+    /// Whether any of its lines shows.
+    pub fn shows(&self) -> bool {
+        [&self.left, &self.right, &self.top, &self.bottom].iter().any(|side| side.style.is_some())
+            || (self.diagonal.style.is_some() && (self.diagonal_up || self.diagonal_down))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -342,7 +365,10 @@ fn read_font(el: &Element) -> Font {
 }
 
 fn read_fill(el: &Element) -> Fill {
-    let Some(p) = el.child(ns::X, "patternFill") else { return Fill { pattern: "none".into(), ..Default::default() } };
+    let Some(p) = el.child(ns::X, "patternFill") else {
+        let gradient = el.child(ns::X, "gradientFill").map(Element::to_xml_string);
+        return Fill { pattern: "none".into(), gradient, ..Default::default() };
+    };
     Fill {
         // A pattern fill without a type is solid if it has a color, as Excel reads it.
         pattern: p.attr("patternType").map(str::to_string).unwrap_or_else(|| {
@@ -354,6 +380,7 @@ fn read_fill(el: &Element) -> Fill {
         }),
         fg: p.child(ns::X, "fgColor").and_then(read_color),
         bg: p.child(ns::X, "bgColor").and_then(read_color),
+        gradient: None,
     }
 }
 
@@ -366,7 +393,16 @@ fn read_border(el: &Element) -> Border {
             })
             .unwrap_or_default()
     };
-    Border { left: side("left"), right: side("right"), top: side("top"), bottom: side("bottom"), diagonal: side("diagonal") }
+    let on = |k: &str| el.attr(k).and_then(parse_bool) == Some(true);
+    Border {
+        left: side("left"),
+        right: side("right"),
+        top: side("top"),
+        bottom: side("bottom"),
+        diagonal: side("diagonal"),
+        diagonal_up: on("diagonalUp"),
+        diagonal_down: on("diagonalDown"),
+    }
 }
 
 /// What a differential format changes: only what it sets, laid over a cell's own format.
@@ -406,7 +442,7 @@ impl Dxf {
             f.font.color = Some(c.clone());
         }
         if let Some(c) = &self.fill {
-            f.fill = Fill { pattern: "solid".into(), fg: Some(c.clone()), bg: None };
+            f.fill = Fill { pattern: "solid".into(), fg: Some(c.clone()), ..Default::default() };
         }
         for (to, from) in [
             (&mut f.border.left, &self.border.left),
@@ -458,8 +494,7 @@ pub fn read_dxf(el: &Element) -> Dxf {
                 })
                 .unwrap_or_default()
         };
-        d.border =
-            Border { left: side("left"), right: side("right"), top: side("top"), bottom: side("bottom"), diagonal: BorderSide::default() };
+        d.border = Border { left: side("left"), right: side("right"), top: side("top"), bottom: side("bottom"), ..Default::default() };
     }
     d
 }
@@ -571,6 +606,9 @@ fn write_font(f: &Font) -> Element {
 }
 
 fn write_fill(f: &Fill) -> Element {
+    if let Some(gradient) = f.gradient.as_deref().and_then(|g| office_core::xml::parse_element(g).ok()) {
+        return x("fill").with_child(gradient);
+    }
     let mut p = x("patternFill").with_attr("", "patternType", &f.pattern);
     let named = |local: &str, c: &Color| {
         let mut e = write_color(c);
@@ -597,8 +635,13 @@ fn write_border(b: &Border) -> Element {
         }
         e
     };
-    x("border")
-        .with_child(side("left", &b.left))
+    let mut el = x("border");
+    for (k, on) in [("diagonalUp", b.diagonal_up), ("diagonalDown", b.diagonal_down)] {
+        if on {
+            el.set_attr("", k, "1");
+        }
+    }
+    el.with_child(side("left", &b.left))
         .with_child(side("right", &b.right))
         .with_child(side("top", &b.top))
         .with_child(side("bottom", &b.bottom))
@@ -1063,7 +1106,7 @@ mod tests {
         let money = CellFormat {
             number_format: "\"$\"#,##0.00".into(),
             font: Font { bold: true, color: Some(Color::rgb(Rgb(0xC0, 0, 0))), ..CellFormat::default().font },
-            fill: Fill { pattern: "solid".into(), fg: Some(Color::scheme("accent1")), bg: None },
+            fill: Fill { pattern: "solid".into(), fg: Some(Color::scheme("accent1")), ..Default::default() },
             border: Border { bottom: BorderSide { style: Some("thin".into()), color: None }, ..Default::default() },
             alignment: Alignment { horizontal: Some("right".into()), wrap: true, ..Default::default() },
             locked: false,
@@ -1116,7 +1159,7 @@ mod tests {
                     fill: Fill {
                         pattern: if i % 4 == 0 { "none" } else { "solid" }.into(),
                         fg: (i % 4 != 0).then(|| Color::rgb(Rgb((i * 11) as u8, 0x80, 0xCC))),
-                        bg: None,
+                        ..Default::default()
                     },
                     border: Border {
                         bottom: BorderSide {
