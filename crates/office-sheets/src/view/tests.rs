@@ -143,6 +143,45 @@ fn csv_opens_draws_edits_and_saves() {
 }
 
 #[test]
+fn a_csv_file_is_read_again_in_the_encoding_chosen() {
+    use office_core::formats::csv::Encoding;
+    let first = |v: &SheetsView| v.cell_info(0, CellRef::new(0, 0)).display;
+    // ﾀﾅｶ,1 which could be Western text.
+    let src = b"\xC0\xC5\xB6,1\r\n";
+    let mut v = SheetsView::open(src, "names.csv").unwrap();
+    let mut host = FixedMeasurer::default();
+    assert_eq!(texts(&v.paint(&mut host, 0, 0, 1, 0, 2).items), ["ÀÅ¶", "1"]);
+    assert_eq!((first(&v), v.encodings().unwrap().0), ("ÀÅ¶".into(), Encoding::Windows1252));
+    let revision = v.revision();
+    v.set_encoding(Encoding::ShiftJis).unwrap();
+    assert_eq!((first(&v), v.encodings().unwrap().0), ("ﾀﾅｶ".into(), Encoding::ShiftJis));
+    assert!(v.revision() > revision && !v.is_dirty(), "nothing to save");
+    v.fit_columns(&mut host, 0);
+    assert_eq!(texts(&v.paint(&mut host, 0, 0, 1, 0, 2).items), ["ﾀﾅｶ", "1"]);
+    assert_eq!(v.save().unwrap(), src);
+    // What reads the bytes again would find the wrong encoding, so it gets Unicode, and crash
+    // recovery the whole file.
+    assert_eq!(v.export_csv().unwrap().unwrap(), "\u{FEFF}ﾀﾅｶ,1\r\n".as_bytes());
+    v.recovery_start();
+    v.set_input(0, CellRef::new(1, 0), "東京");
+    assert!(matches!(v.recovery_take(), office_engine::collab::JournalTake::Invalidated));
+    // What was typed stays, and stays unsaved.
+    let typed = [&src[..], b"\x93\x8C\x8B\x9E\r\n"].concat();
+    assert_eq!(v.save().unwrap(), typed);
+    v.set_encoding(Encoding::Windows1252).unwrap();
+    assert!(v.is_dirty());
+    assert_eq!(v.save().unwrap(), typed);
+    // Japanese can't be typed into a Western file, so there's no reading it as another.
+    v.set_input(0, CellRef::new(2, 0), "東京");
+    assert!(v.set_encoding(Encoding::ShiftJis).is_err());
+    v.undo();
+    v.set_encoding(Encoding::ShiftJis).unwrap();
+    assert_eq!(v.cell_info(0, CellRef::new(1, 0)).display, "東京");
+    // Workbooks and new files have no encoding to choose.
+    assert!(SheetsView::blank(Kind::Csv).encodings().is_none());
+}
+
+#[test]
 fn a_bank_export_opens_as_numbers_and_dates_like_pasting_it() {
     let src = b"Posting Date,Description,Amount,Balance\r\n03/15/2026,PAYROLL,4250.00,\"5,312.30\"\r\n03/16/2026,RENT,-1850.00,\"3,462.30\"\r\n03/17/2026,GROCERY,-62.30,\"3,400.00\"\r\n03/18/2026,ZIP,02134,+3\r\n";
     let mut v = SheetsView::open(src, "Chase_Activity.CSV").unwrap();

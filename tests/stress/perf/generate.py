@@ -861,6 +861,12 @@ for i in range(2000):
     lines.append(f'{month:02}/{day - start:02}/2026,PAYEE {i % 97},{amount:.2f},"{balance:,.2f}"')
 with open(os.path.join(out, "bank-export.csv"), "w", newline="") as f:
     f.write("\r\n".join(lines) + "\r\n")
+# The same as a Japanese bank exports it, in Shift-JIS.
+japanese = "\r\n".join(lines) + "\r\n"
+for word, instead in [("Posting Date,Description,Amount,Balance", "取引日,摘要,金額,残高"), ("PAYEE", "株式会社やまと 振込")]:
+    japanese = japanese.replace(word, instead)
+with open(os.path.join(out, "japanese-export.csv"), "wb") as f:
+    f.write(japanese.encode("cp932"))
 # Ten years of a business account, 50,000 rows by 10 columns: the same kinds of fields, plus quoted
 # text with commas and doubled quotes, percentages, TRUE and FALSE, and IDs that stay text.
 lines = ["ID,Posting Date,Description,Category,Amount,Balance,Rate,Cleared,Reference,Note"]

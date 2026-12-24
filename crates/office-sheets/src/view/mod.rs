@@ -10,6 +10,7 @@ mod collab;
 mod commands;
 mod controls;
 mod date_axis;
+mod encoding;
 mod fills;
 pub(crate) mod filter;
 mod freeze;
@@ -566,6 +567,9 @@ pub struct SheetsView {
     /// Another copy changed the document since it was saved here, while shared. Their changes
     /// aren't in the undo history, which [`Self::is_dirty`] otherwise goes by.
     pub(crate) others_changed: bool,
+    /// Someone chose the CSV file's encoding, and opening its bytes again would find another. They
+    /// can't be kept with the changes since for crash recovery, only whole.
+    pub(crate) encoding_chosen: bool,
     pub(crate) replica: Option<office_engine::collab::Replica<CStep>>,
     /// The changes made since an agent's first, to undo the agent's (see `agents`).
     pub(crate) trail: Option<office_engine::trail::Trail<CStep>>,
@@ -726,6 +730,7 @@ impl SheetsView {
             shared_styles: 0,
             shared_dxfs: 0,
             others_changed: false,
+            encoding_chosen: false,
             replica: None,
             trail: None,
             undo_stays: Default::default(),
@@ -755,7 +760,11 @@ impl SheetsView {
 
     /// Export from the current values, without writing and reopening the workbook. Leave
     /// unusually large expansions and formulas needing evaluation to the conversion worker.
-    pub fn export_csv(&self) -> office_core::Result<Option<Vec<u8>>> {
+    /// It gets a CSV file whose encoding someone chose as Unicode, or it would find another.
+    pub fn export_csv(&mut self) -> office_core::Result<Option<Vec<u8>>> {
+        if self.encoding_chosen {
+            return self.unicode_csv().map(Some);
+        }
         if !self.can_export_values() {
             return Ok(None);
         }

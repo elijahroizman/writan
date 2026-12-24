@@ -5,8 +5,8 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use super::typed;
 use super::xlsx::dates::{self, DateSystem};
+use super::{shift_jis, typed};
 use crate::model::{Body, Document, Kind, Origin, Sheet, SheetCell, SheetRow, Value};
 use crate::xml::{Element, Node};
 use crate::{Error, Result};
@@ -31,6 +31,12 @@ pub struct Dialect {
     pub day_first: bool,
     /// How many fields the file had, so that saving always has room for as many.
     pub fields: usize,
+    /// How many of them were empty, and take no cell.
+    pub blanks: usize,
+    /// The bytes are valid UTF-8, so it can be read as that.
+    pub utf8: bool,
+    /// The Shift-JIS codes the file has for characters that Windows writes with another.
+    pub codes: Vec<(char, u16)>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -46,8 +52,23 @@ pub enum Encoding {
     Utf8Bom,
     Utf16Le,
     Utf16Be,
-    /// Old Excel on Windows, and anything that isn't valid UTF-8.
+    /// Old Excel on Windows, and anything that isn't valid UTF-8 or clearly Japanese.
     Windows1252,
+    /// Excel on Japanese Windows.
+    ShiftJis,
+}
+
+impl Encoding {
+    /// The encoding's name on the web.
+    pub fn name(self) -> &'static str {
+        match self {
+            Encoding::Utf8 | Encoding::Utf8Bom => "utf-8",
+            Encoding::Utf16Le => "utf-16le",
+            Encoding::Utf16Be => "utf-16be",
+            Encoding::Windows1252 => "windows-1252",
+            Encoding::ShiftJis => "shift_jis",
+        }
+    }
 }
 
 impl Default for Dialect {
@@ -65,6 +86,21 @@ impl Default for Dialect {
             decimal_comma: false,
             day_first: false,
             fields: 0,
+            blanks: 0,
+            utf8: true,
+            codes: Vec::new(),
+        }
+    }
+}
+
+impl Dialect {
+    /// The encodings the file can be read in: none to choose from when a byte order mark says
+    /// which it is.
+    pub fn encodings(&self) -> &'static [Encoding] {
+        match self.encoding {
+            Encoding::Utf8Bom | Encoding::Utf16Le | Encoding::Utf16Be => &[],
+            _ if self.utf8 => &[Encoding::Utf8, Encoding::Windows1252, Encoding::ShiftJis],
+            _ => &[Encoding::Windows1252, Encoding::ShiftJis],
         }
     }
 }
@@ -77,7 +113,26 @@ impl Default for Dialect {
 /// how it was written in the cell's origin (see [`field_text`]), so saving the file again
 /// writes the fields that weren't edited as they were.
 pub fn read(bytes: &[u8], sheet_name: &str, tab_hint: bool) -> Result<Document> {
-    let (text, encoding) = decode(bytes)?;
+    read_text(decode(bytes)?, sheet_name, tab_hint)
+}
+
+/// [`read`], in the encoding someone chose for a file without a byte order mark.
+pub fn read_in(bytes: &[u8], encoding: Encoding, sheet_name: &str, tab_hint: bool) -> Result<Document> {
+    let text = match encoding {
+        Encoding::Windows1252 => Decoded::windows_1252(bytes),
+        Encoding::ShiftJis => Decoded::shift_jis(bytes),
+        _ => std::str::from_utf8(bytes).map(Decoded::utf8).map_err(|_| Error::Invalid("the file isn't Unicode text".into()))?,
+    };
+    read_text(Decoded { utf8: std::str::from_utf8(bytes).is_ok(), ..text }, sheet_name, tab_hint)
+}
+
+/// The encoding [`read`] finds a file to be in.
+pub fn encoding_of(bytes: &[u8]) -> Option<Encoding> {
+    decode(bytes).ok().map(|d| d.encoding)
+}
+
+fn read_text(decoded: Decoded, sheet_name: &str, tab_hint: bool) -> Result<Document> {
+    let Decoded { text, encoding, utf8, codes } = decoded;
     let mut text: &str = &text;
     let mut sep_line = false;
     let mut delimiter = None;
@@ -104,6 +159,7 @@ pub fn read(bytes: &[u8], sheet_name: &str, tab_hint: bool) -> Result<Document> 
     let mut cells = Vec::new();
     let mut swapped = String::new();
     let (mut r, mut c) = (0u32, 0u32);
+    let mut filled = 0;
     while let Some(Field { text: field, last }) = fields.next_field() {
         // Inner empty fields are implied by the columns around them; a row's last one marks how
         // long the row is, so `a,b,` keeps its trailing comma. A blank line is one empty field,
@@ -121,6 +177,7 @@ pub fn read(bytes: &[u8], sheet_name: &str, tab_hint: bool) -> Result<Document> 
             cells.push(SheetCell { col: c, value, origin, ..Default::default() });
         }
         if last {
+            filled += cells.len();
             let mut row = Vec::with_capacity(cells.len());
             row.append(&mut cells);
             sheet.rows.push(SheetRow { index: r, cells: row, ..Default::default() });
@@ -144,6 +201,9 @@ pub fn read(bytes: &[u8], sheet_name: &str, tab_hint: bool) -> Result<Document> 
         decimal_comma,
         day_first,
         fields: fields.count,
+        blanks: fields.count - filled,
+        utf8,
+        codes,
     });
     Ok(doc)
 }
@@ -164,14 +224,17 @@ pub fn write_with(doc: &Document, shown: &mut dyn FnMut(&SheetCell) -> Option<St
     let sheet = sheets.iter().find(|s| !s.hidden).or(sheets.first());
     let rows = sheet.map(|s| s.rows.as_slice()).unwrap_or_default();
     // One cell far down or to the right takes a delimiter or a line for everything before it, so a
-    // few of them could fill the memory. Cells, and the blanks the file came with, always fit.
+    // few of them could fill the memory. Cells always fit, and so do the blanks the file came with
+    // and those its fields leave when they're cleared.
     const MAX_ADDED_BLANKS: u64 = 4_000_000;
     if let Some(last) = rows.last() {
         let blank_lines = (u64::from(last.index) + 1).saturating_sub(rows.len() as u64);
         let blank_fields: u64 =
             rows.iter().map(|row| row.cells.last().map_or(0, |c| (u64::from(c.col) + 1).saturating_sub(row.cells.len() as u64))).sum();
         let blanks = blank_lines + blank_fields;
-        if blanks > dialect.fields as u64 + MAX_ADDED_BLANKS {
+        let cells: usize = rows.iter().map(|row| row.cells.len()).sum();
+        let room = dialect.blanks.max(dialect.fields.saturating_sub(cells));
+        if blanks > room as u64 + MAX_ADDED_BLANKS {
             return Err(Error::Invalid(format!(
                 "saving as CSV would write {blanks} empty fields and lines, because cells far from the rest have something in them"
             )));
@@ -179,7 +242,7 @@ pub fn write_with(doc: &Document, shown: &mut dyn FnMut(&SheetCell) -> Option<St
     }
     match write_rows(rows, &dialect, dialect.encoding, shown) {
         Ok(bytes) => Ok(bytes),
-        // Text that Windows-1252 can't hold (it was edited) is saved as UTF-8 with a BOM, which
+        // Text that the encoding can't hold (it was edited) is saved as UTF-8 with a BOM, which
         // holds any.
         Err(Unencodable) => Ok(write_rows(rows, &dialect, Encoding::Utf8Bom, shown).unwrap_or_default()),
     }
@@ -192,7 +255,7 @@ fn write_rows(
     encoding: Encoding,
     shown: &mut dyn FnMut(&SheetCell) -> Option<String>,
 ) -> std::result::Result<Vec<u8>, Unencodable> {
-    let mut out = Encoder::new(encoding);
+    let mut out = Encoder::new(encoding, &dialect.codes);
     let eol = match dialect.line_ending {
         LineEnding::CrLf => "\r\n",
         LineEnding::Lf => "\n",
@@ -928,9 +991,35 @@ fn sniff_delimiter(text: &str, tab_hint: bool) -> char {
     best.0
 }
 
-/// The file's text, borrowed when it's UTF-8, and its encoding.
-fn decode(bytes: &[u8]) -> Result<(Cow<'_, str>, Encoding)> {
-    let utf16 = |b: &[u8], f: fn([u8; 2]) -> u16| -> Result<Cow<'_, str>> {
+/// A file's text, borrowed when it's UTF-8, and what its [`Dialect`] says of its encoding.
+struct Decoded<'a> {
+    text: Cow<'a, str>,
+    encoding: Encoding,
+    utf8: bool,
+    codes: Vec<(char, u16)>,
+}
+
+impl<'a> Decoded<'a> {
+    fn new(text: impl Into<Cow<'a, str>>, encoding: Encoding, utf8: bool) -> Decoded<'a> {
+        Decoded { text: text.into(), encoding, utf8, codes: Vec::new() }
+    }
+
+    fn utf8(text: &'a str) -> Decoded<'a> {
+        Decoded::new(text, Encoding::Utf8, true)
+    }
+
+    fn windows_1252(bytes: &[u8]) -> Decoded<'a> {
+        Decoded::new(bytes.iter().map(|&b| windows_1252(b)).collect::<String>(), Encoding::Windows1252, false)
+    }
+
+    fn shift_jis(bytes: &[u8]) -> Decoded<'a> {
+        let (text, codes) = shift_jis::decode(bytes);
+        Decoded { codes, ..Decoded::new(text, Encoding::ShiftJis, false) }
+    }
+}
+
+fn decode(bytes: &[u8]) -> Result<Decoded<'_>> {
+    let utf16 = |b: &[u8], f: fn([u8; 2]) -> u16| -> Result<String> {
         if !b.len().is_multiple_of(2) {
             return Err(Error::Invalid("truncated UTF-16 text".into()));
         }
@@ -944,15 +1033,16 @@ fn decode(bytes: &[u8]) -> Result<(Cow<'_, str>, Encoding)> {
                 }
             }
         }
-        Ok(Cow::Owned(text))
+        Ok(text)
     };
     Ok(match bytes {
-        [0xEF, 0xBB, 0xBF, rest @ ..] => (String::from_utf8_lossy(rest), Encoding::Utf8Bom),
-        [0xFF, 0xFE, rest @ ..] => (utf16(rest, u16::from_le_bytes)?, Encoding::Utf16Le),
-        [0xFE, 0xFF, rest @ ..] => (utf16(rest, u16::from_be_bytes)?, Encoding::Utf16Be),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => Decoded::new(String::from_utf8_lossy(rest), Encoding::Utf8Bom, true),
+        [0xFF, 0xFE, rest @ ..] => Decoded::new(utf16(rest, u16::from_le_bytes)?, Encoding::Utf16Le, false),
+        [0xFE, 0xFF, rest @ ..] => Decoded::new(utf16(rest, u16::from_be_bytes)?, Encoding::Utf16Be, false),
         _ => match std::str::from_utf8(bytes) {
-            Ok(s) => (Cow::Borrowed(s), Encoding::Utf8),
-            Err(_) => (Cow::Owned(bytes.iter().map(|&b| windows_1252(b)).collect()), Encoding::Windows1252),
+            Ok(text) => Decoded::utf8(text),
+            Err(_) if shift_jis::detect(bytes) => Decoded::shift_jis(bytes),
+            Err(_) => Decoded::windows_1252(bytes),
         },
     })
 }
@@ -964,27 +1054,39 @@ struct Unencodable;
 struct Encoder {
     bytes: Vec<u8>,
     encoding: Encoding,
+    /// What Shift-JIS writes characters with.
+    codes: Option<shift_jis::Codes>,
 }
 
 impl Encoder {
     /// An empty file in `encoding`, with its byte order mark if it has one.
-    fn new(encoding: Encoding) -> Encoder {
+    fn new(encoding: Encoding, codes: &[(char, u16)]) -> Encoder {
         let bom: &[u8] = match encoding {
             Encoding::Utf8Bom => &[0xEF, 0xBB, 0xBF],
             Encoding::Utf16Le => &[0xFF, 0xFE],
             Encoding::Utf16Be => &[0xFE, 0xFF],
-            Encoding::Utf8 | Encoding::Windows1252 => &[],
+            Encoding::Utf8 | Encoding::Windows1252 | Encoding::ShiftJis => &[],
         };
-        Encoder { bytes: bom.to_vec(), encoding }
+        let codes = (encoding == Encoding::ShiftJis).then(|| shift_jis::Codes::new(codes));
+        Encoder { bytes: bom.to_vec(), encoding, codes }
     }
 
     fn push_str(&mut self, text: &str) -> std::result::Result<(), Unencodable> {
         match self.encoding {
             Encoding::Utf8 | Encoding::Utf8Bom => self.bytes.extend_from_slice(text.as_bytes()),
-            Encoding::Windows1252 if text.is_ascii() => self.bytes.extend_from_slice(text.as_bytes()),
+            Encoding::Windows1252 | Encoding::ShiftJis if text.is_ascii() => self.bytes.extend_from_slice(text.as_bytes()),
             Encoding::Windows1252 => {
                 for c in text.chars() {
                     self.bytes.push(to_windows_1252(c).ok_or(Unencodable)?);
+                }
+            }
+            Encoding::ShiftJis => {
+                let codes = self.codes.as_ref().ok_or(Unencodable)?;
+                for c in text.chars() {
+                    match codes.of(c).ok_or(Unencodable)?.to_be_bytes() {
+                        [0, byte] => self.bytes.push(byte),
+                        pair => self.bytes.extend_from_slice(&pair),
+                    }
                 }
             }
             Encoding::Utf16Le => text.encode_utf16().for_each(|u| self.bytes.extend_from_slice(&u.to_le_bytes())),
@@ -1052,6 +1154,53 @@ mod tests {
         doc.body = Body::Workbook { sheets: vec![sheet] };
         doc.extensions.insert(Dialect::default());
         assert!(write(&doc).is_err());
+        // The fields of the file that were cleared fit.
+        doc.extensions.insert(Dialect { fields: 1_000_000, ..Dialect::default() });
+        assert!(write(&doc).is_ok());
+        // Those still full make no room for more blanks.
+        let mut doc = round_trip(format!("1{}\n", ",1".repeat(999)).repeat(200).as_bytes());
+        let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
+        for row in 200..445 {
+            sheets[0].set(CellRef::new(row, 16_383), Value::Number(1.0));
+        }
+        assert!(write(&doc).is_err());
+    }
+
+    #[test]
+    fn shift_jis_files_open_as_japanese_and_save_back() {
+        // 氏名,金額 / 髙橋,"1,000" (髙 as NEC wrote it) / ﾀﾅｶ,5
+        let src = b"\x8E\x81\x96\xBC,\x8B\xE0\x8A\x7A\r\n\xEE\xE0\x8B\xB4,\"1,000\"\r\n\xC0\xC5\xB6,5\r\n";
+        let mut doc = round_trip(src);
+        assert_eq!(values(&doc, 0), [Value::Text("氏名".into()), Value::Text("金額".into())]);
+        assert_eq!(values(&doc, 1), [Value::Text("髙橋".into()), Value::Number(1000.0)]);
+        assert_eq!(values(&doc, 2)[0], Value::Text("ﾀﾅｶ".into()));
+        let mut set = |text: &str| {
+            let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
+            sheets[0].set(CellRef::new(2, 0), Value::Text(text.into()));
+            write(&doc).unwrap()
+        };
+        assert_eq!(set("東京"), [&src[..src.len() - 7], b"\x93\x8C\x8B\x9E,5\r\n"].concat());
+        assert!(set("😀").starts_with("\u{FEFF}氏名,金額\r\n髙橋,".as_bytes()), "saved as UTF-8 instead");
+    }
+
+    #[test]
+    fn a_file_reads_in_the_encoding_chosen_for_it() {
+        let encodings = |doc: &Document| doc.extensions.get::<Dialect>().unwrap().encodings();
+        // `ﾀﾅｶ,5` could be Western too, and is until someone says.
+        let src = b"\xC0\xC5\xB6,5\n";
+        let doc = round_trip(src);
+        assert_eq!(values(&doc, 0)[0], Value::Text("ÀÅ¶".into()));
+        assert_eq!(encodings(&doc), [Encoding::Windows1252, Encoding::ShiftJis]);
+        let doc = read_in(src, Encoding::ShiftJis, "s", false).unwrap();
+        assert_eq!(values(&doc, 0)[0], Value::Text("ﾀﾅｶ".into()));
+        assert_eq!(write(&doc).unwrap(), src);
+        assert_eq!(encodings(&doc), [Encoding::Windows1252, Encoding::ShiftJis]);
+        assert!(read_in(src, Encoding::Utf8, "s", false).is_err());
+        // Read wrongly, a Unicode file can still go back.
+        let doc = read_in("é,5\n".as_bytes(), Encoding::ShiftJis, "s", false).unwrap();
+        assert_eq!(write(&doc).unwrap(), "é,5\n".as_bytes());
+        assert_eq!(encodings(&doc).len(), 3);
+        assert!(encodings(&round_trip("\u{FEFF}é\n".as_bytes())).is_empty());
     }
 
     fn values(doc: &Document, row: u32) -> Vec<Value> {
@@ -1472,12 +1621,14 @@ mod tests {
 
     #[test]
     fn utf8_text_is_borrowed() {
-        assert!(matches!(decode(b"a,b\n").unwrap(), (Cow::Borrowed("a,b\n"), Encoding::Utf8)));
-        assert!(matches!(decode(b"\xEF\xBB\xBFa\n").unwrap(), (Cow::Borrowed("a\n"), Encoding::Utf8Bom)));
-        assert!(matches!(decode(b"caf\xe9\n").unwrap(), (Cow::Owned(t), Encoding::Windows1252) if t == "café\n"));
-        assert!(matches!(decode(b"\xFF\xFEa\x00").unwrap(), (Cow::Owned(t), Encoding::Utf16Le) if t == "a"));
-        assert!(matches!(decode(b"\xFE\xFF\x00a").unwrap(), (Cow::Owned(t), Encoding::Utf16Be) if t == "a"));
-        let lone = decode(b"\xFF\xFE\x00\xD8").unwrap_err().to_string();
+        assert!(matches!(decode(b"a,b\n").unwrap(), Decoded { text: Cow::Borrowed("a,b\n"), encoding: Encoding::Utf8, .. }));
+        assert!(matches!(decode(b"\xEF\xBB\xBFa\n").unwrap(), Decoded { text: Cow::Borrowed("a\n"), encoding: Encoding::Utf8Bom, .. }));
+        assert!(
+            matches!(decode(b"caf\xe9\n").unwrap(), Decoded { text: Cow::Owned(t), encoding: Encoding::Windows1252, .. } if t == "café\n")
+        );
+        assert!(matches!(decode(b"\xFF\xFEa\x00").unwrap(), Decoded { text: Cow::Owned(t), encoding: Encoding::Utf16Le, .. } if t == "a"));
+        assert!(matches!(decode(b"\xFE\xFF\x00a").unwrap(), Decoded { text: Cow::Owned(t), encoding: Encoding::Utf16Be, .. } if t == "a"));
+        let lone = decode(b"\xFF\xFE\x00\xD8").err().unwrap().to_string();
         assert!(lone.contains("not valid UTF-16 text: invalid utf-16"), "{lone}");
     }
 
