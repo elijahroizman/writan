@@ -683,7 +683,7 @@ pub fn infer(field: &str, decimal_comma: bool, day_first: bool) -> Option<Value>
 /// [`infer`], with the number format typing the field would give its cell. `swapped` is a buffer
 /// kept between fields.
 fn typed_field(field: &str, decimal_comma: bool, day_first: bool, swapped: &mut String) -> Option<(Value, Option<&'static str>)> {
-    if field.is_empty() || field.contains(['\n', '\r', '\t']) {
+    if field.bytes().any(|b| matches!(b, b'\n' | b'\r' | b'\t')) {
         return None;
     }
     let first = field.trim_start().chars().next()?;
