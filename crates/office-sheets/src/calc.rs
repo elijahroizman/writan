@@ -125,7 +125,7 @@ type ColumnFormulas = FxHashMap<u32, (Vec<u32>, Vec<usize>)>;
 struct GraphName {
     name: String,
     sheet: Option<usize>,
-    expr: Option<Expr>,
+    expr: Expr,
 }
 
 /// How many defined names one formula's dependencies are followed through. Past it, the
@@ -182,7 +182,7 @@ impl CalcEngine {
             .map(|x| {
                 x.names
                     .iter()
-                    .map(|n| GraphName { name: n.name.to_ascii_lowercase(), sheet: n.sheet, expr: formula::parse(&n.formula).ok() })
+                    .map(|n| GraphName { name: n.name.to_ascii_lowercase(), sheet: n.sheet, expr: crate::parse_formula(&n.formula) })
                     .collect()
             })
             .unwrap_or_default();
@@ -1200,18 +1200,27 @@ fn extract_deps(expr: &Expr, key: CellKey, sheet_names: &FxHashMap<String, usize
         match node {
             Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Missing => {}
             Expr::Ref(r) => add_reference(&mut out, r),
-            Expr::Name(n) => {
-                // As the evaluator finds it: the formula's sheet's own name first.
+            Expr::Name(on, n) => {
+                let home = match on {
+                    Some(on) => sheet_names.get(&on.to_ascii_lowercase()).copied(),
+                    None => Some(current_sheet),
+                };
+                let Some(home) = home else {
+                    out.always_dirty = true;
+                    out.unresolved_sheet = true;
+                    continue;
+                };
+                // As the evaluator finds it: the sheet's own name first.
                 let found = names
                     .iter()
-                    .find(|g| g.sheet == Some(current_sheet) && g.name.eq_ignore_ascii_case(n))
+                    .find(|g| g.sheet == Some(home) && g.name.eq_ignore_ascii_case(n))
                     .or_else(|| names.iter().find(|g| g.sheet.is_none() && g.name.eq_ignore_ascii_case(n)));
-                match found.and_then(|g| g.expr.as_ref()) {
+                match found.map(|g| &g.expr) {
                     Some(e) if expansions < MAX_NAME_EXPANSIONS => {
                         expansions += 1;
                         stack.push(e);
                     }
-                    // A table's name, a name that doesn't parse, or one that names itself.
+                    // A table's name, or one that names itself.
                     _ => dynamic(&mut out),
                 }
             }
@@ -1248,7 +1257,7 @@ fn extract_deps(expr: &Expr, key: CellKey, sheet_names: &FxHashMap<String, usize
                         let plain = |e: &Expr| {
                             matches!(
                                 e,
-                                Expr::Ref(_) | Expr::Table(_) | Expr::Name(_) | Expr::Binary(Op::Range | Op::Intersect | Op::Union, _, _)
+                                Expr::Ref(_) | Expr::Table(_) | Expr::Name(..) | Expr::Binary(Op::Range | Op::Intersect | Op::Union, _, _)
                             )
                         };
                         if !plain(a) || !plain(b) {

@@ -77,8 +77,8 @@ pub trait Book {
     fn cell(&mut self, sheet: Option<&str>, row: u32, col: u32) -> V;
     /// The last row and column a sheet uses, to bound whole-column and whole-row ranges.
     fn extent(&self, sheet: Option<&str>) -> Option<(u32, u32)>;
-    /// A defined name's formula, from the formula's own sheet's point of view.
-    fn name(&self, name: &str) -> Option<Expr>;
+    /// A defined name's formula, from the point of view of `sheet`, or of the formula's own.
+    fn name(&self, sheet: Option<&str>, name: &str) -> Option<Expr>;
     fn table(&self, _reference: &TableReference) -> Option<Result<Vec<Reference>, &'static str>> {
         None
     }
@@ -187,8 +187,8 @@ impl Book for Context<'_> {
     fn extent(&self, sheet: Option<&str>) -> Option<(u32, u32)> {
         self.book.extent(sheet)
     }
-    fn name(&self, name: &str) -> Option<Expr> {
-        self.book.name(name)
+    fn name(&self, sheet: Option<&str>, name: &str) -> Option<Expr> {
+        self.book.name(sheet, name)
     }
     fn table(&self, reference: &TableReference) -> Option<Result<Vec<Reference>, &'static str>> {
         self.book.table(reference)
@@ -332,14 +332,12 @@ fn eval_unchecked(expr: &Expr, book: &mut Context<'_>) -> R {
         Expr::Error(e) => V::Err(error_name(e)),
         Expr::Missing => V::Empty,
         Expr::Ref(r) => reference(r, book)?,
-        Expr::Name(n) => {
-            if book.names.iter().any(|existing| existing.eq_ignore_ascii_case(n)) {
-                return Err("#REF!");
-            }
-            book.names.push(n.to_uppercase());
-            let value = match book.name(n) {
+        Expr::Name(on, n) => {
+            let on = on.as_deref();
+            enter_name(on, n, book)?;
+            let value = match book.name(on, n) {
                 Some(e) => eval_inner(&e, book),
-                None => table_name(n, book).ok_or("#NAME?").and_then(|r| range_values(r?, book)),
+                None => table_name(on, n, book).ok_or("#NAME?").and_then(|r| range_values(r?, book)),
             };
             book.names.pop();
             value?
@@ -404,7 +402,7 @@ fn single(e: &Expr, book: &mut Context<'_>) -> R {
     match e {
         Expr::Ref(r) if r.end.is_some() => intersect(r, book),
         // A name for a cell or range, looked up once (a name can't name itself through a reference).
-        Expr::Name(n) => match &book.name(n) {
+        Expr::Name(on, n) => match &book.name(on.as_deref(), n) {
             Some(Expr::Ref(r)) if r.end.is_some() => intersect(r, book),
             Some(Expr::Ref(r)) => reference(r, book),
             _ => Ok(scalar(eval_inner(e, book)?)),
@@ -795,14 +793,31 @@ fn finite(n: f64) -> R {
     }
 }
 
-fn table_name(name: &str, book: &Context<'_>) -> Option<Result<Vec<Reference>, &'static str>> {
+/// Starts working out a name, unless that's under way: it names itself.
+fn enter_name(on: Option<&str>, name: &str, book: &mut Context<'_>) -> Result<(), &'static str> {
+    let key = on.map_or(Cow::Borrowed(name), |on| Cow::Owned(format!("{on}!{name}")));
+    if book.names.iter().any(|existing| existing.eq_ignore_ascii_case(&key)) {
+        return Err("#REF!");
+    }
+    book.names.push(key.to_uppercase());
+    Ok(())
+}
+
+/// The cells of the table called `name`. A table belongs to no sheet, so it isn't one `on` a sheet.
+fn table_name(on: Option<&str>, name: &str, book: &Context<'_>) -> Option<Result<Vec<Reference>, &'static str>> {
+    if on.is_some() {
+        return None;
+    }
     book.table(&TableReference { table: Some(name.to_string()), ..TableReference::default() })
 }
 
 fn is_reference(expr: &Expr, book: &Context<'_>, depth: usize) -> bool {
     match expr {
         Expr::Ref(_) | Expr::Table(_) | Expr::Binary(Op::Range | Op::Intersect | Op::Union, _, _) => true,
-        Expr::Name(n) if depth < 128 => book.name(n).map_or_else(|| table_name(n, book).is_some(), |e| is_reference(&e, book, depth + 1)),
+        Expr::Name(on, n) if depth < 128 => {
+            let on = on.as_deref();
+            book.name(on, n).map_or_else(|| table_name(on, n, book).is_some(), |e| is_reference(&e, book, depth + 1))
+        }
         Expr::Call(name, args) if depth < 128 => match name.as_str() {
             "OFFSET" | "INDIRECT" | "ANCHORARRAY" => true,
             "INDEX" => args.first().is_some_and(|a| is_reference(a, book, depth + 1)),
@@ -884,7 +899,7 @@ fn call_reference(name: &str, args: &[Expr], book: &mut Context<'_>) -> Result<V
             let text = text.trim();
             if a1 {
                 match crate::formula::parse(text) {
-                    Ok(e @ (Expr::Ref(_) | Expr::Name(_) | Expr::Binary(Op::Range, _, _))) => references(&e, book).map_err(|_| "#REF!"),
+                    Ok(e @ (Expr::Ref(_) | Expr::Name(..) | Expr::Binary(Op::Range, _, _))) => references(&e, book).map_err(|_| "#REF!"),
                     _ => Err("#REF!"),
                 }
             } else {
@@ -997,14 +1012,12 @@ fn references(expr: &Expr, book: &mut Context<'_>) -> Result<Vec<Reference>, &'s
         Expr::Ref(r) => Ok(vec![r.clone()]),
         Expr::Call(name, args) if is_reference(expr, book, 0) => call_reference(name, args, book),
         Expr::Table(r) => book.table(r).ok_or(if r.table.is_some() { "#NAME?" } else { "#VALUE!" })?,
-        Expr::Name(n) => {
-            if book.names.iter().any(|existing| existing.eq_ignore_ascii_case(n)) {
-                return Err("#REF!");
-            }
-            book.names.push(n.to_uppercase());
-            let result = match book.name(n) {
+        Expr::Name(on, n) => {
+            let on = on.as_deref();
+            enter_name(on, n, book)?;
+            let result = match book.name(on, n) {
                 Some(e) => references(&e, book),
-                None => table_name(n, book).ok_or("#NAME?").and_then(|r| r),
+                None => table_name(on, n, book).ok_or("#NAME?").and_then(|r| r),
             };
             book.names.pop();
             result
@@ -1063,7 +1076,7 @@ fn references(expr: &Expr, book: &mut Context<'_>) -> Result<Vec<Reference>, &'s
 fn single_ref<'a>(expr: &'a Expr, book: &mut Context<'_>) -> Option<Cow<'a, Reference>> {
     match expr {
         Expr::Ref(r) => Some(Cow::Borrowed(r)),
-        Expr::Table(_) | Expr::Name(_) => {
+        Expr::Table(_) | Expr::Name(..) => {
             let mut areas = references(expr, book).ok()?;
             if areas.len() == 1 {
                 areas.pop().map(Cow::Owned)
@@ -1477,7 +1490,7 @@ const ARRAY_RESULTS: &[&str] =
 fn may_be_array(e: &Expr) -> bool {
     match e {
         Expr::Ref(r) => r.end.is_some(),
-        Expr::Name(_) | Expr::Array(_) | Expr::Table(_) => true,
+        Expr::Name(..) | Expr::Array(_) | Expr::Table(_) => true,
         Expr::Neg(x) | Expr::Percent(x) => may_be_array(x),
         Expr::Binary(op, a, b) => matches!(op, Op::Range | Op::Intersect | Op::Union) || may_be_array(a) || may_be_array(b),
         Expr::Call(name, args) => {
@@ -1610,7 +1623,7 @@ fn array_call(name: &str, args: &[Expr], book: &mut Context<'_>) -> Option<R> {
                 .iter()
                 .enumerate()
                 .map(|(i, a)| match a {
-                    Expr::Table(_) | Expr::Name(_) if !lifted(i) && is_reference(a, book, 0) => match references(a, book) {
+                    Expr::Table(_) | Expr::Name(..) if !lifted(i) && is_reference(a, book, 0) => match references(a, book) {
                         Ok(refs) if refs.len() == 1 => Expr::Ref(refs.into_iter().next().unwrap()),
                         _ => a.clone(),
                     },
@@ -3589,7 +3602,7 @@ impl Book for Values {
         let cols = self.cells.keys().map(|k| k.1).max()?;
         Some((rows, cols))
     }
-    fn name(&self, name: &str) -> Option<Expr> {
+    fn name(&self, _: Option<&str>, name: &str) -> Option<Expr> {
         self.names.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, e)| e.clone())
     }
     fn date_system(&self) -> DateSystem {
@@ -3906,8 +3919,8 @@ mod tests {
             fn extent(&self, s: Option<&str>) -> Option<(u32, u32)> {
                 self.0.extent(s)
             }
-            fn name(&self, n: &str) -> Option<Expr> {
-                self.0.name(n)
+            fn name(&self, sheet: Option<&str>, n: &str) -> Option<Expr> {
+                self.0.name(sheet, n)
             }
             fn date_system(&self) -> DateSystem {
                 DateSystem::From1904
@@ -3968,8 +3981,8 @@ mod tests {
             self.1.set(self.1.get() + 1);
             self.0.extent(sheet)
         }
-        fn name(&self, name: &str) -> Option<Expr> {
-            self.0.name(name)
+        fn name(&self, sheet: Option<&str>, name: &str) -> Option<Expr> {
+            self.0.name(sheet, name)
         }
         fn date_system(&self) -> DateSystem {
             self.0.date_system()
@@ -4164,7 +4177,7 @@ mod tests {
             fn extent(&self, _: Option<&str>) -> Option<(u32, u32)> {
                 None
             }
-            fn name(&self, _: &str) -> Option<Expr> {
+            fn name(&self, _: Option<&str>, _: &str) -> Option<Expr> {
                 None
             }
             fn date_system(&self) -> DateSystem {
