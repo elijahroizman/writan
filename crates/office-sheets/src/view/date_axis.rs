@@ -20,11 +20,9 @@ const MOST: f64 = 400.0;
 impl DatePlaces {
     /// `along` is the axis's length in pixels, and `code` its number format.
     pub fn new(axis: &AxisLook, dates: &[Option<f64>], code: &str, system: DateSystem, along: f64, bar: bool) -> Option<DatePlaces> {
-        let steps = axis.dates?;
-        let mut sorted: Vec<f64> = dates.iter().flatten().copied().collect();
-        sorted.sort_by(f64::total_cmp);
-        let base = steps.base.unwrap_or_else(|| base_unit(&sorted));
-        let (lo, hi) = (axis.min.unwrap_or(*sorted.first()?), axis.max.unwrap_or(*sorted.last()?));
+        let base = base_unit(axis, dates)?;
+        let known = || dates.iter().flatten().copied();
+        let (lo, hi) = (axis.min.or(known().reduce(f64::min))?, axis.max.or(known().reduce(f64::max))?);
         let start = place(lo, base, system)?;
         let places = place(hi, base, system)? - start + 1.0;
         let mut at = Vec::with_capacity(dates.len());
@@ -42,7 +40,7 @@ impl DatePlaces {
         let show = |v: f64| numfmt::format(&Value::Number(v), code, system).text;
         let each = if bar { 14.0 } else { show(lo).chars().count() as f64 * 6.2 + 8.0 };
         let room = (along / each).clamp(2.0, MOST);
-        let set = axis.unit.map(|n| (n.round().max(1.0), steps.major.unwrap_or(base).max(base)));
+        let set = axis.unit.map(|n| (n.round().max(1.0), axis.dates.and_then(|s| s.major).unwrap_or(base).max(base)));
         let (every, unit) = set
             .filter(|(n, unit)| (hi - lo) / (n * days_in(*unit)) <= MOST)
             .unwrap_or_else(|| step(hi - lo, base, room, numfmt::is_date_format(code)));
@@ -65,19 +63,25 @@ fn days_in(unit: TimeUnit) -> f64 {
     }
 }
 
-/// The largest unit that keeps dates apart, as Excel picks it: by the smallest gap between two.
-fn base_unit(sorted: &[f64]) -> TimeUnit {
+/// What a date axis counts in. Unless the file says, it's the largest unit that keeps the dates
+/// apart, as Excel picks it: by the smallest gap between two.
+pub(super) fn base_unit(axis: &AxisLook, dates: &[Option<f64>]) -> Option<TimeUnit> {
+    if let Some(base) = axis.dates?.base {
+        return Some(base);
+    }
+    let mut sorted: Vec<f64> = dates.iter().flatten().copied().collect();
+    sorted.sort_by(f64::total_cmp);
     let gap = sorted.windows(2).map(|w| w[1].floor() - w[0].floor()).filter(|g| *g > 0.0).fold(f64::INFINITY, f64::min);
-    match gap {
+    Some(match gap {
         f64::INFINITY => TimeUnit::Days,
         365.0.. => TimeUnit::Years,
         28.0.. => TimeUnit::Months,
         _ => TimeUnit::Days,
-    }
+    })
 }
 
 /// Which day, month or year a date is in, counted from any fixed one.
-fn place(serial: f64, unit: TimeUnit, system: DateSystem) -> Option<f64> {
+pub(super) fn place(serial: f64, unit: TimeUnit, system: DateSystem) -> Option<f64> {
     let d = from_serial(serial, system)?;
     Some(match unit {
         TimeUnit::Days => serial.floor(),
