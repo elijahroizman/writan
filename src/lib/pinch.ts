@@ -86,7 +86,9 @@ export function usePinchZoom(containerRef: React.RefObject<HTMLElement | null>, 
       const next = clamp(startZoom * factor)
       const sc = scroller()
       const rect = sc.getBoundingClientRect()
-      const px = sc.scrollLeft + (anchor.x - rect.left)
+      // From the side it's scrolled from, which is the right in a right-to-left sheet.
+      const side = getComputedStyle(sc).direction === 'rtl' ? rect.right : rect.left
+      const px = sc.scrollLeft + (anchor.x - side)
       const py = sc.scrollTop + (anchor.y - rect.top)
       if (el) {
         el.style.transform = ''
@@ -104,7 +106,7 @@ export function usePinchZoom(containerRef: React.RefObject<HTMLElement | null>, 
       // Wait for the editor to lay out at the new zoom, then keep the anchor point in place.
       requestAnimationFrame(() =>
         requestAnimationFrame(() => {
-          sc.scrollLeft = px * ratio - (anchor.x - rect.left)
+          sc.scrollLeft = px * ratio - (anchor.x - side)
           sc.scrollTop = py * ratio - (anchor.y - rect.top)
         }),
       )

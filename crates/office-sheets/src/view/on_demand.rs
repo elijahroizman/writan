@@ -1,9 +1,11 @@
 //! Drawing that only sheets with text boxes, shapes or controls need (see
-//! [`office_engine::on_demand`]). It's PowerPoint's, which is as big as the rest of Excel's module.
+//! [`office_engine::on_demand`]). Most of it is PowerPoint's. A chart grouped with shapes isn't drawn
+//! here, but by itself, from the cells.
 
 use office_core::formats::diagram::as_slide_shape;
 use office_core::formats::xlsx::drawings;
 use office_core::model::{Document, SheetPicture};
+use office_core::units::Emu;
 use office_core::xml::{ns, Element, Node};
 use office_engine::display::Item;
 use office_engine::on_demand;
@@ -40,22 +42,20 @@ fn paint(
     let mut el = if source.is_legacy() {
         controls::shape(doc, ctx, sheet, xml.root.elements().nth(source.index as usize)?, (w, h))
     } else {
-        let mut el = drawings::drawn_shape(&xml.root, source)?.clone();
-        without_charts(&mut el);
-        as_slide_shape(el, ns::XDR)
+        let el = drawings::drawn_shape(&xml.root, source)?;
+        if el.local == "graphicFrame" {
+            let data = el.path(ns::A, &["graphic", "graphicData"])?;
+            let size = (Emu((w * EMU_PX).round() as i64), Emu((h * EMU_PX).round() as i64));
+            return Some(office_slides::view::paint_diagram(doc, ctx, drawn, &source.part, data, size, (w, h)));
+        }
+        as_slide_shape(el.clone(), ns::XDR)
     };
     // Where it is comes from the cells it's anchored to, not from the place saved with it.
-    let holder = match el.local.as_str() {
-        "graphicFrame" => &mut el,
-        "grpSp" => el.child_mut(ns::P, "grpSpPr")?,
-        _ => el.child_mut(ns::P, "spPr")?,
-    };
-    let space = if holder.local == "graphicFrame" { ns::P } else { ns::A };
-    if holder.child(space, "xfrm").is_none() {
-        let at = usize::from(holder.local == "graphicFrame");
-        holder.children.insert(at.min(holder.children.len()), Node::Element(Element::new(space, "xfrm")));
+    let props = el.child_mut(ns::P, if el.local == "grpSp" { "grpSpPr" } else { "spPr" })?;
+    if props.child(ns::A, "xfrm").is_none() {
+        props.children.insert(0, Node::Element(Element::new(ns::A, "xfrm")));
     }
-    let xfrm = holder.child_mut(space, "xfrm")?;
+    let xfrm = props.child_mut(ns::A, "xfrm")?;
     // The cells are those of the box it takes up on the sheet when that's turned on its side.
     let turned = xfrm.attr("rot").and_then(|r| r.parse::<i64>().ok()).unwrap_or(0).rem_euclid(180 * 60_000);
     let sideways = (45 * 60_000..135 * 60_000).contains(&turned);
@@ -66,12 +66,4 @@ fn paint(
     let ext = Element::new(ns::A, "ext").with_attr("", "cx", emu(own_w)).with_attr("", "cy", emu(own_h));
     xfrm.children.splice(0..0, [Node::Element(off), Node::Element(ext)]);
     office_slides::view::paint_drawing(doc, ctx, drawn, &source.part, &el)
-}
-
-/// A chart in a group is drawn by itself, from the cells.
-fn without_charts(el: &mut Element) {
-    if el.is(ns::XDR, "grpSp") {
-        el.children.retain(|n| !matches!(n, Node::Element(e) if e.is(ns::XDR, "graphicFrame") && e.descendant(ns::C, "chart").is_some()));
-        el.elements_mut().for_each(without_charts);
-    }
 }

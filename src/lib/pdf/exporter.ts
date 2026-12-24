@@ -1301,13 +1301,19 @@ function pageLayout(g: Geometry, [r0, c0, r1, c1, filled, text]: PrintRange): { 
   return { scale: whole, across: across(whole), down: down(whole) }
 }
 
-function sheetPage(scale: number, col: Band, row: Band, items: PdfPaintItem[], svgs: SvgOverlayInput[], front: PdfPaintItem[] = []): PdfPageInput {
+/** Columns of a page as they're drawn, which in a right-to-left sheet is from the right. */
+function drawnBand(g: Geometry, col: Band): Band {
+  const from = g.left(col.from, col.to - col.from)
+  return { ...col, from, to: from + col.to - col.from }
+}
+
+function sheetPage(g: Geometry | null, scale: number, col: Band, row: Band, items: PdfPaintItem[], svgs: SvgOverlayInput[], front: PdfPaintItem[] = []): PdfPageInput {
   return {
     widthPt: SHEET_PAGE_W,
     heightPt: SHEET_PAGE_H,
     scaleX: scale,
     scaleY: scale,
-    offsetXPt: SHEET_PAGE_MARGIN - col.from * scale,
+    offsetXPt: g?.rtl ? SHEET_PAGE_W - SHEET_PAGE_MARGIN - col.to * scale : SHEET_PAGE_MARGIN - col.from * scale,
     offsetYPt: SHEET_PAGE_MARGIN - row.from * scale,
     clipRectPx: [col.from, row.from, col.to - col.from, row.to - row.from],
     items,
@@ -1363,7 +1369,7 @@ export async function exportLiveSheetPdf(engine: SheetsEngine, name: string, sig
             if (size > 64 * 1024 * 1024) return
             for (const id of used) ids.add(id)
             data.push(bytes)
-            pages.push(sheetPage(scale, col, row, [], []))
+            pages.push(sheetPage(g, scale, drawnBand(g, col), row, [], []))
           }
           if (performance.now() - lastYield > 10) {
             await new Promise<void>((r) => setTimeout(r, 0))
@@ -1424,7 +1430,7 @@ export async function exportSheetsToPdf(bytes: Uint8Array, name: string, signal?
       const g = engine.geometryOf(sheetIdx)
       const pictures = await engine.paintPictures(sheetIdx)
       if (await fontsSettled()) return exportSheetsToPdf(bytes, name, signal)
-      const charts: ChartView[] = engine.chartsOf(sheetIdx)
+      const charts = engine.chartsOf(sheetIdx).map((c): ChartView => ({ ...c, x: g.left(c.x, c.w) }))
       // The sheet's own pictures and shapes, and charts drawn as pictures: they go over the cells.
       const ready = (front: boolean) => {
         const items = effects.replace(pictures.filter((p) => p.view.front === front).map((p) => p.item))
@@ -1489,14 +1495,15 @@ export async function exportSheetsToPdf(bytes: Uint8Array, name: string, signal?
           walkItems(raw.items, ctx)
           const items = [...await prepareTextOverlays(raw.items, engine.styles, ctx, extraMedia, overlayCache, signal), ...over]
           for (const row of down.slice(i, next)) {
-            for (const [k, col] of across.entries()) {
+            for (const [k, band] of across.entries()) {
+              const col = drawnBand(g, band)
               const box: Box = [col.from, row.from, col.to, row.to]
               const shown = itemsOnPage(items, box, engine.styles)
               const svgs = renderedCharts
                 .filter(({ chart: c }) => overlapsBox([c.x, c.y, c.x + c.w, c.y + c.h], box))
                 .map(({ chart: c, svg }): SvgOverlayInput => ({ xPx: c.x, yPx: c.y, wPx: c.w, hPx: c.h, svg }))
               const last = itemsOnPage(front, box, engine.styles)
-              if (svgs.length || hasInk(shown, box) || hasInk(last, box)) columns[k].push(JSON.stringify(sheetPage(scale, col, row, shown, svgs, last)))
+              if (svgs.length || hasInk(shown, box) || hasInk(last, box)) columns[k].push(JSON.stringify(sheetPage(g, scale, col, row, shown, svgs, last)))
             }
           }
           if (performance.now() - lastYield > 10) {
@@ -1509,7 +1516,7 @@ export async function exportSheetsToPdf(bytes: Uint8Array, name: string, signal?
     }
     if (!pages.length) {
       const blank = { first: 0, end: 1, from: 0, to: 1 }
-      pages.push(JSON.stringify(sheetPage(PX_TO_PT, blank, blank, [], [])))
+      pages.push(JSON.stringify(sheetPage(null, PX_TO_PT, blank, blank, [], [])))
     }
 
     const { all: styles, used } = buildStyleTable(engine.styles, ctx.usedStyleIds)

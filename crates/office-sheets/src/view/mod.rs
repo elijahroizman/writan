@@ -13,6 +13,7 @@ mod date_axis;
 mod fills;
 pub(crate) mod filter;
 mod freeze;
+mod gridlines;
 pub mod history;
 mod icons;
 pub(crate) mod lines;
@@ -453,6 +454,10 @@ pub struct Grid {
     pub heights: Vec<(u32, f64)>,
     /// How many rows at the top and columns at the left are frozen.
     pub frozen: (u32, u32),
+    /// Column A is at the right, and columns go on to the left. Every position here still counts from
+    /// column A: [`Grid::across`] says where something is on the screen.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rtl: bool,
     /// The sheet's filters: their header cells and rows.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub filters: Vec<FilterView>,
@@ -473,6 +478,16 @@ impl Grid {
 
     pub fn y(&self, row: u32) -> f64 {
         self.row_axis.pos(row)
+    }
+
+    /// The left and right edges of the columns `from..to` as drawn.
+    pub fn across(&self, from: u32, to: u32) -> (f64, f64) {
+        let (a, b) = (self.x(from), self.x(to));
+        if self.rtl {
+            (self.total_width() - b, self.total_width() - a)
+        } else {
+            (a, b)
+        }
     }
 
     pub fn width(&self, col: u32) -> f64 {
@@ -1248,6 +1263,7 @@ impl SheetsView {
             widths,
             heights,
             frozen,
+            rtl: view_flag(s, "rightToLeft").unwrap_or(false),
             filters: filter::views(&self.doc, s),
             tables: table_look::read(&self.doc, s),
             sparks,
@@ -1305,23 +1321,11 @@ impl SheetsView {
         r1 = r1.min(grid.rows);
         c1 = c1.min(grid.cols);
         let mut items = Vec::new();
-        if gridlines {
-            let (x0, x1, y0, y1) = (grid.x(c0), grid.x(c1), grid.y(r0), grid.y(r1));
-            for c in c0..=c1 {
-                let x = grid.x(c);
-                items.push(Item::Line { x1: r(x), y1: r(y0), x2: r(x), y2: r(y1), color: "#e1e1e1".into(), w: 1.0, dash: "solid" });
-            }
-            for rr in r0..=r1 {
-                // Rows a filter hides would each draw the same line again.
-                if rr > r0 && rr < r1 && grid.height(rr) <= 0.0 {
-                    continue;
-                }
-                let y = grid.y(rr);
-                items.push(Item::Line { x1: r(x0), y1: r(y), x2: r(x1), y2: r(y), color: "#e1e1e1".into(), w: 1.0, dash: "solid" });
-            }
-        }
         let visible_merges: Vec<&Range> =
             s.merges.iter().filter(|m| m.end.row >= r0 && m.start.row <= r1 && m.end.col >= c0 && m.start.col <= (c1 + 40)).collect();
+        if gridlines {
+            gridlines::paint(grid, &visible_merges, r0..r1, c0..c1, &mut items);
+        }
         let covered = |at: CellRef| visible_merges.iter().copied().find(|m| m.contains(at));
         let mut texts = Vec::new();
         let mut borders = Vec::new();
@@ -1357,7 +1361,9 @@ impl SheetsView {
             while from > 0 && row.cells[from].value.is_empty() && across(&row.cells[from]) {
                 from -= 1;
             }
-            for c in row.cells[from..].iter().take_while(|c| c.col < c1) {
+            // From the next one too in a right-to-left sheet, where text at the left runs on to column A.
+            let next = grid.rtl.then(|| row.cells.iter().find(|c| c.col >= c1 && !c.value.is_empty())).flatten();
+            for c in row.cells[from..].iter().take_while(|c| c.col < c1).chain(next) {
                 cells.push((CellRef::new(row.index, c.col), Some(row), Some(c)));
             }
         }
@@ -1469,9 +1475,10 @@ impl SheetsView {
             if merge.is_some_and(|m| m.start != at) {
                 continue;
             }
-            let (cx, cy) = (grid.x(at.col), grid.y(at.row));
+            let cy = grid.y(at.row);
+            let mut cx = grid.across(at.col, merge.map_or(at.col, |m| m.end.col) + 1).0;
             let (cw, ch) = match merge {
-                Some(m) => (grid.x(m.end.col + 1) - cx, grid.y(m.end.row + 1) - cy),
+                Some(m) => (grid.x(m.end.col + 1) - grid.x(at.col), grid.y(m.end.row + 1) - cy),
                 None => (grid.width(at.col), grid.height(at.row)),
             };
             if cw <= 0.0 || ch <= 0.0 {
@@ -1509,13 +1516,13 @@ impl SheetsView {
             let fill = if has_dxf { own.as_ref() } else { cached.fill.as_ref() };
             // Only a plain color and lines along the edges can be made longer.
             let plain_look = matches!(fill, None | Some(CellFill::Color(_))) && f.border.diagonal.style.is_none();
-            let key = (raw_style_idx, place.filter(|_| merge.is_none() && !has_dxf && plain_look));
+            let key = (raw_style_idx, place.filter(|_| merge.is_none() && !has_dxf && plain_look && !grid.rtl));
             if !run.as_mut().is_some_and(|run| run.carry(key, at, (cx, cw), &mut items, &mut borders)) {
                 let (filled, lined) = (fill.is_some().then_some(items.len()), borders.len());
                 if let Some(fill) = fill {
                     fill.paint((cx, cy, cw, ch), &mut items);
                 }
-                borders_of(doc, f, cx, cy, cw, ch, &mut borders);
+                borders_of(doc, f, grid.rtl, cx, cy, cw, ch, &mut borders);
                 run = key.1.map(|_| table_look::Run { key, at, x: cx, fill: filled, lines: lined..borders.len() });
             }
             // A formula that kept the file's result: a small mark in the top-left corner.
@@ -1534,6 +1541,7 @@ impl SheetsView {
             }
             // The text of a cell centered across the empty ones after it has their room too.
             let mut cw = cw;
+            let mut last_col = merge.map_or(at.col, |m| m.end.col);
             if let (None, Some(row), Some(c)) = (merge, row_ref, cell_ref.filter(|c| !c.value.is_empty() && across(c))) {
                 let after = row.cells.partition_point(|x| x.col <= c.col);
                 for (next, x) in (c.col + 1..).zip(&row.cells[after..]) {
@@ -1541,7 +1549,11 @@ impl SheetsView {
                         break;
                     }
                     cw += grid.width(next);
+                    last_col = next;
                 }
+            }
+            if grid.rtl {
+                cx = grid.across(at.col, last_col + 1).0;
             }
             static EMPTY_VAL: Value = Value::Empty;
             let value = cell_ref.map(|c| &c.value).unwrap_or(&EMPTY_VAL);
@@ -1553,12 +1565,18 @@ impl SheetsView {
                 if let Some(bar) = &look.bar {
                     let c = bar.color.resolve(&|n| doc.theme.as_ref()?.scheme_color(n));
                     let fill = if bar.gradient {
-                        format!("linear-gradient(90deg, {} 0%, {} 100%)", c.css(), Rgba { rgb: tint(c.rgb, 0.85), alpha: 1.0 }.css())
+                        format!(
+                            "linear-gradient({}deg, {} 0%, {} 100%)",
+                            if grid.rtl { 270 } else { 90 },
+                            c.css(),
+                            Rgba { rgb: tint(c.rgb, 0.85), alpha: 1.0 }.css()
+                        )
                     } else {
                         c.css()
                     };
                     let w = ((cw - 4.0) * bar.len).max(0.0);
-                    items.push(Item::Rect { x: r(cx + 2.0), y: r(cy + 2.0), w: r(w), h: r((ch - 4.0).max(0.0)), fill: Some(fill) });
+                    let x = if grid.rtl { cx + cw - 2.0 - w } else { cx + 2.0 };
+                    items.push(Item::Rect { x: r(x), y: r(cy + 2.0), w: r(w), h: r((ch - 4.0).max(0.0)), fill: Some(fill) });
                 }
                 if let Some(icon) = &look.icon {
                     let size = 12.0f64.min(ch - 2.0).max(0.0);
@@ -1573,9 +1591,11 @@ impl SheetsView {
             let mut shown = formatted.text;
             let mut fill = formatted.fill;
             let is_number = matches!(value, Value::Number(_));
+            let rtl = reads_rtl(&f.alignment, &shown);
             let align = f.alignment.horizontal.as_deref().unwrap_or(match value {
                 Value::Number(_) => "right",
                 Value::Bool(_) | Value::Error(_) => "center",
+                _ if rtl => "right",
                 _ => "left",
             });
             let angle = turned::angle(&f.alignment);
@@ -1592,23 +1612,33 @@ impl SheetsView {
                 && !f.alignment.wrap
                 && f.alignment.rotation == 0
                 && !matches!(align, "fill" | "justify" | "distributed");
-            // Text running past the cell into empty cells, as Excel draws it (left-aligned only).
-            let mut room = cw;
-            if merge.is_none() && !f.alignment.wrap && !shrinks && align == "left" && !is_number && angle.is_none() {
-                let mut next = at.col + 1;
-                while next < c1.max(at.col + 40)
-                    && row_ref.is_none_or(|row| {
-                        row.cells.binary_search_by_key(&next, |c| c.col).ok().is_none_or(|idx| row.cells[idx].value.is_empty())
-                    })
-                    && covered(CellRef::new(at.row, next)).is_none()
-                {
-                    room += grid.width(next);
-                    next += 1;
-                    if room > 4000.0 {
+            // Text running past the cell into empty cells, as Excel draws it: how much room there is at
+            // its left or right, up to `need`.
+            let spill = |to_left: bool, need: f64| {
+                let (mut room, onward) = (0.0, to_left == grid.rtl);
+                let mut next = if onward { Some(last_col + 1) } else { at.col.checked_sub(1) };
+                while let Some(col) = next.filter(|&col| merge.is_none() && room < need && col < grid.cols && col.abs_diff(at.col) < 40) {
+                    let empty = |row: &office_core::model::SheetRow| {
+                        row.cells.binary_search_by_key(&col, |c| c.col).ok().is_none_or(|i| row.cells[i].value.is_empty())
+                    };
+                    if !row_ref.is_none_or(empty) || covered(CellRef::new(at.row, col)).is_some() {
                         break;
                     }
+                    room += grid.width(col);
+                    next = if onward { Some(col + 1) } else { col.checked_sub(1) };
                 }
-            }
+                room
+            };
+            let runs_on = !f.alignment.wrap && !shrinks && !is_number && angle.is_none();
+            let room = if runs_on && align == "left" { cw + spill(false, 4000.0 - cw) } else { cw };
+            // Where centered text, or text at the right, wider than its cell shows: `dx` is how far left
+            // of the cell it starts.
+            let shown_part = |dx: f64| {
+                let over = -dx.min(0.0);
+                let left = spill(true, over).min(over);
+                let right = if align == "right" { 0.0 } else { spill(false, over).min(over) };
+                (-left, cw + left + right)
+            };
             // Text with formatting inside the cell has a style for each of its runs.
             let mut runs = match value {
                 Value::Rich(runs) => {
@@ -1621,7 +1651,10 @@ impl SheetsView {
             // loses decimal places until it fits.
             // A number shows if it fits in the cell at all: it takes the padding if it has to.
             let ratio = cached.ratio;
-            let taken = f64::from(f.alignment.indent) * 9.0 + icon_room;
+            // An indent is from the side the text is at. An icon stays at the left.
+            let indent = if align == "right" && f.alignment.horizontal.is_none() { 0.0 } else { f64::from(f.alignment.indent) * 9.0 };
+            let (taken_left, taken_right) = if align == "right" { (icon_room, indent) } else { (indent + icon_room, 0.0) };
+            let taken = taken_left + taken_right;
             let fits = |w: f64| w <= cw - taken;
             let mut measured_w: Option<f64> = None;
             if is_number && !f.alignment.wrap && angle.is_none() && !stacked {
@@ -1695,23 +1728,23 @@ impl SheetsView {
             if let Some(fill) = fill.filter(|_| angle.is_none() && !stacked) {
                 let runs = runs.as_ref().map(|(runs, styles)| (&runs[..], &styles[..]));
                 let filled = repeat::Filled { text: &shown, fill, style, runs };
-                // An indent is on the left, and text at the right has none.
-                let taken = if align == "right" { icon_room } else { taken };
-                if filled.paint(&mut ctx, cache, (cx, cy, cw, ch), taken, f.alignment.vertical.as_deref(), &mut texts) {
+                if filled.paint(&mut ctx, cache, (cx, cy, cw, ch), (taken_left, taken_right), f.alignment.vertical.as_deref(), &mut texts) {
                     continue;
                 }
             }
             // A number that needs the padding takes it, from both sides.
             let tight = measured_w.map_or(0.0, |w| (w + taken + 6.0 - cw) / 2.0).clamp(0.0, 3.0);
-            let indent_start = if f.alignment.wrap { 2.0 } else { 3.0 - tight } + taken;
+            let indent_start = if f.alignment.wrap { 2.0 } else { 3.0 - tight } + taken_left;
             // Text wraps where Excel's narrower letters let it.
-            let indent_end = if f.alignment.wrap { (3.0 - (cw - 5.0) * (1.0 / ratio - 1.0)).clamp(0.0, 3.0) } else { 3.0 - tight };
+            let indent_end =
+                if f.alignment.wrap { (3.0 - (cw - 5.0) * (1.0 / ratio - 1.0)).clamp(0.0, 3.0) } else { 3.0 - tight } + taken_right;
             // Fast path for unwrapped single-line ASCII cells (the vast majority of visible cells):
             // emits the exact same Item::Text directly without constructing ParaSpec/FlowLayout.
             let plain_single_line = f.alignment.rotation == 0
                 && runs.is_none()
                 && !f.alignment.wrap
                 && !shown.is_empty()
+                && !rtl
                 && shown.is_ascii()
                 && !shown.bytes().any(|b| matches!(b, b'\n' | b'\t' | b'\r' | 0x0c))
                 && !matches!(align, "justify" | "distributed")
@@ -1754,7 +1787,7 @@ impl SheetsView {
                 } else if is_left {
                     (0.0, room)
                 } else {
-                    (dx.min(0.0), cw - 2.0 * dx.min(0.0))
+                    shown_part(dx)
                 };
                 texts.push(Item::Group {
                     x: r(cx + clip_x),
@@ -1788,6 +1821,7 @@ impl SheetsView {
                 None if stacked => ParaSpec::plain(&turned::stack(&shown), style),
                 None => ParaSpec::plain(&shown, style),
             };
+            spec.rtl = rtl && !stacked;
             if let Some(angle) = angle {
                 // Slanted text leans out over the cells beside it that are empty or slant the same way,
                 // as a row of headings does, and stops at any other.
@@ -1807,14 +1841,15 @@ impl SheetsView {
                         })
                 };
                 let reach = |need: f64, to_left: bool| {
-                    let (mut room, mut col) = (0.0, if to_left { at.col } else { last.col + 1 });
-                    while room < need && if to_left { col > 0 } else { col < grid.cols } {
-                        let next = if to_left { col - 1 } else { col };
+                    let back = to_left != grid.rtl;
+                    let (mut room, mut col) = (0.0, if back { at.col } else { last.col + 1 });
+                    while room < need && if back { col > 0 } else { col < grid.cols } {
+                        let next = if back { col - 1 } else { col };
                         if !free(next) {
                             break;
                         }
                         room += grid.width(next);
-                        col = if to_left { next } else { next + 1 };
+                        col = if back { next } else { next + 1 };
                     }
                     room
                 };
@@ -1832,8 +1867,8 @@ impl SheetsView {
                 "justify" | "distributed" => para::Align::Justify,
                 _ => para::Align::Left,
             };
-            spec.indent_start = indent_start;
-            spec.indent_end = indent_end;
+            // From where its lines start, which is the right for text that reads that way.
+            (spec.indent_start, spec.indent_end) = if spec.rtl { (indent_end, indent_start) } else { (indent_start, indent_end) };
             spec.line_gap = false;
             // Unwrapped text is one line at its own width: centered or right-aligned text wider
             // than its cell runs out on both sides or to the left, as in Excel.
@@ -1877,7 +1912,7 @@ impl SheetsView {
             } else if spec_align_left(&flow) {
                 (0.0, room)
             } else {
-                (dx.min(0.0), cw - 2.0 * dx.min(0.0))
+                shown_part(dx)
             };
             for it in &mut out {
                 if let Item::Text { x, .. } = it {
@@ -1905,13 +1940,7 @@ impl SheetsView {
 
     /// Whether the sheet shows gridlines (`showGridLines`).
     fn show_gridlines(&self, sheet: usize) -> bool {
-        self.sheets()
-            .get(sheet)
-            .and_then(|s| s.origin.get())
-            .and_then(|o| o.descendant(ns::X, "sheetView"))
-            .and_then(|v| v.attr("showGridLines"))
-            .and_then(office_core::units::parse_bool)
-            .unwrap_or(true)
+        self.sheets().get(sheet).and_then(|s| view_flag(s, "showGridLines")).unwrap_or(true)
     }
 
     /// The live grid uses clip boxes and spans. Keep rich groups and decorations
@@ -2124,6 +2153,20 @@ pub struct RangeSnapshot {
     pub rows: Vec<Vec<RangeCellSnapshot>>,
 }
 
+/// What a sheet's view says about `name`, on or off.
+fn view_flag(s: &Sheet, name: &str) -> Option<bool> {
+    s.origin.get()?.descendant(ns::X, "sheetView")?.attr(name).and_then(office_core::units::parse_bool)
+}
+
+/// Whether a cell's text reads right to left: as it says, or else as its first letter does.
+fn reads_rtl(alignment: &crate::Alignment, text: &str) -> bool {
+    match alignment.reading_order {
+        1 => false,
+        2 => true,
+        _ => !text.is_ascii() && para::first_strong_rtl(text) == Some(true),
+    }
+}
+
 fn spec_align_left(flow: &FlowLayout) -> bool {
     matches!(flow.blocks.first(), Some(BlockBox::Para(p)) if p.spec.align == para::Align::Left)
 }
@@ -2219,12 +2262,15 @@ fn shrunk(ctx: &mut Ctx, style: para::StyleId, share: f64) -> para::StyleId {
     ctx.styles.add(ctx.measure, s)
 }
 
-fn borders_of(doc: &Document, f: &CellFormat, x: f64, y: f64, w: f64, h: f64, out: &mut Vec<Item>) {
+/// `mirrored`: in a right-to-left sheet, a cell's left border is the one towards column A, at its right.
+#[allow(clippy::too_many_arguments)]
+fn borders_of(doc: &Document, f: &CellFormat, mirrored: bool, x: f64, y: f64, w: f64, h: f64, out: &mut Vec<Item>) {
+    let (left, right) = if mirrored { (&f.border.right, &f.border.left) } else { (&f.border.left, &f.border.right) };
     let sides = [
         (&f.border.top, (x, y, x + w, y)),
         (&f.border.bottom, (x, y + h, x + w, y + h)),
-        (&f.border.left, (x, y, x, y + h)),
-        (&f.border.right, (x + w, y, x + w, y + h)),
+        (left, (x, y, x, y + h)),
+        (right, (x + w, y, x + w, y + h)),
     ];
     let b = &f.border;
     let up = b.diagonal_up.then_some((&b.diagonal, (x, y + h, x + w, y)));

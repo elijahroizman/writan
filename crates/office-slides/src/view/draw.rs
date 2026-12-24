@@ -923,9 +923,9 @@ pub fn paint_diagram(
     out
 }
 
-/// Draws a whole shape of another kind of document, its text and what's grouped in it included.
-/// `shape` is a slide's (`p:sp`, `p:grpSp`, `p:graphicFrame`…), where its own markup says, and `part`
-/// names its pictures.
+/// Draws a whole shape of another kind of document, its text and what's grouped in it included, but
+/// not a table, chart or diagram. `shape` is a slide's (`p:sp`, `p:grpSp`, `p:pic`), where its own markup
+/// says, and `part` names its pictures.
 pub fn paint_drawing(doc: &Document, ctx: &mut Ctx, graphics: &mut Graphics, part: &str, shape: &Element) -> Option<Vec<Item>> {
     let frame = office_core::formats::pptx::shape_frame(doc.package.as_ref()?, part, shape)?;
     let (art, tables, mut cache) = (ArtSet { parts: Default::default() }, TableStyles::default(), flow::Cache::new());
@@ -933,7 +933,7 @@ pub fn paint_drawing(doc: &Document, ctx: &mut Ctx, graphics: &mut Graphics, par
     let sctx = SlideCtx::new(doc, &art, &slide);
     let mut d = Drawer { doc, art: &art, tables: &tables, ctx, cache: &mut cache, graphics, caret: None };
     let mut out = Vec::new();
-    d.frame::<false>(&sctx, Some(part), &frame, Map::IDENTITY, None, &mut out);
+    d.frame::<true>(&sctx, Some(part), &frame, Map::IDENTITY, None, &mut out);
     Some(out)
 }
 

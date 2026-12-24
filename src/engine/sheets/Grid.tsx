@@ -68,6 +68,9 @@ type CellRange = { r0: number; c0: number; r1: number; c1: number }
  * WebKit holds loaded styles back while others load, such as those of an editor warming up. */
 const viewSize = (el: HTMLElement) => ({ w: Math.min(el.clientWidth, window.innerWidth), h: Math.min(el.clientHeight, window.innerHeight) })
 
+/** How far a sheet is scrolled from column A, which a right-to-left one counts down from 0. */
+const scrolled = (el: HTMLElement) => Math.abs(el.scrollLeft)
+
 /** A part of the grid: the cells that scroll, or the ones frozen above, left or both. */
 type Part = '' | 'top' | 'left' | 'topleft'
 
@@ -219,7 +222,7 @@ const GridPictures = memo(function GridPictures({
               className={`sg-shape ${front ? 'sg-front' : ''}`}
               role="img"
               aria-label={p.name ?? 'Shape'}
-              style={{ left: p.x * z, top: p.y * z, width: p.w, height: p.h, transform: `scale(${z})` }}
+              style={{ insetInlineStart: p.x * z, top: p.y * z, width: p.w, height: p.h, transform: `scale(${z})` }}
               // The engine's escaped markup, as the cells are.
               dangerouslySetInnerHTML={{ __html: darkHtml(p.html, dark, 'ink') }}
             />
@@ -230,7 +233,7 @@ const GridPictures = memo(function GridPictures({
         const iw = p.w / Math.max(0.01, 1 - l - r)
         const ih = p.h / Math.max(0.01, 1 - t - b)
         return (
-          <div key={`pic${i}`} className={`sg-picture ${front ? 'sg-front' : ''}`} role="img" aria-label={p.name ?? 'Picture'} style={{ left: p.x * z, top: p.y * z, width: p.w * z, height: p.h * z }}>
+          <div key={`pic${i}`} className={`sg-picture ${front ? 'sg-front' : ''}`} role="img" aria-label={p.name ?? 'Picture'} style={{ insetInlineStart: p.x * z, top: p.y * z, width: p.w * z, height: p.h * z }}>
             {src && <img src={src} alt="" draggable={false} style={{ left: -l * iw * z, top: -t * ih * z, width: iw * z, height: ih * z }} />}
           </div>
         )
@@ -321,7 +324,7 @@ export const Grid = memo(function Grid({
     const measure = () => {
       const { w, h } = viewSize(el)
       if (w === 0 || h === 0) return
-      const left = el.scrollLeft
+      const left = scrolled(el)
       const top = el.scrollTop
       setView((prev) => (prev.left === left && prev.top === top && prev.w === w && prev.h === h ? prev : { left, top, w, h }))
     }
@@ -396,10 +399,11 @@ export const Grid = memo(function Grid({
     const y = g.y(r) * z
     const w = (g.x(c + 1) - g.x(c)) * z
     const h = (g.y(r + 1) - g.y(r)) * z
+    const sign = g.rtl ? -1 : 1
     if (c < pinC || only === 'row') {
       // A frozen column is always in view.
-    } else if (x < el.scrollLeft + pinW) el.scrollLeft = x - pinW
-    else if (x + w > el.scrollLeft + el.clientWidth - HEAD_W) el.scrollLeft = x + w - el.clientWidth + HEAD_W
+    } else if (x < scrolled(el) + pinW) el.scrollLeft = sign * (x - pinW)
+    else if (x + w > scrolled(el) + el.clientWidth - HEAD_W) el.scrollLeft = sign * (x + w - el.clientWidth + HEAD_W)
     if (r < pinR || only === 'col') {
       // So is a frozen row.
     } else if (y < el.scrollTop + pinH) el.scrollTop = y - pinH
@@ -422,18 +426,18 @@ export const Grid = memo(function Grid({
   }
 
   // ── Pointer
-  /** The point under the pointer, in unzoomed grid pixels. A drag `from` a cell that scrolls
+  /** The point under the pointer, in unzoomed grid pixels from column A and row 1. A drag `from` a cell that scrolls
    * goes on to the rows and columns scrolled out of view before it reaches the frozen ones. */
   const pointAt = (e: { clientX: number; clientY: number }, from?: [number, number]): [number, number] => {
     const r = cellsRef.current!.getBoundingClientRect()
-    let x = e.clientX - r.left
+    let x = g.rtl ? r.right - e.clientX : e.clientX - r.left
     let y = e.clientY - r.top
     if (pinR || pinC) {
       const sc = scroller.current!
       const box = sc.getBoundingClientRect()
-      const vx = e.clientX - box.left - HEAD_W
+      const vx = (g.rtl ? box.left + sc.clientLeft + sc.clientWidth - e.clientX : e.clientX - box.left) - HEAD_W
       const vy = e.clientY - box.top - HEAD_H
-      if (pinC && vx < pinW) x = from && from[1] >= pinC && sc.scrollLeft > 0 ? sc.scrollLeft + pinW - 1 : vx
+      if (pinC && vx < pinW) x = from && from[1] >= pinC && scrolled(sc) > 0 ? scrolled(sc) + pinW - 1 : vx
       if (pinR && vy < pinH) y = from && from[0] >= pinR && sc.scrollTop > 0 ? sc.scrollTop + pinH - 1 : vy
     }
     return [x / z, y / z]
@@ -565,8 +569,10 @@ export const Grid = memo(function Grid({
             let sx = 0
             if (e.clientY > sr.bottom - edge) sy = Math.min(48, Math.max(6, (e.clientY - (sr.bottom - edge)) * 0.45))
             else if (d.source.r0 >= pin.pinR && e.clientY < sr.top + HEAD_H + pin.pinH + edge) sy = -Math.min(48, Math.max(6, (sr.top + HEAD_H + pin.pinH + edge - e.clientY) * 0.45))
-            if (e.clientX > sr.right - edge) sx = Math.min(48, Math.max(6, (e.clientX - (sr.right - edge)) * 0.45))
-            else if (d.source.c0 >= pin.pinC && e.clientX < sr.left + HEAD_W + pin.pinW + edge) sx = -Math.min(48, Math.max(6, (sr.left + HEAD_W + pin.pinW + edge - e.clientX) * 0.45))
+            // From the side column A is at.
+            const px = curG.rtl ? sr.right - e.clientX : e.clientX - sr.left
+            if (px > sr.width - edge) sx = Math.min(48, Math.max(6, (px - (sr.width - edge)) * 0.45))
+            else if (d.source.c0 >= pin.pinC && px < HEAD_W + pin.pinW + edge) sx = -Math.min(48, Math.max(6, (HEAD_W + pin.pinW + edge - px) * 0.45))
             if (sy !== 0) {
               const prev = sc.scrollTop
               sc.scrollTop = prev + sy
@@ -574,7 +580,7 @@ export const Grid = memo(function Grid({
             }
             if (sx !== 0) {
               const prev = sc.scrollLeft
-              sc.scrollLeft = prev + sx
+              sc.scrollLeft = prev + (curG.rtl ? -sx : sx)
               if (sc.scrollLeft !== prev) scrolled = true
             }
           }
@@ -588,7 +594,7 @@ export const Grid = memo(function Grid({
         return
       }
       if (d.kind === 'resizeCol' || d.kind === 'resizeRow') {
-        const delta = ((d.kind === 'resizeCol' ? e.clientX : e.clientY) - d.start) / curZ
+        const delta = ((d.kind === 'resizeCol' ? e.clientX : e.clientY) - d.start) / (d.kind === 'resizeCol' && curG.rtl ? -curZ : curZ)
         setResize({ kind: d.kind === 'resizeCol' ? 'col' : 'row', index: d.index, size: Math.max(4, d.size + delta) })
         return
       }
@@ -601,9 +607,10 @@ export const Grid = memo(function Grid({
           b.x = Math.max(0, b.x + dx)
           b.y = Math.max(0, b.y + dy)
         } else {
-          if (d.handle.includes('e')) b.w = Math.max(40, b.w + dx)
+          const [end, start] = curG.rtl ? ['w', 'e'] : ['e', 'w']
+          if (d.handle.includes(end)) b.w = Math.max(40, b.w + dx)
           if (d.handle.includes('s')) b.h = Math.max(40, b.h + dy)
-          if (d.handle.includes('w')) {
+          if (d.handle.includes(start)) {
             const w = Math.max(40, b.w - dx)
             b.x = Math.max(0, b.x + b.w - w)
             b.w = w
@@ -750,10 +757,10 @@ export const Grid = memo(function Grid({
         step(1, 0)
         break
       case 'ArrowLeft':
-        step(0, -1)
+        step(0, g.rtl ? 1 : -1)
         break
       case 'ArrowRight':
-        step(0, 1)
+        step(0, g.rtl ? -1 : 1)
         break
       case 'Enter':
         step(e.shiftKey ? -1 : 1, 0)
@@ -886,8 +893,8 @@ export const Grid = memo(function Grid({
     } else if (e.key === 'Escape') {
       onSelectChart?.(null)
       inputRef.current?.focus({ preventScroll: true })
-    } else if (e.key === 'ArrowLeft') move(-nudge, 0)
-    else if (e.key === 'ArrowRight') move(nudge, 0)
+    } else if (e.key === 'ArrowLeft') move(g.rtl ? nudge : -nudge, 0)
+    else if (e.key === 'ArrowRight') move(g.rtl ? -nudge : nudge, 0)
     else if (e.key === 'ArrowUp') move(0, -nudge)
     else if (e.key === 'ArrowDown') move(0, nudge)
     else if (mod && !e.altKey && e.key.toLowerCase() === 'z') engine.run({ cmd: e.shiftKey ? 'redo' : 'undo' })
@@ -927,7 +934,7 @@ export const Grid = memo(function Grid({
   }
 
   const colHead = (c: number) => (
-    <div key={c} className={`sg-colhead ${inSel(c, range.c0, range.c1) ? 'on' : ''}`} style={{ left: g.x(c) * z, width: (g.x(c + 1) - g.x(c)) * z }} onMouseDown={(e) => onColHeadDown(e, c)} onContextMenu={(e) => onColHeadMenu(e, c)}>
+    <div key={c} className={`sg-colhead ${inSel(c, range.c0, range.c1) ? 'on' : ''}`} style={{ insetInlineStart: g.x(c) * z, width: (g.x(c + 1) - g.x(c)) * z }} onMouseDown={(e) => onColHeadDown(e, c)} onContextMenu={(e) => onColHeadMenu(e, c)}>
       {columnName(c)}
       <span className="sg-edge" data-edge={c} />
     </div>
@@ -968,7 +975,7 @@ export const Grid = memo(function Grid({
             className={`sg-filter ${on ? 'on' : ''}`}
             data-filter={`${f.row},${c}`}
             aria-label={`Filter column ${columnName(c)}${on ? ', filtered' : ''}${sorted ? `, sorted ${sorted === 'up' ? 'ascending' : 'descending'}` : ''}`}
-            style={{ left: g.x(c + 1) * z - size - 1, top: g.y(f.row + 1) * z - size - 1, width: size, height: size }}
+            style={{ insetInlineStart: g.x(c + 1) * z - size - 1, top: g.y(f.row + 1) * z - size - 1, width: size, height: size }}
             onMouseDown={(e) => {
               e.preventDefault()
               e.stopPropagation()
@@ -985,14 +992,14 @@ export const Grid = memo(function Grid({
   const marks = (part: Part, view: CellRange) => (
     <>
       {filters.length > 0 && filterButtons(view)}
-      <div className="sg-sel" style={{ left: selX, top: selY, width: selW, height: selH }} />
-      <div className="sg-cur" style={{ left: curX, top: curY, width: curW, height: curH }} />
+      <div className="sg-sel" style={{ insetInlineStart: selX, top: selY, width: selW, height: selH }} />
+      <div className="sg-cur" style={{ insetInlineStart: curX, top: curY, width: curW, height: curH }} />
       {fillTarget && (
         <div
           className="sg-fill-preview"
           data-fill-preview=""
           style={{
-            left: g.x(fillTarget.c0) * z,
+            insetInlineStart: g.x(fillTarget.c0) * z,
             top: g.y(fillTarget.r0) * z,
             width: (g.x(fillTarget.c1 + 1) - g.x(fillTarget.c0)) * z,
             height: (g.y(fillTarget.r1 + 1) - g.y(fillTarget.r0)) * z,
@@ -1005,7 +1012,7 @@ export const Grid = memo(function Grid({
           peers={peers}
           moves={moves}
           below={pr0 === 0}
-          style={{ left: g.x(pc0) * z, top: g.y(pr0) * z, width: (g.x(pc1 + 1) - g.x(pc0)) * z, height: (g.y(pr1 + 1) - g.y(pr0)) * z }}
+          style={{ insetInlineStart: g.x(pc0) * z, top: g.y(pr0) * z, width: (g.x(pc1 + 1) - g.x(pc0)) * z, height: (g.y(pr1 + 1) - g.y(pr0)) * z }}
         />
       ))}
       {refBoxes.map((b, i) => (
@@ -1013,7 +1020,7 @@ export const Grid = memo(function Grid({
           key={`ref${i}`}
           className="sg-ref"
           style={{
-            left: g.x(b.c0) * z,
+            insetInlineStart: g.x(b.c0) * z,
             top: g.y(b.r0) * z,
             width: (g.x(b.c1 + 1) - g.x(b.c0)) * z,
             height: (g.y(b.r1 + 1) - g.y(b.r0)) * z,
@@ -1038,7 +1045,7 @@ export const Grid = memo(function Grid({
             tabIndex={-1}
             role="img"
             aria-label={c.title ? `Chart: ${c.title}` : 'Chart'}
-            style={{ left: box.x * z, top: box.y * z, width: box.w * z, height: box.h * z }}
+            style={{ insetInlineStart: box.x * z, top: box.y * z, width: box.w * z, height: box.h * z }}
             onMouseDown={(e) => onChartDown(e, i, 'move')}
             onKeyDown={(e) => onChartKey(e, i)}
             onContextMenu={(e) => {
@@ -1062,7 +1069,7 @@ export const Grid = memo(function Grid({
       {resize && (
         <div
           className="sg-resize-guide"
-          style={resize.kind === 'col' ? { left: (g.x(resize.index) + resize.size) * z, top: 0, width: 1, height: '100%' } : { top: (g.y(resize.index) + resize.size) * z, left: 0, height: 1, width: '100%' }}
+          style={resize.kind === 'col' ? { insetInlineStart: (g.x(resize.index) + resize.size) * z, top: 0, width: 1, height: '100%' } : { top: (g.y(resize.index) + resize.size) * z, insetInlineStart: 0, height: 1, width: '100%' }}
         />
       )}
     </>
@@ -1074,19 +1081,19 @@ export const Grid = memo(function Grid({
           className="sg-fill-handle"
           data-fill-handle=""
           aria-label="Fill handle"
-          style={{ left: selX + selW, top: selY + selH }}
+          style={{ insetInlineStart: selX + selW, top: selY + selH }}
           onMouseDown={onFillHandleDown}
         />
       )}
       {partOf(fr, fc) === part && (
         <>
           {editing === null && engine.cell?.kept && !engine.cell.validation?.prompt && (
-            <div className="sg-prompt sg-kept" role="tooltip" style={{ left: curX, top: curY + curH + 4 }}>
+            <div className="sg-prompt sg-kept" role="tooltip" style={{ insetInlineStart: curX, top: curY + curH + 4 }}>
               <span>Not recalculated. Writan can’t work out this formula or one it depends on, so it shows the value saved in the file.</span>
             </div>
           )}
           {editing === null && engine.cell?.validation?.prompt && (
-            <div className="sg-prompt" role="tooltip" style={{ left: curX, top: curY + curH + 4 }}>
+            <div className="sg-prompt" role="tooltip" style={{ insetInlineStart: curX, top: curY + curH + 4 }}>
               {engine.cell.validation.promptTitle && <strong>{engine.cell.validation.promptTitle}</strong>}
               <span>{engine.cell.validation.prompt}</span>
             </div>
@@ -1095,7 +1102,7 @@ export const Grid = memo(function Grid({
             <ValidationList
               key={engine.cell.address}
               items={engine.cell.validation.list}
-              style={{ left: curX + curW + 1, top: curY }}
+              style={{ insetInlineStart: curX + curW + 1, top: curY }}
               height={curH}
               cellWidth={curW}
               onPick={(v) => {
@@ -1109,7 +1116,8 @@ export const Grid = memo(function Grid({
             <CellEditor
               hooks={editorHooks}
               value={editing}
-              style={{ left: curX, top: curY, minWidth: curW, minHeight: curH, fontSize: Math.max(11, (engine.cell?.size ?? 11) * (96 / 72) * z) }}
+              // By side, as which way its text goes is its own.
+              style={{ [g.rtl ? 'right' : 'left']: curX, top: curY, minWidth: curW, minHeight: curH, fontSize: Math.max(11, (engine.cell?.size ?? 11) * (96 / 72) * z) }}
               onChange={onEdit}
               onCommit={(move) => onCommit(editing, move)}
               onCancel={() => onEdit(null)}
@@ -1130,7 +1138,7 @@ export const Grid = memo(function Grid({
   )
 
   return (
-    <div className="sg-scroller" ref={scroller} onContextMenu={(e) => {
+    <div className="sg-scroller" dir={g.rtl ? 'rtl' : 'ltr'} ref={scroller} onContextMenu={(e) => {
       // The cell being typed in keeps the web view's menu, with its spelling corrections.
       if ((e.target as Element).closest('.sg-editor')) return
       e.preventDefault()
@@ -1166,7 +1174,7 @@ export const Grid = memo(function Grid({
           data-engine-input=""
           aria-label="Cells"
           // With a frozen cell it stays in view, so a key typed there doesn't scroll the grid to it.
-          style={{ left: curX + HEAD_W + (fc < pinC ? view.left : 0), top: curY + HEAD_H + (fr < pinR ? view.top : 0) }}
+          style={{ insetInlineStart: curX + HEAD_W + (fc < pinC ? view.left : 0), top: curY + HEAD_H + (fr < pinR ? view.top : 0) }}
           onKeyDown={onKeyDown}
           onKeyUp={endCutGesture}
           onBlur={endCutGesture}
@@ -1216,6 +1224,7 @@ function CellEditor({
     <textarea
       ref={ref}
       className="sg-editor"
+      dir="auto"
       data-engine-input=""
       value={value}
       style={style}
@@ -1290,7 +1299,7 @@ function ValidationList({
         ▾
       </button>
       {open && (
-        <ul className="sg-dropdown-list" role="listbox" style={{ left: -cellWidth - 1, minWidth: Math.max(120, cellWidth + 19) }}>
+        <ul className="sg-dropdown-list" role="listbox" style={{ insetInlineStart: -cellWidth - 1, minWidth: Math.max(120, cellWidth + 19) }}>
           {items.map((v, i) => (
             <li
               key={i}
