@@ -506,7 +506,7 @@ impl SheetsView {
                     blanks: look.and_then(|l| l.blanks.clone()),
                     above,
                     dates: date_places,
-                    listed: look.and_then(|l| l.legend.clone()),
+                    listed: c.listed(),
                 }
             })
             .collect()

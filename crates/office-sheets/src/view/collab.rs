@@ -4874,6 +4874,34 @@ mod tests {
         }
     }
 
+    /// So does what's saved of it when an agent's rows go away again under a chart someone changed.
+    #[test]
+    fn a_files_own_chart_is_saved_where_undoing_an_agent_leaves_its_cells() {
+        let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
+        for r in 0..4 {
+            v.set_input(0, CellRef::new(r, 0), &format!("{}", r + 1));
+        }
+        v.add_sheet();
+        v.set_input(1, at("A1"), "1");
+        let chart = v.add_chart(1, Range::parse("A1:A1").unwrap(), office_core::model::ChartKind::Column).unwrap();
+        let far = crate::view::charts::ChartPatch { range: Some("Sheet1!A1:A4".into()), ..Default::default() };
+        v.set_chart(1, chart, &far);
+        let bytes = v.save().unwrap();
+        let mut room = Room::new(&bytes, 2);
+        room.views[1].collab_watch("c0");
+        room.views[0].shift_rows(0, 0, 2);
+        room.sync();
+        room.views[1].set_chart(1, chart, &crate::view::charts::ChartPatch { title: Some("Mine".into()), ..Default::default() });
+        room.sync();
+        room.views[1].collab_undo("c0", 0, false);
+        room.sync();
+        for v in &mut room.views {
+            let saved = SheetsView::open(&v.save().unwrap(), "b.xlsx").unwrap();
+            let chart = &saved.sheets()[1].charts[chart];
+            assert_eq!((chart.title.as_deref(), chart.series[0].values.as_str()), (Some("Mine"), "Sheet1!$A$1:$A$4"));
+        }
+    }
+
     /// Rows that say the same, or nothing, don't show which of them came back: the step does.
     #[test]
     fn a_change_moves_past_rows_that_look_like_their_neighbours() {

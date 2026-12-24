@@ -1,10 +1,12 @@
 //! How a chart part says to draw a chart, beyond what [`Chart`](crate::model::Chart) holds: the
 //! kinds in a combination chart, axis limits, and fills and lines. Only drawn, never written:
-//! saving keeps the part this was read from.
+//! saving keeps the part this was read from, or writes a plain one.
 
-use super::chart::{group_kind, val};
+use super::chart::{group_kind, legend_position, val};
 use crate::drawing::{Color, Fill, Line};
-use crate::model::{AxisLook, ChartGrouping, ChartKind, ChartLook, DateSteps, GroupLook, Ink, LabelLook, SeriesLook, TimeUnit};
+use crate::model::{
+    AxisLook, ChartGrouping, ChartKind, ChartLook, DateSteps, GroupLook, Ink, LabelLook, LegendPosition, SeriesLook, TimeUnit,
+};
 use crate::xml::{ns, Element};
 
 pub(super) fn read_look(root: &Element) -> Option<ChartLook> {
@@ -50,33 +52,16 @@ pub(super) fn read_look(root: &Element) -> Option<ChartLook> {
     Some(look)
 }
 
-/// The series the legend lists, in its order: kind by kind, and beside the chart a stack's from the
-/// top down. Entries the author deleted count places in that order.
+/// The series the legend lists, in its order. Entries the author deleted count places in that order.
 fn legend(chart: &Element, look: &ChartLook) -> Vec<usize> {
-    let depth = |k: ChartKind| match k {
-        ChartKind::Area => 0,
-        ChartKind::Column | ChartKind::Bar => 1,
-        ChartKind::Line => 2,
-        _ => 3,
-    };
-    let legend = chart.child(ns::C, "legend");
-    let beside = legend.is_some_and(|l| matches!(val(l, "legendPos"), None | Some("r" | "l" | "tr")));
-    let mut groups: Vec<_> = look.groups.iter().enumerate().collect();
-    groups.sort_by_key(|(_, g)| depth(g.kind));
-    let mut order = Vec::new();
-    for (i, g) in groups {
-        let mut own: Vec<usize> = (0..look.series.len()).filter(|&s| look.series[s].group == i).collect();
-        if beside && g.grouping != ChartGrouping::Standard && matches!(g.kind, ChartKind::Column | ChartKind::Area) {
-            own.reverse();
-        }
-        order.extend(own);
-    }
-    let gone: Vec<usize> = legend
+    let gone: Vec<usize> = chart
+        .child(ns::C, "legend")
         .into_iter()
         .flat_map(|l| l.children_named(ns::C, "legendEntry"))
         .filter(|e| on(e, "delete"))
         .filter_map(|e| val(e, "idx")?.parse().ok())
         .collect();
+    let order = look.legend_order(LegendPosition::beside(legend_position(chart)));
     order.into_iter().enumerate().filter(|(i, _)| !gone.contains(i)).map(|(_, s)| s).collect()
 }
 
