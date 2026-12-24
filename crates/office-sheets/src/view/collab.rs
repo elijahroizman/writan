@@ -2984,7 +2984,8 @@ impl Shared for SheetsView {
             // Nothing of it is left to undo.
             if let Deletion::In { entry, at, n } = *deletion {
                 if let Some(steps) = self.history.to_undo().nth(entry) {
-                    steps.drain(at..at + n);
+                    // Rows on another sheet that went with the same steps have taken those already.
+                    steps.drain(at..(at + n).min(steps.len()));
                 }
             }
         }
@@ -7071,6 +7072,26 @@ mod tests {
                 assert_eq!(misplaced(v), Vec::<String>::new(), "filtered {filtered}");
                 assert_eq!(column_a(v), "item1|item2|item3|item4|item5|item6|item7|item8", "filtered {filtered}");
             }
+        }
+    }
+
+    /// Someone types in one of an agent's rows on two sheets just before the undo of both reaches them.
+    #[test]
+    fn a_lost_undo_of_an_agents_rows_on_two_sheets_leaves_the_history() {
+        for typed in [0, 2] {
+            let mut room = three_sheets();
+            room.views[1].collab_watch("c0");
+            for sheet in [0, 2] {
+                room.views[0].shift_rows(sheet, 1, 2);
+                room.sync();
+            }
+            assert_eq!(room.views[1].collab_undo("c0", 0, false).kept, 0);
+            room.views[2].set_input(typed, at("A2"), "typed");
+            room.send(2);
+            room.send(1);
+            room.sync();
+            room.agree();
+            assert_eq!(room.views[1].collab_lost().as_array().unwrap().len(), 1);
         }
     }
 
