@@ -534,7 +534,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     setMenu({
       x,
       y,
-      items: [{ label: 'Delete chart', icon: <Trash2 size={14} />, danger: true, onSelect: () => (run({ cmd: 'deleteChart', sheet, index }), focusCells()) }],
+      items: [{ label: 'Delete chart', icon: <Trash2 size={14} />, danger: true, onSelect: () => (run({ cmd: 'deleteChart', sheet, index }), setChartSel(null), focusCells()) }],
     })
 
   // A trackpad pinch (or ctrl-wheel) scales the grid while the fingers move, then zooms to it.

@@ -250,9 +250,14 @@ impl SlidesView {
             let whole = e.undoes.is_some();
             let done = collab::undoing(self, e.undoes.clone(), |v| v.shared_replay(steps, whole));
             let nothing = done.is_empty();
-            // Others may have added, deleted or moved slides since.
-            if let (true, Some(SStep::Slide { index, .. })) = (mixed, done.last()) {
-                (e.before.active, e.after.active) = (*index, *index);
+            // Others may have added, deleted or moved slides since: go to one it changed.
+            let sel = if undo { &mut e.before } else { &mut e.after };
+            let changed = |s: &SStep| match s {
+                SStep::Slide { index, .. } | SStep::Notes { index, .. } => Some(*index),
+                _ => None,
+            };
+            if mixed && !done.iter().filter_map(changed).any(|i| i == sel.active) {
+                sel.active = done.iter().rev().find_map(changed).unwrap_or(sel.active);
             }
             // What puts the slides back as they are now.
             if undo {
