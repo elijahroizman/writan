@@ -657,7 +657,7 @@ impl SheetsView {
         });
         let mut steps = self.write_filter(sheet, &f.home, el.as_ref(), None)?;
         f.el = el.unwrap_or_else(|| x("autoFilter"));
-        steps.extend(self.hide_rows(sheet, &f, &old));
+        steps.extend(self.hide_rows(sheet, &f, &old, self.filter_rows(sheet, &f)));
         // Writan doesn't work out the functions that read only what a filter shows.
         if self.has_formulas && steps.iter().any(|s| matches!(s, CStep::RowOrigin { .. })) && self.reads_visible_rows() {
             crate::excel_mut(&mut self.doc).recalc_on_open = true;
@@ -745,10 +745,10 @@ impl SheetsView {
         Ok(vec![CStep::SheetMeta { sheet, before_origin, after_origin, before_size: size, after_size: size }])
     }
 
-    /// Hides the rows filter `f` leaves out and shows the rest. `old` is what it filtered by
+    /// Hides those of `rows` filter `f` leaves out and shows the rest. `old` is what it filtered by
     /// before: a hidden row all of that would show was hidden by a column Writan can't work out,
     /// and stays hidden as long as that column is filtered.
-    fn hide_rows(&mut self, sheet: usize, f: &Found, old: &[(u32, Criterion)]) -> Vec<CStep> {
+    fn hide_rows(&mut self, sheet: usize, f: &Found, old: &[(u32, Criterion)], rows: std::ops::RangeInclusive<u32>) -> Vec<CStep> {
         let criteria = f.criteria();
         let unknown = |by: &[(u32, Criterion)]| by.iter().any(|(_, c)| matches!(c, Criterion::Other));
         // A table beside this one, or the sheet's own filter, can hide the same rows.
@@ -766,7 +766,7 @@ impl SheetsView {
             let mut cells = Reader::new(&self.doc, s);
             let mut all =
                 |row: u32, by: &[(u32, Criterion)]| by.iter().all(|(c, k)| k.passes(&cells.read(CellRef::new(row, *c))) != Some(false));
-            for row in self.filter_rows(sheet, f) {
+            for row in rows {
                 let hidden = s.rows.binary_search_by_key(&row, |r| r.index).is_ok_and(|i| is_hidden(&s.rows[i]));
                 let mut hide = !all(row, &criteria) || unknown(&criteria) && hidden && all(row, old);
                 for (_, by) in beside.iter().filter(|(r, _)| row > r.start.row && row <= r.end.row) {
@@ -781,25 +781,35 @@ impl SheetsView {
         changes.into_iter().map(|(row, hide)| set_hidden(s, sheet, row, hide)).collect()
     }
 
-    /// The filters of the sheet's tables that leave rows out.
-    pub(super) fn table_filters(&self, sheet: usize) -> Vec<Found> {
+    /// The sheet's filters that leave rows out.
+    pub(super) fn active_filters(&self, sheet: usize) -> Vec<Found> {
         let found = self.sheets().get(sheet).map_or_else(Vec::new, |s| find(&self.doc, s));
-        found.into_iter().filter(|f| f.home != Home::Sheet && !f.criteria().is_empty()).collect()
+        found.into_iter().filter(|f| !f.criteria().is_empty()).collect()
     }
 
-    /// After columns or rows went, and the tables' filters with them: shows the rows left out by
-    /// a table's column that's gone, or by a table that is. `moved` says where a range is now.
-    pub(super) fn release_rows(&mut self, sheet: usize, before: Vec<Found>, moved: impl Fn(Range) -> Option<Range>) {
+    /// After columns or rows went, and filters with them: shows the rows left out by a column
+    /// that's gone, or by a filter that is. [`Self::shift_filter`] did so for the sheet's own, but
+    /// before the tables beside it moved.
+    pub(super) fn release_rows(&mut self, sheet: usize, before: Vec<Found>, rows: bool, at: u32, n: i64) {
         for old in before {
             let now = self.found(sheet, |f| f.home == old.home);
-            if now.as_ref().is_some_and(|f| f.criteria().len() >= old.criteria().len()) {
-                continue;
+            if now.as_ref().is_none_or(|f| f.criteria().len() < old.criteria().len()) {
+                self.release(sheet, old, now, rows, at, n);
             }
-            // Without the table, its rows are still where its other cells were.
-            let range = moved(old.range).unwrap_or(old.range);
-            let f = now.unwrap_or(Found { home: old.home, el: x("autoFilter"), range, sort: None });
-            self.hide_rows(sheet, &f, &[]);
         }
+    }
+
+    /// Goes through the rows filter `old` did, wherever they are now that rows or columns went, with
+    /// what's left of it in `now`. Its header may be gone, so its range can't say which they are.
+    fn release(&mut self, sheet: usize, old: Found, now: Option<Found>, rows: bool, at: u32, n: i64) {
+        let (mut first, mut last) = (old.range.start.row.saturating_add(1), old.range.end.row);
+        if rows {
+            let Some(moved) = super::commands::shift_span(first, last, at, n, crate::MAX_ROWS) else { return };
+            (first, last) = moved;
+        }
+        let used = self.sheets().get(sheet).and_then(|s| s.rows.last()).map_or(0, |r| r.index);
+        let f = now.unwrap_or(Found { el: x("autoFilter"), sort: None, ..old });
+        self.hide_rows(sheet, &f, &[], first..=last.min(used));
     }
 
     /// After rows or columns went in or out: moves the sheet's own filter with its cells. One whose
@@ -827,11 +837,10 @@ impl SheetsView {
         }
         s.origin = Origin::new(root);
         let now = self.found(sheet, |f| f.home == Home::Sheet);
-        let lost = now.as_ref().is_none_or(|f| f.criteria().len() < old.criteria().len());
-        if let (true, Some(range)) = (lost, new) {
-            let f = now.unwrap_or(Found { home: Home::Sheet, el: x("autoFilter"), range, sort: None });
-            let _ = self.write_filter(sheet, &Home::Sheet, (!headless && f.el.attr("ref").is_some()).then_some(&f.el), None);
-            self.hide_rows(sheet, &f, &[]);
+        let lost = now.as_ref().map_or(0, |f| f.criteria().len()) < old.criteria().len();
+        if lost {
+            let _ = self.write_filter(sheet, &Home::Sheet, now.as_ref().map(|f| &f.el), None);
+            self.release(sheet, old, now, rows, at, n);
         }
     }
 }
@@ -1062,6 +1071,56 @@ mod tests {
         assert_eq!((v.grid(0).filters.len(), shown(&mut v).len()), (0, 8));
         v.undo();
         assert_eq!(shown(&mut v), [1, 2, 3, 4, 6, 7]);
+    }
+
+    #[test]
+    fn a_filter_that_goes_shows_every_row_it_hid() {
+        // One in a table, and one of the sheet's own.
+        for table in [true, false] {
+            let mut v = SheetsView::blank(Kind::Sheets);
+            v.paste(0, range("C3"), "Name\tPick\tN\na\tyes\t1\nb\tno\t2\nc\tyes\t3\nd\tno\t4\ne\tyes\t5", None);
+            v.set_input(0, at("A12"), "end");
+            if table {
+                v.create_table(0, range("C3:E8")).unwrap();
+            } else {
+                v.toggle_filter(0, range("C3:E8")).unwrap();
+            }
+            v.set_filter(0, at("D3"), &off(&["yes"]), None).unwrap();
+            let filtered = [1, 2, 3, 5, 7, 9, 10, 11, 12];
+            assert_eq!(shown(&mut v), filtered);
+            // Its header row, with and without the row above, and then every column of it.
+            for (rows, at, n) in [(true, 2, -1), (true, 1, -2), (false, 2, -3)] {
+                if rows {
+                    v.shift_rows(0, at, n)
+                } else {
+                    v.shift_cols(0, at, n)
+                }
+                let left = if rows { 12 + n as i32 } else { 12 };
+                assert_eq!((v.grid(0).filters.len(), shown(&mut v)), (0, (1..=left as u32).collect()), "{table} {rows} {at}");
+                assert!(!part(&mut v, "xl/worksheets/sheet1.xml").contains("filterMode"));
+                v.undo();
+                assert_eq!((v.grid(0).filters[0].active.clone(), shown(&mut v)), (vec![3], filtered.to_vec()));
+            }
+            // With all its rows gone, what's hidden under it was hidden by hand.
+            set_hidden(&mut v.sheets_mut()[0], 0, 9, true);
+            v.shift_rows(0, 2, -6);
+            assert_eq!(shown(&mut v), [1, 2, 3, 5, 6], "{table}");
+        }
+        // One that hid nothing leaves what's hidden by hand.
+        let mut v = list();
+        v.set_input(0, at("E6"), "end");
+        set_hidden(&mut v.sheets_mut()[0], 0, 3, true);
+        v.shift_cols(0, 0, -3);
+        assert_eq!((v.grid(0).filters.len(), shown(&mut v)), (0, vec![1, 2, 3, 5, 6]));
+        // A filtered table beside it goes on hiding its own rows.
+        let mut v = list();
+        v.paste(0, range("E1"), "A\tB\n1\tx\n2\ty\n3\tz\n4\tx\n5\tx", None);
+        v.create_table(0, range("E1:F6")).unwrap();
+        v.set_filter(0, at("A1"), &off(&["South"]), None).unwrap();
+        v.set_filter(0, at("F1"), &off(&["z"]), None).unwrap();
+        assert_eq!(shown(&mut v), [1, 2, 5, 6]);
+        v.shift_cols(0, 0, -3);
+        assert_eq!(shown(&mut v), [1, 2, 3, 5, 6]);
     }
 
     #[test]
