@@ -88,9 +88,11 @@ function installPerfProbe() {
       const tasks = longTasks.filter((t) => t.start + t.duration >= markAt)
       const gaps = rafGaps.filter((g) => g.at >= markAt)
       let totalMs = 0
+      let pastMs = 0
       let maxMs = 0
       for (const t of tasks) {
         totalMs += t.duration
+        pastMs += Math.max(0, t.duration - 50)
         if (t.duration > maxMs) maxMs = t.duration
       }
       let rafMaxGapMs = 0
@@ -101,6 +103,10 @@ function installPerfProbe() {
         longTaskCount: longTaskSupported ? tasks.length : null,
         longTaskTotalMs: longTaskSupported ? round1(totalMs) : null,
         longTaskMaxMs: longTaskSupported ? round1(maxMs) : null,
+        // Tasks under 50 ms aren't reported, so one going from 49 to 51 ms adds 51 to the figures
+        // above. These count only the time past 50 ms, so it adds 1.
+        longTaskTotalPast50Ms: longTaskSupported ? round1(pastMs) : null,
+        longTaskMaxPast50Ms: longTaskSupported ? round1(Math.max(0, maxMs - 50)) : null,
         rafMaxGapMs: round1(rafMaxGapMs),
         longTaskSupported,
       }
@@ -124,6 +130,8 @@ function summarizeMainThread(phases) {
   let longTaskCount = 0
   let longTaskTotalMs = 0
   let longTaskMaxMs = 0
+  let longTaskTotalPast50Ms = 0
+  let longTaskMaxPast50Ms = 0
   let rafMaxGapMs = 0
   let longTaskSupported = false
   for (const p of Object.values(phases)) {
@@ -131,6 +139,8 @@ function summarizeMainThread(phases) {
     longTaskCount += p.longTaskCount ?? 0
     longTaskTotalMs += p.longTaskTotalMs ?? 0
     if ((p.longTaskMaxMs ?? 0) > longTaskMaxMs) longTaskMaxMs = p.longTaskMaxMs
+    longTaskTotalPast50Ms += p.longTaskTotalPast50Ms ?? 0
+    longTaskMaxPast50Ms = Math.max(longTaskMaxPast50Ms, p.longTaskMaxPast50Ms ?? 0)
     if ((p.rafMaxGapMs ?? 0) > rafMaxGapMs) rafMaxGapMs = p.rafMaxGapMs
     if (p.longTaskSupported) longTaskSupported = true
   }
@@ -140,6 +150,8 @@ function summarizeMainThread(phases) {
       longTaskCount: longTaskSupported ? longTaskCount : null,
       longTaskTotalMs: longTaskSupported ? round1(longTaskTotalMs) : null,
       longTaskMaxMs: longTaskSupported ? round1(longTaskMaxMs) : null,
+      longTaskTotalPast50Ms: longTaskSupported ? round1(longTaskTotalPast50Ms) : null,
+      longTaskMaxPast50Ms: longTaskSupported ? round1(longTaskMaxPast50Ms) : null,
       rafMaxGapMs: round1(rafMaxGapMs),
       longTaskSupported,
     },

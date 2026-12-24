@@ -96,3 +96,20 @@ test('stopping early doesn’t change whether a new one is missing either', () =
     assert.deepEqual(failing(take(done)), failing(take(8)), plan.join())
   }
 })
+
+// The browser reports a task only from 50 ms, so the longest task is 0 below that. As in
+// perf-compare.mjs, its floors apply to the time past 50 ms.
+const longest = { key: 'max', floorKey: 'past', unit: 'ms', ratio: 1.25, floor: 25, subtleRatio: 1.125, subtleFloor: 12.5 }
+const task = (ms) => (ms < 50 ? { max: 0, past: 0 } : { max: ms, past: ms - 50 })
+const tasks = (main, here) => compare({ ...both(task(main), task(here), 8), metrics: [longest] })[0]
+
+test('a task going from just under 50 ms to just over it isn’t worse, and a much longer one is', () => {
+  assert.equal(tasks(49, 51).worse, false)
+  assert.equal(tasks(49, 51).suspect, false)
+  assert.equal(tasks(49, 80).worse, true)
+  assert.equal(tasks(49, 65).subtleWorse, true)
+  // Past 50 ms on both sides, the ratio is still of the whole task.
+  assert.equal(tasks(120, 146).worsePairs, 0)
+  assert.equal(tasks(120, 155).worsePairs, 8)
+  assert.equal(compare({ ...both({ max: 0 }, { max: 90 }), metrics: [longest] })[0].missing, true, 'no figure for the floor')
+})
