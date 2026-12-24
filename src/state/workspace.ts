@@ -1368,7 +1368,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         } catch (err) {
           serverHooks.failed(first.path, err)
           if (opts?.quiet) throw err
-          await platform.showError(saveError(err), `Couldn’t save “${first.title}”`)
+          await platform.showError(saveError(err), `Couldn’t save “${first.title}”`, opts?.unasked)
           return false
         }
       })()

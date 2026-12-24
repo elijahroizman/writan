@@ -482,11 +482,13 @@ const kinds = [
   { name: 'Word', path: DOCX, bytes: docx, type: typeDocx },
 ]
 /** About keys, and edits that are saved, moved or discarded while they're being stored. server-unsaved-races.mjs runs these, since all together would take longer than a browser test may in CI. */
-const RACES = ['keys', 'stale', 'moved', 'unread', 'rounds', 'discard', 'stuck', 'pdf', 'pdf-comments', 'part', 'elsewhere', 'reload', 'cell', 'field']
+const RACES = ['keys', 'stale', 'moved', 'unread', 'rounds', 'discard', 'stuck', 'elsewhere']
+/** About what only some kinds of document have. server-unsaved-kinds.mjs runs these, for the same reason. */
+const KINDS = ['pdf', 'pdf-comments', 'part', 'reload', 'cell', 'field']
 /** Runs the parts named on the command line, or all but those. */
-const wanted = process.argv.includes('--races') ? RACES : process.argv.slice(2)
+const wanted = process.argv.includes('--races') ? RACES : process.argv.includes('--kinds') ? KINDS : process.argv.slice(2)
 async function part(name, run) {
-  if (wanted.length ? !wanted.includes(name) : RACES.includes(name)) return
+  if (wanted.length ? !wanted.includes(name) : [...RACES, ...KINDS].includes(name)) return
   await clean()
   try {
     await run()
