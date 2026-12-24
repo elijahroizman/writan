@@ -22,6 +22,9 @@ pub struct PdfPageInput {
     pub items: Vec<PaintItemInput>,
     #[serde(default)]
     pub svgs: Vec<SvgOverlayInput>,
+    /// What's drawn over the SVGs.
+    #[serde(default)]
+    pub front: Vec<PaintItemInput>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

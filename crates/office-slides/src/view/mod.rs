@@ -43,7 +43,7 @@ use serde::Serialize;
 use crate::Decks;
 pub use chart::data::ChartInfo;
 pub use commands::{LinkedCell, RangeBoxes, TextOverlay, TextPatch, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
-pub use draw::{paint_chart, paint_diagram, paint_shape, Boxed, ShapeArt};
+pub use draw::{paint_chart, paint_diagram, paint_drawing, paint_shape, Boxed, ShapeArt};
 pub use elements::{Element, SlideInfo};
 pub use graphics::Graphics;
 pub use math::paint_equation;

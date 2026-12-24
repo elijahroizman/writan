@@ -9,6 +9,7 @@ publish.workspace = true
 office-core.workspace = true
 serde.workspace = true
 office-engine.workspace = true
+office-slides.workspace = true
 # Numbers go through JSON when copied and shared, and have to come back exactly.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 

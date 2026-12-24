@@ -193,26 +193,44 @@ function PinnedCells({ engine, sheet, g, z, dark, end, view }: { engine: SheetsE
 
 const MemoChartSvg = memo(ChartSvg)
 
+/** The pictures, shapes and controls over the charts, or the ones under them. */
 const GridPictures = memo(function GridPictures({
   pictures,
+  front,
   engine,
   z,
+  dark,
 }: {
   pictures: readonly PictureView[]
+  front: boolean
   engine: SheetsEngine
   z: number
+  dark: Dark
 }) {
-  useEngineSelector(engine, (e) => (pictures.length ? e.mediaVersion : 0), 0)
-  if (!pictures.length) return null
   return (
     <>
       {pictures.map((p, i) => {
+        if (p.front !== front) return null
+        if (!p.media) {
+          if (!p.html) return null
+          return (
+            <div
+              key={`pic${i}`}
+              className={`sg-shape ${front ? 'sg-front' : ''}`}
+              role="img"
+              aria-label={p.name ?? 'Shape'}
+              style={{ left: p.x * z, top: p.y * z, width: p.w, height: p.h, transform: `scale(${z})` }}
+              // The engine's escaped markup, as the cells are.
+              dangerouslySetInnerHTML={{ __html: darkHtml(p.html, dark, 'ink') }}
+            />
+          )
+        }
         const src = engine.media.url(p.media)
         const [l, t, r, b] = p.crop ?? [0, 0, 0, 0]
         const iw = p.w / Math.max(0.01, 1 - l - r)
         const ih = p.h / Math.max(0.01, 1 - t - b)
         return (
-          <div key={`pic${i}`} className="sg-picture" role="img" aria-label={p.name ?? 'Picture'} style={{ left: p.x * z, top: p.y * z, width: p.w * z, height: p.h * z }}>
+          <div key={`pic${i}`} className={`sg-picture ${front ? 'sg-front' : ''}`} role="img" aria-label={p.name ?? 'Picture'} style={{ left: p.x * z, top: p.y * z, width: p.w * z, height: p.h * z }}>
             {src && <img src={src} alt="" draggable={false} style={{ left: -l * iw * z, top: -t * ih * z, width: iw * z, height: ih * z }} />}
           </div>
         )
@@ -272,6 +290,8 @@ export const Grid = memo(function Grid({
       sheet: e.state.sheet,
       revision: e.revision,
       gridRevision: e.gridRevision,
+      // Pictures and the shapes' code arrive later.
+      mediaVersion: e.mediaVersion,
       anchor: e.state.anchor,
       focus: e.state.focus,
       validation: e.cell?.validation ?? null,
@@ -928,6 +948,8 @@ export const Grid = memo(function Grid({
   const partOf = (r: number, c: number): Part => `${r < pinR ? 'top' : ''}${c < pinC ? 'left' : ''}`
   const reaches = (b: { x: number; y: number }, part: Part) => (!part.includes('top') || b.y * z < pinH) && (!part.includes('left') || b.x * z < pinW)
   const pictures = engine.picturesOf(sheet)
+  const picturesIn = (part: Part, front: boolean) =>
+    pictures.some((p) => p.front === front && (!part || reaches(p, part))) && <GridPictures pictures={pictures} front={front} engine={engine} z={z} dark={dark} />
   const filterButtons = (view: CellRange) =>
     onFilter &&
     filters.map((f) => {
@@ -999,7 +1021,7 @@ export const Grid = memo(function Grid({
           } as React.CSSProperties}
         />
       ))}
-      {(!part || pictures.some((p) => reaches(p, part))) && <GridPictures pictures={pictures} engine={engine} z={z} />}
+      {picturesIn(part, false)}
       {charts.map((c, i) => {
         const box = chartDrag?.index === i ? chartDrag.box : c
         if (!reaches(box, part)) return null
@@ -1036,6 +1058,7 @@ export const Grid = memo(function Grid({
           </div>
         )
       })}
+      {picturesIn(part, true)}
       {resize && (
         <div
           className="sg-resize-guide"

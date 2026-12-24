@@ -4,9 +4,9 @@
 // modules. Each loads on demand. The wasm-bindgen CLI version must match the pin in
 // crates/Cargo.toml.
 //
-// Word's module is in two files: drawing that only some documents need is in
-// office_word_on_demand.wasm, which loads when such a document opens (src/engine/onDemand.ts,
-// crates/office-word/src/view/on_demand.rs).
+// Word's and Excel's modules are each in two files: drawing that only some documents need is in
+// office_word_on_demand.wasm and office_sheets_on_demand.wasm, which load when such a document opens
+// (src/engine/onDemand.ts, crates/office-word/src/view/on_demand.rs and office-sheets').
 //
 // Pass --fast (or WRITAN_WASM_PROFILE=wasm-fast) to use the `wasm-fast` profile for local dev and
 // non-perf CI checks. Production builds default to full fat-LTO `release`.
@@ -271,12 +271,12 @@ async function build(staleJobs, workspaceJobs = staleJobs, cargoArgs = []) {
 
 // What each Office module is made of: the shared crates, and its format's. office-word draws
 // SmartArt diagrams with office-slides' code, so the Word module is built from it too. Word and
-// slides draw equations with office-math, which the math module (Markdown's equations and the
-// equation editor) is built from on its own.
+// slides draw equations with office-math, and Excel draws a sheet's shapes with office-slides' code. The math module (Markdown's equations and the equation
+// editor) is built from office-math on its own.
 const sharedCrates = ['office-core', 'office-engine', 'office-wasm']
 const word = ['office-math', 'office-slides', 'office-word', 'office-word-wasm']
 const slides = ['office-math', 'office-slides', 'office-slides-wasm']
-const sheets = ['office-sheets', 'office-sheets-wasm']
+const sheets = ['office-math', 'office-slides', 'office-sheets', 'office-sheets-wasm']
 const convert = ['office-sheets', 'office-slides', 'office-word', 'office-convert-wasm']
 // The reset function lets src/engine/load.ts drop an editor's module's memory once no document of
 // its format uses it, and start a fresh instance from the compiled code. The conversion worker
@@ -295,13 +295,20 @@ const wordSplit = {
     'office-math/src/symbols.dat', 'office-math/src/text_symbols.dat', 'office-math/src/colors.dat',
   ].map((file) => join(crates, file)),
 }
+const sheetsSplit = {
+  output: 'office_sheets_on_demand.wasm',
+  source: join(crates, 'office-sheets/src/view/on_demand.rs'),
+  entries: 'office_sheets::view::on_demand::split::',
+  moved: ['office_slides::view::draw::', 'office_slides::view::chart::', 'office_sheets::view::controls::', 'office_math::layout::', 'office_engine::geometry::preset', 'office_engine::geometry::read_table', 'office_engine::geometry::Definition>::'],
+  data: [join(crates, 'office-engine/src/geometry/presets.dat')],
+}
 // Built on its own, as small as it can be in office-slides: what that draws in Word, it mostly draws
 // once, so compiling it takes the browser longer than running it. PowerPoint's module stays quick.
 const wordJobs = [makeJob('office-word-wasm', 'src/engine/wasm', [...sharedCrates, ...word], reset, { split: wordSplit })]
 const wordArgs = profile === 'release' ? ['--config', 'profile.release.package.office-slides.opt-level="z"'] : []
 const officeJobs = [
   makeJob('office-slides-wasm', 'src/engine/wasm', [...sharedCrates, ...slides], reset),
-  makeJob('office-sheets-wasm', 'src/engine/wasm', [...sharedCrates, ...sheets], reset),
+  makeJob('office-sheets-wasm', 'src/engine/wasm', [...sharedCrates, ...sheets], reset, { split: sheetsSplit }),
   makeJob('office-convert-wasm', 'src/engine/wasm', [...sharedCrates, ...convert], []),
   makeJob('office-ppt-wasm', 'src/engine/ppt/wasm', ['office-ppt-wasm'], []),
   makeJob('office-images-wasm', 'src/lib/images/wasm', ['office-images-wasm'], reset),

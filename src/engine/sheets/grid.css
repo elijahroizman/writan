@@ -215,7 +215,8 @@
   border-color: var(--page);
 }
 
-.sg-cells {
+.sg-cells,
+.sg-shape {
   position: absolute;
   left: 0;
   top: 0;
@@ -224,19 +225,24 @@
 }
 
 .sg-cells > *,
-.sg-cells .gr > * {
+.sg-cells .gr > *,
+.sg-shape > *,
+.sg-shape .gr > * {
   position: absolute;
 }
 
-.sg-cells .gr.clip {
+.sg-cells .gr.clip,
+.sg-shape .gr.clip {
   overflow: hidden;
 }
 
-.sg-cells svg.pa {
+.sg-cells svg.pa,
+.sg-shape svg.pa {
   overflow: visible;
 }
 
-.sg-cells span {
+.sg-cells span,
+.sg-shape span {
   white-space: pre;
   /* As wide as the engine measured it, as in word/pages.css: a number shrunk to fit its cell mustn't
      lose its last digit. */
@@ -445,6 +451,24 @@
   color: #bdbdbd;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Over the charts, which come before them. */
+.sg-front {
+  z-index: 1;
+}
+/* As on a slide (slides.css). */
+.sg-shape span {
+  font-kerning: normal;
+}
+
+.sg-shape .im {
+  overflow: hidden;
+}
+
+.sg-shape .im img {
+  position: absolute;
+  max-width: none;
 }
 
 .sg-picture {

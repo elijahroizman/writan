@@ -22,6 +22,7 @@ pub mod history;
 pub mod html;
 pub mod measure;
 pub mod merge;
+pub mod on_demand;
 pub mod para;
 pub mod pos;
 pub mod style;

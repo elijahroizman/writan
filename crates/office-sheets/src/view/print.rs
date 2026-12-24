@@ -124,7 +124,11 @@ impl SheetsView {
         for t in &grid.tables {
             reach(t.range.end);
         }
-        let boxes = s.charts.iter().map(|c| grid.chart_box(c)).chain(s.pictures.iter().map(|p| grid.chart_rect(&p.anchor)));
+        let boxes = s
+            .charts
+            .iter()
+            .map(|c| grid.chart_box(c))
+            .chain(s.pictures.iter().map(|p| grid.chart_rect(&super::charts::picture_anchor(s, p))));
         for (x, y, w, h) in boxes {
             reach(CellRef::new(grid.row_at(y + h - 1.0), grid.col_at(x + w - 1.0)));
         }

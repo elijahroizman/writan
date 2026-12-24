@@ -98,6 +98,7 @@ fn render_document_to_pdf_with<KM: Borrow<str>, VM: AsRef<[u8]>, KF: Borrow<str>
             valid_coords([svg.x_px, svg.y_px, svg.w_px, svg.h_px])?;
             engine.draw_svg(&mut drawing, &svg.svg, [svg.x_px, svg.y_px, svg.w_px, svg.h_px], None)?;
         }
+        engine.draw_items(&mut drawing, &page.front, &input.styles, &specs, transform)?;
         engine.add_page(drawing)?;
     }
     engine.finish(&input.metadata)

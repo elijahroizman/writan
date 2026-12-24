@@ -1,0 +1,121 @@
+use office_core::formats::xlsx::chart::DRAWING_TYPE;
+use office_core::opc::Package;
+use office_engine::display::Item;
+use office_engine::measure::FixedMeasurer;
+
+use super::*;
+
+const NS: &str = r#"xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main""#;
+
+fn anchor(row: u32, inside: &str) -> String {
+    let at = |tag: &str, col: u32, row: u32| {
+        format!(
+            "<xdr:{tag}><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:{tag}>"
+        )
+    };
+    format!("<xdr:twoCellAnchor>{}{}{inside}<xdr:clientData/></xdr:twoCellAnchor>", at("from", 1, row), at("to", 3, row + 2))
+}
+
+fn sp(name: &str, props: &str, text: &str) -> String {
+    let body = format!("<xdr:txBody><a:bodyPr/><a:p><a:r><a:rPr sz=\"1100\"/><a:t>{text}</a:t></a:r></a:p></xdr:txBody>");
+    format!(
+        r#"<xdr:sp><xdr:nvSpPr>{name}<xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm {props}><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></xdr:spPr>{body}</xdr:sp>"#
+    )
+}
+
+/// A sheet with a control, a text box, a chart grouped with a label, and a turned shape, in that order.
+fn book() -> Vec<u8> {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    for row in 0..4 {
+        v.set_input(0, CellRef::new(row, 0), &format!("{}", row + 1));
+    }
+    v.add_chart(0, Range { start: CellRef::new(0, 0), end: CellRef::new(3, 0) }, office_core::model::ChartKind::Column).unwrap();
+    let mut pkg = Package::read(&v.save().unwrap()).unwrap();
+    let chart = String::from_utf8(pkg.part("xl/drawings/drawing1.xml").unwrap().to_vec()).unwrap();
+    let frame = &chart[chart.find("<xdr:graphicFrame").unwrap()..chart.find("</xdr:graphicFrame>").unwrap() + "</xdr:graphicFrame>".len()];
+    let control = r#"<xdr:cNvPr id="1025" name="Check Box 1" hidden="1"><a:extLst><a:ext uri="{63B3BB69-23CF-44E3-9099-C40C66FF867C}"><a14:compatExt spid="_x0000_s1025"/></a:ext></a:extLst></xdr:cNvPr>"#;
+    let named = |id: u32, name: &str| format!(r#"<xdr:cNvPr id="{id}" name="{name}"/>"#);
+    let label = sp(&named(4, "Label"), "", "On the chart");
+    let group = format!(
+        r#"<xdr:grpSp><xdr:nvGrpSpPr>{}<xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/><a:chOff x="0" y="0"/><a:chExt cx="100" cy="100"/></a:xfrm></xdr:grpSpPr>{}{}</xdr:grpSp>"#,
+        named(3, "Group"),
+        frame.replace(r#"<a:ext cx="0" cy="0"/>"#, r#"<a:ext cx="100" cy="100"/>"#),
+        label.replace(r#"<a:ext cx="0" cy="0"/>"#, r#"<a:ext cx="50" cy="50"/>"#),
+    );
+    let xml = format!(
+        r#"<xdr:wsDr {NS}><mc:AlternateContent><mc:Choice Requires="a14">{}</mc:Choice><mc:Fallback/></mc:AlternateContent>{}{}{}</xdr:wsDr>"#,
+        anchor(4, &sp(control, "", "Agree")),
+        anchor(6, &sp(&named(2, "TextBox 1"), "", "Hello there")),
+        anchor(8, &group),
+        anchor(12, &sp(&named(5, "Turned"), r#"rot="5400000""#, "Turned")),
+    );
+    pkg.put("xl/drawings/drawing1.xml", xml.into_bytes(), DRAWING_TYPE);
+    let vml = r##"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="c" o:spid="_x0000_s1025" type="#_x0000_t201" style="position:absolute;visibility:visible" filled="f"><v:textbox><div style="text-align:left"><font face="Tahoma" size="160" color="auto">Agree</font></div></v:textbox><x:ClientData ObjectType="Checkbox"><x:Anchor>
+    1, 0, 4, 0, 3, 0, 6, 0</x:Anchor><x:Checked>1</x:Checked></x:ClientData></v:shape></xml>"##;
+    pkg.put("xl/drawings/vmlDrawing1.vml", vml.as_bytes().to_vec(), "application/vnd.openxmlformats-officedocument.vmlDrawing");
+    pkg.relate("xl/worksheets/sheet1.xml", "vmlDrawing", "xl/drawings/vmlDrawing1.vml").unwrap();
+    pkg.to_bytes().unwrap()
+}
+
+fn texts(items: &[Item], out: &mut Vec<String>) {
+    for item in items {
+        match item {
+            Item::Text { text, .. } => out.push(text.clone()),
+            Item::Group { items, .. } => texts(items, out),
+            _ => {}
+        }
+    }
+}
+
+/// Each shape's first row and what it says, without spaces, as some of it wraps.
+fn shown(v: &mut SheetsView) -> Vec<(u32, String)> {
+    let places = v.pictures(0);
+    let shapes = v.paint_shapes(&mut FixedMeasurer::default(), 0);
+    assert_eq!(shapes.len(), places.len());
+    let grid = v.grid(0);
+    let say = |items: &[Item]| {
+        let mut out = Vec::new();
+        texts(items, &mut out);
+        out.concat().replace(' ', "")
+    };
+    shapes.iter().map(|(i, items)| (grid.row_at(places[*i].y + 0.5), say(items))).collect()
+}
+
+#[test]
+fn shapes_and_controls_show_and_move_with_their_cells() {
+    let bytes = book();
+    let mut v = SheetsView::open(&bytes, "shapes.xlsx").unwrap();
+    let at = |rows: [u32; 4]| {
+        let says = ["Hellothere", "Onthechart", "Turned", "Agree"];
+        rows.into_iter().zip(says).map(|(r, s)| (r, s.to_string())).collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&mut v), at([6, 8, 12, 4]));
+    let front: Vec<bool> = v.pictures(0).iter().map(|p| p.front).collect();
+    assert_eq!(front, [false, false, true, true], "what's drawn after a chart is over it");
+
+    // Nothing in the drawing is written again, or lost, when only a cell changes.
+    v.set_input(0, CellRef::new(0, 0), "9");
+    let drawing = |bytes: &[u8]| Package::read(bytes).unwrap().part("xl/drawings/drawing1.xml").unwrap().to_vec();
+    assert_eq!(drawing(&v.save().unwrap()), drawing(&bytes));
+
+    v.shift_rows(0, 5, 3);
+    assert_eq!(shown(&mut v), at([9, 11, 15, 4]));
+    v.shift_rows(0, 0, 1);
+    let moved = at([10, 12, 16, 5]);
+    assert_eq!(shown(&mut v), moved);
+    let saved = v.save().unwrap();
+    let mut back = SheetsView::open(&saved, "shapes.xlsx").unwrap();
+    assert_eq!(shown(&mut back), moved);
+    assert_eq!(back.sheets()[0].charts.len(), 1, "the control before the chart doesn't make it a second one");
+    let xml = String::from_utf8(drawing(&saved)).unwrap();
+    let hidden = &xml[..xml.find("compatExt").unwrap()];
+    assert!(hidden.contains("<xdr:row>5</xdr:row>"), "the control's place in the drawing moves too: {hidden}");
+
+    // The label goes along when its chart is moved.
+    let (x, y) = (back.charts(0)[0].x, back.charts(0)[0].y);
+    let was = back.pictures(0)[1].clone();
+    let c = back.charts(0)[0].clone();
+    back.move_chart(0, 0, x + 40.0, y + 60.0, c.w, c.h);
+    let now = &back.pictures(0)[1];
+    assert_eq!((now.x, now.y), (was.x + 40.0, was.y + 60.0));
+}
