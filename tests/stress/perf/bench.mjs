@@ -159,6 +159,15 @@ function summarizeMainThread(phases) {
 }
 
 const middle = (xs) => [...xs].sort((a, b) => a - b)[xs.length >> 1]
+/**
+ * How long keys took, given in the order they were typed. The first is on its own: the browser
+ * compiles the code that typing runs then, which takes from 2 to 8 ms in the same build. With 30
+ * keys it was nearly always the slowest, so it was the p99.
+ */
+const keyTimes = ([firstKeyMs, ...later]) => {
+  later.sort((a, b) => a - b)
+  return { medianKeyMs: middle(later), p90KeyMs: later[Math.floor(later.length * 0.9)], firstKeyMs }
+}
 const resetProbe = (page) => page.evaluate(() => window.__perfProbe?.reset())
 const finishProbe = (page) => page.evaluate(() => window.__perfProbe?.finish())
 /**
@@ -181,26 +190,38 @@ const wordPaintMs = async (page) => {
   await page.waitForFunction(() => window.__wordPaint.ms !== null, null, { timeout: 30000 })
   return page.evaluate(() => window.__wordPaint.ms)
 }
-/** Counts requests the PDF worker hasn't answered, and notes when it last answered one. */
+/**
+ * Counts requests the PDF worker hasn't answered, and notes when it last answered one, and the most
+ * thumbnails it drew while a page on screen waited to be.
+ */
 const watchPdfWorker = (page) =>
   page.evaluate(() => {
-    const pending = new Set()
+    // Each request's priority (src/editors/pdf/engine/protocol.ts), and the thumbnails drawn when it was sent.
+    const pending = new Map()
     let answeredAt = 0
+    let thumbnails = 0
+    let thumbnailsFirst = 0
     const post = Worker.prototype.postMessage
     Worker.prototype.postMessage = function (msg, ...rest) {
       if (msg && typeof msg === 'object' && typeof msg.method === 'string') {
-        pending.add(msg.id)
+        pending.set(msg.id, { drawing: msg.method === 'render' ? msg.priority : null, before: thumbnails })
         if (!this.__perfWatched) {
           this.__perfWatched = true
           this.addEventListener('message', (e) => {
-            if (pending.delete(e.data?.id)) answeredAt = performance.now()
+            const request = pending.get(e.data?.id)
+            if (!request) return
+            pending.delete(e.data.id)
+            answeredAt = performance.now()
+            if (request.drawing === null) return
+            if (request.drawing >= 50) thumbnails++
+            else if (request.drawing < 20) thumbnailsFirst = Math.max(thumbnailsFirst, thumbnails - request.before)
           })
         }
       }
       if (msg && typeof msg === 'object' && 'cancel' in msg) pending.delete(msg.cancel)
       return post.call(this, msg, ...rest)
     }
-    window.__pdfWorker = { answeredAt: () => answeredAt, idle: () => !pending.size && performance.now() - answeredAt > 200 }
+    window.__pdfWorker = { answeredAt: () => answeredAt, idle: () => !pending.size && performance.now() - answeredAt > 200, thumbnailsFirst: () => thumbnailsFirst }
   })
 const pdfWorkerIdle = (page) => page.waitForFunction(() => window.__pdfWorker.idle(), null, { timeout: 30000 })
 
@@ -841,7 +862,7 @@ try {
           runs.push(performance.now() - t)
           await nextTick()
         }
-        return runs.sort((a, b) => a - b)
+        return runs
       })
 
       // Wait for the debounce relocate from typing in the unrelated paragraph, then edit inside a
@@ -867,10 +888,8 @@ try {
         return shiftMs
       })
 
-      const runs = typingPhase.result
       return {
-        medianKeyMs: runs[Math.floor(runs.length / 2)],
-        p99KeyMs: runs[Math.min(runs.length - 1, Math.floor(runs.length * 0.99))],
+        keyRuns: typingPhase.result,
         relocateMs: relocatePhase.result,
         typingMT: typingPhase.mainThread,
         relocateMT: relocatePhase.mainThread,
@@ -909,7 +928,8 @@ try {
       }
     })
 
-    const { typingMT, relocateMT, ...editMetrics } = editStats
+    const { typingMT, relocateMT, keyRuns, ...others } = editStats
+    const editMetrics = { ...others, ...keyTimes(keyRuns) }
     const { saveMT, ...saveMetrics } = saveStats
     const mainThread = summarizeMainThread({ open: openMT, typing: typingMT, relocate: relocateMT, save: saveMT })
     console.log(JSON.stringify({ type, file, warm, appMs, firstPaintMs, commentsReadyMs, ...editMetrics, ...saveMetrics, mainThread, errors: logs, failures }, null, 2))
@@ -2060,50 +2080,43 @@ try {
       { timeout: 30000 },
     )
     const repeatSearchMs = performance.now() - tRepeatSearch
+    // Going to the match asks for the thumbnails around its page first, then for the page, which
+    // mustn't wait for all of them.
+    await page.waitForFunction(() => document.querySelector('.view[data-active="true"] .page[data-page-number="140"][data-loaded="true"] canvas.page-base'), null, { timeout: 15000 })
+    const thumbnailsFirst = await page.evaluate(() => window.__pdfWorker.thumbnailsFirst())
     const searchMT = await finishProbe(page)
 
-    const stats = await page.evaluate(async () => {
-      const probe = window.__perfProbe
-      const scroller = document.querySelector('.view[data-active="true"] .pdf-container')
-      const waitVisibleCanvas = async () => {
-        const view = scroller.getBoundingClientRect()
-        const ready = () =>
-          [...scroller.querySelectorAll('.page[data-loaded="true"]')].some((p) => {
+    // Jumps to a part of the document, and times until a page in view is drawn. What's left from
+    // before, such as thumbnails, would be drawn first in some runs, so it's done by then.
+    const jump = async (to) => {
+      await workerIdle()
+      return page.evaluate((to) => window.__perfProbe.measure(async () => {
+        const scroller = document.querySelector('.view[data-active="true"] .pdf-container')
+        const ready = () => {
+          const view = scroller.getBoundingClientRect()
+          return [...scroller.querySelectorAll('.page[data-loaded="true"]')].some((p) => {
             const r = p.getBoundingClientRect()
             return r.top < view.bottom && r.bottom > view.top && p.querySelector('canvas.page-base')
           })
-        const deadline = performance.now() + 10000
-        while (!ready() && performance.now() < deadline) await new Promise((r) => requestAnimationFrame(r))
-        return ready()
-      }
-      const scrollPhase = await probe.measure(async () => {
-        let scrollMidMs = null
-        let scrollEndMs = null
-        if (scroller) {
-          const tMid = performance.now()
-          scroller.scrollTop = scroller.scrollHeight * 0.5
-          if (scroller.scrollTop > 0 && (await waitVisibleCanvas())) scrollMidMs = performance.now() - tMid
-
-          const tEnd = performance.now()
-          scroller.scrollTop = scroller.scrollHeight * 0.95
-          if (await waitVisibleCanvas()) scrollEndMs = performance.now() - tEnd
         }
-        return { scrollMidMs, scrollEndMs }
-      })
-      return {
-        pages: document.querySelectorAll('.view[data-active="true"] .page').length,
-        loadedPages: document.querySelectorAll('.view[data-active="true"] .page[data-loaded="true"]').length,
-        canvasCount: document.querySelectorAll('.view[data-active="true"] canvas.page-base').length,
-        scrollMidMs: scrollPhase.result.scrollMidMs,
-        scrollEndMs: scrollPhase.result.scrollEndMs,
-        heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
-        scrollMT: scrollPhase.mainThread,
-      }
-    })
-    if (stats.scrollMidMs == null || stats.scrollEndMs == null) failures.push('the PDF did not scroll or draw visible pages')
-    const { scrollMT, ...rest } = stats
-    const mainThread = summarizeMainThread({ open: openMT, search: searchMT, scroll: scrollMT })
-    console.log(JSON.stringify({ type, file, warm, appMs, firstPaintMs, textReadyMs, searchMs, repeatSearchMs, ...rest, mainThread, errors: logs, failures }, null, 2))
+        const start = performance.now()
+        scroller.scrollTop = scroller.scrollHeight * to
+        while (!ready() && performance.now() - start < 10000) await new Promise((r) => requestAnimationFrame(r))
+        return scroller.scrollTop > 0 && ready() ? performance.now() - start : null
+      }), to)
+    }
+    const mid = await jump(0.5)
+    const end = await jump(0.95)
+    const stats = await page.evaluate(() => ({
+      pages: document.querySelectorAll('.view[data-active="true"] .page').length,
+      loadedPages: document.querySelectorAll('.view[data-active="true"] .page[data-loaded="true"]').length,
+      canvasCount: document.querySelectorAll('.view[data-active="true"] canvas.page-base').length,
+      heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
+    }))
+    const [scrollMidMs, scrollEndMs] = [mid.result, end.result]
+    if (scrollMidMs == null || scrollEndMs == null) failures.push('the PDF did not scroll or draw visible pages')
+    const mainThread = summarizeMainThread({ open: openMT, search: searchMT, scrollMid: mid.mainThread, scrollEnd: end.mainThread })
+    console.log(JSON.stringify({ type, file, warm, appMs, firstPaintMs, textReadyMs, searchMs, repeatSearchMs, thumbnailsFirst, scrollMidMs, scrollEndMs, ...stats, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
   } else if (type === 'pdf-edit') {
     // Search, highlight a match, save the annotated PDF, and export a flattened copy.
@@ -3184,7 +3197,7 @@ try {
           if (commit) edits.push((await commit) - t)
           await nextTick()
         }
-        return runs.sort((a, b) => a - b)
+        return runs
       })
       // Move past the buffer on every step. Wait for a new order number near
       // the bottom of the viewport before starting the next scroll.
@@ -3210,7 +3223,6 @@ try {
         return box.scrollTop > 0 ? performance.now() - t : null
       })
       const savePhase = await probe.measure(() => e.save())
-      const runs = typingPhase.result
       return {
         ...(excel && {
           editPaintMs: edits.sort((a, b) => a - b)[Math.floor(edits.length / 2)],
@@ -3218,9 +3230,7 @@ try {
         }),
         rows: g.info.rows,
         cols: g.info.cols,
-        medianKeyMs: runs[Math.floor(runs.length / 2)],
-        p90KeyMs: runs[Math.floor(runs.length * 0.9)],
-        p99KeyMs: runs[Math.min(runs.length - 1, Math.floor(runs.length * 0.99))],
+        keyRuns: typingPhase.result,
         scrollMs: scrollPhase.result,
         saveMs: savePhase.ms,
         savedBytes: savePhase.result.byteLength,
@@ -3234,7 +3244,8 @@ try {
       }
     }, excel)
     if (stats.scrollMs == null) failures.push('the spreadsheet did not scroll')
-    const { phases, ...rest } = stats
+    const { phases, keyRuns, ...others } = stats
+    const rest = { ...others, ...keyTimes(keyRuns) }
     const mainThread = summarizeMainThread({ open: openMT, ...phases })
     budget('ready', readyMs, 'PERF_BUDGET_OPEN_MS')
     budget('first paint', firstPaintMs, 'PERF_BUDGET_PAINT_MS')
@@ -4149,7 +4160,7 @@ try {
           runs.push(performance.now() - t)
           await nextTick()
         }
-        return runs.sort((a, b) => a - b)
+        return runs
       })
 
       const pasteText = Array.from(
@@ -4179,12 +4190,9 @@ try {
       })
 
       const savePhase = await probe.measure(() => e.save())
-      const runs = typingPhase.result
       return {
         pages: e.state.page.total,
-        medianKeyMs: runs[Math.floor(runs.length / 2)],
-        p90KeyMs: runs[Math.floor(runs.length * 0.9)],
-        p99KeyMs: runs[Math.min(runs.length - 1, Math.floor(runs.length * 0.99))],
+        keyRuns: typingPhase.result,
         pasteMs: pastePhase.ms,
         scrollMs: scrollPhase.result,
         saveMs: savePhase.ms,
@@ -4202,7 +4210,8 @@ try {
         },
       }
     })
-    const { phases, ...rest } = stats
+    const { phases, keyRuns, ...others } = stats
+    const rest = { ...others, ...keyTimes(keyRuns) }
     const mainThread = summarizeMainThread({ open: openMT, ...phases })
     budget('ready', readyMs, 'PERF_BUDGET_OPEN_MS')
     budget('first paint', firstPaintMs, 'PERF_BUDGET_PAINT_MS')
