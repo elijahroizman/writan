@@ -277,3 +277,10 @@
   gap: 12px;
   white-space: nowrap;
 }
+
+/* Spaced as .sidebar-scroll spaces what's in it. */
+.sheet-blocks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

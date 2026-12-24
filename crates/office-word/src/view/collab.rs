@@ -734,7 +734,7 @@ impl Shared for WordView {
         for by in others.iter().flat_map(Moved::of) {
             // Past what's made here after it, which has seen only those of the change before it.
             let by = was.iter_mut().fold(vec![by], |by, own| Moved::all_over(by, own, false));
-            self.history.past(by, |step, by, done| Some(Moved::all_over(by, step, done)));
+            self.history.past(by, |step, by, done| Some(Moved::all_over(by, step, done)), |sel, by| Moved::carry(sel, by));
         }
     }
 
@@ -1110,6 +1110,19 @@ impl Moved {
         out
     }
 
+    /// Moves a selection the history keeps past these blocks, to the same text.
+    fn carry(sel: &mut (StoryId, Selection), by: &[Moved]) {
+        for by in by.iter().filter(|by| by.story == sel.0) {
+            let level = by.container.len();
+            for p in [&mut sel.1.anchor, &mut sel.1.focus] {
+                let Some(at) = p.path.0.get(level).map(|at| i64::from(*at)).filter(|_| p.path.0.starts_with(&by.container)) else {
+                    continue;
+                };
+                p.path.0[level] = if by.n > 0 && at >= by.at { at + by.n } else { at.min(by.at.max(at + by.n)) } as u32;
+            }
+        }
+    }
+
     /// [`Self::over`] for several, one after another.
     fn all_over(by: Vec<Moved>, step: &mut WStep, done: bool) -> Vec<Moved> {
         let mut out: Vec<Moved> = Vec::new();
@@ -1358,6 +1371,29 @@ mod tests {
 
     fn caret(v: &mut WordView, block: u32, offset: u32) {
         v.set_selection(Selection::caret(Pos::new(Path::top(block), offset)));
+    }
+
+    #[test]
+    fn undo_puts_the_caret_where_the_text_is_now() {
+        let mut room = Room::new(&["one", "two", "three", "four"], 2);
+        caret(&mut room.views[1], 2, 5);
+        room.views[1].insert_text(" more");
+        room.sync();
+        // Someone takes a paragraph out above it, then adds two.
+        room.views[0].set_selection(Selection { anchor: Pos::new(Path::top(0), 3), focus: Pos::new(Path::top(1), 3) });
+        room.views[0].backspace(false);
+        room.sync();
+        assert!(room.views[1].undo());
+        assert_eq!(room.views[1].sel.focus, Pos::new(Path::top(1), 5));
+        room.sync();
+        caret(&mut room.views[0], 0, 0);
+        room.views[0].enter();
+        room.views[0].enter();
+        room.sync();
+        assert!(room.views[1].redo());
+        assert_eq!(room.views[1].sel.focus, Pos::new(Path::top(3), 10));
+        room.sync();
+        assert_eq!(room.agree(), ["", "", "one", "three more", "four"]);
     }
 
     #[test]
