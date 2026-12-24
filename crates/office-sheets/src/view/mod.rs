@@ -13,6 +13,7 @@ mod date_axis;
 mod encoding;
 mod fills;
 pub(crate) mod filter;
+mod follow;
 mod freeze;
 mod gridlines;
 pub mod history;
@@ -113,6 +114,9 @@ pub enum CStep {
     /// References in a sheet's charts that followed cells cut and pasted. One that no longer says what
     /// it did, since someone changed or deleted the chart, stays as it is.
     ChartRefs { sheet: usize, moves: Vec<charts::RefMove> },
+    /// Names, rules and links that followed cells cut and pasted. One that no longer says what it did stays
+    /// as it is, as with [`CStep::ChartRefs`].
+    Follow { names: Vec<follow::NameMove>, rules: Vec<follow::RuleMove>, whole: follow::Whole },
     /// The workbook's defined names, with the workbook XML they're saved in.
     Names {
         before: Box<(Vec<crate::DefinedName>, office_core::model::Origin)>,
@@ -233,6 +237,11 @@ impl Step for CStep {
                 }
                 CStep::Charts { before, after, .. } => (before.len() + after.len()) * 1024,
                 CStep::ChartRefs { moves, .. } => moves.iter().map(|m| 64 + m.from.capacity() + m.to.capacity()).sum(),
+                CStep::Follow { names, rules, .. } => {
+                    let text = |els: &[office_core::xml::Element]| els.iter().map(|e| e.to_xml_string().len() * 4).sum::<usize>();
+                    names.iter().map(|n| 64 + n.name.capacity() + n.from.capacity() + n.to.capacity()).sum::<usize>()
+                        + rules.iter().map(|r| 64 + text(&r.from) + text(&r.to)).sum::<usize>()
+                }
                 CStep::Names { before, after } => (before.0.len() + after.0.len()) * 128 + 256,
                 CStep::Results(results) => std::mem::size_of_val(results.as_slice()),
                 CStep::Part { name, before, after } => name.capacity() + before.capacity() + after.capacity(),
@@ -986,7 +995,7 @@ impl SheetsView {
                     self.has_formulas = true;
                 }
             }
-            CStep::Sheet { .. } | CStep::Book { .. } | CStep::Names { .. } | CStep::Part { .. } => {
+            CStep::Sheet { .. } | CStep::Book { .. } | CStep::Follow { .. } | CStep::Names { .. } | CStep::Part { .. } => {
                 self.has_formulas = true;
             }
             CStep::SheetMeta { .. }

@@ -258,8 +258,10 @@ fn read_sheet(pkg: &Package, part: &str, strings: &[Value], duplicate: &[bool], 
         part: Some(part.to_string()),
         origin: Origin::new(origin),
         read_as: Default::default(),
+        read_origin: Default::default(),
     };
     sheet.read_as = Fingerprint(Some(sheet.fingerprint()));
+    sheet.read_origin = sheet.origin.clone();
     Ok(sheet)
 }
 
