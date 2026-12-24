@@ -115,7 +115,7 @@ pub(crate) struct PageDrawing {
     annots: Vec<Ref>,
     /// From the page to this drawing: patterns are placed in the space of what they're drawn in.
     space: Matrix,
-    /// The gradient text is filled with.
+    /// What text is filled with, when that isn't a color.
     ink: Option<Ink>,
 }
 
@@ -130,7 +130,7 @@ enum Group {
     Mask,
 }
 
-/// A gradient as a pattern: its name, how solid it is, and what makes it more or less so along it.
+/// A gradient or a pattern of dots as a PDF pattern: its name, how solid it is, and what makes it more or less so along it.
 #[derive(Clone)]
 struct Ink {
     pattern: String,
@@ -604,7 +604,7 @@ impl<'a> Engine<'a> {
                         drawing.content.restore_state();
                     }
                 }
-                PaintItemInput::Group { x, y, w, h, rot, fh, fv, clip, path, sw, dash, alpha, tile, ink, items, .. } => {
+                PaintItemInput::Group { x, y, w, h, rot, fh, fv, clip, path, sw, dash, alpha, tile, ink, behind, items, .. } => {
                     valid_coords([*x, *y, *w, *h, rot.unwrap_or(0.)])?;
                     // The header/footer dimming group is editor chrome. Groups have no export opacity.
                     let local = Matrix::translate(x + w / 2., y + h / 2.)
@@ -618,10 +618,14 @@ impl<'a> Engine<'a> {
                     }
                     let inner = transform.then_local(local);
                     let outer = drawing.ink.clone();
-                    if let Some((css, _)) = ink {
+                    let dotted = path.as_ref().filter(|_| behind.is_some());
+                    if let (Some((front, past)), Some(d), Some(behind)) = (ink, dotted, behind) {
+                        let at = inner.then_local(Matrix::translate(*past, *past));
+                        drawing.ink = self.dotted_ink(drawing, d, [behind, front], tile.unwrap_or(0.), at)?;
+                    } else if let Some((css, _)) = ink {
                         drawing.ink = self.ink(drawing, css, [*w, *h], inner)?;
                     }
-                    match (path, sw.filter(|w| *w > 0.)) {
+                    match (path.as_ref().filter(|_| dotted.is_none()), sw.filter(|w| *w > 0.)) {
                         (Some(d), _) if tile.is_some_and(|t| t > 0.) => {
                             // Dots all over a box, in its color.
                             let size = tile.unwrap_or(1.);
@@ -717,6 +721,31 @@ impl<'a> Engine<'a> {
         Ok(Some(Ink { pattern, alpha: 1., mask }))
     }
 
+    /// A color with dots in another over it, repeated in squares `size` big from where `at` puts them, as
+    /// what fills text there.
+    fn dotted_ink(&mut self, page: &mut PageDrawing, d: &str, colors: [&str; 2], size: f64, at: Matrix) -> Result<Option<Ink>, String> {
+        let at = page.space.then_local(at);
+        let [Some(behind), Some(front)] = colors.map(Color::parse) else { return Ok(None) };
+        if !at.0.iter().chain([&size]).all(|&v| finite_f32(v)) || size <= 0. {
+            return Ok(None);
+        }
+        // What goes over the next squares hides the lines some viewers show between them, but would show
+        // twice there if it's see-through.
+        let over = |color: Color| if color.alpha() == 1. { size / 32. } else { 0. };
+        let mut square = PageDrawing::new(page.width, page.height)?;
+        square.content.save_state();
+        self.path_style(&mut square, Some(behind), None, 0., None);
+        rectangle(&mut square.content, [0., 0., size + over(behind), size + over(behind)]);
+        square.content.fill_nonzero().restore_state();
+        if front.alpha() > 0. {
+            let dots = self.dots(page, d, front, size)?;
+            square.content.x_object(Name(b"D"));
+            square.xobjects.insert(dots, "D".into());
+        }
+        let pattern = self.tiled(page, square, [size; 2], over(front), at)?;
+        Ok(Some(Ink { pattern, alpha: 1., mask: None }))
+    }
+
     /// How solid a gradient is along it, to mask what's drawn over `rect` with.
     fn gradient_mask(
         &mut self,
@@ -769,6 +798,16 @@ impl<'a> Engine<'a> {
         at: Matrix,
         rect: [f64; 4],
     ) -> Result<(), String> {
+        let name = self.tiled(page, tile, size, over, at)?;
+        page.content.save_state();
+        page.content.set_fill_color_space(ColorSpaceOperand::Pattern).set_fill_pattern(None, Name(name.as_bytes()));
+        rectangle(&mut page.content, rect);
+        page.content.fill_nonzero().restore_state();
+        Ok(())
+    }
+
+    /// `tile` as a pattern of the page's, and its name there.
+    fn tiled(&mut self, page: &mut PageDrawing, tile: PageDrawing, size: [f64; 2], over: f64, at: Matrix) -> Result<String, String> {
         let id = self.next.bump();
         let data = flate(&tile.content.finish())?;
         let [w, h] = size.map(|v| v as f32);
@@ -782,12 +821,8 @@ impl<'a> Engine<'a> {
         resources.finish();
         pattern.finish();
         let name = format!("Pa{}", id.get());
-        page.content.save_state();
-        page.content.set_fill_color_space(ColorSpaceOperand::Pattern).set_fill_pattern(None, Name(name.as_bytes()));
-        rectangle(&mut page.content, rect);
-        page.content.fill_nonzero().restore_state();
-        page.patterns.insert(id, name);
-        Ok(())
+        page.patterns.insert(id, name.clone());
+        Ok(name)
     }
 
     fn link(&mut self, page: &mut PageDrawing, transform: Matrix, [x, y, w, h]: [f64; 4], uri: &str) {

@@ -1226,6 +1226,12 @@ test('a pattern’s dots show on every theme’s dark page, in a fill light text
   assert.equal(black({ tile: 8 }), pattern(mapDots('#000000', '#ffffff', 'fill', DARK), mapCss('#ffffff', 'fill', DARK), { tile: 8 }))
   const line = (a, b) => itemsHtml([group({ line: true }, [rect(b), group({ tile: 8 }, [rect(a)])])], {}, () => undefined)
   assert.equal(darkHtml(line('#000000', '#ffffff'), DARK), line(mapDots('#000000', '#ffffff', 'ink', DARK), mapCss('#ffffff', 'ink', DARK)))
+  // Letters, as crates/office-slides/src/view/letters.rs draws them: the same colors as in a line.
+  const letters = (a, b) => itemsHtml([group({ tile: 8, ink: [a, 3], behind: b }, [{ t: 'text', x: 3, y: 9, w: 9, s: 0, text: 'a' }])], { prefix: 's', top: (_, y) => y, scale: () => 1 }, () => undefined)
+  assert.match(letters('#000000', '#ffffff'), /fill=%22%23ffffff%22 d=%22M0 0H8V8H0Z%22\/%3E%3Cpath fill=%22%23000000%22 d=%22M0 0H1V1H0Z%22\/%3E%3C\/svg%3E'\) 3px -3px\/8px 8px;-webkit-background-clip:text"/)
+  assert.equal(darkHtml(letters('#000000', '#ffffff'), DARK), letters(mapDots('#000000', '#ffffff', 'ink', DARK), mapCss('#ffffff', 'ink', DARK)))
+  const clear = 'rgba(0, 0, 255, 0.5)'
+  assert.equal(darkHtml(letters('#000000', clear), DARK), letters(mapDots('#000000', clear, 'ink', DARK), mapCss(clear, 'ink', DARK)))
   // Two shapes that aren't a pattern are mapped apart.
   assert.equal(black({}), pattern('#000000', mapCss('#ffffff', 'fill', DARK), {}))
 })
@@ -1255,6 +1261,7 @@ test('a gradient that fills a line is ink on a dark page, a shape’s is a fill'
       ] },
       { ...at, x: 2, w: 90, h: 40.5, tint: '#abcdef', blur: 1.78, alpha: 0.4, round: [0.67, 8.67, 6.67], m: [1.02, 0, 0, 1, 3, 4], items: [] },
       { ...at, w: 90, h: 40, ink: ['linear-gradient(90deg,#fff 10%,#000 90%)', 9], items: [{ t: 'text', x: 9, y: 29.1, w: 10, s: 1, text: 'ink' }] },
+      { ...at, w: 90, h: 40, ink: ['#f00', 9], behind: 'rgba(0, 0, 255, 0.5)', path: 'M0 0H1V1H0Z', tile: 32, items: [{ t: 'text', x: 12, y: 29.1, w: 10, s: 1, text: 'dots' }] },
       { ...at, path: 'M0 0H1V1H0Z', tile: 8, items: [] },
       { ...at, fade: [0, 0, 0.5, 0.35, 0], items: [] },
       { ...at, path: 'M0 0L9 9Z', soft: 8, items: [] },
