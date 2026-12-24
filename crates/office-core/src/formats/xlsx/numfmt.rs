@@ -43,6 +43,10 @@ pub fn builtin(id: u32) -> Option<&'static str> {
         38 => "#,##0 ;[Red](#,##0)",
         39 => "#,##0.00;(#,##0.00)",
         40 => "#,##0.00;[Red](#,##0.00)",
+        41 => "_(* #,##0_);_(* \\(#,##0\\);_(* \"-\"_);_(@_)",
+        42 => "_(\"$\"* #,##0_);_(\"$\"* \\(#,##0\\);_(\"$\"* \"-\"_);_(@_)",
+        43 => "_(* #,##0.00_);_(* \\(#,##0.00\\);_(* \"-\"??_);_(@_)",
+        44 => "_(\"$\"* #,##0.00_);_(\"$\"* \\(#,##0.00\\);_(\"$\"* \"-\"??_);_(@_)",
         45 => "mm:ss",
         46 => "[h]:mm:ss",
         47 => "mmss.0",
@@ -58,7 +62,30 @@ pub struct Formatted {
     pub text: String,
     /// A color the format asks for (`[Red]`), lowercase.
     pub color: Option<String>,
+    /// A character the format repeats to fill the cell (`*.`), and where in `text` it goes. The
+    /// text is without it, as only what draws the cell knows how many fit.
+    pub fill: Option<(usize, char)>,
 }
+
+impl Formatted {
+    fn plain(text: String) -> Formatted {
+        Formatted { text, color: None, fill: None }
+    }
+
+    /// Takes the [`FILL`] marks out of the text. Only a section's last repeat counts.
+    fn with_fill(mut self, tokens: &[Token]) -> Formatted {
+        let repeated = tokens.iter().rev().find_map(|t| if let Token::Fill(c) = t { Some(*c) } else { None });
+        if let Some((c, (before, after))) = repeated.zip(self.text.rsplit_once(FILL)) {
+            let before = before.replace(FILL, "");
+            self.fill = Some((before.len(), c));
+            self.text = before + after;
+        }
+        self
+    }
+}
+
+/// Where a repeated character goes, while the text is put together. No file has this one in it.
+const FILL: char = '\u{FFFF}';
 
 struct CachedSections {
     sections: Vec<Vec<Token>>,
@@ -89,7 +116,7 @@ fn cached_sections(code: &str) -> Rc<CachedSections> {
 
 /// Shows `value` the way format `code` says.
 pub fn format(value: &Value, code: &str, system: DateSystem) -> Formatted {
-    let plain = |text: String| Formatted { text, color: None };
+    let plain = Formatted::plain;
     match value {
         Value::Empty => plain(String::new()),
         Value::Bool(b) => plain(if *b { "TRUE" } else { "FALSE" }.into()),
@@ -105,7 +132,7 @@ pub fn format(value: &Value, code: &str, system: DateSystem) -> Formatted {
                 _ => None,
             };
             match section {
-                Some(tokens) => render_text(tokens, &text),
+                Some(tokens) => render_text(tokens, &text).with_fill(tokens),
                 None => plain(text),
             }
         }
@@ -136,18 +163,18 @@ pub fn has_calendar_date(code: &str, n: f64) -> bool {
 
 fn format_number_with(n: f64, code: &str, system: DateSystem) -> Formatted {
     if !n.is_finite() {
-        return Formatted { text: "#NUM!".into(), color: None };
+        return Formatted::plain("#NUM!".into());
     }
     if code.is_empty() || code.eq_ignore_ascii_case("General") {
-        return Formatted { text: general(n), color: None };
+        return Formatted::plain(general(n));
     }
     let parsed = cached_sections(code);
     if parsed.sections.is_empty() {
-        return Formatted { text: general(n), color: None };
+        return Formatted::plain(general(n));
     }
     let (tokens, value) = number_section(&parsed.sections, n);
     let mut out = if tokens.iter().any(|t| matches!(t, Token::General)) {
-        Formatted { text: general(value), color: None }
+        Formatted::plain(general(value))
     } else if tokens.iter().any(|t| matches!(t, Token::Text)) && !tokens.iter().any(|t| matches!(t, Token::Digit(_))) {
         // A text-only section (`@`) on a number shows the number itself.
         render_text(tokens, &general(value))
@@ -159,7 +186,7 @@ fn format_number_with(n: f64, code: &str, system: DateSystem) -> Formatted {
     if let Some(Token::Color(c)) = tokens.iter().find(|t| matches!(t, Token::Color(_))) {
         out.color = Some(c.clone());
     }
-    out
+    out.with_fill(tokens)
 }
 
 fn number_section(parsed: &[Vec<Token>], n: f64) -> (&[Token], f64) {
@@ -274,6 +301,8 @@ impl Condition {
 enum Token {
     General,
     Literal(String),
+    /// `*x`: x, as many times as fills the cell.
+    Fill(char),
     /// `0`, `#` or `?`.
     Digit(char),
     Point,
@@ -362,7 +391,7 @@ fn tokenize(section: &str) -> Vec<Token> {
                 }
                 continue;
             }
-            // `_x` leaves room as wide as x; a space is near enough. `*x` fills the cell; nothing here.
+            // `_x` leaves room as wide as x; a space is near enough.
             b'_' => {
                 lit(&mut out, " ");
                 i += 1;
@@ -374,6 +403,7 @@ fn tokenize(section: &str) -> Vec<Token> {
             b'*' => {
                 i += 1;
                 if let Some(ch) = section[i..].chars().next() {
+                    out.push(Token::Fill(ch));
                     i += ch.len_utf8();
                 }
                 continue;
@@ -512,11 +542,12 @@ fn render_text(tokens: &[Token], text: &str) -> Formatted {
         match t {
             Token::Text => out.push_str(text),
             Token::Literal(l) => out.push_str(l),
+            Token::Fill(_) => out.push(FILL),
             Token::Color(c) => color = Some(c.clone()),
             _ => {}
         }
     }
-    Formatted { text: out, color }
+    Formatted { text: out, color, fill: None }
 }
 
 fn render_number(tokens: &[Token], n: f64) -> Formatted {
@@ -527,11 +558,11 @@ fn render_number(tokens: &[Token], n: f64) -> Formatted {
         }
     }
     if !value.is_finite() {
-        return Formatted { text: "#NUM!".into(), color: None };
+        return Formatted::plain("#NUM!".into());
     }
     let split = tokens.iter().position(|t| matches!(t, Token::Point | Token::Exponent(_) | Token::Slash)).unwrap_or(tokens.len());
     if tokens.iter().any(|t| matches!(t, Token::Slash)) {
-        return Formatted { text: render_fraction(tokens, value, n < 0.0), color: None };
+        return Formatted::plain(render_fraction(tokens, value, n < 0.0));
     }
     let int_tokens = &tokens[..split];
     let is_digit = |t: Option<&Token>| matches!(t, Some(Token::Digit(_)));
@@ -574,7 +605,7 @@ fn render_number(tokens: &[Token], n: f64) -> Formatted {
             value /= 10f64.powi(exp);
         }
         if !value.is_finite() {
-            return Formatted { text: "#NUM!".into(), color: None };
+            return Formatted::plain("#NUM!".into());
         }
         // Rounding can carry the mantissa up a place: 9.996 as 0.00E+00 is 1.00E+01.
         let threshold = 10f64.powi(step.min(308));
@@ -611,6 +642,7 @@ fn render_number(tokens: &[Token], n: f64) -> Formatted {
                 place += 1;
             }
             Token::Literal(l) => int_out.push_str(l),
+            Token::Fill(_) => int_out.push(FILL),
             Token::Percent => int_out.push('%'),
             _ => {}
         }
@@ -650,6 +682,7 @@ fn render_number(tokens: &[Token], n: f64) -> Formatted {
                     d += 1;
                 }
                 Token::Literal(l) => out.push_str(l),
+                Token::Fill(_) => out.push(FILL),
                 Token::Percent => out.push('%'),
                 _ => {}
             }
@@ -668,12 +701,13 @@ fn render_number(tokens: &[Token], n: f64) -> Formatted {
         for t in &tokens[e + 1..] {
             match t {
                 Token::Literal(l) => out.push_str(l),
+                Token::Fill(_) => out.push(FILL),
                 Token::Percent => out.push('%'),
                 _ => {}
             }
         }
     }
-    Formatted { text: out, color: None }
+    Formatted::plain(out)
 }
 
 /// Round decimal ties away from zero, tolerating the representation error in values such
@@ -825,7 +859,7 @@ fn is_minute(tokens: &[Token], i: usize) -> bool {
 fn render_date(tokens: &[Token], n: f64, system: DateSystem) -> Formatted {
     if !n.is_finite() || n < 0.0 || from_serial(n, system).is_none() {
         // Excel fills the cell with #### for a date it can't show.
-        return Formatted { text: "#".repeat(8), color: None };
+        return Formatted::plain("#".repeat(8));
     }
     let twelve = tokens.iter().any(|t| matches!(t, Token::Date(d) if d == "AM/PM" || d.eq_ignore_ascii_case("a/p")));
     let has_sub = tokens.iter().any(|t| matches!(t, Token::SubSecond(_)));
@@ -843,7 +877,7 @@ fn render_date(tokens: &[Token], n: f64, system: DateSystem) -> Formatted {
     let sub_ticks = day_ticks % ticks_per_sec;
     let day_secs = (day_ticks / ticks_per_sec) as u32;
     let Some(mut dt) = from_serial(whole_days + day_carry as f64, system) else {
-        return Formatted { text: "#".repeat(8), color: None };
+        return Formatted::plain("#".repeat(8));
     };
     dt.hour = day_secs / 3600;
     dt.minute = (day_secs / 60) % 60;
@@ -864,6 +898,7 @@ fn render_date(tokens: &[Token], n: f64, system: DateSystem) -> Formatted {
     for (i, t) in tokens.iter().enumerate() {
         match t {
             Token::Literal(l) => out.push_str(l),
+            Token::Fill(_) => out.push(FILL),
             Token::Date(d) => match d.as_str() {
                 "AM/PM" => out.push_str(if dt.hour < 12 { "AM" } else { "PM" }),
                 "a/p" => out.push(if dt.hour < 12 { 'a' } else { 'p' }),
@@ -932,7 +967,7 @@ fn render_date(tokens: &[Token], n: f64, system: DateSystem) -> Formatted {
             _ => {}
         }
     }
-    Formatted { text: out, color: None }
+    Formatted::plain(out)
 }
 
 fn pad(v: u32, width: usize) -> String {
@@ -990,7 +1025,7 @@ mod tests {
         assert_eq!(f(5.0, "#,##0 ;(#,##0)"), "5 ");
         assert_eq!(f(0.0, "0;-0;\"zero\""), "zero");
         let red = format(&Value::Number(-3.0), "#,##0;[Red]-#,##0", DateSystem::From1900);
-        assert_eq!(red, Formatted { text: "-3".into(), color: Some("red".into()) });
+        assert_eq!(red, Formatted { text: "-3".into(), color: Some("red".into()), fill: None });
         assert_eq!(f(150.0, "[>100]\"big\";[<=100]\"small\""), "big");
         assert_eq!(f(50.0, "[>100]\"big\";[<=100]\"small\""), "small");
         assert_eq!(f(1234.5, "\"$\"#,##0.00_);\\(\"$\"#,##0.00\\)"), "$1,234.50 ");
@@ -1104,6 +1139,30 @@ mod tests {
         assert_eq!(t("abc", "\"Name: \"@"), "Name: abc");
         assert_eq!(t("abc", "0;0;0;\"[\"@\"]\""), "[abc]");
         assert_eq!(t("abc", "0.00"), "abc");
+    }
+
+    #[test]
+    fn repeated_characters() {
+        let shown = |value: Value, code: &str| {
+            let out = format(&value, code, DateSystem::From1900);
+            (out.text, out.fill)
+        };
+        let n = |n: f64, code: &str| shown(Value::Number(n), code);
+        assert_eq!(shown(Value::Text("Rent".into()), "@\" .\"*."), ("Rent .".into(), Some((6, '.'))));
+        assert_eq!(n(5.0, "$* 0.00"), ("$5.00".into(), Some((1, ' '))));
+        assert_eq!(n(-1234567.0, "$* #,##0"), ("-$1,234,567".into(), Some((2, ' '))));
+        assert_eq!(n(5.0, "0.0* \"kg\""), ("5.0kg".into(), Some((3, ' '))));
+        assert_eq!(n(46022.0, "yyyy*-mm"), ("202512".into(), Some((4, '-'))));
+        // Only the last one counts, and one the section doesn't have isn't there.
+        assert_eq!(n(5.0, "*x$*é0"), ("$5".into(), Some((1, 'é'))));
+        assert_eq!(n(-5.0, "$* 0;(0)"), ("(5)".into(), None));
+        assert_eq!(n(5.0, "\"*\"0\\*"), ("*5*".into(), None));
+        // Excel's own accounting formats.
+        let dollars = builtin(44).unwrap();
+        assert_eq!(n(1234.5, dollars), (" $1,234.50 ".into(), Some((2, ' '))));
+        assert_eq!(n(-1234.5, dollars), (" $(1,234.50)".into(), Some((2, ' '))));
+        assert_eq!(n(0.0, builtin(41).unwrap()), (" - ".into(), Some((1, ' '))));
+        assert_eq!(shown(Value::Text("n/a".into()), dollars), (" n/a ".into(), None));
     }
 
     #[test]
