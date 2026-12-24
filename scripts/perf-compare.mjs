@@ -156,6 +156,7 @@ const ALL_SCENARIOS = [
   { name: 'frozen header row and column', type: 'excel-xlsx', file: 'frozen-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('editPaintMs', 2), ms('scrollPaintMs', 10, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'accounting formats and dotted labels', type: 'excel-xlsx', file: 'accounting-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('editPaintMs', 2), ms('scrollPaintMs', 10, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'filtered workbook', type: 'xlsx', file: 'filtered-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: "others' rows in a shared, filtered workbook", type: 'xlsx-receive', weight: 2, metrics: [ms('rowMedianMs', 4), ms('shownRowsMs', 20), ...mt, ...mem] },
   { name: 'undo and redo a 20,000-row paste', type: 'xlsx-undo', weight: 2, metrics: [ms('pasteMs', 8), ms('undoMs', 5), ms('redoMs', 5), ...mt, ...mem] },
   { name: 'sort, filter, copy and paste a 5,000-row list', type: 'xlsx-list', weight: 2, metrics: [ms('sortMs', 10), ms('filterMs', 4), ms('selectMs', 2), ms('copyMs', 10), ms('pasteMs', 10), ms('columnFormatMs', 5), ...mt, ...mem] },
   { name: 'type beside charts of a 5,000-row list', type: 'xlsx-charts', weight: 2, metrics: [ms('editMs', 3), ms('filteredEditMs', 3), ...mt, ...mem] },
