@@ -1,12 +1,15 @@
 //! Charts in the view: what each one shows (worked out from the cells now), where it sits in
 //! grid pixels, and the commands that make, change, move and delete them.
 
+use std::collections::HashMap;
+
 use office_core::drawing::Theme;
 use office_core::model::{
     make_ref, parse_ref, ref_cells, ref_numbers, AnchorPoint, Chart, ChartAnchor, ChartGrouping, ChartKind, ChartLook, ChartSeries,
     GroupLook, Ink, LegendPosition, Range, SeriesLook, Sheet, Value,
 };
 use office_core::model::{CellRef, SheetCell};
+use office_core::xml::{ns, Element};
 use serde::{Deserialize, Serialize};
 
 use super::date_axis::{self, DatePlaces};
@@ -65,6 +68,9 @@ pub struct SeriesView {
     pub values: Vec<Option<f64>>,
     /// A scatter chart's x values.
     pub x: Option<Vec<Option<f64>>>,
+    /// All its cells are in hidden rows or columns, so it isn't drawn.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
     /// How the file draws it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub look: Option<SeriesInk>,
@@ -195,6 +201,43 @@ fn dates_shown(look: &ChartLook, dates: &[Option<f64>], system: DateSystem) -> O
     let inside = |d: &Option<f64>| d.is_none_or(|d| x.min.is_none_or(|m| at(d) >= at(m)) && x.max.is_none_or(|m| at(d) <= at(m)));
     let shown: Vec<bool> = dates.iter().map(inside).collect();
     (shown.contains(&false) && shown.contains(&true)).then_some(shown)
+}
+
+/// A sheet's hidden rows, in order, and its hidden columns, from one to another.
+type HiddenLines = (Vec<u32>, Vec<(u32, u32)>);
+
+fn hidden_lines(s: &Sheet) -> HiddenLines {
+    let rows = s.rows.iter().filter(|r| super::filter::is_hidden(r)).map(|r| r.index).collect();
+    let cols = s.origin.get().and_then(|o| o.child(ns::X, "cols")).into_iter().flat_map(|c| c.children_named(ns::X, "col"));
+    let place = |c: &Element, k: &str| c.attr(k).and_then(|v| v.parse::<u32>().ok()?.checked_sub(1));
+    let cols = cols.filter(|c| c.attr("hidden").and_then(office_core::units::parse_bool) == Some(true));
+    (rows, cols.filter_map(|c| Some((place(c, "min")?, place(c, "max")?))).collect())
+}
+
+/// Which of a reference's cells are in rows and columns that show, when some aren't. Of names on two
+/// levels, the points' own: the last column when they go `down`, or the last row.
+fn cells_shown(sheets: &[Sheet], hidden: &mut HashMap<usize, HiddenLines>, f: &str, down: Option<bool>) -> Option<Vec<bool>> {
+    let (name, range) = parse_ref(f)?;
+    let sheet = sheets.iter().position(|s| s.name.eq_ignore_ascii_case(&name))?;
+    let (rows, cols) = hidden.entry(sheet).or_insert_with(|| hidden_lines(&sheets[sheet]));
+    if rows.is_empty() && cols.is_empty() {
+        return None;
+    }
+    let (_, mut cells) = ref_cells(sheets, f)?;
+    if let Some(down) = down {
+        cells.retain(|c| if down { c.col == range.end.col } else { c.row == range.end.row });
+    }
+    let shows = |c: &CellRef| rows.binary_search(&c.row).is_err() && !cols.iter().any(|(from, to)| (*from..=*to).contains(&c.col));
+    let shown: Vec<bool> = cells.iter().map(shows).collect();
+    shown.contains(&false).then_some(shown)
+}
+
+/// The points in both, when either leaves some out.
+fn both(a: Option<Vec<bool>>, b: Option<&[bool]>) -> Option<Vec<bool>> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.iter().zip(b).map(|(a, b)| *a && *b).collect()),
+        (a, b) => a.or_else(|| b.map(<[bool]>::to_vec)),
+    }
 }
 
 fn keep<T>(items: &mut Vec<T>, shown: &[bool]) {
@@ -339,16 +382,22 @@ impl SheetsView {
                 theme.as_ref().and_then(|t| t.scheme_color(c)).map(|rgb| format!("#{}", rgb.hex()))
             }
         };
+        let mut hidden = HashMap::new();
         s.charts
             .iter()
             .map(|c| {
                 let (x, y, w, h) = grid.chart_box(c);
                 let look = c.look();
+                let mut shown_of = |f: &str, down: Option<bool>| {
+                    let all = look.is_some_and(|l| l.plots_hidden);
+                    (!all).then(|| cells_shown(sheets, &mut hidden, f, down)).flatten()
+                };
                 let mut categories = Vec::new();
                 let mut above = Vec::new();
                 let mut shown_dates = None;
                 let mut dated: Vec<Option<f64>> = Vec::new();
                 let mut date_code = None;
+                let mut shown_categories = None;
                 let series = c
                     .series
                     .iter()
@@ -360,7 +409,13 @@ impl SheetsView {
                             None => c.kind == ChartKind::Scatter,
                         };
                         let data = office_core::formats::xlsx::chart::series_values(ser, sheets, scatter);
-                        let (name, cats, xs, mut values) = (data.name, data.cat_text, data.cat_numbers, data.values);
+                        let (name, cats, mut xs, mut values) = (data.name, data.cat_text, data.cat_numbers, data.values);
+                        let shown_values = shown_of(&ser.values, None);
+                        let hidden = shown_values.as_ref().is_some_and(|s| !s.contains(&true));
+                        // Labels' percents are of what shows.
+                        for (v, _) in values.iter_mut().zip(shown_values.iter().flatten()).filter(|(_, shows)| !**shows) {
+                            *v = None;
+                        }
                         // Labels as the cells show them: dates as dates, numbers in their format.
                         let shown = ser
                             .categories
@@ -390,10 +445,9 @@ impl SheetsView {
                                 });
                             }
                             shown_dates = look.filter(|_| !scatter).and_then(|l| dates_shown(l, &dated, dates));
-                            if let Some(shown) = &shown_dates {
-                                keep(&mut categories, shown);
-                                keep(&mut dated, shown);
-                            }
+                            let down = (!above.is_empty()).then(|| parse_ref(&ser.values).is_some_and(|(_, r)| r.cols() == 1));
+                            let own = ser.categories.as_deref().and_then(|f| shown_of(f, down));
+                            shown_categories = both(own, shown_dates.as_deref());
                         }
                         let name = name.unwrap_or_else(|| format!("Series {}", i + 1));
                         let mut look = ink.map(|s| {
@@ -406,15 +460,25 @@ impl SheetsView {
                             });
                             ink
                         });
-                        if let Some(shown) = shown_dates.as_deref().filter(|_| !scatter) {
-                            keep(&mut values, shown);
+                        if let Some(shown) = both(shown_values, shown_dates.as_deref().filter(|_| !scatter)) {
+                            keep(&mut values, &shown);
+                            if let Some(xs) = &mut xs {
+                                keep(xs, &shown);
+                            }
                             if let Some(ink) = &mut look {
-                                ink.keep(shown);
+                                ink.keep(&shown);
                             }
                         }
-                        SeriesView { name, color: ser.color.as_deref().and_then(css), values, x: if scatter { xs } else { None }, look }
+                        let color = ser.color.as_deref().and_then(css);
+                        SeriesView { name, color, values, x: xs.filter(|_| scatter), hidden, look }
                     })
                     .collect::<Vec<SeriesView>>();
+                if let Some(shown) = &shown_categories {
+                    keep(&mut categories, shown);
+                    keep(&mut dated, shown);
+                    let place = |i: usize| shown.iter().take(i).filter(|s| **s).count();
+                    above = above.into_iter().map(|(name, from, to)| (name, place(from), place(to))).filter(|a| a.1 < a.2).collect();
+                }
                 let date_places = look.filter(|_| above.is_empty()).and_then(|l| {
                     // Dots counted along the categories have no date to go by.
                     let axis = &l.groups.iter().find(|g| g.kind != ChartKind::Scatter)?.x;

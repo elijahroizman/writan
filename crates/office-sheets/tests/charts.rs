@@ -596,6 +596,59 @@ fn a_charts_other_references_follow_moved_rows() {
     assert_eq!(v.sheets()[0].charts[0].series[1].values, "Sheet1!$C$2:$C$4");
 }
 
+/// A chart leaves out what's in hidden rows and columns, unless its file says to plot it.
+#[test]
+fn hidden_rows_and_columns_leave_a_chart() {
+    let mut v = book();
+    v.add_chart(0, range("A1:C4"), ChartKind::Column).unwrap();
+    v.toggle_filter(0, range("A1:C4")).unwrap();
+    let filter = |v: &mut SheetsView, off: &[&str]| {
+        let off: Vec<String> = off.iter().map(|s| s.to_string()).collect();
+        v.set_filter(0, CellRef::new(0, 0), &off, None).unwrap();
+    };
+    let shown = |v: &mut SheetsView| {
+        let c = v.charts(0).remove(0);
+        (c.categories, c.series.into_iter().map(|s| s.values.into_iter().flatten().collect()).collect::<Vec<Vec<f64>>>())
+    };
+    let all = (["Jan", "Feb", "Mar"].map(String::from).to_vec(), vec![vec![10.0, 12.0, 9.0], vec![4.0, 5.0, 7.0]]);
+    let two = (["Jan", "Mar"].map(String::from).to_vec(), vec![vec![10.0, 9.0], vec![4.0, 7.0]]);
+    filter(&mut v, &["Feb"]);
+    assert_eq!(shown(&mut v), two);
+    let bytes = v.save().unwrap();
+    filter(&mut v, &[]);
+    assert_eq!(shown(&mut v), all);
+
+    // The labels and colors of the points left stay theirs, and percents are of what's left.
+    let (name, sheet) = ("xl/charts/chart1.xml", "xl/worksheets/sheet1.xml");
+    let mut pkg = Package::read(&bytes).unwrap();
+    let look = "<c:dPt><c:idx val=\"2\"/><c:spPr><a:solidFill><a:srgbClr val=\"00FF00\"/></a:solidFill></c:spPr></c:dPt><c:dLbls><c:showCatName val=\"1\"/><c:showPercent val=\"1\"/></c:dLbls><c:cat>";
+    let xml = part(&bytes, name).unwrap().replacen("<c:cat>", look, 1);
+    pkg.replace(name, xml.clone().into_bytes()).unwrap();
+    let mut open = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
+    assert_eq!(shown(&mut open), two);
+    let look = open.charts(0)[0].series[0].look.clone().unwrap();
+    assert_eq!(look.points, [(1, "#00ff00".to_string())]);
+    assert_eq!(look.labels.iter().map(|l| (l.0, l.1.as_str())).collect::<Vec<_>>(), [(0, "Jan, 53%"), (1, "Mar, 47%")]);
+
+    pkg.replace(name, xml.replace("<c:plotVisOnly val=\"1\"/>", "<c:plotVisOnly val=\"0\"/>").into_bytes()).unwrap();
+    assert_eq!(shown(&mut SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap()), all);
+
+    // A hidden column takes its series with it.
+    pkg.replace(name, xml.into_bytes()).unwrap();
+    let cols = "<cols><col min=\"2\" max=\"2\" width=\"9\" hidden=\"1\"/></cols><sheetData>";
+    pkg.replace(sheet, part(&bytes, sheet).unwrap().replacen("<sheetData>", cols, 1).into_bytes()).unwrap();
+    let mut open = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
+    assert_eq!(open.charts(0)[0].series.iter().map(|s| s.hidden).collect::<Vec<_>>(), [true, false]);
+
+    // The names of the points stay when the first series goes, also those on two levels.
+    let levels = part(&pkg.to_bytes().unwrap(), name).unwrap().replace("$A$2:$A$4", "$A$2:$B$4").replace("$B$2:$B$4<", "$C$2:$C$4<");
+    let shown = "<cols><col min=\"3\" max=\"3\" width=\"9\" hidden=\"1\"/></cols><sheetData>";
+    pkg.replace(name, levels.into_bytes()).unwrap();
+    pkg.replace(sheet, part(&bytes, sheet).unwrap().replacen("<sheetData>", shown, 1).into_bytes()).unwrap();
+    let c = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap().charts(0).remove(0);
+    assert_eq!((c.categories, c.above.len(), c.series[0].hidden), (vec!["10".to_string(), "9".to_string()], 2, true));
+}
+
 #[test]
 fn charts_in_a_group_each_show_and_move_together() {
     let mut v = book();
