@@ -5041,7 +5041,20 @@ let ocrWaitingSince: number | null = null
 let quietTimer: ReturnType<typeof setTimeout> | undefined
 // Yield between requests through a message channel (setTimeout would add 4 ms each time).
 const tick = new MessageChannel()
-tick.port1.onmessage = () => void runNext()
+let ticking = false
+tick.port1.onmessage = () => {
+  ticking = false
+  void runNext()
+}
+/**
+ * Only one at a time: WebKit delivers every one that's been sent before the next request, so with
+ * one for each thumbnail asked for, a page scrolled to waited for all of them.
+ */
+function nextSoon() {
+  if (ticking) return
+  ticking = true
+  tick.port2.postMessage(0)
+}
 
 async function runNext() {
   if (running || !(queue.length || blankTodo.size)) return
@@ -5063,13 +5076,13 @@ async function runNext() {
     if (wait > 0) {
       running = false
       clearTimeout(quietTimer)
-      quietTimer = setTimeout(() => tick.port2.postMessage(0), wait)
+      quietTimer = setTimeout(nextSoon, wait)
       return
     }
     if (blankTodo.size && now < latest) {
       lookForBlanks()
       running = false
-      tick.port2.postMessage(0)
+      nextSoon()
       return
     }
     ocrWaitingSince = null
@@ -5112,7 +5125,7 @@ async function runNext() {
   }
   self.postMessage(response, transfer)
   running = false
-  if (queue.length || blankTodo.size) tick.port2.postMessage(0)
+  if (queue.length || blankTodo.size) nextSoon()
 }
 
 self.onmessage = (e: MessageEvent<Request | Boot | FontAnswer>) => {
@@ -5143,7 +5156,7 @@ self.onmessage = (e: MessageEvent<Request | Boot | FontAnswer>) => {
     })
   }
   if (msg.method === 'render' && msg.priority < Priority.thumbnails) lastDrawing = performance.now()
-  tick.port2.postMessage(0)
+  nextSoon()
 }
 
 async function boot({ module, wasmUrl }: Boot) {

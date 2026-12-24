@@ -94,6 +94,10 @@ const mt = !webkit
     ]
   : []
 
+// The first key runs code the browser hasn't compiled yet, so it varies most: on CI, medians of one
+// build were up to 3.5 ms apart. What makes every key slower shows in the others.
+const typing = [ms('medianKeyMs', 1), ms('p90KeyMs', 2, 1.35), ms('firstKeyMs', 6, 1.5)]
+
 // A metric with `mainCannot` may be missing on main's side, and only there, when main's own output says it can't do what
 // that measures yet: here, edit the text in a box. This build still has to have it.
 const noBoxes = (main) => main.inBox === null
@@ -109,20 +113,20 @@ const ALL_SCENARIOS = [
   { name: 'first workspace commands after restore', type: 'restored-commands', weight: 2, metrics: [ms('historyMs', 20), ms('convertMs', 20), ms('focusMs', 20), ...mem] },
 
   // Word: normal, equations, comments, table typing, long, large paste, PDF export
-  { name: 'normal Word document', type: 'docx', file: 'normal-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'normal Word document in Arial Narrow', type: 'docx', file: 'narrow-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'normal Word document', type: 'docx', file: 'normal-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'normal Word document in Arial Narrow', type: 'docx', file: 'narrow-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'Word document in two columns', type: 'docx-columns', file: 'columns-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('firstColumnKeyMs', 1), ms('secondColumnKeyMs', 1), ms('keyP95Ms', 2, 1.35), ms('caretMoveMedianMs', 1), ...mt, ...mem] },
   { name: 'Word document in columns of two widths', type: 'docx-columns', file: 'uneven-columns-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('firstColumnKeyMs', 1), ms('secondColumnKeyMs', 1), ms('keyP95Ms', 2, 1.35), ms('caretMoveMedianMs', 1), ...mt, ...mem] },
   { name: 'long Word document in columns of two widths', type: 'docx-columns', file: 'long-uneven-columns-document.docx', weight: 2, metrics: [ms('fullLayoutMs', 30), ms('firstColumnKeyMs', 1), ms('secondColumnKeyMs', 1), ms('keyP95Ms', 2, 1.35), ...mt, ...mem] },
-  { name: 'Word document with floating tables, drop caps and line numbers', type: 'docx', file: 'designed-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'Word document with equations', type: 'docx', file: 'equations-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'Word document with text boxes', type: 'docx', file: 'text-boxes-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'Word document with floating tables, drop caps and line numbers', type: 'docx', file: 'designed-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'Word document with equations', type: 'docx', file: 'equations-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'Word document with text boxes', type: 'docx', file: 'text-boxes-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'Word newsletter with boxes placed on the page', type: 'docx-columns', file: 'newsletter-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('firstColumnKeyMs', 1), ms('secondColumnKeyMs', 1), ms('keyP95Ms', 2, 1.35), ms('caretMoveMedianMs', 1), ...mt, ...mem] },
   { name: 'Word typing in text boxes with gradients and shadows', type: 'docx-drawings', file: 'drawings-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), { ...ms('boxKeyMs', 1), mainCannot: noBoxes }, { ...ms('boxKeyP95Ms', 2, 1.35), mainCannot: noBoxes }, ...mt, ...mem] },
-  { name: 'Word document with SmartArt', type: 'docx', file: 'smartart-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'Word document with a chart', type: 'docx', file: 'chart-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'Word document with SmartArt', type: 'docx', file: 'smartart-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'Word document with a chart', type: 'docx', file: 'chart-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'Word table in a long report', type: 'docx-table', weight: 2, metrics: [ms('tabMs', 8), ms('enterMs', 8), ...mem] },
-  { name: 'Word document with comments', type: 'docx-comments', file: 'comments-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('commentsReadyMs', 20), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('relocateMs', 15), ms('saveMs', 15), ...mt, ...mem] },
+  { name: 'Word document with comments', type: 'docx-comments', file: 'comments-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('commentsReadyMs', 20), ...typing, ms('relocateMs', 15), ms('saveMs', 15), ...mt, ...mem] },
   { name: 'annotated Word report with notes and marks', type: 'docx-annotated', file: 'annotated-report.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('caretMovesMs', 10), ms('caretMoveMedianMs', 1), ms('typingMedianMs', 1), ms('enterMedianMs', 2, 1.35), ms('noteMarkMedianMs', 8), ms('findMs', 10), ms('scrollMs', 25, 1.35), ...mt, ...mem] },
   { name: 'Word tracked changes list, typing and caret moves', type: 'docx-revisions', file: 'tracked-report.docx', weight: 2, metrics: [ms('fullLayoutMs', 25), ms('caretMoveMedianMs', 1), ms('typingMedianMs', 1), ms('typingP95Ms', 2, 1.35), ms('trackedKeyMedianMs', 1), { key: 'revisionsCalls', unit: 'calls', ratio: 1, floor: 0, subtleRatio: 1, subtleFloor: 0 }, ...mt, ...mem] },
   { name: 'long Word document with the tracked changes list', type: 'docx-revisions', file: 'large-document.docx', weight: 2, metrics: [ms('fullLayoutMs', 30), ms('caretMoveMedianMs', 1), ms('typingMedianMs', 1), ms('typingP95Ms', 2, 1.35), ms('trackedKeyMedianMs', 1), { key: 'revisionsCalls', unit: 'calls', ratio: 1, floor: 0, subtleRatio: 1, subtleFloor: 0 }, ...mt, ...mem] },
@@ -134,9 +138,9 @@ const ALL_SCENARIOS = [
   { name: 'normal Word document from a server, typing', type: 'docx-server', weight: 2, metrics: [ms('medianKeyMs', 1), ms('p95KeyMs', 2), bytes('keptBytes', 1024, 1.1), ...mt, ...mem] },
   { name: 'Word large table, typing and scrolling', type: 'docx-large-table', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('cellKeyMedianMs', 1), ms('cellKeyP95Ms', 2, 1.35), ms('headingKeyMedianMs', 1), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },
   { name: 'Word table with rows that go on over pages', type: 'docx-large-table', file: 'tall-rows-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('cellKeyMedianMs', 1), ms('cellKeyP95Ms', 2, 1.35), ms('headingKeyMedianMs', 1), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },
-  { name: 'long Word document', type: 'docx', weight: 3, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },
-  { name: 'Word manual with running heads and chapter page numbers', type: 'docx', file: 'running-heads.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 25), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 10), ...mt, ...mem] },
-  { name: '300-page Word document with a table of contents', type: 'docx', file: 'contents-document.docx', weight: 3, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },
+  { name: 'long Word document', type: 'docx', weight: 3, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },
+  { name: 'Word manual with running heads and chapter page numbers', type: 'docx', file: 'running-heads.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 25), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 10), ...mt, ...mem] },
+  { name: '300-page Word document with a table of contents', type: 'docx', file: 'contents-document.docx', weight: 3, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },
   { name: 'long Word document, large paste', type: 'big-paste', weight: 2, metrics: [ms('pasteMs', 15), ...mt, ...mem] },
   { name: 'normal Word document to PDF', type: 'docx-pdf', file: 'normal-document.docx', weight: 1, metrics: [ms('exportMs', 20), ...mt, ...mem] },
   { name: 'repeat Word PDF export with missing fonts', type: 'docx-pdf-repeat', file: 'normal-document.docx', weight: 1, metrics: [ms('exportMs', 20), { key: 'fontCalls', unit: 'calls', ratio: 1, floor: 0, subtleRatio: 1, subtleFloor: 0 }, ...mt, ...mem] },
@@ -149,14 +153,14 @@ const ALL_SCENARIOS = [
   { name: 'long note preview Find', type: 'markdown-find', file: 'large-notes.md', weight: 2, metrics: [ms('queryMs', 12), ms('navigationMs', 12), ...mt, ...mem] },
 
   // Spreadsheets: normal, large, formula cascades, PDF and CSV exports, and Copy as Markdown
-  { name: 'normal workbook', type: 'xlsx', file: 'normal-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'formatting inside cells', type: 'xlsx', file: 'footnoted-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'large sheet', type: 'xlsx', weight: 3, metrics: [ms('firstPaintMs', 20), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 15), ...mt, ...mem] },
-  { name: 'Excel-saved workbook', type: 'excel-xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('editPaintMs', 2), ms('scrollPaintMs', 10, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'frozen header row and column', type: 'excel-xlsx', file: 'frozen-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('editPaintMs', 2), ms('scrollPaintMs', 10, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'accounting formats and dotted labels', type: 'excel-xlsx', file: 'accounting-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('editPaintMs', 2), ms('scrollPaintMs', 10, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'text boxes, check boxes and merged cells', type: 'excel-xlsx', file: 'shapes-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('editPaintMs', 2), ms('scrollPaintMs', 10, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'filtered workbook', type: 'xlsx', file: 'filtered-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'normal workbook', type: 'xlsx', file: 'normal-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'formatting inside cells', type: 'xlsx', file: 'footnoted-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'large sheet', type: 'xlsx', weight: 3, metrics: [ms('firstPaintMs', 20), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 15), ...mt, ...mem] },
+  { name: 'Excel-saved workbook', type: 'excel-xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ...typing, ms('editPaintMs', 2), ms('scrollPaintMs', 10, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'frozen header row and column', type: 'excel-xlsx', file: 'frozen-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ...typing, ms('editPaintMs', 2), ms('scrollPaintMs', 10, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'accounting formats and dotted labels', type: 'excel-xlsx', file: 'accounting-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ...typing, ms('editPaintMs', 2), ms('scrollPaintMs', 10, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'text boxes, check boxes and merged cells', type: 'excel-xlsx', file: 'shapes-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ...typing, ms('editPaintMs', 2), ms('scrollPaintMs', 10, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'filtered workbook', type: 'xlsx', file: 'filtered-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: "others' rows in a shared, filtered workbook", type: 'xlsx-receive', weight: 2, metrics: [ms('rowMedianMs', 4), ms('shownRowsMs', 20), ...mt, ...mem] },
   { name: 'undo and redo a 20,000-row paste', type: 'xlsx-undo', weight: 2, metrics: [ms('pasteMs', 8), ms('undoMs', 5), ms('redoMs', 5), ...mt, ...mem] },
   { name: 'sort, filter, copy and paste a 5,000-row list', type: 'xlsx-list', weight: 2, metrics: [ms('sortMs', 10), ms('filterMs', 4), ms('selectMs', 2), ms('copyMs', 10), ms('pasteMs', 10), ms('columnFormatMs', 5), ...mt, ...mem] },
@@ -174,8 +178,8 @@ const ALL_SCENARIOS = [
   { name: 'resized rows to PDF', type: 'xlsx-pdf-heights', weight: 2, metrics: [ms('exportMs', 20), bytes('outputBytes', 4096), ...mt, ...mem] },
   { name: '2,000-row workbook to PDF', type: 'xlsx-pdf', file: 'print-sheet.xlsx', weight: 3, metrics: [ms('exportMs', 30), ...mt, ...mem] },
   { name: '2,000-row workbook with accents to PDF', type: 'xlsx-pdf', file: 'print-accents-sheet.xlsx', weight: 3, metrics: [ms('exportMs', 30), ...mt, ...mem] },
-  { name: 'bank export CSV', type: 'xlsx', file: 'bank-export.csv', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'large CSV', type: 'xlsx', file: 'large-export.csv', weight: 3, metrics: [ms('firstPaintMs', 25), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 15), ...mt, ...mem] },
+  { name: 'bank export CSV', type: 'xlsx', file: 'bank-export.csv', weight: 2, metrics: [ms('firstPaintMs', 18), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'large CSV', type: 'xlsx', file: 'large-export.csv', weight: 3, metrics: [ms('firstPaintMs', 25), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 15), ...mt, ...mem] },
   { name: 'edited workbook copied as Markdown', type: 'xlsx-markdown', weight: 1, metrics: [ms('copyMs', 12), ...mt, ...mem] },
   { name: 'large edited workbook copied as Markdown', type: 'xlsx-markdown', file: 'large-sheet.xlsx', weight: 2, metrics: [ms('copyMs', 20), ...mt, ...mem] },
   { name: 'cached formulas to CSV', type: 'formula-csv', weight: 2, metrics: [ms('csvMs', 20), ...mt, ...mem] },
@@ -201,7 +205,7 @@ const ALL_SCENARIOS = [
   // PDF viewer: open, search, scroll, copy, select, zoom, highlight/save/flatten, photo cache
   // In WebKit a search races the text the viewer reads in the background, so its time varies up
   // to 5 times between runs of one build.
-  { name: 'long PDF', type: 'pdf', weight: 3, metrics: [ms('firstPaintMs', 25), ms('textReadyMs', 40), ...(webkit ? [] : [ms('searchMs', 30), ms('repeatSearchMs', 15)]), ms('scrollMidMs', 30, 1.35), ms('scrollEndMs', 30, 1.35), ...mt, ...mem] },
+  { name: 'long PDF', type: 'pdf', weight: 3, metrics: [ms('firstPaintMs', 25), ms('textReadyMs', 40), ...(webkit ? [] : [ms('searchMs', 30), ms('repeatSearchMs', 15)]), { key: 'thumbnailsFirst', unit: 'calls', ratio: 1, floor: 1, subtleRatio: 1, subtleFloor: 1 }, ms('scrollMidMs', 30, 1.35), ms('scrollEndMs', 30, 1.35), ...mt, ...mem] },
   { name: 'long PDF, copying all text', type: 'pdf-copy', weight: 2, metrics: [ms('copyMs', 30), ...mem] },
   { name: 'normal PDF, selecting text', type: 'pdf-select', file: 'normal-paper.pdf', weight: 2, metrics: [ms('firstPaintMs', 20), ms('textMs', 20), ms('scrollMs', 25, 1.35), ms('selectMs', 30), ...mt, ...mem] },
   { name: 'normal tagged PDF with notes and attached files', type: 'pdf-reviewed', file: 'reviewed-paper.pdf', weight: 2, metrics: [ms('firstPaintMs', 20), ms('checkedMs', 25), ms('pickMs', 20), ...mt, ...mem] },
