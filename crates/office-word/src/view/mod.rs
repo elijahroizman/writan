@@ -2726,7 +2726,7 @@ impl WordView {
     /// Whether a point on a page is in its header or footer area (above the body or below it).
     pub fn in_header_footer(&self, page: usize, y: f64) -> Option<StoryKind> {
         let p = self.pages.get(page).filter(|p| !p.blank)?;
-        if y < p.body_y - p.repeat.map_or(0.0, |(_, height)| height) {
+        if y < p.part().band() {
             Some(StoryKind::Header)
         } else if y > p.body_bottom() && y > p.height - emu_px(self.sections[p.section].section.margin_bottom) {
             Some(StoryKind::Footer)
