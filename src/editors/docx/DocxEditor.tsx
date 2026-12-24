@@ -1535,7 +1535,7 @@ async function printPages(editor: WordEngine | null) {
   editor.finishProgressive()
   const root = document.getElementById('print-root')!
   root.innerHTML = ''
-  const sizes = editor.sizes
+  const sizes = await editor.withFonts(() => editor.sizes)
   if (!sizes.length) return
   // Match the paper size of the document (layout is at 96 px per inch, as is CSS).
   const style = document.createElement('style')
