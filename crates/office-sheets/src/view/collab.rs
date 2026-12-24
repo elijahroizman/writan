@@ -66,11 +66,12 @@ impl CStep {
                 shift: shift.and_then(Shift::inverse),
                 moved: moved.as_deref().map(lines_back),
             },
-            CStep::Book { before, after, shift, moved } => CStep::Book {
+            CStep::Book { before, after, shift, moved, stale } => CStep::Book {
                 before: after.clone(),
                 after: before.clone(),
                 shift: shift.and_then(Shift::inverse),
                 moved: moved.as_deref().map(lines_back),
+                stale: *stale,
             },
             CStep::Charts { sheet, before, after } => CStep::Charts { sheet: *sheet, before: after.clone(), after: before.clone() },
             CStep::Names { before, after } => CStep::Names { before: after.clone(), after: before.clone() },
@@ -270,7 +271,7 @@ fn sent_shifts(step: &Value) -> Option<Vec<Shift>> {
 }
 
 /// Where a cell is after `shifts`, those of them on its sheet. `None` when one took it out.
-fn cell_past(shifts: &[Shift], sheet: usize, at: CellRef) -> Option<CellRef> {
+pub(super) fn cell_past(shifts: &[Shift], sheet: usize, at: CellRef) -> Option<CellRef> {
     shifts.iter().filter(|s| s.sheet == sheet).try_fold(at, |at, s| s.cell_after(at))
 }
 
@@ -592,30 +593,18 @@ impl SheetsView {
         done
     }
 
-    /// Inserting or deleting rows or columns holds the whole sheet as it was. When others have
-    /// changed the sheet since, this makes the step anew from the sheet as it is now. `false` when
+    /// Inserting or deleting rows or columns holds the whole sheet, or all of them, as it was. When
+    /// others have changed the sheet since, this makes the step anew from the sheet as it is now. `false` when
     /// undoing it would take something of theirs along or leave it pointing at the wrong place.
     fn refit(&mut self, steps: &mut [CStep], made: &[CStep], whole: bool) -> bool {
         let Some(at) = steps.iter().position(|s| matches!(s, CStep::Sheet { .. } | CStep::Book { .. })) else { return true };
+        let CStep::Sheet { sheet, shift, .. } = &steps[at] else { return self.refit_book(at, steps, whole) };
+        let (sheet, live) = (*sheet, self.sheets().get(*sheet).cloned());
         let deleted = made.iter().find_map(|s| match s {
-            CStep::Sheet { shift: Some(s), .. } | CStep::Book { shift: Some(s), .. } if s.n < 0 => Some(Shift { n: -s.n, ..*s }),
+            CStep::Sheet { shift: Some(s), .. } if s.n < 0 => Some(Shift { n: -s.n, ..*s }),
             _ => None,
         });
-        let (sheet, live) = match &steps[at] {
-            CStep::Sheet { sheet, .. } => (*sheet, self.sheets().get(*sheet).cloned()),
-            CStep::Book { before, .. } => {
-                // It holds every sheet, so none may have changed.
-                let same =
-                    before.len() == self.sheets().len() && before.iter().zip(self.sheets()).all(|(a, b)| super::agents::same_sheet(a, b));
-                if !same {
-                    return false;
-                }
-                (usize::MAX, None)
-            }
-            _ => return true,
-        };
-        let (CStep::Sheet { shift, .. } | CStep::Book { shift, .. }) = &steps[at] else { return true };
-        let shift = shift.or(deleted).map(|s| if sheet == usize::MAX { s } else { Shift { sheet, ..s } });
+        let shift = shift.or(deleted).map(|s| Shift { sheet, ..s });
         // Tables and the like made with a step that holds the sheet move nothing.
         let moves_nothing = made.iter().any(|s| matches!(s, CStep::Sheet { moved: Some(lines), .. } if lines.is_empty())) && !whole;
         if !moves_nothing && self.left_behind(shift, sheet, steps) {
@@ -624,19 +613,61 @@ impl SheetsView {
         let CStep::Sheet { before, after, shift: own, .. } = &steps[at] else { return true };
         let Some(live) = live else { return false };
         if super::agents::same_sheet(&live, before) {
+            // Cells left empty differ in what's checked when it's applied.
+            if let CStep::Sheet { before, .. } = &mut steps[at] {
+                **before = live;
+            }
             return true;
         }
         let anew = match (own, shift) {
             _ if whole => None,
-            (Some(_), Some(s)) => self.shifted(s),
+            (Some(_), Some(s)) => self.shifted(s, false).and_then(|mut sheets| sheets.pop()),
             // Deleted rows go back in with what was in them, and what someone changed since stays.
-            (None, Some(s)) => super::agents::put_rows_back(before, &live, after, s),
+            (None, Some(s)) => super::agents::put_rows_back((sheet, &live.name), before, &live, after, &[s]),
             _ => None,
         };
         let own = *own;
         let Some(anew) = anew else { return false };
         steps[at] = CStep::Sheet { sheet, before: Box::new(live), after: Box::new(anew), shift: own, moved: shift.map(|s| vec![s]) };
         true
+    }
+
+    /// [`Self::refit`] for a step that holds every sheet, since what's on the others is about the rows
+    /// or columns it inserts or deletes: that goes with them.
+    fn refit_book(&mut self, at: usize, steps: &mut [CStep], whole: bool) -> bool {
+        let CStep::Book { before, after, shift, moved, stale } = &steps[at] else { return true };
+        // What any of them moves, the first on the sheet moves too.
+        let Some(first) = moved.iter().flatten().min_by_key(|s| s.at).copied() else { return false };
+        if self.left_behind(Some(first), first.sheet, steps) {
+            return false;
+        }
+        if before.len() == self.sheets().len() && before.iter().zip(self.sheets()).all(|(a, b)| super::agents::same_sheet(a, b)) {
+            // As in `refit`.
+            let live = self.sheets().to_vec();
+            if let CStep::Book { before, .. } = &mut steps[at] {
+                *before = live;
+            }
+            return true;
+        }
+        let anew = match shift {
+            _ if whole || *stale => None,
+            Some(s) => self.shifted(*s, true),
+            None => self.deleted_back(before, after, moved.as_deref().unwrap_or_default()),
+        };
+        let Some(after) = anew else { return false };
+        steps[at] = CStep::Book { before: self.sheets().to_vec(), after, shift: *shift, moved: moved.clone(), stale: false };
+        true
+    }
+
+    /// The workbook with the rows or columns whose deletion left `base` of `to` back in it.
+    fn deleted_back(&self, base: &[Sheet], to: &[Sheet], lines: &[Shift]) -> Option<Vec<Sheet>> {
+        let now = self.sheets();
+        let name = &now.get(lines.first()?.sheet)?.name;
+        if lines.iter().any(|s| s.n < 0) || base.len() != now.len() || to.len() != now.len() {
+            return None;
+        }
+        let each = base.iter().zip(now).zip(to).enumerate();
+        each.map(|(i, ((base, now), to))| super::agents::put_rows_back((i, name), base, now, to, lines)).collect()
     }
 
     /// Whether something outside the sheet refers to what a row or column change moves, and `steps`,
@@ -675,31 +706,39 @@ impl SheetsView {
             || !book && (outside.rules || outside.cells.iter().any(|&(i, at)| !covered(i, at)))
     }
 
-    /// A sheet as it would be with rows or columns inserted or deleted now: `None` when that would
-    /// lose something in them, or anything that refers to them.
-    fn shifted(&mut self, s: Shift) -> Option<Sheet> {
-        let before = self.sheets().get(s.sheet)?.clone();
+    /// A sheet, or the whole `book`, as it would be with rows or columns inserted or deleted now:
+    /// `None` when that would lose something in them, or anything that refers to them.
+    fn shifted(&mut self, s: Shift, book: bool) -> Option<Vec<Sheet>> {
+        let before = self.sheets().get(s.sheet)?;
         // Nor is anything pushed off the end.
         let content = |c: &SheetCell| crate::cell_has_formula(c) || !c.value.is_empty();
         let over = |c: CellRef| s.cell_after(c).is_some_and(|c| c.row >= crate::MAX_ROWS || c.col >= crate::MAX_COLS);
         if before.rows.iter().any(|r| r.cells.iter().any(|c| content(c) && over(CellRef::new(r.index, c.col)))) {
             return None;
         }
-        let mut twice = |a: i64, b: i64| {
-            self.shift_cells(s.sheet, s.rows, s.at, a);
-            let once = self.sheets()[s.sheet].clone();
-            self.shift_cells(s.sheet, s.rows, s.at, b);
-            (once, std::mem::replace(&mut self.sheets_mut()[s.sheet], before.clone()))
-        };
-        if s.n == 0 || pushes_off(&before, s) {
+        if s.n == 0 || pushes_off(before, s) {
             return None;
         }
+        let all = if book { 0..self.sheets().len() } else { s.sheet..s.sheet + 1 };
+        let before = self.sheets()[all.clone()].to_vec();
+        let mut twice = |a: i64, b: i64| {
+            let mut once = |n: i64| {
+                self.shift_cells(s.sheet, s.rows, s.at, n);
+                if book {
+                    self.shift_other_sheets(Shift { n, ..s });
+                }
+                self.sheets()[all.clone()].to_vec()
+            };
+            let made = (once(a), once(b));
+            self.sheets_mut()[all.clone()].clone_from_slice(&before);
+            made
+        };
         let (anew, back) = twice(s.n, -s.n);
         if s.n < 0 {
             // Put back in, they'd be empty: all the sheet has now has to be there again. Moving cells
             // changes how some are kept, so it's told against the sheet after moving them too.
             let (_, same) = twice(-s.n, s.n);
-            if !super::agents::same_sheet(&back, &same) {
+            if !back.iter().zip(&same).all(|(a, b)| super::agents::same_sheet(a, b)) {
                 return None;
             }
         }
@@ -1381,7 +1420,7 @@ impl SheetsView {
         if !super::agents::same_sheet(&was, &before) {
             // Deleted rows go back in among cells someone has changed, and nothing else does.
             let Some([back]) = moved.as_deref().filter(|_| !moves.iter().any(|by| by.lines_on(Some(index)))) else { return None };
-            after = super::agents::put_rows_back(&was, &before, &after, *back).filter(|_| back.n > 0)?;
+            after = super::agents::put_rows_back((index, &before.name), &was, &before, &after, &[*back]).filter(|_| back.n > 0)?;
         }
         // Nor does what it says about rows or columns others moved.
         let elsewhere = |by: &Moved| match by {
@@ -1536,7 +1575,7 @@ impl SheetsView {
         *self.sheets_mut() = after.clone();
         let shift = sent_shift(step).filter(|s| s.sheet < before.len());
         let moved = sent_lines(step, None, before.len());
-        Some(CStep::Book { before, after, shift, moved })
+        Some(CStep::Book { before, after, shift, moved, stale: false })
     }
 
     fn take_charts(&mut self, step: &Value, since: &[(bool, &CStep)]) -> Option<CStep> {
@@ -2106,16 +2145,20 @@ impl Moved {
                 shift.iter_mut().chain(moved.iter_mut().flatten()).for_each(|s| s.sheet = to);
             }
             // Never where it was any more, since it holds every sheet: only what's before it matters.
-            CStep::Book { moved, .. } => match (&self, moved) {
+            CStep::Book { shift, moved, stale, .. } => match (&self, &mut *moved) {
                 (Moved::Cells(..), None) => return Some(Moved::Unclear(None)),
                 (Moved::Cells(s, name), Some(lines)) => {
-                    return match lines_past(*s, lines, done) {
-                        Some(s) => (s.n != 0).then(|| Moved::Cells(s, name.clone())),
-                        None => Some(Moved::Unclear(Some(s.sheet))),
+                    let Some(by) = lines_past(*s, lines, done) else {
+                        (*shift, *moved) = (None, None);
+                        return Some(Moved::Unclear(Some(s.sheet)));
                     };
+                    // Only new rows can be taken out where they are now: any others go in or out of the
+                    // workbook as it was.
+                    *shift = shift.and(lines.first().copied());
+                    *stale |= shift.is_none_or(|own| own.n < 0);
+                    return (by.n != 0).then(|| Moved::Cells(by, name.clone()));
                 }
-                (_, Some(lines)) => lines.iter_mut().for_each(|s| s.sheet = self.sheet(s.sheet)),
-                _ => {}
+                (_, moved) => shift.iter_mut().chain(moved.iter_mut().flatten()).for_each(|s| s.sheet = self.sheet(s.sheet)),
             },
             CStep::SheetMeta { sheet, before_origin, after_origin, before_size, after_size } => {
                 if let Moved::Cells(s, name) = &self {
@@ -2356,7 +2399,7 @@ impl Shared for SheetsView {
                 "before": fingerprint(&self.checked_sheet(before)),
                 "after": send_content(&self.sent_sheet(before), &self.sent_sheet(after)),
             }),
-            CStep::Book { before, after, shift, moved } => json!({
+            CStep::Book { before, after, shift, moved, .. } => json!({
                 "k": "book",
                 "shift": shift,
                 "moved": moved.as_ref().filter(|_| shift.is_none()),
@@ -3828,11 +3871,6 @@ mod tests {
     #[test]
     fn deleted_rows_come_back_around_what_someone_changed() {
         type Edit = fn(&mut SheetsView, bool);
-        fn turned(rows: bool, range: &str) -> Range {
-            let r = Range::parse(range).unwrap();
-            let turn = |c: CellRef| if rows { c } else { CellRef::new(c.col, c.row) };
-            Range { start: turn(r.start), end: turn(r.end) }
-        }
         fn merge(v: &mut SheetsView, rows: bool, range: &str) {
             v.toggle_merge(0, turned(rows, range));
         }
@@ -3961,6 +3999,193 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Eight items down column A of Sheet1 (or along row 1), and a second sheet with formulas, a chart, a
+    /// rule and a list about them, so what goes in or out on the first holds both. `edit` is made to it.
+    fn items_with_far_things(rows: bool, edit: &dyn Fn(&mut SheetsView)) -> Room {
+        use crate::rules::{RuleSpec, ValidationSpec};
+        let r = |s: &str| turned(rows, s).to_string();
+        let far = |s: &str| format!("Sheet1!{}", r(s));
+        let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
+        (1..9).for_each(|n| v.set_input(0, turned(rows, &format!("A{n}")).start, &format!("item{n}")));
+        v.add_sheet();
+        for (cell, of) in [("A1", "A5"), ("A2", "A3"), ("A3", "A1:A8")] {
+            v.set_input(1, at(cell), &format!("=COUNTA({})", far(of)));
+        }
+        let rule = RuleSpec {
+            range: "B2:B9".into(),
+            kind: "expression".into(),
+            value1: format!("={}=\"item5\"", far("A5")),
+            fill: Some("FF0000".into()),
+            ..Default::default()
+        };
+        v.set_conditional(1, None, &rule).unwrap();
+        let list = ValidationSpec { kind: "list".into(), value1: format!("={}", far("A4:A6")), ..Default::default() };
+        v.set_validation(1, Range::parse("C1").unwrap(), &list).unwrap();
+        let chart = v.add_chart(1, Range::parse("H1:H2").unwrap(), office_core::model::ChartKind::Column).unwrap();
+        v.set_chart(1, chart, &crate::view::charts::ChartPatch { range: Some(far("A1:A6")), ..Default::default() });
+        edit(&mut v);
+        Room::new(&v.save().unwrap(), 2)
+    }
+
+    /// A range, or with columns the one that's to them what it is to rows.
+    fn turned(rows: bool, range: &str) -> Range {
+        let r = Range::parse(range).unwrap();
+        let turn = |c: CellRef| if rows { c } else { CellRef::new(c.col, c.row) };
+        Range { start: turn(r.start), end: turn(r.end) }
+    }
+
+    /// All that's on every sheet: what's in the cells and which are bold, charts, merges and markup.
+    fn all_there(v: &SheetsView) -> Vec<String> {
+        let mut out = Vec::new();
+        for (i, s) in v.sheets().iter().enumerate() {
+            for (r, c) in s.rows.iter().flat_map(|r| r.cells.iter().map(move |c| (r.index, c))) {
+                let bold = crate::format_of(&v.doc, i, CellRef::new(r, c.col)).font.bold;
+                let says = crate::formula(&v.doc, i, CellRef::new(r, c.col)).unwrap_or_default();
+                if bold || !c.value.is_empty() {
+                    out.push(format!("{i} {r},{} {says} {:?} {bold}", c.col, c.value));
+                }
+            }
+            out.extend(s.charts.iter().flat_map(|c| &c.series).map(|s| format!("{i} chart {:?} {}", s.categories, s.values)));
+            out.push(format!("{i} {:?}", s.merges.iter().map(Range::to_string).collect::<Vec<_>>()));
+            let rules = s.origin.get().into_iter().flat_map(Element::elements);
+            let rules = rules.filter(|e| matches!(&*e.local, "conditionalFormatting" | "dataValidations"));
+            out.extend(rules.map(|e| format!("{i} {}", e.to_xml_string())));
+        }
+        out
+    }
+
+    /// With charts and rules on another sheet, what goes in or out holds the whole workbook. Undone once
+    /// someone has typed on any sheet, it's as if it never did, and what they typed is there.
+    #[test]
+    fn undoing_rows_other_sheets_are_about_keeps_what_someone_typed() {
+        // Given where item 5 is.
+        type Edit = fn(&mut SheetsView, bool, u32);
+        let edits: [(&str, Edit); 7] = [
+            ("nothing in the end", |v, _, _| {
+                v.set_input(1, at("E9"), "theirs");
+                v.set_input(1, at("E9"), "");
+            }),
+            ("a value beside an item", |v, rows, n| v.set_input(0, turned(rows, &format!("C{n}")).start, "theirs")),
+            ("a formula beside an item", |v, rows, n| {
+                v.set_input(0, turned(rows, &format!("C{n}")).start, &format!("={}", turned(rows, &format!("A{n}"))));
+            }),
+            ("a value on the other sheet", |v, _, _| v.set_input(1, at("E9"), "theirs")),
+            ("a formula on the other sheet", |v, rows, n| {
+                v.set_input(1, at("A1"), &format!("=Sheet1!{}", turned(rows, &format!("A{n}"))));
+            }),
+            // Item 3 is gone while the rows are out: the formula is broken then.
+            ("the look of a formula", |v, _, _| {
+                v.format(1, Range::parse("A2").unwrap(), &FormatPatch { bold: Some(true), ..Default::default() });
+            }),
+            ("a merge on the other sheet", |v, _, _| v.toggle_merge(1, Range::parse("E1:F2").unwrap())),
+        ];
+        // What it does, and where item 5 is then.
+        type Change = fn(&mut SheetsView, bool);
+        let changes: [(&str, Change, u32); 3] = [
+            ("in", |v, rows| if rows { v.shift_rows(0, 1, 2) } else { v.shift_cols(0, 1, 2) }, 7),
+            ("out", |v, rows| if rows { v.shift_rows(0, 1, -2) } else { v.shift_cols(0, 1, -2) }, 3),
+            // Items 1, 2 and 4: a filter works on rows only.
+            ("out through a filter", |v, _| v.delete_visible_rows(0, 0..=3), 2),
+        ];
+        for (how, change, five) in changes {
+            for rows in [true, false].into_iter().filter(|rows| *rows || !how.contains("filter")) {
+                let filter: &dyn Fn(&mut SheetsView) = if how.contains("filter") { &hide_every_other } else { &|_| {} };
+                for (what, edit) in edits {
+                    let what = format!("{what}, {how}, rows {rows}");
+                    let mut want = items_with_far_things(rows, filter);
+                    edit(&mut want.views[0], rows, 5);
+                    let mut room = items_with_far_things(rows, filter);
+                    change(&mut room.views[1], rows);
+                    room.sync();
+                    edit(&mut room.views[0], rows, five);
+                    room.sync();
+                    assert!(room.views[1].undo(), "{what}");
+                    assert_eq!(room.views[1].undo_stays(), Stays::Nothing, "{what}");
+                    room.sync();
+                    room.agree();
+                    for v in &room.views {
+                        assert_eq!(all_there(v), all_there(&want.views[0]), "{what}");
+                        assert_eq!(v.collab_lost(), json!([]), "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Where the same would lose something of theirs, or leave it pointing at the wrong place, it stays.
+    #[test]
+    fn undoing_rows_other_sheets_are_about_stops_at_what_someone_did_to_them() {
+        type Edit = fn(&mut SheetsView, bool);
+        // Whether the rows were put in or deleted, and what someone did then.
+        let edits: [(&str, bool, Edit); 6] = [
+            ("a value in a new one", false, |v, rows| v.set_input(0, turned(rows, "C2").start, "theirs")),
+            ("a formula about a new one", false, |v, rows| v.set_input(1, at("E9"), &format!("=Sheet1!{}", turned(rows, "A2")))),
+            ("the chart", true, |v, _| {
+                v.set_chart(1, 0, &crate::view::charts::ChartPatch { title: Some("Theirs".into()), ..Default::default() });
+            }),
+            ("a list", true, |v, _| {
+                let list = crate::rules::ValidationSpec { kind: "list".into(), value1: "Yes, No".into(), ..Default::default() };
+                v.set_validation(1, Range::parse("D1").unwrap(), &list).unwrap();
+            }),
+            ("rows of their own", true, |v, rows| if rows { v.shift_rows(0, 0, 1) } else { v.shift_cols(0, 0, 1) }),
+            ("rows on the other sheet", true, |v, rows| if rows { v.shift_rows(1, 0, 1) } else { v.shift_cols(1, 0, 1) }),
+        ];
+        for (what, deleted, edit) in edits {
+            for rows in [true, false] {
+                let mut room = items_with_far_things(rows, &|_| {});
+                let n = if deleted { -2 } else { 2 };
+                if rows {
+                    room.views[1].shift_rows(0, 1, n);
+                } else {
+                    room.views[1].shift_cols(0, 1, n);
+                }
+                room.sync();
+                edit(&mut room.views[0], rows);
+                room.sync();
+                let before = room.agree();
+                assert!(!room.views[1].undo(), "{what}, rows {rows}");
+                assert_eq!(room.views[1].undo_stays(), Stays::All, "{what}, rows {rows}");
+                room.sync();
+                assert_eq!(room.agree(), before, "{what}, rows {rows}");
+            }
+        }
+        // Rows of theirs around new ones move, and don't stand in the way.
+        let mut room = items_with_far_things(true, &|_| {});
+        room.views[1].shift_rows(0, 3, 2);
+        room.sync();
+        room.views[0].shift_rows(0, 1, 1);
+        room.sync();
+        assert!(room.views[1].undo());
+        room.sync();
+        room.agree();
+        let mut want = items_with_far_things(true, &|_| {});
+        want.views[0].shift_rows(0, 1, 1);
+        assert_eq!(all_there(&room.views[0]), all_there(&want.views[0]));
+        // Someone deletes a new row with one of their own, and undoes that: it can't be told any more where the
+        // new ones are.
+        let mut room = items_with_far_things(true, &|_| {});
+        room.views[1].shift_rows(0, 2, 2);
+        room.sync();
+        room.views[0].shift_rows(0, 1, -2);
+        room.sync();
+        assert!(room.views[0].undo());
+        room.sync();
+        let before = room.agree();
+        assert!(!room.views[1].undo());
+        assert_eq!(room.agree(), before);
+        // Nor do they go in again beside rows of theirs.
+        let mut room = items_with_far_things(true, &|_| {});
+        room.views[1].shift_rows(0, 4, 1);
+        room.sync();
+        assert!(room.views[1].undo());
+        room.sync();
+        room.views[0].shift_rows(0, 1, 1);
+        room.sync();
+        let before = room.agree();
+        assert!(!room.views[1].redo());
+        assert_eq!(room.agree(), before);
     }
 
     #[test]
@@ -4669,7 +4894,11 @@ mod tests {
             assert!(!undo_lines(rows, edit).1, "{what} went with them");
         }
         // What's around them doesn't keep them.
-        let around: [Edit; 6] = [
+        let around: [Edit; 7] = [
+            ("a value taken out again", true, &|v| {
+                v.set_input(0, at("C5"), "x");
+                v.set_input(0, at("C5"), "");
+            }),
             ("a value", true, &|v| v.set_input(0, at("C5"), "x")),
             ("a height", true, &|v| v.set_row_height(0, 5, Some(60.0))),
             ("a merge across them", true, &|v| v.toggle_merge(0, r("F1:F6"))),
@@ -4844,6 +5073,14 @@ mod tests {
                 (seed % u64::from(n)) as u32
             };
             let mut room = items();
+            // Every other time something on another sheet is about the first, so rows and columns that go in
+            // or out hold the whole workbook.
+            if round % 2 == 1 {
+                room.views[0].add_sheet();
+                put_on_item(&mut room.views[0], "far rule", 4, 5);
+                put_on_item(&mut room.views[0], "far chart", 4, 5);
+                room.sync();
+            }
             let mut edit = |v: &mut SheetsView, who: usize, step: usize| {
                 let word = format!("w{who}-{step}.");
                 let sheet = next(v.sheets().len() as u32) as usize;
@@ -4938,6 +5175,7 @@ mod tests {
             let now = look(&room.views[0]);
             assert!(now.0 >= looked.0 && now.1 >= looked.1, "round {round}: {looked:?} {now:?}");
             assert!(wrong(&room.views[0]) <= pointed, "round {round}: a reference was left behind");
+            assert_eq!(misplaced(&room.views[0]), Vec::<String>::new(), "round {round}");
             while room.views[1].redo() {}
             room.sync();
             room.agree();
