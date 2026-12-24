@@ -116,7 +116,7 @@ async function saveAndClose(id: string) {
     // Only the person can say which version to keep. Then the tab is theirs again.
     closing.delete(id)
     useWorkspace.getState().activate(id)
-    await useWorkspace.getState().save(id)
+    await useWorkspace.getState().save(id, { unasked: true })
   } finally {
     saving.delete(id)
   }

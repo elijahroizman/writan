@@ -38,7 +38,7 @@ export async function makeKey(title: string): Promise<string> {
     if (!told) {
       told = true
       const why = String((err as Error)?.message ?? err)
-      void showMessage(`Writan couldn’t write the key that protects them (${why}). Until the server has your changes, a crash loses them.`, `Your unsaved changes to “${title}” can’t be kept on this computer`)
+      void showMessage(`Writan couldn’t write the key that protects them (${why}). Until the server has your changes, a crash loses them.`, `Your unsaved changes to “${title}” can’t be kept on this computer`, true)
     }
     throw err
   }
