@@ -4618,6 +4618,84 @@ mod tests {
         }
     }
 
+    /// Undoing an agent's rows or columns takes names, formulas on another sheet and a table back with them,
+    /// also when someone else's rows past the last one used reach the relay just before.
+    #[test]
+    fn undoing_an_agents_rows_takes_what_refers_to_them_back() {
+        fn shift(v: &mut SheetsView, rows: bool, at: u32, n: i64) {
+            if rows {
+                v.shift_rows(0, at, n);
+            } else {
+                v.shift_cols(0, at, n);
+            }
+        }
+        fn about(v: &SheetsView) -> (Vec<crate::DefinedName>, String, Vec<Vec<u8>>) {
+            (crate::names(&v.doc).to_vec(), inputs(v, 1), tables(v))
+        }
+        let open = |rows: bool| {
+            let mut room = named_items_along(rows, 3);
+            for n in 0..8 {
+                let item = if rows { CellRef::new(n, 0) } else { CellRef::new(0, n) };
+                room.views[0].set_input(1, CellRef::new(n, 3), &format!("=Sheet1!{item}"));
+            }
+            room.views[0].create_table(0, Range::parse(if rows { "A1:A8" } else { "A1:H2" }).unwrap()).unwrap();
+            room.sync();
+            room.views[1].collab_watch("c0");
+            room
+        };
+        for rows in [true, false] {
+            for (at, n) in [(1, -4), (1, 4), (4, -4)] {
+                // Nobody else, or someone whose rows go in or out this far past the last one used.
+                for theirs in [None, Some((1, 2)), Some((3, 1)), Some((1, -2))] {
+                    let what = format!("rows {rows}, {n} at {at}, theirs {theirs:?}");
+                    let (mut room, mut want) = (open(rows), open(rows));
+                    shift(&mut room.views[0], rows, at, n);
+                    room.sync();
+                    assert_ne!(about(&room.views[0]), about(&want.views[0]), "{what}");
+                    if let Some((past, by)) = theirs {
+                        let end = (8 + n) as u32 + past;
+                        shift(&mut room.views[2], rows, end, by);
+                        shift(&mut want.views[2], rows, 8 + past, by);
+                        want.sync();
+                    }
+                    assert_eq!(room.views[1].collab_undo("c0", 0, false).kept, 0, "{what}");
+                    room.send(2);
+                    room.sync();
+                    room.agree();
+                    for v in &room.views {
+                        assert_eq!(v.collab_lost(), json!([]), "{what}");
+                        assert_eq!(about(v), about(&want.views[0]), "{what}");
+                    }
+                    if theirs.is_some() {
+                        continue;
+                    }
+                    // Taking that back leaves them as the agent did, and again as they were.
+                    assert!(room.views[1].undo(), "{what}");
+                    room.sync();
+                    assert_ne!(about(&room.views[0]), about(&want.views[0]), "{what}");
+                    assert!(room.views[1].redo(), "{what}");
+                    room.sync();
+                    room.agree();
+                    assert!(room.views.iter().all(|v| about(v) == about(&want.views[0])), "{what}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn undoing_an_agents_sheet_name_takes_names_back_to_the_old_one() {
+        let mut room = named_items(2);
+        room.views[1].collab_watch("c0");
+        let was = crate::names(&room.views[1].doc).to_vec();
+        room.views[0].rename_sheet(0, "Budget");
+        room.sync();
+        assert_ne!(crate::names(&room.views[1].doc), was);
+        assert_eq!(room.views[1].collab_undo("c0", 0, false).kept, 0);
+        room.sync();
+        room.agree();
+        assert!(room.views.iter().all(|v| crate::names(&v.doc) == was));
+    }
+
     /// The same when the last rows were deleted, and someone's go in or out first, right there or in the empty
     /// ones above: the rows come back where what goes with them says.
     #[test]
