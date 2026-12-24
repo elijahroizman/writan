@@ -554,12 +554,22 @@ fn a_date_axis_from_a_file_spaces_points_by_date() {
     let xml = part(&bytes, name).unwrap().replace("c:catAx>", "c:dateAx>").replace("$4</c:f>", "$5</c:f>");
     assert!(xml.contains("<c:dateAx>") && xml.contains("$A$5"), "{xml}");
     let mut pkg = Package::read(&bytes).unwrap();
-    pkg.replace(name, xml.into_bytes()).unwrap();
+    pkg.replace(name, xml.clone().into_bytes()).unwrap();
 
     let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
     let dates = v.charts(0)[0].dates.clone().unwrap();
     assert_eq!((dates.at, dates.places), (vec![Some(60.0), Some(7.0), Some(0.0), None], 61.0));
     assert_eq!(dates.labels[0], (0.0, v.charts(0)[0].categories[2].clone()));
+
+    // An axis in months that ends in January, set by its first day, still shows all of January.
+    let months = "<c:baseTimeUnit val=\"months\"/></c:dateAx>";
+    let xml = xml.replace("</c:dateAx>", months).replacen("<c:scaling>", "<c:scaling><c:max val=\"45292\"/>", 1);
+    pkg.replace(name, xml.into_bytes()).unwrap();
+    let mut limited = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
+    let c = &limited.charts(0)[0];
+    assert_eq!(c.series[0].values, [Some(2.0), Some(1.0), None]);
+    assert_eq!(c.dates.as_ref().map(|d| (d.at.clone(), d.places)), Some((vec![Some(0.0), Some(0.0), None], 1.0)));
+
     // A value without a date has no place on it, so the points go back to being evenly apart.
     v.set_input(0, CellRef::new(4, 1), "4");
     assert!(v.charts(0)[0].dates.is_none());

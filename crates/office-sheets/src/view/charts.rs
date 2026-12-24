@@ -9,9 +9,9 @@ use office_core::model::{
 use office_core::model::{CellRef, SheetCell};
 use serde::{Deserialize, Serialize};
 
-use super::date_axis::DatePlaces;
+use super::date_axis::{self, DatePlaces};
 use super::{CStep, Grid, SheetsView};
-use office_core::formats::xlsx::numfmt;
+use office_core::formats::xlsx::{dates::DateSystem, numfmt};
 
 /// EMUs in a pixel at 96 dpi.
 const EMU_PX: f64 = 9525.0;
@@ -184,12 +184,15 @@ fn category_levels(sheets: &[Sheet], ser: &ChartSeries, show: impl Fn(usize, Cel
 }
 
 /// Which of a date axis's categories are inside its limits, when some aren't.
-fn dates_shown(look: &ChartLook, dates: &[Option<f64>]) -> Option<Vec<bool>> {
+fn dates_shown(look: &ChartLook, dates: &[Option<f64>], system: DateSystem) -> Option<Vec<bool>> {
     let x = &look.groups.iter().find(|g| g.kind != ChartKind::Scatter)?.x;
     if x.min.is_none() && x.max.is_none() {
         return None;
     }
-    let inside = |d: &Option<f64>| d.is_none_or(|d| x.min.is_none_or(|m| d >= m) && x.max.is_none_or(|m| d <= m));
+    // A limit takes in all of its day, month or year.
+    let base = date_axis::base_unit(x, dates);
+    let at = |d: f64| base.and_then(|b| date_axis::place(d, b, system)).unwrap_or(d);
+    let inside = |d: &Option<f64>| d.is_none_or(|d| x.min.is_none_or(|m| at(d) >= at(m)) && x.max.is_none_or(|m| at(d) <= at(m)));
     let shown: Vec<bool> = dates.iter().map(inside).collect();
     (shown.contains(&false) && shown.contains(&true)).then_some(shown)
 }
@@ -376,13 +379,17 @@ impl SheetsView {
                                 categories = shown.unwrap_or(cats);
                             }
                             if !scatter && look.is_some() {
-                                dated = ser.categories.as_deref().and_then(|f| ref_numbers(sheets, f)).unwrap_or_default();
+                                // Rows without a date are left out of a date axis.
+                                let on_dates = ink.is_some_and(|s| look.is_some_and(|l| l.groups[s.group].x.dates.is_some()));
+                                let found =
+                                    if on_dates { ser.categories.as_deref().and_then(|f| ref_numbers(sheets, f)) } else { xs.clone() };
+                                dated = found.unwrap_or_default();
                                 date_code = format.map(str::to_string).or_else(|| {
                                     let (sheet, cells) = ref_cells(sheets, ser.categories.as_deref()?)?;
                                     Some(crate::format_of(doc, sheet, *cells.first()?).number_format.to_string())
                                 });
                             }
-                            shown_dates = look.filter(|_| !scatter).and_then(|l| dates_shown(l, &dated));
+                            shown_dates = look.filter(|_| !scatter).and_then(|l| dates_shown(l, &dated, dates));
                             if let Some(shown) = &shown_dates {
                                 keep(&mut categories, shown);
                                 keep(&mut dated, shown);
