@@ -22,6 +22,7 @@ mod repeat;
 mod rich;
 mod rules;
 mod sort;
+mod sparks;
 mod table_look;
 mod turned;
 
@@ -461,6 +462,8 @@ pub struct Grid {
     pub(crate) row_axis: SparseAxis,
     #[serde(skip)]
     tables: Vec<table_look::TableLook>,
+    #[serde(skip)]
+    sparks: Vec<sparks::Sparks>,
 }
 
 impl Grid {
@@ -1163,14 +1166,17 @@ impl SheetsView {
         let Some(s) = self.sheets().get(sheet) else { return Grid::default() };
         let used = lines::end_of_use(s);
         let merges_end = s.merges.iter().map(|m| (m.end.row, m.end.col)).fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)));
-        // Room for the charts and pictures too.
+        let sparks = sparks::read(&self.doc, s);
+        // Room for the charts, pictures and sparklines too.
         let charts_end = s
             .charts
             .iter()
             .map(|c| c.anchor)
             .chain(s.pictures.iter().map(|p| p.anchor))
             .map(|a| a.to.unwrap_or(a.from))
-            .fold((0, 0), |a, p| (a.0.max(p.row), a.1.max(p.col)));
+            .map(|p| (p.row, p.col))
+            .chain(sparks.iter().flat_map(sparks::Sparks::cells).map(|c| (c.row, c.col)))
+            .fold((0, 0), |a, p| (a.0.max(p.0), a.1.max(p.1)));
         let content = (
             used.map(|u| u.row.saturating_add(1)).unwrap_or(0).max(merges_end.0.saturating_add(1)).max(charts_end.0.saturating_add(1)),
             used.map(|u| u.col.saturating_add(1)).unwrap_or(0).max(merges_end.1.saturating_add(1)).max(charts_end.1.saturating_add(1)),
@@ -1244,6 +1250,7 @@ impl SheetsView {
             frozen,
             filters: filter::views(&self.doc, s),
             tables: table_look::read(&self.doc, s),
+            sparks,
             col_axis,
             row_axis,
         }
@@ -1284,7 +1291,7 @@ impl SheetsView {
         let (r0, mut r1, c0, mut c1) = (rows.start, rows.end, cols.start, cols.end);
         self.grid(sheet);
         self.ensure_cf_rules(sheet);
-        let SheetsView { doc, measure, styles, cache, grids, cf_cache, calc, .. } = self;
+        let SheetsView { doc, measure, styles, cache, grids, cf_cache, calc, revision, .. } = self;
         let kept = calc.as_ref().filter(|c| c.any_not_worked_out());
         let doc: &Document = doc;
         let rules = &cf_cache[&sheet];
@@ -1890,6 +1897,7 @@ impl SheetsView {
                 items: out,
             });
         }
+        sparks::paint(doc, sheet, grid, *revision, r0..r1, c0..c1, &mut items);
         items.extend(texts);
         items.extend(borders);
         GridPaint { items }

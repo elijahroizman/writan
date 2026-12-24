@@ -2575,6 +2575,7 @@ fn shift_rules(s: &mut Sheet, target: &str, local: bool, axis: Axis, at: u32, n:
         |c| !matches!(c, Node::Element(e) if e.local == "conditionalFormatting" && e.attr("sqref").is_some_and(|v| v.trim().is_empty())),
     );
     if changed {
+        crate::rules::prune_ext(&mut root);
         s.origin = office_core::model::Origin::new(root);
     }
 }
