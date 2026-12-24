@@ -632,11 +632,23 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
       const shapes = JSON.parse(this.media.renderPinned((peek) => this.doc.shapesHtml(sheet, this.styles.prefix, peek))) as [number, string][]
       for (const [i, html] of shapes) if (html) pictures[i].html = html
       this.takeStyles()
-      sendOnDemandIfWanted('sheets', this.module, this.shapesReady)
+      if (!this.module.hasOnDemand()) this.wantShapes()
     }
     if (this.pictureCache.size >= MAX_PICTURE_SHEETS) this.pictureCache.delete(this.pictureCache.keys().next().value!)
     this.pictureCache.set(sheet, { key, pictures })
     return pictures
+  }
+
+  /** Asks for the code that draws shapes once the cells show, which shouldn't wait for it to start. */
+  private wantShapes() {
+    const ask = () => {
+      if (this.disposed) return
+      // It can have come for another workbook since.
+      if (this.module.hasOnDemand()) this.shapesReady()
+      else sendOnDemandIfWanted('sheets', this.module, this.shapesReady)
+    }
+    if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(ask, { timeout: 500 })
+    else window.setTimeout(ask, 100)
   }
 
   /** Draws the sheet again once the code for its shapes arrives (engine/onDemand.ts). */
