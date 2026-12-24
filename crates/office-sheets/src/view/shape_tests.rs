@@ -51,8 +51,18 @@ fn book() -> Vec<u8> {
         anchor(12, &sp(&named(5, "Turned"), r#"rot="5400000""#, "Turned")),
     );
     pkg.put("xl/drawings/drawing1.xml", xml.into_bytes(), DRAWING_TYPE);
-    let vml = r##"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="c" o:spid="_x0000_s1025" type="#_x0000_t201" style="position:absolute;visibility:visible" filled="f"><v:textbox><div style="text-align:left"><font face="Tahoma" size="160" color="auto">Agree</font></div></v:textbox><x:ClientData ObjectType="Checkbox"><x:Anchor>
+    let vml = r##"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="c" o:spid="_x0000_s1025" type="#_x0000_t201" style="position:absolute;visibility:visible" filled="f"><v:textbox><div style="text-align:left"><font face="Tahoma" size="160" color="auto">Agr<br>ee</font></div></v:textbox><x:ClientData ObjectType="Checkbox"><x:Anchor>
     1, 0, 4, 0, 3, 0, 6, 0</x:Anchor><x:Checked>1</x:Checked></x:ClientData></v:shape></xml>"##;
+    let place = |tag: &str, row: u32| {
+        format!("<{tag}><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></{tag}>")
+    };
+    let controls = format!(
+        r#"<controls xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><control shapeId="1025" name="Check Box 1"><controlPr><anchor>{}{}</anchor></controlPr></control></controls></worksheet>"#,
+        place("from", 4),
+        place("to", 6)
+    );
+    let sheet = String::from_utf8(pkg.part("xl/worksheets/sheet1.xml").unwrap().to_vec()).unwrap().replace("</worksheet>", &controls);
+    pkg.put("xl/worksheets/sheet1.xml", sheet.into_bytes(), office_core::opc::content_types::types::XLSX_SHEET);
     pkg.put("xl/drawings/vmlDrawing1.vml", vml.as_bytes().to_vec(), "application/vnd.openxmlformats-officedocument.vmlDrawing");
     pkg.relate("xl/worksheets/sheet1.xml", "vmlDrawing", "xl/drawings/vmlDrawing1.vml").unwrap();
     pkg.to_bytes().unwrap()
@@ -92,12 +102,20 @@ fn shapes_and_controls_show_and_move_with_their_cells() {
     };
     assert_eq!(shown(&mut v), at([6, 8, 12, 4]));
     let front: Vec<bool> = v.pictures(0).iter().map(|p| p.front).collect();
-    assert_eq!(front, [false, false, true, true], "what's drawn after a chart is over it");
+    assert_eq!(front, [false, true, true, true], "what's drawn after a chart is over it, in a group too");
 
     // Nothing in the drawing is written again, or lost, when only a cell changes.
     v.set_input(0, CellRef::new(0, 0), "9");
     let drawing = |bytes: &[u8]| Package::read(bytes).unwrap().part("xl/drawings/drawing1.xml").unwrap().to_vec();
     assert_eq!(drawing(&v.save().unwrap()), drawing(&bytes));
+
+    // A row between the last cell and the control changes nothing in the sheet but where that is.
+    let mut below = SheetsView::open(&bytes, "shapes.xlsx").unwrap();
+    below.shift_rows(0, 4, 1);
+    let pkg = Package::read(&below.save().unwrap()).unwrap();
+    let part = |name: &str| String::from_utf8(pkg.part(name).unwrap().to_vec()).unwrap();
+    assert!(part("xl/worksheets/sheet1.xml").contains("<from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>5</xdr:row>"));
+    assert!(part("xl/drawings/vmlDrawing1.vml").contains("1, 0, 5, 0, 3, 0, 7, 0"));
 
     v.shift_rows(0, 5, 3);
     assert_eq!(shown(&mut v), at([9, 11, 15, 4]));

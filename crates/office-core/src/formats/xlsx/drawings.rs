@@ -34,10 +34,16 @@ pub(super) fn read_pictures(pkg: &Package, sheet_part: &str) -> Result<Vec<Sheet
         }
         let Ok(doc) = pkg.xml(&drawing) else { continue };
         let rels = PartRels::new(pkg, &drawing)?;
-        let mut front = false;
+        let mut charts_before = false;
         for (index, el) in doc.root.elements().enumerate() {
             let Some(anchor) = anchor_of(el) else { continue };
             let Some(at) = read_anchor(anchor) else { continue };
+            // A label grouped with a chart is over it when it comes after it, as it usually does.
+            let shape = shape_of(anchor);
+            let first = shape
+                .filter(|s| s.local == "grpSp")
+                .and_then(|g| g.elements().find(|e| !matches!(e.local.as_str(), "nvGrpSpPr" | "grpSpPr")));
+            let front = charts_before || first.is_some_and(|e| e.descendant(ns::C, "chart").is_some());
             let picture =
                 SheetPicture { anchor: at, read_as: Some(at), front, source: Some(source(&drawing, index)), ..Default::default() };
             if let Some(pic) = anchor.child(ns::XDR, "pic") {
@@ -52,12 +58,12 @@ pub(super) fn read_pictures(pkg: &Package, sheet_part: &str) -> Result<Vec<Sheet
                     description: text("descr"),
                     ..picture
                 });
-            } else if let Some(shape) = shape_of(anchor).filter(|s| shows(s)) {
+            } else if let Some(shape) = shape.filter(|s| shows(s)) {
                 let props = shape.elements().find(|e| e.local.starts_with("nv")).and_then(|n| n.child(ns::XDR, "cNvPr"));
                 let text = |k: &str| props.and_then(|p| p.attr(k)).filter(|v| !v.is_empty()).map(str::to_string);
                 out.push(SheetPicture { name: text("name"), description: text("descr"), ..picture });
             }
-            front |= !charts_in(anchor, &rels).is_empty();
+            charts_before |= !charts_in(anchor, &rels).is_empty();
         }
     }
     read_controls(pkg, sheet_part, &mut out)?;
@@ -79,19 +85,28 @@ pub(super) fn anchor_of(el: &Element) -> Option<&Element> {
 
 /// The branch of an `mc:AlternateContent` to read: what's new in Excel 2010, else what older ones show.
 fn understood(el: &Element) -> Option<&Element> {
-    let choice = el.children_named(ns::MC, "Choice").find(|c| c.attr("Requires") == Some("a14") && !holds_slicer(c));
-    choice.or_else(|| el.child(ns::MC, "Fallback"))
+    let choices = || el.children_named(ns::MC, "Choice");
+    if choices().any(only_excused) {
+        return None;
+    }
+    choices().find(|c| c.attr("Requires") == Some("a14")).or_else(|| el.child(ns::MC, "Fallback"))
 }
 
-/// Slicers and timelines, whose fallback only says that this version of Excel can't show them.
-fn holds_slicer(el: &Element) -> bool {
-    el.elements().any(|e| matches!(e.local.as_str(), "slicer" | "timeslicer") || holds_slicer(e))
+/// Slicers, timelines and the charts of Excel 2016, whose fallback only says that this version of
+/// Excel can't show them.
+fn only_excused(el: &Element) -> bool {
+    let newer = |e: &Element| match e.local.as_str() {
+        "slicer" | "timeslicer" => true,
+        "graphicData" => e.attr("uri").is_some_and(|uri| uri.ends_with("/chartex")),
+        _ => false,
+    };
+    el.elements().any(|e| newer(e) || only_excused(e))
 }
 
 /// What an anchor holds, if it can be drawn as a slide's shape is.
 pub fn shape_of(anchor: &Element) -> Option<&Element> {
     let drawn = |e: &&Element| e.in_ns(ns::XDR) && matches!(e.local.as_str(), "sp" | "cxnSp" | "grpSp" | "pic" | "graphicFrame");
-    let wrapped = || anchor.child(ns::MC, "AlternateContent").filter(|a| !holds_slicer(a)).and_then(understood);
+    let wrapped = || anchor.child(ns::MC, "AlternateContent").and_then(understood);
     anchor.elements().find(drawn).or_else(|| wrapped()?.elements().find(drawn))
 }
 
@@ -151,6 +166,7 @@ fn read_controls(pkg: &Package, sheet_part: &str, out: &mut Vec<SheetPicture>) -
                 source: Some(source(&part, index)),
                 // Controls are for clicking, so they're over the charts.
                 front: true,
+                live: matches!(kind, "Drop" | "List"),
                 ..Default::default()
             });
         }

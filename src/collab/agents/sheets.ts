@@ -7,7 +7,7 @@ import { createElement } from 'react'
 import type { ChartView, SheetsEngine } from '../../engine/sheets/engine'
 import type { PaintItem, PaintStyle } from '../../engine/paint'
 import { type Answer, type Args, bool, canvasPicture, doc, found, foundAnswer, hexColor, int, need, num, plural, str, type Tool, ToolError, whileOpen } from './common'
-import { draw, mark } from './picture'
+import { draw, drawOver, mark } from './picture'
 
 const sheet = { type: 'string', description: 'Default: the first sheet.' }
 const range = { type: 'string', description: 'Cells like B3, or a range like A1:F40.' }
@@ -582,13 +582,15 @@ export async function viewSheet(e: SheetsEngine, args: Args, type: 'image/jpeg' 
   }
 
   const items: PaintItem[] = []
+  /** The shapes over the charts. */
+  const front: PaintItem[] = []
   if (cells) {
     items.push(...await whileOpen(e, e.withFonts(() => {
       const painted = JSON.parse(e.doc.paint(s, cells.r0, cells.r1 + 1, cells.c0, cells.c1 + 1)) as { items: PaintItem[]; styles: PaintStyle[] }
       e.styles.add(painted.styles)
       return painted.items
     })))
-    for (const { view: p, item } of await e.paintPictures(s)) if (overlap(view, drawn(p))) items.push(item)
+    for (const { view: p, item } of await e.paintPictures(s, true)) if (overlap(view, drawn(p))) (p.front ? front : items).push(item)
   }
 
   // Column letters and row numbers sit in strips around the cells.
@@ -651,6 +653,7 @@ export async function viewSheet(e: SheetsEngine, args: Args, type: 'image/jpeg' 
       }
     }
   }
+  if (front.length) await drawOver(ctx, { items: front, styles: e.styles, media: e.media })
   if (labels) for (const [i, c] of charts.entries()) if (overlap(view, c)) mark(ctx, { label: `chart ${i + 1}`, x: c.x, y: c.y, w: c.w, h: c.h }, 1 / scale)
 
   const { width: w, height: h } = canvas
