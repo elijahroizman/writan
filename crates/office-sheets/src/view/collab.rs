@@ -1454,7 +1454,17 @@ impl SheetsView {
         if let Some(lines) = lines.filter(|_| with > 0 && !others.is_empty()) {
             // Others' rows and columns had nothing to move here, but may move what this puts back, as they
             // do what goes with it.
-            let then = self.moves_after(since, from, &lines)?;
+            let mut then = self.moves_after(since, from, &lines)?;
+            // What goes with this calls the sheet what it's called now, which may be from this change too.
+            let (mut on, mut name) = (index, before.name.clone());
+            for by in then.iter_mut().rev() {
+                match by {
+                    Moved::Cells(s, called) if s.sheet == on => called.clone_from(&name),
+                    Moved::Renamed(was, is) if *is == name => name.clone_from(was),
+                    _ => {}
+                }
+                on = by.back().sheet(on);
+            }
             for (by, on) in with_sheets(&then, index) {
                 let Moved::Cells(s, _) = by else { continue };
                 if s.sheet != on {
@@ -4682,18 +4692,32 @@ mod tests {
         }
     }
 
+    /// The same with a sheet the agent renamed, also when someone's row goes in where its rows were just before.
     #[test]
-    fn undoing_an_agents_sheet_name_takes_names_back_to_the_old_one() {
-        let mut room = named_items(2);
-        room.views[1].collab_watch("c0");
-        let was = crate::names(&room.views[1].doc).to_vec();
-        room.views[0].rename_sheet(0, "Budget");
-        room.sync();
-        assert_ne!(crate::names(&room.views[1].doc), was);
-        assert_eq!(room.views[1].collab_undo("c0", 0, false).kept, 0);
-        room.sync();
-        room.agree();
-        assert!(room.views.iter().all(|v| crate::names(&v.doc) == was));
+    fn undoing_an_agents_sheet_name_takes_what_refers_to_it_back() {
+        for raced in [false, true] {
+            let mut room = named_items(3);
+            (5..9).for_each(|item| put_on_item(&mut room.views[0], "far formula", item - 1, item));
+            room.sync();
+            room.views[1].collab_watch("c0");
+            room.views[0].rename_sheet(0, "Budget");
+            room.views[0].shift_rows(0, 4, -4);
+            room.sync();
+            if raced {
+                room.views[2].shift_rows(0, 4, 1);
+            }
+            assert_eq!(room.views[1].collab_undo("c0", 0, false).kept, 0);
+            room.send(2);
+            room.sync();
+            room.agree();
+            for v in &room.views {
+                assert_eq!((v.sheets()[0].name.as_str(), v.collab_lost()), ("Sheet1", json!([])));
+                assert!(crate::names(&v.doc).iter().all(|n| n.formula.starts_with("Sheet1!")), "raced {raced}");
+                // The eight names and four formulas.
+                let on = on_items(v);
+                assert_eq!(on.iter().filter(|(_, on, item)| on.as_ref() == Some(item)).count(), 12, "raced {raced}: {on:?}");
+            }
+        }
     }
 
     /// The same when the last rows were deleted, and someone's go in or out first, right there or in the empty
