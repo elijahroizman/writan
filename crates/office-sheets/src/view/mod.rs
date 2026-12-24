@@ -12,6 +12,7 @@ mod fills;
 pub(crate) mod filter;
 mod freeze;
 pub mod history;
+mod icons;
 pub(crate) mod lines;
 mod print;
 mod rich;
@@ -1547,18 +1548,7 @@ impl SheetsView {
                 }
                 if let Some(icon) = &look.icon {
                     let size = 12.0f64.min(ch - 2.0).max(0.0);
-                    let (d, fill) = icon_path(icon);
-                    let k = size / 12.0;
-                    items.push(Item::Path {
-                        x: r(cx + 2.0),
-                        y: r(cy + (ch - size) / 2.0),
-                        d: scale_path(&d, k),
-                        fill: Some(fill),
-                        stroke: None,
-                        sw: 0.0,
-                        dash: "solid",
-                        ink: false,
-                    });
+                    icons::draw(icon, cx + 2.0, cy + (ch - size) / 2.0, size, &mut items);
                     icon_room = size + 3.0;
                 }
                 if look.hide_value {
@@ -2127,54 +2117,6 @@ fn numfmt_color(name: &str) -> Option<Rgba> {
 fn tint(c: Rgb, t: f64) -> Rgb {
     let m = |x: u8| (f64::from(x) + (255.0 - f64::from(x)) * t).round() as u8;
     Rgb(m(c.0), m(c.1), m(c.2))
-}
-
-/// An icon-set icon as a 12-pixel path and its color: arrows and triangles point the way the
-/// band goes, everything else is a dot colored from red (lowest) to green (highest).
-fn icon_path(icon: &crate::conditional::Icon) -> (String, String) {
-    let t = if icon.count > 1 { icon.index as f64 / (icon.count - 1) as f64 } else { 1.0 };
-    let gray = icon.set.contains("Gray");
-    let ramp = |t: f64| -> String {
-        if gray {
-            return Rgba { rgb: tint(Rgb(0x59, 0x59, 0x59), 0.6 * (1.0 - t)), alpha: 1.0 }.css();
-        }
-        let (red, yellow, green) = (Rgb(0xe0, 0x39, 0x3e), Rgb(0xf5, 0xc2, 0x42), Rgb(0x3e, 0xa0, 0x55));
-        let mix = |a: Rgb, b: Rgb, t: f64| {
-            let m = |x: u8, y: u8| (f64::from(x) + (f64::from(y) - f64::from(x)) * t).round() as u8;
-            Rgb(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
-        };
-        let rgb = if t < 0.5 { mix(red, yellow, t * 2.0) } else { mix(yellow, green, (t - 0.5) * 2.0) };
-        Rgba { rgb, alpha: 1.0 }.css()
-    };
-    let up = t > 0.75;
-    let down = t < 0.25;
-    let shape = if icon.set.contains("Arrows") {
-        if up {
-            "M6 0L12 6L8.5 6L8.5 12L3.5 12L3.5 6L0 6Z"
-        } else if down {
-            "M3.5 0L8.5 0L8.5 6L12 6L6 12L0 6L3.5 6Z"
-        } else {
-            "M0 3.5L6 3.5L6 0L12 6L6 12L6 8.5L0 8.5Z"
-        }
-    } else if icon.set.contains("Triangles") {
-        if up {
-            "M6 1L11 11L1 11Z"
-        } else if down {
-            "M1 1L11 1L6 11Z"
-        } else {
-            "M1 5L11 5L11 7L1 7Z"
-        }
-    } else if icon.set.contains("Flags") {
-        "M1 0L2.5 0L2.5 1L11 1L8 4.5L11 8L2.5 8L2.5 12L1 12Z"
-    } else if icon.set.contains("Rating") || icon.set.contains("Quarters") || icon.set.contains("Boxes") || icon.set.contains("Stars") {
-        return (
-            "M0 6a6 6 0 1 0 12 0a6 6 0 1 0 -12 0Z".into(),
-            Rgba { rgb: tint(Rgb(0x44, 0x72, 0xc4), 0.8 * (1.0 - t)), alpha: 1.0 }.css(),
-        );
-    } else {
-        "M0 6a6 6 0 1 0 12 0a6 6 0 1 0 -12 0Z"
-    };
-    (shape.into(), ramp(t))
 }
 
 /// A path's numbers multiplied by `k`, for an icon drawn smaller than 12 pixels.
