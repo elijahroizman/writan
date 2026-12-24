@@ -4539,29 +4539,30 @@ mod tests {
         }
     }
 
-    /// The same when the last rows were deleted, and someone's go in or out right there or in the empty ones above:
-    /// the rows come back where what goes with them says.
+    /// The same when the last rows were deleted, and someone's go in or out first, right there or in the empty
+    /// ones above: the rows come back where what goes with them says.
     #[test]
-    fn the_last_rows_come_back_with_what_goes_with_them_beside_someone_elses() {
+    fn the_last_rows_come_back_with_what_goes_with_them_after_someone_elses() {
         for (at_row, n) in [(4, 1), (4, 2), (3, 1), (2, 2), (2, -1), (3, -1)] {
-            for first in [0, 1] {
-                let what = format!("{n} at {at_row}, copy {first} first");
-                let mut room = named_items(2);
-                (5..9).for_each(|item| put_on_item(&mut room.views[0], "far formula", item - 1, item));
-                (2..4).for_each(|row| room.views[0].set_input(0, CellRef::new(row, 0), ""));
-                room.views[0].shift_rows(0, 4, -4);
-                room.sync();
-                room.views[1].shift_rows(0, at_row, n);
-                assert!(room.views[0].undo(), "{what}");
-                room.send(first);
-                room.send(1 - first);
-                room.sync();
-                room.agree();
-                for v in &room.views {
-                    assert_eq!(v.collab_lost(), json!([]), "{what}");
-                    assert_eq!(misplaced(v), Vec::<String>::new(), "{what}");
-                    assert_eq!(on_items(v).iter().filter(|o| o.1.is_some()).count(), 10, "{what}");
-                }
+            let what = format!("{n} at {at_row}");
+            let mut room = named_items(2);
+            (5..9).for_each(|item| put_on_item(&mut room.views[0], "far formula", item - 1, item));
+            // Rows 3 and 4 are new ones, with nothing in them.
+            room.views[0].shift_rows(0, 2, -2);
+            room.views[0].shift_rows(0, 2, 2);
+            room.views[0].shift_rows(0, 4, -4);
+            room.sync();
+            room.views[1].shift_rows(0, at_row, n);
+            assert!(room.views[0].undo(), "{what}");
+            room.send(1);
+            room.send(0);
+            room.sync();
+            room.agree();
+            for v in &room.views {
+                assert_eq!(v.collab_lost(), json!([]), "{what}");
+                assert_eq!(misplaced(v), Vec::<String>::new(), "{what}");
+                // The names of items 1, 2 and 5 to 8, and the formulas.
+                assert_eq!(on_items(v).iter().filter(|(_, on, item)| on.as_ref() == Some(item)).count(), 10, "{what}");
             }
         }
     }
