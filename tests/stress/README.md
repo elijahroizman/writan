@@ -14,6 +14,8 @@ Commit only small reproductions under `samples/`. Generate large cases on demand
 
 See [docs/internals/development.md](../../docs/internals/development.md#ci-and-browser-tests) for browser test setup and running `npm run test:browser`, and `scripts/test-browser.mjs` for the curated list. The signed-PDF check (`native/pdf-unchanged.mjs`) is manual; see [native/README.md](native/README.md).
 
+To see what a browser test does on a busy computer, slow its page down instead of loading yours: `SLOWDOWN=6 node tests/stress/ui/<test>.mjs` (Chromium only).
+
 Native browser scripts fake Tauri IPC for saves; PDF scripts use the real PDF worker. Opening without an exception is not a fidelity pass.
 
 ## Coverage limits
