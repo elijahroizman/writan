@@ -118,6 +118,8 @@ export async function readTabBytes(tab: DocTab): Promise<Uint8Array> {
   const editor = getEditor(tab.id)
   if (editor) {
     editor.prepareSave?.()
+    // A CSV file whose encoding someone chose, as Unicode: whatever reads the bytes would guess again.
+    if (tab.kind === 'csv') return editor.exportCsv?.() ?? (await editor.getBytes())
     return await editor.getBytes()
   }
   if (tab.bytes) return tab.bytes

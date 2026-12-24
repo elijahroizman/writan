@@ -66,6 +66,7 @@ enum Cmd {
     Undo,
     Redo,
     MarkSaved,
+    SetEncoding { encoding: String },
     Find { query: String },
     ReplaceMatch { index: usize, text: String },
     ReplaceAll { text: String },
@@ -130,7 +131,7 @@ impl SheetsDoc {
     }
 
     #[wasm_bindgen(js_name = exportCsv)]
-    pub fn export_csv(&self) -> Result<Option<js_sys::Uint8Array>, JsError> {
+    pub fn export_csv(&mut self) -> Result<Option<js_sys::Uint8Array>, JsError> {
         Ok(self.view.export_csv().map_err(err)?.map(|bytes| byte_array(&bytes)))
     }
 
@@ -355,10 +356,12 @@ impl SheetsDoc {
         json(&self.view.refusal(sheet, CellRef::new(row, col), text, in_place))
     }
 
-    /// `{ sheet, anchor, focus, canUndo, canRedo, dirty, csv, circular }`, `circular` being the
-    /// formulas in a circular reference as `{ sheet, row, col }`.
+    /// `{ sheet, anchor, focus, canUndo, canRedo, dirty, csv, encoding, encodings, circular }`:
+    /// a CSV file's encoding and those it can be read in, and the formulas in a circular reference
+    /// as `{ sheet, row, col }`.
     pub fn state(&self) -> String {
         let s = self.view.selection();
+        let (encoding, encodings) = self.view.encodings().unzip();
         json(&serde_json::json!({
             "sheet": s.sheet,
             "anchor": s.anchor,
@@ -367,6 +370,8 @@ impl SheetsDoc {
             "canRedo": self.view.can_redo(),
             "dirty": self.view.is_dirty(),
             "csv": self.view.kind == Kind::Csv,
+            "encoding": encoding.map(|e| e.name()),
+            "encodings": encodings.unwrap_or_default().iter().map(|e| e.name()).collect::<Vec<_>>(),
             "circular": self
                 .view
                 .circular()
@@ -454,6 +459,13 @@ impl SheetsDoc {
             Cmd::Undo => out = serde_json::json!(v.undo()),
             Cmd::Redo => out = serde_json::json!(v.redo()),
             Cmd::MarkSaved => v.mark_saved(),
+            Cmd::SetEncoding { encoding } => {
+                let chosen = v.encodings().and_then(|(_, all)| all.iter().find(|e| e.name() == encoding));
+                if let Some(&chosen) = chosen {
+                    out = refused(v.set_encoding(chosen));
+                    v.fit_columns(&mut JsMeasurer(&self.host), 0);
+                }
+            }
             Cmd::Find { query } => {
                 self.matches = v.find(&query);
                 self.query = query;

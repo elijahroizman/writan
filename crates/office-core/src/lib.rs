@@ -116,7 +116,8 @@ impl Compiler {
 
     fn write_with(&self, doc: &Document, kind: Kind, write: impl FnOnce(&Document) -> Result<Output>) -> Result<Vec<u8>> {
         let mut doc = Cow::Borrowed(doc);
-        if !convert::fits(&doc, kind) || (doc.kind != kind && doc.package.is_some()) {
+        // CSV is written from any workbook as it is.
+        if !convert::fits(&doc, kind) || (doc.kind != kind && kind != Kind::Csv && doc.package.is_some()) {
             doc = Cow::Owned(convert::to_kind(&doc, kind)?);
         }
         // Layers edit a copy, made only when one does: copying a big document is a good share
