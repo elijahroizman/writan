@@ -276,6 +276,37 @@ fn text_in_a_gradient_stays_text() {
 }
 
 #[test]
+fn text_in_a_pattern_stays_text() {
+    let word = |[front, behind]: [&str; 2], y: i32| json!({"t":"group","x":10,"y":y,"w":180,"h":40,"ink":[front, 8],"behind":behind,"path":"M0 0H4V4H0Z","tile":32,"items":[{"t":"text","x":8,"y":28,"w":0,"s":0,"text":"Words"}]});
+    let p = page(json!([word(["#ff0000", "#ffff00"], 10), word(["rgba(0, 0, 255, 0.5)", "#ffff00"], 60)]));
+    let styles = json!([{"font":"24px Arial","color":"#010203","decoration":null,"smallCaps":false}]);
+    let bytes = render_document_to_pdf(&doc(vec![p], styles), &HashMap::new(), &fonts()).unwrap();
+    let pdf = loaded(&bytes);
+    assert_eq!(pdf.extract_text(&[1]).unwrap().matches("Words").count(), 2);
+    assert_eq!(ops(&pdf, pdf.get_pages()[&1]).iter().filter(|o| o.operator == "scn").count(), 2);
+    let number = |v: &lopdf::Object| v.as_float().unwrap();
+    let mut patterns: Vec<_> = pdf
+        .objects
+        .values()
+        .filter_map(|o| o.as_stream().ok())
+        .filter(|s| s.dict.get(b"PatternType").is_ok())
+        .map(|s| {
+            let m = s.dict.get(b"Matrix").unwrap().as_array().unwrap();
+            (
+                number(&m[4]),
+                number(&m[5]),
+                number(s.dict.get(b"XStep").unwrap()),
+                number(&s.dict.get(b"BBox").unwrap().as_array().unwrap()[2]),
+            )
+        })
+        .collect();
+    patterns.sort_by(|a, b| b.1.total_cmp(&a.1));
+    // Each starts where its line does, and only solid dots go over the next squares.
+    assert_eq!(patterns.iter().map(|p| (p.0, p.2, p.3)).collect::<Vec<_>>(), [(26.5, 32., 33.), (26.5, 32., 32.)], "{patterns:?}");
+    maybe_save("text-pattern.pdf", &bytes);
+}
+
+#[test]
 fn tiles_and_see_through_groups() {
     let tile = |x: i32| json!({"t":"tile","x":x,"y":10,"w":100,"h":50,"media":"m","tx":-4,"tw":20,"th":10});
     let p = page(json!([

@@ -1,4 +1,4 @@
-//! What a run's letters are drawn with besides a color: a gradient, and in bent WordArt (`wordart`) any
+//! What a run's letters are drawn with besides a color: a gradient or a pattern, and in bent WordArt (`wordart`) any
 //! fill, an outline and effects too.
 
 use office_core::drawing::{Line, Rgba};
@@ -97,7 +97,12 @@ impl Looks {
                     Ink::Rich(Rich::Gradient(g))
                 }
             }
-            ink => ink,
+            ink => {
+                if let Ink::Rich(Rich::Pattern(p)) = &ink {
+                    color = Some(p.average());
+                }
+                ink
+            }
         };
         let line = props().find_map(|p| p.child(ns::A, "ln")).and_then(|ln| {
             let l = Line::parse(ln);
@@ -136,7 +141,7 @@ fn ink(paint: &Paint, p: &Element, own: bool) -> Option<Ink> {
     })
 }
 
-/// A line of text a gradient goes over: from its bullet to its last letter, and as high as its tallest
+/// A line of text a gradient or a pattern goes over: from its bullet to its last letter, and as high as its tallest
 /// font. That's what PowerPoint fills, whatever the line spacing, as measured in its PDFs by
 /// https://github.com/yukiyokotani/office-open-xml-viewer.
 struct LineBox {
@@ -206,17 +211,17 @@ impl Lines {
         }
     }
 
-    /// The items, with the text among them that a gradient fills in layers that fill it.
+    /// The items, with the text among them that a gradient or a pattern fills in layers that fill it.
     #[inline(never)]
     pub fn fill(&self, ctx: &Ctx, looks: &Looks, items: Vec<Item>) -> Vec<Item> {
         if self.0.is_empty() {
             return items;
         }
-        let gradient = |s: u32| {
+        let rich = |s: u32| {
             let style = ctx.styles.get(StyleId(s));
             // Highlighted text stays one color, over its highlight.
             match looks.get(style.look).filter(|_| style.highlight.is_none()).map(|l| &l.ink) {
-                Some(Ink::Rich(Rich::Gradient(g))) => Some((g, style.look)),
+                Some(Ink::Rich(rich @ (Rich::Gradient(_) | Rich::Pattern(_)))) => Some((rich, style.look)),
                 _ => None,
             }
         };
@@ -224,14 +229,14 @@ impl Lines {
         let mut last = None;
         for mut item in items {
             let found = match &item {
-                Item::Text { x, y, w, s, .. } => gradient(*s).and_then(|(g, look)| {
+                Item::Text { x, y, w, s, .. } => rich(*s).and_then(|(rich, look)| {
                     let at =
                         self.0.iter().position(|l| (l.baseline - y).abs() < 0.02 && *x >= l.x - 0.5 && x + w <= l.x + l.w + w.max(1.0))?;
-                    Some((g, look, at))
+                    Some((rich, look, at))
                 }),
                 _ => None,
             };
-            let Some((g, look, at)) = found else {
+            let Some((rich, look, at)) = found else {
                 last = None;
                 out.push(item);
                 continue;
@@ -242,15 +247,22 @@ impl Lines {
             shift(&mut item, past - line.x, past - line.y);
             match out.last_mut() {
                 Some(Item::Layer(l)) if last == Some((look, at)) => l.items.push(item),
-                _ => out.push(Item::Layer(Box::new(Layer {
-                    x: r(line.x - past),
-                    y: r(line.y - past),
-                    w: r(line.w + 2.0 * past),
-                    h: r(line.h + 2.0 * past),
-                    ink: Some((g.css(line.w, line.h, past), past)),
-                    items: vec![item],
-                    ..Default::default()
-                }))),
+                _ => {
+                    let mut layer = Layer {
+                        x: r(line.x - past),
+                        y: r(line.y - past),
+                        w: r(line.w + 2.0 * past),
+                        h: r(line.h + 2.0 * past),
+                        items: vec![item],
+                        ..Default::default()
+                    };
+                    match rich {
+                        Rich::Gradient(g) => layer.ink = Some((g.css(line.w, line.h, past), past)),
+                        Rich::Pattern(p) => p.ink(&mut layer, past),
+                        Rich::Picture(_) => {}
+                    }
+                    out.push(Item::Layer(Box::new(layer)));
+                }
             }
             last = Some((look, at));
         }

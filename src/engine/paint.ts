@@ -58,6 +58,8 @@ export interface LayerLook {
   round?: [inset: number, rx: number, ry: number]
   /** Text in them is filled with this CSS gradient, which covers the group. Its line is this far in from the group's edges. */
   ink?: [css: string, past: number]
+  /** Text in them is filled with a pattern instead: this color, and `path` over it in `ink`'s, over and over in squares as big as `tile`. The first starts where `ink`'s line does. */
+  behind?: string
   /** The edges of `path` fade out over this far inside it. */
   soft?: number
   /** They fade in one direction (a CSS gradient's angle): how far across and how solid that starts, and ends. */
@@ -252,6 +254,12 @@ const mask = (it: { w: number; h: number }, svg: string) =>
 
 const SVG = "url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22"
 
+/** The pattern a layer fills text with, as a background whose first square is at (`x`, `y`). */
+function patternCss(it: LayerLook, x: number, y: number): string {
+  const [size, behind, front] = [n(it.tile!), esc(it.behind!).replace('#', '%23'), esc(it.ink![0]).replace('#', '%23')]
+  return `${SVG} width=%22${size}%22 height=%22${size}%22%3E%3Cpath fill=%22${behind}%22 d=%22M0 0H${size}V${size}H0Z%22/%3E%3Cpath fill=%22${front}%22 d=%22${esc(it.path!)}%22/%3E%3C/svg%3E') ${n(x)}px ${n(y)}px/${size}px ${size}px`
+}
+
 /** A layer's matrix, about the point `past` in from its element's corner both ways. */
 const matrixCss = (it: LayerLook, past = 0) =>
   // A share of the size needs more than hundredths.
@@ -308,7 +316,7 @@ function layerCss(it: Extract<PaintItem, { t: 'group' }>): string {
     const [angle, from, solid, to, clear] = it.fade
     return `${css};-webkit-mask:linear-gradient(${n(angle)}deg,rgba(0,0,0,${n(solid)}) ${n(from * 100)}%,rgba(0,0,0,${n(clear)}) ${n(to * 100)}%)`
   }
-  if (!it.path) return css
+  if (!it.path || it.behind) return css
   const d = esc(it.path)
   if (it.tile) {
     const size = n(it.tile)
@@ -325,7 +333,7 @@ function layerCss(it: Extract<PaintItem, { t: 'group' }>): string {
 
 /**
  * The items as HTML. `line` says they're what a line is filled with, for dark pages (pageColors.ts),
- * `tint` is the one color a shadow or glow is all drawn in, and `inked` the group whose gradient fills text.
+ * `tint` is the one color a shadow or glow is all drawn in, and `inked` the group whose ink fills text.
  */
 export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUrl, line = false, tint?: string, inked?: Extract<PaintItem, { t: 'group' }>): string {
   let out = ''
@@ -333,14 +341,14 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
     switch (it.t) {
       case 'text': {
         const ink = tint ? undefined : inked?.ink
-        // The gradient shows in the text's own box, so that has room for what reaches past it.
+        // The ink shows in the text's own box, so that has room for what reaches past it.
         const [left, top] = [it.x, styles.top(it.s, it.y)].map((v) => v - (ink?.[1] ?? 0))
         let style = `left:${n(left)}px;top:${n(top)}px`
         if (it.ws) style += `;word-spacing:${n(it.ws / styles.scale(it.s))}px`
         // The engine orders mixed-direction text into pieces that each run one way.
         if (it.rtl) style += ';direction:rtl'
         if (tint) style += `;color:${esc(tint)};background:none`
-        if (ink) style += `;box-sizing:content-box;padding:${n(ink[1])}px;color:transparent;background:${esc(ink[0])} ${n(-left)}px ${n(-top)}px/${n(inked!.w)}px ${n(inked!.h)}px no-repeat;-webkit-background-clip:text`
+        if (ink) style += `;box-sizing:content-box;padding:${n(ink[1])}px;color:transparent;background:${inked!.behind ? patternCss(inked!, ink[1] - left, ink[1] - top) : `${esc(ink[0])} ${n(-left)}px ${n(-top)}px/${n(inked!.w)}px ${n(inked!.h)}px no-repeat`};-webkit-background-clip:text`
         const link = it.link ? ` data-link="${esc(it.link)}"` : ''
         out += `<span class="${styles.prefix}${it.s}${it.link ? ' ln' : ''}" style="${style}"${link}>${esc(it.text)}</span>`
         break
