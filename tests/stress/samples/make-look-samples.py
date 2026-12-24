@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Makes shadows.pptx, a slide of four shapes, each with a red shadow 20 pixels right and down of it, and looks.pptx, a
 slide with a red picture shown in other colors, in table cells and in a shape, and with text that's red at the top and
-blue below, or at the left and right in bent letters outlined in green. Python stdlib only."""
+blue below, or at the left and right in bent letters outlined in green, and an emoji in such text with a red shadow 20
+pixels right and down of it. Python stdlib only."""
 import os
 import struct
 import zipfile
@@ -105,6 +106,7 @@ def looks():
             6, 440, 160, 200, 100, '<a:bodyPr wrap="none"><a:prstTxWarp prst="textPlain"><a:avLst/></a:prstTxWarp></a:bodyPr>', '\u2588',
             f'<a:ln w="{12 * PX}"><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:ln>{halves(0)}',
         )
+        + words(7, 60, 300, 300, 100, '<a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/>', '\U0001F7E9', halves(90) + SHADOW)
     )
 
 

@@ -18,9 +18,11 @@ const wanted = [
   ["the bent letter's left", [490, 210], red],
   ["the bent letter's right", [590, 210], blue],
   ["the bent letter's outline", [442, 210], [0, 255, 0]],
+  ['an emoji in the text', [110, 345], 'green'],
+  ["the emoji's shadow", [167, 380], red],
 ]
-// A thumbnail's pixels each show several of the slide's.
-const near = (got, want, where) => got.every((v, i) => Math.abs(v - want[i]) < (where === 'thumbnail' ? 50 : 12))
+// A thumbnail's pixels each show several of the slide's. Each font has its own green for the emoji.
+const near = (got, want, where) => want === 'green' ? got[1] > 1.3 * Math.max(got[0], got[2]) : got.every((v, i) => Math.abs(v - want[i]) < (where === 'thumbnail' ? 50 : 12))
 // Pictures are recolored, and letters bent, a moment after the slide shows.
 const drawn = await settled(() => drawnColors(page, wanted.map((w) => w[1])), (d) => Object.entries(d).every(([where, colors]) => colors.every((c, i) => near(c, wanted[i][2], where))))
 for (const [where, colors] of Object.entries(drawn)) {
