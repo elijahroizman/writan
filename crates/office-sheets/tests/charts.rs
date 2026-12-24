@@ -474,11 +474,82 @@ fn a_combination_chart_from_a_file_keeps_each_kind_and_its_look() {
     assert_ne!(expected, combined);
     assert_eq!(part(&moved.save().unwrap(), name), Some(expected));
 
-    // Drawing it changes nothing in the file. A chart someone changes is saved plain, so it's drawn plain.
+    // Drawing it changes nothing in the file.
     let saved = v.save().unwrap();
-    assert_eq!(part(&saved, name), Some(combined));
+    assert_eq!(part(&saved, name), Some(combined.clone()));
+
+    // Another title is all that changes with one, here in the font of the one before it.
+    let titled = |title: &str| format!("<c:chart>{title}<c:autoTitleDeleted val=\"0\"/><c:plotArea>");
+    let title = |words: &str, layout: &str| {
+        format!("<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:rPr sz=\"2000\" i=\"1\"/><a:t>{words}</a:t></a:r></a:p></c:rich></c:tx>{layout}</c:title>")
+    };
+    let was = title("Sales</a:t></a:r><a:r><a:t> and costs", "<c:overlay val=\"1\"/>");
+    let with_title = combined.replacen("<c:chart><c:autoTitleDeleted val=\"1\"/><c:plotArea>", &titled(&was), 1);
+    assert_ne!(with_title, combined);
+    pkg.replace(name, with_title.clone().into_bytes()).unwrap();
+    let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
+    assert_eq!(v.charts(0)[0].title.as_deref(), Some("Sales and costs"));
+    v.shift_rows(0, 5, 1);
     v.set_chart(0, 0, &ChartPatch { title: Some("Money".into()), ..Default::default() });
+    let expected = with_title.replacen(&was, &title("Money", "<c:overlay val=\"1\"/>"), 1);
+    let saved = v.save().unwrap();
+    assert_eq!(part(&saved, name), Some(expected));
+    for v in [&mut v, &mut SheetsView::open(&saved, "book.xlsx").unwrap()] {
+        let c = &v.charts(0)[0];
+        assert_eq!(c.title.as_deref(), Some("Money"));
+        assert_eq!(c.groups.as_ref().map(Vec::len), Some(2), "still drawn as a combination");
+        assert_eq!(c.series[1].look.as_ref().unwrap().dash.as_deref(), Some("dash"));
+    }
+
+    // So it is with axis titles and the legend, each put in, changed and taken out.
+    let patch = |cat: &str, val: &str, legend: &str| ChartPatch {
+        title: Some(String::new()),
+        cat_title: Some(cat.into()),
+        val_title: Some(val.into()),
+        legend: Some(legend.into()),
+        ..Default::default()
+    };
+    v.set_chart(0, 0, &patch("Month", "Dollars", "right"));
+    let saved = v.save().unwrap();
+    let xml = part(&saved, name).unwrap();
+    let place = |s: &str| xml.find(s).unwrap_or_else(|| panic!("{s} in {xml}"));
+    assert!(place("</c:majorGridlines>") < place(">Dollars<") && place(">Dollars<") < place("</c:valAx>"));
+    assert!(xml.contains("<c:legendPos val=\"r\"/>") && xml.contains("<c:autoTitleDeleted val=\"1\"/>") && !xml.contains(">Money<"));
+    let mut back = SheetsView::open(&saved, "book.xlsx").unwrap();
+    let c = &back.charts(0)[0];
+    assert_eq!((c.title.as_deref(), c.cat_title.as_deref(), c.val_title.as_deref()), (None, Some("Month"), Some("Dollars")));
+    assert_eq!((c.legend, c.groups.as_ref().unwrap()[1].y.max), (Some(LegendPosition::Right), Some(8.0)));
+    back.set_chart(0, 0, &patch("", "Euros", ""));
+    let xml = part(&back.save().unwrap(), name).unwrap();
+    assert!(xml.contains(">Euros<") && xml.contains("<c:lineChart>") && xml.contains("prstDash"), "{xml}");
+    assert!(!xml.contains("Dollars") && !xml.contains("Month<") && !xml.contains("<c:legend>"), "{xml}");
+
+    // One of another kind is saved plain, so it's drawn plain.
+    v.set_chart(0, 0, &ChartPatch { kind: Some(ChartKind::Line), ..Default::default() });
     assert!(v.charts(0)[0].groups.is_none());
+}
+
+/// Beside the chart, a legend lists a stack from the top down. The entries deleted from it stay deleted.
+#[test]
+fn a_moved_legend_lists_the_same_series() {
+    let mut v = book();
+    for (r, text) in ["Tax", "1", "2", "3"].iter().enumerate() {
+        v.set_input(0, CellRef::new(r as u32, 3), text);
+    }
+    v.add_chart(0, range("A1:D4"), ChartKind::Column).unwrap();
+    v.set_chart(0, 0, &ChartPatch { grouping: Some(office_core::model::ChartGrouping::Stacked), ..Default::default() });
+    let bytes = v.save().unwrap();
+    let name = "xl/charts/chart1.xml";
+    let entry = "<c:legendPos val=\"b\"/><c:legendEntry><c:idx val=\"0\"/><c:delete val=\"1\"/></c:legendEntry>";
+    let xml = part(&bytes, name).unwrap().replacen("<c:legendPos val=\"b\"/>", entry, 1);
+    let mut pkg = Package::read(&bytes).unwrap();
+    pkg.replace(name, xml.into_bytes()).unwrap();
+    let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
+    assert_eq!(v.charts(0)[0].listed, Some(vec![1, 2]));
+    v.set_chart(0, 0, &ChartPatch { legend: Some("right".into()), ..Default::default() });
+    assert_eq!(v.charts(0)[0].listed, Some(vec![2, 1]));
+    let mut back = SheetsView::open(&v.save().unwrap(), "book.xlsx").unwrap();
+    assert_eq!(back.charts(0)[0].listed, Some(vec![2, 1]));
 }
 
 #[test]
