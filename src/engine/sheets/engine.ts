@@ -25,6 +25,8 @@ export interface GridInfo {
   heights: [number, number][]
   /** How many rows at the top and columns at the left are frozen. */
   frozen: [number, number]
+  /** Column A is at the right. Positions still count from it: `Geometry.left` is where they're drawn. */
+  rtl?: boolean
   /** The sheet's filters: its own and its tables'. */
   filters?: FilterView[]
 }
@@ -241,6 +243,13 @@ export class Geometry {
   }
   x(c: number) {
     return this.colAxis.pos(c)
+  }
+  get rtl() {
+    return !!this.info.rtl
+  }
+  /** The left edge, as drawn, of what's `w` wide from `x` on. */
+  left(x: number, w: number) {
+    return this.info.rtl ? this.width - x - w : x
   }
   y(r: number) {
     return this.rowAxis.pos(r)
@@ -636,7 +645,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   }
 
   /** A sheet's pictures, shapes and controls as display lists, back to front, for a PDF or a picture of
-   * the sheet. Waits for the code that draws them. */
+   * the sheet, where they're drawn (`Geometry.left`). Waits for the code that draws them. */
   async paintPictures(sheet: number): Promise<{ view: PictureView; item: PaintItem }[]> {
     if (this.picturesOf(sheet).some((p) => !p.media)) await loadOnDemand('sheets', this.module)
     if (this.disposed) throw new Error('The document closed.')
@@ -647,8 +656,10 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
       this.styles.add(painted.styles)
       for (const [i, items] of painted.shapes) shapes.set(i, items)
     }
+    const g = this.geometryOf(sheet)
     return views.map((view, i) => {
-      const { x, y, w, h, media, crop } = view
+      const { y, w, h, media, crop } = view
+      const x = g.left(view.x, w)
       return { view, item: media ? { t: 'image', media, x, y, w, h, crop } : { t: 'group', x, y, w, h, items: shapes.get(i) ?? [] } }
     })
   }

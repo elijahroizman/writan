@@ -551,7 +551,9 @@ const MAX_PIXELS = 40_000_000
 export async function viewSheet(e: SheetsEngine, args: Args, type: 'image/jpeg' | 'image/png' = 'image/jpeg', widest = 2400): Promise<Answer> {
   const s = sheetIndex(e, str(args, 'sheet'))
   const g = e.geometryOf(s)
-  const charts = e.chartsOf(s)
+  // Everything here is where it's drawn, which in a right-to-left sheet isn't from column A.
+  const drawn = <T extends { x: number; w: number }>(b: T): T => ({ ...b, x: g.left(b.x, b.w) })
+  const charts = e.chartsOf(s).map(drawn)
   const labels = args.labels !== false
   const want = Math.min(widest, Math.max(200, num(args, 'width') ?? 1400))
   const overlap = (v: { x: number; y: number; w: number; h: number }, b: { x: number; y: number; w: number; h: number }) => b.x + b.w > v.x && b.x < v.x + v.w && b.y + b.h > v.y && b.y < v.y + v.h
@@ -561,7 +563,7 @@ export async function viewSheet(e: SheetsEngine, args: Args, type: 'image/jpeg' 
   let view: { x: number; y: number; w: number; h: number }
   const at = int(args, 'chart')
   if (at !== undefined) {
-    const c = chartAt(e, s, at)
+    const c = drawn(chartAt(e, s, at))
     const pad = 8
     view = { x: c.x - pad, y: c.y - pad, w: c.w + pad * 2, h: c.h + pad * 2 }
   } else {
@@ -569,9 +571,9 @@ export async function viewSheet(e: SheetsEngine, args: Args, type: 'image/jpeg' 
     cells = wantRange
       ? rangeOf(wantRange)
       : { r0: 0, c0: 0, r1: Math.min(Math.max(g.info.content[0], 15), 120) - 1, c1: Math.min(Math.max(g.info.content[1], 8), 40) - 1 }
-    view = { x: g.x(cells.c0), y: g.y(cells.r0), w: g.x(cells.c1 + 1) - g.x(cells.c0), h: g.y(cells.r1 + 1) - g.y(cells.r0) }
+    view = { ...drawn({ x: g.x(cells.c0), w: g.x(cells.c1 + 1) - g.x(cells.c0) }), y: g.y(cells.r0), h: g.y(cells.r1 + 1) - g.y(cells.r0) }
     // A chart or picture overlapping the cells comes along; the view grows to take it whole.
-    for (const b of [...charts, ...e.picturesOf(s)]) {
+    for (const b of [...charts, ...e.picturesOf(s).map(drawn)]) {
       if (!overlap(view, b)) continue
       const x0 = Math.min(view.x, b.x)
       const y0 = Math.min(view.y, b.y)
@@ -586,24 +588,26 @@ export async function viewSheet(e: SheetsEngine, args: Args, type: 'image/jpeg' 
       e.styles.add(painted.styles)
       return painted.items
     })))
-    for (const { view: p, item } of await e.paintPictures(s)) if (overlap(view, p)) items.push(item)
+    for (const { view: p, item } of await e.paintPictures(s)) if (overlap(view, drawn(p))) items.push(item)
   }
 
   // Column letters and row numbers sit in strips around the cells.
   const head = cells !== null
-  const area = head ? { x: view.x - HEAD_W, y: view.y - HEAD_H, w: view.w + HEAD_W, h: view.h + HEAD_H } : view
+  const area = head ? { x: g.rtl ? view.x : view.x - HEAD_W, y: view.y - HEAD_H, w: view.w + HEAD_W, h: view.h + HEAD_H } : view
   // A tall range gets a smaller picture: a canvas can't be bigger than this.
   const scale = Math.min(want / area.w, 4, MAX_SIDE / area.h, Math.sqrt(MAX_PIXELS / (area.w * area.h)))
   const canvas = await draw({ width: g.width, height: g.height, items, styles: e.styles, media: e.media }, scale, [], area)
   const ctx = canvas.getContext('2d')!
   if (cells) {
+    // The row numbers, beside column A.
+    const rows = g.rtl ? view.x + view.w : area.x
     // Headers, as the editor draws them: a raised strip with the letter or number centered.
     ctx.fillStyle = '#f5f5f5'
-    ctx.fillRect(area.x, area.y, HEAD_W, HEAD_H)
+    ctx.fillRect(rows, area.y, HEAD_W, HEAD_H)
     ctx.fillRect(view.x, area.y, view.w, HEAD_H)
-    ctx.fillRect(area.x, view.y, HEAD_W, view.h)
+    ctx.fillRect(rows, view.y, HEAD_W, view.h)
     ctx.fillStyle = '#d4d4d4'
-    ctx.fillRect(view.x - 1, area.y, 1, area.h)
+    ctx.fillRect(g.rtl ? rows : view.x - 1, area.y, 1, area.h)
     ctx.fillRect(area.x, view.y - 1, area.w, 1)
     ctx.font = `11.5px ${getComputedStyle(document.body).fontFamily || 'sans-serif'}`
     ctx.fillStyle = '#6b6b6b'
@@ -611,15 +615,15 @@ export async function viewSheet(e: SheetsEngine, args: Args, type: 'image/jpeg' 
     ctx.textBaseline = 'middle'
     for (let c = cells.c0; c <= cells.c1; c++) {
       ctx.fillStyle = '#d4d4d4'
-      if (c > cells.c0) ctx.fillRect(g.x(c) - 0.5, area.y, 1, HEAD_H)
+      if (c > cells.c0) ctx.fillRect(g.left(g.x(c), 0) - 0.5, area.y, 1, HEAD_H)
       ctx.fillStyle = '#6b6b6b'
-      ctx.fillText(columnName(c), (g.x(c) + g.x(c + 1)) / 2, area.y + HEAD_H / 2 + 0.5)
+      ctx.fillText(columnName(c), g.left((g.x(c) + g.x(c + 1)) / 2, 0), area.y + HEAD_H / 2 + 0.5)
     }
     for (let r = cells.r0; r <= cells.r1; r++) {
       ctx.fillStyle = '#d4d4d4'
-      if (r > cells.r0) ctx.fillRect(area.x, g.y(r) - 0.5, HEAD_W, 1)
+      if (r > cells.r0) ctx.fillRect(rows, g.y(r) - 0.5, HEAD_W, 1)
       ctx.fillStyle = '#6b6b6b'
-      ctx.fillText(String(r + 1), area.x + HEAD_W / 2, (g.y(r) + g.y(r + 1)) / 2 + 0.5)
+      ctx.fillText(String(r + 1), rows + HEAD_W / 2, (g.y(r) + g.y(r + 1)) / 2 + 0.5)
     }
   }
   // Charts aren't engine paint items; the editor draws them as SVG, so draw the same SVG here.
@@ -654,7 +658,7 @@ export async function viewSheet(e: SheetsEngine, args: Args, type: 'image/jpeg' 
   const shown = cells ? `${refName(cells.r0, cells.c0)}:${refName(cells.r1, cells.c1)}` : 'the cells under it'
   const text = [
     `Sheet “${e.sheets[s].name}”${at !== undefined ? `, chart ${at}` : `, ${shown}`}, ${w} × ${h}.${labels && charts.length ? ' Each chart is outlined in pink with its number.' : ''}`,
-    ...charts.map((c, i) => describeChart(c, i + 1)),
+    ...e.chartsOf(s).map((c, i) => describeChart(c, i + 1)),
   ].join('\n')
   return { text, pictures: [picture] }
 }

@@ -299,7 +299,7 @@ const sheetsSplit = {
   output: 'office_sheets_on_demand.wasm',
   source: join(crates, 'office-sheets/src/view/on_demand.rs'),
   entries: 'office_sheets::view::on_demand::split::',
-  moved: ['office_slides::view::draw::', 'office_slides::view::chart::', 'office_sheets::view::controls::', 'office_math::layout::', 'office_engine::geometry::preset', 'office_engine::geometry::read_table', 'office_engine::geometry::Definition>::'],
+  moved: ['office_slides::view::draw::', 'office_sheets::view::controls::', 'office_engine::geometry::preset', 'office_engine::geometry::read_table', 'office_engine::geometry::Definition>::'],
   data: [join(crates, 'office-engine/src/geometry/presets.dat')],
 }
 // Built on its own, as small as it can be in office-slides: what that draws in Word, it mostly draws

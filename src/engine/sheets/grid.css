@@ -22,12 +22,12 @@
 
 .sg-corner {
   position: sticky;
-  left: 0;
+  inset-inline-start: 0;
   top: 0;
   z-index: 4;
   width: 46px;
   height: 22px;
-  border-right: 1px solid var(--line);
+  border-inline-end: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
 }
 
@@ -37,16 +37,16 @@
   z-index: 3;
   height: 22px;
   margin-top: -22px;
-  margin-left: 46px;
+  margin-inline-start: 46px;
   border-bottom: 1px solid var(--line);
 }
 
 .sg-rowheads {
   position: sticky;
-  left: 0;
+  inset-inline-start: 0;
   z-index: 3;
   width: 46px;
-  border-right: 1px solid var(--line);
+  border-inline-end: 1px solid var(--line);
 }
 
 .sg-colhead,
@@ -61,11 +61,11 @@
 .sg-colhead {
   top: 0;
   height: 22px;
-  border-right: 1px solid var(--line-soft, var(--line));
+  border-inline-end: 1px solid var(--line-soft, var(--line));
 }
 
 .sg-rowhead {
-  left: 0;
+  inset-inline-start: 0;
   width: 46px;
   border-bottom: 1px solid var(--line-soft, var(--line));
 }
@@ -86,7 +86,7 @@
 }
 
 .sg-colhead .sg-edge {
-  right: -4px;
+  inset-inline-end: -4px;
   top: 0;
   width: 8px;
   height: 100%;
@@ -105,7 +105,7 @@
 
 .sg-body {
   position: absolute;
-  left: 46px;
+  inset-inline-start: 46px;
   top: 22px;
   background: #fff;
   cursor: cell;
@@ -135,12 +135,13 @@
   grid-area: 1 / 1;
   place-self: start;
   position: sticky;
-  margin: 22px 0 0 46px;
+  margin-block-start: 22px;
+  margin-inline-start: 46px;
   pointer-events: auto;
 }
 
 .sg-pins > .sg-colheads {
-  left: 46px;
+  inset-inline-start: 46px;
   z-index: 4;
   margin-top: 0;
 }
@@ -148,7 +149,7 @@
 .sg-pins > .sg-rowheads {
   top: 22px;
   z-index: 4;
-  margin-left: 0;
+  margin-inline-start: 0;
 }
 
 .sg-pane {
@@ -162,12 +163,12 @@
 }
 
 .sg-pane.left {
-  left: 46px;
+  inset-inline-start: 46px;
 }
 
 .sg-pane.topleft {
   top: 22px;
-  left: 46px;
+  inset-inline-start: 46px;
   z-index: 2;
 }
 
@@ -194,7 +195,7 @@
 
 .sg-pane.left::after,
 .sg-pane.topleft::after {
-  border-right-width: 1px;
+  border-inline-end-width: 1px;
 }
 
 /* Dark pages in dark mode (src/engine/pageColors.ts): the cells' own colors are mapped where
@@ -218,10 +219,24 @@
 .sg-cells,
 .sg-shape {
   position: absolute;
-  left: 0;
+  inset-inline-start: 0;
   top: 0;
   transform-origin: 0 0;
   pointer-events: none;
+}
+
+[dir='rtl'] > .sg-space .sg-cells,
+[dir='rtl'] > .sg-space .sg-shape {
+  transform-origin: 100% 0;
+}
+
+/* Only the sheet is mirrored, not what's in it. (An element's own direction is also the one its
+   `inset-inline-start` goes by, so this is on what's inside.) */
+.sg-cells > *,
+.sg-shape > *,
+.sg-chart > *,
+.sg-prompt > * {
+  direction: ltr;
 }
 
 .sg-cells > *,
@@ -259,7 +274,8 @@
 .sg-cur {
   position: absolute;
   border: 2px solid var(--accent, #4f8cff);
-  margin: -1px 0 0 -1px;
+  margin-block-start: -1px;
+  margin-inline-start: -1px;
   pointer-events: none;
 }
 
@@ -277,7 +293,8 @@
   z-index: 2;
   width: 8px;
   height: 8px;
-  margin: -4px 0 0 -4px;
+  margin-block-start: -4px;
+  margin-inline-start: -4px;
   box-sizing: border-box;
   background: var(--accent, #4f8cff);
   border: 1px solid #fff;
@@ -324,12 +341,17 @@
   white-space: pre;
 }
 
+[dir='rtl'] > .sg-space .sg-editor {
+  margin: -1px -1px 0 0;
+}
+
 /* A formula's references, each in its color while the formula is typed. */
 .sg-ref {
   position: absolute;
   z-index: 1;
   box-sizing: border-box;
-  margin: -1px 0 0 -1px;
+  margin-block-start: -1px;
+  margin-inline-start: -1px;
   border: 2px solid var(--ref);
   background: color-mix(in srgb, var(--ref) 8%, transparent);
   pointer-events: none;
