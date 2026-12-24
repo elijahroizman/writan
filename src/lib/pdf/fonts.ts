@@ -22,6 +22,10 @@ import notoArabicBoldUrl from '../../engine/fonts/pdf/NotoSansArabic-Bold.woff2?
 import notoArabicRegularUrl from '../../engine/fonts/pdf/NotoSansArabic-Regular.woff2?url'
 import notoMathRegularUrl from '../../engine/fonts/pdf/NotoSansMath-Regular.woff2?url'
 import notoSansRegularUrl from '../../engine/fonts/pdf/NotoSans-Regular.woff2?url'
+import writanSansNarrowBoldItalicUrl from '../../engine/fonts/WritanSansNarrow-BoldItalic.woff2?url'
+import writanSansNarrowBoldUrl from '../../engine/fonts/WritanSansNarrow-Bold.woff2?url'
+import writanSansNarrowItalicUrl from '../../engine/fonts/WritanSansNarrow-Italic.woff2?url'
+import writanSansNarrowRegularUrl from '../../engine/fonts/WritanSansNarrow-Regular.woff2?url'
 import { isTauri } from '../platform'
 import { packBlobs } from './blobs'
 
@@ -46,6 +50,10 @@ const FONT_URLS: Record<string, string> = {
   'liberation-mono:bold': liberationMonoBoldUrl,
   'liberation-mono:italic': liberationMonoItalicUrl,
   'liberation-mono:bold-italic': liberationMonoBoldItalicUrl,
+  'writan-sans-narrow:regular': writanSansNarrowRegularUrl,
+  'writan-sans-narrow:bold': writanSansNarrowBoldUrl,
+  'writan-sans-narrow:italic': writanSansNarrowItalicUrl,
+  'writan-sans-narrow:bold-italic': writanSansNarrowBoldItalicUrl,
   'noto-arabic:regular': notoArabicRegularUrl,
   'noto-arabic:bold': notoArabicBoldUrl,
   'noto-math:regular': notoMathRegularUrl,
@@ -90,6 +98,10 @@ function familyBucket(raw: string): string | null {
     case 'sans-serif':
     case 'system-ui':
       return 'liberation-sans'
+    case 'arial narrow':
+    case 'liberation sans narrow':
+    case 'writan sans narrow':
+      return 'writan-sans-narrow'
     case 'times new roman':
     case 'times':
     case 'georgia':
@@ -120,6 +132,7 @@ const PAGE_NAMES: Record<string, string> = {
   'liberation-sans': 'Liberation Sans',
   'liberation-serif': 'Liberation Serif',
   'liberation-mono': 'Liberation Mono',
+  'writan-sans-narrow': 'Writan Sans Narrow',
 }
 
 /** A style's font as the PDF draws it: itself where it's installed, or the bundled one that stands in for it. */
@@ -182,7 +195,7 @@ const SYSTEM_PREFIX = 'system/'
  * Names the page always has, its bundled fonts (src/engine/fonts/fonts.css) and generic families,
  * so a family after one in a CSS list never draws. The Noto fonts are bundled for PDFs only.
  */
-const BUNDLED_NAMES = new Set(['carlito', 'caladea', 'liberation sans', 'liberation serif', 'liberation mono', 'sans-serif', 'serif', 'monospace', 'system-ui'])
+const BUNDLED_NAMES = new Set(['carlito', 'caladea', 'liberation sans', 'liberation serif', 'liberation mono', 'writan sans narrow', 'sans-serif', 'serif', 'monospace', 'system-ui'])
 
 /** A CSS family name in ASCII lower case, as office-pdf's fonts.rs keys it. */
 function keyName(name: string): string {

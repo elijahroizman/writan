@@ -108,6 +108,7 @@ const ALL_SCENARIOS = [
 
   // Word: normal, equations, comments, table typing, long, large paste, PDF export
   { name: 'normal Word document', type: 'docx', file: 'normal-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'normal Word document in Arial Narrow', type: 'docx', file: 'narrow-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'Word document in two columns', type: 'docx-columns', file: 'columns-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('firstColumnKeyMs', 1), ms('secondColumnKeyMs', 1), ms('keyP95Ms', 2, 1.35), ms('caretMoveMedianMs', 1), ...mt, ...mem] },
   { name: 'Word document in columns of two widths', type: 'docx-columns', file: 'uneven-columns-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('firstColumnKeyMs', 1), ms('secondColumnKeyMs', 1), ms('keyP95Ms', 2, 1.35), ms('caretMoveMedianMs', 1), ...mt, ...mem] },
   { name: 'long Word document in columns of two widths', type: 'docx-columns', file: 'long-uneven-columns-document.docx', weight: 2, metrics: [ms('fullLayoutMs', 30), ms('firstColumnKeyMs', 1), ms('secondColumnKeyMs', 1), ms('keyP95Ms', 2, 1.35), ...mt, ...mem] },

@@ -224,6 +224,8 @@ const SUBSTITUTES: &[(&str, &str)] = &[
     ("helvetica", "Liberation Sans"),
     ("helvetica neue", "Liberation Sans"),
     ("arial nova", "Liberation Sans"),
+    ("arial narrow", "Writan Sans Narrow"),
+    ("liberation sans narrow", "Writan Sans Narrow"),
     ("liberation sans", "Liberation Sans"),
     ("times new roman", "Liberation Serif"),
     ("times", "Liberation Serif"),
@@ -291,6 +293,7 @@ mod tests {
     fn families_fall_back_to_metric_twins() {
         assert_eq!(css_family("Calibri"), "\"Calibri\", \"Carlito\", sans-serif");
         assert_eq!(css_family("Times New Roman"), "\"Times New Roman\", \"Liberation Serif\", serif");
+        assert_eq!(css_family("Arial Narrow"), "\"Arial Narrow\", \"Writan Sans Narrow\", sans-serif");
         assert_eq!(css_family("Fira Code"), "\"Fira Code\", \"Liberation Mono\", monospace");
         assert_eq!(css_family("Carlito"), "\"Carlito\", sans-serif");
         assert_eq!(css_family("Georgia"), "\"Georgia\", \"Liberation Serif\", serif");

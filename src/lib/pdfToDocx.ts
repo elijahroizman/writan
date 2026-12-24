@@ -126,6 +126,7 @@ function cssFamily(name?: string): string {
   if (lower === 'calibri' || lower === 'calibri light') return `"${clean}", "Carlito", sans-serif`
   if (lower === 'cambria' || lower === 'cambria math') return `"${clean}", "Caladea", serif`
   if (lower === 'arial' || lower === 'helvetica' || lower === 'helvetica neue' || lower === 'arial nova') return `"${clean}", "Liberation Sans", sans-serif`
+  if (lower === 'arial narrow' || lower === 'liberation sans narrow') return `"${clean}", "Writan Sans Narrow", sans-serif`
   if (lower === 'times new roman' || lower === 'times') return `"${clean}", "Liberation Serif", serif`
   if (lower === 'courier new' || lower === 'courier') return `"${clean}", "Liberation Mono", monospace`
   if (/mono|courier|consolas|menlo|code|typewriter|lucida console/.test(lower)) {
