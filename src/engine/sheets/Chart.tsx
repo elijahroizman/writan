@@ -8,7 +8,7 @@ import type { DarkPage } from '../pageColorMap'
 import { mapCss } from '../pageColorMap'
 import { dashes } from '../dashes'
 import { contrast, parseColor } from '../../lib/themeRuntime'
-import type { ChartAxis, ChartGroup, ChartKind, ChartView, SeriesInk } from './engine'
+import type { ChartAxis, ChartDates, ChartGroup, ChartKind, ChartView, SeriesInk } from './engine'
 
 interface Inks {
   paper: string
@@ -104,7 +104,9 @@ const isLines = (c: ChartView, look: SeriesInk) => ['line', 'scatter'].includes(
 function seriesColor(c: ChartView, i: number) {
   const s = c.series[i]
   const look = s?.look
-  const own = (look && isLines(c, look) ? [look.line, look.markerFill, look.fill] : [look?.fill, look?.line]).find((ink) => ink && ink !== 'none')
+  // Columns are seen by their outline only without a fill: with none in the file, theirs is the theme's.
+  const plain = look && !look.fill && c.groups?.[look.group]?.kind !== 'other'
+  const own = (look && isLines(c, look) ? [look.line, look.markerFill, look.fill] : plain ? [] : [look?.fill, look?.line]).find((ink) => ink && ink !== 'none')
   return own ?? (look ? undefined : s?.color) ?? c.palette[(look?.index ?? i) % c.palette.length] ?? '#4472C4'
 }
 
@@ -364,6 +366,23 @@ const everyFit = (count: number, each: number, room: number) => Math.max(1, Math
 /** Areas are drawn first, then columns, lines and dots, as Excel stacks them. */
 const DEPTH: Partial<Record<ChartKind, number>> = { area: 0, column: 1, bar: 1, line: 2, scatter: 3 }
 
+/** The categories some groups share, and where they are. */
+interface Along {
+  look: ChartAxis
+  labels: string[]
+  dates?: ChartDates
+  /** How many places there are, and the points in the order of theirs. */
+  places: number
+  placed: number[]
+  named: [number, string][]
+}
+
+function alongOf(look: ChartAxis, labels: string[], dates: ChartDates | undefined, n: number): Along {
+  // On a date axis points are at their dates, in that order, and its labels are at theirs.
+  const placed = dates ? dates.at.flatMap((p, i) => (p === null ? [] : [i])).sort((a, b) => dates.at[a]! - dates.at[b]!) : Array.from({ length: n }, (_, i) => i)
+  return { look, labels, dates, places: dates?.places ?? n, placed, named: dates?.labels ?? labels.map((c, i) => [i, c]) }
+}
+
 const PLAIN_AXIS: ChartAxis = { id: '', categories: false, reversed: false, hidden: false, far: false }
 
 function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
@@ -375,19 +394,23 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
     .filter((g) => g.series.length && DEPTH[g.kind] !== undefined)
   if (!layers.length) return null
   const flat = layers.filter((g) => g.kind !== 'scatter')
-  const n = flat.length ? Math.max(chart.categories.length, ...flat.flatMap((g) => g.series.map((s) => s.values.length))) : 0
+  // A second group can have dates of its own.
+  const ownOf = (g: ChartGroup) => chart.ownDates?.find((o) => o.axis === g.x.id)
+  const shared = flat.filter((g) => !ownOf(g))
+  const n = shared.length ? Math.max(chart.categories.length, ...shared.flatMap((g) => g.series.map((s) => s.values.length))) : 0
 
   // Values as plotted: stacked series start where the ones before them in their group end.
   for (const g of layers) {
-    const up = new Array(n).fill(0)
-    const down = new Array(n).fill(0)
-    const totals = Array.from({ length: n }, (_, i) => g.series.reduce((sum, s) => sum + Math.abs(s.values[i] ?? 0), 0))
+    const count = ownOf(g)?.dates.at.length ?? n
+    const up = new Array(count).fill(0)
+    const down = new Array(count).fill(0)
+    const totals = Array.from({ length: count }, (_, i) => g.series.reduce((sum, s) => sum + Math.abs(s.values[i] ?? 0), 0))
     for (const s of g.series) {
       if (g.kind === 'scatter') {
         s.tops = blanks === 'zero' ? s.values.map((v) => v ?? 0) : s.values
         continue
       }
-      for (let i = 0; i < n; i++) {
+      for (let i = 0; i < count; i++) {
         let v = s.values[i] ?? (g.kind === 'area' || blanks === 'zero' ? 0 : null)
         if (v !== null && g.percent) v = totals[i] ? v / totals[i] : 0
         const acc = (v ?? 0) >= 0 ? up : down
@@ -425,27 +448,33 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
   }
 
   // Room for labels: values beside or under the plot, a second axis across from the first.
-  const catLabels = chart.categories.length ? chart.categories : Array.from({ length: n }, (_, i) => String(i + 1))
   const labelled = [...scales.values()].filter((s) => !s.look.hidden)
   const near = labelled.find((s) => !s.look.far)
   const far = labelled.find((s) => s.look.far && s !== near)
   const widest = (s: (Scale & { percent: boolean; look: ChartAxis }) | undefined) => (s ? Math.max(...s.ticks.map((t) => textWidth(shownOn(s.look, s.percent)(t)))) + 6 : 0)
   const catAxis = (flat[0] ?? first).x
-  // On a date axis points are at their dates, in that order, and its labels are at theirs.
-  const dates = chart.dates
-  const places = dates?.places ?? n
-  const placed = dates ? dates.at.flatMap((p, i) => (p === null ? [] : [i])).sort((a, b) => dates.at[a]! - dates.at[b]!) : Array.from({ length: n }, (_, i) => i)
-  const named: [number, string][] = dates?.labels ?? catLabels.map((c, i) => [i, c])
+  const catLabels = chart.categories.length ? chart.categories : Array.from({ length: n }, (_, i) => String(i + 1))
+  const base = alongOf(shared[0]?.x ?? catAxis, catLabels, chart.dates, n)
+  const owned = new Map<string, Along>()
+  for (const g of flat) {
+    const own = ownOf(g)
+    if (own && !owned.has(own.axis)) owned.set(own.axis, alongOf(g.x, own.categories, own.dates, 0))
+  }
+  const alongFor = (g: ChartGroup) => owned.get(g.x.id) ?? base
+  const main = flat.length ? alongFor(flat[0]) : base
+  const { named } = main
+  // Another one's labels go along the top, unless the file hides them.
+  const over = horizontal ? undefined : [...(shared.length ? [base] : []), ...owned.values()].find((a) => a !== main && !a.look.hidden)
   const catW = horizontal && !catAxis.hidden ? Math.min(Math.max(...named.map(([, c]) => textWidth(c)), 10), (box.right - box.left) * 0.3) + 6 : 0
   const sideW = horizontal ? catW : widest(near)
-  const above = horizontal || catAxis.hidden ? [] : (chart.above ?? [])
+  const above = horizontal || catAxis.hidden || main !== base ? [] : (chart.above ?? [])
   const under = horizontal ? (labelled.length ? FONT + 6 : 0) : FONT + 8 + (above.length ? FONT + 4 : 0)
   // Axis titles sit where the axes are: along the bottom, turned on the side — when the
   // plot still fits with them. A tight chart keeps its plot and drops the titles.
   const xTitle = (horizontal ? chart.valTitle : chart.catTitle)?.trim()
   const yTitle = (horizontal ? chart.catTitle : chart.valTitle)?.trim()
   const right = box.right - 4 - (horizontal ? 0 : widest(far))
-  const top = box.top + 4
+  const top = box.top + 4 + (over ? FONT + 8 : 0)
   const showX = !!xTitle && box.bottom - under - (FONT + 8) - top >= 10
   const showY = !!yTitle && right - box.left - sideW - (FONT + 6) >= 10
   const left = box.left + sideW + (showY ? FONT + 6 : 0)
@@ -476,18 +505,32 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
     }
   }
   // Excel lists a bar chart's categories from the bottom up.
-  const band = (horizontal ? h : w) / Math.max(1, places)
-  const between = !flat.length || places < 2 || flat.some((g) => g.kind === 'column' || g.kind === 'bar' || g.between)
-  const along = (place: number) => {
-    const t = between ? (place + 0.5) / places : place / (places - 1)
-    return horizontal ? (catAxis.reversed ? top + t * h : bottom - t * h) : catAxis.reversed ? right - t * w : left + t * w
+  // A deleted axis leaves its groups on the first one's scale.
+  const scaleFor = (a: Along) => (a.look.deleted ? base : a)
+  const laid = (a: Along) => {
+    const { dates, places } = a
+    const { look } = scaleFor(a)
+    const on = flat.filter((g) => scaleFor(alongFor(g)) === scaleFor(a))
+    const between = !on.length || places < 2 || on.some((g) => g.kind === 'column' || g.kind === 'bar' || g.between)
+    const along = (place: number) => {
+      const t = between ? (place + 0.5) / places : place / (places - 1)
+      return horizontal ? (look.reversed ? top + t * h : bottom - t * h) : look.reversed ? right - t * w : left + t * w
+    }
+    return { ...a, look, band: (horizontal ? h : w) / Math.max(1, places), along, catPos: (i: number) => along(dates ? (dates.at[i] ?? 0) : i) }
   }
-  const catPos = (i: number) => along(dates ? (dates.at[i] ?? 0) : i)
-  if (flat.length && !catAxis.hidden) {
-    // Category labels, skipping some when they'd overlap.
-    const each = horizontal ? FONT + 2 : Math.max(...named.map(([, c]) => Math.min(textWidth(c), 120))) + 8
+  const axes = new Map([base, ...owned.values()].map((a) => [a, laid(a)]))
+  const axisFor = (g: ChartGroup) => axes.get(alongFor(g))!
+  const { band, along, catPos } = axes.get(main)!
+  /** One in so many of an axis's labels that fit beside each other, and the room for each. */
+  const fitting = ({ named, band }: { named: [number, string][]; band: number }, each: number): [number, number] => {
     const apart = named.length > 1 ? ((named[named.length - 1][0] - named[0][0]) / (named.length - 1)) * band : w
     const step = everyFit(named.length, each, named.length * apart)
+    return [step, apart * step]
+  }
+  const wide = (named: [number, string][]) => Math.max(...named.map(([, c]) => Math.min(textWidth(c), 120))) + 8
+  if (flat.length && !catAxis.hidden) {
+    // Category labels, skipping some when they'd overlap.
+    const [step, room] = fitting({ named, band }, horizontal ? FONT + 2 : wide(named))
     named.forEach(([place, c], i) => {
       if (i % step) return
       els.push(
@@ -497,7 +540,7 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
           </text>
         ) : (
           <text key={`c${i}`} x={along(place)} y={bottom + FONT + 6} textAnchor="middle" fill={inks.muted}>
-            {clip(c, apart * step - 4)}
+            {clip(c, room - 4)}
           </text>
         ),
       )
@@ -526,6 +569,18 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
         </text>,
       )
   }
+  if (over) {
+    const axis = axes.get(over)!
+    const [step, room] = fitting(axis, wide(axis.named))
+    axis.named.forEach(([place, c], i) => {
+      if (i % step) return
+      els.push(
+        <text key={`f${i}`} x={axis.along(place)} y={top - 10} textAnchor="middle" fill={inks.muted}>
+          {clip(c, room - 4)}
+        </text>,
+      )
+    })
+  }
   if (showX && xTitle)
     els.push(
       <text key="xt" x={(left + right) / 2} y={box.bottom - 4} textAnchor="middle" fill={inks.muted}>
@@ -540,10 +595,23 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
     )
 
   const listed = listedOf(chart).map((index) => ({ s: chart.series[index], index })).filter(({ s }) => groups[s.look?.group ?? 0]?.kind !== 'scatter')
-  const tipFor = (i: number) => ({
-    title: catLabels[i] ?? '',
-    lines: listed.map(({ s, index }) => ({ color: seriesColor(chart, index), label: s.name, value: s.values[i] == null ? '—' : full(s.values[i]!) })),
+  // The points at one place, of every axis with some there.
+  type Stop = { at: number; points: [Along, number][] }
+  const stops: Stop[] = []
+  const each = [...new Set(flat.map(alongFor))].flatMap((a) => a.placed.map((i): Stop => ({ at: axes.get(a)!.catPos(i), points: [[a, i]] })))
+  for (const s of each.sort((a, b) => a.at - b.at)) {
+    const last = stops[stops.length - 1]
+    if (last && s.at - last.at < 0.5 && !last.points.some(([a]) => a === s.points[0][0])) last.points.push(...s.points)
+    else stops.push(s)
+  }
+  const tipOf = ({ points }: Stop) => ({
+    title: points[0][0].labels[points[0][1]] ?? '',
+    lines: listed.flatMap(({ s, index }) => {
+      const point = points.find(([a]) => a === alongFor(groups[s.look?.group ?? 0]))
+      return point ? [{ color: seriesColor(chart, index), label: s.name, value: s.values[point[1]] == null ? '—' : full(s.values[point[1]]!) }] : []
+    }),
   })
+  const tipFor = (axis: Along, i: number) => tipOf(stops.find((s) => s.points.some(([a, p]) => a === axis && p === i)) ?? { at: 0, points: [[axis, i]] })
   const marks: React.ReactNode[] = []
   const labels: React.ReactNode[] = []
   // A point's label: over a line or dot, past a column's end, or where the file puts it.
@@ -574,6 +642,8 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
   for (const g of inOrder) {
     const y = scales.get(g.y.id)!
     const zero = y.base
+    const axis = alongFor(g)
+    const { look: catAxis, placed, band, catPos } = axisFor(g)
     const valuePos = (v: number) => (g.kind === 'bar' ? left + y.at(v) * w : bottom - y.at(v) * h)
     // The file's limits can leave part of a column or line out.
     const inPlot = (p: number) => (g.kind === 'bar' ? Math.min(right, Math.max(left, p)) : Math.min(bottom, Math.max(top, p)))
@@ -604,7 +674,7 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
           const middle = c + thick / 2
           label(s.look, `b${s.index}-${i}`, i, g.kind === 'bar' ? [b, middle] : [middle, b], { size, along: (g.kind === 'bar') === b > a ? 1 : -1, bar: g.kind === 'bar', stacked: g.stacked, fill })
           marks.push(
-            <rect key={`b${s.index}-${i}`} {...rect} fill={fill} shapeRendering={g.gap === 0 ? 'crispEdges' : undefined} stroke={edge} strokeWidth={edge && edge !== 'none' ? (s.look?.width ?? 1) : undefined} onMouseMove={(e) => show(e, tipFor(i))} onMouseLeave={hide} />,
+            <rect key={`b${s.index}-${i}`} {...rect} fill={fill} shapeRendering={g.gap === 0 ? 'crispEdges' : undefined} stroke={edge} strokeWidth={edge && edge !== 'none' ? (s.look?.width ?? 1) : undefined} onMouseMove={(e) => show(e, tipFor(axis, i))} onMouseLeave={hide} />,
           )
         }
       })
@@ -655,16 +725,16 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
     }
   }
   // The baseline, over the columns' ends.
-  const main = scales.get(first.y.id)!
-  const zero = main.at(main.base)
+  const values = scales.get(first.y.id)!
+  const zero = values.at(values.base)
   marks.push(horizontal ? <line key="axis" x1={left + zero * w} x2={left + zero * w} y1={top} y2={bottom} stroke={inks.axis} /> : <line key="axis" x1={left} x2={right} y1={bottom - zero * h} y2={bottom - zero * h} stroke={inks.axis} />)
   // Hover bands, one per category.
   if (flat.some((g) => g.kind === 'line' || g.kind === 'area'))
-    placed.forEach((i, at) => {
+    stops.forEach((stop, k) => {
       // Between dates, the nearest one's.
-      const edge = (next: number | undefined, side: number) => (next === undefined ? catPos(i) + side * (catAxis.reversed ? -band : band) / 2 : (catPos(i) + catPos(next)) / 2)
-      const [a, b] = [edge(placed[at - 1], -1), edge(placed[at + 1], 1)]
-      marks.push(<rect key={`h${i}`} x={Math.min(a, b)} y={top} width={Math.abs(b - a)} height={h} fill="transparent" onMouseMove={(e) => show(e, tipFor(i))} onMouseLeave={hide} />)
+      const edge = (next: Stop | undefined, side: number) => (next ? (stop.at + next.at) / 2 : stop.at + (side * axes.get(stop.points[0][0])!.band) / 2)
+      const [a, b] = [edge(stops[k - 1], -1), edge(stops[k + 1], 1)]
+      marks.push(<rect key={`h${k}`} x={a} y={top} width={b - a} height={h} fill="transparent" onMouseMove={(e) => show(e, tipOf(stop))} onMouseLeave={hide} />)
     })
   for (const g of dots) {
     const x = xScales.get(g.x.id)!

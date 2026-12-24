@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use office_core::drawing::Theme;
 use office_core::model::{
-    make_ref, parse_ref, ref_cells, ref_numbers, AnchorPoint, Chart, ChartAnchor, ChartGrouping, ChartKind, ChartLook, ChartSeries,
+    make_ref, parse_ref, ref_cells, ref_numbers, AnchorPoint, AxisLook, Chart, ChartAnchor, ChartGrouping, ChartKind, ChartSeries,
     GroupLook, Ink, LegendPosition, Range, SeriesLook, Sheet, Value,
 };
 use office_core::model::{Body, CellRef, SheetCell, SheetPicture};
@@ -55,12 +55,24 @@ pub struct ChartView {
     /// Where the categories are on a date axis.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dates: Option<DatePlaces>,
+    /// The groups with dates of their own, which aren't at the chart's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub own_dates: Vec<OwnDates>,
     /// What an empty cell is in a line, when the file says: `gap`, `zero` or `span`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blanks: Option<String>,
     /// The series the legend lists, in its order, when the file says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub listed: Option<Vec<usize>>,
+}
+
+/// The dates of the groups on a second category axis, when they aren't the first one's.
+#[derive(Clone, Debug, Serialize)]
+pub struct OwnDates {
+    /// The [`AxisLook::id`] of those groups' category axis.
+    pub axis: String,
+    pub categories: Vec<String>,
+    pub dates: DatePlaces,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -192,9 +204,31 @@ fn category_levels(sheets: &[Sheet], ser: &ChartSeries, show: impl Fn(usize, Cel
     Some((names, above))
 }
 
+/// The categories of the groups on one axis.
+#[derive(Default)]
+struct Categories<'a> {
+    axis: Option<&'a AxisLook>,
+    /// The series they're read from.
+    from: usize,
+    names: Vec<String>,
+    above: Vec<(String, usize, usize)>,
+    /// Their dates, or numbers.
+    dated: Vec<Option<f64>>,
+    /// The dates' number format.
+    code: Option<String>,
+    /// The ones inside the axis's limits, when some aren't.
+    inside: Option<Vec<bool>>,
+}
+
+impl Categories<'_> {
+    /// Whether every value has a date to be at.
+    fn has_dates_for<'s>(&self, mut series: impl Iterator<Item = &'s SeriesView>) -> bool {
+        series.all(|s| s.values.iter().enumerate().all(|(i, v)| v.is_none() || self.dated.get(i).is_some_and(Option::is_some)))
+    }
+}
+
 /// Which of a date axis's categories are inside its limits, when some aren't.
-fn dates_shown(look: &ChartLook, dates: &[Option<f64>], system: DateSystem) -> Option<Vec<bool>> {
-    let x = &look.groups.iter().find(|g| g.kind != ChartKind::Scatter)?.x;
+fn dates_shown(x: &AxisLook, dates: &[Option<f64>], system: DateSystem) -> Option<Vec<bool>> {
     if x.min.is_none() && x.max.is_none() {
         return None;
     }
@@ -448,79 +482,125 @@ impl SheetsView {
             .map(|c| {
                 let (x, y, w, h) = grid.chart_box(c);
                 let look = c.look();
+                let look = look.as_deref();
                 let mut shown_of = |f: &str, down: Option<bool>| {
                     let all = look.is_some_and(|l| l.plots_hidden);
                     (!all).then(|| cells_shown(sheets, &mut hidden, f, down)).flatten()
                 };
-                let mut categories = Vec::new();
-                let mut above = Vec::new();
-                let mut shown_dates = None;
-                let mut dated: Vec<Option<f64>> = Vec::new();
-                let mut date_code = None;
-                let mut shown_categories = None;
-                let series = c
+                let group_of = |i: usize| look.map(|l| &l.groups[l.series[i].group]);
+                let is_scatter = |i: usize| group_of(i).map_or(c.kind, |g| g.kind) == ChartKind::Scatter;
+                let data: Vec<_> = c
                     .series
                     .iter()
                     .enumerate()
-                    .map(|(i, ser)| {
-                        let ink = look.map(|l| &l.series[i]);
-                        let scatter = match look.zip(ink) {
-                            Some((l, s)) => l.groups[s.group].kind == ChartKind::Scatter,
-                            None => c.kind == ChartKind::Scatter,
+                    .map(|(i, ser)| office_core::formats::xlsx::chart::series_values(ser, sheets, is_scatter(i)))
+                    .collect();
+                // The categories of a series' axis. Labels as the cells show them: dates as dates, numbers in their format.
+                let read = |i: usize, rules: Option<&AxisLook>| {
+                    let (ser, data, axis) = (&c.series[i], &data[i], group_of(i).map(|g| &g.x));
+                    let mut out = Categories { axis, from: i, ..Default::default() };
+                    let format = axis.and_then(|x| x.format.as_deref());
+                    if let Some((names, over)) = category_levels(sheets, ser, |s, at| crate::display(doc, s, at)) {
+                        (out.names, out.above) = (names, over);
+                    } else if let Some((format, xs)) = format.zip(data.cat_numbers.as_ref()) {
+                        let show = |v: &Option<f64>| v.map_or(String::new(), |v| numfmt::format(&Value::Number(v), format, dates).text);
+                        out.names = xs.iter().map(show).collect();
+                    } else {
+                        let cells = ser.categories.as_deref().and_then(|f| ref_cells(sheets, f));
+                        out.names = match cells {
+                            Some((si, cells)) => cells.iter().map(|&at| crate::display(doc, si, at)).collect(),
+                            None => data.cat_text.clone(),
                         };
-                        let data = office_core::formats::xlsx::chart::series_values(ser, sheets, scatter);
-                        let (name, cats, mut xs, mut values) = (data.name, data.cat_text, data.cat_numbers, data.values);
+                    }
+                    if look.is_some() && !is_scatter(i) {
+                        // Rows without a date are left out of a date axis.
+                        let on_dates = rules.is_some_and(|x| x.dates.is_some());
+                        let found = if on_dates {
+                            ser.categories.as_deref().and_then(|f| ref_numbers(sheets, f))
+                        } else {
+                            data.cat_numbers.clone()
+                        };
+                        out.dated = found.unwrap_or_default();
+                        out.code = format.map(str::to_string).or_else(|| {
+                            let (sheet, cells) = ref_cells(sheets, ser.categories.as_deref()?)?;
+                            Some(crate::format_of(doc, sheet, *cells.first()?).number_format.to_string())
+                        });
+                    }
+                    out
+                };
+                // The first group's are the chart's. One on a second axis may have dates of its own.
+                let main = look.and_then(|l| l.groups.iter().find(|g| g.kind != ChartKind::Scatter)).map(|g| &g.x);
+                let named = |i: &usize| (!is_scatter(*i) || c.kind == ChartKind::Scatter) && !data[*i].cat_text.is_empty();
+                let on = |i: usize, x: Option<&AxisLook>| group_of(i).zip(x).is_none_or(|(g, x)| g.x.id == x.id);
+                let count = c.series.len();
+                let first = (0..count).filter(named).find(|&i| on(i, main)).or_else(|| (0..count).find(named));
+                let mut sets = vec![first.map_or_else(Categories::default, |i| read(i, main))];
+                // A deleted axis leaves its groups on the first one's scale.
+                let mut seen: Vec<&str> = Vec::new();
+                for i in (0..count).filter(|&i| look.is_some() && !is_scatter(i) && !on(i, main) && named(&i)) {
+                    // An axis has its first series' categories.
+                    let Some(x) = group_of(i).map(|g| &g.x).filter(|x| !seen.contains(&x.id.as_str())) else { continue };
+                    seen.push(&x.id);
+                    let rules = if x.deleted { main } else { Some(x) };
+                    let same = first.is_some_and(|f| c.series[f].categories.is_some() && c.series[f].categories == c.series[i].categories);
+                    if rules.is_none_or(|r| r.dates.is_none()) || same {
+                        continue;
+                    }
+                    let own = read(i, rules);
+                    if own.above.is_empty() && own.dated != sets[0].dated && own.dated.iter().any(Option::is_some) {
+                        sets.push(own);
+                    }
+                }
+                let set_of = |sets: &[Categories], i: usize| {
+                    let own = |s: &Categories| s.axis.zip(group_of(i)).is_some_and(|(x, g)| x.id == g.x.id);
+                    sets.iter().skip(1).position(own).map_or(0, |at| at + 1)
+                };
+                // Each scale has the dates of all the groups on it.
+                let mut scales: Vec<(Option<&AxisLook>, Vec<usize>)> = vec![(main, vec![0])];
+                for (at, x) in sets.iter().enumerate().skip(1).filter_map(|(at, s)| Some((at, s.axis?))) {
+                    if x.deleted {
+                        scales[0].1.push(at);
+                    } else {
+                        scales.push((Some(x), vec![at]));
+                    }
+                }
+                let dates_on =
+                    |sets: &[Categories], on: &[usize]| on.iter().flat_map(|&at| sets[at].dated.iter().copied()).collect::<Vec<_>>();
+                for (x, on) in &scales {
+                    let Some(mut inside) = x.and_then(|x| dates_shown(x, &dates_on(&sets, on), dates)) else { continue };
+                    for &at in on {
+                        let rest = inside.split_off(sets[at].dated.len());
+                        sets[at].inside = Some(std::mem::replace(&mut inside, rest));
+                    }
+                }
+                let series = c
+                    .series
+                    .iter()
+                    .zip(data)
+                    .enumerate()
+                    .map(|(i, (ser, data))| {
+                        let ink = look.map(|l| &l.series[i]);
+                        let scatter = is_scatter(i);
+                        let set = &sets[set_of(&sets, i)];
+                        let (mut xs, mut values) = (data.cat_numbers.filter(|_| scatter), data.values);
                         let shown_values = shown_of(&ser.values, None);
                         let hidden = shown_values.as_ref().is_some_and(|s| !s.contains(&true));
                         // Labels' percents are of what shows.
                         for (v, _) in values.iter_mut().zip(shown_values.iter().flatten()).filter(|(_, shows)| !**shows) {
                             *v = None;
                         }
-                        // Labels as the cells show them: dates as dates, numbers in their format.
-                        let shown = ser
-                            .categories
-                            .as_deref()
-                            .and_then(|f| ref_cells(sheets, f))
-                            .map(|(si, cells)| cells.iter().map(|&at| crate::display(doc, si, at)).collect::<Vec<_>>());
-                        if categories.is_empty() && (!scatter || c.kind == ChartKind::Scatter) {
-                            let format = ink.and_then(|s| look?.groups[s.group].x.format.as_deref());
-                            if let Some((names, over)) = category_levels(sheets, ser, |s, at| crate::display(doc, s, at)) {
-                                (categories, above) = (names, over);
-                            } else if let Some((format, xs)) = format.zip(xs.as_ref()) {
-                                let show =
-                                    |v: &Option<f64>| v.map_or(String::new(), |v| numfmt::format(&Value::Number(v), format, dates).text);
-                                categories = xs.iter().map(show).collect();
-                            } else {
-                                categories = shown.unwrap_or(cats);
-                            }
-                            if !scatter && look.is_some() {
-                                // Rows without a date are left out of a date axis.
-                                let on_dates = ink.is_some_and(|s| look.is_some_and(|l| l.groups[s.group].x.dates.is_some()));
-                                let found =
-                                    if on_dates { ser.categories.as_deref().and_then(|f| ref_numbers(sheets, f)) } else { xs.clone() };
-                                dated = found.unwrap_or_default();
-                                date_code = format.map(str::to_string).or_else(|| {
-                                    let (sheet, cells) = ref_cells(sheets, ser.categories.as_deref()?)?;
-                                    Some(crate::format_of(doc, sheet, *cells.first()?).number_format.to_string())
-                                });
-                            }
-                            shown_dates = look.filter(|_| !scatter).and_then(|l| dates_shown(l, &dated, dates));
-                            let down = (!above.is_empty()).then(|| parse_ref(&ser.values).is_some_and(|(_, r)| r.cols() == 1));
-                            let own = ser.categories.as_deref().and_then(|f| shown_of(f, down));
-                            shown_categories = both(own, shown_dates.as_deref());
-                        }
-                        let name = name.unwrap_or_else(|| format!("Series {}", i + 1));
+                        let name = data.name.unwrap_or_else(|| format!("Series {}", i + 1));
                         let mut look = ink.map(|s| {
                             let mut ink = SeriesInk::new(s, theme.as_ref());
                             let cells = ref_cells(sheets, &ser.values);
-                            ink.labels = labels(s, &name, &categories, &values, |i, v, format| match (format, &cells) {
+                            ink.labels = labels(s, &name, &set.names, &values, |i, v, format| match (format, &cells) {
                                 (Some(f), _) => numfmt::format(&Value::Number(v), f, dates).text,
                                 (None, Some((sheet, cells))) if i < cells.len() => crate::display(doc, *sheet, cells[i]),
                                 _ => numfmt::general(v),
                             });
                             ink
                         });
-                        if let Some(shown) = both(shown_values, shown_dates.as_deref().filter(|_| !scatter)) {
+                        if let Some(shown) = both(shown_values, set.inside.as_deref().filter(|_| !scatter)) {
                             keep(&mut values, &shown);
                             if let Some(xs) = &mut xs {
                                 keep(xs, &shown);
@@ -530,27 +610,46 @@ impl SheetsView {
                             }
                         }
                         let color = ser.color.as_deref().and_then(css);
-                        SeriesView { name, color, values, x: xs.filter(|_| scatter), hidden, look }
+                        SeriesView { name, color, values, x: xs, hidden, look }
                     })
                     .collect::<Vec<SeriesView>>();
-                if let Some(shown) = &shown_categories {
-                    keep(&mut categories, shown);
-                    keep(&mut dated, shown);
-                    let place = |i: usize| shown.iter().take(i).filter(|s| **s).count();
-                    above = above.into_iter().map(|(name, from, to)| (name, place(from), place(to))).filter(|a| a.1 < a.2).collect();
-                }
-                let date_places = look.filter(|_| above.is_empty()).and_then(|l| {
-                    // Dots counted along the categories have no date to go by.
-                    let axis = &l.groups.iter().find(|g| g.kind != ChartKind::Scatter)?.x;
-                    let counted = l.groups.iter().any(|g| g.kind == ChartKind::Scatter && g.x.categories);
-                    let undated =
-                        |s: &SeriesView| s.values.iter().enumerate().any(|(i, v)| v.is_some() && dated.get(i).is_none_or(Option::is_none));
-                    if counted || series.iter().any(|s| s.x.is_none() && undated(s)) {
-                        return None;
+                for set in &mut sets {
+                    let Some(ser) = c.series.get(set.from) else { continue };
+                    let down = (!set.above.is_empty()).then(|| parse_ref(&ser.values).is_some_and(|(_, r)| r.cols() == 1));
+                    let own = ser.categories.as_deref().and_then(|f| shown_of(f, down));
+                    if let Some(shown) = both(own, set.inside.as_deref()) {
+                        keep(&mut set.names, &shown);
+                        keep(&mut set.dated, &shown);
+                        let place = |i: usize| shown.iter().take(i).filter(|s| **s).count();
+                        let above = std::mem::take(&mut set.above).into_iter();
+                        set.above = above.map(|(name, from, to)| (name, place(from), place(to))).filter(|a| a.1 < a.2).collect();
                     }
+                }
+                // Dots counted along the categories have no date to go by.
+                let counted = look.is_some_and(|l| l.groups.iter().any(|g| g.kind == ChartKind::Scatter && g.x.categories));
+                let lined = |at: usize| {
+                    let (sets, series) = (&sets, &series);
+                    (0..count).filter(move |&i| !is_scatter(i) && set_of(sets, i) == at).map(move |i| &series[i])
+                };
+                let mut places: Vec<Option<DatePlaces>> = sets.iter().map(|_| None).collect();
+                for (x, on) in scales.iter().filter(|_| look.is_some() && !counted && sets[0].above.is_empty()) {
+                    let Some(x) = x.filter(|_| on.iter().all(|&at| sets[at].has_dates_for(lined(at)))) else { continue };
                     let along = if c.kind == ChartKind::Bar { h } else { w };
-                    DatePlaces::new(axis, &dated, date_code.as_deref().unwrap_or(""), dates, along, c.kind == ChartKind::Bar)
-                });
+                    let code = sets[on[0]].code.as_deref().unwrap_or("");
+                    let Some(all) = DatePlaces::new(x, &dates_on(&sets, on), code, dates, along, c.kind == ChartKind::Bar) else {
+                        continue;
+                    };
+                    let mut from = 0;
+                    for &set in on {
+                        let to = from + sets[set].dated.len();
+                        places[set] = Some(DatePlaces { at: all.at[from..to].to_vec(), ..all.clone() });
+                        from = to;
+                    }
+                }
+                // Points that can't be at their own dates go by their rows, and so does the whole chart.
+                if places[1..].contains(&None) {
+                    places.fill(None);
+                }
                 ChartView {
                     kind: c.kind,
                     grouping: c.grouping,
@@ -562,14 +661,19 @@ impl SheetsView {
                     y,
                     w,
                     h,
-                    categories,
+                    categories: std::mem::take(&mut sets[0].names),
                     series,
                     palette: palette.clone(),
                     range: data_range(c, &s.name),
                     groups: look.map(|l| l.groups.clone()),
                     blanks: look.and_then(|l| l.blanks.clone()),
-                    above,
-                    dates: date_places,
+                    above: std::mem::take(&mut sets[0].above),
+                    dates: places[0].take(),
+                    own_dates: sets
+                        .into_iter()
+                        .zip(places)
+                        .filter_map(|(s, dates)| Some(OwnDates { axis: s.axis?.id.clone(), categories: s.names, dates: dates? }))
+                        .collect(),
                     listed: c.listed(),
                 }
             })

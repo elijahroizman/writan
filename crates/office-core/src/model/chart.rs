@@ -5,10 +5,12 @@
 //! while the chart is as it was read, so its styling survives. A chart of another kind (radar,
 //! stock, bubble…) is read as [`ChartKind::Other`] and kept as it is unless it's changed.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 
 use super::{CellRef, Range, Sheet, Value};
-use crate::drawing::Color;
+use crate::drawing::{Color, ColorBase, Rgb};
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -185,7 +187,7 @@ pub struct ChartSource {
     pub drawing: String,
     pub part: String,
     pub read_as: Box<Chart>,
-    /// How the file draws it, which only a chart that's as it was read keeps.
+    /// How the file draws it, which a chart keeps while its part is kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<Box<ChartLook>>,
     /// Every reference in the part, in its order, as read and as they are now that rows moved or a
@@ -199,7 +201,7 @@ pub struct ChartSource {
 }
 
 /// How a chart's part says to draw it, beyond what [`Chart`] holds. It's only drawn: a chart whose
-/// kind, series or colors change is written without it, and drawn that way too.
+/// kind or series change is written without it, and drawn that way too.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartLook {
@@ -255,6 +257,9 @@ pub struct AxisLook {
     pub reversed: bool,
     /// Its labels don't show.
     pub hidden: bool,
+    /// The author deleted it, so its groups go by the chart's other one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
     /// On the right or at the top.
     pub far: bool,
     /// Its labels' number format, when that isn't General.
@@ -348,6 +353,42 @@ pub struct SeriesLook {
     pub own_labels: Vec<(usize, Option<LabelLook>)>,
 }
 
+impl SeriesLook {
+    /// Draws it in its new color, `was` being the one it was read with ([`ChartSeries::color`]). What
+    /// was in that color changes, and saving changes the same in its part.
+    fn recolor(&mut self, kind: ChartKind, was: Option<&str>, now: Option<&str>) {
+        let ink = now.map(|c| Ink::Color(Rgb::parse(c).map_or_else(|| Color::scheme(c), Color::rgb)));
+        let had = |own: &Option<Ink>| match own {
+            Some(Ink::Color(c)) => match &c.base {
+                ColorBase::Rgb { value } => was == Some(value.hex().as_str()),
+                ColorBase::Scheme { name } => was == Some(name.as_str()),
+                _ => false,
+            },
+            _ => false,
+        };
+        let lines = matches!(kind, ChartKind::Line | ChartKind::Scatter);
+        let line = lines && was.is_none() && (self.line != Some(Ink::None) || !self.marker);
+        let marker = lines && was.is_none() && self.marker && self.marker_fill != Some(Ink::None);
+        let fill = !lines && (was.is_none() || now.is_none());
+        for (own, main) in [(&mut self.fill, fill), (&mut self.line, line), (&mut self.marker_fill, marker)] {
+            if had(own) || main {
+                own.clone_from(&ink);
+            }
+        }
+        if !lines {
+            // A point's own color goes, but not one that hides it.
+            self.points.retain_mut(|(_, own)| match &ink {
+                _ if *own == Ink::None => true,
+                Some(ink) => {
+                    own.clone_from(ink);
+                    true
+                }
+                None => false,
+            });
+        }
+    }
+}
+
 impl ChartLook {
     /// Every series in the order a legend lists them: kind by kind, and `beside` the chart a stack's
     /// from the top down.
@@ -383,10 +424,18 @@ impl Chart {
         }
     }
 
-    /// How the file it came from draws it, while its part is kept.
-    pub fn look(&self) -> Option<&ChartLook> {
+    /// How the file it came from draws it, while its part is kept, in the colors its series have now.
+    pub fn look(&self) -> Option<Cow<'_, ChartLook>> {
         let source = self.source.as_ref().filter(|_| self.keeps_part())?;
-        source.look.as_deref().filter(|l| l.series.len() == self.series.len())
+        let mut look = Cow::Borrowed(source.look.as_deref().filter(|l| l.series.len() == self.series.len())?);
+        for (i, (was, now)) in source.read_as.series.iter().zip(&self.series).enumerate() {
+            if was.color != now.color {
+                let look = look.to_mut();
+                let kind = look.groups[look.series[i].group].kind;
+                look.series[i].recolor(kind, was.color.as_deref(), now.color.as_deref());
+            }
+        }
+        Some(look)
     }
 
     /// The series its legend lists, in its order, where the file says and the legend is now.
@@ -401,8 +450,8 @@ impl Chart {
         Some(listed)
     }
 
-    /// Whether saving can keep its part and only change that part's references, titles and legend:
-    /// what it plots and how is as read, but for references that followed their cells.
+    /// Whether saving can keep its part and only change that part's references, titles, legend and
+    /// colors: what it plots is as read, but for references that followed their cells.
     pub fn keeps_part(&self) -> bool {
         let Some(source) = &self.source else { return false };
         let read = &source.read_as;
@@ -417,7 +466,7 @@ impl Chart {
                 followed(was.name_ref.as_deref(), now.name_ref.as_deref())
                     && followed(was.categories.as_deref(), now.categories.as_deref())
                     && followed(Some(&was.values), Some(&now.values))
-                    && (&was.name, &was.color, &was.cache) == (&now.name, &now.color, &now.cache)
+                    && (&was.name, &was.cache) == (&now.name, &now.cache)
             })
     }
 

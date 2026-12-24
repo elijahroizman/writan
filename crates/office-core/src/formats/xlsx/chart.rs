@@ -1,19 +1,19 @@
 //! Charts: reading a sheet's drawing and its chart parts into [`Chart`]s, and writing them back.
 //!
 //! A chart that's as it was read keeps its part, byte for byte, and its anchor in the drawing;
-//! one that only moved gets a new anchor. One with another title, axis title or legend has only
-//! those changed in its part. A new chart, or one with another kind, series or colors, is written
+//! one that only moved gets a new anchor. One with another title, axis title, legend or color has only
+//! those changed in its part. A new chart, or one with another kind or series, is written
 //! fresh, which keeps what the model holds and Excel's defaults for the rest. Pictures and shapes in the same drawing stay as they are.
 
 use std::collections::HashSet;
 
-use super::chart_look::read_look;
+use super::chart_look::{read_look, strokes};
 use super::drawings;
-use crate::drawing::Xfrm;
+use crate::drawing::{Fill, Xfrm};
 use crate::formats::common::{rel_attr, PartRels};
 use crate::model::{
-    format_number, ref_numbers, ref_texts, AnchorPoint, Chart, ChartAnchor, ChartGrouping, ChartKind, ChartSeries, ChartSource,
-    LegendPosition, Sheet,
+    format_number, ref_numbers, ref_texts, AnchorPoint, Chart, ChartAnchor, ChartGrouping, ChartKind, ChartSeries, ChartSource, Ink,
+    LegendPosition, SeriesLook, Sheet,
 };
 use crate::opc::{rels::kind, Package};
 use crate::xml::{ns, Element, Node, XmlDoc};
@@ -191,7 +191,7 @@ pub fn read_chart(root: &Element) -> Option<Chart> {
     for g in &groups {
         for s in g.children_named(ns::C, "ser") {
             let order = val(s, "order").and_then(|v| v.parse().ok()).unwrap_or(series.len() as u32);
-            series.push((order, read_series(s)));
+            series.push((order, ChartSeries { color: series_color(s, g), ..read_series(s) }));
         }
     }
     series.sort_by_key(|(o, _)| *o);
@@ -307,6 +307,7 @@ pub fn read_data(el: &Element) -> (Option<String>, Vec<String>) {
     (None, Vec::new())
 }
 
+/// A series' names and values. Its color is [`series_color`]'s, which goes by its group.
 pub fn read_series(s: &Element) -> ChartSeries {
     let mut out = ChartSeries::default();
     if let Some(tx) = s.child(ns::C, "tx") {
@@ -327,16 +328,51 @@ pub fn read_series(s: &Element) -> ChartSeries {
         out.values = f.unwrap_or_default();
         out.cache.values = cache.iter().map(|v| v.trim().parse::<f64>().ok().filter(|n| n.is_finite())).collect();
     }
-    out.color = s.child(ns::C, "spPr").and_then(|sp| {
-        let fill = sp.child(ns::A, "solidFill").or_else(|| sp.child(ns::A, "ln").and_then(|l| l.child(ns::A, "solidFill")))?;
-        let c = fill.elements().next()?;
-        match c.local.as_str() {
-            "srgbClr" => c.attr("val").map(|v| v.to_ascii_uppercase()),
-            "schemeClr" => c.attr("val").map(str::to_string),
-            _ => None,
-        }
-    });
     out
+}
+
+/// Whether a group's series are lines and markers, not filled shapes.
+fn draws_lines(g: &Element) -> bool {
+    matches!(g.local.as_str(), "lineChart" | "scatterChart" | "stockChart")
+        || (g.local == "radarChart" && val(g, "radarStyle") != Some("filled"))
+}
+
+/// The one color a shape or line is painted with, as [`ChartSeries::color`] names it.
+fn solid_name(parent: &Element) -> Option<String> {
+    let c = parent.child(ns::A, "solidFill")?.elements().next()?;
+    match c.local.as_str() {
+        "srgbClr" => c.attr("val").map(|v| v.to_ascii_uppercase()),
+        "schemeClr" => c.attr("val").map(str::to_string),
+        _ => None,
+    }
+}
+
+/// The color a series is seen by: its fill's, or its outline's when it has no fill. A line's own, or
+/// its markers' when there's no line.
+fn series_color(s: &Element, g: &Element) -> Option<String> {
+    let part = |path: &[&str]| place(s, path);
+    if draws_lines(g) {
+        let markers = || {
+            matches!(strokes(s, g), (Some(Ink::None), true))
+                .then(|| part(MARKER).and_then(solid_name).or_else(|| part(MARKER_LINE).and_then(solid_name)))
+                .flatten()
+        };
+        return part(LINE).and_then(solid_name).or_else(markers);
+    }
+    match Fill::in_children(part(SHAPE)?)? {
+        Fill::None => part(LINE).and_then(solid_name),
+        _ => part(SHAPE).and_then(solid_name),
+    }
+}
+
+/// Where a series or one of its points has its colors.
+const SHAPE: &[&str] = &["spPr"];
+const LINE: &[&str] = &["spPr", "ln"];
+const MARKER: &[&str] = &["marker", "spPr"];
+const MARKER_LINE: &[&str] = &["marker", "spPr", "ln"];
+
+fn place<'a>(el: &'a Element, path: &[&str]) -> Option<&'a Element> {
+    path.iter().try_fold(el, |e, name| e.child(if *name == "ln" { ns::A } else { ns::C }, name))
 }
 
 // ---- writing ----
@@ -468,6 +504,7 @@ pub(super) fn write_charts(
                     let mut xml = pkg.xml(&source.part)?;
                     set_part_refs(&mut xml.root, &mut source.refs.iter().map(|(_, now)| now.as_str()));
                     set_words(&mut xml.root, source, chart);
+                    set_colors(&mut xml.root, source, chart);
                     pkg.put_xml(&source.part, &xml, CHART_TYPE);
                 }
                 // The charts of a group all have its place.
@@ -580,6 +617,87 @@ fn set_words(root: &mut Element, source: &ChartSource, chart: &Chart) {
             set_title(axis, now.as_deref(), &before, "1000", upright);
         }
     }
+}
+
+/// Gives the series whose colors aren't as read their new ones: [`SeriesLook::recolor`] in the part.
+fn set_colors(root: &mut Element, source: &ChartSource, chart: &Chart) {
+    let plot = root.child_mut(ns::C, "chart").and_then(|c| c.child_mut(ns::C, "plotArea"));
+    let (Some(plot), Some(look)) = (plot, &source.look) else { return };
+    let mut series: Vec<(u32, bool, &mut Element)> = Vec::new();
+    for g in plot.elements_mut().filter(|e| e.in_ns(ns::C) && e.local.ends_with("Chart")) {
+        let lines = draws_lines(g);
+        for s in g.elements_mut().filter(|e| e.is(ns::C, "ser")) {
+            // As `read_chart` orders them.
+            let order = val(s, "order").and_then(|v| v.parse().ok()).unwrap_or(series.len() as u32);
+            series.push((order, lines, s));
+        }
+    }
+    series.sort_by_key(|(o, ..)| *o);
+    for ((((_, lines, s), look), was), now) in series.into_iter().zip(&look.series).zip(&source.read_as.series).zip(&chart.series) {
+        if was.color != now.color {
+            recolor(s, lines, look, was.color.as_deref(), now.color.as_deref());
+        }
+    }
+}
+
+fn recolor(s: &mut Element, lines: bool, look: &SeriesLook, was: Option<&str>, now: Option<&str>) {
+    let had = |p: Option<&Element>| was.is_some() && p.and_then(solid_name).as_deref() == was;
+    let fill = |p: Option<&Element>| p.and_then(Fill::in_children);
+    for path in [SHAPE, LINE, MARKER, MARKER_LINE] {
+        let part = place(s, path);
+        // What gets a color when it had none of its own.
+        let main = match path {
+            _ if !lines => path == SHAPE && (was.is_none() || now.is_none()),
+            _ if was.is_some() => false,
+            LINE => look.line != Some(Ink::None) || !look.marker,
+            MARKER | MARKER_LINE => look.marker && fill(part) != Some(Fill::None),
+            _ => false,
+        };
+        if had(part) || main {
+            paint(s, path, now);
+        }
+        // A point's own color goes, as in Excel, but not one that hides it.
+        let main = if lines { path == LINE || path == MARKER } else { path == SHAPE };
+        for p in s.elements_mut().filter(|e| e.is(ns::C, "dPt")) {
+            let part = place(p, path);
+            if had(part) || (main && fill(part).is_some_and(|f| f != Fill::None)) {
+                paint(p, path, now);
+            }
+        }
+    }
+}
+
+/// Paints one of the [`place`]s of a series with a color, or as the theme does.
+fn paint(s: &mut Element, path: &[&str], color: Option<&str>) {
+    let mut el = s;
+    for name in path {
+        let ns = if *name == "ln" { ns::A } else { ns::C };
+        if el.child(ns, name).is_none() {
+            if color.is_none() {
+                return;
+            }
+            let at = match *name {
+                "ln" => past_fill(el),
+                "marker" => insert_after(el, &["idx", "order", "tx", "spPr"]),
+                _ => insert_after(el, &["idx", "order", "tx", "symbol", "size"]),
+            };
+            el.children.insert(at, Node::Element(Element::new(ns, name)));
+        }
+        el = el.child_mut(ns, name).unwrap();
+    }
+    let is_fill = |n: &Node| matches!(n, Node::Element(e) if Fill::parse(e).is_some());
+    let old = el.children.iter().position(is_fill);
+    el.children.retain(|n| !is_fill(n));
+    if let Some(color) = color {
+        let at = old.unwrap_or_else(|| past_fill(el));
+        el.children.insert(at, Node::Element(solid(color)));
+    }
+}
+
+/// The place among a shape's properties past its outline's path and its fill.
+fn past_fill(el: &Element) -> usize {
+    let is = |n: &Node| matches!(n, Node::Element(e) if matches!(e.local.as_str(), "xfrm" | "custGeom" | "prstGeom") || Fill::parse(e).is_some());
+    el.children.iter().rposition(is).map_or(0, |i| i + 1)
 }
 
 /// The place among an element's children past the last of `before`.
