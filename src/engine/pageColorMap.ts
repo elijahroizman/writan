@@ -87,18 +87,19 @@ export function mapCss(css: string, role: PageRole, dark: DarkPage): string {
 }
 
 /**
- * The color of a pattern's dots over `back`, both as on paper. As fills, black dots and white paper would
- * both be dark: the dots move to a shade that shows. That's a lighter one, unless light text wouldn't read
- * on it and a darker one shows too.
+ * The color of a pattern's dots over `back`, both as on paper. Black dots and white paper would both be
+ * dark as fills, and both light as `ink` (what fills a line or letters): the dots move to a shade that shows.
+ * That's a lighter one, unless in a fill light text wouldn't read on it and a darker one shows too, or in ink
+ * even white wouldn't show.
  */
-export function mapDots(dots: string, back: string, dark: DarkPage): string {
-  const out = mapCss(dots, 'fill', dark)
-  const [a, b, front, behind] = [dots, back, out, mapCss(back, 'fill', dark)].map((css) => parseColor(css))
+export function mapDots(dots: string, back: string, role: PageRole, dark: DarkPage): string {
+  const out = mapCss(dots, role, dark)
+  const [a, b, front, behind] = [dots, back, out, mapCss(back, role, dark)].map((css) => parseColor(css))
   if (!a || !b || !front || !behind || front[3] === 0) return out
   const rgb = (c: number[]) => [c[0], c[1], c[2]] as Rgb
   const under = rgb(behind)
   const need = Math.min(contrast(rgb(a), rgb(b)), SHOWS)
-  const up = contrast(under, dark.ink) >= READS * need || contrast(under, BLACK) < need
+  const up = role === 'fill' ? contrast(under, dark.ink) >= READS * need || contrast(under, BLACK) < need : contrast(under, WHITE) >= need
   const shown = shade(rgb(front), (c) => contrast(c, under) >= need, up)
   return front[3] >= 1 ? hexOf(shown) : `rgba(${shown.map(Math.round).join(', ')}, ${front[3]})`
 }

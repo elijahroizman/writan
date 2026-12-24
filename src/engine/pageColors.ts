@@ -76,7 +76,7 @@ export function pageColor(css: string, role: PageRole, dark = current, behind?: 
   let out = mapped.get(key)
   if (out === undefined) {
     if (mapped.size >= MAX_MAPPED) mapped.clear()
-    out = behind === undefined ? mapCss(css, role, dark) : mapDots(css, behind, dark)
+    out = behind === undefined ? mapCss(css, role, dark) : mapDots(css, behind, role, dark)
     mapped.set(key, out)
   }
   return out
@@ -93,10 +93,10 @@ export function pageColor(css: string, role: PageRole, dark = current, behind?: 
 // SVG or, for one made here (shadows.ts), after its URL; `media` gives the URL of another. Text filled
 // with a gradient has that behind it. A rectangle followed by one that shows through a repeated tile is a
 // pattern, whose colors are told apart.
-const COLORS = /(url\(')blob:[^'#]*#(shadow:)([0-9a-f]{6})([^']*)('\))|(<div class="rc" style="[^"]* color=%22%23)([0-9a-f]{6})(%22)|(<span class="[^"]*" style="[^"]*;color:)([^";]*)(;background:none")|(<span class="[^"]*" style="[^"]*;color:transparent;background:)([^"]*?\))( -?[\d.]+px [^"]*;-webkit-background-clip:text")|(<path class="sh" fill=")([^"<>]*)(" d="[^"]*" stroke=")([^"<>]*)(")|(<div class="rc" style="[^"]*;(?:background|color):)([^"<>]*)(")(?:(><\/div><div class="gr" style="[^"]*\) 0 0\/[\d.]+px [\d.]+px"><div class="rc" style="[^"]*;background:)([^"<>]*)("))?|(<div class="rc ik" style="[^"]*;background:)([^"<>]*)(")|(<div class="ln-[hv]" style="[^"]*;border-(?:top|left):[\d.]+px [a-z]+ )([^"<>]*)(")|(<path class="ik" fill=")([^"<>]*)(")|( fill=")([^"<>]*)(")|( stroke=")([^"<>]*)(")/g
+const COLORS = /(url\(')blob:[^'#]*#(shadow:)([0-9a-f]{6})([^']*)('\))|(<div class="rc" style="[^"]* color=%22%23)([0-9a-f]{6})(%22)|(<span class="[^"]*" style="[^"]*;color:)([^";]*)(;background:none")|(<span class="[^"]*" style="[^"]*;color:transparent;background:)([^"]*?\))( -?[\d.]+px [^"]*;-webkit-background-clip:text")|(<path class="sh" fill=")([^"<>]*)(" d="[^"]*" stroke=")([^"<>]*)(")|(<div class="rc" style="[^"]*;(?:background|color):)([^"<>]*)(")(?:(><\/div><div class="gr" style="[^"]*\) 0 0\/[\d.]+px [\d.]+px"><div class="rc" style="[^"]*;background:)([^"<>]*)("))?|(<div class="rc ik" style="[^"]*;background:)([^"<>]*)(")(?:(><\/div><div class="gr" style="[^"]*\) 0 0\/[\d.]+px [\d.]+px"><div class="rc ik" style="[^"]*;background:)([^"<>]*)("))?|(<div class="ln-[hv]" style="[^"]*;border-(?:top|left):[\d.]+px [a-z]+ )([^"<>]*)(")|(<path class="ik" fill=")([^"<>]*)(")|( fill=")([^"<>]*)(")|( stroke=")([^"<>]*)(")/g
 
 function mapAll(html: string, dark: DarkPage, lines: PageRole, media?: (id: string) => string | undefined): string {
-  return html.replace(COLORS, (all, madeA, kind, made, look, madeZ, drawnA, drawn, drawnZ, castA, cast, castZ, textA, text, textZ, shA, sh, shB, edge, shZ, bgA, bg, bgZ, dotsA, dots, dotsZ, barA, bar, barZ, lineA, line, lineZ, inkA, ink, inkZ, fillA, fill, fillZ, strokeA, stroke, strokeZ) => {
+  return html.replace(COLORS, (all, madeA, kind, made, look, madeZ, drawnA, drawn, drawnZ, castA, cast, castZ, textA, text, textZ, shA, sh, shB, edge, shZ, bgA, bg, bgZ, dotsA, dots, dotsZ, barA, bar, barZ, specksA, specks, specksZ, lineA, line, lineZ, inkA, ink, inkZ, fillA, fill, fillZ, strokeA, stroke, strokeZ) => {
     if (madeA) {
       const id = kind + pageColor(`#${made}`, 'fill', dark as typeof current).slice(1) + look
       const url = media?.(id)
@@ -107,7 +107,7 @@ function mapAll(html: string, dark: DarkPage, lines: PageRole, media?: (id: stri
     if (textA) return textA + pageColor(text, 'ink', dark as typeof current) + textZ
     if (shA) return shA + pageColor(sh, 'fill', dark as typeof current) + shB + pageColor(edge, 'fill', dark as typeof current) + shZ
     if (bgA) return bgA + pageColor(bg, 'fill', dark as typeof current) + bgZ + (dotsA ? dotsA + pageColor(dots, 'fill', dark as typeof current, bg) + dotsZ : '')
-    if (barA) return barA + pageColor(bar, 'ink', dark as typeof current) + barZ
+    if (barA) return barA + pageColor(bar, 'ink', dark as typeof current) + barZ + (specksA ? specksA + pageColor(specks, 'ink', dark as typeof current, bar) + specksZ : '')
     if (lineA) return lineA + pageColor(line, lines, dark as typeof current) + lineZ
     if (inkA) return inkA + pageColor(ink, 'ink', dark as typeof current) + inkZ
     if (fillA) return fillA + pageColor(fill, 'fill', dark as typeof current) + fillZ
