@@ -64,8 +64,8 @@ pub enum Expr {
     Error(String),
     Ref(Reference),
     Table(Box<TableReference>),
-    /// A defined name.
-    Name(String),
+    /// A defined name, after its sheet's if that's written (`Data!Sales`).
+    Name(Option<String>, String),
     Neg(Box<Expr>),
     Percent(Box<Expr>),
     Binary(Op, Box<Expr>, Box<Expr>),
@@ -141,6 +141,8 @@ enum Tok {
     Ref(Reference),
     Table(Box<TableReference>),
     Ident(String),
+    /// A sheet and a name on it.
+    SheetName(String, String),
     Op(&'static str),
     Open,
     Close,
@@ -586,30 +588,13 @@ fn lex(src: &str) -> Result<Vec<(Tok, std::ops::Range<usize>)>, String> {
                     i = j + 2 + "#REF!".len();
                     Tok::Error("#REF!".into())
                 } else {
-                    let (r, len) = reference(src, j + 2, Some(name)).ok_or("no reference after the sheet name")?;
+                    let (tok, len) = on_sheet(src, j + 2, name)?;
                     i = j + 2 + len;
-                    Tok::Ref(r)
+                    tok
                 }
             }
             c if c == '$' || c == '_' || c == '\\' || c.is_alphabetic() => {
-                let mut j = i;
-                while j < b.len() {
-                    let byte = b[j];
-                    if byte < 0x80 {
-                        if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'\\' | b'$') {
-                            j += 1;
-                        } else {
-                            break;
-                        }
-                    } else {
-                        let ch = src[j..].chars().next().unwrap();
-                        if ch.is_alphanumeric() {
-                            j += ch.len_utf8();
-                        } else {
-                            break;
-                        }
-                    }
-                }
+                let j = word_end(src, i);
                 // Sheet prefixes take priority over cell-like names such as Q1.
                 if b.get(j) == Some(&b'[') {
                     let (r, len) = table_reference(&src[j..], Some(src[i..j].to_string()))?;
@@ -619,9 +604,9 @@ fn lex(src: &str) -> Result<Vec<(Tok, std::ops::Range<usize>)>, String> {
                     i = j + 1 + "#REF!".len();
                     Tok::Error("#REF!".into())
                 } else if b.get(j) == Some(&b'!') {
-                    let (r, len) = reference(src, j + 1, Some(src[i..j].to_string())).ok_or("no reference after the sheet name")?;
+                    let (tok, len) = on_sheet(src, j + 1, src[i..j].to_string())?;
                     i = j + 1 + len;
-                    Tok::Ref(r)
+                    tok
                 } else if let Some((r, len)) = reference(src, i, None) {
                     i += len;
                     Tok::Ref(r)
@@ -646,8 +631,8 @@ fn lex(src: &str) -> Result<Vec<(Tok, std::ops::Range<usize>)>, String> {
             }
             let before = at.checked_sub(1).and_then(|i| out.get(i)).map(|(t, _)| t);
             let after = out.get(at + 1).map(|(t, _)| t);
-            matches!(before, Some(Tok::Ref(_) | Tok::Table(_) | Tok::Ident(_) | Tok::Close))
-                && matches!(after, Some(Tok::Ref(_) | Tok::Table(_) | Tok::Ident(_) | Tok::Open))
+            matches!(before, Some(Tok::Ref(_) | Tok::Table(_) | Tok::Ident(_) | Tok::SheetName(..) | Tok::Close))
+                && matches!(after, Some(Tok::Ref(_) | Tok::Table(_) | Tok::Ident(_) | Tok::SheetName(..) | Tok::Open))
                 && !matches!((before, after), (Some(Tok::Ident(_)), Some(Tok::Open)))
         })
         .collect();
@@ -657,6 +642,45 @@ fn lex(src: &str) -> Result<Vec<(Tok, std::ops::Range<usize>)>, String> {
     let mut keep_it = keep.into_iter();
     out.retain(|_| keep_it.next().unwrap());
     Ok(out)
+}
+
+/// Where the word (a name, a function, a sheet or a reference) at `i` ends.
+fn word_end(src: &str, i: usize) -> usize {
+    let b = src.as_bytes();
+    let mut j = i;
+    while j < b.len() {
+        let byte = b[j];
+        if byte < 0x80 {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'\\' | b'$') {
+                j += 1;
+            } else {
+                break;
+            }
+        } else {
+            let ch = src[j..].chars().next().unwrap();
+            if ch.is_alphanumeric() {
+                j += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+    }
+    j
+}
+
+/// What follows `sheet` and its `!` at `at`, cells or a name, and how many bytes it takes.
+fn on_sheet(src: &str, at: usize, sheet: String) -> Result<(Tok, usize), String> {
+    if let Some((r, len)) = reference(src, at, None) {
+        return Ok((Tok::Ref(Reference { sheet: Some(sheet), ..r }), len));
+    }
+    let end = word_end(src, at);
+    let name = &src[at..end];
+    let starts = name.starts_with(|c: char| c == '_' || c == '\\' || c.is_alphabetic());
+    // Not a function, a table's column or another sheet.
+    if !starts || name.contains('$') || matches!(src.as_bytes().get(end), Some(b'(' | b'[' | b'!')) {
+        return Err("no reference or name after the sheet name".into());
+    }
+    Ok((Tok::SheetName(sheet, name.to_string()), end - at))
 }
 
 /// One end of a reference (`$A$1`, `A`, `1`) at `i`, and how many bytes it takes.
@@ -979,9 +1003,10 @@ impl<'a> Parser<'a> {
                 } else if name.eq_ignore_ascii_case("FALSE") {
                     Expr::Bool(false)
                 } else {
-                    Expr::Name(name)
+                    Expr::Name(None, name)
                 }
             }
+            Tok::SheetName(sheet, name) => Expr::Name(Some(sheet), name),
             t => return Err(format!("unexpected {t:?}")),
         })
     }
@@ -1249,7 +1274,7 @@ impl Expr {
                 Expr::Call(name, _) if name == crate::UNREADABLE => return None,
                 Expr::Call(name, args) => Expr::Call(name.clone(), list(args)?),
                 Expr::Array(array) => Expr::Array(array.iter().map(|row| list(row)).collect::<Option<_>>()?),
-                Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Name(_) | Expr::Table(_) | Expr::Missing => {
+                Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Name(..) | Expr::Table(_) | Expr::Missing => {
                     e.clone()
                 }
             })
@@ -1427,6 +1452,15 @@ mod tests {
         let rows = parse("2:3").unwrap();
         let Expr::Ref(r) = &rows else { panic!() };
         assert_eq!((r.start.row, r.end.as_ref().and_then(|part| part.row)), (Some(1), Some(2)));
+        for (text, sheet) in [("Data!Sales", "Data"), ("'My Data'!Sales", "My Data"), ("Q1!Sales", "Q1")] {
+            assert_eq!(parse(text).unwrap(), Expr::Name(Some(sheet.into()), "Sales".into()));
+        }
+        // Moving a formula leaves a name on a sheet, and a space after one is an intersection.
+        assert_eq!(shift("Data!Sales+A1", 1, 0).unwrap(), "Data!Sales+A2");
+        assert!(matches!(parse("Data!Sales A1:B2").unwrap(), Expr::Binary(Op::Intersect, _, _)));
+        for text in ["Data!Sales(1)", "Data!Sales[Item]", "Data!Other!Sales", "Data!$Sales", "Data!", "Data!5"] {
+            assert!(parse(text).is_err(), "{text}");
+        }
         assert_eq!(
             parse("SUM(A1:A3,5)").unwrap(),
             Expr::Call(
@@ -1446,7 +1480,10 @@ mod tests {
             )
         );
         assert_eq!(parse("LOG10(100)").unwrap(), Expr::Call("LOG10".into(), vec![Expr::Number(100.0)]));
-        assert_eq!(parse("Rate*TRUE").unwrap(), Expr::Binary(Op::Mul, Box::new(Expr::Name("Rate".into())), Box::new(Expr::Bool(true))));
+        assert_eq!(
+            parse("Rate*TRUE").unwrap(),
+            Expr::Binary(Op::Mul, Box::new(Expr::Name(None, "Rate".into())), Box::new(Expr::Bool(true)))
+        );
         assert_eq!(
             parse("{1,2;3,4}").unwrap(),
             Expr::Array(vec![vec![Expr::Number(1.0), Expr::Number(2.0)], vec![Expr::Number(3.0), Expr::Number(4.0)]])
@@ -1460,7 +1497,7 @@ mod tests {
                 Expr::Binary(
                     Op::Range,
                     Box::new(Expr::Ref(Reference { sheet: None, start: cell(0, 0), end: None })),
-                    Box::new(Expr::Name("B1_Total".into())),
+                    Box::new(Expr::Name(None, "B1_Total".into())),
                 )
             );
         }

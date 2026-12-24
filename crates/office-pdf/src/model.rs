@@ -131,6 +131,8 @@ pub enum PaintItemInput {
         alpha: Option<f64>,
         /// Text in it is filled with this CSS gradient over all of it.
         ink: Option<(String, f64)>,
+        /// Or with a pattern: this color, and `path` over it in `ink`'s, over and over in squares as big as `tile`.
+        behind: Option<String>,
         /// Show what's inside `path` over and over instead, in squares this big.
         tile: Option<f64>,
         items: Vec<PaintItemInput>,

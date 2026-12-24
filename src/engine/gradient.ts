@@ -1,4 +1,4 @@
-// The gradients the engine fills with, read back from the CSS it writes them in
+// The gradients (and patterns, for text) the engine fills with, read back from the CSS it writes them in
 // (crates/office-slides/src/view/fills.rs, and Excel's data bars) for what isn't a web page: a
 // canvas, and the check that text reads on what's behind it.
 
@@ -71,6 +71,24 @@ export function gradientInk(ctx: Pick<CanvasRenderingContext2D, 'createLinearGra
   const ink = g.to ? ctx.createLinearGradient(fx, fy, x + g.to[0], y + g.to[1]) : ctx.createRadialGradient(fx, fy, 0, fx, fy, g.radii![0])
   for (const { at, color: [r, gr, b, a] } of g.stops) ink.addColorStop(Math.min(1, Math.max(0, at)), `rgba(${r}, ${gr}, ${b}, ${a})`)
   return ink
+}
+
+/**
+ * What fills text on a canvas, drawn `scale` times as big, with a pattern: the outline `dots` in one color over
+ * another, in squares `size` big from (`x`, `y`).
+ */
+export function patternInk(ctx: Pick<CanvasRenderingContext2D, 'createPattern'>, [front, behind]: [string, string], dots: string, size: number, x: number, y: number, scale: number): CanvasPattern | undefined {
+  const square = document.createElement('canvas')
+  square.width = square.height = Math.max(1, Math.round(size * scale))
+  const on = square.getContext('2d')!
+  on.fillStyle = behind
+  on.fillRect(0, 0, square.width, square.height)
+  on.scale(square.width / size, square.height / size)
+  on.fillStyle = front
+  on.fill(new Path2D(dots))
+  const pattern = ctx.createPattern(square, 'repeat')
+  pattern?.setTransform(new DOMMatrix().translate(x, y).scale(size / square.width))
+  return pattern ?? undefined
 }
 
 /**

@@ -1,4 +1,4 @@
-import { gradientInk } from '../../engine/gradient'
+import { gradientInk, patternInk } from '../../engine/gradient'
 import { mediaOf, pictureOf } from '../../engine/media'
 import { drawShadows, shadowReach, type TextShadow } from '../../engine/textShadows'
 import type { PaintItem, PaintStyle, StyleSheet } from '../../engine/paint'
@@ -712,7 +712,7 @@ async function renderTextOverlay(
     ctx.translate(padLeft + drawX, topPx)
     if (sx * stretch !== 1) ctx.scale(sx * stretch, 1)
     ctx.font = font
-    ctx.fillStyle = ctx.strokeStyle = (ink && gradientInk(ctx, ...ink)) || color || '#000000'
+    ctx.fillStyle = ctx.strokeStyle = (ink && textInk(ctx, ink, scale)) || color || '#000000'
     ctx.lineWidth = outline
     ctx.textBaseline = 'alphabetic'
     let hollow = false
@@ -740,12 +740,20 @@ async function renderTextOverlay(
   return { bytes: await encoded, offsetX: -padLeft, offsetY: -topPx, width, height }
 }
 
-/** The gradient that fills text, and the box it goes over from where the text starts, on its baseline. */
-type TextInk = [css: string, x: number, y: number, w: number, h: number]
+/**
+ * The gradient that fills text, and the box it goes over from where the text starts, on its baseline. For a
+ * pattern, the color of its dots, the first square, the color behind them, and their outline.
+ */
+type TextInk = [css: string, x: number, y: number, w: number, h: number, behind?: string, dots?: string]
 type InkedGroup = Extract<PaintItem, { t: 'group' }>
 
 const inkOf = (group: InkedGroup | undefined, item: { x: number }, baseline: number): TextInk | undefined =>
-  group?.ink && [group.ink[0], -item.x, -baseline, group.w, group.h]
+  group?.ink && (group.behind && group.path && group.tile
+    ? [group.ink[0], group.ink[1] - item.x, group.ink[1] - baseline, group.tile, group.tile, group.behind, group.path]
+    : [group.ink[0], -item.x, -baseline, group.w, group.h])
+
+const textInk = (ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D, [css, x, y, w, h, behind, dots]: TextInk, scale: number) =>
+  behind && dots ? patternInk(ctx, [css, behind], dots, w, x, y, scale) : gradientInk(ctx, css, x, y, w, h)
 
 interface PendingTextOverlay {
   cacheKey: string

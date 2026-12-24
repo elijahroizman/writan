@@ -144,7 +144,7 @@ fn expr_may_reference_other_sheet(expr: &Expr) -> bool {
     while let Some(node) = stack.pop() {
         match node {
             Expr::Ref(r) if r.sheet.is_some() => return true,
-            Expr::Name(_) => return true,
+            Expr::Name(..) => return true,
             // A structured reference names a table, and the table can live on any sheet.
             Expr::Table(_) => return true,
             Expr::Call(name, args) => {
@@ -1293,13 +1293,10 @@ impl Book for Stored<'_> {
         let idx = self.index(sheet)?;
         *self.extents.get(idx)?.get_or_init(|| self.sheets[idx].used_range().map(|u| (u.end.row, u.end.col)))
     }
-    fn name(&self, name: &str) -> Option<formula::Expr> {
-        let idx = self
-            .names
-            .iter()
-            .position(|n| n.name.eq_ignore_ascii_case(name) && n.sheet == Some(self.here))
-            .or_else(|| self.names.iter().position(|n| n.name.eq_ignore_ascii_case(name) && n.sheet.is_none()))?;
-        self.parsed_names.get(idx)?.get_or_init(|| formula::parse(&self.names[idx].formula).ok()).clone()
+    fn name(&self, sheet: Option<&str>, name: &str) -> Option<formula::Expr> {
+        let Some(home) = self.index(sheet) else { return Some(formula::Expr::Error("#REF!".into())) };
+        let idx = crate::find_name(self.names, Some(home), name)?;
+        self.parsed_names.get(idx)?.get_or_init(|| Some(crate::parse_formula(&self.names[idx].formula))).clone()
     }
     fn date_system(&self) -> DateSystem {
         self.dates
