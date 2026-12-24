@@ -595,7 +595,7 @@ fn bump_priorities(root: &mut Element) {
 }
 
 /// `r` without the cells of `cut`, as up to four ranges.
-fn subtract(r: Range, cut: Range) -> Vec<Range> {
+pub(crate) fn subtract(r: Range, cut: Range) -> Vec<Range> {
     let overlaps = r.start.row <= cut.end.row && cut.start.row <= r.end.row && r.start.col <= cut.end.col && cut.start.col <= r.end.col;
     if !overlaps {
         return vec![r];

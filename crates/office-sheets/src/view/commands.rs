@@ -272,7 +272,9 @@ impl SheetsView {
                     plan.full = true;
                 }
             }
-            CStep::Sheet { .. } | CStep::Book { .. } | CStep::Names { .. } | CStep::Part { .. } => {
+            // Rules and links change no result.
+            CStep::Follow { names, .. } if names.is_empty() => {}
+            CStep::Sheet { .. } | CStep::Book { .. } | CStep::Follow { .. } | CStep::Names { .. } | CStep::Part { .. } => {
                 self.calc = None;
                 if is_history_replay || step_changes_values(step) {
                     plan.full = true;
@@ -764,6 +766,7 @@ impl SheetsView {
                     }
                 }
             }
+            CStep::Follow { names, rules, whole } => self.follow_step(names, rules, whole, undo),
             CStep::Names { before, after } => {
                 self.calc = None;
                 let (names, origin) = if undo { &**before } else { &**after };
@@ -1620,6 +1623,12 @@ impl SheetsView {
                 charts.push(CStep::ChartRefs { sheet: i, moves });
             }
         }
+        // So do names, rules and links.
+        let from = moved.as_ref().and_then(|m| self.sheets().iter().position(|s| s.name == m.from_sheet));
+        let (names, rules) = match (&moved, from) {
+            (Some(m), Some(from)) => (self.names_following(m), self.rules_following(m, from, sheet)),
+            _ => Default::default(),
+        };
         let keep_cut_formula_text = moved.is_some() || (clipboard.cut && clipboard.move_id.is_none());
         let from_dates = if clipboard.date_1904 { DateSystem::From1904 } else { DateSystem::From1900 };
         let to_dates = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
@@ -1683,6 +1692,10 @@ impl SheetsView {
         }
         for step in charts {
             self.apply(&step, false);
+            steps.push(step);
+        }
+        if !names.is_empty() || !rules.is_empty() {
+            let step = self.followed(&names, &rules);
             steps.push(step);
         }
         if !steps.is_empty() {
@@ -1792,6 +1805,7 @@ fn step_changes_values(step: &CStep) -> bool {
         | CStep::Book { .. }
         | CStep::Names { .. }
         | CStep::Part { .. } => true,
+        CStep::Follow { names, .. } => !names.is_empty(),
         CStep::SheetMeta { .. }
         | CStep::RowOrigin { .. }
         | CStep::Merges { .. }
@@ -2534,7 +2548,7 @@ pub(super) fn shift_span(start: u32, end: u32, at: u32, n: i64, max: u32) -> Opt
 
 /// Moves the references in a sheet's conditional formatting and data validation to `target`, for
 /// rows or columns inserted there at `at` (`n > 0`) or deleted (`n < 0`), and, on `target` itself
-/// (`local`), the ranges the rules cover. A rule whose ranges are all deleted goes with them.
+/// (`local`), the ranges the rules cover and the cells links are on. A rule whose ranges are all deleted goes with them.
 fn shift_rules(s: &mut Sheet, target: &str, local: bool, axis: Axis, at: u32, n: i64) {
     use office_core::xml::{Element, Node};
     let Some(root) = s.origin.get() else { return };
@@ -2604,6 +2618,18 @@ fn shift_rules(s: &mut Sheet, target: &str, local: bool, axis: Axis, at: u32, n:
         });
     }
     let mut changed = false;
+    if let Some(links) = root.child_mut(ns::X, "hyperlinks").filter(|_| local) {
+        links.children.retain_mut(|c| {
+            let Node::Element(link) = c else { return true };
+            let Some(on) = link.attr("ref").map(sqref) else { return true };
+            link.set_attr("", "ref", on.clone());
+            !on.is_empty()
+        });
+        if links.elements().next().is_none() {
+            root.remove_children(ns::X, "hyperlinks");
+        }
+        changed = true;
+    }
     for el in root.elements_mut().filter(|e| matches!(e.local.as_str(), "conditionalFormatting" | "dataValidations" | "extLst")) {
         walk(el, &sqref, &rebase, &formula, (0, 0));
         changed = true;

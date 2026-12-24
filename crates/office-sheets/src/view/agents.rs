@@ -22,6 +22,7 @@ use super::commands::{
     adjust_formula_on, apply_row_origin, clear_attr, formula_references_sheet, overlaps, put_cell, rename_sheet_references,
     sheet_origin_references_sheet, sheet_references_sheet, shift_span, Axis, SheetRename,
 };
+use super::follow::{NameMove, RuleMove};
 use super::{CStep, SheetsView, Shift};
 
 /// A sheet, told apart from the others however it's renamed or moved.
@@ -812,6 +813,28 @@ impl Walk {
                     self.names.insert(id, after.clone());
                 }
                 CStep::Names { .. } if agent => self.names_changed = true,
+                CStep::Follow { names, .. } if agent => self.names_changed |= !names.is_empty(),
+                // A person's cut and paste moved what these say.
+                CStep::Follow { names, rules, .. } => {
+                    let said = |n: &NameMove| crate::names(&self.without.doc).iter().any(|d| d.name == n.name && d.formula == n.from);
+                    if !names.iter().all(said) {
+                        return Err(Stays);
+                    }
+                    self.names_changed |= !names.is_empty();
+                    self.without.follow(names, &[], false);
+                    for r in rules {
+                        let id = id(self, r.sheet)?;
+                        if self.adopted.contains(&id) {
+                            continue;
+                        }
+                        let at = self.sheet(id).filter(|_| self.shifts(id).is_empty());
+                        let done =
+                            at.is_some_and(|sheet| !self.without.follow(&[], &[RuleMove { sheet, ..r.clone() }], false).1.is_empty());
+                        if !done {
+                            self.adopt.insert(id);
+                        }
+                    }
+                }
                 CStep::Names { after, .. } => {
                     let elsewhere = |now: &str| after.0.iter().any(|n| formula_references_sheet(&n.formula, now));
                     if self.renames().iter().any(|(_, now, _)| elsewhere(now)) || self.shifts.values().any(|s| !s.is_empty()) {
