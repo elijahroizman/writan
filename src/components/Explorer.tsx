@@ -1,6 +1,6 @@
 import './explorer.css'
-import { ChevronRight, ChevronsDownUp, Copy, File, Folder, FolderOpen, Monitor, MoreHorizontal, RotateCw, Search, X } from 'lucide-react'
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { ChevronsDownUp, Copy, Folder, FolderOpen, Monitor, MoreHorizontal, RotateCw, Search, X } from 'lucide-react'
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { folderFiles, matchFiles, relativeDir } from '../lib/folderFiles'
 import { kindFromPath } from '../lib/kinds'
 import type { DirEntry } from '../lib/platform'
@@ -9,7 +9,8 @@ import { copyablePath, displayPath, isOffline, isRemotePath, isServerPath, machi
 import { folderName, useFolder } from '../state/folder'
 import { keysFor } from '../state/shortcuts'
 import { useWorkspace } from '../state/workspace'
-import { KindIcon } from './ui'
+import type { Menu, Row } from './ExplorerRows'
+import { Rows } from './ExplorerRows'
 import { Resizer } from './Workbench'
 import type { MenuEntry } from './ui'
 import { IconButton, PopoverMenu } from './ui'
@@ -33,21 +34,57 @@ function entriesOf(path: string, rev: number, hidden: boolean) {
   return asked
 }
 
-/** What was there before the server went away stays. Once it's back, lib/servers.ts has the tree read again. */
-function useEntries(path: string, hidden: boolean) {
-  const rev = useFolder((s) => s.rev)
-  const [read, setRead] = useState<{ path: string; entries: Entries; away: boolean } | null>(null)
-  useEffect(() => {
-    let live = true
-    void entriesOf(path, rev, hidden).then((entries) => live && setRead((was) => ({ path, entries: entries ?? (was?.path === path ? was.entries : null), away: !entries })))
-    return () => {
-      live = false
+type Read = { entries: Entries; away: boolean }
+
+/** The rows for a folder and the open ones in it, and every folder that has to be read for them. */
+function treeRows(root: string, reads: ReadonlyMap<string, Read>, expanded: readonly string[], showAll: boolean) {
+  const open = new Set(expanded)
+  const rows: Row[] = []
+  const folders: string[] = []
+  const visit = (path: string, depth: number) => {
+    folders.push(path)
+    const read = reads.get(path)
+    if (!read) return
+    const note = (text: string) => rows.push({ key: `${path}\n`, depth, note: text })
+    if (read.entries === 'unreadable') return note('Couldn’t open this folder.')
+    const shown = read.entries?.filter((e) => e.isDir || showAll || kindFromPath(e.name)) ?? []
+    const machine = parseRemotePath(path)?.id
+    if (!shown.length && depth === 0 && (read.entries || machine)) {
+      return note(read.away && machine ? `Can’t reach ${machineName(machine)}.` : showAll ? 'This folder is empty.' : 'No documents in this folder.')
     }
-  }, [path, rev, hidden])
-  return read
+    shown.forEach((entry, i) => {
+      const isOpen = entry.isDir && open.has(entry.path)
+      rows.push({ key: entry.path, depth, entry, at: i + 1, of: shown.length, open: isOpen })
+      if (isOpen) visit(entry.path, depth + 1)
+    })
+  }
+  visit(root, 0)
+  return { rows, folders }
 }
 
-type Menu = { x: number; y: number; entry: DirEntry }
+/** What was there before the server went away stays. Once it's back, lib/servers.ts has the tree read again. */
+function useTree(root: string, showAll: boolean) {
+  const rev = useFolder((s) => s.rev)
+  const expanded = useFolder((s) => s.expanded)
+  const [reads, setReads] = useState<ReadonlyMap<string, Read>>(() => new Map())
+  const { rows, folders } = useMemo(() => treeRows(root, reads, expanded, showAll), [root, reads, expanded, showAll])
+  const asked = useRef<ReadonlyMap<string, Promise<Entries>>>(new Map())
+  useEffect(() => {
+    const before = asked.current
+    const wanted = new Map(folders.map((path) => [path, entriesOf(path, rev, showAll)]))
+    asked.current = wanted
+    // Closed folders are read again when they open.
+    setReads((was) => ([...was.keys()].every((path) => wanted.has(path)) ? was : new Map([...was].filter(([path]) => wanted.has(path)))))
+    for (const [path, asking] of wanted) {
+      if (before.get(path) === asking) continue
+      void asking.then((entries) => {
+        if (asked.current.get(path) !== asking) return
+        setReads((was) => new Map(was).set(path, { entries: entries ?? was.get(path)?.entries ?? null, away: !entries }))
+      })
+    }
+  }, [folders, rev, showAll])
+  return rows
+}
 
 export function Explorer() {
   const root = useFolder((s) => s.root)
@@ -77,7 +114,6 @@ export function Explorer() {
   const activePath = useWorkspace((s) => s.tabs.find((t) => t.id === s.activeId)?.path ?? null)
   const tabPathKey = useWorkspace((s) => s.tabs.map((t) => t.path ?? '').join('\n'))
   const openPaths = useMemo(() => new Set(tabPathKey ? tabPathKey.split('\n').filter(Boolean) : []), [tabPathKey])
-  const handleMenu = useCallback((m: Menu) => setMenu(m), [])
 
   if (!root) return null
   const menuItems = (entry: DirEntry): MenuEntry[] => [
@@ -129,13 +165,11 @@ export function Explorer() {
             <ServerAway id={parseRemotePath(root)!.id} />
           </Suspense>
         )}
-        <div className="explorer-tree" role="tree">
-          {filter.trim() ? (
-            <Matches root={root} query={filter.trim()} rev={rev} activePath={activePath} openPaths={openPaths} onMenu={handleMenu} />
-          ) : (
-            <DirChildren path={root} depth={0} showAll={showAll} activePath={activePath} openPaths={openPaths} onMenu={handleMenu} />
-          )}
-        </div>
+        {filter.trim() ? (
+          <Matches root={root} query={filter.trim()} rev={rev} activePath={activePath} openPaths={openPaths} onMenu={setMenu} />
+        ) : (
+          <Tree root={root} showAll={showAll} activePath={activePath} openPaths={openPaths} onMenu={setMenu} />
+        )}
       </div>
       <Resizer side="explorer" />
       {menu && <PopoverMenu anchor={menu} onClose={() => setMenu(null)} items={menuItems(menu.entry)} />}
@@ -157,122 +191,8 @@ export function Explorer() {
   )
 }
 
-const DirChildren = memo(function DirChildren({
-  path,
-  depth,
-  showAll,
-  activePath,
-  openPaths,
-  onMenu,
-}: {
-  path: string
-  depth: number
-  showAll: boolean
-  activePath: string | null
-  openPaths: ReadonlySet<string>
-  onMenu(m: Menu): void
-}) {
-  const read = useEntries(path, showAll)
-  if (!read) return null
-  const machine = parseRemotePath(path)?.id
-  if (read.entries === 'unreadable') return <p className="explorer-empty faint">Couldn’t open this folder.</p>
-  const shown = read.entries?.filter((e) => e.isDir || showAll || kindFromPath(e.name)) ?? []
-  if (!shown.length && depth === 0 && (read.entries || machine)) {
-    return <p className="explorer-empty faint">{read.away && machine ? `Can’t reach ${machineName(machine)}.` : showAll ? 'This folder is empty.' : 'No documents in this folder.'}</p>
-  }
-  return (
-    <>
-      {shown.map((e) =>
-        e.isDir ? (
-          <DirRow key={e.path} entry={e} depth={depth} showAll={showAll} activePath={activePath} openPaths={openPaths} onMenu={onMenu} />
-        ) : (
-          <FileRow key={e.path} entry={e} depth={depth} active={activePath === e.path} open={openPaths.has(e.path)} onMenu={onMenu} />
-        ),
-      )}
-    </>
-  )
-})
-
-const DirRow = memo(function DirRow({
-  entry,
-  depth,
-  showAll,
-  activePath,
-  openPaths,
-  onMenu,
-}: {
-  entry: DirEntry
-  depth: number
-  showAll: boolean
-  activePath: string | null
-  openPaths: ReadonlySet<string>
-  onMenu(m: Menu): void
-}) {
-  const open = useFolder((s) => s.expanded.includes(entry.path))
-  return (
-    <>
-      <button
-        type="button"
-        role="treeitem"
-        aria-expanded={open}
-        className="explorer-row dir"
-        style={{ paddingLeft: 8 + depth * 16 }}
-        onClick={() => useFolder.getState().toggleDir(entry.path)}
-        onContextMenu={(e) => {
-          e.preventDefault()
-          onMenu({ x: e.clientX, y: e.clientY, entry })
-        }}
-      >
-        <ChevronRight size={13} className={`explorer-chevron ${open ? 'open' : ''}`} />
-        {open ? <FolderOpen size={14} /> : <Folder size={14} />}
-        <span className="explorer-name">{entry.name}</span>
-      </button>
-      {open && (
-        <div role="group">
-          <DirChildren path={entry.path} depth={depth + 1} showAll={showAll} activePath={activePath} openPaths={openPaths} onMenu={onMenu} />
-        </div>
-      )}
-    </>
-  )
-})
-
-const FileRow = memo(function FileRow({
-  entry,
-  depth,
-  detail,
-  active,
-  open,
-  onMenu,
-}: {
-  entry: DirEntry
-  depth: number
-  detail?: string
-  active: boolean
-  open: boolean
-  onMenu(m: Menu): void
-}) {
-  const kind = kindFromPath(entry.name)
-  return (
-    <button
-      type="button"
-      role="treeitem"
-      className={`explorer-row file ${active ? 'active' : ''} ${open ? 'open' : ''} ${kind ? '' : 'other'}`}
-      style={{ paddingLeft: 8 + depth * 16 + 18 }}
-      title={displayPath(entry.path)}
-      onClick={() => kind && void useWorkspace.getState().openPaths([entry.path])}
-      onDoubleClick={() => !kind && !isRemotePath(entry.path) && void revealInFinder(entry.path)}
-      onContextMenu={(e) => {
-        e.preventDefault()
-        onMenu({ x: e.clientX, y: e.clientY, entry })
-      }}
-    >
-      <span className="explorer-icon">
-        {kind ? <KindIcon kind={kind} size={14} /> : <File size={14} />}
-      </span>
-      <span className="explorer-name">{entry.name}</span>
-      {detail && <span className="explorer-detail">{detail}</span>}
-    </button>
-  )
+const Tree = memo(function Tree({ root, showAll, ...rest }: { root: string; showAll: boolean; activePath: string | null; openPaths: ReadonlySet<string>; onMenu(m: Menu): void }) {
+  return <Rows rows={useTree(root, showAll)} still {...rest} />
 })
 
 /** Searching: every document under the folder whose name (or folder) has the letters typed. */
@@ -300,22 +220,11 @@ const Matches = memo(function Matches({
       live = false
     }
   }, [root, rev])
-  const matches = useMemo(() => (files ? matchFiles(files, query, root) : []), [files, query, root])
-  if (!files) return <p className="explorer-empty faint">Looking…</p>
-  if (!matches.length) return <p className="explorer-empty faint">No documents match “{query}”.</p>
-  return (
-    <>
-      {matches.map((path) => (
-        <FileRow
-          key={path}
-          entry={{ name: basename(path), path, isDir: false }}
-          depth={0}
-          detail={relativeDir(root, path)}
-          active={activePath === path}
-          open={openPaths.has(path)}
-          onMenu={onMenu}
-        />
-      ))}
-    </>
-  )
+  const rows = useMemo((): Row[] => {
+    if (!files) return [{ key: '\n', depth: 0, note: 'Looking…' }]
+    const matches = matchFiles(files, query, root)
+    if (!matches.length) return [{ key: '\n', depth: 0, note: `No documents match “${query}”.` }]
+    return matches.map((path, i) => ({ key: path, depth: 0, entry: { name: basename(path), path, isDir: false }, at: i + 1, of: matches.length, detail: relativeDir(root, path) }))
+  }, [files, query, root])
+  return <Rows rows={rows} activePath={activePath} openPaths={openPaths} onMenu={onMenu} />
 })
