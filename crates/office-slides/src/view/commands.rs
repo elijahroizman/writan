@@ -2003,7 +2003,7 @@ impl SlidesView {
                     table.origin = Origin::new(origin);
                 }
                 "rows" => {
-                    let n = value.as_deref().and_then(|v| v.parse::<usize>().ok()).unwrap_or(table.rows.len()).clamp(1, 50);
+                    let n = value.and_then(|v| v.parse::<usize>().ok()).unwrap_or(table.rows.len()).clamp(1, 50);
                     let cols = table.columns.len();
                     let h = table.rows.last().and_then(|r| r.height);
                     while table.rows.len() < n {
@@ -2019,7 +2019,7 @@ impl SlidesView {
                     table.rows.truncate(n);
                 }
                 "cols" => {
-                    let n = value.as_deref().and_then(|v| v.parse::<usize>().ok()).unwrap_or(table.columns.len()).clamp(1, 20);
+                    let n = value.and_then(|v| v.parse::<usize>().ok()).unwrap_or(table.columns.len()).clamp(1, 20);
                     let total: i64 = table.columns.iter().map(|c| c.0).sum();
                     let each = Emu(total / n as i64);
                     table.columns = vec![each; n];

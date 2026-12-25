@@ -91,8 +91,6 @@ export class StyleSheet {
   private stopDark: () => void
   /** The same rules in other windows of the page (the slideshow's, on a second screen). */
   private copies = new Set<HTMLStyleElement>()
-  /** Styles that draw lowercase letters as small capitals. */
-  readonly smallCaps = new Set<number>()
   readonly prefix: string
 
   constructor(prefix: string) {
@@ -173,7 +171,6 @@ export class StyleSheet {
     const h = height.toFixed(2)
     let rule = `.${this.prefix}${id}{font:${s.font};color:${s.color};line-height:${h}px;height:${h}px`
     if (s.decoration) rule += `;text-decoration:${s.decoration};text-decoration-skip-ink:auto`
-    if (s.smallCaps) this.smallCaps.add(id)
     // The space between letters isn't stretched with them.
     if (s.letterSpacing) rule += `;letter-spacing:${s.letterSpacing / (s.scale ?? 1)}px`
     if (s.scale && s.scale !== 1) rule += `;transform:scaleX(${s.scale});transform-origin:0 0`
@@ -370,7 +367,7 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
         if (tint) style += `;color:${esc(tint)};background:none`
         if (ink) style += `;box-sizing:content-box;padding:${n(ink[1])}px;color:transparent;background:${inked!.behind ? patternCss(inked!, ink[1] - left, ink[1] - top) : `${esc(ink[0])} ${n(-left)}px ${n(-top)}px/${n(inked!.w)}px ${n(inked!.h)}px no-repeat`};-webkit-background-clip:text`
         const link = it.link ? ` data-link="${esc(it.link)}"` : ''
-        out += `<span class="${styles.prefix}${it.s}${it.link ? ' ln' : ''}" style="${style}"${link}>${styles.smallCaps.has(it.s) ? smallCapsHtml(it.text) : ink || tint ? emojiHtml(it.text, it.s, styles, !!tint) : esc(it.text)}</span>`
+        out += `<span class="${styles.prefix}${it.s}${it.link ? ' ln' : ''}" style="${style}"${link}>${styles.style(it.s)?.style.smallCaps ? smallCapsHtml(it.text) : ink || tint ? emojiHtml(it.text, it.s, styles, !!tint) : esc(it.text)}</span>`
         break
       }
       case 'rect':

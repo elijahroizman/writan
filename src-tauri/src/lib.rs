@@ -438,6 +438,7 @@ pub fn run() {
             update::relaunch_in_place,
             update::linux_package,
             update::package_upgrade,
+            #[cfg(target_os = "macos")]
             menu::set_menu_shortcuts,
             open_dialog::pick_paths,
             spelling::spell_check,
