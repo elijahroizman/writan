@@ -30,7 +30,7 @@ await open(page, docx)
 await page.locator('.docx-page').first().waitFor()
 await page.waitForTimeout(500)
 
-let at = await suggested('save-as')
+await suggested('save-as')
 
 at = await suggested('export-pdf')
 let open_ = await tabs(page)

@@ -395,7 +395,7 @@ try {
 
   // 7. Reload saved copy in a second tab, switch tabs, and close the first tab cleanly.
   writeFileSync(savedCopy, Buffer.from(savedBytes))
-  const firstTabId = await page.evaluate(() => window.__workspace.useWorkspace.getState().activeId)
+  await page.evaluate(() => window.__workspace.useWorkspace.getState().activeId)
   await open(page, savedCopy)
   await page.waitForFunction(
     (expected) => document.querySelectorAll('.view[data-active="true"] .comment').length === expected,

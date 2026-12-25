@@ -275,7 +275,8 @@ jobs:
           name: engine-part-${{ matrix.part }}
           path: ${{ matrix.files }}
           if-no-files-found: error
-          retention-days: 1
+          # As long as the joined one, for a rerun of only one of the two weeks later.
+          retention-days: 30
 
   engine-wasm:
     # The whole engine: saved to the cache for future runs, and uploaded so the browser shards and
@@ -298,6 +299,8 @@ jobs:
           pattern: engine-part-*
           merge-multiple: true
           path: src
+      - name: Check that both halves are here
+        run: ls src/engine/wasm/engine-id.json src/engine/wasm/office_{word,slides,sheets,convert}_wasm_bg.wasm src/lib/pdf/wasm/*.wasm src/engine/ppt/wasm/*.wasm src/lib/images/wasm/*.wasm src/math/wasm/*.wasm
       - name: Save the document engine
         continue-on-error: true
         uses: actions/cache/save@v4

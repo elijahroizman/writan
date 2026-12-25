@@ -89,8 +89,7 @@ try {
   for (const [code, sentence, again] of answers) {
     await page.evaluate((code) => window.__shared.host.refuse(code), code)
     await page.locator('#shared-opening-why').waitFor()
-    const text = await dialog.innerText()
-    const focused = await dialog.evaluate((d) => document.activeElement === d)
+    check(`${code ?? 'no answer'}: says why`, (await page.locator('#shared-opening-why').innerText()) === sentence, await dialog.innerText())
     if (again) await dialog.getByRole('button', { name: 'Try again' }).click()
     else {
       await dialog.getByRole('button', { name: 'Close' }).click()

@@ -110,7 +110,7 @@ try {
   await page.keyboard.press(`${mod}+e`)
   await page.waitForFunction(() => document.querySelector('.view[data-active=true] .md-split.mode-split'))
   await page.waitForTimeout(600)
-  // ── 5. Edit views still edit and save, so the checks above could see a save.
+  // ── 3. Edit views still edit and save, so the checks above could see a save.
   await page.keyboard.type('Typed. ')
   await page.waitForFunction((path) => window.__fake.writes.some((w) => w.path === path), mdPath, { timeout: 8000 }).catch(() => {})
   s = await state()

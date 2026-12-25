@@ -125,20 +125,20 @@ try {
   const p2 = idIn(logo.text)
 
   // Moving and resizing keeps proportions unless told not to, and says what it overlaps.
-  const moved = await codex.call('edit_shape', { document: deck, slide: n, shape: p1, x: 100, y: 180, width: 600 })
+  await codex.call('edit_shape', { document: deck, slide: n, shape: p1, x: 100, y: 180, width: 600 })
   const isMoved = (s) => Math.round(s?.x) === 100 && Math.round(s?.width) === 600
   const host = await settled(() => hostShape(n, p1), isMoved)
   check('the host sees it moved', isMoved(host), JSON.stringify(host))
 
   // Cropping: fill a square frame, then fit the whole picture again, then cut a side.
   await codex.call('edit_shape', { document: deck, slide: n, shape: p1, width: 300, height: 300, keep_proportions: false })
-  const fill = await codex.call('crop_picture', { document: deck, slide: n, shape: p1, fit: 'fill' })
-  const side = await codex.call('crop_picture', { document: deck, slide: n, shape: p1, left: 0.5 })
+  await codex.call('crop_picture', { document: deck, slide: n, shape: p1, fit: 'fill' })
+  await codex.call('crop_picture', { document: deck, slide: n, shape: p1, left: 0.5 })
   const hostCrop = await settled(async () => (await hostShape(n, p1))?.crop, (crop) => crop?.[0] === 0.5)
   check('the host sees the crop', hostCrop?.[0] === 0.5, JSON.stringify(hostCrop))
 
   // Text formatting: the whole shape, a paragraph, or a word.
-  const big = await codex.call('format_text', { document: deck, slide: n, shape: title, size: 54, bold: true, color: '#1F4E79', align: 'center', font: 'Georgia' })
+  await codex.call('format_text', { document: deck, slide: n, shape: title, size: 54, bold: true, color: '#1F4E79', align: 'center', font: 'Georgia' })
   const box = await codex.call('add_shape', { document: deck, slide: n, kind: 'text box', text: 'Pad thai\nGreen curry', x: 760, y: 200, width: 400, height: 120, size: 24 })
   const tb = idIn(box.text)
   const isFormatted = (style) => style?.fontSize === 54 && !!style.bold && style.fontFamily === 'Georgia'
@@ -177,10 +177,10 @@ try {
 
   // Slides: copy, move, hide, layout, delete.
   const before = await a.page.evaluate(() => window.__slides.slides.length)
-  const dup = await codex.call('add_slide', { document: deck, copy: n })
+  await codex.call('add_slide', { document: deck, copy: n })
   await waitFor((k) => window.__slides.slides.length === k, before + 1)
-  const mv = await codex.call('edit_slide', { document: deck, slide: n + 1, to: 1 })
-  const hide = await codex.call('edit_slide', { document: deck, slide: 1, hidden: true })
+  await codex.call('edit_slide', { document: deck, slide: n + 1, to: 1 })
+  await codex.call('edit_slide', { document: deck, slide: 1, hidden: true })
   await waitFor(() => window.__slides.slides[0].hidden === true)
   const gone = await codex.call('delete_slide', { document: deck, slide: 1 })
   check('delete_slide deletes it', !gone.error, gone.text)
@@ -217,24 +217,24 @@ try {
   const heading = await codex.call('format_text', { document: docId, from: 1, italic: false })
   check('…and every paragraph in the range', !heading.error && !/bold/.test(heading.text.split('\n')[0]), heading.text)
   await codex.call('format_text', { document: docId, from: 1, bold: true })
-  const list = await codex.call('insert_paragraphs', { document: docId, after: 2, text: 'Pad thai\nGreen curry' })
-  const bullets = await codex.call('format_text', { document: docId, from: 3, to: 4, list: 'bullet' })
+  await codex.call('insert_paragraphs', { document: docId, after: 2, text: 'Pad thai\nGreen curry' })
+  await codex.call('format_text', { document: docId, from: 3, to: 4, list: 'bullet' })
   const tbl = await codex.call('insert_table', { document: docId, after: 4, cells: [['Dish', 'Price'], ['Pad thai', '$12']] })
   const cellPara = Number(/\[(\d+)\] \(in a table, row 2, column 1\)/.exec(tbl.text)?.[1])
   const brk = await codex.call('insert_page_break', { document: docId, before: 2 })
   check('insert_page_break starts a paragraph on a new page', !brk.error && /starts page 2, and is paragraph 3 now/.test(brk.text) && /\[2\] \[page break\]\n\[3[^\]]*\] \S/.test(brk.text), brk.text)
-  const footerSet = await codex.call('set_header_footer', { document: docId, which: 'footer', text: 'Menu\nPage {page} of {pages}', align: 'center' })
-  const headerSet = await codex.call('set_header_footer', { document: docId, which: 'header', text: 'Draft' })
-  const headerNow = await codex.call('set_header_footer', { document: docId, which: 'header', text: 'Final' })
+  await codex.call('set_header_footer', { document: docId, which: 'footer', text: 'Menu\nPage {page} of {pages}', align: 'center' })
+  await codex.call('set_header_footer', { document: docId, which: 'header', text: 'Draft' })
+  await codex.call('set_header_footer', { document: docId, which: 'header', text: 'Final' })
   const framed = (await codex.call('read_document', { document: docId })).text
   check('read_document gives both', framed.includes('Header: “Final”') && framed.includes('Footer: “Menu\nPage {page} of {pages}”') && framed.includes('[page break]'), framed)
   await a.page.waitForFunction(() => /Page 1 of 2/.test(document.querySelector('.docx-pages')?.textContent ?? ''))
   check('the person sees the page number', true)
   for (const undone of ['Final', 'Draft', 'footer', 'break']) await codex.call('undo', { document: docId }).then((r) => check(`undo takes back the ${undone}`, !r.error && /Undone/.test(r.text), r.text))
-  const row = await codex.call('edit_table', { document: docId, paragraph: cellPara, action: 'add_row_below' })
+  await codex.call('edit_table', { document: docId, paragraph: cellPara, action: 'add_row_below' })
   const afterRow = (await codex.call('read_document', { document: docId })).text
   check('the new row reads back', /row 3, column 2\)/.test(afterRow), afterRow)
-  const pic = await codex.call('add_picture', { document: docId, after: 2, data: await png(600, 300, '#27ae60', 'Basil'), width: 300 })
+  await codex.call('add_picture', { document: docId, after: 2, data: await png(600, 300, '#27ae60', 'Basil'), width: 300 })
   await codex.call('edit_picture', { document: docId, paragraph: 3, width: 300 })
   await codex.call('edit_picture', { document: docId, paragraph: 3, right: 0.5 })
   const page = await codex.call('view_document', { document: docId, page: 1 })
@@ -256,7 +256,7 @@ try {
   await a.page.waitForFunction(() => window.__sheets)
   await shareActive(a.page, 'Ada')
   const book = /\.xlsx {2}document: "([^"]+)"/.exec((await codex.call('list_documents')).text)?.[1]
-  const wrote = await codex.call('write_cells', { document: book, cells: { A1: 'Dish', B1: 'Price', A2: 'Pad thai', B2: '12', A3: 'Curry', B3: '14', B4: '=SUM(B2:B3)' } })
+  await codex.call('write_cells', { document: book, cells: { A1: 'Dish', B1: 'Price', A2: 'Pad thai', B2: '12', A3: 'Curry', B3: '14', B4: '=SUM(B2:B3)' } })
   const head = await codex.call('format_cells', { document: book, range: 'A1:B1', bold: true, fill: '#DDEBF7', borders: 'bottom' })
   check('format_cells formats', !head.error, head.text)
   const isBold = (cell) => JSON.stringify(cell).includes('true')
@@ -282,14 +282,14 @@ try {
   })
   const hostChart = await settled(readChart, isChanged)
   check('the host sees the chart change', isChanged(hostChart), JSON.stringify(hostChart))
-  const sheet = await codex.call('add_sheet', { document: book, name: 'Costs' })
-  const ren = await codex.call('edit_sheet', { document: book, sheet: 'Costs', name: 'Suppliers' })
+  await codex.call('add_sheet', { document: book, name: 'Costs' })
+  await codex.call('edit_sheet', { document: book, sheet: 'Costs', name: 'Suppliers' })
   await waitFor(() => window.__sheets.sheets.some((s) => s.name === 'Suppliers'))
   const replaced = await codex.call('replace_text', { document: book, find: 'Pad thai', replace: 'Pad see ew' })
   check('replace_text replaces in a workbook', !replaced.error && /Replaced in 1 cell/.test(replaced.text), replaced.text)
   const dropped = await codex.call('delete_chart', { document: book, chart: 1 })
   check('delete_chart deletes it', !dropped.error && (await settled(charts, (count) => count === 0)) === 0, dropped.text)
-  const gone2 = await codex.call('delete_sheet', { document: book, sheet: 'Suppliers' })
+  await codex.call('delete_sheet', { document: book, sheet: 'Suppliers' })
   if (shots) await a.page.screenshot({ path: `${shots}/agent-sheets-host.png` })
 } catch (err) {
   check('the run finished', false, String(err?.stack ?? err))

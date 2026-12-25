@@ -1,6 +1,4 @@
-// Themes: the built-in ones tint the window and retired ones fall back to Writan's, theme files from Writan, T3 Code and VS Code come in,
-// a theme's CSS can't load files, the editor previews live and Cancel puts things back, Change
-// theme… picks one, and every selector the guide promises theme authors is in the app.
+// Theme files: one from Writan is added and used, and its CSS applies except for what loads files.
 import { launch, start, check, done } from './harness.mjs'
 
 // A folder, so the folder sidebar shows.

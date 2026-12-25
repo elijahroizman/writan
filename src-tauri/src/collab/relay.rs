@@ -1584,6 +1584,33 @@ mod tests {
     }
 
     #[test]
+    fn wrong_token_and_version_are_refused() {
+        let mut r = registered();
+        join(&mut r, 1, &host_hello("h"));
+        let bad = guest_hello("g").replace("\"tok\"", "\"nope\"");
+        let out = join(&mut r, 2, &bad);
+        assert_eq!(error_code(&out, 2).as_deref(), Some("bad-token"));
+        assert!(closed(&out, 2));
+        assert!(to(&out, 1).is_empty());
+
+        let out = join(&mut r, 3, &guest_hello("g").replace("\"v\":1", "\"v\":2"));
+        assert_eq!(error_code(&out, 3).as_deref(), Some("version"));
+        assert!(closed(&out, 3));
+    }
+
+    #[test]
+    fn guests_wait_for_the_host_snapshot() {
+        let mut r = registered();
+        let out = join(&mut r, 1, &guest_hello("g"));
+        assert_eq!(error_code(&out, 1).as_deref(), Some("not-ready"));
+        assert!(closed(&out, 1));
+        // A guest can't start the session by bringing a snapshot without the host key.
+        let fake = host_hello("g").replace("\"hk\"", "\"guess\"");
+        let out = join(&mut r, 2, &fake);
+        assert_eq!(error_code(&out, 2).as_deref(), Some("not-ready"));
+    }
+
+    #[test]
     fn welcome_has_the_document_log_and_peers() {
         let mut r = registered();
         let out = join(&mut r, 1, &host_hello("h"));

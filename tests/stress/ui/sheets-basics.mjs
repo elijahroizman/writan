@@ -1,6 +1,4 @@
-// What people expect of any spreadsheet: pasting with formats, from the keyboard and the menu,
-// moving to the edge of the data, whole columns and rows, the selection's sum, hidden sheets and
-// fitting a column to its contents.
+// Copying and pasting cells in a spreadsheet: with their formats, over a block, and values only.
 import { launch, start, check, done } from './harness.mjs'
 
 const { browser, page, logs } = await launch()
