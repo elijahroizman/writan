@@ -592,6 +592,7 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.app == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
@@ -947,9 +948,6 @@ jobs:
         with:
           path: src-tauri/target/debug/collab-relay
           key: ${{ steps.relay.outputs.cache-primary-key }}
-<<<<<<< HEAD
-      - run: npm run test:browser -- ${{ matrix.shard == 'sharing' && '--sharing' || format('--shard={0}/4', matrix.shard) }}
-=======
       # A test that passed on main isn't run again while everything it used is the same
       # (scripts/browser-results.mjs). main runs every test, and saves what each one used.
       - name: Browser test results from main
@@ -959,14 +957,13 @@ jobs:
           path: .cache/browser-results.json
           key: browser-results-${{ runner.os }}-${{ matrix.shard }}-none
           restore-keys: browser-results-${{ runner.os }}-${{ matrix.shard }}-
-      - run: npm run test:browser -- ${{ matrix.shard == 'sharing' && '--sharing' || format('--shard={0}/6', matrix.shard) }}
->>>>>>> ci/browser-reuse
+      - run: npm run test:browser -- ${{ matrix.shard == 'sharing' && '--sharing' || format('--shard={0}/4', matrix.shard) }}
         env:
           BROWSER_TEST_JOBS: "4"
           BROWSER_TEST_RESULTS: ${{ matrix.shard != 'sharing' && '.cache/browser-results.json' || '' }}
           BROWSER_TEST_REUSE: ${{ github.event_name == 'pull_request' && '1' || '0' }}
       - name: Save the browser test results
-        if: matrix.shard != 'sharing' && github.ref == 'refs/heads/main'
+        if: matrix.shard != 'sharing'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
