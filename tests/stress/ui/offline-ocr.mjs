@@ -498,7 +498,7 @@ async function verifyPdfProtection(page, scan) {
     ], security)
     const copy = await searchableCopy(page, bytes)
     assert.deepEqual(copy.subarray(0, bytes.length), Buffer.from(bytes))
-    assert.match(copy.subarray(bytes.length).toString('latin1'), /\/Encrypt 6 0 R/)
+    assert.match(copy.subarray(bytes.length).toString('latin1'), /\/Encrypt \d+ 0 R/)
     const [result] = await page.evaluate(readPdf, { base64: base64(copy), query: 'quick brown fox' })
     assert(result.hits.length > 0, `Encrypted with revision ${security.r}`)
   }

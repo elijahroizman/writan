@@ -63,6 +63,7 @@ export async function searchableCopy(opts: SearchableOptions): Promise<Searchabl
       if (changed()) continue
       throw err
     }
+    if (changed()) continue
     const missing = scans.filter((page) => !read.has(idOf(page)) && !failed.has(idOf(page)))
     if (missing.length) {
       const run = new AbortController()

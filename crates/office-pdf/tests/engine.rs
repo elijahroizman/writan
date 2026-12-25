@@ -176,7 +176,7 @@ fn an_encrypted_pdf_gets_its_text_layer_encrypted() {
             owner_password: "owner",
             user_password: "user",
             key_length: 128,
-            permissions: lopdf::Permissions::all(),
+            permissions: lopdf::Permissions::PRINTABLE,
         })
         .unwrap();
         pdf.encrypt(&state).unwrap();
@@ -190,14 +190,14 @@ fn an_encrypted_pdf_gets_its_text_layer_encrypted() {
     .unwrap()];
     let src = encrypted(false);
     assert!(inspect_pdf(&src, "").is_err() && inspect_pdf(&src, "wrong").is_err());
-    for password in ["user", "owner"] {
-        assert!(inspect_pdf(&src, password).unwrap().encrypted);
-        let out = inject_ocr_text_layer(&src, &layers, &fonts(), false, password).unwrap();
-        assert!(out.starts_with(&src));
-        assert!(inspect_pdf(&out, "").is_err(), "it still needs the password");
-        let read = Document::load_mem_with_options(&out, lopdf::LoadOptions::with_password("user")).unwrap();
-        assert!(read.extract_text(&[1]).unwrap().contains("Scanned"));
-    }
+    assert!(inspect_pdf(&src, "user").unwrap().encrypted);
+    let out = inject_ocr_text_layer(&src, &layers, &fonts(), false, "user").unwrap();
+    assert!(out.starts_with(&src));
+    assert!(inspect_pdf(&out, "").is_err(), "it still needs the password");
+    let read = Document::load_mem_with_options(&out, lopdf::LoadOptions::with_password("user")).unwrap();
+    assert!(read.extract_text(&[1]).unwrap().contains("Scanned"));
+    // lopdf would encrypt the text with the wrong key.
+    assert!(inject_ocr_text_layer(&src, &layers, &fonts(), false, "owner").unwrap_err().contains("not the owner’s"));
     // A signed one is written anew, which would leave out the encryption.
     assert!(inject_ocr_text_layer(&encrypted(true), &layers, &fonts(), true, "user").unwrap_err().contains("signed and encrypted"));
 }

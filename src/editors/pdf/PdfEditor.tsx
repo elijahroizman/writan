@@ -775,10 +775,14 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     }
   }
 
-  /** Write a copy of the document, or part of it, but never over the file it's from. */
+  /** Write a copy of the document, or part of it, but never over the file it's from. True once it's written. */
   const writeCopy = async (path: string, bytes: Uint8Array) => {
-    if (await isOwnFile(tabRef.current, path)) await platform.showMessage('A copy can’t replace the PDF you have open. Choose another name for it.', 'Nothing was saved')
-    else await platform.writeFile(path, bytes)
+    if (await isOwnFile(tabRef.current, path)) {
+      await platform.showMessage('A copy can’t replace the PDF you have open. Choose another name for it.', 'Nothing was saved')
+      return false
+    }
+    await platform.writeFile(path, bytes)
+    return true
   }
 
   const pageMenu = (index: number): MenuEntry[] => [
@@ -1447,8 +1451,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       }
       const path = await platform.pickSavePath(`${tabRef.current.title} (searchable)`, 'pdf', saveNear(tabRef.current))
       if (!path) return
-      await writeCopy(path, copy.bytes)
-      if (skipped) await platform.showMessage(`${skipped} The copy has the text of the others.`, 'Some pages have no text')
+      if ((await writeCopy(path, copy.bytes)) && skipped) await platform.showMessage(`${skipped} The copy has the text of the others.`, 'Some pages have no text')
     } catch (err) {
       if (!signal.aborted && !isCancelled(err)) await platform.showError(err instanceof Error ? err.message : String(err), 'Couldn’t make a searchable copy')
     } finally {
