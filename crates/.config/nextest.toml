@@ -1,0 +1,5 @@
+# The two longest tests start first. Started in the usual order, they run on alone for up to a
+# minute after everything else has finished.
+[[profile.default.overrides]]
+filter = 'test(random_edits_on_slow_connections_converge) | test(random_undo_of_deleted_paragraphs_keeps_their_order)'
+priority = 100
