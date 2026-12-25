@@ -187,12 +187,3 @@ fn application_urls(bundle_id: &str) -> Vec<PathBuf> {
         paths
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn parts(components: &[&str]) -> PathBuf {
-        components.iter().collect()
-    }
-}
