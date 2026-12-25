@@ -44,6 +44,8 @@ on:
 
 permissions:
   contents: write
+  # The builds look for the files another job of the run makes for them (build.yml).
+  actions: read
 
 concurrency:
   group: writan-nightly
