@@ -6,6 +6,7 @@ import { availableParallelism, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
+import { resultsFor } from './browser-results.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const host = '127.0.0.1'
@@ -158,8 +159,16 @@ function split(tests, count) {
   }
   return parts.map((p) => p.tests)
 }
-const scripts = (process.argv.includes('--sharing') ? sharing : shard ? split(all, shard[1])[shard[0] - 1] : all).map(([script]) => script)
-if (!scripts.length) throw new Error(`--shard=${shard.join('/')} selects no tests`)
+const chosen = (process.argv.includes('--sharing') ? sharing : shard ? split(all, shard[1])[shard[0] - 1] : all).map(([script]) => script)
+if (!chosen.length) throw new Error(`--shard=${shard.join('/')} selects no tests`)
+// With BROWSER_TEST_RESULTS=<file>, each test that passes is written there with everything it used,
+// and with BROWSER_TEST_REUSE=1 as well, one whose pass is there and still holds isn't run.
+const results = process.env.BROWSER_TEST_RESULTS ? resultsFor(process.env.BROWSER_TEST_RESULTS) : null
+const reused = new Set(results && process.env.BROWSER_TEST_REUSE === '1' ? results.reusable(chosen) : [])
+// One of them runs anyway, another one each commit, so a pass that shouldn't have been reused shows.
+const recheck = results?.pick([...reused], process.env.GITHUB_SHA ?? '')
+if (recheck) reused.delete(recheck)
+const scripts = chosen.filter((script) => !reused.has(script))
 // ui/harness.mjs is shared setup, not a test.
 // Browser tests kept out of `all` and `sharing`, each with why. scripts/check-repo-files.mjs requires every
 // tests/stress/{ui,native}/*.mjs file except ui/harness.mjs to appear in one of the three.
@@ -212,11 +221,11 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
 
 // With `output`, the child's output is collected there instead of printed, so tests running at
 // the same time don't interleave their lines.
-function launch(args, env = {}, output) {
+function launch(args, env = {}, output, ipc = false) {
   const child = spawn(process.execPath, args, {
     cwd: root,
     env: { ...process.env, ...env },
-    stdio: output ? ['ignore', 'pipe', 'pipe'] : 'inherit',
+    stdio: ipc ? ['ignore', 'inherit', 'inherit', 'ipc'] : output ? ['ignore', 'pipe', 'pipe'] : 'inherit',
     detached,
   })
   children.add(child)
@@ -233,7 +242,7 @@ function launch(args, env = {}, output) {
   return { child, finished, closed }
 }
 
-async function checkPort() {
+async function checkPort(port) {
   const probe = createServer()
   try {
     const listening = once(probe, 'listening')
@@ -246,7 +255,7 @@ async function checkPort() {
   }
 }
 
-async function ready(server) {
+async function ready(server, url) {
   const deadline = Date.now() + 30_000
   while (Date.now() < deadline && !interrupted && !shuttingDown) {
     if (server.exitCode !== null || server.signalCode !== null) throw new Error('Vite preview exited before it was ready')
@@ -405,30 +414,43 @@ try {
   if (!existsSync(new URL('../dist/index.html', import.meta.url))) {
     throw new Error('Missing build. Run VITE_TEST_HOOKS=1 npm run build first.')
   }
-  await checkPort()
-  const server = launch(['node_modules/vite/bin/vite.js', 'preview', '--host', host, '--port', String(port), '--strictPort'])
-  const stopped = server.finished.then(() => { throw new Error('Vite preview stopped during browser tests') })
-  stopped.catch(() => {})
+  for (const script of reused) console.log(`SAME ${script} (passed on main with everything it uses the same)`)
+  if (recheck) console.log(`Running ${recheck} although its pass could be reused, to check that`)
 
   const queue = [...scripts]
   const poolSize = Math.min(jobs, queue.length)
+  // One preview server, or one for each browser when results are kept, so it's known which test
+  // asked for which of the build's files.
+  const servers = await Promise.all(Array.from({ length: results ? poolSize : 1 }, async (_, i) => {
+    await checkPort(port + i)
+    const asked = new Set()
+    const server = results
+      ? launch(['scripts/perf-serve.mjs', fileURLToPath(new URL('../dist', import.meta.url)), String(port + i)], {}, undefined, true)
+      : launch(['node_modules/vite/bin/vite.js', 'preview', '--host', host, '--port', String(port), '--strictPort'])
+    if (results) server.child.on('message', ({ path }) => asked.add(path))
+    return { ...server, asked, url: `http://${host}:${port + i}/` }
+  }))
+  const stopped = Promise.race(servers.map((server) => server.finished)).then(() => { throw new Error('Vite preview stopped during browser tests') })
+  stopped.catch(() => {})
   // Launch the Chromium pool while Vite preview warms up. If preview fails, settle and tear down
   // every started slot cleanly.
   const startupResults = await Promise.allSettled([
-    ready(server.child),
+    Promise.all(servers.map((server) => ready(server.child, server.url))),
     ...Array.from({ length: poolSize }, () => launchBrowserSlot()),
   ])
   const startupFailure = startupResults.find((r) => r.status === 'rejected')
   if (startupFailure) throw startupFailure.reason
   const initialSlots = startupResults.slice(1).map((r) => r.value)
 
-  async function runOne(script, slot) {
+  async function runOne(script, slot, { asked, url }) {
     const start = performance.now()
-    const args = script.includes('/native/') ? [script, url, 'chromium'] : [script]
+    const trace = results?.start(script)
+    asked.clear()
+    const args = [...(trace ? ['--import', './scripts/trace-inputs.mjs'] : []), ...(script.includes('/native/') ? [script, url, 'chromium'] : [script])]
     const output = []
     const test = launch(
       args,
-      { WRITAN_URL: url, ENGINE: 'chromium', WRITAN_BROWSER_CDP: slot.wsUrl },
+      { WRITAN_URL: url, ENGINE: 'chromium', WRITAN_BROWSER_CDP: slot.wsUrl, ...(trace && { WRITAN_TRACE: trace }) },
       jobs > 1 ? output : undefined,
     )
     let timedOut = false
@@ -452,6 +474,7 @@ try {
       if (output.length) process.stdout.write(Buffer.concat(output))
     }
     const ok = result.code === 0 && !timedOut
+    if (ok) results?.passed(script, asked)
     if (ok) passed++
     else failed++
     const detail = timedOut ? 'timed out after 180s' : `exit ${result.code ?? result.signal}`
@@ -459,14 +482,14 @@ try {
     return { ok, timedOut }
   }
 
-  await Promise.all(initialSlots.map(async (initialSlot) => {
+  await Promise.all(initialSlots.map(async (initialSlot, i) => {
     let slot = initialSlot
     try {
       while (queue.length && !interrupted && !shuttingDown) {
         const script = queue.shift()
         if (!slot) slot = await launchBrowserSlot()
         if (!slot || interrupted || shuttingDown) break
-        const { ok, timedOut } = await runOne(script, slot)
+        const { ok, timedOut } = await runOne(script, slot, servers[results ? i : 0])
         if (!interrupted && !shuttingDown && (!ok || timedOut || !(await isSlotHealthy(slot)))) {
           await closeBrowserSlot(slot, timedOut)
           slot = null
@@ -485,5 +508,6 @@ try {
   await Promise.allSettled([...browserSlots].map((slot) => closeBrowserSlot(slot, true)))
   for (const child of children) kill(child)
   if (!interrupted) process.exitCode = failed ? 1 : 0
-  console.log(`Browser tests: ${passed} passed, ${failed} failed (${((performance.now() - started) / 1000).toFixed(2)}s)`)
+  results?.save()
+  console.log(`Browser tests: ${passed} passed, ${failed} failed${results ? `, ${reused.size} reused` : ''} (${((performance.now() - started) / 1000).toFixed(2)}s)`)
 }
