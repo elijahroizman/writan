@@ -3,6 +3,7 @@
 // the place later AI features' settings go.
 
 import { create } from 'zustand'
+import { bytesToBase64Url } from '../lib/base64'
 import { isTauri } from '../lib/platform'
 
 const KEY = 'workspace.ai'
@@ -21,7 +22,7 @@ export interface AiSettings {
 
 function newToken() {
   const b = crypto.getRandomValues(new Uint8Array(18))
-  return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  return bytesToBase64Url(b)
 }
 
 function load(): { state: AiSettings; hadStored: boolean } {

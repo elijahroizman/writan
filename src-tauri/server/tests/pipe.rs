@@ -1,38 +1,17 @@
 //! The helper itself, over a pipe as ssh gives it one.
 
-use std::path::Path;
-use std::process::Stdio;
+mod common;
 
+use std::path::Path;
+
+use common::Helper;
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, BufReader};
 use writan_server::history::sha256_hex;
-use writan_server::mux::{self, Opener};
+use writan_server::mux;
 use writan_server::proto::{self, Changed, Opened, Read, Response, CHUNK, MAX_ANSWER};
 
-struct Helper {
-    child: tokio::process::Child,
-    open: Opener,
-}
-
 async fn start(home: &Path) -> Helper {
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_writan-server"))
-        .arg("serve")
-        .env("HOME", home)
-        .env_remove("XDG_DATA_HOME")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let mut out = BufReader::new(child.stdout.take().unwrap());
-    let mut line = String::new();
-    while line.trim() != "WRITAN-SERVER ready" {
-        line.clear();
-        assert_ne!(out.read_line(&mut line).await.unwrap(), 0);
-    }
-    let (open, drive) = mux::client(tokio::io::join(out, child.stdin.take().unwrap()));
-    tokio::spawn(drive);
-    Helper { child, open }
+    common::serve(Path::new(env!("CARGO_BIN_EXE_writan-server")), home).await
 }
 
 async fn ask(h: &Helper, req: Value) -> (Response, mux::Stream) {

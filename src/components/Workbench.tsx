@@ -3,7 +3,6 @@ import type { ReactNode } from 'react'
 import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { create } from 'zustand'
-import type { DocKind } from '../lib/kinds'
 import type { DocTab } from '../state/workspace'
 import { useWorkspace } from '../state/workspace'
 import { useAppearance } from '../state/appearance'
@@ -230,14 +229,6 @@ function SplitHead({ tab }: { tab: DocTab }) {
       </IconButton>
     </div>
   )
-}
-
-/**
- * Kept for the editors that still pass a title: the inspector has no header row now. Its blocks
- * name themselves, and the toggle is in the title bar.
- */
-export function InspectorHeader(_props: { kind: DocKind; children?: ReactNode }) {
-  return null
 }
 
 /** Floating find box used by every editor, with a replace row for editors that can replace. */

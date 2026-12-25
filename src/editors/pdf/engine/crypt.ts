@@ -6,7 +6,7 @@
 // RC4, AES-128 and AES-256 run here, synchronously: a form has thousands of strings, and an await
 // for each would take longer than the save. Only finding an AES-256 key uses WebCrypto, for SHA-2.
 
-import { get, refOf, stringBytes, type Text } from './relink.ts'
+import { concat, get, refOf, stringBytes, type Text } from './relink.ts'
 
 type Bytes = Uint8Array<ArrayBuffer>
 
@@ -15,15 +15,6 @@ const PAD = Uint8Array.from([
   0x2e, 0x2e, 0x00, 0xb6, 0xd0, 0x68, 0x3e, 0x80, 0x2f, 0x0c, 0xa9, 0xfe, 0x64, 0x53, 0x69, 0x7a,
 ])
 
-const join = (...parts: ArrayLike<number>[]): Bytes => {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
-  let at = 0
-  for (const p of parts) {
-    out.set(p, at)
-    at += p.length
-  }
-  return out
-}
 const same = (a: Uint8Array, b: Uint8Array, n: number) => a.length >= n && b.length >= n && a.subarray(0, n).every((v, i) => v === b[i])
 
 // ── MD5 (RFC 1321), which WebCrypto doesn't have
@@ -223,7 +214,7 @@ function aesEncrypt(key: Uint8Array, data: Uint8Array): Bytes {
   const padded = new Uint8Array(data.length + n)
   padded.set(data)
   padded.fill(n, data.length)
-  return join(iv, aesCbc(key, iv, padded, false))
+  return concat([iv, aesCbc(key, iv, padded, false)])
 }
 
 /** What aesEncrypt wrote, or null when it can't be: too short, or its padding is wrong. */
@@ -239,10 +230,10 @@ const sha = async (bits: 256 | 384 | 512, data: Bytes) => new Uint8Array(await c
 
 /** Algorithm 2.B (revision 6), or plain SHA-256 for revision 5. */
 async function hash(revision: number, password: Uint8Array, salt: Uint8Array, user: Uint8Array): Promise<Bytes> {
-  let k = await sha(256, join(password, salt, user))
+  let k = await sha(256, concat([password, salt, user]))
   if (revision < 6) return k
   for (let round = 0; ; round++) {
-    const one = join(password, k, user)
+    const one = concat([password, k, user])
     const k1 = new Uint8Array(one.length * 64)
     for (let i = 0; i < 64; i++) k1.set(one, i * one.length)
     const e = aesCbc(k.subarray(0, 16), k.subarray(16, 32), k1, false)
@@ -268,14 +259,14 @@ async function keyV5(revision: number, password: string, o: Uint8Array, u: Uint8
 }
 
 /** A password as revisions 2 to 4 take it: its first 32 bytes, padded with PAD. */
-const padded = (password: Uint8Array) => join(password.subarray(0, 32), PAD.subarray(0, Math.max(0, 32 - password.length)))
+const padded = (password: Uint8Array) => concat([password.subarray(0, 32), PAD.subarray(0, Math.max(0, 32 - password.length))])
 const latin1 = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0) & 0xff)
 
 /** Algorithm 2: the key from a user password. */
 function keyV4(revision: number, length: number, user: Uint8Array, o: Uint8Array, p: number, id: Uint8Array, metadata: boolean): Bytes {
   const permissions = new Uint8Array(4)
   new DataView(permissions.buffer).setInt32(0, p, true)
-  let h = md5(join(padded(user), o.subarray(0, 32), permissions, id, revision >= 4 && !metadata ? [0xff, 0xff, 0xff, 0xff] : []))
+  let h = md5(concat([padded(user), o.subarray(0, 32), permissions, id, revision >= 4 && !metadata ? [0xff, 0xff, 0xff, 0xff] : []]))
   if (revision >= 3) for (let i = 0; i < 50; i++) h = md5(h.subarray(0, length))
   return h.slice(0, length)
 }
@@ -283,7 +274,7 @@ function keyV4(revision: number, length: number, user: Uint8Array, o: Uint8Array
 /** Algorithms 4 and 5: whether a key is the one the user password gives. */
 function opensUser(revision: number, key: Uint8Array, u: Uint8Array, id: Uint8Array): boolean {
   if (revision < 3) return same(rc4(key, PAD), u, 32)
-  let x = rc4(key, md5(join(PAD, id)))
+  let x = rc4(key, md5(concat([PAD, id])))
   for (let i = 1; i <= 19; i++) x = rc4(key.map((b) => b ^ i), x)
   return same(x, u, 16)
 }
@@ -400,7 +391,7 @@ async function findSecurity(trailer: Text, dict: Text, password: string): Promis
   const objectKey = (method: Method, num: number, gen: number) =>
     method === 'AES256'
       ? fileKey
-      : md5(join(fileKey, [num & 0xff, (num >> 8) & 0xff, (num >> 16) & 0xff, gen & 0xff, (gen >> 8) & 0xff], method === 'AES128' ? [0x73, 0x41, 0x6c, 0x54] : [])).subarray(0, Math.min(length + 5, 16))
+      : md5(concat([fileKey, [num & 0xff, (num >> 8) & 0xff, (num >> 16) & 0xff, gen & 0xff, (gen >> 8) & 0xff], method === 'AES128' ? [0x73, 0x41, 0x6c, 0x54] : []])).subarray(0, Math.min(length + 5, 16))
   const encrypt = (method: Method) => (num: number, gen: number, data: Uint8Array): Bytes =>
     method === 'none' ? Uint8Array.from(data) : method === 'RC4' ? rc4(objectKey(method, num, gen), data) : aesEncrypt(objectKey(method, num, gen), data)
   const decrypt = (method: Method) => (num: number, gen: number, data: Uint8Array): Bytes | null =>

@@ -7,6 +7,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { inflateSync } from 'node:zlib'
 import { launch, start, open, dialogText, TMP } from './harness.mjs'
+import { classic } from '../../repo/pdf-build.mjs'
 
 /** Two pages, the second turned: single-line, multiline, comb, turned and list fields, and one field shown on both pages. */
 function buildPdf() {
@@ -36,15 +37,7 @@ function buildPdf() {
   objects[0] = `<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [${[...one, shared].map((n) => `${n} 0 R`).join(' ')}] ${da} /DR << /Font << /Helv ${font} 0 R >> >> >> >>`
   objects[2] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [${[...one, kids[0]].map((n) => `${n} 0 R`).join(' ')}] >>`
   objects[3] = `<< /Type /Page /Parent 2 0 R /Rotate 90 /MediaBox [0 0 612 792] /Annots [${kids[1]} 0 R] >>`
-  let out = '%PDF-1.7\n'
-  const offsets = objects.map((o, i) => {
-    const at = out.length
-    out += `${i + 1} 0 obj\n${o}\nendobj\n`
-    return at
-  })
-  const xref = out.length
-  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`
-  return Buffer.from(`${out}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`, 'latin1')
+  return classic(objects)
 }
 
 mkdirSync(TMP, { recursive: true })

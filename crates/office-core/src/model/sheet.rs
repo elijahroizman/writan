@@ -205,19 +205,7 @@ impl CellRef {
 
 impl fmt::Display for CellRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut buf = [0u8; 8];
-        let mut len = 0;
-        let mut col = self.col;
-        loop {
-            buf[len] = b'A' + (col % 26) as u8;
-            len += 1;
-            if col < 26 {
-                break;
-            }
-            col = col / 26 - 1;
-        }
-        buf[..len].reverse();
-        write!(f, "{}{}", std::str::from_utf8(&buf[..len]).unwrap(), u64::from(self.row) + 1)
+        write!(f, "{}{}", Self::column_name(self.col), u64::from(self.row) + 1)
     }
 }
 

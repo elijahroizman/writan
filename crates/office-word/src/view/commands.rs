@@ -2453,6 +2453,18 @@ impl WordView {
     /// Inserts a picture (its bytes and media type), `width` by `height` pixels, shrunk to fit
     /// the text width.
     pub fn insert_image(&mut self, bytes: impl Into<std::sync::Arc<[u8]>>, content_type: &str, width: f64, height: f64) {
+        self.insert_picture(bytes, content_type, width, height, "Picture".into(), None);
+    }
+
+    fn insert_picture(
+        &mut self,
+        bytes: impl Into<std::sync::Arc<[u8]>>,
+        content_type: &str,
+        width: f64,
+        height: f64,
+        name: String,
+        description: Option<String>,
+    ) {
         let max_w = self.sections.first().map(|s| emu_px(s.section.text_width())).unwrap_or(600.0);
         let k = if width > max_w && width > 0.0 { max_w / width } else { 1.0 };
         let media = self.add_media(content_type, bytes);
@@ -2460,8 +2472,8 @@ impl WordView {
             media,
             width: Emu::from_pixels(width * k),
             height: Emu::from_pixels(height * k),
-            name: "Picture".into(),
-            description: None,
+            name,
+            description,
             origin: Origin::default(),
         };
         let sel = self.sel.clone();
@@ -2661,20 +2673,8 @@ impl WordView {
         height: f64,
         name: &str,
     ) {
-        let max_w = self.sections.first().map(|s| emu_px(s.section.text_width())).unwrap_or(600.0);
-        let k = if width > max_w && width > 0.0 { max_w / width } else { 1.0 };
-        let media = self.add_media(content_type, bytes);
-        let img = Image {
-            media,
-            width: Emu::from_pixels(width * k),
-            height: Emu::from_pixels(height * k),
-            name: if name.is_empty() { "Linked Chart".into() } else { name.into() },
-            description: Some(tag.into()),
-            origin: Origin::default(),
-        };
-        let sel = self.sel.clone();
-        let e = self.replace_sel(&sel, |root, at| edit::insert_inline(root, at, Inline::Image(img)));
-        self.apply_edit(e, None);
+        let name: String = if name.is_empty() { "Linked Chart".into() } else { name.into() };
+        self.insert_picture(bytes, content_type, width, height, name, Some(tag.into()));
     }
 
     /// Replaces the image bytes of every inline picture carrying `tag` in place, keeping its display size.
@@ -2842,7 +2842,7 @@ impl WordView {
 
     /// Changes every section's page setup through `f`.
     pub fn set_page_setup(&mut self, f: &dyn Fn(&mut crate::sections::Section)) {
-        let places = super::section_ends(&self.doc);
+        let places = crate::section_places(&self.doc);
         let sections = crate::sections(&self.doc);
         let mut steps = Vec::new();
         for (i, (mut s, place)) in sections.into_iter().zip(places).enumerate() {
@@ -3025,7 +3025,7 @@ impl WordView {
         pkg.put_xml(&part, &office_core::xml::XmlDoc::new(root), ty);
         let rid = pkg.relate(&main, rel_kind, &part).ok()?;
         // The section's w:sectPr references the new part as its default header or footer.
-        let places = super::section_ends(&self.doc);
+        let places = crate::section_places(&self.doc);
         let block = places.get(si).copied().flatten();
         let reference = Element::new(ns::W, if kind == StoryKind::Header { "headerReference" } else { "footerReference" })
             .with_attr(ns::W, "type", "default")

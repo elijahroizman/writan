@@ -36,7 +36,6 @@ pub fn inspect_pdf(pdf_bytes: &[u8]) -> Result<PdfInspection, String> {
         has_digital_signature,
         signature_fields,
         has_forms: catalog.has(b"AcroForm"),
-        has_outlines: catalog.has(b"Outlines"),
         annotation_count,
     })
 }
@@ -468,25 +467,7 @@ fn strip_signatures(doc: &mut Document) -> Result<(), String> {
     Ok(())
 }
 
-pub fn inject_ocr_text_layer(
-    pdf_bytes: &[u8],
-    layers: &[OcrPageLayer],
-    blobs: &HashMap<String, Vec<u8>>,
-    allow_signed: bool,
-) -> Result<Vec<u8>, String> {
-    inject_ocr_text_layer_with(pdf_bytes, layers, blobs, allow_signed)
-}
-
-pub fn inject_ocr_text_layer_slices(
-    pdf_bytes: &[u8],
-    layers: &[OcrPageLayer],
-    blobs: &HashMap<&str, &[u8]>,
-    allow_signed: bool,
-) -> Result<Vec<u8>, String> {
-    inject_ocr_text_layer_with(pdf_bytes, layers, blobs, allow_signed)
-}
-
-fn inject_ocr_text_layer_with<K: Borrow<str> + Ord, V: AsRef<[u8]>>(
+pub fn inject_ocr_text_layer<K: Borrow<str> + Ord, V: AsRef<[u8]>>(
     pdf_bytes: &[u8],
     layers: &[OcrPageLayer],
     blobs: &HashMap<K, V>,

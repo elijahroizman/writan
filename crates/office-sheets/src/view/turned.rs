@@ -1,7 +1,7 @@
 //! Text at an angle in its cell, and letters stacked one above another.
 
 use office_core::model::Run;
-use office_engine::display::{self, r, Item, NoObjects, Sink};
+use office_engine::display::{self, group, Item, NoObjects, Sink};
 use office_engine::flow::{BlockBox, Cache, FlowLayout, Keep, ParaBox};
 use office_engine::para::{Align, Ctx, ParaSpec};
 use office_engine::pos::Path;
@@ -100,18 +100,6 @@ pub(super) fn paint(
     let out = |need: f64, to_left: bool| if need > 0.0 && !upright { reach(need, to_left).min(need) } else { 0.0 };
     let clip_x = -out(-left, true);
     let clip_w = w + out(left + bw - w, false) - clip_x;
-    let group = |x: f64, y: f64, w: f64, h: f64, rot: f64, clip: bool, items: Vec<Item>| Item::Group {
-        x: r(x),
-        y: r(y),
-        w: r(w),
-        h: r(h),
-        rot,
-        fh: false,
-        fv: false,
-        clip,
-        id: None,
-        items,
-    };
     let (mid_x, mid_y) = (left - clip_x + bw / 2.0, top + bh / 2.0);
     let turned = group(mid_x - along / 2.0, mid_y - height / 2.0, along, height, -angle, false, items);
     let whole = left >= clip_x - 0.5 && left + bw <= clip_x + clip_w + 0.5;

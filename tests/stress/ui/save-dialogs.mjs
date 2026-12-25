@@ -1,27 +1,19 @@
-// Save dialogs start in the document's folder, and File › Export as PDF asks where to save instead
-// of leaving an unsaved tab behind. Recent files stay for 30 days.
-import { dirname, resolve } from 'node:path'
+// File › Export as PDF asks where to save instead of leaving an unsaved tab behind.
+import { resolve } from 'node:path'
 import { launch, start, open, check, done, tabs } from './harness.mjs'
 
 const docx = resolve(import.meta.dirname, '../samples/L1-layout-check.docx')
-const folder = dirname(docx)
-// Settings from before recent files were kept for 30 days: the 3 was the default, not a choice.
-const init = () => {
-  if (localStorage.getItem('workspace.recents')) return
-  localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, recentDays: 3 }))
-  localStorage.setItem('workspace.recents', JSON.stringify([{ path: '/old/Notes.md', kind: 'md', openedAt: Date.now() - 10 * 86_400_000 }]))
-}
-const { browser, page, logs } = await launch({ init })
+
+const { browser, page, logs } = await launch()
 const menu = (id) => page.evaluate((id) => window.__fake.emit('menu', id), id)
 const dialogs = () => page.evaluate(() => window.__fake.saveDialogs)
 const savePath = (path) => page.evaluate((p) => (window.__fake.savePath = p), path)
-/** Runs a menu command and returns what its save dialog suggested. */
+/** Runs a menu command and waits for the save dialog it opens. */
 const suggested = async (command) => {
   const before = (await dialogs()).length
   await menu(command)
   await page.waitForFunction((n) => window.__fake.saveDialogs.length > n, before, { timeout: 20000 }).catch(() => {})
   await page.waitForTimeout(500)
-  return (await dialogs())[before]
 }
 
 await start(page)

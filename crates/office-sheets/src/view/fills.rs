@@ -9,6 +9,7 @@ use office_core::model::Document;
 use office_core::xml::{ns, parse_element};
 use office_engine::display::{r, Item, Layer};
 
+use super::repeat::clip;
 use crate::CellFormat;
 
 /// Excel's patterns, a byte for each row and its highest bit at the left. How much of each is dots
@@ -132,18 +133,7 @@ impl CellFill {
                     items: vec![rect(0.0, 0.0, w + dx, h + dy, front)],
                     ..Default::default()
                 };
-                out.push(Item::Group {
-                    x: r(x),
-                    y: r(y),
-                    w: r(w),
-                    h: r(h),
-                    rot: 0.0,
-                    fh: false,
-                    fv: false,
-                    clip: true,
-                    id: None,
-                    items: vec![rect(0.0, 0.0, w, h, back), Item::Layer(Box::new(front))],
-                });
+                out.push(clip((x, y, w, h), vec![rect(0.0, 0.0, w, h, back), Item::Layer(Box::new(front))]));
             }
             CellFill::Path(stops, [left, top, right, bottom]) => {
                 // Across for the sides, then over it down from the top and up from the bottom. They meet

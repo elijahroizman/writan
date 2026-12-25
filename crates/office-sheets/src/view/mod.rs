@@ -527,10 +527,6 @@ impl Grid {
         self.col_axis.total()
     }
 
-    pub fn total_height(&self) -> f64 {
-        self.row_axis.total()
-    }
-
     pub(crate) fn for_each_row_y_in(&self, max_row: u32, low: f64, high: f64, f: impl FnMut(f64)) {
         self.row_axis.for_each_pos_in(max_row, low, high, f);
     }
@@ -1826,17 +1822,9 @@ impl SheetsView {
                 } else {
                     shown_part(dx)
                 };
-                texts.push(Item::Group {
-                    x: r(cx + clip_x),
-                    y: r(cy),
-                    w: r(clip_w),
-                    h: r(ch),
-                    rot: 0.0,
-                    fh: false,
-                    fv: false,
-                    clip: true,
-                    id: None,
-                    items: vec![Item::Text {
+                texts.push(repeat::clip(
+                    (cx + clip_x, cy, clip_w, ch),
+                    vec![Item::Text {
                         x: r(dx + fx - clip_x),
                         y: r(dy + m.ascent),
                         w: r(text_w),
@@ -1846,7 +1834,7 @@ impl SheetsView {
                         link: None,
                         rtl: false,
                     }],
-                });
+                ));
                 continue;
             }
             let mut spec = match &runs {
@@ -1956,18 +1944,7 @@ impl SheetsView {
                     *x = r(*x - clip_x);
                 }
             }
-            texts.push(Item::Group {
-                x: r(cx + clip_x),
-                y: r(cy),
-                w: r(clip_w),
-                h: r(ch),
-                rot: 0.0,
-                fh: false,
-                fv: false,
-                clip: true,
-                id: None,
-                items: out,
-            });
+            texts.push(repeat::clip((cx + clip_x, cy, clip_w, ch), out));
         }
         sparks::paint(doc, sheet, grid, *revision, r0..r1, c0..c1, &mut items);
         items.extend(texts);

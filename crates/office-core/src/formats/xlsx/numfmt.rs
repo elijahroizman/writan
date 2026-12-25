@@ -147,9 +147,6 @@ pub fn is_date_format(code: &str) -> bool {
 
 pub fn has_calendar_date(code: &str, n: f64) -> bool {
     let cached = cached_sections(code);
-    if cached.sections.is_empty() {
-        return false;
-    }
     let (tokens, _) = number_section(&cached.sections, n);
     !tokens.iter().any(|t| matches!(t, Token::General))
         && tokens.iter().enumerate().any(|(i, t)| match date_field(t) {
@@ -169,9 +166,6 @@ fn format_number_with(n: f64, code: &str, system: DateSystem) -> Formatted {
         return Formatted::plain(general(n));
     }
     let parsed = cached_sections(code);
-    if parsed.sections.is_empty() {
-        return Formatted::plain(general(n));
-    }
     let (tokens, value) = number_section(&parsed.sections, n);
     let mut out = if tokens.iter().any(|t| matches!(t, Token::General)) {
         render_general(tokens, value)
@@ -263,16 +257,7 @@ pub fn general(n: f64) -> String {
             return s;
         }
     }
-    let s = format!("{:.5E}", n);
-    // Rust writes 1.23457E11; Excel writes 1.23457E+11, without trailing zeros.
-    let Some((mantissa, exp)) = s.split_once('E') else {
-        return s;
-    };
-    let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
-    let Ok(exp) = exp.parse::<i32>() else {
-        return s;
-    };
-    format!("{mantissa}E{}{:02}", if exp < 0 { '-' } else { '+' }, exp.abs())
+    exponent(n, 5)
 }
 
 // ---- format codes ----
@@ -972,10 +957,8 @@ fn render_date(tokens: &[Token], n: f64, system: DateSystem) -> Formatted {
             Token::SubSecond(digits) => {
                 let d = (*digits).min(3);
                 out.push('.');
-                if d > 0 {
-                    let val = dt.milli / 10u32.pow(3 - d as u32);
-                    out.push_str(&format!("{:0w$}", val, w = d));
-                }
+                let val = dt.milli / 10u32.pow(3 - d as u32);
+                out.push_str(&format!("{:0w$}", val, w = d));
                 for _ in d..*digits {
                     out.push('0');
                 }

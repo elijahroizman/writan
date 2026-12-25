@@ -530,13 +530,6 @@ fn read_table(table: &'static str) -> Vec<Preset> {
     presets
 }
 
-/// Every preset in a table in `presets.dat`'s format, evaluated at `w` by `h`: for checking that
-/// a table reads the same whatever its line endings. Not for drawing; use [`preset`].
-#[doc(hidden)]
-pub fn evaluate_table(table: &'static str, w: f64, h: f64) -> Vec<(&'static str, Option<Geometry>)> {
-    read_table(table).iter().map(|p| (p.name, p.definition().evaluate(w, h, &[]))).collect()
-}
-
 /// Append a rounded decimal without allocating a temporary string.
 fn number(out: &mut String, n: f64) {
     let start = out.len();

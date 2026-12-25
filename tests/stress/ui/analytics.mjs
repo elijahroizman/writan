@@ -2,7 +2,7 @@
 // chooses, what's sent carries no file names or paths, and turning it off forgets the install ID.
 import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
-import { BASE, check, done, launch, open, start } from './harness.mjs'
+import { BASE, done, launch, open, start } from './harness.mjs'
 
 const path = resolve(import.meta.dirname, '../samples/S1-markdown-latin1.md')
 const NAME = 'S1-markdown-latin1'
@@ -43,7 +43,6 @@ const flush = (page) => page.evaluate(() => window.__analytics.flushAnalytics())
     await flush(page)
     assert.equal(await sends(page), 0)
     assert.equal(await installId(page), null)
-    check('no key: nothing sent, no install ID', true)
   } finally {
     await done(browser, logs)
   }
@@ -63,7 +62,6 @@ const flush = (page) => page.evaluate(() => window.__analytics.flushAnalytics())
     await flush(page)
     assert.equal(await sends(page), 0, 'nothing is sent before the person chooses')
     assert.equal(await installId(page), null, 'no ID before the person chooses')
-    check('undecided in Europe: nothing sent', true)
 
     await page.evaluate(() => window.__analytics.setAnalytics(true))
     await flush(page)
@@ -82,7 +80,6 @@ const flush = (page) => page.evaluate(() => window.__analytics.flushAnalytics())
     }
     const json = JSON.stringify(batch)
     assert.ok(!json.includes(NAME) && !json.includes(import.meta.dirname), 'no file name or path in the batch')
-    check('on: waiting events sent without names or paths', true)
 
     // Off: the ID goes, and nothing more is sent.
     await page.evaluate(() => {
@@ -93,7 +90,6 @@ const flush = (page) => page.evaluate(() => window.__analytics.flushAnalytics())
     await flush(page)
     assert.equal(await sends(page), 1)
     assert.equal(await installId(page), null)
-    check('off: queue dropped, ID deleted', true)
 
     // On again: a new ID.
     await page.evaluate(() => {
@@ -105,7 +101,6 @@ const flush = (page) => page.evaluate(() => window.__analytics.flushAnalytics())
     const again = await page.evaluate(() => window.sent[1])
     assert.deepEqual(again.events.map((e) => e.event), ['feature_used'])
     assert.notEqual(again.events[0].properties.distinct_id, id)
-    check('on again: new ID', true)
 
     // A failed post waits five seconds to retry. Turning it off during the wait stops the retry
     // and doesn't bring the ID back.
@@ -121,7 +116,6 @@ const flush = (page) => page.evaluate(() => window.__analytics.flushAnalytics())
     assert.equal(await page.evaluate(() => window.attempts), before + 1, 'no retry after turning it off')
     assert.equal(await sends(page), 2)
     assert.equal(await installId(page), null, 'the retry made no new ID')
-    check('off during a retry: nothing sent, no new ID', true)
   } finally {
     await done(browser, logs)
   }
@@ -145,7 +139,6 @@ const flush = (page) => page.evaluate(() => window.__analytics.flushAnalytics())
       assert.equal(on, c.on, `${c.timezoneId} ${c.locale}`)
       await context.close()
     }
-    check('default is off in Europe and the UK', true)
   } finally {
     await done(browser, logs)
   }

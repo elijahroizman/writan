@@ -12,6 +12,7 @@
 // changes the invite's address.
 
 import { stripExtension } from '../lib/kinds'
+import { base64ToBytes, bytesToBase64 } from '../lib/base64'
 import { confirmDialog, isTauri, isWeb, showMessage } from '../lib/platform'
 import { personName, useName } from '../state/name'
 import { collabHooks, digest, diskDigest, getEditor, useWorkspace, wakeTab } from '../state/workspace'
@@ -27,12 +28,8 @@ import {
   useLost,
   useCollab,
   useCollecting,
-  usePlaces,
   usePresence,
-  type Arrival,
-  type CollabDoc,
   type CollabEngine,
-  type JoinRequest,
   type Lost,
   type Peer,
   type Place,
@@ -53,16 +50,9 @@ export {
   useArrivals,
   useLost,
   useCollab,
-  usePlaces,
   usePresence,
-  type Arrival,
-  type CollabDoc,
-  type CollabEngine,
-  type JoinRequest,
   type Lost,
   type Peer,
-  type Place,
-  type Share,
 }
 
 let arrivals = 0
@@ -112,19 +102,6 @@ export function decodeBinaryEnvelope(frame: Uint8Array): { msg: Record<string, u
   } catch {
     return null
   }
-}
-
-function toBase64(bytes: Uint8Array) {
-  let s = ''
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-  return btoa(s)
-}
-
-function fromBase64(text: string) {
-  const s = atob(text)
-  const out = new Uint8Array(s.length)
-  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i)
-  return out
 }
 
 function newLink(name: string): Link {
@@ -278,7 +255,7 @@ function fitted(link: Link, op: string): string {
   // In base64, four letters for three bytes.
   if (pictures.reduce((sum, m) => sum + (m.bytes.length * 4) / 3, 0) < MAX_CHANGE) {
     // Put together from the engine's own text: its numbers can be bigger than JavaScript's.
-    const text = `${before}"media":${JSON.stringify(pictures.map((m) => ({ ...m, bytes: toBase64(m.bytes) })))}${after}`
+    const text = `${before}"media":${JSON.stringify(pictures.map((m) => ({ ...m, bytes: bytesToBase64(m.bytes) })))}${after}`
     if (!tooBig(text)) {
       for (const m of used) link.media.delete(m)
       return text
@@ -533,7 +510,7 @@ function handleMessage(
       const you: Peer = { client: link.client, name: link.name, color: (msg.color as string) || colorFor(link.name || link.client), host: link.role === 'host' }
       if (opened) {
         const session = msg.session as { name: string; kind: string }
-        const bytes = binaryPayload ?? fromBase64(msg.snapshot as string)
+        const bytes = binaryPayload ?? base64ToBytes(msg.snapshot as string)
         const tabId = opened({ bytes, name: session.name, kind: session.kind })
         if (!tabId) return finish(link, 'disconnected', 'Writan can’t open this kind of document.')
         link.tabId = tabId
@@ -962,7 +939,7 @@ async function startHosting(tabId: string, name: string, isPrivate: boolean): Pr
       )
     } else {
       // Browser dev/test hosts may connect to an external or legacy relay that only accepts text hellos.
-      hello(link, hosting.local.token, { hostKey: hosting.hostKey, snapshot: { name: title, kind: tab.kind, bytes: toBase64(bytes), file: { ...file, ...BUILD } } })
+      hello(link, hosting.local.token, { hostKey: hosting.hostKey, snapshot: { name: title, kind: tab.kind, bytes: bytesToBase64(bytes), file: { ...file, ...BUILD } } })
     }
   } catch (err) {
     if (link.session) void unhost(link.session)

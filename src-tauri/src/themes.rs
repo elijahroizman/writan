@@ -428,23 +428,12 @@ pub fn watch<R: Runtime>(app: AppHandle<R>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temp() -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "writan-themes-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&d).unwrap();
-        d
-    }
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn publishes_and_reads_back() {
-        let d = temp();
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().to_path_buf();
         publish(&d, "dusk", r#"{"name":"Dusk"}"#).unwrap();
         publish(&d, "dusk", r#"{"name":"Dusk 2"}"#).unwrap();
         fs::write(d.join("Bad Name.json"), "{}").unwrap();
@@ -462,12 +451,12 @@ mod tests {
             .to_string_lossy()
             .ends_with(".tmp")));
         assert!(publish(&d, "../escape", "{}").is_err());
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
     fn removes_a_theme_and_its_background() {
-        let d = temp();
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().to_path_buf();
         publish(&d, "dusk", r#"{"name":"Dusk"}"#).unwrap();
         publish(&d, "dawn", r#"{"name":"Dawn"}"#).unwrap();
         fs::write(d.join("dusk.jpg"), [1, 2, 3]).unwrap();
@@ -480,12 +469,12 @@ mod tests {
         remove(&d, "dusk").unwrap();
         assert!(remove(&d, "../dawn").is_err());
         assert!(d.join("dawn.json").exists());
-        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
     fn concurrent_publishes_to_same_theme_succeed() {
-        let d = temp();
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().to_path_buf();
         let handles: Vec<_> = (0..16)
             .map(|i| {
                 let d = d.clone();
@@ -502,24 +491,18 @@ mod tests {
         let read = read_folder(&d);
         assert_eq!(read.len(), 1);
         assert_eq!(read[0].id, "dusk");
-        let _ = fs::remove_dir_all(&d);
     }
 
-    #[test]
-    fn native_watcher_notifies_on_change() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let d = temp();
+    fn start_watch(d: &Path, create: bool, look: Arc<dyn Fn() -> Signature + Send + Sync>) -> (WatchHandle, Arc<AtomicUsize>) {
         let hits = Arc::new(AtomicUsize::new(0));
         let hits_clone = Arc::clone(&hits);
         let (ready_tx, ready_rx) = mpsc::channel();
         let (tx, rx) = mpsc::channel();
         let stop_tx = tx.clone();
-        let look = d.clone();
         let thread = spawn_watcher(
-            d.clone(),
-            true,
-            Arc::new(move || signature(&look)),
+            d.to_path_buf(),
+            create,
+            look,
             Arc::new(move || {
                 hits_clone.fetch_add(1, Ordering::SeqCst);
             }),
@@ -532,53 +515,41 @@ mod tests {
             stop_tx,
             thread,
         };
-        assert_eq!(handle.mode, WatchMode::Native);
+        (handle, hits)
+    }
 
-        publish(&d, "dusk", r#"{"name":"Dusk"}"#).unwrap();
+    fn wait_for_hit(hits: &AtomicUsize, message: &str) {
         let deadline = Instant::now() + Duration::from_secs(3);
         while hits.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(
-            hits.load(Ordering::SeqCst) >= 1,
-            "watcher did not emit on publish"
-        );
+        assert!(hits.load(Ordering::SeqCst) >= 1, "{message}");
+    }
+
+    #[test]
+    fn native_watcher_notifies_on_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().to_path_buf();
+        let look = d.clone();
+        let (handle, hits) = start_watch(&d, true, Arc::new(move || signature(&look)));
+        assert_eq!(handle.mode, WatchMode::Native);
+
+        publish(&d, "dusk", r#"{"name":"Dusk"}"#).unwrap();
+        wait_for_hit(&hits, "watcher did not emit on publish");
 
         drop(handle);
-        let _ = fs::remove_dir_all(&d);
     }
 
     /// Omarchy switches theme by deleting its current-theme folder and moving the next one in.
     #[test]
     fn notices_an_omarchy_theme_switch() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let d = temp();
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().to_path_buf();
         let theme = d.join("theme");
         fs::create_dir_all(&theme).unwrap();
         fs::write(theme.join("colors.toml"), "background = \"#1a1b26\"\n").unwrap();
-        let hits = Arc::new(AtomicUsize::new(0));
-        let hits_clone = Arc::clone(&hits);
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let (tx, rx) = mpsc::channel();
-        let stop_tx = tx.clone();
         let look = d.clone();
-        let thread = spawn_watcher(
-            d.clone(),
-            false,
-            Arc::new(move || crate::omarchy::signature(&look)),
-            Arc::new(move || {
-                hits_clone.fetch_add(1, Ordering::SeqCst);
-            }),
-            Some(ready_tx),
-            (tx, rx),
-        );
-        let mode = ready_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-        let handle = WatchHandle {
-            mode,
-            stop_tx,
-            thread,
-        };
+        let (handle, hits) = start_watch(&d, false, Arc::new(move || crate::omarchy::signature(&look)));
 
         // A background change in the same folder isn't a theme switch.
         fs::write(d.join("background"), "x").unwrap();
@@ -590,16 +561,8 @@ mod tests {
         fs::write(next.join("colors.toml"), "background = \"#282828\"\n").unwrap();
         fs::remove_dir_all(&theme).unwrap();
         fs::rename(&next, &theme).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while hits.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(
-            hits.load(Ordering::SeqCst) >= 1,
-            "the switch wasn't noticed"
-        );
+        wait_for_hit(&hits, "the switch wasn't noticed");
 
         drop(handle);
-        let _ = fs::remove_dir_all(&d);
     }
 }

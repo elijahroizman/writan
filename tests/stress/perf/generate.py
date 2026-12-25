@@ -19,6 +19,23 @@ R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 REL = "http://schemas.openxmlformats.org/package/2006/relationships"
 OD = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
 DECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+P = "http://schemas.openxmlformats.org/presentationml/2006/main"
+A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture"
+R_IMG = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
+MAIN_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+PRES_CT = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
+SLIDE_CT = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml"
+MASTER_CT = "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"
+LAYOUT_CT = "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"
+THEME_CT = "application/vnd.openxmlformats-officedocument.theme+xml"
+NOTES_CT = "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"
+R_SLIDE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"
+R_MASTER = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster"
+R_LAYOUT = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout"
+R_THEME = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme"
+R_IMAGE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
 
 
 def zipped(parts):
@@ -43,9 +60,8 @@ def rels(items):
 
 
 def docx(body, sect="<w:sectPr/>"):
-    main = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
     return zipped([
-        ("[Content_Types].xml", types([("/word/document.xml", main)])),
+        ("[Content_Types].xml", types([("/word/document.xml", MAIN_CT)])),
         ("_rels/.rels", rels([("rId1", OD, "word/document.xml")])),
         ("word/document.xml", f'{DECL}<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>{body}{sect}</w:body></w:document>'),
     ])
@@ -155,10 +171,9 @@ def smartart():
     drawing = (f'<w:p><w:r><w:drawing><wp:inline xmlns:wp="{wp}"><wp:extent cx="5486400" cy="1828800"/><wp:docPr id="1" name="Diagram 1"/>'
                f'<a:graphic xmlns:a="{a}"><a:graphicData uri="{dgm}"><dgm:relIds xmlns:dgm="{dgm}" r:dm="rIdData" r:lo="" r:qs="" r:cs=""/>'
                '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>')
-    main = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
     body = pages[0] + drawing + "".join(pages[1:12 * 4])
     return zipped([
-        ("[Content_Types].xml", types([("/word/document.xml", main), ("/word/diagrams/data1.xml", "application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml")])),
+        ("[Content_Types].xml", types([("/word/document.xml", MAIN_CT), ("/word/diagrams/data1.xml", "application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml")])),
         ("_rels/.rels", rels([("rId1", OD, "word/document.xml")])),
         ("word/_rels/document.xml.rels", rels([("rIdData", f"{R}/diagramData", "diagrams/data1.xml")])),
         ("word/document.xml", f'{DECL}<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>{body}<w:sectPr/></w:body></w:document>'),
@@ -185,10 +200,9 @@ def charted():
              '<c:valAx><c:axId val="2"/><c:axPos val="l"/><c:majorGridlines/><c:crossAx val="1"/></c:valAx></c:plotArea><c:legend><c:legendPos val="b"/></c:legend></c:chart></c:chartSpace>')
     drawing = (f'<w:p><w:r><w:drawing><wp:inline xmlns:wp="{wp}"><wp:extent cx="5486400" cy="2743200"/><wp:docPr id="1" name="Chart 1"/>'
                f'<a:graphic xmlns:a="{a}"><a:graphicData uri="{c}"><c:chart xmlns:c="{c}" r:id="rIdChart"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>')
-    main = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
     body = pages[0] + drawing + "".join(pages[1:12 * 4])
     return zipped([
-        ("[Content_Types].xml", types([("/word/document.xml", main), ("/word/charts/chart1.xml", "application/vnd.openxmlformats-officedocument.drawingml.chart+xml")])),
+        ("[Content_Types].xml", types([("/word/document.xml", MAIN_CT), ("/word/charts/chart1.xml", "application/vnd.openxmlformats-officedocument.drawingml.chart+xml")])),
         ("_rels/.rels", rels([("rId1", OD, "word/document.xml")])),
         ("word/_rels/document.xml.rels", rels([("rIdChart", f"{R}/chart", "charts/chart1.xml")])),
         ("word/document.xml", f'{DECL}<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>{body}<w:sectPr/></w:body></w:document>'),
@@ -380,7 +394,6 @@ def build_comments_document(num_threads=300):
     W16CID = "http://schemas.microsoft.com/office/word/2016/wordml/cid"
     W16CEX = "http://schemas.microsoft.com/office/word/2018/wordml/cex"
     MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
-    MAIN_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
     COMMENTS_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"
     COMMENTS_EX_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml"
     COMMENTS_IDS_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.commentsIds+xml"
@@ -655,7 +668,6 @@ def build_annotated_report():
     header/footer/note story flows, and endnote pagination reuse."""
     W14 = "http://schemas.microsoft.com/office/word/2010/wordml"
     MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
-    MAIN_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
     HDR_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"
     FTR_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"
     FN_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"
@@ -1605,20 +1617,6 @@ with open(os.path.join(out, "formula-markup.xlsx"), "wb") as f:
 def build_large_deck(num_slides=120, charts=False, labels=False, styled=False):
     """`styled` is the look many company templates have: gradients, in text too, soft shadows, cropped
     pictures, one of them gray, hatched cells and arrows."""
-    P = "http://schemas.openxmlformats.org/presentationml/2006/main"
-    A = "http://schemas.openxmlformats.org/drawingml/2006/main"
-    PRES_CT = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
-    SLIDE_CT = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml"
-    MASTER_CT = "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"
-    LAYOUT_CT = "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"
-    THEME_CT = "application/vnd.openxmlformats-officedocument.theme+xml"
-    NOTES_CT = "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"
-
-    R_SLIDE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"
-    R_MASTER = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster"
-    R_LAYOUT = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout"
-    R_THEME = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme"
-    R_IMAGE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
     R_NOTES = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide"
 
     num_images = 8
@@ -2033,6 +2031,27 @@ with open(os.path.join(out, "normal-deck.ppt"), "wb") as f:
     f.write(build_legacy_deck())
 
 
+def write_pdf(objs):
+    body = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    offsets = []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(body))
+        body += f"{i} 0 obj\n".encode("ascii") + o + b"\nendobj\n"
+    xref_pos = len(body)
+    body += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii")
+    for off in offsets:
+        body += f"{off:010d} 00000 n \n".encode("ascii")
+    body += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
+    return bytes(body)
+
+
+def pdf_pages(objs, page_nums):
+    objs[0] = b"<< /Type /Catalog /Pages 2 0 R >>"
+    kids = " ".join(f"{n} 0 R" for n in page_nums)
+    objs[1] = f"<< /Type /Pages /Kids [{kids}] /Count {len(page_nums)} >>".encode("ascii")
+    return write_pdf(objs)
+
+
 # ---------------------------------------------------------------------------
 # 5. Heavy 150-page PDF with outlines, vector tables, compressed streams,
 #    repeated searchable keywords, and unique per-page tokens
@@ -2123,17 +2142,7 @@ def build_large_pdf():
     objs[1] = f"<< /Type /Pages /Kids [{kids}] /Count {num_pages} >>".encode("ascii")
     objs[4] = f"<< /Type /Outlines /First {outline_nums[0]} 0 R /Last {outline_nums[-1]} 0 R /Count {chapters} >>".encode("ascii")
 
-    body = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
-    offsets = []
-    for i, o in enumerate(objs, 1):
-        offsets.append(len(body))
-        body += f"{i} 0 obj\n".encode("ascii") + o + b"\nendobj\n"
-    xref_pos = len(body)
-    body += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii")
-    for off in offsets:
-        body += f"{off:010d} 00000 n \n".encode("ascii")
-    body += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
-    return bytes(body)
+    return write_pdf(objs)
 
 
 with open(os.path.join(out, "large-document.pdf"), "wb") as f:
@@ -2211,12 +2220,6 @@ with open(os.path.join(out, "equations-notes.md"), "wb") as f:
 # 7. Image-heavy Word document (24 pages, 16 embedded PNGs) + 12 batch PNGs
 # ---------------------------------------------------------------------------
 def build_image_heavy_docx():
-    WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
-    A = "http://schemas.openxmlformats.org/drawingml/2006/main"
-    PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture"
-    R_IMG = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
-    MAIN_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
-
     num_images = 16
     num_pages = 24
     parts = []
@@ -2350,20 +2353,7 @@ def build_convert_pdf(dense=False):
             + stream_bytes
             + b"\nendstream"
         )
-    objs[0] = b"<< /Type /Catalog /Pages 2 0 R >>"
-    kids = " ".join(f"{n} 0 R" for n in page_nums)
-    objs[1] = f"<< /Type /Pages /Kids [{kids}] /Count {num_pages} >>".encode("ascii")
-    body = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
-    offsets = []
-    for i, o in enumerate(objs, 1):
-        offsets.append(len(body))
-        body += f"{i} 0 obj\n".encode("ascii") + o + b"\nendobj\n"
-    xref_pos = len(body)
-    body += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii")
-    for off in offsets:
-        body += f"{off:010d} 00000 n \n".encode("ascii")
-    body += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
-    return bytes(body)
+    return pdf_pages(objs, page_nums)
 
 
 with open(os.path.join(out, "convert-sample.pdf"), "wb") as f:
@@ -2450,17 +2440,7 @@ def build_normal_paper(tagged=False, layered=False):
     objs[0] = f"<< /Type /Catalog {catalog} >>".encode("ascii")
     kids = " ".join(f"{n} 0 R" for n in page_nums)
     objs[1] = f"<< /Type /Pages /Kids [{kids}] /Count {num_pages} >>".encode("ascii")
-    body = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
-    offsets = []
-    for i, o in enumerate(objs, 1):
-        offsets.append(len(body))
-        body += f"{i} 0 obj\n".encode("ascii") + o + b"\nendobj\n"
-    xref_pos = len(body)
-    body += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii")
-    for off in offsets:
-        body += f"{off:010d} 00000 n \n".encode("ascii")
-    body += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
-    return bytes(body)
+    return write_pdf(objs)
 
 
 with open(os.path.join(out, "normal-paper.pdf"), "wb") as f:
@@ -2638,12 +2618,6 @@ def build_media_picture_assets():
 
 
 def build_media_pictures_docx(assets):
-    WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
-    A = "http://schemas.openxmlformats.org/drawingml/2006/main"
-    PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture"
-    R_IMG = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
-    MAIN_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
-
     parts = []
     doc_rels = []
     body = []
@@ -2689,17 +2663,6 @@ def build_media_pictures_docx(assets):
 
 
 def build_media_pictures_pptx(assets):
-    P = "http://schemas.openxmlformats.org/presentationml/2006/main"
-    A = "http://schemas.openxmlformats.org/drawingml/2006/main"
-    PRES_CT = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
-    SLIDE_CT = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml"
-    MASTER_CT = "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"
-    LAYOUT_CT = "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"
-    R_SLIDE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"
-    R_MASTER = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster"
-    R_LAYOUT = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout"
-    R_IMAGE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
-
     master_xml = (
         f'{DECL}<p:sldMaster xmlns:p="{P}" xmlns:a="{A}" xmlns:r="{R}">'
         '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>'
@@ -2846,23 +2809,6 @@ def build_photo_pdf():
         )
 
     return pdf_pages(objs, page_nums)
-
-
-def pdf_pages(objs, page_nums):
-    objs[0] = b"<< /Type /Catalog /Pages 2 0 R >>"
-    kids = " ".join(f"{n} 0 R" for n in page_nums)
-    objs[1] = f"<< /Type /Pages /Kids [{kids}] /Count {len(page_nums)} >>".encode("ascii")
-    body = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
-    offsets = []
-    for i, o in enumerate(objs, 1):
-        offsets.append(len(body))
-        body += f"{i} 0 obj\n".encode("ascii") + o + b"\nendobj\n"
-    xref_pos = len(body)
-    body += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii")
-    for off in offsets:
-        body += f"{off:010d} 00000 n \n".encode("ascii")
-    body += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
-    return bytes(body)
 
 
 with open(os.path.join(out, "photo-document.pdf"), "wb") as f:
@@ -3049,17 +2995,7 @@ def build_form_pdf(num_pages=80, filled_pages=50, object_streams=False):
     objs[1] = f"<< /Type /Pages /Kids [{kids}] /Count {len(page_nums)} >>".encode("ascii")
     if object_streams:
         return object_streams_pdf(objs)
-    body = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
-    offsets = []
-    for i, o in enumerate(objs, 1):
-        offsets.append(len(body))
-        body += f"{i} 0 obj\n".encode("ascii") + o + b"\nendobj\n"
-    xref_pos = len(body)
-    body += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii")
-    for off in offsets:
-        body += f"{off:010d} 00000 n \n".encode("ascii")
-    body += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
-    return bytes(body)
+    return write_pdf(objs)
 
 
 with open(os.path.join(out, "form-document.pdf"), "wb") as f:

@@ -1,3 +1,5 @@
+@import '../codemirror.css';
+
 /* The --md-code-* names are the colors of code, in a note's source and in the Read view. The light
    ones are darker shades of the same hues. All are 4.5:1 or more on the page and on a code block.
    Print uses the light ones, since paper is white in dark mode too. */
@@ -110,29 +112,6 @@
 
 .md-source .cm-placeholder {
   color: var(--fg-faint);
-}
-
-.md-source .cm-panels {
-  background: var(--raised);
-  color: var(--fg);
-  border-color: var(--line) !important;
-}
-
-.md-source .cm-panels input,
-.md-source .cm-panels button {
-  background: var(--field);
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  color: var(--fg);
-  padding: 2px 6px;
-}
-
-.md-source .cm-searchMatch {
-  background: rgba(255, 196, 0, 0.3);
-}
-
-.md-source .cm-searchMatch-selected {
-  background: rgba(255, 140, 0, 0.55);
 }
 
 .md-preview {

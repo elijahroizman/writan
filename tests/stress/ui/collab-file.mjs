@@ -15,34 +15,6 @@ const b = await launch({ tauri: false })
 const relay = await startRelay(['--files', join(dir, 'collab')])
 await relay.share(a.page)
 await relay.share(b.page)
-// Between the host and the relay: what the relay sends waits here while `holding` says so, and
-// the page's own end of it can be reached at once from inside the page (`__relaySays`).
-let holding = () => false
-const held = []
-/** Once the page has loaded, so that it's outside Playwright's own WebSocket. */
-const reachItsSocket = () => {
-  const Real = window.WebSocket
-  window.WebSocket = class extends Real {
-    constructor(...args) {
-      super(...args)
-      this.waiting = []
-      this.addEventListener('message', (e) => {
-        if (!window.__holdBack || typeof e.data !== 'string' || !e.data.startsWith('{"t":"op"')) return
-        e.stopImmediatePropagation()
-        this.waiting.push(e.data)
-      })
-      window.__relaySays = () => {
-        window.__holdBack = false
-        for (const data of this.waiting.splice(0)) this.dispatchEvent(new MessageEvent('message', { data }))
-      }
-    }
-  }
-}
-await a.page.routeWebSocket((url) => url.href.startsWith(relay.url), (page) => {
-  const server = page.connectToServer()
-  page.onMessage((m) => server.send(m))
-  server.onMessage((m) => (typeof m === 'string' && holding(JSON.parse(m)) ? held.push(() => page.send(m)) : page.send(m)))
-})
 
 const folders = () => (existsSync(join(dir, 'collab')) ? readdirSync(join(dir, 'collab')).filter((n) => n.startsWith('host-')) : [])
 /** The file's records after the first: `[length][checksum][JSON]`, as store.rs has them. One still
@@ -63,7 +35,6 @@ const save = (page) => page.evaluate(() => window.__workspace.useWorkspace.getSt
 
 try {
   await start(a.page)
-  await a.page.evaluate(reachItsSocket)
   await start(b.page)
   await a.page.getByRole('button', { name: /New document/ }).first().click()
   await a.page.waitForFunction(() => window.__docxEditor)

@@ -8,6 +8,7 @@
 // page of text turned in a portrait page) are measured in their own frame: `u` along the line, `v`
 // across it, so the same rules work for every direction.
 
+import { unionBox } from '../engine/boxes'
 import type { Box } from '../engine/protocol'
 
 /** What the worker sends for a page: one entry per PDFium character, in PDFium's order. */
@@ -881,7 +882,7 @@ function lineBoxes(text: PageText, li: number, selected: (p: number) => boolean)
   const out: Box[] = []
   let box: Box | null = null
   for (const g of glyphs) {
-    if (selected(g.p)) box = box ? union(box, g.box) : g.box
+    if (selected(g.p)) box = box ? unionBox(box, g.box) : g.box
     else if (box) {
       out.push(box)
       box = null
@@ -931,12 +932,6 @@ export function glyphBox(text: PageText, p: number): Box | null {
   const w = text.boxes[p * 4 + 2]
   if (Number.isNaN(w)) return null
   return { x: text.boxes[p * 4], y: text.boxes[p * 4 + 1], w, h: text.boxes[p * 4 + 3] }
-}
-
-function union(a: Box, b: Box): Box {
-  const x = Math.min(a.x, b.x)
-  const y = Math.min(a.y, b.y)
-  return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y }
 }
 
 // ── Finding the place under a point
