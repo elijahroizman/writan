@@ -242,6 +242,8 @@ try {
   const again = await codex.call('redo', { document: docA })
   check('and redo puts them back', !again.error && (await second())?.endsWith('Budget line by Bo'), `${again.text} ${await second()}`)
   // Someone else changes the agent's own words: that change stays, and undo says so.
+  // Once the redo is in Bo's copy too: typing over words it's still replacing would lose Bo's change.
+  await b.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Budget line by Bo'))
   await boTypes('row', 7, 11)
   const refused = await codex.call('undo', { document: docA })
   check('undo over someone else’s change says it stays', refused.text.includes('Your last change stays, since someone else has changed that part'), refused.text)
