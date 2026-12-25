@@ -367,9 +367,22 @@ jobs:
       - run: cargo build -p office-word-wasm -p office-slides-wasm -p office-sheets-wasm -p office-convert-wasm -p office-pdf-wasm -p office-images-wasm --target wasm32-unknown-unknown
 
   engine-test:
-    name: Engine tests
+    # Word's tests take longer than all the others together, so they run on their own, and so do
+    # Excel's and PowerPoint's. `others` is everything not named above it, so a new crate's tests
+    # run there without being listed.
+    name: Engine tests (${{ matrix.name }})
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.engine == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Word
+            packages: -p office-word -p office-word-wasm
+          - name: Excel and PowerPoint
+            packages: -p office-sheets -p office-sheets-wasm -p office-slides -p office-slides-wasm
+          - name: others
+            packages: --workspace --exclude office-word --exclude office-word-wasm --exclude office-sheets --exclude office-sheets-wasm --exclude office-slides --exclude office-slides-wasm
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -390,13 +403,16 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: crates
-          key: engine-test-opt1-mold
-      - run: cargo nextest run --workspace --all-features --no-fail-fast
+          # One cache for all three, saved by the job that needs nearly every dependency, since the
+          # repository's caches are already at GitHub's size limit.
+          shared-key: engine-test-opt1-mold
+          save-if: ${{ matrix.name == 'others' }}
+      - run: cargo nextest run ${{ matrix.packages }} --all-features --no-fail-fast
       # Include ignored doctests here while all workspace crates are already compiled.
-      - run: cargo test --workspace --all-features --doc -- --include-ignored
+      - run: cargo test ${{ matrix.packages }} --all-features --doc -- --include-ignored
       - name: Verify engine-samples covers all ignored tests
         working-directory: .
-        run: node scripts/engine-samples.mjs --verify-ignored
+        run: node scripts/engine-samples.mjs --verify-ignored ${{ matrix.packages }}
 
   collab-wasm:
     name: Collaboration WASM format and lint

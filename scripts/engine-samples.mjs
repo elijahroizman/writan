@@ -11,7 +11,8 @@
 //   --dry-run         Print the discovered cargo test commands without executing them.
 //   --compile-only    Compile the discovered test targets (`--no-run`) without running them.
 //   --verify-ignored  Compare Cargo/nextest's actual ignored test list against the discovered
-//                     ignored targets and fail if any ignored test would be skipped.
+//                     ignored targets and fail if any ignored test would be skipped. Arguments
+//                     after it choose the packages to list, as for Cargo; the default is all.
 
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
@@ -23,6 +24,7 @@ const cratesDir = join(root, 'crates')
 const dryRun = process.argv.includes('--dry-run')
 const compileOnly = process.argv.includes('--compile-only')
 const verifyIgnored = process.argv.includes('--verify-ignored')
+const verifyPackages = verifyIgnored ? process.argv.slice(process.argv.indexOf('--verify-ignored') + 1) : []
 
 const LIB_KINDS = new Set(['lib', 'rlib', 'cdylib', 'dylib', 'staticlib', 'proc-macro'])
 
@@ -134,7 +136,7 @@ function discoverTargets() {
 }
 
 // Verify against Cargo/nextest's actual ignored test listing (run in `engine-test` right after
-// compiling all workspace targets) so macro-generated or exotic ignored tests can never be missed.
+// compiling each group of crates) so macro-generated or exotic ignored tests can never be missed.
 function verifyIgnoredCoverage(ignoredTargets) {
   const covered = new Set(
     ignoredTargets.map((t) =>
@@ -143,7 +145,7 @@ function verifyIgnoredCoverage(ignoredTargets) {
   )
   const raw = execFileSync(
     'cargo',
-    ['nextest', 'list', '--workspace', '--all-features', '--run-ignored', 'only', '--message-format', 'json'],
+    ['nextest', 'list', ...(verifyPackages.length ? verifyPackages : ['--workspace']), '--all-features', '--run-ignored', 'only', '--message-format', 'json'],
     { cwd: cratesDir, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
   )
   const listing = JSON.parse(raw)
@@ -170,7 +172,7 @@ function verifyIgnoredCoverage(ignoredTargets) {
       `engine-samples.mjs missed ignored Cargo test target(s):\n  - ${missing.join('\n  - ')}\nUpdate scripts/engine-samples.mjs discovery so engine-samples runs them.`,
     )
   }
-  console.log(`Verified all ${totalIgnored} ignored workspace test(s) are covered by engine-samples.mjs (${covered.size} targets).`)
+  console.log(`Verified all ${totalIgnored} ignored test(s) of ${verifyPackages.join(' ') || 'the workspace'} are covered by engine-samples.mjs (${covered.size} targets).`)
 }
 
 // Group targets by identical package sets so Cargo compiles shared workspace crates (e.g.
